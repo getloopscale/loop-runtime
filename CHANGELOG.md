@@ -17,6 +17,9 @@ to [Semantic Versioning](https://semver.org/).
 - `charts/loop-console`: `config.sandboxApiUrl` sets `SANDBOX_API_URL`, and `networkPolicy.sandboxApi` allows the egress to it. (#230)
 - `GET /api/v1/environments` answers `replicas_ready` and `replicas_ready_at` for each environment the readiness poller has observed: the ready replicas and when they were read. The dashboard's Environments table had a cell for them and nothing to show. (getloopscale/loop-console#637)
 
+### Fixed
+- The Logs tab of a build that reuses its image is no longer empty. Such a build runs `clone-repo` alone, and that step wrote none of the lines the tab shows; it now reports that the source was fetched, or that it could not be downloaded. (#1)
+
 ## [0.1.0] - 2026-11-27
 
 The first tagged release. It holds every change recorded since 2026-09-11.

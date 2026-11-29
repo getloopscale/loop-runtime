@@ -50,6 +50,11 @@ spec:
             JITTER=$(( RANDOM % 4 ))
             [ "$JITTER" -gt 0 ] && sleep "$JITTER"
 
+            # The Logs tab of a build shows the lines that carry this marker and no other.
+            # A redeploy that reuses the image runs this step alone, so without these
+            # lines its Logs tab is empty.
+            echo '::loop-runtime:: phase=clone step=clone-repo level=info msg="Fetch source starting"'
+
             BUNDLE_PATH="{{ "{{inputs.parameters.tenant-id}}" }}/source/{{ "{{inputs.parameters.build-id}}" }}.bundle"
             echo "Downloading source bundle: ${BUNDLE_PATH}"
 
@@ -61,10 +66,12 @@ spec:
               {{- end }}
               "storage/{{ .Values.sourceBucket }}/${BUNDLE_PATH}" /tmp/source.bundle 2>&1 || {
               echo "ERROR: Failed to download source bundle"
+              echo '::loop-runtime:: phase=clone step=clone-repo level=error msg="The source of this build could not be downloaded"'
               exit 1
             }
 
-            echo "Bundle downloaded: $(stat -c%s /tmp/source.bundle) bytes"
+            BUNDLE_BYTES=$(stat -c%s /tmp/source.bundle)
+            echo "Bundle downloaded: ${BUNDLE_BYTES} bytes"
 
             # Clone from bundle into temp dir, then copy contents to workspace
             # Use cp -r (not cp -a) because non-root cannot preserve ownership/timestamps
@@ -73,6 +80,7 @@ spec:
             rm -rf /tmp/repo /tmp/source.bundle
 
             echo "Source unpacked into /workspace"
+            echo "::loop-runtime:: phase=clone step=clone-repo level=info msg=\"Source fetched: ${BUNDLE_BYTES} bytes\""
             ls -la /workspace
         volumeMounts:
           - name: workspace
