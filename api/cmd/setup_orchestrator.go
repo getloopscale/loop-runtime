@@ -171,6 +171,16 @@ func promotionAppExposer(k8sDeps *K8sDeps) release.PromotionAppExposer {
 	return &buildsadapter.PromotionAppExposer{Ensurer: k8sDeps.AppCRMgr}
 }
 
+// projectDeleteEnvironments is what project deletion uses to take a project's
+// environments off the tenant. Nil when there is no Tenant CR manager, as in a
+// dev run without a management cluster, where there is no Application to delete.
+func projectDeleteEnvironments(k8sDeps *K8sDeps) projects.ProjectDeleteEnvironments {
+	if k8sDeps == nil || k8sDeps.TenantCRMgr == nil {
+		return nil
+	}
+	return k8sDeps.TenantCRMgr
+}
+
 func setupOrchestrator(
 	dbAdapter *db.PgxAdapter,
 	stores *StoreDeps,
@@ -182,6 +192,7 @@ func setupOrchestrator(
 	envEnsurer *environments.EnvironmentEnsurer,
 	deploySecrets deploycontracts.EnvironmentSecrets,
 	promotedApps release.PromotionAppExposer,
+	projectEnvironments projects.ProjectDeleteEnvironments,
 ) *OrchestratorDeps {
 	// The orchestrator builds its OWN project store for the deploy-time
 	// EnsureProject path (`loopscale deploy <new-name>`). It is wired through the same
@@ -497,6 +508,7 @@ func setupOrchestrator(
 		GitOps:            workflows.GitOpsPusher,
 		WorkflowCanceller: workflows.WorkflowSubmitter,
 		Sync:              workflows.SyncClient,
+		Environments:      projectEnvironments,
 	})
 
 	// ArgoCD sync callback activator — processes webhook from ArgoCD Notifications.

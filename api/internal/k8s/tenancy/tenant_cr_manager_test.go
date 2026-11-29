@@ -559,3 +559,64 @@ func TestTenantCRManager_ListEnvironments_OtherReadFailuresStillFail(t *testing.
 		t.Fatalf("want the read error to propagate, got envs=%#v err=%v", envs, err)
 	}
 }
+
+func TestTenantCRManager_RemoveProjectEnvironments_RemovesOnlyThatProject(t *testing.T) {
+	mgr := newTenantMgr(t)
+	tenantID := "test-rm-project-envs"
+	ctx := context.Background()
+
+	if err := mgr.EnsureTenant(ctx, tenantID, ports.TenantCRSpec{Plan: "starter"}); err != nil {
+		t.Fatalf("EnsureTenant failed: %v", err)
+	}
+	for _, e := range [][2]string{{"gone", "production"}, {"gone", "preview"}, {"kept", "production"}} {
+		if err := mgr.AddEnvironment(ctx, tenantID, e[0], e[1]); err != nil {
+			t.Fatalf("AddEnvironment(%s, %s) failed: %v", e[0], e[1], err)
+		}
+	}
+
+	if err := mgr.RemoveProjectEnvironments(ctx, tenantID, "gone"); err != nil {
+		t.Fatalf("RemoveProjectEnvironments failed: %v", err)
+	}
+
+	envs, err := mgr.ListEnvironments(ctx, tenantID)
+	if err != nil {
+		t.Fatalf("ListEnvironments failed: %v", err)
+	}
+	if len(envs) != 1 || envs[0].Project != "kept" || envs[0].Name != "production" {
+		t.Fatalf("expected only kept/production to remain, got %v", envs)
+	}
+}
+
+// The last project of a tenant can be deleted: the tenant goes back to the empty list it
+// had before its first project.
+func TestTenantCRManager_RemoveProjectEnvironments_AllowsTheLastProject(t *testing.T) {
+	mgr := newTenantMgr(t)
+	tenantID := "test-rm-project-envs-last"
+	ctx := context.Background()
+
+	if err := mgr.EnsureTenant(ctx, tenantID, ports.TenantCRSpec{Plan: "starter"}); err != nil {
+		t.Fatalf("EnsureTenant failed: %v", err)
+	}
+	if err := mgr.AddEnvironment(ctx, tenantID, "only", "production"); err != nil {
+		t.Fatalf("AddEnvironment failed: %v", err)
+	}
+
+	if err := mgr.RemoveProjectEnvironments(ctx, tenantID, "only"); err != nil {
+		t.Fatalf("RemoveProjectEnvironments failed: %v", err)
+	}
+	if err := mgr.RemoveProjectEnvironments(ctx, tenantID, "only"); err != nil {
+		t.Fatalf("a repeated removal must succeed, got %v", err)
+	}
+
+	envs, _ := mgr.ListEnvironments(ctx, tenantID)
+	if len(envs) != 0 {
+		t.Fatalf("expected no environments, got %v", envs)
+	}
+}
+
+func TestTenantCRManager_RemoveProjectEnvironments_RefusesAnEmptyProject(t *testing.T) {
+	mgr := newTenantMgr(t)
+	if err := mgr.RemoveProjectEnvironments(context.Background(), "test-rm-project-envs-empty", ""); err == nil {
+		t.Fatal("an empty project name would match the legacy entries of every project; expected an error")
+	}
+}

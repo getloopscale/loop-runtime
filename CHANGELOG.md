@@ -19,6 +19,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - `GET /api/v1/projects/{name}/metrics?signal=uptime_24h` answers a value. It read a series named `up` with the labels of the tenant app, which nothing records, so the Health page showed "Collecting…" for as long as the app ran. Uptime is now the share of the last 24 hours in which the environment had a ready replica. (#258)
+- Deleting a project stops its app. The delete used to answer 200 and leave the workload serving: the project's environments stayed on the tenant, so its Argo CD Application lived on without a GitOps path and could not prune anything. `DELETE /api/v1/projects/{name}` now takes the environments off the tenant and fails, keeping the project so the delete can be retried, when that removal fails (#258).
 - The Logs tab of a build that reuses its image is no longer empty. Such a build runs `clone-repo` alone, and that step wrote none of the lines the tab shows; it now reports that the source was fetched, or that it could not be downloaded. (#258)
 
 ## [0.1.0] - 2026-11-27
