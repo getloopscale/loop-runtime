@@ -770,15 +770,15 @@ func TestProjectDeleterContinuesOnWorkflowCancelFailure(t *testing.T) {
 
 // fakeDeleteEnvironments records which project had its environments taken off the tenant.
 type fakeDeleteEnvironments struct {
-	removed []string // "tenant:project"
+	removed []string // "tenant:project:environment", with an empty environment meaning all of them
 	err     error
 }
 
-func (f *fakeDeleteEnvironments) RemoveProjectEnvironments(_ context.Context, tenantID, project string) error {
+func (f *fakeDeleteEnvironments) RemoveProjectEnvironments(_ context.Context, tenantID, project, environment string) error {
 	if f.err != nil {
 		return f.err
 	}
-	f.removed = append(f.removed, tenantID+":"+project)
+	f.removed = append(f.removed, tenantID+":"+project+":"+environment)
 	return nil
 }
 
@@ -813,8 +813,8 @@ func TestProjectDeleterTakesTheProjectEnvironmentsOffTheTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
-	if len(envs.removed) != 1 || envs.removed[0] != "tenant-1:my-saas" {
-		t.Fatalf("expected the environments of tenant-1:my-saas removed once, got %v", envs.removed)
+	if len(envs.removed) != 1 || envs.removed[0] != "tenant-1:my-saas:" {
+		t.Fatalf("expected every environment of tenant-1:my-saas removed once, got %v", envs.removed)
 	}
 	if !projectStore.deleted {
 		t.Error("project record should be deleted once its environments left the tenant")
@@ -835,5 +835,41 @@ func TestProjectDeleterKeepsTheProjectWhenItsEnvironmentsStayOnTheTenant(t *test
 	}
 	if projectStore.deleted {
 		t.Error("project record must stay so the delete can be retried while the workload is still up")
+	}
+}
+
+// `loopscale project delete <name> --env <env>` removes one environment and keeps the
+// project. Its Application loses the GitOps path the same way, so the entry has to leave
+// the tenant too.
+func TestProjectDeleterTakesTheOneDeletedEnvironmentOffTheTenant(t *testing.T) {
+	envs := &fakeDeleteEnvironments{}
+	projectStore := &fakeDeleteProjectStore{}
+	deleter := newDeleterWithEnvironments(envs, projectStore)
+
+	_, err := deleter.Delete(context.Background(), projects.ProjectDeleteInput{
+		TenantID: "tenant-1", ProjectID: "proj-abc", ProjectName: "my-saas", Environment: "preview",
+	})
+
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if len(envs.removed) != 1 || envs.removed[0] != "tenant-1:my-saas:preview" {
+		t.Fatalf("expected only tenant-1:my-saas:preview removed, got %v", envs.removed)
+	}
+	if projectStore.deleted {
+		t.Error("project record must stay when one environment is deleted")
+	}
+}
+
+func TestProjectDeleterFailsWhenTheOneEnvironmentStaysOnTheTenant(t *testing.T) {
+	envs := &fakeDeleteEnvironments{err: fmt.Errorf("apiserver unavailable")}
+	deleter := newDeleterWithEnvironments(envs, &fakeDeleteProjectStore{})
+
+	_, err := deleter.Delete(context.Background(), projects.ProjectDeleteInput{
+		TenantID: "tenant-1", ProjectID: "proj-abc", ProjectName: "my-saas", Environment: "preview",
+	})
+
+	if err == nil || !strings.Contains(err.Error(), "apiserver unavailable") {
+		t.Fatalf("expected the delete to fail with the cause, got %v", err)
 	}
 }

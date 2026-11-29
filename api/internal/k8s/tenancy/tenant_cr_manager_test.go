@@ -574,7 +574,7 @@ func TestTenantCRManager_RemoveProjectEnvironments_RemovesOnlyThatProject(t *tes
 		}
 	}
 
-	if err := mgr.RemoveProjectEnvironments(ctx, tenantID, "gone"); err != nil {
+	if err := mgr.RemoveProjectEnvironments(ctx, tenantID, "gone", ""); err != nil {
 		t.Fatalf("RemoveProjectEnvironments failed: %v", err)
 	}
 
@@ -601,10 +601,10 @@ func TestTenantCRManager_RemoveProjectEnvironments_AllowsTheLastProject(t *testi
 		t.Fatalf("AddEnvironment failed: %v", err)
 	}
 
-	if err := mgr.RemoveProjectEnvironments(ctx, tenantID, "only"); err != nil {
+	if err := mgr.RemoveProjectEnvironments(ctx, tenantID, "only", ""); err != nil {
 		t.Fatalf("RemoveProjectEnvironments failed: %v", err)
 	}
-	if err := mgr.RemoveProjectEnvironments(ctx, tenantID, "only"); err != nil {
+	if err := mgr.RemoveProjectEnvironments(ctx, tenantID, "only", ""); err != nil {
 		t.Fatalf("a repeated removal must succeed, got %v", err)
 	}
 
@@ -616,7 +616,38 @@ func TestTenantCRManager_RemoveProjectEnvironments_AllowsTheLastProject(t *testi
 
 func TestTenantCRManager_RemoveProjectEnvironments_RefusesAnEmptyProject(t *testing.T) {
 	mgr := newTenantMgr(t)
-	if err := mgr.RemoveProjectEnvironments(context.Background(), "test-rm-project-envs-empty", ""); err == nil {
+	if err := mgr.RemoveProjectEnvironments(context.Background(), "test-rm-project-envs-empty", "", ""); err == nil {
 		t.Fatal("an empty project name would match the legacy entries of every project; expected an error")
+	}
+}
+
+func TestTenantCRManager_RemoveProjectEnvironments_RemovesOneEnvironmentOfTheProject(t *testing.T) {
+	mgr := newTenantMgr(t)
+	tenantID := "test-rm-project-one-env"
+	ctx := context.Background()
+
+	if err := mgr.EnsureTenant(ctx, tenantID, ports.TenantCRSpec{Plan: "starter"}); err != nil {
+		t.Fatalf("EnsureTenant failed: %v", err)
+	}
+	for _, e := range [][2]string{{"web", "production"}, {"web", "preview"}, {"api", "preview"}} {
+		if err := mgr.AddEnvironment(ctx, tenantID, e[0], e[1]); err != nil {
+			t.Fatalf("AddEnvironment(%s, %s) failed: %v", e[0], e[1], err)
+		}
+	}
+
+	if err := mgr.RemoveProjectEnvironments(ctx, tenantID, "web", "preview"); err != nil {
+		t.Fatalf("RemoveProjectEnvironments failed: %v", err)
+	}
+
+	envs, err := mgr.ListEnvironments(ctx, tenantID)
+	if err != nil {
+		t.Fatalf("ListEnvironments failed: %v", err)
+	}
+	got := make([]string, 0, len(envs))
+	for _, e := range envs {
+		got = append(got, e.Project+"/"+e.Name)
+	}
+	if len(got) != 2 || got[0] != "web/production" || got[1] != "api/preview" {
+		t.Fatalf("expected web/production and api/preview to remain, got %v", got)
 	}
 }

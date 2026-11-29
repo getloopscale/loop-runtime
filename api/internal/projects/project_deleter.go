@@ -37,10 +37,11 @@ type ProjectDeleterDeps struct {
 }
 
 // ProjectDeleteEnvironments is the tenant operation project deletion needs: taking
-// every environment of the project off the tenant, which is what makes the operator
-// delete the project's Argo CD Applications and their workloads (ISP).
+// the environments of the project off the tenant, one of them or, with an empty
+// environment, all. That is what makes the operator delete the project's Argo CD
+// Applications and their workloads (ISP).
 type ProjectDeleteEnvironments interface {
-	RemoveProjectEnvironments(ctx context.Context, tenantID, project string) error
+	RemoveProjectEnvironments(ctx context.Context, tenantID, project, environment string) error
 }
 
 // ProjectDeleteProjectStore defines the project store operations needed by ProjectDeleter.
@@ -100,6 +101,7 @@ func NewProjectDeleter(deps ProjectDeleterDeps) *ProjectDeleter {
 //  3. DeleteTarget (environment_targets row)
 //  4. Unlock
 //  5. GitOps Remove (I/O outside lock — BLOCKER-2 pattern)
+//  6. Remove the environment from the tenant
 //
 // Flow for all environments:
 //  1. ListByProject -> get all envs
@@ -124,6 +126,9 @@ func (d *ProjectDeleter) Delete(ctx context.Context, req ProjectDeleteInput) (*P
 		// Single environment delete
 		cancelled, err := d.deleteEnvironment(ctx, req, req.Environment)
 		if err != nil {
+			return nil, err
+		}
+		if err := d.removeFromTenant(ctx, req.TenantID, projectNameForQueries, req.Environment); err != nil {
 			return nil, err
 		}
 		result.CancelledBuilds += cancelled
@@ -205,17 +210,10 @@ func (d *ProjectDeleter) Delete(ctx context.Context, req ProjectDeleteInput) (*P
 			}
 		}
 
-		// The Application of each environment reads {env}/{project} in the GitOps
-		// repository, which the removal above deleted, so its prune sync fails on
-		// "app path does not exist" and the workload stays up. What takes it down
-		// is the operator deleting the Application once its entry leaves the tenant.
 		// The project record stays when this fails, so the delete can be retried
 		// while there is still something to remove.
-		if d.environments != nil {
-			if err := d.environments.RemoveProjectEnvironments(ctx, req.TenantID, projectNameForQueries); err != nil {
-				return nil, fmt.Errorf("project delete: remove the environments of %s from the tenant (the workload is still running, retry the delete): %w",
-					projectNameForQueries, err)
-			}
+		if err := d.removeFromTenant(ctx, req.TenantID, projectNameForQueries, ""); err != nil {
+			return nil, err
 		}
 
 		// All environments removed — delete the project record
@@ -226,6 +224,24 @@ func (d *ProjectDeleter) Delete(ctx context.Context, req ProjectDeleteInput) (*P
 	}
 
 	return result, nil
+}
+
+// removeFromTenant takes the project's environments off the tenant: the named one, or
+// all of them when environment is empty.
+//
+// The Application of an environment reads {env}/{project} in the GitOps repository,
+// which deleteEnvironment removes, so its prune sync fails on "app path does not exist"
+// and the workload stays up. What takes the workload down is the operator deleting the
+// Application once its entry leaves the tenant.
+func (d *ProjectDeleter) removeFromTenant(ctx context.Context, tenantID, project, environment string) error {
+	if d.environments == nil {
+		return nil
+	}
+	if err := d.environments.RemoveProjectEnvironments(ctx, tenantID, project, environment); err != nil {
+		return fmt.Errorf("project delete: remove the environments of %s from the tenant (the workload is still running, retry the delete): %w",
+			project, err)
+	}
+	return nil
 }
 
 // deleteEnvironment deletes a single environment for a project.
