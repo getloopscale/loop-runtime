@@ -89,6 +89,11 @@ const (
 	// cross-cluster resources (NetworkPolicy, ResourceQuota, RBAC).
 	AnnotationParentGeneration = "runtime.getloopscale.com/parent-generation"
 
+	// AnnotationTenantEntryPruned marks an Environment whose deletion already
+	// took its (project, environment) tuple off the Tenant, so later passes of
+	// the same deletion leave alone an entry a new deploy added since.
+	AnnotationTenantEntryPruned = "runtime.getloopscale.com/tenant-entry-pruned"
+
 	// AnnotationDeletionRetryCount tracks the number of failed cleanup attempts
 	// during tenant deletion. Used for exponential backoff calculation. MEET-052.
 	AnnotationDeletionRetryCount = "runtime.getloopscale.com/deletion-retry-count"
