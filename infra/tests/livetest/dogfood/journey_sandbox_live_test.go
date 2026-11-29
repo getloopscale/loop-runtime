@@ -236,4 +236,103 @@ sys.exit(3 if data else 0)`
 			Expect(fetch(id, "https://example.org/")).ToNot(Equal(0), "example.org is still outside allow_out")
 		})
 	})
+
+	// What the Secrets screen of the console promises: a secret reaches a sandbox created with
+	// its name as an environment variable, a replaced value is read by the next command of a
+	// sandbox that is already running, and deleting the secret stops that sandbox's commands.
+	Context("a sandbox created with a secret", Ordered, func() {
+		const name = "JOURNEY_SANDBOX_SECRET"
+		var id string
+
+		put := func(value string) {
+			GinkgoHelper()
+			status, out := call(http.MethodPut, "/v1/secrets/"+name, map[string]any{"value": value})
+			Expect(status).To(BeElementOf(http.StatusOK, http.StatusCreated), "put secret: %v", out)
+		}
+
+		BeforeAll(func() {
+			put("first-value")
+			DeferCleanup(func() { call(http.MethodDelete, "/v1/secrets/"+name, nil) })
+
+			status, sb := call(http.MethodPost, "/v1/sandboxes", map[string]any{
+				"image": "python:3.12-slim", "ttl_seconds": 900, "secrets": []string{name},
+				"metadata": map[string]string{"journey": "sandbox-secret"},
+			})
+			Expect(status).To(Equal(http.StatusCreated), "create sandbox with a secret: %v", sb)
+			id, _ = sb["id"].(string)
+			Expect(id).ToNot(BeEmpty())
+			DeferCleanup(func() { call(http.MethodDelete, "/v1/sandboxes/"+id, nil) })
+		})
+
+		It("lists the secret without its value", func() {
+			status, out := call(http.MethodGet, "/v1/secrets", nil)
+			Expect(status).To(Equal(http.StatusOK))
+			raw, err := json.Marshal(out)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(string(raw)).To(ContainSubstring(name))
+			Expect(string(raw)).ToNot(ContainSubstring("first-value"))
+		})
+
+		It("reads the secret as an environment variable", func() {
+			code, out := run(id, "printenv", name)
+			Expect(code).To(Equal(0), "printenv: %s", out)
+			Expect(strings.TrimSpace(out)).To(Equal("first-value"))
+		})
+
+		It("reads a replaced value on its next command", func() {
+			put("second-value")
+			code, out := run(id, "printenv", name)
+			Expect(code).To(Equal(0), "printenv: %s", out)
+			Expect(strings.TrimSpace(out)).To(Equal("second-value"))
+		})
+
+		It("refuses a sandbox that names a secret that does not exist", func() {
+			status, out := call(http.MethodPost, "/v1/sandboxes", map[string]any{
+				"image": "python:3.12-slim", "ttl_seconds": 60, "secrets": []string{"JOURNEY_SECRET_THAT_IS_NOT_THERE"},
+			})
+			Expect(status).To(Equal(http.StatusBadRequest), "create with a missing secret: %v", out)
+		})
+
+		It("stops running commands once the secret is deleted", func() {
+			status, out := call(http.MethodDelete, "/v1/secrets/"+name, nil)
+			Expect(status).To(BeElementOf(http.StatusOK, http.StatusNoContent), "delete secret: %v", out)
+
+			status, out = call(http.MethodPost, "/v1/sandboxes/"+id+"/executions", map[string]any{"cmd": []string{"true"}, "timeout_ms": 30000})
+			Expect(status).To(Equal(http.StatusConflict), "exec after the secret was deleted: %v", out)
+		})
+	})
+
+	// Pause and Resume on the sandbox page: the files written before the pause are there after.
+	Context("a sandbox that is paused and resumed", Ordered, func() {
+		var id string
+
+		state := func() string {
+			GinkgoHelper()
+			status, sb := call(http.MethodGet, "/v1/sandboxes/"+id, nil)
+			Expect(status).To(Equal(http.StatusOK), "get sandbox: %v", sb)
+			return fmt.Sprint(sb["state"])
+		}
+
+		BeforeAll(func() {
+			id = create(nil)
+			code, out := run(id, "sh", "-c", "echo kept > /workspace/kept.txt")
+			Expect(code).To(Equal(0), "write the file: %s", out)
+		})
+
+		It("is paused", func() {
+			status, out := call(http.MethodPost, "/v1/sandboxes/"+id+"/pause", nil)
+			Expect(status).To(BeElementOf(http.StatusOK, http.StatusNoContent), "pause: %v", out)
+			Expect(state()).To(Equal("paused"))
+		})
+
+		It("runs again with its files after a resume", func() {
+			status, out := call(http.MethodPost, "/v1/sandboxes/"+id+"/resume", nil)
+			Expect(status).To(BeElementOf(http.StatusOK, http.StatusNoContent), "resume: %v", out)
+			Expect(state()).To(Equal("running"))
+
+			code, text := run(id, "cat", "/workspace/kept.txt")
+			Expect(code).To(Equal(0), "read the file: %s", text)
+			Expect(strings.TrimSpace(text)).To(Equal("kept"))
+		})
+	})
 })

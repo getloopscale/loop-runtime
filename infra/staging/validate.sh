@@ -82,7 +82,10 @@ export LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$STATE_DIR/validate/session"
 #     through loop-console's /v1/sandboxes, runs a plain `pip install pandas` in it and
 #     uses the library, checks that it reaches no address inside the platform, then
 #     creates one restricted to pypi.org, sees example.com refused and listed among
-#     the refused connections, and changes the rules while it runs.
+#     the refused connections, and changes the rules while it runs. It also writes a
+#     secret, reads it inside a sandbox created with its name, replaces the value and
+#     reads the new one on the next command, sees commands refused once the secret is
+#     deleted, and pauses and resumes a sandbox that keeps its files.
 # Left out, because staging does not run what they need:
 #   j06 j08 j09 j17 j19 j20 j21 j23 j25: read the canonical `sample` project, which the
 #     dev seed connects to a fixture GitHub repository; staging has no GitHub App, no
