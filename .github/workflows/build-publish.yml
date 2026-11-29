@@ -139,6 +139,9 @@ jobs:
           EXPLICIT: ${{ inputs.registry }}
           FORGE_HOST: ${{ vars.FORGE_HOST }}
           OWNER: ${{ github.repository_owner }}
+          SIGN: ${{ inputs.sign }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
         run: |
           set -euo pipefail
           owner=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
@@ -156,11 +159,38 @@ jobs:
             keyless=true
             gomod_git_host=github.com
           fi
+          # SBOM and provenance are decided here, as text, and not by a boolean expression in
+          # the build step: the forge runner hands `inputs.sign` over as a string, and
+          # `inputs.sign && 'mode=max' || 'false'` then evaluates to something buildx rejects.
+          if [ "${SIGN:-false}" = "true" ] && [ "$keyless" = "true" ]; then
+            sbom=true
+            provenance=mode=max
+          else
+            sbom=false
+            provenance=false
+          fi
+          # A manual run from a branch other than develop gets the branch and the short SHA
+          # as tags. Inside a reusable workflow GitHub reports the caller's event
+          # (`workflow_dispatch`); the forge runner reports `workflow_call`. Callers only
+          # reach this workflow from develop, a release tag or a manual run, so both names
+          # identify the manual run once develop and tags are ruled out by the ref.
+          adhoc=false
+          case "${EVENT_NAME:-}" in
+            workflow_dispatch|workflow_call)
+              case "${REF:-}" in
+                refs/heads/develop) ;;
+                refs/heads/*) adhoc=true ;;
+              esac
+              ;;
+          esac
           {
             echo "registry=$registry"
             echo "host=${registry%%/*}"
             echo "keyless=$keyless"
             echo "gomod_git_host=$gomod_git_host"
+            echo "sbom=$sbom"
+            echo "provenance=$provenance"
+            echo "adhoc=$adhoc"
           } >> "$GITHUB_OUTPUT"
 
       - name: Compute tags (community-standard channels)
@@ -193,8 +223,8 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
-            type=ref,event=branch,enable=${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/develop' }}
-            type=sha,format=short,enable=${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/develop' }}
+            type=ref,event=branch,enable=${{ steps.resolve-registry.outputs.adhoc == 'true' }}
+            type=sha,format=short,enable=${{ steps.resolve-registry.outputs.adhoc == 'true' }}
 
       # ECR tags are a SEPARATE set, because the repositories are IMMUTABLE: a push that
       # reuses a tag is refused. `:develop`, `:latest` and `X.Y` move by design, so they would
@@ -312,8 +342,8 @@ jobs:
             ${{ steps.meta.outputs.tags }}
             ${{ steps.meta-ecr.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          sbom: ${{ inputs.sign && steps.resolve-registry.outputs.keyless == 'true' }}
-          provenance: ${{ inputs.sign && steps.resolve-registry.outputs.keyless == 'true' && 'mode=max' || 'false' }}
+          sbom: ${{ steps.resolve-registry.outputs.sbom }}
+          provenance: ${{ steps.resolve-registry.outputs.provenance }}
           cache-from: type=gha,scope=${{ inputs.image }}
           # ignore-error: the GitHub Actions cache service (type=gha) intermittently 500s /
           # returns BlobNotFound on export (esp. large mode=max exports on self-hosted

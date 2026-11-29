@@ -102,6 +102,61 @@ func TestResolveRegistryReadsTheForgeHostVariable(t *testing.T) {
 	}
 }
 
+// SBOM and provenance follow `sign` on GitHub and are off on the forge, as plain text
+// buildx accepts. A manual run from a branch other than develop is tagged with the branch
+// and the short SHA under either name the two runners give that event.
+func TestResolveRegistryDecidesAttestationsAndAdhocTags(t *testing.T) {
+	base := map[string]string{"EXPLICIT": "", "OWNER": "getloopscale"}
+	cases := []struct {
+		name                    string
+		forge, sign, event, ref string
+		sbom, provenance, adhoc string
+	}{
+		{"signed release on GitHub", "", "true", "push", "refs/tags/v1.2.3", "true", "mode=max", "false"},
+		{"develop on GitHub", "", "false", "push", "refs/heads/develop", "false", "false", "false"},
+		{"manual run on GitHub", "", "false", "workflow_dispatch", "refs/heads/workspace", "false", "false", "true"},
+		{"manual run on the forge", "git.example.com", "false", "workflow_call", "refs/heads/workspace", "false", "false", "true"},
+		{"develop on the forge", "git.example.com", "false", "workflow_call", "refs/heads/develop", "false", "false", "false"},
+		{"release tag on the forge asks for signing and gets none", "git.example.com", "true", "workflow_call", "refs/tags/v1.2.3", "false", "false", "false"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{"FORGE_HOST": tc.forge, "SIGN": tc.sign, "EVENT_NAME": tc.event, "REF": tc.ref}
+			for k, v := range base {
+				env[k] = v
+			}
+			got := resolveRegistry(t, env)
+			for k, want := range map[string]string{"sbom": tc.sbom, "provenance": tc.provenance, "adhoc": tc.adhoc} {
+				if got[k] != want {
+					t.Errorf("output %s = %q, want %q", k, got[k], want)
+				}
+			}
+		})
+	}
+}
+
+// The push step takes those two decisions from the script, and the tag rules for a manual
+// run take `adhoc`; none of them evaluates `inputs.sign` or `github.event_name` itself.
+func TestPushStepUsesTheDecisionsOfTheScript(t *testing.T) {
+	push := stepByID(t, buildPublishSteps(t), "build")
+	for input, want := range map[string]string{
+		"sbom":       "${{ steps.resolve-registry.outputs.sbom }}",
+		"provenance": "${{ steps.resolve-registry.outputs.provenance }}",
+	} {
+		if push.With[input] != want {
+			t.Errorf("%s: build.with.%s = %q, want %q", buildPublishWorkflow, input, push.With[input], want)
+		}
+	}
+	meta := stepByID(t, buildPublishSteps(t), "meta")
+	const adhoc = "enable=${{ steps.resolve-registry.outputs.adhoc == 'true' }}"
+	if got := strings.Count(meta.With["tags"], adhoc); got != 2 {
+		t.Errorf("%s: %d tag rules are enabled by `adhoc`, want 2 (branch and short SHA)", buildPublishWorkflow, got)
+	}
+	if strings.Contains(meta.With["tags"], "github.event_name") {
+		t.Errorf("%s: a tag rule still reads github.event_name, which differs between GitHub and the forge inside a reusable workflow", buildPublishWorkflow)
+	}
+}
+
 func TestResolveRegistryOutputs(t *testing.T) {
 	cases := []struct {
 		name string
