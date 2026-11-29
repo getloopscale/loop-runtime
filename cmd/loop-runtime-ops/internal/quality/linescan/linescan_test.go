@@ -127,3 +127,30 @@ func TestWalk_SymlinkToADirectoryIsNotAFile(t *testing.T) {
 		t.Fatalf("files = %d, want 1", w.Files)
 	}
 }
+
+// `helm dependency build` creates and removes a tmpcharts-N directory inside the
+// chart it builds. A scan of the same tree that listed the directory and then
+// found it gone used to fail the gate, though a directory that no longer exists
+// holds nothing to scan.
+func TestWalk_DirectoryRemovedDuringTheWalkIsSkipped(t *testing.T) {
+	root := t.TempDir()
+	short := filepath.Join(root, "charts", "zz-tmpcharts")
+	if err := os.MkdirAll(short, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "charts", "a.yaml"), []byte("a: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var seen []string
+	_, err := Walk(root, []string{"charts"}, func(string) bool { return true }, func(rel string, _ []byte) error {
+		seen = append(seen, rel)
+		return os.Remove(short) // gone after it was listed, before it is opened
+	})
+	if err != nil {
+		t.Fatalf("Walk returned %v for a directory removed during the walk", err)
+	}
+	if len(seen) != 1 || seen[0] != "charts/a.yaml" {
+		t.Errorf("visited %v, want [charts/a.yaml]", seen)
+	}
+}
