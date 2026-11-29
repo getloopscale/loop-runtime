@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 The LoopRuntime Authors
+//
+// One repository variable, FORGE_HOST, moves image delivery off GitHub.
+//
+// GitHub stays the official home of the workflows. When Actions is unavailable there, the
+// same files run on the company forge (a Gitea instance with its own runner and container
+// registry). FORGE_HOST is the switch: unset, build-publish.yml behaves exactly as before
+// (GHCR, keyless cosign, GitHub attestations); set to the forge host, it pushes to that
+// host's registry, reads the private Go modules from it and leaves out the steps that need
+// GitHub's OIDC issuer.
+//
+// Like ecr_publish_ci_test.go, there is deliberately no skip here.
+
+package unit
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+type forgeStep struct {
+	ID   string            `yaml:"id"`
+	Name string            `yaml:"name"`
+	If   string            `yaml:"if"`
+	Uses string            `yaml:"uses"`
+	Run  string            `yaml:"run"`
+	Env  map[string]string `yaml:"env"`
+	With map[string]string `yaml:"with"`
+}
+
+func buildPublishSteps(t *testing.T) []forgeStep {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(), buildPublishWorkflow))
+	if err != nil {
+		t.Fatalf("%s: cannot read the workflow this test guards: %v", buildPublishWorkflow, err)
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []forgeStep `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(data, &wf); err != nil {
+		t.Fatalf("%s is not valid YAML: %v", buildPublishWorkflow, err)
+	}
+	job, ok := wf.Jobs["build-publish"]
+	if !ok {
+		t.Fatalf("%s: no `build-publish` job", buildPublishWorkflow)
+	}
+	return job.Steps
+}
+
+func stepByID(t *testing.T, steps []forgeStep, id string) forgeStep {
+	t.Helper()
+	for _, s := range steps {
+		if s.ID == id {
+			return s
+		}
+	}
+	t.Fatalf("%s: no step with id %q", buildPublishWorkflow, id)
+	return forgeStep{}
+}
+
+// resolveRegistry runs the script of the `resolve-registry` step the way the runner does
+// and returns the outputs it wrote.
+func resolveRegistry(t *testing.T, env map[string]string) map[string]string {
+	t.Helper()
+	step := stepByID(t, buildPublishSteps(t), "resolve-registry")
+	out := filepath.Join(t.TempDir(), "github_output")
+	cmd := exec.Command("bash", "-c", step.Run)
+	cmd.Env = append(os.Environ(), "GITHUB_OUTPUT="+out)
+	for k, v := range env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	if combined, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("resolve-registry script failed: %v\n%s", err, combined)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("resolve-registry wrote no outputs: %v", err)
+	}
+	got := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			got[k] = v
+		}
+	}
+	return got
+}
+
+// The step reads the switch from the repository variable, so a caller does not have to
+// pass anything for the forge to take effect.
+func TestResolveRegistryReadsTheForgeHostVariable(t *testing.T) {
+	step := stepByID(t, buildPublishSteps(t), "resolve-registry")
+	if got, want := step.Env["FORGE_HOST"], "${{ vars.FORGE_HOST }}"; got != want {
+		t.Errorf("%s: resolve-registry env FORGE_HOST = %q, want %q", buildPublishWorkflow, got, want)
+	}
+}
+
+func TestResolveRegistryOutputs(t *testing.T) {
+	cases := []struct {
+		name string
+		env  map[string]string
+		want map[string]string
+	}{
+		{
+			name: "without the variable the image goes to GHCR with keyless signing available",
+			env:  map[string]string{"EXPLICIT": "", "FORGE_HOST": "", "OWNER": "GetLoopScale"},
+			want: map[string]string{
+				"registry": "ghcr.io/getloopscale", "host": "ghcr.io",
+				"keyless": "true", "gomod_git_host": "github.com",
+			},
+		},
+		{
+			name: "with the variable the image goes to the forge and keyless signing is off",
+			env:  map[string]string{"EXPLICIT": "", "FORGE_HOST": "git.example.com", "OWNER": "GetLoopScale"},
+			want: map[string]string{
+				"registry": "git.example.com/getloopscale", "host": "git.example.com",
+				"keyless": "false", "gomod_git_host": "git.example.com",
+			},
+		},
+		{
+			name: "an explicit registry input still wins over both",
+			env:  map[string]string{"EXPLICIT": "registry.example.org/team", "FORGE_HOST": "", "OWNER": "getloopscale"},
+			want: map[string]string{
+				"registry": "registry.example.org/team", "host": "registry.example.org",
+				"keyless": "true", "gomod_git_host": "github.com",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveRegistry(t, tc.env)
+			for k, want := range tc.want {
+				if got[k] != want {
+					t.Errorf("output %s = %q, want %q", k, got[k], want)
+				}
+			}
+		})
+	}
+}
+
+// The login goes to whichever registry was resolved. A literal `ghcr.io` here is what kept
+// the workflow from publishing anywhere else.
+func TestRegistryLoginFollowsTheResolvedRegistry(t *testing.T) {
+	const want = "${{ steps.resolve-registry.outputs.host }}"
+	for _, s := range buildPublishSteps(t) {
+		if s.With["registry"] == want && strings.HasPrefix(s.Uses, "docker/login-action@") {
+			return
+		}
+	}
+	t.Errorf("%s: no docker/login-action step logs in to %s", buildPublishWorkflow, want)
+}
+
+// Keyless cosign and GitHub attestations ask GitHub's OIDC issuer for a token. On the
+// forge there is no such issuer, so each of those steps must be conditioned on `keyless`.
+func TestKeylessStepsAreSkippedOnTheForge(t *testing.T) {
+	const guard = "steps.resolve-registry.outputs.keyless == 'true'"
+	checked := 0
+	for _, s := range buildPublishSteps(t) {
+		keyless := strings.HasPrefix(s.Uses, "actions/attest-build-provenance@") ||
+			strings.HasPrefix(s.Uses, "sigstore/cosign-installer@") ||
+			strings.Contains(s.Run, "cosign sign") || strings.Contains(s.Run, "cosign verify")
+		if !keyless {
+			continue
+		}
+		checked++
+		if !strings.Contains(s.If, guard) {
+			t.Errorf("%s: step %q runs without the keyless guard (if: %q)", buildPublishWorkflow, s.Name, s.If)
+		}
+	}
+	if checked < 4 {
+		t.Fatalf("%s: found %d keyless steps, expected at least 4; the detection in this test no longer matches the workflow", buildPublishWorkflow, checked)
+	}
+}
+
+// Both builds hand the Dockerfile the host that serves the private Go modules.
+func TestBuildsPassTheGoModuleHost(t *testing.T) {
+	const want = "GOMOD_GIT_HOST=${{ steps.resolve-registry.outputs.gomod_git_host }}"
+	builds := 0
+	for _, s := range buildPublishSteps(t) {
+		if !strings.HasPrefix(s.Uses, "docker/build-push-action@") {
+			continue
+		}
+		builds++
+		if !strings.Contains(s.With["build-args"], want) {
+			t.Errorf("%s: step %q does not pass %s", buildPublishWorkflow, s.Name, want)
+		}
+	}
+	if builds != 2 {
+		t.Fatalf("%s: found %d docker/build-push-action steps, expected 2 (scan and push)", buildPublishWorkflow, builds)
+	}
+}
+
+// Every Dockerfile that downloads the private modules with a token takes the host as a
+// build argument, defaulting to github.com.
+func TestPrivateModuleDockerfilesTakeTheGitHost(t *testing.T) {
+	for _, rel := range []string{
+		"api/Dockerfile",
+		"operators/Dockerfile.app-operator",
+		"operators/Dockerfile.tenant-operator",
+		"operators/Dockerfile.preview-operator",
+		"operators/Dockerfile.platform-operator",
+	} {
+		data, err := os.ReadFile(filepath.Join(repoRoot(), rel))
+		if err != nil {
+			t.Errorf("%s: %v", rel, err)
+			continue
+		}
+		text := string(data)
+		if !strings.Contains(text, "ARG GOMOD_GIT_HOST=github.com") {
+			t.Errorf("%s: does not declare `ARG GOMOD_GIT_HOST=github.com`", rel)
+		}
+		if !strings.Contains(text, "@${GOMOD_GIT_HOST}/getloopscale/") {
+			t.Errorf("%s: the token rewrite does not use ${GOMOD_GIT_HOST}", rel)
+		}
+		if strings.Contains(text, "@github.com/getloopscale/") {
+			t.Errorf("%s: the token rewrite still names github.com in text", rel)
+		}
+	}
+}
+
+// The caller in this repository hands over the forge credentials; a reusable workflow
+// does not inherit secrets.
+func TestReleaseArtifactsPassesTheForgeCredentials(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(), releaseArtifactsWorkflow))
+	if err != nil {
+		t.Fatalf("%s: %v", releaseArtifactsWorkflow, err)
+	}
+	for _, want := range []string{
+		"FORGE_USERNAME: ${{ secrets.FORGE_USERNAME }}",
+		"FORGE_TOKEN: ${{ secrets.FORGE_TOKEN }}",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("%s: the images job does not pass %q", releaseArtifactsWorkflow, want)
+		}
+	}
+}

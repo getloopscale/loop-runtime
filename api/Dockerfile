@@ -29,6 +29,9 @@ COPY api/go.mod api/go.sum ./api/
 # missing terminator. Reproduced locally: `printf %s "$(cat key)"` produces exactly
 # that error. `awk 1` re-emits every line with a terminator, normalizing to a single
 # trailing newline whatever shape the key arrived in.
+# Host that serves the private getloopscale modules to the token path below. build-publish.yml
+# passes the company forge here when the repository variable FORGE_HOST is set.
+ARG GOMOD_GIT_HOST=github.com
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     --mount=type=secret,id=gomod_token \
     --mount=type=secret,id=gomod_ssh_key \
@@ -39,7 +42,7 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
       printf "Host github.com\n  IdentityFile /root/.ssh/gomod_key\n  IdentitiesOnly yes\n  IdentityAgent none\n" > /root/.ssh/config; \
       git config --global url."git@github.com:getloopscale/".insteadOf "https://github.com/getloopscale/"; \
     elif [ -s /run/secrets/gomod_token ]; then \
-      git config --global url."https://x-access-token:$(cat /run/secrets/gomod_token)@github.com/getloopscale/".insteadOf "https://github.com/getloopscale/"; \
+      git config --global url."https://x-access-token:$(cat /run/secrets/gomod_token)@${GOMOD_GIT_HOST}/getloopscale/".insteadOf "https://github.com/getloopscale/"; \
     fi' \
     && cd api && { go mod download || { \
       echo "" >&2; \
