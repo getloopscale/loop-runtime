@@ -18,6 +18,7 @@ to [Semantic Versioning](https://semver.org/).
 - `GET /api/v1/environments` answers `replicas_ready` and `replicas_ready_at` for each environment the readiness poller has observed: the ready replicas and when they were read. The dashboard's Environments table had a cell for them and nothing to show. (getloopscale/loop-console#637)
 
 ### Fixed
+- `GET /api/v1/projects/{name}/metrics?signal=uptime_24h` answers a value. It read a series named `up` with the labels of the tenant app, which nothing records, so the Health page showed "Collecting…" for as long as the app ran. Uptime is now the share of the last 24 hours in which the environment had a ready replica. (#258)
 - The Logs tab of a build that reuses its image is no longer empty. Such a build runs `clone-repo` alone, and that step wrote none of the lines the tab shows; it now reports that the source was fetched, or that it could not be downloaded. (#258)
 
 ## [0.1.0] - 2026-11-27
