@@ -533,7 +533,19 @@ tasks:
         -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"kubectl.kubernetes.io/restartedAt\":\"$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)\"}}}}}"
       - kubectl --context core -n loop-runtime-system rollout status deployment/loop-runtime-api --timeout=10m
       - kubectl --context core -n loop-runtime-system get externalsecret loop-runtime-db-credentials
-      - kubectl --context core -n loop-runtime-system exec deploy/loop-runtime-api -- wget -qO- http://127.0.0.1:3001/api/v1/health/ready
+      # Asked for up to two minutes. The pod was restarted a moment ago, and its readiness
+      # answer also covers ArgoCD and Gitea, whose credentials were seeded seconds before:
+      # the first answers can be 503 while those connections come up.
+      - |
+        for attempt in $(seq 1 24); do
+          if kubectl --context core -n loop-runtime-system exec deploy/loop-runtime-api -- wget -qO- http://127.0.0.1:3001/api/v1/health/ready; then
+            echo
+            exit 0
+          fi
+          sleep 5
+        done
+        echo "loop-runtime-api did not answer ready on /api/v1/health/ready within two minutes" >&2
+        exit 1
 
   deploy:
     desc: Install the timer that deploys every new head of develop (infra/staging/deploy.sh)
