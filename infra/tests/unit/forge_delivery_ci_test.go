@@ -296,3 +296,28 @@ func TestReleaseArtifactsPassesTheForgeCredentials(t *testing.T) {
 		}
 	}
 }
+
+// The Helm charts follow the images: GHCR by default, the forge registry when FORGE_HOST is
+// set. A red `charts` job fails the whole `artifacts` run, and staging does not deploy a
+// commit whose `artifacts` run failed.
+func TestChartsFollowTheForgeHost(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(), releaseArtifactsWorkflow))
+	if err != nil {
+		t.Fatalf("%s: %v", releaseArtifactsWorkflow, err)
+	}
+	text := string(data)
+	for _, want := range []string{
+		"REGISTRY_HOST: ${{ vars.FORGE_HOST || 'ghcr.io' }}",
+		`helm registry login "${REGISTRY_HOST}"`,
+		`"oci://${REGISTRY_HOST}/${NS}/charts"`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("%s: the charts job lacks %q", releaseArtifactsWorkflow, want)
+		}
+	}
+	for _, banned := range []string{"helm registry login ghcr.io", `"oci://ghcr.io/`} {
+		if strings.Contains(text, banned) {
+			t.Errorf("%s: the charts job still names GHCR in text: %q", releaseArtifactsWorkflow, banned)
+		}
+	}
+}

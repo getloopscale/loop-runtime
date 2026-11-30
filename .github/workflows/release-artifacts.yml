@@ -175,14 +175,17 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
         with:
           persist-credentials: false   # zizmor artipacked: no later step pushes
-      - name: Login GHCR (helm)
+      # GHCR with the run's own token, or the company forge with its credentials when the
+      # repository variable FORGE_HOST is set (the same switch build-publish.yml reads).
+      - name: Login to the chart registry (helm)
         # Same class as #250: no `${{ }}` inside `run:`. Here the secret also stops travelling
         # through the COMMAND LINE — `printenv` does not show up in `ps`, unlike an `echo` with
         # the value already substituted into the script text.
         env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GHCR_USER: ${{ github.actor }}
-        run: printenv GHCR_TOKEN | helm registry login ghcr.io -u "${GHCR_USER}" --password-stdin
+          REGISTRY_HOST: ${{ vars.FORGE_HOST || 'ghcr.io' }}
+          REGISTRY_TOKEN: ${{ vars.FORGE_HOST != '' && secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}
+          REGISTRY_USER: ${{ vars.FORGE_HOST != '' && secrets.FORGE_USERNAME || github.actor }}
+        run: printenv REGISTRY_TOKEN | helm registry login "${REGISTRY_HOST}" -u "${REGISTRY_USER}" --password-stdin
       - name: Package + push the charts (OCI)
         # The namespace comes from the REPOSITORY OWNER, not from fixed text.
         #
@@ -195,6 +198,7 @@ jobs:
         # fixing it makes the next change of owner inert here.
         env:
           OWNER: ${{ github.repository_owner }}
+          REGISTRY_HOST: ${{ vars.FORGE_HOST || 'ghcr.io' }}
         run: |
           set -euo pipefail
           # lowercase: account names preserve case, OCI references do not.
@@ -211,7 +215,7 @@ jobs:
           # to perform "Tag" on destination: ...: not found`) is retried before the run fails.
           for tgz in /tmp/charts/*.tgz; do
             for attempt in 1 2 3; do
-              helm push "$tgz" "oci://ghcr.io/${NS}/charts" && break
+              helm push "$tgz" "oci://${REGISTRY_HOST}/${NS}/charts" && break
               if [ "$attempt" = 3 ]; then
                 echo "::error::pushing $(basename "$tgz") failed 3 times"
                 exit 1
