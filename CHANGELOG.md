@@ -23,6 +23,7 @@ to [Semantic Versioning](https://semver.org/).
 - `GET /api/v1/environments` answers `replicas_ready` and `replicas_ready_at` for each environment the readiness poller has observed: the ready replicas and when they were read. The dashboard's Environments table had a cell for them and nothing to show. (getloopscale/loop-console#637)
 
 ### Changed
+- Staging runs looptrace `develop-d00ba18`, which partitions `spans` by ingestion time (getloopscale/loop-trace#17). Its migration changes the primary key of `spans`: a pod of the earlier build cannot ingest against the migrated database, and going back to that build is not possible afterwards.
 - Staging runs looprag `develop-38403a3`, which ranks a collection or workspace of up to 10,000 chunks exactly (getloopscale/loop-rag#267).
 
 ### Fixed
