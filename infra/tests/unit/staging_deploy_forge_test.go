@@ -5,14 +5,13 @@
 //
 // GitHub stays the official home of the repository. When it cannot serve the deploy (no
 // anonymous read, no Actions), the staging host points the same script at the forge with
-// the DEPLOY_* variables. Three things differ there, and each has a test below: the run
-// list carries no `name`, the registry issues no anonymous token, and the images live
-// under another registry prefix.
+// the DEPLOY_* variables. Two things differ there, and each has a test below: the run list
+// carries no `name`, and the registry issues no anonymous token. The nodes reach the
+// images of the forge through infra/staging/registry-mirror.sh, under the same names.
 
 package unit
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,30 +28,6 @@ func (h *deployHarness) forgeArtifactsRun(status, conclusion string) {
 		{"id": 3, "run_attempt": 1, "name": nil, "path": "ci.yml@refs/heads/develop", "status": "completed", "conclusion": "failure", "created_at": time.Now().UTC().Format(time.RFC3339)},
 		{"id": 7, "run_attempt": 1, "name": nil, "path": "release-artifacts.yml@refs/heads/develop", "status": status, "conclusion": conclusion, "created_at": time.Now().UTC().Format(time.RFC3339)},
 	}
-}
-
-// deployedRegistries is the platformImages.registry of every platform call, oldest first;
-// an empty string where the state values carried none.
-func (h *deployHarness) deployedRegistries() []string {
-	h.t.Helper()
-	data, err := os.ReadFile(h.calls)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	var registries []string
-	decoder := json.NewDecoder(strings.NewReader(string(data)))
-	for decoder.More() {
-		var values struct {
-			PlatformImages struct {
-				Registry string `json:"registry"`
-			} `json:"platformImages"`
-		}
-		if err := decoder.Decode(&values); err != nil {
-			h.t.Fatalf("the platform got state values that are not JSON: %v\n%s", err, data)
-		}
-		registries = append(registries, values.PlatformImages.Registry)
-	}
-	return registries
 }
 
 func TestStagingDeployFindsTheArtifactsRunByItsWorkflowFile(t *testing.T) {
@@ -123,39 +98,5 @@ func TestStagingDeployLogsInToARegistryThatIssuesNoAnonymousToken(t *testing.T) 
 	}
 	if strings.Contains(out, "registry-secret") {
 		t.Errorf("the registry password reached the output:\n%s", out)
-	}
-}
-
-func TestStagingDeployPointsThePlatformAtTheRegistryPrefixItWasGiven(t *testing.T) {
-	h := newDeployHarness(t)
-	h.commit(stagingPins + "# change\n")
-	h.artifactsRun("completed", "success")
-	h.extraEnv = []string{"DEPLOY_IMAGE_REGISTRY_PREFIX=git.example.com/getloopscale/"}
-
-	out, err := h.deploy()
-
-	if err != nil {
-		t.Fatalf("deploy failed: %v\n%s", err, out)
-	}
-	registries := h.deployedRegistries()
-	if len(registries) != 1 || registries[0] != "git.example.com/getloopscale/" {
-		t.Errorf("platformImages.registry of the platform calls = %q, want one call with the given prefix", registries)
-	}
-}
-
-// Without the variable the state values name no registry, and the one in git stands.
-func TestStagingDeployLeavesTheRegistryOfGitAloneByDefault(t *testing.T) {
-	h := newDeployHarness(t)
-	h.commit(stagingPins + "# change\n")
-	h.artifactsRun("completed", "success")
-
-	out, err := h.deploy()
-
-	if err != nil {
-		t.Fatalf("deploy failed: %v\n%s", err, out)
-	}
-	registries := h.deployedRegistries()
-	if len(registries) != 1 || registries[0] != "" {
-		t.Errorf("platformImages.registry of the platform calls = %q, want one call with none", registries)
 	}
 }

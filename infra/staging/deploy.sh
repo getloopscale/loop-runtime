@@ -40,9 +40,6 @@ IMAGE_NAMESPACE="${DEPLOY_IMAGE_NAMESPACE:-getloopscale}"
 REGISTRY_TOKEN_URL="${DEPLOY_REGISTRY_TOKEN_URL:-$REGISTRY/token}"
 REGISTRY_SERVICE="${DEPLOY_REGISTRY_SERVICE:-ghcr.io}"
 REGISTRY_AUTH_FILE="${DEPLOY_REGISTRY_AUTH_FILE:-}"
-# The platformImages.registry the platform pulls from, when it is not the one in git
-# (for example "git.example.com/getloopscale/"). Empty: the one in git.
-IMAGE_REGISTRY_PREFIX="${DEPLOY_IMAGE_REGISTRY_PREFIX:-}"
 STATE_DIR="${DEPLOY_STATE_DIR:-/var/lib/loop-runtime-staging/deploy}"
 TOKEN_FILE="${DEPLOY_STATUS_TOKEN_FILE:-/etc/loop-runtime-staging/github-status-token}"
 PLATFORM_CMD="${DEPLOY_PLATFORM_CMD:-task staging:platform}"
@@ -164,8 +161,7 @@ for image in $(jq -r 'keys[]' "$STATE_DIR/git-pins.json"); do
     next=$(jq --arg image "$image" --slurpfile git "$STATE_DIR/git-pins.json" '.[$image] = $git[0][$image]' <<<"$next")
   fi
 done
-jq --arg registry "$IMAGE_REGISTRY_PREFIX" \
-  '{platformImages: ({tags: .} + (if $registry == "" then {} else {registry: $registry} end))}' <<<"$next" >"$STATE_DIR/state-values.json"
+jq '{platformImages: {tags: .}}' <<<"$next" >"$STATE_DIR/state-values.json"
 
 deploy_log="$LOGS/$sha.log"
 log "deploying $short (log: $deploy_log)"
