@@ -23,6 +23,8 @@ func (a *BuildStoreReaderAdapter) GetByID(ctx context.Context, id string) (*Buil
 		ID:       build.ID,
 		TenantID: build.TenantID,
 		Status:   build.Status,
+
+		DurationSeconds: build.DurationSeconds,
 	}, nil
 }
 

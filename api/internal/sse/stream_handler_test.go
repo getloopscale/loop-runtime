@@ -128,6 +128,12 @@ func (f *fakeBuildReader) SetBuild(id, tenantID, status string) {
 	f.builds[id] = &sse.BuildInfo{ID: id, TenantID: tenantID, Status: status}
 }
 
+func (f *fakeBuildReader) SetDuration(id string, seconds int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.builds[id].DurationSeconds = &seconds
+}
+
 func (f *fakeBuildReader) GetByID(_ context.Context, id string) (*sse.BuildInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1376,5 +1382,54 @@ func TestStreamProjectBuilds_ResumeLastEventID(t *testing.T) {
 	}
 	if !strings.Contains(body, `"b-2"`) {
 		t.Fatalf("Last-Event-ID resume must still deliver id2 (b-2), body=%q", body)
+	}
+}
+
+// The activation paths emit deploy.completed without the build's duration, so
+// the CLI could only print the last phase: "Deploy completed in 9s" after three
+// minutes. The stream holds the build record and fills the duration in.
+func TestStreamDeployCompletedCarriesTheBuildDuration(t *testing.T) {
+	eventStore := newInMemoryEventStore()
+	buildReader := newFakeBuildReader()
+	buildReader.SetBuild("build-1", testTenantID, "SUCCEEDED")
+	buildReader.SetDuration("build-1", 161)
+
+	ctx := context.Background()
+	_, _ = eventStore.Append(ctx, "build-1", "deploy.completed", json.RawMessage(
+		`{"deploy_id":"d-1","status":"success","duration_seconds":9,"apps":[{"name":"api","status":"deployed"},{"name":"web","status":"deployed","build_duration_seconds":40}]}`))
+
+	srv := serveWithChi(sse.NewStreamHandler(eventStore, buildReader).ServeHTTP)
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/api/v1/builds/build-1/stream")
+	if err != nil {
+		t.Fatalf("GET failed: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	var payload struct {
+		DurationSeconds int `json:"duration_seconds"`
+		Apps            []struct {
+			Name                 string `json:"name"`
+			BuildDurationSeconds int    `json:"build_duration_seconds"`
+		} `json:"apps"`
+	}
+	for _, ev := range parseSSEEvents(readFullBody(resp)) {
+		if ev.Event == "deploy.completed" {
+			if err := json.Unmarshal([]byte(ev.Data), &payload); err != nil {
+				t.Fatalf("deploy.completed data is not valid JSON: %v", err)
+			}
+		}
+	}
+	if len(payload.Apps) != 2 {
+		t.Fatalf("apps = %+v", payload.Apps)
+	}
+	if payload.Apps[0].BuildDurationSeconds != 161 {
+		t.Errorf("api build_duration_seconds = %d, want the build's 161", payload.Apps[0].BuildDurationSeconds)
+	}
+	if payload.Apps[1].BuildDurationSeconds != 40 {
+		t.Errorf("web build_duration_seconds = %d; a value the event already carries must stay", payload.Apps[1].BuildDurationSeconds)
+	}
+	if payload.DurationSeconds != 9 {
+		t.Errorf("duration_seconds = %d, want it untouched", payload.DurationSeconds)
 	}
 }
