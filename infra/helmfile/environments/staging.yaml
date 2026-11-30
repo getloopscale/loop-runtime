@@ -112,7 +112,7 @@ platformImages:
     loop-edge: "develop-a5438af"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
     # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on.
-    loop-console: "develop-05647bc"
+    loop-console: "develop-c4573af"
     loop-console-dashboard: "develop-05647bc"
     # getloopscale/loop-sandbox publishes this one, public on GHCR. It is not a chart's
     # image: infra/staging/sandbox.sh runs it on the host's Docker. The first build
