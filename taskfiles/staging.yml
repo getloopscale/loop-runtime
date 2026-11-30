@@ -334,6 +334,11 @@ tasks:
         # nodes again, so this runs with every deploy.
         bash infra/staging/registry-mirror.sh
         bash infra/helmfile/scripts/seed-aws-platform-secret.sh loop-runtime/staging/platform
+        # The keys of that secret a third party issues (OpenAI's, for one), which the seed
+        # can only give a placeholder. The host keeps them in
+        # /etc/loop-runtime-staging/platform-issued-keys.json (mode 0600), a JSON object of
+        # key names and values; without the file the placeholders stay.
+        bash infra/staging/platform-issued-keys.sh loop-runtime/staging/platform
         bash infra/helmfile/scripts/seed-aws-cosign-key.sh loop-runtime/staging/cosign-signing-key
         # Secrets no script can generate, kept on the host only (mode 0600), and written
         # into the emulator's Secrets Manager again after every rebuild empties it.
