@@ -7,6 +7,16 @@ image:
 
 replicaCount: 1
 
+# Scale the process that serves requests between minReplicas and maxReplicas, to keep its
+# average CPU at this share of resources.requests.cpu. replicaCount then counts only the
+# workers. It needs the cluster's resource metrics (metrics-server). A request far below
+# what the idle process uses makes it scale out at rest, so measure before turning it on.
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 3
+  targetCPUUtilizationPercentage: 70
+
 # The port the service listens on, and its unauthenticated health endpoint.
 port: 8080
 healthPath: /v1/health

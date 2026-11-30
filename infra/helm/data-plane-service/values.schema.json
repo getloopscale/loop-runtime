@@ -14,6 +14,17 @@
       }
     },
     "replicaCount": { "type": "integer", "minimum": 1 },
+    "autoscaling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "minReplicas", "maxReplicas", "targetCPUUtilizationPercentage"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "minReplicas": { "type": "integer", "minimum": 1 },
+        "maxReplicas": { "type": "integer", "minimum": 1 },
+        "targetCPUUtilizationPercentage": { "type": "integer", "minimum": 1, "maximum": 100 }
+      }
+    },
     "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
     "healthPath": { "type": "string", "pattern": "^/" },
     "nodePort": { "type": ["integer", "null"], "minimum": 30000, "maximum": 32767 },

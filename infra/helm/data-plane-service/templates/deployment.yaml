@@ -13,7 +13,10 @@ metadata:
     {{- include "dps.labels" $ | nindent 4 }}
     app.kubernetes.io/component: {{ $component }}
 spec:
+  {{- /* An autoscaled app states no count: an upgrade would put it back to it. */}}
+  {{- if not (and $.Values.autoscaling.enabled (eq .name "")) }}
   replicas: {{ $.Values.replicaCount }}
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ $.Release.Name }}
