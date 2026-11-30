@@ -18,11 +18,16 @@ import (
 
 // fakeSandboxDocker stands in for docker. It answers the two lookups of the VPC's
 // network, records every call in $FAKE_STATE/calls and, for `compose`, copies the env
-// file it was given to $FAKE_STATE/env.
+// file it was given to $FAKE_STATE/env. With FAKE_IMAGE_MISSING set, `image inspect` fails,
+// as it does for an image the host does not have. What `login` reads on stdin goes to
+// $FAKE_STATE/login.stdin.
 const fakeSandboxDocker = `#!/usr/bin/env bash
 set -euo pipefail
 echo "$*" >>"$FAKE_STATE/calls"
+if [ "$1" = "--config" ]; then shift 2; fi
 case "$1 ${2:-}" in
+  "image inspect") [ -z "${FAKE_IMAGE_MISSING:-}" ] || exit 1 ;;
+  login*) cat >"$FAKE_STATE/login.stdin" ;;
   "network ls")
     case "$*" in *"label=aws-emulator.vpc-id=vpc-core"*) echo net-core ;; esac ;;
   "network inspect") echo 10.40.0.1 ;;
@@ -263,5 +268,78 @@ func TestTheStagingAPITrustsTheKeyTheConsoleSignsWith(t *testing.T) {
 	}
 	if !strings.Contains(string(taskfile), "export LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY") {
 		t.Error("staging:platform does not export LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY for the core sync")
+	}
+}
+
+// The host's Docker does not go through the registry mirror of the nodes, and ghcr.io refuses
+// an anonymous pull. An image the host does not have is taken from the mirror the host
+// keeps in registry-mirror.json and given the name the pin uses.
+func TestSandboxUpTakesAMissingImageFromTheRegistryMirror(t *testing.T) {
+	h := newSandboxHost(t)
+	mirror := filepath.Join(h.state, "registry-mirror.json")
+	if err := os.WriteFile(mirror, []byte(`{"upstream": "ghcr.io", "mirror": "git.example.com", "username": "puller", "password": "mirror-secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, stderr, err := h.run([]string{"LOOP_RUNTIME_VPC_ID=vpc-core", "SANDBOX_GATEWAY_PUBKEY=cHVibGlj",
+		"REGISTRY_MIRROR_FILE=" + mirror, "FAKE_IMAGE_MISSING=1"}, "up")
+
+	if err != nil {
+		t.Fatalf("sandbox.sh up: %v\n%s", err, stderr)
+	}
+	calls := h.file("calls")
+	for _, want := range []string{
+		"login --username puller --password-stdin git.example.com",
+		"pull --quiet git.example.com/getloopscale/loop-sandbox:sha-abc1234",
+		"tag git.example.com/getloopscale/loop-sandbox:sha-abc1234 ghcr.io/getloopscale/loop-sandbox:sha-abc1234",
+	} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("docker was not asked to %q:\n%s", want, calls)
+		}
+	}
+	if strings.Contains(calls, "mirror-secret") || strings.Contains(stderr, "mirror-secret") {
+		t.Error("the mirror password reached a command line or the log")
+	}
+	if got := h.file("login.stdin"); strings.TrimSpace(got) != "mirror-secret" {
+		t.Errorf("docker login read %q on stdin, want the mirror password", got)
+	}
+	if !strings.Contains(h.file("env"), "SANDBOX_IMAGE=ghcr.io/getloopscale/loop-sandbox:sha-abc1234\n") {
+		t.Error("the service must still run under the name the pin uses")
+	}
+}
+
+func TestSandboxUpDoesNotPullAnImageTheHostHas(t *testing.T) {
+	h := newSandboxHost(t)
+	mirror := filepath.Join(h.state, "registry-mirror.json")
+	if err := os.WriteFile(mirror, []byte(`{"upstream": "ghcr.io", "mirror": "git.example.com", "username": "puller", "password": "mirror-secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, stderr, err := h.run([]string{"LOOP_RUNTIME_VPC_ID=vpc-core", "SANDBOX_GATEWAY_PUBKEY=cHVibGlj",
+		"REGISTRY_MIRROR_FILE=" + mirror}, "up")
+
+	if err != nil {
+		t.Fatalf("sandbox.sh up: %v\n%s", err, stderr)
+	}
+	if calls := h.file("calls"); strings.Contains(calls, "login") || strings.Contains(calls, "pull --quiet git.example.com") {
+		t.Errorf("the host has the image, yet docker was sent to the mirror:\n%s", calls)
+	}
+}
+
+func TestSandboxUpLeavesAMissingImageToComposeWithoutAMirror(t *testing.T) {
+	h := newSandboxHost(t)
+
+	_, stderr, err := h.run([]string{"LOOP_RUNTIME_VPC_ID=vpc-core", "SANDBOX_GATEWAY_PUBKEY=cHVibGlj",
+		"REGISTRY_MIRROR_FILE=" + filepath.Join(h.state, "absent.json"), "FAKE_IMAGE_MISSING=1"}, "up")
+
+	if err != nil {
+		t.Fatalf("sandbox.sh up: %v\n%s", err, stderr)
+	}
+	calls := h.file("calls")
+	if strings.Contains(calls, "login") {
+		t.Errorf("no mirror file, yet docker login was called:\n%s", calls)
+	}
+	if !strings.Contains(calls, "up -d --wait") {
+		t.Errorf("docker compose was not asked to start the service:\n%s", calls)
 	}
 }
