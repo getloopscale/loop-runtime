@@ -20,7 +20,9 @@
 set -euo pipefail
 
 MIRROR_FILE="${REGISTRY_MIRROR_FILE:-/etc/loop-runtime-staging/registry-mirror.json}"
-NODE_PATTERN="${REGISTRY_MIRROR_NODE_PATTERN:-^eks-.*-loop-runtime-staging-.*-(control-plane|worker[0-9]*)$}"
+# Every node of every cluster is a container kind labels with its cluster. A name does not
+# tell: the emulator calls a worker after its instance id (eks-...-core-i-0000...).
+NODE_LABEL="${REGISTRY_MIRROR_NODE_LABEL:-io.x-k8s.kind.cluster}"
 
 log() { printf 'registry-mirror: %s\n' "$*" >&2; }
 
@@ -51,8 +53,9 @@ TOML
 target="/etc/containerd/certs.d/$upstream/hosts.toml"
 nodes=0
 while read -r node; do
-  [[ "$node" =~ $NODE_PATTERN ]] || continue
+  [[ -n "$node" ]] || continue
   hosts_toml | docker exec -i "$node" sh -c "umask 077 && mkdir -p '$(dirname "$target")' && cat > '$target'"
   nodes=$((nodes + 1))
-done < <(docker ps --format '{{.Names}}')
+done < <(docker ps --filter "label=$NODE_LABEL" --format '{{.Names}}')
+(( nodes > 0 )) || { log "error: no container carries the label $NODE_LABEL: no node was configured"; exit 1; }
 log "$nodes node(s) try $mirror before $upstream"
