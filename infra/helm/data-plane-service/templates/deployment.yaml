@@ -92,6 +92,41 @@ spec:
             - { name: tmp, mountPath: /tmp }
         {{- end }}
         {{- end }}
+        {{- if and $.Values.postgres.external.host $.Values.postgres.roles }}
+        # A database the platform's operator creates admits its owner alone: PUBLIC has no
+        # CONNECT on it. The owner grants it to each role the service serves as, on every
+        # start, so a database rebuilt from nothing needs no manual step. A role the
+        # operator has not created yet fails the statement and the container is retried.
+        - name: grant-connect
+          image: {{ $.Values.postgres.image }}
+          command:
+            - sh
+            - -c
+            - |
+              exec psql -v ON_ERROR_STOP=1 -h {{ include "dps.postgresHost" $ }} -p {{ include "dps.postgresPort" $ }} -U {{ $.Values.postgres.user }} -d {{ $.Values.postgres.database }} <<'SQL'
+              {{- range $.Values.postgres.roles }}
+              GRANT CONNECT ON DATABASE {{ $.Values.postgres.database | quote }} TO {{ .name | quote }};
+              {{- end }}
+              SQL
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef: { name: {{ $.Values.existingSecret }}, key: postgres-password }
+            {{- if $.Values.postgres.external.caSecret }}
+            - { name: PGSSLMODE, value: verify-full }
+            - { name: PGSSLROOTCERT, value: /etc/postgres-ca/ca.crt }
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            {{- include "dps.postgresCAMount" $ | nindent 12 }}
+        {{- end }}
         {{- if and (eq .name "") $.Values.migrations.command }}
         # The service's migrations, with its own image and environment, after its roles
         # exist and before it serves. Only the app runs them: a worker migrating too

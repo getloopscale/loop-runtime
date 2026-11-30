@@ -305,3 +305,62 @@ func TestDataPlaneService_ExternalSecretWritesASecretForEachRole(t *testing.T) {
 		}
 	}
 }
+
+// The operator creates a database whose PUBLIC may not connect: its ACL names the owner
+// and the metrics exporter alone (measured on staging, 2026-11-30). A role the service
+// serves as is neither, so it is refused with "permission denied for database" until the
+// owner grants it CONNECT. The owner does that before anything else connects as the role.
+func TestDataPlaneService_ExternalPostgresGrantsItsRolesConnect(t *testing.T) {
+	dep := findDoc(t, renderDataPlane(t, externalRolesValues), "Deployment", "loop-runtime-memory")
+	w := asWorkload(t, dep)
+
+	inits := w.Spec.Template.Spec.InitContainers
+	position := map[string]int{}
+	for i, c := range inits {
+		position[c.Name] = i
+	}
+	grant, ok := position["grant-connect"]
+	if !ok {
+		t.Fatalf("the pod has no grant-connect init container, only %v", initContainerNames(t, dep))
+	}
+	if wait, ok := position["wait-for-postgres"]; !ok || wait > grant {
+		t.Errorf("grant-connect runs before the database is waited for: %v", initContainerNames(t, dep))
+	}
+	script := strings.Join(inits[grant].Command, " ")
+	for _, want := range []string{
+		"-U loopmem ", "-d loopmem",
+		`GRANT CONNECT ON DATABASE "loopmem" TO "loopmem_app"`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("grant-connect lacks %q:\n%s", want, script)
+		}
+	}
+}
+
+func TestDataPlaneService_GrantConnectVerifiesTheServerAsTheServiceDoes(t *testing.T) {
+	values := strings.Replace(externalRolesValues, "    port: 5432\n", "    port: 5432\n    caSecret: platform-postgres-ca\n", 1)
+	dep := findDoc(t, renderDataPlane(t, values), "Deployment", "loop-runtime-memory")
+	a := strings.Index(dep.raw, "- name: grant-connect")
+	if a < 0 {
+		t.Fatal("the pod has no grant-connect init container")
+	}
+	grant := dep.raw[a:strings.Index(dep.raw, "containers:\n")]
+	for _, want := range []string{"verify-full", "/etc/postgres-ca/ca.crt", "mountPath: /etc/postgres-ca"} {
+		if !strings.Contains(grant, want) {
+			t.Errorf("grant-connect lacks %q:\n%s", want, grant)
+		}
+	}
+}
+
+// Without roles there is nobody to grant, and on the database the chart runs PUBLIC connects.
+func TestDataPlaneService_GrantsConnectOnlyToRolesOnAnExternalPostgres(t *testing.T) {
+	own := strings.Replace(externalRolesValues, "    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local\n", "    host: \"\"\n", 1)
+	for name, values := range map[string]string{"no roles": externalSecretValues, "own database": own} {
+		dep := findDoc(t, renderDataPlane(t, values), "Deployment", "loop-runtime-memory")
+		for _, c := range initContainerNames(t, dep) {
+			if c == "grant-connect" {
+				t.Errorf("%s: the pod renders grant-connect", name)
+			}
+		}
+	}
+}
