@@ -782,6 +782,10 @@ func (f *fakeDeleteEnvironments) RemoveProjectEnvironments(_ context.Context, te
 	return nil
 }
 
+func (f *fakeDeleteEnvironments) HasProjectEnvironment(context.Context, string, string, string) (bool, error) {
+	return true, nil
+}
+
 func newDeleterWithEnvironments(envs *fakeDeleteEnvironments, projectStore *fakeDeleteProjectStore) *projects.ProjectDeleter {
 	envTargetStore := newFakeDeleteEnvTargetStore()
 	envTargetStore.targets = []store.EnvironmentTarget{

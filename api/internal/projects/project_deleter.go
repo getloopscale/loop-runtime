@@ -42,6 +42,10 @@ type ProjectDeleterDeps struct {
 // Applications and their workloads (ISP).
 type ProjectDeleteEnvironments interface {
 	RemoveProjectEnvironments(ctx context.Context, tenantID, project, environment string) error
+	// HasProjectEnvironment reports whether the tenant lists the environment of
+	// the project. The operator keeps one Application per listed entry, so an
+	// entry that is gone means there is no Application left to sync.
+	HasProjectEnvironment(ctx context.Context, tenantID, project, environment string) (bool, error)
 }
 
 // ProjectDeleteProjectStore defines the project store operations needed by ProjectDeleter.
@@ -244,6 +248,28 @@ func (d *ProjectDeleter) removeFromTenant(ctx context.Context, tenantID, project
 	return nil
 }
 
+// applicationExpected reports whether the environment still has an Argo CD
+// Application to prune. The tenant not listing it means the operator removed
+// the Application, as it does after a deploy that failed, and a sync request
+// for it is refused like bad credentials would be. A tenant that cannot be read
+// counts as expected, so the sync is still requested and its failure reported.
+func (d *ProjectDeleter) applicationExpected(ctx context.Context, tenantID, project, environment string) bool {
+	if d.environments == nil {
+		return true
+	}
+	listed, err := d.environments.HasProjectEnvironment(ctx, tenantID, project, environment)
+	if err != nil {
+		slog.Warn("project delete: could not read the tenant's environments, requesting the prune sync anyway",
+			"tenant_id", tenantID, "project", project, "environment", environment, "error", err)
+		return true
+	}
+	if !listed {
+		slog.Info("project delete: the tenant no longer lists the environment, no Application to prune",
+			"tenant_id", tenantID, "project", project, "environment", environment)
+	}
+	return listed
+}
+
 // deleteEnvironment deletes a single environment for a project.
 // Returns the number of cancelled builds.
 func (d *ProjectDeleter) deleteEnvironment(ctx context.Context, req ProjectDeleteInput, env string) (int, error) {
@@ -321,7 +347,7 @@ func (d *ProjectDeleter) deleteEnvironment(ctx context.Context, req ProjectDelet
 		return 0, fmt.Errorf("project delete: gitops remove failed for %s/%s (DB already cleaned, retry to remove manifests): %w",
 			env, gitopsProjectID, gitErr)
 	}
-	if d.sync != nil {
+	if d.sync != nil && d.applicationExpected(ctx, req.TenantID, gitopsProjectID, env) {
 		// Trigger ArgoCD sync with prune to remove K8s resources after gitops manifests
 		// were deleted. Without this, manual-sync ArgoCD won't detect the removal.
 		//
