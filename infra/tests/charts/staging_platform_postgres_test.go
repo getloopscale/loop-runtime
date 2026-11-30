@@ -273,3 +273,24 @@ func TestStaging_PinsTheDataPlaneImagesByTheNameTheyArePublishedWith(t *testing.
 		}
 	}
 }
+
+// Staging exercises the autoscaler the data services would run with elsewhere. The
+// ceiling is two replicas: the host has about 3 GiB to spare (measured 2026-11-30), and
+// each replica may take up to its 1Gi memory limit.
+func TestStaging_AutoscalesTheDataPlaneServices(t *testing.T) {
+	for _, service := range []string{"looptrace", "loopmem", "looprag"} {
+		release := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "staging", service,
+			"infra/helm/data-plane-service", stagingOutputs...)
+		hpa := renderedObject(t, release, "HorizontalPodAutoscaler", service)
+		if hpa == nil {
+			t.Errorf("the %s release renders no HorizontalPodAutoscaler", service)
+			continue
+		}
+		if got := dig(hpa, "spec", "minReplicas"); got != 1 {
+			t.Errorf("%s: minReplicas = %v, want 1", service, got)
+		}
+		if got := dig(hpa, "spec", "maxReplicas"); got != 2 {
+			t.Errorf("%s: maxReplicas = %v, want 2", service, got)
+		}
+	}
+}

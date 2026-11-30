@@ -98,6 +98,16 @@ func renderDataPlane(t *testing.T, values string) []workloadDoc {
 	return parseDocs(t, out)
 }
 
+// renderDataPlaneE renders the chart and returns the refusal instead of failing the test.
+func renderDataPlaneE(t *testing.T, values string) (string, error) {
+	t.Helper()
+	f := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(f, []byte(values), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return renderChartE(t, uniqueChart(t, "data-plane-service"), "loop-runtime-memory", nil, f)
+}
+
 type workloadDoc struct {
 	obj k8sObject
 	raw string
