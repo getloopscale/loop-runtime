@@ -22,6 +22,9 @@ to [Semantic Versioning](https://semver.org/).
 - `charts/loop-console`: `config.sandboxApiUrl` sets `SANDBOX_API_URL`, and `networkPolicy.sandboxApi` allows the egress to it. (#230)
 - `GET /api/v1/environments` answers `replicas_ready` and `replicas_ready_at` for each environment the readiness poller has observed: the ready replicas and when they were read. The dashboard's Environments table had a cell for them and nothing to show. (getloopscale/loop-console#637)
 
+### Changed
+- Staging runs looprag `develop-38403a3`, which ranks a collection or workspace of up to 10,000 chunks exactly (getloopscale/loop-rag#267).
+
 ### Fixed
 - The staging sandbox service takes an image the host does not have from the registry mirror of `/etc/loop-runtime-staging/registry-mirror.json`, so a loop-sandbox pin built on the company runner can be deployed. (#266)
 - The keys an operator supplies for the platform secret on staging, such as the OpenAI key loopmem and looprag embed with, come back after a rebuild. The host keeps them in `/etc/loop-runtime-staging/platform-issued-keys.json` and `infra/staging/platform-issued-keys.sh` writes them after the seed. (#264)
