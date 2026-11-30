@@ -185,3 +185,14 @@ func TestStaging_InstallsLooptraceAfterTheSecretStore(t *testing.T) {
 	}
 	t.Fatal("helmfile build -e staging has no looptrace release")
 }
+
+// The minimal image ships no extension beyond PostgreSQL's own. A Database that declares
+// one the image lacks never reconciles, so the environment runs an image that ships them.
+func TestStaging_PlatformPostgresImageShipsTheExtensionsItsDatabasesDeclare(t *testing.T) {
+	out := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "staging", "platform-postgres",
+		"infra/helm/platform-postgres", helmfileCoreEnv...)
+	image, _ := dig(renderedObject(t, out, "Cluster", "platform-postgres"), "spec", "imageName").(string)
+	if strings.Contains(image, "-minimal-") {
+		t.Errorf("the cluster runs %q: the minimal image ships none of the extensions a database may declare", image)
+	}
+}
