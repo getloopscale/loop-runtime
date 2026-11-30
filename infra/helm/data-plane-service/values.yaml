@@ -74,7 +74,8 @@ postgres:
   # Login roles the service connects as instead of the owner: [{name, uriEnv, passwordKey}].
   # Each is created without superuser or BYPASSRLS before the service starts, its password
   # read from existingSecret[passwordKey], and its URI set on uriEnv. With postgres.external
-  # the chart creates no role: add roleSecret, the kubernetes.io/basic-auth Secret written
+  # the chart creates no role and only grants each CONNECT on the database, as the owner:
+  # add roleSecret, the kubernetes.io/basic-auth Secret written
   # for the database's operator to read (username the role, password keys[passwordKey]). The owner's URI stays
   # on postgres.uriEnv, for the migrations. loop-runtime-memory needs this: it refuses to serve
   # requests as a superuser, which row level security does not bind.
