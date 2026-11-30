@@ -20,8 +20,8 @@ import (
 	"testing"
 )
 
-// mirrorHarness runs registry-mirror.sh with a `docker` that lists the given containers
-// and writes what each `docker exec -i <node>` receives on stdin to <dir>/<node>.stdin,
+// mirrorHarness runs registry-mirror.sh with a `docker` that lists the given containers as
+// the ones kind labels with a cluster (any other listing gets "aws-emulator" too) and writes what each `docker exec -i <node>` receives on stdin to <dir>/<node>.stdin,
 // with the command line in <dir>/<node>.args.
 type mirrorHarness struct {
 	t    *testing.T
@@ -39,7 +39,9 @@ func newMirrorHarness(t *testing.T, containers ...string) *mirrorHarness {
 	fake := `#!/usr/bin/env bash
 set -euo pipefail
 case "$1" in
-  ps) printf '%s\n' ` + strings.Join(containers, " ") + ` ;;
+  ps)
+    [[ "$*" == *"--filter label=io.x-k8s.kind.cluster"* ]] || echo aws-emulator
+    for name in ` + strings.Join(containers, " ") + `; do echo "$name"; done ;;
   exec)
     [[ "$2" == "-i" ]] || { echo "docker exec without -i" >&2; exit 1; }
     node="$3"; shift 3
@@ -77,8 +79,7 @@ func (h *mirrorHarness) written(node, suffix string) string {
 func TestRegistryMirrorWritesTheHostsFileOfEveryStagingNode(t *testing.T) {
 	h := newMirrorHarness(t,
 		"eks-us-east-1-loop-runtime-staging-core-control-plane",
-		"eks-us-east-1-loop-runtime-staging-cell-0-control-plane",
-		"aws-emulator",
+		"eks-us-east-1-loop-runtime-staging-core-i-00000000000000006",
 	)
 	mirror := `{"upstream": "ghcr.io", "mirror": "git.example.com", "username": "puller", "password": "mirror-secret"}`
 	if err := os.WriteFile(h.file, []byte(mirror), 0o600); err != nil {
@@ -91,7 +92,9 @@ func TestRegistryMirrorWritesTheHostsFileOfEveryStagingNode(t *testing.T) {
 		t.Fatalf("registry-mirror.sh failed: %v\n%s", err, out)
 	}
 	basic := base64.StdEncoding.EncodeToString([]byte("puller:mirror-secret"))
-	for _, node := range []string{"eks-us-east-1-loop-runtime-staging-core-control-plane", "eks-us-east-1-loop-runtime-staging-cell-0-control-plane"} {
+	// The emulator names a worker after its instance id; pods run there, not on the
+	// control plane, so a worker left out is every pull left out.
+	for _, node := range []string{"eks-us-east-1-loop-runtime-staging-core-control-plane", "eks-us-east-1-loop-runtime-staging-core-i-00000000000000006"} {
 		hosts := h.written(node, ".stdin")
 		for _, want := range []string{
 			`server = "https://ghcr.io"`,
@@ -164,5 +167,19 @@ func TestStagingPlatformTaskAppliesTheRegistryMirror(t *testing.T) {
 	}
 	if seed < 0 || mirror > seed {
 		t.Error("the mirror must be applied before the platform is seeded and synced")
+	}
+}
+
+func TestRegistryMirrorFailsWhenItFindsNoNode(t *testing.T) {
+	h := newMirrorHarness(t)
+	mirror := `{"upstream": "ghcr.io", "mirror": "git.example.com", "username": "puller", "password": "mirror-secret"}`
+	if err := os.WriteFile(h.file, []byte(mirror), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := h.run()
+
+	if err == nil {
+		t.Fatalf("registry-mirror.sh reported success with no node configured:\n%s", out)
 	}
 }

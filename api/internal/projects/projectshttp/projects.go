@@ -426,12 +426,18 @@ func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		slog.Error("project delete failed", "project", name, "error", err)
-		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+		httpio.WriteLoopRuntimeError(w, errDeleteIncomplete)
 		return
 	}
 
 	httpio.WriteJSON(w, http.StatusOK, result)
 }
+
+// errDeleteIncomplete is what a delete that failed halfway answers. The delete
+// is safe to repeat, and repeating it is what finishes it, so the message says
+// so. The cause stays in the log.
+var errDeleteIncomplete = loopruntimeerrors.NewLoopRuntimeError("INTERNAL_ERROR",
+	"The delete did not finish, and part of the project may still be running. Run the delete again. If it keeps failing, contact support.")
 
 // DeleteEnvironment handles DELETE /api/v1/projects/{name}/environments/{env}.
 // Deletes a project from a specific environment.
@@ -482,7 +488,7 @@ func (h *ProjectHandler) DeleteEnvironment(w http.ResponseWriter, r *http.Reques
 	})
 	if err != nil {
 		slog.Error("project delete failed", "project", name, "env", env, "error", err)
-		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+		httpio.WriteLoopRuntimeError(w, errDeleteIncomplete)
 		return
 	}
 

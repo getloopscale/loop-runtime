@@ -69,7 +69,7 @@ func setupCellRouter(
 // client. The provisioner and health checker are background loops and are
 // built by backgroundloops.Build with the rest of the loop graph.
 func setupDomains(stores *StoreDeps, cfg config.Config, logger *slog.Logger) (*domainshttp.DomainHandler, *cfzone.Client) {
-	domainHandler := domainshttp.NewDomainHandler(stores.DomainStore, &domainsadapter.DNSTXTVerifier{},
+	domainHandler := domainshttp.NewDomainHandler(stores.DomainStore, &domainsadapter.DNSTXTVerifier{Authoritative: domainsadapter.AuthoritativeTXT},
 		ports.NewValidator(cfg.BaseDomain, nil), backgroundloops.CNAMETarget(cfg))
 
 	cfZoneClient := cfzone.NewClient(cfg.CFAccountID, cfg.CFAPIToken)

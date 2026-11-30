@@ -266,6 +266,21 @@ func (m *TenantCRManager) RemoveProjectEnvironments(ctx context.Context, tenantI
 	})
 }
 
+// HasProjectEnvironment reports whether the Tenant CR lists the environment of
+// the project. A tenant with no Tenant CR lists none.
+func (m *TenantCRManager) HasProjectEnvironment(ctx context.Context, tenantID, project, environment string) (bool, error) {
+	entries, err := m.ListEnvironments(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		if e.Project == project && e.Name == environment {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // ListEnvironments reads spec.environments[] from the Tenant CR and returns
 // them as EnvironmentEntry values with status "active".
 //
