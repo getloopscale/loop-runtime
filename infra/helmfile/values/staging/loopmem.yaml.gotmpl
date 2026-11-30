@@ -1,0 +1,54 @@
+# staging overlay for infra/helm/data-plane-service: loopmem, the memory store.
+#
+# Reached from inside the cluster only. Its database is `loopmem` on the platform's
+# CloudNativePG cluster (platformPostgres in environments/staging.yaml), which also
+# creates the `vector` extension and the two roles below. Its Secrets come from the
+# platform secret in Secrets Manager.
+image:
+  repository: {{ required "platformImages.registry is not set" .Values.platformImages.registry }}loopmem
+  tag: {{ required "platformImages.tags.loopmem is not set" (index .Values.platformImages.tags "loopmem") | quote }}
+
+port: 8080
+healthPath: /v1/health
+# The image's USER is the distroless nonroot uid.
+runAsUser: 65532
+
+existingSecret: loopmem
+env:
+  HOST: "0.0.0.0"
+  PORT: "8080"
+  LOOPMEM_REQUIRE_CREDENTIAL: "true"
+  LOOPMEM_EMBEDDER: openai
+  TRANSFORMERS_CACHE: /tmp/.transformers-cache
+secretEnv:
+  - { name: OPENAI_API_KEY, key: openai-api-key }
+  - { name: LOOPMEM_ADMIN_BOOTSTRAP_TOKEN, key: admin-bootstrap-token }
+
+externalSecret:
+  store: aws-secrets-manager
+  remoteKey: {{ required "aws.platformSecret is not set" .Values.aws.platformSecret | quote }}
+  keys:
+    postgres-password: loopmem-db-password
+    app-role-password: loopmem-app-db-password
+    worker-role-password: loopmem-worker-db-password
+    admin-bootstrap-token: loopmem-admin-bootstrap-token
+    openai-api-key: data-plane-openai-api-key
+  postgresRoleSecret: loopmem-postgres-role
+
+postgres:
+  # The init container that waits for the database; the service's database is external.
+  image: mirror.gcr.io/library/postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+  database: loopmem
+  user: loopmem
+  # The owner migrates. Requests go through loopmem_app, which the service insists on: it
+  # refuses to serve as a role row level security does not bind. loopmem_worker is the
+  # role of the jobs that cross workspaces through named policies.
+  uriEnv: LOOPMEM_MIGRATE_PG_URI
+  roles:
+    - { name: loopmem_app, uriEnv: LOOPMEM_PG_URI, passwordKey: app-role-password, roleSecret: loopmem-app-postgres-role }
+    - { name: loopmem_worker, uriEnv: LOOPMEM_WORKER_PG_URI, passwordKey: worker-role-password, roleSecret: loopmem-worker-postgres-role }
+  external:
+    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
+    port: 5432
+    # The cluster refuses plaintext; this is the CA its certificate is signed by.
+    caSecret: platform-postgres-ca

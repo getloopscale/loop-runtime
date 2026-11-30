@@ -49,11 +49,15 @@ spec:
           resources:
             requests: { cpu: 10m, memory: 16Mi }
             limits: { memory: 64Mi }
+        {{- if not $.Values.postgres.external.host }}
         {{- with $.Values.postgres.roles }}
         # Each declared role is created without superuser or BYPASSRLS, or brought back
         # to that and its current password, before the service migrates: the migrations
         # grant a role its privileges only if it already exists. The password reaches SQL
         # as a psql variable quoted by format(%L), never spliced into the statement.
+        # Only on the database this chart runs, where postgres.user is the superuser. On
+        # an external one the user owns a database and cannot create a role: whoever runs
+        # it creates them (platform-postgres databases[].roles).
         - name: ensure-roles
           image: {{ $.Values.postgres.image }}
           command:
@@ -86,6 +90,7 @@ spec:
             limits: { memory: 64Mi }
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
+        {{- end }}
         {{- end }}
         {{- if and (eq .name "") $.Values.migrations.command }}
         # The service's migrations, with its own image and environment, after its roles

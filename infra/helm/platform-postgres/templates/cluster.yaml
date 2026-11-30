@@ -126,6 +126,13 @@ spec:
         login: true
         passwordSecret:
           name: {{ required "platform-postgres: databases[].passwordSecret is required" .passwordSecret | quote }}
+      {{- range .roles }}
+      - name: {{ required "platform-postgres: databases[].roles[].name is required" .name | quote }}
+        ensure: present
+        login: true
+        passwordSecret:
+          name: {{ required "platform-postgres: databases[].roles[].passwordSecret is required" .passwordSecret | quote }}
+      {{- end }}
       {{- end }}
   {{- end }}
 {{- range .Values.databases }}
@@ -146,6 +153,15 @@ spec:
   owner: {{ .owner | quote }}
   ensure: present
   databaseReclaimPolicy: retain
+  {{- with .extensions }}
+  # Created by the operator, as the superuser: the owner cannot create an extension that
+  # is not trusted. The image has to ship it.
+  extensions:
+    {{- range . }}
+    - name: {{ . | quote }}
+      ensure: present
+    {{- end }}
+  {{- end }}
 {{- end }}
 ---
 # Who reaches the cluster's pods: the operator (instance status and SQL), the other

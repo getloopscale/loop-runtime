@@ -218,3 +218,90 @@ func TestDataPlaneService_PodsTakeNoServiceLinks(t *testing.T) {
 		t.Errorf("the pod takes service links:\n%s", dep.raw)
 	}
 }
+
+// A service that serves requests as roles of its own (postgres.roles) has them created by
+// an init container when the chart runs the database: its user is that server's
+// superuser. On a database the chart does not run the user is a plain owner, who cannot
+// create a role, so whoever runs the database creates them (platform-postgres
+// databases[].roles) and the chart writes the Secret each password is read from.
+
+const externalRolesValues = `
+image:
+  repository: registry.example/loopmem
+  tag: "0123456789abcdef0123456789abcdef01234567"
+port: 8080
+healthPath: /v1/health
+existingSecret: loopmem
+externalSecret:
+  store: aws-secrets-manager
+  remoteKey: loop-runtime/staging/platform
+  keys:
+    postgres-password: loopmem-db-password
+    app-role-password: loopmem-app-db-password
+  postgresRoleSecret: loopmem-postgres-role
+postgres:
+  image: registry.example/postgres:16
+  database: loopmem
+  user: loopmem
+  uriEnv: LOOPMEM_MIGRATE_PG_URI
+  roles:
+    - { name: loopmem_app, uriEnv: LOOPMEM_PG_URI, passwordKey: app-role-password, roleSecret: loopmem-app-postgres-role }
+  external:
+    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
+    port: 5432
+`
+
+func initContainerNames(t *testing.T, d workloadDoc) []string {
+	t.Helper()
+	var names []string
+	for _, c := range asWorkload(t, d).Spec.Template.Spec.InitContainers {
+		names = append(names, c.Name)
+	}
+	return names
+}
+
+func TestDataPlaneService_ExternalPostgresLeavesTheRolesToWhoeverRunsIt(t *testing.T) {
+	docs := renderDataPlane(t, externalRolesValues)
+	dep := findDoc(t, docs, "Deployment", "loop-runtime-memory")
+	for _, name := range initContainerNames(t, dep) {
+		if name == "ensure-roles" {
+			t.Error("the pod creates roles on a database whose owner cannot create one")
+		}
+	}
+
+	const want = "postgres://loopmem_app:$(LOOPMEM_APP_PASSWORD)@platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local:5432/loopmem"
+	var got string
+	for _, e := range asWorkload(t, dep).Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "LOOPMEM_PG_URI" {
+			got = e.Value
+		}
+	}
+	if got != want {
+		t.Errorf("LOOPMEM_PG_URI = %q, want %q", got, want)
+	}
+}
+
+func TestDataPlaneService_OwnPostgresCreatesTheRoles(t *testing.T) {
+	values := strings.Replace(externalRolesValues, "    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local\n", "    host: \"\"\n", 1)
+	dep := findDoc(t, renderDataPlane(t, values), "Deployment", "loop-runtime-memory")
+	for _, name := range initContainerNames(t, dep) {
+		if name == "ensure-roles" {
+			return
+		}
+	}
+	t.Error("the pod does not create the roles on the database the chart runs")
+}
+
+func TestDataPlaneService_ExternalSecretWritesASecretForEachRole(t *testing.T) {
+	d := findDoc(t, renderDataPlane(t, externalRolesValues), "ExternalSecret", "loopmem-app-postgres-role")
+	for _, want := range []string{
+		"type: kubernetes.io/basic-auth",
+		"username: \"loopmem_app\"",
+		"property: loopmem-app-db-password",
+		`cnpg.io/reload: "true"`,
+	} {
+		if !strings.Contains(d.raw, want) {
+			t.Errorf("ExternalSecret loopmem-app-postgres-role lacks %q:\n%s", want, d.raw)
+		}
+	}
+}
