@@ -297,6 +297,11 @@
       "first_seen_in": "api/tests/integration/project_cap_per_account_test.go"
     },
     {
+      "id": "46fc9a2d53af208a",
+      "detector": "Postgres",
+      "first_seen_in": "infra/tests/charts/data_plane_service_external_postgres_test.go"
+    },
+    {
       "id": "5d62a881b1baec40",
       "detector": "Postgres",
       "first_seen_in": "infra/tests/charts/data_plane_service_external_postgres_test.go"
