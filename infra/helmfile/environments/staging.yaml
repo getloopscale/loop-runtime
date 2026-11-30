@@ -118,7 +118,7 @@ platformImages:
     # image: infra/staging/sandbox.sh runs it on the host's Docker. The first build
     # with the gateway authentication, a plain `pip install` that works and no
     # process ulimit, which a host shared with pods exceeds.
-    loop-sandbox: "sha-22723dc"
+    loop-sandbox: "sha-1f26727"
     # The data-plane services, each published by its own repository: loop-trace and
     # loop-mem public on GHCR, loop-rag private (pulled with aws.imagePullSecret).
     looptrace: "develop-e7fabdf"
