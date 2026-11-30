@@ -329,6 +329,10 @@ tasks:
       - |
         set -euo pipefail
         eval "$(task staging:platform:outputs)"
+        # A second registry the nodes try before the one the charts name, when the host
+        # keeps /etc/loop-runtime-staging/registry-mirror.json. A rebuild creates the
+        # nodes again, so this runs with every deploy.
+        bash infra/staging/registry-mirror.sh
         bash infra/helmfile/scripts/seed-aws-platform-secret.sh loop-runtime/staging/platform
         bash infra/helmfile/scripts/seed-aws-cosign-key.sh loop-runtime/staging/cosign-signing-key
         # Secrets no script can generate, kept on the host only (mode 0600), and written

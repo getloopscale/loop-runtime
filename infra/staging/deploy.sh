@@ -34,6 +34,12 @@ BRANCH="${DEPLOY_BRANCH:-develop}"
 GITHUB_API="${DEPLOY_GITHUB_API:-https://api.github.com}"
 REGISTRY="${DEPLOY_REGISTRY:-https://ghcr.io}"
 IMAGE_NAMESPACE="${DEPLOY_IMAGE_NAMESPACE:-getloopscale}"
+# Where the registry issues pull tokens, and the service it issues them for. GHCR gives
+# an anonymous token for a public image; a registry that gives none reads "user:password"
+# from DEPLOY_REGISTRY_AUTH_FILE.
+REGISTRY_TOKEN_URL="${DEPLOY_REGISTRY_TOKEN_URL:-$REGISTRY/token}"
+REGISTRY_SERVICE="${DEPLOY_REGISTRY_SERVICE:-ghcr.io}"
+REGISTRY_AUTH_FILE="${DEPLOY_REGISTRY_AUTH_FILE:-}"
 STATE_DIR="${DEPLOY_STATE_DIR:-/var/lib/loop-runtime-staging/deploy}"
 TOKEN_FILE="${DEPLOY_STATUS_TOKEN_FILE:-/etc/loop-runtime-staging/github-status-token}"
 PLATFORM_CMD="${DEPLOY_PLATFORM_CMD:-task staging:platform}"
@@ -82,7 +88,9 @@ fi
 # The artifacts run of the commit: wait while it runs, refuse the commit when it failed.
 runs=$(github "$GITHUB_API/repos/$REPO/actions/runs?head_sha=$sha&event=push&per_page=50") \
   || fail "could not list the workflow runs of $short"
-run=$(jq -c '[.workflow_runs[] | select(.name == "artifacts")] | sort_by(.created_at) | last // empty' <<<"$runs")
+# The run is recognised by its name or by its workflow file: a forge that lists runs
+# without a name still reports the file, as "release-artifacts.yml@<ref>".
+run=$(jq -c '[.workflow_runs[] | select(.name == "artifacts" or ((.path // "") | test("(^|/)release-artifacts\\.yml(@|$)")))] | sort_by(.created_at) | last // empty' <<<"$runs")
 if [[ -z "$run" ]]; then
   committed=$(github "$GITHUB_API/repos/$REPO/commits/$sha" | jq -r '.commit.committer.date') \
     || fail "could not read commit $short"
@@ -125,10 +133,19 @@ yq -o json '.platformImages.tags' "$CHECKOUT/infra/helmfile/environments/staging
 if [[ ! -f "$pins" ]]; then
   cp "$STATE_DIR/git-pins.json" "$pins"
 fi
-# published <image> <tag>: whether the registry has the tag (anonymous pull of a public image).
+if [[ -n "$REGISTRY_AUTH_FILE" ]]; then
+  [[ -r "$REGISTRY_AUTH_FILE" ]] || fail "no registry credential at $REGISTRY_AUTH_FILE: write user:password there"
+fi
+# published <image> <tag>: whether the registry has the tag. The pull token is anonymous
+# unless DEPLOY_REGISTRY_AUTH_FILE names a credential, which curl reads from a config on
+# stdin so that it never reaches the process list.
 published() {
-  local token
-  token=$(curl -fsS --max-time 30 "$REGISTRY/token?scope=repository:$IMAGE_NAMESPACE/$1:pull&service=ghcr.io" | jq -r '.token') || return 1
+  local token url="$REGISTRY_TOKEN_URL?scope=repository:$IMAGE_NAMESPACE/$1:pull&service=$REGISTRY_SERVICE"
+  if [[ -n "$REGISTRY_AUTH_FILE" ]]; then
+    token=$(printf 'user = "%s"\n' "$(<"$REGISTRY_AUTH_FILE")" | curl -fsS --max-time 30 --config - "$url" | jq -r '.token') || return 1
+  else
+    token=$(curl -fsS --max-time 30 "$url" | jq -r '.token') || return 1
+  fi
   curl -fsS --max-time 30 -o /dev/null -I -H "Authorization: Bearer $token" \
     -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
     "$REGISTRY/v2/$IMAGE_NAMESPACE/$1/manifests/$2"

@@ -229,6 +229,43 @@ func (m *TenantCRManager) RemoveEnvironment(ctx context.Context, tenantID, proje
 	})
 }
 
+// RemoveProjectEnvironments removes the environment entries of a project from the
+// Tenant CR: the one named by environment, or all of them when environment is empty.
+// The operator deletes the Argo CD Application of each entry that leaves, and the
+// workload with it, which is what makes a deleted project stop serving.
+//
+// Unlike RemoveEnvironment it may leave the list empty, since deleting the last project
+// puts the tenant back where EnsureTenant started it, and it succeeds when nothing
+// matches or the tenant has no CR, so a delete can be retried. An empty project is
+// refused: it would match the legacy entries that carry no project.
+func (m *TenantCRManager) RemoveProjectEnvironments(ctx context.Context, tenantID, project, environment string) error {
+	if project == "" {
+		return fmt.Errorf("k8s: RemoveProjectEnvironments for tenant %q: project is required", tenantID)
+	}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var t apiv1.Tenant
+		if err := m.Client.Get(ctx, tenantKey(tenantID), &t); err != nil {
+			if k8serrors.IsNotFound(err) {
+				return nil
+			}
+			return fmt.Errorf("k8s: get tenant CR %q for RemoveProjectEnvironments: %w", tenantID, err)
+		}
+
+		kept := make([]apiv1.TenantEnvironmentEntry, 0, len(t.Spec.Environments))
+		for _, e := range t.Spec.Environments {
+			if e.Project != project || (environment != "" && e.Name != environment) {
+				kept = append(kept, e)
+			}
+		}
+		if len(kept) == len(t.Spec.Environments) {
+			return nil
+		}
+
+		t.Spec.Environments = kept
+		return m.Client.Update(ctx, &t)
+	})
+}
+
 // ListEnvironments reads spec.environments[] from the Tenant CR and returns
 // them as EnvironmentEntry values with status "active".
 //

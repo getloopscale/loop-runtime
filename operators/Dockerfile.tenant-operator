@@ -12,10 +12,13 @@ COPY pkg/go.mod ./pkg/go.mod
 COPY operators/go.mod operators/go.sum ./operators/
 COPY operators/api/go.mod operators/api/go.sum ./operators/api/
 
+# Host that serves the private getloopscale modules to the token path below. build-publish.yml
+# passes the company forge here when the repository variable FORGE_HOST is set.
+ARG GOMOD_GIT_HOST=github.com
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     --mount=type=secret,id=gomod_token \
     sh -c 'if [ -s /run/secrets/gomod_token ]; then \
-      git config --global url."https://x-access-token:$(cat /run/secrets/gomod_token)@github.com/getloopscale/".insteadOf "https://github.com/getloopscale/"; \
+      git config --global url."https://x-access-token:$(cat /run/secrets/gomod_token)@${GOMOD_GIT_HOST}/getloopscale/".insteadOf "https://github.com/getloopscale/"; \
     fi' \
     && cd operators && go mod download
 

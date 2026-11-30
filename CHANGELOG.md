@@ -17,6 +17,12 @@ to [Semantic Versioning](https://semver.org/).
 - `charts/loop-console`: `config.sandboxApiUrl` sets `SANDBOX_API_URL`, and `networkPolicy.sandboxApi` allows the egress to it. (#230)
 - `GET /api/v1/environments` answers `replicas_ready` and `replicas_ready_at` for each environment the readiness poller has observed: the ready replicas and when they were read. The dashboard's Environments table had a cell for them and nothing to show. (getloopscale/loop-console#637)
 
+### Fixed
+- A project deleted and created again under the same name deploys. While the old namespace was still terminating, the deletion of the old environment took the new deploy's entry off the tenant, so its Argo CD Application was removed and the deploy ended in a sync timeout. The entry now leaves the tenant once, when the deletion starts (#258).
+- `GET /api/v1/projects/{name}/metrics?signal=uptime_24h` answers a value. It read a series named `up` with the labels of the tenant app, which nothing records, so the Health page showed "Collecting…" for as long as the app ran. Uptime is now the share of the last 24 hours in which the environment had a ready replica. (#258)
+- Deleting a project stops its app. The delete used to answer 200 and leave the workload serving: the project's environments stayed on the tenant, so its Argo CD Application lived on without a GitOps path and could not prune anything. `DELETE /api/v1/projects/{name}` and `DELETE /api/v1/projects/{name}/environments/{env}` now take the environments off the tenant, all of them or the one named, and fail when that removal fails; a full delete then keeps the project so it can be retried (#258).
+- The Logs tab of a build that reuses its image is no longer empty. Such a build runs `clone-repo` alone, and that step wrote none of the lines the tab shows; it now reports that the source was fetched, or that it could not be downloaded. (#258)
+
 ## [0.1.0] - 2026-11-27
 
 The first tagged release. It holds every change recorded since 2026-09-11.

@@ -58,8 +58,9 @@ type Walked struct {
 type Visit func(rel string, data []byte) error
 
 // Walk visits every regular file under root/dirs for which keep(rel) is true.
-// A root that does not exist is recorded in Missing; every other walk, read or
-// visit error stops the walk and is returned.
+// A root that does not exist is recorded in Missing, and a directory removed
+// during the walk is skipped; every other walk, read or visit error stops the
+// walk and is returned.
 func Walk(root string, dirs []string, keep func(rel string) bool, visit Visit) (Walked, error) {
 	return WalkPruned(root, dirs, nil, keep, visit)
 }
@@ -79,6 +80,13 @@ func WalkPruned(root string, dirs []string, prune map[string]bool, keep func(rel
 		w.Dirs++
 		err := filepath.WalkDir(base, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
+				// A directory listed and gone before it was opened holds nothing to
+				// scan: `helm dependency build` creates and removes tmpcharts-N inside
+				// a chart while another gate walks it. A file that cannot be read is
+				// still an error below.
+				if path != base && d != nil && d.IsDir() && errors.Is(walkErr, fs.ErrNotExist) {
+					return nil
+				}
 				return walkErr
 			}
 			if d.IsDir() {

@@ -70,7 +70,6 @@ func TestBuildPromQL_QuotesLabelValues(t *testing.T) {
 // The signals this change does not touch keep their queries.
 func TestBuildPromQL_OtherSignalsIntact(t *testing.T) {
 	cases := map[string]string{
-		"uptime_24h":       "avg_over_time(up{",
 		"status_terminal":  "loop_runtime_release_status_terminal{",
 		"last_deploy_time": "loop_runtime_release_last_deploy_timestamp_seconds{",
 	}
@@ -82,6 +81,17 @@ func TestBuildPromQL_OtherSignalsIntact(t *testing.T) {
 	// Unknown signal falls through to a safe up{} query.
 	if q := buildPromQL("bogus", "t", "p", "production"); !strings.Contains(q, "up{") {
 		t.Errorf("unknown signal must fall through to up{}, got: %s", q)
+	}
+}
+
+// No series named `up` carries the labels of a tenant app, because nothing scrapes the app, so
+// `avg_over_time(up{tenant_id,project}[24h])` was empty for every project and the Health page
+// read "Collecting…" for as long as the app ran. Uptime is the share of the last 24 hours in
+// which the environment had a ready replica.
+func TestBuildPromQL_UptimeIsTheShareOfTheDayWithAReadyReplica(t *testing.T) {
+	const want = `avg_over_time((sum(loop_runtime_app:kube_pod_status_ready:sum{tenant_id="tn-1",project="shop",environment="production"}) > bool 0)[24h:1m])`
+	if got := buildPromQL("uptime_24h", "tn-1", "shop", "production"); got != want {
+		t.Errorf("uptime_24h:\n got  %s\n want %s", got, want)
 	}
 }
 

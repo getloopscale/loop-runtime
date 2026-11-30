@@ -30,6 +30,10 @@ type fakeGitHub struct {
 	published map[string]bool // "<image>:<tag>"
 	statuses  []map[string]string
 	committed time.Time
+	// registryLogin, when set, is the "user:password" the registry's token endpoint demands
+	// at /v2/token with service=container_registry, as a registry that issues no anonymous
+	// tokens does. The anonymous /token of GHCR then answers 401.
+	registryLogin string
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -48,8 +52,17 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": f.runs})
 	case strings.HasPrefix(r.URL.Path, "/repos/"+deployRepo+"/commits/"):
 		_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]any{"committer": map[string]any{"date": f.committed.UTC().Format(time.RFC3339)}}})
-	case r.URL.Path == "/token":
+	case r.URL.Path == "/token" && f.registryLogin == "":
 		_, _ = w.Write([]byte(`{"token":"anonymous"}`))
+	case r.URL.Path == "/v2/token" && f.registryLogin != "":
+		user, password, ok := r.BasicAuth()
+		if !ok || user+":"+password != f.registryLogin || r.URL.Query().Get("service") != "container_registry" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"token":"authenticated"}`))
+	case r.URL.Path == "/token":
+		w.WriteHeader(http.StatusUnauthorized)
 	case r.Method == http.MethodHead && strings.HasPrefix(r.URL.Path, "/v2/getloopscale/"):
 		rest := strings.TrimPrefix(r.URL.Path, "/v2/getloopscale/")
 		image, tag, _ := strings.Cut(rest, "/manifests/")
@@ -85,6 +98,8 @@ type deployHarness struct {
 	// validateExit the code it exits with.
 	validated    string
 	validateExit string
+	// extraEnv is appended to the environment of deploy.sh.
+	extraEnv []string
 }
 
 const stagingPins = `platformImages:
@@ -179,6 +194,7 @@ func (h *deployHarness) deploy() (string, error) {
 		"DEPLOY_STATUS_TOKEN_FILE="+token,
 		"DEPLOY_PLATFORM_CMD="+platform,
 	)
+	cmd.Env = append(cmd.Env, h.extraEnv...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
