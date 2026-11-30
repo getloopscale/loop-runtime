@@ -954,6 +954,43 @@ releases:
         recovery: {{ .Values | get "platformPostgres.recovery" (dict "serverName" "" "targetTime" "") | toJson }}
         databases: {{ .Values | get "platformPostgres.databases" list | toJson }}
 
+  # The databases customers create for their own applications: PostgreSQL clusters of
+  # their own, one release each, apart from platform-postgres. A customer writes the SQL
+  # that runs there, so its load and its failures stay out of the platform's data. The
+  # databases are created at run time, one per account, and every client goes through the
+  # cluster's pooler. A cluster that is full is followed by another entry in the list.
+  {{- range $tenantCluster := .Values | get "tenantPostgres.clusters" list }}
+  - name: {{ $tenantCluster.name }}
+    namespace: loop-runtime-tenant-databases
+    chart: ../helm/platform-postgres
+    needs:
+      - cnpg-system/cloudnative-pg
+    values:
+      - image: {{ $.Values | get "platformPostgres.image" "" | quote }}
+        instances: {{ $tenantCluster | get "instances" 1 }}
+        storage:
+          size: {{ $tenantCluster | get "storage" "5Gi" | quote }}
+          storageClass: {{ $.Values | get "underlyingStorageClass" "" | quote }}
+        walStorage:
+          size: {{ $tenantCluster | get "walStorage" "" | quote }}
+          storageClass: {{ $.Values | get "underlyingStorageClass" "" | quote }}
+        resources:
+          cpu: {{ $tenantCluster | get "cpu" "500m" | quote }}
+          memory: {{ $tenantCluster | get "memory" "512Mi" | quote }}
+        parameters: {{ $tenantCluster | get "parameters" dict | toJson }}
+        # Helm merges maps, so the chart's default label is removed by name: an empty
+        # map would leave the platform's services admitted.
+        network:
+          clientPodLabels:
+            app.kubernetes.io/part-of: null
+        pooler:
+          enabled: true
+          instances: {{ $tenantCluster | get "pooler.instances" 1 }}
+          poolMode: {{ $tenantCluster | get "pooler.poolMode" "transaction" }}
+          parameters: {{ $tenantCluster | get "pooler.parameters" dict | toJson }}
+          clients: {{ $tenantCluster | get "pooler.clients" list | toJson }}
+  {{- end }}
+
   # The data plane (#446): memory, RAG and lens, one release each of one chart, every
   # service with its own Postgres. dev-public ran them as compose containers started from
   # directories that no longer exist; this is their versioned definition. Secrets come from

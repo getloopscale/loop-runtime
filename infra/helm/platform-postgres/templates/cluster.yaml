@@ -191,18 +191,82 @@ spec:
       ports:
         - { protocol: TCP, port: 8000 }
         - { protocol: TCP, port: 5432 }
+    {{- with .Values.network.clientPodLabels }}
     - from:
         - podSelector:
             matchLabels:
-              {{- toYaml .Values.network.clientPodLabels | nindent 14 }}
+              {{- toYaml . | nindent 14 }}
       ports:
         - { protocol: TCP, port: 5432 }
+    {{- end }}
+    {{- if .Values.pooler.enabled }}
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/poolerName: {{ .Release.Name }}-pooler
+      ports:
+        - { protocol: TCP, port: 5432 }
+    {{- end }}
     - from:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ .Values.network.metricsNamespace }}
       ports:
         - { protocol: TCP, port: 9187 }
+{{- if .Values.pooler.enabled }}
+---
+# PgBouncer in front of the primary. The operator gives it a role of its own to look a
+# client's password hash up with, so no credential is configured here.
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: {{ .Release.Name }}-pooler
+  labels:
+    app.kubernetes.io/name: {{ .Release.Name }}
+    app.kubernetes.io/part-of: loop-runtime-data-plane
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  cluster:
+    name: {{ .Release.Name }}
+  type: rw
+  instances: {{ .Values.pooler.instances }}
+  pgbouncer:
+    poolMode: {{ .Values.pooler.poolMode }}
+    # PgBouncer's own default accepts a plaintext client. The cluster refuses one in
+    # pg_hba, and its pooler has to refuse it too: it is where the password travels.
+    parameters:
+      {{- toYaml (merge (dict "client_tls_sslmode" "require") .Values.pooler.parameters) | nindent 6 }}
+---
+# Who reaches the pooler's pods: the clients named in pooler.clients on 5432, and the
+# metrics scraper. A rule with an empty `from` would admit everyone, so with no client
+# there is no rule.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-pooler
+  labels:
+    app.kubernetes.io/name: {{ .Release.Name }}
+    app.kubernetes.io/part-of: loop-runtime-data-plane
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/poolerName: {{ .Release.Name }}-pooler
+  policyTypes: [Ingress]
+  ingress:
+    {{- with .Values.pooler.clients }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - { protocol: TCP, port: 5432 }
+    {{- end }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.network.metricsNamespace }}
+      ports:
+        - { protocol: TCP, port: 9127 }
+{{- end }}
 {{- if .Values.backup.bucket }}
 ---
 # Where the backups live. Credentials come from the role of the instances' service
