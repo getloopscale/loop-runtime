@@ -1,0 +1,65 @@
+# staging overlay for infra/helm/data-plane-service: looprag, the retrieval engine.
+#
+# Same contract as loopmem.yaml.gotmpl. looprag runs two processes from one image, the API
+# (the image's default command) and the ingestion worker, and its migrations are a command
+# of their own.
+image:
+  repository: {{ required "platformImages.registry is not set" .Values.platformImages.registry }}looprag
+  tag: {{ required "platformImages.tags.looprag is not set" (index .Values.platformImages.tags "looprag") | quote }}
+
+port: 8787
+# /v1/health requires a credential; /v1/healthz is the unauthenticated liveness endpoint
+# the image's own healthcheck uses.
+healthPath: /v1/healthz
+runAsUser: 1000
+
+existingSecret: looprag
+env:
+  PORT: "8787"
+  NODE_ENV: production
+  LOOPRAG_REQUIRE_CREDENTIAL: "true"
+secretEnv:
+  - { name: OPENAI_API_KEY, key: openai-api-key }
+  - { name: LOOPRAG_ADMIN_BOOTSTRAP_TOKEN, key: admin-bootstrap-token }
+
+workers:
+  - name: worker
+    command: ["node_modules/.bin/tsx", "src/worker.ts"]
+
+# The tracked migrator, as the owner, before the app serves.
+migrations:
+  command: ["node_modules/.bin/tsx", "src/migrate.ts"]
+
+externalSecret:
+  store: aws-secrets-manager
+  remoteKey: {{ required "aws.platformSecret is not set" .Values.aws.platformSecret | quote }}
+  keys:
+    postgres-password: looprag-db-password
+    app-role-password: looprag-app-db-password
+    worker-role-password: looprag-worker-db-password
+    admin-bootstrap-token: looprag-admin-bootstrap-token
+    openai-api-key: data-plane-openai-api-key
+  postgresRoleSecret: looprag-postgres-role
+  # The image is private on GHCR.
+  imagePull:
+    secretName: ghcr-pull
+    remoteKey: {{ required "aws.imagePullSecret is not set" .Values.aws.imagePullSecret | quote }}
+    registry: ghcr.io
+
+postgres:
+  # The init container that waits for the database; the service's database is external.
+  image: mirror.gcr.io/library/postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+  database: looprag
+  user: looprag
+  # The owner migrates. The server serves as rag_app, which row level security binds to
+  # one workspace; the worker as rag_worker, which crosses workspaces through named
+  # policies. Each refuses to boot as anything else.
+  uriEnv: LOOPRAG_MIGRATE_PG_URI
+  roles:
+    - { name: rag_app, uriEnv: LOOPRAG_PG_URI, passwordKey: app-role-password, roleSecret: looprag-app-postgres-role, processes: [app] }
+    - { name: rag_worker, uriEnv: LOOPRAG_PG_URI, passwordKey: worker-role-password, roleSecret: looprag-worker-postgres-role, processes: [worker] }
+  external:
+    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
+    port: 5432
+    # The cluster refuses plaintext; this is the CA its certificate is signed by.
+    caSecret: platform-postgres-ca

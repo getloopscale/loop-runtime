@@ -51,6 +51,20 @@ wanted = {
     # key is minted with.
     "looptrace-db-password": "hex32",
     "looptrace-admin-bootstrap-token": "hex32",
+    # loopmem and looprag: the owner of each database on platform-postgres, the two
+    # roles each serves requests and runs jobs as, and the token its first admin key is
+    # minted with.
+    "loopmem-db-password": "hex32",
+    "loopmem-app-db-password": "hex32",
+    "loopmem-worker-db-password": "hex32",
+    "loopmem-admin-bootstrap-token": "hex32",
+    "looprag-db-password": "hex32",
+    "looprag-app-db-password": "hex32",
+    "looprag-worker-db-password": "hex32",
+    "looprag-admin-bootstrap-token": "hex32",
+    # OpenAI issues the key loopmem and looprag embed with. Until the operator puts the
+    # real one in the secret, the first embedding call fails with OpenAI's own refusal.
+    "data-plane-openai-api-key": "placeholder",
     # Resend's API key is issued by Resend; the placeholder fails loudly on the first
     # send until the operator puts the real key in the secret.
     "resend-api-key": "placeholder",
@@ -77,13 +91,17 @@ except ValueError:
 if not isinstance(doc, dict):
     doc = {}
 
+# What a placeholder holds: the issuer's own prefix, so the value reads as a key that was
+# never set and not as a malformed one.
+placeholders = {"resend-api-key": "re_NOT_SET", "data-plane-openai-api-key": "sk-NOT_SET"}
+
 alphabet = string.ascii_letters + string.digits
 added = []
 for key, kind in wanted.items():
     if doc.get(key):
         continue
     if kind == "placeholder":
-        doc[key] = "re_NOT_SET"
+        doc[key] = placeholders[key]
     elif kind == "hex32":
         doc[key] = secrets.token_hex(32)
     elif kind == "ed25519":

@@ -73,7 +73,17 @@ recovery:
 # is the Secret `passwordSecret` (type kubernetes.io/basic-auth, keys username and password).
 # The Secret is not created here: the release that deploys the service owns it, so one
 # credential has one writer.
+# `extensions` names the extensions the operator creates in the database; the image has to
+# ship them, and the owner could not create one that is not trusted. `roles` are further
+# login roles of the service, each with a passwordSecret of its own. They get no privilege
+# here: the service's migrations grant what each may do.
 databases: []
 #  - name: looptrace
 #    owner: looptrace
 #    passwordSecret: looptrace-postgres-role
+#  - name: loopmem
+#    owner: loopmem
+#    passwordSecret: loopmem-postgres-role
+#    extensions: [vector]
+#    roles:
+#      - { name: loopmem_app, passwordSecret: loopmem-app-postgres-role }

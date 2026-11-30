@@ -958,15 +958,17 @@ releases:
   # service with its own Postgres. dev-public ran them as compose containers started from
   # directories that no longer exist; this is their versioned definition. Secrets come from
   # generate-secrets.sh (loop-runtime-data-plane namespace), images from `platformImages`.
-  # `looptrace` is the lens under its current name: staging runs it on platform-postgres,
-  # with its Secrets written by External Secrets.
-{{- range $svc := list "loop-runtime-memory" "loop-runtime-rag" "loop-runtime-lens" "looptrace" }}
+  # `looptrace`, `loopmem` and `looprag` are the same three under the names their
+  # repositories publish them with: staging runs them on platform-postgres, with their
+  # Secrets written by External Secrets.
+{{- $onPlatformPostgres := list "looptrace" "loopmem" "looprag" }}
+{{- range $svc := concat (list "loop-runtime-memory" "loop-runtime-rag" "loop-runtime-lens") $onPlatformPostgres }}
   - name: {{ $svc }}
     namespace: loop-runtime-data-plane
     chart: ../helm/data-plane-service
     installed: {{ has $svc ($.Values | get "dataPlane.services" list) }}
     wait: false
-{{- if and (eq $svc "looptrace") $.Values.profile.awsSecretsManager }}
+{{- if and (has $svc $onPlatformPostgres) $.Values.profile.awsSecretsManager }}
     # Its Secrets are ExternalSecret objects: the CRDs and the store must exist first,
     # or a cluster built from nothing fails here whenever this release gets there first.
     needs:

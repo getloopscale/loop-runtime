@@ -119,8 +119,11 @@ platformImages:
     # with the gateway authentication, a plain `pip install` that works and no
     # process ulimit, which a host shared with pods exceeds.
     loop-sandbox: "sha-22723dc"
-    # getloopscale/looptrace publishes this one, public on GHCR.
-    looptrace: "develop-e98ec23"
+    # The data-plane services, each published by its own repository: loop-trace and
+    # loop-mem public on GHCR, loop-rag private (pulled with aws.imagePullSecret).
+    looptrace: "develop-e7fabdf"
+    loopmem: "develop-a12c7da"
+    looprag: "develop-4b80805"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -128,7 +131,10 @@ platformImages:
 # recreates the data.
 platformPostgres:
   enabled: true
-  image: "ghcr.io/cloudnative-pg/postgresql:19.0-minimal-trixie@sha256:12688a494f25aa0b7e1e3cd1800abe85b427fd1a09c991668a48162e3431a2af"
+  # The standard image: the same PostgreSQL 19.0 as the minimal one, with the extensions
+  # the minimal one leaves out. It ships vector 0.8.7, which the databases that store
+  # embeddings declare (measured 2026-11-30 on this digest).
+  image: "ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie@sha256:6f17393bf934a41fec47439306a17e087c5c2f419ddd5bf4b8dc0241da4bceb0"
   # One instance, in one zone: no standby, so no synchronous commit and no failover. A
   # production environment sets 3, which spreads them over zones and makes commits wait
   # for one standby (infra/helm/platform-postgres).
@@ -150,15 +156,35 @@ platformPostgres:
   backup:
     bucketPurpose: postgres-backups
     retention: 7d
+  # loopmem and looprag store embeddings: the operator creates `vector`, which a database
+  # owner cannot. Each serves requests as roles of its own, which row level security
+  # binds; the operator creates them too and the service's migrations grant what each may
+  # do.
   databases:
     - name: looptrace
       owner: looptrace
       passwordSecret: looptrace-postgres-role
+    - name: loopmem
+      owner: loopmem
+      passwordSecret: loopmem-postgres-role
+      extensions: [vector]
+      roles:
+        - { name: loopmem_app, passwordSecret: loopmem-app-postgres-role }
+        - { name: loopmem_worker, passwordSecret: loopmem-worker-postgres-role }
+    - name: looprag
+      owner: looprag
+      passwordSecret: looprag-postgres-role
+      extensions: [vector]
+      roles:
+        - { name: rag_app, passwordSecret: looprag-app-postgres-role }
+        - { name: rag_worker, passwordSecret: looprag-worker-postgres-role }
 
-# The data-plane services staging runs. looptrace only: memory and RAG are not deployed.
+# The data-plane services staging runs, each on its database of platformPostgres above.
 dataPlane:
   services:
     - looptrace
+    - loopmem
+    - looprag
 
 registries:
   docrPrefix: "ghcr.io/getloopscale/"
