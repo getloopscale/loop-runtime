@@ -95,6 +95,10 @@ vaps:
   protectPlatformDeletes: false
   # Warn | Deny. Stays Warn until T2.3 proves no legitimate identity is caught.
   protectPlatformDeletesAction: Warn
+  # The namespace of the CloudNativePG operator and its backup plugin. Their service
+  # accounts may delete objects of the operator's own API groups (a Backup past its
+  # retention), and nothing else the policy guards.
+  protectPlatformDeletesDataOperatorNamespace: cnpg-system
   # M14 gap #2 — validate the runtime.getloopscale.com Tenant CR shape at the API-server boundary
   # (CEL VAP, plan ADR D1). Closes the M2 legacy-namespace incident class where
   # a direct kubectl apply created a CR the REST layer would have rejected.

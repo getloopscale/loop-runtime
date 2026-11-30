@@ -26,6 +26,9 @@ to [Semantic Versioning](https://semver.org/).
 - Staging runs looptrace `develop-d00ba18`, which partitions `spans` by ingestion time (getloopscale/loop-trace#17). Its migration changes the primary key of `spans`: a pod of the earlier build cannot ingest against the migrated database, and going back to that build is not possible afterwards.
 - Staging runs looprag `develop-38403a3`, which ranks a collection or workspace of up to 10,000 chunks exactly (getloopscale/loop-rag#267).
 
+### Security
+- The delete guard (`loop-runtime-protect-platform-deletes`) now covers the CloudNativePG resources that hold data (`clusters`, `databases`, `poolers`, `backups`, `scheduledbackups`, `objectstores`) and the CRDs that define them. The operator and its backup plugin stay free to delete objects of their own API groups. The binding still only warns (#274).
+
 ### Fixed
 - The staging sandbox service takes an image the host does not have from the registry mirror of `/etc/loop-runtime-staging/registry-mirror.json`, so a loop-sandbox pin built on the company runner can be deployed. (#266)
 - The keys an operator supplies for the platform secret on staging, such as the OpenAI key loopmem and looprag embed with, come back after a rebuild. The host keeps them in `/etc/loop-runtime-staging/platform-issued-keys.json` and `infra/staging/platform-issued-keys.sh` writes them after the seed. (#264)
