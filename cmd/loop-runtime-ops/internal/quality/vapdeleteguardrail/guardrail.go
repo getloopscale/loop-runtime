@@ -74,6 +74,10 @@ var guardedResources = []string{
 	"environments",
 	"clustercredentials",
 	"customresourcedefinitions", // EC-1
+	// The data plane: a deleted CloudNativePG Cluster takes its volumes with it.
+	"postgresql.cnpg.io",
+	"scheduledbackups",
+	"objectstores",
 }
 
 // clusterGCExemptions are copied verbatim from vap-protect-platform-networkpolicies.yaml:31-36.

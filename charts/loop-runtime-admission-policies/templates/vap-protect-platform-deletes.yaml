@@ -53,6 +53,18 @@ spec:
         apiVersions: ["v1"]
         operations: ["DELETE"]
         resources: ["tenants", "environments", "clustercredentials"]
+      # The resources that hold data. Deleting a CloudNativePG Cluster removes its instances
+      # and their volumes: what a redeploy brings back for an Application, only a restore
+      # brings back here. The backup objects are guarded with it, since they are what the
+      # restore reads.
+      - apiGroups: ["postgresql.cnpg.io"]
+        apiVersions: ["*"]
+        operations: ["DELETE"]
+        resources: ["clusters", "databases", "poolers", "backups", "scheduledbackups"]
+      - apiGroups: ["barmancloud.cnpg.io"]
+        apiVersions: ["*"]
+        operations: ["DELETE"]
+        resources: ["objectstores"]
       # EC-1 — the CRD itself. Without this the instances above are protected but the
       # object that defines them is not, and deleting it collects them all.
       - apiGroups: ["apiextensions.k8s.io"]
@@ -79,6 +91,15 @@ spec:
         || request.name.endsWith('.runtime.getloopscale.com')
         || request.name == 'applications.argoproj.io'
         || request.name == 'appprojects.argoproj.io'
+        || request.name.endsWith('.postgresql.cnpg.io')
+        || request.name.endsWith('.barmancloud.cnpg.io')
+    # The data operator and its backup plugin delete objects of their own groups, a Backup
+    # past the retention among them. They are exempt there and nowhere else: the same
+    # identity deleting a CRD or another controller's resource is refused.
+    - name: leave-the-data-operator-its-own-resources
+      expression: >-
+        !(request.resource.group in ['postgresql.cnpg.io', 'barmancloud.cnpg.io']
+        && request.userInfo.username.startsWith('system:serviceaccount:{{ .Values.vaps.protectPlatformDeletesDataOperatorNamespace }}:'))
   validations:
     # Reaching here means: a guarded resource, deleted by a non-exempt identity. There is
     # nothing left to inspect — the matchConditions already encode the entire decision, so
@@ -86,8 +107,8 @@ spec:
     # ArgoCD, no CRD, no tenant_id.
     - expression: "false"
       message: >-
-        This resource is protected. Removing it would also remove the infrastructure it
-        manages, including resources that may live in a customer account. Use the product's
+        This resource is protected. Removing it would also remove the infrastructure or the
+        data it manages, including resources that may live in a customer account. Use the product's
         removal command, or contact the platform team.
       reason: Forbidden
 ---
