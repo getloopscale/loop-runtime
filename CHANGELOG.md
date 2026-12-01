@@ -41,6 +41,7 @@ to [Semantic Versioning](https://semver.org/).
 - The delete guard (`loop-runtime-protect-platform-deletes`) now covers the CloudNativePG resources that hold data (`clusters`, `databases`, `poolers`, `backups`, `scheduledbackups`, `objectstores`) and the CRDs that define them. The operator and its backup plugin stay free to delete objects of their own API groups. The binding still only warns (#274).
 
 ### Fixed
+- The staging deploy pins each engine image to the newest build published since the one staging runs, searching develop back from its head. Images built by a commit whose deploy failed, or that the timer skipped, used to never reach staging. (#292)
 - The staging edge gives Hostinger's DNS ten minutes to show the DNS-01 record of the apps wildcard certificate, instead of lego's default minute, which a rebuild ran out of. (#283)
 - `build-publish.yml` runs the Trivy gate on the company forge. Called with `trivy: true`, the forge runner skipped both Trivy steps and pushed the image unscanned. The switch is now decided as text in `resolve-registry`, and a step before the push fails the job whenever the gate was asked for and the scan did not pass. (#289)
 - A staging rebuild or deploy runs each `helmfile sync` again, up to three times 30 seconds apart, when it fails (`infra/staging/retry.sh`). A sync adds every chart repository it names, and one repository that did not answer once failed four rebuilds on 2026-12-01. (#288)

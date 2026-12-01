@@ -496,3 +496,65 @@ func TestStagingPlatformLayersTheDeploysStateValuesOverEveryHelmfile(t *testing.
 		}
 	}
 }
+
+// A commit whose deploy failed still published its images. On 2026-12-01 the deploy of
+// the commit that built loop-runtime-api with shared reports failed on a chart download,
+// the next head built no API image, and staging went on running an API from before it.
+func TestStagingDeployPinsTheImageOfACommitWhoseDeployFailed(t *testing.T) {
+	h := newDeployHarness(t)
+	failed := h.commit(stagingPins + "# builds the api\n")
+	h.artifactsRun("completed", "success")
+	h.github.published["loop-runtime-api:develop-"+failed[:7]] = true
+	h.exitCode = "1"
+	if out, err := h.deploy(); err == nil {
+		t.Fatalf("the platform failed and the deploy passed\n%s", out)
+	}
+	h.exitCode = "0"
+	h.commit(stagingPins + "# builds nothing\n")
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("second deploy failed: %v\n%s", err, out)
+	}
+
+	calls := h.deployedTags()
+	if got := calls[len(calls)-1]["loop-runtime-api"]; got != "develop-"+failed[:7] {
+		t.Errorf("loop-runtime-api deployed as %q, want develop-%s, the build of the commit whose deploy failed", got, failed[:7])
+	}
+}
+
+// The timer deploys the head of develop, so a commit merged right before another is never
+// deployed on its own; its images still have to reach staging.
+func TestStagingDeployPinsTheImageOfACommitTheTimerSkipped(t *testing.T) {
+	h := newDeployHarness(t)
+	skipped := h.commit(stagingPins + "# builds the api\n")
+	h.github.published["loop-runtime-api:develop-"+skipped[:7]] = true
+	h.commit(stagingPins + "# builds nothing\n")
+	h.artifactsRun("completed", "success")
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+
+	if got := h.deployedTags()[0]["loop-runtime-api"]; got != "develop-"+skipped[:7] {
+		t.Errorf("loop-runtime-api deployed as %q, want develop-%s", got, skipped[:7])
+	}
+}
+
+// Of several builds since the running one, the newest is deployed.
+func TestStagingDeployPinsTheNewestBuildSinceTheRunningOne(t *testing.T) {
+	h := newDeployHarness(t)
+	older := h.commit(stagingPins + "# older\n")
+	newer := h.commit(stagingPins + "# newer\n")
+	h.commit(stagingPins + "# head\n")
+	h.github.published["loop-runtime-api:develop-"+older[:7]] = true
+	h.github.published["loop-runtime-api:develop-"+newer[:7]] = true
+	h.artifactsRun("completed", "success")
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+
+	if got := h.deployedTags()[0]["loop-runtime-api"]; got != "develop-"+newer[:7] {
+		t.Errorf("loop-runtime-api deployed as %q, want the newest build develop-%s", got, newer[:7])
+	}
+}
