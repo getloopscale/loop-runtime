@@ -99,3 +99,65 @@ func equalAny(got any, want []any) bool {
 	}
 	return true
 }
+
+// The report page frames the shared reports host (loop-runtime#286). The image's
+// frame-src reads $csp_frame_origins from conf.d/csp-frame-origins.conf, a file apart from
+// csp-origins.conf, which the chart renders from config.cspFrameOrigins and mounts.
+func TestLoopRuntimeDashboardMountsTheCSPFrameOriginsOfItsEnvironment(t *testing.T) {
+	out := renderChart(t, uniqueChart(t, "loop-console-dashboard"), "loop-console-dashboard", map[string]string{
+		"config.cspFrameOrigins": "{https://reports.example.app}",
+	})
+	frames, _ := dig(renderedObject(t, out, "ConfigMap", "loop-console-dashboard-config"), "data", "csp-frame-origins.conf").(string)
+	if want := `map "" $csp_frame_origins { default "https://reports.example.app"; }`; !strings.Contains(frames, want) {
+		t.Errorf("csp-frame-origins.conf lacks %q:\n%s", want, frames)
+	}
+	docs := chartrender.SplitYAMLByKind(out, "Deployment")
+	if len(docs) != 1 {
+		t.Fatalf("loop-console-dashboard rendered %d Deployments, want 1", len(docs))
+	}
+	var deploy appsv1.Deployment
+	if err := yaml.Unmarshal([]byte(docs[0]), &deploy); err != nil {
+		t.Fatalf("decode the Deployment: %v", err)
+	}
+	mounted := false
+	for _, m := range deploy.Spec.Template.Spec.Containers[0].VolumeMounts {
+		if m.MountPath == "/etc/nginx/conf.d/csp-frame-origins.conf" && m.SubPath == "csp-frame-origins.conf" {
+			mounted = true
+		}
+	}
+	if !mounted {
+		t.Errorf("csp-frame-origins.conf is not mounted at /etc/nginx/conf.d/csp-frame-origins.conf")
+	}
+
+	empty := renderChart(t, uniqueChart(t, "loop-console-dashboard"), "loop-console-dashboard", nil)
+	frames, _ = dig(renderedObject(t, empty, "ConfigMap", "loop-console-dashboard-config"), "data", "csp-frame-origins.conf").(string)
+	if want := `map "" $csp_frame_origins { default ""; }`; !strings.Contains(frames, want) {
+		t.Errorf("without origins csp-frame-origins.conf lacks %q:\n%s", want, frames)
+	}
+}
+
+// Staging's dashboard frames the reports host, and the API lets both hosts the console
+// is served on frame a report.
+func TestStagingDashboardFramesTheReportsHost(t *testing.T) {
+	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", "staging", "loop-console-dashboard", stagingOutputs...)
+	if got, want := dig(values, "config", "cspFrameOrigins"), []any{"https://reports.staging.getloopscale.app"}; !equalAny(got, want) {
+		t.Errorf("config.cspFrameOrigins = %v, want %v", got, want)
+	}
+}
+
+// A report answers with frame-ancestors from LOOP_RUNTIME_REPORTS_FRAME_ANCESTORS. On
+// staging the console is served on the app host and on the cloud host, and the report
+// page must open on both.
+func TestStagingReportsMayBeFramedByBothConsoleHosts(t *testing.T) {
+	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", "staging", "loop-runtime-api", stagingOutputs...)
+	got, _ := dig(values, "config", "loopRuntimeReportsFrameAncestors").(string)
+	if want := "https://app.staging.getloopscale.com https://cloud.staging.getloopscale.com"; got != want {
+		t.Errorf("config.loopRuntimeReportsFrameAncestors = %q, want %q", got, want)
+	}
+	api := renderChart(t, uniqueChart(t, "loop-runtime-api"), "loop-runtime-api", map[string]string{
+		"config.loopRuntimeReportsFrameAncestors": "https://a.example.com",
+	})
+	if v, _ := configMapData(t, api, "loop-runtime-api")["LOOP_RUNTIME_REPORTS_FRAME_ANCESTORS"].(string); v != "https://a.example.com" {
+		t.Errorf("LOOP_RUNTIME_REPORTS_FRAME_ANCESTORS = %q, want https://a.example.com", v)
+	}
+}

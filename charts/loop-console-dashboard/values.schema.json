@@ -197,6 +197,14 @@
             "pattern": "^https?://[A-Za-z0-9.-]+(:[0-9]+)?$"
           },
           "description": "Origins form-action allows besides 'self' (csp-origins.conf)."
+        },
+        "cspFrameOrigins": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^https?://[A-Za-z0-9.-]+(:[0-9]+)?$"
+          },
+          "description": "Origins frame-src allows besides 'self' (csp-frame-origins.conf): the shared reports host."
         }
       }
     },

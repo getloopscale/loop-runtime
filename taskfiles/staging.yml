@@ -426,20 +426,22 @@ tasks:
         eval "$(bash infra/staging/monitoring-addresses.sh loki)"
         # infra/staging/deploy.sh pins the images of the commit it deploys through
         # STAGING_STATE_VALUES, a values file layered over the staging environment.
+        # Each sync runs again after a failure (infra/staging/retry.sh): it adds every chart
+        # repository it names, and one that does not answer once failed whole rebuilds.
         # core's Promtail needs the Loki ALB, which the build sync creates: it is synced last.
         # So is loop-edge, the custom domain fleet: it proxies to the cells' load balancers.
-        helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
-        helmfile -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
+        bash infra/staging/retry.sh helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
+        bash infra/staging/retry.sh helmfile -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
         eval "$(bash infra/staging/monitoring-addresses.sh loki --wait 600)"
         # The cells' broker store calls loop-runtime-api's secret-fetch endpoint through core's
         # internal ALB, which the core sync above made.
         eval "$(bash infra/staging/monitoring-addresses.sh core-api --wait 600)"
         for cell in cell-0 cell-1; do
-          LOOP_RUNTIME_CELL_CONTEXT=$cell helmfile -f infra/helmfile/cell.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
+          LOOP_RUNTIME_CELL_CONTEXT=$cell bash infra/staging/retry.sh helmfile -f infra/helmfile/cell.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
         done
         eval "$(bash infra/staging/monitoring-addresses.sh metrics --wait 600)"
         # loop-runtime-api again, for a rebuild: its first core sync ran before the Loki ALB existed.
-        helmfile --selector name=promtail --selector name=prometheus --selector name=loop-runtime-api -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
+        bash infra/staging/retry.sh helmfile --selector name=promtail --selector name=prometheus --selector name=loop-runtime-api -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
         # loop-edge, the fleet that serves custom domains in production. On staging the host's
         # Caddy holds the public ports, so the fleet gets no load balancer; it runs so that
         # every deploy proves its image, its shared certificate store and its proxying.
@@ -448,7 +450,7 @@ tasks:
         eval "$(bash infra/staging/monitoring-addresses.sh cell-origins --wait 600)"
         kubectl --context core -n loop-runtime-system create configmap loop-edge-emulator-ca \
           --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
-        helmfile --selector name=loop-edge -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
+        bash infra/staging/retry.sh helmfile --selector name=loop-edge -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
         kubectl --context core -n loop-runtime-system rollout status deployment/loop-edge --timeout=180s
         # The middlewares the routes name (traefik-rate-limit, traefik-body-limit), which
         # are not a release: infra:install:cell applies the same file after its sync.
