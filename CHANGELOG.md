@@ -24,7 +24,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 - Staging runs looptrace `develop-d00ba18`, which partitions `spans` by ingestion time (getloopscale/loop-trace#17). Its migration changes the primary key of `spans`: a pod of the earlier build cannot ingest against the migrated database, and going back to that build is not possible afterwards.
-- Staging runs looprag `develop-38403a3`, which ranks a collection or workspace of up to 10,000 chunks exactly (getloopscale/loop-rag#267).
+- Staging runs looprag `develop-4ba5355`, which sets the workspace of a request per transaction, so the tenant scope holds behind a pooler in transaction mode (getloopscale/loop-rag#269). The build also ranks a collection or workspace of up to 10,000 chunks exactly (getloopscale/loop-rag#267).
 
 ### Security
 - The delete guard (`loop-runtime-protect-platform-deletes`) now covers the CloudNativePG resources that hold data (`clusters`, `databases`, `poolers`, `backups`, `scheduledbackups`, `objectstores`) and the CRDs that define them. The operator and its backup plugin stay free to delete objects of their own API groups. The binding still only warns (#274).
