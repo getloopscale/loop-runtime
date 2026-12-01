@@ -43,9 +43,28 @@ network:
   operatorNamespace: cnpg-system
   # The namespace Prometheus scrapes from (port 9187).
   metricsNamespace: monitoring
-  # The pods, in this namespace, allowed to connect to PostgreSQL.
+  # The pods, in this namespace, allowed to connect to PostgreSQL directly. Empty: none,
+  # which is what a cluster reached only through its pooler sets.
   clientPodLabels:
     app.kubernetes.io/part-of: loop-runtime-data-plane
+
+# PgBouncer in front of the primary, run by the operator (a Pooler named <release>-pooler,
+# reached at the Service of that name on 5432). Clients authenticate to it with their
+# PostgreSQL role and password.
+pooler:
+  enabled: false
+  instances: 1
+  # `session`: a client keeps one server connection until it disconnects, and everything
+  # PostgreSQL offers works. `transaction`: the connection goes back to the pool at each
+  # commit, which serves more clients and breaks whatever lives in the session (settings
+  # made with SET, session advisory locks, LISTEN).
+  poolMode: session
+  # pgbouncer.ini settings, NAME: "value". max_db_connections caps the server connections
+  # of one database, and max_client_conn the clients of one pooler instance.
+  parameters: {}
+  # Who may connect to the pooler: NetworkPolicy peers (podSelector, namespaceSelector,
+  # ipBlock). Empty: no one.
+  clients: []
 
 # Base backups and the WAL archive, in S3, through the Barman Cloud plugin (a release of
 # its own in the operator's namespace). Empty bucket: no archive and no backup.

@@ -179,6 +179,30 @@ platformPostgres:
         - { name: rag_app, passwordSecret: looprag-app-postgres-role }
         - { name: rag_worker, passwordSecret: looprag-worker-postgres-role }
 
+# PostgreSQL for the databases customers create for their own applications, one per
+# account: clusters apart from platformPostgres, on the same image. Each entry is one
+# cluster (infra/helmfile/core.helmfile.yaml.gotmpl). No backup yet: the bucket role
+# trusts one service account per cluster and infra-live does not declare this one.
+tenantPostgres:
+  clusters:
+    - name: tenant-postgres-1
+      instances: 1
+      storage: 5Gi
+      cpu: 250m
+      memory: 512Mi
+      pooler:
+        instances: 1
+        # A connection goes back to the pool at each commit, so many applications share
+        # few server connections. No database holds more than 10 of them, and an idle
+        # one is closed after a minute so it does not count against max_connections.
+        poolMode: transaction
+        parameters:
+          max_client_conn: "1000"
+          max_db_connections: "10"
+          server_idle_timeout: "60"
+        # No client yet: the entry customers connect through is not built.
+        clients: []
+
 # The data-plane services staging runs, each on its database of platformPostgres above.
 dataPlane:
   services:
