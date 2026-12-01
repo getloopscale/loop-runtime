@@ -10,6 +10,8 @@
 #   EDGE_ORIGIN_CA      the emulator's CA, which signs the endpoint's certificate
 #   EDGE_APPS_DOMAIN    the domain tenant apps are served under
 #   EDGE_PLATFORM_DOMAIN  the platform's zone; no name under it gets a certificate on demand
+#   EDGE_CONTENT_DOMAIN   the zone customer content is served from (tenant apps, shared
+#                         reports); no name under it gets a certificate on demand either
 #   EDGE_API_HOST       the API's public hostname, where the route lookup is asked
 #   EDGE_ASK_PORT       the loopback port of the site that asks it
 #   EDGE_CELL_ORIGINS   a file with one "<cell> <DNSName of its ALB>" line per cell
@@ -42,7 +44,7 @@ http://:{$EDGE_ASK_PORT} {
 	bind 127.0.0.1
 	# The lookup also knows the platform's own hosts. Those have their sites above and
 	# below; a name under the zone that reaches this one is not public.
-	@platform expression `{query.domain}.endsWith(".{$EDGE_PLATFORM_DOMAIN}")`
+	@platform expression `{query.domain}.endsWith(".{$EDGE_PLATFORM_DOMAIN}") || {query.domain}.endsWith(".{$EDGE_CONTENT_DOMAIN}")`
 	respond @platform 404
 	rewrite * /internal/edge/route?{query}
 	reverse_proxy {$EDGE_ORIGIN} {

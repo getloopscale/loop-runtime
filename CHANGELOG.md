@@ -26,12 +26,14 @@ to [Semantic Versioning](https://semver.org/).
 - `GET /api/v1/environments` answers `replicas_ready` and `replicas_ready_at` for each environment the readiness poller has observed: the ready replicas and when they were read. The dashboard's Environments table had a cell for them and nothing to show. (getloopscale/loop-console#637)
 
 ### Changed
+- Staging serves tenant apps under `*.apps.staging.getloopscale.app`, a registrable domain apart from the console's `getloopscale.com`, so an app is no longer same-site with the console and cannot read or set its cookies. The wildcard certificate, the API's public domain and the edge move with it (#283).
 - Staging runs loopmem `develop-60eb243`, which sets the workspace of a request per transaction, so the tenant scope holds behind a pooler in transaction mode (getloopscale/loop-mem#329).
 - Staging runs looptrace `develop-10d37b3`, which sets the workspace of a request per transaction, so the tenant scope holds behind a pooler in transaction mode (getloopscale/loop-trace#20).
 - Staging runs a looptrace that partitions `spans` by ingestion time (getloopscale/loop-trace#17). Its migration changes the primary key of `spans`: a pod of the earlier build cannot ingest against the migrated database, and going back to that build is not possible afterwards.
 - Staging runs looprag `develop-4ba5355`, which sets the workspace of a request per transaction, so the tenant scope holds behind a pooler in transaction mode (getloopscale/loop-rag#269). The build also ranks a collection or workspace of up to 10,000 chunks exactly (getloopscale/loop-rag#267).
 
 ### Security
+- The API, Caddy's on-demand TLS and the loop-edge fleet refuse a custom domain under the zone tenant apps are served from, and under the zone above it (#283).
 - The delete guard (`loop-runtime-protect-platform-deletes`) now covers the CloudNativePG resources that hold data (`clusters`, `databases`, `poolers`, `backups`, `scheduledbackups`, `objectstores`) and the CRDs that define them. The operator and its backup plugin stay free to delete objects of their own API groups. The binding still only warns (#274).
 
 ### Fixed

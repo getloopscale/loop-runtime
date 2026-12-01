@@ -328,6 +328,7 @@ customDomainEdge:
   serviceType: ClusterIP
   platformDomains:
     - getloopscale.com
+    - getloopscale.app
 
 profile:
   highAvailability: false       # multi-replica Gitea on NFS (values-ha.yaml), distributed MinIO, KEDA HA overlays
