@@ -445,7 +445,9 @@ func TestTheForgeInstallsTrivyWithoutTheActionsSetup(t *testing.T) {
 	if want := "${{ steps.resolve-registry.outputs.trivy == 'true' && vars.FORGE_HOST != '' }}"; in.If != want {
 		t.Errorf("trivy-install: if = %q, want %q", in.If, want)
 	}
-	for _, want := range []string{"sha256sum --check --strict", `"${GITHUB_PATH}"`, "TRIVY_VERSION", "TRIVY_SHA256"} {
+	// --retry: GitHub answered 500 to one download of the release (forge run 504, job 1390)
+	// and the image did not ship.
+	for _, want := range []string{"sha256sum --check --strict", `"${GITHUB_PATH}"`, "TRIVY_VERSION", "TRIVY_SHA256", "--retry 5"} {
 		if !strings.Contains(in.Run+fmt.Sprint(in.Env), want) {
 			t.Errorf("trivy-install lacks %q", want)
 		}
