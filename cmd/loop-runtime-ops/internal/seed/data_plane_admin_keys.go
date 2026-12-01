@@ -81,6 +81,8 @@ type dataPlaneAdminKey struct {
 	// address is stored in the same Secret as the key: loop-console in production mode
 	// refuses to start with an address and no key, so it must get both or neither.
 	baseURLEnv string
+	// alsoKeyEnvs are further loop-console variables that must hold the same key.
+	alsoKeyEnvs []string
 }
 
 var dataPlaneAdminKeys = []dataPlaneAdminKey{
@@ -118,6 +120,32 @@ var dataPlaneAdminKeys = []dataPlaneAdminKey{
 		secretName: "loopprompt-platform-admin", envKey: "PROMPTLY_PLATFORM_ADMIN_KEY",
 		scopes:    []string{"prompt:platform-admin", "prompt:read"},
 		mintField: "secret", mintPath: "/admin/keys", baseURLEnv: "PROMPTLY_BASE_URL",
+	},
+	// The same three services as the loop-runtime-* entries above, deployed under their own
+	// names on platformPostgres (staging). The mint contracts are the ones those images serve:
+	// loop-mem develop-60eb243, loop-rag develop-4ba5355, loop-trace develop-10d37b3.
+	//
+	// loop-console uses LOOPMEM_PLATFORM_ADMIN_KEY to mint tenant keys, and in production
+	// mode refuses to start with LOOPMEM_BASE_URL and no LOOPMEM_API_KEY, the legacy name it
+	// falls back to. The same key goes under both, so the console starts and uses it.
+	{ // #nosec G101 -- Secret resource and key NAMES, not credential values
+		service: "loopmem", port: 8080, adminReadPath: "/v1/admin/keys/list",
+		secretName: "loopmem-platform-admin", envKey: "LOOPMEM_PLATFORM_ADMIN_KEY",
+		scopes:    []string{"memory:platform-admin", "memory:admin"},
+		mintField: "secret", baseURLEnv: "LOOPMEM_BASE_URL", alsoKeyEnvs: []string{"LOOPMEM_API_KEY"},
+	},
+	{ // #nosec G101 -- Secret resource and key NAMES, not credential values
+		service: "looprag", port: 8787, adminReadPath: "/v1/admin/keys",
+		secretName: "looprag-platform-admin", envKey: "RAG_PLATFORM_ADMIN_KEY",
+		scopes:      []string{"rag:platform-admin", "rag:admin", "rag:read", "rag:write", "rag:delete"},
+		workspaceID: "default", mintField: "raw_key", baseURLEnv: "RAG_BASE_URL",
+	},
+	{ // #nosec G101 -- Secret resource and key NAMES, not credential values
+		service: "looptrace", port: 4318, adminReadPath: "/v1/admin/keys",
+		secretName: "looptrace-platform-admin", envKey: "LENS_PLATFORM_ADMIN_KEY",
+		scopes: []string{"observability:platform-admin", "observability:admin", "observability:read",
+			"observability:write", "observability:delete"},
+		workspaceID: "default", mintField: "secret", baseURLEnv: "LENS_BASE_URL",
 	},
 }
 
@@ -432,7 +460,7 @@ func keepStoredKey(d Deps, spec dataPlaneAdminKey, key string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read %s/%s: %w", loopRuntimeCloudNamespace, spec.secretName, err)
 	}
-	if string(sec.Data[spec.baseURLEnv]) == spec.address() {
+	if storedSecretIsComplete(sec.Data, spec, key) {
 		return spec.service + ": kept the stored key", nil
 	}
 	if _, err := d.Kube.CreateOrUpdateSecret(d.Ctx, dataPlaneAdminKeySecret(spec, key)); err != nil {
@@ -441,10 +469,27 @@ func keepStoredKey(d Deps, spec dataPlaneAdminKey, key string) (string, error) {
 	return spec.service + ": kept the stored key and recorded its address", nil
 }
 
+// storedSecretIsComplete answers whether a Secret already holds everything the seed would
+// write for this key: the address and every further name for the key.
+func storedSecretIsComplete(data map[string][]byte, spec dataPlaneAdminKey, key string) bool {
+	if string(data[spec.baseURLEnv]) != spec.address() {
+		return false
+	}
+	for _, env := range spec.alsoKeyEnvs {
+		if string(data[env]) != key {
+			return false
+		}
+	}
+	return true
+}
+
 func dataPlaneAdminKeySecret(spec dataPlaneAdminKey, key string) *corev1.Secret {
 	data := map[string][]byte{spec.envKey: []byte(key)}
 	if spec.baseURLEnv != "" {
 		data[spec.baseURLEnv] = []byte(spec.address())
+	}
+	for _, env := range spec.alsoKeyEnvs {
+		data[env] = []byte(key)
 	}
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
