@@ -127,7 +127,7 @@ platformImages:
     # getloopscale/loop-guardrails and loop-prompt publish these two to the forge only;
     # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
     loopguardrails: "develop-3ebeb10"
-    loopprompt: "develop-07795f1"
+    loopprompt: "develop-567e98e"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
