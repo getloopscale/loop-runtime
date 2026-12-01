@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -366,5 +367,57 @@ func TestTheTrivyGateCannotBeSkippedSilently(t *testing.T) {
 	}
 	if !strings.Contains(g.Run, "exit 1") {
 		t.Errorf("trivy-guard does not fail the job:\n%s", g.Run)
+	}
+}
+
+// The company forge hands every boolean input of a reusable workflow over as false: the
+// literal `true`, `${{ true }}` and a `default: true` alike (forge runs 485 and 486,
+// 2026-12-01). String inputs arrive intact. With `trivy` a boolean, the Trivy gate never ran
+// on the forge and every image went out unscanned (#289). The switches are strings, and a
+// condition on one compares it to 'true': a bare `inputs.sign` is true for "false" too.
+func TestTheReusableSwitchesAreStringsTheForgeDelivers(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(), buildPublishWorkflow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		On struct {
+			WorkflowCall struct {
+				Inputs map[string]struct {
+					Type    string `yaml:"type"`
+					Default any    `yaml:"default"`
+				} `yaml:"inputs"`
+			} `yaml:"workflow_call"`
+		} `yaml:"on"`
+	}
+	if err := yaml.Unmarshal(data, &wf); err != nil {
+		t.Fatal(err)
+	}
+	for name, in := range wf.On.WorkflowCall.Inputs {
+		if in.Type == "boolean" {
+			t.Errorf("input %s is a boolean, which the forge delivers as false whatever the caller passes", name)
+		}
+	}
+	for _, name := range []string{"sign", "verify", "trivy"} {
+		in, ok := wf.On.WorkflowCall.Inputs[name]
+		if !ok || in.Type != "string" || in.Default != "false" {
+			t.Errorf("input %s = %+v, want a string defaulting to \"false\"", name, in)
+		}
+	}
+	bare := regexp.MustCompile(`inputs\.(sign|verify|trivy)\b(\s*[^=\s]|\s*$)`)
+	for _, s := range buildPublishSteps(t) {
+		if bare.MatchString(s.If) {
+			t.Errorf("step %q: `if: %s` reads a switch without comparing it to 'true'", s.Name, s.If)
+		}
+	}
+
+	caller, err := os.ReadFile(filepath.Join(repoRoot(), releaseArtifactsWorkflow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"trivy: ${{ 'true' }}", `sign: ${{ needs.plan.outputs.sign }}`} {
+		if !strings.Contains(string(caller), want) {
+			t.Errorf("%s does not pass %s", releaseArtifactsWorkflow, want)
+		}
 	}
 }
