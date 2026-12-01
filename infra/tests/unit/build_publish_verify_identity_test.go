@@ -77,7 +77,7 @@ func buildPublishStepText(t *testing.T, name string) string {
 func TestBuildPublishSignsTheECRCopy(t *testing.T) {
 	step := buildPublishStepText(t, "Keyless sign the ECR copy")
 	for _, want := range []string{
-		"inputs.sign && inputs.ecr_registry != ''",
+		"inputs.sign == 'true' && inputs.ecr_registry != ''",
 		"ECR_REF: ${{ inputs.ecr_registry }}/${{ inputs.image }}@${{ steps.build.outputs.digest }}",
 		`cosign sign --yes "${ECR_REF}"`,
 	} {
@@ -90,7 +90,7 @@ func TestBuildPublishSignsTheECRCopy(t *testing.T) {
 func TestBuildPublishVerifiesTheECRCopyWithTheSameIdentity(t *testing.T) {
 	step := buildPublishStepText(t, "Verify the ECR copy's signature")
 	for _, want := range []string{
-		"inputs.sign && inputs.verify && inputs.ecr_registry != ''",
+		"inputs.sign == 'true' && inputs.verify == 'true' && inputs.ecr_registry != ''",
 		`--certificate-identity-regexp "^https://github\.com/${OWNER}/loop-runtime/\.github/workflows/build-publish\.yml@"`,
 		`--certificate-github-workflow-repository "${CALLER_REPO}"`,
 	} {

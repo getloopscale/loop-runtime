@@ -15,9 +15,11 @@
 package unit
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -366,5 +368,91 @@ func TestTheTrivyGateCannotBeSkippedSilently(t *testing.T) {
 	}
 	if !strings.Contains(g.Run, "exit 1") {
 		t.Errorf("trivy-guard does not fail the job:\n%s", g.Run)
+	}
+}
+
+// The company forge hands every boolean input of a reusable workflow over as false: the
+// literal `true`, `${{ true }}` and a `default: true` alike (forge runs 485 and 486,
+// 2026-12-01). String inputs arrive intact. With `trivy` a boolean, the Trivy gate never ran
+// on the forge and every image went out unscanned (#289). The switches are strings, and a
+// condition on one compares it to 'true': a bare `inputs.sign` is true for "false" too.
+func TestTheReusableSwitchesAreStringsTheForgeDelivers(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(), buildPublishWorkflow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		On struct {
+			WorkflowCall struct {
+				Inputs map[string]struct {
+					Type    string `yaml:"type"`
+					Default any    `yaml:"default"`
+				} `yaml:"inputs"`
+			} `yaml:"workflow_call"`
+		} `yaml:"on"`
+	}
+	if err := yaml.Unmarshal(data, &wf); err != nil {
+		t.Fatal(err)
+	}
+	for name, in := range wf.On.WorkflowCall.Inputs {
+		if in.Type == "boolean" {
+			t.Errorf("input %s is a boolean, which the forge delivers as false whatever the caller passes", name)
+		}
+	}
+	for _, name := range []string{"sign", "verify", "trivy"} {
+		in, ok := wf.On.WorkflowCall.Inputs[name]
+		if !ok || in.Type != "string" || in.Default != "false" {
+			t.Errorf("input %s = %+v, want a string defaulting to \"false\"", name, in)
+		}
+	}
+	bare := regexp.MustCompile(`inputs\.(sign|verify|trivy)\b(\s*[^=\s]|\s*$)`)
+	for _, s := range buildPublishSteps(t) {
+		if bare.MatchString(s.If) {
+			t.Errorf("step %q: `if: %s` reads a switch without comparing it to 'true'", s.Name, s.If)
+		}
+	}
+
+	caller, err := os.ReadFile(filepath.Join(repoRoot(), releaseArtifactsWorkflow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"trivy: ${{ 'true' }}", `sign: ${{ needs.plan.outputs.sign }}`} {
+		if !strings.Contains(string(caller), want) {
+			t.Errorf("%s does not pass %s", releaseArtifactsWorkflow, want)
+		}
+	}
+}
+
+// On the forge, trivy-action's own setup clones its install script from GitHub and fails
+// (git exits 128, forge run 492), so the gate failed every image. There the binary is
+// installed by a step of its own, from the release, checked against its checksum, the way
+// loop-sandbox's supply-chain workflow does it (loop-sandbox #34).
+func TestTheForgeInstallsTrivyWithoutTheActionsSetup(t *testing.T) {
+	steps := buildPublishSteps(t)
+	install, scan := -1, -1
+	for i, s := range steps {
+		switch s.ID {
+		case "trivy-install":
+			install = i
+		case "trivy-scan":
+			scan = i
+		}
+	}
+	if install < 0 || scan < 0 || install > scan {
+		t.Fatalf("no trivy-install step before trivy-scan (install at %d, scan at %d)", install, scan)
+	}
+	in := steps[install]
+	if want := "${{ steps.resolve-registry.outputs.trivy == 'true' && vars.FORGE_HOST != '' }}"; in.If != want {
+		t.Errorf("trivy-install: if = %q, want %q", in.If, want)
+	}
+	// --retry: GitHub answered 500 to one download of the release (forge run 504, job 1390)
+	// and the image did not ship.
+	for _, want := range []string{"sha256sum --check --strict", `"${GITHUB_PATH}"`, "TRIVY_VERSION", "TRIVY_SHA256", "--retry 5"} {
+		if !strings.Contains(in.Run+fmt.Sprint(in.Env), want) {
+			t.Errorf("trivy-install lacks %q", want)
+		}
+	}
+	if got := steps[scan].With["skip-setup-trivy"]; got != "${{ vars.FORGE_HOST != '' }}" {
+		t.Errorf("trivy-scan: skip-setup-trivy = %q, want ${{ vars.FORGE_HOST != '' }}", got)
 	}
 }

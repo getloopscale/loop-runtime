@@ -251,7 +251,8 @@ func TestNativeAttestationRunsOnlyOnPublicRepositories(t *testing.T) {
 // nothing measured them.
 func TestImagesJobGatesOnKnownVulnerabilities(t *testing.T) {
 	job := loadWorkflow(t, releaseArtifactsWorkflow).Jobs["images"]
-	if got, _ := job.With["trivy"].(bool); !got {
+	// A string switch (#289): the forge delivers a boolean input as false.
+	if got, _ := job.With["trivy"].(string); got != "${{ 'true' }}" {
 		t.Errorf("%s: images.with.trivy = %v — the engine images publish without the vulnerability gate", releaseArtifactsWorkflow, job.With["trivy"])
 	}
 }
