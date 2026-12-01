@@ -2,7 +2,7 @@
 # Maintained by hand: the master table it was generated from is no longer in the
 # repository. Add a row when a chart starts rendering a variable.
 # Format: VAR|plane|req|chart-section
-# Row count: 205
+# Row count: 206
 #
 API_CROSS_CLUSTER_URL|CONFIG|N|loop-runtime-api
 APP_PUBLIC_URL|CONFIG|N|loop-console
@@ -128,6 +128,7 @@ LOOP_RUNTIME_PROGRESSIVE_DELIVERY|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_PROMETHEUS_ADDRESS|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_PROMETHEUS_URL|CONFIG|N|loop-console
 LOOP_RUNTIME_PUBLIC_DOMAIN|CONFIG|N|loop-runtime-api
+LOOP_RUNTIME_REPORTS_HOST|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_REKOR_URL|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_REQUIRE_CELL_0_KUBECONFIG|CONFIG|N|loop-runtime-{app,platform,preview,tenant}-operator
 LOOP_RUNTIME_SECRET_ENCRYPTION_KEY|SECRET|Y|loop-runtime-api

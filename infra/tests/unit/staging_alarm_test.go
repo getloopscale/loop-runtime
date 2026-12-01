@@ -35,6 +35,10 @@ type fakeIssues struct {
 	// expiries maps a token to the github-authentication-token-expiration header GitHub
 	// answers it with; a token missing from the map is rejected with 401.
 	expiries map[string]string
+	// labelIDsOnCreate answers a create that names its labels with 422, as Gitea does:
+	// its CreateIssueOption.labels holds label ids. Both forges take names when labels
+	// are added to an existing issue.
+	labelIDsOnCreate bool
 }
 
 func (f *fakeIssues) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -63,13 +67,25 @@ func (f *fakeIssues) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	case r.Method == http.MethodPost && r.URL.Path == base:
+		labels, _ := payload["labels"].([]any)
+		if f.labelIDsOnCreate && len(labels) > 0 {
+			http.Error(w, `{"message": "[]: cannot unmarshal string into Go value of type int64"}`, http.StatusUnprocessableEntity)
+			return
+		}
 		issue := &fakeIssue{Number: len(f.issues) + 1, Title: payload["title"].(string), State: "open"}
-		for _, label := range payload["labels"].([]any) {
+		for _, label := range labels {
 			issue.Labels = append(issue.Labels, label.(string))
 		}
 		issue.Comments = append(issue.Comments, payload["body"].(string))
 		f.issues = append(f.issues, issue)
 		_ = json.NewEncoder(w).Encode(map[string]any{"number": issue.Number})
+	case r.Method == http.MethodPost && strings.HasSuffix(rest, "/labels"):
+		issue := f.find(strings.TrimSuffix(strings.TrimPrefix(rest, "/"), "/labels"))
+		labels, _ := payload["labels"].([]any)
+		for _, label := range labels {
+			issue.Labels = append(issue.Labels, label.(string))
+		}
+		_, _ = w.Write([]byte("[]"))
 	case r.Method == http.MethodPost && strings.HasSuffix(rest, "/comments"):
 		issue := f.find(strings.TrimSuffix(strings.TrimPrefix(rest, "/"), "/comments"))
 		issue.Comments = append(issue.Comments, payload["body"].(string))
@@ -130,6 +146,27 @@ func TestAnAlarmRaisedTwiceIsOneIssueWithTwoReports(t *testing.T) {
 	}
 	issue := issues.issues[0]
 	if issue.Title != "staging alarm: rebuild" || !contains(issue.Labels, "staging-alarm") || len(issue.Comments) != 2 {
+		t.Errorf("got %+v", issue)
+	}
+}
+
+// On the company forge (Gitea) a create that named its label failed with 422, so a
+// failed rebuild raised nothing (#285).
+func TestAnAlarmIsRaisedOnAForgeThatTakesLabelIDsOnCreate(t *testing.T) {
+	issues := &fakeIssues{labelIDsOnCreate: true}
+	server := httptest.NewServer(issues)
+	defer server.Close()
+	env := alarmEnv(t, server)
+
+	runAlarm(t, env, "raise", "rebuild", "first failure")
+	runAlarm(t, env, "raise", "rebuild", "second failure")
+	runAlarm(t, env, "clear", "rebuild", "recovered")
+
+	if len(issues.issues) != 1 {
+		t.Fatalf("got %d issues, want 1: %+v", len(issues.issues), issues.issues)
+	}
+	issue := issues.issues[0]
+	if !contains(issue.Labels, "staging-alarm") || len(issue.Comments) != 3 || issue.State != "closed" {
 		t.Errorf("got %+v", issue)
 	}
 }

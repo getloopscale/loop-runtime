@@ -310,6 +310,10 @@
         "loopRuntimePublicDomain": {
           "type": "string"
         },
+        "loopRuntimeReportsHost": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+        },
         "loopRuntimeClusterIssuer": {
           "type": "string"
         },
@@ -883,6 +887,14 @@
         "host": {
           "type": "string",
           "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+        },
+        "extraHosts": {
+          "type": "array",
+          "description": "More hostnames the route answers, such as the host shared reports are served from.",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+          }
         },
         "entryPoints": {
           "type": "array",

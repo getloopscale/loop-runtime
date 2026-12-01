@@ -163,6 +163,11 @@ const (
 	Previews = "previews"
 	// Audit is the audit-log read.
 	Audit = "audit"
+	// Reports is shared reports: publishing, sharing and the view that hands
+	// out a content URL.
+	Reports = "reports"
+	// ReportContent is the host that serves the files of a shared report.
+	ReportContent = "report_content"
 )
 
 // Surface is one registration decision the router made.

@@ -420,6 +420,27 @@ type ReleaseAppAttestation struct {
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
 }
 
+type Report struct {
+	ID          string             `json:"id"`
+	TenantID    string             `json:"tenant_id"`
+	AuthorID    string             `json:"author_id"`
+	AuthorEmail string             `json:"author_email"`
+	Title       string             `json:"title"`
+	Visibility  string             `json:"visibility"`
+	Version     int32              `json:"version"`
+	SizeBytes   int64              `json:"size_bytes"`
+	FileCount   int32              `json:"file_count"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+type ReportInvite struct {
+	ReportID  string             `json:"report_id"`
+	TenantID  string             `json:"tenant_id"`
+	Email     string             `json:"email"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
 type Rollback struct {
 	ID            string             `json:"id"`
 	TenantID      string             `json:"tenant_id"`

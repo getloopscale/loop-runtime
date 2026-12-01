@@ -46,6 +46,7 @@ This table is **set-equal** to the rendered ConfigMap keys (hermetic Go guard `T
 | `WORKLOAD_INGRESS_URL` | (empty) | N | - | workload ingress URL |
 | `LOOP_RUNTIME_PREVIEW_PUBLIC_DOMAIN` | (empty) | N | public-url | preview wildcard public domain |
 | `LOOP_RUNTIME_PUBLIC_DOMAIN` | (empty) | N | public-url | app wildcard public domain |
+| `LOOP_RUNTIME_REPORTS_HOST` | (empty) | N | public-url | host shared reports are served from; empty turns reports off |
 | `LOOP_RUNTIME_CLUSTER_ISSUER` | `letsencrypt-prod` | Y | - | cert-manager ClusterIssuer (required prod) |
 | `LOOP_RUNTIME_PROMETHEUS_ADDRESS` | (empty) | N | internal-url | Prometheus URL for canary analysis |
 | `LOOP_RUNTIME_DATA_PLANE_POLLER_ENABLED` | `false` | N | - | record per-environment ready replicas for the dashboard badge (#128) |

@@ -36,6 +36,7 @@ tags:
 - name: audit
 - name: source
 - name: admin
+- name: reports
 
 paths:
   /api/v1/health:
@@ -927,6 +928,113 @@ paths:
       responses:
         '200':
           description: github app webhook receiver
+
+  /api/v1/reports:
+    get:
+      tags: [reports]
+      summary: List the caller's shared reports
+      description: The reports the caller published in the active team, most recently changed first.
+      responses:
+        "200": {description: "the reports, under the key reports"}
+    post:
+      tags: [reports]
+      summary: Publish a shared report
+      description: >-
+        A multipart body with a "title" field and one "file" part per file, the path inside the
+        report in the part's filename ("data/sales.csv"). index.html at the root is required;
+        a report holds at most 500 files and 16 MiB. The report starts private, at version 1.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: {type: object, additionalProperties: true}
+      responses:
+        "201": {description: "the report: id, title, visibility, version, size_bytes, file_count, invites, url"}
+        "400": {description: "no index.html, a bad file path, a missing title or a body that is not multipart"}
+        "402": {description: "the plan's reports limit is reached (PLAN_LIMIT_EXCEEDED)"}
+        "413": {description: "the files add up to more than 16 MiB (PAYLOAD_TOO_LARGE)"}
+
+  /api/v1/reports/{id}:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, pattern: "^rpt-[0-9a-f]{16}$"}}
+    get:
+      tags: [reports]
+      summary: Read one of the caller's reports
+      responses:
+        "200": {description: the report with its invited emails}
+        "404": {description: "no such report, or the caller is not its author (REPORT_NOT_FOUND)"}
+    patch:
+      tags: [reports]
+      summary: Change a report's title, visibility or invited emails
+      description: >-
+        Each field is optional. visibility is private (the author alone), invited (the author
+        and whoever signs in with an invited email, in any team) or public (anyone with the
+        link). invites replaces the list; nothing is sent to the addresses.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: {type: string, maxLength: 200}
+                visibility: {type: string, enum: [private, invited, public]}
+                invites: {type: array, maxItems: 50, items: {type: string, format: email}}
+      responses:
+        "200": {description: the report as it is now}
+        "400": {description: "an empty title, an unknown visibility or an address that is not an email"}
+        "404": {description: "no such report, or the caller is not its author (REPORT_NOT_FOUND)"}
+    delete:
+      tags: [reports]
+      summary: Delete a report and its files
+      responses:
+        "204": {description: deleted}
+        "404": {description: "no such report, or the caller is not its author (REPORT_NOT_FOUND)"}
+
+  /api/v1/reports/{id}/versions:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, pattern: "^rpt-[0-9a-f]{16}$"}}
+    post:
+      tags: [reports]
+      summary: Publish a new version of a report
+      description: >-
+        The same multipart body as the publish, without the title. The link keeps working and
+        opens the new version; the files of the previous one are removed.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: {type: object, additionalProperties: true}
+      responses:
+        "200": {description: the report at its new version}
+        "400": {description: "no index.html, a bad file path, or another version published at the same time"}
+        "404": {description: "no such report, or the caller is not its author (REPORT_NOT_FOUND)"}
+        "413": {description: "the files add up to more than 16 MiB (PAYLOAD_TOO_LARGE)"}
+
+  /api/v1/reports/{id}/view:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, pattern: "^rpt-[0-9a-f]{16}$"}}
+    get:
+      tags: [reports]
+      summary: Open a report as the signed-in caller
+      description: >-
+        For the author, an invited email in any team, or anyone when the report is public:
+        a content URL on the reports host that opens the report for an hour, to load in a
+        sandboxed frame.
+      responses:
+        "200": {description: "content_url, expires_at and the report's title and visibility"}
+        "404": {description: "no such report, or the caller may not open it (REPORT_NOT_FOUND)"}
+
+  /api/v1/public/reports/{id}/view:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, pattern: "^rpt-[0-9a-f]{16}$"}}
+    get:
+      tags: [reports]
+      summary: Open a public report without a session
+      security: []
+      responses:
+        "200": {description: "content_url, expires_at and the report's title; the author's email is left out"}
+        "404": {description: "no such report, or it is not public (REPORT_NOT_FOUND)"}
 
 components:
   parameters:

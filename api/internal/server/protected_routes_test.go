@@ -25,6 +25,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/projectmetrics/projectmetricshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/promotehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/rollbackhttp"
+	"github.com/getloopscale/loop-runtime/api/internal/reports/reportshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/repositories/repositorieshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/scaling/scalinghttp"
 	"github.com/getloopscale/loop-runtime/api/internal/secrets/secretshttp"
@@ -90,6 +91,7 @@ func fullProtectedConfig() Config {
 		IntegrationsGitHubHandler: &integrationshttp.IntegrationsGitHubHandler{},
 		PreviewHandler:            &previewhttp.PreviewHandler{},
 		AuditHandler:              &audithttp.AuditHandler{},
+		Reports:                   &ReportRoutes{Handler: &reportshttp.Handler{}, Content: &reportshttp.ContentHandler{}},
 		Guards:                    RouteGuards{RateLimiter: &ratelimit.RateLimiter{}, VerifyRateLimiter: &ratelimit.VerifyRateLimiter{}, IdempotencyStore: stubIdempotencyStore{}, PlanLimiter: &enforcement.PlanLimiter{}, CostEnforcer: &policy.CostEnforcer{}},
 		Secrets:                   SecretsConfig{Store: stubSecretStore{}, EnvLocker: stubSecretLocker{}},
 	}
@@ -187,6 +189,11 @@ var protectedFamilies = []protectedFamily{
 		"DELETE /api/v1/projects/{project}/previews/{id}", "POST /api/v1/projects/{project}/previews"}},
 	{surfaces.Audit, func(c *Config) { c.AuditHandler = nil }, []string{
 		"GET /api/v1/audit"}},
+	{surfaces.Reports, func(c *Config) { c.Reports = nil }, []string{
+		"POST /api/v1/reports", "GET /api/v1/reports", "GET /api/v1/reports/{id}", "GET /api/v1/reports/{id}/view",
+		"PATCH /api/v1/reports/{id}", "POST /api/v1/reports/{id}/versions", "DELETE /api/v1/reports/{id}",
+		// Opened without a session, mounted with the family's dependency.
+		"GET /api/v1/public/reports/{id}/view", "GET /c/{token}/*"}},
 }
 
 // Each guarded family mounts exactly its routes when its dependency is

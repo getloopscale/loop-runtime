@@ -64,8 +64,9 @@ vars:
   # certificate each, and the cluster whose ALB it passes requests to. Only the hostnames
   # with a route are public: the API, login (auth., the public-routes release) and the
   # console (app. and cloud., routed once profile.loopRuntimeCloud is on; until then Traefik
-  # answers them 404). Grafana, ArgoCD and Gitea never are.
-  EDGE_HOSTS: api.staging.getloopscale.com,auth.staging.getloopscale.com,app.staging.getloopscale.com,cloud.staging.getloopscale.com
+  # answers them 404) and the host shared reports are served from (reports., under the
+  # tenant content zone, routed to the API). Grafana, ArgoCD and Gitea never are.
+  EDGE_HOSTS: api.staging.getloopscale.com,auth.staging.getloopscale.com,app.staging.getloopscale.com,cloud.staging.getloopscale.com,reports.staging.getloopscale.app
   EDGE_CLUSTER: loop-runtime-staging-core
   EDGE_APPS_DOMAIN: apps.staging.getloopscale.app
   EDGE_APPS_KVS: loop-runtime-staging-app-routes
