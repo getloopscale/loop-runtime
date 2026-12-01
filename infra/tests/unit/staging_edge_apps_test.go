@@ -371,3 +371,20 @@ func TestTheCustomDomainFleetTreatsTheContentZoneAsThePlatforms(t *testing.T) {
 		t.Errorf("customDomainEdge.platformDomains lacks getloopscale.app:\n%s", block)
 	}
 }
+
+// Hostinger's DNS took more than lego's default minute to show the challenge record on its
+// authoritative servers, and the rebuild of 2026-12-01 16:18 UTC failed at staging:edge
+// with `dns01: time limit exceeded`. The script gives the record ten minutes.
+func TestTheWildcardCertificateWaitsLongEnoughForHostingersDNS(t *testing.T) {
+	bin, log, dir := t.TempDir(), filepath.Join(t.TempDir(), "calls"), t.TempDir()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeBin(t, bin, "lego", log, `[ "${HOSTINGER_PROPAGATION_TIMEOUT:-60}" -ge 600 ] || { echo "propagation timeout ${HOSTINGER_PROPAGATION_TIMEOUT:-60}s" >&2; exit 1; }
+[ "${HOSTINGER_POLLING_INTERVAL:-2}" -ge 10 ] || { echo "polling every ${HOSTINGER_POLLING_INTERVAL:-2}s" >&2; exit 1; }`)
+	env := []string{"EDGE_APPS_DOMAIN=apps.example.com", "EDGE_LEGO_DIR=" + dir, "EDGE_DNS_TOKEN_FILE=" + token, "EDGE_CERT_EMAIL=ops@example.com"}
+	if out, err := runEdgeScript(t, "apps-certificate.sh", bin, env...); err != nil {
+		t.Fatalf("apps-certificate.sh: %v\n%s", err, out)
+	}
+}
