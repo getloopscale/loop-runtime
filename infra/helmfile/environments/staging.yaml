@@ -126,7 +126,7 @@ platformImages:
     looprag: "develop-4ba5355"
     # getloopscale/loop-guardrails and loop-prompt publish these two to the forge only;
     # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
-    loopguardrails: "develop-3ebeb10"
+    loopguardrails: "develop-fa0150a"
     loopprompt: "develop-567e98e"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
