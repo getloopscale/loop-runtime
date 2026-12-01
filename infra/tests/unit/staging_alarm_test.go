@@ -35,10 +35,12 @@ type fakeIssues struct {
 	// expiries maps a token to the github-authentication-token-expiration header GitHub
 	// answers it with; a token missing from the map is rejected with 401.
 	expiries map[string]string
-	// labelIDsOnCreate answers a create that names its labels with 422, as Gitea does:
-	// its CreateIssueOption.labels holds label ids. Both forges take names when labels
+	// gitea answers as the company forge does: a write whose body is not sent as
+	// application/json is read as an empty form and refused with 422 ("[Title]:
+	// Required"), and a create that names its labels is refused with 422, because
+	// CreateIssueOption.labels holds label ids. Both forges take label names when labels
 	// are added to an existing issue.
-	labelIDsOnCreate bool
+	gitea bool
 }
 
 func (f *fakeIssues) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -49,6 +51,10 @@ func (f *fakeIssues) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var payload map[string]any
 	_ = json.Unmarshal(body, &payload)
 	rest := strings.TrimPrefix(r.URL.Path, base)
+	if f.gitea && r.Method != http.MethodGet && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		http.Error(w, `{"message": "[Title]: Required"}`, http.StatusUnprocessableEntity)
+		return
+	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/rate_limit":
 		expiry, ok := f.expiries[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
@@ -68,7 +74,7 @@ func (f *fakeIssues) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(out)
 	case r.Method == http.MethodPost && r.URL.Path == base:
 		labels, _ := payload["labels"].([]any)
-		if f.labelIDsOnCreate && len(labels) > 0 {
+		if f.gitea && len(labels) > 0 {
 			http.Error(w, `{"message": "[]: cannot unmarshal string into Go value of type int64"}`, http.StatusUnprocessableEntity)
 			return
 		}
@@ -150,10 +156,10 @@ func TestAnAlarmRaisedTwiceIsOneIssueWithTwoReports(t *testing.T) {
 	}
 }
 
-// On the company forge (Gitea) a create that named its label failed with 422, so a
-// failed rebuild raised nothing (#285).
-func TestAnAlarmIsRaisedOnAForgeThatTakesLabelIDsOnCreate(t *testing.T) {
-	issues := &fakeIssues{labelIDsOnCreate: true}
+// On the company forge (Gitea) every write of alarm.sh failed with 422, so a failed
+// rebuild raised nothing (#285).
+func TestAnAlarmIsRaisedOnTheCompanyForge(t *testing.T) {
+	issues := &fakeIssues{gitea: true}
 	server := httptest.NewServer(issues)
 	defer server.Close()
 	env := alarmEnv(t, server)

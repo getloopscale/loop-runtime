@@ -32,9 +32,11 @@ fail() { printf 'staging-alarm: error: %s\n' "$*" >&2; exit 1; }
 [[ -r "$TOKEN_FILE" ]] || fail "no token at $TOKEN_FILE"
 TOKEN="$(<"$TOKEN_FILE")"
 
+# The body is JSON: GitHub reads it whatever the type says, but Gitea reads a body sent as
+# curl -d's default form type as an empty form and answers 422.
 github() {
   curl -fsS --max-time 30 -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
-    -H "X-GitHub-Api-Version: 2022-11-28" "$@"
+    -H "Content-Type: application/json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"
 }
 
 title_of() { printf 'staging alarm: %s' "$1"; }
