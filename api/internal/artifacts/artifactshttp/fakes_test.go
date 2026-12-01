@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 The LoopRuntime Authors
 
-package reportshttp
+package artifactshttp
 
 import (
 	"bytes"
@@ -19,40 +19,42 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/getloopscale/loop-runtime/api/internal/artifacts"
 	auth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
-	"github.com/getloopscale/loop-runtime/api/internal/reports"
 )
 
-// memoryReports is one in-memory table behind both the tenant store and the
+// memoryArtifacts is one in-memory table behind both the tenant store and the
 // cross-tenant finder, as the database is.
-type memoryReports struct {
+type memoryArtifacts struct {
 	mu   sync.Mutex
-	rows map[string]reports.Report
+	rows map[string]artifacts.Artifact
 }
 
-func newMemoryReports() *memoryReports { return &memoryReports{rows: map[string]reports.Report{}} }
+func newMemoryArtifacts() *memoryArtifacts {
+	return &memoryArtifacts{rows: map[string]artifacts.Artifact{}}
+}
 
-func (m *memoryReports) Create(_ context.Context, r reports.Report) error {
+func (m *memoryArtifacts) Create(_ context.Context, r artifacts.Artifact) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.rows[r.ID] = r
 	return nil
 }
 
-func (m *memoryReports) Get(_ context.Context, tenantID, id string) (reports.Report, error) {
+func (m *memoryArtifacts) Get(_ context.Context, tenantID, id string) (artifacts.Artifact, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r, ok := m.rows[id]
 	if !ok || r.TenantID != tenantID {
-		return reports.Report{}, reports.ErrNotFound
+		return artifacts.Artifact{}, artifacts.ErrNotFound
 	}
 	return r, nil
 }
 
-func (m *memoryReports) ListByAuthor(_ context.Context, tenantID, authorID string) ([]reports.Report, error) {
+func (m *memoryArtifacts) ListByAuthor(_ context.Context, tenantID, authorID string) ([]artifacts.Artifact, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var out []reports.Report
+	var out []artifacts.Artifact
 	for _, r := range m.rows {
 		if r.TenantID == tenantID && r.AuthorID == authorID {
 			out = append(out, r)
@@ -62,57 +64,57 @@ func (m *memoryReports) ListByAuthor(_ context.Context, tenantID, authorID strin
 	return out, nil
 }
 
-func (m *memoryReports) SetVersion(_ context.Context, tenantID, id string, from, to int, size int64, files int) error {
+func (m *memoryArtifacts) SetVersion(_ context.Context, tenantID, id string, from, to int, size int64, files int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r, ok := m.rows[id]
 	if !ok || r.TenantID != tenantID {
-		return reports.ErrNotFound
+		return artifacts.ErrNotFound
 	}
 	if r.Version != from {
-		return reports.ErrVersionMoved
+		return artifacts.ErrVersionMoved
 	}
 	r.Version, r.SizeBytes, r.FileCount = to, size, files
 	m.rows[id] = r
 	return nil
 }
 
-func (m *memoryReports) Update(_ context.Context, tenantID, id, title string, v reports.Visibility) error {
+func (m *memoryArtifacts) Update(_ context.Context, tenantID, id, title string, v artifacts.Visibility) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r, ok := m.rows[id]
 	if !ok || r.TenantID != tenantID {
-		return reports.ErrNotFound
+		return artifacts.ErrNotFound
 	}
 	r.Title, r.Visibility = title, v
 	m.rows[id] = r
 	return nil
 }
 
-func (m *memoryReports) SetInvites(_ context.Context, tenantID, id string, emails []string) error {
+func (m *memoryArtifacts) SetInvites(_ context.Context, tenantID, id string, emails []string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r, ok := m.rows[id]
 	if !ok || r.TenantID != tenantID {
-		return reports.ErrNotFound
+		return artifacts.ErrNotFound
 	}
 	r.Invites = emails
 	m.rows[id] = r
 	return nil
 }
 
-func (m *memoryReports) Delete(_ context.Context, tenantID, id string) error {
+func (m *memoryArtifacts) Delete(_ context.Context, tenantID, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r, ok := m.rows[id]
 	if !ok || r.TenantID != tenantID {
-		return reports.ErrNotFound
+		return artifacts.ErrNotFound
 	}
 	delete(m.rows, id)
 	return nil
 }
 
-func (m *memoryReports) CountByTenant(_ context.Context, tenantID string) (int, error) {
+func (m *memoryArtifacts) CountByTenant(_ context.Context, tenantID string) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := 0
@@ -124,12 +126,12 @@ func (m *memoryReports) CountByTenant(_ context.Context, tenantID string) (int, 
 	return n, nil
 }
 
-func (m *memoryReports) Find(_ context.Context, id string) (reports.Report, error) {
+func (m *memoryArtifacts) Find(_ context.Context, id string) (artifacts.Artifact, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r, ok := m.rows[id]
 	if !ok {
-		return reports.Report{}, reports.ErrNotFound
+		return artifacts.Artifact{}, artifacts.ErrNotFound
 	}
 	return r, nil
 }
@@ -157,7 +159,7 @@ func (b *memoryBlobs) Open(_ context.Context, bucket, key string) (io.ReadCloser
 	defer b.mu.Unlock()
 	content, ok := b.objects[bucket+"/"+key]
 	if !ok {
-		return nil, reports.ErrNotFound
+		return nil, artifacts.ErrNotFound
 	}
 	return io.NopCloser(bytes.NewReader(content)), nil
 }
@@ -186,7 +188,7 @@ func (b *memoryBlobs) keys() []string {
 
 const (
 	testBucket      = "loop-runtime-builds"
-	testContentHost = "reports.staging.getloopscale.app"
+	testContentHost = "artifacts.staging.getloopscale.app"
 	testConsole     = "https://app.staging.getloopscale.com"
 )
 
@@ -194,37 +196,37 @@ var testNow = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 type harness struct {
 	content *ContentHandler
-	store   *memoryReports
+	store   *memoryArtifacts
 	blobs   *memoryBlobs
 	router  chi.Router
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	store, blobs := newMemoryReports(), newMemoryBlobs()
+	store, blobs := newMemoryArtifacts(), newMemoryBlobs()
 	h := NewHandler(Deps{
 		Store: store, Finder: store, Blobs: blobs, Bucket: testBucket,
-		ContentKey: reports.DeriveContentKey("test secret"), ContentHost: testContentHost,
+		ContentKey: artifacts.DeriveContentKey("test secret"), ContentHost: testContentHost,
 	})
 	h.now = func() time.Time { return testNow }
 	content := NewContentHandler(ContentDeps{
-		Blobs: blobs, Bucket: testBucket, ContentKey: reports.DeriveContentKey("test secret"),
+		Blobs: blobs, Bucket: testBucket, ContentKey: artifacts.DeriveContentKey("test secret"),
 		ContentHost: testContentHost, FrameAncestors: testConsole,
 	})
 	content.now = func() time.Time { return testNow }
 
 	r := chi.NewRouter()
-	r.Get("/api/v1/public/reports/{id}/view", h.PublicView)
+	r.Get("/api/v1/public/artifacts/{id}/view", h.PublicView)
 	r.Get(ContentRoute, content.Serve)
 	r.Group(func(r chi.Router) {
 		r.Use(requireTestUser)
-		r.Post("/api/v1/reports", h.Create)
-		r.Get("/api/v1/reports", h.List)
-		r.Get("/api/v1/reports/{id}", h.Get)
-		r.Patch("/api/v1/reports/{id}", h.Update)
-		r.Post("/api/v1/reports/{id}/versions", h.Publish)
-		r.Delete("/api/v1/reports/{id}", h.Delete)
-		r.Get("/api/v1/reports/{id}/view", h.View)
+		r.Post("/api/v1/artifacts", h.Create)
+		r.Get("/api/v1/artifacts", h.List)
+		r.Get("/api/v1/artifacts/{id}", h.Get)
+		r.Patch("/api/v1/artifacts/{id}", h.Update)
+		r.Post("/api/v1/artifacts/{id}/versions", h.Publish)
+		r.Delete("/api/v1/artifacts/{id}", h.Delete)
+		r.Get("/api/v1/artifacts/{id}/view", h.View)
 	})
 	return &harness{content: content, store: store, blobs: blobs, router: r}
 }

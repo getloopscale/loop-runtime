@@ -52,10 +52,10 @@ var allowlist = []string{
 	// session; the handler refuses any caller without LOOP_RUNTIME_EDGE_ROUTE_TOKEN
 	// (constant-time compare) and is not registered at all without a token.
 	"/internal/edge/route",
-	// A shared report opened with no session (#286). The handler answers only for a
-	// report its author made public and returns 404 for every other, the same answer as
-	// for a report that does not exist; the author's address is left out.
-	"/api/v1/public/reports",
+	// A shared artifact opened with no session (#286). The handler answers only for a
+	// artifact its author made public and returns 404 for every other, the same answer as
+	// for an artifact that does not exist; the author's address is left out.
+	"/api/v1/public/artifacts",
 	"/api/v1/webhooks/github",
 	"/api/v1/admin/tenants/evict",
 	"/api/v1/admin/tenants/pin",

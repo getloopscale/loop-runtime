@@ -64,16 +64,16 @@ vars:
   # certificate each, and the cluster whose ALB it passes requests to. Only the hostnames
   # with a route are public: the API, login (auth., the public-routes release) and the
   # console (app. and cloud., routed once profile.loopRuntimeCloud is on; until then Traefik
-  # answers them 404) and the host shared reports are served from (reports., under the
+  # answers them 404) and the host shared artifacts are served from (artifacts., under the
   # tenant content zone, routed to the API). Grafana, ArgoCD and Gitea never are.
-  EDGE_HOSTS: api.staging.getloopscale.com,auth.staging.getloopscale.com,app.staging.getloopscale.com,cloud.staging.getloopscale.com,reports.staging.getloopscale.app
+  EDGE_HOSTS: api.staging.getloopscale.com,auth.staging.getloopscale.com,app.staging.getloopscale.com,cloud.staging.getloopscale.com,artifacts.staging.getloopscale.app
   EDGE_CLUSTER: loop-runtime-staging-core
   EDGE_APPS_DOMAIN: apps.staging.getloopscale.app
   EDGE_APPS_KVS: loop-runtime-staging-app-routes
   EDGE_HEALTH_URL: https://api.staging.getloopscale.com/api/v1/health/ready
   # Custom domains: Caddy issues their certificates on demand after it asks the API's route
   # lookup, and never for a name under the platform's own zone or the zone customer content
-  # (tenant apps, shared reports) is served from.
+  # (tenant apps, shared artifacts) is served from.
   EDGE_PLATFORM_DOMAIN: getloopscale.com
   EDGE_CONTENT_DOMAIN: getloopscale.app
   EDGE_API_HOST: api.staging.getloopscale.com

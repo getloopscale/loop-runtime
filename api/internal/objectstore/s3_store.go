@@ -187,8 +187,8 @@ func (s *S3Store) Open(ctx context.Context, bucket, key string) (io.ReadCloser, 
 }
 
 // DeletePrefix removes every object whose key starts with prefix. The prefix
-// must end in "/" so it names a directory: "reports/acme/rpt-1" would also
-// match the objects of "reports/acme/rpt-10".
+// must end in "/" so it names a directory: "artifacts/acme/art-1" would also
+// match the objects of "artifacts/acme/art-10".
 func (s *S3Store) DeletePrefix(ctx context.Context, bucket, prefix string) error {
 	if bucket == "" || prefix == "" || prefix == "/" || !strings.HasSuffix(prefix, "/") {
 		return fmt.Errorf("objectstore: delete needs a bucket and a prefix ending in \"/\", got %q", prefix)

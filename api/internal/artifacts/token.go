@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 The LoopRuntime Authors
 
-package reports
+package artifacts
 
 import (
 	"crypto/hmac"
@@ -14,21 +14,21 @@ import (
 	"time"
 )
 
-// ContentRef names one version of one report, which is what a content token
+// ContentRef names one version of one artifact, which is what a content token
 // grants access to.
 type ContentRef struct {
-	TenantID string `json:"t"`
-	ReportID string `json:"r"`
-	Version  int    `json:"v"`
+	TenantID   string `json:"t"`
+	ArtifactID string `json:"r"`
+	Version    int    `json:"v"`
 }
 
 // ErrInvalidContentToken is returned for a token that is malformed, signed
 // with another key or expired. The content host answers 404 to all three.
-var ErrInvalidContentToken = errors.New("invalid or expired report content token")
+var ErrInvalidContentToken = errors.New("invalid or expired artifact content token")
 
 // contentKeyLabel separates the content key from every other use of the
 // secret it is derived from.
-const contentKeyLabel = "loop-runtime reports content token v1"
+const contentKeyLabel = "loop-runtime artifacts content token v1"
 
 // DeriveContentKey derives the key that signs content tokens from a secret the
 // API already holds. Rotating that secret invalidates the tokens in flight,
@@ -70,7 +70,7 @@ func VerifyContentToken(key []byte, token string, now time.Time) (ContentRef, er
 		return ContentRef{}, ErrInvalidContentToken
 	}
 	var p tokenPayload
-	if err := json.Unmarshal(raw, &p); err != nil || p.TenantID == "" || p.ReportID == "" || p.Version < 1 {
+	if err := json.Unmarshal(raw, &p); err != nil || p.TenantID == "" || p.ArtifactID == "" || p.Version < 1 {
 		return ContentRef{}, ErrInvalidContentToken
 	}
 	if !now.Before(time.Unix(p.Expires, 0)) {
@@ -85,13 +85,13 @@ func sign(key []byte, encoded string) []byte {
 	return mac.Sum(nil)
 }
 
-// ReportPrefix is where every version of a report is stored.
-func ReportPrefix(tenantID, reportID string) string {
-	return fmt.Sprintf("reports/%s/%s/", tenantID, reportID)
+// ArtifactPrefix is where every version of an artifact is stored.
+func ArtifactPrefix(tenantID, artifactID string) string {
+	return fmt.Sprintf("artifacts/%s/%s/", tenantID, artifactID)
 }
 
 // ObjectKey is where one file of one version is stored. filePath must have
 // passed CleanFilePath.
 func ObjectKey(ref ContentRef, filePath string) string {
-	return fmt.Sprintf("%sv%d/%s", ReportPrefix(ref.TenantID, ref.ReportID), ref.Version, filePath)
+	return fmt.Sprintf("%sv%d/%s", ArtifactPrefix(ref.TenantID, ref.ArtifactID), ref.Version, filePath)
 }

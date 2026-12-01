@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 The LoopRuntime Authors
 
-// Package reportshttp serves shared reports: the authenticated routes that
+// Package artifactshttp serves shared artifacts: the authenticated routes that
 // publish and share them, the view that hands out a short-lived content URL,
 // and the content host that serves the files in a sandbox.
-package reportshttp
+package artifactshttp
 
 import (
 	"bytes"
@@ -22,38 +22,38 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/getloopscale/loop-runtime/api/internal/artifacts"
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
 	auth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
-	"github.com/getloopscale/loop-runtime/api/internal/reports"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"github.com/getloopscale/loop-runtime/pkg/id"
 )
 
 const (
-	// ContentTokenTTL is how long a content URL opens the report. The console
-	// asks for a new one each time the report is opened.
+	// ContentTokenTTL is how long a content URL opens the artifact. The console
+	// asks for a new one each time the artifact is opened.
 	ContentTokenTTL = time.Hour
-	// maxTitleLength bounds a report title, in characters.
+	// maxTitleLength bounds an artifact title, in characters.
 	maxTitleLength = 200
 	// multipartOverhead is the room a request body gets over the files it
 	// carries, for the part headers and the title.
 	multipartOverhead = 1 << 20
 )
 
-// Deps are what the report routes need.
+// Deps are what the artifact routes need.
 type Deps struct {
-	Store  reports.Store
-	Finder reports.Finder
-	Blobs  reports.Blobs
+	Store  artifacts.Store
+	Finder artifacts.Finder
+	Blobs  artifacts.Blobs
 	Bucket string
-	// ContentKey signs content tokens (reports.DeriveContentKey).
+	// ContentKey signs content tokens (artifacts.DeriveContentKey).
 	ContentKey []byte
-	// ContentHost is the host reports are served from, such as
-	// reports.staging.getloopscale.app.
+	// ContentHost is the host artifacts are served from, such as
+	// artifacts.staging.getloopscale.app.
 	ContentHost string
 }
 
-// Handler serves the report routes under /api/v1/reports and the public view.
+// Handler serves the artifact routes under /api/v1/artifacts and the public view.
 type Handler struct {
 	deps Deps
 	now  func() time.Time
@@ -64,7 +64,7 @@ func NewHandler(deps Deps) *Handler {
 	return &Handler{deps: deps, now: time.Now}
 }
 
-type reportResponse struct {
+type artifactResponse struct {
 	ID          string   `json:"id"`
 	Title       string   `json:"title"`
 	Visibility  string   `json:"visibility"`
@@ -73,18 +73,18 @@ type reportResponse struct {
 	FileCount   int      `json:"file_count"`
 	Invites     []string `json:"invites"`
 	AuthorEmail string   `json:"author_email,omitempty"`
-	// URL is the console path that opens the report, the link to share.
+	// URL is the console path that opens the artifact, the link to share.
 	URL       string `json:"url"`
 	CreatedAt string `json:"created_at,omitempty"`
 	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
-func responseOf(r reports.Report) reportResponse {
+func responseOf(r artifacts.Artifact) artifactResponse {
 	invites := r.Invites
 	if invites == nil {
 		invites = []string{}
 	}
-	out := reportResponse{
+	out := artifactResponse{
 		ID: r.ID, Title: r.Title, Visibility: string(r.Visibility), Version: r.Version,
 		SizeBytes: r.SizeBytes, FileCount: r.FileCount, Invites: invites, AuthorEmail: r.AuthorEmail,
 		URL: "/r/" + r.ID,
@@ -100,8 +100,8 @@ func responseOf(r reports.Report) reportResponse {
 
 // sharedResponseOf is what someone other than the author sees: the title and
 // how it is shared, not who it is shared with.
-func sharedResponseOf(r reports.Report, v *reports.Viewer) reportResponse {
-	out := reportResponse{ID: r.ID, Title: r.Title, Visibility: string(r.Visibility), Version: r.Version, Invites: []string{}, URL: "/r/" + r.ID}
+func sharedResponseOf(r artifacts.Artifact, v *artifacts.Viewer) artifactResponse {
+	out := artifactResponse{ID: r.ID, Title: r.Title, Visibility: string(r.Visibility), Version: r.Version, Invites: []string{}, URL: "/r/" + r.ID}
 	if v != nil {
 		out.AuthorEmail = r.AuthorEmail
 	}
@@ -111,9 +111,9 @@ func sharedResponseOf(r reports.Report, v *reports.Viewer) reportResponse {
 	return out
 }
 
-// Create handles POST /api/v1/reports: a multipart body with a "title" field
-// and one "file" part per file, the path inside the report in the part's
-// filename. The report starts private, at version 1.
+// Create handles POST /api/v1/artifacts: a multipart body with a "title" field
+// and one "file" part per file, the path inside the artifact in the part's
+// filename. The artifact starts private, at version 1.
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUserContext(r.Context())
 	if uc == nil {
@@ -131,36 +131,36 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	report := reports.Report{
-		ID: id.GenerateReportID(), TenantID: uc.TenantID, AuthorID: uc.UserID, AuthorEmail: strings.ToLower(uc.Email),
-		Title: title, Visibility: reports.VisibilityPrivate, Version: 1,
+	artifact := artifacts.Artifact{
+		ID: id.GenerateArtifactID(), TenantID: uc.TenantID, AuthorID: uc.UserID, AuthorEmail: strings.ToLower(uc.Email),
+		Title: title, Visibility: artifacts.VisibilityPrivate, Version: 1,
 		SizeBytes: upload.bundle.Bytes(), FileCount: upload.bundle.Files(),
 	}
-	ref := reports.ContentRef{TenantID: report.TenantID, ReportID: report.ID, Version: 1}
+	ref := artifacts.ContentRef{TenantID: artifact.TenantID, ArtifactID: artifact.ID, Version: 1}
 	if err := h.store(r, ref, upload.files); err != nil {
-		slog.Error("reports: upload failed", "error", err, "tenant_id", uc.TenantID, "report_id", report.ID)
-		_ = h.deps.Blobs.DeletePrefix(r.Context(), h.deps.Bucket, reports.ReportPrefix(report.TenantID, report.ID))
+		slog.Error("artifacts: upload failed", "error", err, "tenant_id", uc.TenantID, "artifact_id", artifact.ID)
+		_ = h.deps.Blobs.DeletePrefix(r.Context(), h.deps.Bucket, artifacts.ArtifactPrefix(artifact.TenantID, artifact.ID))
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return
 	}
-	if err := h.deps.Store.Create(r.Context(), report); err != nil {
-		slog.Error("reports: create failed", "error", err, "tenant_id", uc.TenantID, "report_id", report.ID)
-		_ = h.deps.Blobs.DeletePrefix(r.Context(), h.deps.Bucket, reports.ReportPrefix(report.TenantID, report.ID))
+	if err := h.deps.Store.Create(r.Context(), artifact); err != nil {
+		slog.Error("artifacts: create failed", "error", err, "tenant_id", uc.TenantID, "artifact_id", artifact.ID)
+		_ = h.deps.Blobs.DeletePrefix(r.Context(), h.deps.Bucket, artifacts.ArtifactPrefix(artifact.TenantID, artifact.ID))
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return
 	}
-	created, err := h.deps.Store.Get(r.Context(), uc.TenantID, report.ID)
+	created, err := h.deps.Store.Get(r.Context(), uc.TenantID, artifact.ID)
 	if err != nil {
-		created = report
+		created = artifact
 	}
 	httpio.WriteJSON(w, http.StatusCreated, responseOf(created))
 }
 
-// Publish handles POST /api/v1/reports/{id}/versions: the same multipart body
-// as Create, without the title. The report moves to the next version and the
+// Publish handles POST /api/v1/artifacts/{id}/versions: the same multipart body
+// as Create, without the title. The artifact moves to the next version and the
 // files of the previous one are removed.
 func (h *Handler) Publish(w http.ResponseWriter, r *http.Request) {
-	uc, current, ok := h.authorReport(w, r)
+	uc, current, ok := h.authorArtifact(w, r)
 	if !ok {
 		return
 	}
@@ -169,10 +169,10 @@ func (h *Handler) Publish(w http.ResponseWriter, r *http.Request) {
 		httpio.WriteLoopRuntimeError(w, lerr)
 		return
 	}
-	next := reports.ContentRef{TenantID: current.TenantID, ReportID: current.ID, Version: current.Version + 1}
-	nextPrefix := reports.ObjectKey(next, "")
+	next := artifacts.ContentRef{TenantID: current.TenantID, ArtifactID: current.ID, Version: current.Version + 1}
+	nextPrefix := artifacts.ObjectKey(next, "")
 	if err := h.store(r, next, upload.files); err != nil {
-		slog.Error("reports: upload failed", "error", err, "tenant_id", uc.TenantID, "report_id", current.ID)
+		slog.Error("artifacts: upload failed", "error", err, "tenant_id", uc.TenantID, "artifact_id", current.ID)
 		_ = h.deps.Blobs.DeletePrefix(r.Context(), h.deps.Bucket, nextPrefix)
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return
@@ -181,23 +181,23 @@ func (h *Handler) Publish(w http.ResponseWriter, r *http.Request) {
 		upload.bundle.Bytes(), upload.bundle.Files())
 	if err != nil {
 		_ = h.deps.Blobs.DeletePrefix(r.Context(), h.deps.Bucket, nextPrefix)
-		if errors.Is(err, reports.ErrVersionMoved) {
+		if errors.Is(err, artifacts.ErrVersionMoved) {
 			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInvalidRequest.Wrap(
-				"another version of this report was published at the same time; publish again"))
+				"another version of this artifact was published at the same time; publish again"))
 			return
 		}
 		h.storeError(w, err, uc.TenantID, current.ID)
 		return
 	}
-	previous := reports.ObjectKey(reports.ContentRef{TenantID: current.TenantID, ReportID: current.ID, Version: current.Version}, "")
+	previous := artifacts.ObjectKey(artifacts.ContentRef{TenantID: current.TenantID, ArtifactID: current.ID, Version: current.Version}, "")
 	if err := h.deps.Blobs.DeletePrefix(r.Context(), h.deps.Bucket, previous); err != nil {
-		slog.Warn("reports: the previous version's files were not removed", "error", err,
-			"tenant_id", uc.TenantID, "report_id", current.ID, "prefix", previous)
+		slog.Warn("artifacts: the previous version's files were not removed", "error", err,
+			"tenant_id", uc.TenantID, "artifact_id", current.ID, "prefix", previous)
 	}
-	h.writeReport(w, r, uc.TenantID, current.ID)
+	h.writeArtifact(w, r, uc.TenantID, current.ID)
 }
 
-// List handles GET /api/v1/reports: the caller's own reports.
+// List handles GET /api/v1/artifacts: the caller's own artifacts.
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUserContext(r.Context())
 	if uc == nil {
@@ -210,18 +210,18 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := struct {
-		Reports []reportResponse `json:"reports"`
-	}{Reports: make([]reportResponse, 0, len(rows))}
+		Artifacts []artifactResponse `json:"artifacts"`
+	}{Artifacts: make([]artifactResponse, 0, len(rows))}
 	for _, row := range rows {
-		out.Reports = append(out.Reports, responseOf(row))
+		out.Artifacts = append(out.Artifacts, responseOf(row))
 	}
 	httpio.WriteJSON(w, http.StatusOK, out)
 }
 
-// Get handles GET /api/v1/reports/{id}, for the author.
+// Get handles GET /api/v1/artifacts/{id}, for the author.
 func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
-	if _, report, ok := h.authorReport(w, r); ok {
-		httpio.WriteJSON(w, http.StatusOK, responseOf(report))
+	if _, artifact, ok := h.authorArtifact(w, r); ok {
+		httpio.WriteJSON(w, http.StatusOK, responseOf(artifact))
 	}
 }
 
@@ -231,10 +231,10 @@ type updateRequest struct {
 	Invites    *[]string `json:"invites"`
 }
 
-// Update handles PATCH /api/v1/reports/{id}: the title, the visibility and
+// Update handles PATCH /api/v1/artifacts/{id}: the title, the visibility and
 // the invited emails, each optional. Invites replace the previous list.
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
-	uc, current, ok := h.authorReport(w, r)
+	uc, current, ok := h.authorArtifact(w, r)
 	if !ok {
 		return
 	}
@@ -253,7 +253,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		title = t
 	}
 	if req.Visibility != nil {
-		v, err := reports.ParseVisibility(*req.Visibility)
+		v, err := artifacts.ParseVisibility(*req.Visibility)
 		if err != nil {
 			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInvalidRequest.Wrap(err.Error()))
 			return
@@ -262,7 +262,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	var invites []string
 	if req.Invites != nil {
-		normalised, err := reports.NormaliseInvites(*req.Invites)
+		normalised, err := artifacts.NormaliseInvites(*req.Invites)
 		if err != nil {
 			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInvalidRequest.Wrap(err.Error()))
 			return
@@ -282,13 +282,13 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	h.writeReport(w, r, uc.TenantID, current.ID)
+	h.writeArtifact(w, r, uc.TenantID, current.ID)
 }
 
-// Delete handles DELETE /api/v1/reports/{id}: the report, its invites and its
+// Delete handles DELETE /api/v1/artifacts/{id}: the artifact, its invites and its
 // files.
 func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
-	uc, current, ok := h.authorReport(w, r)
+	uc, current, ok := h.authorArtifact(w, r)
 	if !ok {
 		return
 	}
@@ -296,106 +296,106 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		h.storeError(w, err, uc.TenantID, current.ID)
 		return
 	}
-	prefix := reports.ReportPrefix(current.TenantID, current.ID)
+	prefix := artifacts.ArtifactPrefix(current.TenantID, current.ID)
 	if err := h.deps.Blobs.DeletePrefix(r.Context(), h.deps.Bucket, prefix); err != nil {
-		slog.Warn("reports: files left after delete", "error", err, "tenant_id", uc.TenantID, "report_id", current.ID, "prefix", prefix)
+		slog.Warn("artifacts: files left after delete", "error", err, "tenant_id", uc.TenantID, "artifact_id", current.ID, "prefix", prefix)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 type viewResponse struct {
-	ContentURL string         `json:"content_url"`
-	ExpiresAt  string         `json:"expires_at"`
-	Report     reportResponse `json:"report"`
+	ContentURL string           `json:"content_url"`
+	ExpiresAt  string           `json:"expires_at"`
+	Artifact   artifactResponse `json:"artifact"`
 }
 
-// View handles GET /api/v1/reports/{id}/view for a signed-in caller of any
-// tenant: the author, an invited email or anyone for a public report.
+// View handles GET /api/v1/artifacts/{id}/view for a signed-in caller of any
+// tenant: the author, an invited email or anyone for a public artifact.
 func (h *Handler) View(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUserContext(r.Context())
 	if uc == nil {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrUnauthorized)
 		return
 	}
-	h.view(w, r, &reports.Viewer{UserID: uc.UserID, TenantID: uc.TenantID, Email: uc.Email})
+	h.view(w, r, &artifacts.Viewer{UserID: uc.UserID, TenantID: uc.TenantID, Email: uc.Email})
 }
 
-// PublicView handles GET /api/v1/public/reports/{id}/view, without a session:
-// only a public report opens.
+// PublicView handles GET /api/v1/public/artifacts/{id}/view, without a session:
+// only a public artifact opens.
 func (h *Handler) PublicView(w http.ResponseWriter, r *http.Request) {
 	h.view(w, r, nil)
 }
 
-func (h *Handler) view(w http.ResponseWriter, r *http.Request, viewer *reports.Viewer) {
-	reportID := chi.URLParam(r, "id")
-	report, err := h.deps.Finder.Find(r.Context(), reportID)
+func (h *Handler) view(w http.ResponseWriter, r *http.Request, viewer *artifacts.Viewer) {
+	artifactID := chi.URLParam(r, "id")
+	artifact, err := h.deps.Finder.Find(r.Context(), artifactID)
 	if err != nil {
-		if !errors.Is(err, reports.ErrNotFound) {
-			slog.Error("reports: view lookup failed", "error", err, "report_id", reportID)
+		if !errors.Is(err, artifacts.ErrNotFound) {
+			slog.Error("artifacts: view lookup failed", "error", err, "artifact_id", artifactID)
 			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 			return
 		}
-		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrReportNotFound)
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrArtifactNotFound)
 		return
 	}
-	if !reports.CanView(report, viewer) {
-		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrReportNotFound)
+	if !artifacts.CanView(artifact, viewer) {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrArtifactNotFound)
 		return
 	}
 	expires := h.now().Add(ContentTokenTTL)
-	token := reports.SignContentToken(h.deps.ContentKey,
-		reports.ContentRef{TenantID: report.TenantID, ReportID: report.ID, Version: report.Version}, expires)
+	token := artifacts.SignContentToken(h.deps.ContentKey,
+		artifacts.ContentRef{TenantID: artifact.TenantID, ArtifactID: artifact.ID, Version: artifact.Version}, expires)
 	w.Header().Set("Cache-Control", "no-store")
 	httpio.WriteJSON(w, http.StatusOK, viewResponse{
 		ContentURL: fmt.Sprintf("https://%s/c/%s/", h.deps.ContentHost, token),
 		ExpiresAt:  expires.UTC().Format(time.RFC3339),
-		Report:     sharedResponseOf(report, viewer),
+		Artifact:   sharedResponseOf(artifact, viewer),
 	})
 }
 
-// authorReport loads the report named in the path for its author. Anyone else
-// gets the same 404 as for a report that does not exist.
-func (h *Handler) authorReport(w http.ResponseWriter, r *http.Request) (*auth.UserContext, reports.Report, bool) {
+// authorArtifact loads the artifact named in the path for its author. Anyone else
+// gets the same 404 as for an artifact that does not exist.
+func (h *Handler) authorArtifact(w http.ResponseWriter, r *http.Request) (*auth.UserContext, artifacts.Artifact, bool) {
 	uc := auth.GetUserContext(r.Context())
 	if uc == nil {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrUnauthorized)
-		return nil, reports.Report{}, false
+		return nil, artifacts.Artifact{}, false
 	}
-	reportID := chi.URLParam(r, "id")
-	report, err := h.deps.Store.Get(r.Context(), uc.TenantID, reportID)
+	artifactID := chi.URLParam(r, "id")
+	artifact, err := h.deps.Store.Get(r.Context(), uc.TenantID, artifactID)
 	if err != nil {
-		h.storeError(w, err, uc.TenantID, reportID)
-		return nil, reports.Report{}, false
+		h.storeError(w, err, uc.TenantID, artifactID)
+		return nil, artifacts.Artifact{}, false
 	}
-	if !report.IsAuthor(&reports.Viewer{UserID: uc.UserID, TenantID: uc.TenantID}) {
-		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrReportNotFound)
-		return nil, reports.Report{}, false
+	if !artifact.IsAuthor(&artifacts.Viewer{UserID: uc.UserID, TenantID: uc.TenantID}) {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrArtifactNotFound)
+		return nil, artifacts.Artifact{}, false
 	}
-	return uc, report, true
+	return uc, artifact, true
 }
 
-func (h *Handler) writeReport(w http.ResponseWriter, r *http.Request, tenantID, reportID string) {
-	report, err := h.deps.Store.Get(r.Context(), tenantID, reportID)
+func (h *Handler) writeArtifact(w http.ResponseWriter, r *http.Request, tenantID, artifactID string) {
+	artifact, err := h.deps.Store.Get(r.Context(), tenantID, artifactID)
 	if err != nil {
-		h.storeError(w, err, tenantID, reportID)
+		h.storeError(w, err, tenantID, artifactID)
 		return
 	}
-	httpio.WriteJSON(w, http.StatusOK, responseOf(report))
+	httpio.WriteJSON(w, http.StatusOK, responseOf(artifact))
 }
 
-func (h *Handler) storeError(w http.ResponseWriter, err error, tenantID, reportID string) {
-	if errors.Is(err, reports.ErrNotFound) {
-		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrReportNotFound)
+func (h *Handler) storeError(w http.ResponseWriter, err error, tenantID, artifactID string) {
+	if errors.Is(err, artifacts.ErrNotFound) {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrArtifactNotFound)
 		return
 	}
-	slog.Error("reports: store failed", "error", err, "tenant_id", tenantID, "report_id", reportID)
+	slog.Error("artifacts: store failed", "error", err, "tenant_id", tenantID, "artifact_id", artifactID)
 	httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 }
 
 // store uploads every file of one version.
-func (h *Handler) store(r *http.Request, ref reports.ContentRef, files []uploadedFile) error {
+func (h *Handler) store(r *http.Request, ref artifacts.ContentRef, files []uploadedFile) error {
 	for _, f := range files {
-		if err := h.deps.Blobs.Upload(r.Context(), h.deps.Bucket, reports.ObjectKey(ref, f.path), bytes.NewReader(f.content)); err != nil {
+		if err := h.deps.Blobs.Upload(r.Context(), h.deps.Bucket, artifacts.ObjectKey(ref, f.path), bytes.NewReader(f.content)); err != nil {
 			return fmt.Errorf("upload %s: %w", f.path, err)
 		}
 	}
@@ -410,18 +410,18 @@ type uploadedFile struct {
 type upload struct {
 	title  string
 	files  []uploadedFile
-	bundle *reports.Bundle
+	bundle *artifacts.Bundle
 }
 
 // readUpload reads and checks the whole multipart body before anything is
 // stored, so a refused bundle leaves nothing behind.
 func readUpload(w http.ResponseWriter, r *http.Request) (*upload, *loopruntimeerrors.LoopRuntimeError) {
-	r.Body = http.MaxBytesReader(w, r.Body, reports.MaxBundleBytes+multipartOverhead)
+	r.Body = http.MaxBytesReader(w, r.Body, artifacts.MaxBundleBytes+multipartOverhead)
 	mr, err := r.MultipartReader()
 	if err != nil {
 		return nil, loopruntimeerrors.ErrInvalidRequest.Wrap("the body must be multipart/form-data with one \"file\" part per file")
 	}
-	out := &upload{bundle: reports.NewBundle()}
+	out := &upload{bundle: artifacts.NewBundle()}
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
@@ -456,13 +456,13 @@ func (u *upload) add(part *multipart.Part) *loopruntimeerrors.LoopRuntimeError {
 		return loopruntimeerrors.ErrInvalidRequest.Wrap(fmt.Sprintf("unexpected form field %q; send \"title\" and \"file\" parts", part.FormName()))
 	}
 	// Part.FileName keeps only the last element of the path; the path inside
-	// the report is read from the header as it was sent.
+	// the artifact is read from the header as it was sent.
 	_, params, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
 	filePath := params["filename"]
 	if err != nil || filePath == "" {
-		return loopruntimeerrors.ErrInvalidRequest.Wrap("each \"file\" part needs a filename, the path inside the report")
+		return loopruntimeerrors.ErrInvalidRequest.Wrap("each \"file\" part needs a filename, the path inside the artifact")
 	}
-	remaining := int64(reports.MaxBundleBytes) - u.bundle.Bytes()
+	remaining := int64(artifacts.MaxBundleBytes) - u.bundle.Bytes()
 	content, err := io.ReadAll(io.LimitReader(part, remaining+1))
 	if err != nil {
 		return uploadReadError(err)
@@ -480,7 +480,7 @@ func (u *upload) add(part *multipart.Part) *loopruntimeerrors.LoopRuntimeError {
 func uploadReadError(err error) *loopruntimeerrors.LoopRuntimeError {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		return loopruntimeerrors.ErrPayloadTooLarge.Wrap("a report holds at most 16 MiB across its files")
+		return loopruntimeerrors.ErrPayloadTooLarge.Wrap("an artifact holds at most 16 MiB across its files")
 	}
 	return loopruntimeerrors.ErrInvalidRequest.Wrap("the multipart body could not be read")
 }

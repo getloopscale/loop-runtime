@@ -353,9 +353,9 @@ func TestStagingValidateLeavesTimeForTheAppLifecycleJourney(t *testing.T) {
 	}
 }
 
-// Shared reports are served from a host of their own behind the edge; only a journey
+// Shared artifacts are served from a host of their own behind the edge; only a journey
 // that opens one from that host shows the edge, the API and the bucket agree.
-func TestStagingValidateSelectsTheReportsJourney(t *testing.T) {
+func TestStagingValidateSelectsTheArtifactsJourney(t *testing.T) {
 	script, _ := validateScript(t)
 	journeys := regexp.MustCompile(`(?m)^JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(script)
 	if journeys == nil {
@@ -363,21 +363,21 @@ func TestStagingValidateSelectsTheReportsJourney(t *testing.T) {
 	}
 	selected := false
 	for _, label := range strings.Split(journeys[1], "||") {
-		if strings.TrimSpace(label) == "reports" {
+		if strings.TrimSpace(label) == "artifacts" {
 			selected = true
 		}
 	}
 	if !selected {
-		t.Errorf("JOURNEYS is %q: it does not select reports, so no deploy proves a report opens", journeys[1])
+		t.Errorf("JOURNEYS is %q: it does not select artifacts, so no deploy proves an artifact opens", journeys[1])
 	}
-	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/journey_reports_live_test.go"))
+	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/journey_artifacts_live_test.go"))
 	if err != nil {
-		t.Fatalf("no spec for the reports journey: %v", err)
+		t.Fatalf("no spec for the artifacts journey: %v", err)
 	}
-	if !regexp.MustCompile(`Label\([^)]*"reports"`).Match(spec) {
-		t.Error("journey_reports_live_test.go carries no reports label: the filter would select nothing of it")
+	if !regexp.MustCompile(`Label\([^)]*"artifacts"`).Match(spec) {
+		t.Error("journey_artifacts_live_test.go carries no artifacts label: the filter would select nothing of it")
 	}
 	if regexp.MustCompile(`\bSkip\(`).Match(spec) {
-		t.Error("the reports journey calls Skip: a step that cannot run must fail, not pass as skipped")
+		t.Error("the artifacts journey calls Skip: a step that cannot run must fail, not pass as skipped")
 	}
 }

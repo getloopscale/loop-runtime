@@ -30,7 +30,7 @@ func TestStatus_NotFoundCodes(t *testing.T) {
 		{loopruntimeerrors.ErrBuildNotFound, http.StatusNotFound},
 		{loopruntimeerrors.ErrReleaseNotFound, http.StatusNotFound},
 		{loopruntimeerrors.ErrPreviewNotFound, http.StatusNotFound},
-		{loopruntimeerrors.ErrReportNotFound, http.StatusNotFound},
+		{loopruntimeerrors.ErrArtifactNotFound, http.StatusNotFound},
 	}
 	for _, c := range cases {
 		if got := Status(c.err); got != c.want {

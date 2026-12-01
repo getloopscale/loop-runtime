@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 The LoopRuntime Authors
 
-// Package reports holds the rules of shared reports: a static page (index.html)
+// Package artifacts holds the rules of shared artifacts: a static page (index.html)
 // with the files it reads, published from a tenant and opened in a sandbox on a
 // host of its own. The package has no I/O; the HTTP layer and the store apply
 // these rules.
-package reports
+package artifacts
 
 import (
 	"fmt"
@@ -14,19 +14,19 @@ import (
 )
 
 const (
-	// MaxBundleBytes is the most a report version may hold, every file
+	// MaxBundleBytes is the most an artifact version may hold, every file
 	// together: 16 MiB, the limit of Claude's artifacts.
 	MaxBundleBytes = 16 << 20
 	// MaxBundleFiles bounds the files of one version.
 	MaxBundleFiles = 500
-	// IndexFile is the page a report opens on.
+	// IndexFile is the page an artifact opens on.
 	IndexFile = "index.html"
 
 	maxPathLength = 256
 )
 
 // CleanFilePath returns p when it is a plain relative file name inside the
-// report: no leading slash, no "." or ".." segment, no empty segment, no
+// artifact: no leading slash, no "." or ".." segment, no empty segment, no
 // backslash and no control character. It never rewrites a path into another
 // one; a path that would need cleaning is refused.
 func CleanFilePath(p string) (string, error) {
@@ -55,7 +55,7 @@ func CleanFilePath(p string) (string, error) {
 	return p, nil
 }
 
-// Bundle checks the files of one report version as they arrive.
+// Bundle checks the files of one artifact version as they arrive.
 type Bundle struct {
 	bytes int64
 	files map[string]bool
@@ -74,13 +74,13 @@ func (b *Bundle) Add(filePath string, size int64) error {
 		return err
 	}
 	if b.files[p] {
-		return fmt.Errorf("file %q appears twice in the report", p)
+		return fmt.Errorf("file %q appears twice in the artifact", p)
 	}
 	if len(b.files) >= MaxBundleFiles {
-		return fmt.Errorf("a report holds at most %d files", MaxBundleFiles)
+		return fmt.Errorf("an artifact holds at most %d files", MaxBundleFiles)
 	}
 	if size < 0 || b.bytes+size > MaxBundleBytes {
-		return fmt.Errorf("a report holds at most %d bytes (16 MiB) across its files", MaxBundleBytes)
+		return fmt.Errorf("an artifact holds at most %d bytes (16 MiB) across its files", MaxBundleBytes)
 	}
 	b.files[p] = true
 	b.bytes += size
@@ -90,7 +90,7 @@ func (b *Bundle) Add(filePath string, size int64) error {
 // Complete reports whether the bundle can be published: it needs index.html.
 func (b *Bundle) Complete() error {
 	if !b.files[IndexFile] {
-		return fmt.Errorf("a report needs an %s at its root, the page it opens on", IndexFile)
+		return fmt.Errorf("an artifact needs an %s at its root, the page it opens on", IndexFile)
 	}
 	return nil
 }
@@ -130,7 +130,7 @@ var contentTypes = map[string]string{
 	".parquet": "application/vnd.apache.parquet",
 }
 
-// ContentType is the type a report file is served with.
+// ContentType is the type an artifact file is served with.
 func ContentType(filePath string) string {
 	if t, ok := contentTypes[strings.ToLower(path.Ext(filePath))]; ok {
 		return t

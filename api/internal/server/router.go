@@ -25,6 +25,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	planpkg "github.com/getloopscale/contracts/plan"
+	"github.com/getloopscale/loop-runtime/api/internal/artifacts/artifactshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/bootstrap/bootstraphttp"
 	"github.com/getloopscale/loop-runtime/api/internal/health/healthhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
@@ -32,7 +33,6 @@ import (
 	mwauth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
 	observability "github.com/getloopscale/loop-runtime/api/internal/middleware/observability"
 	policy "github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
-	"github.com/getloopscale/loop-runtime/api/internal/reports/reportshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/surfaces"
 )
 
@@ -229,13 +229,13 @@ func NewRouter(cfg Config) *chi.Mux {
 		r.With(authn.RequireAdminService).Get("/api/v1/admin/releases/{id}/inspect", releasehttp.AdminReleaseInspectHandler(cfg.Admin.ReleaseInspector, cfg.Admin.APIEnabled))
 	}
 
-	// Shared reports opened without a session: the view of a public report,
+	// Shared artifacts opened without a session: the view of a public artifact,
 	// and the content host, which checks its own host and token.
-	if surfaces.Recorded(cfg.Surfaces, surfaces.ReportContent, cfg.Reports != nil,
-		"LOOP_RUNTIME_REPORTS_HOST is not set, or the database or the object store is missing "+
-			"(setupReports, setup_reports.go). Without it no shared report opens") {
-		r.Get("/api/v1/public/reports/{id}/view", cfg.Reports.Handler.PublicView)
-		r.Get(reportshttp.ContentRoute, cfg.Reports.Content.Serve)
+	if surfaces.Recorded(cfg.Surfaces, surfaces.ArtifactContent, cfg.Artifacts != nil,
+		"LOOP_RUNTIME_ARTIFACTS_HOST is not set, or the database or the object store is missing "+
+			"(setupArtifacts, setup_artifacts.go). Without it no shared artifact opens") {
+		r.Get("/api/v1/public/artifacts/{id}/view", cfg.Artifacts.Handler.PublicView)
+		r.Get(artifactshttp.ContentRoute, cfg.Artifacts.Content.Serve)
 	}
 
 	// Protected routes (auth required)

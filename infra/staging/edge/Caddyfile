@@ -11,7 +11,7 @@
 #   EDGE_APPS_DOMAIN    the domain tenant apps are served under
 #   EDGE_PLATFORM_DOMAIN  the platform's zone; no name under it gets a certificate on demand
 #   EDGE_CONTENT_DOMAIN   the zone customer content is served from (tenant apps, shared
-#                         reports); no name under it gets a certificate on demand either
+#                         artifacts); no name under it gets a certificate on demand either
 #   EDGE_API_HOST       the API's public hostname, where the route lookup is asked
 #   EDGE_ASK_PORT       the loopback port of the site that asks it
 #   EDGE_CELL_ORIGINS   a file with one "<cell> <DNSName of its ALB>" line per cell

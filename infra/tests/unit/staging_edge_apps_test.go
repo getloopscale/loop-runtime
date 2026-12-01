@@ -324,7 +324,7 @@ func TestTheStagingAPIPointsPlanLimitRefusalsAtTheConsolesBillingPage(t *testing
 	}
 }
 
-// Customer content (apps, shared reports) is served from getloopscale.app; getloopscale.com
+// Customer content (apps, shared artifacts) is served from getloopscale.app; getloopscale.com
 // is the console's and the platform's alone. Every place that names the apps domain agrees.
 func TestTheAppsDomainIsUnderTheContentZoneEverywhereItIsNamed(t *testing.T) {
 	const apps = "apps.staging.getloopscale.app"

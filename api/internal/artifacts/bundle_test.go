@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 The LoopRuntime Authors
 
-package reports
+package artifacts
 
 import (
 	"strings"
 	"testing"
 )
 
-func TestFilePathAcceptsRelativePathsUnderTheReport(t *testing.T) {
+func TestFilePathAcceptsRelativePathsUnderTheArtifact(t *testing.T) {
 	for _, p := range []string{"index.html", "data/sales.csv", "assets/app.v2.js", "a-b_c/d e.json"} {
 		got, err := CleanFilePath(p)
 		if err != nil {
@@ -20,7 +20,7 @@ func TestFilePathAcceptsRelativePathsUnderTheReport(t *testing.T) {
 	}
 }
 
-func TestFilePathRefusesNamesThatLeaveTheReport(t *testing.T) {
+func TestFilePathRefusesNamesThatLeaveTheArtifact(t *testing.T) {
 	for _, p := range []string{
 		"", "/etc/passwd", "../index.html", "data/../../x", "data/./x.csv", "a//b",
 		`data\x.csv`, "data/", ".", "..", "x\x00.html", "x\n.html", strings.Repeat("a", 257),
@@ -37,7 +37,7 @@ func TestBundleNeedsAnIndexPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := b.Complete(); err == nil {
-		t.Fatal("a bundle without index.html was accepted; the report would have no page to open")
+		t.Fatal("a bundle without index.html was accepted; the artifact would have no page to open")
 	}
 	if err := b.Add("index.html", 10); err != nil {
 		t.Fatal(err)

@@ -498,7 +498,7 @@ func TestStagingPlatformLayersTheDeploysStateValuesOverEveryHelmfile(t *testing.
 }
 
 // A commit whose deploy failed still published its images. On 2026-12-01 the deploy of
-// the commit that built loop-runtime-api with shared reports failed on a chart download,
+// the commit that built loop-runtime-api with shared artifacts failed on a chart download,
 // the next head built no API image, and staging went on running an API from before it.
 func TestStagingDeployPinsTheImageOfACommitWhoseDeployFailed(t *testing.T) {
 	h := newDeployHarness(t)

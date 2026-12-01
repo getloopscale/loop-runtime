@@ -20,7 +20,7 @@ func TestCustomDomainsCannotClaimTheZoneTenantAppsAreServedFrom(t *testing.T) {
 	for _, domain := range []string{
 		"app.staging.getloopscale.com",
 		"web-acme-production.apps.staging.getloopscale.app",
-		"reports.staging.getloopscale.app",
+		"artifacts.staging.getloopscale.app",
 	} {
 		if err := v.Validate(domain); err == nil {
 			t.Errorf("custom domain %q accepted; it is under a zone the platform serves", domain)

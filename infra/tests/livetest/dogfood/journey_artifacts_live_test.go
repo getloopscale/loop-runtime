@@ -3,10 +3,10 @@
 
 //go:build live
 
-// Shared reports: an HTML page with its data file, published through the
+// Shared artifacts: an HTML page with its data file, published through the
 // engine and opened from the content host the way the console will open it.
-// Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=reports
-// LIVE pre-conditions: the API runs with LOOP_RUNTIME_REPORTS_HOST set, and the
+// Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=artifacts
+// LIVE pre-conditions: the API runs with LOOP_RUNTIME_ARTIFACTS_HOST set, and the
 // edge serves that host (EDGE_HOSTS in taskfiles/staging.yml).
 
 package dogfood
@@ -27,23 +27,23 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-const reportMarker = "loop-runtime staging report journey"
+const artifactMarker = "loop-runtime staging artifact journey"
 
-// reportView is the answer of GET /api/v1/reports/{id}/view and of the public view.
-type reportView struct {
+// artifactView is the answer of GET /api/v1/artifacts/{id}/view and of the public view.
+type artifactView struct {
 	ContentURL string `json:"content_url"`
 	ExpiresAt  string `json:"expires_at"`
-	Report     struct {
+	Artifact   struct {
 		ID          string `json:"id"`
 		Visibility  string `json:"visibility"`
 		Version     int    `json:"version"`
 		AuthorEmail string `json:"author_email"`
-	} `json:"report"`
+	} `json:"artifact"`
 }
 
-// reportRequest sends one request and returns the status and the body. jwt ""
+// artifactRequest sends one request and returns the status and the body. jwt ""
 // sends it anonymously.
-func reportRequest(ctx context.Context, env Env, method, target, jwt, contentType string, body io.Reader) (int, http.Header, []byte) {
+func artifactRequest(ctx context.Context, env Env, method, target, jwt, contentType string, body io.Reader) (int, http.Header, []byte) {
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	Expect(err).ToNot(HaveOccurred())
 	if contentType != "" {
@@ -60,35 +60,35 @@ func reportRequest(ctx context.Context, env Env, method, target, jwt, contentTyp
 	return resp.StatusCode, resp.Header, raw
 }
 
-// reportBundle is the multipart body of a publish: an index page and a data file.
-func reportBundle(title, version string) (string, *bytes.Buffer) {
+// artifactBundle is the multipart body of a publish: an index page and a data file.
+func artifactBundle(title, version string) (string, *bytes.Buffer) {
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	if title != "" {
 		Expect(form.WriteField("title", title)).To(Succeed())
 	}
-	page := fmt.Sprintf("<!doctype html><title>%s</title><p>%s %s</p><script src=\"app.js\"></script>", reportMarker, reportMarker, version)
+	page := fmt.Sprintf("<!doctype html><title>%s</title><p>%s %s</p><script src=\"app.js\"></script>", artifactMarker, artifactMarker, version)
 	Expect(writePart(form, "file", "index.html", "text/html", []byte(page))).To(Succeed())
 	Expect(writePart(form, "file", "data/rows.json", "application/json", []byte(`{"rows":[1,2,3]}`))).To(Succeed())
 	Expect(form.Close()).To(Succeed())
 	return form.FormDataContentType(), &body
 }
 
-var _ = Describe("Shared reports", Label("live", "dogfood", "reports"), Ordered, func() {
+var _ = Describe("Shared artifacts", Label("live", "dogfood", "artifacts"), Ordered, func() {
 	var (
-		ctx      context.Context
-		cancel   context.CancelFunc
-		env      Env
-		jwt      string
-		engine   string
-		reportID string
-		first    reportView
+		ctx        context.Context
+		cancel     context.CancelFunc
+		env        Env
+		jwt        string
+		engine     string
+		artifactID string
+		first      artifactView
 	)
 
-	view := func(target, token string) reportView {
-		status, _, raw := reportRequest(ctx, env, http.MethodGet, target, token, "", nil)
+	view := func(target, token string) artifactView {
+		status, _, raw := artifactRequest(ctx, env, http.MethodGet, target, token, "", nil)
 		Expect(status).To(Equal(http.StatusOK), "GET %s: %s", target, truncate(string(raw), 400))
-		var out reportView
+		var out artifactView
 		Expect(json.Unmarshal(raw, &out)).To(Succeed())
 		Expect(out.ContentURL).To(HavePrefix("https://"))
 		Expect(out.ContentURL).To(HaveSuffix("/"))
@@ -98,7 +98,7 @@ var _ = Describe("Shared reports", Label("live", "dogfood", "reports"), Ordered,
 	publicView := func() string {
 		content, err := url.Parse(first.ContentURL)
 		Expect(err).ToNot(HaveOccurred())
-		return "https://" + content.Host + "/api/v1/public/reports/" + reportID + "/view"
+		return "https://" + content.Host + "/api/v1/public/artifacts/" + artifactID + "/view"
 	}
 
 	BeforeAll(func() {
@@ -108,22 +108,22 @@ var _ = Describe("Shared reports", Label("live", "dogfood", "reports"), Ordered,
 		jwt, err = LoadJWT(env)
 		Expect(err).ToNot(HaveOccurred(), "JWT seed required")
 		Expect(HealthcheckCloud(ctx, env)).To(Succeed(), "deep health prereq")
-		engine = strings.TrimRight(env.CloudBaseURL, "/") + "/engine/api/v1/reports"
+		engine = strings.TrimRight(env.CloudBaseURL, "/") + "/engine/api/v1/artifacts"
 	})
 
 	AfterAll(func() {
-		if reportID != "" {
+		if artifactID != "" {
 			cleanup, stop := context.WithTimeout(context.Background(), 30*time.Second)
 			defer stop()
-			reportRequest(cleanup, env, http.MethodDelete, engine+"/"+reportID, jwt, "", nil)
+			artifactRequest(cleanup, env, http.MethodDelete, engine+"/"+artifactID, jwt, "", nil)
 		}
 		cancel()
 	})
 
 	It("publishes a page and its data file", func() {
-		contentType, body := reportBundle("Staging report journey", "v1")
-		status, _, raw := reportRequest(ctx, env, http.MethodPost, engine, jwt, contentType, body)
-		Expect(status).To(Equal(http.StatusCreated), "POST /api/v1/reports: %s", truncate(string(raw), 400))
+		contentType, body := artifactBundle("Staging artifact journey", "v1")
+		status, _, raw := artifactRequest(ctx, env, http.MethodPost, engine, jwt, contentType, body)
+		Expect(status).To(Equal(http.StatusCreated), "POST /api/v1/artifacts: %s", truncate(string(raw), 400))
 		var created struct {
 			ID         string `json:"id"`
 			Visibility string `json:"visibility"`
@@ -131,27 +131,27 @@ var _ = Describe("Shared reports", Label("live", "dogfood", "reports"), Ordered,
 			FileCount  int    `json:"file_count"`
 		}
 		Expect(json.Unmarshal(raw, &created)).To(Succeed())
-		Expect(created.ID).To(HavePrefix("rpt-"))
+		Expect(created.ID).To(HavePrefix("art-"))
 		Expect(created.Visibility).To(Equal("private"))
 		Expect(created.Version).To(Equal(1))
 		Expect(created.FileCount).To(Equal(2))
-		reportID = created.ID
+		artifactID = created.ID
 	})
 
 	It("serves the files to its author from the content host, sandboxed", func() {
-		first = view(engine+"/"+reportID+"/view", jwt)
-		Expect(first.Report.Version).To(Equal(1))
+		first = view(engine+"/"+artifactID+"/view", jwt)
+		Expect(first.Artifact.Version).To(Equal(1))
 
-		status, headers, raw := reportRequest(ctx, env, http.MethodGet, first.ContentURL, "", "", nil)
+		status, headers, raw := artifactRequest(ctx, env, http.MethodGet, first.ContentURL, "", "", nil)
 		Expect(status).To(Equal(http.StatusOK), "GET the content URL: %s", truncate(string(raw), 200))
-		Expect(string(raw)).To(ContainSubstring(reportMarker + " v1"))
+		Expect(string(raw)).To(ContainSubstring(artifactMarker + " v1"))
 		Expect(headers.Get("Content-Type")).To(HavePrefix("text/html"))
 		csp := headers.Get("Content-Security-Policy")
 		Expect(csp).To(ContainSubstring("sandbox allow-scripts"))
 		Expect(csp).ToNot(ContainSubstring("allow-same-origin"))
 		Expect(csp).To(ContainSubstring("frame-ancestors"))
 
-		status, headers, raw = reportRequest(ctx, env, http.MethodGet, first.ContentURL+"data/rows.json", "", "", nil)
+		status, headers, raw = artifactRequest(ctx, env, http.MethodGet, first.ContentURL+"data/rows.json", "", "", nil)
 		Expect(status).To(Equal(http.StatusOK))
 		Expect(headers.Get("Content-Type")).To(HavePrefix("application/json"))
 		Expect(string(raw)).To(ContainSubstring(`"rows"`))
@@ -159,48 +159,48 @@ var _ = Describe("Shared reports", Label("live", "dogfood", "reports"), Ordered,
 
 	It("refuses a content URL whose token was changed", func() {
 		tampered := strings.Replace(first.ContentURL, "/c/", "/c/x", 1)
-		status, _, _ := reportRequest(ctx, env, http.MethodGet, tampered, "", "", nil)
+		status, _, _ := artifactRequest(ctx, env, http.MethodGet, tampered, "", "", nil)
 		Expect(status).To(Equal(http.StatusNotFound))
 	})
 
-	It("hides a private report from anonymous viewers", func() {
-		status, _, _ := reportRequest(ctx, env, http.MethodGet, publicView(), "", "", nil)
+	It("hides a private artifact from anonymous viewers", func() {
+		status, _, _ := artifactRequest(ctx, env, http.MethodGet, publicView(), "", "", nil)
 		Expect(status).To(Equal(http.StatusNotFound))
 	})
 
-	It("opens a public report to anyone, without the author's address", func() {
+	It("opens a public artifact to anyone, without the author's address", func() {
 		patch := strings.NewReader(`{"visibility":"public"}`)
-		status, _, raw := reportRequest(ctx, env, http.MethodPatch, engine+"/"+reportID, jwt, "application/json", patch)
+		status, _, raw := artifactRequest(ctx, env, http.MethodPatch, engine+"/"+artifactID, jwt, "application/json", patch)
 		Expect(status).To(Equal(http.StatusOK), "PATCH: %s", truncate(string(raw), 400))
 
 		anonymous := view(publicView(), "")
-		Expect(anonymous.Report.Visibility).To(Equal("public"))
-		Expect(anonymous.Report.AuthorEmail).To(BeEmpty())
-		status, _, raw = reportRequest(ctx, env, http.MethodGet, anonymous.ContentURL, "", "", nil)
+		Expect(anonymous.Artifact.Visibility).To(Equal("public"))
+		Expect(anonymous.Artifact.AuthorEmail).To(BeEmpty())
+		status, _, raw = artifactRequest(ctx, env, http.MethodGet, anonymous.ContentURL, "", "", nil)
 		Expect(status).To(Equal(http.StatusOK))
-		Expect(string(raw)).To(ContainSubstring(reportMarker))
+		Expect(string(raw)).To(ContainSubstring(artifactMarker))
 	})
 
 	It("replaces the files with a new version and stops serving the old one", func() {
-		contentType, body := reportBundle("", "v2")
-		status, _, raw := reportRequest(ctx, env, http.MethodPost, engine+"/"+reportID+"/versions", jwt, contentType, body)
+		contentType, body := artifactBundle("", "v2")
+		status, _, raw := artifactRequest(ctx, env, http.MethodPost, engine+"/"+artifactID+"/versions", jwt, contentType, body)
 		Expect(status).To(Equal(http.StatusOK), "POST versions: %s", truncate(string(raw), 400))
 
-		second := view(engine+"/"+reportID+"/view", jwt)
-		Expect(second.Report.Version).To(Equal(2))
-		status, _, raw = reportRequest(ctx, env, http.MethodGet, second.ContentURL, "", "", nil)
+		second := view(engine+"/"+artifactID+"/view", jwt)
+		Expect(second.Artifact.Version).To(Equal(2))
+		status, _, raw = artifactRequest(ctx, env, http.MethodGet, second.ContentURL, "", "", nil)
 		Expect(status).To(Equal(http.StatusOK))
-		Expect(string(raw)).To(ContainSubstring(reportMarker + " v2"))
+		Expect(string(raw)).To(ContainSubstring(artifactMarker + " v2"))
 
-		status, _, _ = reportRequest(ctx, env, http.MethodGet, first.ContentURL, "", "", nil)
+		status, _, _ = artifactRequest(ctx, env, http.MethodGet, first.ContentURL, "", "", nil)
 		Expect(status).To(Equal(http.StatusNotFound), "the first version's files are deleted")
 	})
 
-	It("deletes the report", func() {
-		status, _, _ := reportRequest(ctx, env, http.MethodDelete, engine+"/"+reportID, jwt, "", nil)
+	It("deletes the artifact", func() {
+		status, _, _ := artifactRequest(ctx, env, http.MethodDelete, engine+"/"+artifactID, jwt, "", nil)
 		Expect(status).To(Equal(http.StatusNoContent))
-		status, _, _ = reportRequest(ctx, env, http.MethodGet, engine+"/"+reportID, jwt, "", nil)
+		status, _, _ = artifactRequest(ctx, env, http.MethodGet, engine+"/"+artifactID, jwt, "", nil)
 		Expect(status).To(Equal(http.StatusNotFound))
-		reportID = ""
+		artifactID = ""
 	})
 })

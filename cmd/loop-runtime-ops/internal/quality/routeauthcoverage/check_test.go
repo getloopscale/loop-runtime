@@ -263,7 +263,7 @@ func TestCheck_RealTreeStillPasses(t *testing.T) {
 	// lists the recorded rollbacks of a project.
 	// 2026-11-26: 46 direct. GET /api/v1/builds/{id}/sbom/{app}/download serves the SBOM
 	// file that a presigned storage URL served before.
-	// 2026-12-01: 50 direct + 33 chained. Shared reports (#286): the list, the report
+	// 2026-12-01: 50 direct + 33 chained. Shared artifacts (#286): the list, the artifact
 	// and its view in the Auth group, and the public view on the allowlist (direct);
 	// publish, update, new version and delete are rate limited (chained).
 	if out.PassCount != 83 {

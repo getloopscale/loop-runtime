@@ -32,7 +32,7 @@ data:
   csp-origins.conf: |
     map "" $csp_connect_origins { default {{ join " " (.Values.config.cspConnectOrigins | default list) | quote }}; }
     map "" $csp_form_origins { default {{ join " " (.Values.config.cspFormOrigins | default list) | quote }}; }
-  # frame-src: the shared reports host the report page frames (getloopscale/loop-runtime#286),
+  # frame-src: the shared artifacts host the artifact page frames (getloopscale/loop-runtime#286),
   # mounted at /etc/nginx/conf.d/csp-frame-origins.conf. A file of its own because the
   # image defines $csp_frame_origins there, apart from csp-origins.conf.
   csp-frame-origins.conf: |

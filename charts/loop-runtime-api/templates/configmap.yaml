@@ -45,8 +45,8 @@ data:
   WORKLOAD_INGRESS_URL: {{ .Values.config.workloadIngressUrl | quote }}
   LOOP_RUNTIME_PREVIEW_PUBLIC_DOMAIN: {{ .Values.config.loopRuntimePreviewPublicDomain | quote }}
   LOOP_RUNTIME_PUBLIC_DOMAIN: {{ .Values.config.loopRuntimePublicDomain | quote }}
-  LOOP_RUNTIME_REPORTS_HOST: {{ .Values.config.loopRuntimeReportsHost | quote }}
-  LOOP_RUNTIME_REPORTS_FRAME_ANCESTORS: {{ .Values.config.loopRuntimeReportsFrameAncestors | quote }}
+  LOOP_RUNTIME_ARTIFACTS_HOST: {{ .Values.config.loopRuntimeArtifactsHost | quote }}
+  LOOP_RUNTIME_ARTIFACTS_FRAME_ANCESTORS: {{ .Values.config.loopRuntimeArtifactsFrameAncestors | quote }}
   LOOP_RUNTIME_CLUSTER_ISSUER: {{ .Values.config.loopRuntimeClusterIssuer | quote }}
   LOOP_RUNTIME_PROMETHEUS_ADDRESS: {{ .Values.config.loopRuntimePrometheusAddress | quote }}
   LOOP_RUNTIME_DATA_PLANE_POLLER_ENABLED: {{ .Values.dataPlanePoller.enabled | quote }}
