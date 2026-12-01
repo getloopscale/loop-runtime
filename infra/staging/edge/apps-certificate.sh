@@ -18,6 +18,11 @@ if [ ! -r "$EDGE_DNS_TOKEN_FILE" ]; then
 fi
 HOSTINGER_API_TOKEN=$(<"$EDGE_DNS_TOKEN_FILE")
 export HOSTINGER_API_TOKEN
+# Hostinger's authoritative servers took more than lego's default minute to show the
+# challenge record (rebuild of 2026-12-01, `dns01: time limit exceeded`). Ten minutes,
+# checked every ten seconds; values in seconds, as `lego dnshelp -c hostinger` documents.
+export HOSTINGER_PROPAGATION_TIMEOUT="${HOSTINGER_PROPAGATION_TIMEOUT:-600}"
+export HOSTINGER_POLLING_INTERVAL="${HOSTINGER_POLLING_INTERVAL:-10}"
 
 install -d -m 0700 "$EDGE_LEGO_DIR"
 # lego 5 defines these flags on run, so they follow it.
