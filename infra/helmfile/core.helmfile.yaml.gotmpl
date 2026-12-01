@@ -997,8 +997,9 @@ releases:
   # generate-secrets.sh (loop-runtime-data-plane namespace), images from `platformImages`.
   # `looptrace`, `loopmem` and `looprag` are the same three under the names their
   # repositories publish them with: staging runs them on platform-postgres, with their
-  # Secrets written by External Secrets.
-{{- $onPlatformPostgres := list "looptrace" "loopmem" "looprag" }}
+  # Secrets written by External Secrets. `loopguardrails` and `loopprompt` run there the
+  # same way.
+{{- $onPlatformPostgres := list "looptrace" "loopmem" "looprag" "loopguardrails" "loopprompt" }}
 {{- range $svc := concat (list "loop-runtime-memory" "loop-runtime-rag" "loop-runtime-lens") $onPlatformPostgres }}
   - name: {{ $svc }}
     namespace: loop-runtime-data-plane

@@ -124,6 +124,10 @@ platformImages:
     looptrace: "develop-10d37b3"
     loopmem: "develop-60eb243"
     looprag: "develop-4ba5355"
+    # getloopscale/loop-guardrails and loop-prompt publish these two to the forge only;
+    # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
+    loopguardrails: "develop-3ebeb10"
+    loopprompt: "develop-07795f1"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -178,6 +182,15 @@ platformPostgres:
       roles:
         - { name: rag_app, passwordSecret: looprag-app-postgres-role }
         - { name: rag_worker, passwordSecret: looprag-worker-postgres-role }
+    # loopguardrails compares conversations by embedding. It and loopprompt serve as the
+    # owner of their database, with row level security forced on the owner too.
+    - name: loopguardrails
+      owner: loopguardrails
+      passwordSecret: loopguardrails-postgres-role
+      extensions: [vector]
+    - name: loopprompt
+      owner: loopprompt
+      passwordSecret: loopprompt-postgres-role
 
 # PostgreSQL for the databases customers create for their own applications, one per
 # account: clusters apart from platformPostgres, on the same image. Each entry is one
@@ -209,6 +222,8 @@ dataPlane:
     - looptrace
     - loopmem
     - looprag
+    - loopguardrails
+    - loopprompt
 
 registries:
   docrPrefix: "ghcr.io/getloopscale/"
