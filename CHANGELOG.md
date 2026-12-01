@@ -39,6 +39,7 @@ to [Semantic Versioning](https://semver.org/).
 - The delete guard (`loop-runtime-protect-platform-deletes`) now covers the CloudNativePG resources that hold data (`clusters`, `databases`, `poolers`, `backups`, `scheduledbackups`, `objectstores`) and the CRDs that define them. The operator and its backup plugin stay free to delete objects of their own API groups. The binding still only warns (#274).
 
 ### Fixed
+- `infra/staging/alarm.sh` raises alarms on the company forge: it creates the issue without labels and adds `staging-alarm` in a second call, because Gitea's create takes label ids and answered the label name with 422, so a failed rebuild opened no issue. (#285)
 - The staging sandbox service takes an image the host does not have from the registry mirror of `/etc/loop-runtime-staging/registry-mirror.json`, so a loop-sandbox pin built on the company runner can be deployed. (#266)
 - The keys an operator supplies for the platform secret on staging, such as the OpenAI key loopmem and looprag embed with, come back after a rebuild. The host keeps them in `/etc/loop-runtime-staging/platform-issued-keys.json` and `infra/staging/platform-issued-keys.sh` writes them after the seed. (#264)
 - The roles loopmem and looprag serve requests as can connect to their databases on staging. The platform's PostgreSQL creates a database that only its owner may connect to, so those roles were refused with `permission denied for database`. `infra/helm/data-plane-service` now has the owner grant them `CONNECT` in an init container (#262).
