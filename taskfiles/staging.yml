@@ -67,12 +67,14 @@ vars:
   # answers them 404). Grafana, ArgoCD and Gitea never are.
   EDGE_HOSTS: api.staging.getloopscale.com,auth.staging.getloopscale.com,app.staging.getloopscale.com,cloud.staging.getloopscale.com
   EDGE_CLUSTER: loop-runtime-staging-core
-  EDGE_APPS_DOMAIN: apps.staging.getloopscale.com
+  EDGE_APPS_DOMAIN: apps.staging.getloopscale.app
   EDGE_APPS_KVS: loop-runtime-staging-app-routes
   EDGE_HEALTH_URL: https://api.staging.getloopscale.com/api/v1/health/ready
   # Custom domains: Caddy issues their certificates on demand after it asks the API's route
-  # lookup, and never for a name under the platform's own zone.
+  # lookup, and never for a name under the platform's own zone or the zone customer content
+  # (tenant apps, shared reports) is served from.
   EDGE_PLATFORM_DOMAIN: getloopscale.com
+  EDGE_CONTENT_DOMAIN: getloopscale.app
   EDGE_API_HOST: api.staging.getloopscale.com
   EDGE_ASK_PORT: 9180
 
@@ -672,6 +674,7 @@ tasks:
         EDGE_ORIGIN_CA=/etc/loop-runtime-edge/emulator-ca.pem
         EDGE_APPS_DOMAIN={{.EDGE_APPS_DOMAIN}}
         EDGE_PLATFORM_DOMAIN={{.EDGE_PLATFORM_DOMAIN}}
+        EDGE_CONTENT_DOMAIN={{.EDGE_CONTENT_DOMAIN}}
         EDGE_API_HOST={{.EDGE_API_HOST}}
         EDGE_ASK_PORT={{.EDGE_ASK_PORT}}
         EDGE_CELL_ORIGINS=/etc/loop-runtime-edge/cell-origins

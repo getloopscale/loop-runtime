@@ -5,7 +5,7 @@
 # when it is due, so `task staging:edge` and the renewal timer run the same thing. A renewal
 # restarts the edge, which reads the certificate as a systemd credential when it starts.
 #
-#   EDGE_APPS_DOMAIN     the apps domain, e.g. apps.staging.getloopscale.com
+#   EDGE_APPS_DOMAIN     the apps domain, e.g. apps.staging.getloopscale.app
 #   EDGE_LEGO_DIR        lego's directory (account and certificates), kept across rebuilds
 #   EDGE_DNS_TOKEN_FILE  file holding the Hostinger API token; it is never printed
 #   EDGE_CERT_EMAIL      the ACME account's contact

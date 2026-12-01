@@ -49,6 +49,32 @@ func NewValidator(baseDomain string, extraBlocked []string) *Validator {
 	}
 }
 
+// PlatformZones names each non-empty domain the platform serves tenant content from, and the
+// zone directly above it, as suffixes no custom domain may end in. For
+// "apps.staging.getloopscale.app" that blocks the apps and every sibling host of the same
+// environment, such as the reports host.
+func PlatformZones(domains ...string) []string {
+	var zones []string
+	seen := map[string]bool{}
+	add := func(z string) {
+		if z != "" && !seen[z] {
+			seen[z] = true
+			zones = append(zones, z)
+		}
+	}
+	for _, d := range domains {
+		d = strings.ToLower(strings.TrimSpace(d))
+		if d == "" {
+			continue
+		}
+		add(d)
+		if parts := strings.SplitN(d, ".", 2); len(parts) == 2 && strings.Contains(parts[1], ".") {
+			add(parts[1])
+		}
+	}
+	return zones
+}
+
 // domainRule is one independent check on a normalized (trimmed, lowercased)
 // domain name. It returns nil when the name passes.
 type domainRule func(v *Validator, d string) error

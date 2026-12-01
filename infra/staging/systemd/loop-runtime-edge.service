@@ -19,8 +19,8 @@ EnvironmentFile=/etc/loop-runtime-edge/edge.env
 # The tenant apps' wildcard certificate, which lego keeps readable by root only
 # (infra/staging/edge/apps-certificate.sh). A credential is read when the unit starts, so a
 # renewal restarts the unit.
-LoadCredential=apps.crt:/var/lib/loop-runtime-edge-certificate/certificates/_.apps.staging.getloopscale.com.crt
-LoadCredential=apps.key:/var/lib/loop-runtime-edge-certificate/certificates/_.apps.staging.getloopscale.com.key
+LoadCredential=apps.crt:/var/lib/loop-runtime-edge-certificate/certificates/_.apps.staging.getloopscale.app.crt
+LoadCredential=apps.key:/var/lib/loop-runtime-edge-certificate/certificates/_.apps.staging.getloopscale.app.key
 # The bearer of the API's route lookup, which Caddy asks before it issues a certificate for
 # a custom domain. `task staging:edge` reads it from the cluster.
 LoadCredential=route-token:/etc/loop-runtime-edge/route-token

@@ -4,6 +4,7 @@
 package ports
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -143,6 +144,34 @@ func TestValidator_BlockedSuffixes(t *testing.T) {
 
 	if err := v.Validate("api.allowed.mycompany.net"); err != nil {
 		t.Errorf("expected non-blocked domain to be allowed, got: %v", err)
+	}
+}
+
+// Tenant apps and shared reports are served from a zone of their own (getloopscale.app),
+// apart from the console's. No tenant may claim a name there as its custom domain.
+func TestValidator_RefusesTheZoneTenantContentIsServedFrom(t *testing.T) {
+	v := NewValidator("staging.getloopscale.com", PlatformZones("apps.staging.getloopscale.app", ""))
+
+	for _, domain := range []string{
+		"apps.staging.getloopscale.app",
+		"web-acme-production.apps.staging.getloopscale.app",
+		"reports.staging.getloopscale.app",
+		"staging.getloopscale.app",
+	} {
+		if err := v.Validate(domain); err == nil {
+			t.Errorf("expected %q, under the tenant content zone, to be rejected", domain)
+		}
+	}
+	if err := v.Validate("app.mycompany.dev"); err != nil {
+		t.Errorf("expected a customer's own domain to be allowed, got: %v", err)
+	}
+}
+
+func TestPlatformZones_NamesEachDomainAndTheZoneAboveIt(t *testing.T) {
+	got := PlatformZones("apps.getloopscale.app", "", "preview.getloopscale.app")
+	want := []string{"apps.getloopscale.app", "getloopscale.app", "preview.getloopscale.app"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("PlatformZones = %v, want %v", got, want)
 	}
 }
 
