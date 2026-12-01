@@ -15,6 +15,7 @@
 package unit
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -419,5 +420,37 @@ func TestTheReusableSwitchesAreStringsTheForgeDelivers(t *testing.T) {
 		if !strings.Contains(string(caller), want) {
 			t.Errorf("%s does not pass %s", releaseArtifactsWorkflow, want)
 		}
+	}
+}
+
+// On the forge, trivy-action's own setup clones its install script from GitHub and fails
+// (git exits 128, forge run 492), so the gate failed every image. There the binary is
+// installed by a step of its own, from the release, checked against its checksum, the way
+// loop-sandbox's supply-chain workflow does it (loop-sandbox #34).
+func TestTheForgeInstallsTrivyWithoutTheActionsSetup(t *testing.T) {
+	steps := buildPublishSteps(t)
+	install, scan := -1, -1
+	for i, s := range steps {
+		switch s.ID {
+		case "trivy-install":
+			install = i
+		case "trivy-scan":
+			scan = i
+		}
+	}
+	if install < 0 || scan < 0 || install > scan {
+		t.Fatalf("no trivy-install step before trivy-scan (install at %d, scan at %d)", install, scan)
+	}
+	in := steps[install]
+	if want := "${{ steps.resolve-registry.outputs.trivy == 'true' && vars.FORGE_HOST != '' }}"; in.If != want {
+		t.Errorf("trivy-install: if = %q, want %q", in.If, want)
+	}
+	for _, want := range []string{"sha256sum --check --strict", `"${GITHUB_PATH}"`, "TRIVY_VERSION", "TRIVY_SHA256"} {
+		if !strings.Contains(in.Run+fmt.Sprint(in.Env), want) {
+			t.Errorf("trivy-install lacks %q", want)
+		}
+	}
+	if got := steps[scan].With["skip-setup-trivy"]; got != "${{ vars.FORGE_HOST != '' }}" {
+		t.Errorf("trivy-scan: skip-setup-trivy = %q, want ${{ vars.FORGE_HOST != '' }}", got)
 	}
 }

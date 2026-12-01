@@ -290,11 +290,32 @@ jobs:
           secret-envs: |
             gomod_ssh_key=GOMOD_SSH_KEY
 
+      # On the company forge the action's own setup clones its install script from GitHub
+      # and fails (git exits 128), which failed the gate for every image (#289). There the
+      # binary is installed here, at the version the action defaults to, and checked against
+      # the checksum published with that release, as loop-sandbox's supply-chain workflow does.
+      - name: Install Trivy (forge)
+        id: trivy-install
+        if: ${{ steps.resolve-registry.outputs.trivy == 'true' && vars.FORGE_HOST != '' }}
+        env:
+          TRIVY_VERSION: "0.70.0"
+          TRIVY_SHA256: 8b4376d5d6befe5c24d503f10ff136d9e0c49f9127a4279fd110b727929a5aa9
+        run: |
+          set -euo pipefail
+          archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSL -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${archive}"
+          echo "${TRIVY_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
+          mkdir -p "${RUNNER_TEMP}/trivy-bin"
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/trivy-bin" trivy
+          echo "${RUNNER_TEMP}/trivy-bin" >> "${GITHUB_PATH}"
+
       - name: Trivy vulnerability scan (CRITICAL + HIGH gate)
         id: trivy-scan
         if: ${{ steps.resolve-registry.outputs.trivy == 'true' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          skip-setup-trivy: ${{ vars.FORGE_HOST != '' }}
           image-ref: ${{ inputs.image }}:scan-target
           format: table
           severity: CRITICAL,HIGH
