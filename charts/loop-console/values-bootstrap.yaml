@@ -52,6 +52,20 @@ secrets:
         Written by infra/helmfile/scripts/generate-secrets.sh after the chart can be
         installed. Only its `cloud-uri` key is read (see keyRefs); mounting it whole is what
         the bootstrap chart did, and nothing here depends on the other keys.
+    # One Secret per service, holding its address and loop-console's platform-admin key on
+    # it together: in production mode loop-console refuses an address without the key.
+    - name: loopguardrails-platform-admin
+      optional: true
+      reason: >-
+        Written by `loop-runtime-ops seed data-plane-admin-keys` once loopguardrails is
+        running, which is after this release is installed. Absent, loop-console has neither
+        TRUST_BASE_URL nor TRUST_PLATFORM_ADMIN_KEY and its guardrails screens stay off.
+    - name: loopprompt-platform-admin
+      optional: true
+      reason: >-
+        Written by `loop-runtime-ops seed data-plane-admin-keys` once loopprompt is running,
+        which is after this release is installed. Absent, loop-console has neither
+        PROMPTLY_BASE_URL nor PROMPTLY_PLATFORM_ADMIN_KEY and its prompts screens stay off.
   keyRefs:
     - name: DATABASE_URL
       secretName: loop-runtime-db-credentials

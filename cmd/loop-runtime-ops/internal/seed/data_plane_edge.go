@@ -40,12 +40,20 @@ const (
 func (s *DataPlaneEdgeSeed) Run(d Deps) Result { return s.Verify(d) }
 
 func (s *DataPlaneEdgeSeed) Verify(d Deps) Result {
-	enabled, err := deployedDataPlane(d)
+	deployed, err := deployedDataPlane(d)
 	if err != nil {
 		return Result{Verdict: FAIL, Reason: err.Error()}
 	}
+	// A service the edge does not serve (loop-console reaches it inside the cluster) has
+	// no route to probe.
+	var enabled []dataPlaneAdminKey
+	for _, spec := range deployed {
+		if spec.edgePath != "" {
+			enabled = append(enabled, spec)
+		}
+	}
 	if len(enabled) == 0 {
-		return Result{Verdict: SKIP, Reason: "no data-plane service is deployed in " + dataPlaneNamespace}
+		return Result{Verdict: SKIP, Reason: "no data-plane service the edge serves is deployed in " + dataPlaneNamespace}
 	}
 	edge := strings.TrimSuffix(d.Host.envOr(dataPlaneEdgeURLEnv, dataPlaneEdgeDefaultURL), "/")
 	for _, spec := range enabled {

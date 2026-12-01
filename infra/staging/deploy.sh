@@ -13,8 +13,11 @@
 #      :develop-<sha7> for every engine image the commit changed. A failed build is
 #      reported as staging/deploy failure, once, and the commit is not deployed until
 #      the run is re-run: the failed attempt is remembered, not the commit.
-#   3. Pins each engine image to the newest develop build: the image the commit
-#      published, or else the tag the previous deploy ran. The first deploy starts
+#   3. Pins each engine image to the newest develop build: the newest commit of develop,
+#      from the head back to the one the running image came from, whose image is
+#      published; with none, the tag the previous deploy ran. A commit whose deploy
+#      failed, or that the timer skipped because develop moved on, still published its
+#      images, and they reach staging with the next deploy. The first deploy starts
 #      from the tags platformImages.tags pins in the staging environment. The images
 #      other repositories build (loop-console and loop-console-dashboard from
 #      getloopscale/loop-console, looptrace from getloopscale/looptrace) keep the pins in git.
@@ -52,6 +55,8 @@ EXTERNAL_IMAGES="loop-console loop-console-dashboard looptrace loopmem looprag l
 STATUS_URL_BASE="${DEPLOY_STATUS_URL_BASE:-https://staging.getloopscale.com}"
 # The validation of a deployed commit, given its SHA. Empty: the checkout's validate.sh.
 VALIDATE_CMD="${DEPLOY_VALIDATE_CMD:-}"
+# How many develop commits, from the head back, are searched for an image's newest build.
+PIN_SEARCH_DEPTH="${DEPLOY_PIN_SEARCH_DEPTH:-50}"
 
 CHECKOUT="$STATE_DIR/checkout"
 LOGS="$STATE_DIR/logs"
@@ -150,13 +155,26 @@ published() {
     -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
     "$REGISTRY/v2/$IMAGE_NAMESPACE/$1/manifests/$2"
 }
+# newest_build <image> <running tag>: the newest develop-<sha7> of the image, searching
+# develop's own commits (first parent) from the head back to the commit of the running
+# tag. Prints nothing when no newer build is published.
+newest_build() {
+  local image=$1 running=${2#develop-} commit
+  while read -r commit; do
+    [[ -n "$running" && "$commit" == "$running"* ]] && return 0
+    if published "$image" "develop-${commit:0:7}"; then
+      echo "develop-${commit:0:7}"
+      return 0
+    fi
+  done < <(git -C "$CHECKOUT" rev-list --first-parent --max-count="$PIN_SEARCH_DEPTH" "$sha")
+}
 next=$(cat "$pins")
 for image in $(jq -r 'keys[]' "$STATE_DIR/git-pins.json"); do
   if [[ " $EXTERNAL_IMAGES " == *" $image "* ]]; then
     next=$(jq --arg image "$image" --slurpfile git "$STATE_DIR/git-pins.json" '.[$image] = $git[0][$image]' <<<"$next")
-  elif published "$image" "develop-$short"; then
-    log "$image: develop-$short"
-    next=$(jq --arg image "$image" --arg tag "develop-$short" '.[$image] = $tag' <<<"$next")
+  elif build=$(newest_build "$image" "$(jq -r --arg image "$image" '.[$image] // ""' <<<"$next")") && [[ -n "$build" ]]; then
+    log "$image: $build"
+    next=$(jq --arg image "$image" --arg tag "$build" '.[$image] = $tag' <<<"$next")
   elif [[ "$(jq -r --arg image "$image" '.[$image] // ""' <<<"$next")" == "" ]]; then
     next=$(jq --arg image "$image" --slurpfile git "$STATE_DIR/git-pins.json" '.[$image] = $git[0][$image]' <<<"$next")
   fi

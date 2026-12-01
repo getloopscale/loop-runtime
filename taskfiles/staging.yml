@@ -464,6 +464,9 @@ tasks:
       # store. After platform:verify: the seed restarts the API and waits for it to be
       # Ready. Tokens already issued are kept, so a redeploy does not rotate them.
       - bash infra/helmfile/scripts/bootstrap-aws-clusters.sh broker-tokens
+      # loop-console's key and address for each data-plane service it fronts. Last, once
+      # the API and loop-console are Ready: the seed restarts loop-console and waits for it.
+      - bash infra/helmfile/scripts/bootstrap-aws-clusters.sh data-plane-keys
 
   platform:kubeconfig:
     internal: true
