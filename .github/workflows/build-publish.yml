@@ -170,9 +170,9 @@ jobs:
             sbom=false
             provenance=false
           fi
-          # The Trivy gate is decided here too, as text: with `if: ${{ inputs.trivy }}` the
-          # forge runner skipped both Trivy steps of a job called with `trivy: true` and the
-          # image was pushed unscanned (#289).
+          # The Trivy gate is decided here too, as text: with an `if:` that read inputs.trivy
+          # directly, the forge runner skipped both Trivy steps of a job called with
+          # `trivy: true` and the image was pushed unscanned (#289).
           trivy=false
           if [ "${TRIVY:-false}" = "true" ]; then
             trivy=true
