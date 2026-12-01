@@ -23,7 +23,8 @@ import (
 )
 
 // DataPlaneAdminKeysSeed gives loop-console the platform-admin key of every data-plane
-// service running on the core cluster (#470).
+// service running on the core cluster (#470). For loopguardrails and loopprompt, which
+// the edge does not serve, it also gives loop-console their address (#282).
 //
 // loop-console is the edge's authorisation brain for /v1/{memory,rag,lens}/*: its
 // forward-auth endpoints validate the caller's loop_runtime_live_* key and mint a per-tenant
@@ -74,7 +75,12 @@ type dataPlaneAdminKey struct {
 	scopes        []string
 	workspaceID   string // "" when the service's bootstrap mint takes none
 	mintField     string
-	edgePath      string // where the public edge serves the service
+	mintPath      string // "" for /v1/admin/keys; loopprompt serves its routes without /v1
+	edgePath      string // where the public edge serves the service; "" when it serves none
+	// baseURLEnv names loop-console's variable for the service's address. When set, the
+	// address is stored in the same Secret as the key: loop-console in production mode
+	// refuses to start with an address and no key, so it must get both or neither.
+	baseURLEnv string
 }
 
 var dataPlaneAdminKeys = []dataPlaneAdminKey{
@@ -97,6 +103,36 @@ var dataPlaneAdminKeys = []dataPlaneAdminKey{
 			"observability:write", "observability:delete"},
 		workspaceID: "default", mintField: "secret", edgePath: "/v1/lens/",
 	},
+	// loopguardrails and loopprompt have no admin read that a platform-admin key passes:
+	// that scope implies only their `admin` scope, and their GET routes ask for `read`.
+	// The key also carries `read`, which reaches the workspace the bootstrap mints into
+	// and nothing else.
+	{ // #nosec G101 -- Secret resource and key NAMES, not credential values
+		service: "loopguardrails", port: 8080, adminReadPath: "/v1/validators",
+		secretName: "loopguardrails-platform-admin", envKey: "TRUST_PLATFORM_ADMIN_KEY",
+		scopes:    []string{"trust:platform-admin", "trust:read"},
+		mintField: "secret", baseURLEnv: "TRUST_BASE_URL",
+	},
+	{ // #nosec G101 -- Secret resource and key NAMES, not credential values
+		service: "loopprompt", port: 3000, adminReadPath: "/prompts",
+		secretName: "loopprompt-platform-admin", envKey: "PROMPTLY_PLATFORM_ADMIN_KEY",
+		scopes:    []string{"prompt:platform-admin", "prompt:read"},
+		mintField: "secret", mintPath: "/admin/keys", baseURLEnv: "PROMPTLY_BASE_URL",
+	},
+}
+
+// mintURLPath is where the service answers the key mint.
+func (s dataPlaneAdminKey) mintURLPath() string {
+	if s.mintPath == "" {
+		return "/v1/admin/keys"
+	}
+	return s.mintPath
+}
+
+// address is where loop-console reaches the service inside the cluster: its Service,
+// which the data-plane-service chart names after the release and exposes on the app port.
+func (s dataPlaneAdminKey) address() string {
+	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", s.service, dataPlaneNamespace, s.port)
 }
 
 // dataPlaneHTTP bounds every call to a service through its tunnel.
@@ -277,7 +313,7 @@ func ensureDataPlaneAdminKey(d Deps, spec dataPlaneAdminKey) (string, error) {
 		return "", err
 	}
 	if minted == "" {
-		return spec.service + ": kept the stored key", nil
+		return keepStoredKey(d, spec, stored)
 	}
 	if _, err := d.Kube.CreateOrUpdateSecret(d.Ctx, dataPlaneAdminKeySecret(spec, minted)); err != nil {
 		return "", fmt.Errorf("write %s/%s: %w", loopRuntimeCloudNamespace, spec.secretName, err)
@@ -354,7 +390,7 @@ func mintPlatformAdminKey(ctx context.Context, hc *http.Client, base string, spe
 	if err != nil {
 		return "", fmt.Errorf("encode %s mint: %w", spec.service, err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/admin/keys", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+spec.mintURLPath(), bytes.NewReader(body))
 	if err != nil {
 		return "", fmt.Errorf("build %s mint: %w", spec.service, err)
 	}
@@ -386,7 +422,30 @@ func mintPlatformAdminKey(ctx context.Context, hc *http.Client, base string, spe
 	return key, nil
 }
 
+// keepStoredKey leaves a key that still authenticates where it is. A Secret written
+// before it carried the service's address gains it, with the same key.
+func keepStoredKey(d Deps, spec dataPlaneAdminKey, key string) (string, error) {
+	if spec.baseURLEnv == "" {
+		return spec.service + ": kept the stored key", nil
+	}
+	sec, err := d.Kube.GetSecret(d.Ctx, loopRuntimeCloudNamespace, spec.secretName)
+	if err != nil {
+		return "", fmt.Errorf("read %s/%s: %w", loopRuntimeCloudNamespace, spec.secretName, err)
+	}
+	if string(sec.Data[spec.baseURLEnv]) == spec.address() {
+		return spec.service + ": kept the stored key", nil
+	}
+	if _, err := d.Kube.CreateOrUpdateSecret(d.Ctx, dataPlaneAdminKeySecret(spec, key)); err != nil {
+		return "", fmt.Errorf("write %s/%s: %w", loopRuntimeCloudNamespace, spec.secretName, err)
+	}
+	return spec.service + ": kept the stored key and recorded its address", nil
+}
+
 func dataPlaneAdminKeySecret(spec dataPlaneAdminKey, key string) *corev1.Secret {
+	data := map[string][]byte{spec.envKey: []byte(key)}
+	if spec.baseURLEnv != "" {
+		data[spec.baseURLEnv] = []byte(spec.address())
+	}
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: loopRuntimeCloudNamespace,
@@ -397,7 +456,7 @@ func dataPlaneAdminKeySecret(spec dataPlaneAdminKey, key string) *corev1.Secret 
 			},
 		},
 		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{spec.envKey: []byte(key)},
+		Data: data,
 	}
 }
 

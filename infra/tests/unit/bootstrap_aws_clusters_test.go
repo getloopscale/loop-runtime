@@ -107,10 +107,11 @@ func writeExec(t *testing.T, path, content string) {
 	}
 }
 
-// The broker-tokens phase seeds one secret-fetch broker token per cell (`loop-runtime-ops
-// seed broker`) through the contexts this script names after the cell ids, not through
-// the k3d ones the seed defaults to.
-func TestBrokerTokensAreSeededThroughContextsNamedAfterTheCells(t *testing.T) {
+// opsPhaseRun runs one phase of bootstrap-aws-clusters.sh with a loop-runtime-ops that
+// records, instead of doing, what it is asked: its arguments, CORE_CONTEXT and whether
+// LOOP_RUNTIME_CELL_CONTEXT_PREFIX was set, and to what.
+func opsPhaseRun(t *testing.T, phase string) string {
+	t.Helper()
 	root := t.TempDir()
 	scripts := filepath.Join(root, "infra", "helmfile", "scripts")
 	if err := os.MkdirAll(scripts, 0o755); err != nil {
@@ -129,8 +130,6 @@ func TestBrokerTokensAreSeededThroughContextsNamedAfterTheCells(t *testing.T) {
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// go build -o <bin> .: leaves a loop-runtime-ops that records its arguments and whether
-	// LOOP_RUNTIME_CELL_CONTEXT_PREFIX was set, and to what.
 	opsRecorder := `#!/usr/bin/env bash
 echo "loop-runtime-ops prefix=${LOOP_RUNTIME_CELL_CONTEXT_PREFIX-unset} core=${CORE_CONTEXT-unset} $*" >>` + calls + `
 `
@@ -138,18 +137,35 @@ echo "loop-runtime-ops prefix=${LOOP_RUNTIME_CELL_CONTEXT_PREFIX-unset} core=${C
 	if err := os.WriteFile(opsFile, []byte(opsRecorder), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// go build -o <bin> .: leaves the recorder as loop-runtime-ops.
 	writeExec(t, filepath.Join(bin, "go"), "#!/usr/bin/env bash\nwhile [[ $# -gt 0 ]]; do if [[ $1 == -o ]]; then cp "+opsFile+" \"$2\"; chmod +x \"$2\"; fi; shift; done\n")
 
-	cmd := exec.Command("bash", filepath.Join(scripts, "bootstrap-aws-clusters.sh"), "broker-tokens")
+	cmd := exec.Command("bash", filepath.Join(scripts, "bootstrap-aws-clusters.sh"), phase)
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("bootstrap-aws-clusters.sh broker-tokens: %v\n%s", err, out)
+		t.Fatalf("bootstrap-aws-clusters.sh %s: %v\n%s", phase, err, out)
 	}
 	data, err := os.ReadFile(calls)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(string(data)); got != "loop-runtime-ops prefix= core=core seed broker" {
+	return strings.TrimSpace(string(data))
+}
+
+// The broker-tokens phase seeds one secret-fetch broker token per cell (`loop-runtime-ops
+// seed broker`) through the contexts this script names after the cell ids, not through
+// the k3d ones the seed defaults to.
+func TestBrokerTokensAreSeededThroughContextsNamedAfterTheCells(t *testing.T) {
+	if got := opsPhaseRun(t, "broker-tokens"); got != "loop-runtime-ops prefix= core=core seed broker" {
 		t.Errorf("broker-tokens ran %q, want `seed broker` with LOOP_RUNTIME_CELL_CONTEXT_PREFIX set empty and CORE_CONTEXT=core", got)
+	}
+}
+
+// The data-plane-keys phase gives loop-console the address and platform-admin key of every
+// data-plane service it fronts (`loop-runtime-ops seed data-plane-admin-keys`), on the core
+// cluster, where the services and loop-console run.
+func TestDataPlaneKeysPhaseSeedsTheConsoleKeysOnTheCoreCluster(t *testing.T) {
+	if got := opsPhaseRun(t, "data-plane-keys"); got != "loop-runtime-ops prefix=unset core=core seed data-plane-admin-keys" {
+		t.Errorf("data-plane-keys ran %q, want `seed data-plane-admin-keys` with CORE_CONTEXT=core", got)
 	}
 }
