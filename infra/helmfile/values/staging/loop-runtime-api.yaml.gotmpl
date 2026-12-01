@@ -56,6 +56,9 @@ config:
   loopRuntimePublicDomain: "apps.staging.getloopscale.app"
   # Shared reports: the host their files are served from, behind the Caddy edge (EDGE_HOSTS).
   loopRuntimeReportsHost: "reports.staging.getloopscale.app"
+  # The console is served on the app host and on the cloud host; the report page frames a
+  # report on either.
+  loopRuntimeReportsFrameAncestors: {{ printf "%s %s" .Values.uiBaseUrl .Values.dashboardOrigin | quote }}
   baseDomain: {{ .Values.domain | quote }}
   # The CloudFront KeyValueStore the API publishes the host to cell routes of tenant apps
   # to (infra-live edge/app-routes), exported by `task staging:platform:outputs` (#68).

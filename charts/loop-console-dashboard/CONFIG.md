@@ -17,6 +17,7 @@ Keys are documented in UPPER_SNAKE env form (the canonical install surface); eac
 | `VITE_OAUTH_URL` | (empty) | the OAuth2 server's public origin (Hydra), `OAUTH_URL` in `__config.js`; the CLI device flow redirects there (`.Values.config.viteOauthUrl`) |
 | `CSP_CONNECT_ORIGINS` | `[]` | extra `connect-src` origins written to `csp-origins.conf`: the Kratos public host and the control plane (`.Values.config.cspConnectOrigins`) |
 | `CSP_FORM_ORIGINS` | `[]` | extra `form-action` origins written to `csp-origins.conf`: the Kratos public host the forms post to (`.Values.config.cspFormOrigins`) |
+| `CSP_FRAME_ORIGINS` | `[]` | extra `frame-src` origins written to `csp-frame-origins.conf`: the shared reports host the report page frames (`.Values.config.cspFrameOrigins`) |
 
 ## Runtime mechanism
 

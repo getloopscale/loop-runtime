@@ -815,6 +815,11 @@ releases:
 {{- with .Values | get "publicAuthUrl" "" }}
             - {{ . | trimSuffix "/" | quote }}
 {{- end }}
+          # The shared reports host, which the report page frames.
+          cspFrameOrigins:
+{{- with .Values | get "reportsOrigin" "" }}
+            - {{ . | trimSuffix "/" | quote }}
+{{- end }}
 {{- end }}
 
   # The Caddy fleet that serves tenants' custom domains (charts/loop-edge,

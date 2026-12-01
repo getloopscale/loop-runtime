@@ -283,6 +283,9 @@ uiBaseUrl: "https://app.staging.getloopscale.com"
 dashboardOrigin: "https://cloud.staging.getloopscale.com"
 publicAuthUrl: "https://auth.staging.getloopscale.com"
 publicCloudUrl: "https://cloud.staging.getloopscale.com"
+# The host shared reports are served from (LOOP_RUNTIME_REPORTS_HOST), which the
+# console's report page frames.
+reportsOrigin: "https://reports.staging.getloopscale.app"
 cookieDomain: "staging.getloopscale.com"
 corsAllowedOrigins:
   - "https://app.staging.getloopscale.com"

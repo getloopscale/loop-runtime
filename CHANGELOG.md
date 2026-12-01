@@ -13,6 +13,7 @@ to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `charts/loop-console-dashboard`: `config.cspFrameOrigins` writes `csp-frame-origins.conf`, the `frame-src` origins of the dashboard's CSP, and staging lets the dashboard frame `reports.staging.getloopscale.app`. `charts/loop-runtime-api`: `config.loopRuntimeReportsFrameAncestors` sets `LOOP_RUNTIME_REPORTS_FRAME_ANCESTORS`, and staging lets both console hosts frame a report. (#286)
 - Shared reports: `POST /api/v1/reports` publishes an HTML page with its files (up to 16 MiB and 500 files), and its author shares it as private, with invited addresses or public. A signed content URL serves the files from `LOOP_RUNTIME_REPORTS_HOST` under `Content-Security-Policy: sandbox allow-scripts`; `/api/v1/public/reports/{id}/view` opens a public report without a session. The plan quota `reports` allows 10 on starter and 1,000 on paid plans. Staging serves them on `reports.staging.getloopscale.app`, and the `reports` journey of `infra/staging/validate.sh` publishes, opens, shares, replaces and deletes one. (#286)
 - `charts/loop-runtime-common`: `ingressRoute.extraHosts` routes further hosts to the same service and adds them to its certificate. (#286)
 - Staging runs loopguardrails and loopprompt, each on a database of its own on the platform's PostgreSQL and with one replica, because both apply their migrations at start with no lock. `seed-aws-platform-secret.sh` adds the four keys they read; the staging deploy runs it before the releases. (#280)
