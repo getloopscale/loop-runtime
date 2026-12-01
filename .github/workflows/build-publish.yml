@@ -140,6 +140,7 @@ jobs:
           FORGE_HOST: ${{ vars.FORGE_HOST }}
           OWNER: ${{ github.repository_owner }}
           SIGN: ${{ inputs.sign }}
+          TRIVY: ${{ inputs.trivy }}
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
         run: |
@@ -169,6 +170,13 @@ jobs:
             sbom=false
             provenance=false
           fi
+          # The Trivy gate is decided here too, as text: with `if: ${{ inputs.trivy }}` the
+          # forge runner skipped both Trivy steps of a job called with `trivy: true` and the
+          # image was pushed unscanned (#289).
+          trivy=false
+          if [ "${TRIVY:-false}" = "true" ]; then
+            trivy=true
+          fi
           # A manual run from a branch other than develop gets the branch and the short SHA
           # as tags. Inside a reusable workflow GitHub reports the caller's event
           # (`workflow_dispatch`); the forge runner reports `workflow_call`. Callers only
@@ -191,6 +199,7 @@ jobs:
             echo "sbom=$sbom"
             echo "provenance=$provenance"
             echo "adhoc=$adhoc"
+            echo "trivy=$trivy"
           } >> "$GITHUB_OUTPUT"
 
       - name: Compute tags (community-standard channels)
@@ -243,7 +252,8 @@ jobs:
 
       # --- Optional Trivy gate (build locally, scan, THEN push the cache-identical image) ---
       - name: Build for scan (Trivy gate)
-        if: ${{ inputs.trivy }}
+        id: trivy-build
+        if: ${{ steps.resolve-registry.outputs.trivy == 'true' }}
         uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
         with:
           context: ${{ inputs.context }}
@@ -278,7 +288,8 @@ jobs:
             gomod_ssh_key=GOMOD_SSH_KEY
 
       - name: Trivy vulnerability scan (CRITICAL + HIGH gate)
-        if: ${{ inputs.trivy }}
+        id: trivy-scan
+        if: ${{ steps.resolve-registry.outputs.trivy == 'true' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ inputs.image }}:scan-target
@@ -324,6 +335,17 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # A caller that asked for the gate never gets an unscanned image pushed: whatever made
+      # the scan not run or not pass, the job stops here (#289).
+      - name: Refuse to push an image the Trivy gate did not pass
+        id: trivy-guard
+        if: ${{ steps.resolve-registry.outputs.trivy == 'true' && steps.trivy-scan.outcome != 'success' }}
+        env:
+          OUTCOME: ${{ steps.trivy-scan.outcome }}
+        run: |
+          echo "::error::trivy is true but the Trivy scan step ended as '${OUTCOME:-not run}'; refusing to push"
+          exit 1
 
       # --- Build + push (cache-identical to the scanned image when trivy=true) ---
       - name: Build + push (SBOM + SLSA mode=max on release)

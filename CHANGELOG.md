@@ -40,6 +40,7 @@ to [Semantic Versioning](https://semver.org/).
 - The delete guard (`loop-runtime-protect-platform-deletes`) now covers the CloudNativePG resources that hold data (`clusters`, `databases`, `poolers`, `backups`, `scheduledbackups`, `objectstores`) and the CRDs that define them. The operator and its backup plugin stay free to delete objects of their own API groups. The binding still only warns (#274).
 
 ### Fixed
+- `build-publish.yml` runs the Trivy gate on the company forge. Called with `trivy: true`, the forge runner skipped both Trivy steps and pushed the image unscanned. The switch is now decided as text in `resolve-registry`, and a step before the push fails the job whenever the gate was asked for and the scan did not pass. (#289)
 - A staging rebuild or deploy runs each `helmfile sync` again, up to three times 30 seconds apart, when it fails (`infra/staging/retry.sh`). A sync adds every chart repository it names, and one repository that did not answer once failed four rebuilds on 2026-12-01. (#288)
 - `infra/staging/alarm.sh` raises alarms on the company forge, where every write answered 422 and a failed rebuild opened no issue. It sends its JSON bodies as `application/json`, which Gitea needs to read them, and creates the issue without labels before adding `staging-alarm`, because Gitea's create takes label ids. (#285)
 - The staging sandbox service takes an image the host does not have from the registry mirror of `/etc/loop-runtime-staging/registry-mirror.json`, so a loop-sandbox pin built on the company runner can be deployed. (#266)

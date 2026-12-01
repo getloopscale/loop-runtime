@@ -321,3 +321,50 @@ func TestChartsFollowTheForgeHost(t *testing.T) {
 		}
 	}
 }
+
+// On the forge, loop-mem's image job received `trivy: true`, skipped both Trivy steps and
+// pushed an image with a CRITICAL finding (#289). The switch is decided as text by the
+// script, the steps compare that text, and a guard refuses to push when the gate was asked
+// for and the scan did not pass.
+func TestTheTrivyGateCannotBeSkippedSilently(t *testing.T) {
+	base := map[string]string{"EXPLICIT": "", "OWNER": "getloopscale", "FORGE_HOST": "git.example.com", "SIGN": "false", "EVENT_NAME": "workflow_call", "REF": "refs/heads/develop"}
+	for trivy, want := range map[string]string{"true": "true", "false": "false", "": "false"} {
+		env := map[string]string{"TRIVY": trivy}
+		for k, v := range base {
+			env[k] = v
+		}
+		if got := resolveRegistry(t, env)["trivy"]; got != want {
+			t.Errorf("TRIVY=%q: output trivy = %q, want %q", trivy, got, want)
+		}
+	}
+
+	steps := buildPublishSteps(t)
+	if got := stepByID(t, steps, "resolve-registry").Env["TRIVY"]; got != "${{ inputs.trivy }}" {
+		t.Errorf("resolve-registry env TRIVY = %q, want ${{ inputs.trivy }}", got)
+	}
+	const decided = "${{ steps.resolve-registry.outputs.trivy == 'true' }}"
+	for _, id := range []string{"trivy-build", "trivy-scan"} {
+		if got := stepByID(t, steps, id).If; got != decided {
+			t.Errorf("step %s: if = %q, want %q", id, got, decided)
+		}
+	}
+	guard, build := -1, -1
+	for i, s := range steps {
+		switch s.ID {
+		case "trivy-guard":
+			guard = i
+		case "build":
+			build = i
+		}
+	}
+	if guard < 0 || build < 0 || guard > build {
+		t.Fatalf("no trivy-guard step before the push (guard at %d, build at %d)", guard, build)
+	}
+	g := steps[guard]
+	if want := "${{ steps.resolve-registry.outputs.trivy == 'true' && steps.trivy-scan.outcome != 'success' }}"; g.If != want {
+		t.Errorf("trivy-guard: if = %q, want %q", g.If, want)
+	}
+	if !strings.Contains(g.Run, "exit 1") {
+		t.Errorf("trivy-guard does not fail the job:\n%s", g.Run)
+	}
+}
