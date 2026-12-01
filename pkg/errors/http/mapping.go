@@ -79,6 +79,7 @@ func defaultStatusByCode() map[string]int {
 		"BUILD_NOT_FOUND":       http.StatusNotFound, // 404
 		"RELEASE_NOT_FOUND":     http.StatusNotFound, // 404
 		"PREVIEW_NOT_FOUND":     http.StatusNotFound, // 404
+		"REPORT_NOT_FOUND":      http.StatusNotFound, // 404
 		"NO_ACTIVE_RELEASE":     http.StatusNotFound, // 404
 		"NO_PREVIOUS_RELEASE":   http.StatusNotFound, // 404
 		"DOMAIN_NOT_FOUND":      http.StatusNotFound, // 404

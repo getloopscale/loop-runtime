@@ -32,6 +32,7 @@ import (
 	mwauth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
 	observability "github.com/getloopscale/loop-runtime/api/internal/middleware/observability"
 	policy "github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
+	"github.com/getloopscale/loop-runtime/api/internal/reports/reportshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/surfaces"
 )
 
@@ -226,6 +227,15 @@ func NewRouter(cfg Config) *chi.Mux {
 			"cross-tenant pool, which exists only with a database. It is on-call's view of a release's signing chain; turned off, "+
 			"on-call loses the diagnosis exactly when it is needed") {
 		r.With(authn.RequireAdminService).Get("/api/v1/admin/releases/{id}/inspect", releasehttp.AdminReleaseInspectHandler(cfg.Admin.ReleaseInspector, cfg.Admin.APIEnabled))
+	}
+
+	// Shared reports opened without a session: the view of a public report,
+	// and the content host, which checks its own host and token.
+	if surfaces.Recorded(cfg.Surfaces, surfaces.ReportContent, cfg.Reports != nil,
+		"LOOP_RUNTIME_REPORTS_HOST is not set, or the database or the object store is missing "+
+			"(setupReports, setup_reports.go). Without it no shared report opens") {
+		r.Get("/api/v1/public/reports/{id}/view", cfg.Reports.Handler.PublicView)
+		r.Get(reportshttp.ContentRoute, cfg.Reports.Content.Serve)
 	}
 
 	// Protected routes (auth required)

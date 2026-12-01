@@ -185,3 +185,39 @@ func (s *S3Store) Open(ctx context.Context, bucket, key string) (io.ReadCloser, 
 	}
 	return object, nil
 }
+
+// DeletePrefix removes every object whose key starts with prefix. The prefix
+// must end in "/" so it names a directory: "reports/acme/rpt-1" would also
+// match the objects of "reports/acme/rpt-10".
+func (s *S3Store) DeletePrefix(ctx context.Context, bucket, prefix string) error {
+	if bucket == "" || prefix == "" || prefix == "/" || !strings.HasSuffix(prefix, "/") {
+		return fmt.Errorf("objectstore: delete needs a bucket and a prefix ending in \"/\", got %q", prefix)
+	}
+	listed := s.client.ListObjects(ctx, bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true})
+	toDelete := make(chan minio.ObjectInfo)
+	var listErr error
+	go func() {
+		defer close(toDelete)
+		for object := range listed {
+			if object.Err != nil {
+				listErr = object.Err
+				return
+			}
+			select {
+			case toDelete <- object:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	var removeErr error
+	for result := range s.client.RemoveObjects(ctx, bucket, toDelete, minio.RemoveObjectsOptions{}) {
+		if removeErr == nil {
+			removeErr = fmt.Errorf("objectstore: delete %s/%s: %w", bucket, result.ObjectName, result.Err)
+		}
+	}
+	if listErr != nil {
+		return fmt.Errorf("objectstore: list %s/%s: %w", bucket, prefix, listErr)
+	}
+	return removeErr
+}

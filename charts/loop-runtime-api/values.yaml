@@ -75,6 +75,10 @@ config:
   workloadIngressUrl: ""
   loopRuntimePreviewPublicDomain: ""
   loopRuntimePublicDomain: ""
+  # The host shared reports are served from, a host of its own under the tenant content
+  # zone (reports.<env>.getloopscale.app). Empty leaves the report routes off. Route it to
+  # the API too (ingressRoute.extraHosts).
+  loopRuntimeReportsHost: ""
   # CloudFront KeyValueStore ARN the edge reads the host to cell routes from. Empty
   # publishes none there (the Cloudflare KV, when configured, is used instead).
   edgeKvsArn: ""

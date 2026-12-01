@@ -13,6 +13,8 @@ to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Shared reports: `POST /api/v1/reports` publishes an HTML page with its files (up to 16 MiB and 500 files), and its author shares it as private, with invited addresses or public. A signed content URL serves the files from `LOOP_RUNTIME_REPORTS_HOST` under `Content-Security-Policy: sandbox allow-scripts`; `/api/v1/public/reports/{id}/view` opens a public report without a session. The plan quota `reports` allows 10 on starter and 1,000 on paid plans. Staging serves them on `reports.staging.getloopscale.app`, and the `reports` journey of `infra/staging/validate.sh` publishes, opens, shares, replaces and deletes one. (#286)
+- `charts/loop-runtime-common`: `ingressRoute.extraHosts` routes further hosts to the same service and adds them to its certificate. (#286)
 - Staging runs loopguardrails and loopprompt, each on a database of its own on the platform's PostgreSQL and with one replica, because both apply their migrations at start with no lock. `seed-aws-platform-secret.sh` adds the four keys they read; the staging deploy runs it before the releases. (#280)
 - `platform-postgres` can put PgBouncer in front of its primary (`pooler`): clients name the peers allowed to reach it, a plaintext client is refused, and the cluster admits the pooler on 5432 (#271).
 - Staging runs `tenant-postgres-1`, a PostgreSQL cluster apart from the platform's for the databases customers create for their own applications. It declares no database and is reached only through its pooler, in transaction mode with 10 server connections per database. No client is admitted yet (#271).

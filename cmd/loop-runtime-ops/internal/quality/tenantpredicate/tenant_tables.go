@@ -57,6 +57,8 @@ var TenantOwnedTables = []string{
 	"subscriptions", // T2.2 #3 add (PostgresBootstrapStore + billing flows; PRIMARY KEY tenant_id, single-row-per-tenant)
 	"users",         // tenant-scoped via owner_id / active_tenant_id
 	"rollbacks",
+	"reports",
+	"report_invites",
 }
 
 // TenantSelfTable is the table that IS the tenant identity. Queries on

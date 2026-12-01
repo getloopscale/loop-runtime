@@ -352,3 +352,32 @@ func TestStagingValidateLeavesTimeForTheAppLifecycleJourney(t *testing.T) {
 		t.Errorf("the journey may take %d minutes and go test stops the suite at %d: it would be killed without saying which step stopped", journeyMinutes, suiteMinutes)
 	}
 }
+
+// Shared reports are served from a host of their own behind the edge; only a journey
+// that opens one from that host shows the edge, the API and the bucket agree.
+func TestStagingValidateSelectsTheReportsJourney(t *testing.T) {
+	script, _ := validateScript(t)
+	journeys := regexp.MustCompile(`(?m)^JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(script)
+	if journeys == nil {
+		t.Fatal("infra/staging/validate.sh declares no default JOURNEYS")
+	}
+	selected := false
+	for _, label := range strings.Split(journeys[1], "||") {
+		if strings.TrimSpace(label) == "reports" {
+			selected = true
+		}
+	}
+	if !selected {
+		t.Errorf("JOURNEYS is %q: it does not select reports, so no deploy proves a report opens", journeys[1])
+	}
+	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/journey_reports_live_test.go"))
+	if err != nil {
+		t.Fatalf("no spec for the reports journey: %v", err)
+	}
+	if !regexp.MustCompile(`Label\([^)]*"reports"`).Match(spec) {
+		t.Error("journey_reports_live_test.go carries no reports label: the filter would select nothing of it")
+	}
+	if regexp.MustCompile(`\bSkip\(`).Match(spec) {
+		t.Error("the reports journey calls Skip: a step that cannot run must fail, not pass as skipped")
+	}
+}

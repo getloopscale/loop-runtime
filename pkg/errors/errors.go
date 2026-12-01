@@ -219,6 +219,14 @@ var (
 		Message: "preview environment not found",
 	}
 
+	// ErrReportNotFound is returned when a shared report does not exist or the
+	// caller may not open it. The two answers are the same so a link does not
+	// tell a stranger that a private report exists.
+	ErrReportNotFound = &LoopRuntimeError{
+		Code:    "REPORT_NOT_FOUND",
+		Message: "report not found",
+	}
+
 	// ErrNoActiveRelease is returned when rollback or promote is attempted but
 	// the target environment has no active release. Shared by both flows so the
 	// message must stay neutral (no "rollback"/"promote"/"source environment"

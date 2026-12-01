@@ -792,6 +792,42 @@ CREATE TABLE public.releases (
 
 ALTER TABLE ONLY public.releases FORCE ROW LEVEL SECURITY;
 
+-- Name: report_invites; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.report_invites (
+    report_id text NOT NULL,
+    tenant_id text NOT NULL,
+    email text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT report_invites_email_check CHECK (((email = lower(email)) AND (email ~~ '%_@_%'::text)))
+);
+
+ALTER TABLE ONLY public.report_invites FORCE ROW LEVEL SECURITY;
+
+-- Name: reports; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.reports (
+    id text NOT NULL,
+    tenant_id text NOT NULL,
+    author_id text NOT NULL,
+    author_email text DEFAULT ''::text NOT NULL,
+    title text NOT NULL,
+    visibility text DEFAULT 'private'::text NOT NULL,
+    version integer NOT NULL,
+    size_bytes bigint NOT NULL,
+    file_count integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT reports_file_count_check CHECK (((file_count >= 1) AND (file_count <= 500))),
+    CONSTRAINT reports_id_check CHECK ((id ~ '^rpt-[0-9a-f]{16}$'::text)),
+    CONSTRAINT reports_size_bytes_check CHECK (((size_bytes >= 0) AND (size_bytes <= 16777216))),
+    CONSTRAINT reports_title_check CHECK (((char_length(title) >= 1) AND (char_length(title) <= 200))),
+    CONSTRAINT reports_version_check CHECK ((version >= 1)),
+    CONSTRAINT reports_visibility_check CHECK ((visibility = ANY (ARRAY['private'::text, 'invited'::text, 'public'::text])))
+);
+
+ALTER TABLE ONLY public.reports FORCE ROW LEVEL SECURITY;
+
 -- Name: rollbacks; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.rollbacks (
@@ -1290,6 +1326,16 @@ ALTER TABLE ONLY public.release_app_attestations
 ALTER TABLE ONLY public.releases
     ADD CONSTRAINT releases_pkey PRIMARY KEY (id);
 
+-- Name: report_invites report_invites_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.report_invites
+    ADD CONSTRAINT report_invites_pkey PRIMARY KEY (report_id, email);
+
+-- Name: reports reports_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.reports
+    ADD CONSTRAINT reports_pkey PRIMARY KEY (id);
+
 -- Name: rollbacks rollbacks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.rollbacks
@@ -1614,6 +1660,10 @@ CREATE INDEX idx_releases_processing_since ON public.releases USING btree (proce
 -- Name: idx_releases_status_active; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_releases_status_active ON public.releases USING btree (status) WHERE (status <> 'ARCHIVED'::text);
+
+-- Name: idx_reports_author; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_reports_author ON public.reports USING btree (tenant_id, author_id, updated_at DESC);
 
 -- Name: idx_rollbacks_project; Type: INDEX; Schema: public; Owner: -
 
@@ -1940,6 +1990,21 @@ ALTER TABLE ONLY public.release_app_attestations
 
 ALTER TABLE ONLY public.releases
     ADD CONSTRAINT releases_build_id_fkey FOREIGN KEY (build_id) REFERENCES public.builds(id) ON DELETE RESTRICT;
+
+-- Name: report_invites report_invites_report_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.report_invites
+    ADD CONSTRAINT report_invites_report_id_fkey FOREIGN KEY (report_id) REFERENCES public.reports(id) ON DELETE CASCADE;
+
+-- Name: report_invites report_invites_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.report_invites
+    ADD CONSTRAINT report_invites_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+-- Name: reports reports_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.reports
+    ADD CONSTRAINT reports_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
 -- Name: rollbacks rollbacks_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -2341,6 +2406,30 @@ CREATE POLICY releases_tenant_isolation ON public.releases USING ((tenant_id = c
 -- Name: releases releases_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY releases_worker_cross_tenant ON public.releases TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: report_invites; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.report_invites ENABLE ROW LEVEL SECURITY;
+
+-- Name: report_invites report_invites_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY report_invites_tenant_isolation ON public.report_invites USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: report_invites report_invites_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY report_invites_worker_cross_tenant ON public.report_invites FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: reports; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.reports ENABLE ROW LEVEL SECURITY;
+
+-- Name: reports reports_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY reports_tenant_isolation ON public.reports USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: reports reports_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY reports_worker_cross_tenant ON public.reports FOR SELECT TO loop_runtime_worker USING (true);
 
 -- Name: rollbacks; Type: ROW SECURITY; Schema: public; Owner: -
 

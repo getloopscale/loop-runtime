@@ -42,6 +42,9 @@ type routeChains struct {
 	buildMinutes     middleware // cost cap: build_minutes
 	environmentQuota middleware // plan: permanent environments
 	seatQuota        middleware // plan: seats
+
+	// planGate builds the gate of any other plan metric, counted by count.
+	planGate func(metric string, count enforcement.UsageCounter) middleware
 }
 
 // limited returns the rate-limited chain followed by extra.
@@ -110,6 +113,7 @@ func newRouteChains(cfg Config) routeChains {
 	// against plan_limits.environments; previews live in preview_slot.
 	c.environmentQuota = planGate("environments", usage.PermanentEnvironments)
 	c.seatQuota = planGate("seats", usage.Seats)
+	c.planGate = planGate
 	// T1.9 (Wave 1): the cost cap is distinct from the builds/month rate cap.
 	c.buildMinutes = cfg.Guards.CostEnforcer.Middleware(enforcementMetricBuildMinutes)
 	return c
@@ -150,6 +154,7 @@ var protectedRouteFamilies = []protectedRouteFamily{
 	registerRepositoryRoutes,
 	registerPreviewRoutes,
 	registerAuditRoutes,
+	registerReportRoutes,
 }
 
 // registerProtectedRoutes wires all authenticated API routes.
@@ -487,4 +492,24 @@ func registerAuditRoutes(r chi.Router, cfg Config, _ routeChains) {
 		"no database — built on `PostgresAuditStore` (setup_server.go). Without it the audit log can no longer be queried") {
 		r.With(mwauth.RequireRole("admin")).Get("/api/v1/audit", cfg.AuditHandler.List)
 	}
+}
+
+// registerReportRoutes: shared reports. Any member publishes and manages their
+// own reports; the plan caps how many a tenant keeps.
+func registerReportRoutes(r chi.Router, cfg Config, ch routeChains) {
+	if !surfaces.Recorded(cfg.Surfaces, surfaces.Reports, cfg.Reports != nil,
+		"LOOP_RUNTIME_REPORTS_HOST is not set, or the database or the object store is missing "+
+			"(setupReports, setup_reports.go)") {
+		return
+	}
+	h := cfg.Reports.Handler
+	quota := ch.planGate("reports", cfg.Reports.Count)
+	// Rate limited, not idempotent: a 16 MiB multipart body is not hashed for replay.
+	r.With(concatMiddleware([]middleware{quota}, ch.limited(audited("report.published", "report")))...).Post("/api/v1/reports", h.Create)
+	r.Get("/api/v1/reports", h.List)
+	r.Get("/api/v1/reports/{id}", h.Get)
+	r.Get("/api/v1/reports/{id}/view", h.View)
+	r.With(ch.limited(audited("report.updated", "report"))...).Patch("/api/v1/reports/{id}", h.Update)
+	r.With(ch.limited(audited("report.version_published", "report"))...).Post("/api/v1/reports/{id}/versions", h.Publish)
+	r.With(ch.limited(audited("report.deleted", "report"))...).Delete("/api/v1/reports/{id}", h.Delete)
 }

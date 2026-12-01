@@ -47,6 +47,7 @@ import (
 	policy "github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
 	ratelimit "github.com/getloopscale/loop-runtime/api/internal/middleware/ratelimit"
 	"github.com/getloopscale/loop-runtime/api/internal/preview/previewhttp"
+	"github.com/getloopscale/loop-runtime/api/internal/reports/reportshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/repositories/repositorieshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/scaling/scalinghttp"
 	"github.com/getloopscale/loop-runtime/api/internal/secrets/secretshttp"
@@ -155,6 +156,9 @@ type Config struct {
 	ActiveTeamStore      authhttp.ActiveTeamStore
 	DomainHandler        *domainshttp.DomainHandler
 	GitHubWebhookHandler http.Handler
+	// Reports serves shared reports. Nil leaves every report route
+	// unregistered, recorded as the reports and report_content surfaces.
+	Reports *ReportRoutes
 	// Surfaces collects the router's registration decisions so a surface that
 	// was skipped for a missing dependency can be SEEN — via
 	// `loop_runtime_api_surface_enabled` — instead of only being discovered by whoever
@@ -411,4 +415,13 @@ func (g *RouteGuards) planUsage() PlanUsage {
 		return unconfiguredPlanUsage{}
 	}
 	return g.PlanUsage
+}
+
+// ReportRoutes are the handlers of shared reports and the usage the
+// "reports" plan limit counts.
+type ReportRoutes struct {
+	Handler *reportshttp.Handler
+	Content *reportshttp.ContentHandler
+	// Count is the tenant's number of reports, for the plan limit.
+	Count enforcement.UsageCounter
 }
