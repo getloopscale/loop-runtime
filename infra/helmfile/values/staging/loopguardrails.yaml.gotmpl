@@ -1,0 +1,47 @@
+# staging overlay for infra/helm/data-plane-service: loopguardrails, which classifies the
+# conversations an application sends it against the guardrails of its workspace.
+#
+# Reached from inside the cluster only. Its database is `loopguardrails` on the platform's
+# CloudNativePG cluster (platformPostgres in environments/staging.yaml), and both of its
+# Secrets come from the platform secret in Secrets Manager. It is given no OpenAI key:
+# without one it classifies by rule, and the platform secret holds only a placeholder.
+image:
+  repository: {{ required "platformImages.registry is not set" .Values.platformImages.registry }}loopguardrails
+  tag: {{ required "platformImages.tags.loopguardrails is not set" (index .Values.platformImages.tags "loopguardrails") | quote }}
+
+port: 8080
+healthPath: /v1/health
+runAsUser: 1000
+
+# One replica and no autoscaler: the service applies its migrations when it starts, with
+# no lock between replicas, and two pods starting together would race on the schema.
+replicaCount: 1
+autoscaling:
+  enabled: false
+
+existingSecret: loopguardrails
+env:
+  PORT: "8080"
+  NODE_ENV: production
+secretEnv:
+  - { name: TRUST_BOOTSTRAP_TOKEN, key: admin-bootstrap-token }
+
+externalSecret:
+  store: aws-secrets-manager
+  remoteKey: {{ required "aws.platformSecret is not set" .Values.aws.platformSecret | quote }}
+  keys:
+    postgres-password: loopguardrails-db-password
+    admin-bootstrap-token: loopguardrails-admin-bootstrap-token
+  postgresRoleSecret: loopguardrails-postgres-role
+
+postgres:
+  # The init container that waits for the database; the service's database is external.
+  image: mirror.gcr.io/library/postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+  database: loopguardrails
+  user: loopguardrails
+  uriEnv: LOOPGUARDRAILS_PG_URI
+  external:
+    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
+    port: 5432
+    # The cluster refuses plaintext; this is the CA its certificate is signed by.
+    caSecret: platform-postgres-ca

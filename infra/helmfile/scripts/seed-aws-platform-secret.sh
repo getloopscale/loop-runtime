@@ -62,6 +62,12 @@ wanted = {
     "looprag-app-db-password": "hex32",
     "looprag-worker-db-password": "hex32",
     "looprag-admin-bootstrap-token": "hex32",
+    # loopguardrails and loopprompt: the owner of each database on platform-postgres and
+    # the token its first admin key is minted with.
+    "loopguardrails-db-password": "hex32",
+    "loopguardrails-admin-bootstrap-token": "hex32",
+    "loopprompt-db-password": "hex32",
+    "loopprompt-admin-bootstrap-token": "hex32",
     # OpenAI issues the key loopmem and looprag embed with. Until the operator puts the
     # real one in the secret, the first embedding call fails with OpenAI's own refusal.
     "data-plane-openai-api-key": "placeholder",

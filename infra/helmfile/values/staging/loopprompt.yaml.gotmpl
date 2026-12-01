@@ -1,0 +1,49 @@
+# staging overlay for infra/helm/data-plane-service: loopprompt, the store of versioned
+# prompts an application reads at run time.
+#
+# Reached from inside the cluster only. Its database is `loopprompt` on the platform's
+# CloudNativePG cluster (platformPostgres in environments/staging.yaml), and both of its
+# Secrets come from the platform secret in Secrets Manager. It runs without Redis: the
+# cache is optional and every read then goes to the database.
+image:
+  repository: {{ required "platformImages.registry is not set" .Values.platformImages.registry }}loopprompt
+  tag: {{ required "platformImages.tags.loopprompt is not set" (index .Values.platformImages.tags "loopprompt") | quote }}
+
+port: 3000
+# The chart probes one path for readiness and liveness. /ready queries the database, and
+# as a liveness probe it would restart the pod whenever the database is briefly away.
+healthPath: /health
+runAsUser: 65532
+
+# One replica and no autoscaler: the service applies its migrations when it starts, with
+# no lock between replicas, and two pods starting together would race on the schema.
+replicaCount: 1
+autoscaling:
+  enabled: false
+
+existingSecret: loopprompt
+env:
+  PORT: "3000"
+  NODE_ENV: production
+secretEnv:
+  - { name: LOOPPROMPT_ADMIN_BOOTSTRAP_TOKEN, key: admin-bootstrap-token }
+
+externalSecret:
+  store: aws-secrets-manager
+  remoteKey: {{ required "aws.platformSecret is not set" .Values.aws.platformSecret | quote }}
+  keys:
+    postgres-password: loopprompt-db-password
+    admin-bootstrap-token: loopprompt-admin-bootstrap-token
+  postgresRoleSecret: loopprompt-postgres-role
+
+postgres:
+  # The init container that waits for the database; the service's database is external.
+  image: mirror.gcr.io/library/postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+  database: loopprompt
+  user: loopprompt
+  uriEnv: LOOPPROMPT_PG_URI
+  external:
+    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
+    port: 5432
+    # The cluster refuses plaintext; this is the CA its certificate is signed by.
+    caSecret: platform-postgres-ca

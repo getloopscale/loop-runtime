@@ -13,6 +13,7 @@ to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Staging runs loopguardrails and loopprompt, each on a database of its own on the platform's PostgreSQL and with one replica, because both apply their migrations at start with no lock. `seed-aws-platform-secret.sh` adds the four keys they read; the staging deploy runs it before the releases. (#280)
 - `platform-postgres` can put PgBouncer in front of its primary (`pooler`): clients name the peers allowed to reach it, a plaintext client is refused, and the cluster admits the pooler on 5432 (#271).
 - Staging runs `tenant-postgres-1`, a PostgreSQL cluster apart from the platform's for the databases customers create for their own applications. It declares no database and is reached only through its pooler, in transaction mode with 10 server connections per database. No client is admitted yet (#271).
 - Staging runs loopmem and looprag beside looptrace, each on a database of its own on the platform's PostgreSQL. `platformImages.tags` pins `loopmem`, `looprag` and `looptrace` under the names their repositories publish them with, and `seed-aws-platform-secret.sh` generates their role passwords and bootstrap tokens. The OpenAI key both embed with is seeded as a placeholder: an operator puts the real one under `data-plane-openai-api-key`.
