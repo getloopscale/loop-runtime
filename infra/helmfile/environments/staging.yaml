@@ -131,7 +131,7 @@ platformImages:
     # getloopscale/loop-store, also published to the forge only.
     loopstore: "develop-11c4886"
     # getloopscale/loop-skills, also published to the forge.
-    loopskills: "develop-c9902af"
+    loopskills: "develop-9cb31bf"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
