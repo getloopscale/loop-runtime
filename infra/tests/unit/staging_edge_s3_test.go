@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package unit
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// A workspace file goes from the browser to the bucket, and back, through a URL loopstore
+// presigns. On staging the bucket lives in the emulator, which answers every AWS API on
+// one port (Secrets Manager and STS included) and serves a presigned request without
+// asking any policy. The edge's S3 site is therefore the only filter between the internet
+// and those APIs. infra/tests/livetest/dogfood/journey_s3_edge_live_test.go proves its
+// refusals on every deploy; these tests keep its shape in the files.
+
+// stagingEdgeS3Site returns the site block of the S3 host in the Caddyfile.
+func stagingEdgeS3Site(t *testing.T) string {
+	t.Helper()
+	caddyfile := readRepoFile(t, "infra", "staging", "edge", "Caddyfile")
+	start := strings.Index(caddyfile, "\n{$EDGE_S3_HOST} {\n")
+	if start < 0 {
+		t.Fatal("the Caddyfile has no site for {$EDGE_S3_HOST}")
+	}
+	end := strings.Index(caddyfile[start+1:], "\n}\n")
+	if end < 0 {
+		t.Fatal("the {$EDGE_S3_HOST} site does not close")
+	}
+	return caddyfile[start : start+1+end]
+}
+
+func TestTheS3SitePassesOnlyPresignedObjectRequestsOfTheWorkspaceBucket(t *testing.T) {
+	site := stagingEdgeS3Site(t)
+	matcher := site[strings.Index(site, "@presigned {"):]
+	matcher = matcher[:strings.Index(matcher, "\n\t}")]
+	for _, want := range []string{
+		"method GET PUT HEAD",
+		"path /{$EDGE_S3_BUCKET}/*",
+		"not header Authorization *",
+		`{query.X-Amz-Signature} != ""`,
+		`{query.X-Amz-Credential}.endsWith("/us-east-1/s3/aws4_request")`,
+	} {
+		if !strings.Contains(matcher, want) {
+			t.Errorf("the @presigned matcher lacks %q:\n%s", want, matcher)
+		}
+	}
+	if !regexp.MustCompile(`(?s)handle @presigned \{.*reverse_proxy \{\$EDGE_ORIGIN\}`).MatchString(site) {
+		t.Error("the presigned requests are not the ones passed to the emulator")
+	}
+	if strings.Count(site, "reverse_proxy") != 1 {
+		t.Error("the S3 site passes requests to the emulator from more than one place")
+	}
+	if !regexp.MustCompile(`(?s)handle \{\s*respond 404\s*\}`).MatchString(site) {
+		t.Error("the S3 site does not answer every other request 404 itself")
+	}
+}
+
+// SigV4 signs the Host the browser sent, and the emulator checks it, so the site must
+// not rewrite it as the other sites do.
+func TestTheS3SiteKeepsTheHostTheURLWasSignedFor(t *testing.T) {
+	site := stagingEdgeS3Site(t)
+	if strings.Contains(site, "header_up Host") {
+		t.Error("the S3 site rewrites Host, which the presigned URL's signature covers")
+	}
+	if !strings.Contains(site, "tls_server_name localhost") {
+		t.Error("the S3 site does not name the emulator's certificate (localhost) for the viewer's host")
+	}
+}
+
+func TestTheS3SiteAnswersThePreflightOfTheConsoleOnly(t *testing.T) {
+	site := stagingEdgeS3Site(t)
+	preflight := site[strings.Index(site, "@preflight {"):]
+	preflight = preflight[:strings.Index(preflight, "\n\t}")]
+	for _, want := range []string{"method OPTIONS", "path /{$EDGE_S3_BUCKET}/*", "header Origin {$EDGE_S3_CORS_ORIGIN}"} {
+		if !strings.Contains(preflight, want) {
+			t.Errorf("the @preflight matcher lacks %q", want)
+		}
+	}
+	if strings.Contains(site, `Access-Control-Allow-Origin *`) || strings.Contains(site, `Access-Control-Allow-Origin "*"`) {
+		t.Error("the S3 site allows every origin")
+	}
+	if !regexp.MustCompile(`(?s)handle @preflight \{.*respond 204`).MatchString(site) {
+		t.Error("the preflight is not answered by the edge: the emulator answers OPTIONS 501")
+	}
+}
+
+// Workspace files are customer content, which is served from the content zone.
+func TestTheEdgeTaskWritesTheS3SiteUnderTheContentZone(t *testing.T) {
+	tasks := readRepoFile(t, "taskfiles", "staging.yml")
+	if !regexp.MustCompile(`(?m)^\s+EDGE_S3_HOST: s3\.staging\.getloopscale\.app$`).MatchString(tasks) {
+		t.Error("taskfiles/staging.yml does not set EDGE_S3_HOST: s3.staging.getloopscale.app")
+	}
+	if !regexp.MustCompile(`(?m)^\s+EDGE_S3_CORS_ORIGIN: https://app\.staging\.getloopscale\.com$`).MatchString(tasks) {
+		t.Error("taskfiles/staging.yml does not set EDGE_S3_CORS_ORIGIN to the console's origin")
+	}
+	task := stagingEdgeTask(t)
+	for _, want := range []string{
+		"EDGE_S3_HOST={{.EDGE_S3_HOST}}",
+		"EDGE_S3_BUCKET=$s3_bucket",
+		"EDGE_S3_CORS_ORIGIN={{.EDGE_S3_CORS_ORIGIN}}",
+		"{{.EDGE_HOSTS}},{{.EDGE_S3_HOST}}",
+	} {
+		if !strings.Contains(task, want) {
+			t.Errorf("the edge task lacks %q", want)
+		}
+	}
+}
+
+func TestStagingValidateSelectsTheS3EdgeJourney(t *testing.T) {
+	script, _ := validateScript(t)
+	journeys := regexp.MustCompile(`(?m)^JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(script)
+	if journeys == nil {
+		t.Fatal("infra/staging/validate.sh declares no default JOURNEYS")
+	}
+	selected := false
+	for _, label := range strings.Split(journeys[1], "||") {
+		if strings.TrimSpace(label) == "s3-edge" {
+			selected = true
+		}
+	}
+	if !selected {
+		t.Errorf("JOURNEYS is %q: it does not select s3-edge, so no deploy proves the S3 host refuses the other APIs", journeys[1])
+	}
+	spec := readRepoFile(t, "infra", "tests", "livetest", "dogfood", "journey_s3_edge_live_test.go")
+	if !regexp.MustCompile(`Label\([^)]*"s3-edge"`).MatchString(spec) {
+		t.Error("journey_s3_edge_live_test.go carries no s3-edge label")
+	}
+	if regexp.MustCompile(`\bSkip\(`).MatchString(spec) {
+		t.Error("the S3 edge journey calls Skip: a step that cannot run must fail, not pass as skipped")
+	}
+}

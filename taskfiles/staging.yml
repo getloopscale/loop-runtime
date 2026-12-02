@@ -78,6 +78,11 @@ vars:
   EDGE_CONTENT_DOMAIN: getloopscale.app
   EDGE_API_HOST: api.staging.getloopscale.com
   EDGE_ASK_PORT: 9180
+  # Workspace files: the host the browser reaches the bucket at through presigned URLs, under
+  # the content zone, and the one origin allowed to call it. The Caddyfile's S3 site passes
+  # nothing else to the emulator.
+  EDGE_S3_HOST: s3.staging.getloopscale.app
+  EDGE_S3_CORS_ORIGIN: https://app.staging.getloopscale.com
 
 tasks:
   host:
@@ -636,7 +641,7 @@ tasks:
         # The address the default route leaves from is the public one; every public
         # hostname must resolve to it, or Let's Encrypt cannot validate the name.
         public=$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')
-        for host in $(echo "{{.EDGE_HOSTS}}" | tr ',' ' '); do
+        for host in $(echo "{{.EDGE_HOSTS}},{{.EDGE_S3_HOST}}" | tr ',' ' '); do
           resolved=$(getent ahostsv4 "$host" | awk 'NR == 1 {print $1}')
           if [ "$resolved" != "$public" ]; then
             echo "$host resolves to ${resolved:-nothing}, not to this host's public address $public" >&2
@@ -657,6 +662,13 @@ tasks:
         EDGE_APPS_DOMAIN={{.EDGE_APPS_DOMAIN}} EDGE_LEGO_DIR=/var/lib/loop-runtime-edge-certificate \
           EDGE_DNS_TOKEN_FILE=/etc/loop-runtime-edge/hostinger-api-token EDGE_CERT_EMAIL=ops@getloopscale.com \
           /usr/local/lib/loop-runtime-staging/apps-certificate.sh
+        # The workspace files bucket, the only one the S3 site serves (infra-live,
+        # _envcommon/storage-s3.hcl). Its name carries the account id.
+        s3_bucket=$(aws s3api list-buckets --query 'Buckets[].Name' --output text | tr '\t' '\n' | grep -E -- '-workspace-files-[0-9]+$' || true)
+        if [ "$(printf '%s\n' "$s3_bucket" | grep -c .)" -ne 1 ]; then
+          echo "want exactly one workspace files bucket, found: ${s3_bucket:-none}" >&2
+          exit 1
+        fi
         kvs_arn=$(aws cloudfront describe-key-value-store --name {{.EDGE_APPS_KVS}} --query KeyValueStore.ARN --output text)
         install -d -m 0755 /etc/loop-runtime-edge
         EDGE_KVS_ARN="$kvs_arn" EDGE_CLUSTER_PREFIX=loop-runtime-staging- EDGE_ORIGINS_FILE=/etc/loop-runtime-edge/cell-origins \
@@ -684,6 +696,9 @@ tasks:
         EDGE_API_HOST={{.EDGE_API_HOST}}
         EDGE_ASK_PORT={{.EDGE_ASK_PORT}}
         EDGE_CELL_ORIGINS=/etc/loop-runtime-edge/cell-origins
+        EDGE_S3_HOST={{.EDGE_S3_HOST}}
+        EDGE_S3_BUCKET=$s3_bucket
+        EDGE_S3_CORS_ORIGIN={{.EDGE_S3_CORS_ORIGIN}}
         EOF
         # Read as systemd's EnvironmentFile reads it: the quoted host list stays one value.
         # Outside systemd there is no credentials directory, so the certificate is laid out as
@@ -718,6 +733,14 @@ tasks:
           done
           curl -sS -o /dev/null -w "edge: https://$host/ -> %{http_code}, certificate verified\n" --max-time 10 "https://$host/"
         done
+        # The S3 host answers 404 to anything that is not a presigned object request.
+        for _ in $(seq 30); do
+          curl -sS -o /dev/null --max-time 10 "https://{{.EDGE_S3_HOST}}/" 2>/dev/null && break
+          sleep 5
+        done
+        code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "https://{{.EDGE_S3_HOST}}/")
+        [ "$code" = 404 ] || { echo "https://{{.EDGE_S3_HOST}}/ answered $code, want 404" >&2; exit 1; }
+        echo "edge: https://{{.EDGE_S3_HOST}}/ -> 404, certificate verified"
         curl -fsS --max-time 10 "{{.EDGE_HEALTH_URL}}"; echo
 
   down:

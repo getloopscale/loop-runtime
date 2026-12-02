@@ -68,6 +68,53 @@ http://:{$EDGE_ASK_PORT} {
 	}
 }
 
+# Workspace files, which the browser sends to and reads from the bucket through URLs that
+# loopstore presigns. The emulator answers every AWS API on one port, Secrets Manager and
+# STS included, and serves a presigned request without asking any policy, so this site is
+# the only filter: it passes a presigned GET, PUT or HEAD of an object in the workspace
+# files bucket, answers the console's CORS preflight itself (the emulator answers OPTIONS
+# 501), and answers everything else 404. The journey of
+# infra/tests/livetest/dogfood/journey_s3_edge_live_test.go proves the refusals.
+#
+# Host is not rewritten: the URL's signature covers the Host the browser sent, and the
+# emulator checks it. Caddy passes the viewer's Host on by default.
+{$EDGE_S3_HOST} {
+	@preflight {
+		method OPTIONS
+		path /{$EDGE_S3_BUCKET}/*
+		header Origin {$EDGE_S3_CORS_ORIGIN}
+	}
+	@presigned {
+		method GET PUT HEAD
+		path /{$EDGE_S3_BUCKET}/*
+		not header Authorization *
+		expression `{query.X-Amz-Signature} != "" && {query.X-Amz-Credential}.endsWith("/us-east-1/s3/aws4_request")`
+	}
+	handle @preflight {
+		header Access-Control-Allow-Origin {$EDGE_S3_CORS_ORIGIN}
+		header Access-Control-Allow-Methods "GET, PUT, HEAD"
+		header Access-Control-Allow-Headers "Content-Type"
+		header Access-Control-Max-Age 600
+		header Vary Origin
+		respond 204
+	}
+	handle @presigned {
+		header Access-Control-Allow-Origin {$EDGE_S3_CORS_ORIGIN}
+		header Access-Control-Expose-Headers ETag
+		header Vary Origin
+		reverse_proxy {$EDGE_ORIGIN} {
+			transport http {
+				tls_trust_pool file {$EDGE_ORIGIN_CA}
+				# The viewer's host is not a name the emulator's certificate covers.
+				tls_server_name localhost
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
+}
+
 # Tenant apps. One wildcard certificate covers them (infra/staging/edge/apps-certificate.sh); it
 # reaches Caddy as a systemd credential, since lego's files belong to root. The Host stays the
 # viewer's: the emulator gives the request to the app-router distribution, whose wildcard alias
