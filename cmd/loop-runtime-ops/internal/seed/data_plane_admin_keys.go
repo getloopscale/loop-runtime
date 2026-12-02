@@ -83,6 +83,11 @@ type dataPlaneAdminKey struct {
 	baseURLEnv string
 	// alsoKeyEnvs are further loop-console variables that must hold the same key.
 	alsoKeyEnvs []string
+	// configuredKeyField, when set, means the service mints nothing for loop-console: it runs
+	// with a static platform credential, read from this key of its own Secret in
+	// loop-runtime-data-plane, and loop-console must hold the same value. The seed copies it
+	// and never calls the service, whose only route that takes the credential mints a key.
+	configuredKeyField string
 }
 
 var dataPlaneAdminKeys = []dataPlaneAdminKey{
@@ -120,6 +125,13 @@ var dataPlaneAdminKeys = []dataPlaneAdminKey{
 		secretName: "loopprompt-platform-admin", envKey: "PROMPTLY_PLATFORM_ADMIN_KEY",
 		scopes:    []string{"prompt:platform-admin", "prompt:read"},
 		mintField: "secret", mintPath: "/admin/keys", baseURLEnv: "PROMPTLY_BASE_URL",
+	},
+	// loopskills is started with LOOPSKILLS_PLATFORM_ADMIN_KEY, and loop-console presents the
+	// same value to POST /v1/platform/keys when it mints a tenant key.
+	{ // #nosec G101 -- Secret resource and key NAMES, not credential values
+		service: "loopskills", port: 8080,
+		secretName: "loopskills-platform-admin", envKey: "SKILLS_PLATFORM_ADMIN_KEY",
+		baseURLEnv: "SKILLS_BASE_URL", configuredKeyField: "platform-admin-key",
 	},
 	// The same three services as the loop-runtime-* entries above, deployed under their own
 	// names on platformPostgres (staging). The mint contracts are the ones those images serve:
@@ -238,6 +250,16 @@ func (s *DataPlaneAdminKeysSeed) Verify(d Deps) Result {
 		if key == "" {
 			return Result{Verdict: FAIL, Reason: fmt.Sprintf("%s/%s holds no %s", loopRuntimeCloudNamespace, spec.secretName, spec.envKey)}
 		}
+		if spec.configuredKeyField != "" {
+			runsWith, err := configuredKey(d, spec)
+			if err != nil {
+				return Result{Verdict: FAIL, Reason: err.Error()}
+			}
+			if runsWith != key {
+				return Result{Verdict: FAIL, Reason: fmt.Sprintf("%s runs with a key other than the one in %s/%s — run the seed again", spec.service, loopRuntimeCloudNamespace, spec.secretName)}
+			}
+			continue
+		}
 		ok, err := withDataPlaneTunnel(d, spec, func(base string) (bool, error) {
 			return adminKeyAuthenticates(d.Ctx, dataPlaneHTTP, base, spec, key)
 		})
@@ -308,6 +330,9 @@ func ensureDataPlaneAdminKey(d Deps, spec dataPlaneAdminKey) (string, error) {
 	stored, err := storedAdminKey(d, spec)
 	if err != nil {
 		return "", err
+	}
+	if spec.configuredKeyField != "" {
+		return copyConfiguredKey(d, spec, stored)
 	}
 	var minted string
 	_, err = withDataPlaneTunnel(d, spec, func(base string) (bool, error) {
@@ -452,6 +477,33 @@ func mintPlatformAdminKey(ctx context.Context, hc *http.Client, base string, spe
 
 // keepStoredKey leaves a key that still authenticates where it is. A Secret written
 // before it carried the service's address gains it, with the same key.
+// configuredKey returns the platform credential the service runs with.
+func configuredKey(d Deps, spec dataPlaneAdminKey) (string, error) {
+	sec, err := d.Kube.GetSecret(d.Ctx, dataPlaneNamespace, spec.service)
+	if err != nil {
+		return "", fmt.Errorf("%s: read the key it runs with from %s/%s: %w", spec.service, dataPlaneNamespace, spec.service, err)
+	}
+	key := string(sec.Data[spec.configuredKeyField])
+	if key == "" {
+		return "", fmt.Errorf("%s: %s/%s carries no %s, so loop-console has no key to present", spec.service, dataPlaneNamespace, spec.service, spec.configuredKeyField)
+	}
+	return key, nil
+}
+
+func copyConfiguredKey(d Deps, spec dataPlaneAdminKey, stored string) (string, error) {
+	key, err := configuredKey(d, spec)
+	if err != nil {
+		return "", err
+	}
+	if stored == key {
+		return keepStoredKey(d, spec, key)
+	}
+	if _, err := d.Kube.CreateOrUpdateSecret(d.Ctx, dataPlaneAdminKeySecret(spec, key)); err != nil {
+		return "", fmt.Errorf("write %s/%s: %w", loopRuntimeCloudNamespace, spec.secretName, err)
+	}
+	return spec.service + ": copied the key it runs with", nil
+}
+
 func keepStoredKey(d Deps, spec dataPlaneAdminKey, key string) (string, error) {
 	if spec.baseURLEnv == "" {
 		return spec.service + ": kept the stored key", nil
