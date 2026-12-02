@@ -50,8 +50,8 @@ PLATFORM_CMD="${DEPLOY_PLATFORM_CMD:-task staging:platform}"
 # the images it already has (a commit whose paths no build watches).
 RUN_GRACE_SECONDS="${DEPLOY_RUN_GRACE_SECONDS:-900}"
 # The images other repositories publish (getloopscale/loop-console, loop-trace, loop-mem,
-# loop-rag, loop-guardrails and loop-prompt). No commit here builds them, so their pins are always the ones in git.
-EXTERNAL_IMAGES="loop-console loop-console-dashboard looptrace loopmem looprag loopguardrails loopprompt"
+# loop-rag, loop-guardrails, loop-prompt, loop-store and loop-skills). No commit here builds them, so their pins are always the ones in git.
+EXTERNAL_IMAGES="loop-console loop-console-dashboard looptrace loopmem looprag loopguardrails loopprompt loopstore loopskills"
 STATUS_URL_BASE="${DEPLOY_STATUS_URL_BASE:-https://staging.getloopscale.com}"
 # The validation of a deployed commit, given its SHA. Empty: the checkout's validate.sh.
 VALIDATE_CMD="${DEPLOY_VALIDATE_CMD:-}"

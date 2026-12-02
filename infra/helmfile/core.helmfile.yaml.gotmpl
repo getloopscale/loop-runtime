@@ -902,6 +902,19 @@ releases:
         console:
           enabled: {{ .Values.profile.loopRuntimeCloud }}
           host: {{ .Values | get "uiBaseUrl" "" | trimPrefix "https://" | trimSuffix "/" | quote }}
+        # A data-plane API is public when its service runs here and loop-console fronts it
+        # (getloopscale/loop-runtime#299).
+{{- $edgeServices := .Values | get "dataPlane.services" list }}
+{{- $edgeRoutes := list }}
+{{- range (list (dict "prefix" "trust" "service" "loopguardrails" "port" 8080 "authorize" "forward-trust") (dict "prefix" "rag" "service" "looprag" "port" 8787 "authorize" "forward-rag") (dict "prefix" "lens" "service" "looptrace" "port" 4318 "authorize" "forward-lens")) }}
+{{- if has .service $edgeServices }}
+{{- $edgeRoutes = append $edgeRoutes . }}
+{{- end }}
+{{- end }}
+        dataPlane:
+          enabled: {{ and .Values.profile.loopRuntimeCloud (gt (len $edgeRoutes) 0) }}
+          host: {{ .Values | get "uiBaseUrl" "" | trimPrefix "https://" | trimSuffix "/" | quote }}
+          routes: {{ $edgeRoutes | toJson }}
 
   # The platform's own PostgreSQL for data-plane services (platformPostgres): the
   # CloudNativePG operator, and one Cluster with a database and a login role per service.
@@ -1002,9 +1015,9 @@ releases:
   # generate-secrets.sh (loop-runtime-data-plane namespace), images from `platformImages`.
   # `looptrace`, `loopmem` and `looprag` are the same three under the names their
   # repositories publish them with: staging runs them on platform-postgres, with their
-  # Secrets written by External Secrets. `loopguardrails` and `loopprompt` run there the
-  # same way.
-{{- $onPlatformPostgres := list "looptrace" "loopmem" "looprag" "loopguardrails" "loopprompt" }}
+  # Secrets written by External Secrets. `loopguardrails`, `loopprompt`, `loopstore` and
+  # `loopskills` run there the same way.
+{{- $onPlatformPostgres := list "looptrace" "loopmem" "looprag" "loopguardrails" "loopprompt" "loopstore" "loopskills" }}
 {{- range $svc := concat (list "loop-runtime-memory" "loop-runtime-rag" "loop-runtime-lens") $onPlatformPostgres }}
   - name: {{ $svc }}
     namespace: loop-runtime-data-plane

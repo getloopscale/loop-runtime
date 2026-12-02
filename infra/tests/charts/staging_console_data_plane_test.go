@@ -5,7 +5,7 @@ package charts
 
 import "testing"
 
-// `loop-runtime-ops seed data-plane-admin-keys` writes, for loopguardrails and loopprompt, one
+// `loop-runtime-ops seed data-plane-admin-keys` writes, for each data-plane service staging deploys, one
 // Secret in loop-runtime-system holding both the service's address and loop-console's
 // platform-admin key on it. loop-console reads each whole and optionally: before the seed
 // runs (the first deploy after a rebuild) the Secret is absent, and loop-console, which
@@ -27,7 +27,10 @@ func TestStaging_ConsoleReadsTheDataPlaneSecretsTheSeedWrites(t *testing.T) {
 			}
 		}
 	}
-	for _, secret := range []string{"loopguardrails-platform-admin", "loopprompt-platform-admin"} {
+	for _, secret := range []string{
+		"loopguardrails-platform-admin", "loopprompt-platform-admin",
+		"loopmem-platform-admin", "looprag-platform-admin", "looptrace-platform-admin",
+	} {
 		isOptional, mounted := optional[secret]
 		if !mounted {
 			t.Errorf("loop-console does not read %s, where the seed keeps its address and key", secret)

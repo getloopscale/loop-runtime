@@ -1,0 +1,73 @@
+{{- /* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{- /*
+The data-plane APIs a customer's agent calls on the app host, one prefix per service
+(/v1/trust/x reaches the service as /v1/x). Before each call Traefik asks loop-console's
+forward-auth for that service: it checks the console API key and its scope, and answers
+with the tenant's key on the service in Authorization, which replaces the console key; any
+other answer goes back to the client and nothing reaches the service. The routes and their
+middlewares sit in the services' namespace.
+*/ -}}
+{{- with .Values.dataPlane }}
+{{- if and .enabled .routes }}
+{{- $host := required "public-routes: dataPlane.host is required" .host }}
+{{- $authorizer := printf "http://%s.%s.svc.cluster.local:%v" .authorizer.service .authorizer.namespace .authorizer.port }}
+{{- $ns := .namespace }}
+{{- range .routes }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: data-plane-{{ .prefix }}-auth
+  namespace: {{ $ns }}
+spec:
+  forwardAuth:
+    address: {{ printf "%s/internal/authz/%s" $authorizer .authorize | quote }}
+    authResponseHeaders:
+      - Authorization
+    trustForwardHeader: false
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: data-plane-{{ .prefix }}-path
+  namespace: {{ $ns }}
+spec:
+  replacePathRegex:
+    regex: {{ printf "^/v1/%s/(.*)" .prefix | quote }}
+    replacement: "/v1/$1"
+{{- end }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: public-data-plane
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: public-routes
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+spec:
+  entryPoints:
+    {{- toYaml $.Values.entryPoints | nindent 4 }}
+  routes:
+    {{- range .routes }}
+    # Above the console's /v1/ routes on the same host (200, and 250 for its streams).
+    - match: Host(`{{ $host }}`) && PathPrefix(`/v1/{{ .prefix }}/`)
+      kind: Rule
+      priority: 300
+      middlewares:
+        {{- with $.Values.middlewares }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        - name: data-plane-{{ .prefix }}-auth
+          namespace: {{ $ns }}
+        - name: data-plane-{{ .prefix }}-path
+          namespace: {{ $ns }}
+      services:
+        - name: {{ .service }}
+          port: {{ .port }}
+    {{- end }}
+  {{- include "public-routes.tls" (dict "root" $ "name" "public-data-plane") | trim | nindent 2 }}
+{{- include "public-routes.certificate" (dict "root" $ "name" "public-data-plane" "namespace" $ns "host" $host) }}
+{{- end }}
+{{- end }}

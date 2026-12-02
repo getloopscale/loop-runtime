@@ -27,6 +27,9 @@ spec:
         {{- include "dps.labels" $ | nindent 8 }}
         app.kubernetes.io/component: {{ $component }}
     spec:
+      {{- if $.Values.serviceAccount.create }}
+      serviceAccountName: {{ $.Release.Name }}
+      {{- end }}
       automountServiceAccountToken: false
       # A Service named after the product would otherwise inject <NAME>_PORT=tcp://...,
       # the very variable the product reads its port from.

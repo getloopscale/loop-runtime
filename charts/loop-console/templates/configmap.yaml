@@ -45,6 +45,9 @@ data:
   {{- with .Values.config.sandboxApiUrl }}
   SANDBOX_API_URL: {{ . | quote }}
   {{- end }}
+  {{- with .Values.config.storageUpstreamUrl }}
+  STORAGE_UPSTREAM_URL: {{ . | quote }}
+  {{- end }}
   {{- with .Values.config.prometheusUrl }}
   LOOP_RUNTIME_PROMETHEUS_URL: {{ . | quote }}
   {{- end }}

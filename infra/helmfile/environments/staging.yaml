@@ -112,8 +112,8 @@ platformImages:
     loop-edge: "develop-a5438af"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
     # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on.
-    loop-console: "develop-645c230"
-    loop-console-dashboard: "develop-645c230"
+    loop-console: "develop-6bda6eb"
+    loop-console-dashboard: "develop-6bda6eb"
     # getloopscale/loop-sandbox publishes this one, public on GHCR. It is not a chart's
     # image: infra/staging/sandbox.sh runs it on the host's Docker. The first build
     # with the gateway authentication, a plain `pip install` that works and no
@@ -128,6 +128,10 @@ platformImages:
     # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
     loopguardrails: "develop-fa0150a"
     loopprompt: "develop-567e98e"
+    # getloopscale/loop-store, also published to the forge only.
+    loopstore: "develop-3c39f13"
+    # getloopscale/loop-skills, also published to the forge.
+    loopskills: "develop-963efe4"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -191,6 +195,15 @@ platformPostgres:
     - name: loopprompt
       owner: loopprompt
       passwordSecret: loopprompt-postgres-role
+    # loopstore keeps the metadata of workspace files here; the bytes are in S3.
+    - name: loopstore
+      owner: loopstore
+      passwordSecret: loopstore-postgres-role
+    # loopskills retrieves skills by embedding (migration 0004 creates the vector extension).
+    - name: loopskills
+      owner: loopskills
+      passwordSecret: loopskills-postgres-role
+      extensions: [vector]
 
 # PostgreSQL for the databases customers create for their own applications, one per
 # account: clusters apart from platformPostgres, on the same image. Each entry is one
@@ -224,6 +237,8 @@ dataPlane:
     - looprag
     - loopguardrails
     - loopprompt
+    - loopstore
+    - loopskills
 
 registries:
   docrPrefix: "ghcr.io/getloopscale/"
