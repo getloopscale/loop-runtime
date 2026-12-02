@@ -10,10 +10,11 @@
 #
 # One run:
 #   1. Posts staging/validate pending on the commit.
-#   2. Seeds the validation identity and mints its token (seed_token below). The identity
-#      lives in Kratos, which a rebuild of staging empties, so it is seeded on every run;
-#      its password is random and never written down, and the session and the token stay
-#      under the state directory, mode 0600.
+#   2. Seeds the validation identity and mints its token (seed_token below), and seeds the
+#      member identity the team roles journey acts as. Both live in Kratos, which a
+#      rebuild of staging empties, so they are seeded on every run; their passwords are
+#      random and never written down, and the sessions and the token stay under the state
+#      directory, mode 0600.
 #   3. Puts the validation tenant on the plan of VALIDATE_PLAN (set_plan below).
 #   4. Runs the dogfood suite (infra/tests/livetest/dogfood) against the public staging
 #      hostnames, with the journeys of JOURNEYS below.
@@ -50,6 +51,11 @@ export LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL="${LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_
 export LOOP_RUNTIME_DOGFOOD_JWT_PATH="$STATE_DIR/validate/jwt"
 # The Kratos session of the validation identity, for the journeys that act as its browser.
 export LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$STATE_DIR/validate/session"
+# The Kratos session of a second identity, which the team roles journey adds to the
+# validation team as a member. It is seeded with the validation identity (seed_token).
+MEMBER_SESSION="$STATE_DIR/validate/member/session"
+export LOOP_RUNTIME_DOGFOOD_MEMBER_SESSION_PATH="$MEMBER_SESSION"
+export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL=staging-validate-member@getloopscale.com
 
 # The journeys that exercise what staging runs: loop-runtime-api, loop-console and its
 # /engine proxy, and Kratos. Every journey checks the deep health before its scenarios.
@@ -91,6 +97,10 @@ export LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$STATE_DIR/validate/session"
 #     changed token and an anonymous viewer of a private artifact refused, makes it
 #     public and opens it anonymously, replaces its files with a second version whose
 #     publish retires the first, and deletes it.
+#   team-roles: the owner adds the member identity to the validation team as a member;
+#     the member switches to it, its next token acts there, and it is refused
+#     POST /api/v1/teams/members, a route only an admin may call. The member is removed
+#     at the end.
 # Left out, because staging does not run what they need:
 #   j06 j08 j09 j17 j19 j20 j21 j23 j25: read the canonical `sample` project, which the
 #     dev seed connects to a fixture GitHub repository; staging has no GitHub App, no
@@ -99,7 +109,7 @@ export LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$STATE_DIR/validate/session"
 #   j26 storage: loop-console runs with storage disabled (no /v1/storage)
 #   dp-memory dp-rag dp-lens: the data-plane products are not deployed on staging
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles}"
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. Two records of that zone are fixed and were created by hand:
 #   <domain>                    CNAME  the edge (cname.staging.getloopscale.com)
@@ -159,7 +169,9 @@ kube_env() {
 
 # seed_token: the validation identity in Kratos (loop-runtime-ops seed admin-loop-runtime-dev,
 # the dev seed pointed at staging), then its session exchanged at loop-console for the
-# bearer token the suite sends, written to $LOOP_RUNTIME_DOGFOOD_JWT_PATH.
+# bearer token the suite sends, written to $LOOP_RUNTIME_DOGFOOD_JWT_PATH. The same seed
+# writes the member identity's session to $MEMBER_SESSION; the journey that uses it
+# exchanges it for tokens itself, because a token names the team active when it is minted.
 #
 # It runs in a subshell inside an `if`, where bash ignores errexit: every step that can
 # fail returns on its own.
@@ -176,11 +188,17 @@ seed_token() {
     curl -fsS -o /dev/null "http://127.0.0.1:$port/health/ready" 2>/dev/null && break
     sleep 1
   done
-  password=$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)
-  CORE_CONTEXT=core KRATOS_ADMIN_URL="http://127.0.0.1:$port" EMAIL=staging-validate@getloopscale.com \
-    SEED_PASSWORD="$password" PUBLIC_KRATOS_URL="$LOOP_RUNTIME_DOGFOOD_AUTH_URL" PUBLIC_CLOUD_URL="$LOOP_RUNTIME_DOGFOOD_APP_URL" \
-    SESSION_FILE="$dir/session" LOOP_RUNTIME_DEV_CREDENTIALS="$dir/no-dev-credentials.json" \
-    "$dir/loop-runtime-ops" seed admin-loop-runtime-dev || return 1
+  seed_identity() {
+    password=$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)
+    CORE_CONTEXT=core KRATOS_ADMIN_URL="http://127.0.0.1:$port" EMAIL="$1" \
+      SEED_PASSWORD="$password" PUBLIC_KRATOS_URL="$LOOP_RUNTIME_DOGFOOD_AUTH_URL" PUBLIC_CLOUD_URL="$LOOP_RUNTIME_DOGFOOD_APP_URL" \
+      SESSION_FILE="$2" LOOP_RUNTIME_DEV_CREDENTIALS="$dir/no-dev-credentials.json" \
+      "$dir/loop-runtime-ops" seed admin-loop-runtime-dev || return 1
+    chmod 600 "$2"
+  }
+  seed_identity staging-validate@getloopscale.com "$dir/session" || return 1
+  mkdir -p "$(dirname "$MEMBER_SESSION")" && chmod 700 "$(dirname "$MEMBER_SESSION")" || return 1
+  seed_identity staging-validate-member@getloopscale.com "$MEMBER_SESSION" || return 1
   # The session cookie goes to curl through a file, never on a command line.
   printf 'Cookie: ory_kratos_session=%s\n' "$(<"$dir/session")" >"$dir/session-header" || return 1
   code=$(curl -sS --max-time 30 -o "$dir/exchange.json" -w '%{http_code}' -X POST \

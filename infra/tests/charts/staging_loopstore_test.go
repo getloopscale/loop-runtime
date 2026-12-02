@@ -121,3 +121,15 @@ func TestStaging_LoopConsoleProxiesStorageToLoopstore(t *testing.T) {
 		t.Errorf("STORAGE_UPSTREAM_URL = %v, want loopstore's in-cluster address", got)
 	}
 }
+
+// The status page probes STORAGE_BASE_URL, a variable of its own: with only the proxy address
+// set, staging served the files screens and still listed loopstore as NOT CONFIGURED.
+func TestStaging_LoopConsoleStatusProbesLoopstore(t *testing.T) {
+	rendered := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "staging", "loop-console",
+		"charts/loop-console", stagingOutputs...)
+	config := renderedObject(t, rendered, "ConfigMap", "loop-console")
+
+	if got := dig(config, "data", "STORAGE_BASE_URL"); got != "http://loopstore.loop-runtime-data-plane.svc.cluster.local:8080" {
+		t.Errorf("STORAGE_BASE_URL = %v, want loopstore's in-cluster address", got)
+	}
+}

@@ -103,7 +103,7 @@ config:
   # public half of LOOP_RUNTIME_SERVICE_AUTH_ED25519_PRIVATE_KEY, which the console then
   # needs: with this URL set and no key it refuses to start.
   sandboxApiUrl: ""
-  # loopstore's address (STORAGE_UPSTREAM_URL). Set, the console serves workspace files by
+  # loopstore's address (STORAGE_UPSTREAM_URL, and STORAGE_BASE_URL for the status page). Set, the console serves workspace files by
   # proxying to it, naming the tenant in X-LoopScale-Tenant, which loopstore in header mode
   # trusts; so loopstore must admit the console alone. Unset, the files screens stay off
   # unless the console is given S3 settings of its own.

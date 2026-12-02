@@ -64,7 +64,7 @@ func (h *validateHarness) validate(args ...string) (string, error) {
 	// fake suite records the variables it ran with.
 	tokenCmd := h.script("token", fmt.Sprintf("echo seeded-token > \"$LOOP_RUNTIME_DOGFOOD_JWT_PATH\"\nexit %s\n", h.tokenExit))
 	planCmd := h.script("plan", fmt.Sprintf("echo \"plan set for the tenant of $(cat \"$LOOP_RUNTIME_DOGFOOD_JWT_PATH\")\"\nexit %s\n", h.planExit))
-	suiteCmd := h.script("suite", fmt.Sprintf("echo \"jwt=$(cat \"$LOOP_RUNTIME_DOGFOOD_JWT_PATH\") deep=$LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL cloud=$LOOP_RUNTIME_DOGFOOD_CLOUD_URL\"\nprintf '%%s' %q\nexit %s\n", h.suiteOut, h.suiteExit))
+	suiteCmd := h.script("suite", fmt.Sprintf("echo \"jwt=$(cat \"$LOOP_RUNTIME_DOGFOOD_JWT_PATH\") deep=$LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL cloud=$LOOP_RUNTIME_DOGFOOD_CLOUD_URL member_session=$LOOP_RUNTIME_DOGFOOD_MEMBER_SESSION_PATH\"\nprintf '%%s' %q\nexit %s\n", h.suiteOut, h.suiteExit))
 	cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(), "infra/staging/validate.sh")}, args...)...)
 	cmd.Env = append(os.Environ(),
 		"DEPLOY_GITHUB_API="+h.server.URL,
@@ -379,5 +379,65 @@ func TestStagingValidateSelectsTheArtifactsJourney(t *testing.T) {
 	}
 	if regexp.MustCompile(`\bSkip\(`).Match(spec) {
 		t.Error("the artifacts journey calls Skip: a step that cannot run must fail, not pass as skipped")
+	}
+}
+
+// The team roles journey acts as a second identity, a member of the validation team. Its
+// Kratos session is seeded with the validation identity's and handed to the suite.
+func TestStagingValidateGivesTheSuiteTheMemberSession(t *testing.T) {
+	h := newValidateHarness(t)
+
+	if out, err := h.validate(validatedSHA); err != nil {
+		t.Fatalf("validate failed: %v\n%s", err, out)
+	}
+
+	want := "member_session=" + filepath.Join(h.state, "validate", "member", "session")
+	if log := h.log(); !strings.Contains(log, want) {
+		t.Errorf("the suite did not run with %s; log:\n%s", want, log)
+	}
+}
+
+func TestStagingValidateSeedsTheMemberIdentity(t *testing.T) {
+	script, _ := validateScript(t)
+	start := strings.Index(script, "seed_token() {")
+	if start < 0 {
+		t.Fatal("no seed_token in infra/staging/validate.sh")
+	}
+	body := script[start : start+strings.Index(script[start:], "\n}")]
+	if !strings.Contains(body, "staging-validate-member@getloopscale.com") {
+		t.Error("seed_token does not seed staging-validate-member@getloopscale.com, so the team roles journey has no member to act as")
+	}
+	if !strings.Contains(body, `"$MEMBER_SESSION"`) {
+		t.Error("seed_token does not write the member's session where the suite reads it ($MEMBER_SESSION)")
+	}
+}
+
+func TestStagingValidateSelectsTheTeamRolesJourney(t *testing.T) {
+	script, _ := validateScript(t)
+	journeys := regexp.MustCompile(`(?m)^JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(script)
+	if journeys == nil {
+		t.Fatal("infra/staging/validate.sh declares no default JOURNEYS")
+	}
+	selected := false
+	for _, label := range strings.Split(journeys[1], "||") {
+		if strings.TrimSpace(label) == "team-roles" {
+			selected = true
+		}
+	}
+	if !selected {
+		t.Errorf("JOURNEYS is %q: it does not select team-roles, so no deploy proves a member is refused an admin route", journeys[1])
+	}
+	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/journey_team_roles_live_test.go"))
+	if err != nil {
+		t.Fatalf("no spec for the team roles journey: %v", err)
+	}
+	if !regexp.MustCompile(`Label\([^)]*"team-roles"`).Match(spec) {
+		t.Error("journey_team_roles_live_test.go carries no team-roles label: the filter would select nothing of it")
+	}
+	if !strings.Contains(string(spec), "//go:build live") {
+		t.Error("journey_team_roles_live_test.go is not gated by the live build tag")
+	}
+	if regexp.MustCompile(`\bSkip\(`).Match(spec) {
+		t.Error("the team roles journey calls Skip: a step that cannot run must fail, not pass as skipped")
 	}
 }
