@@ -42,6 +42,9 @@ config:
   # signs what it forwards there with the key of the loop-runtime-service-auth-ed25519
   # Secret, written by the aws-secrets-manager release.
   sandboxApiUrl: {{ env "LOOP_RUNTIME_SANDBOX_API_URL" | quote }}
+  # Workspace files: loopstore (values/staging/loopstore.yaml.gotmpl), which admits the
+  # console alone.
+  storageUpstreamUrl: "http://loopstore.loop-runtime-data-plane.svc.cluster.local:8080"
 
 # The cloud host: the whole control plane API. The app host is the public-routes release.
 ingressRoute:

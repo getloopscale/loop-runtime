@@ -68,6 +68,10 @@ wanted = {
     "loopguardrails-admin-bootstrap-token": "hex32",
     "loopprompt-db-password": "hex32",
     "loopprompt-admin-bootstrap-token": "hex32",
+    # loopstore: the owner of its database and the HMAC key its share links are signed
+    # with. It reaches its bucket with the role of its service account, so no S3 key.
+    "loopstore-db-password": "hex32",
+    "loopstore-share-secret": "hex32",
     # OpenAI issues the key loopmem and looprag embed with. Until the operator puts the
     # real one in the secret, the first embedding call fails with OpenAI's own refusal.
     "data-plane-openai-api-key": "placeholder",

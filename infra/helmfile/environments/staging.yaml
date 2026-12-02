@@ -128,6 +128,8 @@ platformImages:
     # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
     loopguardrails: "develop-fa0150a"
     loopprompt: "develop-567e98e"
+    # getloopscale/loop-store, also published to the forge only.
+    loopstore: "develop-3c39f13"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -191,6 +193,10 @@ platformPostgres:
     - name: loopprompt
       owner: loopprompt
       passwordSecret: loopprompt-postgres-role
+    # loopstore keeps the metadata of workspace files here; the bytes are in S3.
+    - name: loopstore
+      owner: loopstore
+      passwordSecret: loopstore-postgres-role
 
 # PostgreSQL for the databases customers create for their own applications, one per
 # account: clusters apart from platformPostgres, on the same image. Each entry is one
@@ -224,6 +230,7 @@ dataPlane:
     - looprag
     - loopguardrails
     - loopprompt
+    - loopstore
 
 registries:
   docrPrefix: "ghcr.io/getloopscale/"

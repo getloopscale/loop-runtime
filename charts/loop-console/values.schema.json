@@ -233,6 +233,9 @@
         "sandboxApiUrl": {
           "type": "string"
         },
+        "storageUpstreamUrl": {
+          "type": "string"
+        },
         "loopRuntimeEnv": {
           "type": "string"
         },
