@@ -28,8 +28,14 @@ env:
   NODE_ENV: production
   LOOPTRACE_REQUIRE_CREDENTIAL: "true"
   DISABLE_ERROR_REPORTING: "1"
+  # The provider behind the trace copilot (Ask), experiment runs and LLM-judge evaluators.
+  # Unset, looptrace answers 503 COPILOT_DISABLED and RUN_DISABLED. gpt-4o-mini is cheap
+  # and strong enough to judge and to answer about one trace.
+  LOOPTRACE_JUDGE_BASE_URL: "https://api.openai.com/v1"
+  LOOPTRACE_JUDGE_MODEL: "gpt-4o-mini"
 secretEnv:
   - { name: LOOPTRACE_PLATFORM_ADMIN_BOOTSTRAP, key: admin-bootstrap-token }
+  - { name: LOOPTRACE_JUDGE_API_KEY, key: openai-api-key }
 
 externalSecret:
   store: aws-secrets-manager
@@ -37,6 +43,8 @@ externalSecret:
   keys:
     postgres-password: looptrace-db-password
     admin-bootstrap-token: looptrace-admin-bootstrap-token
+    # The key loopmem embeds with, from the same property: no secret of its own.
+    openai-api-key: data-plane-openai-api-key
   postgresRoleSecret: looptrace-postgres-role
 
 postgres:

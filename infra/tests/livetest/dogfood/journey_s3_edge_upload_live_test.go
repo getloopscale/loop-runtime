@@ -84,6 +84,12 @@ var _ = Describe("S3 edge upload", Label("live", "dogfood", "s3-edge"), Ordered,
 		req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, strings.NewReader(content))
 		Expect(err).ToNot(HaveOccurred())
 		req.Header.Set("Content-Type", "text/plain")
+		// What Chrome adds to the console's upload, which goes to another site. The emulator
+		// refuses these headers, so without them this step passed while every browser got a
+		// 403 (#314).
+		req.Header.Set("Origin", env.AppBaseURL)
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		req.Header.Set("Sec-Fetch-Mode", "cors")
 		resp, err := env.HTTPClient.Do(req)
 		Expect(err).ToNot(HaveOccurred())
 		_ = resp.Body.Close()
@@ -103,6 +109,9 @@ var _ = Describe("S3 edge upload", Label("live", "dogfood", "s3-edge"), Ordered,
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		Expect(err).ToNot(HaveOccurred())
 		req.Header.Set("X-Amz-Target", "secretsmanager.ListSecrets")
+		// A download opened from the console is a cross-site navigation (#314).
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		req.Header.Set("Sec-Fetch-Mode", "navigate")
 		resp, err := env.HTTPClient.Do(req)
 		Expect(err).ToNot(HaveOccurred())
 		defer resp.Body.Close()

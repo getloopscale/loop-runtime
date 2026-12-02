@@ -183,3 +183,36 @@ func TestTheS3SiteLogsItsRequestsWithoutTheirSignature(t *testing.T) {
 		}
 	}
 }
+
+// The emulator refuses any request that carries Origin or Sec-Fetch-Site: cross-site, which
+// is every presigned request a browser makes from the console, since the console and this
+// host are different sites (#314). The site already passes nothing but presigned object
+// requests of the workspace bucket, so it drops those headers before the emulator sees them.
+// None of them is signed, so the signature still holds.
+func TestTheS3SiteDropsTheHeadersThatMarkACrossSiteBrowserRequest(t *testing.T) {
+	site := stagingEdgeS3Site(t)
+	proxy := site[strings.Index(site, "handle @presigned {"):]
+	proxy = proxy[strings.Index(proxy, "reverse_proxy {$EDGE_ORIGIN} {"):]
+	proxy = proxy[:strings.Index(proxy, "\n\t\t}")]
+	for _, header := range []string{"Origin", "Referer", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Sec-Fetch-User"} {
+		if !strings.Contains(proxy, "header_up -"+header+"\n") {
+			t.Errorf("the presigned proxy passes %s on to the emulator, which refuses a cross-site browser request:\n%s", header, proxy)
+		}
+	}
+}
+
+// The deploy gate passed while every browser upload failed, because its PUT carried none of
+// the headers a browser adds (#314). The upload journey has to send them.
+func TestTheS3UploadJourneySendsWhatABrowserSends(t *testing.T) {
+	journey := readRepoFile(t, "infra", "tests", "livetest", "dogfood", "journey_s3_edge_upload_live_test.go")
+	for _, want := range []string{
+		`req.Header.Set("Origin", env.AppBaseURL)`,
+		`req.Header.Set("Sec-Fetch-Site", "cross-site")`,
+		`req.Header.Set("Sec-Fetch-Mode", "cors")`,
+		`req.Header.Set("Sec-Fetch-Mode", "navigate")`,
+	} {
+		if !strings.Contains(journey, want) {
+			t.Errorf("the s3-edge upload journey does not send %s", want)
+		}
+	}
+}

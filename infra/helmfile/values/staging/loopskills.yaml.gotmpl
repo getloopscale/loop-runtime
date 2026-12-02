@@ -27,6 +27,11 @@ env:
   # Every route but /v1/health and /v1/version asks for a key. Off, the service serves any
   # caller that reaches it.
   LOOPSKILLS_AUTH_REQUIRED: "true"
+  # Bundle distribution and its adoption read exist only with a positive quota: unset, the
+  # console's bundle page got a 502 and a bundle token opened nothing (#315). Requests per
+  # token in each window.
+  LOOPSKILLS_DISTRIBUTION_QUOTA: "120"
+  LOOPSKILLS_DISTRIBUTION_WINDOW_MS: "60000"
 secretEnv:
   # The credential loop-console presents to POST /v1/platform/keys. `loop-runtime-ops seed
   # data-plane-admin-keys` copies this same key into loop-console's Secret.

@@ -5,6 +5,7 @@ package charts
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -93,4 +94,29 @@ func TestStaging_LoopConsoleReadsTheLoopskillsKeySecret(t *testing.T) {
 		}
 	}
 	t.Errorf("loop-console envFrom = %v, want the Secret loopskills-platform-admin", sources)
+}
+
+// loopskills mounts the bundle distribution route and the adoption route only when it is given
+// a distribution quota. Without one, the console's bundle page asked for adoption, got the
+// service's plain-text 404, and showed "the skills registry did not respond" (502), and a
+// bundle token opened nothing (#315).
+func TestStaging_LoopskillsServesBundleDistributionAndAdoption(t *testing.T) {
+	deployment := renderedObject(t, renderStagingLoopskills(t), "Deployment", "loopskills")
+	if deployment == nil {
+		t.Fatal("the loopskills release renders no Deployment")
+	}
+	container := dig(deployment, "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
+	env := map[string]string{}
+	for _, e := range dig(container, "env").([]any) {
+		m := e.(map[string]any)
+		if v, ok := m["value"].(string); ok {
+			env[m["name"].(string)] = v
+		}
+	}
+	for _, name := range []string{"LOOPSKILLS_DISTRIBUTION_QUOTA", "LOOPSKILLS_DISTRIBUTION_WINDOW_MS"} {
+		n, err := strconv.Atoi(env[name])
+		if err != nil || n <= 0 {
+			t.Errorf("%s = %q, want a positive integer; zero or unset leaves distribution and adoption unmounted", name, env[name])
+		}
+	}
 }
