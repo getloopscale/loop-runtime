@@ -56,6 +56,11 @@ export LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$STATE_DIR/validate/session"
 MEMBER_SESSION="$STATE_DIR/validate/member/session"
 export LOOP_RUNTIME_DOGFOOD_MEMBER_SESSION_PATH="$MEMBER_SESSION"
 export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL=staging-validate-member@getloopscale.com
+# The S3 host of the edge, its bucket and the one origin it answers CORS for
+# (EDGE_S3_* in taskfiles/staging.yml).
+export LOOP_RUNTIME_DOGFOOD_S3_HOST="${LOOP_RUNTIME_DOGFOOD_S3_HOST:-s3.staging.getloopscale.app}"
+export LOOP_RUNTIME_DOGFOOD_S3_BUCKET="${LOOP_RUNTIME_DOGFOOD_S3_BUCKET:-loop-runtime-staging-workspace-files-000000000000}"
+export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN:-https://app.staging.getloopscale.com}"
 
 # The journeys that exercise what staging runs: loop-runtime-api, loop-console and its
 # /engine proxy, and Kratos. Every journey checks the deep health before its scenarios.
@@ -101,6 +106,11 @@ export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL=staging-validate-member@getloopscale.co
 #     the member switches to it, its next token acts there, and it is refused
 #     POST /api/v1/teams/members, a route only an admin may call. The member is removed
 #     at the end.
+#   s3-edge: the S3 host the browser reaches workspace files at refuses, with 404 and no
+#     credential, the other AWS APIs of the emulator, object requests with no presigned
+#     signature or an Authorization header, other buckets and other methods; a forged
+#     presigned GET reaches the emulator and is refused 403; only the console's origin
+#     gets a CORS preflight answer.
 # Left out, because staging does not run what they need:
 #   j06 j08 j09 j17 j19 j20 j21 j23 j25: read the canonical `sample` project, which the
 #     dev seed connects to a fixture GitHub repository; staging has no GitHub App, no
@@ -109,7 +119,7 @@ export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL=staging-validate-member@getloopscale.co
 #   j26 storage: loop-console runs with storage disabled (no /v1/storage)
 #   dp-memory dp-rag dp-lens: the data-plane products are not deployed on staging
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge}"
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. Two records of that zone are fixed and were created by hand:
 #   <domain>                    CNAME  the edge (cname.staging.getloopscale.com)

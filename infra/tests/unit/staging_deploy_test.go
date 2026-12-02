@@ -100,6 +100,8 @@ type deployHarness struct {
 	validateExit string
 	// extraEnv is appended to the environment of deploy.sh.
 	extraEnv []string
+	// script is the deploy.sh the timer runs; empty, the repository's.
+	script string
 }
 
 const stagingPins = `platformImages:
@@ -175,8 +177,8 @@ func (h *deployHarness) deploy() (string, error) {
 		h.t.Fatal(err)
 	}
 	platform := filepath.Join(h.t.TempDir(), "platform")
-	script := fmt.Sprintf("#!/usr/bin/env bash\ncat \"$STAGING_STATE_VALUES\" >> %q\necho >> %q\nexit %s\n", h.calls, h.calls, h.exitCode)
-	if err := os.WriteFile(platform, []byte(script), 0o755); err != nil {
+	platformScript := fmt.Sprintf("#!/usr/bin/env bash\ncat \"$STAGING_STATE_VALUES\" >> %q\necho >> %q\nexit %s\n", h.calls, h.calls, h.exitCode)
+	if err := os.WriteFile(platform, []byte(platformScript), 0o755); err != nil {
 		h.t.Fatal(err)
 	}
 	validate := filepath.Join(h.t.TempDir(), "validate")
@@ -184,7 +186,11 @@ func (h *deployHarness) deploy() (string, error) {
 	if err := os.WriteFile(validate, []byte(validateScript), 0o755); err != nil {
 		h.t.Fatal(err)
 	}
-	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/deploy.sh"))
+	script := h.script
+	if script == "" {
+		script = filepath.Join(repoRoot(), "infra/staging/deploy.sh")
+	}
+	cmd := exec.Command("bash", script)
 	cmd.Env = append(os.Environ(),
 		"DEPLOY_VALIDATE_CMD="+validate,
 		"DEPLOY_REMOTE="+h.remote,
@@ -556,5 +562,47 @@ func TestStagingDeployPinsTheNewestBuildSinceTheRunningOne(t *testing.T) {
 
 	if got := h.deployedTags()[0]["loop-runtime-api"]; got != "develop-"+newer[:7] {
 		t.Errorf("loop-runtime-api deployed as %q, want the newest build develop-%s", got, newer[:7])
+	}
+}
+
+// The timer runs a copy of deploy.sh that `task staging:deploy-timer` installed, and no
+// deploy updates it. A commit that changed the script was deployed by the old copy, so
+// loopstore and loopskills, which the commit added to the images whose pins follow git,
+// kept the tags of an earlier deploy. The installed copy hands the run to the commit's own.
+func TestStagingDeployRunsTheCommitsOwnCopyOfTheScript(t *testing.T) {
+	h := newDeployHarness(t)
+	installed, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/deploy.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.script = filepath.Join(t.TempDir(), "deploy.sh")
+	if err := os.WriteFile(h.script, installed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	newer := strings.Replace(string(installed), "\n", fmt.Sprintf("\necho \"$0\" >> %q\n", marker), 1)
+	if err := os.MkdirAll(filepath.Join(h.remote, "infra/staging"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.remote, "infra/staging/deploy.sh"), []byte(newer), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.commit(stagingPins + "# the script changed\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+
+	if err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	ran, _ := os.ReadFile(marker)
+	if got := strings.Fields(string(ran)); len(got) != 1 || !strings.HasSuffix(got[0], "/checkout/infra/staging/deploy.sh") {
+		t.Errorf("the commit's own deploy.sh ran %q, want once from the checkout\n%s", got, out)
+	}
+	if len(h.deployedTags()) != 1 {
+		t.Errorf("the platform ran %d times, want 1", len(h.deployedTags()))
+	}
+	if got := strings.Join(h.github.contexts(), ","); got != "staging/deploy=pending,staging/deploy=success" {
+		t.Errorf("statuses %s, want one pending then success", got)
 	}
 }

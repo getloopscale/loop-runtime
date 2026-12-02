@@ -133,3 +133,25 @@ func TestStaging_LoopConsoleStatusProbesLoopstore(t *testing.T) {
 		t.Errorf("STORAGE_BASE_URL = %v, want loopstore's in-cluster address", got)
 	}
 }
+
+// Browsers send Workspace uploads straight to object storage through a presigned URL, and
+// they cannot reach the in-cluster emulator. loopstore signs those URLs for the public host
+// the edge serves, which only passes presigned S3 requests for the workspace bucket.
+func TestStaging_LoopstoreSignsURLsForThePublicObjectStorageHost(t *testing.T) {
+	deployment := renderedObject(t, renderStagingLoopstore(t), "Deployment", "loopstore")
+	if deployment == nil {
+		t.Fatal("the loopstore release renders no Deployment")
+	}
+	container := dig(deployment, "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
+
+	var got any
+	for _, e := range dig(container, "env").([]any) {
+		if m := e.(map[string]any); m["name"] == "STORAGE_S3_PUBLIC_ENDPOINT" {
+			got = m["value"]
+		}
+	}
+
+	if got != "https://s3.staging.getloopscale.app" {
+		t.Errorf("STORAGE_S3_PUBLIC_ENDPOINT = %v, want https://s3.staging.getloopscale.app", got)
+	}
+}
