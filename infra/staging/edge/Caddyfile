@@ -128,6 +128,16 @@ http://:{$EDGE_ASK_PORT} {
 		header >X-Content-Type-Options nosniff
 		header >Content-Security-Policy "sandbox; default-src 'none'"
 		reverse_proxy {$EDGE_ORIGIN} {
+			# The emulator refuses a request that carries Origin or Sec-Fetch-Site: cross-site,
+			# and the console is another site, so every upload and download from it failed
+			# (#314). Only presigned object requests of the workspace bucket get here, and none
+			# of these headers is signed; the CORS answer is this site's, set above.
+			header_up -Origin
+			header_up -Referer
+			header_up -Sec-Fetch-Site
+			header_up -Sec-Fetch-Mode
+			header_up -Sec-Fetch-Dest
+			header_up -Sec-Fetch-User
 			transport http {
 				tls_trust_pool file {$EDGE_ORIGIN_CA}
 				# The viewer's host is not a name the emulator's certificate covers.
