@@ -124,13 +124,23 @@ else
   esac
 fi
 
-status "$sha" pending "deploying $short"
-
 if [[ ! -d "$CHECKOUT/.git" ]]; then
   git clone --quiet "$REMOTE" "$CHECKOUT"
 fi
 git -C "$CHECKOUT" fetch --quiet origin "$BRANCH"
 git -C "$CHECKOUT" switch --quiet --detach "$sha"
+
+# The timer runs a copy of this script that `task staging:deploy-timer` installed, and no
+# deploy updates that copy. The commit's own script deploys it instead, so a change to
+# this file takes effect with the commit that makes it. Once: the copy it hands over to
+# does not hand over again, even if develop moved meanwhile.
+own="$CHECKOUT/infra/staging/deploy.sh"
+if [[ -z "${DEPLOY_HANDED_OVER:-}" && -f "$own" ]] && ! cmp -s "$own" "${BASH_SOURCE[0]}"; then
+  log "$short: running the commit's own deploy.sh"
+  DEPLOY_HANDED_OVER=1 exec bash "$own" "$@"
+fi
+
+status "$sha" pending "deploying $short"
 
 # The pins: the previous deploy's, else the ones in git, then what this commit published.
 pins="$STATE_DIR/images.json"

@@ -51,6 +51,7 @@ to [Semantic Versioning](https://semver.org/).
 - The delete guard (`loop-runtime-protect-platform-deletes`) now covers the CloudNativePG resources that hold data (`clusters`, `databases`, `poolers`, `backups`, `scheduledbackups`, `objectstores`) and the CRDs that define them. The operator and its backup plugin stay free to delete objects of their own API groups. The binding still only warns (#274).
 
 ### Fixed
+- The staging deploy runs the commit's own `infra/staging/deploy.sh`. The timer ran a copy installed once and never updated, so the pins of loopskills and loopstore stayed on an earlier deploy's tags (#306).
 - Staging pins loopskills to `develop-658b5c2`, whose API keys authenticate; the build it replaces answered every keyed request with 503, which loop-console showed as 502 on its Skills pages. (#282)
 - Staging pins looptrace to `develop-d2fcdf8`. Trace search now also matches span names, and the latency chart counts GenAI spans named by the OpenTelemetry convention; the build it replaces left that chart empty. (#282)
 - Staging pins loopstore to `develop-11c4886`, which serves the presigned upload and download routes the Workspace screen calls; the build it replaces answered them with 404. It signs presigned URLs for `https://s3.staging.getloopscale.app`, the edge host that passes only presigned requests for the workspace bucket, since browsers cannot reach the in-cluster emulator. (#282)
