@@ -79,6 +79,22 @@ http://:{$EDGE_ASK_PORT} {
 # Host is not rewritten: the URL's signature covers the Host the browser sent, and the
 # emulator checks it. Caddy passes the viewer's Host on by default.
 {$EDGE_S3_HOST} {
+	# Every request is logged to the unit's journal. For its five minutes a presigned URL is
+	# a credential, so its signature and session token are dropped from the record.
+	log {
+		output stderr
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete X-Amz-Signature
+					delete X-Amz-Security-Token
+				}
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+			}
+		}
+	}
 	@preflight {
 		method OPTIONS
 		path /{$EDGE_S3_BUCKET}/*
@@ -99,9 +115,18 @@ http://:{$EDGE_ASK_PORT} {
 		respond 204
 	}
 	handle @presigned {
+		# A presigned PUT does not bound its body; loopstore deletes an object of another size
+		# than the one it reserved, but only when the upload is committed.
+		request_body {
+			max_size {$EDGE_S3_MAX_BODY}
+		}
 		header Access-Control-Allow-Origin {$EDGE_S3_CORS_ORIGIN}
 		header Access-Control-Expose-Headers ETag
 		header Vary Origin
+		# The files are customers'. Opened directly, an HTML or SVG file runs no script on this
+		# origin, and no type is sniffed. Deferred, so the emulator's headers cannot replace them.
+		header >X-Content-Type-Options nosniff
+		header >Content-Security-Policy "sandbox; default-src 'none'"
 		reverse_proxy {$EDGE_ORIGIN} {
 			transport http {
 				tls_trust_pool file {$EDGE_ORIGIN_CA}

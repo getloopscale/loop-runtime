@@ -131,3 +131,55 @@ func TestStagingValidateSelectsTheS3EdgeJourney(t *testing.T) {
 		t.Error("the S3 edge journey calls Skip: a step that cannot run must fail, not pass as skipped")
 	}
 }
+
+// A file a customer uploaded is served from the S3 host. Opened directly, an HTML or SVG
+// file would run its scripts on that origin, so every response is sandboxed and its type
+// is not sniffed. The headers are deferred (`>`), so the emulator's own cannot replace them.
+func TestTheS3SiteSandboxesWhatItServes(t *testing.T) {
+	site := stagingEdgeS3Site(t)
+	presigned := site[strings.Index(site, "handle @presigned {"):]
+	for _, want := range []string{
+		`header >X-Content-Type-Options nosniff`,
+		`header >Content-Security-Policy "sandbox; default-src 'none'"`,
+	} {
+		if !strings.Contains(presigned, want) {
+			t.Errorf("the presigned handler lacks %s", want)
+		}
+	}
+}
+
+// A presigned PUT does not bound its body, so the edge does.
+func TestTheS3SiteBoundsTheUploadBody(t *testing.T) {
+	site := stagingEdgeS3Site(t)
+	if !regexp.MustCompile(`(?s)handle @presigned \{.*request_body \{\s*max_size \{\$EDGE_S3_MAX_BODY\}\s*\}`).MatchString(site) {
+		t.Error("the presigned handler does not bound the request body with {$EDGE_S3_MAX_BODY}")
+	}
+	if !regexp.MustCompile(`(?m)^\s+EDGE_S3_MAX_BODY: \d+MiB$`).MatchString(readRepoFile(t, "taskfiles", "staging.yml")) {
+		t.Error("taskfiles/staging.yml does not set EDGE_S3_MAX_BODY")
+	}
+	if !strings.Contains(stagingEdgeTask(t), "EDGE_S3_MAX_BODY={{.EDGE_S3_MAX_BODY}}") {
+		t.Error("the edge task does not write EDGE_S3_MAX_BODY into edge.env")
+	}
+}
+
+// Every request to the S3 host is logged, and the presigned URL's signature and session
+// token never are: for its five minutes, the URL is a credential.
+func TestTheS3SiteLogsItsRequestsWithoutTheirSignature(t *testing.T) {
+	site := stagingEdgeS3Site(t)
+	start := strings.Index(site, "\n\tlog {")
+	if start < 0 {
+		t.Fatal("the S3 site does not log its requests")
+	}
+	block := site[start:]
+	block = block[:strings.Index(block, "\n\t}\n")]
+	for _, want := range []string{
+		"request>uri query",
+		"delete X-Amz-Signature",
+		"delete X-Amz-Security-Token",
+		"request>headers>Authorization delete",
+	} {
+		if !strings.Contains(block, want) {
+			t.Errorf("the S3 site's log does not %q:\n%s", want, block)
+		}
+	}
+}

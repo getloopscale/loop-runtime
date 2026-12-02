@@ -130,6 +130,9 @@ var _ = Describe("S3 edge", Label("live", "dogfood", "s3-edge"), Ordered, func()
 		status, header := send("GET", "/"+bucket+"/probe", forgedPresign("s3"), nil, "")
 		Expect(status).To(Equal(403), "a forged presigned GET in the workspace files bucket")
 		Expect(header.Get("Access-Control-Allow-Origin")).To(Equal(origin))
+		// What the host serves is a customer's file: sandboxed, and its type not sniffed.
+		Expect(header.Get("Content-Security-Policy")).To(Equal("sandbox; default-src 'none'"))
+		Expect(header.Get("X-Content-Type-Options")).To(Equal("nosniff"))
 	})
 
 	It("answers the console's preflight, and no other origin's", func() {

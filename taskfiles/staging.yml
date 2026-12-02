@@ -83,6 +83,8 @@ vars:
   # nothing else to the emulator.
   EDGE_S3_HOST: s3.staging.getloopscale.app
   EDGE_S3_CORS_ORIGIN: https://app.staging.getloopscale.com
+  # The largest upload body the S3 site takes: the per-file limit of loopstore's team plan.
+  EDGE_S3_MAX_BODY: 500MiB
 
 tasks:
   host:
@@ -699,6 +701,7 @@ tasks:
         EDGE_S3_HOST={{.EDGE_S3_HOST}}
         EDGE_S3_BUCKET=$s3_bucket
         EDGE_S3_CORS_ORIGIN={{.EDGE_S3_CORS_ORIGIN}}
+        EDGE_S3_MAX_BODY={{.EDGE_S3_MAX_BODY}}
         EOF
         # Read as systemd's EnvironmentFile reads it: the quoted host list stays one value.
         # Outside systemd there is no credentials directory, so the certificate is laid out as
