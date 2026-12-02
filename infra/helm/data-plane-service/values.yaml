@@ -31,6 +31,19 @@ runAsUser: 1000
 
 # The Secret holding postgres-password and every secretEnv key, created per
 # installation (infra/helmfile/scripts/generate-secrets.sh on dev-public).
+# A service account of the service's own, for one that reaches AWS through an IAM role (IRSA):
+# put the role in the annotations, as eks.amazonaws.com/role-arn. Off, the pod runs on the
+# namespace's default service account, which carries no role.
+serviceAccount:
+  create: false
+  annotations: {}
+
+# Admit only the named callers, on the app port. Off, any pod in the cluster can reach the
+# service. Each entry is a namespace and the labels of the pods in it that may call.
+networkPolicy:
+  enabled: false
+  allowFrom: []
+
 existingSecret: ""
 
 # Where secrets live in a store (staging and production: AWS Secrets Manager), External

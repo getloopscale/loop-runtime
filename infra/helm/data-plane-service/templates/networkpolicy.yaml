@@ -1,0 +1,34 @@
+{{- /*
+Admits only the callers named in networkPolicy.allowFrom, on the app port. For a service that
+trusts an identity header set by its caller (loopstore in header mode), anything else that
+reached it could claim any tenant.
+*/ -}}
+{{- if .Values.networkPolicy.enabled }}
+{{- if not .Values.networkPolicy.allowFrom }}
+{{- fail "networkPolicy.enabled needs at least one networkPolicy.allowFrom entry: with none the service admits nobody" }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "dps.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Release.Name }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range .Values.networkPolicy.allowFrom }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ required "networkPolicy.allowFrom[].namespace is required" .namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml (required "networkPolicy.allowFrom[].podLabels is required" .podLabels) | nindent 14 }}
+        {{- end }}
+      ports:
+        - port: {{ .Values.port }}
+          protocol: TCP
+{{- end }}
