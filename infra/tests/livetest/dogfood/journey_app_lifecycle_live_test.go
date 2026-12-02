@@ -385,7 +385,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		Expect(row.Verification).ToNot(BeNil(), "step 7: the list names the verification record of a pending domain")
 		Expect(row.Verification.TXTValue).To(Equal(created.Verification.TXTValue))
 
-		dns := DNSZone{BaseURL: HostingerAPI, Client: visitor, Zone: setup.Zone, TokenFile: setup.TokenFile}
+		dns := DNSZone{BaseURL: CloudflareAPI, Client: visitor, Zone: setup.Zone, TokenFile: setup.TokenFile}
 		must("step 7: write the verification record", dns.SetTXTRecord(ctx, setup.Record, created.Verification.TXTValue))
 		must("", WaitFor(ctx, "step 7: DNS answers the verification record at "+created.Verification.TXTName, dnsTimeout, pollInterval, func(ctx context.Context) (bool, string) {
 			found, err := TXTAnswers(ctx, created.Verification.TXTName, created.Verification.TXTValue)
