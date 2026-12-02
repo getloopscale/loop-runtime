@@ -802,13 +802,18 @@ releases:
           viteApiUrl: ""
           # Hydra's public origin: the CLI's device flow redirects the browser there.
           viteOauthUrl: {{ .Values | get "publicAuthUrl" "" | trimSuffix "/" | quote }}
-          # The Kratos public host the auth flows read and the forms post to, and the
-          # control plane's, which the Content-Security-Policy allows besides 'self'.
+          # The Kratos public host the auth flows read and the forms post to, the control
+          # plane's, and the S3 edge host Workspace files travel through, which the
+          # Content-Security-Policy allows besides 'self'.
           cspConnectOrigins:
 {{- with .Values | get "publicAuthUrl" "" }}
             - {{ . | trimSuffix "/" | quote }}
 {{- end }}
 {{- with .Values | get "dashboardOrigin" "" }}
+            - {{ . | trimSuffix "/" | quote }}
+{{- end }}
+{{- /* The Workspace page PUTs and GETs files on the bucket through presigned URLs. */}}
+{{- with .Values | get "storagePublicEndpoint" "" }}
             - {{ . | trimSuffix "/" | quote }}
 {{- end }}
           cspFormOrigins:

@@ -42,7 +42,7 @@ env:
   STORAGE_S3_REGION: {{ .Values.aws.region | default "us-east-1" | quote }}
   # Presigned Workspace URLs point here: the edge host that passes only presigned S3
   # requests for the workspace bucket. Browsers cannot reach the in-cluster emulator.
-  STORAGE_S3_PUBLIC_ENDPOINT: "https://s3.staging.getloopscale.app"
+  STORAGE_S3_PUBLIC_ENDPOINT: {{ required "storagePublicEndpoint is not set" .Values.storagePublicEndpoint | quote }}
 secretEnv:
   # The HMAC key share links are signed with.
   - { name: STORAGE_SHARE_SECRET, key: share-secret }

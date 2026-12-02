@@ -51,6 +51,7 @@ to [Semantic Versioning](https://semver.org/).
 - The delete guard (`loop-runtime-protect-platform-deletes`) now covers the CloudNativePG resources that hold data (`clusters`, `databases`, `poolers`, `backups`, `scheduledbackups`, `objectstores`) and the CRDs that define them. The operator and its backup plugin stay free to delete objects of their own API groups. The binding still only warns (#274).
 
 ### Fixed
+- The staging console can upload Workspace files: its Content-Security-Policy now lets the browser connect to the S3 edge host, which it blocked, so every upload failed after a successful presign. A single `storagePublicEndpoint` value feeds both that policy and loopstore's presigned URLs. (#311)
 - Staging runs loop-console `develop-86255b6`, with the Observability, Trust and Knowledge Base fixes (getloopscale/loop-console#720 to #723, #727, #729, #731, #732), and looprag `develop-6a49788`, which no longer turns a Wiki folder's `.keep` marker into a graph node (getloopscale/loop-rag#273).
 - The custom domain step of the staging validation writes its verification record through the Cloudflare API, where `getloopscale.com` now resolves. Written at Hostinger, the record was answered by no resolver and the step failed on every deploy (#309).
 - The staging deploy runs the commit's own `infra/staging/deploy.sh`. The timer ran a copy installed once and never updated, so the pins of loopskills and loopstore stayed on an earlier deploy's tags (#306).

@@ -71,13 +71,19 @@ func TestLoopRuntimeDashboardCSPOriginsDefaultToSameOrigin(t *testing.T) {
 	}
 }
 
-// Staging's dashboard reaches Kratos on the auth host and the control plane on the cloud
-// host.
-func TestStagingDashboardAllowsItsAuthAndCloudHosts(t *testing.T) {
+// Staging's dashboard reaches Kratos on the auth host, the control plane on the cloud host,
+// and the bucket on the S3 edge host, where the Workspace page sends and reads files through
+// URLs loopstore presigns. Without the S3 host the browser blocks the PUT before it leaves
+// the page, and every upload fails.
+func TestStagingDashboardAllowsItsAuthCloudAndStorageHosts(t *testing.T) {
 	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", "staging", "loop-console-dashboard", stagingOutputs...)
 	connect := dig(values, "config", "cspConnectOrigins")
 	form := dig(values, "config", "cspFormOrigins")
-	wantConnect := []any{"https://auth.staging.getloopscale.com", "https://cloud.staging.getloopscale.com"}
+	wantConnect := []any{
+		"https://auth.staging.getloopscale.com",
+		"https://cloud.staging.getloopscale.com",
+		"https://s3.staging.getloopscale.app",
+	}
 	wantForm := []any{"https://auth.staging.getloopscale.com"}
 	if !equalAny(connect, wantConnect) {
 		t.Errorf("config.cspConnectOrigins = %v, want %v", connect, wantConnect)
