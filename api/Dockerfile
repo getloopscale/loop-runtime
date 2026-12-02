@@ -112,7 +112,9 @@ LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runt
 LABEL org.opencontainers.image.title="loop-runtime-api"
 LABEL org.opencontainers.image.description="LoopRuntime PaaS API server"
 
-RUN apk add --no-cache ca-certificates git && adduser -D -u 1000 loop-runtime
+# The base is pinned by digest, and Alpine publishes security fixes to its repository before
+# a new base image exists, so the packages the base installed are upgraded here.
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates git && adduser -D -u 1000 loop-runtime
 COPY --from=builder /loop-runtime-api /loop-runtime-api
 COPY --from=builder /loop-runtime-controller /loop-runtime-controller
 COPY --from=migrate-builder /go/bin/migrate /usr/local/bin/migrate
