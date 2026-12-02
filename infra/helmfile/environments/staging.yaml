@@ -121,9 +121,9 @@ platformImages:
     loop-sandbox: "sha-1f26727"
     # The data-plane services, each published by its own repository: loop-trace and
     # loop-mem public on GHCR, loop-rag private (pulled with aws.imagePullSecret).
-    looptrace: "develop-10d37b3"
-    loopmem: "develop-60eb243"
-    looprag: "develop-4ba5355"
+    looptrace: "develop-e780927"
+    loopmem: "develop-4ae5cba"
+    looprag: "develop-1d1fe93"
     # getloopscale/loop-guardrails and loop-prompt publish these two to the forge only;
     # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
     loopguardrails: "develop-fa0150a"
