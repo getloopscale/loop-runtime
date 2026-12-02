@@ -50,6 +50,7 @@ to [Semantic Versioning](https://semver.org/).
 - The delete guard (`loop-runtime-protect-platform-deletes`) now covers the CloudNativePG resources that hold data (`clusters`, `databases`, `poolers`, `backups`, `scheduledbackups`, `objectstores`) and the CRDs that define them. The operator and its backup plugin stay free to delete objects of their own API groups. The binding still only warns (#274).
 
 ### Fixed
+- Staging pins loopskills to `develop-658b5c2`, whose API keys authenticate; the build it replaces answered every keyed request with 503, which loop-console showed as 502 on its Skills pages. (#282)
 - loop-console's status page lists loopstore with its version: the chart also sets `STORAGE_BASE_URL`, which the page probes, from `config.storageUpstreamUrl`. Staging pins loopmem, looprag and looptrace to the first builds that report the commit they came from. (#282)
 - The staging deploy pins each engine image to the newest build published since the one staging runs, searching develop back from its head. Images built by a commit whose deploy failed, or that the timer skipped, used to never reach staging. (#292)
 - The staging edge gives Hostinger's DNS ten minutes to show the DNS-01 record of the apps wildcard certificate, instead of lego's default minute, which a rebuild ran out of. (#283)
