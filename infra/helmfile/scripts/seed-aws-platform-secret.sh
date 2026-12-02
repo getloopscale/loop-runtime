@@ -72,6 +72,10 @@ wanted = {
     # with. It reaches its bucket with the role of its service account, so no S3 key.
     "loopstore-db-password": "hex32",
     "loopstore-share-secret": "hex32",
+    # loopskills: the owner of its database and the static platform key loop-console
+    # mints tenant keys with (loopskills takes it from its environment, not a bootstrap).
+    "loopskills-db-password": "hex32",
+    "loopskills-platform-admin-key": "hex32",
     # OpenAI issues the key loopmem and looprag embed with. Until the operator puts the
     # real one in the secret, the first embedding call fails with OpenAI's own refusal.
     "data-plane-openai-api-key": "placeholder",

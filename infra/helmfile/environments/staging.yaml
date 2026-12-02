@@ -130,6 +130,8 @@ platformImages:
     loopprompt: "develop-567e98e"
     # getloopscale/loop-store, also published to the forge only.
     loopstore: "develop-3c39f13"
+    # getloopscale/loop-skills, also published to the forge.
+    loopskills: "develop-963efe4"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -197,6 +199,11 @@ platformPostgres:
     - name: loopstore
       owner: loopstore
       passwordSecret: loopstore-postgres-role
+    # loopskills retrieves skills by embedding (migration 0004 creates the vector extension).
+    - name: loopskills
+      owner: loopskills
+      passwordSecret: loopskills-postgres-role
+      extensions: [vector]
 
 # PostgreSQL for the databases customers create for their own applications, one per
 # account: clusters apart from platformPostgres, on the same image. Each entry is one
@@ -231,6 +238,7 @@ dataPlane:
     - loopguardrails
     - loopprompt
     - loopstore
+    - loopskills
 
 registries:
   docrPrefix: "ghcr.io/getloopscale/"

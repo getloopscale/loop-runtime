@@ -85,6 +85,13 @@ secrets:
         Written by `loop-runtime-ops seed data-plane-admin-keys` once looptrace is running,
         which is after this release is installed. Absent, loop-console has neither
         LENS_BASE_URL nor LENS_PLATFORM_ADMIN_KEY and its observability screens stay off.
+    - name: loopskills-platform-admin
+      optional: true
+      reason: >-
+        Written by `loop-runtime-ops seed data-plane-admin-keys` once loopskills is running,
+        which is after this release is installed, with the static key loopskills runs with.
+        Absent, loop-console has neither SKILLS_BASE_URL nor SKILLS_PLATFORM_ADMIN_KEY and its
+        skills screens stay off.
   keyRefs:
     - name: DATABASE_URL
       secretName: loop-runtime-db-credentials
