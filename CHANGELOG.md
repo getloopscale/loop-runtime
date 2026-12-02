@@ -37,6 +37,7 @@ to [Semantic Versioning](https://semver.org/).
 - Staging runs looprag `develop-4ba5355`, which sets the workspace of a request per transaction, so the tenant scope holds behind a pooler in transaction mode (getloopscale/loop-rag#269). The build also ranks a collection or workspace of up to 10,000 chunks exactly (getloopscale/loop-rag#267).
 
 ### Security
+- The API image upgrades the Alpine packages its pinned base installed, so it ships OpenSSL 3.5.10-r0, which fixes CVE-2026-107494 and CVE-2026-124709 (#300).
 - The API, Caddy's on-demand TLS and the loop-edge fleet refuse a custom domain under the zone tenant apps are served from, and under the zone above it (#283).
 - The delete guard (`loop-runtime-protect-platform-deletes`) now covers the CloudNativePG resources that hold data (`clusters`, `databases`, `poolers`, `backups`, `scheduledbackups`, `objectstores`) and the CRDs that define them. The operator and its backup plugin stay free to delete objects of their own API groups. The binding still only warns (#274).
 
