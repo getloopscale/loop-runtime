@@ -112,8 +112,8 @@ platformImages:
     loop-edge: "develop-a5438af"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
     # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on.
-    loop-console: "develop-6bda6eb"
-    loop-console-dashboard: "develop-6bda6eb"
+    loop-console: "develop-86255b6"
+    loop-console-dashboard: "develop-86255b6"
     # getloopscale/loop-sandbox publishes this one, public on GHCR. It is not a chart's
     # image: infra/staging/sandbox.sh runs it on the host's Docker. The first build
     # with the gateway authentication, a plain `pip install` that works and no
@@ -123,7 +123,7 @@ platformImages:
     # loop-mem public on GHCR, loop-rag private (pulled with aws.imagePullSecret).
     looptrace: "develop-d2fcdf8"
     loopmem: "develop-5a7bd5c"
-    looprag: "develop-1d1fe93"
+    looprag: "develop-6a49788"
     # getloopscale/loop-guardrails and loop-prompt publish these two to the forge only;
     # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
     loopguardrails: "develop-fa0150a"
