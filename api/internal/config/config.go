@@ -136,10 +136,10 @@ type Config struct {
 	MinIOEndpoint             string
 	MinIOCrossClusterEndpoint string // Used by build cluster workflows to reach MinIO
 	SourceBucket              string // S3 bucket for source bundles (default: "loop-runtime-builds")
-	// StaticAssetsBucket holds the build SBOMs and the files of shared reports
+	// StaticAssetsBucket holds the build SBOMs and the files of shared artifacts
 	// (STATIC_ASSETS_BUCKET, named for the static app delivery that was
 	// removed); empty selects the build pipeline's default,
-	// loop-runtime-static-assets, and leaves shared reports off.
+	// loop-runtime-static-assets, and leaves shared artifacts off.
 	StaticAssetsBucket string
 	RegistryURL        string
 	RegistryInsecure   bool // true for local dev registries without TLS
@@ -204,16 +204,16 @@ type Config struct {
 	// for permanent envs (FAANG canonical J-25 sponsor walkthrough catch
 	// 2026-06-12 — closes catches #21+#22).
 	PublicDomain string
-	// ReportsHost is the host shared reports are served from, such as
-	// reports.staging.getloopscale.app (LOOP_RUNTIME_REPORTS_HOST). It must be
-	// a host of its own, under the tenant content zone, so a report never runs
-	// on the console's or the API's origin. Empty leaves the report routes
+	// ArtifactsHost is the host shared artifacts are served from, such as
+	// artifacts.staging.getloopscale.app (LOOP_RUNTIME_ARTIFACTS_HOST). It must be
+	// a host of its own, under the tenant content zone, so an artifact never runs
+	// on the console's or the API's origin. Empty leaves the artifact routes
 	// unregistered.
-	ReportsHost string
-	// ReportsFrameAncestors are the origins allowed to frame a report
-	// (LOOP_RUNTIME_REPORTS_FRAME_ANCESTORS): the console. Defaults to
+	ArtifactsHost string
+	// ArtifactsFrameAncestors are the origins allowed to frame an artifact
+	// (LOOP_RUNTIME_ARTIFACTS_FRAME_ANCESTORS): the console. Defaults to
 	// CORS_ALLOWED_ORIGIN.
-	ReportsFrameAncestors string
+	ArtifactsFrameAncestors string
 	// GrafanaBaseURL is the deep-link root for Grafana dashboards surfaced from
 	// the J-18 Status / Runtime Health page. Templated by StatusHandler into
 	// statusResponse.MetricsRangeURL as
@@ -532,21 +532,21 @@ func Load() Config {
 		CosignKeyless:       envBool("LOOP_RUNTIME_COSIGN_KEYLESS", false),
 		CosignAttestEnabled: envBool("LOOP_RUNTIME_COSIGN_ATTEST_ENABLED", false),
 		// T1.2 CR-1 fix: explicit env opt-in for SCT-skip flag (LOCAL only)
-		CosignInsecureSkipSCT: envBool("LOOP_RUNTIME_COSIGN_INSECURE_SKIP_SCT_VERIFY", false),
-		CosignTUFRootPinned:   envBool("LOOP_RUNTIME_COSIGN_TUF_ROOT_PINNED", false),
-		CosignFulcioURL:       os.Getenv("LOOP_RUNTIME_FULCIO_URL"),
-		CosignRekorURL:        os.Getenv("LOOP_RUNTIME_REKOR_URL"),
-		WorkloadIngressURL:    os.Getenv("WORKLOAD_INGRESS_URL"),
-		BaseDomain:            envOr("BASE_DOMAIN", "loop-runtime.local"),
-		PreviewPublicDomain:   os.Getenv("LOOP_RUNTIME_PREVIEW_PUBLIC_DOMAIN"),
-		PublicDomain:          os.Getenv("LOOP_RUNTIME_PUBLIC_DOMAIN"),
-		ReportsHost:           os.Getenv("LOOP_RUNTIME_REPORTS_HOST"),
-		ReportsFrameAncestors: envOr("LOOP_RUNTIME_REPORTS_FRAME_ANCESTORS", os.Getenv("CORS_ALLOWED_ORIGIN")),
-		GrafanaBaseURL:        os.Getenv("LOOP_RUNTIME_GRAFANA_BASE_URL"),
-		ClusterIssuer:         os.Getenv("LOOP_RUNTIME_CLUSTER_ISSUER"),
-		PrometheusAddress:     os.Getenv("LOOP_RUNTIME_PROMETHEUS_ADDRESS"),
-		ProgressiveDelivery:   progressiveDeliveryEnabled(os.Getenv("LOOP_RUNTIME_PROGRESSIVE_DELIVERY")),
-		LeanResources:         leanResourcesEnabled(os.Getenv("LOOP_RUNTIME_LEAN_RESOURCES")),
+		CosignInsecureSkipSCT:   envBool("LOOP_RUNTIME_COSIGN_INSECURE_SKIP_SCT_VERIFY", false),
+		CosignTUFRootPinned:     envBool("LOOP_RUNTIME_COSIGN_TUF_ROOT_PINNED", false),
+		CosignFulcioURL:         os.Getenv("LOOP_RUNTIME_FULCIO_URL"),
+		CosignRekorURL:          os.Getenv("LOOP_RUNTIME_REKOR_URL"),
+		WorkloadIngressURL:      os.Getenv("WORKLOAD_INGRESS_URL"),
+		BaseDomain:              envOr("BASE_DOMAIN", "loop-runtime.local"),
+		PreviewPublicDomain:     os.Getenv("LOOP_RUNTIME_PREVIEW_PUBLIC_DOMAIN"),
+		PublicDomain:            os.Getenv("LOOP_RUNTIME_PUBLIC_DOMAIN"),
+		ArtifactsHost:           os.Getenv("LOOP_RUNTIME_ARTIFACTS_HOST"),
+		ArtifactsFrameAncestors: envOr("LOOP_RUNTIME_ARTIFACTS_FRAME_ANCESTORS", os.Getenv("CORS_ALLOWED_ORIGIN")),
+		GrafanaBaseURL:          os.Getenv("LOOP_RUNTIME_GRAFANA_BASE_URL"),
+		ClusterIssuer:           os.Getenv("LOOP_RUNTIME_CLUSTER_ISSUER"),
+		PrometheusAddress:       os.Getenv("LOOP_RUNTIME_PROMETHEUS_ADDRESS"),
+		ProgressiveDelivery:     progressiveDeliveryEnabled(os.Getenv("LOOP_RUNTIME_PROGRESSIVE_DELIVERY")),
+		LeanResources:           leanResourcesEnabled(os.Getenv("LOOP_RUNTIME_LEAN_RESOURCES")),
 
 		DataPlanePollerEnabled:       envBool("LOOP_RUNTIME_DATA_PLANE_POLLER_ENABLED", false),
 		DataPlanePollerPrometheusURL: os.Getenv("LOOP_RUNTIME_DATA_PLANE_POLLER_PROMETHEUS_URL"),

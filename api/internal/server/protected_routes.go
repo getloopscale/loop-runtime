@@ -154,7 +154,7 @@ var protectedRouteFamilies = []protectedRouteFamily{
 	registerRepositoryRoutes,
 	registerPreviewRoutes,
 	registerAuditRoutes,
-	registerReportRoutes,
+	registerArtifactRoutes,
 }
 
 // registerProtectedRoutes wires all authenticated API routes.
@@ -494,22 +494,22 @@ func registerAuditRoutes(r chi.Router, cfg Config, _ routeChains) {
 	}
 }
 
-// registerReportRoutes: shared reports. Any member publishes and manages their
-// own reports; the plan caps how many a tenant keeps.
-func registerReportRoutes(r chi.Router, cfg Config, ch routeChains) {
-	if !surfaces.Recorded(cfg.Surfaces, surfaces.Reports, cfg.Reports != nil,
-		"LOOP_RUNTIME_REPORTS_HOST is not set, or the database or the object store is missing "+
-			"(setupReports, setup_reports.go)") {
+// registerArtifactRoutes: shared artifacts. Any member publishes and manages their
+// own artifacts; the plan caps how many a tenant keeps.
+func registerArtifactRoutes(r chi.Router, cfg Config, ch routeChains) {
+	if !surfaces.Recorded(cfg.Surfaces, surfaces.Artifacts, cfg.Artifacts != nil,
+		"LOOP_RUNTIME_ARTIFACTS_HOST is not set, or the database or the object store is missing "+
+			"(setupArtifacts, setup_artifacts.go)") {
 		return
 	}
-	h := cfg.Reports.Handler
-	quota := ch.planGate("reports", cfg.Reports.Count)
+	h := cfg.Artifacts.Handler
+	quota := ch.planGate("artifacts", cfg.Artifacts.Count)
 	// Rate limited, not idempotent: a 16 MiB multipart body is not hashed for replay.
-	r.With(concatMiddleware([]middleware{quota}, ch.limited(audited("report.published", "report")))...).Post("/api/v1/reports", h.Create)
-	r.Get("/api/v1/reports", h.List)
-	r.Get("/api/v1/reports/{id}", h.Get)
-	r.Get("/api/v1/reports/{id}/view", h.View)
-	r.With(ch.limited(audited("report.updated", "report"))...).Patch("/api/v1/reports/{id}", h.Update)
-	r.With(ch.limited(audited("report.version_published", "report"))...).Post("/api/v1/reports/{id}/versions", h.Publish)
-	r.With(ch.limited(audited("report.deleted", "report"))...).Delete("/api/v1/reports/{id}", h.Delete)
+	r.With(concatMiddleware([]middleware{quota}, ch.limited(audited("artifact.published", "artifact")))...).Post("/api/v1/artifacts", h.Create)
+	r.Get("/api/v1/artifacts", h.List)
+	r.Get("/api/v1/artifacts/{id}", h.Get)
+	r.Get("/api/v1/artifacts/{id}/view", h.View)
+	r.With(ch.limited(audited("artifact.updated", "artifact"))...).Patch("/api/v1/artifacts/{id}", h.Update)
+	r.With(ch.limited(audited("artifact.version_published", "artifact"))...).Post("/api/v1/artifacts/{id}/versions", h.Publish)
+	r.With(ch.limited(audited("artifact.deleted", "artifact"))...).Delete("/api/v1/artifacts/{id}", h.Delete)
 }

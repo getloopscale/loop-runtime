@@ -20,10 +20,10 @@ serviceAccount:
 
 ingressRoute:
   host: {{ printf "api.%s" .Values.domain | quote }}
-  # Shared reports are served by the API on a host of their own under the tenant content
-  # zone, so a report never runs on the console's or the API's origin (config below).
+  # Shared artifacts are served by the API on a host of their own under the tenant content
+  # zone, so an artifact never runs on the console's or the API's origin (config below).
   extraHosts:
-    - "reports.staging.getloopscale.app"
+    - "artifacts.staging.getloopscale.app"
   # Public TLS terminates at the edge in front of the ALB (CloudFront and ACM in
   # production, Caddy on staging), and the ALB does not validate the certificate Traefik
   # presents, so the route asks cert-manager for none and Traefik serves its default one.
@@ -54,11 +54,11 @@ config:
 {{- end }}
   # Tenant apps are public under the wildcard Caddy and the app-router distribution serve (#68).
   loopRuntimePublicDomain: "apps.staging.getloopscale.app"
-  # Shared reports: the host their files are served from, behind the Caddy edge (EDGE_HOSTS).
-  loopRuntimeReportsHost: "reports.staging.getloopscale.app"
-  # The console is served on the app host and on the cloud host; the report page frames a
+  # Shared artifacts: the host their files are served from, behind the Caddy edge (EDGE_HOSTS).
+  loopRuntimeArtifactsHost: "artifacts.staging.getloopscale.app"
+  # The console is served on the app host and on the cloud host; the artifact page frames a
   # report on either.
-  loopRuntimeReportsFrameAncestors: {{ printf "%s %s" .Values.uiBaseUrl .Values.dashboardOrigin | quote }}
+  loopRuntimeArtifactsFrameAncestors: {{ printf "%s %s" .Values.uiBaseUrl .Values.dashboardOrigin | quote }}
   baseDomain: {{ .Values.domain | quote }}
   # The CloudFront KeyValueStore the API publishes the host to cell routes of tenant apps
   # to (infra-live edge/app-routes), exported by `task staging:platform:outputs` (#68).

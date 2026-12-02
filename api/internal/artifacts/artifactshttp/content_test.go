@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 The LoopRuntime Authors
 
-package reportshttp
+package artifactshttp
 
 import (
 	"net/http"
@@ -67,7 +67,7 @@ func TestContentRunsSandboxedAndOnlyInsideTheConsole(t *testing.T) {
 		t.Errorf("Content-Security-Policy %q lets the page keep its origin", csp)
 	}
 	if got := rec.Header().Get("X-Frame-Options"); got != "" {
-		t.Errorf("X-Frame-Options = %q; it would keep the console from framing the report", got)
+		t.Errorf("X-Frame-Options = %q; it would keep the console from framing the artifact", got)
 	}
 	for header, want := range map[string]string{
 		"X-Content-Type-Options":       "nosniff",
@@ -88,11 +88,11 @@ func TestContentRefusesWhatTheTokenDoesNotGrant(t *testing.T) {
 	base := h.contentPath(t, &ana, r.ID)
 
 	cases := map[string]struct{ host, path string }{
-		"the API host":             {"api.staging.getloopscale.com", base},
-		"a forged token":           {testContentHost, "/c/forged.token/"},
-		"a missing file":           {testContentHost, base + "nope.js"},
-		"a path out of the report": {testContentHost, base + "../index.html"},
-		"an encoded traversal":     {testContentHost, base + "%2e%2e/index.html"},
+		"the API host":               {"api.staging.getloopscale.com", base},
+		"a forged token":             {testContentHost, "/c/forged.token/"},
+		"a missing file":             {testContentHost, base + "nope.js"},
+		"a path out of the artifact": {testContentHost, base + "../index.html"},
+		"an encoded traversal":       {testContentHost, base + "%2e%2e/index.html"},
 	}
 	for name, c := range cases {
 		if rec := h.fetch(t, c.host, c.path); rec.Code != http.StatusNotFound {

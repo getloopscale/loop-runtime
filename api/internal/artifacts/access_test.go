@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 The LoopRuntime Authors
 
-package reports
+package artifacts
 
 import "testing"
 
-func report(visibility Visibility, invites ...string) Report {
-	return Report{ID: "rpt-0123456789abcdef", TenantID: "acme", AuthorID: "user-ana", Visibility: visibility, Invites: invites, Version: 1}
+func artifact(visibility Visibility, invites ...string) Artifact {
+	return Artifact{ID: "art-0123456789abcdef", TenantID: "acme", AuthorID: "user-ana", Visibility: visibility, Invites: invites, Version: 1}
 }
 
-func TestPrivateReportOpensOnlyForItsAuthor(t *testing.T) {
-	r := report(VisibilityPrivate)
+func TestPrivateArtifactOpensOnlyForItsAuthor(t *testing.T) {
+	r := artifact(VisibilityPrivate)
 	if !CanView(r, &Viewer{UserID: "user-ana", TenantID: "acme"}) {
-		t.Error("the author could not open a private report")
+		t.Error("the author could not open a private artifact")
 	}
 	for name, v := range map[string]*Viewer{
 		"a teammate in the same tenant":      {UserID: "user-bia", TenantID: "acme", Email: "bia@acme.dev"},
@@ -20,38 +20,38 @@ func TestPrivateReportOpensOnlyForItsAuthor(t *testing.T) {
 		"an anonymous visitor":               nil,
 	} {
 		if CanView(r, v) {
-			t.Errorf("%s opened a private report", name)
+			t.Errorf("%s opened a private artifact", name)
 		}
 	}
 }
 
-func TestInvitedReportOpensForTheInvitedEmailsInAnyTenant(t *testing.T) {
-	r := report(VisibilityInvited, "bia@globex.dev")
+func TestInvitedArtifactOpensForTheInvitedEmailsInAnyTenant(t *testing.T) {
+	r := artifact(VisibilityInvited, "bia@globex.dev")
 	if !CanView(r, &Viewer{UserID: "user-bia", TenantID: "globex", Email: "Bia@Globex.dev"}) {
-		t.Error("an invited email (in another case) could not open the report")
+		t.Error("an invited email (in another case) could not open the artifact")
 	}
 	if CanView(r, &Viewer{UserID: "user-caio", TenantID: "acme", Email: "caio@acme.dev"}) {
-		t.Error("a teammate who was not invited opened the report")
+		t.Error("a teammate who was not invited opened the artifact")
 	}
 	if CanView(r, nil) {
-		t.Error("an anonymous visitor opened an invited report")
+		t.Error("an anonymous visitor opened an invited artifact")
 	}
-	if CanView(report(VisibilityPrivate, "bia@globex.dev"), &Viewer{UserID: "user-bia", TenantID: "globex", Email: "bia@globex.dev"}) {
-		t.Error("an invite kept granting access after the report went back to private")
-	}
-}
-
-func TestPublicReportOpensForAnyone(t *testing.T) {
-	if !CanView(report(VisibilityPublic), nil) {
-		t.Error("an anonymous visitor could not open a public report")
+	if CanView(artifact(VisibilityPrivate, "bia@globex.dev"), &Viewer{UserID: "user-bia", TenantID: "globex", Email: "bia@globex.dev"}) {
+		t.Error("an invite kept granting access after the artifact went back to private")
 	}
 }
 
-func TestReportWithoutContentOpensForNobody(t *testing.T) {
-	r := report(VisibilityPublic)
+func TestPublicArtifactOpensForAnyone(t *testing.T) {
+	if !CanView(artifact(VisibilityPublic), nil) {
+		t.Error("an anonymous visitor could not open a public artifact")
+	}
+}
+
+func TestArtifactWithoutContentOpensForNobody(t *testing.T) {
+	r := artifact(VisibilityPublic)
 	r.Version = 0
 	if CanView(r, &Viewer{UserID: "user-ana", TenantID: "acme"}) {
-		t.Error("a report with no published version was opened")
+		t.Error("an artifact with no published version was opened")
 	}
 }
 

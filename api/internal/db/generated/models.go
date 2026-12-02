@@ -420,7 +420,7 @@ type ReleaseAppAttestation struct {
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
 }
 
-type Report struct {
+type Artifact struct {
 	ID          string             `json:"id"`
 	TenantID    string             `json:"tenant_id"`
 	AuthorID    string             `json:"author_id"`
@@ -434,11 +434,11 @@ type Report struct {
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
-type ReportInvite struct {
-	ReportID  string             `json:"report_id"`
-	TenantID  string             `json:"tenant_id"`
-	Email     string             `json:"email"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+type ArtifactInvite struct {
+	ArtifactID string             `json:"artifact_id"`
+	TenantID   string             `json:"tenant_id"`
+	Email      string             `json:"email"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
 type Rollback struct {

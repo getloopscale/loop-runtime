@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 The LoopRuntime Authors
 
-package reports
+package artifacts
 
 import (
 	"strings"
@@ -13,7 +13,7 @@ var testKey = DeriveContentKey("a secret the API already holds")
 
 func TestContentTokenNamesTheVersionItWasIssuedFor(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	want := ContentRef{TenantID: "acme", ReportID: "rpt-0123456789abcdef", Version: 3}
+	want := ContentRef{TenantID: "acme", ArtifactID: "art-0123456789abcdef", Version: 3}
 
 	token := SignContentToken(testKey, want, now.Add(time.Hour))
 	got, err := VerifyContentToken(testKey, token, now)
@@ -27,7 +27,7 @@ func TestContentTokenNamesTheVersionItWasIssuedFor(t *testing.T) {
 
 func TestContentTokenExpires(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	token := SignContentToken(testKey, ContentRef{TenantID: "acme", ReportID: "rpt-0123456789abcdef", Version: 1}, now)
+	token := SignContentToken(testKey, ContentRef{TenantID: "acme", ArtifactID: "art-0123456789abcdef", Version: 1}, now)
 	if _, err := VerifyContentToken(testKey, token, now.Add(time.Second)); err == nil {
 		t.Fatal("an expired token was accepted")
 	}
@@ -35,7 +35,7 @@ func TestContentTokenExpires(t *testing.T) {
 
 func TestContentTokenRefusesAnyChange(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	token := SignContentToken(testKey, ContentRef{TenantID: "acme", ReportID: "rpt-0123456789abcdef", Version: 1}, now.Add(time.Hour))
+	token := SignContentToken(testKey, ContentRef{TenantID: "acme", ArtifactID: "art-0123456789abcdef", Version: 1}, now.Add(time.Hour))
 
 	other := DeriveContentKey("another secret")
 	if _, err := VerifyContentToken(other, token, now); err == nil {
@@ -55,7 +55,7 @@ func TestContentTokenRefusesAnyChange(t *testing.T) {
 }
 
 func TestContentTokenIsSafeInAPathSegment(t *testing.T) {
-	token := SignContentToken(testKey, ContentRef{TenantID: "acme/../x", ReportID: "rpt-0123456789abcdef", Version: 1},
+	token := SignContentToken(testKey, ContentRef{TenantID: "acme/../x", ArtifactID: "art-0123456789abcdef", Version: 1},
 		time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC))
 	if strings.ContainsAny(token, "/?#%+= ") {
 		t.Errorf("token %q has characters that change meaning in a URL path", token)
@@ -63,11 +63,11 @@ func TestContentTokenIsSafeInAPathSegment(t *testing.T) {
 }
 
 func TestObjectKeyKeepsEachVersionApart(t *testing.T) {
-	ref := ContentRef{TenantID: "acme", ReportID: "rpt-0123456789abcdef", Version: 2}
-	if got, want := ObjectKey(ref, "data/x.csv"), "reports/acme/rpt-0123456789abcdef/v2/data/x.csv"; got != want {
+	ref := ContentRef{TenantID: "acme", ArtifactID: "art-0123456789abcdef", Version: 2}
+	if got, want := ObjectKey(ref, "data/x.csv"), "artifacts/acme/art-0123456789abcdef/v2/data/x.csv"; got != want {
 		t.Errorf("ObjectKey = %q, want %q", got, want)
 	}
-	if got, want := ReportPrefix("acme", "rpt-0123456789abcdef"), "reports/acme/rpt-0123456789abcdef/"; got != want {
-		t.Errorf("ReportPrefix = %q, want %q", got, want)
+	if got, want := ArtifactPrefix("acme", "art-0123456789abcdef"), "artifacts/acme/art-0123456789abcdef/"; got != want {
+		t.Errorf("ArtifactPrefix = %q, want %q", got, want)
 	}
 }

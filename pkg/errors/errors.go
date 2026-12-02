@@ -219,12 +219,12 @@ var (
 		Message: "preview environment not found",
 	}
 
-	// ErrReportNotFound is returned when a shared report does not exist or the
+	// ErrArtifactNotFound is returned when a shared artifact does not exist or the
 	// caller may not open it. The two answers are the same so a link does not
-	// tell a stranger that a private report exists.
-	ErrReportNotFound = &LoopRuntimeError{
-		Code:    "REPORT_NOT_FOUND",
-		Message: "report not found",
+	// tell a stranger that a private artifact exists.
+	ErrArtifactNotFound = &LoopRuntimeError{
+		Code:    "ARTIFACT_NOT_FOUND",
+		Message: "artifact not found",
 	}
 
 	// ErrNoActiveRelease is returned when rollback or promote is attempted but

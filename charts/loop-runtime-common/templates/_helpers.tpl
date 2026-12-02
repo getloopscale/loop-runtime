@@ -525,7 +525,7 @@ Usage (templates/ingressroute.yaml):
 {{- end }}
 {{- $name := include "loop-runtime-common.fullname" . }}
 {{- $cfManaged := eq ($ir.certIssuer | default "CFManaged") "CFManaged" }}
-{{- /* ingressRoute.extraHosts: more hostnames the same routes answer, such as the host shared reports are served from. */ -}}
+{{- /* ingressRoute.extraHosts: more hostnames the same routes answer, such as the host shared artifacts are served from. */ -}}
 {{- $hosts := prepend ($ir.extraHosts | default list) $ir.host }}
 {{- $matches := list }}
 {{- range $hosts }}{{ $matches = append $matches (printf "Host(`%s`)" .) }}{{ end }}

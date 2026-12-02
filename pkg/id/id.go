@@ -61,9 +61,9 @@ func GenerateRollbackID() string {
 	return "rb-" + randomHex(8)
 }
 
-// GenerateReportID creates a new shared report ID with the format rpt-<16 hex chars>.
-func GenerateReportID() string {
-	return "rpt-" + randomHex(8)
+// GenerateArtifactID creates a new shared artifact ID with the format art-<16 hex chars>.
+func GenerateArtifactID() string {
+	return "art-" + randomHex(8)
 }
 
 // IsValidBuildID reports whether s matches the canonical build ID format

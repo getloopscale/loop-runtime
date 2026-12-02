@@ -57,10 +57,10 @@ var idempotencyKeyNotRequired = map[string]string{
 	"POST /api/v1/integrations/github/installations/claim": "the GitHub code is single use: GitHub refuses a repeat, which binds nothing",
 	"DELETE /api/v1/projects/{project}/previews/{id}":      "deleting what is already gone leaves the same state",
 	"POST /api/v1/auth/team/switch":                        "writes the active team absolutely",
-	"POST /api/v1/reports":                                 "a 16 MiB multipart body is not hashed for replay; a retry publishes a second report the author can delete",
-	"PATCH /api/v1/reports/{id}":                           "writes an absolute title, visibility and invite list",
-	"POST /api/v1/reports/{id}/versions":                   "a retry publishes the same files as the next version",
-	"DELETE /api/v1/reports/{id}":                          "deleting what is already gone leaves the same state",
+	"POST /api/v1/artifacts":                               "a 16 MiB multipart body is not hashed for replay; a retry publishes a second artifact the author can delete",
+	"PATCH /api/v1/artifacts/{id}":                         "writes an absolute title, visibility and invite list",
+	"POST /api/v1/artifacts/{id}/versions":                 "a retry publishes the same files as the next version",
+	"DELETE /api/v1/artifacts/{id}":                        "deleting what is already gone leaves the same state",
 }
 
 type memoryIdempotencyStore struct{}

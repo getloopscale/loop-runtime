@@ -86,9 +86,9 @@ export LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$STATE_DIR/validate/session"
 #     secret, reads it inside a sandbox created with its name, replaces the value and
 #     reads the new one on the next command, sees commands refused once the secret is
 #     deleted, and pauses and resumes a sandbox that keeps its files.
-#   reports: publishes an HTML page and its data file as a shared report, opens it from
-#     the reports host with a signed content URL served under a sandboxing CSP, sees a
-#     changed token and an anonymous viewer of a private report refused, makes it
+#   artifacts: publishes an HTML page and its data file as a shared artifact, opens it from
+#     the artifacts host with a signed content URL served under a sandboxing CSP, sees a
+#     changed token and an anonymous viewer of a private artifact refused, makes it
 #     public and opens it anonymously, replaces its files with a second version whose
 #     publish retires the first, and deletes it.
 # Left out, because staging does not run what they need:
@@ -99,7 +99,7 @@ export LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$STATE_DIR/validate/session"
 #   j26 storage: loop-console runs with storage disabled (no /v1/storage)
 #   dp-memory dp-rag dp-lens: the data-plane products are not deployed on staging
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || reports}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts}"
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. Two records of that zone are fixed and were created by hand:
 #   <domain>                    CNAME  the edge (cname.staging.getloopscale.com)

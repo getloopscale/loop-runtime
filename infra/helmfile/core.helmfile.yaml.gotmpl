@@ -189,7 +189,7 @@ releases:
   # B45 (CHG-2026-04-28-LAYERED-BOOTSTRAP) — LoopRuntime CRDs (10 kinds:
   # Tenant/Environment/LoopRuntimeApplication/ExposedRoute/PlatformBootstrap/
   # GitRepositoryBinding/ClusterCredential/PreviewEnvironment/AppSecret/
-  # ReconciliationReport). Without this release, the 4 split operator
+  # ReconciliationArtifact). Without this release, the 4 split operator
   # binaries (loop-runtime-{tenant,app,preview,platform}-operator) crash at
   # startup with `no matches for kind ... in version runtime.getloopscale.com/v1`.
   # Detected on standalone bootstrap 2026-04-28.
@@ -815,9 +815,9 @@ releases:
 {{- with .Values | get "publicAuthUrl" "" }}
             - {{ . | trimSuffix "/" | quote }}
 {{- end }}
-          # The shared reports host, which the report page frames.
+          # The shared artifacts host, which the artifact page frames.
           cspFrameOrigins:
-{{- with .Values | get "reportsOrigin" "" }}
+{{- with .Values | get "artifactsOrigin" "" }}
             - {{ . | trimSuffix "/" | quote }}
 {{- end }}
 {{- end }}

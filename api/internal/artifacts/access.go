@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025-2026 The LoopRuntime Authors
 
-package reports
+package artifacts
 
 import (
 	"fmt"
@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Visibility is who may open a report besides its author.
+// Visibility is who may open an artifact besides its author.
 type Visibility string
 
 const (
@@ -24,7 +24,7 @@ const (
 	VisibilityPublic Visibility = "public"
 )
 
-// MaxInvites bounds the emails invited to one report.
+// MaxInvites bounds the emails invited to one artifact.
 const MaxInvites = 50
 
 // ParseVisibility accepts the three modes, spelled exactly.
@@ -36,9 +36,9 @@ func ParseVisibility(s string) (Visibility, error) {
 	return "", fmt.Errorf("visibility must be private, invited or public, got %q", s)
 }
 
-// Report is one shared report. Version is the published version the link
+// Artifact is one shared artifact. Version is the published version the link
 // opens; 0 means no version was published yet.
-type Report struct {
+type Artifact struct {
 	ID          string
 	TenantID    string
 	AuthorID    string
@@ -48,7 +48,7 @@ type Report struct {
 	Version     int
 	SizeBytes   int64
 	FileCount   int
-	// Invites are the emails a report in VisibilityInvited opens for,
+	// Invites are the emails an artifact in VisibilityInvited opens for,
 	// lowercased. They are kept when the visibility changes, and grant
 	// nothing outside VisibilityInvited.
 	Invites   []string
@@ -56,7 +56,7 @@ type Report struct {
 	UpdatedAt time.Time
 }
 
-// Viewer is who asks to open a report. A nil Viewer is an anonymous visitor.
+// Viewer is who asks to open an artifact. A nil Viewer is an anonymous visitor.
 type Viewer struct {
 	UserID   string
 	TenantID string
@@ -64,12 +64,12 @@ type Viewer struct {
 }
 
 // IsAuthor reports whether v wrote r.
-func (r Report) IsAuthor(v *Viewer) bool {
+func (r Artifact) IsAuthor(v *Viewer) bool {
 	return v != nil && v.UserID != "" && v.UserID == r.AuthorID && v.TenantID == r.TenantID
 }
 
 // CanView reports whether v may open the published version of r.
-func CanView(r Report, v *Viewer) bool {
+func CanView(r Artifact, v *Viewer) bool {
 	if r.Version < 1 {
 		return false
 	}
@@ -114,7 +114,7 @@ func NormaliseInvites(emails []string) ([]string, error) {
 		}
 	}
 	if len(out) > MaxInvites {
-		return nil, fmt.Errorf("a report can be shared with at most %d emails", MaxInvites)
+		return nil, fmt.Errorf("an artifact can be shared with at most %d emails", MaxInvites)
 	}
 	sort.Strings(out)
 	return out, nil

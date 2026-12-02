@@ -147,7 +147,7 @@ func TestValidator_BlockedSuffixes(t *testing.T) {
 	}
 }
 
-// Tenant apps and shared reports are served from a zone of their own (getloopscale.app),
+// Tenant apps and shared artifacts are served from a zone of their own (getloopscale.app),
 // apart from the console's. No tenant may claim a name there as its custom domain.
 func TestValidator_RefusesTheZoneTenantContentIsServedFrom(t *testing.T) {
 	v := NewValidator("staging.getloopscale.com", PlatformZones("apps.staging.getloopscale.app", ""))
@@ -155,7 +155,7 @@ func TestValidator_RefusesTheZoneTenantContentIsServedFrom(t *testing.T) {
 	for _, domain := range []string{
 		"apps.staging.getloopscale.app",
 		"web-acme-production.apps.staging.getloopscale.app",
-		"reports.staging.getloopscale.app",
+		"artifacts.staging.getloopscale.app",
 		"staging.getloopscale.app",
 	} {
 		if err := v.Validate(domain); err == nil {
