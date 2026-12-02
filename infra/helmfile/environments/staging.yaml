@@ -122,7 +122,7 @@ platformImages:
     # The data-plane services, each published by its own repository: loop-trace and
     # loop-mem public on GHCR, loop-rag private (pulled with aws.imagePullSecret).
     looptrace: "develop-d2fcdf8"
-    loopmem: "develop-4ae5cba"
+    loopmem: "develop-5a7bd5c"
     looprag: "develop-1d1fe93"
     # getloopscale/loop-guardrails and loop-prompt publish these two to the forge only;
     # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
