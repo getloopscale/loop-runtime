@@ -52,6 +52,7 @@ to [Semantic Versioning](https://semver.org/).
 - The delete guard (`loop-runtime-protect-platform-deletes`) now covers the CloudNativePG resources that hold data (`clusters`, `databases`, `poolers`, `backups`, `scheduledbackups`, `objectstores`) and the CRDs that define them. The operator and its backup plugin stay free to delete objects of their own API groups. The binding still only warns (#274).
 
 ### Fixed
+- Staging runs loop-console `develop-59c821f`: Memory > Exports keeps its list across a reload, Ask and Experiments say when the model provider is not configured instead of showing a 502, and Ask can request the answer check (getloopscale/loop-console#734, #736, #738).
 - Staging pins loopskills to `develop-c9902af`, whose routes and job worker set the workspace that row-level security checks; under the build it replaces, the console could neither create a skill or a bundle (502) nor list any (getloopscale/loop-skills#168). It also carries migration 0017 (getloopscale/loop-skills#170).
 - Workspace uploads and downloads from the staging console reach the bucket: the S3 edge drops the `Origin`, `Referer` and `Sec-Fetch-*` headers before the emulator, which refused every cross-site browser request with 403 AccessDenied. The upload journey of the deploy gate now sends those headers, as a browser does. (#314)
 - The staging bundle page reads its adoption instead of showing a 502, and bundle tokens have a distribution route to use: loopskills now runs with a distribution quota, without which it mounts neither route. (#315)
