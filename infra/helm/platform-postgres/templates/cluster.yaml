@@ -260,6 +260,12 @@ spec:
   instances: {{ .Values.pooler.instances }}
   pgbouncer:
     poolMode: {{ .Values.pooler.poolMode }}
+    {{- with .Values.pooler.clientTLSSecret }}
+    # The certificate PgBouncer presents to its clients, instead of the cluster's own: a
+    # publicly trusted one for the name customers connect to (pooler.publicEntry).
+    clientTLSSecret:
+      name: {{ . }}
+    {{- end }}
     # PgBouncer's own default accepts a plaintext client. The cluster refuses one in
     # pg_hba, and its pooler has to refuse it too: it is where the password travels.
     parameters:
@@ -294,6 +300,32 @@ spec:
               kubernetes.io/metadata.name: {{ .Values.network.metricsNamespace }}
       ports:
         - { protocol: TCP, port: 9127 }
+{{- with .Values.pooler.publicEntry.host }}
+---
+# The pooler on the public internet, at pooler.publicEntry.host. Traefik answers the
+# Postgres STARTTLS request, routes on the SNI of the ClientHello and passes the TLS
+# session through to PgBouncer, which presents pooler.clientTLSSecret. A client without
+# TLS sends no SNI and matches nothing. Terminated at Traefik, the session would reach
+# PgBouncer in plaintext, and PgBouncer refuses a plaintext client.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata:
+  name: {{ $.Release.Name }}-pooler-public
+  labels:
+    app.kubernetes.io/name: {{ $.Release.Name }}
+    app.kubernetes.io/part-of: loop-runtime-data-plane
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+spec:
+  entryPoints:
+    - {{ $.Values.pooler.publicEntry.entryPoint }}
+  routes:
+    - match: HostSNI(`{{ . }}`)
+      services:
+        - name: {{ $.Release.Name }}-pooler
+          port: 5432
+  tls:
+    passthrough: true
+{{- end }}
 {{- end }}
 {{- if .Values.backup.bucket }}
 ---

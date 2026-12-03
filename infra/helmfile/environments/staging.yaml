@@ -217,6 +217,8 @@ platformPostgres:
 # cluster (infra/helmfile/core.helmfile.yaml.gotmpl). No backup yet: the bucket role
 # trusts one service account per cluster and infra-live does not declare this one.
 tenantPostgres:
+  # Traefik opens its `postgres` entry point (infra/helm/traefik/values-postgres-entry.yaml).
+  publicEntry: true
   clusters:
     - name: tenant-postgres-1
       instances: 1
@@ -233,8 +235,16 @@ tenantPostgres:
           max_client_conn: "1000"
           max_db_connections: "10"
           server_idle_timeout: "60"
-        # No client yet: the entry customers connect through is not built.
-        clients: []
+        # Customers reach the pooler from outside through Traefik, which passes their TLS
+        # session through to PgBouncer (traefik's `postgres` entry point).
+        clients:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: traefik
+        # The name customers connect to, and its Let's Encrypt certificate, which
+        # infra/staging/edge/db-certificate.sh issues on the host and writes here.
+        publicHost: db.staging.getloopscale.app
+        clientTLSSecret: tenant-postgres-public-tls
       # loopdatabases creates each customer's role and database here, as a provisioner
       # that is not a superuser, from a template that carries the extensions customers may
       # use. Nobody else connects to the maintenance databases: a customer's role reaches its

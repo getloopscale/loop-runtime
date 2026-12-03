@@ -223,6 +223,8 @@ tasks:
       - ufw allow 22/tcp >/dev/null
       - ufw allow 80/tcp >/dev/null
       - ufw allow 443/tcp >/dev/null
+      # Customer databases, TLS only (infra/staging/edge/db-entry.sh).
+      - ufw allow 5432/tcp >/dev/null
       - ufw allow in from {{.EMULATOR_SUBNET}} comment 'containers to the emulator on the host' >/dev/null
       # The VPCs' networks: nodes reach the emulator, and API servers the token webhook.
       - ufw allow in from {{.VPC_SUPERNET}} comment 'VPC networks to the emulator and its EKS provisioner' >/dev/null
@@ -719,6 +721,17 @@ tasks:
         systemctl enable --now loop-runtime-edge-certificate.timer >/dev/null
         systemctl restart loop-runtime-edge.service
         echo "edge: {{.EDGE_HOSTS}} on $public -> $alb_dns"
+        # Customer databases: the certificate PgBouncer presents, written as its Secret on
+        # every run (a rebuild recreates the namespace), and the public 5432 forwarded to
+        # Traefik's postgres entry point (infra/helm/traefik/values-postgres-entry.yaml).
+        install -m 0755 infra/staging/edge/db-certificate.sh infra/staging/edge/db-entry.sh /usr/local/lib/loop-runtime-staging/
+        install -m 0644 infra/staging/systemd/loop-runtime-db-entry.socket infra/staging/systemd/loop-runtime-db-entry.service \
+          infra/staging/systemd/loop-runtime-db-certificate.service infra/staging/systemd/loop-runtime-db-certificate.timer /etc/systemd/system/
+        systemctl daemon-reload
+        systemctl start loop-runtime-db-certificate.service
+        systemctl enable --now loop-runtime-db-certificate.timer >/dev/null
+        DB_ENTRY_ADDRESS="$public" DB_ENTRY_CONTEXT=core DB_ENTRY_NODE_PORT=30543 \
+          /usr/local/lib/loop-runtime-staging/db-entry.sh
       - task: edge:verify
 
   edge:verify:

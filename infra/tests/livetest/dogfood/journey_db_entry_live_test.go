@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025-2026 The LoopRuntime Authors
+
+//go:build live
+
+// Database entry: a customer's PostgreSQL database reached from outside the platform
+// (getloopscale/loop-runtime#271). The journey takes the workspace's database from the
+// console, connects to the host the console hands out with sslmode=verify-full, as a
+// customer's application would, and checks what the entry must refuse: a client without
+// TLS, the template every customer database is copied from, and a password that was
+// rotated away.
+// Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=db-entry
+// LIVE pre-conditions: loopdatabases runs, and `task staging:edge` forwards the host's 5432
+// to Traefik's postgres entry point (infra/staging/edge/db-entry.sh).
+
+package dogfood
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("Database entry", Label("live", "dogfood", "db-entry"), Ordered, func() {
+	var (
+		ctx      context.Context
+		cancel   context.CancelFunc
+		env      Env
+		browser  *Browser
+		id       string
+		host     string
+		port     int
+		database string
+		user     string
+		password string
+		created  bool
+		// databases is the console's route to loopdatabases.
+		databases string
+	)
+
+	// connect opens a session as a customer's application would. The password goes in the
+	// config, never in the connection string, so no error message can carry it.
+	connect := func(db, pw, sslmode string) (*pgx.Conn, error) {
+		cfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://%s@%s/%s?sslmode=%s&connect_timeout=10",
+			user, net.JoinHostPort(host, strconv.Itoa(port)), db, sslmode))
+		if err != nil {
+			return nil, err
+		}
+		cfg.Password = pw
+		return pgx.ConnectConfig(ctx, cfg)
+	}
+
+	// credentials reads the connection fields of a create or rotate answer.
+	credentials := func(body map[string]any) {
+		db, _ := body["database"].(map[string]any)
+		Expect(db).ToNot(BeNil(), "the answer carries no database: %v", body)
+		id, _ = db["id"].(string)
+		host, _ = db["host"].(string)
+		p, _ := db["port"].(float64)
+		port = int(p)
+		database, _ = db["database"].(string)
+		user, _ = db["user"].(string)
+		password, _ = body["password"].(string)
+		Expect(password).ToNot(BeEmpty(), "the answer carries no password")
+	}
+
+	BeforeAll(func() {
+		ctx, cancel = context.WithTimeout(context.Background(), 3*time.Minute)
+		env = DefaultEnv()
+		databases = env.AppBaseURL + "/v1/dashboard/databases"
+		session, err := LoadSession()
+		Expect(err).ToNot(HaveOccurred())
+		browser, err = NewBrowser(env, session)
+		Expect(err).ToNot(HaveOccurred())
+
+		// A workspace holds one database. When the team already has one, the journey
+		// takes it over with a new password and leaves it in place.
+		res, err := browser.Do(ctx, "GET", databases, "application/json", nil, false)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(res.Status).To(Equal(200), "listing the databases: %s", string(res.Body))
+		existing, _ := res.JSON()["databases"].([]any)
+		if len(existing) > 0 {
+			first, _ := existing[0].(map[string]any)
+			existingID, _ := first["id"].(string)
+			res, err = browser.Do(ctx, "POST", databases+"/"+existingID+"/password", "application/json", map[string]any{}, false)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(res.Status).To(Equal(200), "rotating the existing database's password: %s", string(res.Body))
+		} else {
+			res, err = browser.Do(ctx, "POST", databases, "application/json", map[string]any{}, false)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(res.Status).To(Equal(201), "creating the journey's database: %s", string(res.Body))
+			created = true
+		}
+		credentials(res.JSON())
+	})
+
+	AfterAll(func() {
+		defer cancel()
+		if created && id != "" {
+			res, err := browser.Do(ctx, "DELETE", databases+"/"+id, "application/json", nil, false)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(res.Status).To(Equal(204), "deleting the journey's database: %s", string(res.Body))
+		}
+	})
+
+	It("hands out a public host, not a name inside the cluster", func() {
+		Expect(host).ToNot(HaveSuffix(".svc.cluster.local"))
+		addrs, err := net.DefaultResolver.LookupHost(ctx, host)
+		Expect(err).ToNot(HaveOccurred(), "%s does not resolve", host)
+		Expect(addrs).ToNot(BeEmpty())
+	})
+
+	It("connects with sslmode=verify-full and the session is encrypted", func() {
+		conn, err := connect(database, password, "verify-full")
+		Expect(err).ToNot(HaveOccurred(), "connecting to %s as %s", host, user)
+		defer conn.Close(ctx)
+		// The client's leg: the connection pgx holds is a TLS one, checked against the name.
+		_, encrypted := conn.PgConn().Conn().(*tls.Conn)
+		Expect(encrypted).To(BeTrue(), "the client's connection to %s is not TLS", host)
+		// PgBouncer's leg to PostgreSQL, as the server reports it.
+		var current string
+		var ssl bool
+		Expect(conn.QueryRow(ctx,
+			"SELECT current_database(), (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid())",
+		).Scan(&current, &ssl)).To(Succeed())
+		Expect(current).To(Equal(database))
+		Expect(ssl).To(BeTrue(), "PgBouncer reached PostgreSQL without TLS")
+	})
+
+	It("refuses a client without TLS", func() {
+		conn, err := connect(database, password, "disable")
+		if conn != nil {
+			_ = conn.Close(ctx)
+		}
+		Expect(err).To(HaveOccurred(), "a plaintext connection to %s was accepted", host)
+	})
+
+	It("refuses the customer's role on the template database", func() {
+		conn, err := connect("tenant_template", password, "verify-full")
+		if conn != nil {
+			_ = conn.Close(ctx)
+		}
+		Expect(err).To(HaveOccurred(), "the customer's role connected to tenant_template")
+	})
+
+	It("refuses the old password after a rotation and accepts the new one", func() {
+		old := password
+		res, err := browser.Do(ctx, "POST", databases+"/"+id+"/password", "application/json", map[string]any{}, false)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(res.Status).To(Equal(200), "rotating the password: %s", string(res.Body))
+		credentials(res.JSON())
+		Expect(password).ToNot(Equal(old))
+
+		conn, err := connect(database, old, "verify-full")
+		if conn != nil {
+			_ = conn.Close(ctx)
+		}
+		Expect(err).To(HaveOccurred(), "the rotated-away password still connects")
+
+		conn, err = connect(database, password, "verify-full")
+		Expect(err).ToNot(HaveOccurred(), "the new password does not connect")
+		_ = conn.Close(ctx)
+	})
+})
