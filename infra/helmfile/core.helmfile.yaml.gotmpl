@@ -988,6 +988,13 @@ releases:
     chart: ../helm/platform-postgres
     needs:
       - cnpg-system/cloudnative-pg
+      {{- if and ($tenantCluster | get "roleSecrets" list) $.Values.profile.awsSecretsManager }}
+      # The provisioner's role Secret is an ExternalSecret: the CRDs and the store first.
+      - external-secrets/aws-secrets-manager
+      {{- else if ($tenantCluster | get "caReader" false) }}
+      # The CA reader is a ClusterSecretStore: its CRD first.
+      - external-secrets/external-secrets
+      {{- end }}
     values:
       - image: {{ $.Values | get "platformPostgres.image" "" | quote }}
         instances: {{ $tenantCluster | get "instances" 1 }}
@@ -1006,6 +1013,19 @@ releases:
         network:
           clientPodLabels:
             app.kubernetes.io/part-of: null
+          # The provisioner (loopdatabases) runs DDL on the primary, past the pooler.
+          directClients: {{ $tenantCluster | get "directClients" list | toJson }}
+        # The template customer databases are created from, owned by the provisioner.
+        databases: {{ $tenantCluster | get "databases" list | toJson }}
+        postInitSQL: {{ $tenantCluster | get "postInitSQL" list | toJson }}
+        caReader:
+          enabled: {{ $tenantCluster | get "caReader" false }}
+        {{- if $.Values.profile.awsSecretsManager }}
+        roleSecrets:
+          store: aws-secrets-manager
+          remoteKey: {{ required "aws.platformSecret is not set" $.Values.aws.platformSecret | quote }}
+          entries: {{ $tenantCluster | get "roleSecrets" list | toJson }}
+        {{- end }}
         pooler:
           enabled: true
           instances: {{ $tenantCluster | get "pooler.instances" 1 }}
@@ -1022,7 +1042,7 @@ releases:
   # repositories publish them with: staging runs them on platform-postgres, with their
   # Secrets written by External Secrets. `loopguardrails`, `loopprompt`, `loopstore` and
   # `loopskills` run there the same way.
-{{- $onPlatformPostgres := list "looptrace" "loopmem" "looprag" "loopguardrails" "loopprompt" "loopstore" "loopskills" }}
+{{- $onPlatformPostgres := list "looptrace" "loopmem" "looprag" "loopguardrails" "loopprompt" "loopstore" "loopskills" "loopdatabases" }}
 {{- range $svc := concat (list "loop-runtime-memory" "loop-runtime-rag" "loop-runtime-lens") $onPlatformPostgres }}
   - name: {{ $svc }}
     namespace: loop-runtime-data-plane

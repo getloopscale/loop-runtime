@@ -47,6 +47,10 @@ network:
   # which is what a cluster reached only through its pooler sets.
   clientPodLabels:
     app.kubernetes.io/part-of: loop-runtime-data-plane
+  # Pods of another namespace admitted to the cluster's 5432 directly, each as
+  # {namespace, podLabels}. For a tenant cluster this is the provisioner, which runs DDL that
+  # a transaction pooler cannot carry (CREATE DATABASE, DROP DATABASE ... WITH (FORCE)).
+  directClients: []
 
 # PgBouncer in front of the primary, run by the operator (a Pooler named <release>-pooler,
 # reached at the Service of that name on 5432). Clients authenticate to it with their
@@ -96,7 +100,28 @@ recovery:
 # ship them, and the owner could not create one that is not trusted. `roles` are further
 # login roles of the service, each with a passwordSecret of its own. They get no privilege
 # here: the service's migrations grant what each may do.
+# `isTemplate: true` makes the database a template others are created from. `ownerCreatedb`
+# and `ownerCreaterole` give the owner those attributes and nothing more: the provisioner of a
+# tenant cluster, which creates each customer's role and database, is never a superuser.
 databases: []
+
+# SQL run once, as the superuser, when the cluster is created from nothing (not on recovery).
+postInitSQL: []
+
+# On, a service in another namespace can copy this cluster's CA certificate, and nothing
+# else, through the ClusterSecretStore <release>-ca-reader (templates/ca-reader.yaml). The
+# operator keeps the CA's private key in the same Secret, so the Secret is never copied whole.
+caReader:
+  enabled: false
+
+# Role Secrets this release writes itself, from the platform secret through External
+# Secrets: one basic-auth Secret per entry {secret, user, property}. A tenant cluster lives
+# in a namespace of its own, where no data-plane release writes Secrets.
+roleSecrets:
+  store: ""
+  remoteKey: ""
+  refreshInterval: 1h
+  entries: []
 #  - name: looptrace
 #    owner: looptrace
 #    passwordSecret: looptrace-postgres-role

@@ -15,6 +15,9 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if .Values.postgres.external.caSecret }}
 - { name: postgres-ca, mountPath: /etc/postgres-ca, readOnly: true }
 {{- end }}
+{{- range .Values.postgres.extraCAs }}
+- { name: {{ required "postgres.extraCAs[].name is required" .name }}, mountPath: {{ required "postgres.extraCAs[].mountPath is required" .mountPath }}, readOnly: true }
+{{- end }}
 {{- end }}
 
 {{/* The env var holding a postgres.roles entry's password: themory_app -> THEMORY_APP_PASSWORD. */}}

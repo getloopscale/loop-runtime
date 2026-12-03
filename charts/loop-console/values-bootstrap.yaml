@@ -92,6 +92,13 @@ secrets:
         which is after this release is installed, with the static key loopskills runs with.
         Absent, loop-console has neither SKILLS_BASE_URL nor SKILLS_PLATFORM_ADMIN_KEY and its
         skills screens stay off.
+    - name: loopdatabases-platform-admin
+      optional: true
+      reason: >-
+        Written by `loop-runtime-ops seed data-plane-admin-keys` once loopdatabases is running,
+        which is after this release is installed, with the static key loopdatabases runs with.
+        Absent, loop-console has neither DATABASES_BASE_URL nor DATABASES_PLATFORM_ADMIN_KEY and
+        its Databases page says the capability is not enabled.
   keyRefs:
     - name: DATABASE_URL
       secretName: loop-runtime-db-credentials

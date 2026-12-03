@@ -124,3 +124,33 @@ func TestDataPlaneAdminKeysVerifyPassesForLoopskillsAfterRun(t *testing.T) {
 		t.Fatalf("Verdict = %s (%s), want PASS", got.Verdict, got.Reason)
 	}
 }
+
+// loopdatabases runs the way loopskills does: a static LOOPDATABASES_PLATFORM_ADMIN_KEY, which
+// loop-console presents to POST /v1/platform/keys. Without its Secret the console's Databases
+// route stays unmounted and the page says the capability is not enabled.
+func TestDataPlaneAdminKeysGivesLoopdatabasesTheKeyItRunsWith(t *testing.T) {
+	d, c := configuredKeyDeps(t,
+		readyDeployment(dataPlaneNamespace, "loopdatabases"),
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: dataPlaneNamespace, Name: "loopdatabases"},
+			Data:       map[string][]byte{"platform-admin-key": []byte("databases-configured")},
+		},
+		skillsServiceSecret("skills-configured"))
+
+	got := NewDataPlaneAdminKeysSeed().Run(d)
+
+	if got.Verdict != PASS {
+		t.Fatalf("Verdict = %s (%s), want PASS", got.Verdict, got.Reason)
+	}
+	var s corev1.Secret
+	if err := c.Get(context.Background(), fakeKey("loop-runtime-system", "loopdatabases-platform-admin"), &s); err != nil {
+		t.Fatalf("no loopdatabases-platform-admin Secret for loop-console: %v", err)
+	}
+	if k := string(s.Data["DATABASES_PLATFORM_ADMIN_KEY"]); k != "databases-configured" {
+		t.Errorf("DATABASES_PLATFORM_ADMIN_KEY = %q, want the value loopdatabases runs with", k)
+	}
+	want := "http://loopdatabases.loop-runtime-data-plane.svc.cluster.local:8080"
+	if u := string(s.Data["DATABASES_BASE_URL"]); u != want {
+		t.Errorf("DATABASES_BASE_URL = %q, want %q", u, want)
+	}
+}

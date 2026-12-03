@@ -127,11 +127,13 @@ platformImages:
     # getloopscale/loop-guardrails and loop-prompt publish these two to the forge only;
     # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
     loopguardrails: "develop-fa0150a"
-    loopprompt: "develop-68d75d2"
+    loopprompt: "develop-a1134c1"
     # getloopscale/loop-store, also published to the forge only.
     loopstore: "develop-bad0eb1"
     # getloopscale/loop-skills, also published to the forge.
     loopskills: "develop-f8821da"
+    # getloopscale/loop-databases, also published to the forge.
+    loopdatabases: "develop-a1798f3"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -204,6 +206,11 @@ platformPostgres:
       owner: loopskills
       passwordSecret: loopskills-postgres-role
       extensions: [vector]
+    # loopdatabases keeps the directory of which workspace owns which customer database,
+    # with row level security forced on the owner.
+    - name: loopdatabases
+      owner: loopdatabases
+      passwordSecret: loopdatabases-postgres-role
 
 # PostgreSQL for the databases customers create for their own applications, one per
 # account: clusters apart from platformPostgres, on the same image. Each entry is one
@@ -228,6 +235,37 @@ tenantPostgres:
           server_idle_timeout: "60"
         # No client yet: the entry customers connect through is not built.
         clients: []
+      # loopdatabases creates each customer's role and database here, as a provisioner
+      # that is not a superuser, from a template that carries the extensions customers may
+      # use. Nobody else connects to the maintenance databases: a customer's role reaches its
+      # own database only. postInitSQL runs before the operator creates its managed roles, so
+      # it creates the provisioner bare to grant it CONNECT; the operator then adopts the role
+      # and sets its login, attributes and password. The pooler's auth user gets CONNECT on
+      # postgres from the operator itself, which grants it by name when it sets the user up.
+      databases:
+        - name: tenant_template
+          owner: loopdatabases_provisioner
+          passwordSecret: loopdatabases-provisioner-role
+          ownerCreatedb: true
+          ownerCreaterole: true
+          isTemplate: true
+          extensions: [vector]
+      postInitSQL:
+        - CREATE ROLE loopdatabases_provisioner NOLOGIN
+        - GRANT CONNECT ON DATABASE postgres TO loopdatabases_provisioner
+        - REVOKE CONNECT ON DATABASE postgres FROM PUBLIC
+        - REVOKE CONNECT ON DATABASE template1 FROM PUBLIC
+      roleSecrets:
+        - secret: loopdatabases-provisioner-role
+          user: loopdatabases_provisioner
+          property: loopdatabases-provisioner-password
+      directClients:
+        - namespace: loop-runtime-data-plane
+          podLabels:
+            app.kubernetes.io/name: loopdatabases
+      # loopdatabases checks this cluster's certificate; it copies the CA's ca.crt, and only
+      # that, through the store this turns on.
+      caReader: true
 
 # The data-plane services staging runs, each on its database of platformPostgres above.
 dataPlane:
@@ -239,6 +277,7 @@ dataPlane:
     - loopprompt
     - loopstore
     - loopskills
+    - loopdatabases
 
 registries:
   docrPrefix: "ghcr.io/getloopscale/"

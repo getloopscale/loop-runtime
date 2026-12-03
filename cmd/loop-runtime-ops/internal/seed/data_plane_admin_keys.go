@@ -133,6 +133,12 @@ var dataPlaneAdminKeys = []dataPlaneAdminKey{
 		secretName: "loopskills-platform-admin", envKey: "SKILLS_PLATFORM_ADMIN_KEY",
 		baseURLEnv: "SKILLS_BASE_URL", configuredKeyField: "platform-admin-key",
 	},
+	// loopdatabases (getloopscale/loop-runtime#271) takes its platform credential the same way.
+	{ // #nosec G101 -- Secret resource and key NAMES, not credential values
+		service: "loopdatabases", port: 8080,
+		secretName: "loopdatabases-platform-admin", envKey: "DATABASES_PLATFORM_ADMIN_KEY",
+		baseURLEnv: "DATABASES_BASE_URL", configuredKeyField: "platform-admin-key",
+	},
 	// The same three services as the loop-runtime-* entries above, deployed under their own
 	// names on platformPostgres (staging). The mint contracts are the ones those images serve:
 	// loop-mem develop-60eb243, loop-rag develop-4ba5355, loop-trace develop-10d37b3.
