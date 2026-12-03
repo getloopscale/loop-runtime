@@ -102,7 +102,7 @@ func TestCreateRefusesADomainThePlanDoesNotInclude(t *testing.T) {
 	if answer.UpgradeURL != "/billing" {
 		t.Fatalf("want upgrade_url /billing, got %q", answer.UpgradeURL)
 	}
-	for _, part := range []string{"Starter", "0 custom domains per environment", "production", "Upgrade your plan"} {
+	for _, part := range []string{"Hobby", "0 custom domains per environment", "production", "Upgrade your plan"} {
 		if !strings.Contains(answer.Message, part) {
 			t.Fatalf("the message %q does not say %q", answer.Message, part)
 		}

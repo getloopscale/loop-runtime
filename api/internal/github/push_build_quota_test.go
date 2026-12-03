@@ -89,7 +89,7 @@ func pushUnderQuota(t *testing.T, quota BuildQuota) (*WebhookBuildRequest, []Com
 // Seen on staging: with the tenant at its plan's builds_per_month, the deploy
 // route answered 402 and a push to the connected repository built anyway.
 func TestHandlePush_OverTheBuildLimitBuildsNothingAndSaysSoOnTheCommit(t *testing.T) {
-	const refusal = "Plan limit reached: Starter allows 50 builds per month (current: 50). Upgrade your plan to continue."
+	const refusal = "Plan limit reached: Hobby allows 50 builds per month (current: 50). Upgrade your plan to continue."
 	quota := &fixedBuildQuota{result: BuildQuotaResult{Message: refusal, UpgradeURL: "https://app.example.test/billing"}}
 
 	submitted, statuses, downloaded, err := pushUnderQuota(t, quota)
