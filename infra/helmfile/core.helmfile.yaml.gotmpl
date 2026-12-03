@@ -224,6 +224,10 @@ releases:
 {{- if .Values.profile.awsLoadBalancerController }}
       - ../helm/traefik/values-alb.yaml.gotmpl
 {{- end }}
+{{- if .Values | get "tenantPostgres.publicEntry" false }}
+      # The entry point customers reach their databases on (tenantPostgres.clusters[].pooler.publicHost).
+      - ../helm/traefik/values-postgres-entry.yaml
+{{- end }}
 
   - name: nfs-server-provisioner
     namespace: nfs-system
@@ -1032,6 +1036,9 @@ releases:
           poolMode: {{ $tenantCluster | get "pooler.poolMode" "transaction" }}
           parameters: {{ $tenantCluster | get "pooler.parameters" dict | toJson }}
           clients: {{ $tenantCluster | get "pooler.clients" list | toJson }}
+          clientTLSSecret: {{ $tenantCluster | get "pooler.clientTLSSecret" "" | quote }}
+          publicEntry:
+            host: {{ $tenantCluster | get "pooler.publicHost" "" | quote }}
   {{- end }}
 
   # The data plane (#446): memory, RAG and lens, one release each of one chart, every

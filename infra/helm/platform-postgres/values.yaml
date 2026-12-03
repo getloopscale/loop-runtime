@@ -69,6 +69,15 @@ pooler:
   # Who may connect to the pooler: NetworkPolicy peers (podSelector, namespaceSelector,
   # ipBlock). Empty: no one.
   clients: []
+  # A kubernetes.io/tls Secret with the certificate PgBouncer presents to its clients.
+  # Empty: the cluster's own server certificate.
+  clientTLSSecret: ""
+  # The pooler on the public internet: an IngressRouteTCP on Traefik's `entryPoint` that
+  # passes TLS through to PgBouncer for `host`. Empty host: no public entry. The host's
+  # certificate is clientTLSSecret, and Traefik's namespace has to be among the clients.
+  publicEntry:
+    host: ""
+    entryPoint: postgres
 
 # Base backups and the WAL archive, in S3, through the Barman Cloud plugin (a release of
 # its own in the operator's namespace). Empty bucket: no archive and no backup.
