@@ -27,12 +27,27 @@
       "first_seen_in": "api/internal/config/config_test.go"
     },
     {
+      "id": "12fa27a282f69469",
+      "detector": "Postgres",
+      "first_seen_in": "api/internal/config/config_test.go"
+    },
+    {
+      "id": "2c04e7f15d139729",
+      "detector": "Postgres",
+      "first_seen_in": "api/internal/config/config_test.go"
+    },
+    {
       "id": "8998bccf46bffd07",
       "detector": "Postgres",
       "first_seen_in": "api/internal/config/config_test.go"
     },
     {
       "id": "8c0e35a6a1225635",
+      "detector": "Postgres",
+      "first_seen_in": "api/internal/config/config_test.go"
+    },
+    {
+      "id": "975262c43b537e28",
       "detector": "Postgres",
       "first_seen_in": "api/internal/config/config_test.go"
     },
@@ -58,6 +73,11 @@
     },
     {
       "id": "e29411e2efc21262",
+      "detector": "Postgres",
+      "first_seen_in": "api/internal/config/config_test.go"
+    },
+    {
+      "id": "ea78375f9f53bf9f",
       "detector": "Postgres",
       "first_seen_in": "api/internal/config/config_test.go"
     },
@@ -88,6 +108,11 @@
     },
     {
       "id": "d658132910544a9f",
+      "detector": "Postgres",
+      "first_seen_in": "api/tests/integration/project_cap_deploy_path_test.go"
+    },
+    {
+      "id": "e3491f69de8b1b7e",
       "detector": "Postgres",
       "first_seen_in": "api/tests/integration/project_cap_deploy_path_test.go"
     },
@@ -167,7 +192,17 @@
       "first_seen_in": "infra/helmfile/values/drill/ory-kratos.yaml.gotmpl"
     },
     {
+      "id": "754215e37c323ace",
+      "detector": "Postgres",
+      "first_seen_in": "infra/helmfile/values/staging/loopdatabases.yaml.gotmpl"
+    },
+    {
       "id": "2d7847849e71c3d9",
+      "detector": "Postgres",
+      "first_seen_in": "infra/tests/charts/data_plane_service_external_postgres_test.go"
+    },
+    {
+      "id": "46fc9a2d53af208a",
       "detector": "Postgres",
       "first_seen_in": "infra/tests/charts/data_plane_service_external_postgres_test.go"
     },
@@ -175,6 +210,16 @@
       "id": "48a270312849094d",
       "detector": "Postgres",
       "first_seen_in": "infra/tests/charts/data_plane_service_external_postgres_test.go"
+    },
+    {
+      "id": "5d62a881b1baec40",
+      "detector": "Postgres",
+      "first_seen_in": "infra/tests/charts/data_plane_service_external_postgres_test.go"
+    },
+    {
+      "id": "10a748ae4ff7acbb",
+      "detector": "Postgres",
+      "first_seen_in": "infra/tests/charts/data_plane_service_test.go"
     },
     {
       "id": "1e8e04a1847bd456",
@@ -188,6 +233,11 @@
     },
     {
       "id": "27d9a0d7152f9e30",
+      "detector": "Postgres",
+      "first_seen_in": "infra/tests/charts/data_plane_service_test.go"
+    },
+    {
+      "id": "382254fe539b0941",
       "detector": "Postgres",
       "first_seen_in": "infra/tests/charts/data_plane_service_test.go"
     },
@@ -232,6 +282,11 @@
       "first_seen_in": "infra/tests/snapshots/helmfile-drill-phase1.yaml"
     },
     {
+      "id": "7d47e9a2137f1682",
+      "detector": "Postgres",
+      "first_seen_in": "infra/tilt/controller-deployment.yaml"
+    },
+    {
       "id": "b90d098e9272b026",
       "detector": "Postgres",
       "first_seen_in": "infra/tilt/controller-deployment.yaml"
@@ -270,56 +325,6 @@
       "id": "a355c3dccfdc0e90",
       "detector": "Docker",
       "first_seen_in": "operators/internal/tenant/registry_auth_merge_test.go"
-    },
-    {
-      "id": "12fa27a282f69469",
-      "detector": "Postgres",
-      "first_seen_in": "api/internal/config/config_test.go"
-    },
-    {
-      "id": "2c04e7f15d139729",
-      "detector": "Postgres",
-      "first_seen_in": "api/internal/config/config_test.go"
-    },
-    {
-      "id": "975262c43b537e28",
-      "detector": "Postgres",
-      "first_seen_in": "api/internal/config/config_test.go"
-    },
-    {
-      "id": "ea78375f9f53bf9f",
-      "detector": "Postgres",
-      "first_seen_in": "api/internal/config/config_test.go"
-    },
-    {
-      "id": "e3491f69de8b1b7e",
-      "detector": "Postgres",
-      "first_seen_in": "api/tests/integration/project_cap_per_account_test.go"
-    },
-    {
-      "id": "46fc9a2d53af208a",
-      "detector": "Postgres",
-      "first_seen_in": "infra/tests/charts/data_plane_service_external_postgres_test.go"
-    },
-    {
-      "id": "5d62a881b1baec40",
-      "detector": "Postgres",
-      "first_seen_in": "infra/tests/charts/data_plane_service_external_postgres_test.go"
-    },
-    {
-      "id": "10a748ae4ff7acbb",
-      "detector": "Postgres",
-      "first_seen_in": "infra/tests/charts/data_plane_service_test.go"
-    },
-    {
-      "id": "382254fe539b0941",
-      "detector": "Postgres",
-      "first_seen_in": "infra/tests/charts/data_plane_service_test.go"
-    },
-    {
-      "id": "7d47e9a2137f1682",
-      "detector": "Postgres",
-      "first_seen_in": "infra/tilt/controller-deployment.yaml"
     }
   ]
 }
