@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The certificate of the host customers reach their databases at (EDGE_DB_HOST), issued by
-# Let's Encrypt over DNS-01 with lego's Hostinger provider, like the apps' wildcard
+# The certificate of the hosts customers reach their databases at (EDGE_DB_HOST and every
+# <databaseId>.EDGE_DB_HOST), issued by Let's Encrypt over DNS-01 with lego's Hostinger
+# provider, like the apps' wildcard
 # (apps-certificate.sh), and written as the TLS Secret the tenant cluster's PgBouncer
 # presents (pooler.clientTLSSecret of infra/helm/platform-postgres). TLS runs from the client
 # to PgBouncer, so this is the certificate a client checks with sslmode=verify-full.
@@ -15,9 +16,10 @@
 #   DB_CERT_CONTEXT       the kubectl context of the cluster the tenant clusters run on
 #   DB_CERT_NAMESPACE     the tenant clusters' namespace
 #   DB_CERT_SECRET        the Secret's name
+#   DB_CERT_POOLER        the Pooler that presents it
 set -euo pipefail
 : "${EDGE_DB_HOST:?}" "${EDGE_LEGO_DIR:?}" "${EDGE_DNS_TOKEN_FILE:?}" "${EDGE_CERT_EMAIL:?}"
-: "${DB_CERT_CONTEXT:?}" "${DB_CERT_NAMESPACE:?}" "${DB_CERT_SECRET:?}"
+: "${DB_CERT_CONTEXT:?}" "${DB_CERT_NAMESPACE:?}" "${DB_CERT_SECRET:?}" "${DB_CERT_POOLER:?}"
 if [ ! -r "$EDGE_DNS_TOKEN_FILE" ]; then
   echo "cannot read the Hostinger API token at $EDGE_DNS_TOKEN_FILE" >&2
   exit 1
@@ -27,7 +29,9 @@ export HOSTINGER_API_TOKEN
 export HOSTINGER_PROPAGATION_TIMEOUT="${HOSTINGER_PROPAGATION_TIMEOUT:-600}"
 export HOSTINGER_POLLING_INTERVAL="${HOSTINGER_POLLING_INTERVAL:-10}"
 install -d -m 0700 "$EDGE_LEGO_DIR"
-lego run --dns hostinger --domains "$EDGE_DB_HOST" --email "$EDGE_CERT_EMAIL" --accept-tos \
+# The shared host and one name per database (<databaseId>.$EDGE_DB_HOST), in one certificate.
+# The wildcard keeps the database names out of the public certificate logs.
+lego run --dns hostinger --domains "$EDGE_DB_HOST" --domains "*.$EDGE_DB_HOST" --email "$EDGE_CERT_EMAIL" --accept-tos \
   --path "$EDGE_LEGO_DIR"
 
 crt="$EDGE_LEGO_DIR/certificates/$EDGE_DB_HOST.crt"
@@ -38,4 +42,12 @@ done
 kubectl --context "$DB_CERT_CONTEXT" -n "$DB_CERT_NAMESPACE" create secret tls "$DB_CERT_SECRET" \
   --cert="$crt" --key="$key" --dry-run=client -o yaml |
   kubectl --context "$DB_CERT_CONTEXT" apply -f - >/dev/null
+# CloudNativePG does not notice a change to the Secret by itself, and PgBouncer would keep the
+# old certificate until it expired. Stamping the Secret's version on the Pooler makes the
+# operator reconcile, and PgBouncer reloads the certificate without a restart. An unchanged
+# version is a no-op.
+version=$(kubectl --context "$DB_CERT_CONTEXT" -n "$DB_CERT_NAMESPACE" get secret "$DB_CERT_SECRET" \
+  -o jsonpath='{.metadata.resourceVersion}')
+kubectl --context "$DB_CERT_CONTEXT" -n "$DB_CERT_NAMESPACE" annotate pooler "$DB_CERT_POOLER" \
+  "loopscale.dev/client-tls-version=$version" --overwrite >/dev/null
 echo "db certificate: $EDGE_DB_HOST in $DB_CERT_NAMESPACE/$DB_CERT_SECRET"
