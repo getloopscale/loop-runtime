@@ -725,6 +725,7 @@ tasks:
         # every run (a rebuild recreates the namespace), and the public 5432 forwarded to
         # Traefik's postgres entry point (infra/helm/traefik/values-postgres-entry.yaml).
         install -m 0755 infra/staging/edge/db-certificate.sh infra/staging/edge/db-entry.sh /usr/local/lib/loop-runtime-staging/
+        install -m 0644 infra/staging/edge/db-entry.nft /usr/local/lib/loop-runtime-staging/
         install -m 0644 infra/staging/systemd/loop-runtime-db-entry.socket infra/staging/systemd/loop-runtime-db-entry.service \
           infra/staging/systemd/loop-runtime-db-certificate.service infra/staging/systemd/loop-runtime-db-certificate.timer /etc/systemd/system/
         systemctl daemon-reload

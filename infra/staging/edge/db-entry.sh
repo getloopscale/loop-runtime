@@ -22,6 +22,8 @@ if [ -z "$node" ]; then
   echo "no worker node in $DB_ENTRY_CONTEXT to forward 5432 to" >&2
   exit 1
 fi
+# Per-source limits first, so the port never listens without them (db-entry.nft).
+nft -f "$(dirname "$0")/db-entry.nft"
 install -d -m 0755 "$units/loop-runtime-db-entry.socket.d" "$units/loop-runtime-db-entry.service.d"
 printf '[Socket]\nListenStream=\nListenStream=%s:5432\n' "$DB_ENTRY_ADDRESS" \
   >"$units/loop-runtime-db-entry.socket.d/address.conf"
