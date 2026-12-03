@@ -151,7 +151,9 @@ spec:
 apiVersion: postgresql.cnpg.io/v1
 kind: Database
 metadata:
-  name: {{ $.Release.Name }}-{{ .name }}
+  # The object's name takes the database's with "_" as "-": PostgreSQL allows the
+  # underscore, a Kubernetes name does not. spec.name below keeps the database's own.
+  name: {{ $.Release.Name }}-{{ .name | replace "_" "-" }}
   labels:
     app.kubernetes.io/name: {{ $.Release.Name }}
     app.kubernetes.io/part-of: loop-runtime-data-plane
