@@ -66,7 +66,7 @@ func mockCloudBillingHandler(t *testing.T, stripeConfigured bool, priceIDs map[s
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"session_id":   "cs_test_abc",
-				"amount_total": 2900, // #157 canonical Pro = $29/mo
+				"amount_total": 2000, // Pro = $20/mo (loop-console#743)
 				"currency":     "usd",
 				"price_id":     priceID,
 				"checkout_url": "https://checkout.stripe.com/pay/cs_test_abc",
@@ -125,8 +125,8 @@ func TestDevPublic_Billing_ProPriceCanonical(t *testing.T) {
 	srv := httptest.NewServer(mockCloudBillingHandler(t, true, priceIDs))
 	defer srv.Close()
 
-	// Scenario A: Stripe price unit_amount MUST be 2900 (canonical business value $29/mo).
-	// Scenario B: /v1/billing/checkout {"plan":"pro"} MUST return amount_total = 2900.
+	// Scenario A: Stripe price unit_amount MUST be 2000 (Pro is $20/mo since 2026-12-03, loop-console#743).
+	// Scenario B: /v1/billing/checkout {"plan":"pro"} MUST return amount_total = 2000.
 	body := `{"plan":"pro"}`
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/billing/checkout", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+mintTestJWT(t, "tn-pro-price"))
@@ -140,8 +140,8 @@ func TestDevPublic_Billing_ProPriceCanonical(t *testing.T) {
 		PriceID     string `json:"price_id"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&parsed))
-	require.Equal(t, 2900, parsed.AmountTotal,
-		"Pro amount_total MUST be 2900 (canonical $29/mo per MEET-2026-05-12 D4=B) per #157")
+	require.Equal(t, 2000, parsed.AmountTotal,
+		"Pro amount_total MUST be 2000 ($20/mo, loop-console#743)")
 	require.Equal(t, priceIDs["pro"], parsed.PriceID,
 		"canonical Pro price_id MUST match post-#157 fix")
 }

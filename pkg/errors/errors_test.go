@@ -364,7 +364,7 @@ func TestNewReplicasExceedPlan_FormatsContext(t *testing.T) {
 		t.Fatalf("unexpected code: %+v", err)
 	}
 	msg := err.Message
-	if !strings.Contains(msg, "Starter") && !strings.Contains(msg, "starter") {
+	if !strings.Contains(msg, "Hobby") {
 		t.Errorf("message missing plan name: %s", msg)
 	}
 	if !strings.Contains(msg, "2") || !strings.Contains(msg, "5") {
@@ -384,7 +384,7 @@ func TestNewProjectsExceedPlan_FormatsContext(t *testing.T) {
 		t.Fatalf("unexpected code: %+v", err)
 	}
 	msg := err.Message
-	if !strings.Contains(msg, "Starter") && !strings.Contains(msg, "starter") {
+	if !strings.Contains(msg, "Hobby") {
 		t.Errorf("message missing plan name: %s", msg)
 	}
 	if !strings.Contains(msg, "1") {
@@ -484,7 +484,7 @@ func TestNewRepositoryNotLinked(t *testing.T) {
 
 func TestDisplayPlanName_AllValues(t *testing.T) {
 	cases := []struct{ in, want string }{
-		{"starter", "Starter"},
+		{"starter", "Hobby"},
 		{"pro", "Pro"},
 		{"team", "Team"},
 		{"enterprise", "Enterprise"},
@@ -546,7 +546,7 @@ func TestNewPlanUpgradeRequired_CodeAndContext(t *testing.T) {
 	}
 	// Message MUST mention both the required and current tier so the
 	// CLI / dashboard can render a contextual upgrade prompt.
-	for _, frag := range []string{"KEDA scale-to-zero", "Pro", "Starter", "pricing"} {
+	for _, frag := range []string{"KEDA scale-to-zero", "Pro", "Hobby", "pricing"} {
 		if !strings.Contains(err.Message, frag) {
 			t.Errorf("Message must include %q; got %q", frag, err.Message)
 		}

@@ -38,7 +38,7 @@ const (
 	// error — the only documented fallback path.
 	PlanTierStarter PlanTier = "starter"
 
-	// PlanTierPro is the indie tier ($29/mo, 10 projects).
+	// PlanTierPro is the indie tier ($20/mo, 10 projects).
 	// Canonical post-MEET-2026-05-12 pricing.
 	PlanTierPro PlanTier = "pro"
 
@@ -141,12 +141,13 @@ func (p PlanTier) IsValid() bool {
 }
 
 // DisplayName returns the product name of the tier as shown to users
-// ("Starter", "Pro", "Team", "Enterprise"). An unrecognised value is returned
+// ("Hobby", "Pro", "Team", "Enterprise"). The free tier keeps the id "starter" and is
+// sold as Hobby (loop-console#745). An unrecognised value is returned
 // as-is rather than invented, so an unexpected tier stays visible.
 func (p PlanTier) DisplayName() string {
 	switch p {
 	case PlanTierStarter:
-		return "Starter"
+		return "Hobby"
 	case PlanTierPro:
 		return "Pro"
 	case PlanTierTeam:

@@ -159,7 +159,7 @@ func TestPlanLimitExceededBody_NamesTheUpgradeAddressInTheMessage(t *testing.T) 
 	result := enforcement.LimitResult{Plan: "starter", Metric: "builds_per_month", Limit: 50, Current: 50}
 
 	body := planLimitExceededBody(result, "https://app.example.com/billing")
-	want := "Plan limit reached: Starter allows 50 builds per month (current: 50). Upgrade your plan at https://app.example.com/billing to continue."
+	want := "Plan limit reached: Hobby allows 50 builds per month (current: 50). Upgrade your plan at https://app.example.com/billing to continue."
 	if body["message"] != want {
 		t.Errorf("message = %q\nwant      %q", body["message"], want)
 	}
