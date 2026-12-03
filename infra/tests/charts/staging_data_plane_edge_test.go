@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// A customer's agent reaches loopguardrails, looprag and looptrace on the app host, under
-// /v1/trust, /v1/rag and /v1/lens, with a console API key. Traefik asks loop-console's
+// A customer's agent reaches loopguardrails, looprag, looptrace and loopskills on the app host,
+// under /v1/trust, /v1/rag, /v1/lens and /v1/skills, with a console API key. Traefik asks loop-console's
 // forward-auth for each call (getloopscale/loop-runtime#299): it answers with the tenant's key
 // on the service in Authorization, or denies, and nothing reaches the service without that.
 // /v1/memory stays loop-console's own API.
@@ -20,6 +20,7 @@ var stagingDataPlaneEdge = []struct {
 	{"trust", "loopguardrails", "forward-trust", 8080},
 	{"rag", "looprag", "forward-rag", 8787},
 	{"lens", "looptrace", "forward-lens", 4318},
+	{"skills", "loopskills", "forward-skills", 8080},
 }
 
 func renderStagingPublicRoutes(t *testing.T) string {
