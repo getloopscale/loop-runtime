@@ -606,3 +606,102 @@ func TestStagingDeployRunsTheCommitsOwnCopyOfTheScript(t *testing.T) {
 		t.Errorf("statuses %s, want one pending then success", got)
 	}
 }
+
+// edgeSetup gives the commit an edge Caddyfile and the host an installed one, and returns
+// the installed path and the file the fake apply command appends its argument to. The
+// deploy hands a changed Caddyfile to DEPLOY_EDGE_APPLY_CMD, which exits applyExit.
+func (h *deployHarness) edgeSetup(committed, installed, applyExit string) (string, string) {
+	h.t.Helper()
+	if err := os.MkdirAll(filepath.Join(h.remote, "infra/staging/edge"), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.remote, "infra/staging/edge/Caddyfile"), []byte(committed), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+	dir := h.t.TempDir()
+	installedPath := filepath.Join(dir, "Caddyfile")
+	if err := os.WriteFile(installedPath, []byte(installed), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+	applied := filepath.Join(dir, "applied")
+	apply := filepath.Join(dir, "apply")
+	applyScript := fmt.Sprintf("#!/usr/bin/env bash\necho \"$1\" >> %q\nexit %s\n", applied, applyExit)
+	if err := os.WriteFile(apply, []byte(applyScript), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	h.extraEnv = append(h.extraEnv, "DEPLOY_EDGE_CADDYFILE="+installedPath, "DEPLOY_EDGE_APPLY_CMD="+apply)
+	return installedPath, applied
+}
+
+func appliedFiles(t *testing.T, applied string) []string {
+	t.Helper()
+	data, err := os.ReadFile(applied)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Fields(string(data))
+}
+
+// The edge Caddyfile was installed only by `task staging:edge`, so the browser header
+// fix of #316 was merged, deployed and validated against the edge of an earlier commit,
+// and the upload journey failed (#317). A deploy applies the commit's Caddyfile.
+func TestStagingDeployAppliesTheCommitsEdgeCaddyfileWhenItChanged(t *testing.T) {
+	h := newDeployHarness(t)
+	_, applied := h.edgeSetup("new edge\n", "old edge\n", "0")
+	sha := h.commit(stagingPins + "# the edge changed\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+
+	if err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	if got := appliedFiles(t, applied); len(got) != 1 || !strings.HasSuffix(got[0], "/checkout/infra/staging/edge/Caddyfile") {
+		t.Errorf("applied %v, want the checkout's Caddyfile once\n%s", got, out)
+	}
+	if got := h.validatedCommits(); len(got) != 1 || got[0] != sha {
+		t.Errorf("validated %v, want %s", got, sha)
+	}
+}
+
+func TestStagingDeployLeavesTheEdgeAloneWhenItsCaddyfileDidNotChange(t *testing.T) {
+	h := newDeployHarness(t)
+	_, applied := h.edgeSetup("same edge\n", "same edge\n", "0")
+	h.commit(stagingPins + "# nothing on the edge\n")
+	h.artifactsRun("completed", "success")
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+
+	if got := appliedFiles(t, applied); len(got) != 0 {
+		t.Errorf("applied %v, but the Caddyfile is the installed one", got)
+	}
+}
+
+// An edge configuration that does not apply leaves the running edge as it was; the
+// deploy reports the failure and does not validate a commit whose edge is not running.
+func TestStagingDeployFailsWhenTheEdgeCaddyfileDoesNotApply(t *testing.T) {
+	h := newDeployHarness(t)
+	h.edgeSetup("broken edge\n", "old edge\n", "1")
+	h.commit(stagingPins + "# a broken edge\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+
+	if err == nil {
+		t.Fatalf("an edge that did not apply exited 0\n%s", out)
+	}
+	if !strings.Contains(out, "edge") {
+		t.Errorf("the error does not name the edge: %s", out)
+	}
+	if got := strings.Join(h.github.contexts(), ","); got != "staging/deploy=pending,staging/deploy=failure" {
+		t.Errorf("statuses %s, want pending then failure", got)
+	}
+	if got := h.validatedCommits(); len(got) != 0 {
+		t.Errorf("validated %v with the edge not applied", got)
+	}
+}

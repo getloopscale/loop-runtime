@@ -21,8 +21,9 @@
 #      from the tags platformImages.tags pins in the staging environment. The images
 #      other repositories build (loop-console and loop-console-dashboard from
 #      getloopscale/loop-console, looptrace from getloopscale/looptrace) keep the pins in git.
-#   4. Runs `task staging:platform` at that commit with those pins, and reports
-#      staging/deploy success or failure on the commit.
+#   4. Runs `task staging:platform` at that commit with those pins, applies the commit's
+#      edge Caddyfile when it differs from the installed one, and reports staging/deploy
+#      success or failure on the commit.
 #   5. After a successful deploy, validates the commit with infra/staging/validate.sh of
 #      its own checkout, which reports staging/validate. A failed validation fails the
 #      run; the commit stays handled, so it is not validated again.
@@ -57,6 +58,10 @@ STATUS_URL_BASE="${DEPLOY_STATUS_URL_BASE:-https://staging.getloopscale.com}"
 VALIDATE_CMD="${DEPLOY_VALIDATE_CMD:-}"
 # How many develop commits, from the head back, are searched for an image's newest build.
 PIN_SEARCH_DEPTH="${DEPLOY_PIN_SEARCH_DEPTH:-50}"
+# The edge Caddyfile `task staging:edge` installed, and the command that applies a new
+# one, given its path. Empty: the checkout's infra/staging/edge/apply-caddyfile.sh.
+EDGE_CADDYFILE="${DEPLOY_EDGE_CADDYFILE:-/etc/loop-runtime-edge/Caddyfile}"
+EDGE_APPLY_CMD="${DEPLOY_EDGE_APPLY_CMD:-}"
 
 CHECKOUT="$STATE_DIR/checkout"
 LOGS="$STATE_DIR/logs"
@@ -196,6 +201,18 @@ log "deploying $short (log: $deploy_log)"
 if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATFORM_CMD) >"$deploy_log" 2>&1; then
   echo "$next" >"$pins"
   echo "$sha" >"$STATE_DIR/handled"
+  # The edge runs on this host, outside the clusters, and only `task staging:edge` set it
+  # up. A commit that changed its Caddyfile was validated against the previous one (#317),
+  # so the commit's Caddyfile is applied here; the rest of the edge (edge.env, the
+  # certificate) comes from the rebuild and stays with that task.
+  edge="$CHECKOUT/infra/staging/edge/Caddyfile"
+  if [[ -f "$edge" && -f "$EDGE_CADDYFILE" ]] && ! cmp -s "$edge" "$EDGE_CADDYFILE"; then
+    log "$short: applying the commit's edge Caddyfile"
+    if ! ${EDGE_APPLY_CMD:-bash $CHECKOUT/infra/staging/edge/apply-caddyfile.sh} "$edge" >>"$deploy_log" 2>&1; then
+      status "$sha" failure "the edge Caddyfile did not apply"
+      fail "$short: the edge Caddyfile did not apply; the edge keeps the previous one; see $deploy_log"
+    fi
+  fi
   status "$sha" success "deployed $short"
   log "$short deployed"
   if [[ -z "$VALIDATE_CMD" ]]; then
