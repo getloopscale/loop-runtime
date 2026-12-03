@@ -57,16 +57,19 @@ var _ = Describe("Database entry", Label("live", "dogfood", "db-entry"), Ordered
 		return pgx.ConnectConfig(ctx, cfg)
 	}
 
-	// credentials reads the connection fields of a create or rotate answer.
-	credentials := func(body map[string]any) {
-		db, _ := body["database"].(map[string]any)
-		Expect(db).ToNot(BeNil(), "the answer carries no database: %v", body)
+	// describe reads the connection fields of a database as the API shows it (list, get,
+	// create). The password is never among them.
+	describe := func(db map[string]any) {
+		Expect(db).ToNot(BeNil(), "no database in the answer")
 		id, _ = db["id"].(string)
 		host, _ = db["host"].(string)
 		p, _ := db["port"].(float64)
 		port = int(p)
 		database, _ = db["database"].(string)
 		user, _ = db["user"].(string)
+	}
+	// secret reads the password of a create or rotate answer, the one time it is shown.
+	secret := func(body map[string]any) {
 		password, _ = body["password"].(string)
 		Expect(password).ToNot(BeEmpty(), "the answer carries no password")
 	}
@@ -88,8 +91,8 @@ var _ = Describe("Database entry", Label("live", "dogfood", "db-entry"), Ordered
 		existing, _ := res.JSON()["databases"].([]any)
 		if len(existing) > 0 {
 			first, _ := existing[0].(map[string]any)
-			existingID, _ := first["id"].(string)
-			res, err = browser.Do(ctx, "POST", databases+"/"+existingID+"/password", "application/json", map[string]any{}, false)
+			describe(first)
+			res, err = browser.Do(ctx, "POST", databases+"/"+id+"/password", "application/json", map[string]any{}, false)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(res.Status).To(Equal(200), "rotating the existing database's password: %s", string(res.Body))
 		} else {
@@ -97,8 +100,10 @@ var _ = Describe("Database entry", Label("live", "dogfood", "db-entry"), Ordered
 			Expect(err).ToNot(HaveOccurred())
 			Expect(res.Status).To(Equal(201), "creating the journey's database: %s", string(res.Body))
 			created = true
+			db, _ := res.JSON()["database"].(map[string]any)
+			describe(db)
 		}
-		credentials(res.JSON())
+		secret(res.JSON())
 	})
 
 	AfterAll(func() {
@@ -155,7 +160,7 @@ var _ = Describe("Database entry", Label("live", "dogfood", "db-entry"), Ordered
 		res, err := browser.Do(ctx, "POST", databases+"/"+id+"/password", "application/json", map[string]any{}, false)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(res.Status).To(Equal(200), "rotating the password: %s", string(res.Body))
-		credentials(res.JSON())
+		secret(res.JSON())
 		Expect(password).ToNot(Equal(old))
 
 		conn, err := connect(database, old, "verify-full")
