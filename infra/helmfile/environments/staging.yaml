@@ -127,7 +127,7 @@ platformImages:
     # getloopscale/loop-guardrails and loop-prompt publish these two to the forge only;
     # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
     loopguardrails: "develop-fa0150a"
-    loopprompt: "develop-ac8c038"
+    loopprompt: "develop-68d75d2"
     # getloopscale/loop-store, also published to the forge only.
     loopstore: "develop-bad0eb1"
     # getloopscale/loop-skills, also published to the forge.
