@@ -24,20 +24,25 @@ func TestTheDatabaseCertificateIsWrittenAsTheTenantPoolersTLSSecret(t *testing.T
 echo cert > "$EDGE_LEGO_DIR/certificates/db.example.test.crt"
 echo key > "$EDGE_LEGO_DIR/certificates/db.example.test.key"
 [ "$HOSTINGER_API_TOKEN" = hostinger-test-token ] || { echo "lego got no token" >&2; exit 1; }`)
-	fakeBin(t, bin, "kubectl", log, `cat >/dev/null`)
+	fakeBin(t, bin, "kubectl", log, `[ "$5" = get ] && { echo 4242; exit 0; }; cat >/dev/null`)
 
 	out, err := runEdgeScript(t, "db-certificate.sh", bin,
 		"EDGE_DB_HOST=db.example.test", "EDGE_LEGO_DIR="+lego, "EDGE_DNS_TOKEN_FILE="+token,
 		"EDGE_CERT_EMAIL=ops@example.test", "DB_CERT_CONTEXT=core",
-		"DB_CERT_NAMESPACE=loop-runtime-tenant-databases", "DB_CERT_SECRET=tenant-postgres-public-tls")
+		"DB_CERT_NAMESPACE=loop-runtime-tenant-databases", "DB_CERT_SECRET=tenant-postgres-public-tls",
+		"DB_CERT_POOLER=tenant-postgres-1-pooler")
 	if err != nil {
 		t.Fatalf("db-certificate.sh: %v\n%s", err, out)
 	}
 	calls := readFile(t, log)
 	for _, want := range []string{
-		"lego run --dns hostinger --domains db.example.test",
+		"lego run --dns hostinger --domains db.example.test --domains *.db.example.test",
 		"kubectl --context core -n loop-runtime-tenant-databases create secret tls tenant-postgres-public-tls --cert=" + lego + "/certificates/db.example.test.crt",
 		"kubectl --context core apply -f -",
+		// CloudNativePG does not notice a change to the Secret by itself (measured 2026-12-03:
+		// PgBouncer kept the old certificate); an annotation on the Pooler makes it reconcile,
+		// and PgBouncer reloads without a restart.
+		"kubectl --context core -n loop-runtime-tenant-databases annotate pooler tenant-postgres-1-pooler loopscale.dev/client-tls-version=",
 	} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("no call %q in:\n%s", want, calls)

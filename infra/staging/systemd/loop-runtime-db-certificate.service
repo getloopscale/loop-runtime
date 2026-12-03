@@ -12,6 +12,7 @@ Environment=EDGE_CERT_EMAIL=ops@getloopscale.com
 Environment=DB_CERT_CONTEXT=core
 Environment=DB_CERT_NAMESPACE=loop-runtime-tenant-databases
 Environment=DB_CERT_SECRET=tenant-postgres-public-tls
+Environment=DB_CERT_POOLER=tenant-postgres-1-pooler
 Environment=KUBECONFIG=/var/lib/loop-runtime-staging/kubeconfig
 # kubectl takes the EKS token from the AWS CLI, which talks to the emulator.
 Environment=AWS_CONFIG_FILE=/var/lib/aws-emulator/.aws/emulator/9597/config
