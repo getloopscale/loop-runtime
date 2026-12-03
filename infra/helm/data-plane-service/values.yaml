@@ -115,6 +115,12 @@ postgres:
     # platform's cluster: <cluster>-ca). Set, the service connects with
     # sslmode=verify-full against it; empty, the URI carries no TLS setting.
     caSecret: ""
+  # CAs of further PostgreSQL servers the service connects to, each {name, secret, mountPath}:
+  # the Secret's ca.crt is mounted at <mountPath>/ca.crt in every container that connects.
+  # loopdatabases reaches the tenant clusters this way, besides its own database.
+  # With `store` (a ClusterSecretStore) and `remoteSecret`, the release writes `secret` itself:
+  # an ExternalSecret copies the ca.crt property of `remoteSecret`, and no other key.
+  extraCAs: []
   # Where the volume mounts, and PGDATA when the image expects a subdirectory of it.
   dataPath: /var/lib/postgresql/data
   pgdata: ""

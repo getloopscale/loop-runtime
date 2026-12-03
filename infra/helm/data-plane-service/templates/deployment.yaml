@@ -204,4 +204,10 @@ spec:
             secretName: {{ . }}
             items: [{ key: ca.crt, path: ca.crt }]
         {{- end }}
+        {{- range $.Values.postgres.extraCAs }}
+        - name: {{ .name }}
+          secret:
+            secretName: {{ required "postgres.extraCAs[].secret is required" .secret }}
+            items: [{ key: ca.crt, path: ca.crt }]
+        {{- end }}
 {{- end }}

@@ -76,6 +76,12 @@ wanted = {
     # mints tenant keys with (loopskills takes it from its environment, not a bootstrap).
     "loopskills-db-password": "hex32",
     "loopskills-platform-admin-key": "hex32",
+    # loopdatabases: the owner of its directory database, the static platform key
+    # loop-console mints workspace keys with, and the provisioner's role on the tenant
+    # clusters (CREATEDB and CREATEROLE, never a superuser).
+    "loopdatabases-db-password": "hex32",
+    "loopdatabases-platform-admin-key": "hex32",
+    "loopdatabases-provisioner-password": "hex32",
     # OpenAI issues the key loopmem and looprag embed with. Until the operator puts the
     # real one in the secret, the first embedding call fails with OpenAI's own refusal.
     "data-plane-openai-api-key": "placeholder",

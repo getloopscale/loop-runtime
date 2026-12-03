@@ -50,6 +50,10 @@ spec:
       # Detects a page the storage corrupted. PostgreSQL before 18 leaves it off, so it
       # is stated whatever the image. It can only be chosen when the cluster is created.
       dataChecksums: true
+      {{- with .Values.postInitSQL }}
+      postInitSQL:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     {{- end }}
   {{- if .Values.recovery.serverName }}
   externalClusters:
@@ -124,6 +128,12 @@ spec:
       - name: {{ required "platform-postgres: databases[].owner is required" .owner | quote }}
         ensure: present
         login: true
+        {{- if .ownerCreatedb }}
+        createdb: true
+        {{- end }}
+        {{- if .ownerCreaterole }}
+        createrole: true
+        {{- end }}
         passwordSecret:
           name: {{ required "platform-postgres: databases[].passwordSecret is required" .passwordSecret | quote }}
       {{- range .roles }}
@@ -153,6 +163,9 @@ spec:
   owner: {{ .owner | quote }}
   ensure: present
   databaseReclaimPolicy: retain
+  {{- if .isTemplate }}
+  isTemplate: true
+  {{- end }}
   {{- with .extensions }}
   # Created by the operator, as the superuser: the owner cannot create an extension that
   # is not trusted. The image has to ship it.
@@ -204,6 +217,19 @@ spec:
         - podSelector:
             matchLabels:
               cnpg.io/poolerName: {{ .Release.Name }}-pooler
+      ports:
+        - { protocol: TCP, port: 5432 }
+    {{- end }}
+    {{- with .Values.network.directClients }}
+    - from:
+        {{- range . }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ required "platform-postgres: network.directClients[].namespace is required" .namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml (required "platform-postgres: network.directClients[].podLabels is required" .podLabels) | nindent 14 }}
+        {{- end }}
       ports:
         - { protocol: TCP, port: 5432 }
     {{- end }}

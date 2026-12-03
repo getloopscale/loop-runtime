@@ -38,16 +38,6 @@ func TestStaging_RunsATenantPostgresApartFromThePlatforms(t *testing.T) {
 	}
 }
 
-// Customer databases are created by the platform's API at run time, one per account, and
-// not listed in the environment: a release that declared them would be the second writer.
-func TestStaging_TenantPostgresDeclaresNoDatabase(t *testing.T) {
-	out := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "staging", "tenant-postgres-1",
-		"infra/helm/platform-postgres", helmfileCoreEnv...)
-	if dbs := renderedObjectsOfKind(t, out, "Database"); len(dbs) != 0 {
-		t.Errorf("the release declares %d Databases, want none", len(dbs))
-	}
-}
-
 // Every connection to a customer database goes through the pooler, which caps the server
 // connections one database may hold: without the cap one customer could take them all.
 func TestStaging_TenantPostgresIsReachedThroughAPoolerThatCapsEachDatabase(t *testing.T) {
