@@ -113,7 +113,7 @@ platformImages:
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
     # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on.
     loop-console: "develop-92c6b8a"
-    loop-console-dashboard: "develop-92c6b8a"
+    loop-console-dashboard: "develop-4239e6b"
     # getloopscale/loop-sandbox publishes this one, public on GHCR. It is not a chart's
     # image: infra/staging/sandbox.sh runs it on the host's Docker. The first build
     # with the gateway authentication, a plain `pip install` that works and no
@@ -133,7 +133,7 @@ platformImages:
     # getloopscale/loop-skills, also published to the forge.
     loopskills: "develop-f8821da"
     # getloopscale/loop-databases, also published to the forge.
-    loopdatabases: "develop-a1798f3"
+    loopdatabases: "develop-eb8ca92"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
