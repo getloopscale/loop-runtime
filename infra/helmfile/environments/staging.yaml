@@ -112,7 +112,7 @@ platformImages:
     loop-edge: "develop-a5438af"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
     # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on.
-    loop-console: "develop-9548dbf"
+    loop-console: "develop-2c02bcc"
     loop-console-dashboard: "develop-9548dbf"
     # getloopscale/loop-sandbox publishes this one, public on GHCR. It is not a chart's
     # image: infra/staging/sandbox.sh runs it on the host's Docker. The first build
@@ -123,15 +123,15 @@ platformImages:
     # loop-mem public on GHCR, loop-rag private (pulled with aws.imagePullSecret).
     looptrace: "develop-d2fcdf8"
     loopmem: "develop-5a7bd5c"
-    looprag: "develop-6a49788"
+    looprag: "develop-3c3ce21"
     # getloopscale/loop-guardrails and loop-prompt publish these two to the forge only;
     # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
     loopguardrails: "develop-fa0150a"
-    loopprompt: "develop-567e98e"
+    loopprompt: "develop-68d75d2"
     # getloopscale/loop-store, also published to the forge only.
     loopstore: "develop-bad0eb1"
     # getloopscale/loop-skills, also published to the forge.
-    loopskills: "develop-ce1be23"
+    loopskills: "develop-f8821da"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
