@@ -120,6 +120,22 @@ func TestStaging_TenantPostgresDeclaresOnlyTheTemplate(t *testing.T) {
 	}
 }
 
+// A PostgreSQL name may hold an underscore; a Kubernetes object name may not. The API server
+// refused tenant-postgres-1-tenant_template and the staging deploy of 7073b8b failed on it.
+func TestStaging_PostgresDatabaseObjectsHaveValidKubernetesNames(t *testing.T) {
+	rfc1123 := regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+	platform := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "staging", "platform-postgres",
+		"infra/helm/platform-postgres", stagingOutputs...)
+	for _, rendered := range []string{renderStagingTenantPostgres(t), platform} {
+		for _, db := range renderedObjectsOfKind(t, rendered, "Database") {
+			name, _ := dig(db, "metadata", "name").(string)
+			if !rfc1123.MatchString(name) || len(name) > 253 {
+				t.Errorf("Database object %q is not a valid Kubernetes name (database %v)", name, dig(db, "spec", "name"))
+			}
+		}
+	}
+}
+
 // The provisioner may create databases and roles and nothing else: no superuser, no
 // replication, no row-level security bypass.
 func TestStaging_TheProvisionerHoldsCreatedbAndCreateroleOnly(t *testing.T) {
