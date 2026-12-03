@@ -50,8 +50,14 @@ func TestStaging_TenantPoolerPresentsThePublicCertificateAndRequiresTLS(t *testi
 	if got := dig(pooler, "spec", "pgbouncer", "clientTLSSecret", "name"); got != "tenant-postgres-public-tls" {
 		t.Errorf("pgbouncer.clientTLSSecret = %v, want tenant-postgres-public-tls", got)
 	}
-	if got := dig(pooler, "spec", "pgbouncer", "parameters", "client_tls_sslmode"); got != "require" {
-		t.Errorf("client_tls_sslmode = %v, want require", got)
+	params, _ := dig(pooler, "spec", "pgbouncer", "parameters").(map[string]any)
+	// client_login_timeout: a client that opens a connection and never finishes the TLS
+	// handshake and login holds a slot for 60 seconds by PgBouncer's default; on a public
+	// port that is how an idle flood exhausts max_client_conn.
+	for name, want := range map[string]string{"client_tls_sslmode": "require", "client_login_timeout": "10"} {
+		if got := params[name]; got != want {
+			t.Errorf("pgbouncer %s = %v, want %s", name, got, want)
+		}
 	}
 }
 

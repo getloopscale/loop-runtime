@@ -1,0 +1,38 @@
+#!/usr/sbin/nft -f
+# Per-source limits on the public database entry (5432), loaded by db-entry.sh.
+#
+# The host is the only hop that sees a client's own address: systemd-socket-proxyd opens a
+# new connection to Traefik, so Traefik and PgBouncer see this host for every client. A
+# limit per source has to be here. The chain runs before ufw's (priority filter - 10) and
+# only ever drops; everything it lets through still meets ufw.
+#
+# Starting values, to be tuned against measured use. A tenant database serves 10 server
+# connections (max_db_connections), and an application pool rarely holds more than a few
+# dozen clients, so 32 concurrent connections per source leaves room for a pool plus a
+# console. 10 new connections per second, bursting to 20, covers a pool that reconnects at
+# once and stops a handshake flood from one address.
+
+# Replace the table as a whole, so loading the file again is idempotent.
+table inet loop_runtime_db_entry
+delete table inet loop_runtime_db_entry
+
+table inet loop_runtime_db_entry {
+	set db_entry_conns {
+		type ipv4_addr
+		flags dynamic
+		size 65536
+	}
+
+	set db_entry_rate {
+		type ipv4_addr
+		flags dynamic,timeout
+		timeout 1m
+		size 65536
+	}
+
+	chain input {
+		type filter hook input priority filter - 10; policy accept;
+		tcp dport 5432 ct state new add @db_entry_conns { ip saddr ct count over 32 } counter reject with tcp reset
+		tcp dport 5432 ct state new update @db_entry_rate { ip saddr limit rate over 10/second burst 20 packets } counter drop
+	}
+}

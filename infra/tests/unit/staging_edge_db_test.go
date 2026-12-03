@@ -52,6 +52,7 @@ func TestTheDatabaseEntryForwardsThePublicAddressToTraefiksNodePort(t *testing.T
 	bin, log, units := t.TempDir(), filepath.Join(t.TempDir(), "calls"), t.TempDir()
 	fakeBin(t, bin, "kubectl", log, `echo 10.40.144.4; echo 10.40.128.13`)
 	fakeBin(t, bin, "systemctl", log, ``)
+	fakeBin(t, bin, "nft", log, ``)
 
 	out, err := runEdgeScript(t, "db-entry.sh", bin, "DB_ENTRY_ADDRESS=203.0.113.7", "DB_ENTRY_CONTEXT=core",
 		"DB_ENTRY_NODE_PORT=30543", "DB_ENTRY_UNIT_DIR="+units)
@@ -66,8 +67,30 @@ func TestTheDatabaseEntryForwardsThePublicAddressToTraefiksNodePort(t *testing.T
 	if !strings.Contains(target, "ExecStart=\nExecStart=/usr/lib/systemd/systemd-socket-proxyd 10.40.144.4:30543\n") {
 		t.Errorf("the service drop-in does not forward to the first worker's node port:\n%s", target)
 	}
-	if calls := readFile(t, log); !strings.Contains(calls, "!node-role.kubernetes.io/control-plane") {
+	calls := readFile(t, log)
+	if !strings.Contains(calls, "!node-role.kubernetes.io/control-plane") {
 		t.Errorf("the node is not picked among workers:\n%s", calls)
+	}
+	if !strings.Contains(calls, "nft -f "+filepath.Join(repoRoot(), "infra/staging/edge/db-entry.nft")) {
+		t.Errorf("db-entry.sh does not load the per-source limits:\n%s", calls)
+	}
+}
+
+// The host is the only hop that sees a client's own address: systemd-socket-proxyd opens a
+// new connection to Traefik, so a per-source limit in Traefik would count every client as
+// one. The limits live in nftables, ahead of ufw's chains.
+func TestTheDatabaseEntryLimitsEachSourceAddress(t *testing.T) {
+	rules := readRepoFile(t, "infra", "staging", "edge", "db-entry.nft")
+	for _, want := range []string{
+		"table inet loop_runtime_db_entry",
+		"delete table inet loop_runtime_db_entry",
+		"hook input priority filter - 10",
+		"tcp dport 5432 ct state new add @db_entry_conns { ip saddr ct count over 32 }",
+		"tcp dport 5432 ct state new update @db_entry_rate { ip saddr limit rate over 10/second burst 20 packets }",
+	} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("db-entry.nft lacks %q", want)
+		}
 	}
 }
 
@@ -75,6 +98,7 @@ func TestTheDatabaseEntryRefusesAClusterWithoutWorkers(t *testing.T) {
 	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "calls")
 	fakeBin(t, bin, "kubectl", log, ``)
 	fakeBin(t, bin, "systemctl", log, ``)
+	fakeBin(t, bin, "nft", log, ``)
 	out, err := runEdgeScript(t, "db-entry.sh", bin, "DB_ENTRY_ADDRESS=203.0.113.7", "DB_ENTRY_CONTEXT=core",
 		"DB_ENTRY_NODE_PORT=30543", "DB_ENTRY_UNIT_DIR="+t.TempDir())
 	if err == nil || !strings.Contains(out, "no worker node") {

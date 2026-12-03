@@ -235,6 +235,9 @@ tenantPostgres:
           max_client_conn: "1000"
           max_db_connections: "10"
           server_idle_timeout: "60"
+          # The port is public: a client that connects and never finishes TLS and login
+          # would hold a slot for PgBouncer's default 60 seconds.
+          client_login_timeout: "10"
         # Customers reach the pooler from outside through Traefik, which passes their TLS
         # session through to PgBouncer (traefik's `postgres` entry point).
         clients:
