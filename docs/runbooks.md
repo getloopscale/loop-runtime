@@ -266,7 +266,23 @@ data, extensions and grants. The roles live in the cluster, not in the database,
 customer keeps the password and the blocked state it has now. The customer's connections
 close only during the swap, a few seconds; the clients reconnect.
 
-**Restore one database.**
+**Restores the customer asks for.** The console calls loopdatabases
+(`POST /v1/databases/:id/restores`), which creates a `DatabaseRestore` named
+`restore-<id>` in `loop-runtime-tenant-databases`. The platform operator runs it as the Job
+`dbrestore-restore-<id>`, which runs `loop-runtime-ops restore database` as the cluster's
+`<cluster>-database-restore` service account, and copies the result into the object's
+status. Restores of one cluster run one at a time; the next one waits as `Pending`. To follow
+one:
+
+```
+kubectl --context core -n loop-runtime-tenant-databases get databaserestores
+kubectl --context core -n loop-runtime-tenant-databases logs job/dbrestore-restore-<id>
+```
+
+The Job's last line is the JSON result, also in the pod's termination message. A Job is kept
+for a day.
+
+**Restore one database by hand.**
 
 1. Find the database name (`db_<id>`, the customer sees it in the console) and the moment
    to go back to, in UTC. It has to be inside the retention window and after the first base
@@ -298,7 +314,11 @@ before that time; pick a later time or wait for the first backup of a new cluste
 not found ... at <time>": the database did not exist yet at that time. "recovery timed out":
 read the logs of the `<cluster>-restore-1` pod; a credential error means the IAM role does
 not trust the service account `<cluster>-restore` (infra-live, `identity/core-tenant-postgres`).
-"an earlier restore stopped during the swap" (`interrupted_swap`): `<db>_replaced` exists, so
+"WAL not archived": the commit the restore writes before recovering did not reach the
+archive within the timeout; check the cluster's `ContinuousArchiving` condition and the
+barman-cloud plugin's logs. A `DatabaseRestore` stuck in `Pending` with no Job: the platform
+operator runs restores only with `databaseRestore.enabled` and an image tag, and logs
+`database restore` lines in `loop-runtime-system`. "an earlier restore stopped during the swap" (`interrupted_swap`): `<db>_replaced` exists, so
 a restore stopped between the two renames. If `<db>` exists too, it is the restored copy:
 keep it and drop `<db>_replaced`, or drop it and rename `<db>_replaced` back. If `<db>` does
 not exist, rename `<db>_replaced` back and run `ALTER DATABASE <db> WITH ALLOW_CONNECTIONS true`.

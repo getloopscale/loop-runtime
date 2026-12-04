@@ -108,6 +108,11 @@ platformImages:
     loop-runtime-clone-runner: "develop-3e93755"
     loop-runtime-syft-scanner: "develop-3e93755"
     loop-runtime-cosign-signer: "develop-3e93755"
+    # loop-runtime-ops with kubectl, the image the platform operator runs a customer
+    # database restore in (#271). develop-0000000 names no build: the commit that adds the
+    # image publishes its first one, which infra/staging/deploy.sh finds as the newest build,
+    # and the commit after it pins that build here.
+    loop-runtime-ops: "develop-0000000"
     # The first build that runs without privileges (#216).
     loop-edge: "develop-a5438af"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
@@ -286,6 +291,13 @@ tenantPostgres:
       # loopdatabases checks this cluster's certificate; it copies the CA's ca.crt, and only
       # that, through the store this turns on.
       caReader: true
+      # Customers restore one of their databases to a past time through loopdatabases, which
+      # creates a DatabaseRestore here; the platform operator runs it (#271).
+      databaseRestore:
+        enabled: true
+        requesters:
+          - namespace: loop-runtime-data-plane
+            serviceAccount: loopdatabases
 
 # The data-plane services staging runs, each on its database of platformPostgres above.
 dataPlane:

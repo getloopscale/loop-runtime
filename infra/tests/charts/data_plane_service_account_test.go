@@ -45,6 +45,29 @@ func TestDataPlaneServiceRunsOnAServiceAccountCarryingItsRole(t *testing.T) {
 	}
 }
 
+// loopdatabases asks for restores of customer databases by creating DatabaseRestore objects
+// (getloopscale/loop-runtime#271), so its pod carries its service account's API token. That
+// account may create those objects and nothing else (infra/helm/platform-postgres
+// databaseRestore.requesters).
+const dataPlaneWithAPIToken = dataPlaneValues + `
+serviceAccount:
+  create: true
+  kubernetesAPI: true
+`
+
+func TestDataPlaneServiceMountsTheAPITokenOnlyWhenItCallsTheAPI(t *testing.T) {
+	docs := renderDataPlane(t, dataPlaneWithAPIToken)
+
+	pod := dig(rawMap(t, findDoc(t, docs, "Deployment", "loop-runtime-memory")), "spec", "template", "spec").(map[string]any)
+	if pod["serviceAccountName"] != "loop-runtime-memory" || pod["automountServiceAccountToken"] != true {
+		t.Errorf("serviceAccountName = %v, automountServiceAccountToken = %v, want loop-runtime-memory and true",
+			pod["serviceAccountName"], pod["automountServiceAccountToken"])
+	}
+	if got := rawMap(t, findDoc(t, docs, "ServiceAccount", "loop-runtime-memory"))["automountServiceAccountToken"]; got != true {
+		t.Errorf("service account automountServiceAccountToken = %v, want true", got)
+	}
+}
+
 func TestDataPlaneServiceCreatesNoServiceAccountByDefault(t *testing.T) {
 	docs := renderDataPlane(t, dataPlaneValues)
 

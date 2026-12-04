@@ -12,3 +12,13 @@ data:
   OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.config.otelExporterOtlpEndpoint | quote }}
   LOOP_RUNTIME_ENV: {{ .Values.config.loopRuntimeEnv | quote }}
   LOOP_RUNTIME_TRACING_ENABLED: {{ .Values.config.loopRuntimeTracingEnabled | quote }}
+  # Customer database restores (values databaseRestore). An empty image leaves the
+  # DatabaseRestore controller off.
+  {{- $restore := .Values.databaseRestore }}
+  {{- if $restore.enabled }}
+  DATABASE_RESTORE_IMAGE: {{ printf "%s/%s:%s" (.Values.global.registry | trimSuffix "/") $restore.image.repository (required "databaseRestore.image.tag is required when databaseRestore.enabled" $restore.image.tag) | quote }}
+  {{- else }}
+  DATABASE_RESTORE_IMAGE: ""
+  {{- end }}
+  DATABASE_RESTORE_NAMESPACE: {{ $restore.namespace | quote }}
+  DATABASE_RESTORE_TIMEOUT: {{ $restore.timeout | quote }}

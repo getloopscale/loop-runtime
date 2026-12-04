@@ -236,6 +236,47 @@
         "object",
         "array"
       ]
+    },
+    "databaseRestore": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Restores of customer databases: the DatabaseRestore controller and its Role in the namespace of the customer database clusters.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "repository": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tag": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "repository",
+            "tag"
+          ]
+        },
+        "timeout": {
+          "type": "string",
+          "pattern": "^[0-9]+(s|m|h)$"
+        }
+      },
+      "required": [
+        "enabled",
+        "namespace",
+        "image",
+        "timeout"
+      ]
     }
   }
 }

@@ -20,6 +20,13 @@ replicaCount: 1
 autoscaling:
   enabled: false
 
+# Its own account, with the API token mounted: it asks for restores of customer databases by
+# creating DatabaseRestore objects in the tenant namespace, which is all the account may do
+# there (tenantPostgres.clusters[].databaseRestore.requesters in environments/staging.yaml).
+serviceAccount:
+  create: true
+  kubernetesAPI: true
+
 existingSecret: loopdatabases
 secretEnv:
   # The credential loop-console presents to POST /v1/platform/keys.
@@ -32,6 +39,9 @@ env:
   # Every customer database holds at most this many connections; the tenant pooler caps the
   # server side at the same number (max_db_connections).
   LOOPDATABASES_CONNECTION_LIMIT: "10"
+  # Restores of customer databases are asked for as DatabaseRestore objects in the namespace of
+  # the tenant clusters (#271).
+  LOOPDATABASES_RESTORE_NAMESPACE: loop-runtime-tenant-databases
   # publicHost is where customers connect: the tenant pooler's public entry, TLS only
   # (tenantPostgres.clusters[].pooler.publicHost in environments/staging.yaml).
   LOOPDATABASES_CLUSTERS: '[{"name":"tenant-postgres-1","template":"tenant_template","capacity":100,"publicHost":"db.staging.getloopscale.app","publicPort":5432}]'

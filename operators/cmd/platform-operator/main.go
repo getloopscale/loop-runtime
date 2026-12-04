@@ -11,7 +11,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -84,7 +86,12 @@ func main() {
 		argoCDNamespace = constants.DefaultArgoCDNamespace
 	}
 
-	cacheOpts, err := managerCacheOptions(argoCDNamespace)
+	restoreCfg, err := databaseRestoreConfig(os.Getenv)
+	if err != nil {
+		setupLog.Error(err, "invalid database restore configuration")
+		os.Exit(1)
+	}
+	cacheOpts, err := managerCacheOptions(argoCDNamespace, restoreCfg.Namespace)
 	if err != nil {
 		setupLog.Error(err, "invalid manager cache scoping")
 		os.Exit(1)
@@ -121,6 +128,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := platform.SetupDatabaseRestoreController(mgr, restoreCfg); err != nil {
+		setupLog.Error(err, "unable to setup DatabaseRestoreController")
+		os.Exit(1)
+	}
+
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		setupLog.Error(err, "unable to set up health check")
 		os.Exit(1)
@@ -152,10 +164,14 @@ func main() {
 // ClusterCredential controller's Secret watch — watches those two only. A
 // resource naming a Secret anywhere else fails the read loudly instead of
 // reaching it.
-func managerCacheOptions(argoCDNamespace string) (cache.Options, error) {
+//
+// DatabaseRestores and the Jobs that run them live in the namespace of the customer
+// database clusters, where the chart grants a Role; their informers watch it alone.
+func managerCacheOptions(argoCDNamespace, databaseRestoreNamespace string) (cache.Options, error) {
 	platformCRDNamespaces := map[string]cache.Config{
 		constants.NamespacePlatformSystem: {},
 	}
+	restoreNamespaces := map[string]cache.Config{databaseRestoreNamespace: {}}
 	secretScope, err := operatorboot.SecretCache(constants.NamespacePlatformSystem, argoCDNamespace)
 	if err != nil {
 		return cache.Options{}, err
@@ -166,6 +182,29 @@ func managerCacheOptions(argoCDNamespace string) (cache.Options, error) {
 			&loopruntimev1.GitRepositoryBinding{}: {Namespaces: platformCRDNamespaces},
 			&loopruntimev1.ClusterCredential{}:    {Namespaces: platformCRDNamespaces},
 			&corev1.Secret{}:                      secretScope,
+			&loopruntimev1.DatabaseRestore{}:      {Namespaces: restoreNamespaces},
+			&batchv1.Job{}:                        {Namespaces: restoreNamespaces},
 		},
 	}, nil
+}
+
+// databaseRestoreConfig reads the environment the chart sets. Without
+// DATABASE_RESTORE_IMAGE the restore controller stays off.
+func databaseRestoreConfig(getenv func(string) string) (platform.DatabaseRestoreConfig, error) {
+	cfg := platform.DatabaseRestoreConfig{
+		Namespace: getenv("DATABASE_RESTORE_NAMESPACE"),
+		Image:     getenv("DATABASE_RESTORE_IMAGE"),
+		Timeout:   20 * time.Minute,
+	}
+	if cfg.Namespace == "" {
+		cfg.Namespace = constants.NamespaceTenantDatabases
+	}
+	if raw := getenv("DATABASE_RESTORE_TIMEOUT"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			return cfg, fmt.Errorf("DATABASE_RESTORE_TIMEOUT=%q is not a positive duration", raw)
+		}
+		cfg.Timeout = d
+	}
+	return cfg, nil
 }

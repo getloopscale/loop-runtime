@@ -46,6 +46,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&LoopRuntimeApplicationList{},
 		&ExposedRoute{},
 		&ExposedRouteList{},
+		&DatabaseRestore{},
+		&DatabaseRestoreList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil

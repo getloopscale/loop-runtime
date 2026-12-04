@@ -1039,6 +1039,12 @@ releases:
         postInitSQL: {{ $tenantCluster | get "postInitSQL" list | toJson }}
         caReader:
           enabled: {{ $tenantCluster | get "caReader" false }}
+        # Customer restores of one database (#271): the account the platform operator's restore
+        # Jobs run as, and the services that may ask for one. A restore reads the backups, so
+        # it is on only with them.
+        databaseRestore:
+          enabled: {{ and (ne $tenantBackupPurpose "") ($tenantCluster | get "databaseRestore.enabled" false) }}
+          requesters: {{ $tenantCluster | get "databaseRestore.requesters" list | toJson }}
         {{- if $.Values.profile.awsSecretsManager }}
         roleSecrets:
           store: aws-secrets-manager
