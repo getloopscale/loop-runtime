@@ -114,6 +114,41 @@
         "name"
       ]
     },
+    "tenantImagePolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Tenant images signed with the build's cosign key (#56). Off by default; an install that turns it on names the tenant registry's globs and the Secret with the public key.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "enforce",
+            "warn"
+          ]
+        },
+        "imageGlobs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "publicKeySecret": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "enabled",
+        "name"
+      ]
+    },
     "clusterImagePolicyKeyless": {
       "type": "object",
       "description": "INF-G16 + MEET-2026-05-03-063 — keyless cosign via Fulcio + Rekor",

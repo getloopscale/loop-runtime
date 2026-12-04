@@ -336,6 +336,13 @@ loki:
   maxGlobalStreamsPerUser: 50000
 
 policyMode: enforce
+# The cells verify the cosign signature of every tenant image against the public half of
+# the build's signing key, which `task staging:platform` copies from the build cluster
+# (infra/staging/tenant-signing-pubkey.sh). warn until a deploy shows signed images pass.
+tenantImageSignature:
+  enabled: true
+  mode: warn
+  publicKeySecret: tenant-signing-pubkey
 noRuntimeImageMutations: true
 noRuntimeImageMutationsAction: Deny
 noRuntimeImageMutationsFailurePolicy: Fail
