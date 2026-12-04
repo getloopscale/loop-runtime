@@ -18,12 +18,14 @@ package dogfood
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -145,6 +147,11 @@ var _ = Describe("Database entry", Label("live", "dogfood", "db-entry"), Ordered
 			_ = conn.Close(ctx)
 		}
 		Expect(err).To(HaveOccurred(), "a plaintext connection to %s was accepted", host)
+		// Refused by the server, with a PostgreSQL error, not by the 10-second connect
+		// timeout: the client used to wait 60 s for an HTTP 400 from Traefik (#332).
+		var pgErr *pgconn.PgError
+		Expect(errors.As(err, &pgErr)).To(BeTrue(),
+			"a plaintext client to %s got no PostgreSQL error from the server: %v", host, err)
 	})
 
 	It("refuses the customer's role on the template database", func() {

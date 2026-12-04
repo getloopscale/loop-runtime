@@ -96,3 +96,33 @@ func TestStaging_TraefikOpensThePostgresEntryPointOnAFixedNodePort(t *testing.T)
 		t.Errorf("ports.postgres.expose.default = %v, want true", got)
 	}
 }
+
+// A client without TLS sends a StartupMessage, not a ClientHello, so it carries no SNI and
+// matched no route. Traefik then handed it to the entry point's HTTP handler, which waited its
+// 60-second read timeout and answered "HTTP/1.1 400", and the client read
+// "expected authentication request from server, but received H" (#332). A HostSNI(`*`) route
+// without TLS takes those connections to PgBouncer, which requires TLS and refuses them at once
+// with a PostgreSQL error.
+func TestStaging_PlaintextClientsReachPgBouncerToBeRefused(t *testing.T) {
+	route := renderedObject(t, renderStagingTenantPostgres(t), "IngressRouteTCP", "tenant-postgres-1-pooler-plaintext")
+	if route == nil {
+		t.Fatal("tenant-postgres-1 renders no IngressRouteTCP for plaintext clients")
+	}
+	entryPoints := asSlice(dig(route, "spec", "entryPoints"))
+	if len(entryPoints) != 1 || entryPoints[0] != "postgres" {
+		t.Errorf("entryPoints = %v, want [postgres]", entryPoints)
+	}
+	routes := asSlice(dig(route, "spec", "routes"))
+	if len(routes) != 1 || dig(routes[0], "match") != "HostSNI(`*`)" {
+		t.Fatalf("routes = %v, want one HostSNI(`*`) route", routes)
+	}
+	services := asSlice(dig(routes[0], "services"))
+	if len(services) != 1 || dig(services[0], "name") != "tenant-postgres-1-pooler" || dig(services[0], "port") != 5432 {
+		t.Errorf("services = %v, want tenant-postgres-1-pooler:5432", services)
+	}
+	// Without a tls section the route serves only connections that are not TLS; the TLS ones
+	// keep the passthrough route on the database host.
+	if tls := dig(route, "spec", "tls"); tls != nil {
+		t.Errorf("tls = %v, want none: this route is for clients without TLS", tls)
+	}
+}
