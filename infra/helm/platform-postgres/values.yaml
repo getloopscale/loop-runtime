@@ -109,6 +109,9 @@ recovery:
 # ship them, and the owner could not create one that is not trusted. `roles` are further
 # login roles of the service, each with a passwordSecret of its own. They get no privilege
 # here: the service's migrations grant what each may do.
+# `permissions` is the operator's Database permissions block, for example
+# `connect: [{name: public, type: revoke}]`; the operator applies it to an existing cluster too.
+# Two entries may share an owner, which is then managed once with the first entry's attributes.
 # `isTemplate: true` makes the database a template others are created from. `ownerCreatedb`
 # and `ownerCreaterole` give the owner those attributes and nothing more: the provisioner of a
 # tenant cluster, which creates each customer's role and database, is never a superuser.
