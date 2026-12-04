@@ -66,7 +66,7 @@ func TestNothingReachesForAWithdrawnMinioChannel(t *testing.T) {
 // helmfile text, which says nothing about which branch an environment takes — and
 // the branches grew a third (a declared platform registry, #435).
 func TestEveryEnvironmentReplacesBothMinioChartImages(t *testing.T) {
-	for _, env := range []string{"dev", "dev-public", "drill", "prod", "standalone", "standalone-multi", "standalone-public"} {
+	for _, env := range []string{"dev", "drill", "prod", "standalone", "standalone-multi", "standalone-public"} {
 		t.Run(env, func(t *testing.T) {
 			values := helmfileValues(t, "core.helmfile.yaml.gotmpl", env, "minio", helmfileCoreEnv...)
 			for _, image := range []string{"image", "mcImage"} {

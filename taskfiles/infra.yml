@@ -133,19 +133,15 @@ tasks:
     desc: |
       Install only the 16 core-cluster releases the dashboard demo needs (skips
       opencost, chaos-mesh, monitoring, loki, tempo, otel, blackbox,
-      smoke-test, velero, nfs). Defaults to ENV=dev-public; override with
-      ENV=<env>. Per T0.1 of plan 2026-05-29-dashboard-public-integration-
-      canonicalization-plan.md.
+      smoke-test, velero, nfs). ENV=<env> is required. Per T0.1 of plan
+      2026-05-29-dashboard-public-integration-canonicalization-plan.md.
 
-      The default was standalone-public until B-165. B-025 removed the three
-      bare hostnames that env serves (app|cloud|auth.getloopscale.com) from
-      infra/local/Caddyfile, so the default named an environment no edge
-      answered for. dev-public is the canonical replacement and its hostnames
-      do have site blocks. The standalone-public env file is kept and still
-      selectable with ENV=standalone-public.
+      The default was dev-public until #260 retired that environment, and no
+      remaining environment has an edge that serves the dashboard demo, so the
+      task names none.
     deps: [helm:repos]
-    vars:
-      ENV: '{{.ENV | default "dev-public"}}'
+    requires:
+      vars: [ENV]
     cmds:
       # v1.1 EC-01 guard: helmfile sync --selector exits 0 even when zero
       # releases match. Block silent-empty installs.
@@ -1191,157 +1187,6 @@ tasks:
       order (env_targets → releases → builds → projects).
     cmds:
       - bash infra/scripts/local/seed-demo-data.sh
-
-  # ---------------------------------------------------------------------------
-  # T2.2 of plan 2026-06-04-dev-public-domain-canonicalization
-  # ---------------------------------------------------------------------------
-
-  dev-public:dns:
-    desc: |
-      Provision 3 Cloudflare A records pointing at this dev droplet:
-      auth-dev.getloopscale.com, app-dev.getloopscale.com, cloud-dev.getloopscale.com.
-      Idempotent via CF API (PATCH if exists, POST if missing).
-      The Cloudflare token comes from the operator's credentials file and the IP from
-      the droplet's metadata service, unless the environment sets them (#455).
-    cmds:
-      - |
-        eval "$(cd cmd/loop-runtime-ops && go run . creds env)"
-        DROPLET_IP="${DROPLET_IP:-$(curl -fsS --max-time 3 http://169.254.169.254/metadata/v1/interfaces/public/0/ipv4/address 2>/dev/null || true)}"
-        [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || { echo "CLOUDFLARE_API_TOKEN: set it, or add cloudflare.api_token to ~/.loop-runtime/dev-credentials.json"; exit 1; }
-        [ -n "$DROPLET_IP" ] || { echo "DROPLET_IP: set it (not on a droplet, so no metadata service answered)"; exit 1; }
-        export DROPLET_IP
-        bash infra/scripts/local/setup-dev-public-dns.sh --verify
-
-  dev-public:caddy:
-    desc: |
-      Start (or reload) the edge with the canonical infra/local/Caddyfile: the
-      auth-dev/app-dev/cloud-dev hosts and the *.prod-dev / *.preview-dev app wildcards
-      (DNS-01 with the operator's Cloudflare token). Reloads whichever Caddy owns the
-      admin API, so a fresh edge-route token always reaches the live edge (#455).
-      Idempotent.
-    preconditions:
-      - sh: command -v caddy >/dev/null 2>&1
-        msg: "caddy binary not installed; install from caddyserver.com"
-    cmds:
-      - |
-        eval "$(cd cmd/loop-runtime-ops && go run . creds env)"
-        # The dashboard bundle comes from the loop-console-dashboard image pinned beside the
-        # platform images (#462); LOOP_CONSOLE_DASHBOARD_DIST, when set, still overrides it.
-        env_file=infra/helmfile/environments/dev-public.yaml
-        LOOP_CONSOLE_DASHBOARD_IMAGE="$(yq -r '.platformImages.registry + "loop-console-dashboard:" + .platformImages.tags."loop-console-dashboard"' "$env_file")"
-        export LOOP_CONSOLE_DASHBOARD_IMAGE
-        bash infra/scripts/local/caddy-up-dev-public.sh --verify
-
-  dev-public:sync-kratos:
-    desc: |
-      Re-render and apply the ory-kratos release for dev-public: OIDC keys,
-      base_redirect_uri, CORS, cookies, selfservice ui_url and the Resend Bearer,
-      all from the environment values plus the operator's .env.
-
-      This replaced `dev-public:patch-kratos`, which ran a seed that rewrote the
-      live ory-kratos-config ConfigMap after helmfile sync. Every value it wrote is
-      what helmfile renders (infra/tests/charts/seeded_wiring_is_rendered_test.go,
-      principle_violations#67), so a drift is fixed by re-syncing the release, never
-      by patching the object helmfile owns. Kratos rolls on its own: the chart's
-      checksum/kratos-config annotation changes with the config.
-
-      Required env (exported from .env):
-        LOOP_RUNTIME_GITHUB_CLIENT_ID, LOOP_RUNTIME_GITHUB_CLIENT_SECRET
-        LOOP_RUNTIME_GOOGLE_CLIENT_ID, LOOP_RUNTIME_GOOGLE_CLIENT_SECRET
-        LOOP_RUNTIME_RESEND_API_KEY
-    cmds:
-      - |
-        if [ -f .env ]; then
-          set -a
-          # shellcheck disable=SC1091
-          source .env
-          set +a
-        fi
-        # Then ~/.loop-runtime/dev-credentials.json, the file the seeds read, for what is still
-        # unset (#445). The check below still refuses a variable neither source sets.
-        eval "$(cd cmd/loop-runtime-ops && go run . creds env)"
-        for var in LOOP_RUNTIME_GITHUB_CLIENT_ID LOOP_RUNTIME_GITHUB_CLIENT_SECRET LOOP_RUNTIME_GOOGLE_CLIENT_ID LOOP_RUNTIME_GOOGLE_CLIENT_SECRET LOOP_RUNTIME_RESEND_API_KEY; do
-          if [ -z "$(printenv "$var")" ]; then
-            echo "ERROR: $var is not set (export it, add it to .env, or fill ~/.loop-runtime/dev-credentials.json) — Kratos would render the REPLACE_VIA_* placeholder"
-            exit 1
-          fi
-        done
-        export LOOP_RUNTIME_DB_PASSWORD=$(kubectl --context {{.CORE_CONTEXT}} -n loop-runtime-system \
-          get secret loop-runtime-db-credentials -o go-template='{{`{{.data.password | base64decode}}`}}')
-        if [ -z "$LOOP_RUNTIME_DB_PASSWORD" ]; then
-          echo "ERROR: LOOP_RUNTIME_DB_PASSWORD not in loop-runtime-db-credentials Secret — run generate-secrets.sh first"
-          exit 1
-        fi
-        helmfile -f infra/helmfile/core.helmfile.yaml.gotmpl \
-          -e dev-public \
-          --kube-context {{.CORE_CONTEXT}} \
-          --selector name=ory-kratos \
-          sync --skip-deps
-
-  dev-public:trio:
-    desc: |
-      Runs the non-destructive trio (cleanroom-soft + chaos-soft +
-      dogfood-soft + live-proof) against dev-public env. T8.1 of plan
-      2026-06-04. Validates the env in ~15s without destroying any
-      infrastructure (vs `task clean:all` + `task setup` which take
-      ~60min and destroy LIVE state).
-
-      For full destructive trio (real cleanroom + chaos injection):
-        task clean:all && LOOP_RUNTIME_HELMFILE_ENV=dev-public task setup
-        + bash infra/scripts/local/trio-dev-public.sh
-    cmds:
-      - bash infra/scripts/local/trio-dev-public.sh
-
-  dev-public:test:all:
-    desc: |
-      Runs ALL 8 dev-public test suites (4 hermetic + 4 LIVE) and
-      reports per-suite verdict + aggregate. T8.1+ of plan 2026-06-04.
-      Use as pre-merge gate (after any dev-public script edit) or as
-      daily health check.
-
-      Composition:
-        Hermetic (~3s, no network):
-          - dev-public-env_test.sh                15 asserts
-          - check-live-proof-syntax_test.sh       22 asserts
-          - check-trio-dev-public-syntax_test.sh  17 asserts
-          - check-dev-public-scripts-syntax_test  23 asserts
-        LIVE (~30s, needs Caddy + Kratos + loop-console running):
-          - dev-public-oidc-redirect_test.sh       8 asserts
-          - dev-public-billing-portal_test.sh      5 asserts
-          - live-proof-dev-public.sh               9 asserts
-          - trio-dev-public.sh                     4 asserts
-
-      Expected aggregate: 8 suites GREEN / 103 assertions PASS.
-    cmds:
-      - bash infra/scripts/local/test-all-dev-public.sh
-
-  dev-public:test:hermetic:
-    desc: Hermetic-only mode of `test:all` — ~3s, suitable for CI gate.
-    cmds:
-      - bash infra/scripts/local/test-all-dev-public.sh --hermetic-only
-
-  dev-public:bootstrap:
-    desc: |
-      Full dev-public bootstrap on the operator droplet (loop-runtime-e2e-runner).
-      Composes DNS + Caddy + (platform helmfile sync deferred until clusters
-      created via parent `task setup`) + Kratos ConfigMap patch.
-
-      Recommended invocation (operator):
-        export $(grep -E '^LOOP_RUNTIME_|^CLOUDFLARE_|^DROPLET_IP' .env | xargs)
-        task infrafile:dev-public:bootstrap
-
-      Per T2.2 of plan 2026-06-04: this target is the dev-public default
-      entrypoint. To run the legacy localhost-only setup, use the parent
-      `task setup` directly (without dev-public wrapper).
-    deps:
-      - dev-public:dns
-      - dev-public:caddy
-    cmds:
-      - |
-        printf '[dev-public:bootstrap] DNS + Caddy OK.\n'
-        printf '[dev-public:bootstrap] Next: \n'
-        printf '  LOOP_RUNTIME_HELMFILE_ENV=dev-public task setup\n'
-        printf '  Then visit: https://app-dev.getloopscale.com/login\n'
 
   # ---------------------------------------------------------------------------
   # S0.14: Composite tasks

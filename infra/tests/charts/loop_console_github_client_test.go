@@ -36,7 +36,7 @@ func TestCloudChartPassesTheGitHubClientIDItIsGiven(t *testing.T) {
 // Each environment has its own GitHub App, so no values file names an id: every one
 // takes it from the environment of the helmfile run.
 func TestEnvironmentsTakeTheGitHubClientIDFromTheRun(t *testing.T) {
-	for _, env := range []string{"staging", "prod", "dev-public"} {
+	for _, env := range []string{"staging", "prod"} {
 		t.Run(env, func(t *testing.T) {
 			outputs := []string{}
 			if env == "staging" {

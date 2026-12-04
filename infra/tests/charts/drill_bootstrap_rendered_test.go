@@ -87,7 +87,7 @@ func TestDrillLoopRuntimeAPIObjectStoreCredentialsAreRendered(t *testing.T) {
 
 // Bug #57: GITEA_URL set on the operators. Only the tenant operator reads it.
 func TestTenantOperatorIsToldWhereCoreInstallsGitea(t *testing.T) {
-	for _, env := range []string{"drill", "prod", "dev-public"} {
+	for _, env := range []string{"drill", "prod"} {
 		t.Run(env, func(t *testing.T) {
 			rendered := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", env, "loop-runtime-tenant-operator",
 				"charts/loop-runtime-tenant-operator", helmfileDrillEnv...)
@@ -101,7 +101,7 @@ func TestTenantOperatorIsToldWhereCoreInstallsGitea(t *testing.T) {
 // Bug #59: the operators' Gitea egress patched from namespace `gitea` to
 // `loop-runtime-system`. Every environment's Gitea is in loop-runtime-system.
 func TestOperatorsReachGiteaInTheNamespaceCoreInstallsItIn(t *testing.T) {
-	for _, env := range []string{"drill", "prod", "dev-public"} {
+	for _, env := range []string{"drill", "prod"} {
 		for _, release := range []string{"loop-runtime-tenant-operator", "loop-runtime-platform-operator"} {
 			t.Run(env+"/"+release, func(t *testing.T) {
 				rendered := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", env, release,

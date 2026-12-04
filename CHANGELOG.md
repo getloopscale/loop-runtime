@@ -60,6 +60,9 @@ to [Semantic Versioning](https://semver.org/).
 - Staging runs a looptrace that partitions `spans` by ingestion time (getloopscale/loop-trace#17). Its migration changes the primary key of `spans`: a pod of the earlier build cannot ingest against the migrated database, and going back to that build is not possible afterwards.
 - Staging runs looprag `develop-4ba5355`, which sets the workspace of a request per transaction, so the tenant scope holds behind a pooler in transaction mode (getloopscale/loop-rag#269). The build also ranks a collection or workspace of up to 10,000 chunks exactly (getloopscale/loop-rag#267).
 
+### Removed
+- The `dev-public` Helmfile environment, with its values overlays, its operator scripts and tasks, the tests and contract suites that rendered or probed it, and the quality gates that guarded its files (`dev-public-env`, `dev-public-loop-runtime-external-secrets-overlay`, `dev-public-billing-portal-syntax`, `dev-public-oidc-redirect-syntax`, `caddy-host-parity`). The environment is no longer running, and its memory and RAG overlays set variables that loopmem and looprag do not read. `task infra:install:core-dashboard-only` now requires `ENV`, since its default was `dev-public` (#260).
+
 ### Security
 - The API image upgrades the Alpine packages its pinned base installed, so it ships OpenSSL 3.5.10-r0, which fixes CVE-2026-107494 and CVE-2026-124709 (#300).
 - The API, Caddy's on-demand TLS and the loop-edge fleet refuse a custom domain under the zone tenant apps are served from, and under the zone above it (#283).

@@ -792,40 +792,6 @@ tasks:
     cmds:
       - LOOP_RUNTIME_E2E=1 go test ./infra/tests/e2e/ -run TestDeployHappyPath -v --ginkgo.label-filter="dogfood-repro"
 
-  test:dogfood:secrets-openbao:rehearsal:
-    desc: |
-      Iter 26 productive-idle of plan 2026-06-10-j22-openbao-transit-eso-sync
-      v1.2. LIVE preflight rehearsal — runs ~5 kubectl probes that
-      validate the wire chain is READY before the sponsor walkthrough
-      commits to the full encrypt path. Does NOT POST a probe secret,
-      does NOT exercise OpenBao encrypt/decrypt, does NOT touch PG.
-      Designed for the smoke-test phase of the cutover runbook §
-      Step 4.1 (sponsor + Claude side-by-side: confirm the wire is up
-      THEN commit to the destructive `loopscale deploy` walkthrough).
-
-      The 5 rehearsal probes:
-        R1: ESO controller pod Running in external-secrets ns
-            (validates `helmfile sync -l name=external-secrets` ran)
-        R2: ClusterSecretStore openbao-transit Ready=True
-            (validates ESO authenticated via AppRole successfully — if
-             this FAILs, the chain is broken somewhere between Secret /
-             role_id / OpenBao server reachability / TLS pin)
-        R3: Secret loop-runtime-openbao-approle in external-secrets ns
-            (validates runbook step 2.3.bis Secret was created in the
-             ESO controller ns, not just loop-runtime-system)
-        R4: Secret loop-runtime-openbao-approle in loop-runtime-system ns
-            (validates runbook step 2.1 ran — loop-runtime-api envFrom source)
-        R5: loop-runtime-api Deployment env has OPENBAO_TRANSIT_ENABLED=true
-            (validates runbook step 2.2 wired the env literal AND
-             helmfile -e dev-public apply ran with the dev-public
-             loop-runtime-api overlay containing the flag)
-
-      Each probe is a single kubectl call returning <1s; total rehearsal
-      runtime ~5s. Forwards env vars LOOP_RUNTIME_KUBE_CONTEXT to the wrapped
-      script for non-k3d-loop-runtime-core cluster targeting.
-    cmds:
-      - bash infra/tests/e2e/live/dev-public-secrets-zero-leak_test.sh --rehearsal {{.CLI_ARGS}}
-
   validate:slos:
     desc: |
       Validates Sloth SLO files in infra/sloth/ (Coverage Matrix #8 — closes
@@ -1123,26 +1089,11 @@ tasks:
         fi
         bash infra/scripts/local/baseline-diff.sh "$SNAP_PRE" "$SNAP_POST" --markdown
 
-  test:pre-release-rigor:scenario-1:
-    desc: |
-      Scenario 1 (webhook → autodeploy → HTTPS 200 chain) — runs T2.2 LIVE
-      bash chain. EC-13 absorption: when invoked standalone (without
-      scenario-2 having run first), the "baseline match" assertion is
-      SKIP — the chain validation still proceeds. Plan T2.2.
-      Internal budget 20 min wall-clock per ADR D8.
-    cmds:
-      - |
-        if [ ! -f /tmp/baseline-pre-rebuild.json ] ; then
-          echo "[scenario-1] EC-13 standalone mode — baseline-match assertion SKIP (no pre-rebuild snapshot); chain validation proceeds"
-        fi
-        bash infra/tests/e2e/live/dev-public-webhook-chain_test.sh
-
   test:pre-release-rigor:
     desc: |
       Umbrella — runs the pre-release rigor scenarios of plan
-      2026-06-08-pre-release-test-rigor in dependency order per ADR D1:
-      scenario-2 (baseline, ~45 min cleanroom) → scenario-1 (chain, ~20 min
-      webhook end-to-end).
+      2026-06-08-pre-release-test-rigor: scenario-2 (baseline, ~45 min
+      cleanroom).
 
       Scenario 3 (chaos C11/C12) and scenario 4 (api-sanity live-proof) were
       retired: their scripts were deleted, so the tasks could only fail with
@@ -1154,10 +1105,10 @@ tasks:
       non-zero, the umbrella aborts (per ADR D6). No `ignore_error: true`
       anywhere in this section.
 
-      Use against cleanroom-fresh dev-public infra for T6.1 evidence.
+      Scenario 1 (webhook chain) was retired with the dev-public environment
+      it ran against (#260).
     cmds:
       - task: test:pre-release-rigor:scenario-2
-      - task: test:pre-release-rigor:scenario-1
 
   # T3.1+T3.5 of plan canonical-tests-rewrite-v2 v1.0 per ADR-2026-06-17-T3 D1.
   # Canonical chain runner v2 — replaces archive/canonical-tests-v1/scripts/local/cleanroom-canonical-chain-runner.sh.
