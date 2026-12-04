@@ -1,7 +1,8 @@
 {{- /* SPDX-License-Identifier: Apache-2.0 */ -}}
 {{- /*
 The data-plane APIs a customer's agent calls on the app host, one prefix per service
-(/v1/trust/x reaches the service as /v1/x). Before each call Traefik asks loop-console's
+(/v1/trust/x reaches the service as /v1/x, or as the route's `replacement` says: loopprompt
+serves its API without /v1, so its route sets "/$1"). Before each call Traefik asks loop-console's
 forward-auth for that service: it checks the console API key and its scope, and answers
 with the tenant's key on the service in Authorization, which replaces the console key; any
 other answer goes back to the client and nothing reaches the service. The routes and their
@@ -34,7 +35,7 @@ metadata:
 spec:
   replacePathRegex:
     regex: {{ printf "^/v1/%s/(.*)" .prefix | quote }}
-    replacement: "/v1/$1"
+    replacement: {{ .replacement | default "/v1/$1" | quote }}
 {{- end }}
 ---
 apiVersion: traefik.io/v1alpha1
