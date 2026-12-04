@@ -14,8 +14,10 @@ import (
 	"syscall"
 	"time"
 
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/drill/postgresrestore"
-	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/shellrun"
 )
 
 const restoreHelpText = `loop-runtime-ops restore — put data back from the backups
@@ -32,6 +34,9 @@ USAGE:
   swap; a restore that fails before it leaves the running database as it was. The
   cluster's roles are not touched: the customer keeps its password and blocked state.
   To undo a restore, restore again to a time before it.
+
+  Talks to the Kubernetes API directly (no kubectl): the --context of the kubeconfig, or
+  the pod's service account when it runs in a cluster.
 
   Prints a JSON result, {"reason", "error", "report"}, and also writes it to
   --report-file (a Job passes /dev/termination-log). reason is "" on success, or one of
@@ -80,8 +85,15 @@ func runRestoreDatabase(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	platform := postgresrestore.Kubectl{
-		Runner: shellrun.NewDefault(), Context: *kubeContext, Namespace: *namespace, Cluster: *cluster,
+	cfg, err := restoreRESTConfig(*kubeContext)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "restore database: %v\n", err)
+		return 1
+	}
+	platform, err := postgresrestore.NewKubeAPI(cfg, *namespace, *cluster)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "restore database: %v\n", err)
+		return 1
 	}
 	report, err := postgresrestore.RestoreDatabase(ctx, platform, postgresrestore.DatabaseOptions{
 		Database: *database, Target: target, Timeout: *timeout, Poll: 5 * time.Second,
@@ -110,6 +122,20 @@ func runRestoreDatabase(args []string) int {
 		*database, *cluster, target.UTC().Format(time.RFC3339), report.RecoveryTime.Round(time.Second),
 		report.SwapTime.Round(time.Millisecond))
 	return 0
+}
+
+// restoreRESTConfig is the API server the restore talks to: the kubeconfig context when one
+// is named, else the kubeconfig's current one, else the pod's own service account (the
+// restore Job). The restore runs no kubectl; everything goes through the API.
+func restoreRESTConfig(kubeContext string) (*rest.Config, error) {
+	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
+		clientcmd.NewDefaultClientConfigLoadingRules(),
+		&clientcmd.ConfigOverrides{CurrentContext: kubeContext},
+	).ClientConfig()
+	if err != nil {
+		return nil, fmt.Errorf("load the Kubernetes client configuration: %w", err)
+	}
+	return cfg, nil
 }
 
 // restoreResult is what `restore database` prints and leaves in --report-file: the

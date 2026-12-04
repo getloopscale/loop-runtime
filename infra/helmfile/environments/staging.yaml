@@ -108,7 +108,7 @@ platformImages:
     loop-runtime-clone-runner: "develop-3e93755"
     loop-runtime-syft-scanner: "develop-3e93755"
     loop-runtime-cosign-signer: "develop-3e93755"
-    # loop-runtime-ops with kubectl, the image the platform operator runs a customer
+    # loop-runtime-ops, the image the platform operator runs a customer
     # database restore in (#271). develop-0000000 names no build: the commit that adds the
     # image publishes its first one, which infra/staging/deploy.sh finds as the newest build,
     # and the commit after it pins that build here.
