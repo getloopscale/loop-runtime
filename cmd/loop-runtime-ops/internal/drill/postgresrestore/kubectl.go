@@ -181,31 +181,34 @@ func completedBackupBefore(lines, cluster string, t time.Time) bool {
 	return false
 }
 
-// Dump writes the database to path in pg_dump's custom format, with its CREATE DATABASE
-// and grants, as the superuser over the pod's local socket. The file is readable by its
-// owner only: it holds a customer's data.
-func (k Kubectl) Dump(ctx context.Context, pod, database, path string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fmt.Errorf("create %s: %w", path, err)
+// Copy streams pg_dump of `from` on fromPod into pg_restore of `to` on toPod, both as the
+// superuser over the pods' local sockets. The data passes through this process's memory
+// only, never its disk: a customer's data is not left in a file.
+func (k Kubectl) Copy(ctx context.Context, fromPod, from, toPod, to string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	reader, writer := io.Pipe()
+	dumpErr := make(chan error, 1)
+	go func() {
+		err := k.stream(ctx, nil, writer, "exec", fromPod, "-c", "postgres", "--",
+			"pg_dump", "-U", "postgres", "--format=custom", "-d", from)
+		writer.CloseWithError(err)
+		dumpErr <- err
+	}()
+	restoreErr := k.stream(ctx, reader, io.Discard, "exec", "-i", toPod, "-c", "postgres", "--",
+		"pg_restore", "-U", "postgres", "--exit-on-error", "-d", to)
+	if restoreErr != nil {
+		// pg_restore stopped reading: end pg_dump rather than leave it blocked on the pipe.
+		cancel()
+		reader.CloseWithError(restoreErr)
 	}
-	execErr := k.stream(ctx, nil, f, "exec", pod, "-c", "postgres", "--",
-		"pg_dump", "-U", "postgres", "--format=custom", "--create", "-d", database)
-	if err := f.Close(); err != nil && execErr == nil {
-		execErr = fmt.Errorf("close %s: %w", path, err)
+	if err := <-dumpErr; err != nil && restoreErr == nil {
+		return fmt.Errorf("pg_dump %s: %w", from, err)
 	}
-	return execErr
-}
-
-// Restore creates the database the dump at path holds, stopping at the first error.
-func (k Kubectl) Restore(ctx context.Context, pod, path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", path, err)
+	if restoreErr != nil {
+		return fmt.Errorf("pg_restore into %s: %w", to, restoreErr)
 	}
-	defer f.Close()
-	return k.stream(ctx, f, io.Discard, "exec", "-i", pod, "-c", "postgres", "--",
-		"pg_restore", "-U", "postgres", "--create", "--exit-on-error", "-d", "postgres")
+	return nil
 }
 
 // stream runs kubectl with stdin and stdout attached, for data too large or too binary

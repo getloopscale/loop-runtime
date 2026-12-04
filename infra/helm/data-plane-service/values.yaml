@@ -37,6 +37,9 @@ runAsUser: 1000
 serviceAccount:
   create: false
   annotations: {}
+  # Mount the account's Kubernetes API token in the pod, for a service that calls the API
+  # (loopdatabases creates DatabaseRestore objects). The account's Role says what it may do.
+  kubernetesAPI: false
 
 # Admit only the named callers, on the app port. Off, any pod in the cluster can reach the
 # service. Each entry is a namespace and the labels of the pods in it that may call.

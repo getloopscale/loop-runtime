@@ -123,6 +123,13 @@ postInitSQL: []
 caReader:
   enabled: false
 
+# Restores of one customer database (templates/database-restore.yaml): the account the
+# platform operator's restore Jobs run as, <release>-database-restore, with its Role, and
+# the accounts that may ask for a restore, as {namespace, serviceAccount}. Needs backup.
+databaseRestore:
+  enabled: false
+  requesters: []
+
 # Role Secrets this release writes itself, from the platform secret through External
 # Secrets: one basic-auth Secret per entry {secret, user, property}. A tenant cluster lives
 # in a namespace of its own, where no data-plane release writes Secrets.

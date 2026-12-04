@@ -30,7 +30,7 @@ spec:
       {{- if $.Values.serviceAccount.create }}
       serviceAccountName: {{ $.Release.Name }}
       {{- end }}
-      automountServiceAccountToken: false
+      automountServiceAccountToken: {{ and $.Values.serviceAccount.create $.Values.serviceAccount.kubernetesAPI | default false }}
       # A Service named after the product would otherwise inject <NAME>_PORT=tcp://...,
       # the very variable the product reads its port from.
       enableServiceLinks: false

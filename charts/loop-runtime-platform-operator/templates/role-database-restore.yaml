@@ -1,0 +1,44 @@
+{{- if and .Values.rbac.create .Values.databaseRestore.enabled }}
+# DatabaseRestores, in the namespace of the customer database clusters
+# (operators/internal/platform/databaserestore_controller.go):
+#   - databaserestores: read, and write their status
+#   - jobs: create the Job that runs one restore, and watch it
+#   - pods: read the Job's pod, whose termination message is the restore's result
+# No pods/exec and no Cluster here: the Job's own service account holds those.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "loop-runtime-common.fullname" . }}-database-restore
+  namespace: {{ .Values.databaseRestore.namespace }}
+  labels:
+    {{- include "loop-runtime-common.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["databaserestores"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["databaserestores/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "loop-runtime-common.fullname" . }}-database-restore
+  namespace: {{ .Values.databaseRestore.namespace }}
+  labels:
+    {{- include "loop-runtime-common.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "loop-runtime-common.fullname" . }}-database-restore
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "loop-runtime-common.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

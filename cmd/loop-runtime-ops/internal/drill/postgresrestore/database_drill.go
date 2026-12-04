@@ -7,24 +7,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"time"
 )
 
 // The database drill proves RestoreDatabase on a cluster of customer databases: it makes a
-// database of its own, writes a row, takes the time, writes a second row, restores the
-// database to that time and checks that the first row came back without the second, and
-// that no other database on the cluster changed. It removes its database at the end.
+// database of its own, shaped like a customer's (owned by a role that may not log in, as a
+// blocked customer's, closed to PUBLIC, with a connection limit and a setting), writes a
+// row, takes the time, writes a second row, restores the database to that time and checks
+// that the first row came back without the second, that the database kept its owner,
+// grants, limit and setting, that the role still may not log in, and that no other
+// database on the cluster changed. It removes its database and role at the end.
 
 const drillTable = "loop_runtime_restore_drill"
 
 // DatabaseDrillOptions bound the drill.
 type DatabaseDrillOptions struct {
-	// Dir holds the restore's dumps while the drill runs; they are removed after it.
-	Dir     string
 	Timeout time.Duration
 	Poll    time.Duration
-	// RunID names the drill's database, db_drill<RunID>: lowercase letters and digits,
+	// RunID names the drill's database, db_drill<RunID>, and its role, u_drill<RunID>:
+	// lowercase letters and digits,
 	// derived from the clock by the caller.
 	RunID string
 	// Sleep waits between the writes, so that each lands in another second than the
@@ -41,6 +42,9 @@ type DatabaseDrillReport struct {
 	Rows string `json:"rows"`
 	// Others lists the cluster's other customer databases, the same before and after.
 	Others string `json:"other_databases"`
+	// Shape is the database's owner, grants, connection limit and settings, and whether
+	// its role may log in: the same before and after.
+	Shape string `json:"shape"`
 }
 
 // DrillDatabase runs the database drill. Its database is dropped on every path that
@@ -72,34 +76,52 @@ func DrillDatabase(ctx context.Context, p DatabasePlatform, opts DatabaseDrillOp
 	if report.Others, err = p.SQL(ctx, src.Primary, markerDB, othersQuery); err != nil {
 		return report, fmt.Errorf("list the databases on %s: %w", src.Primary, err)
 	}
-	drop := "DROP DATABASE IF EXISTS " + db + " WITH (FORCE)"
-	if _, err := p.SQL(ctx, src.Primary, markerDB, drop); err != nil {
-		return report, fmt.Errorf("remove a leftover %s: %w", db, err)
+	role := "u_drill" + opts.RunID
+	drop := []string{"DROP DATABASE IF EXISTS " + db + " WITH (FORCE)", "DROP ROLE IF EXISTS " + role}
+	for _, q := range drop {
+		if _, err := p.SQL(ctx, src.Primary, markerDB, q); err != nil {
+			return report, fmt.Errorf("remove a leftover %s: %w", db, err)
+		}
 	}
-	if _, err := p.SQL(ctx, src.Primary, markerDB, "CREATE DATABASE "+db); err != nil {
-		return report, fmt.Errorf("create %s: %w", db, err)
+	for _, q := range []string{
+		"CREATE ROLE " + role + " NOLOGIN",
+		"CREATE DATABASE " + db + " OWNER " + role,
+		"REVOKE ALL ON DATABASE " + db + " FROM PUBLIC",
+		"ALTER DATABASE " + db + " WITH CONNECTION LIMIT 7",
+		"ALTER DATABASE " + db + " SET work_mem = '7MB'",
+	} {
+		if _, err := p.SQL(ctx, src.Primary, markerDB, q); err != nil {
+			return report, fmt.Errorf("create %s: %w", db, err)
+		}
 	}
 
-	drillErr := drillDatabase(ctx, p, src, db, othersQuery, opts, sleep, &report)
+	drillErr := drillDatabase(ctx, p, src, db, role, othersQuery, opts, sleep, &report)
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
-	if _, err := p.SQL(cleanupCtx, src.Primary, markerDB, drop); err != nil {
-		drillErr = errors.Join(drillErr, fmt.Errorf("drop %s: %w", db, err))
-	}
-	for _, dump := range []string{report.Restore.BeforeDump, report.Restore.RestoredDump} {
-		if dump == "" {
-			continue
-		}
-		if err := os.Remove(dump); err != nil && !errors.Is(err, os.ErrNotExist) {
-			drillErr = errors.Join(drillErr, fmt.Errorf("remove %s: %w", dump, err))
+	for _, q := range drop {
+		if _, err := p.SQL(cleanupCtx, src.Primary, markerDB, q); err != nil {
+			drillErr = errors.Join(drillErr, fmt.Errorf("drop %s: %w", db, err))
 		}
 	}
 	return report, drillErr
 }
 
-func drillDatabase(ctx context.Context, p DatabasePlatform, src Source, db, othersQuery string, opts DatabaseDrillOptions, sleep func(context.Context, time.Duration) error, report *DatabaseDrillReport) error {
+// shapeQuery reads what a restore must not change about a database: its owner, grants,
+// connection limit and settings, and whether its owner may log in.
+func shapeQuery(db string) string {
+	return "SELECT concat_ws(' | ', pg_get_userbyid(d.datdba), d.datacl::text, d.datconnlimit, " +
+		"(SELECT s.setconfig::text FROM pg_db_role_setting s WHERE s.setdatabase = d.oid AND s.setrole = 0), " +
+		"(SELECT r.rolcanlogin FROM pg_roles r WHERE r.oid = d.datdba)) FROM pg_database d WHERE d.datname = '" + db + "'"
+}
+
+func drillDatabase(ctx context.Context, p DatabasePlatform, src Source, db, role, othersQuery string, opts DatabaseDrillOptions, sleep func(context.Context, time.Duration) error, report *DatabaseDrillReport) error {
+	var err error
+	if report.Shape, err = p.SQL(ctx, src.Primary, markerDB, shapeQuery(db)); err != nil {
+		return fmt.Errorf("read the shape of %s: %w", db, err)
+	}
 	for _, q := range []string{
 		"CREATE TABLE " + drillTable + " (v text NOT NULL)",
+		"ALTER TABLE " + drillTable + " OWNER TO " + role,
 		"INSERT INTO " + drillTable + " VALUES ('before')",
 	} {
 		if _, err := p.SQL(ctx, src.Primary, db, q); err != nil {
@@ -126,18 +148,10 @@ func drillDatabase(ctx context.Context, p DatabasePlatform, src Source, db, othe
 	if _, err := p.SQL(ctx, src.Primary, db, "INSERT INTO "+drillTable+" VALUES ('after')"); err != nil {
 		return fmt.Errorf("write to %s: %w", db, err)
 	}
-	// Recovery to a time stops at the first commit after it, which has to be archived.
-	segment, err := p.SQL(ctx, src.Primary, markerDB, "SELECT pg_walfile_name(pg_switch_wal())")
-	if err != nil {
-		return fmt.Errorf("switch WAL on %s: %w", src.Primary, err)
-	}
-	if err := waitArchived(ctx, p, src.Primary, segment, Options{Timeout: opts.Timeout, Poll: opts.Poll}); err != nil {
-		return err
-	}
-
+	// The row after the target is what the restore must leave out. RestoreDatabase archives a
+	// commit past the target before it recovers, so the row's segment reaches the archive.
 	report.Restore, err = RestoreDatabase(ctx, p, DatabaseOptions{
-		Database: db, Target: target, Dir: opts.Dir,
-		Timeout: opts.Timeout, Poll: opts.Poll, RunID: opts.RunID, Now: opts.Now,
+		Database: db, Target: target, Timeout: opts.Timeout, Poll: opts.Poll, Now: opts.Now,
 	})
 	if err != nil {
 		return err
@@ -148,6 +162,13 @@ func drillDatabase(ctx context.Context, p DatabasePlatform, src Source, db, othe
 	if report.Rows != "before" {
 		return fmt.Errorf("%w: %s holds %q after the restore to %s, want only the row written before it",
 			ErrDataMismatch, db, report.Rows, target.Format(time.RFC3339))
+	}
+	shape, err := p.SQL(ctx, src.Primary, markerDB, shapeQuery(db))
+	if err != nil {
+		return fmt.Errorf("read the shape of %s after the restore: %w", db, err)
+	}
+	if shape != report.Shape {
+		return fmt.Errorf("%w: %s was %q and is %q after the restore", ErrDataMismatch, db, report.Shape, shape)
 	}
 	others, err := p.SQL(ctx, src.Primary, markerDB, othersQuery)
 	if err != nil {

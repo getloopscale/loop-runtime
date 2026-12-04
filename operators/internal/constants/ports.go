@@ -28,6 +28,10 @@ const (
 	// NamespacePlatformSystem is the LoopRuntime platform system namespace.
 	NamespacePlatformSystem = "loop-runtime-system"
 
+	// NamespaceTenantDatabases holds the clusters of customer databases and their
+	// DatabaseRestores (infra/helmfile core, tenantPostgres).
+	NamespaceTenantDatabases = "loop-runtime-tenant-databases"
+
 	// NamespaceIngress is the namespace where Traefik runs.
 	// LoopRuntime's helmfile (`infra/helmfile/{mgmt,runtime}.helmfile.yaml.gotmpl`)
 	// installs Traefik in `traefik` for ALL environments (dev, prod,

@@ -15,5 +15,7 @@ crds:
     enabled: true
   clustercredentials:
     enabled: true
+  databaserestores:
+    enabled: true
 
 controllerGenVersion: "v0.17.2"

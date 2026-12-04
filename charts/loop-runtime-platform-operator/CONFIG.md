@@ -14,6 +14,9 @@ Set-equal to the rendered ConfigMap keys (hermetic Go guard).
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | (empty) | operator runtime config |
 | `LOOP_RUNTIME_ENV` | `production` | operator runtime config |
 | `LOOP_RUNTIME_TRACING_ENABLED` | `false` | operator runtime config |
+| `DATABASE_RESTORE_IMAGE` | (empty) | loop-runtime-ops image a DatabaseRestore Job runs; empty turns the controller off |
+| `DATABASE_RESTORE_NAMESPACE` | `loop-runtime-tenant-databases` | namespace of the customer database clusters and their DatabaseRestores |
+| `DATABASE_RESTORE_TIMEOUT` | `20m` | bound of the recovery of one restore |
 
 ## Deliberately NOT chart-ConfigMap keys (deployment-set / platform-mounted)
 
