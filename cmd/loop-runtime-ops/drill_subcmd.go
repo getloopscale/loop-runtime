@@ -38,12 +38,14 @@ SUBCOMMANDS:
                                     archived, recover a temporary cluster from the bucket,
                                     compare, and delete the temporary cluster. Prints a
                                     JSON report; exits 1 when the recovery fails.
-  tenant-database-restore --dir <path> [--cluster <name>] [--namespace <ns>] [--context <ctx>]
+  tenant-database-restore [--cluster <name>] [--namespace <ns>] [--context <ctx>]
                                     Prove that one customer database restores to a past
-                                    time: make a database, write a row, take the time,
-                                    write another, restore to that time (restore
-                                    database), check that only the first row is back and
-                                    no other database changed, and drop it. Prints a JSON
+                                    time: make a database shaped like a customer's, write
+                                    a row, take the time, write another, restore to that
+                                    time (restore database), check that only the first row
+                                    is back, that the database kept its owner, grants,
+                                    limit and settings, and that no other database
+                                    changed, and drop it. Prints a JSON
                                     report; exits 1 when the restore is not what it should be.
 `
 
@@ -143,17 +145,8 @@ func runDrillTenantDatabaseRestore(args []string) int {
 	cluster := fs.String("cluster", "tenant-postgres-1", "CloudNativePG cluster of customer databases")
 	namespace := fs.String("namespace", "loop-runtime-tenant-databases", "namespace of the cluster")
 	kubeContext := fs.String("context", "", "kubeconfig context (default: the current one)")
-	dir := fs.String("dir", "", "directory for the restore's dumps while the drill runs (required)")
 	timeout := fs.Duration("timeout", 15*time.Minute, "bound of each wait: first backup, WAL archive, recovery")
 	if err := fs.Parse(args); err != nil {
-		return 1
-	}
-	if *dir == "" {
-		fmt.Fprintln(os.Stderr, "drill tenant-database-restore: --dir is required")
-		return 1
-	}
-	if err := os.MkdirAll(*dir, 0o700); err != nil {
-		fmt.Fprintf(os.Stderr, "drill tenant-database-restore: create %s: %v\n", *dir, err)
 		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -163,7 +156,7 @@ func runDrillTenantDatabaseRestore(args []string) int {
 		Runner: shellrun.NewDefault(), Context: *kubeContext, Namespace: *namespace, Cluster: *cluster,
 	}
 	report, err := postgresrestore.DrillDatabase(ctx, platform, postgresrestore.DatabaseDrillOptions{
-		Dir: *dir, Timeout: *timeout, Poll: 5 * time.Second,
+		Timeout: *timeout, Poll: 5 * time.Second,
 		RunID: strings.ToLower(time.Now().UTC().Format("20060102t150405z")),
 	})
 	out, encodeErr := json.MarshalIndent(report, "", "  ")
@@ -176,7 +169,8 @@ func runDrillTenantDatabaseRestore(args []string) int {
 		fmt.Fprintf(os.Stderr, "drill tenant-database-restore: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(os.Stderr, "[drill tenant-database-restore] %s restored to %s in %s\n",
-		report.Restore.Database, report.Restore.Target.Format(time.RFC3339), report.Restore.RecoveryTime.Round(time.Second))
+	fmt.Fprintf(os.Stderr, "[drill tenant-database-restore] %s restored to %s in %s, closed for %s\n",
+		report.Restore.Database, report.Restore.Target.Format(time.RFC3339), report.Restore.RecoveryTime.Round(time.Second),
+		report.Restore.SwapTime.Round(time.Millisecond))
 	return 0
 }

@@ -254,17 +254,19 @@ and role. Retention is `tenantPostgres.backup.retention` (7 days on staging).
 
 Many customers share a cluster, so the cluster never goes back in time for one of them.
 `loop-runtime-ops restore database` puts back one database: it recovers a temporary cluster,
-`<cluster>-restore`, at the requested time, copies the database out of it, replaces the
-running database with the copy, and deletes the temporary cluster. The other databases on
-the cluster are not touched.
+`<cluster>-restore`, at the requested time, and copies the database out of it, pod to pod,
+into `<db>_restoring` on the running cluster. That database is created closed to everyone
+but the superuser. Once the copy is whole it takes the running database's owner, grants,
+connection limit and settings, and the two swap names: the running one becomes
+`<db>_replaced` and is dropped. The temporary cluster is deleted. The other databases on the
+cluster are not touched, and no file holds the customer's data along the way.
 
 **What a restore gives back.** The database as it was at the target time, with its tables,
 data, extensions and grants. The roles live in the cluster, not in the database, so the
-customer keeps the password and the blocked state it has now. Connections to the database
-are closed when it is replaced; the customer's clients reconnect.
+customer keeps the password and the blocked state it has now. The customer's connections
+close only during the swap, a few seconds; the clients reconnect.
 
-**Restore one database.** The customer's database is unavailable from the drop to the end
-of the restore.
+**Restore one database.**
 
 1. Find the database name (`db_<id>`, the customer sees it in the console) and the moment
    to go back to, in UTC. It has to be inside the retention window and after the first base
@@ -274,22 +276,21 @@ of the restore.
 
    ```
    loop-runtime-ops restore database --context core \
-     --database db_<id> --target-time 2026-12-04T10:30:00Z --dir /var/lib/loop-runtime-restores
+     --database db_<id> --target-time 2026-12-04T10:30:00Z
    ```
 
-3. The JSON report names two dumps in `--dir`: `<db>-<run>-before.dump`, the database as it
-   was before the restore, and `<db>-<run>-restored.dump`. Both hold customer data: keep
-   them only as long as the request is open, then delete them.
+3. The JSON result says how long the recovery took and how long the database was closed
+   (`swap_time_ns`). `reason` is empty on success.
 
-**Going back.** Restoring the `before` dump puts the database back as it was:
-`DROP DATABASE db_<id> WITH (FORCE)` on the primary, then
-`kubectl exec -i <primary> -c postgres -- pg_restore -U postgres --create --exit-on-error -d postgres < <db>-<run>-before.dump`.
-A restore that fails does this by itself and says so (`"rolled_back": true`).
+**Going back.** Restore again, to a time just before the first restore: the archive keeps
+recording the database through a restore.
 
 **Proof that it works.** `loop-runtime-ops drill tenant-database-restore` makes a database
-of its own, writes a row, takes the time, writes a second row, restores to that time, and
-checks that only the first row came back and that no other database changed. Staging runs
-it after the platform drill, in `infra/staging/restore-drill.sh`, under the same status and
+shaped like a customer's (owned by a role that may not log in, closed to PUBLIC, with a
+connection limit and a setting), writes a row, takes the time, writes a second row,
+restores to that time, and checks that only the first row came back, that the database kept
+its owner, grants, limit and setting, and that no other database changed. Staging runs it
+after the platform drill, in `infra/staging/restore-drill.sh`, under the same status and
 alarm.
 
 **When it fails.** "target time outside the backup window": no completed base backup ended
@@ -297,6 +298,10 @@ before that time; pick a later time or wait for the first backup of a new cluste
 not found ... at <time>": the database did not exist yet at that time. "recovery timed out":
 read the logs of the `<cluster>-restore-1` pod; a credential error means the IAM role does
 not trust the service account `<cluster>-restore` (infra-live, `identity/core-tenant-postgres`).
+"an earlier restore stopped during the swap" (`interrupted_swap`): `<db>_replaced` exists, so
+a restore stopped between the two renames. If `<db>` exists too, it is the restored copy:
+keep it and drop `<db>_replaced`, or drop it and rename `<db>_replaced` back. If `<db>` does
+not exist, rename `<db>_replaced` back and run `ALTER DATABASE <db> WITH ALLOW_CONNECTIONS true`.
 
 ## Multi-cell canary
 

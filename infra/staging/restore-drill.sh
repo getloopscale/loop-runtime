@@ -59,10 +59,9 @@ if [[ -z "$DRILL_CMD" ]]; then
   export KUBECONFIG="$KUBECONFIG_FILE" AWS_CONFIG_FILE="$EMULATOR_DIR/config" \
     AWS_SHARED_CREDENTIALS_FILE="$EMULATOR_DIR/emulator_credentials" AWS_CA_BUNDLE="$EMULATOR_DIR/ca.pem" \
     AWS_ENDPOINT_URL=https://localhost:9597 AWS_REGION=us-east-1
-  dumps="$STATE_DIR/restore-drill/dumps"
   drills() {
     "$bin" drill postgres-restore --context core &&
-      "$bin" drill tenant-database-restore --context core --dir "$dumps"
+      "$bin" drill tenant-database-restore --context core
   }
   DRILL_CMD=drills
 fi
