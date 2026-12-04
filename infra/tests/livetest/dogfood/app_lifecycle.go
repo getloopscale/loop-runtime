@@ -309,7 +309,7 @@ func (e *Engine) EnsureProject(ctx context.Context, name string) (ProbeTarget, e
 // isPlanRefusal reports whether the API refused a project for the plan's
 // project count.
 func isPlanRefusal(err error) bool {
-	return strings.Contains(err.Error(), "HTTP 422") && strings.Contains(err.Error(), "projects-exceed-plan")
+	return strings.Contains(err.Error(), "HTTP 402") && strings.Contains(err.Error(), "projects-exceed-plan")
 }
 
 // UploadSource uploads a source bundle with its manifest and returns the
