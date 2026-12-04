@@ -24,9 +24,13 @@ import (
 const fakeSandboxDocker = `#!/usr/bin/env bash
 set -euo pipefail
 echo "$*" >>"$FAKE_STATE/calls"
+echo "${DOCKER_HOST:-host} $*" >>"$FAKE_STATE/daemons"
 if [ "$1" = "--config" ]; then shift 2; fi
 case "$1 ${2:-}" in
   "image inspect") [ -z "${FAKE_IMAGE_MISSING:-}" ] || exit 1 ;;
+  "images --format") [ -z "${DOCKER_HOST:-}" ] && echo "ghcr.io/getloopscale/loop-sandbox:template-codex-1" ;;
+  save*) echo image-tar ;;
+  load*) cat >"$FAKE_STATE/loaded" ;;
   login*) cat >"$FAKE_STATE/login.stdin" ;;
   "network ls")
     case "$*" in *"label=aws-emulator.vpc-id=vpc-core"*) echo net-core ;; esac ;;
@@ -47,6 +51,9 @@ case "$1" in
   *registry*) echo ghcr.io/getloopscale/ ;;
 esac
 `
+
+// sandboxRootlessHost stands in for what sandbox-docker.sh prints on the host.
+const sandboxRootlessHost = "unix:///run/user/990/docker.sock"
 
 type sandboxHost struct {
 	t     *testing.T
@@ -74,7 +81,7 @@ func (h sandboxHost) run(env []string, args ...string) (stdout, stderr string, e
 	h.t.Helper()
 	cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(), "infra", "staging", "sandbox.sh")}, args...)...)
 	cmd.Env = append(append(os.Environ(), "PATH="+h.bin+":"+os.Getenv("PATH"), "FAKE_STATE="+h.state,
-		"SANDBOX_STATE_DIR="+filepath.Join(h.state, "sandbox")), env...)
+		"SANDBOX_STATE_DIR="+filepath.Join(h.state, "sandbox"), "SANDBOX_DOCKER_HOST="+sandboxRootlessHost), env...)
 	var out, errOut strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err = cmd.Run()
@@ -341,5 +348,82 @@ func TestSandboxUpLeavesAMissingImageToComposeWithoutAMirror(t *testing.T) {
 	}
 	if !strings.Contains(calls, "up -d --wait") {
 		t.Errorf("docker compose was not asked to start the service:\n%s", calls)
+	}
+}
+
+// #293: the sandbox API drives Docker for customer code, and the host's root daemon socket
+// is root on the host. The service, its sandboxes and its images live on a rootless daemon;
+// only the lookup of the emulator's VPC network asks the host's daemon.
+func TestSandboxUpRunsTheServiceOnTheRootlessDaemon(t *testing.T) {
+	h := newSandboxHost(t)
+
+	_, stderr, err := h.run([]string{"LOOP_RUNTIME_VPC_ID=vpc-core", "SANDBOX_GATEWAY_PUBKEY=cHVibGlj", "FAKE_IMAGE_MISSING=1"}, "up")
+	if err != nil {
+		t.Fatalf("sandbox.sh up: %v\n%s", err, stderr)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(h.file("daemons")), "\n") {
+		daemon, call, _ := strings.Cut(line, " ")
+		onHost := strings.HasPrefix(call, "network ") ||
+			// the templates the host's daemon holds, copied across
+			strings.HasPrefix(call, "images ") || strings.HasPrefix(call, "save ") ||
+			// the leftovers of the service from before #293
+			strings.HasPrefix(call, "ps -aq") || strings.HasPrefix(call, "volume rm")
+		if !onHost && daemon != sandboxRootlessHost {
+			t.Errorf("%q ran on %s, want the rootless daemon", call, daemon)
+		}
+		if strings.HasPrefix(call, "network ") && daemon != "host" {
+			t.Errorf("%q ran on %s, want the host's daemon, where the emulator's networks are", call, daemon)
+		}
+	}
+	if env := h.file("env"); !strings.Contains(env, "SANDBOX_DOCKER_SOCKET=/run/user/990/docker.sock\n") {
+		t.Errorf("the compose env file does not name the rootless socket:\n%s", redactSandboxEnv(env))
+	}
+
+	raw, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "staging", "sandbox", "compose.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	compose := string(raw)
+	if strings.Contains(compose, "- /var/run/docker.sock:") {
+		t.Error("the compose file mounts the host's root Docker socket")
+	}
+	if !strings.Contains(compose, "- ${SANDBOX_DOCKER_SOCKET:?}:/var/run/docker.sock") {
+		t.Error("the compose file does not mount the rootless daemon's socket")
+	}
+}
+
+func TestSandboxDownAlsoRemovesTheServiceFromTheRootDaemon(t *testing.T) {
+	h := newSandboxHost(t)
+
+	if _, stderr, err := h.run(nil, "down"); err != nil {
+		t.Fatalf("sandbox.sh down: %v\n%s", err, stderr)
+	}
+	daemons := h.file("daemons")
+	for _, want := range []string{
+		sandboxRootlessHost + " ps -aq --filter label=loopsandbox.managed=true",
+		"host ps -aq --filter label=loopsandbox.managed=true",
+	} {
+		if !strings.Contains(daemons, want) {
+			t.Errorf("down did not run %q:\n%s", want, daemons)
+		}
+	}
+}
+
+// The registry refuses an anonymous pull, so the template images the host's daemon holds
+// are copied to the rootless one, which would otherwise fail every template sandbox.
+func TestSandboxUpCopiesTheTemplatesToTheRootlessDaemon(t *testing.T) {
+	h := newSandboxHost(t)
+
+	_, stderr, err := h.run([]string{"LOOP_RUNTIME_VPC_ID=vpc-core", "SANDBOX_GATEWAY_PUBKEY=cHVibGlj", "FAKE_IMAGE_MISSING=1"}, "up")
+	if err != nil {
+		t.Fatalf("sandbox.sh up: %v\n%s", err, stderr)
+	}
+	daemons := h.file("daemons")
+	if !strings.Contains(daemons, "host save ghcr.io/getloopscale/loop-sandbox:template-codex-1") ||
+		!strings.Contains(daemons, sandboxRootlessHost+" load --quiet") {
+		t.Errorf("the template was not copied from the host's daemon to the rootless one:\n%s", daemons)
+	}
+	if got := h.file("loaded"); got != "image-tar\n" {
+		t.Errorf("the rootless daemon loaded %q, want the saved image", got)
 	}
 }

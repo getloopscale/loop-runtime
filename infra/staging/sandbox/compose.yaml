@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The sandbox service of the staging environment (getloopscale/loop-sandbox), run by
-# infra/staging/sandbox.sh on the host's Docker. Its container driver needs a Docker
-# daemon, and the emulator's EKS nodes run containerd, so it cannot be a pod of theirs.
+# infra/staging/sandbox.sh on a rootless Docker daemon of its own (sandbox-docker.sh). Its
+# container driver needs a Docker daemon, and the emulator's EKS nodes run containerd, so
+# it cannot be a pod of theirs.
 name: loop-sandbox
 
 services:
@@ -41,10 +42,11 @@ services:
       LOOPSANDBOX_GATEWAY_TENANT_PLAN: team
       LOOPSANDBOX_SECRETS_KEY: ${SANDBOX_SECRETS_KEY:?}
       DOCKER_HOST: "unix:///var/run/docker.sock"
-    # The Docker socket is root's.
+    # The rootless daemon's socket, never the host's root daemon (#293). Root in this
+    # container is the daemon's user on the host, which owns the socket and nothing else.
     user: "0:0"
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      - ${SANDBOX_DOCKER_SOCKET:?}:/var/run/docker.sock
     ports:
       # The gateway of the core VPC's network: the console's pods reach it, the internet
       # does not, and a sandbox is refused every private address.
