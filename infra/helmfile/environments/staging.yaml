@@ -219,6 +219,13 @@ platformPostgres:
 tenantPostgres:
   # Traefik opens its `postgres` entry point (infra/helm/traefik/values-postgres-entry.yaml).
   publicEntry: true
+  # Base backups and the WAL archive of every cluster go to
+  # <namePrefix>-tenant-postgres-backups-<accountId>, as the role <namePrefix>-core-tenant-postgres
+  # (infra-live storage/s3 and identity/core-tenant-postgres), under the cluster's name. A
+  # week of history, as the platform's: the nightly rebuild empties the bucket.
+  backup:
+    bucketPurpose: tenant-postgres-backups
+    retention: 7d
   clusters:
     - name: tenant-postgres-1
       instances: 1

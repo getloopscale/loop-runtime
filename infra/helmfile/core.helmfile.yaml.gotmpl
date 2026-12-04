@@ -992,6 +992,10 @@ releases:
     chart: ../helm/platform-postgres
     needs:
       - cnpg-system/cloudnative-pg
+      {{- if ($.Values | get "tenantPostgres.backup.bucketPurpose" "") }}
+      # The cluster archives through the plugin, which must exist before a cluster names it.
+      - cnpg-system/plugin-barman-cloud
+      {{- end }}
       {{- if and ($tenantCluster | get "roleSecrets" list) $.Values.profile.awsSecretsManager }}
       # The provisioner's role Secret is an ExternalSecret: the CRDs and the store first.
       - external-secrets/aws-secrets-manager
@@ -1012,6 +1016,17 @@ releases:
           cpu: {{ $tenantCluster | get "cpu" "500m" | quote }}
           memory: {{ $tenantCluster | get "memory" "512Mi" | quote }}
         parameters: {{ $tenantCluster | get "parameters" dict | toJson }}
+        {{- $tenantBackup := $.Values | get "tenantPostgres.backup" dict }}
+        {{- $tenantBackupPurpose := $tenantBackup | get "bucketPurpose" "" }}
+        # Customer data goes to a bucket and a role of its own, never the platform's
+        # (infra-live storage/s3 tenant-postgres-backups, identity/core-tenant-postgres).
+        # Each cluster archives under its own name in that bucket.
+        backup:
+          bucket: {{ ternary (printf "%s-%s-%s" ($.Values | get "aws.namePrefix" "") $tenantBackupPurpose ($.Values | get "aws.accountId" "")) "" (ne $tenantBackupPurpose "") | quote }}
+          roleArn: {{ ternary (printf "arn:aws:iam::%s:role/%s-core-tenant-postgres" ($.Values | get "aws.accountId" "") ($.Values | get "aws.namePrefix" "")) "" (ne $tenantBackupPurpose "") | quote }}
+          serverName: {{ $tenantCluster.name | quote }}
+          retention: {{ $tenantBackup | get "retention" "30d" | quote }}
+          schedule: {{ $tenantBackup | get "schedule" "0 0 3 * * *" | quote }}
         # Helm merges maps, so the chart's default label is removed by name: an empty
         # map would leave the platform's services admitted.
         network:
