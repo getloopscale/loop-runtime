@@ -149,6 +149,23 @@ func (s *PostgresTeamStore) GetUsernameByID(ctx context.Context, userID string) 
 	return username, nil
 }
 
+// GetUserByEmail finds a user by e-mail address, ignoring case. NoRows → (nil, nil).
+func (s *PostgresTeamStore) GetUserByEmail(ctx context.Context, email string) (*ports.TeamUserInfo, error) {
+	row, err := generated.New().GetUserByEmail(ctx, db.Generated(s.DB), email)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("team store: get user by email failed: %w", err)
+	}
+	return &ports.TeamUserInfo{
+		ID:          row.ID,
+		Username:    row.Username,
+		Email:       row.Email,
+		DisplayName: row.DisplayName,
+	}, nil
+}
+
 // GetUserByUsername finds a user by their username. NoRows → (nil,
 // nil).
 func (s *PostgresTeamStore) GetUserByUsername(ctx context.Context, username string) (*ports.TeamUserInfo, error) {

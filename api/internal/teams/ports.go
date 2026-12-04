@@ -20,6 +20,8 @@ type TeamStore interface {
 	UpdateMemberRole(ctx context.Context, tenantID, userID, newRole string) error
 	GetMember(ctx context.Context, tenantID, userID string) (*ports.TeamMemberInfo, error)
 	GetUserByUsername(ctx context.Context, username string) (*ports.TeamUserInfo, error)
+	// GetUserByEmail finds a user by e-mail address, ignoring case. Not found → (nil, nil).
+	GetUserByEmail(ctx context.Context, email string) (*ports.TeamUserInfo, error)
 	// GetUsernameByID returns the user's display-friendly username for the given
 	// opaque user_id. AUDIT-10: lets `loopscale whoami` show a meaningful identity
 	// even when the token has no email claim (OAuth2 client_credentials).

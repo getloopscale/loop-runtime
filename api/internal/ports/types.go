@@ -124,6 +124,7 @@ type TeamMemberInfo struct {
 // TeamUserInfo represents a platform user (for add-member lookup).
 type TeamUserInfo struct {
 	ID          string
+	Username    string
 	Email       string
 	DisplayName string
 }

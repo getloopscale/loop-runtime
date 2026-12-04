@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
@@ -80,8 +81,11 @@ func (h *TeamHandler) List(w http.ResponseWriter, r *http.Request) {
 }
 
 // addMemberRequest is the JSON request body for POST /api/v1/teams/members.
+// The member is named by username or by e-mail address: the console's Invite dialog
+// asks for an address (loop-console#724), the CLI and the journeys send a username.
 type addMemberRequest struct {
 	Username string `json:"username"`
+	Email    string `json:"email"`
 	Role     string `json:"role"`
 }
 
@@ -105,14 +109,16 @@ func (h *TeamHandler) Add(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate required fields
-	if req.Username == "" {
-		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrMissingField.Wrap("username is required"))
+	req.Email = strings.TrimSpace(req.Email)
+	if req.Username == "" && req.Email == "" {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrMissingField.Wrap("username or email is required"))
 		return
 	}
 
 	// B-059: declare the resource id for the audit row. member.removed and
 	// member.role_changed already carry the username (it is in their URL);
-	// member.added carried nothing, so the three could not be joined.
+	// member.added carried nothing, so the three could not be joined. A request
+	// by e-mail address declares the username once the lookup finds it.
 	auditctx.SetResourceID(ctx, req.Username)
 	if req.Role == "" {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrMissingField.Wrap("role is required"))
@@ -126,19 +132,26 @@ func (h *TeamHandler) Add(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Look up user by username
-	user, err := h.store.GetUserByUsername(ctx, req.Username)
+	user, err := h.lookUpNewMember(ctx, req)
 	if err != nil {
 		slog.Error("failed to look up user", "username", req.Username, "error", err.Error())
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return
 	}
 	if user == nil {
+		who := "user '" + req.Username + "'"
+		if req.Username == "" {
+			who = "no account with the e-mail address '" + req.Email + "'"
+		}
 		httpio.WriteLoopRuntimeError(w, &loopruntimeerrors.LoopRuntimeError{
 			Code:    "USER_NOT_FOUND",
-			Message: "user '" + req.Username + "' not found — they must run `loopscale login` first",
+			Message: who + " not found: they must sign in to LoopScale once first",
 		})
 		return
+	}
+	if req.Username == "" {
+		req.Username = user.Username
+		auditctx.SetResourceID(ctx, req.Username)
 	}
 
 	if err := h.store.AddMember(ctx, uc.TenantID, user.ID, req.Role); err != nil {
@@ -155,6 +168,15 @@ func (h *TeamHandler) Add(w http.ResponseWriter, r *http.Request) {
 		"username": req.Username,
 		"role":     req.Role,
 	})
+}
+
+// lookUpNewMember finds the user an add request names: by username when it has one, else by
+// e-mail address. Not found → (nil, nil).
+func (h *TeamHandler) lookUpNewMember(ctx context.Context, req addMemberRequest) (*ports.TeamUserInfo, error) {
+	if req.Username != "" {
+		return h.store.GetUserByUsername(ctx, req.Username)
+	}
+	return h.store.GetUserByEmail(ctx, req.Email)
 }
 
 // Remove handles DELETE /api/v1/teams/members/{username}.

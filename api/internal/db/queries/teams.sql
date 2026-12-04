@@ -65,3 +65,12 @@ SELECT username FROM users WHERE id = $1;
 -- upstream.
 SELECT id, COALESCE(email, '') AS email, COALESCE(display_name, '') AS display_name
 FROM users WHERE username = $1;
+
+-- tenantpredicate:exempt
+-- name: GetUserByEmail :one
+-- The console invites a colleague by e-mail address (loop-console#724).
+-- users.email is unique (idx_users_email_unique); the comparison ignores
+-- case, as an address typed into the Invite dialog may differ in case.
+-- Principal lookup; JWT middleware authenticates upstream.
+SELECT id, username, COALESCE(email, '') AS email, COALESCE(display_name, '') AS display_name
+FROM users WHERE lower(email) = lower($1);
