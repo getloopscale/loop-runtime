@@ -345,6 +345,8 @@ tasks:
         # keeps /etc/loop-runtime-staging/registry-mirror.json. A rebuild creates the
         # nodes again, so this runs with every deploy.
         bash infra/staging/registry-mirror.sh
+        # The helmfiles of staging read every chart from the OCI mirror on the forge (#302).
+        bash infra/staging/chart-mirror.sh login
         bash infra/helmfile/scripts/seed-aws-platform-secret.sh loop-runtime/staging/platform
         # The keys of that secret a third party issues (OpenAI's, for one), which the seed
         # can only give a placeholder. The host keeps them in

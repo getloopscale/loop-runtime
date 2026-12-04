@@ -155,7 +155,7 @@ func TestStaging_InstallsTheBarmanCloudPluginBesideTheOperator(t *testing.T) {
 // wave and looptrace fails on a cluster built from nothing whenever it gets there first.
 func TestStaging_InstallsLooptraceAfterTheSecretStore(t *testing.T) {
 	out := helmfileRun(t, append(append([]string{}, helmfileCoreEnv...), stagingOutputs...),
-		"-f", "infra/helmfile/core.helmfile.yaml.gotmpl", "-e", "staging", "build")
+		"-f", "infra/helmfile/core.helmfile.yaml.gotmpl", "-e", "staging", "--state-values-set", "chartMirror=", "build")
 
 	var state struct {
 		Releases []struct {
