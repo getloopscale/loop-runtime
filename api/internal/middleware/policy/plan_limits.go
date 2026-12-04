@@ -4,8 +4,11 @@
 package policy
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -96,7 +99,7 @@ func PlanLimitMessage(result enforcement.LimitResult) string {
 
 func planLimitSentence(result enforcement.LimitResult) string {
 	return fmt.Sprintf("Plan limit reached: %s allows %d %s (current: %d).",
-		domain.PlanTier(result.Plan).DisplayName(), result.Limit, limitMetricDisplayName(result.Metric), result.Current)
+		domain.PlanTier(result.Plan).DisplayName(), result.Limit, limitMetricDisplayName(result.Metric, result.Limit), result.Current)
 }
 
 // UpgradeAdvice is the sentence that closes a plan limit refusal. It names the
@@ -110,18 +113,65 @@ func UpgradeAdvice(upgradeURL string) string {
 	return "Upgrade your plan to continue."
 }
 
-// limitMetricDisplayName is the product wording of a plan-limit metric.
-func limitMetricDisplayName(metric string) string {
+// limitMetricDisplayName is the product wording of a plan-limit metric, in the singular for a
+// limit of one ("allows 1 environment", not "1 environments").
+func limitMetricDisplayName(metric string, limit int) string {
+	plural, singular := metric, strings.TrimSuffix(metric, "s")
 	switch metric {
 	case "services_per_project":
-		return "services per project"
+		plural, singular = "services per project", "service per project"
 	case "builds_per_month":
-		return "builds per month"
+		plural, singular = "builds per month", "build per month"
 	case "seats":
-		return "team members"
+		plural, singular = "team members", "team member"
 	case "secrets_per_env":
-		return "secrets per environment"
-	default:
-		return metric // "projects", "environments" and unknown metrics read as-is
+		plural, singular = "secrets per environment", "secret per environment"
+	case "environments":
+		// Counted per project, without production (#257).
+		plural, singular = "environments per project besides production", "environment per project besides production"
+	}
+	if limit == 1 {
+		return singular
+	}
+	return plural
+}
+
+// ProjectUsageCounter returns a tenant's usage of a metric within one project.
+type ProjectUsageCounter func(ctx context.Context, tenantID, project string) (int, error)
+
+// maxProjectBody bounds how much of a request body the project gate reads.
+const maxProjectBody = 1 << 20
+
+// ProjectPlanLimits enforces a limit that applies to each project, for a request whose JSON
+// body names the project in "project" (#257). The body is restored for the handler. A request
+// with no project passes through, and the handler refuses it.
+func ProjectPlanLimits(
+	limiter *enforcement.PlanLimiter,
+	metric string,
+	count ProjectUsageCounter,
+	tenantFrom func(r *http.Request) string,
+	upgradeURL string,
+	logger *slog.Logger,
+) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, err := io.ReadAll(io.LimitReader(r.Body, maxProjectBody))
+			if err != nil {
+				http.Error(w, "read request body", http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			var req struct {
+				Project string `json:"project"`
+			}
+			if json.Unmarshal(raw, &req) != nil || req.Project == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			check := PlanLimitCheck{Metric: metric, Count: func(ctx context.Context, tenantID string) (int, error) {
+				return count(ctx, tenantID, req.Project)
+			}}
+			PlanLimits(limiter, check, tenantFrom, upgradeURL, logger)(next).ServeHTTP(w, r)
+		})
 	}
 }

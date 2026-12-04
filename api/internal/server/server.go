@@ -385,7 +385,9 @@ func Run(cfg Config) error {
 // counting error is returned, never read as zero: the middleware fails closed.
 type PlanUsage interface {
 	BuildsThisMonth(ctx context.Context, tenantID string) (int, error)
-	PermanentEnvironments(ctx context.Context, tenantID string) (int, error)
+	// EnvironmentsBeyondProduction counts one project's environments other than production,
+	// the usage the per-project environment limit compares (#257).
+	EnvironmentsBeyondProduction(ctx context.Context, tenantID, project string) (int, error)
 	Seats(ctx context.Context, tenantID string) (int, error)
 }
 
@@ -401,7 +403,7 @@ func (unconfiguredPlanUsage) BuildsThisMonth(context.Context, string) (int, erro
 	return 0, errPlanUsageUnconfigured
 }
 
-func (unconfiguredPlanUsage) PermanentEnvironments(context.Context, string) (int, error) {
+func (unconfiguredPlanUsage) EnvironmentsBeyondProduction(context.Context, string, string) (int, error) {
 	return 0, errPlanUsageUnconfigured
 }
 
