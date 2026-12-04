@@ -120,6 +120,13 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     sslmode=verify-full and sees the session encrypted; a client without TLS, the
 #     customer's role on tenant_template and a rotated-away password are refused. A
 #     database the journey created is deleted at the end.
+#   db-restore: writes a row into the validation team's database, takes a target time
+#     after it, writes a second row, and asks the console for a restore to that
+#     time; while it runs the database cannot be deleted (409), and once it succeeds the
+#     first row is there and the second is not, under the same name and password. Needs
+#     a completed backup of tenant-postgres-1: its ScheduledBackup asks for one when the
+#     cluster is created and every night at 03:00. About 75 seconds, most of it the
+#     recovery (#271).
 # Left out, because staging does not run what they need:
 #   j06 j08 j09 j17 j19 j20 j21 j23 j25: read the canonical `sample` project, which the
 #     dev seed connects to a fixture GitHub repository; staging has no GitHub App, no
@@ -128,7 +135,7 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #   j26 storage: loop-console runs with storage disabled (no /v1/storage)
 #   dp-memory dp-rag dp-lens: the data-plane products are not deployed on staging
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || db-entry}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || db-entry || db-restore}"
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. Two records of that zone are fixed and were created by hand:
 #   <domain>                    CNAME  the edge (cname.staging.getloopscale.com)
