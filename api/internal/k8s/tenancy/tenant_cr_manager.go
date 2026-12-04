@@ -322,6 +322,10 @@ func (m *TenantCRManager) ListEnvironments(ctx context.Context, tenantID string)
 func (m *TenantCRManager) GetEnvironmentDetail(ctx context.Context, tenantID, project, envName string) (*ports.EnvironmentDetail, error) {
 	var t apiv1.Tenant
 	if err := m.Client.Get(ctx, tenantKey(tenantID), &t); err != nil {
+		// No Tenant CR means no environments yet, so the one asked for is not found (#223).
+		if k8serrors.IsNotFound(err) {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("k8s: get tenant CR %q for GetEnvironmentDetail: %w", tenantID, err)
 	}
 
