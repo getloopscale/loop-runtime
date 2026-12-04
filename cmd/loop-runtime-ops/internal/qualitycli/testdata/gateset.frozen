@@ -10,7 +10,6 @@ baseline-compare	-	Compares a captured steady-state baseline against the current
 baseline-update	-	Updates the committed steady-state baseline artifact.
 billing-layers	gates	Billing layers must be enumerable and owned; closed debt without coverage fails.
 billing-secrets	gates	Billing secrets must not have literal optionality; the decision is made by value.
-caddy-host-parity	gates	A hostname the edge check requires needs a site block that terminates TLS.
 caddyfile-csp	gates	Operator-local edge Caddyfile invariants (prod-bundle app-dev with a CSP superset of the dashboard meta CSP, preserved headers, auth-dev rate limits, trusted proxies).
 caddyfile-dev-server-deny	gates	Defense-in-depth: app-dev block MUST 404 dev-server-only paths (/src/*, /.env, /@vite/*, /node_modules/*, /vite.config.*). Regression protection for loop-console#141.
 caddyfile-no-docker-ip	gates	Blocks hardcoded 172.18.x.x Docker network IPs in infra/local/Caddyfile + enforces canonical https://127.0.0.1:8443 upstream in both wildcard blocks (M-Migrate2 2026-07-07 replaces infra/tests/check-caddyfile-no-docker-network-ip_test.sh — closes Red Team loop-console#127 guard).
@@ -37,10 +36,6 @@ dashboard-promtool	gates	Validates Grafana dashboard + Prometheus rules via prom
 dashboard-root-parity	gates	The dashboard runbook must name the path the edge actually serves.
 db-generated-boundary	gates	MA-7 Gate A: no services/routes/server imports internal/db/generated.
 decisions-deletion	gates	Guards deletion of decision/ADR records.
-dev-public-billing-portal-syntax	gates	Hermetic contract for infra/tests/e2e/live/dev-public-billing-portal_test.sh — 8 assertions (bash -n / strict-mode / log+assert / billing endpoint / exit-code contract / allowlisted). M20 T2.1 Wave A gate 1/18.
-dev-public-env	gates	Locks dev-public.yaml canonical shape: publicAuthUrl/publicCloudUrl/uiBaseUrl/dashboardOrigin point to *-dev.getloopscale.com, cookieDomain=getloopscale.com, CORS + allowedReturnUrls cover both dev hosts with trailing-slash variants, no localhost or legacy non-dev URLs leak, D5 OAuth reuse (no _DEV env var override), Stripe webhook per-env split documented. M-Migrate2 2026-07-07 replaces infra/tests/helm/dev-public-env_test.sh.
-dev-public-loop-runtime-external-secrets-overlay	gates	Locks post-T1.2 workload-identity contract for infra/helmfile/values/dev-public/loop-runtime-external-secrets.yaml.gotmpl (enabled=false safe default, K8s-auth shape, no legacy AppRole roleId/secretRef, canonical mgmt DNS, EC-1/EC-2 traceability). M-Migrate2 2026-07-07 replaces infra/tests/check-dev-public-loop-runtime-external-secrets-overlay_test.sh.
-dev-public-oidc-redirect-syntax	gates	Hermetic contract for infra/tests/e2e/live/dev-public-oidc-redirect_test.sh — 10 assertions (bash -n / strict-mode / log+assert+test_provider / OIDC provider ref / Kratos browser flow path / exit-code / allowlisted). M22 T2.1 Wave A gate 2/17.
 divergence-matrix	gates	Checks the local-vs-prod divergence matrix is current.
 dockerfile-no-docker-hub	gates	Forbids unqualified docker.io/Docker Hub base images.
 docs-contract-refs	gates	Every .claude/rules/*.md reference in CLAUDE.md and every ADR-NNNN cited in a Go comment resolves (or has an exception with a deadline).

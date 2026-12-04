@@ -64,7 +64,7 @@ func releaseInEnvironment(t *testing.T, env, release string) releaseRow {
 }
 
 func TestOtherEnvironments_DoNotInstallPlatformPostgres(t *testing.T) {
-	for _, env := range []string{"dev", "dev-public", "prod", "standalone"} {
+	for _, env := range []string{"dev", "prod", "standalone"} {
 		for _, release := range []string{"cloudnative-pg", "platform-postgres"} {
 			if releaseInEnvironment(t, env, release).Installed {
 				t.Errorf("%s installs %s; only staging turns platformPostgres on", env, release)
@@ -142,7 +142,7 @@ func TestStaging_InstallsTheBarmanCloudPluginBesideTheOperator(t *testing.T) {
 	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(row.Version) {
 		t.Errorf("the plugin-barman-cloud chart version is %q, want an exact version", row.Version)
 	}
-	for _, env := range []string{"dev", "dev-public", "prod", "standalone"} {
+	for _, env := range []string{"dev", "prod", "standalone"} {
 		if releaseInEnvironment(t, env, "plugin-barman-cloud").Installed {
 			t.Errorf("%s installs plugin-barman-cloud; only staging turns platformPostgres on", env)
 		}

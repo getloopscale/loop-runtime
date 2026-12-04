@@ -47,7 +47,7 @@ env:
   LOOPDATABASES_CLUSTERS: '[{"name":"tenant-postgres-1","template":"tenant_template","capacity":100,"publicHost":"db.staging.getloopscale.app","publicPort":5432}]'
   # Straight to the primary: CREATE DATABASE and DROP DATABASE ... WITH (FORCE) do not run
   # through a transaction pooler. The certificate is checked against the tenant cluster's CA.
-  LOOPDATABASES_CLUSTER_URI_TENANT_POSTGRES_1: "postgres://loopdatabases_provisioner:$(LOOPDATABASES_PROVISIONER_PASSWORD)@tenant-postgres-1-rw.loop-runtime-tenant-databases.svc.cluster.local:5432/postgres?sslmode=verify-full&sslrootcert=/etc/tenant-postgres-1-ca/ca.crt"
+  LOOPDATABASES_CLUSTER_URI_TENANT_POSTGRES_1: "postgres://loopdatabases_provisioner:$(LOOPDATABASES_PROVISIONER_PASSWORD)@tenant-postgres-1-rw.loop-runtime-tenant-databases.svc.cluster.local:5432/loopdatabases_admin?sslmode=verify-full&sslrootcert=/etc/tenant-postgres-1-ca/ca.crt"
 
 externalSecret:
   store: aws-secrets-manager

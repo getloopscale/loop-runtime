@@ -261,11 +261,11 @@ tenantPostgres:
         clientTLSSecret: tenant-postgres-public-tls
       # loopdatabases creates each customer's role and database here, as a provisioner
       # that is not a superuser, from a template that carries the extensions customers may
-      # use. Nobody else connects to the maintenance databases: a customer's role reaches its
-      # own database only. postInitSQL runs before the operator creates its managed roles, so
-      # it creates the provisioner bare to grant it CONNECT; the operator then adopts the role
-      # and sets its login, attributes and password. The pooler's auth user gets CONNECT on
-      # postgres from the operator itself, which grants it by name when it sets the user up.
+      # use. It connects to loopdatabases_admin, a database it owns and PUBLIC cannot reach,
+      # declared here so the operator reconciles it on a cluster that already exists (#328): a
+      # grant in postInitSQL runs only when the cluster is created. A customer's role reaches
+      # its own database only. The pooler's auth user gets CONNECT on postgres from the
+      # operator itself, which grants it by name when it sets the user up.
       databases:
         - name: tenant_template
           owner: loopdatabases_provisioner
@@ -274,9 +274,15 @@ tenantPostgres:
           ownerCreaterole: true
           isTemplate: true
           extensions: [vector]
+        - name: loopdatabases_admin
+          owner: loopdatabases_provisioner
+          passwordSecret: loopdatabases-provisioner-role
+          permissions:
+            connect:
+              - name: public
+                type: revoke
+      # Hardening of a new cluster only; the operator already revokes CONNECT on postgres.
       postInitSQL:
-        - CREATE ROLE loopdatabases_provisioner NOLOGIN
-        - GRANT CONNECT ON DATABASE postgres TO loopdatabases_provisioner
         - REVOKE CONNECT ON DATABASE postgres FROM PUBLIC
         - REVOKE CONNECT ON DATABASE template1 FROM PUBLIC
       roleSecrets:
@@ -330,6 +336,13 @@ loki:
   maxGlobalStreamsPerUser: 50000
 
 policyMode: enforce
+# The cells verify the cosign signature of every tenant image against the public half of
+# the build's signing key, which `task staging:platform` copies from the build cluster
+# (infra/staging/tenant-signing-pubkey.sh). warn until a deploy shows signed images pass.
+tenantImageSignature:
+  enabled: true
+  mode: warn
+  publicKeySecret: tenant-signing-pubkey
 noRuntimeImageMutations: true
 noRuntimeImageMutationsAction: Deny
 noRuntimeImageMutationsFailurePolicy: Fail

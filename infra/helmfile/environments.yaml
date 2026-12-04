@@ -37,12 +37,6 @@ environments:
     # by B-165; still reachable with an explicit ENV=standalone-public.
     values:
       - environments/standalone-public.yaml
-  dev-public:
-    # T2.1 of plan 2026-06-04-dev-public-domain-canonicalization. Variant of
-    # standalone-public using *-dev.getloopscale.com hostnames. Used by
-    # `task dev-public:bootstrap` + `LOOP_RUNTIME_HELMFILE_ENV=dev-public task setup`.
-    values:
-      - environments/dev-public.yaml
   drill:
     # MEET-ASYNC-AMENDMENT-2026-05-12-003 — pre-prod chaos + maturity validation on
     # DOKS clusters provisioned by infra/pulumi-drill/.

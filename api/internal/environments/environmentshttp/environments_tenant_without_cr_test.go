@@ -4,11 +4,13 @@
 package environmentshttp
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/getloopscale/loop-runtime/api/internal/k8s"
@@ -49,5 +51,29 @@ func TestEnvs_List_TenantWithoutTenantCRIsAnEmptyList(t *testing.T) {
 	}
 	if resp.Total == nil || *resp.Total != 0 {
 		t.Fatalf("want \"total\": 0, got body=%s", w.Body.String())
+	}
+}
+
+// The same tenant asking for one environment by name gets 404, the answer for an environment
+// that does not exist, and not 500 (#223).
+func TestEnvs_Get_TenantWithoutTenantCRIsNotFound(t *testing.T) {
+	scheme, err := k8s.NewScheme()
+	if err != nil {
+		t.Fatalf("NewScheme: %v", err)
+	}
+	mgr := &tenancy.TenantCRManager{Client: fake.NewClientBuilder().WithScheme(scheme).Build()}
+	h := NewEnvironmentHandler(mgr)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/environments/production", nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("name", "production")
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	w := httptest.NewRecorder()
+
+	h.Get(w, req)
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("want 404, got %d body=%s", w.Code, w.Body.String())
 	}
 }

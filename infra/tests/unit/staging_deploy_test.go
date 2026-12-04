@@ -705,3 +705,47 @@ func TestStagingDeployFailsWhenTheEdgeCaddyfileDoesNotApply(t *testing.T) {
 		t.Errorf("validated %v with the edge not applied", got)
 	}
 }
+
+// The nightly rebuild and the alarms run the copies `task staging:nightly` installed, and only
+// that task updated them, so a fix to rebuild.sh or alarm.sh reached the host when someone
+// remembered to run it (#295). A deploy now installs the commit's copies of the host scripts.
+func TestStagingDeployInstallsTheCommitsHostScripts(t *testing.T) {
+	h := newDeployHarness(t)
+	installed := t.TempDir()
+	for _, name := range []string{"rebuild.sh", "alarm.sh"} {
+		if err := os.WriteFile(filepath.Join(installed, name), []byte("#!/usr/bin/env bash\n# installed by hand\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(h.remote, "infra/staging"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"rebuild.sh", "alarm.sh"} {
+		body := fmt.Sprintf("#!/usr/bin/env bash\n# %s from the commit\n", name)
+		if err := os.WriteFile(filepath.Join(h.remote, "infra/staging", name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.commit(stagingPins + "# the host scripts changed\n")
+	h.artifactsRun("completed", "success")
+	h.extraEnv = append(h.extraEnv, "DEPLOY_HOST_SCRIPTS_DIR="+installed)
+
+	out, err := h.deploy()
+
+	if err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	for _, name := range []string{"rebuild.sh", "alarm.sh"} {
+		path := filepath.Join(installed, name)
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := fmt.Sprintf("# %s from the commit", name); !strings.Contains(string(got), want) {
+			t.Errorf("installed %s is %q, want the commit's copy\n%s", name, got, out)
+		}
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm()&0o111 == 0 {
+			t.Errorf("installed %s is not executable: %v", name, err)
+		}
+	}
+}

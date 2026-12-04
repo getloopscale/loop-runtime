@@ -102,20 +102,6 @@ func TestEveryCoreEnvironmentInstallsTheMCPGateway(t *testing.T) {
 	}
 }
 
-// The gateway binds each server to the issuer Hydra actually stamps and to the public
-// origin clients reach, so both come from the same environment values Hydra and the edge
-// read — a second spelling of either is a token the gateway refuses for no visible reason.
-func TestDevPublicMCPGatewayTakesItsIdentityFromTheEnvironment(t *testing.T) {
-	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", "dev-public", "mcp-gateway", helmfileCoreEnv...)
-
-	if got := values["issuer"]; got != "https://auth-dev.getloopscale.com/" {
-		t.Errorf("issuer = %v, want Hydra's dev-public issuer https://auth-dev.getloopscale.com/", got)
-	}
-	if got := values["publicOrigin"]; got != "https://app-dev.getloopscale.com" {
-		t.Errorf("publicOrigin = %v, want https://app-dev.getloopscale.com", got)
-	}
-}
-
 // A NodePort the load balancer does not publish is reachable from inside the cluster only;
 // the edge on the host would get connection refused.
 // The mapping is checked against the node port the chart actually defaults to, so moving
@@ -139,52 +125,6 @@ func TestCoreClusterPublishesTheMCPGateway(t *testing.T) {
 	}
 }
 
-// The gateway and the server each validate the token (defence in depth), each against its
-// own copy of the resource URI. If the copies disagree every request fails one of the two
-// checks, so they are compared here rather than trusted to be typed the same twice.
-func TestDevPublicMemoryMCPIsBehindTheGatewayWithOneResourceURI(t *testing.T) {
-	gw := helmfileValues(t, "core.helmfile.yaml.gotmpl", "dev-public", "mcp-gateway", helmfileCoreEnv...)
-	var server map[string]any
-	servers, _ := gw["servers"].([]any)
-	for _, s := range servers {
-		if m, _ := s.(map[string]any); m["name"] == "memory" {
-			server = m
-		}
-	}
-	if server == nil {
-		t.Fatalf("dev-public mcp.servers = %v, want a memory server", servers)
-	}
-	if server["host"] != "loop-runtime-memory-mcp.loop-runtime-data-plane.svc.cluster.local" || server["port"] != 3100 {
-		t.Errorf("memory server target = %v:%v, want the loop-runtime-memory-mcp Service on 3100", server["host"], server["port"])
-	}
-	gatewayResource := fmt.Sprint(gw["publicOrigin"], server["path"])
-
-	mem := helmfileValues(t, "core.helmfile.yaml.gotmpl", "dev-public", "loop-runtime-memory", helmfileCoreEnv...)
-	var worker map[string]any
-	workers, _ := mem["workers"].([]any)
-	for _, w := range workers {
-		if m, _ := w.(map[string]any); m["name"] == "mcp" {
-			worker = m
-		}
-	}
-	if worker == nil {
-		t.Fatalf("loop-runtime-memory workers = %v, want an mcp worker", workers)
-	}
-	if worker["port"] != 3100 {
-		t.Errorf("mcp worker port = %v, want 3100", worker["port"])
-	}
-	env, _ := worker["env"].(map[string]any)
-	if env["LOOP_RUNTIME_MCP_RESOURCE"] != gatewayResource {
-		t.Errorf("server resource %v != gateway audience %v", env["LOOP_RUNTIME_MCP_RESOURCE"], gatewayResource)
-	}
-	if env["LOOP_RUNTIME_OAUTH_ISSUER"] != gw["issuer"] {
-		t.Errorf("server issuer %v != gateway issuer %v", env["LOOP_RUNTIME_OAUTH_ISSUER"], gw["issuer"])
-	}
-	if env["LOOP_RUNTIME_MCP_TLS_TERMINATED_UPSTREAM"] != "true" {
-		t.Errorf("LOOP_RUNTIME_MCP_TLS_TERMINATED_UPSTREAM = %v, want \"true\": the server binds 0.0.0.0 behind the gateway", env["LOOP_RUNTIME_MCP_TLS_TERMINATED_UPSTREAM"])
-	}
-}
-
 // The public edge sends the MCP paths and both discovery prefixes to the gateway's host port.
 // Missing either discovery prefix is invisible until a client follows the 401's
 // resource_metadata link and lands on the dashboard instead of the metadata document.
@@ -204,4 +144,32 @@ func TestEdgeSendsMCPAndItsDiscoveryPathsToTheGateway(t *testing.T) {
 			t.Errorf("the Caddyfile has no `handle %s { reverse_proxy localhost:18091 … }`", prefix)
 		}
 	}
+}
+
+// readCoreClusterPorts is the set of host:node port mappings the k3d core cluster publishes
+// on its load balancer.
+func readCoreClusterPorts(t *testing.T) map[string]bool {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "infra", "k3d", "core-cluster.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Ports []struct {
+			Port        string   `yaml:"port"`
+			NodeFilters []string `yaml:"nodeFilters"`
+		} `yaml:"ports"`
+	}
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	published := map[string]bool{}
+	for _, p := range cfg.Ports {
+		for _, f := range p.NodeFilters {
+			if f == "loadbalancer" {
+				published[p.Port] = true
+			}
+		}
+	}
+	return published
 }

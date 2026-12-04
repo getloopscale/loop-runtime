@@ -47,7 +47,6 @@ var scanGlobs = []struct {
 }{
 	{"infra/scripts/local", `*.sh`},
 	{"infra/tests", `check-*-syntax_test.sh`},
-	{"infra/tests/e2e/live", `dev-public-*.sh`},
 }
 
 // Config controls the check.

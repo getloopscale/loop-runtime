@@ -328,6 +328,17 @@ releases:
       - registries:
           docrPrefix: {{ printf "%s/%s/" .host .repositoryPrefix | quote }}
 {{- end }}
+{{- with .Values | get "tenantImageSignature" dict }}
+{{- if .enabled }}
+      # The build signs every tenant image; the cell checks it (#56).
+      - tenantImagePolicy:
+          enabled: true
+          mode: {{ .mode | default "warn" | quote }}
+          imageGlobs:
+            - {{ printf "%s/%s/**" $.Values.tenantRegistry.host $.Values.tenantRegistry.repositoryPrefix | quote }}
+          publicKeySecret: {{ .publicKeySecret | quote }}
+{{- end }}
+{{- end }}
     set:
       - name: clusterImagePolicy.mode
         value: "{{ .Values.policyMode }}"

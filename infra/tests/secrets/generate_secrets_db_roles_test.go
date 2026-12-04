@@ -129,7 +129,7 @@ func TestTheControlPlaneURLConnectsAsTheCloudRole(t *testing.T) {
 // The owner URL stays: migrations run as the owner.
 func TestTheOwnerURLIsKeptForMigrations(t *testing.T) {
 	creds := dbCredentials(t)
-	if got := roleOf(t, creds, "uri"); got != "loop-runtime" {
+	if got := roleOf(t, creds, "uri"); got != "loop_runtime" {
 		t.Errorf("uri connects as %q, want the owner loop_runtime", got)
 	}
 }

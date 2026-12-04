@@ -124,8 +124,13 @@ spec:
   # password equal to the Secret's, so rotating the Secret rotates the role.
   managed:
     roles:
+      {{- $declared := dict }}
       {{- range . }}
-      - name: {{ required "platform-postgres: databases[].owner is required" .owner | quote }}
+      {{- $owner := required "platform-postgres: databases[].owner is required" .owner }}
+      {{- /* Two databases may share an owner; the operator refuses a role listed twice. */}}
+      {{- if not (hasKey $declared $owner) }}
+      {{- $_ := set $declared $owner true }}
+      - name: {{ $owner | quote }}
         ensure: present
         login: true
         {{- if .ownerCreatedb }}
@@ -136,6 +141,7 @@ spec:
         {{- end }}
         passwordSecret:
           name: {{ required "platform-postgres: databases[].passwordSecret is required" .passwordSecret | quote }}
+      {{- end }}
       {{- range .roles }}
       - name: {{ required "platform-postgres: databases[].roles[].name is required" .name | quote }}
         ensure: present
@@ -167,6 +173,12 @@ spec:
   databaseReclaimPolicy: retain
   {{- if .isTemplate }}
   isTemplate: true
+  {{- end }}
+  {{- with .permissions }}
+  # Reconciled on every cluster, including one that existed before the entry: unlike
+  # postInitSQL, which runs once at creation (#328).
+  permissions:
+    {{- toYaml . | nindent 4 }}
   {{- end }}
   {{- with .extensions }}
   # Created by the operator, as the superuser: the owner cannot create an extension that

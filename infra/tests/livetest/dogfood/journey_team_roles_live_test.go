@@ -129,11 +129,12 @@ var _ = Describe("Team roles", Label("live", "dogfood", "team-roles"), Ordered, 
 		cancel()
 	})
 
-	It("the owner adds the member identity to the validation team as a member", func() {
+	// By e-mail address, as the console's Invite dialog sends it (loop-console#724).
+	It("the owner adds the member identity to the validation team by its e-mail address", func() {
 		own := memberToken(ctx, browser, env)
 		Expect(teamOf(ctx, env, own)).ToNot(Equal(team), "the member identity already acts in the validation team before it is added")
 
-		body, err := json.Marshal(map[string]string{"username": member, "role": "member"})
+		body, err := json.Marshal(map[string]string{"email": memberEmail, "role": "member"})
 		Expect(err).ToNot(HaveOccurred())
 		status, answer, err := CurlJSON(ctx, env, "POST", env.CloudBaseURL+"/engine/api/v1/teams/members", ownerJWT, body)
 		Expect(err).ToNot(HaveOccurred())

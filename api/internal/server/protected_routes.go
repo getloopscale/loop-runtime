@@ -109,9 +109,10 @@ func newRouteChains(cfg Config) routeChains {
 	// gate here — the project cap is enforced per Account at the single
 	// creation path (PostgresProjectStore, advisory-lock count+insert).
 	c.buildQuota = planGate("builds_per_month", usage.BuildsThisMonth)
-	// D5 (preview single-slot plan): only PERMANENT environments count
-	// against plan_limits.environments; previews live in preview_slot.
-	c.environmentQuota = planGate("environments", usage.PermanentEnvironments)
+	// plan_limits.environments applies to each project and leaves out production and the
+	// previews, so the gate counts the project the request names (#257).
+	c.environmentQuota = policy.ProjectPlanLimits(cfg.Guards.PlanLimiter, "environments",
+		usage.EnvironmentsBeyondProduction, tenantFromRequest, upgradeURL, cfg.Logger)
 	c.seatQuota = planGate("seats", usage.Seats)
 	c.planGate = planGate
 	// T1.9 (Wave 1): the cost cap is distinct from the builds/month rate cap.

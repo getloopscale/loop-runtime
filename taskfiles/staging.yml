@@ -445,6 +445,9 @@ tasks:
         # The cells' broker store calls loop-runtime-api's secret-fetch endpoint through core's
         # internal ALB, which the core sync above made.
         eval "$(bash infra/staging/monitoring-addresses.sh core-api --wait 600)"
+        # The cells verify tenant images against the public half of the build's signing key,
+        # which the build sync above wrote into the build cluster (#56).
+        bash infra/staging/tenant-signing-pubkey.sh cell-0 cell-1
         for cell in cell-0 cell-1; do
           LOOP_RUNTIME_CELL_CONTEXT=$cell bash infra/staging/retry.sh helmfile -f infra/helmfile/cell.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
         done
@@ -612,7 +615,11 @@ tasks:
         install -m 0644 infra/staging/systemd/loop-runtime-staging-rebuild.service infra/staging/systemd/loop-runtime-staging-rebuild.timer \
           infra/staging/systemd/loop-runtime-staging-disk.service infra/staging/systemd/loop-runtime-staging-disk.timer \
           infra/staging/systemd/loop-runtime-staging-tokens.service infra/staging/systemd/loop-runtime-staging-tokens.timer /etc/systemd/system/
+        # Keeps unattended-upgrades out of the rebuild window (#322).
+        install -d -m 0755 /etc/systemd/system/apt-daily-upgrade.timer.d
+        install -m 0644 infra/staging/systemd/apt-daily-upgrade.timer.d/rebuild-window.conf /etc/systemd/system/apt-daily-upgrade.timer.d/
         systemctl daemon-reload
+        systemctl restart apt-daily-upgrade.timer
         systemctl enable --now loop-runtime-staging-rebuild.timer loop-runtime-staging-disk.timer loop-runtime-staging-tokens.timer
         systemctl list-timers 'loop-runtime-staging-*' --no-pager
 

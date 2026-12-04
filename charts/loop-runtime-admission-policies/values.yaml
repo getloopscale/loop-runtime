@@ -39,6 +39,16 @@ clusterImagePolicy:
   imageGlobs:
     - "registry.digitalocean.com/loop-runtime-system/**"
 
+# Tenant images signed with the build's key (#56). imageGlobs are the tenant registry's
+# prefix, publicKeySecret a Secret in the policy-controller's namespace with the PEM public
+# key in its only entry. warn logs an unsigned image and admits it; enforce refuses it.
+tenantImagePolicy:
+  enabled: false
+  name: loop-runtime-tenant-images
+  mode: warn
+  imageGlobs: []
+  publicKeySecret: ""
+
 # INF-G16 + MEET-2026-05-03-063 (MEET-B Track-1) + ADR-0040 (charts SBOM parity).
 # loop-runtime-images-keyless: ClusterImagePolicy with Fulcio keyless authority.
 # Coexists with loop-runtime-images-warn during transition (≥ 7 days dual-signing).

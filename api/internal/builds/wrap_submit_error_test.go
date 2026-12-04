@@ -174,7 +174,7 @@ func TestWrapSubmitBuildError_PreservesTypedLoopRuntimeError(t *testing.T) {
 // returns PROJECTS_EXCEED_PLAN when a deploy of a new project exceeds the
 // per-Account cap. wrapSubmitBuildError MUST pass the typed *LoopRuntimeError through
 // unwrapped (NOT re-wrap as a generic SubmitBuildError) so mapBuildError surfaces
-// it as 422 with code PROJECTS_EXCEED_PLAN, not a 500.
+// it as 402 with code PROJECTS_EXCEED_PLAN, not a 500.
 func TestWrapSubmitBuildError_PreservesProjectsExceedPlanFromEnsureStage(t *testing.T) {
 	in := loopruntimeerrors.NewProjectsExceedPlan("starter", 1, 1, "acct-m5")
 	out := wrapSubmitBuildError(StageEnsureProject, in)

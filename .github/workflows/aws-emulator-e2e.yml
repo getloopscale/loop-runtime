@@ -54,14 +54,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # The release is public, so curl fetches it with no token: the forge runner has no gh,
+      # and its job token is not a GitHub token (#340). The SHA-256 above pins the asset.
       - name: Fetch the emulator and its harness
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/emulator"
-          gh release download "$EMULATOR_VERSION" --repo "$EMULATOR_REPOSITORY" \
-            --pattern aws-emulator-fork-linux-x64 --dir "$RUNNER_TEMP/emulator"
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/emulator/aws-emulator-fork-linux-x64" \
+            "https://github.com/$EMULATOR_REPOSITORY/releases/download/$EMULATOR_VERSION/aws-emulator-fork-linux-x64"
           echo "$EMULATOR_SHA256  $RUNNER_TEMP/emulator/aws-emulator-fork-linux-x64" | sha256sum --check
           chmod +x "$RUNNER_TEMP/emulator/aws-emulator-fork-linux-x64"
           git clone --quiet --depth 1 --branch "$EMULATOR_VERSION" \

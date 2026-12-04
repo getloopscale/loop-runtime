@@ -99,24 +99,78 @@ func TestStaging_LoopdatabasesReachesTheTenantPrimaryWithAVerifiedCertificate(t 
 	}
 }
 
-// The tenant cluster declares one database, the template every customer database is copied
-// from, owned by the provisioner so it can clone it. Customer databases stay out of the
-// environment: the service creates them, and a release that declared them would be a second
-// writer.
-func TestStaging_TenantPostgresDeclaresOnlyTheTemplate(t *testing.T) {
-	dbs := renderedObjectsOfKind(t, renderStagingTenantPostgres(t), "Database")
-	if len(dbs) != 1 {
-		t.Fatalf("the release declares %d Databases, want only the template", len(dbs))
+// The tenant cluster declares two databases: the template every customer database is copied
+// from, and the one the provisioner connects to. Both are owned by the provisioner. Customer
+// databases stay out of the environment: the service creates them, and a release that
+// declared them would be a second writer.
+func TestStaging_TenantPostgresDeclaresTheTemplateAndTheProvisionersDatabase(t *testing.T) {
+	dbs := map[string]map[string]any{}
+	for _, db := range renderedObjectsOfKind(t, renderStagingTenantPostgres(t), "Database") {
+		name, _ := dig(db, "spec", "name").(string)
+		dbs[name] = db
 	}
-	tpl := dbs[0]
-	if got := dig(tpl, "spec", "name"); got != "tenant_template" {
-		t.Errorf("the declared database is %v, want tenant_template", got)
+	if len(dbs) != 2 || dbs["tenant_template"] == nil || dbs["loopdatabases_admin"] == nil {
+		t.Fatalf("the release declares %v, want tenant_template and loopdatabases_admin", keysOf(dbs))
 	}
-	if got := dig(tpl, "spec", "isTemplate"); got != true {
+	if got := dig(dbs["tenant_template"], "spec", "isTemplate"); got != true {
 		t.Errorf("tenant_template isTemplate = %v, want true", got)
 	}
-	if got := dig(tpl, "spec", "owner"); got != "loopdatabases_provisioner" {
-		t.Errorf("tenant_template is owned by %v, want loopdatabases_provisioner", got)
+	for name, db := range dbs {
+		if got := dig(db, "spec", "owner"); got != "loopdatabases_provisioner" {
+			t.Errorf("%s is owned by %v, want loopdatabases_provisioner", name, got)
+		}
+	}
+}
+
+// #328: a grant in postInitSQL runs once, when the cluster is created, so a cluster that
+// existed before it never got it and loopdatabases crash-looped on "permission denied for
+// database postgres". The provisioner connects to a database it owns, which the operator
+// reconciles on every cluster, new or not, and whose CONNECT is taken from PUBLIC by the
+// same object.
+func TestStaging_TheProvisionerConnectsToADatabaseTheOperatorReconciles(t *testing.T) {
+	deployment := renderedObject(t, renderStagingLoopdatabases(t), "Deployment", "loopdatabases")
+	container := dig(deployment, "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
+	var uri string
+	for _, e := range dig(container, "env").([]any) {
+		if m := e.(map[string]any); m["name"] == "LOOPDATABASES_CLUSTER_URI_TENANT_POSTGRES_1" {
+			uri, _ = m["value"].(string)
+		}
+	}
+	if !strings.Contains(uri, ":5432/loopdatabases_admin?") {
+		t.Errorf("the provisioner's URI %q does not name loopdatabases_admin", uri)
+	}
+
+	rendered := renderStagingTenantPostgres(t)
+	var admin map[string]any
+	for _, db := range renderedObjectsOfKind(t, rendered, "Database") {
+		if dig(db, "spec", "name") == "loopdatabases_admin" {
+			admin = db
+		}
+	}
+	revoked := false
+	for _, p := range asSlice(dig(admin, "spec", "permissions", "connect")) {
+		if dig(p, "name") == "public" && dig(p, "type") == "revoke" {
+			revoked = true
+		}
+	}
+	if !revoked {
+		t.Error("loopdatabases_admin does not take CONNECT from PUBLIC")
+	}
+
+	cluster := renderedObjectsOfKind(t, rendered, "Cluster")[0]
+	for _, s := range asSlice(dig(cluster, "spec", "bootstrap", "initdb", "postInitSQL")) {
+		if strings.Contains(s.(string), "GRANT") || strings.Contains(s.(string), "CREATE ROLE") {
+			t.Errorf("postInitSQL holds %q, which an existing cluster never receives", s)
+		}
+	}
+	roles := 0
+	for _, r := range asSlice(dig(cluster, "spec", "managed", "roles")) {
+		if dig(r, "name") == "loopdatabases_provisioner" {
+			roles++
+		}
+	}
+	if roles != 1 {
+		t.Errorf("the cluster manages loopdatabases_provisioner %d times, want once", roles)
 	}
 }
 
@@ -272,4 +326,12 @@ func TestStaging_OnlyTheTenantCACertificateLeavesItsNamespace(t *testing.T) {
 			t.Errorf("the %s mentions ca.key", name)
 		}
 	}
+}
+
+func keysOf(m map[string]map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
 }

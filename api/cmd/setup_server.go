@@ -489,6 +489,6 @@ type planUsage struct {
 	environments environments.PlanUsage
 }
 
-func (u planUsage) PermanentEnvironments(ctx context.Context, tenantID string) (int, error) {
-	return u.environments.PermanentEnvironments(ctx, tenantID)
+func (u planUsage) EnvironmentsBeyondProduction(ctx context.Context, tenantID, project string) (int, error) {
+	return u.environments.EnvironmentsBeyondProduction(ctx, tenantID, project)
 }

@@ -108,6 +108,11 @@ func (f *fakeTeamStore) GetMember(_ context.Context, tenantID, userID string) (*
 	return nil, nil
 }
 
+// GetUserByEmail: no route test adds a member by address; the handler tests cover it.
+func (f *fakeTeamStore) GetUserByEmail(_ context.Context, _ string) (*ports.TeamUserInfo, error) {
+	return nil, nil
+}
+
 func (f *fakeTeamStore) GetUserByUsername(_ context.Context, username string) (*ports.TeamUserInfo, error) {
 	u, ok := f.users[username]
 	if !ok {

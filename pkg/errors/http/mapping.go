@@ -103,8 +103,8 @@ func defaultStatusByCode() map[string]int {
 		"IDEMPOTENCY_CONFLICT":    422,
 		"FRONTEND_MUST_BE_STATIC": 422,
 		"POD_LIMIT_EXCEEDED":      422,
-		"REPLICAS_EXCEED_PLAN":    422,
-		"PROJECTS_EXCEED_PLAN":    422,
+		"REPLICAS_EXCEED_PLAN":    402,
+		"PROJECTS_EXCEED_PLAN":    402,
 		"SCALING_AMBIGUOUS":       422,
 
 		"CELL_AT_CAPACITY":   http.StatusTooManyRequests, // 429

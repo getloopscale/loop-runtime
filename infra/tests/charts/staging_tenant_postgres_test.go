@@ -64,7 +64,7 @@ func TestStaging_TenantPostgresIsReachedThroughAPoolerThatCapsEachDatabase(t *te
 }
 
 func TestOtherEnvironments_InstallNoTenantPostgres(t *testing.T) {
-	for _, env := range []string{"dev", "dev-public", "prod", "standalone"} {
+	for _, env := range []string{"dev", "prod", "standalone"} {
 		out := helmfileRun(t, helmfileCoreEnv,
 			"-f", "infra/helmfile/core.helmfile.yaml.gotmpl", "-e", env, "list", "--output=json")
 		if strings.Contains(out, `"name":"tenant-postgres-`) {
