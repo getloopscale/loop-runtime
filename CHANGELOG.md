@@ -65,6 +65,7 @@ to [Semantic Versioning](https://semver.org/).
 - The delete guard (`loop-runtime-protect-platform-deletes`) now covers the CloudNativePG resources that hold data (`clusters`, `databases`, `poolers`, `backups`, `scheduledbackups`, `objectstores`) and the CRDs that define them. The operator and its backup plugin stay free to delete objects of their own API groups. The binding still only warns (#274).
 
 ### Fixed
+- The production overlay of the console sets `config.loopRuntimeEnv: prod` and `billing.required: true`. Without them a production console would have run with the chart's `dev` default, skipping its checks of Stripe, database and service auth, and would have started without the Stripe Secrets (getloopscale/loop-console#505).
 - `POST /api/v1/teams/members` accepts `email` in place of `username` and adds the user with that address, ignoring case. The console's Invite dialog sends an address, and the engine refused it with 400 "username is required", so nobody could add a colleague from the console (getloopscale/loop-console#724).
 - The staging rebuild and deploy units keep the sbin directories in their PATH; without them the nightly rebuild stopped at its last step, where `db-entry.sh` runs `nft`. (#338)
 - The staging deploy follows the git pins of `loopdatabases` and `loop-sandbox`, which other repositories build; it kept the previous deploy's tag for them, so a new pin never reached staging. (#336)
