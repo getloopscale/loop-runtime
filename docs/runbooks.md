@@ -245,6 +245,59 @@ folder in `recovery.serverName` and one more new name in `backup.serverName`.
 IAM role does not trust the service account `platform-postgres-restore-drill`
 (infra-live, `identity/core-platform-postgres`).
 
+## Customer database restore
+
+The clusters of customer databases (`tenant-postgres-<n>` in `loop-runtime-tenant-databases`,
+core cluster) keep base backups and a continuous WAL archive in the environment's
+`tenant-postgres-backups` bucket, one folder per cluster, apart from the platform's bucket
+and role. Retention is `tenantPostgres.backup.retention` (7 days on staging).
+
+Many customers share a cluster, so the cluster never goes back in time for one of them.
+`loop-runtime-ops restore database` puts back one database: it recovers a temporary cluster,
+`<cluster>-restore`, at the requested time, copies the database out of it, replaces the
+running database with the copy, and deletes the temporary cluster. The other databases on
+the cluster are not touched.
+
+**What a restore gives back.** The database as it was at the target time, with its tables,
+data, extensions and grants. The roles live in the cluster, not in the database, so the
+customer keeps the password and the blocked state it has now. Connections to the database
+are closed when it is replaced; the customer's clients reconnect.
+
+**Restore one database.** The customer's database is unavailable from the drop to the end
+of the restore.
+
+1. Find the database name (`db_<id>`, the customer sees it in the console) and the moment
+   to go back to, in UTC. It has to be inside the retention window and after the first base
+   backup of the cluster.
+2. From a host with the core cluster's kubeconfig and the backup role reachable (on
+   staging, the host itself):
+
+   ```
+   loop-runtime-ops restore database --context core \
+     --database db_<id> --target-time 2026-12-04T10:30:00Z --dir /var/lib/loop-runtime-restores
+   ```
+
+3. The JSON report names two dumps in `--dir`: `<db>-<run>-before.dump`, the database as it
+   was before the restore, and `<db>-<run>-restored.dump`. Both hold customer data: keep
+   them only as long as the request is open, then delete them.
+
+**Going back.** Restoring the `before` dump puts the database back as it was:
+`DROP DATABASE db_<id> WITH (FORCE)` on the primary, then
+`kubectl exec -i <primary> -c postgres -- pg_restore -U postgres --create --exit-on-error -d postgres < <db>-<run>-before.dump`.
+A restore that fails does this by itself and says so (`"rolled_back": true`).
+
+**Proof that it works.** `loop-runtime-ops drill tenant-database-restore` makes a database
+of its own, writes a row, takes the time, writes a second row, restores to that time, and
+checks that only the first row came back and that no other database changed. Staging runs
+it after the platform drill, in `infra/staging/restore-drill.sh`, under the same status and
+alarm.
+
+**When it fails.** "target time outside the backup window": no completed base backup ended
+before that time; pick a later time or wait for the first backup of a new cluster. "database
+not found ... at <time>": the database did not exist yet at that time. "recovery timed out":
+read the logs of the `<cluster>-restore-1` pod; a credential error means the IAM role does
+not trust the service account `<cluster>-restore` (infra-live, `identity/core-tenant-postgres`).
+
 ## Multi-cell canary
 
 Staged rollout with **halt criteria fixed in advance per stage** — availability SLI, error

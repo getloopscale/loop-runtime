@@ -8,8 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/shellrun"
 )
@@ -152,3 +155,77 @@ func (k Kubectl) Delete(ctx context.Context, cluster string) error {
 		"--ignore-not-found", "--wait=true", "--timeout=180s")
 	return err
 }
+
+// BackupBefore reports whether a completed Backup of the cluster stopped at or before t.
+func (k Kubectl) BackupBefore(ctx context.Context, t time.Time) (bool, error) {
+	out, err := k.run(ctx, "get", "backups.postgresql.cnpg.io", "-o",
+		`jsonpath={range .items[*]}{.spec.cluster.name} {.status.phase} {.status.stoppedAt}{"\n"}{end}`)
+	if err != nil {
+		return false, err
+	}
+	return completedBackupBefore(out, k.Cluster, t), nil
+}
+
+// completedBackupBefore reads "<cluster> <phase> <stoppedAt>" lines.
+func completedBackupBefore(lines, cluster string, t time.Time) bool {
+	for _, line := range strings.Split(lines, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 || f[0] != cluster || f[1] != "completed" {
+			continue
+		}
+		stopped, err := time.Parse(time.RFC3339, f[2])
+		if err == nil && !stopped.After(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// Dump writes the database to path in pg_dump's custom format, with its CREATE DATABASE
+// and grants, as the superuser over the pod's local socket. The file is readable by its
+// owner only: it holds a customer's data.
+func (k Kubectl) Dump(ctx context.Context, pod, database, path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", path, err)
+	}
+	execErr := k.stream(ctx, nil, f, "exec", pod, "-c", "postgres", "--",
+		"pg_dump", "-U", "postgres", "--format=custom", "--create", "-d", database)
+	if err := f.Close(); err != nil && execErr == nil {
+		execErr = fmt.Errorf("close %s: %w", path, err)
+	}
+	return execErr
+}
+
+// Restore creates the database the dump at path holds, stopping at the first error.
+func (k Kubectl) Restore(ctx context.Context, pod, path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", path, err)
+	}
+	defer f.Close()
+	return k.stream(ctx, f, io.Discard, "exec", "-i", pod, "-c", "postgres", "--",
+		"pg_restore", "-U", "postgres", "--create", "--exit-on-error", "-d", "postgres")
+}
+
+// stream runs kubectl with stdin and stdout attached, for data too large or too binary
+// for the Runner's captured output.
+func (k Kubectl) stream(ctx context.Context, stdin io.Reader, stdout io.Writer, args ...string) error {
+	full := []string{"--namespace", k.Namespace}
+	if k.Context != "" {
+		full = append([]string{"--context", k.Context}, full...)
+	}
+	full = append(full, args...)
+	cmd := exec.CommandContext(ctx, "kubectl", full...)
+	cmd.Stdin = stdin
+	cmd.Stdout = stdout
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("kubectl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+// Kubectl restores customer databases as well as running the drill.
+var _ DatabasePlatform = Kubectl{}

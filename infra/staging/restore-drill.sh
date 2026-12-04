@@ -2,16 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2025-2026 The LoopRuntime Authors
 #
-# Proves that staging's platform PostgreSQL recovers from its backups, and says how it
+# Proves that staging's PostgreSQL clusters recover from their backups, and says how it
 # went: the staging/restore-drill status of the commit staging runs, and the
 # "restore-drill" alarm (infra/staging/alarm.sh), raised on a failure and cleared on a
 # success.
 #
 #   infra/staging/restore-drill.sh <sha>
 #
-# The drill is `loop-runtime-ops drill postgres-restore`, built from this checkout: it writes
-# a marker to the running cluster, recovers a temporary cluster from the bucket, compares
-# and deletes it. The nightly rebuild runs this on the environment it has just built
+# Two drills of `loop-runtime-ops`, built from this checkout. `drill postgres-restore` writes
+# a marker to the platform's cluster, recovers a temporary cluster from the bucket, compares
+# and deletes it. `drill tenant-database-restore` restores one database of its own on the
+# cluster of customer databases to a past time, and checks that nothing else changed. The nightly rebuild runs this on the environment it has just built
 # (infra/staging/rebuild.sh); it can be run by hand at any time.
 set -euo pipefail
 
@@ -23,7 +24,8 @@ STATUS_URL_BASE="${DEPLOY_STATUS_URL_BASE:-https://staging.getloopscale.com}"
 KUBECONFIG_FILE="${VALIDATE_KUBECONFIG:-/var/lib/loop-runtime-staging/kubeconfig}"
 EMULATOR_DIR="${VALIDATE_EMULATOR_DIR:-/var/lib/aws-emulator/.aws/emulator/9597}"
 ALARM="${RESTORE_DRILL_ALARM_CMD:-/usr/local/lib/loop-runtime-staging/alarm.sh}"
-# The drill itself. Empty: loop-runtime-ops built from this checkout, against the core cluster.
+# The drills. Empty: both drills of loop-runtime-ops built from this checkout, against the
+# core cluster.
 DRILL_CMD="${RESTORE_DRILL_CMD:-}"
 
 log() { printf '%s staging-restore-drill: %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
@@ -57,19 +59,24 @@ if [[ -z "$DRILL_CMD" ]]; then
   export KUBECONFIG="$KUBECONFIG_FILE" AWS_CONFIG_FILE="$EMULATOR_DIR/config" \
     AWS_SHARED_CREDENTIALS_FILE="$EMULATOR_DIR/emulator_credentials" AWS_CA_BUNDLE="$EMULATOR_DIR/ca.pem" \
     AWS_ENDPOINT_URL=https://localhost:9597 AWS_REGION=us-east-1
-  DRILL_CMD="$bin drill postgres-restore --context core"
+  dumps="$STATE_DIR/restore-drill/dumps"
+  drills() {
+    "$bin" drill postgres-restore --context core &&
+      "$bin" drill tenant-database-restore --context core --dir "$dumps"
+  }
+  DRILL_CMD=drills
 fi
 
 status pending "recovering a temporary cluster from the backups"
 log "running the restore drill at $short (log: $drill_log)"
 if $DRILL_CMD >"$drill_log" 2>&1; then
-  status success "the platform PostgreSQL recovered from its backups"
+  status success "the PostgreSQL clusters recovered from their backups"
   $ALARM clear restore-drill "the restore drill at $short succeeded."
   log "the restore drill at $short succeeded"
 else
   code=$?
-  status failure "the platform PostgreSQL did not recover from its backups; see the restore-drill alarm"
-  $ALARM raise restore-drill "The restore drill at $short failed (exit $code): the platform PostgreSQL did not recover from its backups. Runbook: docs/runbooks.md, \"Platform PostgreSQL recovery\"." "$drill_log"
+  status failure "a PostgreSQL cluster did not recover from its backups; see the restore-drill alarm"
+  $ALARM raise restore-drill "The restore drill at $short failed (exit $code): a PostgreSQL cluster did not recover from its backups. Runbook: docs/runbooks.md, \"Platform PostgreSQL recovery\"." "$drill_log"
   log "error: the restore drill at $short exited $code; see $drill_log"
   exit "$code"
 fi
