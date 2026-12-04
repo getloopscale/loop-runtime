@@ -64,6 +64,7 @@ to [Semantic Versioning](https://semver.org/).
 - The delete guard (`loop-runtime-protect-platform-deletes`) now covers the CloudNativePG resources that hold data (`clusters`, `databases`, `poolers`, `backups`, `scheduledbackups`, `objectstores`) and the CRDs that define them. The operator and its backup plugin stay free to delete objects of their own API groups. The binding still only warns (#274).
 
 ### Fixed
+- The staging rebuild and deploy units keep the sbin directories in their PATH; without them the nightly rebuild stopped at its last step, where `db-entry.sh` runs `nft`. (#338)
 - The staging deploy follows the git pins of `loopdatabases` and `loop-sandbox`, which other repositories build; it kept the previous deploy's tag for them, so a new pin never reached staging. (#336)
 - API messages call the free plan Hobby, as the site and the console do; the plan id stays `starter` (getloopscale/loop-console#745).
 - Staging runs loop-console-dashboard `develop-5d57819`: the bundle token revoke button reads "Revoke", and the Workspace share link is a full URL (getloopscale/loop-console#740, #741).

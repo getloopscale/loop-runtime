@@ -10,7 +10,7 @@ Type=oneshot
 # root, as `task staging:platform` is: it reads the emulator's credentials and CA under
 # /var/lib/aws-emulator and the clusters' kubeconfig under /var/lib/loop-runtime-staging.
 Environment=HOME=/root
-Environment=PATH=/usr/local/bin:/usr/local/go/bin:/usr/bin:/bin
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/local/go/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Anything else that syncs the clusters takes the same lock, so two syncs never overlap; a
 # deploy that finds it taken is skipped and the timer tries again.
 # A held lock means a rebuild is running and there is nothing to deploy now: flock exits 75
