@@ -31,6 +31,8 @@ type fakeDatabasePlatform struct {
 	// failRename makes the rename that gives the restoring database its name fail.
 	failRename bool
 	locales    string
+	// archived is what pg_stat_archiver reports as the last archived WAL.
+	archived string
 
 	ops     []string
 	applied []byte
@@ -50,6 +52,7 @@ func newDatabaseFake() *fakeDatabasePlatform {
 		running:      map[string]bool{"db_abc123": true},
 		recovered:    map[string]bool{"db_abc123": true},
 		locales:      "1",
+		archived:     "000000010000000000000005",
 	}
 }
 
@@ -79,6 +82,14 @@ func (f *fakeDatabasePlatform) SQL(_ context.Context, pod, _ string, query strin
 	case strings.HasPrefix(query, "DO $restore$"):
 		f.record("take over on " + pod)
 		return "", nil
+	case query == "SELECT pg_current_xact_id()":
+		f.record("commit on " + pod)
+		return "771", nil
+	case query == "SELECT pg_walfile_name(pg_switch_wal())":
+		f.record("switch WAL on " + pod)
+		return "000000010000000000000005", nil
+	case query == "SELECT last_archived_wal FROM pg_stat_archiver":
+		return f.archived, nil
 	case strings.Contains(query, "FROM pg_database WHERE datname = '"):
 		name := query[strings.Index(query, "= '")+3 : strings.LastIndex(query, "'")]
 		if f.dbs(pod)[name] {
@@ -161,6 +172,8 @@ func TestRestoreDatabaseCopiesIntoANewDatabaseAndSwapsTheNames(t *testing.T) {
 	}
 
 	want := []string{
+		"commit on tenant-postgres-1-1",
+		"switch WAL on tenant-postgres-1-1",
 		"delete tenant-postgres-1-restore",
 		"apply",
 		"drop db_abc123_restoring",
@@ -185,6 +198,36 @@ func TestRestoreDatabaseCopiesIntoANewDatabaseAndSwapsTheNames(t *testing.T) {
 	}
 	if !f.running["db_abc123"] || f.running["db_abc123_replaced"] || f.running["db_abc123_restoring"] {
 		t.Errorf("databases left on the cluster: %v", f.running)
+	}
+}
+
+// Recovery to a time stops at the first commit after it, and only WAL in the archive can be
+// replayed. A database nobody wrote to since the target time, or a target a minute ago, has no
+// such commit archived yet: the restore writes one and waits for its segment before it
+// recovers anything, so the recovery cannot end short of the target.
+func TestRestoreDatabaseArchivesACommitAfterTheTargetBeforeRecovering(t *testing.T) {
+	f := newDatabaseFake()
+	if _, err := RestoreDatabase(context.Background(), f, restoreOptions()); err != nil {
+		t.Fatalf("restore failed: %v", err)
+	}
+	commit := slices.Index(f.ops, "commit on tenant-postgres-1-1")
+	switched := slices.Index(f.ops, "switch WAL on tenant-postgres-1-1")
+	apply := slices.Index(f.ops, "apply")
+	if commit < 0 || !(commit < switched && switched < apply) {
+		t.Errorf("want commit < switch WAL < apply, got %d %d %d in %v", commit, switched, apply, f.ops)
+	}
+}
+
+func TestRestoreDatabaseRecoversNothingUntilTheCommitIsArchived(t *testing.T) {
+	f := newDatabaseFake()
+	f.archived = "000000010000000000000004"
+
+	_, err := RestoreDatabase(context.Background(), f, restoreOptions())
+	if !errors.Is(err, ErrNotArchived) {
+		t.Fatalf("err = %v, want ErrNotArchived", err)
+	}
+	if slices.Contains(f.ops, "apply") {
+		t.Errorf("the restore recovered before the WAL was archived: %v", f.ops)
 	}
 }
 

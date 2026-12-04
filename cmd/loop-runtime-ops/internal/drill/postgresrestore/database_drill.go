@@ -148,15 +148,8 @@ func drillDatabase(ctx context.Context, p DatabasePlatform, src Source, db, role
 	if _, err := p.SQL(ctx, src.Primary, db, "INSERT INTO "+drillTable+" VALUES ('after')"); err != nil {
 		return fmt.Errorf("write to %s: %w", db, err)
 	}
-	// Recovery to a time stops at the first commit after it, which has to be archived.
-	segment, err := p.SQL(ctx, src.Primary, markerDB, "SELECT pg_walfile_name(pg_switch_wal())")
-	if err != nil {
-		return fmt.Errorf("switch WAL on %s: %w", src.Primary, err)
-	}
-	if err := waitArchived(ctx, p, src.Primary, segment, Options{Timeout: opts.Timeout, Poll: opts.Poll}); err != nil {
-		return err
-	}
-
+	// The row after the target is what the restore must leave out. RestoreDatabase archives a
+	// commit past the target before it recovers, so the row's segment reaches the archive.
 	report.Restore, err = RestoreDatabase(ctx, p, DatabaseOptions{
 		Database: db, Target: target, Timeout: opts.Timeout, Poll: opts.Poll, Now: opts.Now,
 	})

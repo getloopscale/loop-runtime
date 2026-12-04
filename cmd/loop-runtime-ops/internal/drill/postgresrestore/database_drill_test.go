@@ -111,7 +111,7 @@ func (f *drillFake) SQL(_ context.Context, pod, database, query string) (string,
 	case strings.Contains(query, "clock_timestamp()"):
 		f.target = f.clock.Truncate(time.Second)
 		return f.target.Format(time.RFC3339), nil
-	case strings.Contains(query, "pg_switch_wal"), strings.Contains(query, "last_archived_wal"):
+	case query == "SELECT pg_current_xact_id()", strings.Contains(query, "pg_switch_wal"), strings.Contains(query, "last_archived_wal"):
 		return "000000010000000000000009", nil
 	case strings.Contains(query, "FROM pg_tables"):
 		return "1", nil

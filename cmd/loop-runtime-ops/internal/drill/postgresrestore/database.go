@@ -124,6 +124,10 @@ func RestoreDatabase(ctx context.Context, p DatabasePlatform, opts DatabaseOptio
 		return report, fmt.Errorf("%w on %s", err, src.Name)
 	}
 
+	if err := archivePastTarget(ctx, p, src.Primary, opts); err != nil {
+		return report, err
+	}
+
 	restore := RestoreClusterName(src.Name)
 	manifest, err := recoveryManifest(src, restore, opts.Target)
 	if err != nil {
@@ -323,4 +327,20 @@ func tableCount(ctx context.Context, p Platform, pod, database string) (string, 
 		return "", fmt.Errorf("count the tables of %s on %s: %w", database, pod, err)
 	}
 	return n, nil
+}
+
+// archivePastTarget makes the archive reach past the target time. Recovery to a time stops at
+// the first commit after it and replays only archived WAL, so a database nobody wrote to since
+// the target, or a target a minute old, would end its recovery short of the target. One
+// transaction with an id commits now, after the target; the switch closes its segment, and the
+// restore waits until the archiver has it.
+func archivePastTarget(ctx context.Context, p DatabasePlatform, primary string, opts DatabaseOptions) error {
+	if _, err := p.SQL(ctx, primary, markerDB, "SELECT pg_current_xact_id()"); err != nil {
+		return fmt.Errorf("commit after the target on %s: %w", primary, err)
+	}
+	segment, err := p.SQL(ctx, primary, markerDB, "SELECT pg_walfile_name(pg_switch_wal())")
+	if err != nil {
+		return fmt.Errorf("switch WAL on %s: %w", primary, err)
+	}
+	return waitArchived(ctx, p, primary, segment, Options{Timeout: opts.Timeout, Poll: opts.Poll})
 }
