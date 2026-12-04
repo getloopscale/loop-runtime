@@ -108,7 +108,7 @@ platformImages:
     loop-runtime-clone-runner: "develop-3e93755"
     loop-runtime-syft-scanner: "develop-3e93755"
     loop-runtime-cosign-signer: "develop-3e93755"
-    # loop-runtime-ops with kubectl, the image the platform operator runs a customer
+    # loop-runtime-ops, the image the platform operator runs a customer
     # database restore in (#271). develop-0000000 names no build: the commit that adds the
     # image publishes its first one, which infra/staging/deploy.sh finds as the newest build,
     # and the commit after it pins that build here.
@@ -117,8 +117,8 @@ platformImages:
     loop-edge: "develop-a5438af"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
     # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on.
-    loop-console: "develop-92c6b8a"
-    loop-console-dashboard: "develop-4239e6b"
+    loop-console: "develop-c8bff08"
+    loop-console-dashboard: "develop-c8bff08"
     # getloopscale/loop-sandbox publishes this one, public on GHCR. It is not a chart's
     # image: infra/staging/sandbox.sh runs it on the host's Docker. The first build
     # with the gateway authentication, a plain `pip install` that works and no
@@ -138,7 +138,7 @@ platformImages:
     # getloopscale/loop-skills, also published to the forge.
     loopskills: "develop-f8821da"
     # getloopscale/loop-databases, also published to the forge.
-    loopdatabases: "develop-eb8ca92"
+    loopdatabases: "develop-1376b54"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's

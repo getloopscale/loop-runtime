@@ -49,7 +49,7 @@ const (
 type DatabaseRestoreConfig struct {
 	// Namespace of the customer database clusters; DatabaseRestores live there.
 	Namespace string
-	// Image of loop-runtime-ops, with kubectl.
+	// Image of loop-runtime-ops.
 	Image string
 	// Timeout bounds the recovery of one restore.
 	Timeout time.Duration
@@ -342,8 +342,8 @@ func databaseRestoreJob(dr *loopruntimev1.DatabaseRestore, cfg DatabaseRestoreCo
 							"--timeout", timeout.String(),
 							"--report-file", "/dev/termination-log",
 						},
-						// kubectl keeps a discovery cache under $HOME, and the manifest of the
-						// temporary cluster is written to the temporary directory.
+						// The root filesystem is read-only; HOME and TMPDIR point at the small
+						// emptyDir, so a library that wants a cache or a scratch file finds one.
 						Env:                      []corev1.EnvVar{{Name: "HOME", Value: "/tmp"}, {Name: "TMPDIR", Value: "/tmp"}},
 						TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 						VolumeMounts:             []corev1.VolumeMount{{Name: "tmp", MountPath: "/tmp"}},
