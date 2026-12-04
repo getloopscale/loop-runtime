@@ -64,6 +64,9 @@ PIN_SEARCH_DEPTH="${DEPLOY_PIN_SEARCH_DEPTH:-50}"
 # one, given its path. Empty: the checkout's infra/staging/edge/apply-caddyfile.sh.
 EDGE_CADDYFILE="${DEPLOY_EDGE_CADDYFILE:-/etc/loop-runtime-edge/Caddyfile}"
 EDGE_APPLY_CMD="${DEPLOY_EDGE_APPLY_CMD:-}"
+# Where `task staging:nightly` installs the scripts the nightly rebuild and the alarms run. A
+# deploy replaces them with the commit's copies; a directory that does not exist is skipped.
+HOST_SCRIPTS_DIR="${DEPLOY_HOST_SCRIPTS_DIR:-/usr/local/lib/loop-runtime-staging}"
 
 CHECKOUT="$STATE_DIR/checkout"
 LOGS="$STATE_DIR/logs"
@@ -145,6 +148,21 @@ own="$CHECKOUT/infra/staging/deploy.sh"
 if [[ -z "${DEPLOY_HANDED_OVER:-}" && -f "$own" ]] && ! cmp -s "$own" "${BASH_SOURCE[0]}"; then
   log "$short: running the commit's own deploy.sh"
   DEPLOY_HANDED_OVER=1 exec bash "$own" "$@"
+fi
+
+# The rebuild and the alarms run installed copies too, and nothing else updates them (#295).
+# Each is replaced through a temporary file in the same directory, so a run that starts
+# meanwhile reads either the old copy or the new one.
+if [[ -d "$HOST_SCRIPTS_DIR" ]]; then
+  for script in rebuild.sh alarm.sh; do
+    from="$CHECKOUT/infra/staging/$script"
+    to="$HOST_SCRIPTS_DIR/$script"
+    [[ -f "$from" ]] || continue
+    cmp -s "$from" "$to" && continue
+    install -m 0755 "$from" "$to.new"
+    mv -f "$to.new" "$to"
+    log "$short: installed the commit's $script"
+  done
 fi
 
 status "$sha" pending "deploying $short"
