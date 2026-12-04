@@ -221,12 +221,12 @@ func TestBuildsRoute(t *testing.T) {
 		}
 	})
 
-	t.Run("POST /builds over the Account project cap returns 422 PROJECTS_EXCEED_PLAN (deploy-path bypass #106)", func(t *testing.T) {
+	t.Run("POST /builds over the Account project cap returns 402 PROJECTS_EXCEED_PLAN (deploy-path bypass #106)", func(t *testing.T) {
 		// M5 review F2 (handler-seam half): the deploy path (EnsureProject) returns
 		// a typed *LoopRuntimeError PROJECTS_EXCEED_PLAN when a NEW-project deploy would
 		// exceed the Account cap; the orchestrator passes it through unchanged. This
 		// proves the LIVE HTTP seam — SubmitBuild's typed error → mapBuildError →
-		// HTTP 422 with an honest code — instead of a silent 500 / build-failure
+		// HTTP 402 with an honest code — instead of a silent 500 / build-failure
 		// (DoD #1). A refactor that stopped routing the SubmitBuild error through
 		// mapBuildError would fail here.
 		orch := &fakeBuildOrchestrator{
@@ -242,8 +242,8 @@ func TestBuildsRoute(t *testing.T) {
 
 		handler.Create(rec, req)
 
-		if rec.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("expected 422 (deploy-path project cap), got %d: %s", rec.Code, rec.Body.String())
+		if rec.Code != http.StatusPaymentRequired {
+			t.Fatalf("expected 402 (deploy-path project cap), got %d: %s", rec.Code, rec.Body.String())
 		}
 		var resp map[string]interface{}
 		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {

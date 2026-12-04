@@ -39,11 +39,16 @@ func TestStatus_NotFoundCodes(t *testing.T) {
 	}
 }
 
-// M4 T1.1 — the per-Account project-cap typed error maps to 422 (mirrors
-// REPLICAS_EXCEED_PLAN; the canonical loop-runtime cap status).
-func TestStatus_ProjectsExceedPlan_422(t *testing.T) {
-	if got := Status(loopruntimeerrors.NewProjectsExceedPlan("starter", 1, 1, "acct-x")); got != 422 {
-		t.Errorf("Status(PROJECTS_EXCEED_PLAN) = %d, want 422", got)
+// A plan's numeric caps answer 402 like every other plan limit, so the CLI and the
+// dashboard show their upgrade offer for projects and replicas too (#253).
+func TestStatus_PlanCapsArePaymentRequired(t *testing.T) {
+	for _, err := range []error{
+		loopruntimeerrors.NewProjectsExceedPlan("starter", 1, 1, "acct-x"),
+		loopruntimeerrors.NewReplicasExceedPlan("starter", 2, 3, "web"),
+	} {
+		if got := Status(err); got != 402 {
+			t.Errorf("Status(%v) = %d, want 402", err, got)
+		}
 	}
 }
 

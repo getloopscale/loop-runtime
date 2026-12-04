@@ -53,6 +53,7 @@ to [Semantic Versioning](https://semver.org/).
 - `GET /api/v1/environments` answers `replicas_ready` and `replicas_ready_at` for each environment the readiness poller has observed: the ready replicas and when they were read. The dashboard's Environments table had a cell for them and nothing to show. (getloopscale/loop-console#637)
 
 ### Changed
+- Exceeding the plan's project or replica cap answers 402, like every other plan limit, instead of 422. The body is unchanged: the cap, the current count and where to upgrade. The CLI and the dashboard show their upgrade offer on 402 (#253).
 - Staging serves tenant apps under `*.apps.staging.getloopscale.app`, a registrable domain apart from the console's `getloopscale.com`, so an app is no longer same-site with the console and cannot read or set its cookies. The wildcard certificate, the API's public domain and the edge move with it (#283).
 - Staging runs loopmem `develop-60eb243`, which sets the workspace of a request per transaction, so the tenant scope holds behind a pooler in transaction mode (getloopscale/loop-mem#329).
 - Staging runs looptrace `develop-10d37b3`, which sets the workspace of a request per transaction, so the tenant scope holds behind a pooler in transaction mode (getloopscale/loop-trace#20).
