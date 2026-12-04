@@ -109,16 +109,15 @@ platformImages:
     loop-runtime-syft-scanner: "develop-3e93755"
     loop-runtime-cosign-signer: "develop-3e93755"
     # loop-runtime-ops, the image the platform operator runs a customer
-    # database restore in (#271). develop-0000000 names no build: the commit that adds the
-    # image publishes its first one, which infra/staging/deploy.sh finds as the newest build,
-    # and the commit after it pins that build here.
-    loop-runtime-ops: "develop-0000000"
+    # database restore in (#271). develop-c81e8d4 is the first build without kubectl, the
+    # one the restore journey passed against on staging.
+    loop-runtime-ops: "develop-c81e8d4"
     # The first build that runs without privileges (#216).
     loop-edge: "develop-a5438af"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
     # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on.
     loop-console: "develop-c8bff08"
-    loop-console-dashboard: "develop-c8bff08"
+    loop-console-dashboard: "develop-c7ee36b"
     # getloopscale/loop-sandbox publishes this one, public on GHCR. It is not a chart's
     # image: infra/staging/sandbox.sh runs it on the host's Docker. The first build
     # with the gateway authentication, a plain `pip install` that works and no
