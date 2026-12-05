@@ -180,7 +180,7 @@ status() {
   body=$(jq -n --arg state "$1" --arg description "${2:0:140}" --arg context "staging/validate" \
     --arg target "$STATUS_URL_BASE" '{state: $state, description: $description, context: $context, target_url: $target}')
   curl -fsS --max-time 30 -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
-    -H "X-GitHub-Api-Version: 2022-11-28" -X POST "$GITHUB_API/repos/$REPO/statuses/$sha" -d "$body" >/dev/null \
+    -H "X-GitHub-Api-Version: 2022-11-28" -H "Content-Type: application/json" -X POST "$GITHUB_API/repos/$REPO/statuses/$sha" -d "$body" >/dev/null \
     || { log "error: could not post staging/validate $1 on $short"; return 1; }
 }
 

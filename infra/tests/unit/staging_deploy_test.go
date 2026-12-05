@@ -42,8 +42,12 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/"+deployRepo+"/statuses/"):
 		body, _ := io.ReadAll(r.Body)
-		var status map[string]string
-		_ = json.Unmarshal(body, &status)
+		// Gitea reads a body that does not say it is JSON as a form, and records a status with
+		// every field empty; GitHub accepts it. Answer as the stricter of the two.
+		status := map[string]string{}
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			_ = json.Unmarshal(body, &status)
+		}
 		status["sha"] = strings.TrimPrefix(r.URL.Path, "/repos/"+deployRepo+"/statuses/")
 		f.statuses = append(f.statuses, status)
 		w.WriteHeader(http.StatusCreated)
