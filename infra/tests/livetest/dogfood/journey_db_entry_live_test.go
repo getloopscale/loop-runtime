@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -122,6 +123,14 @@ var _ = Describe("Database entry", Label("live", "dogfood", "db-entry"), Ordered
 		addrs, err := net.DefaultResolver.LookupHost(ctx, host)
 		Expect(err).ToNot(HaveOccurred(), "%s does not resolve", host)
 		Expect(addrs).ToNot(BeEmpty())
+	})
+
+	// The host names this database, not the cluster: <id>.<shared host> (#352). A string
+	// that names one database lets the edge tell databases apart and survives a move of
+	// the database to another cluster.
+	It("hands out a host of the database's own", func() {
+		Expect(id).To(HavePrefix("db_"))
+		Expect(host).To(HavePrefix(strings.TrimPrefix(id, "db_")+"."), "the host %s does not name database %s", host, id)
 	})
 
 	It("connects with sslmode=verify-full and the session is encrypted", func() {
