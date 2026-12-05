@@ -6,7 +6,13 @@
 # baked into the controller manager template. DO NOT add securityContext here
 # (B-NEW iter 1: rejected by schema validation).
 webhook:
-  replicaCount: 1
+  # Two pods and a budget that keeps one: the webhook admits with failurePolicy Fail, so
+  # once tenant namespaces opt in (#56) a single pod would stop every admission when it
+  # restarts. The chart spreads the pods across nodes by default.
+  replicaCount: 2
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
   resources:
     requests:
       cpu: 100m
