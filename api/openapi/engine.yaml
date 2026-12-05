@@ -746,17 +746,6 @@ paths:
           content:
             application/json:
               schema: {type: object, additionalProperties: true}
-  /api/v1/projects/{name}/signals/stream:
-    parameters: [$ref: "#/components/parameters/ProjectName"]
-    get:
-      tags: [projects]
-      summary: Project runtime signals stream (SSE)
-      responses:
-        "200":
-          description: server-sent event stream of runtime status signals
-          content:
-            text/event-stream:
-              schema: {type: string}
   /api/v1/projects/{name}/builds/stream:
     parameters: [$ref: "#/components/parameters/ProjectName"]
     get:

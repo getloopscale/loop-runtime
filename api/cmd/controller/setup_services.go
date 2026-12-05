@@ -29,10 +29,8 @@ import (
 // manager) is returned as an error for main to report and exit on.
 func setupServices(cfg config.Config, dbAdapter *db.PgxAdapter, logger *slog.Logger) ([]backgroundloops.Loop, error) {
 	buildStore := store.NewBuildStoreSqlc(dbAdapter)
-	// The event store must exist before the release store: AppendSideEffect
-	// emits signal.changed events through it.
 	pgEventStore := store.NewPostgresEventStore(dbAdapter, dbAdapter)
-	releaseStore := store.NewReleaseStoreSqlc(dbAdapter, pgEventStore)
+	releaseStore := store.NewReleaseStoreSqlc(dbAdapter)
 	envTargetStore := store.NewPostgresEnvironmentTargetStore(dbAdapter, dbAdapter)
 	domainStore := &store.PostgresDomainStore{DB: dbAdapter}
 	locker := &lock.PoolEnvironmentLocker{Pool: dbAdapter.Pool}

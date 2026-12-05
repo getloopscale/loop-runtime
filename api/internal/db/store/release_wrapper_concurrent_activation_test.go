@@ -192,7 +192,7 @@ func TestUpdateStatus_ConcurrentActivation_ReturnsTypedError(t *testing.T) {
 	// SyncCompleted is the real PENDING→ACTIVE event, so SafeTransition passes
 	// and UpdateReleaseStatus fires into the partial unique index.
 	adapter := &db.PgxAdapter{Pool: pool}
-	store := NewReleaseStoreSqlc(adapter, NoopEventStore{})
+	store := NewReleaseStoreSqlc(adapter)
 
 	_, err := store.UpdateStatus(ctx, adapter, releaseID2, string(statemachine.ReleaseSyncCompleted))
 	if err == nil {

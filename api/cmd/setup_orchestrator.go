@@ -130,7 +130,6 @@ type OrchestratorDeps struct {
 	PromoteHandler      *promotehttp.PromoteHandler
 	StatusHandler       *statushttp.StatusHandler
 	MetricsProxyHandler *projectmetricshttp.MetricsProxyHandler // T1.2 J-18 — Prometheus query_range proxy (nil = degraded 503)
-	StatusSSEHandler    *statushttp.StatusSSEHandler            // T2.1 J-18 T1.3.b — SSE signal.changed stream
 	ScaleHandler        *scalinghttp.ScaleHandler
 	BuildListHandler    *buildshttp.BuildListHandler
 	BuildStatsHandler   *buildshttp.BuildStatsHandler // J-06 D2 — Overview deploys aggregate
@@ -414,11 +413,6 @@ func setupOrchestrator(
 	}
 	metricsProxyHandler := projectmetricshttp.NewMetricsProxyHandler(projectStore, promClient)
 
-	// T2.1 J-18 T1.3.b — SSE signal.changed stream handler, on the concrete
-	// PostgresEventStore (constructed in setup_stores.go): only it reads the
-	// environment-scoped signals, which are keyed by release id.
-	statusSSEHandler := statushttp.NewStatusSSEHandler(projectStore, stores.PgEventStore, statushttp.StatusSSEHandlerOpts{})
-
 	// Scale handler — scaling configuration for apps (KEDA scale-to-zero gate).
 	// Plan T2.2: real persistence via PostgresScalingStore (was: stub-202 returning acknowledged).
 	// The closure adapts scale.ScaleConfigInput ↔ store.ScalingConfig (avoids circular import).
@@ -560,7 +554,6 @@ func setupOrchestrator(
 		PromoteHandler:      promoteHandler,
 		StatusHandler:       statusHandler,
 		MetricsProxyHandler: metricsProxyHandler,
-		StatusSSEHandler:    statusSSEHandler,
 		ScaleHandler:        scaleHandler,
 		BuildListHandler:    buildListHandler,
 		BuildStatsHandler:   buildStatsHandler,

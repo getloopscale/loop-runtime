@@ -75,7 +75,6 @@ func fullProtectedConfig() Config {
 		LogStreamHandler:          &logshttp.LogStreamHandler{},
 		StatusHandler:             &statushttp.StatusHandler{},
 		MetricsProxyHandler:       &projectmetricshttp.MetricsProxyHandler{},
-		StatusSSEHandler:          &statushttp.StatusSSEHandler{},
 		DeployTimelineStore:       stubTimelineStore{},
 		ScaleHandler:              &scalinghttp.ScaleHandler{},
 		BuildListHandler:          &buildshttp.BuildListHandler{},
@@ -152,8 +151,6 @@ var protectedFamilies = []protectedFamily{
 		"GET /api/v1/projects/{name}/status"}},
 	{surfaces.MetricsProxy, func(c *Config) { c.MetricsProxyHandler = nil }, []string{
 		"GET /api/v1/projects/{name}/metrics"}},
-	{surfaces.StatusStream, func(c *Config) { c.StatusSSEHandler = nil }, []string{
-		"GET /api/v1/projects/{name}/signals/stream"}},
 	{surfaces.Scale, func(c *Config) { c.ScaleHandler = nil }, []string{
 		"POST /api/v1/projects/{name}/scale"}},
 	{surfaces.BuildList, func(c *Config) { c.BuildListHandler = nil }, []string{

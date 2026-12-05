@@ -62,6 +62,7 @@ to [Semantic Versioning](https://semver.org/).
 - Staging runs looprag `develop-4ba5355`, which sets the workspace of a request per transaction, so the tenant scope holds behind a pooler in transaction mode (getloopscale/loop-rag#269). The build also ranks a collection or workspace of up to 10,000 chunks exactly (getloopscale/loop-rag#267).
 
 ### Removed
+- `GET /api/v1/projects/{name}/signals/stream`, a live stream of a project's status signals that no client read: its one consumer, in the console, filtered on a field the events never carried. The status endpoint is unchanged. Releases no longer write `signal.changed` rows to `sse_events` (getloopscale/loop-console#473).
 - The `dev-public` Helmfile environment, with its values overlays, its operator scripts and tasks, the tests and contract suites that rendered or probed it, and the quality gates that guarded its files (`dev-public-env`, `dev-public-loop-runtime-external-secrets-overlay`, `dev-public-billing-portal-syntax`, `dev-public-oidc-redirect-syntax`, `caddy-host-parity`). The environment is no longer running, and its memory and RAG overlays set variables that loopmem and looprag do not read. `task infra:install:core-dashboard-only` now requires `ENV`, since its default was `dev-public` (#260).
 
 ### Security

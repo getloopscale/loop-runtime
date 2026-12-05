@@ -344,11 +344,6 @@ func registerProjectReadRoutes(r chi.Router, cfg Config, _ routeChains) {
 			"in that case the handler exists and answers 503") {
 		r.Get("/api/v1/projects/{name}/metrics", cfg.MetricsProxyHandler.Get)
 	}
-	// T2.1 J-18 T1.3.b — SSE signal.changed stream.
-	if surfaces.Recorded(cfg.Surfaces, surfaces.StatusStream, cfg.StatusSSEHandler != nil,
-		"no database — comes from `orchDeps`") {
-		r.Get("/api/v1/projects/{name}/signals/stream", cfg.StatusSSEHandler.Get)
-	}
 	if surfaces.Recorded(cfg.Surfaces, surfaces.BuildList, cfg.BuildListHandler != nil,
 		"no database — comes from `orchDeps` (setup_server.go), built only inside `if dbAdapter != nil` (main.go)") {
 		r.Get("/api/v1/projects/{name}/builds", cfg.BuildListHandler.List)
