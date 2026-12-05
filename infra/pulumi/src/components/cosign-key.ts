@@ -199,7 +199,7 @@ export function renderExternalSecretYaml(input: {
   refreshInterval: string;
   generationMarker: string;
 }): string {
-  return `apiVersion: external-secrets.io/v1beta1
+  return `apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: ${input.secretName}

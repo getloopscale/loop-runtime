@@ -8,7 +8,7 @@
 # build namespace with the keys from SECRETS.md.
 ---
 # OpenBao / Vault backend (kv-v2). Swap provider block for AWS SM / GCP SM as needed.
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ClusterSecretStore
 metadata:
   name: loop-runtime-build-minio
@@ -23,7 +23,7 @@ spec:
           mountPath: "kubernetes"
           role: "loop-runtime-build"
 ---
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: loop-runtime-minio-credentials

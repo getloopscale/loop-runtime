@@ -54,6 +54,7 @@ to [Semantic Versioning](https://semver.org/).
 - `GET /api/v1/environments` answers `replicas_ready` and `replicas_ready_at` for each environment the readiness poller has observed: the ready replicas and when they were read. The dashboard's Environments table had a cell for them and nothing to show. (getloopscale/loop-console#637)
 
 ### Changed
+- Every External Secrets object the charts, manifests, Pulumi components and the API create asks for `external-secrets.io/v1`; External Secrets 0.17 stops serving `v1beta1` (#347).
 - Every cluster runs External Secrets 0.16.2 instead of 0.14.3. It serves `external-secrets.io/v1` next to `v1beta1`, the first step towards 0.18, whose ECR token generator accepts a custom endpoint (#347).
 - The policy-controller webhook of each cell runs two replicas, with a disruption budget that keeps one, so image admission stays up while one pod restarts or its node drains (#56).
 - Exceeding the plan's project or replica cap answers 402, like every other plan limit, instead of 422. The body is unchanged: the cap, the current count and where to upgrade. The CLI and the dashboard show their upgrade offer on 402 (#253).

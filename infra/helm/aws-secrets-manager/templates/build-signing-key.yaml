@@ -10,7 +10,7 @@ creates: {"cosign.key", "cosign.pub", "cosign.password"}.
 {{- with .Values.buildSigningKey }}
 {{- if .secretsManagerKey }}
 ---
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: cosign-signing-key

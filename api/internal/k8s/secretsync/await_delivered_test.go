@@ -33,7 +33,7 @@ import (
 func syncedExternalSecret(app string) *unstructured.Unstructured {
 	name := naming.UserSecretName(shopTenant, shopProject, shopEnv, app)
 	return &unstructured.Unstructured{Object: map[string]interface{}{
-		"apiVersion": "external-secrets.io/v1beta1",
+		"apiVersion": "external-secrets.io/v1",
 		"kind":       "ExternalSecret",
 		"metadata": map[string]interface{}{
 			"name": name, "namespace": shopNamespace,
