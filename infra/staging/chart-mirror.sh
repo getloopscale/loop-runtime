@@ -78,7 +78,9 @@ push() {
   : "${FORGE_TOKEN:?FORGE_TOKEN is required to push to the mirror}"
   printf '%s' "$FORGE_TOKEN" | helm registry login "${target%%/*}" -u "$user" --password-stdin >/dev/null
   dir=$(mktemp -d)
-  trap 'rm -rf "$dir"' EXIT
+  # The trap runs after push returns, when the local is gone: it gets the path, not the name.
+  # shellcheck disable=SC2064
+  trap "rm -rf '$dir'" EXIT
   local copied=0 present=0
   while read -r url oci chart version; do
     if helm show chart "oci://$target/$chart" --version "$version" >/dev/null 2>&1; then
