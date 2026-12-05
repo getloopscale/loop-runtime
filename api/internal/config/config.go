@@ -385,6 +385,10 @@ type Config struct {
 	// EdgeKVSARN is the CloudFront KeyValueStore the edge's CloudFront Function reads
 	// the host to cell routes from (LOOP_RUNTIME_EDGE_KVS_ARN); empty publishes none there.
 	EdgeKVSARN string
+	// TenantRegistryECR says the tenant registry is ECR (LOOP_RUNTIME_TENANT_REGISTRY_ECR=true).
+	// A build then asks it whether an image an earlier build signed still exists before
+	// reusing it (#73). The API's role needs ecr:DescribeImages on the tenant repositories.
+	TenantRegistryECR bool
 	// TrustedProxyCIDRs lists the proxies whose X-Forwarded-For the pre-auth
 	// IP rate limit honours (LOOP_RUNTIME_TRUSTED_PROXY_CIDRS, comma-separated).
 	TrustedProxyCIDRs string
@@ -638,6 +642,7 @@ func Load() Config {
 		BrokerTokens:        os.Getenv("LOOP_RUNTIME_BROKER_TOKENS"),
 		EdgeRouteToken:      os.Getenv("LOOP_RUNTIME_EDGE_ROUTE_TOKEN"),
 		EdgeKVSARN:          os.Getenv("LOOP_RUNTIME_EDGE_KVS_ARN"),
+		TenantRegistryECR:   os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR") == "true",
 		TrustedProxyCIDRs:   os.Getenv("LOOP_RUNTIME_TRUSTED_PROXY_CIDRS"),
 		BillingUpgradeURL:   os.Getenv("BILLING_UPGRADE_URL"),
 

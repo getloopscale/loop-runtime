@@ -12,6 +12,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildsadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
+	"github.com/getloopscale/loop-runtime/api/internal/builds/imagecheck"
 	"github.com/getloopscale/loop-runtime/api/internal/environments"
 	"github.com/getloopscale/loop-runtime/api/internal/logs/logsadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/logs/logshttp"
@@ -242,6 +243,18 @@ func setupOrchestrator(
 		Secrets:          deploySecrets,
 	})
 
+	var signedImages builds.SignedImageFinder = store.NewAppAttestationStoreSqlc(dbAdapter)
+	if cfg.TenantRegistryECR {
+		// The lifecycle policy of the tenant repositories expires old images; a reused
+		// digest the registry no longer holds is built again (#73).
+		registry, err := imagecheck.NewECRFromEnvironment(context.Background())
+		if err != nil {
+			// Building without the check would reuse expired digests again: refuse to start.
+			logger.Error("the tenant registry check cannot start", "error", err)
+			os.Exit(1)
+		}
+		signedImages = &imagecheck.PresentImages{Finder: signedImages, Registry: registry, RegistryURL: cfg.RegistryURL}
+	}
 	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
 		BuildStore:        stores.BuildStore,
 		ReleaseStore:      stores.ReleaseStore,
@@ -272,7 +285,7 @@ func setupOrchestrator(
 		DeployEventStore: store.NewDeployEventStoreSqlc(),
 		// A second build of a commit reuses the images an earlier build of it
 		// signed: the commit-SHA tag is immutable, so a rebuild cannot be pushed.
-		SignedImages: store.NewAppAttestationStoreSqlc(dbAdapter),
+		SignedImages: signedImages,
 	})
 
 	buildOrchestrator := &buildsadapter.BuildOrchestratorAdapter{
