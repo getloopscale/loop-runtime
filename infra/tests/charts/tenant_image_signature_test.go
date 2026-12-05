@@ -79,10 +79,19 @@ func TestStagingCell_ReadsTenantSignaturesWithARegistryToken(t *testing.T) {
 	if got := dig(generator, "spec", "region"); got != "us-east-1" {
 		t.Errorf("generator region = %v, want us-east-1", got)
 	}
-	// No auth block: the generator runs as the controller's own IRSA role. A static key or a
-	// role of its own would be a second identity to keep.
-	if auth := dig(generator, "spec", "auth"); auth != nil {
-		t.Errorf("generator auth = %v, want none (the controller's role)", auth)
+	// External Secrets 0.18 signs nothing for a generator without auth (it builds an empty AWS
+	// config), and the emulator then cannot tell which service a call is for. The generator
+	// runs as a service account of its own, whose role reads the tenant registry and nothing
+	// else; the controller's role reads the platform secrets.
+	if got := dig(generator, "spec", "auth", "jwt", "serviceAccountRef", "name"); got != "tenant-registry-token" {
+		t.Errorf("generator auth.jwt.serviceAccountRef = %v, want tenant-registry-token", got)
+	}
+	sa := renderedObject(t, rendered, "ServiceAccount", "tenant-registry-token")
+	if sa == nil {
+		t.Fatal("the staging cell renders no tenant-registry-token ServiceAccount")
+	}
+	if got, _ := dig(sa, "metadata", "annotations", "eks.amazonaws.com/role-arn").(string); !strings.HasSuffix(got, ":role/loop-runtime-staging-cell-0-registry-token") {
+		t.Errorf("tenant-registry-token role = %q, want the cell's registry-token role", got)
 	}
 
 	es := renderedObject(t, rendered, "ExternalSecret", "tenant-registry-token")

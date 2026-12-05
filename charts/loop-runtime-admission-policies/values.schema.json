@@ -161,6 +161,9 @@
             "refreshInterval": {
               "type": "string",
               "pattern": "^[0-9]+(s|m|h)$"
+            },
+            "roleArn": {
+              "type": "string"
             }
           }
         }
