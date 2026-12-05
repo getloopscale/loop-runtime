@@ -142,6 +142,27 @@
         },
         "publicKeySecret": {
           "type": "string"
+        },
+        "registryToken": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "ECR token External Secrets mints so the policy can read signatures from the tenant registry",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+            },
+            "region": {
+              "type": "string"
+            },
+            "refreshInterval": {
+              "type": "string",
+              "pattern": "^[0-9]+(s|m|h)$"
+            }
+          }
         }
       },
       "required": [

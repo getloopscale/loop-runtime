@@ -48,6 +48,15 @@ tenantImagePolicy:
   mode: warn
   imageGlobs: []
   publicKeySecret: ""
+  # The tenant registry refuses an anonymous read of a signature. When enabled, External
+  # Secrets' ECR generator mints a registry token as the controller's own role, keeps it as
+  # a docker config Secret in this namespace, and the policy reads signatures with it. Needs
+  # External Secrets 0.18 or later on the cluster.
+  registryToken:
+    enabled: false
+    name: tenant-registry-token
+    region: ""
+    refreshInterval: 6h
 
 # INF-G16 + MEET-2026-05-03-063 (MEET-B Track-1) + ADR-0040 (charts SBOM parity).
 # loop-runtime-images-keyless: ClusterImagePolicy with Fulcio keyless authority.

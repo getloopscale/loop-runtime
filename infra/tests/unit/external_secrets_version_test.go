@@ -39,5 +39,11 @@ func TestEveryClusterRunsOneExternalSecretsThatServesV1(t *testing.T) {
 		if major == 0 && minor < 16 {
 			t.Errorf("%s pins External Secrets %s, which does not serve external-secrets.io/v1", cluster, version)
 		}
+		// #56: the ECR token generator of 0.16 ignores a custom endpoint, so a cell on the
+		// emulator could not mint the registry credential the signature check reads with.
+		// 0.18 reads AWS_ECR_ENDPOINT.
+		if major == 0 && minor < 18 {
+			t.Errorf("%s pins External Secrets %s; the ECR token generator honors AWS_ECR_ENDPOINT from 0.18", cluster, version)
+		}
 	}
 }

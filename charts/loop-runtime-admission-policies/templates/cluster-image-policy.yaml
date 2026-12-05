@@ -103,5 +103,49 @@ spec:
         hashAlgorithm: sha256
         secretRef:
           name: {{ required "tenantImagePolicy.publicKeySecret is required when the policy is enabled" .publicKeySecret | quote }}
+      {{- if .registryToken.enabled }}
+      source:
+        - signaturePullSecrets:
+            - name: {{ .registryToken.name | quote }}
+      {{- end }}
+{{- if .registryToken.enabled }}
+---
+# A token for the tenant registry, minted as the External Secrets controller's role (no
+# auth block). ECR tokens last 12 hours.
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: ECRAuthorizationToken
+metadata:
+  name: {{ .registryToken.name }}
+  labels:
+    app.kubernetes.io/name: admission-policies
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+spec:
+  region: {{ required "tenantImagePolicy.registryToken.region is required when the token is enabled" .registryToken.region | quote }}
+---
+# The token as a docker config Secret the tenant policy reads signatures with.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ .registryToken.name }}
+  labels:
+    app.kubernetes.io/name: admission-policies
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+spec:
+  refreshInterval: {{ .registryToken.refreshInterval | quote }}
+  target:
+    name: {{ .registryToken.name }}
+    template:
+      type: kubernetes.io/dockerconfigjson
+      data:
+        .dockerconfigjson: {{ `'{"auths":{"{{ .proxy_endpoint | trimPrefix "https://" }}":{"username":"{{ .username }}","password":"{{ .password }}","auth":"{{ printf "%s:%s" .username .password | b64enc }}"}}}'` }}
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: ECRAuthorizationToken
+          name: {{ .registryToken.name }}
+{{- end }}
 {{- end }}
 {{- end }}

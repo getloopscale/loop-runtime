@@ -45,3 +45,87 @@ func TestStagingCell_VerifiesTenantImagesWithTheBuildsKey(t *testing.T) {
 		t.Error("the cell's admission release names the private key")
 	}
 }
+
+// #56: the policy-controller read the signature of a tenant image from the tenant registry
+// without a credential and got UNAUTHORIZED, so even warn could not tell a signed image from
+// an unsigned one. Each cell mints a registry token with External Secrets' ECR generator (as
+// the cell's external-secrets role, which may read the tenant repositories), keeps it as a
+// docker config Secret next to the policy-controller, and the tenant policy reads signatures
+// with it.
+func TestStagingCell_ReadsTenantSignaturesWithARegistryToken(t *testing.T) {
+	rendered := helmfileTemplate(t, "cell.helmfile.yaml.gotmpl", "staging", "admission-policies",
+		"charts/loop-runtime-admission-policies", stagingMonitoringOutputs()...)
+	policy := renderedObject(t, rendered, "ClusterImagePolicy", "loop-runtime-tenant-images")
+	if policy == nil {
+		t.Fatal("the staging cell renders no loop-runtime-tenant-images ClusterImagePolicy")
+	}
+	authorities := asSlice(dig(policy, "spec", "authorities"))
+	if len(authorities) != 1 {
+		t.Fatalf("tenant policy has %d authorities, want one", len(authorities))
+	}
+	sources := asSlice(dig(authorities[0], "source"))
+	if len(sources) != 1 {
+		t.Fatalf("tenant policy authority has %d sources, want one with the registry token", len(sources))
+	}
+	pulls := asSlice(dig(sources[0], "signaturePullSecrets"))
+	if len(pulls) != 1 || dig(pulls[0], "name") != "tenant-registry-token" {
+		t.Errorf("signaturePullSecrets = %v, want [tenant-registry-token]", pulls)
+	}
+
+	generator := renderedObject(t, rendered, "ECRAuthorizationToken", "tenant-registry-token")
+	if generator == nil {
+		t.Fatal("the staging cell renders no ECRAuthorizationToken generator for the tenant registry")
+	}
+	if got := dig(generator, "spec", "region"); got != "us-east-1" {
+		t.Errorf("generator region = %v, want us-east-1", got)
+	}
+	// No auth block: the generator runs as the controller's own IRSA role. A static key or a
+	// role of its own would be a second identity to keep.
+	if auth := dig(generator, "spec", "auth"); auth != nil {
+		t.Errorf("generator auth = %v, want none (the controller's role)", auth)
+	}
+
+	es := renderedObject(t, rendered, "ExternalSecret", "tenant-registry-token")
+	if es == nil {
+		t.Fatal("the staging cell renders no ExternalSecret for the registry token")
+	}
+	if got := dig(es, "apiVersion"); got != "external-secrets.io/v1" {
+		t.Errorf("ExternalSecret apiVersion = %v, want external-secrets.io/v1", got)
+	}
+	from := asSlice(dig(es, "spec", "dataFrom"))
+	if len(from) != 1 || dig(from[0], "sourceRef", "generatorRef", "kind") != "ECRAuthorizationToken" ||
+		dig(from[0], "sourceRef", "generatorRef", "name") != "tenant-registry-token" {
+		t.Errorf("dataFrom = %v, want the tenant-registry-token generator", from)
+	}
+	if got := dig(es, "spec", "target", "name"); got != "tenant-registry-token" {
+		t.Errorf("target name = %v, want tenant-registry-token", got)
+	}
+	if got := dig(es, "spec", "target", "template", "type"); got != "kubernetes.io/dockerconfigjson" {
+		t.Errorf("target type = %v, want kubernetes.io/dockerconfigjson", got)
+	}
+	// The token lasts 12 hours; renewing at 6 keeps a valid one through a missed refresh.
+	if got := dig(es, "spec", "refreshInterval"); got != "6h" {
+		t.Errorf("refreshInterval = %v, want 6h", got)
+	}
+	config, _ := dig(es, "spec", "target", "template", "data", ".dockerconfigjson").(string)
+	for _, want := range []string{"proxy_endpoint", ".username", ".password"} {
+		if !strings.Contains(config, want) {
+			t.Errorf(".dockerconfigjson template does not use %s: %q", want, config)
+		}
+	}
+}
+
+// The ECR generator of the cell's External Secrets reaches the emulator in staging, like
+// Secrets Manager and STS already do (#56).
+func TestStagingCell_ExternalSecretsReachesTheEmulatorForECR(t *testing.T) {
+	values := helmfileValues(t, "cell.helmfile.yaml.gotmpl", "staging", "external-secrets", stagingMonitoringOutputs()...)
+	env := map[string]any{}
+	for _, e := range asSlice(dig(values, "extraEnv")) {
+		env[dig(e, "name").(string)] = dig(e, "value")
+	}
+	for _, name := range []string{"AWS_SECRETSMANAGER_ENDPOINT", "AWS_STS_ENDPOINT", "AWS_ECR_ENDPOINT"} {
+		if env[name] != "https://172.29.0.1:9597" {
+			t.Errorf("external-secrets %s = %v, want the emulator", name, env[name])
+		}
+	}
+}
