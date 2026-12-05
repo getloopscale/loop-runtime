@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 //
 // ScalingResolver — closes B40 gap: app_scaling_config table is read by the

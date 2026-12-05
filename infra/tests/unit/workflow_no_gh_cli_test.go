@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 //
 // The workflows also run on the company forge, whose runner image has no GitHub CLI and whose

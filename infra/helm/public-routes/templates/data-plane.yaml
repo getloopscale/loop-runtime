@@ -1,4 +1,4 @@
-{{- /* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{- /* SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary */ -}}
 {{- /*
 The data-plane APIs a customer's agent calls on the app host, one prefix per service
 (/v1/trust/x reaches the service as /v1/x, or as the route's `replacement` says: loopprompt

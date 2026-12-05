@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 #
 # The sandbox service of the staging environment (getloopscale/loop-sandbox), run by
 # infra/staging/sandbox.sh on a rootless Docker daemon of its own (sandbox-docker.sh). Its

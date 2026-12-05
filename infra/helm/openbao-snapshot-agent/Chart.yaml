@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Phase 8 D12 of plan 2026-06-02-loop-runtime-api-vault-integration v1.8.
 #
 # Wrapper for openbao-snapshot-agent v0.3.0 (upstream openbao org).

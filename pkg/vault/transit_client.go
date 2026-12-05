@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // T2.1 of plan 2026-06-10-j22-openbao-transit-eso-sync v1.2 — narrow HTTP

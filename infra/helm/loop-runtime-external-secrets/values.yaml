@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Phase 3.2 inventory — single source of truth for the Vault → K8s Secret mapping.
 #
 # Schema per entry:

@@ -1,4 +1,4 @@
-{{- /* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{- /* SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary */ -}}
 {{- $serverName := .Values.backup.serverName | default .Release.Name }}
 {{- if and .Values.backup.bucket (not .Values.backup.roleArn) }}
 {{- fail "platform-postgres: backup.roleArn is required with backup.bucket: the instances reach the bucket as that role" }}

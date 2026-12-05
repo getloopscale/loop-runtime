@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # T8.5 of plan 2026-06-02-openbao-adoption v1.4 — monthly archival cron
 # that exports Loki Vault audit log to DO Spaces for compliance retention.
 #

@@ -23,7 +23,7 @@
 #
 #   defaults: k3d-loop-runtime-core + k3d-loop-runtime-cell-0
 #
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 
 set -euo pipefail
 

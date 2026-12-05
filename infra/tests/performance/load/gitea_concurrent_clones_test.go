@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 //
 // CHG-2026-04-28-LAYERED-BOOTSTRAP iter 18 — Gitea concurrent clones load test.

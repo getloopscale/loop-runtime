@@ -33,7 +33,7 @@
 # Plan: 2026-06-02-loop-runtime-api-vault-integration v1.8 T8.1 EC-22 mitigation.
 # Companion to: seed-loop-runtime-secrets.sh (initial provisioning T8.1 EC-21).
 # Runbook reference: docs/runbooks.md P2.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 
 set -uo pipefail
 

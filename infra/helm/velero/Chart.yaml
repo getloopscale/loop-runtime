@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # velero-backup-dr-plan v1.0 / T1.1 — Velero wrapper for K8s resource
 # backups (CRDs, ArgoCD state, Gitea metadata, Secrets, full snapshots).
 # Pinned to vmware-tanzu/velero 7.2.1 (Velero 1.14.x).

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 #
 # bootstrap-aws-clusters.sh <pre-core|post-core|broker-tokens|data-plane-keys>
 #

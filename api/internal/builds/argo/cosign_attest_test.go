@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // T2.1 + T2.3 of plan 2026-05-27-tenant-build-pipeline-gaps-closure-plan.md.

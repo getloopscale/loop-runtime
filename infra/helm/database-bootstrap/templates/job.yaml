@@ -1,4 +1,4 @@
-{{- /* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{- /* SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary */ -}}
 {{- /*
 One Job per release revision, so every sync re-asserts the database state and the
 helmfile's waitForJobs holds the releases that need the schema until it is there. Both

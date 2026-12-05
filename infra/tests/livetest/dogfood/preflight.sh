@@ -30,7 +30,7 @@
 #   bash infra/tests/livetest/dogfood/preflight.sh
 #   bash infra/tests/livetest/dogfood/preflight.sh --json   # JSON on stdout (CI)
 #
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Copyright 2025-2026 The LoopRuntime Authors
 
 set -euo pipefail
