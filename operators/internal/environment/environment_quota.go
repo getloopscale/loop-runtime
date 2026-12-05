@@ -41,6 +41,7 @@ func (r *EnvironmentReconciler) reconcileNamespace(ctx context.Context, runtimeC
 		ns.Labels["pod-security.kubernetes.io/enforce"] = "restricted"
 		ns.Labels["pod-security.kubernetes.io/warn"] = "restricted"
 		ns.Labels["pod-security.kubernetes.io/audit"] = "restricted"
+		ns.Labels[constants.LabelImageSignatureInclude] = "true"
 		return nil
 	})
 	if err != nil {

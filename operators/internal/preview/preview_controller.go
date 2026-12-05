@@ -279,6 +279,7 @@ func (r *PreviewReconciler) reconcileCreating(ctx context.Context, preview, base
 	if _, err := controllerutil.CreateOrUpdate(ctx, rtClient, ns, func() error {
 		ns.Labels["pod-security.kubernetes.io/enforce"] = "restricted"
 		ns.Labels["pod-security.kubernetes.io/warn"] = "restricted"
+		ns.Labels[constants.LabelImageSignatureInclude] = "true"
 		return nil
 	}); err != nil {
 		r.failPreviewCondition(ctx, preview, base, conditions.TypePreviewNamespaceReady, "CreateFailed", err.Error(), "")
