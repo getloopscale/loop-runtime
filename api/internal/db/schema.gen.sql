@@ -828,6 +828,55 @@ CREATE TABLE public.artifacts (
 
 ALTER TABLE ONLY public.artifacts FORCE ROW LEVEL SECURITY;
 
+-- Name: launch_credit_grants; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.launch_credit_grants (
+    account_id text NOT NULL,
+    tenant_id text NOT NULL,
+    email_sha256 text NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    amount_minor bigint NOT NULL,
+    currency text NOT NULL,
+    stripe_customer_id text,
+    grant_transaction_id text,
+    granted_at timestamp with time zone,
+    expires_at timestamp with time zone,
+    expiry_transaction_id text,
+    expired_at timestamp with time zone,
+    removed_minor bigint,
+    attempts integer DEFAULT 0 NOT NULL,
+    last_error text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT launch_credit_grants_amount_minor_check CHECK ((amount_minor > 0)),
+    CONSTRAINT launch_credit_grants_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT launch_credit_grants_check CHECK (((removed_minor >= 0) AND (removed_minor <= amount_minor))),
+    CONSTRAINT launch_credit_grants_check1 CHECK (((status = 'pending'::text) OR ((stripe_customer_id IS NOT NULL) AND (granted_at IS NOT NULL) AND (expires_at IS NOT NULL)))),
+    CONSTRAINT launch_credit_grants_check2 CHECK (((status <> 'expired'::text) OR ((expired_at IS NOT NULL) AND (removed_minor IS NOT NULL)))),
+    CONSTRAINT launch_credit_grants_currency_check CHECK ((currency ~ '^[a-z]{3}$'::text)),
+    CONSTRAINT launch_credit_grants_email_sha256_check CHECK ((email_sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT launch_credit_grants_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'granted'::text, 'expired'::text])))
+);
+
+-- Name: legal_terms_acceptances; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.legal_terms_acceptances (
+    identity_id text NOT NULL,
+    email text DEFAULT ''::text NOT NULL,
+    terms_version text NOT NULL,
+    accepted_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT legal_terms_acceptances_identity_id_check CHECK (((char_length(identity_id) >= 1) AND (char_length(identity_id) <= 200))),
+    CONSTRAINT legal_terms_acceptances_terms_version_check CHECK (((char_length(terms_version) >= 1) AND (char_length(terms_version) <= 100)))
+);
+
+-- Name: waitlist_email_hashes; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.waitlist_email_hashes (
+    email_sha256 text NOT NULL,
+    imported_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT waitlist_email_hashes_email_sha256_check CHECK ((email_sha256 ~ '^[0-9a-f]{64}$'::text))
+);
+
 -- Name: rollbacks; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.rollbacks (
@@ -1336,6 +1385,21 @@ ALTER TABLE ONLY public.artifact_invites
 ALTER TABLE ONLY public.artifacts
     ADD CONSTRAINT artifacts_pkey PRIMARY KEY (id);
 
+-- Name: launch_credit_grants launch_credit_grants_email_sha256_key; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.launch_credit_grants
+    ADD CONSTRAINT launch_credit_grants_email_sha256_key UNIQUE (email_sha256);
+
+-- Name: launch_credit_grants launch_credit_grants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.launch_credit_grants
+    ADD CONSTRAINT launch_credit_grants_pkey PRIMARY KEY (account_id);
+
+-- Name: legal_terms_acceptances legal_terms_acceptances_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.legal_terms_acceptances
+    ADD CONSTRAINT legal_terms_acceptances_pkey PRIMARY KEY (identity_id, terms_version);
+
 -- Name: rollbacks rollbacks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.rollbacks
@@ -1415,6 +1479,11 @@ ALTER TABLE ONLY public.user_identity_map
 
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_pkey PRIMARY KEY (id);
+
+-- Name: waitlist_email_hashes waitlist_email_hashes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.waitlist_email_hashes
+    ADD CONSTRAINT waitlist_email_hashes_pkey PRIMARY KEY (email_sha256);
 
 -- Name: webhook_events webhook_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -1512,6 +1581,14 @@ CREATE INDEX idx_environment_targets_kind ON public.environment_targets USING bt
 -- Name: idx_idempotency_expires; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_idempotency_expires ON public.idempotency_keys USING btree (expires_at);
+
+-- Name: idx_launch_credit_grants_due; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_launch_credit_grants_due ON public.launch_credit_grants USING btree (expires_at) WHERE (status = 'granted'::text);
+
+-- Name: idx_launch_credit_grants_pending; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_launch_credit_grants_pending ON public.launch_credit_grants USING btree (created_at) WHERE (status = 'pending'::text);
 
 -- Name: idx_leader_generations_heartbeat; Type: INDEX; Schema: public; Owner: -
 
