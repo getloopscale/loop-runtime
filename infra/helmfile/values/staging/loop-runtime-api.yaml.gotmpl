@@ -45,6 +45,11 @@ config:
   openbaoVaultAddr: "https://openbao.secrets-system.svc.cluster.local:8200"
   # environments/staging.yaml tenantRegistry: builds push tenant images there.
   registryUrl: {{ printf "%s/%s" .Values.tenantRegistry.host .Values.tenantRegistry.repositoryPrefix | quote }}
+  # A build that reuses an earlier build's signed image first asks the registry whether it
+  # still holds it (#73). The role above may call ecr:DescribeImages on the tenant
+  # repositories (infra-live core-loop-runtime-api), and the redeploy of step 2 of the app
+  # lifecycle journey goes through the check on every validation.
+  tenantRegistryEcr: true
   # The build cluster's Loki, through its internal ALB (monitoring/loki-internal), which
   # the emulator serves at its endpoint with the ALB's DNSName in the path. `task
   # staging:platform` exports the DNSName (infra/staging/monitoring-addresses.sh loki);

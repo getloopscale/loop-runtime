@@ -74,7 +74,7 @@ describe("computeGenerationMarker", () => {
 // -----------------------------------------------------------------------------
 
 describe("renderExternalSecretYaml", () => {
-  it("renders valid ExternalSecret v1beta1 manifest", () => {
+  it("renders valid ExternalSecret v1 manifest", () => {
     const yaml = renderExternalSecretYaml({
       stackName: "production",
       namespace: "argo",
@@ -84,7 +84,7 @@ describe("renderExternalSecretYaml", () => {
       generationMarker: "abc123def456",
     });
 
-    expect(yaml).toContain("apiVersion: external-secrets.io/v1beta1");
+    expect(yaml).toContain("apiVersion: external-secrets.io/v1");
     expect(yaml).toContain("kind: ExternalSecret");
     expect(yaml).toContain("name: cosign-signing-key");
     expect(yaml).toContain("namespace: argo");

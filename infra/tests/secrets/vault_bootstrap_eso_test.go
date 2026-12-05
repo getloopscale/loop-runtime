@@ -67,7 +67,7 @@ func esoManifests(t *testing.T) string {
 	writeFixture(t, dir, "eso-vault-reader-sa.yaml",
 		"apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: eso-vault-reader\n  namespace: loop-runtime-system\n")
 	writeFixture(t, dir, "loop-runtime-secrets-secrets.yaml",
-		"apiVersion: external-secrets.io/v1beta1\nkind: ClusterSecretStore\nmetadata:\n  name: loop-runtime-secrets-secrets\n")
+		"apiVersion: external-secrets.io/v1\nkind: ClusterSecretStore\nmetadata:\n  name: loop-runtime-secrets-secrets\n")
 	return dir
 }
 

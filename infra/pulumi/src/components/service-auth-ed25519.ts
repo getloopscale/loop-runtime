@@ -186,7 +186,7 @@ export function renderServiceAuthEd25519Manifests(input: {
   refreshInterval: string;
   generationMarker: string;
 }): string {
-  const privBlock = `apiVersion: external-secrets.io/v1beta1
+  const privBlock = `apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: ${input.privateSecretName}
@@ -208,7 +208,7 @@ spec:
       remoteRef:
         key: serviceAuthEd25519Private
 `;
-  const pubBlock = `apiVersion: external-secrets.io/v1beta1
+  const pubBlock = `apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: ${input.publicConfigMapName}
