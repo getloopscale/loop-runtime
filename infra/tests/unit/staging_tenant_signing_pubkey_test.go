@@ -13,10 +13,13 @@ import (
 )
 
 // fakeSigningKubectl answers `get secret` on the build context with a key pair Secret whose
-// cosign.pub is $FAKE_PUB (base64), and records every other call with its stdin.
+// cosign.pub is $FAKE_PUB (base64), and records every other call with its stdin. The script
+// pipes `create` into `apply`, so two calls run at once: each is recorded as one line, its
+// newlines escaped, in a single append, or the lines of a multi-line argument interleave.
 const fakeSigningKubectl = `#!/usr/bin/env bash
 set -euo pipefail
-echo "$*" >>"$FAKE_STATE/calls"
+call="$*"
+printf '%s\n' "${call//$'\n'/\\n}" >>"$FAKE_STATE/calls"
 case "$*" in
   *"get secret cosign-signing-key"*) printf '%s' "$FAKE_PUB" ;;
   *"apply -f -"*) cat >>"$FAKE_STATE/applied" ;;
@@ -47,7 +50,8 @@ func TestTenantSigningPubkeyCopiesOnlyThePublicKeyToEachCell(t *testing.T) {
 	}
 	calls, _ := os.ReadFile(filepath.Join(state, "calls"))
 	for _, cell := range []string{"cell-0", "cell-1"} {
-		want := "--context " + cell + " -n cosign-system create secret generic tenant-signing-pubkey --from-literal=cosign.pub=" + pem
+		want := "--context " + cell + " -n cosign-system create secret generic tenant-signing-pubkey --from-literal=cosign.pub=" +
+			strings.ReplaceAll(pem, "\n", `\n`)
 		if !strings.Contains(string(calls), want) {
 			t.Errorf("no Secret written to %s:\n%s", cell, calls)
 		}
