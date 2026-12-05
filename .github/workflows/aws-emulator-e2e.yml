@@ -91,12 +91,19 @@ jobs:
 
       # The same Dockerfile and the same deploy key as build-publish.yml; the image stays
       # local and goes into the kind cluster only.
+      # The private Go modules come from GitHub with the deploy key, or, on the company
+      # forge (FORGE_HOST set), from the forge with its token, as build-publish.yml does:
+      # there the key reaches GitHub and is refused (#340).
       - name: Build the loop-runtime-api image
         env:
-          GOMOD_SSH_KEY: ${{ secrets.GOMOD_SSH_KEY }}
+          GOMOD_SSH_KEY: ${{ vars.FORGE_HOST == '' && secrets.GOMOD_SSH_KEY || '' }}
+          GOMOD_TOKEN: ${{ vars.FORGE_HOST != '' && secrets.FORGE_TOKEN || secrets.GOMOD_TOKEN }}
+          GOMOD_GIT_HOST: ${{ vars.FORGE_HOST || 'github.com' }}
         run: |
           set -euo pipefail
-          docker buildx build -f api/Dockerfile --secret id=gomod_ssh_key,env=GOMOD_SSH_KEY \
+          docker buildx build -f api/Dockerfile \
+            --secret id=gomod_ssh_key,env=GOMOD_SSH_KEY --secret id=gomod_token,env=GOMOD_TOKEN \
+            --build-arg "GOMOD_GIT_HOST=$GOMOD_GIT_HOST" \
             --build-arg LOOP_RUNTIME_VERSION=e2e --build-arg "LOOP_RUNTIME_COMMIT=$GITHUB_SHA" \
             -t localhost/loop-runtime-api:e2e --load .
 
@@ -117,8 +124,10 @@ jobs:
           cd infra/tests
           go test -tags=awsemulator -count=1 -v -timeout 40m ./awsemulator/
 
+      # The company forge (Gitea) does not support upload-artifact v4: there the logs go to
+      # the job log instead.
       - name: Keep the emulator logs
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && vars.FORGE_HOST == '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
         with:
           name: aws-emulator-logs
@@ -126,3 +135,22 @@ jobs:
             ${{ runner.temp }}/kubernetes/*.log
             ${{ runner.temp }}/kubernetes/diagnostics/
           if-no-files-found: ignore
+
+      - name: Print the emulator logs (forge)
+        if: ${{ failure() && vars.FORGE_HOST != '' }}
+        run: |
+          for f in "$RUNNER_TEMP"/kubernetes/*.log; do
+            [ -f "$f" ] || continue
+            echo "::group::$f"
+            tail -n 200 "$f"
+            echo "::endgroup::"
+          done
+
+      # A self-hosted runner keeps what the job leaves: the kind cluster of KEEP_CLUSTER would
+      # stay up on the host after the job.
+      - name: Delete the kind cluster
+        if: ${{ always() }}
+        run: |
+          # shellcheck source=/dev/null
+          [ -f "$RUNNER_TEMP/kubernetes/environment.sh" ] && source "$RUNNER_TEMP/kubernetes/environment.sh"
+          kind delete cluster --name "${KIND_CLUSTER:-aws-emulator}" || true
