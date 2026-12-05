@@ -30,6 +30,15 @@ helmDefaults:
   createNamespace: true
 
 repositories:
+{{- with .Values | get "chartMirror" "" }}
+  # The chart mirror (#302): every repository is the OCI copy infra/staging/chart-mirror.sh
+  # keeps of the upstream one below, under the same name.
+  {{- range list "argo" "grafana" "external-secrets" "eks" "prometheus-community" }}
+  - name: {{ . }}
+    url: {{ $.Values.chartMirror }}
+    oci: true
+  {{- end }}
+{{- else }}
   - name: argo
     url: https://argoproj.github.io/argo-helm
   - name: grafana
@@ -54,6 +63,7 @@ repositories:
 # ---------------------------------------------------------------------------
 # Releases
 # ---------------------------------------------------------------------------
+{{- end }}
 releases:
   # Wave 0: Argo Workflows (build engine)
   - name: argo-workflows

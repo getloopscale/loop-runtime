@@ -8,19 +8,26 @@ import (
 	"testing"
 )
 
-// A customer's agent reaches loopguardrails, looprag, looptrace and loopskills on the app host,
-// under /v1/trust, /v1/rag, /v1/lens and /v1/skills, with a console API key. Traefik asks loop-console's
+// A customer's agent reaches loopguardrails, looprag, looptrace, loopskills and loopprompt on the
+// app host, under /v1/trust, /v1/rag, /v1/lens, /v1/skills and /v1/promptly, with a console API key. Traefik asks loop-console's
 // forward-auth for each call (getloopscale/loop-runtime#299): it answers with the tenant's key
 // on the service in Authorization, or denies, and nothing reaches the service without that.
 // /v1/memory stays loop-console's own API.
+//
+// loopprompt serves its API without a /v1 prefix (/prompts, /health), so /v1/promptly/x reaches
+// it as /x; every other service is reached as /v1/x. Without the promptly route the service ran
+// on staging and /v1/promptly/* answered 404, as if the product did not exist
+// (getloopscale/loop-console#314).
 var stagingDataPlaneEdge = []struct {
 	prefix, service, authorizer string
 	port                        int
+	replacement                 string
 }{
-	{"trust", "loopguardrails", "forward-trust", 8080},
-	{"rag", "looprag", "forward-rag", 8787},
-	{"lens", "looptrace", "forward-lens", 4318},
-	{"skills", "loopskills", "forward-skills", 8080},
+	{"trust", "loopguardrails", "forward-trust", 8080, "/v1/$1"},
+	{"rag", "looprag", "forward-rag", 8787, "/v1/$1"},
+	{"lens", "looptrace", "forward-lens", 4318, "/v1/$1"},
+	{"skills", "loopskills", "forward-skills", 8080, "/v1/$1"},
+	{"promptly", "loopprompt", "forward-promptly", 3000, "/$1"},
 }
 
 func renderStagingPublicRoutes(t *testing.T) string {
@@ -110,7 +117,7 @@ func TestStaging_EdgeAsksLoopConsoleBeforeEachDataPlaneCall(t *testing.T) {
 		if got := dig(rw, "spec", "replacePathRegex", "regex"); got != "^/v1/"+tc.prefix+"/(.*)" {
 			t.Errorf("%s regex = %v", strip, got)
 		}
-		if got := dig(rw, "spec", "replacePathRegex", "replacement"); got != "/v1/$1" {
+		if got := dig(rw, "spec", "replacePathRegex", "replacement"); got != tc.replacement {
 			t.Errorf("%s replacement = %v", strip, got)
 		}
 	}

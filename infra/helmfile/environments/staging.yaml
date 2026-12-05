@@ -33,6 +33,10 @@ clusterRole: staging
 # autoscaled tenant app stays at its minimum.
 installMetricsServer: true
 clusterTopology: multi-cluster
+# Every chart repository is read from this OCI mirror on the company forge, which
+# infra/staging/chart-mirror.sh fills: a third-party repository that does not answer
+# from the host failed whole rebuilds (#302).
+chartMirror: git.getloopscale.com/getloopscale/charts
 
 replicas:
   api: 1

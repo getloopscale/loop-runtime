@@ -337,6 +337,29 @@ spec:
           port: 5432
   tls:
     passthrough: true
+---
+# Clients without TLS on the same entry point. They send a StartupMessage, not a ClientHello,
+# so they carry no SNI and match no route above; Traefik then gave them to the entry point's
+# HTTP handler, which answered "HTTP/1.1 400" after its 60-second read timeout (#332). Without
+# a tls section this route serves only connections that are not TLS, and takes them to
+# PgBouncer, which requires TLS and refuses them at once with a PostgreSQL error. Every
+# release that publishes a pooler adds one; any of them refuses the client the same way.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata:
+  name: {{ $.Release.Name }}-pooler-plaintext
+  labels:
+    app.kubernetes.io/name: {{ $.Release.Name }}
+    app.kubernetes.io/part-of: loop-runtime-data-plane
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+spec:
+  entryPoints:
+    - {{ $.Values.pooler.publicEntry.entryPoint }}
+  routes:
+    - match: HostSNI(`*`)
+      services:
+        - name: {{ $.Release.Name }}-pooler
+          port: 5432
 {{- end }}
 {{- end }}
 {{- if .Values.backup.bucket }}

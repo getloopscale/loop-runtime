@@ -115,6 +115,12 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     /v1/lens, asks the trace copilot one question and runs one experiment over a
 #     dataset of that trace, both answered by looptrace's model provider; the dataset
 #     is deleted and the key revoked at the end. Two gpt-4o-mini calls per deploy.
+#   promptly-edge: with an API key minted on the console, lists the team's prompts on
+#     /v1/promptly, which reaches loopprompt; without a key the console refuses the call
+#     with 401. The key is revoked at the end (getloopscale/loop-console#314).
+#   trust-edge: with an API key minted on the console, sends a prompt injection to
+#     /v1/trust/guard, sees loopguardrails block it with 422, and finds the block in the
+#     tenant's enforcement events. The key is revoked at the end (#299).
 #   db-entry: takes the validation team's database from the console (created, or an
 #     existing one with a new password), connects to the public host it hands out with
 #     sslmode=verify-full and sees the session encrypted; a client without TLS, the
@@ -135,7 +141,7 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #   j26 storage: loop-console runs with storage disabled (no /v1/storage)
 #   dp-memory dp-rag dp-lens: the data-plane products are not deployed on staging
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || db-entry || db-restore}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || promptly-edge || trust-edge || db-entry || db-restore}"
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. Two records of that zone are fixed and were created by hand:
 #   <domain>                    CNAME  the edge (cname.staging.getloopscale.com)

@@ -264,7 +264,6 @@ func wireOrchestrator(sc *server.Config, w serverWiring) {
 	sc.PromoteHandler = o.PromoteHandler
 	sc.StatusHandler = o.StatusHandler
 	sc.MetricsProxyHandler = o.MetricsProxyHandler
-	sc.StatusSSEHandler = o.StatusSSEHandler
 	sc.ScaleHandler = o.ScaleHandler
 	sc.BuildListHandler = o.BuildListHandler
 	sc.BuildStatsHandler = o.BuildStatsHandler
@@ -368,7 +367,7 @@ func newAdminCellPinner(crossTenant db.DBTX) *placement.CellPinner {
 // no-op event store never receives an emit.
 func newAdminReleaseInspector(crossTenant db.DBTX) release.ReleaseInspector {
 	return release.NewReleaseInspector(
-		store.NewReleaseStoreSqlc(crossTenant, store.NoopEventStore{}),
+		store.NewReleaseStoreSqlc(crossTenant),
 		&store.PostgresAuditStore{DB: crossTenant},
 		nil,
 	)

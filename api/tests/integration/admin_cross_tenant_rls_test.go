@@ -155,7 +155,7 @@ func adminSeedRelease(t *testing.T, seed *sql.DB) string {
 }
 
 func adminInspectorOn(pool db.DBTX) release.ReleaseInspector {
-	return release.NewReleaseInspector(store.NewReleaseStoreSqlc(pool, store.NoopEventStore{}), &store.PostgresAuditStore{DB: pool}, nil)
+	return release.NewReleaseInspector(store.NewReleaseStoreSqlc(pool), &store.PostgresAuditStore{DB: pool}, nil)
 }
 
 func TestAdminReleaseInspectionOnTheWorkerRoleFindsTheRelease(t *testing.T) {

@@ -351,6 +351,9 @@
         "edgeKvsArn": {
           "type": "string"
         },
+        "tenantRegistryEcr": {
+          "type": "boolean"
+        },
         "cfZoneManagement": {
           "type": "string"
         },

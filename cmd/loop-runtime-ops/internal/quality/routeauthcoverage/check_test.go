@@ -266,7 +266,9 @@ func TestCheck_RealTreeStillPasses(t *testing.T) {
 	// 2026-12-01: 50 direct + 33 chained. Shared artifacts (#286): the list, the artifact
 	// and its view in the Auth group, and the public view on the allowlist (direct);
 	// publish, update, new version and delete are rate limited (chained).
-	if out.PassCount != 83 {
-		t.Errorf("expected the 83 routes the AST enumerator sees (50 direct + 33 in the `r.With(...)` shape, measured 2026-12-01); got %d — if this changed on purpose, update the number and say why", out.PassCount)
+	// 2026-12-05: 49 direct. GET /api/v1/projects/{name}/signals/stream left with the
+	// console hook that never read its events (getloopscale/loop-console#473).
+	if out.PassCount != 82 {
+		t.Errorf("expected the 82 routes the AST enumerator sees (49 direct + 33 in the `r.With(...)` shape, measured 2026-12-05); got %d — if this changed on purpose, update the number and say why", out.PassCount)
 	}
 }

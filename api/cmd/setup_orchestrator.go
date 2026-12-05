@@ -12,6 +12,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildsadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
+	"github.com/getloopscale/loop-runtime/api/internal/builds/imagecheck"
 	"github.com/getloopscale/loop-runtime/api/internal/environments"
 	"github.com/getloopscale/loop-runtime/api/internal/logs/logsadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/logs/logshttp"
@@ -129,7 +130,6 @@ type OrchestratorDeps struct {
 	PromoteHandler      *promotehttp.PromoteHandler
 	StatusHandler       *statushttp.StatusHandler
 	MetricsProxyHandler *projectmetricshttp.MetricsProxyHandler // T1.2 J-18 — Prometheus query_range proxy (nil = degraded 503)
-	StatusSSEHandler    *statushttp.StatusSSEHandler            // T2.1 J-18 T1.3.b — SSE signal.changed stream
 	ScaleHandler        *scalinghttp.ScaleHandler
 	BuildListHandler    *buildshttp.BuildListHandler
 	BuildStatsHandler   *buildshttp.BuildStatsHandler // J-06 D2 — Overview deploys aggregate
@@ -242,6 +242,18 @@ func setupOrchestrator(
 		Secrets:          deploySecrets,
 	})
 
+	var signedImages builds.SignedImageFinder = store.NewAppAttestationStoreSqlc(dbAdapter)
+	if cfg.TenantRegistryECR {
+		// The lifecycle policy of the tenant repositories expires old images; a reused
+		// digest the registry no longer holds is built again (#73).
+		registry, err := imagecheck.NewECRFromEnvironment(context.Background())
+		if err != nil {
+			// Building without the check would reuse expired digests again: refuse to start.
+			logger.Error("the tenant registry check cannot start", "error", err)
+			os.Exit(1)
+		}
+		signedImages = &imagecheck.PresentImages{Finder: signedImages, Registry: registry, RegistryURL: cfg.RegistryURL}
+	}
 	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
 		BuildStore:        stores.BuildStore,
 		ReleaseStore:      stores.ReleaseStore,
@@ -272,7 +284,7 @@ func setupOrchestrator(
 		DeployEventStore: store.NewDeployEventStoreSqlc(),
 		// A second build of a commit reuses the images an earlier build of it
 		// signed: the commit-SHA tag is immutable, so a rebuild cannot be pushed.
-		SignedImages: store.NewAppAttestationStoreSqlc(dbAdapter),
+		SignedImages: signedImages,
 	})
 
 	buildOrchestrator := &buildsadapter.BuildOrchestratorAdapter{
@@ -400,11 +412,6 @@ func setupOrchestrator(
 		promClient = projectmetricshttp.NewPrometheusClient(url, nil)
 	}
 	metricsProxyHandler := projectmetricshttp.NewMetricsProxyHandler(projectStore, promClient)
-
-	// T2.1 J-18 T1.3.b — SSE signal.changed stream handler, on the concrete
-	// PostgresEventStore (constructed in setup_stores.go): only it reads the
-	// environment-scoped signals, which are keyed by release id.
-	statusSSEHandler := statushttp.NewStatusSSEHandler(projectStore, stores.PgEventStore, statushttp.StatusSSEHandlerOpts{})
 
 	// Scale handler — scaling configuration for apps (KEDA scale-to-zero gate).
 	// Plan T2.2: real persistence via PostgresScalingStore (was: stub-202 returning acknowledged).
@@ -547,7 +554,6 @@ func setupOrchestrator(
 		PromoteHandler:      promoteHandler,
 		StatusHandler:       statusHandler,
 		MetricsProxyHandler: metricsProxyHandler,
-		StatusSSEHandler:    statusSSEHandler,
 		ScaleHandler:        scaleHandler,
 		BuildListHandler:    buildListHandler,
 		BuildStatsHandler:   buildStatsHandler,

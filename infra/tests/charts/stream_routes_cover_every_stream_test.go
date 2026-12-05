@@ -20,7 +20,6 @@ var serverSentEventPaths = []string{
 	"/engine/api/v1/projects/app/builds/stream",
 	"/engine/api/v1/builds/build-1/logs/stream",
 	"/engine/api/v1/projects/app/logs/stream",
-	"/engine/api/v1/projects/app/signals/stream",
 	"/engine/api/v1/deploys/build-1/timeline",
 }
 

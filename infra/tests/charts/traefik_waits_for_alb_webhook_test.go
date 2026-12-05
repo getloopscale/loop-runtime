@@ -17,7 +17,9 @@ const albController = "kube-system/aws-load-balancer-controller"
 // helmfile writes a need as <kube context>/<namespace>/<name>; the context is dropped.
 func builtNeeds(t *testing.T, helmfile, env string, extraEnv ...string) map[string][]string {
 	t.Helper()
-	out := helmfileRun(t, extraEnv, "-f", "infra/helmfile/"+helmfile, "-e", env, "build")
+	// chartMirror= keeps the upstream repositories: build pulls an OCI chart, and the
+	// staging mirror needs a login (#302).
+	out := helmfileRun(t, extraEnv, "-f", "infra/helmfile/"+helmfile, "-e", env, "--state-values-set", "chartMirror=", "build")
 	var built struct {
 		Releases []struct {
 			Name      string   `yaml:"name"`

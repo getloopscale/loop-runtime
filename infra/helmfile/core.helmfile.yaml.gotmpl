@@ -45,6 +45,15 @@ helmDefaults:
 # Repository registry (single source of truth for chart sources)
 # ---------------------------------------------------------------------------
 repositories:
+{{- with .Values | get "chartMirror" "" }}
+  # The chart mirror (#302): every repository is the OCI copy infra/staging/chart-mirror.sh
+  # keeps of the upstream one below, under the same name.
+  {{- range list "jetstack" "traefik" "argo" "gitea-charts" "minio" "prometheus-community" "grafana" "open-telemetry" "ory" "nfs-ganesha" "metrics-server" "bitnami" "chaos-mesh" "external-secrets" "opencost" "vmware-tanzu" "agentgateway" "eks" "cnpg" }}
+  - name: {{ . }}
+    url: {{ $.Values.chartMirror }}
+    oci: true
+  {{- end }}
+{{- else }}
   - name: jetstack
     url: https://charts.jetstack.io
   - name: traefik
@@ -115,6 +124,7 @@ repositories:
 # ---------------------------------------------------------------------------
 # Releases — ordered by sync wave via `needs:`
 # ---------------------------------------------------------------------------
+{{- end }}
 {{- /* Where this file installs Gitea, in every environment. Every release that
        talks to Gitea (loop-runtime-api, the tenant and platform operators) is told from
        here, instead of each environment overlay restating the address and each
@@ -913,9 +923,11 @@ releases:
           host: {{ .Values | get "uiBaseUrl" "" | trimPrefix "https://" | trimSuffix "/" | quote }}
         # A data-plane API is public when its service runs here and loop-console fronts it
         # (getloopscale/loop-runtime#299).
+        # loopprompt serves its API without /v1, so its route drops the prefix entirely
+        # (getloopscale/loop-console#314).
 {{- $edgeServices := .Values | get "dataPlane.services" list }}
 {{- $edgeRoutes := list }}
-{{- range (list (dict "prefix" "trust" "service" "loopguardrails" "port" 8080 "authorize" "forward-trust") (dict "prefix" "rag" "service" "looprag" "port" 8787 "authorize" "forward-rag") (dict "prefix" "lens" "service" "looptrace" "port" 4318 "authorize" "forward-lens") (dict "prefix" "skills" "service" "loopskills" "port" 8080 "authorize" "forward-skills")) }}
+{{- range (list (dict "prefix" "trust" "service" "loopguardrails" "port" 8080 "authorize" "forward-trust") (dict "prefix" "rag" "service" "looprag" "port" 8787 "authorize" "forward-rag") (dict "prefix" "lens" "service" "looptrace" "port" 4318 "authorize" "forward-lens") (dict "prefix" "skills" "service" "loopskills" "port" 8080 "authorize" "forward-skills") (dict "prefix" "promptly" "service" "loopprompt" "port" 3000 "authorize" "forward-promptly" "replacement" "/$1")) }}
 {{- if has .service $edgeServices }}
 {{- $edgeRoutes = append $edgeRoutes . }}
 {{- end }}

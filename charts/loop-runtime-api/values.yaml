@@ -85,6 +85,10 @@ config:
   # CloudFront KeyValueStore ARN the edge reads the host to cell routes from. Empty
   # publishes none there (the Cloudflare KV, when configured, is used instead).
   edgeKvsArn: ""
+  # The tenant registry is ECR: a build asks it whether an image an earlier build signed
+  # still exists before reusing it, and builds the app again when it expired (#73). The
+  # API's role needs ecr:DescribeImages on the tenant repositories.
+  tenantRegistryEcr: false
   loopRuntimeClusterIssuer: "letsencrypt-prod"
   loopRuntimePrometheusAddress: ""
   lokiUrl: "http://loki.monitoring:3100"

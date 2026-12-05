@@ -19,5 +19,4 @@
 /api/v1/projects/{}/logs/stream
 /api/v1/projects/{}/promote
 /api/v1/projects/{}/rollback
-/api/v1/projects/{}/signals/stream
 /api/v1/teams/members

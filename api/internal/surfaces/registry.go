@@ -128,8 +128,6 @@ const (
 	// `prometheus_not_configured` happens when the handler EXISTS and its
 	// Prometheus client does not.
 	MetricsProxy = "metrics_proxy"
-	// StatusStream is the SSE signal.changed stream.
-	StatusStream = "status_stream"
 	// Scale is manual scaling.
 	Scale = "scale"
 
