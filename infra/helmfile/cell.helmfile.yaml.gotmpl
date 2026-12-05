@@ -135,7 +135,7 @@ releases:
   - name: external-secrets
     namespace: external-secrets
     chart: external-secrets/external-secrets
-    version: 0.14.3
+    version: 0.16.2
     values:
       - ../helm/external-secrets/values.yaml
 {{- if or .Values.profile.awsSecretsManager .Values.profile.awsLoadBalancerController }}
