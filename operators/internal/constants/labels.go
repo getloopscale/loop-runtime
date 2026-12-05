@@ -32,6 +32,11 @@ const (
 
 	// LabelClusterCredential links an ArgoCD secret to its ClusterCredential CR.
 	LabelClusterCredential = "runtime.getloopscale.com/cluster-credential"
+
+	// LabelImageSignatureInclude opts a namespace into sigstore policy-controller, which
+	// checks images only in namespaces that carry it. Every tenant namespace carries it so
+	// the tenant image policy applies to what the tenant runs (#56).
+	LabelImageSignatureInclude = "policy.sigstore.dev/include"
 )
 
 // --- Label Values for LabelComponent ---
