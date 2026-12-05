@@ -88,7 +88,7 @@ status() {
   local body
   body=$(jq -n --arg state "$2" --arg description "$3" --arg context "staging/deploy" \
     --arg target "$STATUS_URL_BASE" '{state: $state, description: $description, context: $context, target_url: $target}')
-  github -X POST "$GITHUB_API/repos/$REPO/statuses/$1" -d "$body" >/dev/null \
+  github -X POST -H "Content-Type: application/json" "$GITHUB_API/repos/$REPO/statuses/$1" -d "$body" >/dev/null \
     || fail "could not post staging/deploy $2 on $1"
 }
 
