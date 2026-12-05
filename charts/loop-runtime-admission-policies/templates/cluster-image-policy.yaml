@@ -110,8 +110,21 @@ spec:
       {{- end }}
 {{- if .registryToken.enabled }}
 ---
-# A token for the tenant registry, minted as the External Secrets controller's role (no
-# auth block). ECR tokens last 12 hours.
+# The identity the token is minted as: an IRSA role that reads the tenant registry and nothing
+# else. External Secrets signs nothing for a generator without auth, and the controller's own
+# role reads the platform secrets.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .registryToken.name }}
+  labels:
+    app.kubernetes.io/name: admission-policies
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+  annotations:
+    eks.amazonaws.com/role-arn: {{ required "tenantImagePolicy.registryToken.roleArn is required when the token is enabled" .registryToken.roleArn | quote }}
+---
+# A token for the tenant registry. ECR tokens last 12 hours.
 apiVersion: generators.external-secrets.io/v1alpha1
 kind: ECRAuthorizationToken
 metadata:
@@ -122,6 +135,10 @@ metadata:
     app.kubernetes.io/instance: {{ $.Release.Name | quote }}
 spec:
   region: {{ required "tenantImagePolicy.registryToken.region is required when the token is enabled" .registryToken.region | quote }}
+  auth:
+    jwt:
+      serviceAccountRef:
+        name: {{ .registryToken.name }}
 ---
 # The token as a docker config Secret the tenant policy reads signatures with.
 apiVersion: external-secrets.io/v1

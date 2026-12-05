@@ -357,11 +357,13 @@ releases:
           publicKeySecret: {{ .publicKeySecret | quote }}
 {{- if $.Values.profile.awsSecretsManager }}
           # The signatures sit in the tenant registry, which refuses an anonymous read. The
-          # cell's External Secrets mints an ECR token as its own role and keeps it next to
-          # the policy-controller.
+          # cell's External Secrets mints an ECR token as infra-live's
+          # `identity/<cell>-registry-token` role and keeps it next to the policy-controller.
+{{- $tokenCell := requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" | required "LOOP_RUNTIME_CELL_CONTEXT must end in cell-<N> to name the cell's IRSA roles" }}
           registryToken:
             enabled: true
             region: {{ $.Values.aws.region | quote }}
+            roleArn: {{ printf "arn:aws:iam::%s:role/%s-%s-registry-token" $.Values.aws.accountId $.Values.aws.namePrefix $tokenCell | quote }}
 {{- end }}
 {{- end }}
 {{- end }}
