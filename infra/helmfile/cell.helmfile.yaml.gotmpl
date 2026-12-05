@@ -135,7 +135,7 @@ releases:
   - name: external-secrets
     namespace: external-secrets
     chart: external-secrets/external-secrets
-    version: 0.16.2
+    version: 0.18.2
     values:
       - ../helm/external-secrets/values.yaml
 {{- if or .Values.profile.awsSecretsManager .Values.profile.awsLoadBalancerController }}
@@ -155,6 +155,10 @@ releases:
           - name: AWS_SECRETSMANAGER_ENDPOINT
             value: {{ . | quote }}
           - name: AWS_STS_ENDPOINT
+            value: {{ . | quote }}
+          # The ECR token generator (aws-sdk-go v2, External Secrets 0.18+) mints the registry
+          # credential the tenant signature check reads with (#56).
+          - name: AWS_ECR_ENDPOINT
             value: {{ . | quote }}
 {{- end }}
 
@@ -324,6 +328,10 @@ releases:
     chart: ../../charts/loop-runtime-admission-policies
     needs:
       - cosign-system/policy-controller
+{{- if .Values.profile.awsSecretsManager }}
+      # The tenant registry token is an ExternalSecret and an ECR generator.
+      - external-secrets/external-secrets
+{{- end }}
     values:
       - ../../charts/loop-runtime-admission-policies/values.yaml
 {{- if eq (.Values | get "clusterTopology" "single-cluster") "multi-cluster" }}
@@ -347,6 +355,14 @@ releases:
           imageGlobs:
             - {{ printf "%s/%s/**" $.Values.tenantRegistry.host $.Values.tenantRegistry.repositoryPrefix | quote }}
           publicKeySecret: {{ .publicKeySecret | quote }}
+{{- if $.Values.profile.awsSecretsManager }}
+          # The signatures sit in the tenant registry, which refuses an anonymous read. The
+          # cell's External Secrets mints an ECR token as its own role and keeps it next to
+          # the policy-controller.
+          registryToken:
+            enabled: true
+            region: {{ $.Values.aws.region | quote }}
+{{- end }}
 {{- end }}
 {{- end }}
     set:
