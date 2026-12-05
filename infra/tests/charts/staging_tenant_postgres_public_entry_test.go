@@ -4,6 +4,7 @@
 package charts
 
 import (
+	"regexp"
 	"testing"
 )
 
@@ -14,6 +15,27 @@ import (
 // sslmode=verify-full against the public certificate PgBouncer presents.
 
 const stagingDatabaseHost = "db.staging.getloopscale.app"
+
+// stagingDatabaseHostPattern is the name of one database: the id loop-databases generates
+// (8 to 40 lowercase letters or digits) in front of the shared host.
+const stagingDatabaseHostPattern = `^[a-z0-9]{8,40}\.db\.staging\.getloopscale\.app$`
+
+func TestStaging_DatabaseHostPatternTakesOnlyOneDatabaseID(t *testing.T) {
+	re := regexp.MustCompile(stagingDatabaseHostPattern)
+	for host, want := range map[string]bool{
+		"k3v9x2m1q8w4.db.staging.getloopscale.app":    true,
+		"db.staging.getloopscale.app":                 false,
+		"short.db.staging.getloopscale.app":           false,
+		"a.k3v9x2m1q8w4.db.staging.getloopscale.app":  false,
+		"K3V9X2M1Q8W4.db.staging.getloopscale.app":    false,
+		"k3v9x2m1q8w4.db.staging.getloopscale.app.io": false,
+		"k3v9x2m1q8w4xdbxstagingxgetloopscalexapp":    false,
+	} {
+		if got := re.MatchString(host); got != want {
+			t.Errorf("pattern matches %q = %v, want %v", host, got, want)
+		}
+	}
+}
 
 func TestStaging_TenantPoolerIsPublishedByTLSPassthroughOnTheDatabaseHost(t *testing.T) {
 	route := renderedObject(t, renderStagingTenantPostgres(t), "IngressRouteTCP", "tenant-postgres-1-pooler-public")
@@ -28,8 +50,12 @@ func TestStaging_TenantPoolerIsPublishedByTLSPassthroughOnTheDatabaseHost(t *tes
 	if len(routes) != 1 {
 		t.Fatalf("the route holds %d routes, want 1", len(routes))
 	}
-	if got := dig(routes[0], "match"); got != "HostSNI(`"+stagingDatabaseHost+"`)" {
-		t.Errorf("match = %v, want HostSNI on %s only", got, stagingDatabaseHost)
+	// The shared host keeps working for connection strings already handed out; each database
+	// also answers at <id>.db.staging.getloopscale.app (#352), with the id alphabet loop-databases
+	// enforces, so nothing else under the wildcard reaches the pooler.
+	wantMatch := "HostSNI(`" + stagingDatabaseHost + "`) || HostSNIRegexp(`" + stagingDatabaseHostPattern + "`)"
+	if got := dig(routes[0], "match"); got != wantMatch {
+		t.Errorf("match = %v, want %s", got, wantMatch)
 	}
 	services := asSlice(dig(routes[0], "services"))
 	if len(services) != 1 || dig(services[0], "name") != "tenant-postgres-1-pooler" || dig(services[0], "port") != 5432 {

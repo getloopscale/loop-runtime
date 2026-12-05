@@ -319,6 +319,12 @@ spec:
 # session through to PgBouncer, which presents pooler.clientTLSSecret. A client without
 # TLS sends no SNI and matches nothing. Terminated at Traefik, the session would reach
 # PgBouncer in plaintext, and PgBouncer refuses a plaintext client.
+#
+# Each database also has a name of its own, <id>.<host>, with the id alphabet loop-databases
+# generates (8 to 40 lowercase letters or digits). A connection string then names one database,
+# not the cluster, so the edge can tell databases apart and a database can move to another
+# cluster without its customers changing anything. The certificate covers both names
+# (infra/staging/edge/db-certificate.sh). The shared host stays for strings already handed out.
 apiVersion: traefik.io/v1alpha1
 kind: IngressRouteTCP
 metadata:
@@ -331,7 +337,7 @@ spec:
   entryPoints:
     - {{ $.Values.pooler.publicEntry.entryPoint }}
   routes:
-    - match: HostSNI(`{{ . }}`)
+    - match: HostSNI(`{{ . }}`) || HostSNIRegexp(`^[a-z0-9]{8,40}\.{{ . | replace "." "\\." }}$`)
       services:
         - name: {{ $.Release.Name }}-pooler
           port: 5432

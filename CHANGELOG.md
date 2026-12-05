@@ -54,6 +54,7 @@ to [Semantic Versioning](https://semver.org/).
 - `GET /api/v1/environments` answers `replicas_ready` and `replicas_ready_at` for each environment the readiness poller has observed: the ready replicas and when they were read. The dashboard's Environments table had a cell for them and nothing to show. (getloopscale/loop-console#637)
 
 ### Changed
+- Customer databases answer at a host of their own, `<id>.db.staging.getloopscale.app`, besides the shared `db.staging.getloopscale.app`: the pooler's public route also matches the database names by SNI, and the db-entry journey checks that loop-databases hands out the database's own host (#352).
 - Every External Secrets object the charts, manifests, Pulumi components and the API create asks for `external-secrets.io/v1`; External Secrets 0.17 stops serving `v1beta1` (#347).
 - Every cluster runs External Secrets 0.16.2 instead of 0.14.3. It serves `external-secrets.io/v1` next to `v1beta1`, the first step towards 0.18, whose ECR token generator accepts a custom endpoint (#347).
 - The policy-controller webhook of each cell runs two replicas, with a disruption budget that keeps one, so image admission stays up while one pod restarts or its node drains (#56).
