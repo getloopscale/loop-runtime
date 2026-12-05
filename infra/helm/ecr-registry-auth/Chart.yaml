@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 apiVersion: v2
 name: ecr-registry-auth
 description: |

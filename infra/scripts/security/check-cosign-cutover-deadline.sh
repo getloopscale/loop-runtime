@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Copyright 2025-2026 The LoopRuntime Authors
 
 # Set before the header below, not after it: this is a safety directive and the

@@ -32,7 +32,7 @@
 #   - env vars snapshotAgentEnabled=true em env values OR sponsor override
 #
 # Plan: 2026-06-02-loop-runtime-api-vault-integration v1.8 Runbook P4 codification.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 
 set -uo pipefail
 

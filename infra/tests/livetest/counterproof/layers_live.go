@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // LIVE layers 4-7 of the counter-proof v2 per T3.4 of plan canonical-tests-rewrite-v2 v1.0.

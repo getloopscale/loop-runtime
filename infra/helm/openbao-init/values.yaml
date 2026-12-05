@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # F2+ openbao-init values — what to provision in OpenBao via `bao` CLI Job.
 #
 # Per VK validation (vault-local): root token comes inline from devMode

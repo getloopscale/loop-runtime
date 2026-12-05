@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 //
 // CHG-2026-04-30-INFRA-PARITY / T4.1 — Helmfile environments parity (ADR D4).

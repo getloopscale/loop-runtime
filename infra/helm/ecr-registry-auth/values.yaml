@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # The registry host the build pushes to (<account>.dkr.ecr.<region>.amazonaws.com). Required.
 registryHost: ""
 region: us-east-1

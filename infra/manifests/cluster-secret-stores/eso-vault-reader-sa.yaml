@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Phase 3.1 pre-req: SA `eso-vault-reader` (mgmt cluster, loop-runtime-system ns)
 # with ClusterRoleBinding `system:auth-delegator` for cross-cluster
 # TokenReview (mirror of loop-runtime-secrets-reviewer pattern, VK.5 commit 41e7408f).

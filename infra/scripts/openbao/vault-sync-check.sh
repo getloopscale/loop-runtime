@@ -32,7 +32,7 @@
 #
 # Plan: 2026-06-02-loop-runtime-api-vault-integration v1.8 Phase 9 T9.1.
 # Replaces (per D11): loop_runtime_config_secret_source metric concept.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 
 set -uo pipefail
 

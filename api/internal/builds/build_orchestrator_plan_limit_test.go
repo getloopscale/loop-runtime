@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // B15 (CHG-2026-04-23-B15 / MEET-2026-04-23-059): plan-limit + mutual-exclusion

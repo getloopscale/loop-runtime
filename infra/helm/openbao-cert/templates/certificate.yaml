@@ -1,4 +1,4 @@
-{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{/* SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary */}}
 {{/* cert-manager Certificate for OpenBao HTTPS listener.
      Issuer creates Secret with tls.crt + tls.key + ca.crt.
      OpenBao chart mounts via extraVolumes -> /openbao/userconfig/openbao-tls/ */}}

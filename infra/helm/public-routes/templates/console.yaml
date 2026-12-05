@@ -1,4 +1,4 @@
-{{- /* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{- /* SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary */ -}}
 {{- with .Values.console }}
 {{- if .enabled }}
 {{- $host := required "public-routes: console.host is required" .host }}
