@@ -148,9 +148,16 @@ jobs:
 
       # A self-hosted runner keeps what the job leaves: the kind cluster of KEEP_CLUSTER would
       # stay up on the host after the job.
-      - name: Delete the kind cluster
+      - name: Delete the kind cluster and the emulator containers
         if: ${{ always() }}
         run: |
           # shellcheck source=/dev/null
           [ -f "$RUNNER_TEMP/kubernetes/environment.sh" ] && source "$RUNNER_TEMP/kubernetes/environment.sh"
           kind delete cluster --name "${KIND_CLUSTER:-aws-emulator}" || true
+          # The emulator runs each RDS database as a host container under a fixed name; one left
+          # here makes the next run fail on a name in use.
+          ids=$(docker ps -aq --filter label=aws-emulator.service)
+          if [ -n "$ids" ]; then
+            # shellcheck disable=SC2086
+            docker rm -f $ids >/dev/null
+          fi
