@@ -50,6 +50,10 @@ jobs:
           sudo install -m 0755 "${dir}/helmfile" /usr/local/bin/helmfile
           helmfile --version
           helm version --short
+          # The forge's runner image has no PyYAML; GitHub's has it.
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml
+          fi
           python3 -c 'import yaml'
 
       - name: Copy the charts that are missing
