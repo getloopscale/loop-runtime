@@ -116,6 +116,10 @@ platformImages:
     # database restore in (#271). develop-c81e8d4 is the first build without kubectl, the
     # one the restore journey passed against on staging.
     loop-runtime-ops: "develop-c81e8d4"
+    # The cell's registry token minter (#56): it keeps in each opted-in tenant namespace a
+    # token that reads only that tenant's repositories, for the policy-controller to read
+    # image signatures with. develop-056ad23 is its first build.
+    loop-runtime-registry-token-minter: "develop-056ad23"
     # The first build that runs without privileges (#216).
     loop-edge: "develop-a5438af"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
