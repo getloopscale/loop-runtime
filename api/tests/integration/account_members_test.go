@@ -141,3 +141,17 @@ func TestPlanLimitsCapTheTenantsOfAnAccount(t *testing.T) {
 		}
 	}
 }
+
+// Enterprise Accounts create as many teams as they need, like every other limit of
+// that plan: a NULL hard_limit allows any number, while a missing row denies all
+// (getloopscale/loop-console#487).
+func TestPlanLimitsLeaveTheTenantsOfAnEnterpriseAccountUncapped(t *testing.T) {
+	seed := openSeed(t)
+	var hard sql.NullInt64
+	if err := seed.QueryRow(`SELECT hard_limit FROM plan_limits WHERE plan = 'enterprise' AND metric = 'tenants'`).Scan(&hard); err != nil {
+		t.Fatalf("enterprise tenants limit: %v; want a row with no hard limit", err)
+	}
+	if hard.Valid {
+		t.Errorf("enterprise tenants limit = %d; want NULL (no limit)", hard.Int64)
+	}
+}

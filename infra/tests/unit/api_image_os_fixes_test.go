@@ -4,6 +4,8 @@
 package unit
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -25,5 +27,38 @@ func TestTheAPIImageTakesTheOSFixesPublishedAfterItsBase(t *testing.T) {
 	}
 	if !regexp.MustCompile(`(?m)^RUN apk upgrade --no-cache( |$)`).MatchString(runtime) {
 		t.Errorf("the runtime stage of api/Dockerfile does not run `apk upgrade --no-cache`, so an OS fix published after the pinned base never reaches the image")
+	}
+}
+
+// The images under infra/images start their runtime stage from the same pinned Alpine and met
+// the same CVEs on tag v0.2.0: their develop builds are skipped while nothing in them changes,
+// so the first scan in weeks was the release's, and the Trivy gate refused all five
+// (busybox 1.37.0-r30, libssl3 and libcrypto3 3.5.9-r0, each fixed in the repository).
+func TestEveryAlpineImageTakesTheOSFixesPublishedAfterItsBase(t *testing.T) {
+	dirs, err := os.ReadDir(filepath.Join(repoRoot(), "infra", "images"))
+	if err != nil {
+		t.Fatalf("read infra/images: %v", err)
+	}
+	checked := 0
+	for _, dir := range dirs {
+		if !dir.IsDir() {
+			continue
+		}
+		path := filepath.Join("infra", "images", dir.Name(), "Dockerfile")
+		if _, err := os.Stat(filepath.Join(repoRoot(), path)); err != nil {
+			continue
+		}
+		stages := regexp.MustCompile(`(?m)^FROM `).Split(readRepoFile(t, path), -1)
+		runtime := stages[len(stages)-1]
+		if !regexp.MustCompile(`^\S*alpine[:@]`).MatchString(runtime) {
+			continue
+		}
+		checked++
+		if !regexp.MustCompile(`(?m)^RUN apk upgrade --no-cache( |$)`).MatchString(runtime) {
+			t.Errorf("the runtime stage of %s does not run `apk upgrade --no-cache`, so an OS fix published after the pinned base never reaches the image", path)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no Dockerfile under infra/images has an Alpine runtime stage; revisit this test")
 	}
 }
