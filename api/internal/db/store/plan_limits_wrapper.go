@@ -37,12 +37,16 @@ func NewPlanLimitsStore(crossTenant db.DBTX) *PlanLimitsStore {
 
 var _ enforcement.LimitsStore = (*PlanLimitsStore)(nil)
 
-// GetTenantPlan returns the plan of the tenant's active subscription, or
-// ("", nil) when it has none — the onboarding state, which
-// domain.ResolvePlanTier maps to Starter.
+// GetTenantPlan returns the plan a tenant is on: the plan of its Account's
+// active subscription, or ("", nil) when there is none: the onboarding
+// state, which domain.ResolvePlanTier maps to Starter.
+//
+// The subscription belongs to the Account and names only one of its tenants,
+// so reading it by tenant_id made every other tenant of a paid Account read
+// as Starter in cost enforcement, the plan limits and the Tenant CR
+// (getloopscale/loop-console#487). A tenant's plan is its Account's plan.
 func (s *PlanLimitsStore) GetTenantPlan(ctx context.Context, tenantID string) (string, error) {
-	return s.plan(ctx, "tenant plan", tenantID,
-		"SELECT plan FROM subscriptions WHERE tenant_id = $1 AND status IN ('active', 'trialing') LIMIT 1")
+	return s.GetAccountPlanByTenant(ctx, tenantID)
 }
 
 // GetAccountPlanByTenant resolves the plan of the tenant's Account (M4; one
