@@ -65,7 +65,7 @@ LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runt
 
 COPY --from=cosign-build /out/cosign /usr/local/bin/cosign
 
-RUN apk add --no-cache ca-certificates \
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates \
     && adduser -D -u 1000 loop-runtime
 
 USER 1000

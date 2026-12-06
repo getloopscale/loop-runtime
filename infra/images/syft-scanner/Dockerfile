@@ -43,7 +43,7 @@ LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runt
 
 COPY --from=syft-build /out/syft /usr/local/bin/syft
 
-RUN apk add --no-cache ca-certificates aws-cli \
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates aws-cli \
     && adduser -D -u 1000 loop-runtime
 
 USER 1000
