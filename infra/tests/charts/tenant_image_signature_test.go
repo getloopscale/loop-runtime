@@ -58,12 +58,19 @@ const minterTag = "develop-abc1234"
 // image pinned, as staging.yaml pins it after the image is published.
 func stagingCellWithMinter(t *testing.T) string {
 	t.Helper()
+	return stagingCellWithMinterTag(t, minterTag)
+}
+
+// stagingCellWithMinterTag renders the same release with the minter tag set to tag; an
+// empty tag stands for an environment that pins no minter image.
+func stagingCellWithMinterTag(t *testing.T, tag string) string {
+	t.Helper()
 	if _, err := chartrender.NewOptions(filepath.Join(repoRoot(t), "charts/loop-runtime-admission-policies"), ""); err != nil {
 		t.Fatalf("resolve the dependencies of the admission-policies chart: %v", err)
 	}
 	return helmfileRun(t, stagingMonitoringOutputs(),
 		"-f", "infra/helmfile/cell.helmfile.yaml.gotmpl", "-e", "staging",
-		"--state-values-set", "platformImages.tags.loop-runtime-registry-token-minter="+minterTag,
+		"--state-values-set", "platformImages.tags.loop-runtime-registry-token-minter="+tag,
 		"--selector", "name=admission-policies", "template")
 }
 
@@ -224,8 +231,7 @@ func TestStagingCell_RegistryTokenMinterRBACIsNarrow(t *testing.T) {
 // signature pull secret, and nothing from the External Secrets token either. The policy
 // reads signatures anonymously, as every tenant namespace did before.
 func TestStagingCell_NoRegistryTokenUntilTheMinterImageIsPinned(t *testing.T) {
-	rendered := helmfileTemplate(t, "cell.helmfile.yaml.gotmpl", "staging", "admission-policies",
-		"charts/loop-runtime-admission-policies", stagingMonitoringOutputs()...)
+	rendered := stagingCellWithMinterTag(t, "")
 	for _, kind := range []string{"Deployment", "ExternalSecret", "ECRAuthorizationToken", "ClusterRole"} {
 		if found := renderedObjectsOfKind(t, rendered, kind); len(found) != 0 {
 			t.Errorf("without a pinned minter image the cell renders %d %s", len(found), kind)
@@ -237,6 +243,23 @@ func TestStagingCell_NoRegistryTokenUntilTheMinterImageIsPinned(t *testing.T) {
 	}
 	if src := dig(policy, "spec", "authorities", 0, "source"); src != nil {
 		t.Errorf("tenant policy source = %v, want none without a minter", src)
+	}
+}
+
+// staging.yaml pins the minter image CI published, so the staging cell runs the minter and
+// the tenant policy reads signatures with the per-tenant token.
+func TestStagingCell_PinsTheRegistryTokenMinter(t *testing.T) {
+	rendered := helmfileTemplate(t, "cell.helmfile.yaml.gotmpl", "staging", "admission-policies",
+		"charts/loop-runtime-admission-policies", stagingMonitoringOutputs()...)
+	if renderedObject(t, rendered, "Deployment", "tenant-registry-token-minter") == nil {
+		t.Fatal("staging renders no tenant-registry-token-minter Deployment; pin platformImages.tags.loop-runtime-registry-token-minter")
+	}
+	policy := renderedObject(t, rendered, "ClusterImagePolicy", "loop-runtime-tenant-images")
+	if policy == nil {
+		t.Fatal("the staging cell renders no loop-runtime-tenant-images ClusterImagePolicy")
+	}
+	if src := dig(policy, "spec", "authorities", 0, "source"); src == nil {
+		t.Error("the tenant policy names no signature pull secret although staging pins the minter")
 	}
 }
 
