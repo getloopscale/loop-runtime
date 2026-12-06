@@ -4,6 +4,19 @@
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public;
 
+-- Name: account_members_add_owner(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.account_members_add_owner() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    INSERT INTO account_members (account_id, user_id, role, created_at, updated_at)
+    VALUES (NEW.id, NEW.owner_id, 'owner', NEW.created_at, now())
+    ON CONFLICT DO NOTHING;
+    RETURN NEW;
+END
+$$;
+
 -- Name: audit_attestation_url_set(); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.audit_attestation_url_set() RETURNS trigger
@@ -197,6 +210,17 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+
+-- Name: account_members; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.account_members (
+    account_id text NOT NULL,
+    user_id text NOT NULL,
+    role text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT account_members_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'admin'::text, 'member'::text])))
+);
 
 -- Name: accounts; Type: TABLE; Schema: public; Owner: -
 
@@ -1180,6 +1204,11 @@ ALTER TABLE ONLY public.sse_events ALTER COLUMN id SET DEFAULT nextval('public.s
 
 ALTER TABLE ONLY public.work_queue ALTER COLUMN id SET DEFAULT nextval('public.work_queue_id_seq'::regclass);
 
+-- Name: account_members account_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.account_members
+    ADD CONSTRAINT account_members_pkey PRIMARY KEY (account_id, user_id);
+
 -- Name: accounts accounts_owner_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.accounts
@@ -1509,6 +1538,18 @@ ALTER TABLE ONLY public.workspace_webhook_deliveries
 
 ALTER TABLE ONLY public.workspace_webhooks
     ADD CONSTRAINT workspace_webhooks_pkey PRIMARY KEY (id);
+
+-- Name: account_members_one_owned_account_per_user; Type: INDEX; Schema: public; Owner: -
+
+CREATE UNIQUE INDEX account_members_one_owned_account_per_user ON public.account_members USING btree (user_id) WHERE (role = 'owner'::text);
+
+-- Name: account_members_one_owner_per_account; Type: INDEX; Schema: public; Owner: -
+
+CREATE UNIQUE INDEX account_members_one_owner_per_account ON public.account_members USING btree (account_id) WHERE (role = 'owner'::text);
+
+-- Name: idx_account_members_user_id; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_account_members_user_id ON public.account_members USING btree (user_id);
 
 -- Name: idx_accounts_owner_id; Type: INDEX; Schema: public; Owner: -
 
@@ -1866,6 +1907,10 @@ CREATE UNIQUE INDEX uniq_preview_active_per_pr ON public.preview_environments US
 
 CREATE UNIQUE INDEX uq_lens_fired_alerts_transition ON public.lens_fired_alerts USING btree (rule_id, transition_id);
 
+-- Name: accounts accounts_add_owner_member; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER accounts_add_owner_member AFTER INSERT ON public.accounts FOR EACH ROW EXECUTE FUNCTION public.account_members_add_owner();
+
 -- Name: releases releases_attestation_url_audit; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER releases_attestation_url_audit AFTER INSERT ON public.releases FOR EACH ROW EXECUTE FUNCTION public.audit_attestation_url_set();
@@ -1917,6 +1962,16 @@ CREATE CONSTRAINT TRIGGER trg_secrets_audit AFTER INSERT OR DELETE OR UPDATE ON 
 -- Name: tenant_members trg_tenant_members_audit; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE CONSTRAINT TRIGGER trg_tenant_members_audit AFTER INSERT OR DELETE OR UPDATE ON public.tenant_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.audit_sensitive_mutation();
+
+-- Name: account_members account_members_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.account_members
+    ADD CONSTRAINT account_members_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE CASCADE;
+
+-- Name: account_members account_members_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.account_members
+    ADD CONSTRAINT account_members_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 -- Name: accounts accounts_owner_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
