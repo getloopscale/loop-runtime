@@ -43,7 +43,7 @@ COPY --from=build /out/caddy /usr/bin/caddy
 
 # Caddy listens on unprivileged ports (the chart sets http_port and https_port), so the
 # binary needs no capability and the image no root.
-RUN apk add --no-cache ca-certificates \
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates \
     && adduser -D -u 1000 loop-edge
 
 USER 1000

@@ -55,7 +55,7 @@ LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runt
 # /usr/bin/mc is the path the MinIO chart's jobs call explicitly.
 COPY --from=mc-build /out/mc /usr/bin/mc
 
-RUN apk add --no-cache git ca-certificates \
+RUN apk upgrade --no-cache && apk add --no-cache git ca-certificates \
     && adduser -D -u 1000 loop-runtime
 
 USER 1000

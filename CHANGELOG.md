@@ -12,6 +12,9 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+- The `loop-runtime-clone-runner`, `-cosign-signer`, `-minio`, `-syft-scanner` and `loop-edge` images upgrade their Alpine packages at build time, as the API image does, so they get busybox 1.37.0-r31 and OpenSSL 3.5.10-r0 (CVE-2026-140044, CVE-2026-107494, CVE-2026-124709) and pass the release scan (#368).
+
 ### Changed
 - Migration 000077 lifts the `tenants` cap for Enterprise: an Enterprise Account creates as many teams as it needs, as with its other limits. 000076 left Enterprise without a row, which denied every new team (getloopscale/loop-console#487).
 
