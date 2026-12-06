@@ -12,6 +12,9 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- Migration 000077 lifts the `tenants` cap for Enterprise: an Enterprise Account creates as many teams as it needs, as with its other limits. 000076 left Enterprise without a row, which denied every new team (getloopscale/loop-console#487).
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
