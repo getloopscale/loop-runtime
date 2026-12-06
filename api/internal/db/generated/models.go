@@ -17,6 +17,14 @@ type Account struct {
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
+type AccountMember struct {
+	AccountID string             `json:"account_id"`
+	UserID    string             `json:"user_id"`
+	Role      string             `json:"role"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
 type AppScalingConfig struct {
 	ID              pgtype.UUID        `json:"id"`
 	TenantID        string             `json:"tenant_id"`

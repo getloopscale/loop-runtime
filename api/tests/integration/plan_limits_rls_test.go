@@ -72,6 +72,35 @@ func TestPlanLimitsStoreOnTheWorkerRoleReadsTheAccountPlanOfASiblingTenant(t *te
 	}
 }
 
+// The plan every gate enforces (cost enforcement, the plan limits, the plan on
+// the Tenant CR) is the Account's: a sibling tenant of a paid Account must not
+// read as Starter because the subscription row names the other tenant.
+func TestPlanLimitsStoreReadsTheAccountPlanAsTheTenantPlanOfASiblingTenant(t *testing.T) {
+	const owner, acct, tn1, tn2 = "rls-sib-uid", "acct-rls-sib", "tn-rls-sib-a", "tn-rls-sib-b"
+	planLimitsSeed(t, owner, acct, tn1, tn2, "pro")
+	limits := planLimitsStoreOn(t, seedDBURL())
+
+	plan, err := limits.GetTenantPlan(context.Background(), tn2)
+
+	if err != nil || plan != "pro" {
+		t.Fatalf("tenant plan of the sibling tenant = %q, %v; want pro", plan, err)
+	}
+}
+
+// Metering prices compute by the plan tier; a sibling tenant of a paid Account
+// is metered at the Account's tier.
+func TestMeteringStoreReadsTheAccountPlanTierOfASiblingTenant(t *testing.T) {
+	const owner, acct, tn1, tn2 = "rls-meter-uid", "acct-rls-meter", "tn-rls-meter-a", "tn-rls-meter-b"
+	planLimitsSeed(t, owner, acct, tn1, tn2, "team")
+	metering := store.NewMeteringStore(workerPool(t))
+
+	tier, err := metering.GetPlanTierForTenant(context.Background(), tn2)
+
+	if err != nil || tier != "team" {
+		t.Fatalf("plan tier of the sibling tenant = %q, %v; want team", tier, err)
+	}
+}
+
 // The request role is the one the plan lookup must NOT run on: with no tenant
 // scope, RLS hides the subscription and the tenant reads as Starter. This is
 // the failure the background-pool wiring exists to prevent.
