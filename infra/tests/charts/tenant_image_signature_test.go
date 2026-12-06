@@ -32,8 +32,10 @@ func TestStagingCell_VerifiesTenantImagesWithTheBuildsKey(t *testing.T) {
 	if len(globs) != 1 || globs[0] != "172.29.0.1:9597/loop-runtime-tenants/**" {
 		t.Errorf("tenant policy globs = %v, want only the tenant registry prefix", globs)
 	}
-	if got := dig(policy, "spec", "mode"); got != "warn" {
-		t.Errorf("tenant policy mode = %v, want warn until a deploy shows it admits signed images", got)
+	// The deploy of fa42117 ran the journeys with the per-tenant token in warn mode and the
+	// webhook reported no failed signature read, where the run before it reported 22.
+	if got := dig(policy, "spec", "mode"); got != "enforce" {
+		t.Errorf("tenant policy mode = %v, want enforce: an unsigned tenant image must not run", got)
 	}
 	authorities := asSlice(dig(policy, "spec", "authorities"))
 	if len(authorities) != 1 {

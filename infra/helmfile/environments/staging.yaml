@@ -346,10 +346,12 @@ loki:
 policyMode: enforce
 # The cells verify the cosign signature of every tenant image against the public half of
 # the build's signing key, which `task staging:platform` copies from the build cluster
-# (infra/staging/tenant-signing-pubkey.sh). warn until a deploy shows signed images pass.
+# (infra/staging/tenant-signing-pubkey.sh). It reads the signatures with the per-tenant
+# registry token the minter keeps in each tenant namespace, and refuses an image whose
+# signature does not verify.
 tenantImageSignature:
   enabled: true
-  mode: warn
+  mode: enforce
   publicKeySecret: tenant-signing-pubkey
 noRuntimeImageMutations: true
 noRuntimeImageMutationsAction: Deny
