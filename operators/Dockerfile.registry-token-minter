@@ -1,0 +1,45 @@
+FROM golang:1.26.11-alpine3.23@sha256:23f198931d4bd83b4f5a613bd75656257ae8bf832dcbc2db80e1050b5219ca2a AS builder
+WORKDIR /workspace
+
+ENV GOWORK=off
+ENV GOPRIVATE=github.com/getloopscale/*
+
+# loop-runtime-contracts is a PINNED private module (M5 cutover, via pkg). Fetched with GOPRIVATE +
+# a buildx --secret token (never baked in a layer). git is required for the module VCS fetch.
+RUN apk add --no-cache git
+
+COPY pkg/go.mod ./pkg/go.mod
+COPY operators/go.mod operators/go.sum ./operators/
+COPY operators/api/go.mod operators/api/go.sum ./operators/api/
+
+# Host that serves the private getloopscale modules to the token path below. build-publish.yml
+# passes the company forge here when the repository variable FORGE_HOST is set.
+ARG GOMOD_GIT_HOST=github.com
+RUN --mount=type=cache,target=/root/go/pkg/mod \
+    --mount=type=secret,id=gomod_token \
+    sh -c 'if [ -s /run/secrets/gomod_token ]; then \
+      git config --global url."https://x-access-token:$(cat /run/secrets/gomod_token)@${GOMOD_GIT_HOST}/getloopscale/".insteadOf "https://github.com/getloopscale/"; \
+    fi' \
+    && cd operators && go mod download
+
+COPY pkg/ ./pkg/
+COPY operators/ ./operators/
+
+RUN --mount=type=cache,target=/root/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    cd operators && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /loop-runtime-registry-token-minter ./cmd/registry-token-minter
+
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:f5b485ea962d9bd1186b2f6b3a061191539b905b82ec395de78cbfae51f20e35
+
+LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runtime"
+LABEL org.opencontainers.image.title="loop-runtime-registry-token-minter"
+LABEL org.opencontainers.image.description="LoopRuntime per-tenant registry token minter for image signature checks"
+
+COPY --from=builder /loop-runtime-registry-token-minter /usr/local/bin/loop-runtime-registry-token-minter
+EXPOSE 8081
+
+# T8.1 of deep-review-remediation-plan (closes find_infra_001 HIGH).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD ["/usr/local/bin/loop-runtime-registry-token-minter", "--healthcheck-probe"]
+
+ENTRYPOINT ["loop-runtime-registry-token-minter"]
