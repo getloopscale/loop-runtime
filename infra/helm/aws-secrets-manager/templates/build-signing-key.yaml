@@ -1,4 +1,4 @@
-{{- /* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{- /* SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary */ -}}
 {{- /*
 The key pair the build signs tenant images with, as the Secret argo/cosign-signing-key the
 build's signing step mounts. Off unless buildSigningKey.secretsManagerKey is set, which only
@@ -10,7 +10,7 @@ creates: {"cosign.key", "cosign.pub", "cosign.password"}.
 {{- with .Values.buildSigningKey }}
 {{- if .secretsManagerKey }}
 ---
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: cosign-signing-key

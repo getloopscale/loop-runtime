@@ -1,0 +1,236 @@
+{{- with .Values.tenantImagePolicy }}
+{{- if and .enabled .registryToken.enabled }}
+{{- $token := .registryToken }}
+{{- $minter := printf "%s-minter" $token.name }}
+{{- $roleArn := required "tenantImagePolicy.registryToken.roleArn is required when the token is enabled" $token.roleArn }}
+{{- $region := required "tenantImagePolicy.registryToken.region is required when the token is enabled" $token.region }}
+{{- $prefix := required "tenantImagePolicy.registryToken.repositoryPrefix is required when the token is enabled" $token.repositoryPrefix }}
+{{- $repository := $token.image.repository }}
+{{- if $token.image.registry }}
+{{- $repository = printf "%s/%s" ($token.image.registry | trimSuffix "/") $token.image.repository }}
+{{- end }}
+{{- $image := "" }}
+{{- if $token.image.digest }}
+{{- $image = printf "%s@%s" $repository $token.image.digest }}
+{{- else }}
+{{- $image = printf "%s:%s" $repository (required "tenantImagePolicy.registryToken.image.tag (or image.digest) is required when the token is enabled" $token.image.tag) }}
+{{- end }}
+# The registry token minter (#56). The policy-controller reads a tenant image's signature
+# with the signaturePullSecrets of the tenant policy, looked up in the namespace of the pod
+# being admitted. The minter keeps a `{{ $token.name }}` docker config Secret in every
+# namespace labeled policy.sigstore.dev/include=true with a runtime.getloopscale.com/tenant,
+# minted as the cell's registry-token role under a session policy that reads only
+# `{{ $prefix }}/<tenant>/*`. One tenant's namespace never holds a credential for another's
+# images.
+#
+# The identity the tokens are minted as: an IRSA role that reads the tenant registry and
+# nothing else (infra-live `identity/<cell>-registry-token`, trusted by this service account
+# alone).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $token.name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $minter }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+  annotations:
+    eks.amazonaws.com/role-arn: {{ $roleArn | quote }}
+---
+# What the minter may do in the cluster. It reads namespaces and writes one Secret name in
+# each. Kubernetes RBAC cannot bind `create` to a resourceName, because a create request
+# carries the name in its body and not in its URL, so create is granted on every Secret and
+# the ValidatingAdmissionPolicy below holds it to `{{ $token.name }}` in opted-in tenant
+# namespaces. get, update and delete are bound to that name. There is no list or watch on
+# Secrets: the minter reads its Secret straight from the API server.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $minter }}
+  labels:
+    app.kubernetes.io/name: {{ $minter }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ $token.name | quote }}]
+    verbs: ["get", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $minter }}
+  labels:
+    app.kubernetes.io/name: {{ $minter }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $minter }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $token.name }}
+    namespace: {{ $.Release.Namespace }}
+---
+# Leader election: one minter writes at a time, also while a rollout runs two pods.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $minter }}-leader-election
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $minter }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $minter }}-leader-election
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $minter }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $minter }}-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: {{ $token.name }}
+    namespace: {{ $.Release.Namespace }}
+---
+# The other half of the create grant above: whatever the minter's service account creates
+# or updates is a docker config Secret named `{{ $token.name }}` in a namespace that opted
+# into the policy-controller and names its tenant. Anything else is refused.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $minter }}-writes
+  labels:
+    app.kubernetes.io/name: {{ $minter }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["secrets"]
+  matchConditions:
+    - name: only-the-minter
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:{{ $.Release.Namespace }}:{{ $token.name }}'
+  validations:
+    - expression: >-
+        object.metadata.name == {{ $token.name | quote }}
+      message: "the registry token minter writes only Secrets named {{ $token.name }}"
+    - expression: >-
+        object.type == "kubernetes.io/dockerconfigjson"
+      message: "the registry token minter writes only docker config Secrets"
+    - expression: >-
+        has(namespaceObject.metadata.labels)
+        && 'policy.sigstore.dev/include' in namespaceObject.metadata.labels
+        && namespaceObject.metadata.labels['policy.sigstore.dev/include'] == 'true'
+        && 'runtime.getloopscale.com/tenant' in namespaceObject.metadata.labels
+        && namespaceObject.metadata.labels['runtime.getloopscale.com/tenant'] != ''
+      message: "the registry token minter writes only into tenant namespaces that opted into the policy-controller"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $minter }}-writes
+  labels:
+    app.kubernetes.io/name: {{ $minter }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+spec:
+  policyName: {{ $minter }}-writes
+  validationActions:
+    - Deny
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $minter }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $minter }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+    runtime.getloopscale.com/component: policy-controller
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $minter }}
+      app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $minter }}
+        app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+    spec:
+      serviceAccountName: {{ $token.name }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: minter
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ $token.image.pullPolicy | default "IfNotPresent" }}
+          args:
+            - --repository-prefix={{ $prefix }}
+            - --secret-name={{ $token.name }}
+            {{- with $token.registryHost }}
+            - --registry-host={{ . }}
+            {{- end }}
+            - --leader-elect=true
+            - --health-probe-bind-address=:8081
+          env:
+            - name: AWS_REGION
+              value: {{ $region | quote }}
+          ports:
+            - name: health
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 10
+          resources:
+            {{- toYaml $token.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+{{- end }}
+{{- end }}

@@ -1,0 +1,11 @@
+# The public port customers reach their databases on. infra/staging/edge/db-entry.sh writes
+# the address in a drop-in (address.conf): the host's public one only, because the AWS
+# emulator holds 5432 on the emulator network.
+[Unit]
+Description=The public PostgreSQL entry of staging's customer databases
+
+[Socket]
+ListenStream=127.0.0.1:5432
+
+[Install]
+WantedBy=sockets.target

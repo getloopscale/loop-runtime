@@ -32,7 +32,7 @@
 #
 # Plan: 2026-06-02-loop-runtime-api-vault-integration v1.8 P1 codification (iter 13).
 # Runbook reference: docs/runbooks.md P1.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 
 set -uo pipefail
 

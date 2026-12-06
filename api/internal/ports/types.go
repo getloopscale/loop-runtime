@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package ports holds the contracts that cross the persistence ↔ feature seam —
@@ -124,6 +124,7 @@ type TeamMemberInfo struct {
 // TeamUserInfo represents a platform user (for add-member lookup).
 type TeamUserInfo struct {
 	ID          string
+	Username    string
 	Email       string
 	DisplayName string
 }

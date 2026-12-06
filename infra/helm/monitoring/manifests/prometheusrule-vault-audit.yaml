@@ -7,7 +7,7 @@
 # fixes the citation, not the alert.
 #
 # Registro: MEET-ASYNC-AMENDMENT-2026-08-19-remove-dead-vault-runbook-links (pending ratification).
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # T8.4 of plan 2026-06-02-openbao-adoption v1.3 — 4 P1 alerts per Q14.
 #
 # Vault audit + auth + uptime alerting. These are intentionally tight

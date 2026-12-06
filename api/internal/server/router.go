@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package server assembles the HTTP router (chi) + middleware
@@ -25,6 +25,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	planpkg "github.com/getloopscale/contracts/plan"
+	"github.com/getloopscale/loop-runtime/api/internal/artifacts/artifactshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/bootstrap/bootstraphttp"
 	"github.com/getloopscale/loop-runtime/api/internal/health/healthhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
@@ -226,6 +227,15 @@ func NewRouter(cfg Config) *chi.Mux {
 			"cross-tenant pool, which exists only with a database. It is on-call's view of a release's signing chain; turned off, "+
 			"on-call loses the diagnosis exactly when it is needed") {
 		r.With(authn.RequireAdminService).Get("/api/v1/admin/releases/{id}/inspect", releasehttp.AdminReleaseInspectHandler(cfg.Admin.ReleaseInspector, cfg.Admin.APIEnabled))
+	}
+
+	// Shared artifacts opened without a session: the view of a public artifact,
+	// and the content host, which checks its own host and token.
+	if surfaces.Recorded(cfg.Surfaces, surfaces.ArtifactContent, cfg.Artifacts != nil,
+		"LOOP_RUNTIME_ARTIFACTS_HOST is not set, or the database or the object store is missing "+
+			"(setupArtifacts, setup_artifacts.go). Without it no shared artifact opens") {
+		r.Get("/api/v1/public/artifacts/{id}/view", cfg.Artifacts.Handler.PublicView)
+		r.Get(artifactshttp.ContentRoute, cfg.Artifacts.Content.Serve)
 	}
 
 	// Protected routes (auth required)

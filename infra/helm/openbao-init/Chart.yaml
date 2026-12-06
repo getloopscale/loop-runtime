@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # F2+ openbao-init chart — provisions OpenBao secrets engines, auth methods,
 # and policies via a Job that runs `bao` CLI post-startup.
 #

@@ -1,4 +1,4 @@
-{{- /* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{- /* SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary */ -}}
 {{- $serverName := .Values.backup.serverName | default .Release.Name }}
 {{- if and .Values.backup.bucket (not .Values.backup.roleArn) }}
 {{- fail "platform-postgres: backup.roleArn is required with backup.bucket: the instances reach the bucket as that role" }}
@@ -50,6 +50,10 @@ spec:
       # Detects a page the storage corrupted. PostgreSQL before 18 leaves it off, so it
       # is stated whatever the image. It can only be chosen when the cluster is created.
       dataChecksums: true
+      {{- with .Values.postInitSQL }}
+      postInitSQL:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     {{- end }}
   {{- if .Values.recovery.serverName }}
   externalClusters:
@@ -120,12 +124,31 @@ spec:
   # password equal to the Secret's, so rotating the Secret rotates the role.
   managed:
     roles:
+      {{- $declared := dict }}
       {{- range . }}
-      - name: {{ required "platform-postgres: databases[].owner is required" .owner | quote }}
+      {{- $owner := required "platform-postgres: databases[].owner is required" .owner }}
+      {{- /* Two databases may share an owner; the operator refuses a role listed twice. */}}
+      {{- if not (hasKey $declared $owner) }}
+      {{- $_ := set $declared $owner true }}
+      - name: {{ $owner | quote }}
+        ensure: present
+        login: true
+        {{- if .ownerCreatedb }}
+        createdb: true
+        {{- end }}
+        {{- if .ownerCreaterole }}
+        createrole: true
+        {{- end }}
+        passwordSecret:
+          name: {{ required "platform-postgres: databases[].passwordSecret is required" .passwordSecret | quote }}
+      {{- end }}
+      {{- range .roles }}
+      - name: {{ required "platform-postgres: databases[].roles[].name is required" .name | quote }}
         ensure: present
         login: true
         passwordSecret:
-          name: {{ required "platform-postgres: databases[].passwordSecret is required" .passwordSecret | quote }}
+          name: {{ required "platform-postgres: databases[].roles[].passwordSecret is required" .passwordSecret | quote }}
+      {{- end }}
       {{- end }}
   {{- end }}
 {{- range .Values.databases }}
@@ -134,7 +157,9 @@ spec:
 apiVersion: postgresql.cnpg.io/v1
 kind: Database
 metadata:
-  name: {{ $.Release.Name }}-{{ .name }}
+  # The object's name takes the database's with "_" as "-": PostgreSQL allows the
+  # underscore, a Kubernetes name does not. spec.name below keeps the database's own.
+  name: {{ $.Release.Name }}-{{ .name | replace "_" "-" }}
   labels:
     app.kubernetes.io/name: {{ $.Release.Name }}
     app.kubernetes.io/part-of: loop-runtime-data-plane
@@ -146,6 +171,24 @@ spec:
   owner: {{ .owner | quote }}
   ensure: present
   databaseReclaimPolicy: retain
+  {{- if .isTemplate }}
+  isTemplate: true
+  {{- end }}
+  {{- with .permissions }}
+  # Reconciled on every cluster, including one that existed before the entry: unlike
+  # postInitSQL, which runs once at creation (#328).
+  permissions:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .extensions }}
+  # Created by the operator, as the superuser: the owner cannot create an extension that
+  # is not trusted. The image has to ship it.
+  extensions:
+    {{- range . }}
+    - name: {{ . | quote }}
+      ensure: present
+    {{- end }}
+  {{- end }}
 {{- end }}
 ---
 # Who reaches the cluster's pods: the operator (instance status and SQL), the other
@@ -175,18 +218,156 @@ spec:
       ports:
         - { protocol: TCP, port: 8000 }
         - { protocol: TCP, port: 5432 }
+    {{- with .Values.network.clientPodLabels }}
     - from:
         - podSelector:
             matchLabels:
-              {{- toYaml .Values.network.clientPodLabels | nindent 14 }}
+              {{- toYaml . | nindent 14 }}
       ports:
         - { protocol: TCP, port: 5432 }
+    {{- end }}
+    {{- if .Values.pooler.enabled }}
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/poolerName: {{ .Release.Name }}-pooler
+      ports:
+        - { protocol: TCP, port: 5432 }
+    {{- end }}
+    {{- with .Values.network.directClients }}
+    - from:
+        {{- range . }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ required "platform-postgres: network.directClients[].namespace is required" .namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml (required "platform-postgres: network.directClients[].podLabels is required" .podLabels) | nindent 14 }}
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: 5432 }
+    {{- end }}
     - from:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ .Values.network.metricsNamespace }}
       ports:
         - { protocol: TCP, port: 9187 }
+{{- if .Values.pooler.enabled }}
+---
+# PgBouncer in front of the primary. The operator gives it a role of its own to look a
+# client's password hash up with, so no credential is configured here.
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: {{ .Release.Name }}-pooler
+  labels:
+    app.kubernetes.io/name: {{ .Release.Name }}
+    app.kubernetes.io/part-of: loop-runtime-data-plane
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  cluster:
+    name: {{ .Release.Name }}
+  type: rw
+  instances: {{ .Values.pooler.instances }}
+  pgbouncer:
+    poolMode: {{ .Values.pooler.poolMode }}
+    {{- with .Values.pooler.clientTLSSecret }}
+    # The certificate PgBouncer presents to its clients, instead of the cluster's own: a
+    # publicly trusted one for the name customers connect to (pooler.publicEntry).
+    clientTLSSecret:
+      name: {{ . }}
+    {{- end }}
+    # PgBouncer's own default accepts a plaintext client. The cluster refuses one in
+    # pg_hba, and its pooler has to refuse it too: it is where the password travels.
+    parameters:
+      {{- toYaml (merge (dict "client_tls_sslmode" "require") .Values.pooler.parameters) | nindent 6 }}
+---
+# Who reaches the pooler's pods: the clients named in pooler.clients on 5432, and the
+# metrics scraper. A rule with an empty `from` would admit everyone, so with no client
+# there is no rule.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-pooler
+  labels:
+    app.kubernetes.io/name: {{ .Release.Name }}
+    app.kubernetes.io/part-of: loop-runtime-data-plane
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/poolerName: {{ .Release.Name }}-pooler
+  policyTypes: [Ingress]
+  ingress:
+    {{- with .Values.pooler.clients }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - { protocol: TCP, port: 5432 }
+    {{- end }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.network.metricsNamespace }}
+      ports:
+        - { protocol: TCP, port: 9127 }
+{{- with .Values.pooler.publicEntry.host }}
+---
+# The pooler on the public internet, at pooler.publicEntry.host. Traefik answers the
+# Postgres STARTTLS request, routes on the SNI of the ClientHello and passes the TLS
+# session through to PgBouncer, which presents pooler.clientTLSSecret. A client without
+# TLS sends no SNI and matches nothing. Terminated at Traefik, the session would reach
+# PgBouncer in plaintext, and PgBouncer refuses a plaintext client.
+#
+# Each database also has a name of its own, <id>.<host>, with the id alphabet loop-databases
+# generates (8 to 40 lowercase letters or digits). A connection string then names one database,
+# not the cluster, so the edge can tell databases apart and a database can move to another
+# cluster without its customers changing anything. The certificate covers both names
+# (infra/staging/edge/db-certificate.sh). The shared host stays for strings already handed out.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata:
+  name: {{ $.Release.Name }}-pooler-public
+  labels:
+    app.kubernetes.io/name: {{ $.Release.Name }}
+    app.kubernetes.io/part-of: loop-runtime-data-plane
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+spec:
+  entryPoints:
+    - {{ $.Values.pooler.publicEntry.entryPoint }}
+  routes:
+    - match: HostSNI(`{{ . }}`) || HostSNIRegexp(`^[a-z0-9]{8,40}\.{{ . | replace "." "\\." }}$`)
+      services:
+        - name: {{ $.Release.Name }}-pooler
+          port: 5432
+  tls:
+    passthrough: true
+---
+# Clients without TLS on the same entry point. They send a StartupMessage, not a ClientHello,
+# so they carry no SNI and match no route above; Traefik then gave them to the entry point's
+# HTTP handler, which answered "HTTP/1.1 400" after its 60-second read timeout (#332). Without
+# a tls section this route serves only connections that are not TLS, and takes them to
+# PgBouncer, which requires TLS and refuses them at once with a PostgreSQL error. Every
+# release that publishes a pooler adds one; any of them refuses the client the same way.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata:
+  name: {{ $.Release.Name }}-pooler-plaintext
+  labels:
+    app.kubernetes.io/name: {{ $.Release.Name }}
+    app.kubernetes.io/part-of: loop-runtime-data-plane
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+spec:
+  entryPoints:
+    - {{ $.Values.pooler.publicEntry.entryPoint }}
+  routes:
+    - match: HostSNI(`*`)
+      services:
+        - name: {{ $.Release.Name }}-pooler
+          port: 5432
+{{- end }}
+{{- end }}
 {{- if .Values.backup.bucket }}
 ---
 # Where the backups live. Credentials come from the role of the instances' service

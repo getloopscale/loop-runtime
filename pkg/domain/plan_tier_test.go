@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package domain
@@ -155,7 +155,7 @@ func TestPlanTier_StringMatchesUnderlying(t *testing.T) {
 
 func TestPlanTierDisplayName_NamesEveryTierAndKeepsUnknownValuesVisible(t *testing.T) {
 	cases := map[PlanTier]string{
-		PlanTierStarter:    "Starter",
+		PlanTierStarter:    "Hobby", // the site sells the free plan as Hobby (loop-console#745)
 		PlanTierPro:        "Pro",
 		PlanTierTeam:       "Team",
 		PlanTierEnterprise: "Enterprise",

@@ -31,7 +31,7 @@ Plan T2.4 ESO ClusterSecretStore template + iter 25 dev-public overlay both assu
 
 **Pros:**
 - Minimal helmfile diff (1 repo + 1 release)
-- Identical ESO version (0.14.3) across all clusters — no version drift
+- Identical ESO version (0.18.2) across all clusters — no version drift
 - ESO upgrade path stays unified (Renovate PR bumps both)
 - Works with existing `loop-runtime-external-secrets` umbrella chart (the OCI-published chart that wraps ESO with LoopRuntime CRDs)
 
@@ -56,7 +56,7 @@ Plan T2.4 ESO ClusterSecretStore template + iter 25 dev-public overlay both assu
 #   - name: external-secrets
 #     namespace: external-secrets
 #     chart: external-secrets/external-secrets
-#     version: 0.14.3
+#     version: 0.18.2
 #     values:
 #       - ../helm/external-secrets/values.yaml
 

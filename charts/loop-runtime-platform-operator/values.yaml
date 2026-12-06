@@ -141,3 +141,18 @@ affinity: {}
 
 tolerations: []
 nodeSelector: {}
+
+# Restores of customer databases (getloopscale/loop-runtime#271). loopdatabases creates a
+# DatabaseRestore in the namespace of the customer database clusters, and the operator runs
+# it as a Job of the loop-runtime-ops image there. Off: the controller does not start, and
+# no Role is created in that namespace. The service account each Job runs as, and its Role,
+# come from the cluster's chart (infra/helm/platform-postgres, databaseRestore).
+databaseRestore:
+  enabled: false
+  namespace: loop-runtime-tenant-databases
+  image:
+    repository: loop-runtime-ops
+    tag: ""
+  # Bound of the recovery of one restore; the Job gets 30 minutes more for the copy and
+  # the swap.
+  timeout: 20m

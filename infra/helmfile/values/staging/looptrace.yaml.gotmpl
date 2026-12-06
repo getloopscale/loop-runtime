@@ -13,14 +13,29 @@ port: 4318
 healthPath: /v1/healthz
 runAsUser: 1000
 
+# At rest each service used 1m to 2m of CPU against its 50m request (measured 2026-11-30,
+# one reading), so the target is far from an idle pod. Two replicas at most: the host has
+# about 3 GiB to spare and a replica may take up to its 1Gi memory limit.
+autoscaling:
+  enabled: true
+  minReplicas: 1
+  maxReplicas: 2
+  targetCPUUtilizationPercentage: 70
+
 existingSecret: looptrace
 env:
   LOOPTRACE_PORT: "4318"
   NODE_ENV: production
   LOOPTRACE_REQUIRE_CREDENTIAL: "true"
   DISABLE_ERROR_REPORTING: "1"
+  # The provider behind the trace copilot (Ask), experiment runs and LLM-judge evaluators.
+  # Unset, looptrace answers 503 COPILOT_DISABLED and RUN_DISABLED. gpt-4o-mini is cheap
+  # and strong enough to judge and to answer about one trace.
+  LOOPTRACE_JUDGE_BASE_URL: "https://api.openai.com/v1"
+  LOOPTRACE_JUDGE_MODEL: "gpt-4o-mini"
 secretEnv:
   - { name: LOOPTRACE_PLATFORM_ADMIN_BOOTSTRAP, key: admin-bootstrap-token }
+  - { name: LOOPTRACE_JUDGE_API_KEY, key: openai-api-key }
 
 externalSecret:
   store: aws-secrets-manager
@@ -28,6 +43,8 @@ externalSecret:
   keys:
     postgres-password: looptrace-db-password
     admin-bootstrap-token: looptrace-admin-bootstrap-token
+    # The key loopmem embeds with, from the same property: no secret of its own.
+    openai-api-key: data-plane-openai-api-key
   postgresRoleSecret: looptrace-postgres-role
 
 postgres:

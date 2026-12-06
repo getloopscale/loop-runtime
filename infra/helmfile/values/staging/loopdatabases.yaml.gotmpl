@@ -1,0 +1,79 @@
+# staging overlay for infra/helm/data-plane-service: loopdatabases, which gives each workspace a
+# PostgreSQL database of its own for the customer's application (getloopscale/loop-runtime#271).
+#
+# Two kinds of database. Its directory (which workspace owns which database) is `loopdatabases`
+# on the platform's CloudNativePG cluster, like every data-plane service. The customer databases
+# are created at run time on the tenant clusters (tenantPostgres in environments/staging.yaml),
+# where it logs in as loopdatabases_provisioner, a role with CREATEDB and CREATEROLE only.
+image:
+  repository: {{ required "platformImages.registry is not set" .Values.platformImages.registry }}loopdatabases
+  tag: {{ required "platformImages.tags.loopdatabases is not set" (index .Values.platformImages.tags "loopdatabases") | quote }}
+
+port: 8080
+healthPath: /v1/health
+# The image runs as `node`.
+runAsUser: 1000
+
+# One replica and no autoscaler: the service applies its migrations when it starts, and two
+# pods starting together would race on the schema.
+replicaCount: 1
+autoscaling:
+  enabled: false
+
+# Its own account, with the API token mounted: it asks for restores of customer databases by
+# creating DatabaseRestore objects in the tenant namespace, which is all the account may do
+# there (tenantPostgres.clusters[].databaseRestore.requesters in environments/staging.yaml).
+serviceAccount:
+  create: true
+  kubernetesAPI: true
+
+existingSecret: loopdatabases
+secretEnv:
+  # The credential loop-console presents to POST /v1/platform/keys.
+  - { name: LOOPDATABASES_PLATFORM_ADMIN_KEY, key: platform-admin-key }
+  # Read before the cluster URI below, which expands it.
+  - { name: LOOPDATABASES_PROVISIONER_PASSWORD, key: provisioner-password }
+env:
+  PORT: "8080"
+  NODE_ENV: production
+  # Every customer database holds at most this many connections; the tenant pooler caps the
+  # server side at the same number (max_db_connections).
+  LOOPDATABASES_CONNECTION_LIMIT: "10"
+  # Restores of customer databases are asked for as DatabaseRestore objects in the namespace of
+  # the tenant clusters (#271).
+  LOOPDATABASES_RESTORE_NAMESPACE: loop-runtime-tenant-databases
+  # publicHost is where customers connect: the tenant pooler's public entry, TLS only
+  # (tenantPostgres.clusters[].pooler.publicHost in environments/staging.yaml).
+  LOOPDATABASES_CLUSTERS: '[{"name":"tenant-postgres-1","template":"tenant_template","capacity":100,"publicHost":"db.staging.getloopscale.app","publicPort":5432}]'
+  # Straight to the primary: CREATE DATABASE and DROP DATABASE ... WITH (FORCE) do not run
+  # through a transaction pooler. The certificate is checked against the tenant cluster's CA.
+  LOOPDATABASES_CLUSTER_URI_TENANT_POSTGRES_1: "postgres://loopdatabases_provisioner:$(LOOPDATABASES_PROVISIONER_PASSWORD)@tenant-postgres-1-rw.loop-runtime-tenant-databases.svc.cluster.local:5432/loopdatabases_admin?sslmode=verify-full&sslrootcert=/etc/tenant-postgres-1-ca/ca.crt"
+
+externalSecret:
+  store: aws-secrets-manager
+  remoteKey: {{ required "aws.platformSecret is not set" .Values.aws.platformSecret | quote }}
+  keys:
+    postgres-password: loopdatabases-db-password
+    platform-admin-key: loopdatabases-platform-admin-key
+    provisioner-password: loopdatabases-provisioner-password
+  postgresRoleSecret: loopdatabases-postgres-role
+
+postgres:
+  # The init container that waits for the database; the service's database is external.
+  image: mirror.gcr.io/library/postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+  database: loopdatabases
+  user: loopdatabases
+  uriEnv: LOOPDATABASES_PG_URI
+  external:
+    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
+    port: 5432
+    caSecret: platform-postgres-ca
+  # The tenant cluster's CA. The operator writes tenant-postgres-1-ca, with the CA's private
+  # key, in the tenant namespace; this release copies its ca.crt alone into a Secret of the same
+  # name here, through the store the tenant release opens for it (caReader).
+  extraCAs:
+    - name: tenant-postgres-1-ca
+      secret: tenant-postgres-1-ca
+      mountPath: /etc/tenant-postgres-1-ca
+      store: tenant-postgres-1-ca-reader
+      remoteSecret: tenant-postgres-1-ca

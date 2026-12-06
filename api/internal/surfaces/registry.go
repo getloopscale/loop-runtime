@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package surfaces records which HTTP surfaces the router chose to register and
@@ -128,8 +128,6 @@ const (
 	// `prometheus_not_configured` happens when the handler EXISTS and its
 	// Prometheus client does not.
 	MetricsProxy = "metrics_proxy"
-	// StatusStream is the SSE signal.changed stream.
-	StatusStream = "status_stream"
 	// Scale is manual scaling.
 	Scale = "scale"
 
@@ -163,6 +161,11 @@ const (
 	Previews = "previews"
 	// Audit is the audit-log read.
 	Audit = "audit"
+	// Artifacts is shared artifacts: publishing, sharing and the view that hands
+	// out a content URL.
+	Artifacts = "artifacts"
+	// ArtifactContent is the host that serves the files of a shared artifact.
+	ArtifactContent = "artifact_content"
 )
 
 // Surface is one registration decision the router made.

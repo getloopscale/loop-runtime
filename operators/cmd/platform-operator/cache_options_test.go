@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package main
@@ -16,7 +16,7 @@ import (
 // Secret informer — which also feeds the ClusterCredential controller's
 // Secret watch — must watch exactly those two.
 func TestManagerCache_WatchesSecretsOnlyInThePlatformAndArgoCDNamespaces(t *testing.T) {
-	opts, err := managerCacheOptions("argocd-custom")
+	opts, err := managerCacheOptions("argocd-custom", "loop-runtime-tenant-databases")
 	if err != nil {
 		t.Fatalf("managerCacheOptions: %v", err)
 	}

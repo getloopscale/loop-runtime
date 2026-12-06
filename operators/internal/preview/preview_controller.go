@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package preview implements the PreviewEnvironment controller
@@ -279,6 +279,7 @@ func (r *PreviewReconciler) reconcileCreating(ctx context.Context, preview, base
 	if _, err := controllerutil.CreateOrUpdate(ctx, rtClient, ns, func() error {
 		ns.Labels["pod-security.kubernetes.io/enforce"] = "restricted"
 		ns.Labels["pod-security.kubernetes.io/warn"] = "restricted"
+		ns.Labels[constants.LabelImageSignatureInclude] = "true"
 		return nil
 	}); err != nil {
 		r.failPreviewCondition(ctx, preview, base, conditions.TypePreviewNamespaceReady, "CreateFailed", err.Error(), "")

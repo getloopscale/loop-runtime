@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package http maps LoopRuntime domain errors (pkg/errors.LoopRuntimeError) to HTTP
@@ -79,6 +79,7 @@ func defaultStatusByCode() map[string]int {
 		"BUILD_NOT_FOUND":       http.StatusNotFound, // 404
 		"RELEASE_NOT_FOUND":     http.StatusNotFound, // 404
 		"PREVIEW_NOT_FOUND":     http.StatusNotFound, // 404
+		"ARTIFACT_NOT_FOUND":    http.StatusNotFound, // 404
 		"NO_ACTIVE_RELEASE":     http.StatusNotFound, // 404
 		"NO_PREVIOUS_RELEASE":   http.StatusNotFound, // 404
 		"DOMAIN_NOT_FOUND":      http.StatusNotFound, // 404
@@ -102,8 +103,8 @@ func defaultStatusByCode() map[string]int {
 		"IDEMPOTENCY_CONFLICT":    422,
 		"FRONTEND_MUST_BE_STATIC": 422,
 		"POD_LIMIT_EXCEEDED":      422,
-		"REPLICAS_EXCEED_PLAN":    422,
-		"PROJECTS_EXCEED_PLAN":    422,
+		"REPLICAS_EXCEED_PLAN":    402,
+		"PROJECTS_EXCEED_PLAN":    402,
 		"SCALING_AMBIGUOUS":       422,
 
 		"CELL_AT_CAPACITY":   http.StatusTooManyRequests, // 429

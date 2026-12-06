@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package dogfood
@@ -293,7 +293,7 @@ func TestEngine_SetSecretSendsTheValueForTheAppAndEnvironment(t *testing.T) {
 	}
 }
 
-const planRefusal = `{"type":"https://getloopscale.com/errors/projects-exceed-plan","title":"Projects Exceed Plan","status":422,"detail":"the Starter plan allows up to 1"}`
+const planRefusal = `{"type":"https://getloopscale.com/errors/projects-exceed-plan","title":"Projects Exceed Plan","status":402,"detail":"the Starter plan allows up to 1"}`
 
 func TestEngine_EnsureProjectCreatesItsProjectOrReusesWhatItFinds(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -315,7 +315,7 @@ func TestEngine_EnsureProjectCreatesItsProjectOrReusesWhatItFinds(t *testing.T) 
 		// project someone left there holds the only slot, and the tenant
 		// exists to be validated on, so the journey deploys to it.
 		"another project holds the plan's only slot": {
-			list: `{"projects":[{"name":"leftover","team":"tn-1"}]}`, create: stubAnswer{422, planRefusal},
+			list: `{"projects":[{"name":"leftover","team":"tn-1"}]}`, create: stubAnswer{402, planRefusal},
 			wantProject: "leftover", wantCreate: true, wantReused: true,
 		},
 	} {
@@ -350,7 +350,7 @@ func TestEngine_EnsureProjectFailsWhenItCannotTellWhichProjectToUse(t *testing.T
 		create stubAnswer
 		want   string
 	}{
-		"two other projects":               {`{"projects":[{"name":"a","team":"tn-1"},{"name":"b","team":"tn-1"}]}`, stubAnswer{422, planRefusal}, "[a b]"},
+		"two other projects":               {`{"projects":[{"name":"a","team":"tn-1"},{"name":"b","team":"tn-1"}]}`, stubAnswer{402, planRefusal}, "[a b]"},
 		"a refusal that is not the plan's": {`{"projects":[{"name":"a","team":"tn-1"}]}`, stubAnswer{500, `{"code":"INTERNAL_ERROR"}`}, "HTTP 500"},
 	} {
 		t.Run(name, func(t *testing.T) {

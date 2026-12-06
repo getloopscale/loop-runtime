@@ -73,11 +73,13 @@ jobs:
             loop-runtime-platform-operator: ['operators/**', 'pkg/**']
             loop-runtime-tenant-operator: ['operators/**', 'pkg/**']
             loop-runtime-preview-operator: ['operators/**', 'pkg/**']
+            loop-runtime-registry-token-minter: ['operators/**', 'pkg/**']
             loop-runtime-minio: ['infra/images/minio/**']
             loop-runtime-clone-runner: ['infra/images/clone-runner/**']
             loop-runtime-syft-scanner: ['infra/images/syft-scanner/**']
             loop-runtime-cosign-signer: ['infra/images/cosign-signer/**']
             loop-edge: ['infra/images/loop-edge/**']
+            loop-runtime-ops: ['cmd/loop-runtime-ops/**', 'infra/images/loop-runtime-ops/**', 'pkg/**', 'infra/scripts/**']
             charts: ['charts/**']
       - id: set
         env:
@@ -86,7 +88,7 @@ jobs:
           CHANGES: ${{ steps.filter.outputs.changes }}
         run: |
           set -euo pipefail
-          ALL='[{"image":"loop-runtime-api","dockerfile":"api/Dockerfile","context":"."},{"image":"loop-runtime-app-operator","dockerfile":"operators/Dockerfile.app-operator","context":"."},{"image":"loop-runtime-platform-operator","dockerfile":"operators/Dockerfile.platform-operator","context":"."},{"image":"loop-runtime-tenant-operator","dockerfile":"operators/Dockerfile.tenant-operator","context":"."},{"image":"loop-runtime-preview-operator","dockerfile":"operators/Dockerfile.preview-operator","context":"."},{"image":"loop-runtime-minio","dockerfile":"infra/images/minio/Dockerfile","context":"infra/images/minio"},{"image":"loop-runtime-clone-runner","dockerfile":"infra/images/clone-runner/Dockerfile","context":"infra/images/clone-runner"},{"image":"loop-runtime-syft-scanner","dockerfile":"infra/images/syft-scanner/Dockerfile","context":"infra/images/syft-scanner"},{"image":"loop-runtime-cosign-signer","dockerfile":"infra/images/cosign-signer/Dockerfile","context":"infra/images/cosign-signer"},{"image":"loop-edge","dockerfile":"infra/images/loop-edge/Dockerfile","context":"infra/images/loop-edge"}]'
+          ALL='[{"image":"loop-runtime-api","dockerfile":"api/Dockerfile","context":"."},{"image":"loop-runtime-app-operator","dockerfile":"operators/Dockerfile.app-operator","context":"."},{"image":"loop-runtime-platform-operator","dockerfile":"operators/Dockerfile.platform-operator","context":"."},{"image":"loop-runtime-tenant-operator","dockerfile":"operators/Dockerfile.tenant-operator","context":"."},{"image":"loop-runtime-preview-operator","dockerfile":"operators/Dockerfile.preview-operator","context":"."},{"image":"loop-runtime-registry-token-minter","dockerfile":"operators/Dockerfile.registry-token-minter","context":"."},{"image":"loop-runtime-minio","dockerfile":"infra/images/minio/Dockerfile","context":"infra/images/minio"},{"image":"loop-runtime-clone-runner","dockerfile":"infra/images/clone-runner/Dockerfile","context":"infra/images/clone-runner"},{"image":"loop-runtime-syft-scanner","dockerfile":"infra/images/syft-scanner/Dockerfile","context":"infra/images/syft-scanner"},{"image":"loop-runtime-cosign-signer","dockerfile":"infra/images/cosign-signer/Dockerfile","context":"infra/images/cosign-signer"},{"image":"loop-edge","dockerfile":"infra/images/loop-edge/Dockerfile","context":"infra/images/loop-edge"},{"image":"loop-runtime-ops","dockerfile":"infra/images/loop-runtime-ops/Dockerfile","context":"."}]'
           # A grouped block instead of three `>>` (SC2129): one redirect opens the file
           # once. Beyond style, it avoids the class of bug where one of the redirects is
           # written `>` by mistake and truncates what the earlier ones wrote — in
@@ -127,10 +129,10 @@ jobs:
       image: ${{ matrix.image }}
       dockerfile: ${{ matrix.dockerfile }}
       context: ${{ matrix.context }}
-      sign: ${{ needs.plan.outputs.sign == 'true' }}
+      sign: ${{ needs.plan.outputs.sign }}
       # The CRITICAL+HIGH gate (fixed only) the control plane's images already pass. Off,
       # images built on Go 1.26.1 reached ECR with 53 HIGH findings in loop-runtime-api.
-      trivy: true
+      trivy: ${{ 'true' }}
       # Amazon ECR, the registry production pulls from. Both are repository variables:
       # unset, the reusable skips ECR entirely instead of failing the GHCR channel.
       ecr_registry: ${{ vars.ECR_REGISTRY }}
@@ -159,6 +161,8 @@ jobs:
       GOMOD_TOKEN: ${{ secrets.GOMOD_TOKEN }}
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      FORGE_USERNAME: ${{ secrets.FORGE_USERNAME }}
+      FORGE_TOKEN: ${{ secrets.FORGE_TOKEN }}
   charts:
     # GitHub's default is 6 HOURS: a hung job burns that in billed minutes and holds a
     # concurrency slot the whole time.
@@ -173,14 +177,17 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
         with:
           persist-credentials: false   # zizmor artipacked: no later step pushes
-      - name: Login GHCR (helm)
+      # GHCR with the run's own token, or the company forge with its credentials when the
+      # repository variable FORGE_HOST is set (the same switch build-publish.yml reads).
+      - name: Login to the chart registry (helm)
         # Same class as #250: no `${{ }}` inside `run:`. Here the secret also stops travelling
         # through the COMMAND LINE — `printenv` does not show up in `ps`, unlike an `echo` with
         # the value already substituted into the script text.
         env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GHCR_USER: ${{ github.actor }}
-        run: printenv GHCR_TOKEN | helm registry login ghcr.io -u "${GHCR_USER}" --password-stdin
+          REGISTRY_HOST: ${{ vars.FORGE_HOST || 'ghcr.io' }}
+          REGISTRY_TOKEN: ${{ vars.FORGE_HOST != '' && secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}
+          REGISTRY_USER: ${{ vars.FORGE_HOST != '' && secrets.FORGE_USERNAME || github.actor }}
+        run: printenv REGISTRY_TOKEN | helm registry login "${REGISTRY_HOST}" -u "${REGISTRY_USER}" --password-stdin
       - name: Package + push the charts (OCI)
         # The namespace comes from the REPOSITORY OWNER, not from fixed text.
         #
@@ -193,6 +200,7 @@ jobs:
         # fixing it makes the next change of owner inert here.
         env:
           OWNER: ${{ github.repository_owner }}
+          REGISTRY_HOST: ${{ vars.FORGE_HOST || 'ghcr.io' }}
         run: |
           set -euo pipefail
           # lowercase: account names preserve case, OCI references do not.
@@ -209,7 +217,7 @@ jobs:
           # to perform "Tag" on destination: ...: not found`) is retried before the run fails.
           for tgz in /tmp/charts/*.tgz; do
             for attempt in 1 2 3; do
-              helm push "$tgz" "oci://ghcr.io/${NS}/charts" && break
+              helm push "$tgz" "oci://${REGISTRY_HOST}/${NS}/charts" && break
               if [ "$attempt" = 3 ]; then
                 echo "::error::pushing $(basename "$tgz") failed 3 times"
                 exit 1

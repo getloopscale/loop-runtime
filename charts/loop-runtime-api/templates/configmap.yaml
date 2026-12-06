@@ -45,6 +45,8 @@ data:
   WORKLOAD_INGRESS_URL: {{ .Values.config.workloadIngressUrl | quote }}
   LOOP_RUNTIME_PREVIEW_PUBLIC_DOMAIN: {{ .Values.config.loopRuntimePreviewPublicDomain | quote }}
   LOOP_RUNTIME_PUBLIC_DOMAIN: {{ .Values.config.loopRuntimePublicDomain | quote }}
+  LOOP_RUNTIME_ARTIFACTS_HOST: {{ .Values.config.loopRuntimeArtifactsHost | quote }}
+  LOOP_RUNTIME_ARTIFACTS_FRAME_ANCESTORS: {{ .Values.config.loopRuntimeArtifactsFrameAncestors | quote }}
   LOOP_RUNTIME_CLUSTER_ISSUER: {{ .Values.config.loopRuntimeClusterIssuer | quote }}
   LOOP_RUNTIME_PROMETHEUS_ADDRESS: {{ .Values.config.loopRuntimePrometheusAddress | quote }}
   LOOP_RUNTIME_DATA_PLANE_POLLER_ENABLED: {{ .Values.dataPlanePoller.enabled | quote }}
@@ -59,6 +61,7 @@ data:
   CF_ACCOUNT_ID: {{ .Values.config.cfAccountId | quote }}
   CF_KV_NAMESPACE_ID: {{ .Values.config.cfKvNamespaceId | quote }}
   LOOP_RUNTIME_EDGE_KVS_ARN: {{ .Values.config.edgeKvsArn | quote }}
+  LOOP_RUNTIME_TENANT_REGISTRY_ECR: {{ .Values.config.tenantRegistryEcr | quote }}
   CF_ZONE_MANAGEMENT: {{ .Values.config.cfZoneManagement | quote }}
   LOOP_RUNTIME_COSIGN_KEYLESS: {{ .Values.config.loopRuntimeCosignKeyless | quote }}
   LOOP_RUNTIME_COSIGN_ATTEST_ENABLED: {{ .Values.config.loopRuntimeCosignAttestEnabled | quote }}

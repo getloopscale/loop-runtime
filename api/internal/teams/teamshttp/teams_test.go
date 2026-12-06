@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package teamshttp
@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/routestest"
@@ -26,14 +27,21 @@ type fakeTeamStore struct {
 	listErr     error
 	getMemberFn func(tenantID, userID string) (*TeamMemberInfo, error)
 	getUserFn   func(username string) (*TeamUserInfo, error)
+	byEmail     map[string]*TeamUserInfo
+	addedUserID string
 }
 
 func (f *fakeTeamStore) ListMembers(_ context.Context, _ string) ([]TeamMemberInfo, error) {
 	return f.members, f.listErr
 }
 
-func (f *fakeTeamStore) AddMember(_ context.Context, _, _, _ string) error {
+func (f *fakeTeamStore) AddMember(_ context.Context, _, userID, _ string) error {
+	f.addedUserID = userID
 	return f.addErr
+}
+
+func (f *fakeTeamStore) GetUserByEmail(_ context.Context, email string) (*TeamUserInfo, error) {
+	return f.byEmail[email], nil
 }
 
 func (f *fakeTeamStore) RemoveMember(_ context.Context, _, _ string) error {
@@ -161,6 +169,66 @@ func TestTeams_Add_UserNotFound(t *testing.T) {
 
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("want 404, got %d body=%s", w.Code, w.Body.String())
+	}
+}
+
+// The console's Invite dialog asks for an e-mail address and sends {email, role}; the engine
+// only read username and refused it with 400 "username is required" (loop-console#724).
+func TestTeams_Add_ByEmail_AddsTheUserWithThatAddress(t *testing.T) {
+	store := &fakeTeamStore{
+		member:  &TeamMemberInfo{Username: "caller", Role: "owner"},
+		byEmail: map[string]*TeamUserInfo{"new@test.com": {ID: "kratos-new", Username: "newuser", Email: "new@test.com"}},
+	}
+	h := NewTeamHandler(store)
+
+	body := `{"email":"new@test.com","role":"member"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/teams/members", bytes.NewBufferString(body))
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	w := httptest.NewRecorder()
+
+	h.Add(w, req)
+
+	if w.Code != http.StatusCreated {
+		t.Fatalf("want 201, got %d body=%s", w.Code, w.Body.String())
+	}
+	if store.addedUserID != "kratos-new" {
+		t.Fatalf("added user id = %q, want kratos-new", store.addedUserID)
+	}
+	if !strings.Contains(w.Body.String(), `"username":"newuser"`) {
+		t.Fatalf("the answer should name the username of the added user; body=%s", w.Body.String())
+	}
+}
+
+func TestTeams_Add_ByEmail_UnknownAddressIsNotFound(t *testing.T) {
+	store := &fakeTeamStore{member: &TeamMemberInfo{Username: "caller", Role: "owner"}}
+	h := NewTeamHandler(store)
+
+	body := `{"email":"nobody@test.com","role":"member"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/teams/members", bytes.NewBufferString(body))
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	w := httptest.NewRecorder()
+
+	h.Add(w, req)
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("want 404, got %d body=%s", w.Code, w.Body.String())
+	}
+	if store.addedUserID != "" {
+		t.Fatalf("no member should be added for an unknown address; added %q", store.addedUserID)
+	}
+}
+
+func TestTeams_Add_NeedsUsernameOrEmail(t *testing.T) {
+	h := NewTeamHandler(&fakeTeamStore{})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/teams/members", bytes.NewBufferString(`{"role":"member"}`))
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	w := httptest.NewRecorder()
+
+	h.Add(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("want 400, got %d body=%s", w.Code, w.Body.String())
 	}
 }
 

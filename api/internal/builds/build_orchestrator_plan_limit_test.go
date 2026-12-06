@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // B15 (CHG-2026-04-23-B15 / MEET-2026-04-23-059): plan-limit + mutual-exclusion
@@ -49,8 +49,8 @@ func (f *fakePlanCapChecker) CheckReplicasValue(_ context.Context, tenantID stri
 	return v, f.planName, f.cap, nil
 }
 
-// Starter plan: requesting 3 replicas (cap=2) → 422 REPLICAS_EXCEED_PLAN.
-func TestSubmitBuild_StarterPlan_ReplicasExceedCap_Returns422(t *testing.T) {
+// Starter plan: requesting 3 replicas (cap=2) → 402 REPLICAS_EXCEED_PLAN.
+func TestSubmitBuild_StarterPlan_ReplicasExceedCap_Returns402(t *testing.T) {
 	bs := newFakeBuildStoreOrch()
 	checker := &fakePlanCapChecker{
 		allow:    map[int]bool{3: false},
@@ -85,8 +85,8 @@ func TestSubmitBuild_StarterPlan_ReplicasExceedCap_Returns422(t *testing.T) {
 	if loopRuntimeErr.Code != "REPLICAS_EXCEED_PLAN" {
 		t.Errorf("expected code REPLICAS_EXCEED_PLAN, got %q (msg: %s)", loopRuntimeErr.Code, loopRuntimeErr.Message)
 	}
-	if got := errorshttp.Status(loopRuntimeErr); got != 422 {
-		t.Errorf("expected HTTP 422, got %d", got)
+	if got := errorshttp.Status(loopRuntimeErr); got != 402 {
+		t.Errorf("expected HTTP 402, got %d", got)
 	}
 
 	// Build must NOT be persisted.
@@ -95,8 +95,8 @@ func TestSubmitBuild_StarterPlan_ReplicasExceedCap_Returns422(t *testing.T) {
 	}
 }
 
-// Starter plan: autoscaling.max exceeds cap → same 422.
-func TestSubmitBuild_StarterPlan_AutoscalingMaxExceedsCap_Returns422(t *testing.T) {
+// Starter plan: autoscaling.max exceeds cap → same 402.
+func TestSubmitBuild_StarterPlan_AutoscalingMaxExceedsCap_Returns402(t *testing.T) {
 	bs := newFakeBuildStoreOrch()
 	checker := &fakePlanCapChecker{
 		allow:    map[int]bool{5: false},
@@ -205,8 +205,8 @@ func TestSubmitBuild_ProPlan_ReplicasAtCap_Succeeds(t *testing.T) {
 	}
 }
 
-// Pro plan: replicas=6 (cap=5) → 422.
-func TestSubmitBuild_ProPlan_ReplicasOverCap_Returns422(t *testing.T) {
+// Pro plan: replicas=6 (cap=5) → 402.
+func TestSubmitBuild_ProPlan_ReplicasOverCap_Returns402(t *testing.T) {
 	bs := newFakeBuildStoreOrch()
 	checker := &fakePlanCapChecker{
 		allow:    map[int]bool{6: false},

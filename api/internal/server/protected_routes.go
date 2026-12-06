@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package server
@@ -42,6 +42,9 @@ type routeChains struct {
 	buildMinutes     middleware // cost cap: build_minutes
 	environmentQuota middleware // plan: permanent environments
 	seatQuota        middleware // plan: seats
+
+	// planGate builds the gate of any other plan metric, counted by count.
+	planGate func(metric string, count enforcement.UsageCounter) middleware
 }
 
 // limited returns the rate-limited chain followed by extra.
@@ -106,10 +109,12 @@ func newRouteChains(cfg Config) routeChains {
 	// gate here — the project cap is enforced per Account at the single
 	// creation path (PostgresProjectStore, advisory-lock count+insert).
 	c.buildQuota = planGate("builds_per_month", usage.BuildsThisMonth)
-	// D5 (preview single-slot plan): only PERMANENT environments count
-	// against plan_limits.environments; previews live in preview_slot.
-	c.environmentQuota = planGate("environments", usage.PermanentEnvironments)
+	// plan_limits.environments applies to each project and leaves out production and the
+	// previews, so the gate counts the project the request names (#257).
+	c.environmentQuota = policy.ProjectPlanLimits(cfg.Guards.PlanLimiter, "environments",
+		usage.EnvironmentsBeyondProduction, tenantFromRequest, upgradeURL, cfg.Logger)
 	c.seatQuota = planGate("seats", usage.Seats)
+	c.planGate = planGate
 	// T1.9 (Wave 1): the cost cap is distinct from the builds/month rate cap.
 	c.buildMinutes = cfg.Guards.CostEnforcer.Middleware(enforcementMetricBuildMinutes)
 	return c
@@ -150,6 +155,7 @@ var protectedRouteFamilies = []protectedRouteFamily{
 	registerRepositoryRoutes,
 	registerPreviewRoutes,
 	registerAuditRoutes,
+	registerArtifactRoutes,
 }
 
 // registerProtectedRoutes wires all authenticated API routes.
@@ -338,11 +344,6 @@ func registerProjectReadRoutes(r chi.Router, cfg Config, _ routeChains) {
 			"in that case the handler exists and answers 503") {
 		r.Get("/api/v1/projects/{name}/metrics", cfg.MetricsProxyHandler.Get)
 	}
-	// T2.1 J-18 T1.3.b — SSE signal.changed stream.
-	if surfaces.Recorded(cfg.Surfaces, surfaces.StatusStream, cfg.StatusSSEHandler != nil,
-		"no database — comes from `orchDeps`") {
-		r.Get("/api/v1/projects/{name}/signals/stream", cfg.StatusSSEHandler.Get)
-	}
 	if surfaces.Recorded(cfg.Surfaces, surfaces.BuildList, cfg.BuildListHandler != nil,
 		"no database — comes from `orchDeps` (setup_server.go), built only inside `if dbAdapter != nil` (main.go)") {
 		r.Get("/api/v1/projects/{name}/builds", cfg.BuildListHandler.List)
@@ -487,4 +488,24 @@ func registerAuditRoutes(r chi.Router, cfg Config, _ routeChains) {
 		"no database — built on `PostgresAuditStore` (setup_server.go). Without it the audit log can no longer be queried") {
 		r.With(mwauth.RequireRole("admin")).Get("/api/v1/audit", cfg.AuditHandler.List)
 	}
+}
+
+// registerArtifactRoutes: shared artifacts. Any member publishes and manages their
+// own artifacts; the plan caps how many a tenant keeps.
+func registerArtifactRoutes(r chi.Router, cfg Config, ch routeChains) {
+	if !surfaces.Recorded(cfg.Surfaces, surfaces.Artifacts, cfg.Artifacts != nil,
+		"LOOP_RUNTIME_ARTIFACTS_HOST is not set, or the database or the object store is missing "+
+			"(setupArtifacts, setup_artifacts.go)") {
+		return
+	}
+	h := cfg.Artifacts.Handler
+	quota := ch.planGate("artifacts", cfg.Artifacts.Count)
+	// Rate limited, not idempotent: a 16 MiB multipart body is not hashed for replay.
+	r.With(concatMiddleware([]middleware{quota}, ch.limited(audited("artifact.published", "artifact")))...).Post("/api/v1/artifacts", h.Create)
+	r.Get("/api/v1/artifacts", h.List)
+	r.Get("/api/v1/artifacts/{id}", h.Get)
+	r.Get("/api/v1/artifacts/{id}/view", h.View)
+	r.With(ch.limited(audited("artifact.updated", "artifact"))...).Patch("/api/v1/artifacts/{id}", h.Update)
+	r.With(ch.limited(audited("artifact.version_published", "artifact"))...).Post("/api/v1/artifacts/{id}/versions", h.Publish)
+	r.With(ch.limited(audited("artifact.deleted", "artifact"))...).Delete("/api/v1/artifacts/{id}", h.Delete)
 }

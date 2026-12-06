@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package constants centralizes all string identifiers used across LoopRuntime operators.
@@ -32,6 +32,11 @@ const (
 
 	// LabelClusterCredential links an ArgoCD secret to its ClusterCredential CR.
 	LabelClusterCredential = "runtime.getloopscale.com/cluster-credential"
+
+	// LabelImageSignatureInclude opts a namespace into sigstore policy-controller, which
+	// checks images only in namespaces that carry it. Every tenant namespace carries it so
+	// the tenant image policy applies to what the tenant runs (#56).
+	LabelImageSignatureInclude = "policy.sigstore.dev/include"
 )
 
 // --- Label Values for LabelComponent ---
@@ -88,6 +93,11 @@ const (
 	// triggers the EnvironmentController to re-reconcile and correct drift on
 	// cross-cluster resources (NetworkPolicy, ResourceQuota, RBAC).
 	AnnotationParentGeneration = "runtime.getloopscale.com/parent-generation"
+
+	// AnnotationTenantEntryPruned marks an Environment whose deletion already
+	// took its (project, environment) tuple off the Tenant, so later passes of
+	// the same deletion leave alone an entry a new deploy added since.
+	AnnotationTenantEntryPruned = "runtime.getloopscale.com/tenant-entry-pruned"
 
 	// AnnotationDeletionRetryCount tracks the number of failed cleanup attempts
 	// during tenant deletion. Used for exponential backoff calculation. MEET-052.

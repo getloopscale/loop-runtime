@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package integration tests concurrent build submission and idempotency behavior.
@@ -227,8 +227,8 @@ func setupIntegrationTest(t *testing.T) *testIntegrationSetup {
 	// Enough connections for the concurrent submissions to contend on the
 	// environment lock rather than on the pool.
 	adapter := tenantScopedRequestPool(t, 8)
-	buildStore := store.NewBuildStoreSqlc(adapter)                             // T1.2b
-	releaseStore := store.NewReleaseStoreSqlc(adapter, store.NoopEventStore{}) // T1.1c2c (plan 2026-05-29-sqlc-migration v1.3)
+	buildStore := store.NewBuildStoreSqlc(adapter)     // T1.2b
+	releaseStore := store.NewReleaseStoreSqlc(adapter) // T1.1c2c (plan 2026-05-29-sqlc-migration v1.3)
 	envTargetStore := store.NewPostgresEnvironmentTargetStore(adapter, adapter)
 	eventStore := store.NewPostgresEventStore(adapter, adapter)
 	idempotencyStore := &store.PostgresIdempotencyStore{DB: adapter}

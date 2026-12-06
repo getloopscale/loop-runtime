@@ -1,4 +1,4 @@
-{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{/* SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary */}}
 {{/* Phase 8 D12 — CronJob wrapping openbao-snapshot-agent v0.3.0. */}}
 apiVersion: batch/v1
 kind: CronJob

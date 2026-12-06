@@ -1,4 +1,4 @@
-{{/* SPDX-License-Identifier: Apache-2.0 */}}
+{{/* SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary */}}
 {{/* ConfigMap with bao CLI init script — idempotent (skip-on-exists). */}}
 apiVersion: v1
 kind: ConfigMap

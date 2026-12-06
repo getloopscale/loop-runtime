@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package charts
@@ -95,14 +95,6 @@ func TestProdCellsFetchSecretsFromTheInternalHTTPSAddress(t *testing.T) {
 	}
 }
 
-func TestDevPublicCellsStillFetchSecretsFromTheK3dHost(t *testing.T) {
-	url := brokerStoreURL(t, "dev-public", "LOOP_RUNTIME_CELL_CONTEXT=k3d-loop-runtime-cell-0")
-
-	if !strings.HasPrefix(url, "http://host.k3d.internal:13001/internal/v1/secret-fetch/") {
-		t.Errorf("the dev-public broker store calls %q, want crossCluster.coreApi", url)
-	}
-}
-
 // secretFetchIngress renders core's loop-runtime-api release and returns the Ingress of the
 // secret-fetch ALB and the Service it forwards to.
 func secretFetchIngress(t *testing.T, env string, extraEnv ...string) (ingress, service map[string]any) {
@@ -175,13 +167,5 @@ func TestProdCorePublishesSecretFetchOverHTTPSWithTheEnvironmentsCertificate(t *
 	}
 	if got := annotations["alb.ingress.kubernetes.io/certificate-arn"]; got != prodCoreAPICertificate {
 		t.Errorf("certificate-arn = %v, want the environment's %s", got, prodCoreAPICertificate)
-	}
-}
-
-func TestDevPublicCoreHasNoSecretFetchALB(t *testing.T) {
-	ingress, _ := secretFetchIngress(t, "dev-public")
-
-	if ingress != nil {
-		t.Error("dev-public's core renders a secret-fetch ALB; its cells reach the API on the k3d host")
 	}
 }

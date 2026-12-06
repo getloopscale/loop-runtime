@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package server
@@ -36,6 +36,7 @@ import (
 	// Aliased because `routes/metrics` (the proxy route family, imported above)
 	// already takes the name `metrics` in this file. Same collision as
 	// `routes/source` vs `internal/source`, resolved the same way.
+	"github.com/getloopscale/loop-runtime/api/internal/artifacts/artifactshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/audit/audithttp"
 	"github.com/getloopscale/loop-runtime/api/internal/billing/billinghttp"
 	"github.com/getloopscale/loop-runtime/api/internal/domains/domainshttp"
@@ -133,7 +134,6 @@ type Config struct {
 	PromoteHandler      *promotehttp.PromoteHandler
 	StatusHandler       *statushttp.StatusHandler
 	MetricsProxyHandler *projectmetricshttp.MetricsProxyHandler // T1.2 J-18 — Prometheus query_range proxy
-	StatusSSEHandler    *statushttp.StatusSSEHandler            // T2.1 J-18 T1.3.b — SSE signal.changed stream
 	// DeployTimelineStore wires GET /api/v1/deploys/{deployID}/timeline
 	// per plan deploy-timeline-canonical-5-phases T5.1. nil-safe: when
 	// nil, the route is omitted (legacy / test paths). Production wires
@@ -155,6 +155,9 @@ type Config struct {
 	ActiveTeamStore      authhttp.ActiveTeamStore
 	DomainHandler        *domainshttp.DomainHandler
 	GitHubWebhookHandler http.Handler
+	// Artifacts serves shared artifacts. Nil leaves every artifact route
+	// unregistered, recorded as the artifacts and artifact_content surfaces.
+	Artifacts *ArtifactRoutes
 	// Surfaces collects the router's registration decisions so a surface that
 	// was skipped for a missing dependency can be SEEN — via
 	// `loop_runtime_api_surface_enabled` — instead of only being discovered by whoever
@@ -381,7 +384,9 @@ func Run(cfg Config) error {
 // counting error is returned, never read as zero: the middleware fails closed.
 type PlanUsage interface {
 	BuildsThisMonth(ctx context.Context, tenantID string) (int, error)
-	PermanentEnvironments(ctx context.Context, tenantID string) (int, error)
+	// EnvironmentsBeyondProduction counts one project's environments other than production,
+	// the usage the per-project environment limit compares (#257).
+	EnvironmentsBeyondProduction(ctx context.Context, tenantID, project string) (int, error)
 	Seats(ctx context.Context, tenantID string) (int, error)
 }
 
@@ -397,7 +402,7 @@ func (unconfiguredPlanUsage) BuildsThisMonth(context.Context, string) (int, erro
 	return 0, errPlanUsageUnconfigured
 }
 
-func (unconfiguredPlanUsage) PermanentEnvironments(context.Context, string) (int, error) {
+func (unconfiguredPlanUsage) EnvironmentsBeyondProduction(context.Context, string, string) (int, error) {
 	return 0, errPlanUsageUnconfigured
 }
 
@@ -411,4 +416,13 @@ func (g *RouteGuards) planUsage() PlanUsage {
 		return unconfiguredPlanUsage{}
 	}
 	return g.PlanUsage
+}
+
+// ArtifactRoutes are the handlers of shared artifacts and the usage the
+// "artifacts" plan limit counts.
+type ArtifactRoutes struct {
+	Handler *artifactshttp.Handler
+	Content *artifactshttp.ContentHandler
+	// Count is the tenant's number of artifacts, for the plan limit.
+	Count enforcement.UsageCounter
 }

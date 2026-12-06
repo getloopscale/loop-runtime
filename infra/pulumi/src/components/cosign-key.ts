@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 import * as pulumi from "@pulumi/pulumi";
@@ -199,7 +199,7 @@ export function renderExternalSecretYaml(input: {
   refreshInterval: string;
   generationMarker: string;
 }): string {
-  return `apiVersion: external-secrets.io/v1beta1
+  return `apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: ${input.secretName}

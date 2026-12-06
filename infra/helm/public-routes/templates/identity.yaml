@@ -1,4 +1,4 @@
-{{- /* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{- /* SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary */ -}}
 {{- with .Values.identity }}
 {{- if .enabled }}
 {{- $host := required "public-routes: identity.host is required" .host }}

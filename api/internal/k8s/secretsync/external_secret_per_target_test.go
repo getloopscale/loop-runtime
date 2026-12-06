@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package secretsync
@@ -50,7 +50,7 @@ func managerOn(dyn *dynamicfake.FakeDynamicClient) *SecretK8sManager {
 // ExternalSecret per secret, named es-<app>-<name>, all with the same target.
 func perSecretExternalSecret(app, name string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]interface{}{
-		"apiVersion": "external-secrets.io/v1beta1",
+		"apiVersion": "external-secrets.io/v1",
 		"kind":       "ExternalSecret",
 		"metadata": map[string]interface{}{
 			"name":      externalSecretName(app, name),

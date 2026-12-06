@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package enforcement
@@ -69,7 +69,7 @@ func (e *HPATargetBoundsError) Unwrap() error { return ErrHPATargetOutOfBounds }
 
 // kedaEligiblePlans is the canonical set of plan tiers permitted to enable
 // KEDA scale-to-zero. Per CLAUDE.md pricing locked at MEET-2026-05-12 D4:
-// Pro ($29/mo) is the minimum eligible tier; Team and Enterprise inherit.
+// Pro ($20/mo) is the minimum eligible tier; Team and Enterprise inherit.
 //
 // Unknown / empty plan tier defaults to REJECT (fail-closed) — a Free user
 // bypassing the client UI via raw API call MUST land here, not in a

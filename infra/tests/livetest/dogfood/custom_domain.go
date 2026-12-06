@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package dogfood
@@ -38,8 +38,10 @@ const (
 	// DNSTokenFileEnv names the file with the token of the zone's DNS API.
 	DNSTokenFileEnv = "LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE" // #nosec G101 -- the name of a variable, not a credential
 
-	// HostingerAPI is the DNS API of the provider that hosts the platform's zone.
-	HostingerAPI = "https://developers.hostinger.com"
+	// CloudflareAPI is the DNS API of the provider that hosts the platform's zone. The zone
+	// moved from Hostinger to Cloudflare's nameservers on 2026-12-02, and a record written
+	// at Hostinger since is answered by no resolver.
+	CloudflareAPI = "https://api.cloudflare.com/client/v4"
 	// verificationRecordTTL is the TTL of the record the journey writes. A resolver keeps
 	// the value of the run before for that long.
 	verificationRecordTTL = 60
@@ -65,7 +67,8 @@ func CustomDomainFromEnv() (setup CustomDomainSetup, ok bool) {
 	return setup, setup.Domain != ""
 }
 
-// DNSZone writes records of one zone through the provider's API.
+// DNSZone writes records of one zone through the Cloudflare API. The token needs Zone Read
+// and DNS Edit on that zone.
 type DNSZone struct {
 	BaseURL   string
 	Client    *http.Client
@@ -80,38 +83,88 @@ func (z DNSZone) SetTXTRecord(ctx context.Context, name, value string) error {
 	if err != nil {
 		return fmt.Errorf("read the DNS token: %w", err)
 	}
-	type record struct {
-		Content string `json:"content"`
+	api := cloudflareClient{base: strings.TrimRight(z.BaseURL, "/"), client: z.Client, token: strings.TrimSpace(string(token))}
+
+	var zones []struct {
+		ID string `json:"id"`
 	}
-	type entry struct {
-		Name    string   `json:"name"`
-		Type    string   `json:"type"`
-		TTL     int      `json:"ttl"`
-		Records []record `json:"records"`
+	if err := api.call(ctx, http.MethodGet, "/zones?name="+url.QueryEscape(z.Zone), nil, &zones); err != nil {
+		return err
 	}
-	raw, err := json.Marshal(map[string]any{
-		"overwrite": true,
-		"zone":      []entry{{Name: name, Type: "TXT", TTL: verificationRecordTTL, Records: []record{{Content: value}}}},
-	})
+	if len(zones) != 1 {
+		return fmt.Errorf("the DNS token sees %d zones named %s, want 1", len(zones), z.Zone)
+	}
+	records := "/zones/" + url.PathEscape(zones[0].ID) + "/dns_records"
+
+	fqdn := name + "." + z.Zone
+	var existing []struct {
+		ID string `json:"id"`
+	}
+	if err := api.call(ctx, http.MethodGet, records+"?type=TXT&name="+url.QueryEscape(fqdn), nil, &existing); err != nil {
+		return err
+	}
+	record := map[string]any{"type": "TXT", "name": fqdn, "content": value, "ttl": verificationRecordTTL}
+	if len(existing) == 0 {
+		return api.call(ctx, http.MethodPost, records, record, nil)
+	}
+	if err := api.call(ctx, http.MethodPut, records+"/"+url.PathEscape(existing[0].ID), record, nil); err != nil {
+		return err
+	}
+	for _, extra := range existing[1:] {
+		if err := api.call(ctx, http.MethodDelete, records+"/"+url.PathEscape(extra.ID), nil, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// cloudflareClient makes one Cloudflare API call and decodes its result.
+type cloudflareClient struct {
+	base   string
+	client *http.Client
+	token  string
+}
+
+func (c cloudflareClient) call(ctx context.Context, method, path string, body, result any) error {
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("encode the body of %s %s: %w", method, path, err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
 	if err != nil {
-		return fmt.Errorf("encode the TXT record: %w", err)
+		return fmt.Errorf("build %s %s: %w", method, path, err)
 	}
-	target := strings.TrimRight(z.BaseURL, "/") + "/api/dns/v1/zones/" + url.PathEscape(z.Zone)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, bytes.NewReader(raw))
-	if err != nil {
-		return fmt.Errorf("build the DNS request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	resp, err := z.Client.Do(req)
+	resp, err := c.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("PUT the TXT record %s in %s: %w", name, z.Zone, err)
+		return fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
 	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("PUT the TXT record %s in %s answered HTTP %d: %s", name, z.Zone, resp.StatusCode, truncate(string(answer), 300))
+		return fmt.Errorf("%s %s answered HTTP %d: %s", method, path, resp.StatusCode, truncate(string(answer), 300))
+	}
+	if result == nil {
+		return nil
+	}
+	var envelope struct {
+		Success bool            `json:"success"`
+		Result  json.RawMessage `json:"result"`
+	}
+	if err := json.Unmarshal(answer, &envelope); err != nil {
+		return fmt.Errorf("decode the answer of %s %s: %w", method, path, err)
+	}
+	if !envelope.Success {
+		return fmt.Errorf("%s %s did not succeed: %s", method, path, truncate(string(answer), 300))
+	}
+	if err := json.Unmarshal(envelope.Result, result); err != nil {
+		return fmt.Errorf("decode the result of %s %s: %w", method, path, err)
 	}
 	return nil
 }

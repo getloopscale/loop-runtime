@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package projectshttp
@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
@@ -21,9 +23,9 @@ import (
 )
 
 // M4 T3.1 — when the store rejects creation with the per-Account cap typed error
-// (PROJECTS_EXCEED_PLAN), the handler surfaces it as HTTP 422 (not a 500), so the
-// client gets the actionable upgrade message. Mirrors the #101 scale-cap 422.
-func TestProjects_Create_CapExceeded_Returns422(t *testing.T) {
+// (PROJECTS_EXCEED_PLAN), the handler surfaces it as HTTP 402 (not a 500), so the
+// client gets the actionable upgrade message, like every other plan limit (#253).
+func TestProjects_Create_CapExceeded_Returns402(t *testing.T) {
 	store := &fakeProjectStore{
 		createErr: loopruntimeerrors.NewProjectsExceedPlan("starter", 1, 1, "acct-x"),
 	}
@@ -34,8 +36,8 @@ func TestProjects_Create_CapExceeded_Returns422(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.Create(w, req)
 
-	if w.Code != 422 {
-		t.Fatalf("want 422 (PROJECTS_EXCEED_PLAN), got %d body=%s", w.Code, w.Body.String())
+	if w.Code != http.StatusPaymentRequired {
+		t.Fatalf("want 402 (PROJECTS_EXCEED_PLAN), got %d body=%s", w.Code, w.Body.String())
 	}
 	if !strings.Contains(w.Body.String(), "PROJECTS_EXCEED_PLAN") {
 		t.Errorf("response missing the typed code: %s", w.Body.String())
@@ -730,5 +732,47 @@ func TestProjects_Create_CellLookupFailureReturns503(t *testing.T) {
 	}
 	if crMgr.capturedSpec != (TenantCRSpec{}) {
 		t.Errorf("EnsureTenant ran with %+v on an unknown cell", crMgr.capturedSpec)
+	}
+}
+
+// A delete that fails halfway answered the generic "Something went wrong". The
+// customer could not tell that part of the project may still be running, nor
+// that running the delete again is what finishes it.
+func TestProjects_Delete_FailureSaysWhatIsLeftAndToRunItAgain(t *testing.T) {
+	for _, tc := range []struct{ name, method, env string }{
+		{"whole project", "project", ""},
+		{"one environment", "environment", "preview"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeProjectStore{project: &ports.ProjectResult{ID: "p1", Name: "my-api", TeamID: "tn-test-123"}}
+			h := NewProjectHandler(store, &fakeTenantCRMgr{})
+			h.SetDeleter(&fakeProjectDeleter{err: errors.New("argocd sync failed after 3 attempts")})
+
+			req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/my-api", nil)
+			req = routestest.WithAuth(req, routestest.DefaultUserContext())
+			rctx := chi.NewRouteContext()
+			rctx.URLParams.Add("name", "my-api")
+			rctx.URLParams.Add("env", tc.env)
+			req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+			w := httptest.NewRecorder()
+			if tc.env == "" {
+				h.Delete(w, req)
+			} else {
+				h.DeleteEnvironment(w, req)
+			}
+
+			if w.Code != http.StatusInternalServerError {
+				t.Fatalf("want 500, got %d body=%s", w.Code, w.Body.String())
+			}
+			body := w.Body.String()
+			for _, want := range []string{"may still be running", "Run the delete again"} {
+				if !strings.Contains(body, want) {
+					t.Errorf("body does not say %q: %s", want, body)
+				}
+			}
+			if strings.Contains(body, "argocd") {
+				t.Errorf("body leaks the internal cause: %s", body)
+			}
+		})
 	}
 }

@@ -48,3 +48,18 @@ console:
   api:
     service: loop-runtime-api
     port: 3001
+
+# The data-plane APIs on the app host, each behind loop-console's forward-auth for it
+# (templates/data-plane.yaml). Each route: prefix (/v1/<prefix>/), service and port in
+# `namespace`, authorize, the loop-console path under /internal/authz/ that admits it, and
+# optionally replacement, the path the service gets for /v1/<prefix>/(.*) (default "/v1/$1").
+# /v1/memory is not one of them: loop-console serves that API itself.
+dataPlane:
+  enabled: false
+  host: ""
+  namespace: loop-runtime-data-plane
+  authorizer:
+    service: loop-console
+    namespace: loop-runtime-system
+    port: 13002
+  routes: []

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 #
 # seed-aws-platform-secret.sh <secret-id>
 #
@@ -27,9 +27,10 @@ current="$(aws secretsmanager get-secret-value --secret-id "$SECRET_ID" --query 
 
 # key=generator. hex32 is 32 random bytes as hex (the API's AES key format, and a safe
 # password alphabet for URIs); alnum32 is 32 characters for the Ory cookie/cipher keys,
-# which require at least 32; placeholder marks a credential a third party issues.
+# which require at least 32; placeholder marks a credential a third party issues;
+# ed25519 is a signing key pair, made by openssl.
 generated="$(CURRENT="$current" python3 -I - <<'PY'
-import json, os, secrets, string, sys
+import base64, json, os, secrets, string, subprocess, sys
 
 wanted = {
     "database-api-password": "hex32",
@@ -50,10 +51,58 @@ wanted = {
     # key is minted with.
     "looptrace-db-password": "hex32",
     "looptrace-admin-bootstrap-token": "hex32",
+    # loopmem and looprag: the owner of each database on platform-postgres, the two
+    # roles each serves requests and runs jobs as, and the token its first admin key is
+    # minted with.
+    "loopmem-db-password": "hex32",
+    "loopmem-app-db-password": "hex32",
+    "loopmem-worker-db-password": "hex32",
+    "loopmem-admin-bootstrap-token": "hex32",
+    "looprag-db-password": "hex32",
+    "looprag-app-db-password": "hex32",
+    "looprag-worker-db-password": "hex32",
+    "looprag-admin-bootstrap-token": "hex32",
+    # loopguardrails and loopprompt: the owner of each database on platform-postgres and
+    # the token its first admin key is minted with.
+    "loopguardrails-db-password": "hex32",
+    "loopguardrails-admin-bootstrap-token": "hex32",
+    "loopprompt-db-password": "hex32",
+    "loopprompt-admin-bootstrap-token": "hex32",
+    # loopstore: the owner of its database and the HMAC key its share links are signed
+    # with. It reaches its bucket with the role of its service account, so no S3 key.
+    "loopstore-db-password": "hex32",
+    "loopstore-share-secret": "hex32",
+    # loopskills: the owner of its database and the static platform key loop-console
+    # mints tenant keys with (loopskills takes it from its environment, not a bootstrap).
+    "loopskills-db-password": "hex32",
+    "loopskills-platform-admin-key": "hex32",
+    # loopdatabases: the owner of its directory database, the static platform key
+    # loop-console mints workspace keys with, and the provisioner's role on the tenant
+    # clusters (CREATEDB and CREATEROLE, never a superuser).
+    "loopdatabases-db-password": "hex32",
+    "loopdatabases-platform-admin-key": "hex32",
+    "loopdatabases-provisioner-password": "hex32",
+    # OpenAI issues the key loopmem and looprag embed with. Until the operator puts the
+    # real one in the secret, the first embedding call fails with OpenAI's own refusal.
+    "data-plane-openai-api-key": "placeholder",
     # Resend's API key is issued by Resend; the placeholder fails loudly on the first
     # send until the operator puts the real key in the secret.
     "resend-api-key": "placeholder",
+    # The key loop-console signs its service calls with (LOOP_RUNTIME_SERVICE_AUTH_ED25519_PRIVATE_KEY):
+    # base64 of the 32-byte seed followed by the 32-byte public key, the form Go's
+    # crypto/ed25519 reads. The public half is stored again under
+    # service-auth-ed25519-public-key, for the services that verify the signature.
+    "service-auth-ed25519-private-key": "ed25519",
 }
+
+
+def ed25519_private_key():
+    # PKCS#8 and SubjectPublicKeyInfo both end with the 32 raw bytes of the key.
+    pkcs8 = subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-outform", "DER"],
+                           check=True, capture_output=True).stdout
+    spki = subprocess.run(["openssl", "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
+                          input=pkcs8, check=True, capture_output=True).stdout
+    return base64.b64encode(pkcs8[-32:] + spki[-32:]).decode()
 
 try:
     doc = json.loads(os.environ["CURRENT"])
@@ -62,18 +111,30 @@ except ValueError:
 if not isinstance(doc, dict):
     doc = {}
 
+# What a placeholder holds: the issuer's own prefix, so the value reads as a key that was
+# never set and not as a malformed one.
+placeholders = {"resend-api-key": "re_NOT_SET", "data-plane-openai-api-key": "sk-NOT_SET"}
+
 alphabet = string.ascii_letters + string.digits
 added = []
 for key, kind in wanted.items():
     if doc.get(key):
         continue
     if kind == "placeholder":
-        doc[key] = "re_NOT_SET"
+        doc[key] = placeholders[key]
     elif kind == "hex32":
         doc[key] = secrets.token_hex(32)
+    elif kind == "ed25519":
+        doc[key] = ed25519_private_key()
     else:
         doc[key] = "".join(secrets.choice(alphabet) for _ in range(32))
     added.append(key)
+
+# The public half follows the private key, also when an operator rotated the private one.
+public = base64.b64encode(base64.b64decode(doc["service-auth-ed25519-private-key"])[32:]).decode()
+if doc.get("service-auth-ed25519-public-key") != public:
+    doc["service-auth-ed25519-public-key"] = public
+    added.append("service-auth-ed25519-public-key")
 
 print(json.dumps({"added": added, "doc": doc}))
 PY

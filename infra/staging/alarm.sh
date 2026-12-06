@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Copyright 2025-2026 The LoopRuntime Authors
 #
-# Staging's alarms, raised as GitHub issues on getloopscale/loop-runtime with the
-# staging-alarm label: GitHub notifies the repository's watchers, and the issue keeps the
-# history. One open issue per alarm; raising it again comments on it, and clearing it
-# comments and closes it.
+# Staging's alarms, raised as issues on getloopscale/loop-runtime with the staging-alarm
+# label, on GitHub or on the company forge (DEPLOY_GITHUB_API): the forge notifies the
+# repository's watchers, and the issue keeps the history. One open issue per alarm;
+# raising it again comments on it, and clearing it comments and closes it. The label must
+# exist in the repository, on either forge.
 #
 #   alarm.sh raise <alarm> <summary> [details-file]
 #   alarm.sh clear <alarm> <summary>
@@ -31,9 +32,11 @@ fail() { printf 'staging-alarm: error: %s\n' "$*" >&2; exit 1; }
 [[ -r "$TOKEN_FILE" ]] || fail "no token at $TOKEN_FILE"
 TOKEN="$(<"$TOKEN_FILE")"
 
+# The body is JSON: GitHub reads it whatever the type says, but Gitea reads a body sent as
+# curl -d's default form type as an empty form and answers 422.
 github() {
   curl -fsS --max-time 30 -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
-    -H "X-GitHub-Api-Version: 2022-11-28" "$@"
+    -H "Content-Type: application/json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"
 }
 
 title_of() { printf 'staging alarm: %s' "$1"; }
@@ -62,9 +65,13 @@ raise() {
     comment "$number" "$body"
     echo "alarm $alarm: commented on #$number"
   else
+    # The label goes on in a second call: GitHub takes label names on create, but Gitea's
+    # create takes label ids and answers names with 422. Both take names on this one.
     number=$(github -X POST "$GITHUB_API/repos/$REPO/issues" \
-      -d "$(jq -n --arg title "$(title_of "$alarm")" --arg body "$body" --arg label "$LABEL" '{title: $title, body: $body, labels: [$label]}')" \
+      -d "$(jq -n --arg title "$(title_of "$alarm")" --arg body "$body" '{title: $title, body: $body}')" \
       | jq -r '.number')
+    github -X POST "$GITHUB_API/repos/$REPO/issues/$number/labels" \
+      -d "$(jq -n --arg label "$LABEL" '{labels: [$label]}')" >/dev/null
     echo "alarm $alarm: opened #$number"
   fi
 }

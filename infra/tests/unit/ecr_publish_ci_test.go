@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 //
 // The platform images are published to Amazon ECR, the registry production pulls from.
@@ -33,10 +33,12 @@ var engineImageDockerfiles = map[string]string{
 	"loop-runtime-app-operator":      "operators/Dockerfile.app-operator",
 	"loop-runtime-preview-operator":  "operators/Dockerfile.preview-operator",
 	"loop-runtime-platform-operator": "operators/Dockerfile.platform-operator",
-	"loop-runtime-minio":             "infra/images/minio/Dockerfile",
-	"loop-runtime-clone-runner":      "infra/images/clone-runner/Dockerfile",
-	"loop-runtime-syft-scanner":      "infra/images/syft-scanner/Dockerfile",
-	"loop-runtime-cosign-signer":     "infra/images/cosign-signer/Dockerfile",
+	// The cells' per-tenant registry token minter (#56).
+	"loop-runtime-registry-token-minter": "operators/Dockerfile.registry-token-minter",
+	"loop-runtime-minio":                 "infra/images/minio/Dockerfile",
+	"loop-runtime-clone-runner":          "infra/images/clone-runner/Dockerfile",
+	"loop-runtime-syft-scanner":          "infra/images/syft-scanner/Dockerfile",
+	"loop-runtime-cosign-signer":         "infra/images/cosign-signer/Dockerfile",
 }
 
 type workflowStep struct {
@@ -251,7 +253,8 @@ func TestNativeAttestationRunsOnlyOnPublicRepositories(t *testing.T) {
 // nothing measured them.
 func TestImagesJobGatesOnKnownVulnerabilities(t *testing.T) {
 	job := loadWorkflow(t, releaseArtifactsWorkflow).Jobs["images"]
-	if got, _ := job.With["trivy"].(bool); !got {
+	// A string switch (#289): the forge delivers a boolean input as false.
+	if got, _ := job.With["trivy"].(string); got != "${{ 'true' }}" {
 		t.Errorf("%s: images.with.trivy = %v — the engine images publish without the vulnerability gate", releaseArtifactsWorkflow, job.With["trivy"])
 	}
 }

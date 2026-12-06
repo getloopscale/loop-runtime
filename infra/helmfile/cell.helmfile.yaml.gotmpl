@@ -46,6 +46,15 @@ helmDefaults:
   createNamespace: true
 
 repositories:
+{{- with .Values | get "chartMirror" "" }}
+  # The chart mirror (#302): every repository is the OCI copy infra/staging/chart-mirror.sh
+  # keeps of the upstream one below, under the same name.
+  {{- range list "jetstack" "traefik" "external-secrets" "kedacore" "prometheus-community" "sigstore" "grafana" "metrics-server" "argo" "eks" }}
+  - name: {{ . }}
+    url: {{ $.Values.chartMirror }}
+    oci: true
+  {{- end }}
+{{- else }}
   - name: jetstack
     url: https://charts.jetstack.io
   - name: traefik
@@ -80,6 +89,7 @@ repositories:
 # ---------------------------------------------------------------------------
 # Releases
 # ---------------------------------------------------------------------------
+{{- end }}
 releases:
   # Wave -3: Foundation
   - name: cert-manager
@@ -125,7 +135,7 @@ releases:
   - name: external-secrets
     namespace: external-secrets
     chart: external-secrets/external-secrets
-    version: 0.14.3
+    version: 0.18.2
     values:
       - ../helm/external-secrets/values.yaml
 {{- if or .Values.profile.awsSecretsManager .Values.profile.awsLoadBalancerController }}
@@ -327,6 +337,39 @@ releases:
       # the one accepted registry.
       - registries:
           docrPrefix: {{ printf "%s/%s/" .host .repositoryPrefix | quote }}
+{{- end }}
+{{- with .Values | get "tenantImageSignature" dict }}
+{{- if .enabled }}
+      # The build signs every tenant image; the cell checks it (#56).
+      - tenantImagePolicy:
+          enabled: true
+          mode: {{ .mode | default "warn" | quote }}
+          imageGlobs:
+            - {{ printf "%s/%s/**" $.Values.tenantRegistry.host $.Values.tenantRegistry.repositoryPrefix | quote }}
+          publicKeySecret: {{ .publicKeySecret | quote }}
+{{- if $.Values.profile.awsSecretsManager }}
+{{- with $.Values | get "platformImages.tags.loop-runtime-registry-token-minter" "" }}
+          # The signatures sit in the tenant registry, which refuses an anonymous read, and the
+          # policy-controller looks the pull secret up in the namespace of the pod it admits.
+          # The registry token minter runs as infra-live's `identity/<cell>-registry-token`
+          # role and keeps in each tenant namespace a token for that tenant's repositories.
+          #
+          # It is on once the environment pins the minter image CI published: a release that
+          # names an image no registry holds would hold the cell's sync until it times out.
+          # Without it the policy reads signatures anonymously, as before the minter.
+{{- $tokenCell := requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" | required "LOOP_RUNTIME_CELL_CONTEXT must end in cell-<N> to name the cell's IRSA roles" }}
+          registryToken:
+            enabled: true
+            region: {{ $.Values.aws.region | quote }}
+            roleArn: {{ printf "arn:aws:iam::%s:role/%s-%s-registry-token" $.Values.aws.accountId $.Values.aws.namePrefix $tokenCell | quote }}
+            repositoryPrefix: {{ $.Values.tenantRegistry.repositoryPrefix | quote }}
+            registryHost: {{ $.Values.tenantRegistry.host | quote }}
+            image:
+              registry: {{ required "platformImages.registry is not set" $.Values.platformImages.registry | trimSuffix "/" | quote }}
+              tag: {{ . | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
     set:
       - name: clusterImagePolicy.mode

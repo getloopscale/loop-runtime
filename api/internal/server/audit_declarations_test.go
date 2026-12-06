@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package server
@@ -39,6 +39,10 @@ var wantAuditIdentity = map[string]auditIdentity{
 	"POST /api/v1/builds/{id}/cancel":                      {"build.cancelled", "build"},
 	"POST /api/v1/projects/{name}/scale":                   {"project.scaled", "project"},
 	"POST /api/v1/projects/{name}/rollback":                {"rollback.executed", "release"},
+	"POST /api/v1/artifacts":                               {"artifact.published", "artifact"},
+	"PATCH /api/v1/artifacts/{id}":                         {"artifact.updated", "artifact"},
+	"POST /api/v1/artifacts/{id}/versions":                 {"artifact.version_published", "artifact"},
+	"DELETE /api/v1/artifacts/{id}":                        {"artifact.deleted", "artifact"},
 	"POST /api/v1/projects/{name}/promote":                 {"release.promoted", "release"},
 	"POST /api/v1/teams/members":                           {"member.added", "member"},
 	"DELETE /api/v1/teams/members/{username}":              {"member.removed", "member"},

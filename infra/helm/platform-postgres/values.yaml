@@ -43,9 +43,41 @@ network:
   operatorNamespace: cnpg-system
   # The namespace Prometheus scrapes from (port 9187).
   metricsNamespace: monitoring
-  # The pods, in this namespace, allowed to connect to PostgreSQL.
+  # The pods, in this namespace, allowed to connect to PostgreSQL directly. Empty: none,
+  # which is what a cluster reached only through its pooler sets.
   clientPodLabels:
     app.kubernetes.io/part-of: loop-runtime-data-plane
+  # Pods of another namespace admitted to the cluster's 5432 directly, each as
+  # {namespace, podLabels}. For a tenant cluster this is the provisioner, which runs DDL that
+  # a transaction pooler cannot carry (CREATE DATABASE, DROP DATABASE ... WITH (FORCE)).
+  directClients: []
+
+# PgBouncer in front of the primary, run by the operator (a Pooler named <release>-pooler,
+# reached at the Service of that name on 5432). Clients authenticate to it with their
+# PostgreSQL role and password.
+pooler:
+  enabled: false
+  instances: 1
+  # `session`: a client keeps one server connection until it disconnects, and everything
+  # PostgreSQL offers works. `transaction`: the connection goes back to the pool at each
+  # commit, which serves more clients and breaks whatever lives in the session (settings
+  # made with SET, session advisory locks, LISTEN).
+  poolMode: session
+  # pgbouncer.ini settings, NAME: "value". max_db_connections caps the server connections
+  # of one database, and max_client_conn the clients of one pooler instance.
+  parameters: {}
+  # Who may connect to the pooler: NetworkPolicy peers (podSelector, namespaceSelector,
+  # ipBlock). Empty: no one.
+  clients: []
+  # A kubernetes.io/tls Secret with the certificate PgBouncer presents to its clients.
+  # Empty: the cluster's own server certificate.
+  clientTLSSecret: ""
+  # The pooler on the public internet: an IngressRouteTCP on Traefik's `entryPoint` that
+  # passes TLS through to PgBouncer for `host`. Empty host: no public entry. The host's
+  # certificate is clientTLSSecret, and Traefik's namespace has to be among the clients.
+  publicEntry:
+    host: ""
+    entryPoint: postgres
 
 # Base backups and the WAL archive, in S3, through the Barman Cloud plugin (a release of
 # its own in the operator's namespace). Empty bucket: no archive and no backup.
@@ -73,7 +105,48 @@ recovery:
 # is the Secret `passwordSecret` (type kubernetes.io/basic-auth, keys username and password).
 # The Secret is not created here: the release that deploys the service owns it, so one
 # credential has one writer.
+# `extensions` names the extensions the operator creates in the database; the image has to
+# ship them, and the owner could not create one that is not trusted. `roles` are further
+# login roles of the service, each with a passwordSecret of its own. They get no privilege
+# here: the service's migrations grant what each may do.
+# `permissions` is the operator's Database permissions block, for example
+# `connect: [{name: public, type: revoke}]`; the operator applies it to an existing cluster too.
+# Two entries may share an owner, which is then managed once with the first entry's attributes.
+# `isTemplate: true` makes the database a template others are created from. `ownerCreatedb`
+# and `ownerCreaterole` give the owner those attributes and nothing more: the provisioner of a
+# tenant cluster, which creates each customer's role and database, is never a superuser.
 databases: []
+
+# SQL run once, as the superuser, when the cluster is created from nothing (not on recovery).
+postInitSQL: []
+
+# On, a service in another namespace can copy this cluster's CA certificate, and nothing
+# else, through the ClusterSecretStore <release>-ca-reader (templates/ca-reader.yaml). The
+# operator keeps the CA's private key in the same Secret, so the Secret is never copied whole.
+caReader:
+  enabled: false
+
+# Restores of one customer database (templates/database-restore.yaml): the account the
+# platform operator's restore Jobs run as, <release>-database-restore, with its Role, and
+# the accounts that may ask for a restore, as {namespace, serviceAccount}. Needs backup.
+databaseRestore:
+  enabled: false
+  requesters: []
+
+# Role Secrets this release writes itself, from the platform secret through External
+# Secrets: one basic-auth Secret per entry {secret, user, property}. A tenant cluster lives
+# in a namespace of its own, where no data-plane release writes Secrets.
+roleSecrets:
+  store: ""
+  remoteKey: ""
+  refreshInterval: 1h
+  entries: []
 #  - name: looptrace
 #    owner: looptrace
 #    passwordSecret: looptrace-postgres-role
+#  - name: loopmem
+#    owner: loopmem
+#    passwordSecret: loopmem-postgres-role
+#    extensions: [vector]
+#    roles:
+#      - { name: loopmem_app, passwordSecret: loopmem-app-postgres-role }

@@ -45,6 +45,15 @@ helmDefaults:
 # Repository registry (single source of truth for chart sources)
 # ---------------------------------------------------------------------------
 repositories:
+{{- with .Values | get "chartMirror" "" }}
+  # The chart mirror (#302): every repository is the OCI copy infra/staging/chart-mirror.sh
+  # keeps of the upstream one below, under the same name.
+  {{- range list "jetstack" "traefik" "argo" "gitea-charts" "minio" "prometheus-community" "grafana" "open-telemetry" "ory" "nfs-ganesha" "metrics-server" "bitnami" "chaos-mesh" "external-secrets" "opencost" "vmware-tanzu" "agentgateway" "eks" "cnpg" }}
+  - name: {{ . }}
+    url: {{ $.Values.chartMirror }}
+    oci: true
+  {{- end }}
+{{- else }}
   - name: jetstack
     url: https://charts.jetstack.io
   - name: traefik
@@ -115,6 +124,7 @@ repositories:
 # ---------------------------------------------------------------------------
 # Releases — ordered by sync wave via `needs:`
 # ---------------------------------------------------------------------------
+{{- end }}
 {{- /* Where this file installs Gitea, in every environment. Every release that
        talks to Gitea (loop-runtime-api, the tenant and platform operators) is told from
        here, instead of each environment overlay restating the address and each
@@ -189,7 +199,7 @@ releases:
   # B45 (CHG-2026-04-28-LAYERED-BOOTSTRAP) — LoopRuntime CRDs (10 kinds:
   # Tenant/Environment/LoopRuntimeApplication/ExposedRoute/PlatformBootstrap/
   # GitRepositoryBinding/ClusterCredential/PreviewEnvironment/AppSecret/
-  # ReconciliationReport). Without this release, the 4 split operator
+  # ReconciliationArtifact). Without this release, the 4 split operator
   # binaries (loop-runtime-{tenant,app,preview,platform}-operator) crash at
   # startup with `no matches for kind ... in version runtime.getloopscale.com/v1`.
   # Detected on standalone bootstrap 2026-04-28.
@@ -223,6 +233,10 @@ releases:
       - ../helm/traefik/values.yaml
 {{- if .Values.profile.awsLoadBalancerController }}
       - ../helm/traefik/values-alb.yaml.gotmpl
+{{- end }}
+{{- if .Values | get "tenantPostgres.publicEntry" false }}
+      # The entry point customers reach their databases on (tenantPostgres.clusters[].pooler.publicHost).
+      - ../helm/traefik/values-postgres-entry.yaml
 {{- end }}
 
   - name: nfs-server-provisioner
@@ -802,8 +816,9 @@ releases:
           viteApiUrl: ""
           # Hydra's public origin: the CLI's device flow redirects the browser there.
           viteOauthUrl: {{ .Values | get "publicAuthUrl" "" | trimSuffix "/" | quote }}
-          # The Kratos public host the auth flows read and the forms post to, and the
-          # control plane's, which the Content-Security-Policy allows besides 'self'.
+          # The Kratos public host the auth flows read and the forms post to, the control
+          # plane's, and the S3 edge host Workspace files travel through, which the
+          # Content-Security-Policy allows besides 'self'.
           cspConnectOrigins:
 {{- with .Values | get "publicAuthUrl" "" }}
             - {{ . | trimSuffix "/" | quote }}
@@ -811,8 +826,17 @@ releases:
 {{- with .Values | get "dashboardOrigin" "" }}
             - {{ . | trimSuffix "/" | quote }}
 {{- end }}
+{{- /* The Workspace page PUTs and GETs files on the bucket through presigned URLs. */}}
+{{- with .Values | get "storagePublicEndpoint" "" }}
+            - {{ . | trimSuffix "/" | quote }}
+{{- end }}
           cspFormOrigins:
 {{- with .Values | get "publicAuthUrl" "" }}
+            - {{ . | trimSuffix "/" | quote }}
+{{- end }}
+          # The shared artifacts host, which the artifact page frames.
+          cspFrameOrigins:
+{{- with .Values | get "artifactsOrigin" "" }}
             - {{ . | trimSuffix "/" | quote }}
 {{- end }}
 {{- end }}
@@ -897,6 +921,21 @@ releases:
         console:
           enabled: {{ .Values.profile.loopRuntimeCloud }}
           host: {{ .Values | get "uiBaseUrl" "" | trimPrefix "https://" | trimSuffix "/" | quote }}
+        # A data-plane API is public when its service runs here and loop-console fronts it
+        # (getloopscale/loop-runtime#299).
+        # loopprompt serves its API without /v1, so its route drops the prefix entirely
+        # (getloopscale/loop-console#314).
+{{- $edgeServices := .Values | get "dataPlane.services" list }}
+{{- $edgeRoutes := list }}
+{{- range (list (dict "prefix" "trust" "service" "loopguardrails" "port" 8080 "authorize" "forward-trust") (dict "prefix" "rag" "service" "looprag" "port" 8787 "authorize" "forward-rag") (dict "prefix" "lens" "service" "looptrace" "port" 4318 "authorize" "forward-lens") (dict "prefix" "skills" "service" "loopskills" "port" 8080 "authorize" "forward-skills") (dict "prefix" "promptly" "service" "loopprompt" "port" 3000 "authorize" "forward-promptly" "replacement" "/$1")) }}
+{{- if has .service $edgeServices }}
+{{- $edgeRoutes = append $edgeRoutes . }}
+{{- end }}
+{{- end }}
+        dataPlane:
+          enabled: {{ and .Values.profile.loopRuntimeCloud (gt (len $edgeRoutes) 0) }}
+          host: {{ .Values | get "uiBaseUrl" "" | trimPrefix "https://" | trimSuffix "/" | quote }}
+          routes: {{ $edgeRoutes | toJson }}
 
   # The platform's own PostgreSQL for data-plane services (platformPostgres): the
   # CloudNativePG operator, and one Cluster with a database and a login role per service.
@@ -954,19 +993,103 @@ releases:
         recovery: {{ .Values | get "platformPostgres.recovery" (dict "serverName" "" "targetTime" "") | toJson }}
         databases: {{ .Values | get "platformPostgres.databases" list | toJson }}
 
+  # The databases customers create for their own applications: PostgreSQL clusters of
+  # their own, one release each, apart from platform-postgres. A customer writes the SQL
+  # that runs there, so its load and its failures stay out of the platform's data. The
+  # databases are created at run time, one per account, and every client goes through the
+  # cluster's pooler. A cluster that is full is followed by another entry in the list.
+  {{- range $tenantCluster := .Values | get "tenantPostgres.clusters" list }}
+  - name: {{ $tenantCluster.name }}
+    namespace: loop-runtime-tenant-databases
+    chart: ../helm/platform-postgres
+    needs:
+      - cnpg-system/cloudnative-pg
+      {{- if ($.Values | get "tenantPostgres.backup.bucketPurpose" "") }}
+      # The cluster archives through the plugin, which must exist before a cluster names it.
+      - cnpg-system/plugin-barman-cloud
+      {{- end }}
+      {{- if and ($tenantCluster | get "roleSecrets" list) $.Values.profile.awsSecretsManager }}
+      # The provisioner's role Secret is an ExternalSecret: the CRDs and the store first.
+      - external-secrets/aws-secrets-manager
+      {{- else if ($tenantCluster | get "caReader" false) }}
+      # The CA reader is a ClusterSecretStore: its CRD first.
+      - external-secrets/external-secrets
+      {{- end }}
+    values:
+      - image: {{ $.Values | get "platformPostgres.image" "" | quote }}
+        instances: {{ $tenantCluster | get "instances" 1 }}
+        storage:
+          size: {{ $tenantCluster | get "storage" "5Gi" | quote }}
+          storageClass: {{ $.Values | get "underlyingStorageClass" "" | quote }}
+        walStorage:
+          size: {{ $tenantCluster | get "walStorage" "" | quote }}
+          storageClass: {{ $.Values | get "underlyingStorageClass" "" | quote }}
+        resources:
+          cpu: {{ $tenantCluster | get "cpu" "500m" | quote }}
+          memory: {{ $tenantCluster | get "memory" "512Mi" | quote }}
+        parameters: {{ $tenantCluster | get "parameters" dict | toJson }}
+        {{- $tenantBackup := $.Values | get "tenantPostgres.backup" dict }}
+        {{- $tenantBackupPurpose := $tenantBackup | get "bucketPurpose" "" }}
+        # Customer data goes to a bucket and a role of its own, never the platform's
+        # (infra-live storage/s3 tenant-postgres-backups, identity/core-tenant-postgres).
+        # Each cluster archives under its own name in that bucket.
+        backup:
+          bucket: {{ ternary (printf "%s-%s-%s" ($.Values | get "aws.namePrefix" "") $tenantBackupPurpose ($.Values | get "aws.accountId" "")) "" (ne $tenantBackupPurpose "") | quote }}
+          roleArn: {{ ternary (printf "arn:aws:iam::%s:role/%s-core-tenant-postgres" ($.Values | get "aws.accountId" "") ($.Values | get "aws.namePrefix" "")) "" (ne $tenantBackupPurpose "") | quote }}
+          serverName: {{ $tenantCluster.name | quote }}
+          retention: {{ $tenantBackup | get "retention" "30d" | quote }}
+          schedule: {{ $tenantBackup | get "schedule" "0 0 3 * * *" | quote }}
+        # Helm merges maps, so the chart's default label is removed by name: an empty
+        # map would leave the platform's services admitted.
+        network:
+          clientPodLabels:
+            app.kubernetes.io/part-of: null
+          # The provisioner (loopdatabases) runs DDL on the primary, past the pooler.
+          directClients: {{ $tenantCluster | get "directClients" list | toJson }}
+        # The template customer databases are created from, owned by the provisioner.
+        databases: {{ $tenantCluster | get "databases" list | toJson }}
+        postInitSQL: {{ $tenantCluster | get "postInitSQL" list | toJson }}
+        caReader:
+          enabled: {{ $tenantCluster | get "caReader" false }}
+        # Customer restores of one database (#271): the account the platform operator's restore
+        # Jobs run as, and the services that may ask for one. A restore reads the backups, so
+        # it is on only with them.
+        databaseRestore:
+          enabled: {{ and (ne $tenantBackupPurpose "") ($tenantCluster | get "databaseRestore.enabled" false) }}
+          requesters: {{ $tenantCluster | get "databaseRestore.requesters" list | toJson }}
+        {{- if $.Values.profile.awsSecretsManager }}
+        roleSecrets:
+          store: aws-secrets-manager
+          remoteKey: {{ required "aws.platformSecret is not set" $.Values.aws.platformSecret | quote }}
+          entries: {{ $tenantCluster | get "roleSecrets" list | toJson }}
+        {{- end }}
+        pooler:
+          enabled: true
+          instances: {{ $tenantCluster | get "pooler.instances" 1 }}
+          poolMode: {{ $tenantCluster | get "pooler.poolMode" "transaction" }}
+          parameters: {{ $tenantCluster | get "pooler.parameters" dict | toJson }}
+          clients: {{ $tenantCluster | get "pooler.clients" list | toJson }}
+          clientTLSSecret: {{ $tenantCluster | get "pooler.clientTLSSecret" "" | quote }}
+          publicEntry:
+            host: {{ $tenantCluster | get "pooler.publicHost" "" | quote }}
+  {{- end }}
+
   # The data plane (#446): memory, RAG and lens, one release each of one chart, every
   # service with its own Postgres. dev-public ran them as compose containers started from
   # directories that no longer exist; this is their versioned definition. Secrets come from
   # generate-secrets.sh (loop-runtime-data-plane namespace), images from `platformImages`.
-  # `looptrace` is the lens under its current name: staging runs it on platform-postgres,
-  # with its Secrets written by External Secrets.
-{{- range $svc := list "loop-runtime-memory" "loop-runtime-rag" "loop-runtime-lens" "looptrace" }}
+  # `looptrace`, `loopmem` and `looprag` are the same three under the names their
+  # repositories publish them with: staging runs them on platform-postgres, with their
+  # Secrets written by External Secrets. `loopguardrails`, `loopprompt`, `loopstore` and
+  # `loopskills` run there the same way.
+{{- $onPlatformPostgres := list "looptrace" "loopmem" "looprag" "loopguardrails" "loopprompt" "loopstore" "loopskills" "loopdatabases" }}
+{{- range $svc := concat (list "loop-runtime-memory" "loop-runtime-rag" "loop-runtime-lens") $onPlatformPostgres }}
   - name: {{ $svc }}
     namespace: loop-runtime-data-plane
     chart: ../helm/data-plane-service
     installed: {{ has $svc ($.Values | get "dataPlane.services" list) }}
     wait: false
-{{- if and (eq $svc "looptrace") $.Values.profile.awsSecretsManager }}
+{{- if and (has $svc $onPlatformPostgres) $.Values.profile.awsSecretsManager }}
     # Its Secrets are ExternalSecret objects: the CRDs and the store must exist first,
     # or a cluster built from nothing fails here whenever this release gets there first.
     needs:
@@ -986,13 +1109,13 @@ releases:
   # Iter 44 of plan 2026-06-10-j22-openbao-transit-eso-sync v1.2
   # (Option B per docs/runbooks.md § B1).
   # ESO controller in mgmt cluster enables full T4.1 6/6 LIVE scenarios.
-  # Same version (0.14.3) as runtime helmfile to prevent cross-cluster
+  # Same version (0.18.2) as runtime helmfile to prevent cross-cluster
   # drift — locked by infra/tests/check-option-b-eso-deploy-doc_test.sh § E1.
   # No `needs:` deps required — ESO has no transitive deps within mgmt chain.
   - name: external-secrets
     namespace: external-secrets
     chart: external-secrets/external-secrets
-    version: 0.14.3
+    version: 0.18.2
     values:
       - ../helm/external-secrets/values.yaml
 {{- if .Values.profile.awsSecretsManager }}

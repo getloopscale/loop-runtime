@@ -46,6 +46,8 @@ This table is **set-equal** to the rendered ConfigMap keys (hermetic Go guard `T
 | `WORKLOAD_INGRESS_URL` | (empty) | N | - | workload ingress URL |
 | `LOOP_RUNTIME_PREVIEW_PUBLIC_DOMAIN` | (empty) | N | public-url | preview wildcard public domain |
 | `LOOP_RUNTIME_PUBLIC_DOMAIN` | (empty) | N | public-url | app wildcard public domain |
+| `LOOP_RUNTIME_ARTIFACTS_HOST` | (empty) | N | public-url | host shared artifacts are served from; empty turns artifacts off |
+| `LOOP_RUNTIME_ARTIFACTS_FRAME_ANCESTORS` | `CORS_ALLOWED_ORIGIN` | N | public-url | origins allowed to frame an artifact, space separated: every host the console is served on |
 | `LOOP_RUNTIME_CLUSTER_ISSUER` | `letsencrypt-prod` | Y | - | cert-manager ClusterIssuer (required prod) |
 | `LOOP_RUNTIME_PROMETHEUS_ADDRESS` | (empty) | N | internal-url | Prometheus URL for canary analysis |
 | `LOOP_RUNTIME_DATA_PLANE_POLLER_ENABLED` | `false` | N | - | record per-environment ready replicas for the dashboard badge (#128) |
@@ -119,6 +121,7 @@ This table is **set-equal** to the rendered ConfigMap keys (hermetic Go guard `T
 | `LOOP_RUNTIME_PPROF_ADDR` | (empty) | N | - | pprof listen addr |
 | `LOOP_RUNTIME_PPROF_ENABLED` | `false` | N | - | pprof gate |
 | `STATIC_ASSETS_BUCKET` | (empty) | N | - | bucket builds upload SBOMs to, under `sbom/`; empty selects `loop-runtime-static-assets` |
+| `LOOP_RUNTIME_TENANT_REGISTRY_ECR` | false | N | - | `true` when the tenant registry is ECR: a build checks a reused image still exists (ecr:DescribeImages) and builds it again when it expired |
 | `LOOP_RUNTIME_EDGE_KVS_ARN` | (empty) | N | - | CloudFront KeyValueStore the edge reads each app's host to cell route from; empty publishes none there |
 | `LOOP_RUNTIME_BUILD_WORKSPACE_STORAGE_CLASS` | (empty) | N | - | StorageClass of the build workspace PVC; empty uses the build cluster's default |
 

@@ -7,6 +7,16 @@ image:
 
 replicaCount: 1
 
+# Scale the process that serves requests between minReplicas and maxReplicas, to keep its
+# average CPU at this share of resources.requests.cpu. replicaCount then counts only the
+# workers. It needs the cluster's resource metrics (metrics-server). A request far below
+# what the idle process uses makes it scale out at rest, so measure before turning it on.
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 3
+  targetCPUUtilizationPercentage: 70
+
 # The port the service listens on, and its unauthenticated health endpoint.
 port: 8080
 healthPath: /v1/health
@@ -21,6 +31,22 @@ runAsUser: 1000
 
 # The Secret holding postgres-password and every secretEnv key, created per
 # installation (infra/helmfile/scripts/generate-secrets.sh on dev-public).
+# A service account of the service's own, for one that reaches AWS through an IAM role (IRSA):
+# put the role in the annotations, as eks.amazonaws.com/role-arn. Off, the pod runs on the
+# namespace's default service account, which carries no role.
+serviceAccount:
+  create: false
+  annotations: {}
+  # Mount the account's Kubernetes API token in the pod, for a service that calls the API
+  # (loopdatabases creates DatabaseRestore objects). The account's Role says what it may do.
+  kubernetesAPI: false
+
+# Admit only the named callers, on the app port. Off, any pod in the cluster can reach the
+# service. Each entry is a namespace and the labels of the pods in it that may call.
+networkPolicy:
+  enabled: false
+  allowFrom: []
+
 existingSecret: ""
 
 # Where secrets live in a store (staging and production: AWS Secrets Manager), External
@@ -34,6 +60,7 @@ externalSecret:
   keys: {}
   # With postgres.external: also write this kubernetes.io/basic-auth Secret (username
   # postgres.user, password keys[postgres-password]) for the database's operator to read.
+  # A postgres.roles entry asks for its own with roleSecret.
   postgresRoleSecret: ""
   # A private image: write the registry login as this kubernetes.io/dockerconfigjson
   # Secret, from the store secret `remoteKey` ({"username", "password"}), and have every
@@ -72,7 +99,10 @@ postgres:
   uriEnv: ""
   # Login roles the service connects as instead of the owner: [{name, uriEnv, passwordKey}].
   # Each is created without superuser or BYPASSRLS before the service starts, its password
-  # read from existingSecret[passwordKey], and its URI set on uriEnv. The owner's URI stays
+  # read from existingSecret[passwordKey], and its URI set on uriEnv. With postgres.external
+  # the chart creates no role and only grants each CONNECT on the database, as the owner:
+  # add roleSecret, the kubernetes.io/basic-auth Secret written
+  # for the database's operator to read (username the role, password keys[passwordKey]). The owner's URI stays
   # on postgres.uriEnv, for the migrations. loop-runtime-memory needs this: it refuses to serve
   # requests as a superuser, which row level security does not bind.
   roles: []
@@ -88,6 +118,12 @@ postgres:
     # platform's cluster: <cluster>-ca). Set, the service connects with
     # sslmode=verify-full against it; empty, the URI carries no TLS setting.
     caSecret: ""
+  # CAs of further PostgreSQL servers the service connects to, each {name, secret, mountPath}:
+  # the Secret's ca.crt is mounted at <mountPath>/ca.crt in every container that connects.
+  # loopdatabases reaches the tenant clusters this way, besides its own database.
+  # With `store` (a ClusterSecretStore) and `remoteSecret`, the release writes `secret` itself:
+  # an ExternalSecret copies the ca.crt property of `remoteSecret`, and no other key.
+  extraCAs: []
   # Where the volume mounts, and PGDATA when the image expects a subdirectory of it.
   dataPath: /var/lib/postgresql/data
   pgdata: ""

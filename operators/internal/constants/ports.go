@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package constants
@@ -27,6 +27,10 @@ const (
 
 	// NamespacePlatformSystem is the LoopRuntime platform system namespace.
 	NamespacePlatformSystem = "loop-runtime-system"
+
+	// NamespaceTenantDatabases holds the clusters of customer databases and their
+	// DatabaseRestores (infra/helmfile core, tenantPostgres).
+	NamespaceTenantDatabases = "loop-runtime-tenant-databases"
 
 	// NamespaceIngress is the namespace where Traefik runs.
 	// LoopRuntime's helmfile (`infra/helmfile/{mgmt,runtime}.helmfile.yaml.gotmpl`)

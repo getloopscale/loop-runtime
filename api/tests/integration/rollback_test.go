@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package integration tests rollback behavior with real PostgreSQL.
@@ -170,7 +170,7 @@ func TestRollback_SupersedesPreviousActiveRelease(t *testing.T) {
 
 	// Create real stores on the request pool, as the server wires them.
 	adapter := tenantScopedRequestPool(t, 4)
-	releaseStore := store.NewReleaseStoreSqlc(adapter, store.NoopEventStore{}) // T1.1c2c (plan 2026-05-29-sqlc-migration v1.3)
+	releaseStore := store.NewReleaseStoreSqlc(adapter) // T1.1c2c (plan 2026-05-29-sqlc-migration v1.3)
 	envTargetStore := store.NewPostgresEnvironmentTargetStore(adapter, adapter)
 	locker := &lock.PoolEnvironmentLocker{Pool: adapter.Pool}
 
@@ -279,7 +279,7 @@ func TestConcurrentRollbacks_ExactlyOneSucceeds(t *testing.T) {
 	// Create shared stores on the request pool, as the server wires them. Two
 	// connections at least, so both rollbacks reach the environment lock.
 	adapter := tenantScopedRequestPool(t, 4)
-	releaseStore := store.NewReleaseStoreSqlc(adapter, store.NoopEventStore{}) // T1.1c2c (plan 2026-05-29-sqlc-migration v1.3)
+	releaseStore := store.NewReleaseStoreSqlc(adapter) // T1.1c2c (plan 2026-05-29-sqlc-migration v1.3)
 	envTargetStore := store.NewPostgresEnvironmentTargetStore(adapter, adapter)
 	locker := &lock.PoolEnvironmentLocker{Pool: adapter.Pool}
 	ctx := dbtx.WithTenantScope(context.Background(), rollbackTenant)

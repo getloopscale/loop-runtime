@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package main
@@ -65,12 +65,18 @@ func setupCellRouter(
 	return dynRouter
 }
 
+// customDomainValidator refuses custom domains under the console's domain and under the
+// zones tenant apps and previews are published in, which may be another registrable domain.
+func customDomainValidator(cfg config.Config) *ports.Validator {
+	return ports.NewValidator(cfg.BaseDomain, ports.PlatformZones(cfg.PublicDomain, cfg.PreviewPublicDomain))
+}
+
 // setupDomains creates the custom-domain HTTP handler and the Cloudflare zone
 // client. The provisioner and health checker are background loops and are
 // built by backgroundloops.Build with the rest of the loop graph.
 func setupDomains(stores *StoreDeps, cfg config.Config, logger *slog.Logger) (*domainshttp.DomainHandler, *cfzone.Client) {
-	domainHandler := domainshttp.NewDomainHandler(stores.DomainStore, &domainsadapter.DNSTXTVerifier{},
-		ports.NewValidator(cfg.BaseDomain, nil), backgroundloops.CNAMETarget(cfg))
+	domainHandler := domainshttp.NewDomainHandler(stores.DomainStore, &domainsadapter.DNSTXTVerifier{Authoritative: domainsadapter.AuthoritativeTXT},
+		customDomainValidator(cfg), backgroundloops.CNAMETarget(cfg))
 
 	cfZoneClient := cfzone.NewClient(cfg.CFAccountID, cfg.CFAPIToken)
 	if cfg.CFZoneManagement && cfZoneClient != nil {

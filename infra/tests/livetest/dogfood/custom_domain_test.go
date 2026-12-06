@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package dogfood
@@ -6,6 +6,7 @@ package dogfood
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -37,71 +38,146 @@ func TestCustomDomainFromEnv_ReadsWhereTheVerificationRecordIsWritten(t *testing
 	}
 }
 
-func TestSetTXTRecord_ReplacesTheRecordInTheZone(t *testing.T) {
-	var method, path, authorization string
-	var body struct {
-		Overwrite bool `json:"overwrite"`
-		Zone      []struct {
-			Name    string `json:"name"`
-			Type    string `json:"type"`
-			TTL     int    `json:"ttl"`
-			Records []struct {
-				Content string `json:"content"`
-			} `json:"records"`
-		} `json:"zone"`
+// fakeCloudflare serves the part of the Cloudflare API SetTXTRecord uses: the zone by name,
+// its TXT records by name, and record writes. It keeps the records it holds.
+type fakeCloudflare struct {
+	t       *testing.T
+	token   string
+	records map[string]map[string]any // id -> record
+	calls   []string
+	nextID  int
+}
+
+func (f *fakeCloudflare) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+	if r.Header.Get("Authorization") != "Bearer "+f.token {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"success":false,"errors":[{"code":9109,"message":"Unauthorized to access requested resource"}]}`)
+		return
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		method, path, authorization = r.Method, r.URL.Path, r.Header.Get("Authorization")
-		raw, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(raw, &body)
-		_, _ = io.WriteString(w, `{"message":"Request accepted"}`)
-	}))
-	defer server.Close()
+	reply := func(result any) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "errors": []any{}, "result": result})
+	}
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/zones":
+		if r.URL.Query().Get("name") != "platform.example" {
+			reply([]any{})
+			return
+		}
+		reply([]any{map[string]any{"id": "zone-1", "name": "platform.example"}})
+	case r.Method == http.MethodGet && r.URL.Path == "/zones/zone-1/dns_records":
+		var out []any
+		for id, rec := range f.records {
+			if rec["type"] == r.URL.Query().Get("type") && rec["name"] == r.URL.Query().Get("name") {
+				out = append(out, map[string]any{"id": id, "type": rec["type"], "name": rec["name"], "content": rec["content"]})
+			}
+		}
+		reply(out)
+	case r.Method == http.MethodPost && r.URL.Path == "/zones/zone-1/dns_records":
+		var rec map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&rec)
+		f.nextID++
+		f.records[fmt.Sprintf("rec-%d", f.nextID)] = rec
+		reply(rec)
+	case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/zones/zone-1/dns_records/"):
+		var rec map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&rec)
+		f.records[strings.TrimPrefix(r.URL.Path, "/zones/zone-1/dns_records/")] = rec
+		reply(rec)
+	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/zones/zone-1/dns_records/"):
+		delete(f.records, strings.TrimPrefix(r.URL.Path, "/zones/zone-1/dns_records/"))
+		reply(map[string]any{})
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"success":false,"errors":[{"code":7003,"message":"no route"}]}`)
+	}
+}
+
+func newFakeCloudflare(t *testing.T) (*fakeCloudflare, DNSZone) {
+	t.Helper()
+	fake := &fakeCloudflare{t: t, token: "dns-token-1", records: map[string]map[string]any{}}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("dns-token-1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dns := DNSZone{BaseURL: server.URL, Client: server.Client(), Zone: "platform.example", TokenFile: tokenFile}
+	return fake, DNSZone{BaseURL: server.URL, Client: server.Client(), Zone: "platform.example", TokenFile: tokenFile}
+}
+
+// txtRecords is what the fake zone holds at name, as content.
+func (f *fakeCloudflare) txtRecords(name string) []string {
+	var out []string
+	for _, rec := range f.records {
+		if rec["type"] == "TXT" && rec["name"] == name {
+			out = append(out, fmt.Sprint(rec["content"]))
+		}
+	}
+	return out
+}
+
+// The platform's zone resolves at Cloudflare: a record written anywhere else is never
+// answered, and the custom domain step waits for a value no resolver sees.
+func TestSetTXTRecord_CreatesTheRecordInTheCloudflareZone(t *testing.T) {
+	fake, dns := newFakeCloudflare(t)
 
 	err := dns.SetTXTRecord(context.Background(), "_loopscale-verify.app.staging", "loopscale-verify=0a1b")
 
 	if err != nil {
 		t.Fatalf("SetTXTRecord: %v", err)
 	}
-	if method != http.MethodPut || path != "/api/dns/v1/zones/platform.example" {
-		t.Errorf("sent %s %s", method, path)
+	got := fake.txtRecords("_loopscale-verify.app.staging.platform.example")
+	if len(got) != 1 || got[0] != "loopscale-verify=0a1b" {
+		t.Fatalf("the zone holds %q at the name, want the one value", got)
 	}
-	if authorization != "Bearer dns-token-1" {
-		t.Error("the request did not carry the token of the file, trimmed")
+	for _, rec := range fake.records {
+		if ttl, _ := rec["ttl"].(float64); ttl != verificationRecordTTL {
+			t.Errorf("the record's TTL is %v, want %d", rec["ttl"], verificationRecordTTL)
+		}
 	}
-	if !body.Overwrite || len(body.Zone) != 1 {
-		t.Fatalf("body = %+v, want one record that overwrites", body)
+}
+
+func TestSetTXTRecord_LeavesOnlyTheNewValueWhereEarlierRunsWroteTheirs(t *testing.T) {
+	fake, dns := newFakeCloudflare(t)
+	fake.records["old-1"] = map[string]any{"type": "TXT", "name": "_loopscale-verify.app.staging.platform.example", "content": "loopscale-verify=old1"}
+	fake.records["old-2"] = map[string]any{"type": "TXT", "name": "_loopscale-verify.app.staging.platform.example", "content": "loopscale-verify=old2"}
+	fake.records["other"] = map[string]any{"type": "TXT", "name": "other.platform.example", "content": "keep"}
+
+	err := dns.SetTXTRecord(context.Background(), "_loopscale-verify.app.staging", "loopscale-verify=0a1b")
+
+	if err != nil {
+		t.Fatalf("SetTXTRecord: %v", err)
 	}
-	rec := body.Zone[0]
-	if rec.Name != "_loopscale-verify.app.staging" || rec.Type != "TXT" || rec.TTL != 60 || len(rec.Records) != 1 || rec.Records[0].Content != "loopscale-verify=0a1b" {
-		t.Errorf("record = %+v", rec)
+	if got := fake.txtRecords("_loopscale-verify.app.staging.platform.example"); len(got) != 1 || got[0] != "loopscale-verify=0a1b" {
+		t.Errorf("the zone holds %q at the name, want only the new value", got)
+	}
+	if got := fake.txtRecords("other.platform.example"); len(got) != 1 {
+		t.Errorf("a record at another name was touched: %q", got)
 	}
 }
 
 func TestSetTXTRecord_NamesARefusalWithoutTheToken(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = io.WriteString(w, `{"message":"Unauthenticated"}`)
-	}))
-	defer server.Close()
-	tokenFile := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(tokenFile, []byte("dns-token-1"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	dns := DNSZone{BaseURL: server.URL, Client: server.Client(), Zone: "platform.example", TokenFile: tokenFile}
+	fake, dns := newFakeCloudflare(t)
+	fake.token = "another-token"
 
 	err := dns.SetTXTRecord(context.Background(), "_x", "v")
 
-	if err == nil || !strings.Contains(err.Error(), "HTTP 401") {
+	if err == nil || !strings.Contains(err.Error(), "HTTP 403") {
 		t.Fatalf("err = %v, want the refusal's status", err)
 	}
 	if strings.Contains(err.Error(), "dns-token-1") {
 		t.Error("the error carries the token")
+	}
+}
+
+func TestSetTXTRecord_FailsWhenTheTokenDoesNotSeeTheZone(t *testing.T) {
+	_, dns := newFakeCloudflare(t)
+	dns.Zone = "elsewhere.example"
+
+	err := dns.SetTXTRecord(context.Background(), "_x", "v")
+
+	if err == nil || !strings.Contains(err.Error(), "elsewhere.example") {
+		t.Fatalf("err = %v, want one that names the zone it could not find", err)
 	}
 }
 

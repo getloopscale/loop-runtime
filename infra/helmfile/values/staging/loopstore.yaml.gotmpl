@@ -1,0 +1,68 @@
+# staging overlay for infra/helm/data-plane-service: loopstore, the files of a workspace.
+#
+# loop-console proxies to it (config.storageUpstreamUrl in loop-console.yaml.gotmpl) and
+# names the tenant in X-LoopScale-Tenant. loopstore runs in header mode and trusts that
+# header, so its NetworkPolicy admits loop-console alone. The metadata of each file is in
+# the `loopstore` database on platform-postgres; the bytes are in an S3 bucket it reaches
+# with the IAM role of its own service account (infra-live creates both). The emulator's
+# EKS layer injects AWS_ENDPOINT_URL and its CA into the pod, which loopstore takes when no
+# endpoint is set.
+image:
+  repository: {{ required "platformImages.registry is not set" .Values.platformImages.registry }}loopstore
+  tag: {{ required "platformImages.tags.loopstore is not set" (index .Values.platformImages.tags "loopstore") | quote }}
+
+port: 8080
+healthPath: /healthz
+# The image is distroless `nonroot`.
+runAsUser: 65532
+
+# One replica and no autoscaler: the service applies its migrations when it starts, and two
+# pods starting together would race on the schema.
+replicaCount: 1
+autoscaling:
+  enabled: false
+
+serviceAccount:
+  create: true
+  annotations:
+    eks.amazonaws.com/role-arn: {{ printf "arn:aws:iam::%s:role/%s-core-loopstore" .Values.aws.accountId .Values.aws.namePrefix | quote }}
+
+networkPolicy:
+  enabled: true
+  allowFrom:
+    - namespace: loop-runtime-system
+      podLabels:
+        app.kubernetes.io/name: loop-console
+
+existingSecret: loopstore
+env:
+  STORAGE_ADDR: ":8080"
+  STORAGE_AUTH_MODE: header
+  STORAGE_S3_BUCKET: {{ printf "%s-workspace-files-%s" .Values.aws.namePrefix .Values.aws.accountId | quote }}
+  STORAGE_S3_REGION: {{ .Values.aws.region | default "us-east-1" | quote }}
+  # Presigned Workspace URLs point here: the edge host that passes only presigned S3
+  # requests for the workspace bucket. Browsers cannot reach the in-cluster emulator.
+  STORAGE_S3_PUBLIC_ENDPOINT: {{ required "storagePublicEndpoint is not set" .Values.storagePublicEndpoint | quote }}
+secretEnv:
+  # The HMAC key share links are signed with.
+  - { name: STORAGE_SHARE_SECRET, key: share-secret }
+
+externalSecret:
+  store: aws-secrets-manager
+  remoteKey: {{ required "aws.platformSecret is not set" .Values.aws.platformSecret | quote }}
+  keys:
+    postgres-password: loopstore-db-password
+    share-secret: loopstore-share-secret
+  postgresRoleSecret: loopstore-postgres-role
+
+postgres:
+  # The init container that waits for the database; the service's database is external.
+  image: mirror.gcr.io/library/postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+  database: loopstore
+  user: loopstore
+  uriEnv: STORAGE_DATABASE_URL
+  external:
+    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
+    port: 5432
+    # The cluster refuses plaintext; this is the CA its certificate is signed by.
+    caSecret: platform-postgres-ca

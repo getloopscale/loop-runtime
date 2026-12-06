@@ -2,7 +2,7 @@
 # Maintained by hand: the master table it was generated from is no longer in the
 # repository. Add a row when a chart starts rendering a variable.
 # Format: VAR|plane|req|chart-section
-# Row count: 205
+# Row count: 211
 #
 API_CROSS_CLUSTER_URL|CONFIG|N|loop-runtime-api
 APP_PUBLIC_URL|CONFIG|N|loop-console
@@ -47,6 +47,10 @@ CORE_KUBE_CONTEXT|CONFIG|N|loop-runtime-api
 CORS_ALLOWED_ORIGIN|CONFIG|Y(prod)|loop-runtime-api
 CSP_CONNECT_ORIGINS|CONFIG|N|loop-console-dashboard
 CSP_FORM_ORIGINS|CONFIG|N|loop-console-dashboard
+CSP_FRAME_ORIGINS|CONFIG|N|loop-console-dashboard
+DATABASE_RESTORE_IMAGE|CONFIG|N|loop-runtime-platform-operator
+DATABASE_RESTORE_NAMESPACE|CONFIG|N|loop-runtime-platform-operator
+DATABASE_RESTORE_TIMEOUT|CONFIG|N|loop-runtime-platform-operator
 DATABASE_URL|SECRET|Y|loop-console
 DATABASE_URL|SECRET|sslmode-prod|loop-runtime-api
 DB_CONNECT_TIMEOUT|CONFIG|N|loop-runtime-api
@@ -107,6 +111,7 @@ LOOP_RUNTIME_COSIGN_TUF_ROOT_PINNED|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_COST_AGGREGATOR_INTERVAL|CONFIG|N|loop-console
 LOOP_RUNTIME_DISABLE_LEGACY_LOOPS|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_EDGE_KVS_ARN|CONFIG|N|loop-runtime-api
+LOOP_RUNTIME_TENANT_REGISTRY_ECR|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_EDGE_ROUTE_TOKEN|SECRET|Y(edge)|loop-runtime-api
 LOOP_RUNTIME_ENV_BLOCKLIST_MODE|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_ENV_READINESS_CHECKER|CONFIG|N|loop-runtime-api
@@ -128,6 +133,8 @@ LOOP_RUNTIME_PROGRESSIVE_DELIVERY|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_PROMETHEUS_ADDRESS|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_PROMETHEUS_URL|CONFIG|N|loop-console
 LOOP_RUNTIME_PUBLIC_DOMAIN|CONFIG|N|loop-runtime-api
+LOOP_RUNTIME_ARTIFACTS_HOST|CONFIG|N|loop-runtime-api
+LOOP_RUNTIME_ARTIFACTS_FRAME_ANCESTORS|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_REKOR_URL|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_REQUIRE_CELL_0_KUBECONFIG|CONFIG|N|loop-runtime-{app,platform,preview,tenant}-operator
 LOOP_RUNTIME_SECRET_ENCRYPTION_KEY|SECRET|Y|loop-runtime-api

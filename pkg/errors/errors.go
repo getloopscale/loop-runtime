@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package errors defines typed error types for all LoopRuntime components.
@@ -217,6 +217,14 @@ var (
 	ErrPreviewNotFound = &LoopRuntimeError{
 		Code:    "PREVIEW_NOT_FOUND",
 		Message: "preview environment not found",
+	}
+
+	// ErrArtifactNotFound is returned when a shared artifact does not exist or the
+	// caller may not open it. The two answers are the same so a link does not
+	// tell a stranger that a private artifact exists.
+	ErrArtifactNotFound = &LoopRuntimeError{
+		Code:    "ARTIFACT_NOT_FOUND",
+		Message: "artifact not found",
 	}
 
 	// ErrNoActiveRelease is returned when rollback or promote is attempted but
@@ -579,9 +587,9 @@ func NewConcurrentActivation(projectID, env string) *LoopRuntimeError {
 // in the CLI / dashboard. The wire body carries `{required_plan, current_plan,
 // feature}` so consumers can render a contextual upgrade prompt.
 //
-// Distinguished from REPLICAS_EXCEED_PLAN (422 — request shape is valid but
-// quantity exceeds cap): PLAN_UPGRADE_REQUIRED means the feature itself is
-// not available on this tier, not that a numeric cap was exceeded.
+// Distinguished from REPLICAS_EXCEED_PLAN and PROJECTS_EXCEED_PLAN, which also
+// answer 402 (#253): PLAN_UPGRADE_REQUIRED means the feature itself is not
+// available on this tier, not that a numeric cap was exceeded.
 func NewPlanUpgradeRequired(required, current, feature string) *LoopRuntimeError {
 	return &LoopRuntimeError{
 		Code: "PLAN_UPGRADE_REQUIRED",

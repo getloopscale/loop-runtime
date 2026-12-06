@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package charts
@@ -216,5 +216,151 @@ func TestDataPlaneService_PodsTakeNoServiceLinks(t *testing.T) {
 	dep := findDoc(t, renderDataPlane(t, dataPlaneValues), "Deployment", "loop-runtime-memory")
 	if !strings.Contains(dep.raw, "enableServiceLinks: false") {
 		t.Errorf("the pod takes service links:\n%s", dep.raw)
+	}
+}
+
+// A service that serves requests as roles of its own (postgres.roles) has them created by
+// an init container when the chart runs the database: its user is that server's
+// superuser. On a database the chart does not run the user is a plain owner, who cannot
+// create a role, so whoever runs the database creates them (platform-postgres
+// databases[].roles) and the chart writes the Secret each password is read from.
+
+const externalRolesValues = `
+image:
+  repository: registry.example/loopmem
+  tag: "0123456789abcdef0123456789abcdef01234567"
+port: 8080
+healthPath: /v1/health
+existingSecret: loopmem
+externalSecret:
+  store: aws-secrets-manager
+  remoteKey: loop-runtime/staging/platform
+  keys:
+    postgres-password: loopmem-db-password
+    app-role-password: loopmem-app-db-password
+  postgresRoleSecret: loopmem-postgres-role
+postgres:
+  image: registry.example/postgres:16
+  database: loopmem
+  user: loopmem
+  uriEnv: LOOPMEM_MIGRATE_PG_URI
+  roles:
+    - { name: loopmem_app, uriEnv: LOOPMEM_PG_URI, passwordKey: app-role-password, roleSecret: loopmem-app-postgres-role }
+  external:
+    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
+    port: 5432
+`
+
+func initContainerNames(t *testing.T, d workloadDoc) []string {
+	t.Helper()
+	var names []string
+	for _, c := range asWorkload(t, d).Spec.Template.Spec.InitContainers {
+		names = append(names, c.Name)
+	}
+	return names
+}
+
+func TestDataPlaneService_ExternalPostgresLeavesTheRolesToWhoeverRunsIt(t *testing.T) {
+	docs := renderDataPlane(t, externalRolesValues)
+	dep := findDoc(t, docs, "Deployment", "loop-runtime-memory")
+	for _, name := range initContainerNames(t, dep) {
+		if name == "ensure-roles" {
+			t.Error("the pod creates roles on a database whose owner cannot create one")
+		}
+	}
+
+	const want = "postgres://loopmem_app:$(LOOPMEM_APP_PASSWORD)@platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local:5432/loopmem"
+	var got string
+	for _, e := range asWorkload(t, dep).Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "LOOPMEM_PG_URI" {
+			got = e.Value
+		}
+	}
+	if got != want {
+		t.Errorf("LOOPMEM_PG_URI = %q, want %q", got, want)
+	}
+}
+
+func TestDataPlaneService_OwnPostgresCreatesTheRoles(t *testing.T) {
+	values := strings.Replace(externalRolesValues, "    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local\n", "    host: \"\"\n", 1)
+	dep := findDoc(t, renderDataPlane(t, values), "Deployment", "loop-runtime-memory")
+	for _, name := range initContainerNames(t, dep) {
+		if name == "ensure-roles" {
+			return
+		}
+	}
+	t.Error("the pod does not create the roles on the database the chart runs")
+}
+
+func TestDataPlaneService_ExternalSecretWritesASecretForEachRole(t *testing.T) {
+	d := findDoc(t, renderDataPlane(t, externalRolesValues), "ExternalSecret", "loopmem-app-postgres-role")
+	for _, want := range []string{
+		"type: kubernetes.io/basic-auth",
+		"username: \"loopmem_app\"",
+		"property: loopmem-app-db-password",
+		`cnpg.io/reload: "true"`,
+	} {
+		if !strings.Contains(d.raw, want) {
+			t.Errorf("ExternalSecret loopmem-app-postgres-role lacks %q:\n%s", want, d.raw)
+		}
+	}
+}
+
+// The operator creates a database whose PUBLIC may not connect: its ACL names the owner
+// and the metrics exporter alone (measured on staging, 2026-11-30). A role the service
+// serves as is neither, so it is refused with "permission denied for database" until the
+// owner grants it CONNECT. The owner does that before anything else connects as the role.
+func TestDataPlaneService_ExternalPostgresGrantsItsRolesConnect(t *testing.T) {
+	dep := findDoc(t, renderDataPlane(t, externalRolesValues), "Deployment", "loop-runtime-memory")
+	w := asWorkload(t, dep)
+
+	inits := w.Spec.Template.Spec.InitContainers
+	position := map[string]int{}
+	for i, c := range inits {
+		position[c.Name] = i
+	}
+	grant, ok := position["grant-connect"]
+	if !ok {
+		t.Fatalf("the pod has no grant-connect init container, only %v", initContainerNames(t, dep))
+	}
+	if wait, ok := position["wait-for-postgres"]; !ok || wait > grant {
+		t.Errorf("grant-connect runs before the database is waited for: %v", initContainerNames(t, dep))
+	}
+	script := strings.Join(inits[grant].Command, " ")
+	for _, want := range []string{
+		"-U loopmem ", "-d loopmem",
+		`GRANT CONNECT ON DATABASE "loopmem" TO "loopmem_app"`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("grant-connect lacks %q:\n%s", want, script)
+		}
+	}
+}
+
+func TestDataPlaneService_GrantConnectVerifiesTheServerAsTheServiceDoes(t *testing.T) {
+	values := strings.Replace(externalRolesValues, "    port: 5432\n", "    port: 5432\n    caSecret: platform-postgres-ca\n", 1)
+	dep := findDoc(t, renderDataPlane(t, values), "Deployment", "loop-runtime-memory")
+	a := strings.Index(dep.raw, "- name: grant-connect")
+	if a < 0 {
+		t.Fatal("the pod has no grant-connect init container")
+	}
+	grant := dep.raw[a:strings.Index(dep.raw, "containers:\n")]
+	for _, want := range []string{"verify-full", "/etc/postgres-ca/ca.crt", "mountPath: /etc/postgres-ca"} {
+		if !strings.Contains(grant, want) {
+			t.Errorf("grant-connect lacks %q:\n%s", want, grant)
+		}
+	}
+}
+
+// Without roles there is nobody to grant, and on the database the chart runs PUBLIC connects.
+func TestDataPlaneService_GrantsConnectOnlyToRolesOnAnExternalPostgres(t *testing.T) {
+	own := strings.Replace(externalRolesValues, "    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local\n", "    host: \"\"\n", 1)
+	for name, values := range map[string]string{"no roles": externalSecretValues, "own database": own} {
+		dep := findDoc(t, renderDataPlane(t, values), "Deployment", "loop-runtime-memory")
+		for _, c := range initContainerNames(t, dep) {
+			if c == "grant-connect" {
+				t.Errorf("%s: the pod renders grant-connect", name)
+			}
+		}
 	}
 }

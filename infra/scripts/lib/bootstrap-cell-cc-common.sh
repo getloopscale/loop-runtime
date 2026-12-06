@@ -8,7 +8,7 @@
 # Plan: 2026-05-14-dogfood-findings-and-multi-cell-coverage T0.1
 # Closes CTO Golden Rule #1 gap: cleanroom must provision multi-cell by default.
 #
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 
 set -euo pipefail
 

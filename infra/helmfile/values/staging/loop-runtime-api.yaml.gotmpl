@@ -20,6 +20,10 @@ serviceAccount:
 
 ingressRoute:
   host: {{ printf "api.%s" .Values.domain | quote }}
+  # Shared artifacts are served by the API on a host of their own under the tenant content
+  # zone, so an artifact never runs on the console's or the API's origin (config below).
+  extraHosts:
+    - "artifacts.staging.getloopscale.app"
   # Public TLS terminates at the edge in front of the ALB (CloudFront and ACM in
   # production, Caddy on staging), and the ALB does not validate the certificate Traefik
   # presents, so the route asks cert-manager for none and Traefik serves its default one.
@@ -28,6 +32,10 @@ ingressRoute:
 
 config:
   loopRuntimeEnv: "production"
+  # The public half of the key loop-console signs its forwarded calls with
+  # (service-auth-ed25519-public-key of the platform secret, read by staging:platform).
+  # Without it the API refuses every call the console signs.
+  loopRuntimeServiceAuthEd25519PublicCurrent: {{ requiredEnv "LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY" | quote }}
   # Tenant secrets are encrypted by OpenBao's transit engine on the secrets cluster (ADR
   # 2026-11-25 tenant secrets on OpenBao). The name resolves on core to the selector-less
   # Service infra/staging/openbao.sh points at the secrets cluster's NodePort, so the
@@ -37,6 +45,11 @@ config:
   openbaoVaultAddr: "https://openbao.secrets-system.svc.cluster.local:8200"
   # environments/staging.yaml tenantRegistry: builds push tenant images there.
   registryUrl: {{ printf "%s/%s" .Values.tenantRegistry.host .Values.tenantRegistry.repositoryPrefix | quote }}
+  # A build that reuses an earlier build's signed image first asks the registry whether it
+  # still holds it (#73). The role above may call ecr:DescribeImages on the tenant
+  # repositories (infra-live core-loop-runtime-api), and the redeploy of step 2 of the app
+  # lifecycle journey goes through the check on every validation.
+  tenantRegistryEcr: true
   # The build cluster's Loki, through its internal ALB (monitoring/loki-internal), which
   # the emulator serves at its endpoint with the ALB's DNSName in the path. `task
   # staging:platform` exports the DNSName (infra/staging/monitoring-addresses.sh loki);
@@ -45,7 +58,12 @@ config:
   lokiUrl: {{ printf "%s/_aws/elasticloadbalancing/%s" $.Values.emulator.endpoint . | quote }}
 {{- end }}
   # Tenant apps are public under the wildcard Caddy and the app-router distribution serve (#68).
-  loopRuntimePublicDomain: "apps.staging.getloopscale.com"
+  loopRuntimePublicDomain: "apps.staging.getloopscale.app"
+  # Shared artifacts: the host their files are served from, behind the Caddy edge (EDGE_HOSTS).
+  loopRuntimeArtifactsHost: "artifacts.staging.getloopscale.app"
+  # The console is served on the app host and on the cloud host; the artifact page frames a
+  # report on either.
+  loopRuntimeArtifactsFrameAncestors: {{ printf "%s %s" .Values.uiBaseUrl .Values.dashboardOrigin | quote }}
   baseDomain: {{ .Values.domain | quote }}
   # The CloudFront KeyValueStore the API publishes the host to cell routes of tenant apps
   # to (infra-live edge/app-routes), exported by `task staging:platform:outputs` (#68).

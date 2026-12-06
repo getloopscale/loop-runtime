@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Copyright 2025-2026 The LoopRuntime Authors
 #
 # Deploys the head of develop to staging, pulled from the staging host by
@@ -13,13 +13,17 @@
 #      :develop-<sha7> for every engine image the commit changed. A failed build is
 #      reported as staging/deploy failure, once, and the commit is not deployed until
 #      the run is re-run: the failed attempt is remembered, not the commit.
-#   3. Pins each engine image to the newest develop build: the image the commit
-#      published, or else the tag the previous deploy ran. The first deploy starts
+#   3. Pins each engine image to the newest develop build: the newest commit of develop,
+#      from the head back to the one the running image came from, whose image is
+#      published; with none, the tag the previous deploy ran. A commit whose deploy
+#      failed, or that the timer skipped because develop moved on, still published its
+#      images, and they reach staging with the next deploy. The first deploy starts
 #      from the tags platformImages.tags pins in the staging environment. The images
 #      other repositories build (loop-console and loop-console-dashboard from
 #      getloopscale/loop-console, looptrace from getloopscale/looptrace) keep the pins in git.
-#   4. Runs `task staging:platform` at that commit with those pins, and reports
-#      staging/deploy success or failure on the commit.
+#   4. Runs `task staging:platform` at that commit with those pins, applies the commit's
+#      edge Caddyfile when it differs from the installed one, and reports staging/deploy
+#      success or failure on the commit.
 #   5. After a successful deploy, validates the commit with infra/staging/validate.sh of
 #      its own checkout, which reports staging/validate. A failed validation fails the
 #      run; the commit stays handled, so it is not validated again.
@@ -34,18 +38,35 @@ BRANCH="${DEPLOY_BRANCH:-develop}"
 GITHUB_API="${DEPLOY_GITHUB_API:-https://api.github.com}"
 REGISTRY="${DEPLOY_REGISTRY:-https://ghcr.io}"
 IMAGE_NAMESPACE="${DEPLOY_IMAGE_NAMESPACE:-getloopscale}"
+# Where the registry issues pull tokens, and the service it issues them for. GHCR gives
+# an anonymous token for a public image; a registry that gives none reads "user:password"
+# from DEPLOY_REGISTRY_AUTH_FILE.
+REGISTRY_TOKEN_URL="${DEPLOY_REGISTRY_TOKEN_URL:-$REGISTRY/token}"
+REGISTRY_SERVICE="${DEPLOY_REGISTRY_SERVICE:-ghcr.io}"
+REGISTRY_AUTH_FILE="${DEPLOY_REGISTRY_AUTH_FILE:-}"
 STATE_DIR="${DEPLOY_STATE_DIR:-/var/lib/loop-runtime-staging/deploy}"
 TOKEN_FILE="${DEPLOY_STATUS_TOKEN_FILE:-/etc/loop-runtime-staging/github-status-token}"
 PLATFORM_CMD="${DEPLOY_PLATFORM_CMD:-task staging:platform}"
 # How long a commit with no artifacts run yet is waited for before it is deployed with
 # the images it already has (a commit whose paths no build watches).
 RUN_GRACE_SECONDS="${DEPLOY_RUN_GRACE_SECONDS:-900}"
-# The images other repositories publish (getloopscale/loop-console, getloopscale/looptrace). No
-# commit here builds them, so their pins are always the ones in git.
-EXTERNAL_IMAGES="loop-console loop-console-dashboard looptrace"
+# The images other repositories publish (getloopscale/loop-console, loop-trace, loop-mem,
+# loop-rag, loop-guardrails, loop-prompt, loop-store, loop-skills, loop-databases and
+# loop-sandbox). No commit here builds them, so their pins are always the ones in git. A
+# test fails when staging pins an image that is neither here nor in release-artifacts.yml.
+EXTERNAL_IMAGES="loop-console loop-console-dashboard looptrace loopmem looprag loopguardrails loopprompt loopstore loopskills loopdatabases loop-sandbox"
 STATUS_URL_BASE="${DEPLOY_STATUS_URL_BASE:-https://staging.getloopscale.com}"
 # The validation of a deployed commit, given its SHA. Empty: the checkout's validate.sh.
 VALIDATE_CMD="${DEPLOY_VALIDATE_CMD:-}"
+# How many develop commits, from the head back, are searched for an image's newest build.
+PIN_SEARCH_DEPTH="${DEPLOY_PIN_SEARCH_DEPTH:-50}"
+# The edge Caddyfile `task staging:edge` installed, and the command that applies a new
+# one, given its path. Empty: the checkout's infra/staging/edge/apply-caddyfile.sh.
+EDGE_CADDYFILE="${DEPLOY_EDGE_CADDYFILE:-/etc/loop-runtime-edge/Caddyfile}"
+EDGE_APPLY_CMD="${DEPLOY_EDGE_APPLY_CMD:-}"
+# Where `task staging:nightly` installs the scripts the nightly rebuild and the alarms run. A
+# deploy replaces them with the commit's copies; a directory that does not exist is skipped.
+HOST_SCRIPTS_DIR="${DEPLOY_HOST_SCRIPTS_DIR:-/usr/local/lib/loop-runtime-staging}"
 
 CHECKOUT="$STATE_DIR/checkout"
 LOGS="$STATE_DIR/logs"
@@ -67,7 +88,7 @@ status() {
   local body
   body=$(jq -n --arg state "$2" --arg description "$3" --arg context "staging/deploy" \
     --arg target "$STATUS_URL_BASE" '{state: $state, description: $description, context: $context, target_url: $target}')
-  github -X POST "$GITHUB_API/repos/$REPO/statuses/$1" -d "$body" >/dev/null \
+  github -X POST -H "Content-Type: application/json" "$GITHUB_API/repos/$REPO/statuses/$1" -d "$body" >/dev/null \
     || fail "could not post staging/deploy $2 on $1"
 }
 
@@ -82,7 +103,9 @@ fi
 # The artifacts run of the commit: wait while it runs, refuse the commit when it failed.
 runs=$(github "$GITHUB_API/repos/$REPO/actions/runs?head_sha=$sha&event=push&per_page=50") \
   || fail "could not list the workflow runs of $short"
-run=$(jq -c '[.workflow_runs[] | select(.name == "artifacts")] | sort_by(.created_at) | last // empty' <<<"$runs")
+# The run is recognised by its name or by its workflow file: a forge that lists runs
+# without a name still reports the file, as "release-artifacts.yml@<ref>".
+run=$(jq -c '[.workflow_runs[] | select(.name == "artifacts" or ((.path // "") | test("(^|/)release-artifacts\\.yml(@|$)")))] | sort_by(.created_at) | last // empty' <<<"$runs")
 if [[ -z "$run" ]]; then
   committed=$(github "$GITHUB_API/repos/$REPO/commits/$sha" | jq -r '.commit.committer.date') \
     || fail "could not read commit $short"
@@ -111,13 +134,38 @@ else
   esac
 fi
 
-status "$sha" pending "deploying $short"
-
 if [[ ! -d "$CHECKOUT/.git" ]]; then
   git clone --quiet "$REMOTE" "$CHECKOUT"
 fi
 git -C "$CHECKOUT" fetch --quiet origin "$BRANCH"
 git -C "$CHECKOUT" switch --quiet --detach "$sha"
+
+# The timer runs a copy of this script that `task staging:deploy-timer` installed, and no
+# deploy updates that copy. The commit's own script deploys it instead, so a change to
+# this file takes effect with the commit that makes it. Once: the copy it hands over to
+# does not hand over again, even if develop moved meanwhile.
+own="$CHECKOUT/infra/staging/deploy.sh"
+if [[ -z "${DEPLOY_HANDED_OVER:-}" && -f "$own" ]] && ! cmp -s "$own" "${BASH_SOURCE[0]}"; then
+  log "$short: running the commit's own deploy.sh"
+  DEPLOY_HANDED_OVER=1 exec bash "$own" "$@"
+fi
+
+# The rebuild and the alarms run installed copies too, and nothing else updates them (#295).
+# Each is replaced through a temporary file in the same directory, so a run that starts
+# meanwhile reads either the old copy or the new one.
+if [[ -d "$HOST_SCRIPTS_DIR" ]]; then
+  for script in rebuild.sh alarm.sh; do
+    from="$CHECKOUT/infra/staging/$script"
+    to="$HOST_SCRIPTS_DIR/$script"
+    [[ -f "$from" ]] || continue
+    cmp -s "$from" "$to" && continue
+    install -m 0755 "$from" "$to.new"
+    mv -f "$to.new" "$to"
+    log "$short: installed the commit's $script"
+  done
+fi
+
+status "$sha" pending "deploying $short"
 
 # The pins: the previous deploy's, else the ones in git, then what this commit published.
 pins="$STATE_DIR/images.json"
@@ -125,21 +173,43 @@ yq -o json '.platformImages.tags' "$CHECKOUT/infra/helmfile/environments/staging
 if [[ ! -f "$pins" ]]; then
   cp "$STATE_DIR/git-pins.json" "$pins"
 fi
-# published <image> <tag>: whether the registry has the tag (anonymous pull of a public image).
+if [[ -n "$REGISTRY_AUTH_FILE" ]]; then
+  [[ -r "$REGISTRY_AUTH_FILE" ]] || fail "no registry credential at $REGISTRY_AUTH_FILE: write user:password there"
+fi
+# published <image> <tag>: whether the registry has the tag. The pull token is anonymous
+# unless DEPLOY_REGISTRY_AUTH_FILE names a credential, which curl reads from a config on
+# stdin so that it never reaches the process list.
 published() {
-  local token
-  token=$(curl -fsS --max-time 30 "$REGISTRY/token?scope=repository:$IMAGE_NAMESPACE/$1:pull&service=ghcr.io" | jq -r '.token') || return 1
+  local token url="$REGISTRY_TOKEN_URL?scope=repository:$IMAGE_NAMESPACE/$1:pull&service=$REGISTRY_SERVICE"
+  if [[ -n "$REGISTRY_AUTH_FILE" ]]; then
+    token=$(printf 'user = "%s"\n' "$(<"$REGISTRY_AUTH_FILE")" | curl -fsS --max-time 30 --config - "$url" | jq -r '.token') || return 1
+  else
+    token=$(curl -fsS --max-time 30 "$url" | jq -r '.token') || return 1
+  fi
   curl -fsS --max-time 30 -o /dev/null -I -H "Authorization: Bearer $token" \
     -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
     "$REGISTRY/v2/$IMAGE_NAMESPACE/$1/manifests/$2"
+}
+# newest_build <image> <running tag>: the newest develop-<sha7> of the image, searching
+# develop's own commits (first parent) from the head back to the commit of the running
+# tag. Prints nothing when no newer build is published.
+newest_build() {
+  local image=$1 running=${2#develop-} commit
+  while read -r commit; do
+    [[ -n "$running" && "$commit" == "$running"* ]] && return 0
+    if published "$image" "develop-${commit:0:7}"; then
+      echo "develop-${commit:0:7}"
+      return 0
+    fi
+  done < <(git -C "$CHECKOUT" rev-list --first-parent --max-count="$PIN_SEARCH_DEPTH" "$sha")
 }
 next=$(cat "$pins")
 for image in $(jq -r 'keys[]' "$STATE_DIR/git-pins.json"); do
   if [[ " $EXTERNAL_IMAGES " == *" $image "* ]]; then
     next=$(jq --arg image "$image" --slurpfile git "$STATE_DIR/git-pins.json" '.[$image] = $git[0][$image]' <<<"$next")
-  elif published "$image" "develop-$short"; then
-    log "$image: develop-$short"
-    next=$(jq --arg image "$image" --arg tag "develop-$short" '.[$image] = $tag' <<<"$next")
+  elif build=$(newest_build "$image" "$(jq -r --arg image "$image" '.[$image] // ""' <<<"$next")") && [[ -n "$build" ]]; then
+    log "$image: $build"
+    next=$(jq --arg image "$image" --arg tag "$build" '.[$image] = $tag' <<<"$next")
   elif [[ "$(jq -r --arg image "$image" '.[$image] // ""' <<<"$next")" == "" ]]; then
     next=$(jq --arg image "$image" --slurpfile git "$STATE_DIR/git-pins.json" '.[$image] = $git[0][$image]' <<<"$next")
   fi
@@ -151,6 +221,18 @@ log "deploying $short (log: $deploy_log)"
 if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATFORM_CMD) >"$deploy_log" 2>&1; then
   echo "$next" >"$pins"
   echo "$sha" >"$STATE_DIR/handled"
+  # The edge runs on this host, outside the clusters, and only `task staging:edge` set it
+  # up. A commit that changed its Caddyfile was validated against the previous one (#317),
+  # so the commit's Caddyfile is applied here; the rest of the edge (edge.env, the
+  # certificate) comes from the rebuild and stays with that task.
+  edge="$CHECKOUT/infra/staging/edge/Caddyfile"
+  if [[ -f "$edge" && -f "$EDGE_CADDYFILE" ]] && ! cmp -s "$edge" "$EDGE_CADDYFILE"; then
+    log "$short: applying the commit's edge Caddyfile"
+    if ! ${EDGE_APPLY_CMD:-bash $CHECKOUT/infra/staging/edge/apply-caddyfile.sh} "$edge" >>"$deploy_log" 2>&1; then
+      status "$sha" failure "the edge Caddyfile did not apply"
+      fail "$short: the edge Caddyfile did not apply; the edge keeps the previous one; see $deploy_log"
+    fi
+  fi
   status "$sha" success "deployed $short"
   log "$short deployed"
   if [[ -z "$VALIDATE_CMD" ]]; then

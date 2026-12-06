@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 //
 // T1.2 mitigation #1 of MEET-2026-05-12 — unit tests for the Pulumi-owned
@@ -74,7 +74,7 @@ describe("computeGenerationMarker", () => {
 // -----------------------------------------------------------------------------
 
 describe("renderExternalSecretYaml", () => {
-  it("renders valid ExternalSecret v1beta1 manifest", () => {
+  it("renders valid ExternalSecret v1 manifest", () => {
     const yaml = renderExternalSecretYaml({
       stackName: "production",
       namespace: "argo",
@@ -84,7 +84,7 @@ describe("renderExternalSecretYaml", () => {
       generationMarker: "abc123def456",
     });
 
-    expect(yaml).toContain("apiVersion: external-secrets.io/v1beta1");
+    expect(yaml).toContain("apiVersion: external-secrets.io/v1");
     expect(yaml).toContain("kind: ExternalSecret");
     expect(yaml).toContain("name: cosign-signing-key");
     expect(yaml).toContain("namespace: argo");

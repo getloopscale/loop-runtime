@@ -1,0 +1,110 @@
+{{- if .Values.databaseRestore.enabled }}
+{{- $runner := printf "%s-database-restore" .Release.Name }}
+{{- $requester := printf "%s-database-restore-requester" .Release.Name }}
+# Restores of one customer database (getloopscale/loop-runtime#271). The platform operator
+# runs each DatabaseRestore as a Job under the account below, named after this cluster
+# (operators/internal/platform DatabaseRestoreServiceAccount). `loop-runtime-ops restore
+# database` reads the cluster and its backups, creates and deletes the temporary cluster
+# <release>-restore, and runs psql, pg_dump and pg_restore in the database pods. Exec into a
+# database pod is superuser on every database of the cluster, so only this account has it:
+# loopdatabases, which asks for restores, may create a DatabaseRestore and nothing else here.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $runner }}
+  labels:
+    app.kubernetes.io/name: {{ .Release.Name }}
+    app.kubernetes.io/part-of: loop-runtime-data-plane
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $runner }}
+  labels:
+    app.kubernetes.io/name: {{ .Release.Name }}
+    app.kubernetes.io/part-of: loop-runtime-data-plane
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+rules:
+  # Read every Cluster (kubectl apply and delete --wait list and watch); change only this
+  # one's temporary copy. Create cannot be limited by name.
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    verbs: ["list", "watch", "create"]
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    resourceNames: [{{ .Release.Name | quote }}, {{ printf "%s-restore" .Release.Name | quote }}]
+    verbs: ["get"]
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    resourceNames: [{{ printf "%s-restore" .Release.Name | quote }}]
+    verbs: ["patch", "delete"]
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["backups"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  # kubectl exec over WebSocket is a GET that the API server authorizes as `get` up to
+  # Kubernetes 1.34 and as `create` after it; SPDY is `create`. Both, so the Job works on
+  # either side of the upgrade.
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $runner }}
+  labels:
+    app.kubernetes.io/name: {{ .Release.Name }}
+    app.kubernetes.io/part-of: loop-runtime-data-plane
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $runner }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $runner }}
+    namespace: {{ .Release.Namespace }}
+{{- with .Values.databaseRestore.requesters }}
+---
+# Who may ask for a restore: create and read DatabaseRestores, and read the backups to know
+# how far back a restore reaches.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $requester }}
+  labels:
+    app.kubernetes.io/name: {{ $.Release.Name }}
+    app.kubernetes.io/part-of: loop-runtime-data-plane
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+rules:
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["databaserestores"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["backups"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $requester }}
+  labels:
+    app.kubernetes.io/name: {{ $.Release.Name }}
+    app.kubernetes.io/part-of: loop-runtime-data-plane
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $requester }}
+subjects:
+  {{- range . }}
+  - kind: ServiceAccount
+    name: {{ required "databaseRestore.requesters[].serviceAccount is required" .serviceAccount }}
+    namespace: {{ required "databaseRestore.requesters[].namespace is required" .namespace }}
+  {{- end }}
+{{- end }}
+{{- end }}

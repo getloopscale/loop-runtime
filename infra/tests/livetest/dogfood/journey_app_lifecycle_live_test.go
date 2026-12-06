@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 //go:build live
@@ -18,14 +18,17 @@
 //	step 7  a custom domain goes from added to serving the app over HTTPS, the
 //	        loop-edge fleet serves it too, the API records its certificate, and a
 //	        removed domain stops serving
+//	step 8  deleting the project stops its app in every cell and takes its
+//	        public URL down (#254)
 //
 // The app is fixtures/env-probe, a node server with no dependency. The journey
 // uses its own project (ProbeProject) and creates what it needs, so it runs on
 // an empty tenant and on what an earlier run left behind. On a plan that
 // allows one project it deploys to the project that holds the slot
-// (Engine.EnsureProject). It deletes nothing:
-// a failed run stays on the cluster to be looked at, and the next run reuses
-// the project. Every wait has a deadline and names its step when it passes.
+// (Engine.EnsureProject). Only step 8 deletes, and the steps of an ordered
+// journey stop at the first failure, so a failed run stays on the cluster to be
+// looked at and the next run reuses the project. Every wait has a deadline and
+// names its step when it passes.
 //
 // The values of the secrets are random, live in this process only and are
 // never printed: the app answers the SHA-256 of a variable, and the journey
@@ -37,6 +40,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -70,6 +74,10 @@ const (
 	domainServeTimeout  = 3 * time.Minute // the first request makes the edge obtain the certificate
 	certificateTimeout  = 3 * time.Minute
 	domainGoneTimeout   = 2 * time.Minute
+
+	// The delete step: the API takes the environments off the tenant, and the cells remove
+	// what they ran through their GitOps sync.
+	projectGoneTimeout = 5 * time.Minute
 )
 
 var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecycle"), func() {
@@ -385,7 +393,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		Expect(row.Verification).ToNot(BeNil(), "step 7: the list names the verification record of a pending domain")
 		Expect(row.Verification.TXTValue).To(Equal(created.Verification.TXTValue))
 
-		dns := DNSZone{BaseURL: HostingerAPI, Client: visitor, Zone: setup.Zone, TokenFile: setup.TokenFile}
+		dns := DNSZone{BaseURL: CloudflareAPI, Client: visitor, Zone: setup.Zone, TokenFile: setup.TokenFile}
 		must("step 7: write the verification record", dns.SetTXTRecord(ctx, setup.Record, created.Verification.TXTValue))
 		must("", WaitFor(ctx, "step 7: DNS answers the verification record at "+created.Verification.TXTName, dnsTimeout, pollInterval, func(ctx context.Context) (bool, string) {
 			found, err := TXTAnswers(ctx, created.Verification.TXTName, created.Verification.TXTValue)
@@ -454,6 +462,37 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			status, err := CallApp(ctx, visitor, "https://"+domain, "/health")
 			if err != nil {
 				return true, ""
+			}
+			return status != http.StatusOK, "still HTTP 200"
+		}))
+	})
+
+	It("step 8: deleting the project stops its app in every cell and takes its URL down", func() {
+		Expect(target.TenantID).ToNot(BeEmpty(), "step 8 needs the project of step 1")
+		Expect(appURL).ToNot(BeEmpty(), "step 8 needs the URL of step 1")
+		Expect(CellContexts()).ToNot(BeEmpty(), "step 8: set "+CellContextsEnv+" to the kubectl contexts of the cells")
+		namespace := TenantNamespace(target.TenantID, target.Name, ProbeEnvironment)
+		rollout := target.Name + "-" + ProbeApp
+
+		must("step 8: delete the project "+target.Name,
+			engine.json(ctx, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(target.Name), idempotencyKey(), nil, nil))
+
+		must("", WaitFor(ctx, "step 8: no cell runs Rollout "+namespace+"/"+rollout, projectGoneTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			for _, cell := range CellContexts() {
+				out, err := HostKubectl(ctx, "--context", cell, "-n", namespace, "get", "rollouts.argoproj.io", rollout, "--ignore-not-found", "-o", "name")
+				if err != nil {
+					return false, err.Error()
+				}
+				if out != "" {
+					return false, "still on " + cell
+				}
+			}
+			return true, ""
+		}))
+		must("", WaitFor(ctx, "step 8: GET "+appURL+"/health no longer answers 200", projectGoneTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			status, err := CallApp(ctx, env.HTTPClient, appURL, "/health")
+			if err != nil {
+				return true, "" // nothing answers for the host any more
 			}
 			return status != http.StatusOK, "still HTTP 200"
 		}))

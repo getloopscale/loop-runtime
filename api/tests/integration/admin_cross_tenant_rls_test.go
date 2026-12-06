@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package integration
@@ -155,7 +155,7 @@ func adminSeedRelease(t *testing.T, seed *sql.DB) string {
 }
 
 func adminInspectorOn(pool db.DBTX) release.ReleaseInspector {
-	return release.NewReleaseInspector(store.NewReleaseStoreSqlc(pool, store.NoopEventStore{}), &store.PostgresAuditStore{DB: pool}, nil)
+	return release.NewReleaseInspector(store.NewReleaseStoreSqlc(pool), &store.PostgresAuditStore{DB: pool}, nil)
 }
 
 func TestAdminReleaseInspectionOnTheWorkerRoleFindsTheRelease(t *testing.T) {

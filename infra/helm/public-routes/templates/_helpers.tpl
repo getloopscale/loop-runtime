@@ -1,4 +1,4 @@
-{{- /* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{- /* SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary */ -}}
 
 {{- define "public-routes.cfManaged" -}}
 {{- if eq (.Values.certIssuer | default "CFManaged") "CFManaged" }}true{{ end -}}

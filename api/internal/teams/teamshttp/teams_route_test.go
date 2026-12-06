@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package teamshttp_test
@@ -105,6 +105,11 @@ func (f *fakeTeamStore) GetMember(_ context.Context, tenantID, userID string) (*
 			return &m, nil
 		}
 	}
+	return nil, nil
+}
+
+// GetUserByEmail: no route test adds a member by address; the handler tests cover it.
+func (f *fakeTeamStore) GetUserByEmail(_ context.Context, _ string) (*ports.TeamUserInfo, error) {
 	return nil, nil
 }
 

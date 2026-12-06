@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package charts
@@ -96,6 +96,16 @@ func renderDataPlane(t *testing.T, values string) []workloadDoc {
 	}
 	out := renderChart(t, uniqueChart(t, "data-plane-service"), "loop-runtime-memory", nil, f)
 	return parseDocs(t, out)
+}
+
+// renderDataPlaneE renders the chart and returns the refusal instead of failing the test.
+func renderDataPlaneE(t *testing.T, values string) (string, error) {
+	t.Helper()
+	f := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(f, []byte(values), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return renderChartE(t, uniqueChart(t, "data-plane-service"), "loop-runtime-memory", nil, f)
 }
 
 type workloadDoc struct {

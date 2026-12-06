@@ -17,6 +17,14 @@ type Account struct {
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
+type AccountMember struct {
+	AccountID string             `json:"account_id"`
+	UserID    string             `json:"user_id"`
+	Role      string             `json:"role"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
 type AppScalingConfig struct {
 	ID              pgtype.UUID        `json:"id"`
 	TenantID        string             `json:"tenant_id"`
@@ -418,6 +426,27 @@ type ReleaseAppAttestation struct {
 	CellID             string             `json:"cell_id"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+}
+
+type Artifact struct {
+	ID          string             `json:"id"`
+	TenantID    string             `json:"tenant_id"`
+	AuthorID    string             `json:"author_id"`
+	AuthorEmail string             `json:"author_email"`
+	Title       string             `json:"title"`
+	Visibility  string             `json:"visibility"`
+	Version     int32              `json:"version"`
+	SizeBytes   int64              `json:"size_bytes"`
+	FileCount   int32              `json:"file_count"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+type ArtifactInvite struct {
+	ArtifactID string             `json:"artifact_id"`
+	TenantID   string             `json:"tenant_id"`
+	Email      string             `json:"email"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
 type Rollback struct {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package config — regression suite for B1-B18 (CHG-2026-04-28-LAYERED-BOOTSTRAP T8.1).
@@ -18,27 +18,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 )
-
-// runRegressionScript invokes regression-checks.sh and returns combined output.
-// F-01 publishes the API to the user without `tilt up`: NodePort 30001 is what the
-// k3d serverlb maps to host port 13001 (infra/k3d/core-cluster.yaml). It lived in
-// infra/helm/loop-runtime-api/values-standalone-multi.yaml, whose helmfile guard applied it
-// only when clusterRole was "standalone" — the one case the release was NOT
-// installed — so the overlay reached no install. The environment that does publish
-// the port is dev-public, and that overlay is what this pins now.
-func TestF01LoopRuntimeApiNodePortInDevPublic(t *testing.T) {
-	data, err := os.ReadFile("../../helmfile/values/dev-public/loop-runtime-api.yaml.gotmpl")
-	if err != nil {
-		t.Fatalf("read dev-public overlay: %v", err)
-	}
-	s := string(data)
-	if !strings.Contains(s, "type: NodePort") {
-		t.Error("F-01 regression: the dev-public overlay must set service.type=NodePort")
-	}
-	if !strings.Contains(s, "nodePort: 30001") {
-		t.Error("F-01 regression: nodePort must be 30001 (k3d host:13001 mapping)")
-	}
-}
 
 // The localhost IngressRoute F-01 also added (Host localhost / 127.0.0.1 /
 // api.loop-runtime.local on the `web` entry point) was enabled by the same unreachable

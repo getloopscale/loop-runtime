@@ -35,9 +35,9 @@ vars:
   # The emulator release the environment runs, and the SHA-256 of its Linux binary.
   EMULATOR_REPOSITORY: paulohenriquevn/aws-emulator
   # The emulator release the environment runs, and the SHA-256 of its two Linux binaries.
-  EMULATOR_VERSION: v0.4.3-rc.6
-  EMULATOR_SHA256: 2102d53d6f0df88e4fe4f823ce53ff67fa42bf31334de37234bc3deb7f83c9b2
-  PROVISIONER_SHA256: 5b1a7b200b983948a57cc458d354f65e7624dd63081b5cfea2fbe0bf9f77b7c7
+  EMULATOR_VERSION: v0.4.3-rc.7
+  EMULATOR_SHA256: 5635af5c7c277c11e4161a4ee5a30ff99ee03c40e5a00aa25425eab94a3d6581
+  PROVISIONER_SHA256: 659dd38a95f658a8cf9fca2e02e624013338794b1e65dc6e928c96832d7d4937
   EMULATOR_DIR: /opt/aws-emulator/{{.EMULATOR_VERSION}}
   # Tool versions. kind and helm are the ones the emulator's own CI runs its harness with.
   KIND_VERSION: v0.31.0
@@ -64,17 +64,27 @@ vars:
   # certificate each, and the cluster whose ALB it passes requests to. Only the hostnames
   # with a route are public: the API, login (auth., the public-routes release) and the
   # console (app. and cloud., routed once profile.loopRuntimeCloud is on; until then Traefik
-  # answers them 404). Grafana, ArgoCD and Gitea never are.
-  EDGE_HOSTS: api.staging.getloopscale.com,auth.staging.getloopscale.com,app.staging.getloopscale.com,cloud.staging.getloopscale.com
+  # answers them 404) and the host shared artifacts are served from (artifacts., under the
+  # tenant content zone, routed to the API). Grafana, ArgoCD and Gitea never are.
+  EDGE_HOSTS: api.staging.getloopscale.com,auth.staging.getloopscale.com,app.staging.getloopscale.com,cloud.staging.getloopscale.com,artifacts.staging.getloopscale.app
   EDGE_CLUSTER: loop-runtime-staging-core
-  EDGE_APPS_DOMAIN: apps.staging.getloopscale.com
+  EDGE_APPS_DOMAIN: apps.staging.getloopscale.app
   EDGE_APPS_KVS: loop-runtime-staging-app-routes
   EDGE_HEALTH_URL: https://api.staging.getloopscale.com/api/v1/health/ready
   # Custom domains: Caddy issues their certificates on demand after it asks the API's route
-  # lookup, and never for a name under the platform's own zone.
+  # lookup, and never for a name under the platform's own zone or the zone customer content
+  # (tenant apps, shared artifacts) is served from.
   EDGE_PLATFORM_DOMAIN: getloopscale.com
+  EDGE_CONTENT_DOMAIN: getloopscale.app
   EDGE_API_HOST: api.staging.getloopscale.com
   EDGE_ASK_PORT: 9180
+  # Workspace files: the host the browser reaches the bucket at through presigned URLs, under
+  # the content zone, and the one origin allowed to call it. The Caddyfile's S3 site passes
+  # nothing else to the emulator.
+  EDGE_S3_HOST: s3.staging.getloopscale.app
+  EDGE_S3_CORS_ORIGIN: https://app.staging.getloopscale.com
+  # The largest upload body the S3 site takes: the per-file limit of loopstore's team plan.
+  EDGE_S3_MAX_BODY: 500MiB
 
 tasks:
   host:
@@ -213,6 +223,8 @@ tasks:
       - ufw allow 22/tcp >/dev/null
       - ufw allow 80/tcp >/dev/null
       - ufw allow 443/tcp >/dev/null
+      # Customer databases, TLS only (infra/staging/edge/db-entry.sh).
+      - ufw allow 5432/tcp >/dev/null
       - ufw allow in from {{.EMULATOR_SUBNET}} comment 'containers to the emulator on the host' >/dev/null
       # The VPCs' networks: nodes reach the emulator, and API servers the token webhook.
       - ufw allow in from {{.VPC_SUPERNET}} comment 'VPC networks to the emulator and its EKS provisioner' >/dev/null
@@ -329,7 +341,18 @@ tasks:
       - |
         set -euo pipefail
         eval "$(task staging:platform:outputs)"
+        # A second registry the nodes try before the one the charts name, when the host
+        # keeps /etc/loop-runtime-staging/registry-mirror.json. A rebuild creates the
+        # nodes again, so this runs with every deploy.
+        bash infra/staging/registry-mirror.sh
+        # The helmfiles of staging read every chart from the OCI mirror on the forge (#302).
+        bash infra/staging/chart-mirror.sh login
         bash infra/helmfile/scripts/seed-aws-platform-secret.sh loop-runtime/staging/platform
+        # The keys of that secret a third party issues (OpenAI's, for one), which the seed
+        # can only give a placeholder. The host keeps them in
+        # /etc/loop-runtime-staging/platform-issued-keys.json (mode 0600), a JSON object of
+        # key names and values; without the file the placeholders stay.
+        bash infra/staging/platform-issued-keys.sh loop-runtime/staging/platform
         bash infra/helmfile/scripts/seed-aws-cosign-key.sh loop-runtime/staging/cosign-signing-key
         # Secrets no script can generate, kept on the host only (mode 0600), and written
         # into the emulator's Secrets Manager again after every rebuild empties it.
@@ -361,6 +384,20 @@ tasks:
           LOOP_RUNTIME_GITHUB_APP_CLIENT_ID="$(jq -r '."client-id" // ""' /etc/loop-runtime-staging/github-app.json)"
         fi
         export LOOP_RUNTIME_GITHUB_APP_CLIENT_ID
+        # The sandbox service (getloopscale/loop-sandbox), on the host's Docker: its
+        # container driver needs a Docker daemon, and the EKS nodes of the emulator run
+        # containerd. A production environment gives it hosts of its own. It trusts the
+        # public half of the key loop-console signs with, which the seed above wrote, and
+        # it starts before the core sync installs the console that calls it.
+        LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY="$(aws secretsmanager get-secret-value --secret-id loop-runtime/staging/platform \
+          --query SecretString --output text | jq -er '."service-auth-ed25519-public-key"')"
+        # loop-runtime-api trusts the same key: with a signing key the console signs
+        # what it forwards to the API too, and an API that trusts none refuses it all.
+        export LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY
+        export SANDBOX_GATEWAY_PUBKEY="$LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY"
+        bash infra/staging/sandbox.sh up
+        LOOP_RUNTIME_SANDBOX_API_URL="$(bash infra/staging/sandbox.sh address)"
+        export LOOP_RUNTIME_SANDBOX_API_URL
         bash infra/helmfile/scripts/bootstrap-aws-clusters.sh pre-core
         # The ServiceMonitor, PodMonitor and PrometheusRule CRDs every cluster's charts
         # create objects of, from the same manifests infra:install:monitoring-crds applies.
@@ -400,20 +437,25 @@ tasks:
         eval "$(bash infra/staging/monitoring-addresses.sh loki)"
         # infra/staging/deploy.sh pins the images of the commit it deploys through
         # STAGING_STATE_VALUES, a values file layered over the staging environment.
+        # Each sync runs again after a failure (infra/staging/retry.sh): it adds every chart
+        # repository it names, and one that does not answer once failed whole rebuilds.
         # core's Promtail needs the Loki ALB, which the build sync creates: it is synced last.
         # So is loop-edge, the custom domain fleet: it proxies to the cells' load balancers.
-        helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
-        helmfile -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
+        bash infra/staging/retry.sh helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
+        bash infra/staging/retry.sh helmfile -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
         eval "$(bash infra/staging/monitoring-addresses.sh loki --wait 600)"
         # The cells' broker store calls loop-runtime-api's secret-fetch endpoint through core's
         # internal ALB, which the core sync above made.
         eval "$(bash infra/staging/monitoring-addresses.sh core-api --wait 600)"
+        # The cells verify tenant images against the public half of the build's signing key,
+        # which the build sync above wrote into the build cluster (#56).
+        bash infra/staging/tenant-signing-pubkey.sh cell-0 cell-1
         for cell in cell-0 cell-1; do
-          LOOP_RUNTIME_CELL_CONTEXT=$cell helmfile -f infra/helmfile/cell.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
+          LOOP_RUNTIME_CELL_CONTEXT=$cell bash infra/staging/retry.sh helmfile -f infra/helmfile/cell.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
         done
         eval "$(bash infra/staging/monitoring-addresses.sh metrics --wait 600)"
         # loop-runtime-api again, for a rebuild: its first core sync ran before the Loki ALB existed.
-        helmfile --selector name=promtail --selector name=prometheus --selector name=loop-runtime-api -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
+        bash infra/staging/retry.sh helmfile --selector name=promtail --selector name=prometheus --selector name=loop-runtime-api -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
         # loop-edge, the fleet that serves custom domains in production. On staging the host's
         # Caddy holds the public ports, so the fleet gets no load balancer; it runs so that
         # every deploy proves its image, its shared certificate store and its proxying.
@@ -422,7 +464,7 @@ tasks:
         eval "$(bash infra/staging/monitoring-addresses.sh cell-origins --wait 600)"
         kubectl --context core -n loop-runtime-system create configmap loop-edge-emulator-ca \
           --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
-        helmfile --selector name=loop-edge -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
+        bash infra/staging/retry.sh helmfile --selector name=loop-edge -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
         kubectl --context core -n loop-runtime-system rollout status deployment/loop-edge --timeout=180s
         # The middlewares the routes name (traefik-rate-limit, traefik-body-limit), which
         # are not a release: infra:install:cell applies the same file after its sync.
@@ -436,6 +478,9 @@ tasks:
       # store. After platform:verify: the seed restarts the API and waits for it to be
       # Ready. Tokens already issued are kept, so a redeploy does not rotate them.
       - bash infra/helmfile/scripts/bootstrap-aws-clusters.sh broker-tokens
+      # loop-console's key and address for each data-plane service it fronts. Last, once
+      # the API and loop-console are Ready: the seed restarts loop-console and waits for it.
+      - bash infra/helmfile/scripts/bootstrap-aws-clusters.sh data-plane-keys
 
   platform:kubeconfig:
     internal: true
@@ -519,7 +564,19 @@ tasks:
         -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"kubectl.kubernetes.io/restartedAt\":\"$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)\"}}}}}"
       - kubectl --context core -n loop-runtime-system rollout status deployment/loop-runtime-api --timeout=10m
       - kubectl --context core -n loop-runtime-system get externalsecret loop-runtime-db-credentials
-      - kubectl --context core -n loop-runtime-system exec deploy/loop-runtime-api -- wget -qO- http://127.0.0.1:3001/api/v1/health/ready
+      # Asked for up to two minutes. The pod was restarted a moment ago, and its readiness
+      # answer also covers ArgoCD and Gitea, whose credentials were seeded seconds before:
+      # the first answers can be 503 while those connections come up.
+      - |
+        for attempt in $(seq 1 24); do
+          if kubectl --context core -n loop-runtime-system exec deploy/loop-runtime-api -- wget -qO- http://127.0.0.1:3001/api/v1/health/ready; then
+            echo
+            exit 0
+          fi
+          sleep 5
+        done
+        echo "loop-runtime-api did not answer ready on /api/v1/health/ready within two minutes" >&2
+        exit 1
 
   deploy:
     desc: Install the timer that deploys every new head of develop (infra/staging/deploy.sh)
@@ -560,7 +617,11 @@ tasks:
         install -m 0644 infra/staging/systemd/loop-runtime-staging-rebuild.service infra/staging/systemd/loop-runtime-staging-rebuild.timer \
           infra/staging/systemd/loop-runtime-staging-disk.service infra/staging/systemd/loop-runtime-staging-disk.timer \
           infra/staging/systemd/loop-runtime-staging-tokens.service infra/staging/systemd/loop-runtime-staging-tokens.timer /etc/systemd/system/
+        # Keeps unattended-upgrades out of the rebuild window (#322).
+        install -d -m 0755 /etc/systemd/system/apt-daily-upgrade.timer.d
+        install -m 0644 infra/staging/systemd/apt-daily-upgrade.timer.d/rebuild-window.conf /etc/systemd/system/apt-daily-upgrade.timer.d/
         systemctl daemon-reload
+        systemctl restart apt-daily-upgrade.timer
         systemctl enable --now loop-runtime-staging-rebuild.timer loop-runtime-staging-disk.timer loop-runtime-staging-tokens.timer
         systemctl list-timers 'loop-runtime-staging-*' --no-pager
 
@@ -593,7 +654,7 @@ tasks:
         # The address the default route leaves from is the public one; every public
         # hostname must resolve to it, or Let's Encrypt cannot validate the name.
         public=$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')
-        for host in $(echo "{{.EDGE_HOSTS}}" | tr ',' ' '); do
+        for host in $(echo "{{.EDGE_HOSTS}},{{.EDGE_S3_HOST}}" | tr ',' ' '); do
           resolved=$(getent ahostsv4 "$host" | awk 'NR == 1 {print $1}')
           if [ "$resolved" != "$public" ]; then
             echo "$host resolves to ${resolved:-nothing}, not to this host's public address $public" >&2
@@ -614,6 +675,13 @@ tasks:
         EDGE_APPS_DOMAIN={{.EDGE_APPS_DOMAIN}} EDGE_LEGO_DIR=/var/lib/loop-runtime-edge-certificate \
           EDGE_DNS_TOKEN_FILE=/etc/loop-runtime-edge/hostinger-api-token EDGE_CERT_EMAIL=ops@getloopscale.com \
           /usr/local/lib/loop-runtime-staging/apps-certificate.sh
+        # The workspace files bucket, the only one the S3 site serves (infra-live,
+        # _envcommon/storage-s3.hcl). Its name carries the account id.
+        s3_bucket=$(aws s3api list-buckets --query 'Buckets[].Name' --output text | tr '\t' '\n' | grep -E -- '-workspace-files-[0-9]+$' || true)
+        if [ "$(printf '%s\n' "$s3_bucket" | grep -c .)" -ne 1 ]; then
+          echo "want exactly one workspace files bucket, found: ${s3_bucket:-none}" >&2
+          exit 1
+        fi
         kvs_arn=$(aws cloudfront describe-key-value-store --name {{.EDGE_APPS_KVS}} --query KeyValueStore.ARN --output text)
         install -d -m 0755 /etc/loop-runtime-edge
         EDGE_KVS_ARN="$kvs_arn" EDGE_CLUSTER_PREFIX=loop-runtime-staging- EDGE_ORIGINS_FILE=/etc/loop-runtime-edge/cell-origins \
@@ -637,9 +705,14 @@ tasks:
         EDGE_ORIGIN_CA=/etc/loop-runtime-edge/emulator-ca.pem
         EDGE_APPS_DOMAIN={{.EDGE_APPS_DOMAIN}}
         EDGE_PLATFORM_DOMAIN={{.EDGE_PLATFORM_DOMAIN}}
+        EDGE_CONTENT_DOMAIN={{.EDGE_CONTENT_DOMAIN}}
         EDGE_API_HOST={{.EDGE_API_HOST}}
         EDGE_ASK_PORT={{.EDGE_ASK_PORT}}
         EDGE_CELL_ORIGINS=/etc/loop-runtime-edge/cell-origins
+        EDGE_S3_HOST={{.EDGE_S3_HOST}}
+        EDGE_S3_BUCKET=$s3_bucket
+        EDGE_S3_CORS_ORIGIN={{.EDGE_S3_CORS_ORIGIN}}
+        EDGE_S3_MAX_BODY={{.EDGE_S3_MAX_BODY}}
         EOF
         # Read as systemd's EnvironmentFile reads it: the quoted host list stays one value.
         # Outside systemd there is no credentials directory, so the certificate is laid out as
@@ -657,6 +730,18 @@ tasks:
         systemctl enable --now loop-runtime-edge-certificate.timer >/dev/null
         systemctl restart loop-runtime-edge.service
         echo "edge: {{.EDGE_HOSTS}} on $public -> $alb_dns"
+        # Customer databases: the certificate PgBouncer presents, written as its Secret on
+        # every run (a rebuild recreates the namespace), and the public 5432 forwarded to
+        # Traefik's postgres entry point (infra/helm/traefik/values-postgres-entry.yaml).
+        install -m 0755 infra/staging/edge/db-certificate.sh infra/staging/edge/db-entry.sh /usr/local/lib/loop-runtime-staging/
+        install -m 0644 infra/staging/edge/db-entry.nft /usr/local/lib/loop-runtime-staging/
+        install -m 0644 infra/staging/systemd/loop-runtime-db-entry.socket infra/staging/systemd/loop-runtime-db-entry.service \
+          infra/staging/systemd/loop-runtime-db-certificate.service infra/staging/systemd/loop-runtime-db-certificate.timer /etc/systemd/system/
+        systemctl daemon-reload
+        systemctl start loop-runtime-db-certificate.service
+        systemctl enable --now loop-runtime-db-certificate.timer >/dev/null
+        DB_ENTRY_ADDRESS="$public" DB_ENTRY_CONTEXT=core DB_ENTRY_NODE_PORT=30543 \
+          /usr/local/lib/loop-runtime-staging/db-entry.sh
       - task: edge:verify
 
   edge:verify:
@@ -674,11 +759,22 @@ tasks:
           done
           curl -sS -o /dev/null -w "edge: https://$host/ -> %{http_code}, certificate verified\n" --max-time 10 "https://$host/"
         done
+        # The S3 host answers 404 to anything that is not a presigned object request.
+        for _ in $(seq 30); do
+          curl -sS -o /dev/null --max-time 10 "https://{{.EDGE_S3_HOST}}/" 2>/dev/null && break
+          sleep 5
+        done
+        code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "https://{{.EDGE_S3_HOST}}/")
+        [ "$code" = 404 ] || { echo "https://{{.EDGE_S3_HOST}}/ answered $code, want 404" >&2; exit 1; }
+        echo "edge: https://{{.EDGE_S3_HOST}}/ -> 404, certificate verified"
         curl -fsS --max-time 10 "{{.EDGE_HEALTH_URL}}"; echo
 
   down:
     desc: Stop the emulator and remove the clusters, networks and containers it ran
     cmds:
+      # The sandbox service first: its API is published on the gateway of a VPC network
+      # removed below, and its sandboxes are containers nothing else would remove.
+      - bash infra/staging/sandbox.sh down
       - systemctl stop aws-emulator-eks.service aws-emulator.service
       - |
         set -euo pipefail
@@ -694,3 +790,4 @@ tasks:
       - systemctl is-active aws-emulator.service aws-emulator-eks.service || true
       - kind get clusters
       - docker network ls --filter label=aws-emulator.vpc-id --format '{{"{{"}}.Name{{"}}"}}'
+      - docker ps --filter label=com.docker.compose.project=loop-sandbox --format '{{"{{"}}.Names{{"}}"}} {{"{{"}}.Status{{"}}"}}'

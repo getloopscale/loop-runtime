@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package objectstore
@@ -261,5 +261,56 @@ func TestOpenRejectsEmptyInputs(t *testing.T) {
 	}
 	if _, err := s.Open(context.Background(), "b", ""); err == nil {
 		t.Error("expected an error for an empty key")
+	}
+}
+
+// A shared artifact is removed with every file of every version under its prefix
+// (artifacts/{tenant}/{artifact}/), listed and deleted in batches.
+func TestDeletePrefixRemovesEveryObjectUnderThePrefix(t *testing.T) {
+	var listedPrefix string
+	var deleted []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2":
+			listedPrefix = r.URL.Query().Get("prefix")
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult><Name>builds</Name><Prefix>artifacts/acme/art-1/</Prefix><KeyCount>2</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>
+<Contents><Key>artifacts/acme/art-1/v1/index.html</Key><Size>3</Size></Contents>
+<Contents><Key>artifacts/acme/art-1/v1/data/x.csv</Key><Size>3</Size></Contents>
+</ListBucketResult>`)
+		case r.Method == http.MethodPost && r.URL.Query().Has("delete"):
+			body, _ := io.ReadAll(r.Body)
+			for _, part := range strings.Split(string(body), "<Key>")[1:] {
+				deleted = append(deleted, part[:strings.Index(part, "</Key>")])
+			}
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><DeleteResult></DeleteResult>`)
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.String(), http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+	s := newStore(t, srv.URL, "sk")
+
+	if err := s.DeletePrefix(context.Background(), "builds", "artifacts/acme/art-1/"); err != nil {
+		t.Fatalf("DeletePrefix: %v", err)
+	}
+	if listedPrefix != "artifacts/acme/art-1/" {
+		t.Errorf("listed prefix %q", listedPrefix)
+	}
+	if strings.Join(deleted, ",") != "artifacts/acme/art-1/v1/index.html,artifacts/acme/art-1/v1/data/x.csv" {
+		t.Errorf("deleted %v", deleted)
+	}
+}
+
+// A prefix that does not end at a directory boundary would also match a
+// sibling (artifacts/acme/art-1 matches art-10); an empty one is the bucket.
+func TestDeletePrefixRefusesAPrefixThatCouldReachOtherObjects(t *testing.T) {
+	s := newStore(t, "http://127.0.0.1:1", "sk")
+	for _, prefix := range []string{"", "/", "artifacts/acme/art-1"} {
+		if err := s.DeletePrefix(context.Background(), "builds", prefix); err == nil {
+			t.Errorf("DeletePrefix(%q) was accepted", prefix)
+		}
 	}
 }

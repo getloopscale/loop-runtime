@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package v1 contains API types for the runtime.getloopscale.com API group version v1.
@@ -46,6 +46,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&LoopRuntimeApplicationList{},
 		&ExposedRoute{},
 		&ExposedRouteList{},
+		&DatabaseRestore{},
+		&DatabaseRestoreList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil

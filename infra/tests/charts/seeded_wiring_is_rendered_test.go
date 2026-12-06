@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // The values the post-Cleanroom seeds used to patch into live objects, proven to
@@ -45,11 +45,6 @@ const colocatedLokiPushURL = "http://loki.monitoring.svc.cluster.local:3100/loki
 // helmfileCoreEnv is what the core helmfile's releases require to render at all.
 var helmfileCoreEnv = []string{"LOOP_RUNTIME_DB_PASSWORD=render-test"}
 
-func renderDevPublicLoopRuntimeAPI(t *testing.T) string {
-	t.Helper()
-	return helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "dev-public", "loop-runtime-api", "charts/loop-runtime-api", helmfileCoreEnv...)
-}
-
 func configMapData(t *testing.T, rendered, name string) map[string]any {
 	t.Helper()
 	cm := renderedObject(t, rendered, "ConfigMap", name)
@@ -58,63 +53,6 @@ func configMapData(t *testing.T, rendered, name string) map[string]any {
 	}
 	data, _ := cm["data"].(map[string]any)
 	return data
-}
-
-// Replaces the `loki-cross-cluster` seed's Layer 3 (setDeploymentContainerEnv LOKI_URL).
-func TestDevPublicLoopRuntimeAPIReadsLokiAtTheBuildClusterPublishedPort(t *testing.T) {
-	data := configMapData(t, renderDevPublicLoopRuntimeAPI(t), "loop-runtime-api")
-
-	if got := data["LOKI_URL"]; got != lokiCrossClusterURL {
-		t.Errorf("rendered LOKI_URL = %v, want %q — the address the loki-cross-cluster seed used to "+
-			"patch onto the Deployment; without it in the render the next sync disagrees with the seed", got, lokiCrossClusterURL)
-	}
-
-	published := mustRead(t, filepath.Join(repoRoot(t), "infra/k3d/build-cluster.yaml"))
-	if !strings.Contains(published, "- port: 30120:30120") {
-		t.Error("infra/k3d/build-cluster.yaml no longer publishes 30120:30120 — LOKI_URL would name a port nothing listens on")
-	}
-}
-
-// Replaces the `vault-cross-cluster-addr` seed. The seed wrote https://<serverlb IP>:<NodePort>,
-// an address the OpenBao certificate carries no SAN for; the render keeps the Service
-// name the certificate does carry, and the core CoreDNS alias resolves it.
-func TestDevPublicLoopRuntimeAPIReachesOpenBaoByTheNameItsCertificateCarries(t *testing.T) {
-	data := configMapData(t, renderDevPublicLoopRuntimeAPI(t), "loop-runtime-api")
-
-	const want = "https://openbao.secrets-system.svc.cluster.local:8200"
-	if got := data["OPENBAO_VAULT_ADDR"]; got != want {
-		t.Errorf("rendered OPENBAO_VAULT_ADDR = %v, want %q", got, want)
-	}
-}
-
-// Replaces the `vault-role-id-sync` seed's Deployment edit. The role id is read from
-// OpenBao after every vault bootstrap and changes with it, so it cannot be a literal
-// in a values file (the one committed here was stale, and the seed's env override
-// is what hid that). It lives in the Secret that already carries the secret_id.
-func TestDevPublicLoopRuntimeAPIReadsTheRoleIDOnlyFromTheAppRoleSecret(t *testing.T) {
-	rendered := renderDevPublicLoopRuntimeAPI(t)
-
-	secret := renderedObject(t, rendered, "Secret", "loop-runtime-api")
-	if secret == nil {
-		t.Fatal("no Secret loop-runtime-api in the render")
-	}
-	for _, field := range []string{"data", "stringData"} {
-		if v := dig(secret, field, "OPENBAO_VAULT_ROLE_ID"); v != nil {
-			t.Errorf("the chart's own Secret carries OPENBAO_VAULT_ROLE_ID (%s) — a committed role id goes stale "+
-				"at the next vault bootstrap; it must arrive only from Secret loop-runtime-openbao-approle", field)
-		}
-	}
-
-	deploy := renderedObject(t, rendered, "Deployment", "loop-runtime-api")
-	if deploy == nil {
-		t.Fatal("no Deployment loop-runtime-api in the render")
-	}
-	if !envFromNamesSecret(deploy, "loop-runtime-openbao-approle") {
-		t.Error("the loop-runtime-api container does not read Secret loop-runtime-openbao-approle through envFrom — the role id would reach no one")
-	}
-	if envSetsName(deploy, "OPENBAO_VAULT_ROLE_ID") {
-		t.Error("the loop-runtime-api container sets OPENBAO_VAULT_ROLE_ID in env, which overrides the Secret")
-	}
 }
 
 func firstContainer(deploy map[string]any) map[string]any {
@@ -167,7 +105,7 @@ func TestTiltLoopRuntimeAPIValuesDeclareTheSeededAddressesAndNoRoleID(t *testing
 // as ClusterIP, so the bridge is its own object, rendered through the chart's
 // extraObjects on the cluster where Loki runs.
 func TestBuildLokiPublishesTheCrossClusterNodePort(t *testing.T) {
-	for _, env := range []string{"dev-public", "standalone-multi"} {
+	for _, env := range []string{"standalone-multi"} {
 		t.Run(env, func(t *testing.T) {
 			values := helmfileValues(t, "build.helmfile.yaml.gotmpl", env, "loki")
 			objects, _ := values["extraObjects"].([]any)
@@ -198,7 +136,7 @@ func TestBuildLokiPublishesTheCrossClusterNodePort(t *testing.T) {
 // Promtail Secret's push URL to the in-cluster Service on the k3d topologies —
 // the ones where the build cluster's Loki is the platform's Loki.
 func TestBuildPromtailPushesToTheColocatedLoki(t *testing.T) {
-	for _, env := range []string{"dev-public", "standalone-multi", "standalone-public"} {
+	for _, env := range []string{"standalone-multi", "standalone-public"} {
 		t.Run(env, func(t *testing.T) {
 			values := helmfileValues(t, "build.helmfile.yaml.gotmpl", env, "promtail")
 			if got := dig(values, "config", "clients", 0, "url"); got != colocatedLokiPushURL {
@@ -233,39 +171,12 @@ func TestCellPromtailKeepsTheEnvironmentPushURL(t *testing.T) {
 // there: the environment's pushUrl named either an in-cluster Service the cell
 // does not have (dev-public) or a container IP docker reassigns (standalone-*).
 func TestK3dCellPromtailPushesToTheBuildLokiPublishedPort(t *testing.T) {
-	for _, env := range []string{"dev-public", "standalone-public", "standalone-multi"} {
+	for _, env := range []string{"standalone-public", "standalone-multi"} {
 		t.Run(env, func(t *testing.T) {
 			values := helmfileValues(t, "cell.helmfile.yaml.gotmpl", env, "promtail", "LOOP_RUNTIME_CELL_CONTEXT=k3d-loop-runtime-cell-0")
 			const want = "http://host.k3d.internal:30120/loki/api/v1/push" // crossCluster.lokiNodePort
 			if got := dig(values, "config", "clients", 0, "url"); got != want {
 				t.Errorf("cell Promtail pushes to %v, want the build Loki's published port %q", got, want)
-			}
-		})
-	}
-}
-
-// Replaces the `broker` seed's `helm upgrade --install loop-runtime-broker` on the cell,
-// which Helmfile never saw.
-func TestDevPublicCellInstallsTheSecretFetchBroker(t *testing.T) {
-	for cell, ctx := range map[string]string{"cell-0": "k3d-loop-runtime-cell-0", "cell-1": "k3d-loop-runtime-cell-1"} {
-		t.Run(cell, func(t *testing.T) {
-			rendered := helmfileTemplate(t, "cell.helmfile.yaml.gotmpl", "dev-public", "loop-runtime-broker",
-				"infra/helm/loop-runtime-external-secrets", "LOOP_RUNTIME_CELL_CONTEXT="+ctx)
-
-			store := renderedObject(t, rendered, "ClusterSecretStore", "loop-runtime-broker")
-			if store == nil {
-				t.Fatal("no ClusterSecretStore loop-runtime-broker in the cell render")
-			}
-			url, _ := dig(store, "spec", "provider", "webhook", "url").(string)
-			if !strings.HasPrefix(url, coreAPIFromCell+"/") {
-				t.Errorf("broker url = %q, want it under %q", url, coreAPIFromCell)
-			}
-			if got := dig(store, "spec", "provider", "webhook", "headers", "X-Cell-ID"); got != cell {
-				t.Errorf("the broker on %s sends X-Cell-ID %v — loop-runtime-api binds a secret fetch to the cell that asked", cell, got)
-			}
-			if es := renderedObjectsOfKind(t, rendered, "ExternalSecret"); len(es) != 0 {
-				t.Errorf("the cell broker release renders %d platform ExternalSecrets; they belong to the core and "+
-					"build clusters, and one targets a namespace the cell does not have", len(es))
 			}
 		})
 	}
@@ -283,70 +194,6 @@ func TestSecretFetchBrokerIsNotRenderedOutsideDevPublic(t *testing.T) {
 				t.Errorf("%s renders the broker store; its chart forbids a plaintext bearer there", env)
 			}
 		})
-	}
-}
-
-// Replaces the `patch-kratos` seed. Every URL it wrote is a value Helmfile renders
-// from the environment (publicAuthUrl, uiBaseUrl, cookieDomain, corsAllowedOrigins);
-// the OIDC and Resend credentials are read from the operator's environment at
-// template time, which is the mechanism infra/helm/ory-kratos documents.
-func TestDevPublicKratosDeclaresTheURLsThePatchSeedWrote(t *testing.T) {
-	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", "dev-public", "ory-kratos",
-		append(helmfileCoreEnv, "LOOP_RUNTIME_GITHUB_CLIENT_ID=gh-id", "LOOP_RUNTIME_GOOGLE_CLIENT_ID=google-id",
-			"LOOP_RUNTIME_RESEND_API_KEY=re_render_test")...)
-	cfg := dig(values, "kratos", "config")
-
-	want := map[string]string{
-		"serve.public.base_url":                                     "https://auth-dev.getloopscale.com/",
-		"selfservice.methods.oidc.config.base_redirect_uri":         "https://auth-dev.getloopscale.com/",
-		"selfservice.default_browser_return_url":                    "https://app-dev.getloopscale.com/",
-		"selfservice.flows.login.ui_url":                            "https://app-dev.getloopscale.com/login",
-		"selfservice.flows.registration.ui_url":                     "https://app-dev.getloopscale.com/register",
-		"selfservice.flows.verification.ui_url":                     "https://app-dev.getloopscale.com/verification",
-		"selfservice.flows.recovery.ui_url":                         "https://app-dev.getloopscale.com/recovery",
-		"selfservice.flows.settings.ui_url":                         "https://app-dev.getloopscale.com/settings",
-		"selfservice.flows.error.ui_url":                            "https://app-dev.getloopscale.com/login",
-		"selfservice.flows.logout.after.default_browser_return_url": "https://app-dev.getloopscale.com/login",
-		"cookies.domain":                                            "getloopscale.com",
-		"session.cookie.domain":                                     "getloopscale.com",
-		"selfservice.methods.oidc.config.providers.0.client_id":     "gh-id",
-		"selfservice.methods.oidc.config.providers.1.client_id":     "google-id",
-		"courier.http.request_config.headers.Authorization":         "Bearer re_render_test",
-	}
-	for path, expected := range want {
-		if got := dig(cfg, dottedPath(path)...); got != expected {
-			t.Errorf("kratos.config.%s = %v, want %q", path, got, expected)
-		}
-	}
-	if got := dig(cfg, "serve", "public", "cors", "enabled"); got != true {
-		t.Errorf("kratos CORS enabled = %v, want true", got)
-	}
-	origins, _ := dig(cfg, "serve", "public", "cors", "allowed_origins").([]any)
-	if len(origins) == 0 || origins[0] != "https://app-dev.getloopscale.com" {
-		t.Errorf("kratos CORS origins = %v, want the dashboard origin", origins)
-	}
-}
-
-// Replaces the `hydra-urls` seed, whose regexes only ever matched the chart's
-// localhost defaults that the dev-public overlay already replaces.
-func TestDevPublicHydraDeclaresTheURLsTheSeedRewrote(t *testing.T) {
-	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", "dev-public", "ory-hydra", helmfileCoreEnv...)
-	urls := dig(values, "hydra", "config", "urls")
-
-	want := map[string]string{
-		"self.issuer":         "https://auth-dev.getloopscale.com/",
-		"self.public":         "https://auth-dev.getloopscale.com/",
-		"device.verification": "https://app-dev.getloopscale.com/device-verify",
-		"device.success":      "https://app-dev.getloopscale.com/device-success",
-		"login":               "https://app-dev.getloopscale.com/auth/login",
-		"consent":             "https://app-dev.getloopscale.com/auth/consent",
-		"logout":              "https://app-dev.getloopscale.com/logout",
-		"error":               "https://app-dev.getloopscale.com/auth/error",
-	}
-	for path, expected := range want {
-		if got := dig(urls, dottedPath(path)...); got != expected {
-			t.Errorf("hydra.config.urls.%s = %v, want %q", path, got, expected)
-		}
 	}
 }
 

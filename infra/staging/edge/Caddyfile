@@ -10,6 +10,8 @@
 #   EDGE_ORIGIN_CA      the emulator's CA, which signs the endpoint's certificate
 #   EDGE_APPS_DOMAIN    the domain tenant apps are served under
 #   EDGE_PLATFORM_DOMAIN  the platform's zone; no name under it gets a certificate on demand
+#   EDGE_CONTENT_DOMAIN   the zone customer content is served from (tenant apps, shared
+#                         artifacts); no name under it gets a certificate on demand either
 #   EDGE_API_HOST       the API's public hostname, where the route lookup is asked
 #   EDGE_ASK_PORT       the loopback port of the site that asks it
 #   EDGE_CELL_ORIGINS   a file with one "<cell> <DNSName of its ALB>" line per cell
@@ -42,7 +44,7 @@ http://:{$EDGE_ASK_PORT} {
 	bind 127.0.0.1
 	# The lookup also knows the platform's own hosts. Those have their sites above and
 	# below; a name under the zone that reaches this one is not public.
-	@platform expression `{query.domain}.endsWith(".{$EDGE_PLATFORM_DOMAIN}")`
+	@platform expression `{query.domain}.endsWith(".{$EDGE_PLATFORM_DOMAIN}") || {query.domain}.endsWith(".{$EDGE_CONTENT_DOMAIN}")`
 	respond @platform 404
 	rewrite * /internal/edge/route?{query}
 	reverse_proxy {$EDGE_ORIGIN} {
@@ -63,6 +65,88 @@ http://:{$EDGE_ASK_PORT} {
 		transport http {
 			tls_trust_pool file {$EDGE_ORIGIN_CA}
 		}
+	}
+}
+
+# Workspace files, which the browser sends to and reads from the bucket through URLs that
+# loopstore presigns. The emulator answers every AWS API on one port, Secrets Manager and
+# STS included, and serves a presigned request without asking any policy, so this site is
+# the only filter: it passes a presigned GET, PUT or HEAD of an object in the workspace
+# files bucket, answers the console's CORS preflight itself (the emulator answers OPTIONS
+# 501), and answers everything else 404. The journey of
+# infra/tests/livetest/dogfood/journey_s3_edge_live_test.go proves the refusals.
+#
+# Host is not rewritten: the URL's signature covers the Host the browser sent, and the
+# emulator checks it. Caddy passes the viewer's Host on by default.
+{$EDGE_S3_HOST} {
+	# Every request is logged to the unit's journal. For its five minutes a presigned URL is
+	# a credential, so its signature and session token are dropped from the record.
+	log {
+		output stderr
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete X-Amz-Signature
+					delete X-Amz-Security-Token
+				}
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+			}
+		}
+	}
+	@preflight {
+		method OPTIONS
+		path /{$EDGE_S3_BUCKET}/*
+		header Origin {$EDGE_S3_CORS_ORIGIN}
+	}
+	@presigned {
+		method GET PUT HEAD
+		path /{$EDGE_S3_BUCKET}/*
+		not header Authorization *
+		expression `{query.X-Amz-Signature} != "" && {query.X-Amz-Credential}.endsWith("/us-east-1/s3/aws4_request")`
+	}
+	handle @preflight {
+		header Access-Control-Allow-Origin {$EDGE_S3_CORS_ORIGIN}
+		header Access-Control-Allow-Methods "GET, PUT, HEAD"
+		header Access-Control-Allow-Headers "Content-Type"
+		header Access-Control-Max-Age 600
+		header Vary Origin
+		respond 204
+	}
+	handle @presigned {
+		# A presigned PUT does not bound its body; loopstore deletes an object of another size
+		# than the one it reserved, but only when the upload is committed.
+		request_body {
+			max_size {$EDGE_S3_MAX_BODY}
+		}
+		header Access-Control-Allow-Origin {$EDGE_S3_CORS_ORIGIN}
+		header Access-Control-Expose-Headers ETag
+		header Vary Origin
+		# The files are customers'. Opened directly, an HTML or SVG file runs no script on this
+		# origin, and no type is sniffed. Deferred, so the emulator's headers cannot replace them.
+		header >X-Content-Type-Options nosniff
+		header >Content-Security-Policy "sandbox; default-src 'none'"
+		reverse_proxy {$EDGE_ORIGIN} {
+			# The emulator refuses a request that carries Origin or Sec-Fetch-Site: cross-site,
+			# and the console is another site, so every upload and download from it failed
+			# (#314). Only presigned object requests of the workspace bucket get here, and none
+			# of these headers is signed; the CORS answer is this site's, set above.
+			header_up -Origin
+			header_up -Referer
+			header_up -Sec-Fetch-Site
+			header_up -Sec-Fetch-Mode
+			header_up -Sec-Fetch-Dest
+			header_up -Sec-Fetch-User
+			transport http {
+				tls_trust_pool file {$EDGE_ORIGIN_CA}
+				# The viewer's host is not a name the emulator's certificate covers.
+				tls_server_name localhost
+			}
+		}
+	}
+	handle {
+		respond 404
 	}
 }
 

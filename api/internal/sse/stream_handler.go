@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package sse
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -24,6 +25,8 @@ type BuildInfo struct {
 	ID       string
 	TenantID string
 	Status   string
+	// DurationSeconds is how long the build ran, known once it is terminal.
+	DurationSeconds *int
 }
 
 // BuildStoreReader is a minimal interface for reading build status.
@@ -336,6 +339,9 @@ func (b *buildStream) poll(ctx context.Context) (bool, error) {
 
 func (b *buildStream) send(events []SSEEvent) error {
 	for _, ev := range events {
+		if ev.EventType == "deploy.completed" {
+			ev.Data = withBuildDuration(ev.Data, b.build.DurationSeconds)
+		}
 		if err := b.stream.SendEvent(ev); err != nil {
 			return err
 		}
@@ -464,4 +470,37 @@ func (h *ProjectStreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		h.logger.Error("project stream: max retries exhausted, closing", "project", projectName, "error", err)
 		_ = stream.Send("0", "stream.error", []byte(`{"reason":"upstream poll failed repeatedly","action":"reconnect"}`))
 	}
+}
+
+// withBuildDuration fills build_duration_seconds into each app of a
+// deploy.completed payload that does not carry one. The activation paths know
+// only how long the deploy phase took; the build record knows the rest, and
+// the CLI adds the two to say how long the deploy took. A payload that cannot
+// be read is passed on as it is.
+func withBuildDuration(data json.RawMessage, buildSeconds *int) json.RawMessage {
+	if buildSeconds == nil || *buildSeconds <= 0 {
+		return data
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return data
+	}
+	apps, ok := payload["apps"].([]any)
+	if !ok {
+		return data
+	}
+	for _, a := range apps {
+		app, ok := a.(map[string]any)
+		if !ok {
+			continue
+		}
+		if _, has := app["build_duration_seconds"]; !has {
+			app["build_duration_seconds"] = *buildSeconds
+		}
+	}
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return data
+	}
+	return out
 }

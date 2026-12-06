@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package seed
@@ -54,7 +54,7 @@ func (f *fakeDataPlaneAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"items":[]}`))
-	case r.Method == http.MethodPost && r.URL.Path == "/v1/admin/keys":
+	case r.Method == http.MethodPost && r.URL.Path == serviceMintPath(f.spec.service):
 		f.mints++
 		if f.refuseMint || bearer != f.bootstrap {
 			w.WriteHeader(http.StatusForbidden)
@@ -75,6 +75,16 @@ func (f *fakeDataPlaneAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// serviceMintPath is where each service really answers the key mint, written out here
+// rather than read from the specs, so a spec that names the wrong path fails the tests.
+// loopprompt serves its routes without the /v1 prefix.
+func serviceMintPath(service string) string {
+	if service == "loopprompt" {
+		return "/admin/keys"
+	}
+	return "/v1/admin/keys"
 }
 
 func (f *fakeDataPlaneAdmin) mintCount() int {

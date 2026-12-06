@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package store
@@ -76,7 +76,7 @@ func TestBuildUpdateStatus_RejectsNilTx_Hermetic(t *testing.T) {
 }
 
 func TestReleaseUpdateStatus_RejectsNilTx_Hermetic(t *testing.T) {
-	s := NewReleaseStoreSqlc(nil, NoopEventStore{})
+	s := NewReleaseStoreSqlc(nil)
 	_, err := s.UpdateStatus(context.Background(), nil, "rel-x", "SyncCompleted")
 	if !errors.Is(err, db.ErrNilTxStatusMutation) {
 		t.Errorf("UpdateStatus(nil tx) must return ErrNilTxStatusMutation, got %v", err)

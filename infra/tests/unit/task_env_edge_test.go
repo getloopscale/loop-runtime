@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package unit
@@ -167,7 +167,12 @@ func TestNoTaskDefaultsToAnEnvironmentWithoutAnEdge(t *testing.T) {
 		}
 	}
 
+	// No task names a default environment since dev-public was retired (#260), so the
+	// sweep above can find none. What could make it pass vacuously is a regex that stopped
+	// matching, so the regex is checked on the form a default takes.
 	if checked == 0 {
-		t.Fatal("no taskfile ENV default resolved to a helmfile environment; the invariant would pass vacuously")
+		if m := taskEnvDefaultRe.FindStringSubmatch(`ENV: '{{.ENV | default "standalone-public"}}'`); m == nil || m[1] != "standalone-public" {
+			t.Fatal("taskEnvDefaultRe no longer matches an ENV default; the sweep would pass vacuously")
+		}
 	}
 }

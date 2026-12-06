@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Argo Rollouts wrapper for LoopRuntime platform progressive delivery.
 # Pinned to 2.38.1 (Argo Rollouts 1.7.x) per
 # argo-rollouts-progressive-delivery-plan T0.1.

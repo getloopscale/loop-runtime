@@ -75,3 +75,41 @@ spec:
         ctlog:
           url: {{ .Values.clusterImagePolicyKeyless.rekorURL | quote }}
 {{- end }}
+{{- with .Values.tenantImagePolicy }}
+{{- if .enabled }}
+---
+# Tenant images must carry a cosign signature made with the key the build signs with (#56).
+# The secret holds only the public half; the installer of the cell provides it. Tenant
+# namespaces opt in with policy.sigstore.dev/include, which the environment and preview
+# controllers set.
+apiVersion: policy.sigstore.dev/v1beta1
+kind: ClusterImagePolicy
+metadata:
+  name: {{ .name }}
+  labels:
+    app.kubernetes.io/name: admission-policies
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+    runtime.getloopscale.com/component: policy-controller
+spec:
+  mode: {{ .mode | quote }}
+  images:
+    {{- range (required "tenantImagePolicy.imageGlobs is required when the policy is enabled" .imageGlobs) }}
+    - glob: {{ . | quote }}
+    {{- end }}
+  authorities:
+    - name: loop-runtime-build-key
+      key:
+        hashAlgorithm: sha256
+        secretRef:
+          name: {{ required "tenantImagePolicy.publicKeySecret is required when the policy is enabled" .publicKeySecret | quote }}
+      {{- if .registryToken.enabled }}
+      # The policy-controller looks these up in the namespace of the pod being admitted.
+      # The registry token minter (tenant-registry-token-minter.yaml) keeps one in each
+      # tenant namespace, readable only for that tenant's repositories.
+      source:
+        - signaturePullSecrets:
+            - name: {{ .registryToken.name | quote }}
+      {{- end }}
+{{- end }}
+{{- end }}

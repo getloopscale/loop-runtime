@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package postgresrestore
@@ -8,8 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/shellrun"
 )
@@ -152,3 +155,80 @@ func (k Kubectl) Delete(ctx context.Context, cluster string) error {
 		"--ignore-not-found", "--wait=true", "--timeout=180s")
 	return err
 }
+
+// BackupBefore reports whether a completed Backup of the cluster stopped at or before t.
+func (k Kubectl) BackupBefore(ctx context.Context, t time.Time) (bool, error) {
+	out, err := k.run(ctx, "get", "backups.postgresql.cnpg.io", "-o",
+		`jsonpath={range .items[*]}{.spec.cluster.name} {.status.phase} {.status.stoppedAt}{"\n"}{end}`)
+	if err != nil {
+		return false, err
+	}
+	return completedBackupBefore(out, k.Cluster, t), nil
+}
+
+// completedBackupBefore reads "<cluster> <phase> <stoppedAt>" lines.
+func completedBackupBefore(lines, cluster string, t time.Time) bool {
+	for _, line := range strings.Split(lines, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 || f[0] != cluster || f[1] != "completed" {
+			continue
+		}
+		stopped, err := time.Parse(time.RFC3339, f[2])
+		if err == nil && !stopped.After(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// Copy streams pg_dump of `from` on fromPod into pg_restore of `to` on toPod, both as the
+// superuser over the pods' local sockets. The data passes through this process's memory
+// only, never its disk: a customer's data is not left in a file.
+func (k Kubectl) Copy(ctx context.Context, fromPod, from, toPod, to string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	reader, writer := io.Pipe()
+	dumpErr := make(chan error, 1)
+	go func() {
+		err := k.stream(ctx, nil, writer, "exec", fromPod, "-c", "postgres", "--",
+			"pg_dump", "-U", "postgres", "--format=custom", "-d", from)
+		writer.CloseWithError(err)
+		dumpErr <- err
+	}()
+	restoreErr := k.stream(ctx, reader, io.Discard, "exec", "-i", toPod, "-c", "postgres", "--",
+		"pg_restore", "-U", "postgres", "--exit-on-error", "-d", to)
+	if restoreErr != nil {
+		// pg_restore stopped reading: end pg_dump rather than leave it blocked on the pipe.
+		cancel()
+		reader.CloseWithError(restoreErr)
+	}
+	if err := <-dumpErr; err != nil && restoreErr == nil {
+		return fmt.Errorf("pg_dump %s: %w", from, err)
+	}
+	if restoreErr != nil {
+		return fmt.Errorf("pg_restore into %s: %w", to, restoreErr)
+	}
+	return nil
+}
+
+// stream runs kubectl with stdin and stdout attached, for data too large or too binary
+// for the Runner's captured output.
+func (k Kubectl) stream(ctx context.Context, stdin io.Reader, stdout io.Writer, args ...string) error {
+	full := []string{"--namespace", k.Namespace}
+	if k.Context != "" {
+		full = append([]string{"--context", k.Context}, full...)
+	}
+	full = append(full, args...)
+	cmd := exec.CommandContext(ctx, "kubectl", full...)
+	cmd.Stdin = stdin
+	cmd.Stdout = stdout
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("kubectl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+// Kubectl restores customer databases as well as running the drill.
+var _ DatabasePlatform = Kubectl{}

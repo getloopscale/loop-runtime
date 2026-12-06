@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package imagecheck
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ecr"
+	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
+
+	"github.com/getloopscale/loop-runtime/api/internal/db"
+)
+
+// fakeECR holds the digests each repository still has.
+type fakeECR struct {
+	images map[string]map[string]bool
+	err    error
+	asked  []string
+}
+
+func (f *fakeECR) DescribeImages(_ context.Context, in *ecr.DescribeImagesInput, _ ...func(*ecr.Options)) (*ecr.DescribeImagesOutput, error) {
+	repo, digest := aws.ToString(in.RepositoryName), aws.ToString(in.ImageIds[0].ImageDigest)
+	f.asked = append(f.asked, repo+"@"+digest)
+	if f.err != nil {
+		return nil, f.err
+	}
+	if !f.images[repo][digest] {
+		return nil, &ecrtypes.ImageNotFoundException{Message: aws.String("not found")}
+	}
+	return &ecr.DescribeImagesOutput{ImageDetails: []ecrtypes.ImageDetail{{ImageDigest: aws.String(digest)}}}, nil
+}
+
+type fixedFinder map[string]db.ReusedImage
+
+func (f fixedFinder) FindSignedImages(context.Context, db.DBTX, string, string, string) (map[string]db.ReusedImage, error) {
+	out := make(map[string]db.ReusedImage, len(f))
+	for k, v := range f {
+		out[k] = v
+	}
+	return out, nil
+}
+
+// A second build of a commit reuses the images an earlier build signed. The lifecycle
+// policy of the tenant repositories expires old images, so an image the registry no longer
+// holds is left out and its app is built again (#73).
+func TestPresentImagesLeavesOutAnImageTheRegistryExpired(t *testing.T) {
+	registry := &fakeECR{images: map[string]map[string]bool{
+		"loop-runtime-tenants/tn-1/shop-api": {"sha256:kept": true},
+	}}
+	finder := &PresentImages{
+		Finder:      fixedFinder{"api": {Digest: "sha256:kept"}, "web": {Digest: "sha256:expired"}},
+		Registry:    ECR{API: registry},
+		RegistryURL: "123456789012.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-tenants",
+	}
+	got, err := finder.FindSignedImages(context.Background(), nil, "tn-1", "shop", "abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["api"]; !ok || len(got) != 1 {
+		t.Fatalf("reused images = %v, want only api", got)
+	}
+	want := map[string]bool{
+		"loop-runtime-tenants/tn-1/shop-api@sha256:kept":    true,
+		"loop-runtime-tenants/tn-1/shop-web@sha256:expired": true,
+	}
+	for _, a := range registry.asked {
+		if !want[a] {
+			t.Errorf("asked the registry for %s", a)
+		}
+	}
+}
+
+// A registry that cannot answer fails the build loudly: reusing a digest that may be gone,
+// or pushing again over an immutable tag that may still be there, would both fail later.
+func TestPresentImagesFailsWhenTheRegistryDoesNotAnswer(t *testing.T) {
+	finder := &PresentImages{
+		Finder:      fixedFinder{"api": {Digest: "sha256:kept"}},
+		Registry:    ECR{API: &fakeECR{err: errors.New("AccessDenied")}},
+		RegistryURL: "172.29.0.1:9597/loop-runtime-tenants",
+	}
+	if _, err := finder.FindSignedImages(context.Background(), nil, "tn-1", "shop", "abc123"); err == nil {
+		t.Fatal("an unanswered registry check passed")
+	}
+}
+
+func TestRepositoryNameDropsTheHostAndTheTag(t *testing.T) {
+	for _, c := range []struct{ registry, want string }{
+		{"172.29.0.1:9597/loop-runtime-tenants", "loop-runtime-tenants/tn-1/shop-api"},
+		{"123456789012.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-tenants/", "loop-runtime-tenants/tn-1/shop-api"},
+	} {
+		if got := repositoryName(c.registry, "tn-1", "shop", "api"); got != c.want {
+			t.Errorf("repositoryName(%q) = %q, want %q", c.registry, got, c.want)
+		}
+	}
+}

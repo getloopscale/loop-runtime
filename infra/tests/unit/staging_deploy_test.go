@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package unit
@@ -30,6 +30,10 @@ type fakeGitHub struct {
 	published map[string]bool // "<image>:<tag>"
 	statuses  []map[string]string
 	committed time.Time
+	// registryLogin, when set, is the "user:password" the registry's token endpoint demands
+	// at /v2/token with service=container_registry, as a registry that issues no anonymous
+	// tokens does. The anonymous /token of GHCR then answers 401.
+	registryLogin string
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -38,8 +42,12 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/"+deployRepo+"/statuses/"):
 		body, _ := io.ReadAll(r.Body)
-		var status map[string]string
-		_ = json.Unmarshal(body, &status)
+		// Gitea reads a body that does not say it is JSON as a form, and records a status with
+		// every field empty; GitHub accepts it. Answer as the stricter of the two.
+		status := map[string]string{}
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			_ = json.Unmarshal(body, &status)
+		}
 		status["sha"] = strings.TrimPrefix(r.URL.Path, "/repos/"+deployRepo+"/statuses/")
 		f.statuses = append(f.statuses, status)
 		w.WriteHeader(http.StatusCreated)
@@ -48,8 +56,17 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": f.runs})
 	case strings.HasPrefix(r.URL.Path, "/repos/"+deployRepo+"/commits/"):
 		_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]any{"committer": map[string]any{"date": f.committed.UTC().Format(time.RFC3339)}}})
-	case r.URL.Path == "/token":
+	case r.URL.Path == "/token" && f.registryLogin == "":
 		_, _ = w.Write([]byte(`{"token":"anonymous"}`))
+	case r.URL.Path == "/v2/token" && f.registryLogin != "":
+		user, password, ok := r.BasicAuth()
+		if !ok || user+":"+password != f.registryLogin || r.URL.Query().Get("service") != "container_registry" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"token":"authenticated"}`))
+	case r.URL.Path == "/token":
+		w.WriteHeader(http.StatusUnauthorized)
 	case r.Method == http.MethodHead && strings.HasPrefix(r.URL.Path, "/v2/getloopscale/"):
 		rest := strings.TrimPrefix(r.URL.Path, "/v2/getloopscale/")
 		image, tag, _ := strings.Cut(rest, "/manifests/")
@@ -85,6 +102,10 @@ type deployHarness struct {
 	// validateExit the code it exits with.
 	validated    string
 	validateExit string
+	// extraEnv is appended to the environment of deploy.sh.
+	extraEnv []string
+	// script is the deploy.sh the timer runs; empty, the repository's.
+	script string
 }
 
 const stagingPins = `platformImages:
@@ -160,8 +181,8 @@ func (h *deployHarness) deploy() (string, error) {
 		h.t.Fatal(err)
 	}
 	platform := filepath.Join(h.t.TempDir(), "platform")
-	script := fmt.Sprintf("#!/usr/bin/env bash\ncat \"$STAGING_STATE_VALUES\" >> %q\necho >> %q\nexit %s\n", h.calls, h.calls, h.exitCode)
-	if err := os.WriteFile(platform, []byte(script), 0o755); err != nil {
+	platformScript := fmt.Sprintf("#!/usr/bin/env bash\ncat \"$STAGING_STATE_VALUES\" >> %q\necho >> %q\nexit %s\n", h.calls, h.calls, h.exitCode)
+	if err := os.WriteFile(platform, []byte(platformScript), 0o755); err != nil {
 		h.t.Fatal(err)
 	}
 	validate := filepath.Join(h.t.TempDir(), "validate")
@@ -169,7 +190,11 @@ func (h *deployHarness) deploy() (string, error) {
 	if err := os.WriteFile(validate, []byte(validateScript), 0o755); err != nil {
 		h.t.Fatal(err)
 	}
-	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/deploy.sh"))
+	script := h.script
+	if script == "" {
+		script = filepath.Join(repoRoot(), "infra/staging/deploy.sh")
+	}
+	cmd := exec.Command("bash", script)
 	cmd.Env = append(os.Environ(),
 		"DEPLOY_VALIDATE_CMD="+validate,
 		"DEPLOY_REMOTE="+h.remote,
@@ -179,6 +204,7 @@ func (h *deployHarness) deploy() (string, error) {
 		"DEPLOY_STATUS_TOKEN_FILE="+token,
 		"DEPLOY_PLATFORM_CMD="+platform,
 	)
+	cmd.Env = append(cmd.Env, h.extraEnv...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -477,6 +503,253 @@ func TestStagingPlatformLayersTheDeploysStateValuesOverEveryHelmfile(t *testing.
 		line := "infra/helmfile/" + helmfile + ".helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file \"$STAGING_STATE_VALUES\"} sync"
 		if !strings.Contains(text, line) {
 			t.Errorf("the %s sync does not take STAGING_STATE_VALUES", helmfile)
+		}
+	}
+}
+
+// A commit whose deploy failed still published its images. On 2026-12-01 the deploy of
+// the commit that built loop-runtime-api with shared artifacts failed on a chart download,
+// the next head built no API image, and staging went on running an API from before it.
+func TestStagingDeployPinsTheImageOfACommitWhoseDeployFailed(t *testing.T) {
+	h := newDeployHarness(t)
+	failed := h.commit(stagingPins + "# builds the api\n")
+	h.artifactsRun("completed", "success")
+	h.github.published["loop-runtime-api:develop-"+failed[:7]] = true
+	h.exitCode = "1"
+	if out, err := h.deploy(); err == nil {
+		t.Fatalf("the platform failed and the deploy passed\n%s", out)
+	}
+	h.exitCode = "0"
+	h.commit(stagingPins + "# builds nothing\n")
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("second deploy failed: %v\n%s", err, out)
+	}
+
+	calls := h.deployedTags()
+	if got := calls[len(calls)-1]["loop-runtime-api"]; got != "develop-"+failed[:7] {
+		t.Errorf("loop-runtime-api deployed as %q, want develop-%s, the build of the commit whose deploy failed", got, failed[:7])
+	}
+}
+
+// The timer deploys the head of develop, so a commit merged right before another is never
+// deployed on its own; its images still have to reach staging.
+func TestStagingDeployPinsTheImageOfACommitTheTimerSkipped(t *testing.T) {
+	h := newDeployHarness(t)
+	skipped := h.commit(stagingPins + "# builds the api\n")
+	h.github.published["loop-runtime-api:develop-"+skipped[:7]] = true
+	h.commit(stagingPins + "# builds nothing\n")
+	h.artifactsRun("completed", "success")
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+
+	if got := h.deployedTags()[0]["loop-runtime-api"]; got != "develop-"+skipped[:7] {
+		t.Errorf("loop-runtime-api deployed as %q, want develop-%s", got, skipped[:7])
+	}
+}
+
+// Of several builds since the running one, the newest is deployed.
+func TestStagingDeployPinsTheNewestBuildSinceTheRunningOne(t *testing.T) {
+	h := newDeployHarness(t)
+	older := h.commit(stagingPins + "# older\n")
+	newer := h.commit(stagingPins + "# newer\n")
+	h.commit(stagingPins + "# head\n")
+	h.github.published["loop-runtime-api:develop-"+older[:7]] = true
+	h.github.published["loop-runtime-api:develop-"+newer[:7]] = true
+	h.artifactsRun("completed", "success")
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+
+	if got := h.deployedTags()[0]["loop-runtime-api"]; got != "develop-"+newer[:7] {
+		t.Errorf("loop-runtime-api deployed as %q, want the newest build develop-%s", got, newer[:7])
+	}
+}
+
+// The timer runs a copy of deploy.sh that `task staging:deploy-timer` installed, and no
+// deploy updates it. A commit that changed the script was deployed by the old copy, so
+// loopstore and loopskills, which the commit added to the images whose pins follow git,
+// kept the tags of an earlier deploy. The installed copy hands the run to the commit's own.
+func TestStagingDeployRunsTheCommitsOwnCopyOfTheScript(t *testing.T) {
+	h := newDeployHarness(t)
+	installed, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/deploy.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.script = filepath.Join(t.TempDir(), "deploy.sh")
+	if err := os.WriteFile(h.script, installed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	newer := strings.Replace(string(installed), "\n", fmt.Sprintf("\necho \"$0\" >> %q\n", marker), 1)
+	if err := os.MkdirAll(filepath.Join(h.remote, "infra/staging"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.remote, "infra/staging/deploy.sh"), []byte(newer), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.commit(stagingPins + "# the script changed\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+
+	if err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	ran, _ := os.ReadFile(marker)
+	if got := strings.Fields(string(ran)); len(got) != 1 || !strings.HasSuffix(got[0], "/checkout/infra/staging/deploy.sh") {
+		t.Errorf("the commit's own deploy.sh ran %q, want once from the checkout\n%s", got, out)
+	}
+	if len(h.deployedTags()) != 1 {
+		t.Errorf("the platform ran %d times, want 1", len(h.deployedTags()))
+	}
+	if got := strings.Join(h.github.contexts(), ","); got != "staging/deploy=pending,staging/deploy=success" {
+		t.Errorf("statuses %s, want one pending then success", got)
+	}
+}
+
+// edgeSetup gives the commit an edge Caddyfile and the host an installed one, and returns
+// the installed path and the file the fake apply command appends its argument to. The
+// deploy hands a changed Caddyfile to DEPLOY_EDGE_APPLY_CMD, which exits applyExit.
+func (h *deployHarness) edgeSetup(committed, installed, applyExit string) (string, string) {
+	h.t.Helper()
+	if err := os.MkdirAll(filepath.Join(h.remote, "infra/staging/edge"), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.remote, "infra/staging/edge/Caddyfile"), []byte(committed), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+	dir := h.t.TempDir()
+	installedPath := filepath.Join(dir, "Caddyfile")
+	if err := os.WriteFile(installedPath, []byte(installed), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+	applied := filepath.Join(dir, "applied")
+	apply := filepath.Join(dir, "apply")
+	applyScript := fmt.Sprintf("#!/usr/bin/env bash\necho \"$1\" >> %q\nexit %s\n", applied, applyExit)
+	if err := os.WriteFile(apply, []byte(applyScript), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	h.extraEnv = append(h.extraEnv, "DEPLOY_EDGE_CADDYFILE="+installedPath, "DEPLOY_EDGE_APPLY_CMD="+apply)
+	return installedPath, applied
+}
+
+func appliedFiles(t *testing.T, applied string) []string {
+	t.Helper()
+	data, err := os.ReadFile(applied)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Fields(string(data))
+}
+
+// The edge Caddyfile was installed only by `task staging:edge`, so the browser header
+// fix of #316 was merged, deployed and validated against the edge of an earlier commit,
+// and the upload journey failed (#317). A deploy applies the commit's Caddyfile.
+func TestStagingDeployAppliesTheCommitsEdgeCaddyfileWhenItChanged(t *testing.T) {
+	h := newDeployHarness(t)
+	_, applied := h.edgeSetup("new edge\n", "old edge\n", "0")
+	sha := h.commit(stagingPins + "# the edge changed\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+
+	if err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	if got := appliedFiles(t, applied); len(got) != 1 || !strings.HasSuffix(got[0], "/checkout/infra/staging/edge/Caddyfile") {
+		t.Errorf("applied %v, want the checkout's Caddyfile once\n%s", got, out)
+	}
+	if got := h.validatedCommits(); len(got) != 1 || got[0] != sha {
+		t.Errorf("validated %v, want %s", got, sha)
+	}
+}
+
+func TestStagingDeployLeavesTheEdgeAloneWhenItsCaddyfileDidNotChange(t *testing.T) {
+	h := newDeployHarness(t)
+	_, applied := h.edgeSetup("same edge\n", "same edge\n", "0")
+	h.commit(stagingPins + "# nothing on the edge\n")
+	h.artifactsRun("completed", "success")
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+
+	if got := appliedFiles(t, applied); len(got) != 0 {
+		t.Errorf("applied %v, but the Caddyfile is the installed one", got)
+	}
+}
+
+// An edge configuration that does not apply leaves the running edge as it was; the
+// deploy reports the failure and does not validate a commit whose edge is not running.
+func TestStagingDeployFailsWhenTheEdgeCaddyfileDoesNotApply(t *testing.T) {
+	h := newDeployHarness(t)
+	h.edgeSetup("broken edge\n", "old edge\n", "1")
+	h.commit(stagingPins + "# a broken edge\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+
+	if err == nil {
+		t.Fatalf("an edge that did not apply exited 0\n%s", out)
+	}
+	if !strings.Contains(out, "edge") {
+		t.Errorf("the error does not name the edge: %s", out)
+	}
+	if got := strings.Join(h.github.contexts(), ","); got != "staging/deploy=pending,staging/deploy=failure" {
+		t.Errorf("statuses %s, want pending then failure", got)
+	}
+	if got := h.validatedCommits(); len(got) != 0 {
+		t.Errorf("validated %v with the edge not applied", got)
+	}
+}
+
+// The nightly rebuild and the alarms run the copies `task staging:nightly` installed, and only
+// that task updated them, so a fix to rebuild.sh or alarm.sh reached the host when someone
+// remembered to run it (#295). A deploy now installs the commit's copies of the host scripts.
+func TestStagingDeployInstallsTheCommitsHostScripts(t *testing.T) {
+	h := newDeployHarness(t)
+	installed := t.TempDir()
+	for _, name := range []string{"rebuild.sh", "alarm.sh"} {
+		if err := os.WriteFile(filepath.Join(installed, name), []byte("#!/usr/bin/env bash\n# installed by hand\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(h.remote, "infra/staging"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"rebuild.sh", "alarm.sh"} {
+		body := fmt.Sprintf("#!/usr/bin/env bash\n# %s from the commit\n", name)
+		if err := os.WriteFile(filepath.Join(h.remote, "infra/staging", name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.commit(stagingPins + "# the host scripts changed\n")
+	h.artifactsRun("completed", "success")
+	h.extraEnv = append(h.extraEnv, "DEPLOY_HOST_SCRIPTS_DIR="+installed)
+
+	out, err := h.deploy()
+
+	if err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	for _, name := range []string{"rebuild.sh", "alarm.sh"} {
+		path := filepath.Join(installed, name)
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := fmt.Sprintf("# %s from the commit", name); !strings.Contains(string(got), want) {
+			t.Errorf("installed %s is %q, want the commit's copy\n%s", name, got, out)
+		}
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm()&0o111 == 0 {
+			t.Errorf("installed %s is not executable: %v", name, err)
 		}
 	}
 }

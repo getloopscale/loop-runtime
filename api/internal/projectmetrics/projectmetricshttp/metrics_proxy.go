@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package projectmetricshttp serves /api/v1/projects/{name}/metrics: the proxy that answers
@@ -241,7 +241,9 @@ func buildPromQL(signal, tenantID, projectName, environment string) string {
 	appLabels := fmt.Sprintf(`%s,environment=%q`, labels, environment)
 	switch signal {
 	case "uptime_24h":
-		return fmt.Sprintf("avg_over_time(up{%s}[24h])", labels)
+		// The share of the last 24 hours in which the environment had a ready replica.
+		// Nothing scrapes a tenant app, so no `up` series carries its labels.
+		return fmt.Sprintf("avg_over_time((sum(%s{%s}) > bool 0)[24h:1m])", appReadyReplicasSeries, appLabels)
 	case "replicas_ready":
 		return fmt.Sprintf("sum(%s{%s})", appReadyReplicasSeries, appLabels)
 	case "p95_latency":

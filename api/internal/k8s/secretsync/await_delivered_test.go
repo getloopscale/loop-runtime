@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package secretsync
@@ -33,7 +33,7 @@ import (
 func syncedExternalSecret(app string) *unstructured.Unstructured {
 	name := naming.UserSecretName(shopTenant, shopProject, shopEnv, app)
 	return &unstructured.Unstructured{Object: map[string]interface{}{
-		"apiVersion": "external-secrets.io/v1beta1",
+		"apiVersion": "external-secrets.io/v1",
 		"kind":       "ExternalSecret",
 		"metadata": map[string]interface{}{
 			"name": name, "namespace": shopNamespace,

@@ -76,6 +76,35 @@ func (q *Queries) GetTenantMember(ctx context.Context, db DBTX, arg GetTenantMem
 	return i, err
 }
 
+const getUserByEmail = `-- name: GetUserByEmail :one
+SELECT id, username, COALESCE(email, '') AS email, COALESCE(display_name, '') AS display_name
+FROM users WHERE lower(email) = lower($1)
+`
+
+type GetUserByEmailRow struct {
+	ID          string `json:"id"`
+	Username    string `json:"username"`
+	Email       string `json:"email"`
+	DisplayName string `json:"display_name"`
+}
+
+// tenantpredicate:exempt
+// The console invites a colleague by e-mail address (loop-console#724).
+// users.email is unique (idx_users_email_unique); the comparison ignores
+// case, as an address typed into the Invite dialog may differ in case.
+// Principal lookup; JWT middleware authenticates upstream.
+func (q *Queries) GetUserByEmail(ctx context.Context, db DBTX, lower string) (GetUserByEmailRow, error) {
+	row := db.QueryRow(ctx, getUserByEmail, lower)
+	var i GetUserByEmailRow
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.Email,
+		&i.DisplayName,
+	)
+	return i, err
+}
+
 const getUserByUsername = `-- name: GetUserByUsername :one
 SELECT id, COALESCE(email, '') AS email, COALESCE(display_name, '') AS display_name
 FROM users WHERE username = $1

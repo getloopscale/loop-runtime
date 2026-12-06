@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package main
@@ -167,6 +167,7 @@ func newEnvironmentHandler(w serverWiring) *environmentshttp.EnvironmentHandler 
 	h := environmentshttp.NewEnvironmentHandler(w.k8sDeps.TenantCRMgr)
 	if w.dbAdapter != nil {
 		h = h.WithKPILookup(&environmentsadapter.EnvKPILookup{DB: w.dbAdapter})
+		h = h.WithReadiness(&environmentsadapter.EnvReadinessLookup{DB: w.dbAdapter})
 	}
 	if w.stores != nil {
 		h = h.WithPreviewSlotLookup(&environmentsadapter.PreviewSlotLookup{Store: w.stores.PreviewSlotStore})
@@ -263,7 +264,6 @@ func wireOrchestrator(sc *server.Config, w serverWiring) {
 	sc.PromoteHandler = o.PromoteHandler
 	sc.StatusHandler = o.StatusHandler
 	sc.MetricsProxyHandler = o.MetricsProxyHandler
-	sc.StatusSSEHandler = o.StatusSSEHandler
 	sc.ScaleHandler = o.ScaleHandler
 	sc.BuildListHandler = o.BuildListHandler
 	sc.BuildStatsHandler = o.BuildStatsHandler
@@ -367,7 +367,7 @@ func newAdminCellPinner(crossTenant db.DBTX) *placement.CellPinner {
 // no-op event store never receives an emit.
 func newAdminReleaseInspector(crossTenant db.DBTX) release.ReleaseInspector {
 	return release.NewReleaseInspector(
-		store.NewReleaseStoreSqlc(crossTenant, store.NoopEventStore{}),
+		store.NewReleaseStoreSqlc(crossTenant),
 		&store.PostgresAuditStore{DB: crossTenant},
 		nil,
 	)
@@ -488,6 +488,6 @@ type planUsage struct {
 	environments environments.PlanUsage
 }
 
-func (u planUsage) PermanentEnvironments(ctx context.Context, tenantID string) (int, error) {
-	return u.environments.PermanentEnvironments(ctx, tenantID)
+func (u planUsage) EnvironmentsBeyondProduction(ctx context.Context, tenantID, project string) (int, error) {
+	return u.environments.EnvironmentsBeyondProduction(ctx, tenantID, project)
 }

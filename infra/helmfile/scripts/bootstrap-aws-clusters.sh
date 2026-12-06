@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 #
-# bootstrap-aws-clusters.sh <pre-core|post-core|broker-tokens>
+# bootstrap-aws-clusters.sh <pre-core|post-core|broker-tokens|data-plane-keys>
 #
 # The in-cluster wiring of an environment whose infrastructure is AWS (profile
 # awsSecretsManager): everything the platform needs that is NOT an AWS credential, which
@@ -19,6 +19,11 @@
 #               its broker store. Tokens already issued are kept. The seed restarts
 #               loop-runtime-api and waits for it to settle, which is why it runs apart from
 #               post-core, before which the API cannot be Ready.
+#   data-plane-keys once loop-console is Ready: the address and platform-admin key of each
+#               data-plane service loop-console fronts (`loop-runtime-ops seed
+#               data-plane-admin-keys`), one Secret per service in loop-runtime-system,
+#               minted with the service's bootstrap token the first time. A key that still
+#               authenticates is kept. The seed then rolls loop-console onto the keys.
 #
 # Contexts (one kubeconfig, one context per cluster):
 #   CORE_CONTEXT    the core cluster (default: core)
@@ -29,7 +34,7 @@
 # Idempotent: generated values are kept across runs, and every object is applied.
 set -euo pipefail
 
-PHASE="${1:?usage: $0 <pre-core|post-core|broker-tokens>}"
+PHASE="${1:?usage: $0 <pre-core|post-core|broker-tokens|data-plane-keys>}"
 CORE_CONTEXT="${CORE_CONTEXT:-core}"
 BUILD_CONTEXT="${BUILD_CONTEXT:-build}"
 CELL_CONTEXTS="${CELL_CONTEXTS:-cell-0 cell-1}"
@@ -165,5 +170,6 @@ case "$PHASE" in
   pre-core) pre_core ;;
   post-core) post_core ;;
   broker-tokens) broker_tokens ;;
-  *) log "unknown phase: $PHASE (pre-core|post-core|broker-tokens)"; exit 1 ;;
+  data-plane-keys) loop_runtime_ops seed data-plane-admin-keys ;;
+  *) log "unknown phase: $PHASE (pre-core|post-core|broker-tokens|data-plane-keys)"; exit 1 ;;
 esac

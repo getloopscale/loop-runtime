@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package secretsync owns the Kubernetes half of secret delivery: the K8s Secret
@@ -76,7 +76,7 @@ func (m *SecretK8sManager) requireServedCell(ctx context.Context, tenantID strin
 
 var externalSecretGVR = schema.GroupVersionResource{
 	Group:    "external-secrets.io",
-	Version:  "v1beta1",
+	Version:  "v1",
 	Resource: "externalsecrets",
 }
 
@@ -211,7 +211,7 @@ func externalSecretEntry(tenantID, projectID, env, name string) map[string]inter
 			// (closes HIGH #15 scope-drop): project + environment thread
 			// through to broker SQL composite-key scope.
 			//
-			// 2026-06-11 LIVE walkthrough catch — ESO v1beta1 CRD strict
+			// 2026-06-11 LIVE walkthrough catch — ESO CRD strict
 			// decoder REJECTS spec.data[].remoteRef.metadata as unknown
 			// field. So the encoding moves into the `property` field
 			// using `.` as separator (EC-08 regex `^[A-Z][A-Z0-9_]*$`
@@ -256,7 +256,7 @@ func externalSecretObject(ref ports.SecretRef, namespace string, names []string)
 
 	return &unstructured.Unstructured{
 		Object: map[string]interface{}{
-			"apiVersion": "external-secrets.io/v1beta1",
+			"apiVersion": "external-secrets.io/v1",
 			"kind":       "ExternalSecret",
 			"metadata": map[string]interface{}{
 				"name":      target,

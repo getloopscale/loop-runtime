@@ -76,7 +76,7 @@ set -euo pipefail
 # Pre-flight: requires kubectl + docker + k3d on PATH and four k3d
 # clusters running (loop-runtime-core, loop-runtime-build, loop-runtime-cell-0, loop-runtime-cell-1).
 #
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Copyright 2025-2026 The LoopRuntime Authors
 
 

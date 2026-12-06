@@ -33,6 +33,10 @@ clusterRole: staging
 # autoscaled tenant app stays at its minimum.
 installMetricsServer: true
 clusterTopology: multi-cluster
+# Every chart repository is read from this OCI mirror on the company forge, which
+# infra/staging/chart-mirror.sh fills: a third-party repository that does not answer
+# from the host failed whole rebuilds (#302).
+chartMirror: git.getloopscale.com/getloopscale/charts
 
 replicas:
   api: 1
@@ -108,14 +112,40 @@ platformImages:
     loop-runtime-clone-runner: "develop-3e93755"
     loop-runtime-syft-scanner: "develop-3e93755"
     loop-runtime-cosign-signer: "develop-3e93755"
+    # loop-runtime-ops, the image the platform operator runs a customer
+    # database restore in (#271). develop-c81e8d4 is the first build without kubectl, the
+    # one the restore journey passed against on staging.
+    loop-runtime-ops: "develop-c81e8d4"
+    # The cell's registry token minter (#56): it keeps in each opted-in tenant namespace a
+    # token that reads only that tenant's repositories, for the policy-controller to read
+    # image signatures with. develop-056ad23 is its first build.
+    loop-runtime-registry-token-minter: "develop-056ad23"
     # The first build that runs without privileges (#216).
     loop-edge: "develop-a5438af"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
     # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on.
-    loop-console: "develop-8d41c35"
-    loop-console-dashboard: "develop-ce6ee75"
-    # getloopscale/looptrace publishes this one, public on GHCR.
-    looptrace: "develop-e98ec23"
+    loop-console: "develop-07ae345"
+    loop-console-dashboard: "develop-07ae345"
+    # getloopscale/loop-sandbox publishes this one, public on GHCR. It is not a chart's
+    # image: infra/staging/sandbox.sh runs it on the host's Docker. The first build
+    # with the gateway authentication, a plain `pip install` that works and no
+    # process ulimit, which a host shared with pods exceeds.
+    loop-sandbox: "sha-1f26727"
+    # The data-plane services, each published by its own repository: loop-trace and
+    # loop-mem public on GHCR, loop-rag private (pulled with aws.imagePullSecret).
+    looptrace: "develop-d2fcdf8"
+    loopmem: "develop-5a7bd5c"
+    looprag: "develop-3c3ce21"
+    # getloopscale/loop-guardrails and loop-prompt publish these two to the forge only;
+    # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
+    loopguardrails: "develop-fa0150a"
+    loopprompt: "develop-a1134c1"
+    # getloopscale/loop-store, also published to the forge only.
+    loopstore: "develop-bad0eb1"
+    # getloopscale/loop-skills, also published to the forge.
+    loopskills: "develop-f8821da"
+    # getloopscale/loop-databases, also published to the forge.
+    loopdatabases: "develop-6758987"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -123,7 +153,10 @@ platformImages:
 # recreates the data.
 platformPostgres:
   enabled: true
-  image: "ghcr.io/cloudnative-pg/postgresql:19.0-minimal-trixie@sha256:12688a494f25aa0b7e1e3cd1800abe85b427fd1a09c991668a48162e3431a2af"
+  # The standard image: the same PostgreSQL 19.0 as the minimal one, with the extensions
+  # the minimal one leaves out. It ships vector 0.8.7, which the databases that store
+  # embeddings declare (measured 2026-11-30 on this digest).
+  image: "ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie@sha256:6f17393bf934a41fec47439306a17e087c5c2f419ddd5bf4b8dc0241da4bceb0"
   # One instance, in one zone: no standby, so no synchronous commit and no failover. A
   # production environment sets 3, which spreads them over zones and makes commits wait
   # for one standby (infra/helm/platform-postgres).
@@ -145,15 +178,151 @@ platformPostgres:
   backup:
     bucketPurpose: postgres-backups
     retention: 7d
+  # loopmem and looprag store embeddings: the operator creates `vector`, which a database
+  # owner cannot. Each serves requests as roles of its own, which row level security
+  # binds; the operator creates them too and the service's migrations grant what each may
+  # do.
   databases:
     - name: looptrace
       owner: looptrace
       passwordSecret: looptrace-postgres-role
+    - name: loopmem
+      owner: loopmem
+      passwordSecret: loopmem-postgres-role
+      extensions: [vector]
+      roles:
+        - { name: loopmem_app, passwordSecret: loopmem-app-postgres-role }
+        - { name: loopmem_worker, passwordSecret: loopmem-worker-postgres-role }
+    - name: looprag
+      owner: looprag
+      passwordSecret: looprag-postgres-role
+      extensions: [vector]
+      roles:
+        - { name: rag_app, passwordSecret: looprag-app-postgres-role }
+        - { name: rag_worker, passwordSecret: looprag-worker-postgres-role }
+    # loopguardrails compares conversations by embedding. It and loopprompt serve as the
+    # owner of their database, with row level security forced on the owner too.
+    - name: loopguardrails
+      owner: loopguardrails
+      passwordSecret: loopguardrails-postgres-role
+      extensions: [vector]
+    - name: loopprompt
+      owner: loopprompt
+      passwordSecret: loopprompt-postgres-role
+    # loopstore keeps the metadata of workspace files here; the bytes are in S3.
+    - name: loopstore
+      owner: loopstore
+      passwordSecret: loopstore-postgres-role
+    # loopskills retrieves skills by embedding (migration 0004 creates the vector extension).
+    - name: loopskills
+      owner: loopskills
+      passwordSecret: loopskills-postgres-role
+      extensions: [vector]
+    # loopdatabases keeps the directory of which workspace owns which customer database,
+    # with row level security forced on the owner.
+    - name: loopdatabases
+      owner: loopdatabases
+      passwordSecret: loopdatabases-postgres-role
 
-# The data-plane services staging runs. looptrace only: memory and RAG are not deployed.
+# PostgreSQL for the databases customers create for their own applications, one per
+# account: clusters apart from platformPostgres, on the same image. Each entry is one
+# cluster (infra/helmfile/core.helmfile.yaml.gotmpl). No backup yet: the bucket role
+# trusts one service account per cluster and infra-live does not declare this one.
+tenantPostgres:
+  # Traefik opens its `postgres` entry point (infra/helm/traefik/values-postgres-entry.yaml).
+  publicEntry: true
+  # Base backups and the WAL archive of every cluster go to
+  # <namePrefix>-tenant-postgres-backups-<accountId>, as the role <namePrefix>-core-tenant-postgres
+  # (infra-live storage/s3 and identity/core-tenant-postgres), under the cluster's name. A
+  # week of history, as the platform's: the nightly rebuild empties the bucket.
+  backup:
+    bucketPurpose: tenant-postgres-backups
+    retention: 7d
+  clusters:
+    - name: tenant-postgres-1
+      instances: 1
+      storage: 5Gi
+      cpu: 250m
+      memory: 512Mi
+      pooler:
+        instances: 1
+        # A connection goes back to the pool at each commit, so many applications share
+        # few server connections. No database holds more than 10 of them, and an idle
+        # one is closed after a minute so it does not count against max_connections.
+        poolMode: transaction
+        parameters:
+          max_client_conn: "1000"
+          max_db_connections: "10"
+          server_idle_timeout: "60"
+          # The port is public: a client that connects and never finishes TLS and login
+          # would hold a slot for PgBouncer's default 60 seconds.
+          client_login_timeout: "10"
+        # Customers reach the pooler from outside through Traefik, which passes their TLS
+        # session through to PgBouncer (traefik's `postgres` entry point).
+        clients:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: traefik
+        # The name customers connect to, and its Let's Encrypt certificate, which
+        # infra/staging/edge/db-certificate.sh issues on the host and writes here.
+        publicHost: db.staging.getloopscale.app
+        clientTLSSecret: tenant-postgres-public-tls
+      # loopdatabases creates each customer's role and database here, as a provisioner
+      # that is not a superuser, from a template that carries the extensions customers may
+      # use. It connects to loopdatabases_admin, a database it owns and PUBLIC cannot reach,
+      # declared here so the operator reconciles it on a cluster that already exists (#328): a
+      # grant in postInitSQL runs only when the cluster is created. A customer's role reaches
+      # its own database only. The pooler's auth user gets CONNECT on postgres from the
+      # operator itself, which grants it by name when it sets the user up.
+      databases:
+        - name: tenant_template
+          owner: loopdatabases_provisioner
+          passwordSecret: loopdatabases-provisioner-role
+          ownerCreatedb: true
+          ownerCreaterole: true
+          isTemplate: true
+          extensions: [vector]
+        - name: loopdatabases_admin
+          owner: loopdatabases_provisioner
+          passwordSecret: loopdatabases-provisioner-role
+          permissions:
+            connect:
+              - name: public
+                type: revoke
+      # Hardening of a new cluster only; the operator already revokes CONNECT on postgres.
+      postInitSQL:
+        - REVOKE CONNECT ON DATABASE postgres FROM PUBLIC
+        - REVOKE CONNECT ON DATABASE template1 FROM PUBLIC
+      roleSecrets:
+        - secret: loopdatabases-provisioner-role
+          user: loopdatabases_provisioner
+          property: loopdatabases-provisioner-password
+      directClients:
+        - namespace: loop-runtime-data-plane
+          podLabels:
+            app.kubernetes.io/name: loopdatabases
+      # loopdatabases checks this cluster's certificate; it copies the CA's ca.crt, and only
+      # that, through the store this turns on.
+      caReader: true
+      # Customers restore one of their databases to a past time through loopdatabases, which
+      # creates a DatabaseRestore here; the platform operator runs it (#271).
+      databaseRestore:
+        enabled: true
+        requesters:
+          - namespace: loop-runtime-data-plane
+            serviceAccount: loopdatabases
+
+# The data-plane services staging runs, each on its database of platformPostgres above.
 dataPlane:
   services:
     - looptrace
+    - loopmem
+    - looprag
+    - loopguardrails
+    - loopprompt
+    - loopstore
+    - loopskills
+    - loopdatabases
 
 registries:
   docrPrefix: "ghcr.io/getloopscale/"
@@ -175,6 +344,15 @@ loki:
   maxGlobalStreamsPerUser: 50000
 
 policyMode: enforce
+# The cells verify the cosign signature of every tenant image against the public half of
+# the build's signing key, which `task staging:platform` copies from the build cluster
+# (infra/staging/tenant-signing-pubkey.sh). It reads the signatures with the per-tenant
+# registry token the minter keeps in each tenant namespace, and refuses an image whose
+# signature does not verify.
+tenantImageSignature:
+  enabled: true
+  mode: enforce
+  publicKeySecret: tenant-signing-pubkey
 noRuntimeImageMutations: true
 noRuntimeImageMutationsAction: Deny
 noRuntimeImageMutationsFailurePolicy: Fail
@@ -213,6 +391,12 @@ uiBaseUrl: "https://app.staging.getloopscale.com"
 dashboardOrigin: "https://cloud.staging.getloopscale.com"
 publicAuthUrl: "https://auth.staging.getloopscale.com"
 publicCloudUrl: "https://cloud.staging.getloopscale.com"
+# The S3 edge host. loopstore presigns Workspace URLs against it, and the dashboard's
+# Content-Security-Policy lets the browser connect to it.
+storagePublicEndpoint: "https://s3.staging.getloopscale.app"
+# The host shared artifacts are served from (LOOP_RUNTIME_ARTIFACTS_HOST), which the
+# console's artifact page frames.
+artifactsOrigin: "https://artifacts.staging.getloopscale.app"
 cookieDomain: "staging.getloopscale.com"
 corsAllowedOrigins:
   - "https://app.staging.getloopscale.com"
@@ -258,6 +442,7 @@ customDomainEdge:
   serviceType: ClusterIP
   platformDomains:
     - getloopscale.com
+    - getloopscale.app
 
 profile:
   highAvailability: false       # multi-replica Gitea on NFS (values-ha.yaml), distributed MinIO, KEDA HA overlays

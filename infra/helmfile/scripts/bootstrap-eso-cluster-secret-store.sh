@@ -23,7 +23,7 @@
 #
 #   defaults: k3d-loop-runtime-core + k3d-loop-runtime-cell-0
 #
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 
 set -euo pipefail
 
@@ -156,7 +156,7 @@ EOF
 # ----------------------------------------------------------------------------
 log "creating ClusterSecretStore $CSS_NAME on $RUNTIME_CTX"
 kubectl --context "$RUNTIME_CTX" apply -f - <<EOF >/dev/null
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ClusterSecretStore
 metadata:
   name: $CSS_NAME

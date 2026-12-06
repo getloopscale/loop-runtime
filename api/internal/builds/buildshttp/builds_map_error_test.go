@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package buildshttp
@@ -150,16 +150,16 @@ func TestMapBuildError_PreservesTypedLoopRuntimeErrorDispatch(t *testing.T) {
 }
 
 // M5 (#106) — a deploy-path PROJECTS_EXCEED_PLAN (returned by EnsureProject when
-// a new project would exceed the per-Account cap) surfaces as HTTP 422 with its
+// a new project would exceed the per-Account cap) surfaces as HTTP 402 with its
 // own code, NOT a generic 500. Mirrors the scale-cap #101 surfacing and is the
-// mechanical oracle for the M5 DoD "typed 422 surfaced through the deploy path".
-func TestMapBuildError_ProjectsExceedPlan_SurfacesAs422(t *testing.T) {
+// mechanical oracle for the M5 DoD "typed refusal surfaced through the deploy path".
+func TestMapBuildError_ProjectsExceedPlan_SurfacesAs402(t *testing.T) {
 	capErr := loopruntimeerrors.NewProjectsExceedPlan("starter", 1, 1, "acct-m5")
 	w := httptest.NewRecorder()
 	mapBuildError(w, httptest.NewRequest(http.MethodPost, "/api/v1/builds", nil), capErr)
 
-	if w.Code != http.StatusUnprocessableEntity {
-		t.Errorf("HTTP status = %d, want 422", w.Code)
+	if w.Code != http.StatusPaymentRequired {
+		t.Errorf("HTTP status = %d, want 402", w.Code)
 	}
 	body := decodeBody(t, w)
 	if code, _ := body["code"].(string); code != "PROJECTS_EXCEED_PLAN" {

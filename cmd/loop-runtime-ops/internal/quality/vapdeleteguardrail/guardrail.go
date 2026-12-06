@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package vapdeleteguardrail implements the `vap-delete-guardrail` quality gate.
@@ -74,6 +74,10 @@ var guardedResources = []string{
 	"environments",
 	"clustercredentials",
 	"customresourcedefinitions", // EC-1
+	// The data plane: a deleted CloudNativePG Cluster takes its volumes with it.
+	"postgresql.cnpg.io",
+	"scheduledbackups",
+	"objectstores",
 }
 
 // clusterGCExemptions are copied verbatim from vap-protect-platform-networkpolicies.yaml:31-36.

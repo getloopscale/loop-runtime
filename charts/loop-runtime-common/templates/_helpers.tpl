@@ -525,6 +525,11 @@ Usage (templates/ingressroute.yaml):
 {{- end }}
 {{- $name := include "loop-runtime-common.fullname" . }}
 {{- $cfManaged := eq ($ir.certIssuer | default "CFManaged") "CFManaged" }}
+{{- /* ingressRoute.extraHosts: more hostnames the same routes answer, such as the host shared artifacts are served from. */ -}}
+{{- $hosts := prepend ($ir.extraHosts | default list) $ir.host }}
+{{- $matches := list }}
+{{- range $hosts }}{{ $matches = append $matches (printf "Host(`%s`)" .) }}{{ end }}
+{{- $hostMatch := join " || " $matches }}
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
@@ -536,7 +541,7 @@ spec:
     {{- toYaml ($ir.entryPoints | default (list "websecure")) | nindent 4 }}
   routes:
     {{- if hasKey $ir "streamMiddlewares" }}
-    - match: Host(`{{ $ir.host }}`) && PathRegexp(`/(stream|timeline)$`)
+    - match: {{ if gt (len $hosts) 1 }}({{ $hostMatch }}){{ else }}{{ $hostMatch }}{{ end }} && PathRegexp(`/(stream|timeline)$`)
       kind: Rule
       {{- with $ir.streamMiddlewares }}
       middlewares:
@@ -546,7 +551,7 @@ spec:
         - name: {{ $name }}
           port: {{ .Values.service.port }}
     {{- end }}
-    - match: Host(`{{ $ir.host }}`)
+    - match: {{ $hostMatch }}
       kind: Rule
       {{- with $ir.middlewares }}
       middlewares:
@@ -575,7 +580,9 @@ spec:
   renewBefore: 360h   # 15d
   commonName: {{ $ir.host }}
   dnsNames:
-    - {{ $ir.host }}
+    {{- range $hosts }}
+    - {{ . }}
+    {{- end }}
   issuerRef:
     name: {{ $ir.certIssuer | quote }}
     kind: ClusterIssuer

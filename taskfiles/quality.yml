@@ -163,7 +163,6 @@ tasks:
       - /tmp/loop-runtime-ops quality scheduled-image   # B-019: a schedule does not point at an image with no publication path
       - /tmp/loop-runtime-ops quality lint-coverage     # B-121/B-083/B-148: every Go module measured, per-module ratchet
       - /tmp/loop-runtime-ops quality runbook-parity    # B-140: an error message does not tell you to do what the runbook forbids
-      - /tmp/loop-runtime-ops quality caddy-host-parity # B-150: a hostname the verification requires needs a block that terminates TLS
       - /tmp/loop-runtime-ops quality dashboard-root-parity # B-039: the runbook names the path the edge serves
       - /tmp/loop-runtime-ops quality chart-pairs          # B-056, 2026-09-25: no chart exists twice across infra/helm and charts/ (one chart per pair)
       - /tmp/loop-runtime-ops quality stdlib-only          # B-057: the shared vocabulary drags in no dependency
@@ -291,7 +290,6 @@ tasks:
       # (strategic home) and drop the bash. Until then they run here = enforced.
       - /tmp/loop-runtime-ops quality pulumi-required-secrets            # M-Migrate2 (2026-07-07): replaced infra/tests/docs/pulumi-required-secrets_test.sh with pure-logic Go gate. Security: prod/staging/drill secrets externalized.
       - /tmp/loop-runtime-ops quality skill-paths                        # M-Migrate2 (2026-07-07): replaced infra/tests/skills/skill-paths_test.sh with pure-logic Go gate. Governance: SKILL.md path resolution (declared BLOCKING).
-      - /tmp/loop-runtime-ops quality dev-public-env                     # M-Migrate2 (2026-07-07): replaced infra/tests/helm/dev-public-env_test.sh with pure-logic Go gate. dev-public.yaml canonical shape (dev URLs + cookieDomain + CORS + D5 OAuth reuse + no localhost/legacy leaks).
       - /tmp/loop-runtime-ops quality k6-load-rigor                      # M-Migrate2 (2026-07-07): replaced infra/tests/check-k6-load-rigor_test.sh with pure-logic Go gate. k6 load rigor: dropped_iterations threshold + L5 distributed + per-level doc (plan k6-load-test-rigor-fixes).
       # OpenBao secret-lifecycle scripts (seed, rotate, sync check, ESO bootstrap,
       # snapshot backup/restore, rotation-table parity) and the cold-bootstrap
@@ -317,7 +315,6 @@ tasks:
       - /tmp/loop-runtime-ops quality helmfile-context-parity                             # B-044 (2026-08-12): a task that invokes a helmfile pointing at a context different from the one the helmfile declares fails. It was switched off because the k3d:secrets:bootstrap-in-core task produced 4 divergences; once that was removed on 2026-08-12 (B-047), the gate went to 0 divergences and the wiring the wiring test said 'follows that removal' was done.
       - /tmp/loop-runtime-ops quality clusterimagepolicy-mode                             # B-045 (2026-08-12): the deny-flip may only stay at 'enforce' with an ADR signing the cutover. It was switched off because it failed for lack of the ADR — which now exists (2026-08-12-clusterimagepolicy-deny-flip.md). Switched on, it prevents a silent reversal to 'warn'.
       - /tmp/loop-runtime-ops quality security-context --gate                              # B-045 (2026-08-12): with --gate it FAILS a NON-CONFORMANT chart with no registered exception. Without the flag it is report mode, and that is how it was being read — the audit that produced the bullet ran without the flag and concluded the gate 'exited 0 while printing a violation'. Switched on with the flag, it stops a THIRD chart from entering with neither hardening nor an exception.
-      - /tmp/loop-runtime-ops quality dev-public-loop-runtime-external-secrets-overlay           # M-Migrate2 (2026-07-07): replaced infra/tests/check-dev-public-loop-runtime-external-secrets-overlay_test.sh with pure-logic Go gate. iter 25 dev-public ESO overlay shape + anti-hardcode (18 assertions).
       - /tmp/loop-runtime-ops quality option-b-eso-deploy-doc                            # M-Migrate2 (2026-07-07): replaced infra/tests/check-option-b-eso-deploy-doc_test.sh with pure-logic Go gate. iter 33 Option B ESO deploy doc structure + version drift defense (25 assertions).
       - /tmp/loop-runtime-ops quality vault-bootstrap-unseal-loop                        # M-Migrate2 (2026-07-07): replaced infra/tests/check-vault-bootstrap-unseal-loop_test.sh with pure-logic Go gate. 2026-06-15 dev-public Cleanroom unseal-loop canonical fix (16 assertions; pipefail+bao rc=2 regression guard).
       # M1 hermetic guards (plan m1-commit-canonical-30-fixes v1.2 SHIPPABLE 96.4 — 2026-06-23)
@@ -330,8 +327,6 @@ tasks:
       # Phase 1 (T1.2) — J-20 Scale LIVE bash syntax companion.
       # Phase 5 (T5.1) — 4 ORPHAN companions for billing-portal + oidc-redirect
       # + live-url-discoverability + status-url-probe (closes R1-F2 HIGH).
-      - /tmp/loop-runtime-ops quality dev-public-billing-portal-syntax                    # M20 T2.1 (2026-07-10) — migrated from check-dev-public-billing-portal-syntax_test.sh per M-Migrate2 canonical (M16 T2.1 sprintsyntax shape)
-      - /tmp/loop-runtime-ops quality dev-public-oidc-redirect-syntax                     # M22 T2.1 (2026-07-10) — migrated from check-dev-public-oidc-redirect-syntax_test.sh per M-Migrate2 canonical
       # T4.1 of plan 2026-06-15-code-review-49-findings-remediation (R1-F5 HIGH):
       # shell-lint advisory — invokes loop-runtime-ops quality shellcheck-advisory.
       # M-Migrate2 (2026-07-07): replaced infra/scripts/local/shellcheck-advisory.sh

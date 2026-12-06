@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package integration
@@ -32,7 +32,7 @@ func violationCount(plan string) float64 {
 
 // M4 T3.2 — the per-Account project cap, proven against real PostgreSQL.
 // Proves the cap is per-ACCOUNT (binds across all the Account's tenants), uses
-// the canonical 422 PROJECTS_EXCEED_PLAN typed error, leaves enterprise
+// the canonical 402 PROJECTS_EXCEED_PLAN typed error, leaves enterprise
 // unlimited, blocks-new-only for grandfathered accounts, and never exceeds the
 // cap under concurrency (the advisory-lock atomic guard).
 //

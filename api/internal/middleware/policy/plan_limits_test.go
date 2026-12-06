@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package policy
@@ -134,7 +134,7 @@ func TestPlanLimitExceededBody_UsesProductWordingWithoutInternalTerms(t *testing
 	cases := map[string]string{
 		"projects":             "Enterprise allows 5 projects",
 		"services_per_project": "Enterprise allows 5 services per project",
-		"environments":         "Enterprise allows 5 environments",
+		"environments":         "Enterprise allows 5 environments per project besides production",
 		"builds_per_month":     "Enterprise allows 5 builds per month",
 		"seats":                "Enterprise allows 5 team members",
 		"secrets_per_env":      "Enterprise allows 5 secrets per environment",
@@ -159,7 +159,7 @@ func TestPlanLimitExceededBody_NamesTheUpgradeAddressInTheMessage(t *testing.T) 
 	result := enforcement.LimitResult{Plan: "starter", Metric: "builds_per_month", Limit: 50, Current: 50}
 
 	body := planLimitExceededBody(result, "https://app.example.com/billing")
-	want := "Plan limit reached: Starter allows 50 builds per month (current: 50). Upgrade your plan at https://app.example.com/billing to continue."
+	want := "Plan limit reached: Hobby allows 50 builds per month (current: 50). Upgrade your plan at https://app.example.com/billing to continue."
 	if body["message"] != want {
 		t.Errorf("message = %q\nwant      %q", body["message"], want)
 	}
@@ -174,5 +174,43 @@ func TestUpgradeAdvice_NamesOnlyAnAddressAPersonCanOpen(t *testing.T) {
 		if got := UpgradeAdvice(url); got != want {
 			t.Errorf("UpgradeAdvice(%q) = %q, want %q", url, got, want)
 		}
+	}
+}
+
+// #257: the environment limit is per project, so the gate counts the project the request
+// names, and the handler still reads the whole body.
+func TestProjectPlanLimits_CountsTheProjectInTheBody(t *testing.T) {
+	limiter := enforcement.NewPlanLimiter(planLimitsStore{plan: "starter", hard: 1}, quietLogger())
+	var counted string
+	count := func(_ context.Context, _ string, project string) (int, error) {
+		counted = project
+		if project == "web" {
+			return 1, nil
+		}
+		return 0, nil
+	}
+	mw := ProjectPlanLimits(limiter, "environments", count, func(*http.Request) string { return "tn-a" }, "https://billing.example.com", quietLogger())
+	handler := func(got *string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			*got = string(b)
+			w.WriteHeader(http.StatusCreated)
+		})
+	}
+
+	var body string
+	rec := httptest.NewRecorder()
+	mw(handler(&body)).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/environments", strings.NewReader(`{"name":"qa","project":"api"}`)))
+	if rec.Code != http.StatusCreated || counted != "api" || body != `{"name":"qa","project":"api"}` {
+		t.Fatalf("project api: code=%d counted=%q body=%q, want 201, api and the body intact", rec.Code, counted, body)
+	}
+
+	rec = httptest.NewRecorder()
+	mw(handler(&body)).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/environments", strings.NewReader(`{"name":"qa","project":"web"}`)))
+	if rec.Code != http.StatusPaymentRequired {
+		t.Fatalf("project web at its limit: code=%d, want 402", rec.Code)
+	}
+	if msg := rec.Body.String(); !strings.Contains(msg, "allows 1 environment per project besides production (current: 1)") {
+		t.Errorf("402 message = %s, want the per-project wording in the singular", msg)
 	}
 }

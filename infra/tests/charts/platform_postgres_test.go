@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package charts
@@ -288,5 +288,71 @@ func TestPlatformPostgres_RecoveryOverItsOwnArchiveIsRefused(t *testing.T) {
 	_, err := renderChartE(t, uniqueChart(t, "platform-postgres"), "platform-postgres", nil, f)
 	if err == nil || !strings.Contains(err.Error(), "backup.serverName") {
 		t.Errorf("recovery from the server the cluster archives as: err = %v, want one naming backup.serverName", err)
+	}
+}
+
+// A service's migrations run as the database's owner, who is not a superuser and so cannot
+// create an extension that is not trusted (vector is one). The operator creates the
+// extensions a database declares.
+func TestPlatformPostgres_CreatesTheExtensionsADatabaseDeclares(t *testing.T) {
+	out := renderPlatformPostgres(t, `
+  - { name: loopmem, owner: loopmem, passwordSecret: loopmem-postgres-role, extensions: [vector] }
+`)
+	db := renderedObject(t, out, "Database", "platform-postgres-loopmem")
+	if db == nil {
+		t.Fatal("the chart renders no Database for loopmem")
+	}
+	extensions, _ := dig(db, "spec", "extensions").([]any)
+	if len(extensions) != 1 {
+		t.Fatalf("spec.extensions = %v, want the one declared", extensions)
+	}
+	extension, _ := extensions[0].(map[string]any)
+	if extension["name"] != "vector" || extension["ensure"] != "present" {
+		t.Errorf("spec.extensions[0] = %v, want vector present", extension)
+	}
+
+	if got := dig(renderedObject(t, out, "Database", "platform-postgres-looptrace"), "spec", "extensions"); got != nil {
+		t.Errorf("a database that declares no extension renders %v", got)
+	}
+}
+
+// A service that serves requests as a role other than the database's owner declares it.
+// The operator creates it as it creates the owner: able to log in, nothing more.
+func TestPlatformPostgres_CreatesTheRolesADatabaseDeclares(t *testing.T) {
+	cluster := renderedObject(t, renderPlatformPostgres(t, `
+  - name: loopmem
+    owner: loopmem
+    passwordSecret: loopmem-postgres-role
+    roles:
+      - { name: loopmem_app, passwordSecret: loopmem-app-postgres-role }
+`), "Cluster", "platform-postgres")
+	roles, _ := dig(cluster, "spec", "managed", "roles").([]any)
+
+	secrets := map[string]any{}
+	for _, r := range roles {
+		role, _ := r.(map[string]any)
+		name, _ := role["name"].(string)
+		secrets[name] = dig(role, "passwordSecret", "name")
+		if role["login"] != true || role["ensure"] != "present" {
+			t.Errorf("role %s = %v, want a present login role", name, role)
+		}
+		for _, privilege := range []string{"superuser", "bypassrls", "createrole", "createdb"} {
+			if role[privilege] == true {
+				t.Errorf("role %s is granted %s", name, privilege)
+			}
+		}
+	}
+	want := map[string]any{
+		"looptrace":   "looptrace-postgres-role",
+		"loopmem":     "loopmem-postgres-role",
+		"loopmem_app": "loopmem-app-postgres-role",
+	}
+	if len(secrets) != len(want) {
+		t.Fatalf("managed roles = %v, want %v", secrets, want)
+	}
+	for name, secret := range want {
+		if secrets[name] != secret {
+			t.Errorf("role %s reads its password from %v, want %v", name, secrets[name], secret)
+		}
 	}
 }

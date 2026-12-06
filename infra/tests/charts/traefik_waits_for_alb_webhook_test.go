@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package charts
@@ -17,7 +17,9 @@ const albController = "kube-system/aws-load-balancer-controller"
 // helmfile writes a need as <kube context>/<namespace>/<name>; the context is dropped.
 func builtNeeds(t *testing.T, helmfile, env string, extraEnv ...string) map[string][]string {
 	t.Helper()
-	out := helmfileRun(t, extraEnv, "-f", "infra/helmfile/"+helmfile, "-e", env, "build")
+	// chartMirror= keeps the upstream repositories: build pulls an OCI chart, and the
+	// staging mirror needs a login (#302).
+	out := helmfileRun(t, extraEnv, "-f", "infra/helmfile/"+helmfile, "-e", env, "--state-values-set", "chartMirror=", "build")
 	var built struct {
 		Releases []struct {
 			Name      string   `yaml:"name"`
@@ -62,15 +64,5 @@ func TestStagingTraefikWaitsForTheLoadBalancerController(t *testing.T) {
 				t.Errorf("traefik needs %v, want it to wait for %s", needs["traefik/traefik"], albController)
 			}
 		})
-	}
-}
-
-// Where the controller is not installed, Traefik must not wait for it: helmfile
-// refuses a release that needs one it does not have.
-func TestDevPublicTraefikDoesNotWaitForAControllerItLacks(t *testing.T) {
-	needs := builtNeeds(t, "cell.helmfile.yaml.gotmpl", "dev-public", "LOOP_RUNTIME_CELL_CONTEXT=cell-0")
-
-	if slices.Contains(needs["traefik/traefik"], albController) {
-		t.Errorf("traefik needs %v on dev-public, which installs no %s", needs["traefik/traefik"], albController)
 	}
 }

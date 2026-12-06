@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package unit
@@ -12,7 +12,8 @@ import (
 	"testing"
 )
 
-// Tenant apps are public under *.apps.staging.getloopscale.com (#68). Caddy terminates their
+// Tenant apps are public under *.apps.staging.getloopscale.app (#68), a registrable domain
+// apart from the console's getloopscale.com. Caddy terminates their
 // TLS with a wildcard certificate that lego issues over DNS-01 (infra/staging/edge/
 // apps-certificate.sh), and hands the request to the emulator with the viewer's Host, where the
 // app-router distribution claims it by its wildcard alias and its function sends it to the
@@ -168,8 +169,8 @@ func TestCaddyServesTheAppsWithTheWildcardCertificateAndTheViewersHost(t *testin
 
 func TestTheStagingAPIPublishesAppsUnderTheAppsDomain(t *testing.T) {
 	values := readRepoFile(t, "infra", "helmfile", "values", "staging", "loop-runtime-api.yaml.gotmpl")
-	if !regexp.MustCompile(`(?m)^\s+loopRuntimePublicDomain: "apps\.staging\.getloopscale\.com"$`).MatchString(values) {
-		t.Error("the staging API does not set loopRuntimePublicDomain to apps.staging.getloopscale.com")
+	if !regexp.MustCompile(`(?m)^\s+loopRuntimePublicDomain: "apps\.staging\.getloopscale\.app"$`).MatchString(values) {
+		t.Error("the staging API does not set loopRuntimePublicDomain to apps.staging.getloopscale.app")
 	}
 }
 
@@ -258,6 +259,7 @@ func TestCustomDomainsGetACertificateOnlyAfterTheAPIAnswersForThem(t *testing.T)
 	for what, want := range map[string]string{
 		"binds to loopback only":                      "bind 127.0.0.1",
 		"refuses names under the platform's zone":     `.endsWith(".{$EDGE_PLATFORM_DOMAIN}")`,
+		"refuses names under the content zone":        `.endsWith(".{$EDGE_CONTENT_DOMAIN}")`,
 		"asks the API's route lookup":                 "rewrite * /internal/edge/route?{query}",
 		"reaches the API under its public name":       "header_up X-Forwarded-Host {$EDGE_API_HOST}",
 		"presents the edge token from its credential": `header_up Authorization "Bearer {file.{$CREDENTIALS_DIRECTORY}/route-token}"`,
@@ -319,5 +321,70 @@ func TestTheStagingAPIPointsPlanLimitRefusalsAtTheConsolesBillingPage(t *testing
 	want := `billingUpgradeUrl: {{ printf "%s/billing" (.Values.uiBaseUrl | trimSuffix "/") | quote }}`
 	if !strings.Contains(string(data), want) {
 		t.Errorf("the staging API values do not set %s", want)
+	}
+}
+
+// Customer content (apps, shared artifacts) is served from getloopscale.app; getloopscale.com
+// is the console's and the platform's alone. Every place that names the apps domain agrees.
+func TestTheAppsDomainIsUnderTheContentZoneEverywhereItIsNamed(t *testing.T) {
+	const apps = "apps.staging.getloopscale.app"
+	for file, want := range map[string]string{
+		"taskfiles/staging.yml": "EDGE_APPS_DOMAIN: " + apps,
+		"infra/staging/systemd/loop-runtime-edge-certificate.service": "Environment=EDGE_APPS_DOMAIN=" + apps,
+		"infra/staging/systemd/loop-runtime-edge.service":             "/certificates/_." + apps + ".crt",
+		"infra/helmfile/values/staging/loop-runtime-api.yaml.gotmpl":  `loopRuntimePublicDomain: "` + apps + `"`,
+	} {
+		if !strings.Contains(readRepoFile(t, strings.Split(file, "/")...), want) {
+			t.Errorf("%s does not name %q", file, want)
+		}
+	}
+	for _, file := range []string{
+		"taskfiles/staging.yml",
+		"infra/staging/systemd/loop-runtime-edge-certificate.service",
+		"infra/staging/systemd/loop-runtime-edge.service",
+		"infra/helmfile/values/staging/loop-runtime-api.yaml.gotmpl",
+	} {
+		if strings.Contains(readRepoFile(t, strings.Split(file, "/")...), "apps.staging.getloopscale.com") {
+			t.Errorf("%s still serves tenant apps under the console's domain", file)
+		}
+	}
+}
+
+// On-demand TLS never issues for a name in the content zone: the apps have their wildcard
+// site, and any other name there is not a tenant's to claim.
+func TestTheEdgeTaskTellsCaddyTheContentZone(t *testing.T) {
+	tasks := readRepoFile(t, "taskfiles", "staging.yml")
+	if !regexp.MustCompile(`(?m)^\s+EDGE_CONTENT_DOMAIN: getloopscale\.app$`).MatchString(tasks) {
+		t.Error("taskfiles/staging.yml does not set EDGE_CONTENT_DOMAIN: getloopscale.app")
+	}
+	if !strings.Contains(stagingEdgeTask(t), "EDGE_CONTENT_DOMAIN={{.EDGE_CONTENT_DOMAIN}}") {
+		t.Error("the edge task does not write EDGE_CONTENT_DOMAIN into edge.env")
+	}
+}
+
+// The custom-domain fleet never takes a certificate for the content zone either.
+func TestTheCustomDomainFleetTreatsTheContentZoneAsThePlatforms(t *testing.T) {
+	env := readRepoFile(t, "infra", "helmfile", "environments", "staging.yaml")
+	block := env[strings.Index(env, "customDomainEdge:"):]
+	block = block[:strings.Index(block, "\n\n")]
+	if !regexp.MustCompile(`(?m)^\s+- getloopscale\.app$`).MatchString(block) {
+		t.Errorf("customDomainEdge.platformDomains lacks getloopscale.app:\n%s", block)
+	}
+}
+
+// Hostinger's DNS took more than lego's default minute to show the challenge record on its
+// authoritative servers, and the rebuild of 2026-12-01 16:18 UTC failed at staging:edge
+// with `dns01: time limit exceeded`. The script gives the record ten minutes.
+func TestTheWildcardCertificateWaitsLongEnoughForHostingersDNS(t *testing.T) {
+	bin, log, dir := t.TempDir(), filepath.Join(t.TempDir(), "calls"), t.TempDir()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeBin(t, bin, "lego", log, `[ "${HOSTINGER_PROPAGATION_TIMEOUT:-60}" -ge 600 ] || { echo "propagation timeout ${HOSTINGER_PROPAGATION_TIMEOUT:-60}s" >&2; exit 1; }
+[ "${HOSTINGER_POLLING_INTERVAL:-2}" -ge 10 ] || { echo "polling every ${HOSTINGER_POLLING_INTERVAL:-2}s" >&2; exit 1; }`)
+	env := []string{"EDGE_APPS_DOMAIN=apps.example.com", "EDGE_LEGO_DIR=" + dir, "EDGE_DNS_TOKEN_FILE=" + token, "EDGE_CERT_EMAIL=ops@example.com"}
+	if out, err := runEdgeScript(t, "apps-certificate.sh", bin, env...); err != nil {
+		t.Fatalf("apps-certificate.sh: %v\n%s", err, out)
 	}
 }

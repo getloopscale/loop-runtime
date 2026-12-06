@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package config
@@ -815,5 +815,15 @@ func TestLoad_ReadsTheEdgeKeyValueStoreARN(t *testing.T) {
 	t.Setenv("LOOP_RUNTIME_EDGE_KVS_ARN", arn)
 	if got := Load().EdgeKVSARN; got != arn {
 		t.Errorf("EdgeKVSARN = %q, want the LOOP_RUNTIME_EDGE_KVS_ARN value", got)
+	}
+}
+
+func TestLoad_ChecksReusedImagesInECROnlyWhenAsked(t *testing.T) {
+	if Load().TenantRegistryECR {
+		t.Error("TenantRegistryECR is on without LOOP_RUNTIME_TENANT_REGISTRY_ECR")
+	}
+	t.Setenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR", "true")
+	if !Load().TenantRegistryECR {
+		t.Error("TenantRegistryECR is off with LOOP_RUNTIME_TENANT_REGISTRY_ECR=true")
 	}
 }

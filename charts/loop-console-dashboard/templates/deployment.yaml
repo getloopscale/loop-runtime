@@ -18,7 +18,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       annotations:
-        # A changed __config.js or csp-origins.conf rolls the pods.
+        # A changed __config.js or CSP origins file rolls the pods.
         {{- include "loop-runtime-common.checksumAnnotationsConfigOnly" . | nindent 8 }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
@@ -99,6 +99,10 @@ spec:
               mountPath: /etc/nginx/conf.d/csp-origins.conf
               subPath: csp-origins.conf
               readOnly: true
+            - name: html-config
+              mountPath: /etc/nginx/conf.d/csp-frame-origins.conf
+              subPath: csp-frame-origins.conf
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir: {}
@@ -114,3 +118,5 @@ spec:
                 path: __config.js
               - key: csp-origins.conf
                 path: csp-origins.conf
+              - key: csp-frame-origins.conf
+                path: csp-frame-origins.conf

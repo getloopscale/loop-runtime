@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package charts
@@ -64,7 +64,7 @@ func releaseInEnvironment(t *testing.T, env, release string) releaseRow {
 }
 
 func TestOtherEnvironments_DoNotInstallPlatformPostgres(t *testing.T) {
-	for _, env := range []string{"dev", "dev-public", "prod", "standalone"} {
+	for _, env := range []string{"dev", "prod", "standalone"} {
 		for _, release := range []string{"cloudnative-pg", "platform-postgres"} {
 			if releaseInEnvironment(t, env, release).Installed {
 				t.Errorf("%s installs %s; only staging turns platformPostgres on", env, release)
@@ -142,7 +142,7 @@ func TestStaging_InstallsTheBarmanCloudPluginBesideTheOperator(t *testing.T) {
 	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(row.Version) {
 		t.Errorf("the plugin-barman-cloud chart version is %q, want an exact version", row.Version)
 	}
-	for _, env := range []string{"dev", "dev-public", "prod", "standalone"} {
+	for _, env := range []string{"dev", "prod", "standalone"} {
 		if releaseInEnvironment(t, env, "plugin-barman-cloud").Installed {
 			t.Errorf("%s installs plugin-barman-cloud; only staging turns platformPostgres on", env)
 		}
@@ -155,7 +155,7 @@ func TestStaging_InstallsTheBarmanCloudPluginBesideTheOperator(t *testing.T) {
 // wave and looptrace fails on a cluster built from nothing whenever it gets there first.
 func TestStaging_InstallsLooptraceAfterTheSecretStore(t *testing.T) {
 	out := helmfileRun(t, append(append([]string{}, helmfileCoreEnv...), stagingOutputs...),
-		"-f", "infra/helmfile/core.helmfile.yaml.gotmpl", "-e", "staging", "build")
+		"-f", "infra/helmfile/core.helmfile.yaml.gotmpl", "-e", "staging", "--state-values-set", "chartMirror=", "build")
 
 	var state struct {
 		Releases []struct {
@@ -184,4 +184,113 @@ func TestStaging_InstallsLooptraceAfterTheSecretStore(t *testing.T) {
 		t.Fatalf("looptrace needs %v, want external-secrets/aws-secrets-manager among them", release.Needs)
 	}
 	t.Fatal("helmfile build -e staging has no looptrace release")
+}
+
+// loopmem and looprag keep their data on platform-postgres as looptrace does, and differ
+// from it in two ways the database has to provide. Both store embeddings, so the operator
+// creates the vector extension, which their owner could not. And both serve requests as
+// roles other than the owner, which the operator creates, because the owner cannot.
+func TestStaging_RunsLoopmemAndLoopragOnThePlatformPostgres(t *testing.T) {
+	database := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "staging", "platform-postgres",
+		"infra/helm/platform-postgres", stagingOutputs...)
+	cluster := renderedObject(t, database, "Cluster", "platform-postgres")
+	managed := map[string]string{}
+	roles, _ := dig(cluster, "spec", "managed", "roles").([]any)
+	for _, r := range roles {
+		name, _ := dig(r.(map[string]any), "name").(string)
+		secret, _ := dig(r.(map[string]any), "passwordSecret", "name").(string)
+		managed[name] = secret
+	}
+
+	for service, serving := range map[string][]string{
+		"loopmem": {"loopmem_app", "loopmem_worker"},
+		"looprag": {"rag_app", "rag_worker"},
+	} {
+		if !releaseInEnvironment(t, "staging", service).Installed {
+			t.Errorf("staging does not install the %s release", service)
+			continue
+		}
+		db := renderedObject(t, database, "Database", "platform-postgres-"+service)
+		if db == nil {
+			t.Errorf("platform-postgres renders no Database for %s", service)
+			continue
+		}
+		extensions, _ := dig(db, "spec", "extensions").([]any)
+		if len(extensions) != 1 || dig(extensions[0].(map[string]any), "name") != "vector" {
+			t.Errorf("the %s database declares the extensions %v, want vector", service, extensions)
+		}
+
+		release := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "staging", service,
+			"infra/helm/data-plane-service", stagingOutputs...)
+		if len(renderedObjectsOfKind(t, release, "StatefulSet")) != 0 {
+			t.Errorf("the %s release runs a PostgreSQL of its own", service)
+		}
+		if strings.Contains(release, "name: ensure-roles") {
+			t.Errorf("the %s release creates roles as an owner who cannot create one", service)
+		}
+		// Every role the operator creates reads its password from a Secret, and the
+		// release is the one writer of each.
+		for _, role := range append([]string{service}, serving...) {
+			secret := managed[role]
+			if secret == "" {
+				t.Errorf("platform-postgres does not create the role %s", role)
+				continue
+			}
+			if renderedObject(t, release, "ExternalSecret", secret) == nil {
+				t.Errorf("the %s release does not write %s, the Secret the role %s reads its password from", service, secret, role)
+			}
+		}
+	}
+}
+
+// The minimal image ships no extension beyond PostgreSQL's own. A Database that declares
+// one the image lacks never reconciles, so the environment runs an image that ships them.
+func TestStaging_PlatformPostgresImageShipsTheExtensionsItsDatabasesDeclare(t *testing.T) {
+	out := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "staging", "platform-postgres",
+		"infra/helm/platform-postgres", helmfileCoreEnv...)
+	image, _ := dig(renderedObject(t, out, "Cluster", "platform-postgres"), "spec", "imageName").(string)
+	if strings.Contains(image, "-minimal-") {
+		t.Errorf("the cluster runs %q: the minimal image ships none of the extensions a database may declare", image)
+	}
+}
+
+// The three data-plane services are published by other repositories, under these names.
+func TestStaging_PinsTheDataPlaneImagesByTheNameTheyArePublishedWith(t *testing.T) {
+	for service, repository := range map[string]string{
+		"loopmem": "ghcr.io/getloopscale/loopmem", "looprag": "ghcr.io/getloopscale/looprag", "looptrace": "ghcr.io/getloopscale/looptrace",
+	} {
+		release := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "staging", service,
+			"infra/helm/data-plane-service", stagingOutputs...)
+		deployment := renderedObject(t, release, "Deployment", service)
+		if deployment == nil {
+			t.Errorf("the %s release renders no Deployment", service)
+			continue
+		}
+		containers, _ := dig(deployment, "spec", "template", "spec", "containers").([]any)
+		image, _ := dig(containers[0].(map[string]any), "image").(string)
+		if !regexp.MustCompile("^" + regexp.QuoteMeta(repository) + `:develop-[0-9a-f]{7}$`).MatchString(image) {
+			t.Errorf("%s runs %q, want %s at a develop build", service, image, repository)
+		}
+	}
+}
+
+// Staging exercises the autoscaler the data services would run with elsewhere. The
+// ceiling is two replicas: the host has about 3 GiB to spare (measured 2026-11-30), and
+// each replica may take up to its 1Gi memory limit.
+func TestStaging_AutoscalesTheDataPlaneServices(t *testing.T) {
+	for _, service := range []string{"looptrace", "loopmem", "looprag"} {
+		release := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "staging", service,
+			"infra/helm/data-plane-service", stagingOutputs...)
+		hpa := renderedObject(t, release, "HorizontalPodAutoscaler", service)
+		if hpa == nil {
+			t.Errorf("the %s release renders no HorizontalPodAutoscaler", service)
+			continue
+		}
+		if got := dig(hpa, "spec", "minReplicas"); got != 1 {
+			t.Errorf("%s: minReplicas = %v, want 1", service, got)
+		}
+		if got := dig(hpa, "spec", "maxReplicas"); got != 2 {
+			t.Errorf("%s: maxReplicas = %v, want 2", service, got)
+		}
+	}
 }

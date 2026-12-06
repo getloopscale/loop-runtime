@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Copyright 2025-2026 The LoopRuntime Authors
 #
 # LoopRuntime Engine — public HTTP contract (OpenAPI 3.0.3).
@@ -36,6 +36,7 @@ tags:
 - name: audit
 - name: source
 - name: admin
+- name: artifacts
 
 paths:
   /api/v1/health:
@@ -745,17 +746,6 @@ paths:
           content:
             application/json:
               schema: {type: object, additionalProperties: true}
-  /api/v1/projects/{name}/signals/stream:
-    parameters: [$ref: "#/components/parameters/ProjectName"]
-    get:
-      tags: [projects]
-      summary: Project runtime signals stream (SSE)
-      responses:
-        "200":
-          description: server-sent event stream of runtime status signals
-          content:
-            text/event-stream:
-              schema: {type: string}
   /api/v1/projects/{name}/builds/stream:
     parameters: [$ref: "#/components/parameters/ProjectName"]
     get:
@@ -927,6 +917,113 @@ paths:
       responses:
         '200':
           description: github app webhook receiver
+
+  /api/v1/artifacts:
+    get:
+      tags: [artifacts]
+      summary: List the caller's shared artifacts
+      description: The artifacts the caller published in the active team, most recently changed first.
+      responses:
+        "200": {description: "the artifacts, under the key artifacts"}
+    post:
+      tags: [artifacts]
+      summary: Publish a shared artifact
+      description: >-
+        A multipart body with a "title" field and one "file" part per file, the path inside the
+        artifact in the part's filename ("data/sales.csv"). index.html at the root is required;
+        an artifact holds at most 500 files and 16 MiB. The artifact starts private, at version 1.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: {type: object, additionalProperties: true}
+      responses:
+        "201": {description: "the artifact: id, title, visibility, version, size_bytes, file_count, invites, url"}
+        "400": {description: "no index.html, a bad file path, a missing title or a body that is not multipart"}
+        "402": {description: "the plan's artifacts limit is reached (PLAN_LIMIT_EXCEEDED)"}
+        "413": {description: "the files add up to more than 16 MiB (PAYLOAD_TOO_LARGE)"}
+
+  /api/v1/artifacts/{id}:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, pattern: "^art-[0-9a-f]{16}$"}}
+    get:
+      tags: [artifacts]
+      summary: Read one of the caller's artifacts
+      responses:
+        "200": {description: the artifact with its invited emails}
+        "404": {description: "no such artifact, or the caller is not its author (ARTIFACT_NOT_FOUND)"}
+    patch:
+      tags: [artifacts]
+      summary: Change an artifact's title, visibility or invited emails
+      description: >-
+        Each field is optional. visibility is private (the author alone), invited (the author
+        and whoever signs in with an invited email, in any team) or public (anyone with the
+        link). invites replaces the list; nothing is sent to the addresses.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: {type: string, maxLength: 200}
+                visibility: {type: string, enum: [private, invited, public]}
+                invites: {type: array, maxItems: 50, items: {type: string, format: email}}
+      responses:
+        "200": {description: the artifact as it is now}
+        "400": {description: "an empty title, an unknown visibility or an address that is not an email"}
+        "404": {description: "no such artifact, or the caller is not its author (ARTIFACT_NOT_FOUND)"}
+    delete:
+      tags: [artifacts]
+      summary: Delete an artifact and its files
+      responses:
+        "204": {description: deleted}
+        "404": {description: "no such artifact, or the caller is not its author (ARTIFACT_NOT_FOUND)"}
+
+  /api/v1/artifacts/{id}/versions:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, pattern: "^art-[0-9a-f]{16}$"}}
+    post:
+      tags: [artifacts]
+      summary: Publish a new version of an artifact
+      description: >-
+        The same multipart body as the publish, without the title. The link keeps working and
+        opens the new version; the files of the previous one are removed.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: {type: object, additionalProperties: true}
+      responses:
+        "200": {description: the artifact at its new version}
+        "400": {description: "no index.html, a bad file path, or another version published at the same time"}
+        "404": {description: "no such artifact, or the caller is not its author (ARTIFACT_NOT_FOUND)"}
+        "413": {description: "the files add up to more than 16 MiB (PAYLOAD_TOO_LARGE)"}
+
+  /api/v1/artifacts/{id}/view:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, pattern: "^art-[0-9a-f]{16}$"}}
+    get:
+      tags: [artifacts]
+      summary: Open an artifact as the signed-in caller
+      description: >-
+        For the author, an invited email in any team, or anyone when the artifact is public:
+        a content URL on the artifacts host that opens the artifact for an hour, to load in a
+        sandboxed frame.
+      responses:
+        "200": {description: "content_url, expires_at and the artifact's title and visibility"}
+        "404": {description: "no such artifact, or the caller may not open it (ARTIFACT_NOT_FOUND)"}
+
+  /api/v1/public/artifacts/{id}/view:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, pattern: "^art-[0-9a-f]{16}$"}}
+    get:
+      tags: [artifacts]
+      summary: Open a public artifact without a session
+      security: []
+      responses:
+        "200": {description: "content_url, expires_at and the artifact's title; the author's email is left out"}
+        "404": {description: "no such artifact, or it is not public (ARTIFACT_NOT_FOUND)"}
 
 components:
   parameters:

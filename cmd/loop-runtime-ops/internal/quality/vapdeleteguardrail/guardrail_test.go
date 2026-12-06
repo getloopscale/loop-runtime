@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package vapdeleteguardrail
@@ -31,6 +31,12 @@ spec:
       - apiGroups: ["runtime.getloopscale.com"]
         operations: ["DELETE"]
         resources: ["tenants", "environments", "clustercredentials"]
+      - apiGroups: ["postgresql.cnpg.io"]
+        operations: ["DELETE"]
+        resources: ["clusters", "databases", "poolers", "backups", "scheduledbackups"]
+      - apiGroups: ["barmancloud.cnpg.io"]
+        operations: ["DELETE"]
+        resources: ["objectstores"]
       - apiGroups: ["apiextensions.k8s.io"]
         operations: ["DELETE"]
         resources: ["customresourcedefinitions"]
@@ -61,6 +67,17 @@ func TestGuardrail_FailsWhenCRDRuleMissing(t *testing.T) {
 	rep.checkRenderedPolicy(noCRD)
 	if rep.OK() {
 		t.Fatal("expected failure when customresourcedefinitions is not guarded (EC-1)")
+	}
+}
+
+// A deleted CloudNativePG Cluster takes its volumes with it: the data resources are
+// guarded like the ones that hold deployments.
+func TestGuardrail_FailsWhenTheDataResourcesAreNotGuarded(t *testing.T) {
+	noData := strings.ReplaceAll(goodRender, "postgresql.cnpg.io", "example.io")
+	rep := Report{}
+	rep.checkRenderedPolicy(noData)
+	if rep.OK() {
+		t.Fatal("expected failure when the CloudNativePG resources are not guarded")
 	}
 }
 

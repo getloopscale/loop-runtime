@@ -29,3 +29,10 @@ config:
   appPublicUrl: "https://app.getloopscale.com"
   authCookieDomain: "getloopscale.com"
   kratosInternalUrl: "http://kratos.loop-runtime-auth.svc.cluster.local:4433"
+  # The console checks its production settings (Stripe, database, service auth) only when this
+  # is "prod"; the chart default is "dev" (getloopscale/loop-console#505).
+  loopRuntimeEnv: "prod"
+
+# Production charges, so the console refuses to start without its Stripe Secrets.
+billing:
+  required: true

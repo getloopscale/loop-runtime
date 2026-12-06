@@ -121,11 +121,14 @@ func (q *Queries) GetMeteringEnabled(ctx context.Context, db DBTX) (bool, error)
 const getPlanTierForTenant = `-- name: GetPlanTierForTenant :one
 SELECT COALESCE(plan, 'starter')::text AS plan_tier
 FROM subscriptions
-WHERE tenant_id = $1::text AND status = 'active'
+WHERE account_id = (SELECT account_id FROM tenants WHERE id = $1::text) AND status = 'active'
 `
 
 // EC-4: plan_tier from the subscriptions BILLING status (NOT tenant lifecycle).
 // Missing/none → caller defaults to 'starter' + loop_runtime_metering_missing_plan_total WARN.
+// The subscription belongs to the tenant's Account (one per Account,
+// UNIQUE account_id), so a sibling tenant of a paid Account is metered at the
+// Account's tier, not as Starter (loop-console#487).
 func (q *Queries) GetPlanTierForTenant(ctx context.Context, db DBTX, tenantID string) (string, error) {
 	row := db.QueryRow(ctx, getPlanTierForTenant, tenantID)
 	var plan_tier string

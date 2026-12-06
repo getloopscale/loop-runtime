@@ -39,6 +39,45 @@ clusterImagePolicy:
   imageGlobs:
     - "registry.digitalocean.com/loop-runtime-system/**"
 
+# Tenant images signed with the build's key (#56). imageGlobs are the tenant registry's
+# prefix, publicKeySecret a Secret in the policy-controller's namespace with the PEM public
+# key in its only entry. warn logs an unsigned image and admits it; enforce refuses it.
+tenantImagePolicy:
+  enabled: false
+  name: loop-runtime-tenant-images
+  mode: warn
+  imageGlobs: []
+  publicKeySecret: ""
+  # The tenant registry refuses an anonymous read of a signature, and the policy-controller
+  # looks the pull secret up in the namespace of the pod it admits. When enabled, the
+  # registry token minter (a Deployment in this namespace, running as the service account
+  # `name`, whose IRSA role is roleArn) keeps a docker config Secret `name` in every tenant
+  # namespace, minted under a session policy that reads only
+  # `<repositoryPrefix>/<tenant>/*`, and renews it every 6 hours or at half the token's
+  # lifetime. registryHost is the host tenant images are referenced by, written next to the
+  # ECR proxy endpoint when the two differ. The image comes from the same publish pipeline
+  # as the other loop-runtime images (loop-runtime-registry-token-minter).
+  registryToken:
+    enabled: false
+    name: tenant-registry-token
+    region: ""
+    roleArn: ""
+    repositoryPrefix: ""
+    registryHost: ""
+    image:
+      registry: ""
+      repository: loop-runtime-registry-token-minter
+      tag: ""
+      digest: ""
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+
 # INF-G16 + MEET-2026-05-03-063 (MEET-B Track-1) + ADR-0040 (charts SBOM parity).
 # loop-runtime-images-keyless: ClusterImagePolicy with Fulcio keyless authority.
 # Coexists with loop-runtime-images-warn during transition (≥ 7 days dual-signing).
@@ -95,6 +134,10 @@ vaps:
   protectPlatformDeletes: false
   # Warn | Deny. Stays Warn until T2.3 proves no legitimate identity is caught.
   protectPlatformDeletesAction: Warn
+  # The namespace of the CloudNativePG operator and its backup plugin. Their service
+  # accounts may delete objects of the operator's own API groups (a Backup past its
+  # retention), and nothing else the policy guards.
+  protectPlatformDeletesDataOperatorNamespace: cnpg-system
   # M14 gap #2 — validate the runtime.getloopscale.com Tenant CR shape at the API-server boundary
   # (CEL VAP, plan ADR D1). Closes the M2 legacy-namespace incident class where
   # a direct kubectl apply created a CR the REST layer would have rejected.

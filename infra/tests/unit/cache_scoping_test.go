@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 //
 // CHG-2026-04-30-INFRA-NORMALIZE / Phase 2 condition C16.
@@ -69,12 +69,15 @@ func TestCacheScoping_PlatformOperatorScopesPlatformCRDs(t *testing.T) {
 
 	for _, must := range []string{
 		"platformCRDNamespaces",
-		"func managerCacheOptions(argoCDNamespace string) (cache.Options, error)",
+		"func managerCacheOptions(argoCDNamespace, databaseRestoreNamespace string) (cache.Options, error)",
 		"Cache:                  cacheOpts",
 		"&corev1.Secret{}:               secretScope",
 		"&loopruntimev1.PlatformBootstrap{}",
 		"&loopruntimev1.GitRepositoryBinding{}",
 		"&loopruntimev1.ClusterCredential{}",
+		// DatabaseRestores and their Jobs live in the tenant database namespace only (#271).
+		"&loopruntimev1.DatabaseRestore{}:      {Namespaces: restoreNamespaces}",
+		"&batchv1.Job{}:                        {Namespaces: restoreNamespaces}",
 	} {
 		if !strings.Contains(text, whitespaceRun.ReplaceAllString(must, " ")) {
 			t.Errorf("platform-operator main.go missing C16/I-1 cache scoping clause: %s", must)

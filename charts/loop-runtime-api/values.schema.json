@@ -310,6 +310,14 @@
         "loopRuntimePublicDomain": {
           "type": "string"
         },
+        "loopRuntimeArtifactsHost": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+        },
+        "loopRuntimeArtifactsFrameAncestors": {
+          "type": "string",
+          "pattern": "^$|^https?://[A-Za-z0-9.-]+(:[0-9]+)?( https?://[A-Za-z0-9.-]+(:[0-9]+)?)*$"
+        },
         "loopRuntimeClusterIssuer": {
           "type": "string"
         },
@@ -342,6 +350,9 @@
         },
         "edgeKvsArn": {
           "type": "string"
+        },
+        "tenantRegistryEcr": {
+          "type": "boolean"
         },
         "cfZoneManagement": {
           "type": "string"
@@ -883,6 +894,14 @@
         "host": {
           "type": "string",
           "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+        },
+        "extraHosts": {
+          "type": "array",
+          "description": "More hostnames the route answers, such as the host shared artifacts are served from.",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+          }
         },
         "entryPoints": {
           "type": "array",

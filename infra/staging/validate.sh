@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Copyright 2025-2026 The LoopRuntime Authors
 #
 # Validates a commit deployed to staging, and reports the staging/validate commit status.
@@ -10,10 +10,11 @@
 #
 # One run:
 #   1. Posts staging/validate pending on the commit.
-#   2. Seeds the validation identity and mints its token (seed_token below). The identity
-#      lives in Kratos, which a rebuild of staging empties, so it is seeded on every run;
-#      its password is random and never written down, and the session and the token stay
-#      under the state directory, mode 0600.
+#   2. Seeds the validation identity and mints its token (seed_token below), and seeds the
+#      member identity the team roles journey acts as. Both live in Kratos, which a
+#      rebuild of staging empties, so they are seeded on every run; their passwords are
+#      random and never written down, and the sessions and the token stay under the state
+#      directory, mode 0600.
 #   3. Puts the validation tenant on the plan of VALIDATE_PLAN (set_plan below).
 #   4. Runs the dogfood suite (infra/tests/livetest/dogfood) against the public staging
 #      hostnames, with the journeys of JOURNEYS below.
@@ -50,6 +51,16 @@ export LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL="${LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_
 export LOOP_RUNTIME_DOGFOOD_JWT_PATH="$STATE_DIR/validate/jwt"
 # The Kratos session of the validation identity, for the journeys that act as its browser.
 export LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$STATE_DIR/validate/session"
+# The Kratos session of a second identity, which the team roles journey adds to the
+# validation team as a member. It is seeded with the validation identity (seed_token).
+MEMBER_SESSION="$STATE_DIR/validate/member/session"
+export LOOP_RUNTIME_DOGFOOD_MEMBER_SESSION_PATH="$MEMBER_SESSION"
+export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL=staging-validate-member@getloopscale.com
+# The S3 host of the edge, its bucket and the one origin it answers CORS for
+# (EDGE_S3_* in taskfiles/staging.yml).
+export LOOP_RUNTIME_DOGFOOD_S3_HOST="${LOOP_RUNTIME_DOGFOOD_S3_HOST:-s3.staging.getloopscale.app}"
+export LOOP_RUNTIME_DOGFOOD_S3_BUCKET="${LOOP_RUNTIME_DOGFOOD_S3_BUCKET:-loop-runtime-staging-workspace-files-000000000000}"
+export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN:-https://app.staging.getloopscale.com}"
 
 # The journeys that exercise what staging runs: loop-runtime-api, loop-console and its
 # /engine proxy, and Kratos. Every journey checks the deep health before its scenarios.
@@ -78,6 +89,50 @@ export LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$STATE_DIR/validate/session"
 #     certificate the edge obtains, is served by the loop-edge fleet on the core cluster
 #     as well, has that certificate recorded by the API, and stops serving once removed.
 #     It needs kubectl and the cell contexts (run_suite).
+#   sandbox: with the token of the validation identity alone, creates a code sandbox
+#     through loop-console's /v1/sandboxes, runs a plain `pip install pandas` in it and
+#     uses the library, checks that it reaches no address inside the platform, then
+#     creates one restricted to pypi.org, sees example.com refused and listed among
+#     the refused connections, and changes the rules while it runs. It also writes a
+#     secret, reads it inside a sandbox created with its name, replaces the value and
+#     reads the new one on the next command, sees commands refused once the secret is
+#     deleted, and pauses and resumes a sandbox that keeps its files.
+#   artifacts: publishes an HTML page and its data file as a shared artifact, opens it from
+#     the artifacts host with a signed content URL served under a sandboxing CSP, sees a
+#     changed token and an anonymous viewer of a private artifact refused, makes it
+#     public and opens it anonymously, replaces its files with a second version whose
+#     publish retires the first, and deletes it.
+#   team-roles: the owner adds the member identity to the validation team as a member;
+#     the member switches to it, its next token acts there, and it is refused
+#     POST /api/v1/teams/members, a route only an admin may call. The member is removed
+#     at the end.
+#   s3-edge: the S3 host the browser reaches workspace files at refuses, with 404 and no
+#     credential, the other AWS APIs of the emulator, object requests with no presigned
+#     signature or an Authorization header, other buckets and other methods; a forged
+#     presigned GET reaches the emulator and is refused 403; only the console's origin
+#     gets a CORS preflight answer.
+#   lens-judge: with an API key minted on the console, sends a one-span trace to
+#     /v1/lens, asks the trace copilot one question and runs one experiment over a
+#     dataset of that trace, both answered by looptrace's model provider; the dataset
+#     is deleted and the key revoked at the end. Two gpt-4o-mini calls per deploy.
+#   promptly-edge: with an API key minted on the console, lists the team's prompts on
+#     /v1/promptly, which reaches loopprompt; without a key the console refuses the call
+#     with 401. The key is revoked at the end (getloopscale/loop-console#314).
+#   trust-edge: with an API key minted on the console, sends a prompt injection to
+#     /v1/trust/guard, sees loopguardrails block it with 422, and finds the block in the
+#     tenant's enforcement events. The key is revoked at the end (#299).
+#   db-entry: takes the validation team's database from the console (created, or an
+#     existing one with a new password), connects to the public host it hands out with
+#     sslmode=verify-full and sees the session encrypted; a client without TLS, the
+#     customer's role on tenant_template and a rotated-away password are refused. A
+#     database the journey created is deleted at the end.
+#   db-restore: writes a row into the validation team's database, takes a target time
+#     after it, writes a second row, and asks the console for a restore to that
+#     time; while it runs the database cannot be deleted (409), and once it succeeds the
+#     first row is there and the second is not, under the same name and password. Needs
+#     a completed backup of tenant-postgres-1: its ScheduledBackup asks for one when the
+#     cluster is created and every night at 03:00. About 75 seconds, most of it the
+#     recovery (#271).
 # Left out, because staging does not run what they need:
 #   j06 j08 j09 j17 j19 j20 j21 j23 j25: read the canonical `sample` project, which the
 #     dev seed connects to a fixture GitHub repository; staging has no GitHub App, no
@@ -86,17 +141,18 @@ export LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$STATE_DIR/validate/session"
 #   j26 storage: loop-console runs with storage disabled (no /v1/storage)
 #   dp-memory dp-rag dp-lens: the data-plane products are not deployed on staging
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || promptly-edge || trust-edge || db-entry || db-restore}"
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. Two records of that zone are fixed and were created by hand:
 #   <domain>                    CNAME  the edge (cname.staging.getloopscale.com)
 #   _loopscale-verify.<domain>  CNAME  $LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD in the platform zone
-# The journey writes the TXT value of each run at that last name, with the token of the
-# platform zone's DNS API that the edge's wildcard certificate already uses.
+# The journey writes the TXT value of each run at that last name through the Cloudflare
+# API, where the platform zone resolves, with a token that has Zone Read and DNS Edit on
+# that zone alone and works only from this host's addresses.
 export LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN="${LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN:-staging-validate.theokit.dev}"
 export LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE="${LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE:-getloopscale.com}"
 export LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD="${LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD:-_loopscale-verify.staging-validate.staging}"
-export LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE="${LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE:-/etc/loop-runtime-edge/hostinger-api-token}"
+export LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE="${LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE:-/etc/loop-runtime-staging/cloudflare-dns-token}"
 # The cluster that runs loop-edge, the fleet that serves custom domains in production. On
 # staging the host's Caddy is the public edge, so the journey asks the fleet through kubectl.
 export LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT="${LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT:-core}"
@@ -124,7 +180,7 @@ status() {
   body=$(jq -n --arg state "$1" --arg description "${2:0:140}" --arg context "staging/validate" \
     --arg target "$STATUS_URL_BASE" '{state: $state, description: $description, context: $context, target_url: $target}')
   curl -fsS --max-time 30 -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
-    -H "X-GitHub-Api-Version: 2022-11-28" -X POST "$GITHUB_API/repos/$REPO/statuses/$sha" -d "$body" >/dev/null \
+    -H "X-GitHub-Api-Version: 2022-11-28" -H "Content-Type: application/json" -X POST "$GITHUB_API/repos/$REPO/statuses/$sha" -d "$body" >/dev/null \
     || { log "error: could not post staging/validate $1 on $short"; return 1; }
 }
 
@@ -146,7 +202,9 @@ kube_env() {
 
 # seed_token: the validation identity in Kratos (loop-runtime-ops seed admin-loop-runtime-dev,
 # the dev seed pointed at staging), then its session exchanged at loop-console for the
-# bearer token the suite sends, written to $LOOP_RUNTIME_DOGFOOD_JWT_PATH.
+# bearer token the suite sends, written to $LOOP_RUNTIME_DOGFOOD_JWT_PATH. The same seed
+# writes the member identity's session to $MEMBER_SESSION; the journey that uses it
+# exchanges it for tokens itself, because a token names the team active when it is minted.
 #
 # It runs in a subshell inside an `if`, where bash ignores errexit: every step that can
 # fail returns on its own.
@@ -163,11 +221,17 @@ seed_token() {
     curl -fsS -o /dev/null "http://127.0.0.1:$port/health/ready" 2>/dev/null && break
     sleep 1
   done
-  password=$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)
-  CORE_CONTEXT=core KRATOS_ADMIN_URL="http://127.0.0.1:$port" EMAIL=staging-validate@getloopscale.com \
-    SEED_PASSWORD="$password" PUBLIC_KRATOS_URL="$LOOP_RUNTIME_DOGFOOD_AUTH_URL" PUBLIC_CLOUD_URL="$LOOP_RUNTIME_DOGFOOD_APP_URL" \
-    SESSION_FILE="$dir/session" LOOP_RUNTIME_DEV_CREDENTIALS="$dir/no-dev-credentials.json" \
-    "$dir/loop-runtime-ops" seed admin-loop-runtime-dev || return 1
+  seed_identity() {
+    password=$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)
+    CORE_CONTEXT=core KRATOS_ADMIN_URL="http://127.0.0.1:$port" EMAIL="$1" \
+      SEED_PASSWORD="$password" PUBLIC_KRATOS_URL="$LOOP_RUNTIME_DOGFOOD_AUTH_URL" PUBLIC_CLOUD_URL="$LOOP_RUNTIME_DOGFOOD_APP_URL" \
+      SESSION_FILE="$2" LOOP_RUNTIME_DEV_CREDENTIALS="$dir/no-dev-credentials.json" \
+      "$dir/loop-runtime-ops" seed admin-loop-runtime-dev || return 1
+    chmod 600 "$2"
+  }
+  seed_identity staging-validate@getloopscale.com "$dir/session" || return 1
+  mkdir -p "$(dirname "$MEMBER_SESSION")" && chmod 700 "$(dirname "$MEMBER_SESSION")" || return 1
+  seed_identity staging-validate-member@getloopscale.com "$MEMBER_SESSION" || return 1
   # The session cookie goes to curl through a file, never on a command line.
   printf 'Cookie: ory_kratos_session=%s\n' "$(<"$dir/session")" >"$dir/session-header" || return 1
   code=$(curl -sS --max-time 30 -o "$dir/exchange.json" -w '%{http_code}' -X POST \

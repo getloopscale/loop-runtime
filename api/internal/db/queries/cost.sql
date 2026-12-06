@@ -170,9 +170,12 @@ ON CONFLICT (tenant_id, metric, period_start) DO UPDATE SET quantity = usage_rec
 -- name: GetPlanTierForTenant :one
 -- EC-4: plan_tier from the subscriptions BILLING status (NOT tenant lifecycle).
 -- Missing/none → caller defaults to 'starter' + loop_runtime_metering_missing_plan_total WARN.
+-- The subscription belongs to the tenant's Account (one per Account,
+-- UNIQUE account_id), so a sibling tenant of a paid Account is metered at the
+-- Account's tier, not as Starter (loop-console#487).
 SELECT COALESCE(plan, 'starter')::text AS plan_tier
 FROM subscriptions
-WHERE tenant_id = @tenant_id::text AND status = 'active';
+WHERE account_id = (SELECT account_id FROM tenants WHERE id = @tenant_id::text) AND status = 'active';
 
 -- name: GetCellForTenant :one
 -- The canonical placement SoT (INV I2 / tenant-guardian C1). Run in the

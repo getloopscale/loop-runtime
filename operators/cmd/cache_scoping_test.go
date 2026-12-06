@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package main
@@ -165,6 +165,7 @@ func parseReconciledTypes(t *testing.T, mainPath string, binName string) []strin
 		"SetupPlatformBootstrapController":      "PlatformBootstrap",
 		"SetupGitRepositoryBindingController":   "GitRepositoryBinding",
 		"SetupClusterCredentialController":      "ClusterCredential",
+		"SetupDatabaseRestoreController":        "DatabaseRestore",
 	}
 
 	var found []string
@@ -204,6 +205,7 @@ func TestCacheScopingCongruence_Coverage(t *testing.T) {
 		"PlatformBootstrap",
 		"GitRepositoryBinding",
 		"ClusterCredential",
+		"DatabaseRestore",
 	}
 
 	allReconciled := map[string]bool{}

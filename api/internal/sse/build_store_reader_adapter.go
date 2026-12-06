@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package sse
@@ -23,6 +23,8 @@ func (a *BuildStoreReaderAdapter) GetByID(ctx context.Context, id string) (*Buil
 		ID:       build.ID,
 		TenantID: build.TenantID,
 		Status:   build.Status,
+
+		DurationSeconds: build.DurationSeconds,
 	}, nil
 }
 

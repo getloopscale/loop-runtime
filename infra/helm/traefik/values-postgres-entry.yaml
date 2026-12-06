@@ -1,0 +1,15 @@
+# The entry point customers reach their PostgreSQL databases on (getloopscale/loop-runtime#271).
+#
+# Traefik answers the Postgres STARTTLS request on it, reads the SNI of the ClientHello and
+# passes the TLS session through to the tenant cluster's PgBouncer (the IngressRouteTCP of
+# infra/helm/platform-postgres, pooler.publicEntry). The node port is fixed because the
+# staging host forwards its public 5432 to it (infra/staging/edge/db-entry.sh); in AWS an NLB
+# listener on 5432 targets the same port.
+ports:
+  postgres:
+    port: 5432
+    expose:
+      default: true
+    exposedPort: 5432
+    nodePort: 30543
+    protocol: TCP

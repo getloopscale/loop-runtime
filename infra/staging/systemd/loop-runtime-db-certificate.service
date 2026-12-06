@@ -1,0 +1,23 @@
+[Unit]
+Description=Renew the certificate of staging's customer database host and write its Secret
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=EDGE_DB_HOST=db.staging.getloopscale.app
+Environment=EDGE_LEGO_DIR=/var/lib/loop-runtime-edge-certificate
+Environment=EDGE_DNS_TOKEN_FILE=/etc/loop-runtime-edge/hostinger-api-token
+Environment=EDGE_CERT_EMAIL=ops@getloopscale.com
+Environment=DB_CERT_CONTEXT=core
+Environment=DB_CERT_NAMESPACE=loop-runtime-tenant-databases
+Environment=DB_CERT_SECRET=tenant-postgres-public-tls
+Environment=DB_CERT_POOLER=tenant-postgres-1-pooler
+Environment=KUBECONFIG=/var/lib/loop-runtime-staging/kubeconfig
+# kubectl takes the EKS token from the AWS CLI, which talks to the emulator.
+Environment=AWS_CONFIG_FILE=/var/lib/aws-emulator/.aws/emulator/9597/config
+Environment=AWS_SHARED_CREDENTIALS_FILE=/var/lib/aws-emulator/.aws/emulator/9597/emulator_credentials
+Environment=AWS_CA_BUNDLE=/var/lib/aws-emulator/.aws/emulator/9597/ca.pem
+Environment=AWS_ENDPOINT_URL=https://localhost:9597
+Environment=AWS_REGION=us-east-1
+ExecStart=/usr/local/lib/loop-runtime-staging/db-certificate.sh

@@ -1,0 +1,58 @@
+# staging overlay for infra/helm/data-plane-service: loopskills, the catalog of skills an agent
+# retrieves at run time.
+#
+# Reached from inside the cluster only. Its database is `loopskills` on the platform's
+# CloudNativePG cluster (platformPostgres in environments/staging.yaml), and both of its
+# Secrets come from the platform secret in Secrets Manager. No OPENAI_API_KEY: without one the
+# service embeds with its deterministic embedder, so staging spends nothing on a provider.
+image:
+  repository: {{ required "platformImages.registry is not set" .Values.platformImages.registry }}loopskills
+  tag: {{ required "platformImages.tags.loopskills is not set" (index .Values.platformImages.tags "loopskills") | quote }}
+
+port: 8080
+healthPath: /v1/health
+# The image runs as `node`.
+runAsUser: 1000
+
+# One replica and no autoscaler: the service applies its migrations when it starts, and two
+# pods starting together would race on the schema.
+replicaCount: 1
+autoscaling:
+  enabled: false
+
+existingSecret: loopskills
+env:
+  PORT: "8080"
+  NODE_ENV: production
+  # Every route but /v1/health and /v1/version asks for a key. Off, the service serves any
+  # caller that reaches it.
+  LOOPSKILLS_AUTH_REQUIRED: "true"
+  # Bundle distribution and its adoption read exist only with a positive quota: unset, the
+  # console's bundle page got a 502 and a bundle token opened nothing (#315). Requests per
+  # token in each window.
+  LOOPSKILLS_DISTRIBUTION_QUOTA: "120"
+  LOOPSKILLS_DISTRIBUTION_WINDOW_MS: "60000"
+secretEnv:
+  # The credential loop-console presents to POST /v1/platform/keys. `loop-runtime-ops seed
+  # data-plane-admin-keys` copies this same key into loop-console's Secret.
+  - { name: LOOPSKILLS_PLATFORM_ADMIN_KEY, key: platform-admin-key }
+
+externalSecret:
+  store: aws-secrets-manager
+  remoteKey: {{ required "aws.platformSecret is not set" .Values.aws.platformSecret | quote }}
+  keys:
+    postgres-password: loopskills-db-password
+    platform-admin-key: loopskills-platform-admin-key
+  postgresRoleSecret: loopskills-postgres-role
+
+postgres:
+  # The init container that waits for the database; the service's database is external.
+  image: mirror.gcr.io/library/postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+  database: loopskills
+  user: loopskills
+  uriEnv: LOOPSKILLS_PG_URI
+  external:
+    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
+    port: 5432
+    # The cluster refuses plaintext; this is the CA its certificate is signed by.
+    caSecret: platform-postgres-ca

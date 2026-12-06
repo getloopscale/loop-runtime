@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Sprint 8 v3.2 / CHG-002a / T2.3 — MinIO distributed mode (4 drives EC:2).
 # Used during Phase D cutover from standalone (`values.yaml`) to distributed.
 #

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package id provides deterministic ID generation and validation for LoopRuntime
@@ -59,6 +59,11 @@ func GenerateAppAttestationID() string {
 // GenerateRollbackID creates a new rollback ID with the format rb-<16 hex chars>.
 func GenerateRollbackID() string {
 	return "rb-" + randomHex(8)
+}
+
+// GenerateArtifactID creates a new shared artifact ID with the format art-<16 hex chars>.
+func GenerateArtifactID() string {
+	return "art-" + randomHex(8)
 }
 
 // IsValidBuildID reports whether s matches the canonical build ID format

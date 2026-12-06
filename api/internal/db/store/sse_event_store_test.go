@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package store
@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -312,23 +311,3 @@ func (c *capturingQuery) Query(_ context.Context, sql string, args ...any) (db.R
 }
 
 func (c *capturingQuery) QueryRow(context.Context, string, ...any) db.Row { return nil }
-
-// signal.changed rows are keyed by RELEASE id, so they are reachable only
-// through releases, and a stream for one environment must read only that
-// environment's signals.
-func TestPostgresEventStore_GetSignalsAfter_ReadsOneEnvironmentsSignalsThroughReleases(t *testing.T) {
-	q := &capturingQuery{}
-	store := NewPostgresEventStore(q, &fakeExecQueryExecutor{})
-
-	if _, err := store.GetSignalsAfter(context.Background(), "tn-1", "shop", "staging", 5); err != nil {
-		t.Fatalf("GetSignalsAfter: %v", err)
-	}
-	for _, want := range []string{"JOIN releases r ON r.id = se.build_id", "r.environment = $3", "se.event_type = 'signal.changed'", "r.tenant_id = $1"} {
-		if !strings.Contains(q.sql, want) {
-			t.Errorf("query lacks %q:\n%s", want, q.sql)
-		}
-	}
-	if len(q.args) != 4 || q.args[0] != "tn-1" || q.args[1] != "shop" || q.args[2] != "staging" || q.args[3] != int64(5) {
-		t.Errorf("unexpected args %v", q.args)
-	}
-}

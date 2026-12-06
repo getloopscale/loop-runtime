@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 package scalinghttp
@@ -567,7 +567,7 @@ func TestScaleHandler_RefusesWhenTheReplicaCapCannotBeRead(t *testing.T) {
 	}
 }
 
-func TestScaleHandler_FixedReplicasOverCap_Returns422(t *testing.T) {
+func TestScaleHandler_FixedReplicasOverCap_Returns402(t *testing.T) {
 	h := NewScaleHandler(&fakeScaleProjectStore{
 		project: &ports.ProjectResult{ID: "p1", Name: "p", TeamID: "tn-test-123"},
 	}, func(_ context.Context, _ ScaleConfigInput) (bool, error) {
@@ -587,15 +587,15 @@ func TestScaleHandler_FixedReplicasOverCap_Returns422(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.Scale(w, req)
 
-	if w.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("Red Team #101: want 422 REPLICAS_EXCEED_PLAN, got %d body=%s", w.Code, w.Body.String())
+	if w.Code != http.StatusPaymentRequired {
+		t.Fatalf("Red Team #101: want 402 REPLICAS_EXCEED_PLAN, got %d body=%s", w.Code, w.Body.String())
 	}
 	if !strings.Contains(w.Body.String(), "REPLICAS_EXCEED_PLAN") {
 		t.Errorf("Red Team #101: body must include REPLICAS_EXCEED_PLAN code, got %s", w.Body.String())
 	}
 }
 
-func TestScaleHandler_AutoscalingMaxOverCap_Returns422(t *testing.T) {
+func TestScaleHandler_AutoscalingMaxOverCap_Returns402(t *testing.T) {
 	h := NewScaleHandler(&fakeScaleProjectStore{
 		project: &ports.ProjectResult{ID: "p1", Name: "p", TeamID: "tn-test-123"},
 	}, func(_ context.Context, _ ScaleConfigInput) (bool, error) {
@@ -616,8 +616,8 @@ func TestScaleHandler_AutoscalingMaxOverCap_Returns422(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.Scale(w, req)
 
-	if w.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("Red Team #101: want 422 on autoscaling.max overshoot, got %d body=%s", w.Code, w.Body.String())
+	if w.Code != http.StatusPaymentRequired {
+		t.Fatalf("Red Team #101: want 402 on autoscaling.max overshoot, got %d body=%s", w.Code, w.Body.String())
 	}
 }
 

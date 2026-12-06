@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package postgresrestore proves that the platform's PostgreSQL can be recovered from
@@ -257,19 +257,28 @@ func poll(ctx context.Context, opts Options, done func() (bool, error)) error {
 	}
 }
 
-// drillManifest is a one-instance Cluster recovered from the source's backups. It has no
-// `plugins` entry: a second archiver under the source's server name would write into
-// the archive being proved.
+// drillManifest is a one-instance Cluster recovered from the source's backups, to their end.
 func drillManifest(src Source) ([]byte, error) {
+	return recoveryManifest(src, DrillClusterName(src.Name), time.Time{})
+}
+
+// recoveryManifest is a one-instance Cluster named name, recovered from the source's
+// backups up to target, or to their end when target is zero. It has no `plugins` entry:
+// a second archiver under the source's server name would write into the archive it reads.
+func recoveryManifest(src Source, name string, target time.Time) ([]byte, error) {
 	storage := map[string]any{"size": src.StorageSize}
 	if src.StorageClass != "" {
 		storage["storageClass"] = src.StorageClass
+	}
+	recovery := map[string]any{"source": "source"}
+	if !target.IsZero() {
+		recovery["recoveryTarget"] = map[string]any{"targetTime": target.UTC().Format(time.RFC3339)}
 	}
 	cluster := map[string]any{
 		"apiVersion": "postgresql.cnpg.io/v1",
 		"kind":       "Cluster",
 		"metadata": map[string]any{
-			"name": DrillClusterName(src.Name), "namespace": src.Namespace,
+			"name": name, "namespace": src.Namespace,
 			"labels": map[string]any{"runtime.getloopscale.com/restore-drill": src.Name},
 		},
 		"spec": map[string]any{
@@ -277,7 +286,7 @@ func drillManifest(src Source) ([]byte, error) {
 			"imageName": src.Image,
 			"enablePDB": false,
 			"storage":   storage,
-			"bootstrap": map[string]any{"recovery": map[string]any{"source": "source"}},
+			"bootstrap": map[string]any{"recovery": recovery},
 			"externalClusters": []any{map[string]any{
 				"name": "source",
 				"plugin": map[string]any{
@@ -294,7 +303,7 @@ func drillManifest(src Source) ([]byte, error) {
 	}
 	out, err := yaml.Marshal(cluster)
 	if err != nil {
-		return nil, fmt.Errorf("encode the drill cluster: %w", err)
+		return nil, fmt.Errorf("encode the recovery cluster %s: %w", name, err)
 	}
 	return out, nil
 }

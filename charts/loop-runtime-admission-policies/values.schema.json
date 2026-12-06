@@ -114,6 +114,103 @@
         "name"
       ]
     },
+    "tenantImagePolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Tenant images signed with the build's cosign key (#56). Off by default; an install that turns it on names the tenant registry's globs and the Secret with the public key.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "enforce",
+            "warn"
+          ]
+        },
+        "imageGlobs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "publicKeySecret": {
+          "type": "string"
+        },
+        "registryToken": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Per-tenant ECR tokens the registry token minter keeps in every opted-in tenant namespace, so the policy can read signatures from the tenant registry",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+            },
+            "region": {
+              "type": "string"
+            },
+            "roleArn": {
+              "type": "string"
+            },
+            "repositoryPrefix": {
+              "type": "string",
+              "pattern": "^$|^[a-z0-9]+([._-][a-z0-9]+)*$",
+              "description": "Top-level repository of the tenant images (<prefix>/<tenant>/<app>). One path level and no wildcard: it goes into the session policy's resource ARN."
+            },
+            "registryHost": {
+              "type": "string",
+              "pattern": "^$|^[^\\s/*]+$",
+              "description": "Host the tenant images are referenced by, when it is not the ECR proxy endpoint's host. No scheme and no path."
+            },
+            "image": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "registry": {
+                  "type": "string"
+                },
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string"
+                },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^$|^sha256:[a-f0-9]{64}$"
+                },
+                "pullPolicy": {
+                  "type": "string",
+                  "enum": [
+                    "Always",
+                    "IfNotPresent",
+                    "Never"
+                  ]
+                }
+              }
+            },
+            "resources": {
+              "type": "object",
+              "description": "Container resources of the minter."
+            }
+          }
+        }
+      },
+      "required": [
+        "enabled",
+        "name"
+      ]
+    },
     "clusterImagePolicyKeyless": {
       "type": "object",
       "description": "INF-G16 + MEET-2026-05-03-063 — keyless cosign via Fulcio + Rekor",

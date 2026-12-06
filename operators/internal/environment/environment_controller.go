@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package environment holds the Environment reconciler and the resources it
@@ -338,6 +338,22 @@ func (r *EnvironmentReconciler) reconcileDelete(ctx context.Context, env *loopru
 		}
 	}
 
+	// Take the tuple off the Tenant once, when the deletion starts. On the last
+	// pass it would also remove an entry a new deploy added while the namespace
+	// was terminating, and that deploy's Application would be reaped.
+	if env.Annotations[constants.AnnotationTenantEntryPruned] == "" {
+		if err := r.pruneTenantEnvironmentEntry(ctx, env); err != nil {
+			return ctrl.Result{}, err
+		}
+		if env.Annotations == nil {
+			env.Annotations = map[string]string{}
+		}
+		env.Annotations[constants.AnnotationTenantEntryPruned] = "true"
+		if err := r.Update(ctx, env); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	// Delete the namespace in the cell it was provisioned in.
 	nsName := env.Spec.Namespace.Name
 	gone, err := r.deleteNamespace(ctx, env, nsName)
@@ -347,13 +363,6 @@ func (r *EnvironmentReconciler) reconcileDelete(ctx context.Context, env *loopru
 	if !gone {
 		logger.Info("namespace still exists, requeuing", "namespace", nsName)
 		return ctrl.Result{RequeueAfter: constants.RequeueNamespaceDeletionWait}, nil
-	}
-
-	// Namespace gone — remove the tuple from the Tenant BEFORE releasing the finalizer,
-	// or the Application is orphaned (B-074). After the finalizer there is no second
-	// chance: the CR is gone.
-	if err := r.pruneTenantEnvironmentEntry(ctx, env); err != nil {
-		return ctrl.Result{}, err
 	}
 
 	// Namespace gone — remove finalizer

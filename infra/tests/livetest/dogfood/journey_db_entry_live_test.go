@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+//go:build live
+
+// Database entry: a customer's PostgreSQL database reached from outside the platform
+// (getloopscale/loop-runtime#271). The journey takes the workspace's database from the
+// console, connects to the host the console hands out with sslmode=verify-full, as a
+// customer's application would, and checks what the entry must refuse: a client without
+// TLS, the template every customer database is copied from, and a password that was
+// rotated away.
+// Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=db-entry
+// LIVE pre-conditions: loopdatabases runs, and `task staging:edge` forwards the host's 5432
+// to Traefik's postgres entry point (infra/staging/edge/db-entry.sh).
+
+package dogfood
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("Database entry", Label("live", "dogfood", "db-entry"), Ordered, func() {
+	var (
+		ctx      context.Context
+		cancel   context.CancelFunc
+		env      Env
+		browser  *Browser
+		id       string
+		host     string
+		port     int
+		database string
+		user     string
+		password string
+		created  bool
+		// databases is the console's route to loopdatabases.
+		databases string
+	)
+
+	// connect opens a session as a customer's application would. The password goes in the
+	// config, never in the connection string, so no error message can carry it.
+	connect := func(db, pw, sslmode string) (*pgx.Conn, error) {
+		cfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://%s@%s/%s?sslmode=%s&connect_timeout=10",
+			user, net.JoinHostPort(host, strconv.Itoa(port)), db, sslmode))
+		if err != nil {
+			return nil, err
+		}
+		cfg.Password = pw
+		return pgx.ConnectConfig(ctx, cfg)
+	}
+
+	// describe reads the connection fields of a database as the API shows it (list, get,
+	// create). The password is never among them.
+	describe := func(db map[string]any) {
+		Expect(db).ToNot(BeNil(), "no database in the answer")
+		id, _ = db["id"].(string)
+		host, _ = db["host"].(string)
+		p, _ := db["port"].(float64)
+		port = int(p)
+		database, _ = db["database"].(string)
+		user, _ = db["user"].(string)
+	}
+	// secret reads the password of a create or rotate answer, the one time it is shown.
+	secret := func(body map[string]any) {
+		password, _ = body["password"].(string)
+		Expect(password).ToNot(BeEmpty(), "the answer carries no password")
+	}
+
+	BeforeAll(func() {
+		ctx, cancel = context.WithTimeout(context.Background(), 3*time.Minute)
+		env = DefaultEnv()
+		databases = env.AppBaseURL + "/v1/dashboard/databases"
+		session, err := LoadSession()
+		Expect(err).ToNot(HaveOccurred())
+		browser, err = NewBrowser(env, session)
+		Expect(err).ToNot(HaveOccurred())
+
+		// A workspace holds one database. When the team already has one, the journey
+		// takes it over with a new password and leaves it in place.
+		res, err := browser.Do(ctx, "GET", databases, "application/json", nil, false)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(res.Status).To(Equal(200), "listing the databases: %s", string(res.Body))
+		existing, _ := res.JSON()["databases"].([]any)
+		if len(existing) > 0 {
+			first, _ := existing[0].(map[string]any)
+			describe(first)
+			res, err = browser.Do(ctx, "POST", databases+"/"+id+"/password", "application/json", map[string]any{}, false)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(res.Status).To(Equal(200), "rotating the existing database's password: %s", string(res.Body))
+		} else {
+			res, err = browser.Do(ctx, "POST", databases, "application/json", map[string]any{}, false)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(res.Status).To(Equal(201), "creating the journey's database: %s", string(res.Body))
+			created = true
+			db, _ := res.JSON()["database"].(map[string]any)
+			describe(db)
+		}
+		secret(res.JSON())
+	})
+
+	AfterAll(func() {
+		defer cancel()
+		if created && id != "" {
+			res, err := browser.Do(ctx, "DELETE", databases+"/"+id, "application/json", nil, false)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(res.Status).To(Equal(204), "deleting the journey's database: %s", string(res.Body))
+		}
+	})
+
+	It("hands out a public host, not a name inside the cluster", func() {
+		Expect(host).ToNot(HaveSuffix(".svc.cluster.local"))
+		addrs, err := net.DefaultResolver.LookupHost(ctx, host)
+		Expect(err).ToNot(HaveOccurred(), "%s does not resolve", host)
+		Expect(addrs).ToNot(BeEmpty())
+	})
+
+	// The host names this database, not the cluster: <id>.<shared host> (#352). A string
+	// that names one database lets the edge tell databases apart and survives a move of
+	// the database to another cluster.
+	It("hands out a host of the database's own", func() {
+		Expect(id).To(HavePrefix("db_"))
+		Expect(host).To(HavePrefix(strings.TrimPrefix(id, "db_")+"."), "the host %s does not name database %s", host, id)
+	})
+
+	It("connects with sslmode=verify-full and the session is encrypted", func() {
+		conn, err := connect(database, password, "verify-full")
+		Expect(err).ToNot(HaveOccurred(), "connecting to %s as %s", host, user)
+		defer conn.Close(ctx)
+		// The client's leg: the connection pgx holds is a TLS one, checked against the name.
+		_, encrypted := conn.PgConn().Conn().(*tls.Conn)
+		Expect(encrypted).To(BeTrue(), "the client's connection to %s is not TLS", host)
+		// PgBouncer's leg to PostgreSQL, as the server reports it.
+		var current string
+		var ssl bool
+		Expect(conn.QueryRow(ctx,
+			"SELECT current_database(), (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid())",
+		).Scan(&current, &ssl)).To(Succeed())
+		Expect(current).To(Equal(database))
+		Expect(ssl).To(BeTrue(), "PgBouncer reached PostgreSQL without TLS")
+	})
+
+	It("refuses a client without TLS", func() {
+		conn, err := connect(database, password, "disable")
+		if conn != nil {
+			_ = conn.Close(ctx)
+		}
+		Expect(err).To(HaveOccurred(), "a plaintext connection to %s was accepted", host)
+		// Refused by the server, with a PostgreSQL error, not by the 10-second connect
+		// timeout: the client used to wait 60 s for an HTTP 400 from Traefik (#332).
+		var pgErr *pgconn.PgError
+		Expect(errors.As(err, &pgErr)).To(BeTrue(),
+			"a plaintext client to %s got no PostgreSQL error from the server: %v", host, err)
+	})
+
+	It("refuses the customer's role on the template database", func() {
+		conn, err := connect("tenant_template", password, "verify-full")
+		if conn != nil {
+			_ = conn.Close(ctx)
+		}
+		Expect(err).To(HaveOccurred(), "the customer's role connected to tenant_template")
+	})
+
+	It("refuses the old password after a rotation and accepts the new one", func() {
+		old := password
+		res, err := browser.Do(ctx, "POST", databases+"/"+id+"/password", "application/json", map[string]any{}, false)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(res.Status).To(Equal(200), "rotating the password: %s", string(res.Body))
+		secret(res.JSON())
+		Expect(password).ToNot(Equal(old))
+
+		conn, err := connect(database, old, "verify-full")
+		if conn != nil {
+			_ = conn.Close(ctx)
+		}
+		Expect(err).To(HaveOccurred(), "the rotated-away password still connects")
+
+		conn, err = connect(database, password, "verify-full")
+		Expect(err).ToNot(HaveOccurred(), "the new password does not connect")
+		_ = conn.Close(ctx)
+	})
+})

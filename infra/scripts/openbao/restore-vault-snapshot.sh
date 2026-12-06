@@ -36,7 +36,7 @@
 #   - Bucket: loop-runtime-openbao-backups-<env> em SFO3 region
 #
 # Plan: 2026-06-02-loop-runtime-api-vault-integration v1.8 Runbook P5 codification.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 
 set -uo pipefail
 

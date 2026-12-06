@@ -1,0 +1,139 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.16.5
+  name: databaserestores.runtime.getloopscale.com
+spec:
+  group: runtime.getloopscale.com
+  names:
+    kind: DatabaseRestore
+    listKind: DatabaseRestoreList
+    plural: databaserestores
+    shortNames:
+    - dbr
+    singular: databaserestore
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.database
+      name: Database
+      type: string
+    - jsonPath: .spec.targetTime
+      name: Target
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.reason
+      name: Reason
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          DatabaseRestore asks for one customer database to be put back as it was at a past time
+          (getloopscale/loop-runtime#271). loopdatabases creates it, in the namespace of the
+          customer database clusters, when a customer asks for a restore; the platform operator
+          runs it as a Job of `loop-runtime-ops restore database` and reports the outcome here.
+          The service that creates it may create nothing else there: no pod, no exec.
+
+          The spec never changes after creation: a different restore is a different object.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: DatabaseRestoreSpec names the database and the moment to
+              go back to.
+            properties:
+              cluster:
+                description: Cluster is the CloudNativePG cluster that holds the database,
+                  in this namespace.
+                maxLength: 50
+                minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
+              database:
+                description: |-
+                  Database is the customer database, db_<id>. The name reaches SQL, so nothing else
+                  is accepted.
+                pattern: ^db_[a-z0-9]{1,40}$
+                type: string
+              targetTime:
+                description: TargetTime is the moment the database goes back to.
+                format: date-time
+                type: string
+            required:
+            - cluster
+            - database
+            - targetTime
+            type: object
+          status:
+            description: DatabaseRestoreStatus is what the operator observed.
+            properties:
+              completedAt:
+                format: date-time
+                type: string
+              jobName:
+                description: JobName is the Job that runs the restore.
+                type: string
+              message:
+                description: Message says, for a person, what happened.
+                type: string
+              phase:
+                description: DatabaseRestorePhase is where a restore stands.
+                enum:
+                - Pending
+                - Running
+                - Succeeded
+                - Failed
+                type: string
+              reason:
+                description: Reason is set when the restore failed.
+                type: string
+              recoveryTime:
+                description: RecoveryTime is how long the temporary cluster took to
+                  reach the target time.
+                type: string
+              rolledBack:
+                description: RolledBack is set when the swap failed and the database
+                  got its name back.
+                type: boolean
+              startedAt:
+                format: date-time
+                type: string
+              swapTime:
+                description: |-
+                  SwapTime is how long the database refused connections while the restored copy
+                  took its name.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: spec is immutable; create another DatabaseRestore
+          rule: self.spec == oldSelf.spec
+    served: true
+    storage: true
+    subresources:
+      status: {}
