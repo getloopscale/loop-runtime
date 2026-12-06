@@ -12,6 +12,8 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
 ### Added
 - Migration 000076 adds `account_members`, the owner, admin and member roles on an Account, with one owner per Account and one owned Account per user. Every existing Account's owner becomes its owner member, and a trigger adds the owner of each new Account. `plan_limits` gains the `tenants` metric per Account: Starter 1, Pro 3, Team 10. loop-console reads both to let the owner or an admin of an Account create another team (getloopscale/loop-console#487).
 - Each cell keeps a registry token in every tenant namespace, readable only for that tenant's repositories, and the tenant image policy reads signatures with it. The new `loop-runtime-registry-token-minter` image runs as a Deployment of the admission-policies chart in `cosign-system`: it assumes the cell's registry-token role (infra-live `identity/<cell>-registry-token`) with a session policy limited to `<repositoryPrefix>/<tenant>/*`, writes the token as the `tenant-registry-token` docker config Secret of each namespace labeled `policy.sigstore.dev/include`, and renews it every 6 hours or at half the token's lifetime. A ValidatingAdmissionPolicy holds the minter to that Secret name in opted-in tenant namespaces. External Secrets used to keep a single token in `cosign-system`, where the policy-controller never looks, so the read was anonymous and the registry answered `UNAUTHORIZED`. A Helmfile environment turns the minter on by pinning `platformImages.tags.loop-runtime-registry-token-minter` (#56).
