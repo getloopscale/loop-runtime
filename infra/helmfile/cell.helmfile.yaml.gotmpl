@@ -156,10 +156,6 @@ releases:
             value: {{ . | quote }}
           - name: AWS_STS_ENDPOINT
             value: {{ . | quote }}
-          # The ECR token generator (aws-sdk-go v2, External Secrets 0.18+) mints the registry
-          # credential the tenant signature check reads with (#56).
-          - name: AWS_ECR_ENDPOINT
-            value: {{ . | quote }}
 {{- end }}
 
   # The store tenant and platform ExternalSecrets on this cell read through.
@@ -328,10 +324,6 @@ releases:
     chart: ../../charts/loop-runtime-admission-policies
     needs:
       - cosign-system/policy-controller
-{{- if .Values.profile.awsSecretsManager }}
-      # The tenant registry token is an ExternalSecret and an ECR generator.
-      - external-secrets/external-secrets
-{{- end }}
     values:
       - ../../charts/loop-runtime-admission-policies/values.yaml
 {{- if eq (.Values | get "clusterTopology" "single-cluster") "multi-cluster" }}
@@ -356,14 +348,26 @@ releases:
             - {{ printf "%s/%s/**" $.Values.tenantRegistry.host $.Values.tenantRegistry.repositoryPrefix | quote }}
           publicKeySecret: {{ .publicKeySecret | quote }}
 {{- if $.Values.profile.awsSecretsManager }}
-          # The signatures sit in the tenant registry, which refuses an anonymous read. The
-          # cell's External Secrets mints an ECR token as infra-live's
-          # `identity/<cell>-registry-token` role and keeps it next to the policy-controller.
+{{- with $.Values | get "platformImages.tags.loop-runtime-registry-token-minter" "" }}
+          # The signatures sit in the tenant registry, which refuses an anonymous read, and the
+          # policy-controller looks the pull secret up in the namespace of the pod it admits.
+          # The registry token minter runs as infra-live's `identity/<cell>-registry-token`
+          # role and keeps in each tenant namespace a token for that tenant's repositories.
+          #
+          # It is on once the environment pins the minter image CI published: a release that
+          # names an image no registry holds would hold the cell's sync until it times out.
+          # Without it the policy reads signatures anonymously, as before the minter.
 {{- $tokenCell := requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" | required "LOOP_RUNTIME_CELL_CONTEXT must end in cell-<N> to name the cell's IRSA roles" }}
           registryToken:
             enabled: true
             region: {{ $.Values.aws.region | quote }}
             roleArn: {{ printf "arn:aws:iam::%s:role/%s-%s-registry-token" $.Values.aws.accountId $.Values.aws.namePrefix $tokenCell | quote }}
+            repositoryPrefix: {{ $.Values.tenantRegistry.repositoryPrefix | quote }}
+            registryHost: {{ $.Values.tenantRegistry.host | quote }}
+            image:
+              registry: {{ required "platformImages.registry is not set" $.Values.platformImages.registry | trimSuffix "/" | quote }}
+              tag: {{ . | quote }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

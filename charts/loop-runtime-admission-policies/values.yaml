@@ -48,16 +48,35 @@ tenantImagePolicy:
   mode: warn
   imageGlobs: []
   publicKeySecret: ""
-  # The tenant registry refuses an anonymous read of a signature. When enabled, External
-  # Secrets' ECR generator mints a registry token as the service account `name`, whose IRSA
-  # role is roleArn, keeps it as a docker config Secret in this namespace, and the policy
-  # reads signatures with it. Needs External Secrets 0.18 or later on the cluster.
+  # The tenant registry refuses an anonymous read of a signature, and the policy-controller
+  # looks the pull secret up in the namespace of the pod it admits. When enabled, the
+  # registry token minter (a Deployment in this namespace, running as the service account
+  # `name`, whose IRSA role is roleArn) keeps a docker config Secret `name` in every tenant
+  # namespace, minted under a session policy that reads only
+  # `<repositoryPrefix>/<tenant>/*`, and renews it every 6 hours or at half the token's
+  # lifetime. registryHost is the host tenant images are referenced by, written next to the
+  # ECR proxy endpoint when the two differ. The image comes from the same publish pipeline
+  # as the other loop-runtime images (loop-runtime-registry-token-minter).
   registryToken:
     enabled: false
     name: tenant-registry-token
     region: ""
     roleArn: ""
-    refreshInterval: 6h
+    repositoryPrefix: ""
+    registryHost: ""
+    image:
+      registry: ""
+      repository: loop-runtime-registry-token-minter
+      tag: ""
+      digest: ""
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
 
 # INF-G16 + MEET-2026-05-03-063 (MEET-B Track-1) + ADR-0040 (charts SBOM parity).
 # loop-runtime-images-keyless: ClusterImagePolicy with Fulcio keyless authority.

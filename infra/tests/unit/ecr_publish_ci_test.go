@@ -33,10 +33,12 @@ var engineImageDockerfiles = map[string]string{
 	"loop-runtime-app-operator":      "operators/Dockerfile.app-operator",
 	"loop-runtime-preview-operator":  "operators/Dockerfile.preview-operator",
 	"loop-runtime-platform-operator": "operators/Dockerfile.platform-operator",
-	"loop-runtime-minio":             "infra/images/minio/Dockerfile",
-	"loop-runtime-clone-runner":      "infra/images/clone-runner/Dockerfile",
-	"loop-runtime-syft-scanner":      "infra/images/syft-scanner/Dockerfile",
-	"loop-runtime-cosign-signer":     "infra/images/cosign-signer/Dockerfile",
+	// The cells' per-tenant registry token minter (#56).
+	"loop-runtime-registry-token-minter": "operators/Dockerfile.registry-token-minter",
+	"loop-runtime-minio":                 "infra/images/minio/Dockerfile",
+	"loop-runtime-clone-runner":          "infra/images/clone-runner/Dockerfile",
+	"loop-runtime-syft-scanner":          "infra/images/syft-scanner/Dockerfile",
+	"loop-runtime-cosign-signer":         "infra/images/cosign-signer/Dockerfile",
 }
 
 type workflowStep struct {
