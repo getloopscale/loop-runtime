@@ -145,7 +145,7 @@ platformImages:
     # getloopscale/loop-skills, also published to the forge.
     loopskills: "develop-f8821da"
     # getloopscale/loop-databases, also published to the forge.
-    loopdatabases: "develop-6758987"
+    loopdatabases: "develop-8f56dbf"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -231,6 +231,19 @@ platformPostgres:
 tenantPostgres:
   # Traefik opens its `postgres` entry point (infra/helm/traefik/values-postgres-entry.yaml).
   publicEntry: true
+  # The database proxy on the public entry (getloopscale/loop-databases#5): HAProxy on the host
+  # sends it each connection with the client's address (infra/staging/edge/db-entry.sh), and it
+  # refuses a client outside a database's allowed sources before PgBouncer sees it. It presents
+  # the same Let's Encrypt certificate as the poolers (infra/staging/edge/db-certificate.sh).
+  proxy:
+    enabled: true
+    publicHost: db.staging.getloopscale.app
+    tlsSecret: tenant-postgres-public-tls
+    nodePort: 30545
+    healthNodePort: 30546
+    # The host's address on the core cluster's network, where HAProxy connects from; the
+    # Service keeps it (externalTrafficPolicy Local). Nothing else may send a PROXY header.
+    trustedPeers: ["10.40.0.1/32"]
   # Base backups and the WAL archive of every cluster go to
   # <namePrefix>-tenant-postgres-backups-<accountId>, as the role <namePrefix>-core-tenant-postgres
   # (infra-live storage/s3 and identity/core-tenant-postgres), under the cluster's name. A
@@ -257,12 +270,16 @@ tenantPostgres:
           # The port is public: a client that connects and never finishes TLS and login
           # would hold a slot for PgBouncer's default 60 seconds.
           client_login_timeout: "10"
-        # Customers reach the pooler from outside through Traefik, which passes their TLS
-        # session through to PgBouncer (traefik's `postgres` entry point).
+        # Customers reach the pooler from outside through the database proxy. Traefik's
+        # `postgres` entry point stays admitted until the proxy has served a deploy; it leaves
+        # in the change that removes that entry point.
         clients:
           - namespaceSelector:
               matchLabels:
                 kubernetes.io/metadata.name: traefik
+          - podSelector:
+              matchLabels:
+                app.kubernetes.io/name: loopdatabases-proxy
         # The name customers connect to, and its Let's Encrypt certificate, which
         # infra/staging/edge/db-certificate.sh issues on the host and writes here.
         publicHost: db.staging.getloopscale.app

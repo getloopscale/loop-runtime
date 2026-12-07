@@ -1074,6 +1074,42 @@ releases:
             host: {{ $tenantCluster | get "pooler.publicHost" "" | quote }}
   {{- end }}
 
+  {{- $dbProxy := .Values | get "tenantPostgres.proxy" dict }}
+  {{- if ($dbProxy | get "enabled" false) }}
+  # The database proxy on the tenant clusters' public entry (getloopscale/loop-databases#5), in
+  # their namespace, where the certificate Secret is. It sends each admitted connection to the
+  # pooler of the database's cluster, which presents the same public certificate.
+  - name: loopdatabases-proxy
+    namespace: loop-runtime-tenant-databases
+    chart: ../helm/loopdatabases-proxy
+    {{- if $.Values.profile.awsSecretsManager }}
+    needs:
+      - external-secrets/aws-secrets-manager
+    {{- end }}
+    values:
+      - image:
+          repository: {{ printf "%sloopdatabases" .Values.platformImages.registry | quote }}
+          tag: {{ required "platformImages.tags.loopdatabases is not set" (index .Values.platformImages.tags "loopdatabases") | quote }}
+        publicHost: {{ required "tenantPostgres.proxy.publicHost is not set" ($dbProxy | get "publicHost" "") | quote }}
+        tlsSecret: {{ required "tenantPostgres.proxy.tlsSecret is not set" ($dbProxy | get "tlsSecret" "") | quote }}
+        trustedPeers: {{ $dbProxy | get "trustedPeers" list | toJson }}
+        service:
+          nodePort: {{ $dbProxy | get "nodePort" "" | quote }}
+          healthNodePort: {{ $dbProxy | get "healthNodePort" "" | quote }}
+        upstreams:
+          {{- range $tc := .Values | get "tenantPostgres.clusters" list }}
+          - cluster: {{ $tc.name | quote }}
+            host: {{ printf "%s-pooler.loop-runtime-tenant-databases.svc.cluster.local" $tc.name | quote }}
+            port: 5432
+            servername: {{ required (printf "tenantPostgres.clusters[%s].pooler.publicHost is not set" $tc.name) ($tc | get "pooler.publicHost" "") | quote }}
+          {{- end }}
+        {{- if $.Values.profile.awsSecretsManager }}
+        externalSecret:
+          store: aws-secrets-manager
+          remoteKey: {{ required "aws.platformSecret is not set" $.Values.aws.platformSecret | quote }}
+        {{- end }}
+  {{- end }}
+
   # The data plane (#446): memory, RAG and lens, one release each of one chart, every
   # service with its own Postgres. dev-public ran them as compose containers started from
   # directories that no longer exist; this is their versioned definition. Secrets come from

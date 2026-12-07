@@ -730,19 +730,29 @@ tasks:
         systemctl enable --now loop-runtime-edge-certificate.timer >/dev/null
         systemctl restart loop-runtime-edge.service
         echo "edge: {{.EDGE_HOSTS}} on $public -> $alb_dns"
-        # Customer databases: the certificate PgBouncer presents, written as its Secret on
-        # every run (a rebuild recreates the namespace), and the public 5432 forwarded to
-        # Traefik's postgres entry point (infra/helm/traefik/values-postgres-entry.yaml).
-        install -m 0755 infra/staging/edge/db-certificate.sh infra/staging/edge/db-entry.sh /usr/local/lib/loop-runtime-staging/
-        install -m 0644 infra/staging/edge/db-entry.nft /usr/local/lib/loop-runtime-staging/
-        install -m 0644 infra/staging/systemd/loop-runtime-db-entry.socket infra/staging/systemd/loop-runtime-db-entry.service \
-          infra/staging/systemd/loop-runtime-db-certificate.service infra/staging/systemd/loop-runtime-db-certificate.timer /etc/systemd/system/
+        # Customer databases: the certificate the proxy and PgBouncer present, written as a
+        # Secret on every run (a rebuild recreates the namespace).
+        install -m 0755 infra/staging/edge/db-certificate.sh /usr/local/lib/loop-runtime-staging/
+        install -m 0644 infra/staging/systemd/loop-runtime-db-certificate.service infra/staging/systemd/loop-runtime-db-certificate.timer /etc/systemd/system/
         systemctl daemon-reload
         systemctl start loop-runtime-db-certificate.service
         systemctl enable --now loop-runtime-db-certificate.timer >/dev/null
-        DB_ENTRY_ADDRESS="$public" DB_ENTRY_CONTEXT=core DB_ENTRY_NODE_PORT=30543 \
-          /usr/local/lib/loop-runtime-staging/db-entry.sh
+      - task: db-entry
       - task: edge:verify
+
+  db-entry:
+    desc: Send the public 5432 to the database proxy with each client's address (HAProxy, PROXY v2)
+    cmds:
+      - |
+        set -euo pipefail
+        # The address the default route leaves from is the public one.
+        public=$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')
+        DB_ENTRY_ADDRESS="$public" DB_ENTRY_CONTEXT=core DB_ENTRY_NODE_PORT=30545 DB_ENTRY_HEALTH_NODE_PORT=30546 \
+          bash infra/staging/edge/db-entry.sh
+        # Installed only once applied: a deploy compares the commit's entry with these copies
+        # (deploy.sh), so an entry that failed is tried again by the next deploy.
+        install -m 0755 infra/staging/edge/db-entry.sh /usr/local/lib/loop-runtime-staging/
+        install -m 0644 infra/staging/edge/db-entry.nft /usr/local/lib/loop-runtime-staging/
 
   edge:verify:
     internal: true

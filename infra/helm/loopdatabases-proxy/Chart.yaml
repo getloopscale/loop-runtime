@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+apiVersion: v2
+name: loopdatabases-proxy
+description: |
+  The PostgreSQL proxy on the public entry of the tenant clusters (getloopscale/loop-databases#5).
+  It refuses a connection before it reaches PgBouncer when the client's address is outside the
+  database's allowed sources, public connections to it are blocked, the host names another
+  database or the role is not the database's own. Same image as loopdatabases, second command.
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

@@ -1,10 +1,10 @@
 #!/usr/sbin/nft -f
 # Per-source limits on the public database entry (5432), loaded by db-entry.sh.
 #
-# The host is the only hop that sees a client's own address: systemd-socket-proxyd opens a
-# new connection to Traefik, so Traefik and PgBouncer see this host for every client. A
-# limit per source has to be here. The chain runs before ufw's (priority filter - 10) and
-# only ever drops; everything it lets through still meets ufw.
+# The host is the first hop and sees each client's own address. HAProxy passes that address
+# on to the database proxy in a PROXY v2 header, but a flood is cheapest to drop here, before
+# it costs a TLS handshake. The chain runs before ufw's (priority filter - 10) and only ever
+# drops; everything it lets through still meets ufw.
 #
 # Starting values, to be tuned against measured use. A tenant database serves 10 server
 # connections (max_db_connections), and an application pool rarely holds more than a few

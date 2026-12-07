@@ -710,6 +710,91 @@ func TestStagingDeployFailsWhenTheEdgeCaddyfileDoesNotApply(t *testing.T) {
 	}
 }
 
+// dbEntrySetup gives the commit a database entry (db-entry.sh and db-entry.nft) and the host
+// installed copies, and returns the file the fake apply command records its runs in. The deploy
+// runs DEPLOY_DB_ENTRY_APPLY_CMD when the commit's entry differs, which exits applyExit.
+func (h *deployHarness) dbEntrySetup(committed, installed, applyExit string) string {
+	h.t.Helper()
+	if err := os.MkdirAll(filepath.Join(h.remote, "infra/staging/edge"), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	dir := h.t.TempDir()
+	for _, name := range []string{"db-entry.sh", "db-entry.nft"} {
+		if err := os.WriteFile(filepath.Join(h.remote, "infra/staging/edge", name), []byte(committed+name), 0o644); err != nil {
+			h.t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(installed+name), 0o644); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	applied := filepath.Join(dir, "applied")
+	apply := filepath.Join(dir, "apply")
+	applyScript := fmt.Sprintf("#!/usr/bin/env bash\npwd >> %q\nexit %s\n", applied, applyExit)
+	if err := os.WriteFile(apply, []byte(applyScript), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	h.extraEnv = append(h.extraEnv, "DEPLOY_DB_ENTRY_DIR="+dir, "DEPLOY_DB_ENTRY_APPLY_CMD="+apply)
+	return applied
+}
+
+// The public database entry was set up only by `task staging:edge`, which the nightly rebuild
+// runs and a deploy did not, so a change to it waited for 06:00 while the platform it routes to
+// changed at once (loop-databases#5). A deploy applies the commit's entry when it changed.
+func TestStagingDeployAppliesTheCommitsDatabaseEntryWhenItChanged(t *testing.T) {
+	h := newDeployHarness(t)
+	applied := h.dbEntrySetup("new entry ", "old entry ", "0")
+	sha := h.commit(stagingPins + "# the database entry changed\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+
+	if err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	if got := appliedFiles(t, applied); len(got) != 1 || !strings.HasSuffix(got[0], "/checkout") {
+		t.Errorf("applied from %v, want once from the checkout\n%s", got, out)
+	}
+	if got := h.validatedCommits(); len(got) != 1 || got[0] != sha {
+		t.Errorf("validated %v, want %s", got, sha)
+	}
+}
+
+func TestStagingDeployLeavesTheDatabaseEntryAloneWhenItDidNotChange(t *testing.T) {
+	h := newDeployHarness(t)
+	applied := h.dbEntrySetup("same entry ", "same entry ", "0")
+	h.commit(stagingPins + "# nothing on the database entry\n")
+	h.artifactsRun("completed", "success")
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	if got := appliedFiles(t, applied); len(got) != 0 {
+		t.Errorf("applied %v, but the entry is the installed one", got)
+	}
+}
+
+func TestStagingDeployFailsWhenTheDatabaseEntryDoesNotApply(t *testing.T) {
+	h := newDeployHarness(t)
+	h.dbEntrySetup("broken entry ", "old entry ", "1")
+	h.commit(stagingPins + "# a broken database entry\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+
+	if err == nil {
+		t.Fatalf("a database entry that did not apply exited 0\n%s", out)
+	}
+	if !strings.Contains(out, "database entry") {
+		t.Errorf("the error does not name the database entry: %s", out)
+	}
+	if got := strings.Join(h.github.contexts(), ","); got != "staging/deploy=pending,staging/deploy=failure" {
+		t.Errorf("statuses %s, want pending then failure", got)
+	}
+	if got := h.validatedCommits(); len(got) != 0 {
+		t.Errorf("validated %v with the database entry not applied", got)
+	}
+}
+
 // The nightly rebuild and the alarms run the copies `task staging:nightly` installed, and only
 // that task updated them, so a fix to rebuild.sh or alarm.sh reached the host when someone
 // remembered to run it (#295). A deploy now installs the commit's copies of the host scripts.

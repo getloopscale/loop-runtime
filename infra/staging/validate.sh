@@ -124,8 +124,11 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #   db-entry: takes the validation team's database from the console (created, or an
 #     existing one with a new password), connects to the public host it hands out with
 #     sslmode=verify-full and sees the session encrypted; a client without TLS, the
-#     customer's role on tenant_template and a rotated-away password are refused. A
-#     database the journey created is deleted at the end.
+#     customer's role on tenant_template and a rotated-away password are refused. Then,
+#     through the console, it lists only TEST-NET-1 as allowed sources and blocks public
+#     connections, and the database proxy refuses each with 28000 before the pooler sees
+#     the client; a host that names another database is refused too
+#     (getloopscale/loop-databases#5). A database the journey created is deleted at the end.
 #   db-restore: writes a row into the validation team's database, takes a target time
 #     after it, writes a second row, and asks the console for a restore to that
 #     time; while it runs the database cannot be deleted (409), and once it succeeds the

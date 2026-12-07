@@ -8,10 +8,12 @@
 // console, connects to the host the console hands out with sslmode=verify-full, as a
 // customer's application would, and checks what the entry must refuse: a client without
 // TLS, the template every customer database is copied from, and a password that was
-// rotated away.
+// rotated away. Through the database proxy in front of the pooler (getloopscale/loop-databases#5)
+// it also checks that the database's network access holds: an address outside the allowed
+// sources, a blocked database and a host that names another database are refused.
 // Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=db-entry
-// LIVE pre-conditions: loopdatabases runs, and `task staging:edge` forwards the host's 5432
-// to Traefik's postgres entry point (infra/staging/edge/db-entry.sh).
+// LIVE pre-conditions: loopdatabases and its proxy run, and `task staging:db-entry` has the
+// host's HAProxy send the 5432 to the proxy with a PROXY v2 header (infra/staging/edge/db-entry.sh).
 
 package dogfood
 
@@ -58,6 +60,44 @@ var _ = Describe("Database entry", Label("live", "dogfood", "db-entry"), Ordered
 		}
 		cfg.Password = pw
 		return pgx.ConnectConfig(ctx, cfg)
+	}
+
+	// connectAs is connect with another TLS server name: the name a client puts in the
+	// handshake, while it dials the same address.
+	connectAs := func(serverName string) (*pgx.Conn, error) {
+		cfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://%s@%s/%s?sslmode=verify-full&connect_timeout=10",
+			user, net.JoinHostPort(host, strconv.Itoa(port)), database))
+		if err != nil {
+			return nil, err
+		}
+		cfg.Password = password
+		cfg.TLSConfig.ServerName = serverName
+		return pgx.ConnectConfig(ctx, cfg)
+	}
+
+	// network sets who may connect, through the console as the team's owner would.
+	network := func(sources []string, publicConnections string) {
+		res, err := browser.Do(ctx, "PATCH", databases+"/"+id+"/network", "application/json",
+			map[string]any{"allowed_sources": sources, "public_connections": publicConnections}, false)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(res.Status).To(Equal(200), "changing the network access: %s", string(res.Body))
+	}
+
+	// refusedBefore asserts the proxy refused the connection itself, with 28000 and a reason,
+	// so the refusal is the rule and not a password or a timeout.
+	refusedBefore := func(conn *pgx.Conn, err error, reason string) error {
+		if conn != nil {
+			_ = conn.Close(ctx)
+			return fmt.Errorf("the connection was accepted")
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) {
+			return fmt.Errorf("no PostgreSQL error: %v", err)
+		}
+		if pgErr.Code != "28000" || !strings.Contains(pgErr.Message, reason) {
+			return fmt.Errorf("refused with %s %q, want 28000 with %q", pgErr.Code, pgErr.Message, reason)
+		}
+		return nil
 	}
 
 	// describe reads the connection fields of a database as the API shows it (list, get,
@@ -188,5 +228,42 @@ var _ = Describe("Database entry", Label("live", "dogfood", "db-entry"), Ordered
 		conn, err = connect(database, password, "verify-full")
 		Expect(err).ToNot(HaveOccurred(), "the new password does not connect")
 		_ = conn.Close(ctx)
+	})
+
+	// TEST-NET-1 (RFC 5737) is never a client's address, so a list holding only it admits no one.
+	// The proxy caches a database's access for 5 seconds, hence Eventually.
+	It("refuses an address outside the allowed sources and admits it again once the list is empty", func() {
+		DeferCleanup(func() { network([]string{}, "allowed") })
+		network([]string{"192.0.2.0/24"}, "allowed")
+		Eventually(func() error {
+			conn, err := connect(database, password, "verify-full")
+			return refusedBefore(conn, err, "not in the allowed sources")
+		}).WithTimeout(30 * time.Second).WithPolling(time.Second).Should(Succeed())
+
+		network([]string{}, "allowed")
+		Eventually(func() error {
+			conn, err := connect(database, password, "verify-full")
+			if err != nil {
+				return err
+			}
+			return conn.Close(ctx)
+		}).WithTimeout(30 * time.Second).WithPolling(time.Second).Should(Succeed())
+	})
+
+	It("refuses every public connection while they are blocked", func() {
+		DeferCleanup(func() { network([]string{}, "allowed") })
+		network([]string{}, "blocked")
+		Eventually(func() error {
+			conn, err := connect(database, password, "verify-full")
+			return refusedBefore(conn, err, "public connections")
+		}).WithTimeout(30 * time.Second).WithPolling(time.Second).Should(Succeed())
+	})
+
+	// The certificate covers every database's host, so a client could name another database's
+	// host and ask for this database; the proxy holds the two to be the same.
+	It("refuses a host that names another database", func() {
+		shared := strings.TrimPrefix(host, strings.TrimPrefix(id, "db_")+".")
+		conn, err := connectAs("0000000000." + shared)
+		Expect(refusedBefore(conn, err, "not \""+database+"\"")).To(Succeed())
 	})
 })

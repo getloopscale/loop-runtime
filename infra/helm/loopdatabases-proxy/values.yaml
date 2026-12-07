@@ -1,0 +1,75 @@
+replicaCount: 2
+
+image:
+  # The loopdatabases image: the proxy is its second command.
+  repository: ""
+  # Required: the tag CI published.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Required: the clusters' shared public host. `<id>.<publicHost>` names one database.
+publicHost: ""
+
+# Required: the Secret (type kubernetes.io/tls) with the certificate for publicHost and
+# *.publicHost, in the release's namespace.
+tlsSecret: ""
+
+api:
+  # loopdatabases, reached inside the cluster.
+  url: http://loopdatabases.loop-runtime-data-plane.svc.cluster.local:8080
+  # The Secret with LOOPDATABASES_PROXY_KEY, the credential of the API's proxy route.
+  keySecret:
+    name: loopdatabases-proxy
+    key: proxy-key
+
+# The key above, written by External Secrets from the platform secret. Empty store: the
+# Secret is made some other way.
+externalSecret:
+  store: ""
+  remoteKey: ""
+  property: loopdatabases-proxy-key
+  refreshInterval: 1h
+
+# Required: one PgBouncer per tenant cluster, by the cluster name loopdatabases records.
+#   - cluster: tenant-postgres-1
+#     host: tenant-postgres-1-pooler.loop-runtime-tenant-databases.svc.cluster.local
+#     port: 5432
+#     servername: db.example.com
+upstreams: []
+
+# A ConfigMap with the CA the poolers' certificates chain to. Empty name: Node's public
+# roots, for poolers that present a publicly trusted certificate.
+upstreamCA:
+  configMap: ""
+  key: ca.crt
+
+# v2: every connection starts with a PROXY protocol v2 header from the load balancer in
+# front, which is the only way the proxy learns the client's address.
+proxyProtocol: v2
+# Required with v2: the balancer's addresses as the pods see them (CIDR). A connection from
+# anywhere else is dropped before its header is read. The Service keeps the peer's own address
+# (externalTrafficPolicy Local), so this is the balancer, never a node.
+trustedPeers: []
+
+service:
+  type: NodePort
+  port: 5432
+  # The node port the load balancer targets. Empty: Kubernetes picks one.
+  nodePort: ""
+  # Local: no SNAT on the way in, so the pod sees the balancer's address, and a node without a
+  # proxy pod fails the balancer's health check instead of forwarding.
+  externalTrafficPolicy: Local
+  # The node port of /readyz, for a balancer that checks each node. Empty: no such port.
+  healthNodePort: ""
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    memory: 256Mi
+
+nodeSelector: {}
+tolerations: []

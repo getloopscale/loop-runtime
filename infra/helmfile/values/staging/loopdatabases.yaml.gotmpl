@@ -33,6 +33,9 @@ secretEnv:
   - { name: LOOPDATABASES_PLATFORM_ADMIN_KEY, key: platform-admin-key }
   # Read before the cluster URI below, which expands it.
   - { name: LOOPDATABASES_PROVISIONER_PASSWORD, key: provisioner-password }
+  # The credential the database proxy presents to GET /v1/proxy/databases/:db_name
+  # (loopdatabases-proxy in the tenant namespace reads the same property).
+  - { name: LOOPDATABASES_PROXY_KEY, key: proxy-key }
 env:
   PORT: "8080"
   NODE_ENV: production
@@ -56,6 +59,7 @@ externalSecret:
     postgres-password: loopdatabases-db-password
     platform-admin-key: loopdatabases-platform-admin-key
     provisioner-password: loopdatabases-provisioner-password
+    proxy-key: loopdatabases-proxy-key
   postgresRoleSecret: loopdatabases-postgres-role
 
 postgres:
