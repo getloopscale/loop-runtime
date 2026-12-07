@@ -143,7 +143,7 @@ platformImages:
     # getloopscale/loop-store, also published to the forge only.
     loopstore: "develop-bad0eb1"
     # getloopscale/loop-skills, also published to the forge.
-    loopskills: "develop-f8821da"
+    loopskills: "0.17.0"
     # getloopscale/loop-databases, also published to the forge.
     loopdatabases: "develop-8f56dbf"
 
