@@ -11,14 +11,16 @@ import (
 
 const getTenantMembershipsByUser = `-- name: GetTenantMembershipsByUser :many
 
-SELECT tenant_id, role
-FROM tenant_members
-WHERE user_id = $1
+SELECT tm.tenant_id, tm.role, t.display_name
+FROM tenant_members tm
+JOIN tenants t ON t.id = tm.tenant_id
+WHERE tm.user_id = $1
 `
 
 type GetTenantMembershipsByUserRow struct {
-	TenantID string `json:"tenant_id"`
-	Role     string `json:"role"`
+	TenantID    string `json:"tenant_id"`
+	Role        string `json:"role"`
+	DisplayName string `json:"display_name"`
 }
 
 // queries/membership.sql — sqlc query for user → tenant_members
@@ -33,6 +35,7 @@ type GetTenantMembershipsByUserRow struct {
 // Returns all tenant memberships for a given user_id. The caller
 // is the user (JWT-authenticated); the lookup enumerates accessible
 // tenants. Empty result → empty slice via wrapper make() pattern.
+// The team's display name rides along so a client can name each team (#372).
 func (q *Queries) GetTenantMembershipsByUser(ctx context.Context, db DBTX, userID string) ([]GetTenantMembershipsByUserRow, error) {
 	rows, err := db.Query(ctx, getTenantMembershipsByUser, userID)
 	if err != nil {
@@ -42,7 +45,7 @@ func (q *Queries) GetTenantMembershipsByUser(ctx context.Context, db DBTX, userI
 	var items []GetTenantMembershipsByUserRow
 	for rows.Next() {
 		var i GetTenantMembershipsByUserRow
-		if err := rows.Scan(&i.TenantID, &i.Role); err != nil {
+		if err := rows.Scan(&i.TenantID, &i.Role, &i.DisplayName); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

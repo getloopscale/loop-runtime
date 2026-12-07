@@ -9,7 +9,7 @@
 --
 -- ADR-0008 + MEET-053: CountByCell + GetTenantCellID feed the
 -- PlacementEngine (RoundRobinEngine.AssignAndExecute).
--- PinTenantToCell wires `loop_runtime admin tenants pin` (CHG-2026-04-30-
+-- PinTenantToCell wires `loop-runtime admin tenants pin` (CHG-2026-04-30-
 -- DELETE-SINGLE-CELL) — atomic 4-step sequence:
 --   1. validate tenant exists (lookup)
 --   2. validate cell exists + is active
@@ -33,7 +33,7 @@ GROUP BY cell_id;
 
 -- name: GetCellIDByTenantID :one
 -- Returns the cell_id assigned to a specific tenant. Used by the API
--- routes (loop_runtime deploy, loop_runtime status, etc.) to dispatch through
+-- routes (loop-runtime deploy, loop-runtime status, etc.) to dispatch through
 -- DynamicRouter. pgx.ErrNoRows surfaces as a typed error in the
 -- wrapper (not transparently nil, so the caller can distinguish
 -- missing tenant from cross-cluster fault).

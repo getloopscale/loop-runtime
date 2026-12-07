@@ -64,6 +64,11 @@ PIN_SEARCH_DEPTH="${DEPLOY_PIN_SEARCH_DEPTH:-50}"
 # one, given its path. Empty: the checkout's infra/staging/edge/apply-caddyfile.sh.
 EDGE_CADDYFILE="${DEPLOY_EDGE_CADDYFILE:-/etc/loop-runtime-edge/Caddyfile}"
 EDGE_APPLY_CMD="${DEPLOY_EDGE_APPLY_CMD:-}"
+# Where `task staging:db-entry` installed the public database entry (db-entry.sh and
+# db-entry.nft), and the command that applies the commit's, run from the checkout. Empty: that
+# task.
+DB_ENTRY_DIR="${DEPLOY_DB_ENTRY_DIR:-/usr/local/lib/loop-runtime-staging}"
+DB_ENTRY_APPLY_CMD="${DEPLOY_DB_ENTRY_APPLY_CMD:-task staging:db-entry}"
 # Where `task staging:nightly` installs the scripts the nightly rebuild and the alarms run. A
 # deploy replaces them with the commit's copies; a directory that does not exist is skipped.
 HOST_SCRIPTS_DIR="${DEPLOY_HOST_SCRIPTS_DIR:-/usr/local/lib/loop-runtime-staging}"
@@ -231,6 +236,23 @@ if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATF
     if ! ${EDGE_APPLY_CMD:-bash $CHECKOUT/infra/staging/edge/apply-caddyfile.sh} "$edge" >>"$deploy_log" 2>&1; then
       status "$sha" failure "the edge Caddyfile did not apply"
       fail "$short: the edge Caddyfile did not apply; the edge keeps the previous one; see $deploy_log"
+    fi
+  fi
+  # The public database entry also runs on this host, and the platform it sends connections
+  # to (the database proxy) just changed with this commit, so a changed entry is applied now
+  # rather than at the nightly rebuild. db-entry.sh checks its HAProxy configuration before it
+  # replaces the running one.
+  entry_changed=false
+  for name in db-entry.sh db-entry.nft; do
+    if [[ -f "$CHECKOUT/infra/staging/edge/$name" ]] && ! cmp -s "$CHECKOUT/infra/staging/edge/$name" "$DB_ENTRY_DIR/$name"; then
+      entry_changed=true
+    fi
+  done
+  if $entry_changed; then
+    log "$short: applying the commit's database entry"
+    if ! (cd "$CHECKOUT" && $DB_ENTRY_APPLY_CMD) >>"$deploy_log" 2>&1; then
+      status "$sha" failure "the database entry did not apply"
+      fail "$short: the database entry did not apply; see $deploy_log"
     fi
   fi
   status "$sha" success "deployed $short"

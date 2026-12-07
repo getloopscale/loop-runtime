@@ -12,6 +12,15 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- The `loopdatabases-proxy` chart runs the database proxy in front of the tenant poolers (getloopscale/loop-databases#5). It reads the client's address from a PROXY protocol v2 header, believes that header only from `trustedPeers`, and refuses with SQLSTATE 28000 a client outside the database's allowed sources, a database whose public connections are blocked and a host that names another database. The Service keeps `externalTrafficPolicy: Local`, so the pod sees the balancer's own address. The core helmfile installs it when `tenantPostgres.proxy.enabled` is set, with an upstream for each tenant cluster's pooler, and the seed writes its key (`loopdatabases-proxy-key`) to the platform secret.
+
+### Changed
+- Staging's public PostgreSQL entry is an HAProxy on the host that sends each connection with a PROXY v2 header to the proxy's node port, checking `/readyz` on each node, instead of `systemd-socket-proxyd` forwarding to Traefik. `deploy.sh` applies `infra/staging/edge/db-entry.sh` when it changes, so the entry no longer waits for the 06:00 rebuild. The `db-entry` journey now also checks the allowed sources, the public block and the host check (getloopscale/loop-databases#5).
+
+### Fixed
+- `GET /api/v1/auth/whoami` gives each entry of `teams` the team's `display_name`, so the console's team switcher can name a team instead of printing its tenant id. `name` is still the tenant id the switch takes, and a team with no display name has no `display_name` (#372).
+
 ## [0.2.1] - 2026-12-06
 
 ### Security

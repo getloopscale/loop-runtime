@@ -82,6 +82,8 @@ wanted = {
     "loopdatabases-db-password": "hex32",
     "loopdatabases-platform-admin-key": "hex32",
     "loopdatabases-provisioner-password": "hex32",
+    # The database proxy's credential for loopdatabases' lookup route (loop-databases#5).
+    "loopdatabases-proxy-key": "hex32",
     # OpenAI issues the key loopmem and looprag embed with. Until the operator puts the
     # real one in the secret, the first embedding call fails with OpenAI's own refusal.
     "data-plane-openai-api-key": "placeholder",

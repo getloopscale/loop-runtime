@@ -10,9 +10,10 @@ import (
 	"testing"
 )
 
-// The public entry of customer databases (getloopscale/loop-runtime#271): the host forwards
-// its public 5432 to Traefik's postgres entry point, and PgBouncer presents a Let's Encrypt
-// certificate for db.staging.getloopscale.app that the host issues and writes as a Secret.
+// The public entry of customer databases (getloopscale/loop-runtime#271): HAProxy on the host
+// takes the public 5432 and sends each connection to the database proxy (loop-databases#5) with
+// a PROXY v2 header that carries the client's address. The Let's Encrypt certificate for
+// db.staging.getloopscale.app is issued on the host and written as a Secret.
 
 func TestTheDatabaseCertificateIsWrittenAsTheTenantPoolersTLSSecret(t *testing.T) {
 	bin, log, lego := t.TempDir(), filepath.Join(t.TempDir(), "calls"), t.TempDir()
@@ -53,37 +54,73 @@ echo key > "$EDGE_LEGO_DIR/certificates/db.example.test.key"
 	}
 }
 
-func TestTheDatabaseEntryForwardsThePublicAddressToTraefiksNodePort(t *testing.T) {
-	bin, log, units := t.TempDir(), filepath.Join(t.TempDir(), "calls"), t.TempDir()
+func TestTheDatabaseEntrySendsEachClientToTheProxyWithItsAddress(t *testing.T) {
+	bin, log, units, conf := t.TempDir(), filepath.Join(t.TempDir(), "calls"), t.TempDir(), t.TempDir()
 	fakeBin(t, bin, "kubectl", log, `echo 10.40.144.4; echo 10.40.128.13`)
 	fakeBin(t, bin, "systemctl", log, ``)
 	fakeBin(t, bin, "nft", log, ``)
+	fakeBin(t, bin, "haproxy", log, ``)
 
 	out, err := runEdgeScript(t, "db-entry.sh", bin, "DB_ENTRY_ADDRESS=203.0.113.7", "DB_ENTRY_CONTEXT=core",
-		"DB_ENTRY_NODE_PORT=30543", "DB_ENTRY_UNIT_DIR="+units)
+		"DB_ENTRY_NODE_PORT=30545", "DB_ENTRY_HEALTH_NODE_PORT=30546", "DB_ENTRY_UNIT_DIR="+units, "DB_ENTRY_CONFIG_DIR="+conf)
 	if err != nil {
 		t.Fatalf("db-entry.sh: %v\n%s", err, out)
 	}
-	socket := readFile(t, filepath.Join(units, "loop-runtime-db-entry.socket.d", "address.conf"))
-	if socket != "[Socket]\nListenStream=\nListenStream=203.0.113.7:5432\n" {
-		t.Errorf("the socket drop-in listens elsewhere than the public address alone:\n%s", socket)
-	}
-	target := readFile(t, filepath.Join(units, "loop-runtime-db-entry.service.d", "target.conf"))
-	if !strings.Contains(target, "ExecStart=\nExecStart=/usr/lib/systemd/systemd-socket-proxyd 10.40.144.4:30543\n") {
-		t.Errorf("the service drop-in does not forward to the first worker's node port:\n%s", target)
+	cfg := readFile(t, filepath.Join(conf, "haproxy.cfg"))
+	for _, want := range []string{
+		// The public address alone: the AWS emulator holds 5432 on the emulator network.
+		"bind 203.0.113.7:5432",
+		"mode tcp",
+		// Every worker, each checked on the proxy's readiness, and every connection opened
+		// with a PROXY v2 header that carries the client's address.
+		"server node-1 10.40.144.4:30545 check port 30546 send-proxy-v2",
+		"server node-2 10.40.128.13:30545 check port 30546 send-proxy-v2",
+		"option httpchk GET /readyz",
+	} {
+		if !strings.Contains(cfg, want) {
+			t.Errorf("haproxy.cfg lacks %q:\n%s", want, cfg)
+		}
 	}
 	calls := readFile(t, log)
-	if !strings.Contains(calls, "!node-role.kubernetes.io/control-plane") {
-		t.Errorf("the node is not picked among workers:\n%s", calls)
+	for _, want := range []string{
+		"!node-role.kubernetes.io/control-plane",
+		"nft -f " + filepath.Join(repoRoot(), "infra/staging/edge/db-entry.nft"),
+		"haproxy -c -q -f " + filepath.Join(conf, "haproxy.cfg"),
+		// The forwarder it replaces hid every client behind the host's address.
+		"systemctl disable --now loop-runtime-db-entry.socket",
+		"systemctl reload-or-restart loop-runtime-db-entry.service",
+	} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("no call %q in:\n%s", want, calls)
+		}
 	}
-	if !strings.Contains(calls, "nft -f "+filepath.Join(repoRoot(), "infra/staging/edge/db-entry.nft")) {
-		t.Errorf("db-entry.sh does not load the per-source limits:\n%s", calls)
+	if strings.Index(calls, "haproxy -c") > strings.Index(calls, "reload-or-restart") {
+		t.Errorf("the configuration is applied before it is checked:\n%s", calls)
+	}
+	unit := readFile(t, filepath.Join(units, "loop-runtime-db-entry.service"))
+	if !strings.Contains(unit, "ExecStart=/usr/sbin/haproxy -Ws -f "+filepath.Join(conf, "haproxy.cfg")) {
+		t.Errorf("the unit does not run HAProxy on the written configuration:\n%s", unit)
 	}
 }
 
-// The host is the only hop that sees a client's own address: systemd-socket-proxyd opens a
-// new connection to Traefik, so a per-source limit in Traefik would count every client as
-// one. The limits live in nftables, ahead of ufw's chains.
+func TestTheDatabaseEntryKeepsTheRunningConfigurationWhenTheNewOneIsInvalid(t *testing.T) {
+	bin, log, conf := t.TempDir(), filepath.Join(t.TempDir(), "calls"), t.TempDir()
+	fakeBin(t, bin, "kubectl", log, `echo 10.40.144.4`)
+	fakeBin(t, bin, "systemctl", log, ``)
+	fakeBin(t, bin, "nft", log, ``)
+	fakeBin(t, bin, "haproxy", log, `[ "$1" = -c ] && { echo "[ALERT] parsing error" >&2; exit 1; }`)
+	out, err := runEdgeScript(t, "db-entry.sh", bin, "DB_ENTRY_ADDRESS=203.0.113.7", "DB_ENTRY_CONTEXT=core",
+		"DB_ENTRY_NODE_PORT=30545", "DB_ENTRY_HEALTH_NODE_PORT=30546", "DB_ENTRY_UNIT_DIR="+t.TempDir(), "DB_ENTRY_CONFIG_DIR="+conf)
+	if err == nil {
+		t.Fatalf("db-entry.sh accepted a configuration HAProxy refused:\n%s", out)
+	}
+	if strings.Contains(readFile(t, log), "reload-or-restart") {
+		t.Error("an invalid configuration was applied")
+	}
+}
+
+// The per-source limits stay on the host, ahead of ufw's chains: they drop a flood before
+// it costs the proxy a TLS handshake.
 func TestTheDatabaseEntryLimitsEachSourceAddress(t *testing.T) {
 	rules := readRepoFile(t, "infra", "staging", "edge", "db-entry.nft")
 	for _, want := range []string{
@@ -104,8 +141,9 @@ func TestTheDatabaseEntryRefusesAClusterWithoutWorkers(t *testing.T) {
 	fakeBin(t, bin, "kubectl", log, ``)
 	fakeBin(t, bin, "systemctl", log, ``)
 	fakeBin(t, bin, "nft", log, ``)
+	fakeBin(t, bin, "haproxy", log, ``)
 	out, err := runEdgeScript(t, "db-entry.sh", bin, "DB_ENTRY_ADDRESS=203.0.113.7", "DB_ENTRY_CONTEXT=core",
-		"DB_ENTRY_NODE_PORT=30543", "DB_ENTRY_UNIT_DIR="+t.TempDir())
+		"DB_ENTRY_NODE_PORT=30545", "DB_ENTRY_HEALTH_NODE_PORT=30546", "DB_ENTRY_UNIT_DIR="+t.TempDir(), "DB_ENTRY_CONFIG_DIR="+t.TempDir())
 	if err == nil || !strings.Contains(out, "no worker node") {
 		t.Errorf("db-entry.sh accepted a cluster without workers: %v\n%s", err, out)
 	}
@@ -117,9 +155,9 @@ func TestTheStagingHostOpensAndServesTheDatabaseEntry(t *testing.T) {
 		"ufw allow 5432/tcp",
 		"infra/staging/edge/db-certificate.sh",
 		"infra/staging/edge/db-entry.sh",
-		"infra/staging/systemd/loop-runtime-db-entry.socket",
 		"infra/staging/systemd/loop-runtime-db-certificate.timer",
-		"DB_ENTRY_NODE_PORT=30543",
+		"DB_ENTRY_NODE_PORT=30545",
+		"DB_ENTRY_HEALTH_NODE_PORT=30546",
 	} {
 		if !strings.Contains(tasks, want) {
 			t.Errorf("taskfiles/staging.yml lacks %q", want)

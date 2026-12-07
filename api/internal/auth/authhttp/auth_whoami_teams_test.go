@@ -366,3 +366,33 @@ func TestSwitchTeam_MissingActiveStore(t *testing.T) {
 
 // silence unused import warning for errors
 var _ = errors.New
+
+// The team switcher shows the team's name, not its tenant id (#372). `name` stays the id, which
+// the switch call takes; `display_name` carries what a person reads, and is absent for a team
+// that has none so the client falls back to the id.
+func TestWhoamiCarriesEachTeamsDisplayName(t *testing.T) {
+	handler := NewAuthHandler(nil).WithMembershipLookup(&stubMembershipLookup{
+		memberships: []auth.TenantMembership{
+			{TenantID: "tn-6073e7015d8f7260", Role: "owner", DisplayName: ""},
+			{TenantID: "tn-3dbc19490fe6a8f6", Role: "owner", DisplayName: "Accept 130639"},
+		},
+	})
+	rec := httptest.NewRecorder()
+	handler.Whoami(rec, makeWhoamiRequest(&auth.UserContext{UserID: "user-1", TenantID: "tn-6073e7015d8f7260", Role: "owner"}))
+
+	var resp struct {
+		Teams []map[string]any `json:"teams"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if len(resp.Teams) != 2 {
+		t.Fatalf("want 2 teams, got %v", resp.Teams)
+	}
+	if _, has := resp.Teams[0]["display_name"]; has {
+		t.Errorf("a team without a name carries display_name: %v", resp.Teams[0])
+	}
+	if resp.Teams[1]["name"] != "tn-3dbc19490fe6a8f6" || resp.Teams[1]["display_name"] != "Accept 130639" {
+		t.Errorf("second team = %v, want name tn-3dbc19490fe6a8f6 and display_name Accept 130639", resp.Teams[1])
+	}
+}
