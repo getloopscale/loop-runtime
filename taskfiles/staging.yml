@@ -742,6 +742,15 @@ tasks:
 
   db-entry:
     desc: Send the public 5432 to the database proxy with each client's address (HAProxy, PROXY v2)
+    # A called task does not inherit its caller's environment, and deploy.sh runs this one
+    # alone: kubectl needs the kubeconfig and the emulator's credentials for its EKS token.
+    env:
+      AWS_CONFIG_FILE: '{{.EMULATOR_HOME}}/.aws/emulator/{{.EMULATOR_PORT}}/config'
+      AWS_SHARED_CREDENTIALS_FILE: '{{.EMULATOR_HOME}}/.aws/emulator/{{.EMULATOR_PORT}}/emulator_credentials'
+      AWS_CA_BUNDLE: '{{.EMULATOR_HOME}}/.aws/emulator/{{.EMULATOR_PORT}}/ca.pem'
+      AWS_ENDPOINT_URL: 'https://localhost:{{.EMULATOR_PORT}}'
+      AWS_REGION: us-east-1
+      KUBECONFIG: '{{.STAGING_ROOT}}/kubeconfig'
     cmds:
       - |
         set -euo pipefail

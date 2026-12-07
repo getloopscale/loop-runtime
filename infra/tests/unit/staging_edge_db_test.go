@@ -4,6 +4,8 @@
 package unit
 
 import (
+	"gopkg.in/yaml.v3"
+
 	"os"
 	"path/filepath"
 	"strings"
@@ -184,4 +186,28 @@ func readFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// A task Task calls does not inherit its caller's environment, and deploy.sh runs
+// `task staging:db-entry` with none of its own. Without the kubeconfig and the emulator's
+// credentials, listing the core workers failed with "context was not found" and the
+// 1d588e4 deploy stopped there.
+func TestTheDatabaseEntryTaskCarriesTheClusterEnvironment(t *testing.T) {
+	var taskfile struct {
+		Tasks map[string]struct {
+			Env map[string]string `yaml:"env"`
+		} `yaml:"tasks"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "taskfiles", "staging.yml")), &taskfile); err != nil {
+		t.Fatalf("parse taskfiles/staging.yml: %v", err)
+	}
+	task, ok := taskfile.Tasks["db-entry"]
+	if !ok {
+		t.Fatal("taskfiles/staging.yml has no db-entry task")
+	}
+	for _, name := range []string{"KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CA_BUNDLE", "AWS_ENDPOINT_URL", "AWS_REGION"} {
+		if task.Env[name] == "" {
+			t.Errorf("the db-entry task does not set %s", name)
+		}
+	}
 }
