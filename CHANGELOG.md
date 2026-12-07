@@ -12,6 +12,8 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
 ### Added
 - The `loopdatabases-proxy` chart runs the database proxy in front of the tenant poolers (getloopscale/loop-databases#5). It reads the client's address from a PROXY protocol v2 header, believes that header only from `trustedPeers`, and refuses with SQLSTATE 28000 a client outside the database's allowed sources, a database whose public connections are blocked and a host that names another database. The Service keeps `externalTrafficPolicy: Local`, so the pod sees the balancer's own address. The core helmfile installs it when `tenantPostgres.proxy.enabled` is set, with an upstream for each tenant cluster's pooler, and the seed writes its key (`loopdatabases-proxy-key`) to the platform secret.
 
