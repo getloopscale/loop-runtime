@@ -22,4 +22,6 @@ type IdempotencyRecord struct {
 type TenantMembership struct {
 	TenantID string
 	Role     string
+	// DisplayName is the team's name as people read it; empty for a team that has none.
+	DisplayName string
 }

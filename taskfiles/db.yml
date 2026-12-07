@@ -229,11 +229,11 @@ tasks:
         cd "$TMPDIR"
         sqlc generate
         cd - >/dev/null
-        if diff -r api/internal/db/generated "$TMPDIR/generated" >/dev/null; then
+        if diff -r -x .gitkeep api/internal/db/generated "$TMPDIR/generated" >/dev/null; then
           echo "[PASS] generated/ in-sync with sqlc generate"
         else
           echo "[FAIL] generated/ out-of-sync — run 'task db:generate' && commit"
-          diff -r api/internal/db/generated "$TMPDIR/generated" | head -30
+          diff -r -x .gitkeep api/internal/db/generated "$TMPDIR/generated" | head -30
           exit 1
         fi
 

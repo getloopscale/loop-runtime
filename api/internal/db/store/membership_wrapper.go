@@ -40,8 +40,9 @@ func (s *PostgresMembershipStore) GetMemberships(ctx context.Context, userID str
 	out := make([]ports.TenantMembership, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, ports.TenantMembership{
-			TenantID: r.TenantID,
-			Role:     r.Role,
+			TenantID:    r.TenantID,
+			Role:        r.Role,
+			DisplayName: r.DisplayName,
 		})
 	}
 	return out, nil

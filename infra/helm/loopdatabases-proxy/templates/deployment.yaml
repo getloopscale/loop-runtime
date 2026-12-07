@@ -1,0 +1,136 @@
+{{- $tag := required "image.tag is required" .Values.image.tag }}
+{{- $repo := required "image.repository is required" .Values.image.repository }}
+{{- $host := required "publicHost is required" .Values.publicHost }}
+{{- $tls := required "tlsSecret is required" .Values.tlsSecret }}
+{{- if not .Values.upstreams }}{{ fail "upstreams must list the pooler of every tenant cluster" }}{{ end }}
+{{- if not (has .Values.proxyProtocol (list "off" "v2")) }}{{ fail "proxyProtocol must be off or v2" }}{{ end }}
+{{- if and (eq .Values.proxyProtocol "v2") (not .Values.trustedPeers) }}{{ fail "trustedPeers is required with proxyProtocol v2: the balancer's addresses" }}{{ end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "ldp.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "ldp.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ldp.selectorLabels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # Sessions are long; a pod that stops gets the time the proxy gives them to end.
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "ldp.selectorLabels" . | nindent 14 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: proxy
+          image: "{{ $repo }}:{{ $tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["node", "packages/proxy/dist/main.js"]
+          ports:
+            - name: postgres
+              containerPort: 5432
+              protocol: TCP
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: LOOPDATABASES_PROXY_PORT
+              value: "5432"
+            - name: LOOPDATABASES_PROXY_HEALTH_PORT
+              value: "8081"
+            - name: LOOPDATABASES_PROXY_PUBLIC_HOST
+              value: {{ $host | quote }}
+            - name: LOOPDATABASES_PROXY_TLS_CERT_FILE
+              value: /etc/loopdatabases-proxy/tls/tls.crt
+            - name: LOOPDATABASES_PROXY_TLS_KEY_FILE
+              value: /etc/loopdatabases-proxy/tls/tls.key
+            - name: LOOPDATABASES_PROXY_API_URL
+              value: {{ .Values.api.url | quote }}
+            - name: LOOPDATABASES_PROXY_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.api.keySecret.name }}
+                  key: {{ .Values.api.keySecret.key }}
+            - name: LOOPDATABASES_PROXY_UPSTREAMS
+              value: {{ .Values.upstreams | toJson | quote }}
+            {{- if .Values.upstreamCA.configMap }}
+            - name: LOOPDATABASES_PROXY_UPSTREAM_CA_FILE
+              value: /etc/loopdatabases-proxy/upstream-ca/{{ .Values.upstreamCA.key }}
+            {{- end }}
+            - name: LOOPDATABASES_PROXY_PROTOCOL
+              value: {{ .Values.proxyProtocol | quote }}
+            {{- with .Values.trustedPeers }}
+            - name: LOOPDATABASES_PROXY_TRUSTED_PEERS
+              value: {{ join "," . | quote }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            # A renewed certificate lands in the mounted Secret; the proxy reads it again
+            # without a restart.
+            - name: tls
+              mountPath: /etc/loopdatabases-proxy/tls
+              readOnly: true
+            {{- if .Values.upstreamCA.configMap }}
+            - name: upstream-ca
+              mountPath: /etc/loopdatabases-proxy/upstream-ca
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ $tls }}
+            items:
+              - { key: tls.crt, path: tls.crt }
+              - { key: tls.key, path: tls.key }
+        {{- if .Values.upstreamCA.configMap }}
+        - name: upstream-ca
+          configMap:
+            name: {{ .Values.upstreamCA.configMap }}
+        {{- end }}
