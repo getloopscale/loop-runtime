@@ -12,6 +12,9 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- `GET /api/v1/auth/whoami` gives each entry of `teams` the team's `display_name`, so the console's team switcher can name a team instead of printing its tenant id. `name` is still the tenant id the switch takes, and a team with no display name has no `display_name` (#372).
+
 ## [0.2.1] - 2026-12-06
 
 ### Security

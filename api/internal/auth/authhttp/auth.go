@@ -179,6 +179,8 @@ func (h *AuthHandler) Whoami(w http.ResponseWriter, r *http.Request) {
 		Name   string `json:"name"`
 		Role   string `json:"role"`
 		Active bool   `json:"active"`
+		// DisplayName is what a person reads; Name stays the tenant id the switch takes (#372).
+		DisplayName string `json:"display_name,omitempty"`
 	}
 
 	payload := map[string]any{
@@ -202,9 +204,10 @@ func (h *AuthHandler) Whoami(w http.ResponseWriter, r *http.Request) {
 			teams := make([]teamSummary, 0, len(memberships))
 			for _, m := range memberships {
 				teams = append(teams, teamSummary{
-					Name:   m.TenantID,
-					Role:   m.Role,
-					Active: m.TenantID == activeTeam,
+					Name:        m.TenantID,
+					Role:        m.Role,
+					Active:      m.TenantID == activeTeam,
+					DisplayName: m.DisplayName,
 				})
 			}
 			payload["teams"] = teams
