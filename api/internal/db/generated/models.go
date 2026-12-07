@@ -41,6 +41,27 @@ type AppScalingConfig struct {
 	TargetMemoryPct *int32             `json:"target_memory_pct"`
 }
 
+type Artifact struct {
+	ID          string             `json:"id"`
+	TenantID    string             `json:"tenant_id"`
+	AuthorID    string             `json:"author_id"`
+	AuthorEmail string             `json:"author_email"`
+	Title       string             `json:"title"`
+	Visibility  string             `json:"visibility"`
+	Version     int32              `json:"version"`
+	SizeBytes   int64              `json:"size_bytes"`
+	FileCount   int32              `json:"file_count"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+type ArtifactInvite struct {
+	ArtifactID string             `json:"artifact_id"`
+	TenantID   string             `json:"tenant_id"`
+	Email      string             `json:"email"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
 type AuditLog struct {
 	ID            int32              `json:"id"`
 	TenantID      string             `json:"tenant_id"`
@@ -198,6 +219,26 @@ type IdempotencyKey struct {
 	ExpiresAt      pgtype.Timestamptz `json:"expires_at"`
 }
 
+type LaunchCreditGrant struct {
+	AccountID           string             `json:"account_id"`
+	TenantID            string             `json:"tenant_id"`
+	EmailSha256         string             `json:"email_sha256"`
+	Status              string             `json:"status"`
+	AmountMinor         int64              `json:"amount_minor"`
+	Currency            string             `json:"currency"`
+	StripeCustomerID    *string            `json:"stripe_customer_id"`
+	GrantTransactionID  *string            `json:"grant_transaction_id"`
+	GrantedAt           pgtype.Timestamptz `json:"granted_at"`
+	ExpiresAt           pgtype.Timestamptz `json:"expires_at"`
+	ExpiryTransactionID *string            `json:"expiry_transaction_id"`
+	ExpiredAt           pgtype.Timestamptz `json:"expired_at"`
+	RemovedMinor        *int64             `json:"removed_minor"`
+	Attempts            int32              `json:"attempts"`
+	LastError           *string            `json:"last_error"`
+	CreatedAt           pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
+}
+
 type LeaderGeneration struct {
 	Name         string             `json:"name"`
 	CellID       string             `json:"cell_id"`
@@ -205,6 +246,13 @@ type LeaderGeneration struct {
 	GenerationID int64              `json:"generation_id"`
 	AcquiredAt   pgtype.Timestamptz `json:"acquired_at"`
 	HeartbeatAt  pgtype.Timestamptz `json:"heartbeat_at"`
+}
+
+type LegalTermsAcceptance struct {
+	IdentityID   string             `json:"identity_id"`
+	Email        string             `json:"email"`
+	TermsVersion string             `json:"terms_version"`
+	AcceptedAt   pgtype.Timestamptz `json:"accepted_at"`
 }
 
 type LensAlertRule struct {
@@ -260,7 +308,7 @@ type LensSavedView struct {
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 }
 
-type LoopruntimeApiKey struct {
+type LoopRuntimeApiKey struct {
 	ID          string             `json:"id"`
 	Subject     string             `json:"subject"`
 	TenantID    string             `json:"tenant_id"`
@@ -428,27 +476,6 @@ type ReleaseAppAttestation struct {
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
 }
 
-type Artifact struct {
-	ID          string             `json:"id"`
-	TenantID    string             `json:"tenant_id"`
-	AuthorID    string             `json:"author_id"`
-	AuthorEmail string             `json:"author_email"`
-	Title       string             `json:"title"`
-	Visibility  string             `json:"visibility"`
-	Version     int32              `json:"version"`
-	SizeBytes   int64              `json:"size_bytes"`
-	FileCount   int32              `json:"file_count"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
-}
-
-type ArtifactInvite struct {
-	ArtifactID string             `json:"artifact_id"`
-	TenantID   string             `json:"tenant_id"`
-	Email      string             `json:"email"`
-	CreatedAt  pgtype.Timestamptz `json:"created_at"`
-}
-
 type Rollback struct {
 	ID            string             `json:"id"`
 	TenantID      string             `json:"tenant_id"`
@@ -587,6 +614,11 @@ type UserIdentityMap struct {
 	KratosIdentityID string             `json:"kratos_identity_id"`
 	UserID           string             `json:"user_id"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+}
+
+type WaitlistEmailHash struct {
+	EmailSha256 string             `json:"email_sha256"`
+	ImportedAt  pgtype.Timestamptz `json:"imported_at"`
 }
 
 type WebhookEvent struct {
