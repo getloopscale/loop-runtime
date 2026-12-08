@@ -42,13 +42,27 @@ federation:
 {{- end }}
 {{- else }} []
 {{- end }}
+{{- $alertGroups := list }}
 {{- if .Values | get "platformPostgres.enabled" false }}
-# The platform's PostgreSQL: the namespace values-prometheus.yaml scrapes its instances in,
-# and its alert rules, read from the one file that defines them.
+# The platform's PostgreSQL: the namespace values-prometheus.yaml scrapes its instances in.
+# Its alert rules are read from the one file that defines them.
 platformPostgres:
   namespace: loop-runtime-data-plane
+{{- $alertGroups = concat $alertGroups (readFile "../../../helm/monitoring/manifests/prometheusrule-platform-postgres.yaml" | fromYaml | get "spec.groups") }}
+{{- end }}
+{{- if has "loopmem" (.Values | get "dataPlane.services" list) }}
+# The data-plane services the blackbox exporter asks for their readiness (the
+# data-plane-health job of values-prometheus.yaml), at the Service each release renders
+# (../../../helm/data-plane-service), and their alert rules.
+dataPlaneHealth:
+  targets:
+    - service: loopmem
+      url: http://loopmem.loop-runtime-data-plane.svc:8080/v1/health/ready
+{{- $alertGroups = concat $alertGroups (readFile "../../../helm/monitoring/manifests/prometheusrule-data-plane.yaml" | fromYaml | get "spec.groups") }}
+{{- end }}
+{{- if $alertGroups }}
 serverFiles:
   alerting_rules.yml:
     groups:
-{{ readFile "../../../helm/monitoring/manifests/prometheusrule-platform-postgres.yaml" | fromYaml | get "spec.groups" | toYaml | indent 6 }}
+{{ $alertGroups | toYaml | indent 6 }}
 {{- end }}

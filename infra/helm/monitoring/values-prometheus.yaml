@@ -115,6 +115,34 @@ extraScrapeConfigs: |
         replacement: blackbox-exporter-prometheus-blackbox-exporter.monitoring.svc:9115
     scrape_interval: 15s
     scrape_timeout: 10s
+  {{- /*
+    The readiness of the data-plane services, through the same blackbox exporter, in the
+    environments that run them: values/<env>/prometheus.yaml.gotmpl lists each service and
+    its readiness URL under dataPlaneHealth.targets. Every series carries the service's
+    name as `service`; prometheusrule-data-plane.yaml and the home dashboard read it.
+  */}}
+  {{- with .Values.dataPlaneHealth }}
+  - job_name: data-plane-health
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+    {{- range .targets }}
+      - targets:
+          - {{ .url }}
+        labels:
+          service: {{ .service }}
+    {{- end }}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter-prometheus-blackbox-exporter.monitoring.svc:9115
+    scrape_interval: 30s
+    scrape_timeout: 15s
+  {{- end }}
   # Direct scrape of loop-runtime-api /metrics on port 9090 — emits loop_runtime_api_*
   # metrics consumed by chaos SLO queries (loop_runtime_api_leader_status,
   # loop_runtime_api_requests_total, etc., post-decomposition canonical names per
