@@ -133,12 +133,12 @@ platformImages:
     loop-sandbox: "sha-1f26727"
     # The data-plane services, each published by its own repository: loop-trace and
     # loop-mem public on GHCR, loop-rag private (pulled with aws.imagePullSecret).
-    looptrace: "develop-d2fcdf8"
+    looptrace: "develop-19a43de"
     loopmem: "develop-5a7bd5c"
-    looprag: "develop-3c3ce21"
+    looprag: "develop-5bf198d"
     # getloopscale/loop-guardrails and loop-prompt publish these two to the forge only;
     # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
-    loopguardrails: "develop-fa0150a"
+    loopguardrails: "develop-3517b40"
     loopprompt: "develop-a1134c1"
     # getloopscale/loop-store, also published to the forge only.
     loopstore: "develop-bad0eb1"
@@ -186,6 +186,10 @@ platformPostgres:
     - name: looptrace
       owner: looptrace
       passwordSecret: looptrace-postgres-role
+      # Retention crosses workspaces as looptrace_worker, which its policies name, and drops
+      # partitions of spans, which only the owner may: hence the membership (loop-trace#18).
+      roles:
+        - { name: looptrace_worker, passwordSecret: looptrace-worker-postgres-role, inRoles: [looptrace] }
     - name: loopmem
       owner: loopmem
       passwordSecret: loopmem-postgres-role

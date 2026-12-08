@@ -356,3 +356,30 @@ func TestPlatformPostgres_CreatesTheRolesADatabaseDeclares(t *testing.T) {
 		}
 	}
 }
+
+// A role that has to act as the owner on some objects (looptrace_worker drops partitions of
+// spans, which only the owner may) is made a member of the roles it lists in inRoles. A
+// role that lists none is a member of nothing.
+func TestPlatformPostgres_MakesARoleAMemberOfTheRolesItDeclares(t *testing.T) {
+	cluster := renderedObject(t, renderPlatformPostgres(t, `
+  - name: loopmem
+    owner: loopmem
+    passwordSecret: loopmem-postgres-role
+    roles:
+      - { name: loopmem_app, passwordSecret: loopmem-app-postgres-role }
+      - { name: loopmem_worker, passwordSecret: loopmem-worker-postgres-role, inRoles: [loopmem] }
+`), "Cluster", "platform-postgres")
+	memberships := map[string]any{}
+	roles, _ := dig(cluster, "spec", "managed", "roles").([]any)
+	for _, r := range roles {
+		role, _ := r.(map[string]any)
+		name, _ := role["name"].(string)
+		memberships[name] = role["inRoles"]
+	}
+	if got, ok := memberships["loopmem_worker"].([]any); !ok || len(got) != 1 || got[0] != "loopmem" {
+		t.Errorf("loopmem_worker inRoles = %v, want [loopmem]", memberships["loopmem_worker"])
+	}
+	if got := memberships["loopmem_app"]; got != nil {
+		t.Errorf("loopmem_app inRoles = %v, want none", got)
+	}
+}
