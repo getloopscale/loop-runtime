@@ -18,6 +18,8 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `build-publish.yml` leaves `org.opencontainers.image.title`, `.description` and `.licenses` to the Dockerfile of the image it builds; the labels metadata-action derived from the repository overrode them, and the forge left the license empty. (#385)
+
 - Staging pins looptrace to `develop-19a43de`, which prunes as the worker and keeps span links (getloopscale/loop-trace#8, getloopscale/loop-trace#18, getloopscale/loop-trace#2); looprag to `develop-5bf198d`, whose local reranker scores each chunk and whose image passes the Trivy gate (getloopscale/loop-rag#283, getloopscale/loop-rag#281); and loopguardrails to `develop-3517b40`, whose observation plane records the credentials the guard blocks (getloopscale/loop-guardrails#37).
 - Staging prunes looptrace traces older than 30 days. The sweep runs as `looptrace_worker`, a role the platform's PostgreSQL creates as a member of the `looptrace` owner, because row level security confines the owner to one workspace. The release sets `LOOPTRACE_WORKER_PG_URI`, and `seed-aws-platform-secret.sh` adds `looptrace-worker-db-password`. (loop-trace#18)
 
