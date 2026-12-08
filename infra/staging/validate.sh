@@ -118,6 +118,10 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #   promptly-edge: with an API key minted on the console, lists the team's prompts on
 #     /v1/promptly, which reaches loopprompt; without a key the console refuses the call
 #     with 401. The key is revoked at the end (getloopscale/loop-console#314).
+#   promptly-discussion: from the console's dashboard, the validation identity protects a
+#     label of its team and comments a revision of a fixed prompt, and the comment carries its
+#     Kratos identity as the author; the protection is removed at the end
+#     (getloopscale/loop-prompt#73, getloopscale/loop-prompt#74).
 #   trust-edge: with an API key minted on the console, sends a prompt injection to
 #     /v1/trust/guard, sees loopguardrails block it with 422, and finds the block in the
 #     tenant's enforcement events. The key is revoked at the end (#299).
@@ -144,7 +148,7 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #   j26 storage: loop-console runs with storage disabled (no /v1/storage)
 #   dp-memory dp-rag dp-lens: the data-plane products are not deployed on staging
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || promptly-edge || trust-edge || db-entry || db-restore}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore}"
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. Two records of that zone are fixed and were created by hand:
 #   <domain>                    CNAME  the edge (cname.staging.getloopscale.com)
