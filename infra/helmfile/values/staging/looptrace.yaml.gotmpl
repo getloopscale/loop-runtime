@@ -33,6 +33,10 @@ env:
   # and strong enough to judge and to answer about one trace.
   LOOPTRACE_JUDGE_BASE_URL: "https://api.openai.com/v1"
   LOOPTRACE_JUDGE_MODEL: "gpt-4o-mini"
+  # Traces older than 30 days are pruned every six hours, as looptrace_worker (below). The
+  # nightly rebuild empties the database first, so on staging this proves the sweep runs:
+  # with retention on, looptrace refuses to start when the worker cannot see every workspace.
+  LOOPTRACE_RETENTION_DAYS: "30"
 secretEnv:
   - { name: LOOPTRACE_PLATFORM_ADMIN_BOOTSTRAP, key: admin-bootstrap-token }
   - { name: LOOPTRACE_JUDGE_API_KEY, key: openai-api-key }
@@ -42,6 +46,7 @@ externalSecret:
   remoteKey: {{ required "aws.platformSecret is not set" .Values.aws.platformSecret | quote }}
   keys:
     postgres-password: looptrace-db-password
+    worker-role-password: looptrace-worker-db-password
     admin-bootstrap-token: looptrace-admin-bootstrap-token
     # The key loopmem embeds with, from the same property: no secret of its own.
     openai-api-key: data-plane-openai-api-key
@@ -53,6 +58,9 @@ postgres:
   database: looptrace
   user: looptrace
   uriEnv: LOOPTRACE_PG_URI
+  # Retention's connection (loop-trace#18): the owner is confined by row level security.
+  roles:
+    - { name: looptrace_worker, uriEnv: LOOPTRACE_WORKER_PG_URI, passwordKey: worker-role-password, roleSecret: looptrace-worker-postgres-role }
   external:
     host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
     port: 5432

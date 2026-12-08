@@ -50,6 +50,7 @@ wanted = {
     # looptrace: its role on platform-postgres, and the token its first platform-admin
     # key is minted with.
     "looptrace-db-password": "hex32",
+    "looptrace-worker-db-password": "hex32",
     "looptrace-admin-bootstrap-token": "hex32",
     # loopmem and looprag: the owner of each database on platform-postgres, the two
     # roles each serves requests and runs jobs as, and the token its first admin key is

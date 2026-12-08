@@ -148,6 +148,13 @@ spec:
         login: true
         passwordSecret:
           name: {{ required "platform-postgres: databases[].roles[].passwordSecret is required" .passwordSecret | quote }}
+        {{- /* Membership, for a role that must act as the owner on some objects. */}}
+        {{- with .inRoles }}
+        inRoles:
+          {{- range . }}
+          - {{ . | quote }}
+          {{- end }}
+        {{- end }}
       {{- end }}
       {{- end }}
   {{- end }}
