@@ -243,6 +243,24 @@ jobs:
       # fail on the second push of the day. What remains names exactly one build — the full
       # commit SHA on every event, and the release version on a tag — which is also what an
       # environment pins to know which commit it runs.
+      # The Dockerfile owns what the image is (title, description, license); the build owns when
+      # and from what it was built. metadata-action derives the first three from the repository's
+      # metadata (empty on the forge, NOASSERTION for a proprietary LICENSE on GitHub), and a
+      # --label overrides the Dockerfile's LABEL, so they are dropped before the build (#385).
+      # grep exits 1 when nothing is left, which is a valid result; any other status fails.
+      - name: Keep the labels the Dockerfile owns
+        id: labels
+        env:
+          META_LABELS: ${{ steps.meta.outputs.labels }}
+        run: |
+          set -euo pipefail
+          kept=$(printf '%s\n' "$META_LABELS" | grep -vE '^org\.opencontainers\.image\.(title|description|licenses)=' || [ "$?" -eq 1 ])
+          {
+            echo "labels<<EOF_LABELS"
+            if [ -n "$kept" ]; then printf '%s\n' "$kept"; fi
+            echo "EOF_LABELS"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Compute ECR tags (immutable only)
         id: meta-ecr
         if: ${{ inputs.ecr_registry != '' }}
@@ -387,7 +405,7 @@ jobs:
           tags: |
             ${{ steps.meta.outputs.tags }}
             ${{ steps.meta-ecr.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          labels: ${{ steps.labels.outputs.labels }}
           sbom: ${{ steps.resolve-registry.outputs.sbom }}
           provenance: ${{ steps.resolve-registry.outputs.provenance }}
           cache-from: type=gha,scope=${{ inputs.image }}
