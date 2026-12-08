@@ -131,10 +131,12 @@ platformImages:
     # with the gateway authentication, a plain `pip install` that works and no
     # process ulimit, which a host shared with pods exceeds.
     loop-sandbox: "sha-1f26727"
-    # The data-plane services, each published by its own repository: loop-trace and
-    # loop-mem public on GHCR, loop-rag private (pulled with aws.imagePullSecret).
+    # The data-plane services, each published by its own repository: loop-trace public on
+    # GHCR, loop-rag private there (pulled with aws.imagePullSecret).
     looptrace: "develop-19a43de"
-    loopmem: "develop-5a7bd5c"
+    # The release image of loopmem 0.61.0 (tag v0.61.0, commit b4f3fc1f), which the
+    # company forge published; the nodes pull it through the registry mirror.
+    loopmem: "0.61.0"
     looprag: "develop-5bf198d"
     # getloopscale/loop-guardrails and loop-prompt publish these two to the forge only;
     # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
