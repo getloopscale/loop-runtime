@@ -141,7 +141,7 @@ platformImages:
     loopguardrails: "develop-3517b40"
     loopprompt: "develop-a1134c1"
     # getloopscale/loop-store, also published to the forge only.
-    loopstore: "develop-bad0eb1"
+    loopstore: "develop-017b709"
     # getloopscale/loop-skills, also published to the forge.
     loopskills: "develop-829476a"
     # getloopscale/loop-databases, also published to the forge.
