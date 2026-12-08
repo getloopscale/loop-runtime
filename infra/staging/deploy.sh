@@ -67,6 +67,11 @@ EDGE_APPLY_CMD="${DEPLOY_EDGE_APPLY_CMD:-}"
 # Where `task staging:db-entry` installed the public database entry (db-entry.sh and
 # db-entry.nft), and the command that applies the commit's, run from the checkout. Empty: that
 # task.
+# The CA the edge trusts for the AWS emulator, the emulator's current CA, and the command that
+# sets the edge up again, run from the checkout. Empty: `task staging:edge`.
+EDGE_ORIGIN_CA="${DEPLOY_EDGE_ORIGIN_CA:-/etc/loop-runtime-edge/emulator-ca.pem}"
+EMULATOR_CA="${DEPLOY_EMULATOR_CA:-/var/lib/aws-emulator/.aws/emulator/9597/ca.pem}"
+EDGE_SETUP_CMD="${DEPLOY_EDGE_SETUP_CMD:-task staging:edge}"
 DB_ENTRY_DIR="${DEPLOY_DB_ENTRY_DIR:-/usr/local/lib/loop-runtime-staging}"
 DB_ENTRY_APPLY_CMD="${DEPLOY_DB_ENTRY_APPLY_CMD:-task staging:db-entry}"
 # Where `task staging:nightly` installs the scripts the nightly rebuild and the alarms run. A
@@ -226,6 +231,18 @@ log "deploying $short (log: $deploy_log)"
 if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATFORM_CMD) >"$deploy_log" 2>&1; then
   echo "$next" >"$pins"
   echo "$sha" >"$STATE_DIR/handled"
+  # The edge trusts a copy of the emulator's CA and holds the route token, the cells' origins
+  # and the load balancer of the rebuild that set it up. The nightly rebuild runs
+  # `task staging:edge` after the platform, so a rebuild whose platform failed left the edge on
+  # the previous emulator, and every page of staging answered 502 while deploys succeeded
+  # (#383). A CA that differs from the emulator's means exactly that: the edge is set up again.
+  if [[ -f "$EDGE_ORIGIN_CA" && -f "$EMULATOR_CA" ]] && ! cmp -s "$EDGE_ORIGIN_CA" "$EMULATOR_CA"; then
+    log "$short: the edge trusts a previous emulator's CA; setting the edge up again"
+    if ! (cd "$CHECKOUT" && $EDGE_SETUP_CMD) >>"$deploy_log" 2>&1; then
+      status "$sha" failure "the edge could not be set up again"
+      fail "$short: the edge could not be set up again after a rebuild; see $deploy_log"
+    fi
+  fi
   # The edge runs on this host, outside the clusters, and only `task staging:edge` set it
   # up. A commit that changed its Caddyfile was validated against the previous one (#317),
   # so the commit's Caddyfile is applied here; the rest of the edge (edge.env, the

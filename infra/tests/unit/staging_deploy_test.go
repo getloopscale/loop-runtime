@@ -838,3 +838,86 @@ func TestStagingDeployInstallsTheCommitsHostScripts(t *testing.T) {
 		}
 	}
 }
+
+// edgeCASetup writes the CA the edge trusts and the emulator's current one, and returns the file
+// the fake edge setup records its runs in. The deploy runs DEPLOY_EDGE_SETUP_CMD when the two
+// differ, which exits setupExit.
+func (h *deployHarness) edgeCASetup(edgeCA, emulatorCA, setupExit string) string {
+	h.t.Helper()
+	dir := h.t.TempDir()
+	edge, emulator := filepath.Join(dir, "edge-ca.pem"), filepath.Join(dir, "emulator-ca.pem")
+	if err := os.WriteFile(edge, []byte(edgeCA), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(emulator, []byte(emulatorCA), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+	ran := filepath.Join(dir, "ran")
+	setup := filepath.Join(dir, "setup")
+	if err := os.WriteFile(setup, []byte(fmt.Sprintf("#!/usr/bin/env bash\npwd >> %q\nexit %s\n", ran, setupExit)), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	h.extraEnv = append(h.extraEnv, "DEPLOY_EDGE_ORIGIN_CA="+edge, "DEPLOY_EMULATOR_CA="+emulator, "DEPLOY_EDGE_SETUP_CMD="+setup)
+	return ran
+}
+
+// The edge on the host trusts a copy of the AWS emulator's CA, and only `task staging:edge`
+// refreshes it, with the route token, the cells' origins and the load balancer it proxies to.
+// The nightly rebuild runs that task after the platform; on 2026-12-08 the platform of the
+// rebuild failed (#382), the edge kept yesterday's CA, and every page of staging answered 502
+// for the whole day while each deploy reported success. A CA that differs from the emulator's
+// means the emulator was rebuilt after the edge was set up, so the deploy sets the edge up again.
+func TestStagingDeploySetsTheEdgeUpAgainWhenTheEmulatorWasRebuiltAfterIt(t *testing.T) {
+	h := newDeployHarness(t)
+	ran := h.edgeCASetup("yesterday's CA", "today's CA", "0")
+	sha := h.commit(stagingPins + "# a deploy after a rebuild whose edge step never ran\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+
+	if err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	if got := appliedFiles(t, ran); len(got) != 1 || !strings.HasSuffix(got[0], "/checkout") {
+		t.Errorf("set the edge up from %v, want once from the checkout\n%s", got, out)
+	}
+	if got := h.validatedCommits(); len(got) != 1 || got[0] != sha {
+		t.Errorf("validated %v, want %s", got, sha)
+	}
+}
+
+func TestStagingDeployLeavesTheEdgeAloneWhenItTrustsTheEmulatorsCA(t *testing.T) {
+	h := newDeployHarness(t)
+	ran := h.edgeCASetup("today's CA", "today's CA", "0")
+	h.commit(stagingPins + "# an edge set up after the last rebuild\n")
+	h.artifactsRun("completed", "success")
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	if got := appliedFiles(t, ran); len(got) != 0 {
+		t.Errorf("set the edge up %v, but it trusts the emulator's CA", got)
+	}
+}
+
+func TestStagingDeployFailsWhenTheEdgeCannotBeSetUpAgain(t *testing.T) {
+	h := newDeployHarness(t)
+	h.edgeCASetup("yesterday's CA", "today's CA", "1")
+	h.commit(stagingPins + "# an edge that cannot be set up\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+
+	if err == nil {
+		t.Fatalf("an edge that could not be set up exited 0\n%s", out)
+	}
+	if !strings.Contains(out, "edge") {
+		t.Errorf("the error does not name the edge: %s", out)
+	}
+	if got := strings.Join(h.github.contexts(), ","); got != "staging/deploy=pending,staging/deploy=failure" {
+		t.Errorf("statuses %s, want pending then failure", got)
+	}
+	if got := h.validatedCommits(); len(got) != 0 {
+		t.Errorf("validated %v with an edge that trusts a stale CA", got)
+	}
+}
