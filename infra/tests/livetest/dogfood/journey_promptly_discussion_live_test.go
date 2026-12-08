@@ -62,7 +62,9 @@ var _ = Describe("Prompt discussion and label protection on the dashboard", Labe
 			"content": "Answer in one sentence: {{question}}",
 		}, false)
 		Expect(err).ToNot(HaveOccurred())
-		Expect(created.Status).To(Equal(201), "creating a revision of %s: %s", promptName, string(created.Body))
+		// The console's BFF answers every write it forwards with 200 (loop-console
+		// internal/routes/promptly_dashboard.go, proxy), whatever status loopprompt gave.
+		Expect(created.Status).To(Equal(200), "creating a revision of %s: %s", promptName, string(created.Body))
 		v, ok := created.JSON()["version"].(float64)
 		Expect(ok).To(BeTrue(), "the created revision carries no version: %s", string(created.Body))
 		version = int(v)
@@ -94,7 +96,7 @@ var _ = Describe("Prompt discussion and label protection on the dashboard", Labe
 		body := fmt.Sprintf("validate %d", time.Now().UnixNano())
 		res, err := browser.Do(ctx, "POST", comments, "application/json", map[string]any{"body": body}, false)
 		Expect(err).ToNot(HaveOccurred())
-		Expect(res.Status).To(Equal(201), "commenting revision %d: %s", version, string(res.Body))
+		Expect(res.Status).To(Equal(200), "commenting revision %d: %s", version, string(res.Body))
 
 		list, err := browser.Do(ctx, "GET", comments, "application/json", nil, false)
 		Expect(err).ToNot(HaveOccurred())
