@@ -63,3 +63,13 @@ dataPlane:
     namespace: loop-runtime-system
     port: 13002
   routes: []
+
+# The platform MCP server at its own host (templates/mcp.yaml): the whole host goes to the
+# agentgateway Service infra/helm/mcp-gateway creates.
+mcp:
+  enabled: false
+  host: ""
+  namespace: loop-runtime-mcp
+  gateway:
+    service: mcp
+    port: 8080

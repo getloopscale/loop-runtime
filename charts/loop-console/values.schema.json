@@ -290,6 +290,11 @@
           "pattern": "^$|^https?://[^\\s]+$",
           "description": "loop-runtime-traefik-mcp base URL for the status panel (TRAEFIK_MCP_BASE_URL)."
         },
+        "consentAllowedResources": {
+          "type": "array",
+          "description": "RFC 8707 resources consent may grant as a token audience (CONSENT_ALLOWED_RESOURCES).",
+          "items": { "type": "string", "pattern": "^https?://[^,]+$" }
+        },
         "prometheusUrl": {
           "type": "string",
           "pattern": "^$|^https?://[^\\s]+$",

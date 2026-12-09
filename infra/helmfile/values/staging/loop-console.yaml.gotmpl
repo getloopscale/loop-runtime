@@ -45,6 +45,9 @@ config:
   # Workspace files: loopstore (values/staging/loopstore.yaml.gotmpl), which admits the
   # console alone.
   storageUpstreamUrl: "http://loopstore.loop-runtime-data-plane.svc.cluster.local:8080"
+  # The platform MCP server (#390): the resource MCP clients ask for at consent.
+  consentAllowedResources:
+    - {{ printf "%s/mcp" (required "publicMcpUrl is not set" .Values.publicMcpUrl | trimSuffix "/") | quote }}
 
 # The cloud host: the whole control plane API. The app host is the public-routes release.
 ingressRoute:

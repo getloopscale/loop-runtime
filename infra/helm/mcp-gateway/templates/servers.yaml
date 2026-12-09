@@ -1,5 +1,6 @@
 {{- range .Values.servers }}
-{{- $resource := printf "%s%s" $.Values.publicOrigin .path }}
+{{- $origin := .publicOrigin | default $.Values.publicOrigin }}
+{{- $resource := printf "%s%s" $origin .path }}
 {{- $name := printf "mcp-%s" .name }}
 ---
 apiVersion: agentgateway.dev/v1alpha1
@@ -28,6 +29,11 @@ metadata:
 spec:
   parentRefs:
     - name: mcp
+  {{- if .publicOrigin }}
+  # A server at its own host answers only there (#392).
+  hostnames:
+    - {{ .publicOrigin | trimPrefix "https://" | trimPrefix "http://" | quote }}
+  {{- end }}
   rules:
     - matches:
         - path: { type: PathPrefix, value: {{ .path }} }

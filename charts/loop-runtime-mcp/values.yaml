@@ -1,0 +1,42 @@
+# The platform MCP server (#390). It ships as the /loop-runtime-mcp binary of the
+# loop-runtime-api image, and agentgateway (infra/helm/mcp-gateway) sends it the requests
+# whose token it accepted. The server validates the token again and calls the API through
+# the signed service path, so it runs in the namespace that holds those Secrets.
+
+replicaCount: 2
+
+image:
+  # The registry the platform images are pulled from, without a trailing slash.
+  registry: ""
+  repository: loopruntime-api
+  # Required: the loop-runtime-api build to run. The chart has no default, so a release
+  # never runs an image nobody chose.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Hydra's issuer, spelled exactly as Hydra spells it (`iss` is compared byte for byte).
+issuer: ""
+# The server's public origin, such as https://mcp.getloopscale.com. Tokens must be issued
+# for <publicUrl>/mcp (RFC 8707), and a 401 points at its protected-resource metadata.
+publicUrl: ""
+jwksUrl: "http://ory-hydra-public.loop-runtime-auth.svc.cluster.local:4444/.well-known/jwks.json"
+engineUrl: "http://loop-runtime-api.loop-runtime-system.svc.cluster.local:3001"
+
+# The X-Service-Auth secret and the Ed25519 key loop-console also signs its API calls with.
+serviceAuth:
+  secret:
+    name: loop-runtime-service-auth
+    key: LOOP_RUNTIME_SERVICE_AUTH_SECRET
+  signingKey:
+    name: loop-runtime-service-auth-ed25519
+    key: private
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 32Mi
+  limits:
+    cpu: 500m
+    memory: 128Mi

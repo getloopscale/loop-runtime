@@ -2,7 +2,7 @@ FROM golang:1.26.11-alpine3.23@sha256:23f198931d4bd83b4f5a613bd75656257ae8bf832d
 WORKDIR /workspace
 
 ENV GOWORK=off
-ENV GOPRIVATE=github.com/getloopscale/*
+ENV GOPRIVATE=github.com/getloopscale/contracts
 
 # loop-runtime-contracts is a PINNED published module (M5 version-pin cutover — api/go.mod
 # requires github.com/getloopscale/contracts v0.6.0, NO replace). The private module
@@ -97,7 +97,8 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
       -X github.com/getloopscale/loop-runtime/api/internal/version/versionhttp.versionCommit=${LOOP_RUNTIME_COMMIT} \
       -X github.com/getloopscale/loop-runtime/api/internal/version/versionhttp.versionBuildDate=${LOOP_RUNTIME_BUILD_DATE}" \
     && cd api && CGO_ENABLED=0 go build -trimpath -ldflags="$LDFLAGS" -o /loop-runtime-api ./cmd/ \
-    && CGO_ENABLED=0 go build -trimpath -ldflags="$LDFLAGS" -o /loop-runtime-controller ./cmd/controller/
+    && CGO_ENABLED=0 go build -trimpath -ldflags="$LDFLAGS" -o /loop-runtime-controller ./cmd/controller/ \
+    && CGO_ENABLED=0 go build -trimpath -ldflags="$LDFLAGS" -o /loop-runtime-mcp ./cmd/mcp/
 
 # Build migrate from source (same Go toolchain) to avoid CVEs in pre-compiled binary.
 FROM golang:1.26.11-alpine3.23@sha256:23f198931d4bd83b4f5a613bd75656257ae8bf832dcbc2db80e1050b5219ca2a AS migrate-builder
@@ -117,6 +118,8 @@ LABEL org.opencontainers.image.description="LoopRuntime PaaS API server"
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates git && adduser -D -u 1000 loop-runtime
 COPY --from=builder /loop-runtime-api /loop-runtime-api
 COPY --from=builder /loop-runtime-controller /loop-runtime-controller
+# The platform MCP server (#390) runs from this image as its own Deployment.
+COPY --from=builder /loop-runtime-mcp /loop-runtime-mcp
 COPY --from=migrate-builder /go/bin/migrate /usr/local/bin/migrate
 COPY --from=builder /workspace/api/internal/db/migrations/ /migrations/
 USER 1000

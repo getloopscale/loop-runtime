@@ -28,4 +28,14 @@ gateway:
 #     host: loop-runtime-memory.loop-runtime-data-plane.svc.cluster.local
 #     port: 8080
 #     upstreamPath: /mcp               # the server's own streamable-HTTP endpoint
+# A server may also be served at a host of its own (#392), such as the platform server at
+# https://mcp.<domain>/mcp. Its resource URI is then that origin plus its path, and its
+# route answers only on that host. The bare path /mcp is allowed only with an origin of
+# its own, since on the shared origin it would also match every /mcp/<name> server.
+#   - name: platform
+#     path: /mcp
+#     publicOrigin: https://mcp.example.com
+#     host: loopruntime-mcp.loop-runtime-mcp.svc.cluster.local
+#     port: 8080
+#     upstreamPath: /mcp
 servers: []

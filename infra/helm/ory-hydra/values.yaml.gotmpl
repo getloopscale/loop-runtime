@@ -117,6 +117,30 @@ hydra:
         - name
       mirror_top_level_claims: true
 
+    # --- Dynamic client registration (RFC 7591, #391) ---
+    # MCP clients register themselves before the user signs in, since no one can
+    # pre-register every client a user may connect to the platform MCP server (#390).
+    # A registered client gets nothing on its own: loop-console's consent screen asks
+    # the user before any token is issued. Hydra only advertises `registration_endpoint`
+    # in its discovery documents when `client_registration_url` is set (measured on
+    # v26.2.0), and `supported_scope` adds the platform scopes to `scopes_supported`.
+    oidc:
+      dynamic_client_registration:
+        enabled: true
+        default_scope:
+          - openid
+          - offline_access
+          - platform.read
+          - platform.write
+          - platform.delete
+    webfinger:
+      oidc_discovery:
+        client_registration_url: "{{ if and (hasKey .Values "publicAuthUrl") (ne (.Values.publicAuthUrl | toString) "") }}{{ .Values.publicAuthUrl | trimSuffix "/" }}{{ else }}http://ory-hydra-public.loop-runtime-auth.svc.cluster.local:4444{{ end }}/oauth2/register"
+        supported_scope:
+          - platform.read
+          - platform.write
+          - platform.delete
+
     # --- Serve ---
     serve:
       public:

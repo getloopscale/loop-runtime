@@ -53,3 +53,6 @@ data:
   {{- with .Values.config.prometheusUrl }}
   LOOP_RUNTIME_PROMETHEUS_URL: {{ . | quote }}
   {{- end }}
+  {{- with .Values.config.consentAllowedResources }}
+  CONSENT_ALLOWED_RESOURCES: {{ join "," . | quote }}
+  {{- end }}

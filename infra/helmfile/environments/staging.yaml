@@ -123,7 +123,7 @@ platformImages:
     loopedge: "develop-954b713"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
     # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on.
-    loopconsole: "develop-107eb52"
+    loopconsole: "develop-69e845c"
     loopconsole-dashboard: "develop-107eb52"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. The build of release 0.2.0,
@@ -412,6 +412,18 @@ uiBaseUrl: "https://app.staging.getloopscale.com"
 dashboardOrigin: "https://cloud.staging.getloopscale.com"
 publicAuthUrl: "https://auth.staging.getloopscale.com"
 publicCloudUrl: "https://cloud.staging.getloopscale.com"
+# The platform MCP server's own host (#390, #392): public-routes sends it to agentgateway.
+publicMcpUrl: "https://mcp.staging.getloopscale.com"
+# The servers agentgateway fronts (infra/helm/mcp-gateway). The platform MCP server (#390)
+# answers at the root of the MCP host.
+mcp:
+  servers:
+    - name: platform
+      path: /mcp
+      publicOrigin: "https://mcp.staging.getloopscale.com"
+      host: loop-runtime-mcp.loop-runtime-system.svc.cluster.local
+      port: 8080
+      upstreamPath: /mcp
 # The S3 edge host. loopstore presigns Workspace URLs against it, and the dashboard's
 # Content-Security-Policy lets the browser connect to it.
 storagePublicEndpoint: "https://s3.staging.getloopscale.app"
