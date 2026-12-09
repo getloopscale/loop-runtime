@@ -25,6 +25,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Staging runs loop-console `develop-69e845c`, whose consent screen lets a user approve a third-party OAuth client, such as an MCP client, for one of their teams (getloopscale/loop-console#802). (#390)
 - Staging runs the sandbox service of loop-sandbox 0.2.0 as `loopsandbox`, the product name, instead of `loop-sandbox` `sha-1f26727`. `infra/staging/sandbox.sh` reads the `loopsandbox` pin and carries the `loopsandbox:template-*` images to the rootless daemon. (#388)
 - Staging runs loopmem 0.61.0, the release image the company forge published, instead of `develop-5a7bd5c`. (#387)
 - The platform images take the product name: `loopruntime-api`, `loopruntime-app-operator`, `loopruntime-platform-operator`, `loopruntime-tenant-operator`, `loopruntime-preview-operator`, `loopruntime-registry-token-minter`, `loopruntime-minio`, `loopruntime-clone-runner`, `loopruntime-syft-scanner`, `loopruntime-cosign-signer`, `loopruntime-ops` and `loopedge`, published by `release-artifacts.yml` and named by the chart defaults and the helmfiles. The console images staging pins become `loopconsole` and `loopconsole-dashboard`. Chart, release and service names keep the hyphen. (#388)
