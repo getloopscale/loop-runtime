@@ -65,3 +65,34 @@ func TestStagingEdgeValidatesWithTheEnvironmentFileAsSystemdReadsIt(t *testing.T
 		t.Error("caddy validate does not source edge.env")
 	}
 }
+
+// The platform MCP server has a host of its own (publicMcpUrl in
+// infra/helmfile/environments/staging.yaml, #392). Traefik routes it only once the edge
+// serves it: a host missing from EDGE_HOSTS gets no certificate and no site, and every
+// MCP client fails at the TLS handshake.
+func TestStagingEdgeServesTheMCPHost(t *testing.T) {
+	env, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "helmfile", "environments", "staging.yaml"))
+	if err != nil {
+		t.Fatalf("read staging environment: %v", err)
+	}
+	m := regexp.MustCompile(`(?m)^publicMcpUrl:\s*"https://([^"/]+)/?"`).FindSubmatch(env)
+	if m == nil {
+		t.Fatal("staging.yaml declares no publicMcpUrl")
+	}
+	host := string(m[1])
+
+	task, err := os.ReadFile(filepath.Join(repoRoot(), "taskfiles", "staging.yml"))
+	if err != nil {
+		t.Fatalf("read taskfiles/staging.yml: %v", err)
+	}
+	hosts := regexp.MustCompile(`(?m)^\s*EDGE_HOSTS:\s*(\S+)\s*$`).FindSubmatch(task)
+	if hosts == nil {
+		t.Fatal("taskfiles/staging.yml declares no EDGE_HOSTS")
+	}
+	for _, h := range strings.Split(string(hosts[1]), ",") {
+		if h == host {
+			return
+		}
+	}
+	t.Errorf("EDGE_HOSTS = %s, missing the MCP host %s", hosts[1], host)
+}

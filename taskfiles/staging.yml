@@ -66,7 +66,7 @@ vars:
   # console (app. and cloud., routed once profile.loopRuntimeCloud is on; until then Traefik
   # answers them 404) and the host shared artifacts are served from (artifacts., under the
   # tenant content zone, routed to the API). Grafana, ArgoCD and Gitea never are.
-  EDGE_HOSTS: api.staging.getloopscale.com,auth.staging.getloopscale.com,app.staging.getloopscale.com,cloud.staging.getloopscale.com,artifacts.staging.getloopscale.app
+  EDGE_HOSTS: api.staging.getloopscale.com,auth.staging.getloopscale.com,app.staging.getloopscale.com,cloud.staging.getloopscale.com,mcp.staging.getloopscale.com,artifacts.staging.getloopscale.app
   EDGE_CLUSTER: loop-runtime-staging-core
   EDGE_APPS_DOMAIN: apps.staging.getloopscale.app
   EDGE_APPS_KVS: loop-runtime-staging-app-routes

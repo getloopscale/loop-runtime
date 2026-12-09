@@ -921,6 +921,10 @@ releases:
         console:
           enabled: {{ .Values.profile.loopRuntimeCloud }}
           host: {{ .Values | get "uiBaseUrl" "" | trimPrefix "https://" | trimSuffix "/" | quote }}
+        # The platform MCP server at its own host (#392), where the environment names one.
+        mcp:
+          enabled: {{ ne (.Values | get "publicMcpUrl" "") "" }}
+          host: {{ .Values | get "publicMcpUrl" "" | trimPrefix "https://" | trimSuffix "/" | quote }}
         # A data-plane API is public when its service runs here and loop-console fronts it
         # (getloopscale/loop-runtime#299).
         # loopprompt serves its API without /v1, so its route drops the prefix entirely

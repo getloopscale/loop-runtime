@@ -412,6 +412,8 @@ uiBaseUrl: "https://app.staging.getloopscale.com"
 dashboardOrigin: "https://cloud.staging.getloopscale.com"
 publicAuthUrl: "https://auth.staging.getloopscale.com"
 publicCloudUrl: "https://cloud.staging.getloopscale.com"
+# The platform MCP server's own host (#390, #392): public-routes sends it to agentgateway.
+publicMcpUrl: "https://mcp.staging.getloopscale.com"
 # The S3 edge host. loopstore presigns Workspace URLs against it, and the dashboard's
 # Content-Security-Policy lets the browser connect to it.
 storagePublicEndpoint: "https://s3.staging.getloopscale.app"
