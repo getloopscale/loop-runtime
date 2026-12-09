@@ -202,7 +202,9 @@ jobs:
     timeout-minutes: 20
 
     env:
-      GOPRIVATE: github.com/getloopscale/*
+      # The private module only: public ones come through the proxy and the checksum
+      # database (infra/tests/unit/go_private_modules_test.go).
+      GOPRIVATE: github.com/getloopscale/contracts
 
     steps:
       # TWO checkouts, and the second is not optional.
@@ -455,7 +457,9 @@ jobs:
     timeout-minutes: 15
 
     env:
-      GOPRIVATE: github.com/getloopscale/*
+      # The private module only: public ones come through the proxy and the checksum
+      # database (infra/tests/unit/go_private_modules_test.go).
+      GOPRIVATE: github.com/getloopscale/contracts
 
     services:
       postgres:

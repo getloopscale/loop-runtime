@@ -11,7 +11,7 @@ FROM mirror.gcr.io/library/golang:1.26.11-alpine3.23@sha256:23f198931d4bd83b4f5a
 WORKDIR /workspace
 
 ENV GOWORK=off
-ENV GOPRIVATE=github.com/getloopscale/*
+ENV GOPRIVATE=github.com/getloopscale/contracts
 
 # loop-runtime-contracts is a pinned private module (through pkg). Fetched with GOPRIVATE and
 # a buildx --secret token, never baked in a layer. git is required for the module fetch.

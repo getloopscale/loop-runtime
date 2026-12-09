@@ -2,7 +2,7 @@ FROM golang:1.26.11-alpine3.23@sha256:23f198931d4bd83b4f5a613bd75656257ae8bf832d
 WORKDIR /workspace
 
 ENV GOWORK=off
-ENV GOPRIVATE=github.com/getloopscale/*
+ENV GOPRIVATE=github.com/getloopscale/contracts
 
 # loop-runtime-contracts is a PINNED published module (M5 version-pin cutover — api/go.mod
 # requires github.com/getloopscale/contracts v0.6.0, NO replace). The private module
