@@ -45,6 +45,8 @@ SUITE_CMD="${VALIDATE_SUITE_CMD:-run_suite}"
 export LOOP_RUNTIME_DOGFOOD_CLOUD_URL="${LOOP_RUNTIME_DOGFOOD_CLOUD_URL:-https://cloud.staging.getloopscale.com}"
 export LOOP_RUNTIME_DOGFOOD_APP_URL="${LOOP_RUNTIME_DOGFOOD_APP_URL:-https://app.staging.getloopscale.com}"
 export LOOP_RUNTIME_DOGFOOD_AUTH_URL="${LOOP_RUNTIME_DOGFOOD_AUTH_URL:-https://auth.staging.getloopscale.com}"
+# The platform MCP server (#390): its own host, where the mcp-platform journey signs in.
+export LOOP_RUNTIME_DOGFOOD_MCP_URL="${LOOP_RUNTIME_DOGFOOD_MCP_URL:-https://mcp.staging.getloopscale.com/mcp}"
 # The deep health of staging is loop-runtime-api's: database, Argo CD, Gitea and the cells.
 # loop-console has no deep health (it answers 404 on /health/deep).
 export LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL="${LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL:-https://api.staging.getloopscale.com/api/v1/health/deep}"
@@ -145,6 +147,13 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     a completed backup of tenant-postgres-1: its ScheduledBackup asks for one when the
 #     cluster is created and every night at 03:00. About 75 seconds, most of it the
 #     recovery (#271).
+#   mcp-platform: signs in to the platform MCP server as an MCP client does (discovery
+#     from the 401, dynamic client registration, authorization code with PKCE, the
+#     console's consent screen), deploys the env-probe app as mcp-validate with the
+#     tools, reads its logs, scales it, sets a secret, finds the changes in the audit
+#     trail under the client, and checks that another team, a read-only token and a
+#     token of another resource are refused; then deletes the project. About as long as
+#     a first build of the probe app (#390).
 # Left out, because staging does not run what they need:
 #   j06 j08 j09 j17 j19 j20 j21 j23 j25: read the canonical `sample` project, which the
 #     dev seed connects to a fixture GitHub repository; staging has no GitHub App, no
@@ -155,7 +164,7 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     staging does not have (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform}"
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. Two records of that zone are fixed and were created by hand:
 #   <domain>                    CNAME  the edge (cname.staging.getloopscale.com)

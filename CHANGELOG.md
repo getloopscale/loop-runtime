@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The `mcp-platform` journey of `infra/staging/validate.sh` operates staging as an MCP client: it signs in through discovery, dynamic client registration, PKCE and the console's consent screen, deploys the env-probe app with `deploy_from_source`, reads its logs, scales it, sets a secret, finds its changes in the audit trail under `mcp/<client id>`, checks that another team's token, a read-only token and a token of another resource are refused, and deletes the project (14 specs). (#390)
 - The platform MCP server deploys code an agent holds in the conversation and reads runtime logs. `deploy_from_source` takes a project, an environment, the `services.json` manifest and the files (text, or base64 for binary, at most 500 files and 2 MiB), uploads them as one bundle, builds the services the manifest declares and returns the build id. `get_runtime_logs` reads the live log stream of an environment for up to 30 seconds and returns at most 1,000 lines, optionally only those that contain a text. (#390)
 - The audit trail names the client a change came through: a request on the signed service path that carries `X-Loop-Runtime-Client` (such as `mcp/<client id>` from the platform MCP server) records it as `metadata.client`. The header is ignored on any other request. (#390)
 - `charts/platform-postgres`: a role in `databases[].roles[]` takes `inRoles`, the roles it is made a member of. (loop-trace#18)
