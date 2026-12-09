@@ -118,9 +118,9 @@ case "${1:-}" in
     image="${SANDBOX_IMAGE:-}"
     if [ -z "$image" ]; then
       env_file="$ROOT/infra/helmfile/environments/staging.yaml"
-      tag="$(yq '.platformImages.tags."loop-sandbox" // ""' "$env_file")"
-      [ -n "$tag" ] || fail "platformImages.tags.loop-sandbox is not set in $env_file"
-      image="$(yq '.platformImages.registry' "$env_file" | sed 's:/*$::')/loop-sandbox:$tag"
+      tag="$(yq '.platformImages.tags."loopsandbox" // ""' "$env_file")"
+      [ -n "$tag" ] || fail "platformImages.tags.loopsandbox is not set in $env_file"
+      image="$(yq '.platformImages.registry' "$env_file" | sed 's:/*$::')/loopsandbox:$tag"
     fi
     address="$(gateway)"
     bind="$address:$PORT"
