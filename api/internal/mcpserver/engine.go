@@ -52,7 +52,9 @@ func NewEngine(baseURL, serviceSecret string, signingKey ed25519.PrivateKey, htt
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 60 * time.Second}
 	}
-	return &Engine{baseURL: u, secret: serviceSecret, key: signingKey, http: httpClient}, nil
+	client := *httpClient
+	client.CheckRedirect = refuseRedirect
+	return &Engine{baseURL: u, secret: serviceSecret, key: signingKey, http: &client}, nil
 }
 
 // engineRequest is one call to the API. Body is sent as JSON unless RawBody is set.
@@ -121,7 +123,7 @@ func (e *Engine) Stream(ctx context.Context, p Principal, req engineRequest, onD
 	}
 	r.Header.Set("Accept", "text/event-stream")
 	// The client's timeout would cut the stream; ctx bounds it instead.
-	resp, err := (&http.Client{Transport: e.http.Transport}).Do(r)
+	resp, err := (&http.Client{Transport: e.http.Transport, CheckRedirect: refuseRedirect}).Do(r)
 	if err != nil {
 		if ctx.Err() != nil {
 			return &engineResponse{Status: http.StatusOK}, nil
@@ -133,21 +135,50 @@ func (e *Engine) Stream(ctx context.Context, p Principal, req engineRequest, onD
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 		return &engineResponse{Status: resp.StatusCode, Body: raw}, nil
 	}
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64<<10), 1<<20)
-	for scanner.Scan() {
-		data, ok := strings.CutPrefix(scanner.Text(), "data:")
-		if !ok {
-			continue
+	reader := bufio.NewReaderSize(resp.Body, 64<<10)
+	for {
+		line, err := readStreamLine(reader)
+		if data, ok := strings.CutPrefix(line, "data:"); ok {
+			if !onData(strings.TrimPrefix(data, " ")) {
+				break
+			}
 		}
-		if !onData(strings.TrimPrefix(data, " ")) {
+		if err == io.EOF {
 			break
 		}
-	}
-	if err := scanner.Err(); err != nil && ctx.Err() == nil {
-		return nil, fmt.Errorf("engine: read GET %s: %w", req.Path, err)
+		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			return nil, fmt.Errorf("engine: read GET %s: %w", req.Path, err)
+		}
 	}
 	return &engineResponse{Status: http.StatusOK}, nil
+}
+
+// maxStreamLineBytes is the most of one event stream line Stream keeps; the rest of a longer
+// line is read and dropped, so an app's log line cannot grow the server's memory.
+const maxStreamLineBytes = 64 << 10
+
+// readStreamLine reads one line without its line ending, keeping at most maxStreamLineBytes.
+func readStreamLine(r *bufio.Reader) (string, error) {
+	var line []byte
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if room := maxStreamLineBytes - len(line); room > 0 {
+			line = append(line, chunk[:min(len(chunk), room)]...)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		return strings.TrimRight(string(line), "\r\n"), err
+	}
+}
+
+// refuseRedirect keeps the client on the API: following a redirect would copy the service
+// secret and the signed identity headers to wherever the Location points.
+func refuseRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
 }
 
 // newRequest builds and signs the HTTP request for req.
