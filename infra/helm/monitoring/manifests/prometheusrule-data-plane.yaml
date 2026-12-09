@@ -1,0 +1,29 @@
+# The data-plane services on the core cluster, as the `data-plane-health` job of
+# values-prometheus.yaml sees them: the blackbox exporter asks each service for its
+# readiness, and every series carries the service's name as `service`.
+#
+# loopmem's /v1/health/ready answers 200 only when its database answers and its model
+# provider accepts the credential. Its liveness (/v1/health) stays 200 when the provider
+# refuses the key, so the pod keeps running while remember, recall and reflect fail; only
+# readiness shows that.
+
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: loop-runtime-data-plane-alerts
+  namespace: monitoring
+  labels:
+    release: monitoring
+spec:
+  groups:
+    - name: loop-runtime.data-plane
+      rules:
+        - alert: LoopRuntimeLoopmemNotReady
+          expr: probe_success{job="data-plane-health",service="loopmem"} == 0 or absent(probe_success{job="data-plane-health",service="loopmem"})
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "loopmem is not ready: memory calls fail"
+            runbook_url: "docs/runbooks.md#data-plane-service-alerts"
+            description: "The readiness probe of {{ $labels.instance }} has failed, or has not run, for 5 minutes. remember, recall and reflect answer 503 or fail, and loop-console's /v1/memory answers 502."

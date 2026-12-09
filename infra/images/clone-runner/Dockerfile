@@ -48,7 +48,7 @@ ARG MC_TAG=RELEASE.2025-08-13T08-35-41Z
 ARG MC_COMMIT=7394ce0dd2a80935aded936b09fa12cbb3cb8096
 
 LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runtime" \
-      org.opencontainers.image.title="loop-runtime-clone-runner" \
+      org.opencontainers.image.title="loopruntime-clone-runner" \
       io.loop-runtime.mc.release="${MC_TAG}" \
       io.loop-runtime.mc.revision="${MC_COMMIT}"
 

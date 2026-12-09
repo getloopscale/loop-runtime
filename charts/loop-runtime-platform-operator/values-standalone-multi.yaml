@@ -12,7 +12,7 @@ global:
   imagePullSecrets: []
 
 image:
-  repository: loop-runtime-platform-operator
+  repository: loopruntime-platform-operator
   pullPolicy: IfNotPresent   # FB-#1 (MEET-070): k3d image import populates node crictl cache; pullPolicy=Always cycles ImagePullBackOff because registry HTTP returns 404
 
 # FB-#3 partial fix (MEET-070): platform-operator only needs

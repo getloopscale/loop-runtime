@@ -35,7 +35,7 @@ ARG CADDY_VERSION=v2.11.9
 ARG STORAGE_REDIS_VERSION=v1.9.0
 
 LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runtime" \
-      org.opencontainers.image.title="loop-edge" \
+      org.opencontainers.image.title="loopedge" \
       io.loop-runtime.caddy.version="${CADDY_VERSION}" \
       io.loop-runtime.caddy-storage-redis.version="${STORAGE_REDIS_VERSION}"
 

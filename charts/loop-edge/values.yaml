@@ -11,7 +11,7 @@ replicaCount: 2
 image:
   # The registry the platform images are pulled from, without a trailing slash.
   registry: ""
-  repository: loop-edge
+  repository: loopedge
   # Required: the tag CI published. The chart has no default, so a release never runs an
   # image nobody chose.
   tag: ""

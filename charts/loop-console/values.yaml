@@ -3,7 +3,7 @@ global:
   imagePullSecrets: []
 
 image:
-  repository: loop-console
+  repository: loopconsole
   tag: dev
   pullPolicy: IfNotPresent
 

@@ -72,7 +72,7 @@ func stagingCellWithMinterTag(t *testing.T, tag string) string {
 	}
 	return helmfileRun(t, stagingMonitoringOutputs(),
 		"-f", "infra/helmfile/cell.helmfile.yaml.gotmpl", "-e", "staging",
-		"--state-values-set", "platformImages.tags.loop-runtime-registry-token-minter="+tag,
+		"--state-values-set", "platformImages.tags.loopruntime-registry-token-minter="+tag,
 		"--selector", "name=admission-policies", "template")
 }
 
@@ -131,8 +131,8 @@ func TestStagingCell_MintsAPerTenantRegistryToken(t *testing.T) {
 	if len(containers) != 1 {
 		t.Fatalf("minter has %d containers, want one", len(containers))
 	}
-	if got := dig(containers[0], "image"); got != "ghcr.io/getloopscale/loop-runtime-registry-token-minter:"+minterTag {
-		t.Errorf("minter image = %v, want the published loop-runtime-registry-token-minter pinned in platformImages", got)
+	if got := dig(containers[0], "image"); got != "ghcr.io/getloopscale/loopruntime-registry-token-minter:"+minterTag {
+		t.Errorf("minter image = %v, want the published loopruntime-registry-token-minter pinned in platformImages", got)
 	}
 	var args []string
 	for _, a := range asSlice(dig(containers[0], "args")) {
@@ -254,7 +254,7 @@ func TestStagingCell_PinsTheRegistryTokenMinter(t *testing.T) {
 	rendered := helmfileTemplate(t, "cell.helmfile.yaml.gotmpl", "staging", "admission-policies",
 		"charts/loop-runtime-admission-policies", stagingMonitoringOutputs()...)
 	if renderedObject(t, rendered, "Deployment", "tenant-registry-token-minter") == nil {
-		t.Fatal("staging renders no tenant-registry-token-minter Deployment; pin platformImages.tags.loop-runtime-registry-token-minter")
+		t.Fatal("staging renders no tenant-registry-token-minter Deployment; pin platformImages.tags.loopruntime-registry-token-minter")
 	}
 	policy := renderedObject(t, rendered, "ClusterImagePolicy", "loop-runtime-tenant-images")
 	if policy == nil {

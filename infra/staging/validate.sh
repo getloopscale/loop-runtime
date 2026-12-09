@@ -115,6 +115,11 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     /v1/lens, asks the trace copilot one question and runs one experiment over a
 #     dataset of that trace, both answered by looptrace's model provider; the dataset
 #     is deleted and the key revoked at the end. Two gpt-4o-mini calls per deploy.
+#   memory-edge: with an API key minted on the console, writes two facts through
+#     /v1/memory, which loop-console serves from loopmem, recalls one by its meaning,
+#     consolidates the scope with one reflect that reads both, lists them and forgets them.
+#     Embedding and the reflect use loopmem's model provider: one reflect per deploy. What
+#     the journey wrote or the reflect derived is forgotten and the key revoked at the end.
 #   promptly-edge: with an API key minted on the console, lists the team's prompts on
 #     /v1/promptly, which reaches loopprompt; without a key the console refuses the call
 #     with 401. The key is revoked at the end (getloopscale/loop-console#314).
@@ -146,9 +151,11 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     fixture repository and no such project
 #   j13 billing: Stripe is not configured on staging (loop-console mounts no /v1/billing)
 #   j26 storage: loop-console runs with storage disabled (no /v1/storage)
-#   dp-memory dp-rag dp-lens: the data-plane products are not deployed on staging
+#   dp-memory dp-rag dp-lens: read the data-plane endpoints and keys of the dev seed, which
+#     staging does not have (memory-edge and lens-judge reach memory and lens with a key
+#     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore}"
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. Two records of that zone are fixed and were created by hand:
 #   <domain>                    CNAME  the edge (cname.staging.getloopscale.com)

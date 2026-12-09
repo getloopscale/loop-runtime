@@ -46,8 +46,8 @@ func TestStagingRunsTheCustomDomainFleetAgainstTheEmulator(t *testing.T) {
 	if renderedObject(t, rendered, "Deployment", "loop-edge") == nil {
 		t.Fatal("staging renders no loop-edge Deployment")
 	}
-	if !strings.Contains(rendered, "image: ghcr.io/getloopscale/loop-edge:develop-") {
-		t.Error("the fleet does not run the loop-edge image CI published to the platform registry")
+	if !strings.Contains(rendered, "image: ghcr.io/getloopscale/loopedge:develop-") {
+		t.Error("the fleet does not run the loopedge image CI published to the platform registry")
 	}
 	if !strings.Contains(rendered, "name: loop-edge-emulator-ca") || !strings.Contains(rendered, "name: loop-edge-store") {
 		t.Error("the fleet does not read the emulator's authority and the store's token")

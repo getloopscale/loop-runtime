@@ -439,6 +439,29 @@ kubectl -n loop-runtime-data-plane get pods,backup -l cnpg.io/cluster=platform-p
 - `LoopRuntimePlatformPostgresConnectionsNearLimit`: read `pg_stat_activity` grouped by
   `usename` and `state` to find the service holding connections.
 
+## Data-plane service alerts
+
+The core Prometheus asks the blackbox exporter for the readiness of the data-plane services in
+`loop-runtime-data-plane` (the `data-plane-health` job); each series names its service in the
+`service` label.
+
+- `LoopRuntimeLoopmemNotReady`: loopmem's `/v1/health/ready` has not answered 200 for 5 minutes,
+  or the probe has not run. The image has no shell, so ask it through a port-forward and read
+  the reason in the body:
+
+  ```bash
+  kubectl -n loop-runtime-data-plane get pods -l app.kubernetes.io/name=loopmem
+  kubectl -n loop-runtime-data-plane port-forward svc/loopmem 8080:8080 &
+  curl -s http://127.0.0.1:8080/v1/health/ready
+  kubectl -n loop-runtime-data-plane logs deploy/loopmem --tail=100
+  ```
+
+  `provider_credential_rejected` means the model provider refuses `OPENAI_API_KEY` (the
+  `data-plane-openai-api-key` key of the platform secret): replace the key and restart the
+  deployment, since the process reads it at start. A database failure points at
+  `platform-postgres` (see Platform PostgreSQL alerts). With no `probe_success` series at all,
+  check that the `blackbox-exporter` release in `monitoring` is running.
+
 ## VAP delete guardrail
 
 Protects platform resources on the core cluster from deletion.

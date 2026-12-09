@@ -15,6 +15,13 @@ to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - `charts/platform-postgres`: a role in `databases[].roles[]` takes `inRoles`, the roles it is made a member of. (loop-trace#18)
+- The `memory-edge` journey of `infra/staging/validate.sh` writes two facts through loop-console's `/v1/memory` with an API key minted on the console, recalls one, consolidates them with one reflect, lists them and forgets them. (#387)
+- Staging's core Prometheus probes loopmem's readiness (`/v1/health/ready`) through the blackbox exporter as the `data-plane-health` job, `LoopRuntimeLoopmemNotReady` fires after 5 minutes without it, and the home dashboard shows loopmem among the components. (#387)
+
+### Changed
+
+- Staging runs loopmem 0.61.0, the release image the company forge published, instead of `develop-5a7bd5c`. (#387)
+- The platform images take the product name: `loopruntime-api`, `loopruntime-app-operator`, `loopruntime-platform-operator`, `loopruntime-tenant-operator`, `loopruntime-preview-operator`, `loopruntime-registry-token-minter`, `loopruntime-minio`, `loopruntime-clone-runner`, `loopruntime-syft-scanner`, `loopruntime-cosign-signer`, `loopruntime-ops` and `loopedge`, published by `release-artifacts.yml` and named by the chart defaults and the helmfiles. The console images staging pins become `loopconsole` and `loopconsole-dashboard`. Chart, release and service names keep the hyphen. (#388)
 
 ### Fixed
 
