@@ -27,6 +27,21 @@ spec:
         - name: {{ .hydra.service }}
           port: {{ .hydra.port }}
 {{- if $.Values.console.enabled }}
+    # OAuth dynamic client registration goes through loop-console, which forwards it to
+    # Hydra and drops the members Hydra leaves empty, which MCP clients refuse
+    # (getloopscale/loop-console#804). Only the registration itself: managing a
+    # registered client at /oauth2/register/<id> stays on Hydra.
+    - match: Host(`{{ $host }}`) && Method(`POST`) && Path(`/oauth2/register`)
+      kind: Rule
+      priority: 400
+      {{- with $.Values.middlewares }}
+      middlewares:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      services:
+        - name: {{ $.Values.console.cloud.service }}
+          namespace: {{ $.Values.console.namespace }}
+          port: {{ $.Values.console.cloud.port }}
     # Registration goes through loop-console, which answers an existing and a new
     # email the same way.
     - match: Host(`{{ $host }}`) && {{ $registration }}

@@ -123,7 +123,7 @@ platformImages:
     loopedge: "develop-954b713"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
     # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on.
-    loopconsole: "develop-69e845c"
+    loopconsole: "develop-d335cc4"
     loopconsole-dashboard: "develop-107eb52"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. The build of release 0.2.0,
