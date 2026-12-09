@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "loop-runtime-mcp values",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "issuer", "publicUrl"],
+  "properties": {
+    "replicaCount": { "type": "integer", "minimum": 1 },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "registry": { "type": "string" },
+        "repository": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string" },
+        "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "name": { "type": "string" } }
+      }
+    },
+    "issuer": { "type": "string" },
+    "publicUrl": { "type": "string" },
+    "jwksUrl": { "type": "string", "pattern": "^https?://" },
+    "engineUrl": { "type": "string", "pattern": "^https?://" },
+    "serviceAuth": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "secret": { "$ref": "#/definitions/secretKey" },
+        "signingKey": { "$ref": "#/definitions/secretKey" }
+      }
+    },
+    "resources": { "type": "object" }
+  },
+  "definitions": {
+    "secretKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "key"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "key": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

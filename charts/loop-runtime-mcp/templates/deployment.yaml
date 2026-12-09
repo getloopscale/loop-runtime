@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loop-runtime-mcp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "loop-runtime-mcp.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "loop-runtime-mcp.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "loop-runtime-mcp.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mcp
+          image: {{ include "loop-runtime-mcp.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/loop-runtime-mcp"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: LOOP_RUNTIME_MCP_ADDR
+              value: ":8080"
+            - name: LOOP_RUNTIME_MCP_ISSUER
+              value: {{ required "issuer is not set: Hydra's issuer, spelled as Hydra spells it" .Values.issuer | quote }}
+            - name: LOOP_RUNTIME_MCP_JWKS_URL
+              value: {{ .Values.jwksUrl | quote }}
+            - name: LOOP_RUNTIME_MCP_RESOURCE
+              value: {{ printf "%s/mcp" (include "loop-runtime-mcp.publicUrl" .) | quote }}
+            - name: LOOP_RUNTIME_MCP_RESOURCE_METADATA_URL
+              value: {{ printf "%s/.well-known/oauth-protected-resource/mcp" (include "loop-runtime-mcp.publicUrl" .) | quote }}
+            - name: LOOP_RUNTIME_MCP_ENGINE_URL
+              value: {{ .Values.engineUrl | quote }}
+            - name: LOOP_RUNTIME_SERVICE_AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.serviceAuth.secret.name }}
+                  key: {{ .Values.serviceAuth.secret.key }}
+            - name: LOOP_RUNTIME_SERVICE_AUTH_ED25519_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.serviceAuth.signingKey.name }}
+                  key: {{ .Values.serviceAuth.signingKey.key }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
