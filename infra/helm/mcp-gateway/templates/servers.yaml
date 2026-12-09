@@ -75,6 +75,13 @@ spec:
         # client accepts.
         resourceMetadata:
           resource: {{ $resource | quote }}
+          {{- with .scopes }}
+          # The scopes the server checks (RFC 9728 scopes_supported). A client whose 401
+          # names no scope asks for these; without them it asks for none, and the token it
+          # gets passes no tool.
+          scopes_supported:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
   # The gateway strips the token by default. The server validates it too, so it is passed
   # through — to this resource only, which is the audience it was issued for.
   backend:

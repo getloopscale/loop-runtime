@@ -39,7 +39,12 @@
           "publicOrigin": { "type": "string", "pattern": "^https?://[^/]+$" },
           "host": { "type": "string", "minLength": 1 },
           "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-          "upstreamPath": { "type": "string", "pattern": "^/" }
+          "upstreamPath": { "type": "string", "pattern": "^/" },
+          "scopes": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$" }
+          }
         },
         "if": { "properties": { "path": { "const": "/mcp" } } },
         "then": { "required": ["publicOrigin"] }

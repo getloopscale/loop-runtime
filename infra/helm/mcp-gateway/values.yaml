@@ -38,4 +38,5 @@ gateway:
 #     host: loopruntime-mcp.loop-runtime-mcp.svc.cluster.local
 #     port: 8080
 #     upstreamPath: /mcp
+#     scopes: [platform.read, platform.write, platform.delete]   # published as scopes_supported
 servers: []
