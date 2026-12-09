@@ -247,3 +247,54 @@ func TestRuntimeLogsPassTheAPIsRefusalThrough(t *testing.T) {
 		t.Errorf("isError=%v text=%q", res.IsError, text)
 	}
 }
+
+// An app writes what it wants to its log, so a read keeps a bounded number of bytes whatever
+// the lines are: the pod has 128Mi, and any token with platform.read can call the tool.
+func TestRuntimeLogsBoundTheBytesTheyKeep(t *testing.T) {
+	h := newHarness(t)
+	// 100 lines of 20 KiB: each is cut to maxLogLineBytes, and the cut lines still pass maxLogBytes.
+	long := strings.Repeat("x", 20<<10)
+	var body strings.Builder
+	for i := 0; i < 100; i++ {
+		body.WriteString("data: " + long + "\n\n")
+	}
+	h.engine.onStream(http.MethodGet, "/api/v1/projects/web/logs/stream", body.String())
+	cs := h.connect(t, h.issuer.token(t, nil))
+	res, text := callTool(t, cs, "get_runtime_logs", map[string]any{"project": "web", "max_lines": 1000, "wait_seconds": 10})
+	if res.IsError {
+		t.Fatalf("failed: %s", text)
+	}
+	if len(text) > maxLogBytes+64<<10 {
+		t.Errorf("the result has %d bytes, want at most about %d", len(text), maxLogBytes)
+	}
+	var out struct {
+		Lines     []string `json:"lines"`
+		Truncated bool     `json:"truncated"`
+	}
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("result is not JSON: %.200s", text)
+	}
+	if !out.Truncated || len(out.Lines) == 0 {
+		t.Errorf("truncated=%v with %d lines, want a truncated non-empty read", out.Truncated, len(out.Lines))
+	}
+	for _, line := range out.Lines {
+		if len(line) > maxLogLineBytes+64 {
+			t.Errorf("a line kept %d bytes, want at most about %d", len(line), maxLogLineBytes)
+		}
+	}
+}
+
+// A line longer than the stream reader's buffer is cut, not an error that loses the read.
+func TestRuntimeLogsSurviveALineLongerThanTheReadBuffer(t *testing.T) {
+	h := newHarness(t)
+	h.engine.onStream(http.MethodGet, "/api/v1/projects/web/logs/stream",
+		"data: "+strings.Repeat("y", 3<<20)+"\n\n"+"data: after marker=ok\n\n")
+	cs := h.connect(t, h.issuer.token(t, nil))
+	res, text := callTool(t, cs, "get_runtime_logs", map[string]any{"project": "web", "wait_seconds": 2})
+	if res.IsError {
+		t.Fatalf("failed: %.300s", text)
+	}
+	if !strings.Contains(text, "marker=ok") {
+		t.Errorf("the line after the long one was lost: %.300s", text)
+	}
+}

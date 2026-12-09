@@ -42,6 +42,10 @@ to [Semantic Versioning](https://semver.org/).
 - Staging pins looptrace to `develop-19a43de`, which prunes as the worker and keeps span links (getloopscale/loop-trace#8, getloopscale/loop-trace#18, getloopscale/loop-trace#2); looprag to `develop-5bf198d`, whose local reranker scores each chunk and whose image passes the Trivy gate (getloopscale/loop-rag#283, getloopscale/loop-rag#281); and loopguardrails to `develop-3517b40`, whose observation plane records the credentials the guard blocks (getloopscale/loop-guardrails#37).
 - Staging prunes looptrace traces older than 30 days. The sweep runs as `looptrace_worker`, a role the platform's PostgreSQL creates as a member of the `looptrace` owner, because row level security confines the owner to one workspace. The release sets `LOOPTRACE_WORKER_PG_URI`, and `seed-aws-platform-secret.sh` adds `looptrace-worker-db-password`. (loop-trace#18)
 
+### Security
+
+- `get_runtime_logs` on the platform MCP server keeps at most 8 KiB of each log line and 512 KiB per call, and says `truncated: true` when it stopped there; before, an app writing long lines could make one call hold close to a gigabyte and take down the server's pods. The server's API client also stops following redirects, which would have carried the service credentials to the redirect target (#390).
+
 ## [0.3.0] - 2026-12-07
 
 ### Added

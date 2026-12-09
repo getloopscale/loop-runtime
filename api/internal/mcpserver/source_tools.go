@@ -43,6 +43,10 @@ const (
 	maxLogWait      = 30
 	defaultLogLines = 200
 	maxLogLines     = 1000
+	// maxLogLineBytes cuts each line; maxLogBytes bounds what one call keeps in memory and
+	// returns, whatever the app writes to its log.
+	maxLogLineBytes = 8 << 10
+	maxLogBytes     = 512 << 10
 )
 
 type sourceFile struct {
@@ -296,10 +300,20 @@ func registerSourceTools(s *mcp.Server, e *Engine) {
 		readCtx, cancel := context.WithTimeout(ctx, time.Duration(wait)*time.Second)
 		defer cancel()
 		lines := []string{}
+		kept, truncated := 0, false
 		resp, err := e.Stream(readCtx, p, engineRequest{Path: route, Query: q}, func(data string) bool {
-			if in.Contains == "" || strings.Contains(data, in.Contains) {
-				lines = append(lines, data)
+			if in.Contains != "" && !strings.Contains(data, in.Contains) {
+				return true
 			}
+			if len(data) > maxLogLineBytes {
+				data = strings.ToValidUTF8(data[:maxLogLineBytes], "") + fmt.Sprintf(" [line cut at %d bytes]", maxLogLineBytes)
+			}
+			if kept+len(data) > maxLogBytes {
+				truncated = true
+				return false
+			}
+			kept += len(data)
+			lines = append(lines, data)
 			return len(lines) < limit
 		})
 		if err != nil {
@@ -308,7 +322,7 @@ func registerSourceTools(s *mcp.Server, e *Engine) {
 		if resp.Status != http.StatusOK {
 			return engineResult(resp), nil, nil
 		}
-		out, _ := json.Marshal(map[string]any{"lines": lines, "count": len(lines), "waited_seconds": wait})
+		out, _ := json.Marshal(map[string]any{"lines": lines, "count": len(lines), "waited_seconds": wait, "truncated": truncated})
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(out)}}}, nil, nil
 	})
 }
