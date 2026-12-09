@@ -19,6 +19,7 @@ to [Semantic Versioning](https://semver.org/).
 - Hydra accepts dynamic client registration (RFC 7591) at `<publicAuthUrl>/oauth2/register`, advertises it as `registration_endpoint` in both discovery documents, and lists the `platform.read`, `platform.write` and `platform.delete` scopes, so an MCP client can register itself before the user signs in. (#391)
 - `infra/helm/mcp-gateway`: a server may take its own `publicOrigin` and the bare path `/mcp`, so it is served at a host of its own; its resource URI and token audience become that origin plus its path, and its route answers only on that host. (#392)
 - `infra/helm/public-routes` routes a `mcp` host to the agentgateway Service without the buffering body limit, and staging serves `mcp.staging.getloopscale.com` at the edge for the platform MCP server. (#392)
+- `charts/loop-console` takes `config.consentAllowedResources`, rendered as `CONSENT_ALLOWED_RESOURCES`, and staging lists the platform MCP server's URL so consent can bind an MCP client's token to it. (#390)
 - Staging's core Prometheus probes loopmem's readiness (`/v1/health/ready`) through the blackbox exporter as the `data-plane-health` job, `LoopRuntimeLoopmemNotReady` fires after 5 minutes without it, and the home dashboard shows loopmem among the components. (#387)
 
 ### Changed

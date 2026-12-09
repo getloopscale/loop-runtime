@@ -111,6 +111,10 @@ config:
   # Prometheus the cost aggregator reads; unset, the aggregator does not start
   # (LOOP_RUNTIME_PROMETHEUS_URL).
   prometheusUrl: ""
+  # RFC 8707 resources consent may grant as a token's audience, such as the platform MCP
+  # server's URL (CONSENT_ALLOWED_RESOURCES, getloopscale/loop-console#802). A third-party
+  # client is rejected unless it names one of them. Empty grants none.
+  consentAllowedResources: []
 
 # Secrets this chart does not create, provisioned by ESO, a bootstrap task or an
 # operator. Rendered after the chart's own envFrom sources and existingSecret.
