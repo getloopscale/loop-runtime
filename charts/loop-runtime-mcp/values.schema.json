@@ -28,6 +28,7 @@
     "publicUrl": { "type": "string" },
     "jwksUrl": { "type": "string", "pattern": "^https?://" },
     "engineUrl": { "type": "string", "pattern": "^https?://" },
+    "sandboxUrl": { "type": "string", "pattern": "^(https?://.+)?$" },
     "serviceAuth": {
       "type": "object",
       "additionalProperties": false,

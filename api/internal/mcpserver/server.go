@@ -16,6 +16,8 @@ import (
 type Config struct {
 	Verifier *TokenVerifier
 	Engine   *Engine
+	// Sandboxes is the LoopSandbox API. Nil leaves the sandbox tools out.
+	Sandboxes *Engine
 	// ResourceMetadataURL is the public protected-resource metadata document (RFC 9728)
 	// named in every 401, so a client that lacks a token knows where to sign in.
 	ResourceMetadataURL string
@@ -63,6 +65,9 @@ func newServer(cfg Config) *mcp.Server {
 		Logger:       cfg.Logger,
 	})
 	registerTools(s, cfg.Engine)
+	if cfg.Sandboxes != nil {
+		registerSandboxTools(s, cfg.Sandboxes)
+	}
 	return s
 }
 

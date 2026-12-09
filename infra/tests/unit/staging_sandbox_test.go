@@ -427,3 +427,14 @@ func TestSandboxUpCopiesTheTemplatesToTheRootlessDaemon(t *testing.T) {
 		t.Errorf("the rootless daemon loaded %q, want the saved image", got)
 	}
 }
+
+// The platform MCP server offers the sandbox tools through the same LoopSandbox API the
+// console's gateway forwards to (#390).
+func TestStagingGivesTheMCPServerTheSandboxURL(t *testing.T) {
+	helmfile := readRepoFile(t, "infra", "helmfile", "core.helmfile.yaml.gotmpl")
+	release := helmfile[strings.Index(helmfile, "- name: loop-runtime-mcp"):]
+	release = release[:strings.Index(release, "\n\n")]
+	if !regexp.MustCompile(`sandboxUrl:\s*\{\{\s*env "LOOP_RUNTIME_SANDBOX_API_URL"`).MatchString(release) {
+		t.Errorf("the loop-runtime-mcp release does not set sandboxUrl from LOOP_RUNTIME_SANDBOX_API_URL:\n%s", release)
+	}
+}

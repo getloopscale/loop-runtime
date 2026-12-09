@@ -196,6 +196,8 @@ releases:
           tag: {{ required "platformImages.tags.loopruntime-api is not set" (index .Values.platformImages.tags "loopruntime-api") | quote }}
         issuer: "{{ if and (hasKey .Values "publicAuthUrl") (ne (.Values.publicAuthUrl | toString) "") }}{{ .Values.publicAuthUrl | trimSuffix "/" }}{{ else }}http://ory-hydra-public.loop-runtime-auth.svc.cluster.local:4444{{ end }}/"
         publicUrl: {{ .Values.publicMcpUrl | trimSuffix "/" | quote }}
+        # The LoopSandbox API the console's sandbox gateway uses (staging:platform exports it).
+        sandboxUrl: {{ env "LOOP_RUNTIME_SANDBOX_API_URL" | quote }}
 {{- else }}
       - {}
 {{- end }}
