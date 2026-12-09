@@ -424,6 +424,8 @@ mcp:
       host: loop-runtime-mcp.loop-runtime-system.svc.cluster.local
       port: 8080
       upstreamPath: /mcp
+      # The scopes loop-runtime-mcp checks; MCP clients ask for what the metadata lists.
+      scopes: [platform.read, platform.write, platform.delete]
 # The S3 edge host. loopstore presigns Workspace URLs against it, and the dashboard's
 # Content-Security-Policy lets the browser connect to it.
 storagePublicEndpoint: "https://s3.staging.getloopscale.app"
