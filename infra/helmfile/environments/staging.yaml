@@ -101,31 +101,30 @@ aws:
 platformImages:
   registry: "ghcr.io/getloopscale/"
   tags:
-    # The first build that marks a failed push deploy on GitHub and refuses an app
-    # the build cannot make (#91, #92, #93).
-    loop-runtime-api: "develop-3e93755"
-    loop-runtime-tenant-operator: "develop-3e93755"
-    loop-runtime-app-operator: "develop-3e93755"
-    loop-runtime-preview-operator: "develop-3e93755"
-    loop-runtime-platform-operator: "develop-3e93755"
-    loop-runtime-minio: "develop-3e93755"
-    loop-runtime-clone-runner: "develop-3e93755"
-    loop-runtime-syft-scanner: "develop-3e93755"
-    loop-runtime-cosign-signer: "develop-3e93755"
-    # loop-runtime-ops, the image the platform operator runs a customer
-    # database restore in (#271). develop-c81e8d4 is the first build without kubectl, the
-    # one the restore journey passed against on staging.
-    loop-runtime-ops: "develop-c81e8d4"
+    # The images take the product name (#388). Each pin is the build staging ran when
+    # they moved, copied on the forge registry under the new name.
+    loopruntime-api: "develop-1d588e4"
+    loopruntime-tenant-operator: "develop-056ad23"
+    loopruntime-app-operator: "develop-056ad23"
+    loopruntime-preview-operator: "develop-056ad23"
+    loopruntime-platform-operator: "develop-056ad23"
+    loopruntime-minio: "develop-954b713"
+    loopruntime-clone-runner: "develop-954b713"
+    loopruntime-syft-scanner: "develop-954b713"
+    loopruntime-cosign-signer: "develop-954b713"
+    # loopruntime-ops, the image the platform operator runs a customer
+    # database restore in (#271).
+    loopruntime-ops: "develop-056ad23"
     # The cell's registry token minter (#56): it keeps in each opted-in tenant namespace a
     # token that reads only that tenant's repositories, for the policy-controller to read
-    # image signatures with. develop-056ad23 is its first build.
-    loop-runtime-registry-token-minter: "develop-056ad23"
-    # The first build that runs without privileges (#216).
-    loop-edge: "develop-a5438af"
+    # image signatures with.
+    loopruntime-registry-token-minter: "develop-056ad23"
+    # The custom domain edge, which runs without privileges (#216).
+    loopedge: "develop-954b713"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
     # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on.
-    loop-console: "develop-107eb52"
-    loop-console-dashboard: "develop-107eb52"
+    loopconsole: "develop-107eb52"
+    loopconsole-dashboard: "develop-107eb52"
     # getloopscale/loop-sandbox publishes this one, public on GHCR. It is not a chart's
     # image: infra/staging/sandbox.sh runs it on the host's Docker. The first build
     # with the gateway authentication, a plain `pip install` that works and no

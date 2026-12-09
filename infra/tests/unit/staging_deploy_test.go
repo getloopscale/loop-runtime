@@ -111,9 +111,9 @@ type deployHarness struct {
 const stagingPins = `platformImages:
   registry: "ghcr.io/getloopscale/"
   tags:
-    loop-runtime-api: "develop-1111111"
-    loop-runtime-minio: "develop-1111111"
-    loop-console: "develop-ccccccc"
+    loopruntime-api: "develop-1111111"
+    loopruntime-minio: "develop-1111111"
+    loopconsole: "develop-ccccccc"
 `
 
 func run(t *testing.T, dir string, name string, args ...string) string {
@@ -239,7 +239,7 @@ func TestStagingDeployPinsTheImagesTheCommitPublishedAndKeepsTheOthers(t *testin
 	h := newDeployHarness(t)
 	sha := h.commit(stagingPins + "# change\n")
 	h.artifactsRun("completed", "success")
-	h.github.published["loop-runtime-api:develop-"+sha[:7]] = true
+	h.github.published["loopruntime-api:develop-"+sha[:7]] = true
 
 	out, err := h.deploy()
 
@@ -250,7 +250,7 @@ func TestStagingDeployPinsTheImagesTheCommitPublishedAndKeepsTheOthers(t *testin
 	if len(calls) != 1 {
 		t.Fatalf("the platform ran %d times, want 1\n%s", len(calls), out)
 	}
-	want := map[string]string{"loop-runtime-api": "develop-" + sha[:7], "loop-runtime-minio": "develop-1111111", "loop-console": "develop-ccccccc"}
+	want := map[string]string{"loopruntime-api": "develop-" + sha[:7], "loopruntime-minio": "develop-1111111", "loopconsole": "develop-ccccccc"}
 	for image, tag := range want {
 		if calls[0][image] != tag {
 			t.Errorf("%s deployed as %q, want %q", image, calls[0][image], tag)
@@ -328,14 +328,14 @@ func TestStagingDeployKeepsTheConsolePinsFromGit(t *testing.T) {
 	h := newDeployHarness(t)
 	sha := h.commit(stagingPins + "# change\n")
 	h.artifactsRun("completed", "success")
-	h.github.published["loop-console:develop-"+sha[:7]] = true
+	h.github.published["loopconsole:develop-"+sha[:7]] = true
 
 	if out, err := h.deploy(); err != nil {
 		t.Fatalf("deploy failed: %v\n%s", err, out)
 	}
 
-	if got := h.deployedTags()[0]["loop-console"]; got != "develop-ccccccc" {
-		t.Errorf("loop-console deployed as %q: the console's images keep the pin in git", got)
+	if got := h.deployedTags()[0]["loopconsole"]; got != "develop-ccccccc" {
+		t.Errorf("loopconsole deployed as %q: the console's images keep the pin in git", got)
 	}
 }
 
@@ -368,12 +368,12 @@ func TestStagingDeployKeepsThePreviousDeploysTagForAnImageTheCommitDidNotBuild(t
 	h := newDeployHarness(t)
 	first := h.commit(stagingPins + "# first\n")
 	h.artifactsRun("completed", "success")
-	h.github.published["loop-runtime-api:develop-"+first[:7]] = true
+	h.github.published["loopruntime-api:develop-"+first[:7]] = true
 	if out, err := h.deploy(); err != nil {
 		t.Fatalf("first deploy failed: %v\n%s", err, out)
 	}
 	second := h.commit(stagingPins + "# second\n")
-	h.github.published["loop-runtime-minio:develop-"+second[:7]] = true
+	h.github.published["loopruntime-minio:develop-"+second[:7]] = true
 
 	if out, err := h.deploy(); err != nil {
 		t.Fatalf("second deploy failed: %v\n%s", err, out)
@@ -383,7 +383,7 @@ func TestStagingDeployKeepsThePreviousDeploysTagForAnImageTheCommitDidNotBuild(t
 	if len(calls) != 2 {
 		t.Fatalf("the platform ran %d times, want 2", len(calls))
 	}
-	if calls[1]["loop-runtime-api"] != "develop-"+first[:7] || calls[1]["loop-runtime-minio"] != "develop-"+second[:7] {
+	if calls[1]["loopruntime-api"] != "develop-"+first[:7] || calls[1]["loopruntime-minio"] != "develop-"+second[:7] {
 		t.Errorf("second deploy pinned %v", calls[1])
 	}
 }
@@ -508,13 +508,13 @@ func TestStagingPlatformLayersTheDeploysStateValuesOverEveryHelmfile(t *testing.
 }
 
 // A commit whose deploy failed still published its images. On 2026-12-01 the deploy of
-// the commit that built loop-runtime-api with shared artifacts failed on a chart download,
+// the commit that built loopruntime-api with shared artifacts failed on a chart download,
 // the next head built no API image, and staging went on running an API from before it.
 func TestStagingDeployPinsTheImageOfACommitWhoseDeployFailed(t *testing.T) {
 	h := newDeployHarness(t)
 	failed := h.commit(stagingPins + "# builds the api\n")
 	h.artifactsRun("completed", "success")
-	h.github.published["loop-runtime-api:develop-"+failed[:7]] = true
+	h.github.published["loopruntime-api:develop-"+failed[:7]] = true
 	h.exitCode = "1"
 	if out, err := h.deploy(); err == nil {
 		t.Fatalf("the platform failed and the deploy passed\n%s", out)
@@ -527,8 +527,8 @@ func TestStagingDeployPinsTheImageOfACommitWhoseDeployFailed(t *testing.T) {
 	}
 
 	calls := h.deployedTags()
-	if got := calls[len(calls)-1]["loop-runtime-api"]; got != "develop-"+failed[:7] {
-		t.Errorf("loop-runtime-api deployed as %q, want develop-%s, the build of the commit whose deploy failed", got, failed[:7])
+	if got := calls[len(calls)-1]["loopruntime-api"]; got != "develop-"+failed[:7] {
+		t.Errorf("loopruntime-api deployed as %q, want develop-%s, the build of the commit whose deploy failed", got, failed[:7])
 	}
 }
 
@@ -537,7 +537,7 @@ func TestStagingDeployPinsTheImageOfACommitWhoseDeployFailed(t *testing.T) {
 func TestStagingDeployPinsTheImageOfACommitTheTimerSkipped(t *testing.T) {
 	h := newDeployHarness(t)
 	skipped := h.commit(stagingPins + "# builds the api\n")
-	h.github.published["loop-runtime-api:develop-"+skipped[:7]] = true
+	h.github.published["loopruntime-api:develop-"+skipped[:7]] = true
 	h.commit(stagingPins + "# builds nothing\n")
 	h.artifactsRun("completed", "success")
 
@@ -545,8 +545,8 @@ func TestStagingDeployPinsTheImageOfACommitTheTimerSkipped(t *testing.T) {
 		t.Fatalf("deploy failed: %v\n%s", err, out)
 	}
 
-	if got := h.deployedTags()[0]["loop-runtime-api"]; got != "develop-"+skipped[:7] {
-		t.Errorf("loop-runtime-api deployed as %q, want develop-%s", got, skipped[:7])
+	if got := h.deployedTags()[0]["loopruntime-api"]; got != "develop-"+skipped[:7] {
+		t.Errorf("loopruntime-api deployed as %q, want develop-%s", got, skipped[:7])
 	}
 }
 
@@ -556,16 +556,16 @@ func TestStagingDeployPinsTheNewestBuildSinceTheRunningOne(t *testing.T) {
 	older := h.commit(stagingPins + "# older\n")
 	newer := h.commit(stagingPins + "# newer\n")
 	h.commit(stagingPins + "# head\n")
-	h.github.published["loop-runtime-api:develop-"+older[:7]] = true
-	h.github.published["loop-runtime-api:develop-"+newer[:7]] = true
+	h.github.published["loopruntime-api:develop-"+older[:7]] = true
+	h.github.published["loopruntime-api:develop-"+newer[:7]] = true
 	h.artifactsRun("completed", "success")
 
 	if out, err := h.deploy(); err != nil {
 		t.Fatalf("deploy failed: %v\n%s", err, out)
 	}
 
-	if got := h.deployedTags()[0]["loop-runtime-api"]; got != "develop-"+newer[:7] {
-		t.Errorf("loop-runtime-api deployed as %q, want the newest build develop-%s", got, newer[:7])
+	if got := h.deployedTags()[0]["loopruntime-api"]; got != "develop-"+newer[:7] {
+		t.Errorf("loopruntime-api deployed as %q, want the newest build develop-%s", got, newer[:7])
 	}
 }
 

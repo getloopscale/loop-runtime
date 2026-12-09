@@ -373,27 +373,27 @@ releases:
 {{- $platformRegistry := .Values | get "platformImages.registry" "" }}
       - image:
 {{- if $platformRegistry }}
-          repository: "{{ $platformRegistry }}loop-runtime-minio"
-          tag: {{ index .Values.platformImages.tags "loop-runtime-minio" | quote }}
+          repository: "{{ $platformRegistry }}loopruntime-minio"
+          tag: {{ index .Values.platformImages.tags "loopruntime-minio" | quote }}
 {{- else if .Values.profile.localRegistry }}
           repository: "k3d-loop-runtime-registry:5000/loop-runtime-minio"
           tag: "RELEASE.2024-12-18T13-15-44Z"
 {{- else }}
 {{- /* The same rule the platform charts follow: an environment that declares a
        registry prefix pulls from it; one that declares none (standalone self-host)
-       gets the bare image name, as loop-runtime-api's `repository: loop-runtime-api` does there. */}}
-          repository: "{{ .Values | get "registries.docrPrefix" "" }}loop-runtime-minio"
+       gets the bare image name, as loopruntime-api's `repository: loopruntime-api` does there. */}}
+          repository: "{{ .Values | get "registries.docrPrefix" "" }}loopruntime-minio"
           tag: "RELEASE.2024-12-18T13-15-44Z"
 {{- end }}
         mcImage:
 {{- if $platformRegistry }}
-          repository: "{{ $platformRegistry }}loop-runtime-clone-runner"
-          tag: {{ index .Values.platformImages.tags "loop-runtime-clone-runner" | quote }}
+          repository: "{{ $platformRegistry }}loopruntime-clone-runner"
+          tag: {{ index .Values.platformImages.tags "loopruntime-clone-runner" | quote }}
 {{- else if .Values.profile.localRegistry }}
           repository: "k3d-loop-runtime-registry:5000/loop-runtime-clone-runner"
           tag: "v0.1.0"
 {{- else }}
-          repository: "{{ .Values | get "registries.docrPrefix" "" }}loop-runtime-clone-runner"
+          repository: "{{ .Values | get "registries.docrPrefix" "" }}loopruntime-clone-runner"
           tag: "v0.1.0"
 {{- end }}
 {{- if .Values.profile.localObjectStore }}
@@ -809,8 +809,8 @@ releases:
             - name: ghcr-pull
 {{- end }}
         image:
-          repository: loop-console-dashboard
-          tag: {{ required "platformImages.tags.loop-console-dashboard is not set: pin the image CI published" (index .Values.platformImages.tags "loop-console-dashboard") | quote }}
+          repository: loopconsole-dashboard
+          tag: {{ required "platformImages.tags.loopconsole-dashboard is not set: pin the image CI published" (index .Values.platformImages.tags "loopconsole-dashboard") | quote }}
         config:
           # The SPA calls its own origin; public-routes proxies the APIs on the app host.
           viteApiUrl: ""
@@ -863,7 +863,7 @@ releases:
 {{- end }}
       - image:
           registry: {{ required "platformImages.registry is not set" .Values.platformImages.registry | trimSuffix "/" | quote }}
-          tag: {{ required "platformImages.tags.loop-edge is not set: pin the image CI published" (index .Values.platformImages.tags "loop-edge") | quote }}
+          tag: {{ required "platformImages.tags.loopedge is not set: pin the image CI published" (index .Values.platformImages.tags "loopedge") | quote }}
         platformDomains:
           {{- toYaml (required "customDomainEdge.platformDomains is not set" (.Values | get "customDomainEdge.platformDomains" list)) | nindent 10 }}
         acme:
@@ -1212,7 +1212,7 @@ releases:
     values:
       - rolesSql: {{ readFile "../scripts/production/provision-db-roles.sql" | toJson }}
         images:
-          migrate: "{{ .Values.platformImages.registry }}loop-runtime-api:{{ index .Values.platformImages.tags "loop-runtime-api" }}"
+          migrate: "{{ .Values.platformImages.registry }}loopruntime-api:{{ index .Values.platformImages.tags "loopruntime-api" }}"
 {{- end }}
 {{- if .Values.profile.awsLoadBalancerController }}
 

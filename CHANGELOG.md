@@ -21,6 +21,7 @@ to [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Staging runs loopmem 0.61.0, the release image the company forge published, instead of `develop-5a7bd5c`. (#387)
+- The platform images take the product name: `loopruntime-api`, `loopruntime-app-operator`, `loopruntime-platform-operator`, `loopruntime-tenant-operator`, `loopruntime-preview-operator`, `loopruntime-registry-token-minter`, `loopruntime-minio`, `loopruntime-clone-runner`, `loopruntime-syft-scanner`, `loopruntime-cosign-signer`, `loopruntime-ops` and `loopedge`, published by `release-artifacts.yml` and named by the chart defaults and the helmfiles. The console images staging pins become `loopconsole` and `loopconsole-dashboard`. Chart, release and service names keep the hyphen. (#388)
 
 ### Fixed
 

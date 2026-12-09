@@ -348,7 +348,7 @@ releases:
             - {{ printf "%s/%s/**" $.Values.tenantRegistry.host $.Values.tenantRegistry.repositoryPrefix | quote }}
           publicKeySecret: {{ .publicKeySecret | quote }}
 {{- if $.Values.profile.awsSecretsManager }}
-{{- with $.Values | get "platformImages.tags.loop-runtime-registry-token-minter" "" }}
+{{- with $.Values | get "platformImages.tags.loopruntime-registry-token-minter" "" }}
           # The signatures sit in the tenant registry, which refuses an anonymous read, and the
           # policy-controller looks the pull secret up in the namespace of the pod it admits.
           # The registry token minter runs as infra-live's `identity/<cell>-registry-token`

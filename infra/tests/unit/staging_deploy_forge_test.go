@@ -34,7 +34,7 @@ func TestStagingDeployFindsTheArtifactsRunByItsWorkflowFile(t *testing.T) {
 	h := newDeployHarness(t)
 	sha := h.commit(stagingPins + "# change\n")
 	h.forgeArtifactsRun("completed", "success")
-	h.github.published["loop-runtime-api:develop-"+sha[:7]] = true
+	h.github.published["loopruntime-api:develop-"+sha[:7]] = true
 
 	out, err := h.deploy()
 
@@ -45,8 +45,8 @@ func TestStagingDeployFindsTheArtifactsRunByItsWorkflowFile(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("the platform ran %d times, want 1: a run listed by `path` alone is the artifacts run\n%s", len(calls), out)
 	}
-	if got, want := calls[0]["loop-runtime-api"], "develop-"+sha[:7]; got != want {
-		t.Errorf("loop-runtime-api deployed as %q, want %q", got, want)
+	if got, want := calls[0]["loopruntime-api"], "develop-"+sha[:7]; got != want {
+		t.Errorf("loopruntime-api deployed as %q, want %q", got, want)
 	}
 }
 
@@ -72,7 +72,7 @@ func TestStagingDeployLogsInToARegistryThatIssuesNoAnonymousToken(t *testing.T) 
 	h := newDeployHarness(t)
 	sha := h.commit(stagingPins + "# change\n")
 	h.artifactsRun("completed", "success")
-	h.github.published["loop-runtime-api:develop-"+sha[:7]] = true
+	h.github.published["loopruntime-api:develop-"+sha[:7]] = true
 	h.github.registryLogin = "deploy:registry-secret"
 	auth := filepath.Join(t.TempDir(), "registry-auth")
 	if err := os.WriteFile(auth, []byte("deploy:registry-secret\n"), 0o600); err != nil {
@@ -93,8 +93,8 @@ func TestStagingDeployLogsInToARegistryThatIssuesNoAnonymousToken(t *testing.T) 
 	if len(calls) != 1 {
 		t.Fatalf("the platform ran %d times, want 1\n%s", len(calls), out)
 	}
-	if got, want := calls[0]["loop-runtime-api"], "develop-"+sha[:7]; got != want {
-		t.Errorf("loop-runtime-api deployed as %q, want %q: the image is published, but only a logged-in request can see it", got, want)
+	if got, want := calls[0]["loopruntime-api"], "develop-"+sha[:7]; got != want {
+		t.Errorf("loopruntime-api deployed as %q, want %q: the image is published, but only a logged-in request can see it", got, want)
 	}
 	if strings.Contains(out, "registry-secret") {
 		t.Errorf("the registry password reached the output:\n%s", out)

@@ -50,7 +50,7 @@ func TestLoopConsoleImageOverlayUsesGHCRCanonical(t *testing.T) {
 	bootstrapDefault := readFileText(t, repoFile(t, "charts", "loop-console", "values-bootstrap.yaml"))
 	if got, err := renderedImageRepository(bootstrapDefault); err != nil {
 		t.Errorf("could not read the image from charts/loop-console/values-bootstrap.yaml: %v", err)
-	} else if got != "ghcr.io/getloopscale/loop-console" {
+	} else if got != "ghcr.io/getloopscale/loopconsole" {
 		t.Errorf("charts/loop-console/values-bootstrap.yaml pulls %q, not the canonical GHCR repository — the image was never published to the legacy DOCR default (issue #104 Architecture A)", got)
 	}
 

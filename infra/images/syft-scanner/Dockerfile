@@ -36,7 +36,7 @@ ARG SYFT_TAG=v1.57.2
 ARG SYFT_COMMIT=1a72047fd46c72e0a12ee77e24b23d2316753d08
 
 LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runtime" \
-      org.opencontainers.image.title="loop-runtime-syft-scanner" \
+      org.opencontainers.image.title="loopruntime-syft-scanner" \
       org.opencontainers.image.description="syft SBOM scanner for LoopRuntime build pipeline, built from anchore/syft@${SYFT_COMMIT}" \
       io.loop-runtime.syft.release="${SYFT_TAG}" \
       io.loop-runtime.syft.revision="${SYFT_COMMIT}"

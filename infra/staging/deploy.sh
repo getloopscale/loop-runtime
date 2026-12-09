@@ -19,7 +19,7 @@
 #      failed, or that the timer skipped because develop moved on, still published its
 #      images, and they reach staging with the next deploy. The first deploy starts
 #      from the tags platformImages.tags pins in the staging environment. The images
-#      other repositories build (loop-console and loop-console-dashboard from
+#      other repositories build (loopconsole and loopconsole-dashboard from
 #      getloopscale/loop-console, looptrace from getloopscale/looptrace) keep the pins in git.
 #   4. Runs `task staging:platform` at that commit with those pins, applies the commit's
 #      edge Caddyfile when it differs from the installed one, and reports staging/deploy
@@ -54,7 +54,7 @@ RUN_GRACE_SECONDS="${DEPLOY_RUN_GRACE_SECONDS:-900}"
 # loop-rag, loop-guardrails, loop-prompt, loop-store, loop-skills, loop-databases and
 # loop-sandbox). No commit here builds them, so their pins are always the ones in git. A
 # test fails when staging pins an image that is neither here nor in release-artifacts.yml.
-EXTERNAL_IMAGES="loop-console loop-console-dashboard looptrace loopmem looprag loopguardrails loopprompt loopstore loopskills loopdatabases loop-sandbox"
+EXTERNAL_IMAGES="loopconsole loopconsole-dashboard looptrace loopmem looprag loopguardrails loopprompt loopstore loopskills loopdatabases loop-sandbox"
 STATUS_URL_BASE="${DEPLOY_STATUS_URL_BASE:-https://staging.getloopscale.com}"
 # The validation of a deployed commit, given its SHA. Empty: the checkout's validate.sh.
 VALIDATE_CMD="${DEPLOY_VALIDATE_CMD:-}"

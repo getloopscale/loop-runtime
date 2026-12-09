@@ -10,8 +10,8 @@ global:
   registry: {{ required "platformImages.registry is not set" .Values.platformImages.registry | trimSuffix "/" }}
 
 image:
-  repository: loop-console
-  tag: {{ required "platformImages.tags.loop-console is not set: pin the image CI published" (index .Values.platformImages.tags "loop-console") | quote }}
+  repository: loopconsole
+  tag: {{ required "platformImages.tags.loopconsole is not set: pin the image CI published" (index .Values.platformImages.tags "loopconsole") | quote }}
   pullPolicy: IfNotPresent
 
 imagePullSecrets:
