@@ -16,6 +16,7 @@ to [Semantic Versioning](https://semver.org/).
 
 - `charts/platform-postgres`: a role in `databases[].roles[]` takes `inRoles`, the roles it is made a member of. (loop-trace#18)
 - The `memory-edge` journey of `infra/staging/validate.sh` writes two facts through loop-console's `/v1/memory` with an API key minted on the console, recalls one, consolidates them with one reflect, lists them and forgets them. (#387)
+- Hydra accepts dynamic client registration (RFC 7591) at `<publicAuthUrl>/oauth2/register`, advertises it as `registration_endpoint` in both discovery documents, and lists the `platform.read`, `platform.write` and `platform.delete` scopes, so an MCP client can register itself before the user signs in. (#391)
 - Staging's core Prometheus probes loopmem's readiness (`/v1/health/ready`) through the blackbox exporter as the `data-plane-health` job, `LoopRuntimeLoopmemNotReady` fires after 5 minutes without it, and the home dashboard shows loopmem among the components. (#387)
 
 ### Changed
