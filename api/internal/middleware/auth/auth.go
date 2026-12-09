@@ -24,6 +24,7 @@ import (
 	"errors"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,6 +65,23 @@ type UserContext struct {
 	Email    string
 	TenantID string
 	Role     string
+	// Client names the client a trusted service acted through, such as "mcp/<client id>"
+	// for the platform MCP server. Set only from a request whose service-auth signature
+	// verified, so the audit trail can record it.
+	Client string
+}
+
+// clientPattern is the shape of X-Loop-Runtime-Client: a kind and an id.
+var clientPattern = regexp.MustCompile(`^[a-z]{1,16}/[A-Za-z0-9._:-]{1,128}$`)
+
+// trustedClient returns the client a signed service request names, or "" when the
+// header is absent or malformed.
+func trustedClient(r *http.Request) string {
+	client := r.Header.Get("X-Loop-Runtime-Client")
+	if !clientPattern.MatchString(client) {
+		return ""
+	}
+	return client
 }
 
 type contextKey string
@@ -111,6 +129,7 @@ func (a *Authenticator) MiddlewareWithTTL(validator TokenValidator, store Member
 					if userID != "" && tenantID != "" {
 						// Dual-control: Ed25519 signature gate (Phase 1 + Phase 2 logic).
 						sigPresent := hasServiceAuthSignatureHeaders(r)
+						client := ""
 						if sigPresent {
 							serviceAuthSignaturePresent.WithLabelValues("present").Inc()
 							ok, reason := a.verifyServiceAuthSignature(r, userID, tenantID)
@@ -122,6 +141,7 @@ func (a *Authenticator) MiddlewareWithTTL(validator TokenValidator, store Member
 								writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Invalid service authentication")
 								return
 							}
+							client = trustedClient(r)
 						} else {
 							serviceAuthSignaturePresent.WithLabelValues("absent").Inc()
 							if a.cfg.RequireSignature {
@@ -160,6 +180,7 @@ func (a *Authenticator) MiddlewareWithTTL(validator TokenValidator, store Member
 							Email:    email,
 							TenantID: tenantID,
 							Role:     role,
+							Client:   client,
 						})
 						next.ServeHTTP(w, r.WithContext(ctx))
 						return

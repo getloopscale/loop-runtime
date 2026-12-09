@@ -86,6 +86,7 @@ func mutate[In any](s *mcp.Server, e *Engine, name, title, description, scope st
 func registerPlatformTools(s *mcp.Server, e *Engine) {
 	registerProjectTools(s, e)
 	registerDeployTools(s, e)
+	registerSourceTools(s, e)
 	registerOperationTools(s, e)
 	registerEnvironmentTools(s, e)
 	registerSecretTools(s, e)
