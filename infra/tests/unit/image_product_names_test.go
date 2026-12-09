@@ -19,12 +19,6 @@ import (
 
 var productImageName = regexp.MustCompile(`^loop[a-z]+(-[a-z]+)*$`)
 
-// Images other repositories publish that still carry the old name. Each one leaves this
-// list when its repository publishes the product name (getloopscale/loop-runtime#388).
-var imagesAwaitingTheirRepository = map[string]bool{
-	"loop-sandbox": true,
-}
-
 func TestEveryImageThisRepositoryPublishesHasTheProductName(t *testing.T) {
 	for _, img := range planMatrix(t, loadReleaseArtifactsPlan(t)) {
 		if !productImageName.MatchString(img.Image) {
@@ -44,7 +38,7 @@ func TestEveryImageStagingPinsHasTheProductName(t *testing.T) {
 	}
 	var wrong []string
 	for image := range env.PlatformImages.Tags {
-		if !productImageName.MatchString(image) && !imagesAwaitingTheirRepository[image] {
+		if !productImageName.MatchString(image) {
 			wrong = append(wrong, image)
 		}
 	}

@@ -28,7 +28,7 @@ echo "${DOCKER_HOST:-host} $*" >>"$FAKE_STATE/daemons"
 if [ "$1" = "--config" ]; then shift 2; fi
 case "$1 ${2:-}" in
   "image inspect") [ -z "${FAKE_IMAGE_MISSING:-}" ] || exit 1 ;;
-  "images --format") [ -z "${DOCKER_HOST:-}" ] && echo "ghcr.io/getloopscale/loop-sandbox:template-codex-1" ;;
+  "images --format") [ -z "${DOCKER_HOST:-}" ] && echo "ghcr.io/getloopscale/loopsandbox:template-codex-1" ;;
   save*) echo image-tar ;;
   load*) cat >"$FAKE_STATE/loaded" ;;
   login*) cat >"$FAKE_STATE/login.stdin" ;;
@@ -47,7 +47,7 @@ exit 0
 
 const fakeSandboxYq = `#!/usr/bin/env bash
 case "$1" in
-  *loop-sandbox*) echo sha-abc1234 ;;
+  *loopsandbox*) echo sha-abc1234 ;;
   *registry*) echo ghcr.io/getloopscale/ ;;
 esac
 `
@@ -130,7 +130,7 @@ func TestSandboxUpRunsThePinnedImageBehindTheConsolesKey(t *testing.T) {
 	}
 	env := h.file("env")
 	for _, want := range []string{
-		"SANDBOX_IMAGE=ghcr.io/getloopscale/loop-sandbox:sha-abc1234",
+		"SANDBOX_IMAGE=ghcr.io/getloopscale/loopsandbox:sha-abc1234",
 		"SANDBOX_GATEWAY_PUBKEY=cHVibGlj",
 		"SANDBOX_BIND=10.40.0.1:8090",
 	} {
@@ -226,8 +226,8 @@ func TestTheStagingConsoleIsPointedAtTheSandbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`(?m)^\s+loop-sandbox: "sha-[0-9a-f]{7}"`).Match(environment) {
-		t.Error("environments/staging.yaml pins no loop-sandbox image (platformImages.tags.loop-sandbox: sha-<7 hex>)")
+	if !regexp.MustCompile(`(?m)^\s+loopsandbox: "sha-[0-9a-f]{7}"`).Match(environment) {
+		t.Error("environments/staging.yaml pins no loopsandbox image (platformImages.tags.loopsandbox: sha-<7 hex>)")
 	}
 }
 
@@ -297,8 +297,8 @@ func TestSandboxUpTakesAMissingImageFromTheRegistryMirror(t *testing.T) {
 	calls := h.file("calls")
 	for _, want := range []string{
 		"login --username puller --password-stdin git.example.com",
-		"pull --quiet git.example.com/getloopscale/loop-sandbox:sha-abc1234",
-		"tag git.example.com/getloopscale/loop-sandbox:sha-abc1234 ghcr.io/getloopscale/loop-sandbox:sha-abc1234",
+		"pull --quiet git.example.com/getloopscale/loopsandbox:sha-abc1234",
+		"tag git.example.com/getloopscale/loopsandbox:sha-abc1234 ghcr.io/getloopscale/loopsandbox:sha-abc1234",
 	} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("docker was not asked to %q:\n%s", want, calls)
@@ -310,7 +310,7 @@ func TestSandboxUpTakesAMissingImageFromTheRegistryMirror(t *testing.T) {
 	if got := h.file("login.stdin"); strings.TrimSpace(got) != "mirror-secret" {
 		t.Errorf("docker login read %q on stdin, want the mirror password", got)
 	}
-	if !strings.Contains(h.file("env"), "SANDBOX_IMAGE=ghcr.io/getloopscale/loop-sandbox:sha-abc1234\n") {
+	if !strings.Contains(h.file("env"), "SANDBOX_IMAGE=ghcr.io/getloopscale/loopsandbox:sha-abc1234\n") {
 		t.Error("the service must still run under the name the pin uses")
 	}
 }
@@ -419,7 +419,7 @@ func TestSandboxUpCopiesTheTemplatesToTheRootlessDaemon(t *testing.T) {
 		t.Fatalf("sandbox.sh up: %v\n%s", err, stderr)
 	}
 	daemons := h.file("daemons")
-	if !strings.Contains(daemons, "host save ghcr.io/getloopscale/loop-sandbox:template-codex-1") ||
+	if !strings.Contains(daemons, "host save ghcr.io/getloopscale/loopsandbox:template-codex-1") ||
 		!strings.Contains(daemons, sandboxRootlessHost+" load --quiet") {
 		t.Errorf("the template was not copied from the host's daemon to the rootless one:\n%s", daemons)
 	}

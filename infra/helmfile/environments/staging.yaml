@@ -125,11 +125,10 @@ platformImages:
     # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on.
     loopconsole: "develop-107eb52"
     loopconsole-dashboard: "develop-107eb52"
-    # getloopscale/loop-sandbox publishes this one, public on GHCR. It is not a chart's
-    # image: infra/staging/sandbox.sh runs it on the host's Docker. The first build
-    # with the gateway authentication, a plain `pip install` that works and no
-    # process ulimit, which a host shared with pods exceeds.
-    loop-sandbox: "sha-1f26727"
+    # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
+    # infra/staging/sandbox.sh runs it on the host's Docker. The build of release 0.2.0,
+    # the first under the product name, whose templates run as loopsandbox (#388).
+    loopsandbox: "sha-aad3695"
     # The data-plane services, each published by its own repository: loop-trace public on
     # GHCR, loop-rag private there (pulled with aws.imagePullSecret).
     looptrace: "develop-19a43de"
