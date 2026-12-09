@@ -35,8 +35,12 @@ type fakeEngine struct {
 }
 
 type fakeResponse struct {
-	status int
-	body   string
+	status      int
+	body        string
+	contentType string
+	// hold keeps the connection open after the body until the caller goes away, as a
+	// server-sent event stream does.
+	hold bool
 }
 
 func newFakeEngine(t *testing.T) *fakeEngine {
@@ -51,9 +55,19 @@ func newFakeEngine(t *testing.T) *fakeEngine {
 		if !ok {
 			resp = fakeResponse{status: http.StatusNotFound, body: `{"error":{"code":"NOT_FOUND","message":"no such route in the fake"}}`}
 		}
-		w.Header().Set("Content-Type", "application/json")
+		contentType := resp.contentType
+		if contentType == "" {
+			contentType = "application/json"
+		}
+		w.Header().Set("Content-Type", contentType)
 		w.WriteHeader(resp.status)
 		_, _ = w.Write([]byte(resp.body))
+		if resp.hold {
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		}
 	}))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -63,6 +77,20 @@ func (f *fakeEngine) on(method, path string, status int, body string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.responses[method+" "+path] = fakeResponse{status: status, body: body}
+}
+
+// onStream answers "METHOD /path" with a server-sent event stream that stays open.
+func (f *fakeEngine) onStream(method, path, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.responses[method+" "+path] = fakeResponse{status: http.StatusOK, body: body, contentType: "text/event-stream", hold: true}
+}
+
+// all returns every call received so far, in order.
+func (f *fakeEngine) all() []recordedCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]recordedCall(nil), f.calls...)
 }
 
 func (f *fakeEngine) last(t *testing.T) recordedCall {

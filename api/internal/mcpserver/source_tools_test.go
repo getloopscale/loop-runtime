@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package mcpserver
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	goJWT "github.com/golang-jwt/jwt/v5"
+)
+
+var probeManifest = map[string]any{
+	"version": 2,
+	"project": "someone-elses-name",
+	"services": []any{map[string]any{
+		"name": "app", "runtime": "node", "type": "server", "port": 3000,
+		"start": "node server.js", "healthcheck": "/health",
+	}},
+}
+
+// uploadedParts reads the multipart body the tool sent to POST /api/v1/source/upload.
+func uploadedParts(t *testing.T, call recordedCall) (manifest map[string]any, files map[string]string, order []string) {
+	t.Helper()
+	_, params, err := mime.ParseMediaType(call.Header.Get("Content-Type"))
+	if err != nil {
+		t.Fatalf("upload Content-Type %q: %v", call.Header.Get("Content-Type"), err)
+	}
+	mr := multipart.NewReader(bytes.NewReader(call.Body), params["boundary"])
+	files = map[string]string{}
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		order = append(order, part.FormName())
+		raw, _ := io.ReadAll(part)
+		switch part.FormName() {
+		case "services_json":
+			if err := json.Unmarshal(raw, &manifest); err != nil {
+				t.Fatalf("services_json is not JSON: %s", raw)
+			}
+		case "bundle":
+			gz, err := gzip.NewReader(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatalf("bundle is not gzip: %v", err)
+			}
+			tr := tar.NewReader(gz)
+			for {
+				h, err := tr.Next()
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, _ := io.ReadAll(tr)
+				files[h.Name] = string(data)
+			}
+		}
+	}
+	return manifest, files, order
+}
+
+// An agent publishes code it holds in the conversation: the tool bundles the files with
+// the manifest, uploads them and builds the services the manifest declares.
+func TestDeployFromSourceUploadsTheFilesAndBuildsTheManifestsServices(t *testing.T) {
+	h := newHarness(t)
+	h.engine.on(http.MethodPost, "/api/v1/source/upload", http.StatusOK, `{"commit_sha":"src-123"}`)
+	h.engine.on(http.MethodPost, "/api/v1/builds", http.StatusAccepted, `{"build_id":"b-9","stream_url":"/api/v1/builds/b-9/stream"}`)
+	cs := h.connect(t, h.issuer.token(t, nil))
+
+	res, text := callTool(t, cs, "deploy_from_source", map[string]any{
+		"project": "web", "environment": "production", "manifest": probeManifest,
+		"files": []any{
+			map[string]any{"path": "server.js", "content": "console.log('hi')"},
+			map[string]any{"path": "public/logo.bin", "content": base64.StdEncoding.EncodeToString([]byte{0, 1, 2}), "encoding": "base64"},
+		},
+	})
+	if res.IsError {
+		t.Fatalf("deploy_from_source failed: %s", text)
+	}
+	if !strings.Contains(text, `"build_id":"b-9"`) || !strings.Contains(text, "src-123") {
+		t.Errorf("result = %s, want the build id and the source id", text)
+	}
+
+	calls := h.engine.all()
+	if len(calls) != 2 || calls[0].Path != "/api/v1/source/upload" || calls[1].Path != "/api/v1/builds" {
+		t.Fatalf("engine calls = %v", calls)
+	}
+	manifest, files, order := uploadedParts(t, calls[0])
+	if strings.Join(order, ",") != "services_json,bundle" {
+		t.Errorf("parts = %v, want services_json before bundle (the API refuses another order)", order)
+	}
+	if manifest["project"] != "web" {
+		t.Errorf("manifest project = %v, want the tool's project: the API files the source under it", manifest["project"])
+	}
+	if files["server.js"] != "console.log('hi')" || files["public/logo.bin"] != "\x00\x01\x02" {
+		t.Errorf("bundle files = %q", files)
+	}
+	if files[".loopzero/services.json"] == "" {
+		t.Error("the bundle carries no .loopzero/services.json")
+	}
+
+	var build map[string]any
+	if err := json.Unmarshal(calls[1].Body, &build); err != nil {
+		t.Fatal(err)
+	}
+	if build["project_id"] != "web" || build["environment"] != "production" || build["commit_sha"] != "src-123" {
+		t.Errorf("build request = %v", build)
+	}
+	apps, _ := build["apps"].([]any)
+	if len(apps) != 1 {
+		t.Fatalf("build apps = %v, want the manifest's one service", build["apps"])
+	}
+	app := apps[0].(map[string]any)
+	if app["name"] != "app" || app["runtime"] != "node" || app["type"] != "server" || app["port"] != float64(3000) || app["start"] != "node server.js" {
+		t.Errorf("build app = %v", app)
+	}
+	if calls[1].Header.Get("Idempotency-Key") == "" {
+		t.Error("the build was submitted without an Idempotency-Key")
+	}
+}
+
+func TestDeployFromSourceRefusesWhatItCannotBundle(t *testing.T) {
+	h := newHarness(t)
+	cs := h.connect(t, h.issuer.token(t, nil))
+	big := strings.Repeat("a", maxSourceBytes+1)
+	cases := map[string]map[string]any{
+		"parent path":          {"files": []any{map[string]any{"path": "../etc/passwd", "content": "x"}}},
+		"absolute path":        {"files": []any{map[string]any{"path": "/etc/passwd", "content": "x"}}},
+		"duplicate path":       {"files": []any{map[string]any{"path": "a.js", "content": "x"}, map[string]any{"path": "./a.js", "content": "y"}}},
+		"bad base64":           {"files": []any{map[string]any{"path": "a.bin", "content": "%%%", "encoding": "base64"}}},
+		"unknown encoding":     {"files": []any{map[string]any{"path": "a.js", "content": "x", "encoding": "hex"}}},
+		"too large":            {"files": []any{map[string]any{"path": "a.js", "content": big}}},
+		"no files":             {"files": []any{}},
+		"no services":          {"files": []any{map[string]any{"path": "a.js", "content": "x"}}, "manifest": map[string]any{"version": 2, "services": []any{}}},
+		"service without name": {"files": []any{map[string]any{"path": "a.js", "content": "x"}}, "manifest": map[string]any{"version": 2, "services": []any{map[string]any{"runtime": "node"}}}},
+	}
+	for name, args := range cases {
+		t.Run(name, func(t *testing.T) {
+			full := map[string]any{"project": "web", "manifest": probeManifest}
+			for k, v := range args {
+				full[k] = v
+			}
+			res, text := callTool(t, cs, "deploy_from_source", full)
+			if !res.IsError {
+				t.Errorf("accepted: %s", text)
+			}
+		})
+	}
+	if h.engine.count() != 0 {
+		t.Errorf("the engine was called %d times for refused input", h.engine.count())
+	}
+}
+
+func TestDeployFromSourceNeedsTheWriteScope(t *testing.T) {
+	h := newHarness(t)
+	cs := h.connect(t, h.issuer.token(t, func(c goJWT.MapClaims) { c["scp"] = []string{"platform.read"} }))
+	res, text := callTool(t, cs, "deploy_from_source", map[string]any{
+		"project": "web", "manifest": probeManifest,
+		"files": []any{map[string]any{"path": "a.js", "content": "x"}},
+	})
+	if !res.IsError || !strings.Contains(text, "platform.write") {
+		t.Errorf("isError=%v text=%q", res.IsError, text)
+	}
+	if h.engine.count() != 0 {
+		t.Error("the engine was called without the scope")
+	}
+}
+
+// The API serves runtime logs only as a server-sent event stream that does not end. The
+// tool reads it for a bounded time and returns the lines that arrived.
+func TestRuntimeLogsReturnTheLinesOfABoundedRead(t *testing.T) {
+	h := newHarness(t)
+	h.engine.onStream(http.MethodGet, "/api/v1/projects/web/logs/stream",
+		"event: log\ndata: {\"line\":\"GET /health marker=one\"}\n\n"+
+			"event: log\ndata: {\"line\":\"GET /other\"}\n\n"+
+			": keepalive\n\n"+
+			"event: log\ndata: {\"line\":\"GET /health marker=two\"}\n\n")
+	cs := h.connect(t, h.issuer.token(t, nil))
+
+	start := time.Now()
+	res, text := callTool(t, cs, "get_runtime_logs", map[string]any{
+		"project": "web", "environment": "production", "since": "10m", "wait_seconds": 1, "contains": "marker=",
+	})
+	if res.IsError {
+		t.Fatalf("get_runtime_logs failed: %s", text)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("the call took %v; the read must stop at wait_seconds", elapsed)
+	}
+	if !strings.Contains(text, "marker=one") || !strings.Contains(text, "marker=two") || strings.Contains(text, "/other") || strings.Contains(text, "keepalive") {
+		t.Errorf("logs = %s", text)
+	}
+	call := h.engine.last(t)
+	if !strings.Contains(call.RawQuery, "env=production") || !strings.Contains(call.RawQuery, "since=10m") {
+		t.Errorf("query = %s", call.RawQuery)
+	}
+	if call.Header.Get("X-Loop-Runtime-Signature") == "" {
+		t.Error("the stream request was not signed")
+	}
+}
+
+func TestRuntimeLogsStopAtMaxLines(t *testing.T) {
+	h := newHarness(t)
+	var body strings.Builder
+	for i := 0; i < 50; i++ {
+		body.WriteString("data: {\"line\":\"line\"}\n\n")
+	}
+	h.engine.onStream(http.MethodGet, "/api/v1/projects/web/logs/stream", body.String())
+	cs := h.connect(t, h.issuer.token(t, nil))
+	res, text := callTool(t, cs, "get_runtime_logs", map[string]any{"project": "web", "max_lines": 3, "wait_seconds": 10})
+	if res.IsError {
+		t.Fatalf("failed: %s", text)
+	}
+	var out struct {
+		Lines []string `json:"lines"`
+	}
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("result is not JSON: %s", text)
+	}
+	if len(out.Lines) != 3 {
+		t.Errorf("%d lines, want 3", len(out.Lines))
+	}
+}
+
+func TestRuntimeLogsPassTheAPIsRefusalThrough(t *testing.T) {
+	h := newHarness(t)
+	h.engine.on(http.MethodGet, "/api/v1/projects/web/logs/stream", http.StatusNotFound, `{"error":{"code":"NOT_FOUND","message":"project web not found"}}`)
+	cs := h.connect(t, h.issuer.token(t, nil))
+	res, text := callTool(t, cs, "get_runtime_logs", map[string]any{"project": "web", "wait_seconds": 1})
+	if !res.IsError || !strings.Contains(text, "404") || !strings.Contains(text, "project web not found") {
+		t.Errorf("isError=%v text=%q", res.IsError, text)
+	}
+}

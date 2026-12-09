@@ -4,6 +4,7 @@
 package mcpserver
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -89,6 +90,68 @@ func enginePath(segments ...string) (string, error) {
 // Do sends req for p. The user and team always come from p, which comes from a
 // validated token; no tool input can name them.
 func (e *Engine) Do(ctx context.Context, p Principal, req engineRequest) (*engineResponse, error) {
+	r, err := e.newRequest(ctx, p, req)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := e.http.Do(r)
+	if err != nil {
+		return nil, fmt.Errorf("engine: %s %s: %w", req.Method, req.Path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxEngineResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("engine: read %s %s: %w", req.Method, req.Path, err)
+	}
+	if len(raw) > maxEngineResponseBytes {
+		return nil, fmt.Errorf("engine: %s %s answered more than %d bytes", req.Method, req.Path, maxEngineResponseBytes)
+	}
+	return &engineResponse{Status: resp.StatusCode, Body: raw}, nil
+}
+
+// Stream sends a GET for a server-sent event stream and hands the data of each event to
+// onData until onData returns false, the stream ends or ctx does. A stream that does not
+// end is the normal case, so ctx ending is not an error. An answer other than 200 comes
+// back as the response, for the caller to report as the API phrased it.
+func (e *Engine) Stream(ctx context.Context, p Principal, req engineRequest, onData func(string) bool) (*engineResponse, error) {
+	req.Method = http.MethodGet
+	r, err := e.newRequest(ctx, p, req)
+	if err != nil {
+		return nil, err
+	}
+	r.Header.Set("Accept", "text/event-stream")
+	// The client's timeout would cut the stream; ctx bounds it instead.
+	resp, err := (&http.Client{Transport: e.http.Transport}).Do(r)
+	if err != nil {
+		if ctx.Err() != nil {
+			return &engineResponse{Status: http.StatusOK}, nil
+		}
+		return nil, fmt.Errorf("engine: GET %s: %w", req.Path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+		return &engineResponse{Status: resp.StatusCode, Body: raw}, nil
+	}
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 64<<10), 1<<20)
+	for scanner.Scan() {
+		data, ok := strings.CutPrefix(scanner.Text(), "data:")
+		if !ok {
+			continue
+		}
+		if !onData(strings.TrimPrefix(data, " ")) {
+			break
+		}
+	}
+	if err := scanner.Err(); err != nil && ctx.Err() == nil {
+		return nil, fmt.Errorf("engine: read GET %s: %w", req.Path, err)
+	}
+	return &engineResponse{Status: http.StatusOK}, nil
+}
+
+// newRequest builds and signs the HTTP request for req.
+func (e *Engine) newRequest(ctx context.Context, p Principal, req engineRequest) (*http.Request, error) {
 	if p.UserID == "" || p.TenantID == "" {
 		return nil, errors.New("engine: principal without user or team")
 	}
@@ -130,20 +193,7 @@ func (e *Engine) Do(ctx context.Context, p Principal, req engineRequest) (*engin
 	if err := e.sign(r, p); err != nil {
 		return nil, err
 	}
-
-	resp, err := e.http.Do(r)
-	if err != nil {
-		return nil, fmt.Errorf("engine: %s %s: %w", req.Method, req.Path, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxEngineResponseBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("engine: read %s %s: %w", req.Method, req.Path, err)
-	}
-	if len(raw) > maxEngineResponseBytes {
-		return nil, fmt.Errorf("engine: %s %s answered more than %d bytes", req.Method, req.Path, maxEngineResponseBytes)
-	}
-	return &engineResponse{Status: resp.StatusCode, Body: raw}, nil
+	return r, nil
 }
 
 func (e *Engine) sign(r *http.Request, p Principal) error {

@@ -14,6 +14,8 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The platform MCP server deploys code an agent holds in the conversation and reads runtime logs. `deploy_from_source` takes a project, an environment, the `services.json` manifest and the files (text, or base64 for binary, at most 500 files and 2 MiB), uploads them as one bundle, builds the services the manifest declares and returns the build id. `get_runtime_logs` reads the live log stream of an environment for up to 30 seconds and returns at most 1,000 lines, optionally only those that contain a text. (#390)
+- The audit trail names the client a change came through: a request on the signed service path that carries `X-Loop-Runtime-Client` (such as `mcp/<client id>` from the platform MCP server) records it as `metadata.client`. The header is ignored on any other request. (#390)
 - `charts/platform-postgres`: a role in `databases[].roles[]` takes `inRoles`, the roles it is made a member of. (loop-trace#18)
 - The `memory-edge` journey of `infra/staging/validate.sh` writes two facts through loop-console's `/v1/memory` with an API key minted on the console, recalls one, consolidates them with one reflect, lists them and forgets them. (#387)
 - Hydra accepts dynamic client registration (RFC 7591) at `<publicAuthUrl>/oauth2/register`, advertises it as `registration_endpoint` in both discovery documents, and lists the `platform.read`, `platform.write` and `platform.delete` scopes, so an MCP client can register itself before the user signs in. (#391)
