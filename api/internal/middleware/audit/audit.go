@@ -55,11 +55,12 @@ func AuditLog(logger *slog.Logger, auditWriter AuditWriter) func(http.Handler) h
 			}
 
 			uc := auth.GetUserContext(r.Context())
-			var tenantID, userID, client string
+			var tenantID, userID, client, signer string
 			if uc != nil {
 				tenantID = uc.TenantID
 				userID = uc.UserID
 				client = uc.Client
+				signer = uc.Signer
 				fields = append(fields, "user_id", uc.UserID, "tenant_id", uc.TenantID)
 			}
 
@@ -85,6 +86,10 @@ func AuditLog(logger *slog.Logger, auditWriter AuditWriter) func(http.Handler) h
 				// The client a trusted service acted through, such as an MCP client (#390).
 				if client != "" {
 					metadata["client"] = client
+				}
+				// The service whose key signed the request, such as loop-runtime-mcp (#399).
+				if signer != "" {
+					metadata["signer"] = signer
 				}
 				auditWriter(tenantID, action, userID, resourceType, resolveResourceID(r), correlationID, metadata)
 			}

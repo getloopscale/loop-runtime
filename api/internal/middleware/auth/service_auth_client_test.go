@@ -13,20 +13,22 @@ import (
 )
 
 // The platform MCP server names the MCP client it acts through in X-Loop-Runtime-Client
-// (#390). The header is believed only on a request whose service-auth signature verified:
-// on any other request it is the caller's own claim, and it is dropped.
+// (#390). The header is believed only on a request whose v2 service-auth signature
+// verified, since v2 is the version that signs it (#400): on any other request it is the
+// caller's own claim, and it is dropped.
 func TestTheClientHeaderCountsOnlyOnASignedServiceRequest(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	cases := map[string]struct {
-		signed bool
+		signed int // 0 unsigned, 1 or 2 the signature version
 		client string
 		want   string
 	}{
-		"signed":              {signed: true, client: "mcp/9e7264a8-7cd0-4df3-9521-2c64cf053e18", want: "mcp/9e7264a8-7cd0-4df3-9521-2c64cf053e18"},
-		"unsigned":            {signed: false, client: "mcp/c-1", want: ""},
-		"signed, malformed":   {signed: true, client: "mcp/<script>", want: ""},
-		"signed, no kind":     {signed: true, client: "c-1", want: ""},
-		"signed, without one": {signed: true, client: "", want: ""},
+		"signed":              {signed: 2, client: "mcp/9e7264a8-7cd0-4df3-9521-2c64cf053e18", want: "mcp/9e7264a8-7cd0-4df3-9521-2c64cf053e18"},
+		"signed with v1":      {signed: 1, client: "mcp/c-1", want: ""},
+		"unsigned":            {signed: 0, client: "mcp/c-1", want: ""},
+		"signed, malformed":   {signed: 2, client: "mcp/<script>", want: ""},
+		"signed, no kind":     {signed: 2, client: "c-1", want: ""},
+		"signed, without one": {signed: 2, client: "", want: ""},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -44,11 +46,11 @@ func TestTheClientHeaderCountsOnlyOnASignedServiceRequest(t *testing.T) {
 			if c.client != "" {
 				req.Header.Set("X-Loop-Runtime-Client", c.client)
 			}
-			if c.signed {
-				sig, ts, n := signedHeaders(t, priv, "svc-user", "tn-svc", http.MethodPost, "/api/v1/projects", time.Now(), "nonce-"+name)
-				req.Header.Set("X-Loop-Runtime-Signature", sig)
-				req.Header.Set("X-Loop-Runtime-Timestamp", ts)
-				req.Header.Set("X-Loop-Runtime-Nonce", n)
+			switch c.signed {
+			case 1:
+				signV1(t, req, priv, "nonce-"+name)
+			case 2:
+				signV2(t, req, priv, "loop-console")
 			}
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)

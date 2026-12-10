@@ -100,7 +100,9 @@ func setupAuth(logger *slog.Logger) *AuthDeps {
 		AdminAPIKey:                os.Getenv("LOOP_RUNTIME_ADMIN_API_KEY"),
 		AdminAPIKeyPrevious:        os.Getenv("LOOP_RUNTIME_ADMIN_API_KEY_PREVIOUS"),
 		Ed25519PublicKeys:          loadServiceAuthEd25519Trust(logger),
+		SignerPublicKeys:           loadServiceAuthSignerKeys(logger),
 		RequireSignature:           serviceAuthRequireSignature(),
+		RequireSignatureV2:         serviceAuthRequireSignatureV2(),
 		NonceStore:                 nonceStore,
 	}
 
@@ -138,25 +140,67 @@ func loadServiceAuthEd25519Trust(logger *slog.Logger) []ed25519.PublicKey {
 // (Phase 1 default before operator bootstrap). Returns an error when
 // either env var is present but malformed.
 func loadServiceAuthEd25519TrustE() ([]ed25519.PublicKey, error) {
-	current := os.Getenv("LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_CURRENT")
-	previous := os.Getenv("LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_PREVIOUS")
+	return loadEd25519KeyPairE("LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_CURRENT", "LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_PREVIOUS")
+}
 
+// loadEd25519KeyPairE reads a current and a previous public key from two environment
+// variables. Either may be unset; one that is set but malformed is an error.
+func loadEd25519KeyPairE(currentEnv, previousEnv string) ([]ed25519.PublicKey, error) {
 	trust := []ed25519.PublicKey{}
-	if current != "" {
-		pub, err := decodeEd25519PublicKey(current)
-		if err != nil {
-			return nil, fmt.Errorf("LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_CURRENT: %w", err)
+	for _, name := range []string{currentEnv, previousEnv} {
+		encoded := os.Getenv(name)
+		if encoded == "" {
+			continue
 		}
-		trust = append(trust, pub)
-	}
-	if previous != "" {
-		pub, err := decodeEd25519PublicKey(previous)
+		pub, err := decodeEd25519PublicKey(encoded)
 		if err != nil {
-			return nil, fmt.Errorf("LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_PREVIOUS: %w", err)
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		trust = append(trust, pub)
 	}
 	return trust, nil
+}
+
+// serviceAuthSigners maps each signing service other than loop-console to the
+// environment variables of its public keys (#399). loop-console's keys keep the
+// variables that predate per-service keys (LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_*).
+var serviceAuthSigners = map[string][2]string{
+	"loop-runtime-mcp": {"LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_CURRENT", "LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_PREVIOUS"},
+}
+
+// loadServiceAuthSignerKeys is loadServiceAuthSignerKeysE with a malformed key turned
+// into a failed boot (RFC Q5 fail-closed).
+func loadServiceAuthSignerKeys(logger *slog.Logger) map[string][]ed25519.PublicKey {
+	signers, err := loadServiceAuthSignerKeysE()
+	if err != nil {
+		logger.Error("service-auth signer keys load failed (fail-closed)", "error", err)
+		os.Exit(1)
+	}
+	for name := range serviceAuthSigners {
+		if keys, ok := signers[name]; ok {
+			logger.Info("service-auth signer trusted", "signer", name, "trusted_keys", len(keys))
+		} else {
+			logger.Warn("service-auth signer has no key; its v2 signatures are refused", "signer", name)
+		}
+	}
+	return signers
+}
+
+// loadServiceAuthSignerKeysE returns the public keys of every signing service other
+// than loop-console that has at least one key configured. A service without keys is left
+// out, so the API refuses its signatures as an unknown signer.
+func loadServiceAuthSignerKeysE() (map[string][]ed25519.PublicKey, error) {
+	signers := map[string][]ed25519.PublicKey{}
+	for name, envs := range serviceAuthSigners {
+		keys, err := loadEd25519KeyPairE(envs[0], envs[1])
+		if err != nil {
+			return nil, fmt.Errorf("service-auth signer %s: %w", name, err)
+		}
+		if len(keys) > 0 {
+			signers[name] = keys
+		}
+	}
+	return signers, nil
 }
 
 // decodeEd25519PublicKey decodes a base64-encoded raw Ed25519 public
@@ -182,7 +226,20 @@ func decodeEd25519PublicKey(encoded string) (ed25519.PublicKey, error) {
 // 100% present rate. Setting it true on a stack without a deployed
 // signer would block all cloud→engine traffic.
 func serviceAuthRequireSignature() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE"))) {
+	return envFlag("LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE")
+}
+
+// serviceAuthRequireSignatureV2 reads LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE_V2,
+// which refuses v1 signatures and unsigned service calls (#400). Same values as
+// serviceAuthRequireSignature; default false. The operator sets it once
+// loop_runtime_service_auth_signature_version_total shows no more version 1.
+func serviceAuthRequireSignatureV2() bool {
+	return envFlag("LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE_V2")
+}
+
+// envFlag reports whether the variable holds "true", "1" or "yes", in any case.
+func envFlag(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
 	case "true", "1", "yes":
 		return true
 	default:

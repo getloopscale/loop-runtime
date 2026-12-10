@@ -76,7 +76,7 @@ require (
 	github.com/emicklei/go-restful/v3 v3.13.0 // indirect
 	github.com/felixge/httpsnoop v1.0.4 // indirect
 	github.com/fxamacker/cbor/v2 v2.9.0 // indirect
-	github.com/getloopscale/contracts v0.6.0
+	github.com/getloopscale/contracts v0.6.1-0.20261210140002-d411d4b74240
 	github.com/getloopscale/loop-runtime/operators/api v0.0.0
 	github.com/go-logr/logr v1.4.3 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
