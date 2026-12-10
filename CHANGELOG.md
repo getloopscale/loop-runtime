@@ -39,6 +39,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Signing in to connect an MCP client in a browser reaches the consent page: the dashboard's Content-Security-Policy allows the cloud host in `form-action`, which browsers apply to the redirects after the login form (#413).
 - The MCP sandbox tools tell the agent that files and working directories live under `/workspace`, the only place LoopSandbox accepts, instead of suggesting `/home/user` (#390).
 - The MCP tool `get_runtime_logs` reads production when no environment is given, as its schema says, instead of failing with "env query required"; `deploy_from_source` now tells the agent the manifest fields the API requires and that a server must answer `GET /health` (#390, #404).
 - `build-publish.yml` leaves `org.opencontainers.image.title`, `.description` and `.licenses` to the Dockerfile of the image it builds; the labels metadata-action derived from the repository overrode them, and the forge left the license empty. (#385)

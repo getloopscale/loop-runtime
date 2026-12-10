@@ -282,6 +282,15 @@ func openMCP(ctx context.Context, endpoint, token string) *mcpSession {
 }
 
 // call runs one tool and returns its text and whether it is an error result.
+// cleanupCall calls a tool from a DeferCleanup with a context of its own. For the last spec of
+// the ordered container, Ginkgo runs AfterAll, which cancels the journey's context, before the
+// spec's DeferCleanup; a cleanup on that context failed a spec whose body had passed.
+func cleanupCall(s *mcpSession, tool string, args map[string]any) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	_, _ = s.call(ctx, tool, args)
+}
+
 func (s *mcpSession) call(ctx context.Context, tool string, args map[string]any) (string, bool) {
 	GinkgoHelper()
 	status, out := s.post(ctx, "tools/call", map[string]any{"name": tool, "arguments": args}, false)
@@ -638,7 +647,7 @@ var _ = Describe("MCP platform", Label("live", "dogfood", "mcp-platform"), Order
 		sb := mcp.mustCall(ctx, "create_sandbox", map[string]any{"image": "python:3.12-slim", "ttl_seconds": 600, "metadata": map[string]any{"journey": "mcp-platform"}})
 		id, _ := sb["id"].(string)
 		Expect(id).To(HavePrefix("sbx_"), "create_sandbox: %v", sb)
-		DeferCleanup(func() { _, _ = mcp.call(ctx, "delete_sandbox", map[string]any{"sandbox_id": id}) })
+		DeferCleanup(func() { cleanupCall(mcp, "delete_sandbox", map[string]any{"sandbox_id": id}) })
 
 		mcp.mustCall(ctx, "write_file", map[string]any{"sandbox_id": id, "path": "/workspace/probe.py",
 			"content": "open('/workspace/out.txt', 'w').write('" + marker + "')\nprint('" + marker + "')\n"})
@@ -675,7 +684,7 @@ var _ = Describe("MCP platform", Label("live", "dogfood", "mcp-platform"), Order
 			"files": []map[string]any{{"path": "index.html", "content": page}}})
 		id, _ := art["id"].(string)
 		Expect(id).To(HavePrefix("art-"), "publish_artifact: %v", art)
-		DeferCleanup(func() { _, _ = mcp.call(ctx, "delete_artifact", map[string]any{"id": id}) })
+		DeferCleanup(func() { cleanupCall(mcp, "delete_artifact", map[string]any{"id": id}) })
 
 		engine := strings.TrimRight(env.CloudBaseURL, "/") + "/engine/api/v1/artifacts/" + id + "/view"
 		status, _, raw := artifactRequest(ctx, env, http.MethodGet, engine, engineJWT, "", nil)
