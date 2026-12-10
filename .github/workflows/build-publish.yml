@@ -59,6 +59,15 @@ on:
       # repository variables, so the account id is never fixed in text.
       ecr_registry:    { required: false, type: string,  default: "" }      # e.g. <account-id>.dkr.ecr.us-east-1.amazonaws.com
       aws_role_arn:    { required: false, type: string,  default: "" }      # role assumed through GitHub OIDC to push to ECR
+      # GitHub App that reads the private Go modules (loop-console#809). Pass the app's client id
+      # here and its private key as the CI_MODULES_APP_PRIVATE_KEY secret; the job then mints a
+      # read-only installation token that expires within the hour, instead of reading a long-lived
+      # GOMOD_TOKEN. The client id is not a secret. It is an input, and not read from `vars`, so
+      # the contract does not depend on which repository's variables a called workflow sees.
+      modules_app_client_id:    { required: false, type: string, default: "" }
+      # Comma-separated repositories of the caller's owner the token may read, e.g. "contracts".
+      # Empty = every repository the app is installed on.
+      modules_app_repositories: { required: false, type: string, default: "" }
     secrets:
       # Read-only deploy key for loop-runtime-contracts — the PREFERRED route since 2026-07-31. It
       # reaches exactly one repository, read-only, revocable on its own. The previous PAT died
@@ -68,6 +77,9 @@ on:
       # Legacy fallback. Kept for consumers of the reusable that still use it — the swap is
       # additive, not a break of contract.
       GOMOD_TOKEN:        { required: false }   # cross-repo read for the pinned private loop-runtime-contracts module
+      # Private key of the GitHub App named by `modules_app_client_id`. When set, the minted
+      # installation token replaces GOMOD_TOKEN for the build.
+      CI_MODULES_APP_PRIVATE_KEY: { required: false }
       DOCKERHUB_USERNAME: { required: false }
       DOCKERHUB_TOKEN:    { required: false }
       # Credentials for the company forge, read only when the repository variable FORGE_HOST
@@ -108,10 +120,26 @@ jobs:
       # Empty on the forge: the Dockerfiles prefer the SSH key when one is mounted, and that
       # path is tied to github.com. There the token path below is the one that reaches the modules.
       GOMOD_SSH_KEY: ${{ vars.FORGE_HOST == '' && secrets.GOMOD_SSH_KEY || '' }}
+      # "true" or "false" only, never the key: step `if:` cannot read `secrets`.
+      MODULES_APP_KEY_SET: ${{ secrets.CI_MODULES_APP_PRIVATE_KEY != '' }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+
+      # Short-lived, read-only token for the private Go modules, minted from the caller's GitHub
+      # App. The action revokes it when the job ends. Skipped on the company forge, where the
+      # forge token reads the modules and GitHub's API is not the one the runner talks to.
+      - name: Mint the private module token (GitHub App)
+        id: modules-token
+        if: ${{ env.MODULES_APP_KEY_SET == 'true' && vars.FORGE_HOST == '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.modules_app_client_id }}
+          private-key: ${{ secrets.CI_MODULES_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ inputs.modules_app_repositories }}
+          permission-contents: read
 
       - uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
 
@@ -294,7 +322,7 @@ jobs:
           # miss/failure must never fail the build. Warns and continues instead.
           cache-to: type=gha,mode=max,ignore-error=true,scope=${{ inputs.image }}
           secrets: |
-            gomod_token=${{ vars.FORGE_HOST != '' && secrets.FORGE_TOKEN || secrets.GOMOD_TOKEN }}
+            gomod_token=${{ vars.FORGE_HOST != '' && secrets.FORGE_TOKEN || steps.modules-token.outputs.token || secrets.GOMOD_TOKEN }}
           # The SSH key travels via `secret-envs`, NOT via `secrets`.
           #
           # The `key=value` form of `secrets:` is ONE LINE. A private key has several, and
@@ -415,7 +443,7 @@ jobs:
           # miss/failure must never fail the build. Warns and continues instead.
           cache-to: type=gha,mode=max,ignore-error=true,scope=${{ inputs.image }}
           secrets: |
-            gomod_token=${{ vars.FORGE_HOST != '' && secrets.FORGE_TOKEN || secrets.GOMOD_TOKEN }}
+            gomod_token=${{ vars.FORGE_HOST != '' && secrets.FORGE_TOKEN || steps.modules-token.outputs.token || secrets.GOMOD_TOKEN }}
           # The SSH key travels via `secret-envs`, NOT via `secrets`.
           #
           # The `key=value` form of `secrets:` is ONE LINE. A private key has several, and
