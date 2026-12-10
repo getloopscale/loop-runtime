@@ -30,6 +30,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Staging runs loop-console `develop-15e6554` and its dashboard: OAuth client registration keeps only the public client members, registered clients get access tokens of 15 minutes, and Settings lists the connected apps a user can revoke (getloopscale/loop-console#806, getloopscale/loop-console#807). (#390)
 - Staging runs loop-console `develop-69e845c`, whose consent screen lets a user approve a third-party OAuth client, such as an MCP client, for one of their teams (getloopscale/loop-console#802). (#390)
 - Staging runs the sandbox service of loop-sandbox 0.2.0 as `loopsandbox`, the product name, instead of `loop-sandbox` `sha-1f26727`. `infra/staging/sandbox.sh` reads the `loopsandbox` pin and carries the `loopsandbox:template-*` images to the rootless daemon. (#388)
 - Staging runs loopmem 0.61.0, the release image the company forge published, instead of `develop-5a7bd5c`. (#387)
