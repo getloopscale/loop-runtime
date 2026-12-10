@@ -5,6 +5,7 @@ package unit
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -251,5 +252,40 @@ func TestTheScreenPassAcceptsOnlyListedExpectedResponses(t *testing.T) {
 	}
 	if !strings.Contains(string(spec), "expectedResponses") {
 		t.Error("screens.spec.mjs does not read expectedResponses")
+	}
+}
+
+// The pass signs in as one identity from one address, so the API's pre-auth limiter counts
+// all of it against one bucket. It runs one browser and paces its /engine calls below that
+// limit (#416: at two browsers it reached 147 calls a minute and every later screen got 429).
+func TestTheScreenPassPacesItsCallsBelowThePerAddressLimit(t *testing.T) {
+	config, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/screens/playwright.config.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^\s*workers: 1,`).Match(config) {
+		t.Error("playwright.config.mjs does not run the pass in one worker")
+	}
+	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/screens/screens.spec.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`SCREENS_ENGINE_CALLS_PER_MINUTE \|\| (\d+)`).FindSubmatch(spec)
+	if m == nil {
+		t.Fatal("screens.spec.mjs has no SCREENS_ENGINE_CALLS_PER_MINUTE budget")
+	}
+	main, err := os.ReadFile(filepath.Join(repoRoot(), "api/cmd/main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := regexp.MustCompile(`NewIPRateLimiter\(ratelimit\.IPRateLimitConfig\{\s*Limit:\s*(\d+)`).FindSubmatch(main)
+	if limit == nil {
+		t.Fatal("api/cmd/main.go: the pre-auth IP limit was not found")
+	}
+	var budget, perIP int
+	fmt.Sscan(string(m[1]), &budget)
+	fmt.Sscan(string(limit[1]), &perIP)
+	if budget <= 0 || budget > perIP/2 {
+		t.Errorf("the pass budget is %d calls a minute; keep it at most half the per-address limit %d", budget, perIP)
 	}
 }

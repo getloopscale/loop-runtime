@@ -132,9 +132,9 @@ platformImages:
     # The data-plane services, each published by its own repository: loop-trace public on
     # GHCR, loop-rag private there (pulled with aws.imagePullSecret).
     looptrace: "develop-19a43de"
-    # The release image of loopmem 0.61.0 (tag v0.61.0, commit b4f3fc1f), which the
-    # company forge published; the nodes pull it through the registry mirror.
-    loopmem: "0.61.0"
+    # loop-mem develop 657089b on GHCR: reflect sends a user message (getloopscale/loop-mem#368),
+    # a provider-rejected key answers 503 (#367) and the base image clears CVE-2026-136270 (#370).
+    loopmem: "develop-657089b"
     looprag: "develop-fb88701"
     # getloopscale/loop-guardrails and loop-prompt publish these two to the forge only;
     # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
