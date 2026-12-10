@@ -226,13 +226,14 @@ func registerSourceTools(s *mcp.Server, e *Engine) {
 	type deployFromSource struct {
 		Project     string         `json:"project" jsonschema:"project name; create it first with create_project"`
 		Environment string         `json:"environment,omitempty" jsonschema:"environment name; defaults to production"`
-		Manifest    map[string]any `json:"manifest" jsonschema:"the services.json of the project (version 2): its services, each with name, runtime (node or python), type (server, worker or frontend), port, start and healthcheck; its project is set to the project above"`
+		Manifest    map[string]any `json:"manifest" jsonschema:"the services.json of the project: {\"version\": 2, \"services\": [...]}; each service needs name, runtime (node or python), type (server, worker or frontend), port, start, dev (the local start command), proxy (a path such as /web), cors and passSetCookie (booleans) and healthcheck; its project is set to the project above"`
 		Files       []sourceFile   `json:"files" jsonschema:"every file of the app; at most 500 files and 2 MiB"`
 	}
 	mcp.AddTool(s, &mcp.Tool{
 		Name:  "deploy_from_source",
 		Title: "Deploy from source",
 		Description: "Uploads the app's files with its services.json, then builds and deploys them to an environment. " +
+			"A server must answer GET /health with 200: the platform probes that path, whatever healthcheck says, and an app without it never becomes ready. " +
 			"Returns the build id; follow it with get_build until it ends, then get_project_status for the public URL. " +
 			"For a project connected to GitHub, pushing to its branch deploys instead.",
 		Annotations: additive,
@@ -315,7 +316,11 @@ func registerSourceTools(s *mcp.Server, e *Engine) {
 			return toolError("%v", err), nil, nil
 		}
 		q := url.Values{}
-		setIf(q, "env", in.Environment)
+		env := in.Environment
+		if env == "" {
+			env = "production"
+		}
+		q.Set("env", env)
 		setIf(q, "since", in.Since)
 		wait := clamp(in.WaitSeconds, defaultLogWait, maxLogWait)
 		limit := clamp(in.MaxLines, defaultLogLines, maxLogLines)

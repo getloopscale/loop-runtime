@@ -38,6 +38,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The MCP tool `get_runtime_logs` reads production when no environment is given, as its schema says, instead of failing with "env query required"; `deploy_from_source` now tells the agent the manifest fields the API requires and that a server must answer `GET /health` (#390, #404).
 - `build-publish.yml` leaves `org.opencontainers.image.title`, `.description` and `.licenses` to the Dockerfile of the image it builds; the labels metadata-action derived from the repository overrode them, and the forge left the license empty. (#385)
 - MCP clients that validate the OAuth registration response, such as Claude Code, can sign in to the platform MCP server. On the auth host, `public-routes` sends a `POST` to exactly `/oauth2/register` to loop-console, which drops the members Hydra returns empty; managing a registered client at `/oauth2/register/<id>` stays on Hydra. Staging runs loop-console `develop-d335cc4`, which answers that registration (getloopscale/loop-console#804). (#390)
 - MCP clients that pick their scopes from the server's metadata, such as Claude Code, ask for the scopes the platform MCP server checks. A server in `infra/helm/mcp-gateway` takes `scopes`, published as `scopes_supported` in its protected-resource metadata (RFC 9728), and staging lists `platform.read`, `platform.write` and `platform.delete` for the platform server. Without it Claude Code asked for no scope, and every tool refused the token. (#390)

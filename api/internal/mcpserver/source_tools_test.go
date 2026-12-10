@@ -7,6 +7,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -296,5 +297,42 @@ func TestRuntimeLogsSurviveALineLongerThanTheReadBuffer(t *testing.T) {
 	}
 	if !strings.Contains(text, "marker=ok") {
 		t.Errorf("the line after the long one was lost: %.300s", text)
+	}
+}
+
+// The schema promises production when environment is left out, and the API's log stream
+// refuses a request without env, so the tool fills it in.
+func TestRuntimeLogsDefaultToProduction(t *testing.T) {
+	h := newHarness(t)
+	h.engine.onStream(http.MethodGet, "/api/v1/projects/web/logs/stream", "data: hello\n\n")
+	cs := h.connect(t, h.issuer.token(t, nil))
+	if res, text := callTool(t, cs, "get_runtime_logs", map[string]any{"project": "web", "wait_seconds": 1}); res.IsError {
+		t.Fatalf("get_runtime_logs: %s", text)
+	}
+	if q := h.engine.last(t).RawQuery; !strings.Contains(q, "env=production") {
+		t.Errorf("query = %q, want env=production", q)
+	}
+}
+
+// An agent reads only the tool description before its first deploy. It must learn the
+// manifest fields the API requires and the /health path the platform probes (#404).
+func TestDeployFromSourceTellsTheAgentWhatTheAPIRequires(t *testing.T) {
+	h := newHarness(t)
+	cs := h.connect(t, h.issuer.token(t, nil))
+	res, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text string
+	for _, tool := range res.Tools {
+		if tool.Name == "deploy_from_source" {
+			raw, _ := json.Marshal(tool)
+			text = string(raw)
+		}
+	}
+	for _, want := range []string{"GET /health", "proxy", "dev", "cors", "passSetCookie"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("deploy_from_source never mentions %q", want)
+		}
 	}
 }
