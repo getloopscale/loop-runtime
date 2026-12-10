@@ -43,6 +43,9 @@ config:
   # The public half of the platform MCP server's own key (service-auth-mcp-ed25519-public-key),
   # trusted for the signer loop-runtime-mcp only (#399).
   loopRuntimeServiceAuthMcpEd25519PublicCurrent: {{ requiredEnv "LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY" | quote }}
+  # Refuse v1 signatures and unsigned service-auth (#399). Both signers sign v2 since
+  # loop-console build 0579f4e; the API counted no v1 and no unsigned call after it went live.
+  loopRuntimeServiceAuthRequireSignatureV2: "true"
   # Tenant secrets are encrypted by OpenBao's transit engine on the secrets cluster (ADR
   # 2026-11-25 tenant secrets on OpenBao). The name resolves on core to the selector-less
   # Service infra/staging/openbao.sh points at the secrets cluster's NodePort, so the
