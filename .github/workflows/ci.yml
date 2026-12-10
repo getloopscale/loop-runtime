@@ -310,8 +310,16 @@ jobs:
             echo "::error::pkg/go.mod asks for $pkg_v and api/go.mod asks for $api_v — align them before going on."
             exit 1
           fi
-          echo "loop-runtime-contracts: $pkg_v"
-          echo "ref=$pkg_v" >> "$GITHUB_OUTPUT"
+          ref="$pkg_v"
+          # A pseudo-version (vX.Y.Z-0.<timestamp>-<12 hex>) names an untagged commit, such
+          # as a develop merge taken before a release. actions/checkout needs the full SHA,
+          # so the 12-character prefix is resolved in a blobless clone.
+          if [[ "$ref" =~ [.-][0-9]{14}-([0-9a-f]{12})$ ]]; then
+            git clone --quiet --bare --filter=blob:none git@github.com:getloopscale/contracts.git "$RUNNER_TEMP/contracts-resolve"
+            ref=$(git -C "$RUNNER_TEMP/contracts-resolve" rev-parse --verify "${BASH_REMATCH[1]}^{commit}")
+          fi
+          echo "loop-runtime-contracts: $pkg_v ($ref)"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
         with:
@@ -511,7 +519,15 @@ jobs:
             echo "::error::loop-runtime/api/go.mod does not declare loop-runtime-contracts."
             exit 1
           fi
-          echo "ref=$api_v" >> "$GITHUB_OUTPUT"
+          ref="$api_v"
+          # A pseudo-version (vX.Y.Z-0.<timestamp>-<12 hex>) names an untagged commit, such
+          # as a develop merge taken before a release. actions/checkout needs the full SHA,
+          # so the 12-character prefix is resolved in a blobless clone.
+          if [[ "$ref" =~ [.-][0-9]{14}-([0-9a-f]{12})$ ]]; then
+            git clone --quiet --bare --filter=blob:none git@github.com:getloopscale/contracts.git "$RUNNER_TEMP/contracts-resolve"
+            ref=$(git -C "$RUNNER_TEMP/contracts-resolve" rev-parse --verify "${BASH_REMATCH[1]}^{commit}")
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
         with:
