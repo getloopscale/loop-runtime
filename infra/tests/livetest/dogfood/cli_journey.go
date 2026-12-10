@@ -26,7 +26,7 @@ const (
 	// PublishedCLIVersion is the version of the `loopscale` npm package the
 	// journey installs. It names a version already on npm, and it moves only
 	// when someone bumps it here, after the release it names is published.
-	PublishedCLIVersion = "0.4.0"
+	PublishedCLIVersion = "0.5.2"
 
 	// CLINodeImage runs npm and the CLI. The staging host has Docker and no
 	// node, so the CLI runs in a container on the host's network, which

@@ -1,7 +1,7 @@
 {
   "comment": "The console's menu, pillar by pillar: the journeys of infra/staging/validate.sh that exercise each one, and the screens the screen pass opens. A pillar with no journey yet is listed in journeyGaps until it gets one (#414). {project} is the validation project.",
   "project": "staging-validate",
-  "journeyGaps": ["knowledge-base", "billing", "settings", "workspace", "cli"],
+  "journeyGaps": ["knowledge-base", "billing", "settings", "workspace"],
   "pillars": [
     {"id": "overview", "label": "Overview", "journeys": ["j18"], "screens": [
       {"name": "Overview", "path": "/"}

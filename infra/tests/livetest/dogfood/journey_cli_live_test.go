@@ -296,7 +296,7 @@ var _ = Describe("CLI", Ordered, Label("live", "dogfood", "cli"), func() {
 				return true, ""
 			}
 			lines := len(strings.Fields(strings.TrimSpace(result.Stdout)))
-			return false, fmt.Sprintf("exit %d after printing %d lines without the marker, stderr %q (getloopscale/loop-cli#78: 0.4.0 never opens the stream)",
+			return false, fmt.Sprintf("exit %d after printing %d lines without the marker, stderr %q (getloopscale/loop-cli#78: before 0.5.2 the stream was never opened)",
 				result.ExitCode, lines, truncate(strings.TrimSpace(result.Stderr), 300))
 		}))
 	})
