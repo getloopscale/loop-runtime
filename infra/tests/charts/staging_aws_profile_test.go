@@ -59,9 +59,9 @@ func TestStagingApiPublishesRoutesToTheEdgeKeyValueStore(t *testing.T) {
 	if got := dig(config, "data", "LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_CURRENT"); got != stagingServiceAuthMCPPublicKey {
 		t.Errorf("LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_CURRENT = %v, want the MCP server's public key", got)
 	}
-	// The v2 cutover is the operator's to make after measuring (#400): off by default.
-	if got := dig(config, "data", "LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE_V2"); got != "false" {
-		t.Errorf("LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE_V2 = %v, want \"false\"", got)
+	// Staging made the v2 cutover after measuring no v1 and no unsigned call (#399, #400).
+	if got := dig(config, "data", "LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE_V2"); got != "true" {
+		t.Errorf("LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE_V2 = %v, want \"true\"", got)
 	}
 	if got := dig(config, "data", "LOOP_RUNTIME_EDGE_KVS_ARN"); got != stagingEdgeKVSArn {
 		t.Errorf("LOOP_RUNTIME_EDGE_KVS_ARN = %v, want %s", got, stagingEdgeKVSArn)
