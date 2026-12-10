@@ -505,3 +505,9 @@ openbao:
   replicas: 1
   nodePort: 30200
   clientCidr: "10.40.0.0/16"
+
+# The peers Traefik takes X-Forwarded-For and X-Real-IP from (helm/traefik/values-alb): the
+# VPC, where the emulator's ALB reaches a node's NodePort, and the pod range, whose node
+# gateways kube-proxy hands some of those connections from (#393, #416).
+traefik:
+  forwardedHeadersTrustedIPs: ["10.40.0.0/16", "100.64.0.0/16"]

@@ -32,6 +32,10 @@ ingressRoute:
 
 config:
   loopRuntimeEnv: "production"
+  # The API's peers are Traefik and loop-console, pods of the core cluster. It believes the
+  # client address in X-Forwarded-For only from them, and counts its pre-auth limit by that
+  # address; with no trusted peer every console user shared one bucket (#416).
+  loopRuntimeTrustedProxyCidrs: "100.64.0.0/16"
   # The public half of the key loop-console signs its forwarded calls with
   # (service-auth-ed25519-public-key of the platform secret, read by staging:platform).
   # Without it the API refuses every call the console signs.
