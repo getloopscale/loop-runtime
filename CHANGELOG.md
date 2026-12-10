@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `build-publish.yml` reads the private Go modules with a short-lived GitHub App token. A caller passes the app's client id as `modules_app_client_id`, optionally the repositories as `modules_app_repositories`, and the private key as the `CI_MODULES_APP_PRIVATE_KEY` secret; the job mints a read-only installation token and gives it to the build as the `gomod_token` secret. Callers that pass `GOMOD_TOKEN` or `GOMOD_SSH_KEY` work as before. (getloopscale/loop-console#809)
 - Staging validation opens every console screen in a browser after the journeys and reports the result as its own commit status, `staging/screens`; a test fails when a console pillar has no journey in the validate (#414).
 - The platform MCP server publishes artifacts: `publish_artifact` sends a static page with its assets (up to 500 files and 2 MiB, text or base64) as a new artifact, or as a new version when given `artifact_id` (#390).
 - The platform MCP server runs code in sandboxes for the signed-in team: `list_sandboxes`, `get_sandbox`, `create_sandbox`, `run_command` (exit code, stdout and stderr, at most 50 seconds and 256 KiB of each stream), `read_file` and `write_file` (up to 1 MiB, text or base64) and `delete_sandbox`. It calls LoopSandbox the way loop-console's sandbox gateway does, with the user and team signed and without the loop-runtime-api service secret; the chart takes the address as `sandboxUrl`, and staging sets it from `LOOP_RUNTIME_SANDBOX_API_URL` (#390).
