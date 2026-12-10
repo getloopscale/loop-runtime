@@ -128,6 +128,10 @@ const (
 )
 
 // AppManifestInput contains everything needed to generate manifests for a single app.
+// DefaultHealthPath is the path the probes request when the app declares no
+// healthcheck.
+const DefaultHealthPath = "/health"
+
 type AppManifestInput struct {
 	Name     string            // e.g., "api", "worker", "dashboard"
 	Type     string            // "server", "worker", "frontend"
@@ -136,6 +140,12 @@ type AppManifestInput struct {
 	Secrets  []string          // Secret names from loopzero.yaml (injected via envFrom)
 	Env      map[string]string // Environment variables
 	Replicas int               // Desired replica count (default: 1 when 0)
+
+	// HealthPath is the HTTP path the startup, readiness and liveness probes
+	// request: the `healthcheck` the app's services.json declares. Empty means
+	// DefaultHealthPath, which is also what builds stored before the field
+	// existed get.
+	HealthPath string
 
 	// Autoscaling configures HPA generation. When non-nil, an HPA is rendered
 	// alongside the Deployment and the Deployment replicas are set to MinReplicas.

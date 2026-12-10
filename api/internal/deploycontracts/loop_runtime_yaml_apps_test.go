@@ -246,3 +246,14 @@ func TestConvertLoopRuntimeYamlApps_AppSpecFieldCount(t *testing.T) {
 			len(covered), expectedExtractedFields)
 	}
 }
+
+// A repository deploy (push or preview) reads the descriptor's apps block. Its
+// `healthcheck` is the path the pods are probed on (#404).
+func TestConvertLoopRuntimeYamlApps_HealthcheckPreserved(t *testing.T) {
+	got := ConvertLoopRuntimeYamlApps(map[string]map[string]interface{}{
+		"app": {"start": "node server.js", "healthcheck": "/"},
+	})
+	if len(got) != 1 || got[0].HealthPath != "/" {
+		t.Errorf("healthcheck lost: got %+v", got)
+	}
+}

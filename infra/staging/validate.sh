@@ -155,7 +155,8 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #   mcp-platform: signs in to the platform MCP server as an MCP client does (discovery
 #     from the 401, dynamic client registration, authorization code with PKCE, the
 #     console's consent screen), deploys the env-probe app as mcp-validate with the
-#     tools, reads its logs, scales it, sets a secret, finds the changes in the audit
+#     tools, declaring a healthcheck other than /health, which the app alone answers,
+#     so the deploy is ready only if the probes use the declared path (#404), reads its logs, scales it, sets a secret, finds the changes in the audit
 #     trail under the client, and checks that another team, a read-only token and a
 #     token of another resource are refused; then deletes the project. About as long as
 #     a first build of the probe app (#390).

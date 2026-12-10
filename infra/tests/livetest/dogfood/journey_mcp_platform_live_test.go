@@ -51,6 +51,10 @@ const (
 	// mcpRedirectURI is a loopback redirect, as a desktop MCP client registers. Nothing
 	// listens there: the journey reads the code from the redirect itself.
 	mcpRedirectURI = "http://127.0.0.1:47613/callback"
+	// mcpHealthPath is the healthcheck the journey's manifest declares. The probe app
+	// answers it, and /health with 404, so the deploy becomes ready only when the
+	// platform probes the declared path (#404).
+	mcpHealthPath = "/ready"
 )
 
 var (
@@ -483,7 +487,7 @@ var _ = Describe("MCP platform", Label("live", "dogfood", "mcp-platform"), Order
 		Expect(who["client_id"]).To(Equal(clientID))
 	})
 
-	It("spec 6: the agent creates a project, deploys the app from source, and the app answers on its URL", func() {
+	It("spec 6: the agent creates a project, deploys the app from source with a healthcheck other than /health, and the app answers on its URL", func() {
 		Expect(mcp).ToNot(BeNil(), "spec 6 needs the session of spec 5")
 		// A run that stopped before AfterAll leaves the project behind.
 		_, _ = mcp.call(ctx, "delete_project", map[string]any{"project": mcpProject})
@@ -494,6 +498,12 @@ var _ = Describe("MCP platform", Label("live", "dogfood", "mcp-platform"), Order
 		Expect(err).ToNot(HaveOccurred())
 		manifest := map[string]any{}
 		Expect(json.Unmarshal(manifestRaw, &manifest)).To(Succeed())
+		services, _ := manifest["services"].([]any)
+		Expect(services).To(HaveLen(1), "the probe app manifest declares one service")
+		service, _ := services[0].(map[string]any)
+		Expect(service).ToNot(BeNil())
+		service["healthcheck"] = mcpHealthPath
+		service["start"] = "node server.js --health-path=" + mcpHealthPath
 		deployed := mcp.mustCall(ctx, "deploy_from_source", map[string]any{
 			"project": mcpProject, "environment": ProbeEnvironment, "manifest": manifest, "files": probeFiles(),
 		})
@@ -534,19 +544,24 @@ var _ = Describe("MCP platform", Label("live", "dogfood", "mcp-platform"), Order
 			return appURL != "", "the active release has no URL"
 		})).To(Succeed())
 
-		Expect(WaitFor(ctx, "spec 6: GET "+appURL+"/health answers 200", releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
-			status, err := CallApp(ctx, env.HTTPClient, appURL, "/health")
+		Expect(WaitFor(ctx, "spec 6: GET "+appURL+mcpHealthPath+" answers 200", releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			status, err := CallApp(ctx, env.HTTPClient, appURL, mcpHealthPath)
 			if err != nil {
 				return false, err.Error()
 			}
 			return status == http.StatusOK, fmt.Sprintf("HTTP %d", status)
 		})).To(Succeed())
+		// The release went active, so the probes passed; with /health answering 404 they
+		// can only have requested the declared path (#404).
+		status, err := CallApp(ctx, env.HTTPClient, appURL, "/health")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(status).To(Equal(http.StatusNotFound), "the app answers /health, so the deploy does not prove the probes use %s", mcpHealthPath)
 	})
 
 	It("spec 7: get_runtime_logs brings back a request the app just served", func() {
 		Expect(appURL).ToNot(BeEmpty(), "spec 7 needs the app of spec 6")
 		Expect(WaitFor(ctx, "spec 7: the log line of marker "+marker+" is read through the tool", 3*time.Minute, pollInterval, func(ctx context.Context) (bool, string) {
-			if _, err := CallApp(ctx, env.HTTPClient, appURL, "/health?marker="+marker); err != nil {
+			if _, err := CallApp(ctx, env.HTTPClient, appURL, mcpHealthPath+"?marker="+marker); err != nil {
 				return false, err.Error()
 			}
 			text, isError := mcp.call(ctx, "get_runtime_logs", map[string]any{

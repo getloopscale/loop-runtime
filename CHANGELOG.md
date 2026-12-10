@@ -41,6 +41,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The startup, readiness and liveness probes of a server request the `healthcheck` its `services.json` declares, with `/health` when none is declared. `POST /api/v1/builds` takes it per app as `healthcheck`, the build stores it so a scale, custom domain or redeploy probes the same path, a repository deploy reads it from the descriptor's app, `deploy_from_source` sends it, and a value that is not an HTTP path is refused with 400 `INVALID_HEALTHCHECK`. Before, every server was probed on `/health`, so an app that answered only its declared path never became ready. (#404)
 - Staging's per-source limits on the public database entry apply to the public address only. They matched any destination on port 5432, the emulated RDS included, so a cluster node's platform connections shared one budget and Hydra's database dials were reset, which made `GET /v1/connected-apps` answer 503. (#425)
 - The staging screen pass creates the validation project when it is missing before it opens the first screen. `app-lifecycle` deletes the project, and the Project overview screen got 404s whenever no later journey recreated it. (#426)
 - The runtime and build log streams give each line its own event id, the nanosecond timestamp Loki stored, instead of the second it was logged in. `loopscale logs --runtime` no longer drops every line after the first of each second, and the stream no longer sends the last second's lines again on each poll (#423).

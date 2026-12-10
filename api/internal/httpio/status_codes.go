@@ -45,6 +45,8 @@ var apiStatusByCode = map[string]int{
 	// GET /builds/{id}/logs — the log backend could not be reached. 503, not
 	// 200-with-no-entries: an outage must not read as "this build has no logs".
 	"LOGS_UNAVAILABLE": http.StatusServiceUnavailable, // logs/logshttp
+	// POST /builds: a services.json healthcheck that is not an HTTP path (#404).
+	"INVALID_HEALTHCHECK": http.StatusBadRequest, // builds/buildshttp
 }
 
 func init() {

@@ -61,6 +61,8 @@ type manifestService struct {
 	Runtime string `json:"runtime"`
 	Port    int    `json:"port"`
 	Start   string `json:"start"`
+	// Healthcheck is the path the platform probes; the build carries it (#404).
+	Healthcheck string `json:"healthcheck"`
 }
 
 // bundleSource validates the files and writes a tar.gz of them with the manifest at
@@ -181,7 +183,7 @@ func projectManifest(manifest map[string]any, project string) ([]byte, []map[str
 			return nil, nil, fmt.Errorf("manifest service %d has no name", i)
 		}
 		app := map[string]any{"name": svc.Name}
-		for key, value := range map[string]string{"type": svc.Type, "runtime": svc.Runtime, "start": svc.Start} {
+		for key, value := range map[string]string{"type": svc.Type, "runtime": svc.Runtime, "start": svc.Start, "healthcheck": svc.Healthcheck} {
 			if value != "" {
 				app[key] = value
 			}
@@ -233,7 +235,7 @@ func registerSourceTools(s *mcp.Server, e *Engine) {
 		Name:  "deploy_from_source",
 		Title: "Deploy from source",
 		Description: "Uploads the app's files with its services.json, then builds and deploys them to an environment. " +
-			"A server must answer GET /health with 200: the platform probes that path, whatever healthcheck says, and an app without it never becomes ready. " +
+			"A server must answer GET on its healthcheck path (such as /health) with 200: the platform probes that path, and an app that does not answer it never becomes ready. " +
 			"Returns the build id; follow it with get_build until it ends, then get_project_status for the public URL. " +
 			"For a project connected to GitHub, pushing to its branch deploys instead.",
 		Annotations: additive,
