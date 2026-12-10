@@ -147,3 +147,7 @@ logs:
           Host: keep
           X-Correlation-ID: keep
           User-Agent: keep
+          # The chain of proxies in front of Traefik (Caddy and the ALB on staging,
+          # CloudFront and the ALB in production). The rate limits key on the client
+          # address picked from it (#393), and the log shows which address that is.
+          X-Forwarded-For: keep
