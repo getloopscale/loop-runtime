@@ -197,8 +197,10 @@ func (execBuilder) BuildWithoutWorkspace(root, mod string) error {
 	return nil
 }
 
-// reFetchFailure is the line `go build` prints when it cannot read a dependency's go.mod.
-var reFetchFailure = regexp.MustCompile(`reading (\S+)/go\.mod at revision \S+:`)
+// reFetchFailure is the line `go build` prints when it cannot read a dependency's go.mod
+// at a tagged version, or, for a pseudo-version, when it cannot resolve the commit:
+// "<module>@<version>: invalid version: git ls-remote ...".
+var reFetchFailure = regexp.MustCompile(`(?:reading (\S+)/go\.mod at revision \S+:|(\S+)@\S+: invalid version: git ls-remote )`)
 
 // reCompilerDiagnostic is a `file.go:line:col:` diagnostic.
 var reCompilerDiagnostic = regexp.MustCompile(`(?m)^\s*\S+\.go:\d+:\d+: .*$`)
@@ -235,9 +237,10 @@ func unreachableDependencies(output string) ([]string, bool) {
 	seen := map[string]bool{}
 	var deps []string
 	for _, m := range reFetchFailure.FindAllStringSubmatch(output, -1) {
-		if !seen[m[1]] {
-			seen[m[1]] = true
-			deps = append(deps, m[1])
+		dep := m[1] + m[2] // one of the two alternatives matched
+		if !seen[dep] {
+			seen[dep] = true
+			deps = append(deps, dep)
 		}
 	}
 	if len(deps) == 0 {

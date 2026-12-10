@@ -7,6 +7,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -155,9 +157,20 @@ func TestEngineCallsCarryTheSignedIdentityOfTheToken(t *testing.T) {
 	if h.Get("Authorization") != "" {
 		t.Error("the engine call carries an Authorization header; the user's token must never be forwarded")
 	}
+	// v2 under the MCP server's own signer name, so the API checks its own key and the
+	// signature covers the client header and the body (#399, #400).
+	if h.Get("X-Loop-Runtime-Signature-Version") != "2" || h.Get("X-Loop-Runtime-Signer") != "loop-runtime-mcp" {
+		t.Fatalf("signature version %q, signer %q; want 2 and loop-runtime-mcp",
+			h.Get("X-Loop-Runtime-Signature-Version"), h.Get("X-Loop-Runtime-Signer"))
+	}
 	ts, _ := strconv.ParseInt(h.Get("X-Loop-Runtime-Timestamp"), 10, 64)
-	in := serviceauth.PayloadInput{UserID: "user-1", TenantID: "tn-1", Timestamp: ts, Nonce: h.Get("X-Loop-Runtime-Nonce"), Method: http.MethodPost, Path: "/api/v1/projects/web/scale"}
-	if err := serviceauth.Verify([]ed25519.PublicKey{pub}, h.Get("X-Loop-Runtime-Signature"), in); err != nil {
+	digest := sha256.Sum256(call.Body)
+	in := serviceauth.PayloadInputV2{
+		Signer: "loop-runtime-mcp", UserID: "user-1", TenantID: "tn-1", Timestamp: ts,
+		Nonce: h.Get("X-Loop-Runtime-Nonce"), Method: http.MethodPost, Path: "/api/v1/projects/web/scale",
+		Client: "mcp/dcr-client-1", BodyDigest: hex.EncodeToString(digest[:]), BodyLength: int64(len(call.Body)),
+	}
+	if err := serviceauth.VerifyV2([]ed25519.PublicKey{pub}, h.Get("X-Loop-Runtime-Signature"), in); err != nil {
 		t.Errorf("the API's verifier refuses the signature: %v", err)
 	}
 	var body map[string]int

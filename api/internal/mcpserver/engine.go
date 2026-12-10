@@ -26,15 +26,22 @@ import (
 // maxEngineResponseBytes caps what one engine response may bring into a tool result.
 const maxEngineResponseBytes = 4 << 20
 
+// Signer is the name the MCP server signs its API calls as (X-Loop-Runtime-Signer). The
+// API trusts the server's own key for this name only (#399).
+const Signer = "loop-runtime-mcp"
+
 // Engine calls loop-runtime-api on behalf of a principal through the signed service
 // path: the shared service secret, the user and team headers, and an Ed25519 signature
-// over method, path, user, team, timestamp and nonce (contracts/serviceauth), which the
-// API verifies against its trust set and replay window.
+// (contracts/serviceauth), which the API verifies against its trust set and replay
+// window. API calls are signed with payload v2 as Signer, which also covers the query,
+// the client header and the body (#400).
 type Engine struct {
 	baseURL *url.URL
 	secret  string
 	key     ed25519.PrivateKey
 	http    *http.Client
+	// signV1 signs the v1 payload, for LoopSandbox, whose verifier reads v1 only.
+	signV1 bool
 }
 
 // NewEngine returns a client for the API at baseURL. httpClient may be nil.
@@ -74,7 +81,7 @@ func NewSandboxClient(baseURL string, signingKey ed25519.PrivateKey, httpClient 
 	}
 	client := *httpClient
 	client.CheckRedirect = refuseRedirect
-	return &Engine{baseURL: u, key: signingKey, http: &client}, nil
+	return &Engine{baseURL: u, key: signingKey, http: &client, signV1: true}, nil
 }
 
 // engineRequest is one call to the API. Body is sent as JSON unless RawBody is set.
@@ -259,6 +266,25 @@ func (e *Engine) newRequest(ctx context.Context, p Principal, req engineRequest)
 }
 
 func (e *Engine) sign(r *http.Request, p Principal) error {
+	// The sandbox client has no secret: the shared secret belongs to loop-runtime-api alone.
+	if e.secret != "" {
+		r.Header.Set("X-Service-Auth", e.secret)
+	}
+	r.Header.Set("X-Loop-Runtime-User-ID", p.UserID)
+	r.Header.Set("X-Loop-Runtime-Tenant", p.TenantID)
+	if p.Email != "" {
+		r.Header.Set("X-Loop-Runtime-Email", p.Email)
+	}
+	if p.ClientID != "" {
+		r.Header.Set(serviceauth.ClientHeader, "mcp/"+p.ClientID)
+	}
+	if !e.signV1 {
+		// After the headers above: v2 signs the client header, and the body as it is now.
+		if err := serviceauth.SignRequestV2(e.key, Signer, r, p.UserID, p.TenantID, time.Now()); err != nil {
+			return fmt.Errorf("engine: sign: %w", err)
+		}
+		return nil
+	}
 	nonceBytes := make([]byte, 16)
 	if _, err := rand.Read(nonceBytes); err != nil {
 		return fmt.Errorf("engine: nonce: %w", err)
@@ -272,20 +298,8 @@ func (e *Engine) sign(r *http.Request, p Principal) error {
 	if err != nil {
 		return fmt.Errorf("engine: sign: %w", err)
 	}
-	// The sandbox client has no secret: the shared secret belongs to loop-runtime-api alone.
-	if e.secret != "" {
-		r.Header.Set("X-Service-Auth", e.secret)
-	}
-	r.Header.Set("X-Loop-Runtime-User-ID", p.UserID)
-	r.Header.Set("X-Loop-Runtime-Tenant", p.TenantID)
-	if p.Email != "" {
-		r.Header.Set("X-Loop-Runtime-Email", p.Email)
-	}
-	if p.ClientID != "" {
-		r.Header.Set("X-Loop-Runtime-Client", "mcp/"+p.ClientID)
-	}
-	r.Header.Set("X-Loop-Runtime-Signature", sig)
-	r.Header.Set("X-Loop-Runtime-Timestamp", strconv.FormatInt(ts, 10))
-	r.Header.Set("X-Loop-Runtime-Nonce", nonce)
+	r.Header.Set(serviceauth.SignatureHeader, sig)
+	r.Header.Set(serviceauth.TimestampHeader, strconv.FormatInt(ts, 10))
+	r.Header.Set(serviceauth.NonceHeader, nonce)
 	return nil
 }

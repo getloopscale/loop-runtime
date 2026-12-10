@@ -36,13 +36,23 @@ type Config struct {
 	AdminAPIKey         string
 	AdminAPIKeyPrevious string
 
-	// Ed25519PublicKeys is the trust set for signed service-auth (current and,
-	// during a rotation, previous). Empty makes every SIGNED request fail
-	// closed (RFC Q5).
+	// Ed25519PublicKeys is loop-console's trust set for signed service-auth
+	// (current and, during a rotation, previous). It verifies every v1
+	// signature, which names no signer, and v2 signatures from the signer
+	// loop-console. Empty makes those requests fail closed (RFC Q5).
 	Ed25519PublicKeys []ed25519.PublicKey
+	// SignerPublicKeys is the trust set of every other signing service, by the
+	// name it sends in X-Loop-Runtime-Signer (#399), such as loop-runtime-mcp. A
+	// v2 signature verifies only against the keys of the service it names, so a
+	// service's key cannot sign as another service. These keys never verify v1.
+	SignerPublicKeys map[string][]ed25519.PublicKey
 	// RequireSignature rejects unsigned service-auth (Phase 2 of the ADR
 	// 2026-05-13 cut-over). False accepts both (Phase 1).
 	RequireSignature bool
+	// RequireSignatureV2 rejects v1 signatures and unsigned service-auth, so
+	// only a signature over the query, client header and body (#400) passes.
+	// False accepts v1 next to v2 while the signers move over.
+	RequireSignatureV2 bool
 	// NonceStore dedupes signature nonces. Nil means an in-memory store,
 	// which does not protect across replicas (production wires Redis).
 	NonceStore serviceauth.NonceStore
@@ -59,6 +69,8 @@ type Config struct {
 // makes: the user-route middleware, the admin gate, and the admin-key check.
 type Authenticator struct {
 	cfg Config
+	// signerKeys is every signing service's trust set, loop-console's included.
+	signerKeys map[string][]ed25519.PublicKey
 }
 
 // NewAuthenticator returns an Authenticator for cfg, filling the documented
@@ -70,7 +82,14 @@ func NewAuthenticator(cfg Config) *Authenticator {
 	if cfg.ReplayWindow == nil {
 		cfg.ReplayWindow = serviceauth.NewReplayWindow(60 * time.Second)
 	}
-	return &Authenticator{cfg: cfg}
+	signerKeys := make(map[string][]ed25519.PublicKey, len(cfg.SignerPublicKeys)+1)
+	for name, keys := range cfg.SignerPublicKeys {
+		signerKeys[name] = keys
+	}
+	// loop-console's keys come from the field that predates per-service keys, so
+	// an existing configuration keeps working unchanged.
+	signerKeys[legacySigner] = cfg.Ed25519PublicKeys
+	return &Authenticator{cfg: cfg, signerKeys: signerKeys}
 }
 
 // Auth is the user-route authentication middleware: it validates Bearer

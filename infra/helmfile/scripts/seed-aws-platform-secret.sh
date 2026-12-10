@@ -96,6 +96,11 @@ wanted = {
     # crypto/ed25519 reads. The public half is stored again under
     # service-auth-ed25519-public-key, for the services that verify the signature.
     "service-auth-ed25519-private-key": "ed25519",
+    # The key the platform MCP server signs its service calls with, in the same form. It
+    # has a key of its own so the API can tell its calls from loop-console's
+    # (getloopscale/loop-runtime#399); its public half goes to
+    # service-auth-mcp-ed25519-public-key.
+    "service-auth-mcp-ed25519-private-key": "ed25519",
 }
 
 
@@ -134,10 +139,11 @@ for key, kind in wanted.items():
     added.append(key)
 
 # The public half follows the private key, also when an operator rotated the private one.
-public = base64.b64encode(base64.b64decode(doc["service-auth-ed25519-private-key"])[32:]).decode()
-if doc.get("service-auth-ed25519-public-key") != public:
-    doc["service-auth-ed25519-public-key"] = public
-    added.append("service-auth-ed25519-public-key")
+for prefix in ("service-auth-ed25519", "service-auth-mcp-ed25519"):
+    public = base64.b64encode(base64.b64decode(doc[prefix + "-private-key"])[32:]).decode()
+    if doc.get(prefix + "-public-key") != public:
+        doc[prefix + "-public-key"] = public
+        added.append(prefix + "-public-key")
 
 print(json.dumps({"added": added, "doc": doc}))
 PY

@@ -186,6 +186,10 @@ func TestSandboxToolsAreListedOnlyWhenTheServerHasASandboxService(t *testing.T) 
 func assertSigned(t *testing.T, call recordedCall, pub ed25519.PublicKey) {
 	t.Helper()
 	h := call.Header
+	// LoopSandbox verifies the v1 payload only, so the sandbox client keeps signing v1.
+	if v := h.Get("X-Loop-Runtime-Signature-Version"); v != "" {
+		t.Errorf("sandbox call carries signature version %q; LoopSandbox reads v1 only", v)
+	}
 	ts, _ := strconv.ParseInt(h.Get("X-Loop-Runtime-Timestamp"), 10, 64)
 	in := serviceauth.PayloadInput{UserID: h.Get("X-Loop-Runtime-User-ID"), TenantID: h.Get("X-Loop-Runtime-Tenant"), Timestamp: ts,
 		Nonce: h.Get("X-Loop-Runtime-Nonce"), Method: call.Method, Path: call.Path}

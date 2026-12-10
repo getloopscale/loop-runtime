@@ -57,7 +57,8 @@ func TestTheMCPServerRunsTheAPIImagesMCPBinary(t *testing.T) {
 	}
 	for name, secret := range map[string][2]string{
 		"LOOP_RUNTIME_SERVICE_AUTH_SECRET":              {"loop-runtime-service-auth", "LOOP_RUNTIME_SERVICE_AUTH_SECRET"},
-		"LOOP_RUNTIME_SERVICE_AUTH_ED25519_PRIVATE_KEY": {"loop-runtime-service-auth-ed25519", "private"},
+		// Its own key, not loop-console's (#399): the API trusts it for loop-runtime-mcp only.
+		"LOOP_RUNTIME_SERVICE_AUTH_ED25519_PRIVATE_KEY": {"loop-runtime-service-auth-mcp-ed25519", "private"},
 	} {
 		ref := dig(env[name], "valueFrom", "secretKeyRef")
 		if dig(ref, "name") != secret[0] || dig(ref, "key") != secret[1] {

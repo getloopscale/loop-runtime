@@ -5,7 +5,7 @@ ENV GOWORK=off
 ENV GOPRIVATE=github.com/getloopscale/contracts
 
 # loop-runtime-contracts is a PINNED published module (M5 version-pin cutover — api/go.mod
-# requires github.com/getloopscale/contracts v0.6.0, NO replace). The private module
+# requires a version of github.com/getloopscale/contracts, NO replace). The private module
 #
 # FIXED 2026-08-08: this file authenticated for `getloopscale/` while api/go.mod
 # started requesting `getloopscale/` in commit f813b367 (2026-08-06). The URL rewrite did not

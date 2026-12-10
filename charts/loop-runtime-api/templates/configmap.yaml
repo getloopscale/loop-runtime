@@ -77,8 +77,11 @@ data:
   OPENBAO_SPKI_PIN_SHA256: {{ .Values.config.openbaoSpkiPinSha256 | quote }}
   LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_CURRENT: {{ .Values.config.loopRuntimeServiceAuthEd25519PublicCurrent | quote }}
   LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_PREVIOUS: {{ .Values.config.loopRuntimeServiceAuthEd25519PublicPrevious | quote }}
+  LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_CURRENT: {{ .Values.config.loopRuntimeServiceAuthMcpEd25519PublicCurrent | quote }}
+  LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_PREVIOUS: {{ .Values.config.loopRuntimeServiceAuthMcpEd25519PublicPrevious | quote }}
   LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_ADDR: {{ .Values.config.loopRuntimeServiceAuthNonceRedisAddr | quote }}
   LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE: {{ .Values.config.loopRuntimeServiceAuthRequireSignature | quote }}
+  LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE_V2: {{ .Values.config.loopRuntimeServiceAuthRequireSignatureV2 | quote }}
   LOOP_RUNTIME_SERVICE_AUTH_SECRET_CREATED_AT: {{ .Values.config.loopRuntimeServiceAuthSecretCreatedAt | quote }}
   CB_KEY: {{ .Values.config.cbKey | quote }}
   CB_OPEN_THRESHOLD: {{ .Values.config.cbOpenThreshold | quote }}

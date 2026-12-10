@@ -87,3 +87,24 @@ func TestTheFleetIsNotInstalledWhereItIsNotConfigured(t *testing.T) {
 		t.Errorf("dev installs loop-edge without configuring it:\n%s", rendered)
 	}
 }
+
+// The platform MCP server's signing key reaches its pod the way loop-console's does: an
+// ExternalSecret of the platform secret, under a name of its own (#399).
+func TestStagingGivesTheMCPServerASigningKeyOfItsOwn(t *testing.T) {
+	rendered := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "staging", "aws-secrets-manager", "infra/helm/aws-secrets-manager", stagingOutputs...)
+	secret := renderedObject(t, rendered, "ExternalSecret", "loop-runtime-service-auth-mcp-ed25519")
+	if secret == nil {
+		t.Fatal("no ExternalSecret loop-runtime-service-auth-mcp-ed25519")
+	}
+	if got := dig(secret, "metadata", "namespace"); got != "loop-runtime-system" {
+		t.Errorf("namespace = %v, want loop-runtime-system", got)
+	}
+	data, _ := dig(secret, "spec", "data").([]any)
+	if len(data) != 1 {
+		t.Fatalf("reads %d keys, want the private key alone", len(data))
+	}
+	entry, _ := data[0].(map[string]any)
+	if entry["secretKey"] != "private" || dig(entry, "remoteRef", "property") != "service-auth-mcp-ed25519-private-key" {
+		t.Errorf("does not read the MCP server's private key: %v", entry)
+	}
+}

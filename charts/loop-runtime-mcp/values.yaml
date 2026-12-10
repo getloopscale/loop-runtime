@@ -24,16 +24,17 @@ publicUrl: ""
 jwksUrl: "http://ory-hydra-public.loop-runtime-auth.svc.cluster.local:4444/.well-known/jwks.json"
 engineUrl: "http://loop-runtime-api.loop-runtime-system.svc.cluster.local:3001"
 # The LoopSandbox API, running with LOOPSANDBOX_AUTH=gateway and trusting the signing key
-# below, as loop-console's sandbox gateway reaches it. Empty leaves the sandbox tools out.
+# below next to loop-console's. Empty leaves the sandbox tools out.
 sandboxUrl: ""
 
-# The X-Service-Auth secret and the Ed25519 key loop-console also signs its API calls with.
+# The X-Service-Auth secret, and the server's own Ed25519 signing key. The API trusts that
+# key for the signer loop-runtime-mcp only, not loop-console's (#399).
 serviceAuth:
   secret:
     name: loop-runtime-service-auth
     key: LOOP_RUNTIME_SERVICE_AUTH_SECRET
   signingKey:
-    name: loop-runtime-service-auth-ed25519
+    name: loop-runtime-service-auth-mcp-ed25519
     key: private
 
 resources:

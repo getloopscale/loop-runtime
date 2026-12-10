@@ -28,8 +28,18 @@ var serviceAuthSignaturePresent = promauto.NewCounterVec(prometheus.CounterOpts{
 // nonce) from forgeries (invalid sig) in the dashboards.
 var serviceAuthSignatureRejected = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "loop_runtime_service_auth_signature_rejected_total",
-	Help: "Service-auth signed-request rejections by reason: invalid_signature, replay_window, replay_nonce, no_trusted_keys, malformed_input.",
+	Help: "Service-auth signed-request rejections by reason: invalid_signature, replay_window, replay_nonce, no_trusted_keys, malformed_input, unknown_signer, unreadable_body, signature_v1_refused.",
 }, []string{"reason"})
+
+// serviceAuthSignatureVersion counts signed service requests by the payload version
+// they carry and the service they name, before verification, so the cutover from v1 to
+// v2 (#400) and from the shared key to per-service keys (#399) can be measured the way
+// signature presence is. The signer label is a configured service name or "unknown", so
+// a caller cannot grow the label set.
+var serviceAuthSignatureVersion = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "loop_runtime_service_auth_signature_version_total",
+	Help: "Signed service-auth requests by signature payload version (1 or 2) and signer (a configured service, loop-console for v1, or unknown). Drives the v1 to v2 cutover gate before LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE_V2 is set.",
+}, []string{"version", "signer"})
 
 // signatureRejectReason classifies a rejection so the audit log and
 // the Prometheus counter agree on terminology. Single source of truth
@@ -42,53 +52,124 @@ const (
 	rejectReplayNonce    signatureRejectReason = "replay_nonce"
 	rejectNoTrustedKeys  signatureRejectReason = "no_trusted_keys"
 	rejectMalformedInput signatureRejectReason = "malformed_input"
+	// rejectUnknownSigner: a v2 request names a service the API holds no key for.
+	rejectUnknownSigner signatureRejectReason = "unknown_signer"
+	// rejectUnreadableBody: the body could not be read for its digest, or is larger
+	// than the digest limit without a declared length.
+	rejectUnreadableBody signatureRejectReason = "unreadable_body"
+	// rejectV1Refused: a v1 signature while RequireSignatureV2 is set.
+	rejectV1Refused signatureRejectReason = "signature_v1_refused"
 )
 
-// verifyServiceAuthSignature evaluates the three signature headers
-// (X-Loop-Runtime-Signature, X-Loop-Runtime-Timestamp, X-Loop-Runtime-Nonce) against the
-// canonical payload built from the request. Returns ok=true iff every
-// gate passes (signature valid + timestamp within window + nonce
-// claimed). Returns ok=false with the rejection reason on any gate
-// failure.
+// legacySigner is the service a v1 signature is attributed to. v1 carries no signer, and
+// before per-service keys (#399) the only v1 key was loop-console's, so v1 verifies
+// against loop-console's keys alone.
+const legacySigner = "loop-console"
+
+// signatureResult is what verifying a signed service request established.
+type signatureResult struct {
+	ok      bool
+	reason  signatureRejectReason
+	version int
+	// signer is the service whose key verified the signature.
+	signer string
+}
+
+// verifyServiceAuthSignature checks the signature headers of a service request. A request
+// with X-Loop-Runtime-Signature-Version: 2 is verified as v2 against the keys of the
+// service X-Loop-Runtime-Signer names, over the query, the client header and the body as
+// well; any other request as v1 against loop-console's keys. Every gate must pass: the
+// version, the timestamp window, the signature, then the nonce claim.
 //
 // The presence-vs-absence decision is made by the CALLER (auth middleware)
 // — this function only runs when all three signature headers are present.
-func (a *Authenticator) verifyServiceAuthSignature(r *http.Request, userID, tenantID string) (ok bool, reason signatureRejectReason) {
-	sig := r.Header.Get("X-Loop-Runtime-Signature")
-	tsStr := r.Header.Get("X-Loop-Runtime-Timestamp")
-	nonce := r.Header.Get("X-Loop-Runtime-Nonce")
-
-	tsInt, err := strconv.ParseInt(tsStr, 10, 64)
-	if err != nil {
-		return false, rejectMalformedInput
+func (a *Authenticator) verifyServiceAuthSignature(r *http.Request, userID, tenantID string) signatureResult {
+	version := 1
+	switch v := r.Header.Get(serviceauth.SignatureVersionHeader); v {
+	case "":
+	case serviceauth.SignatureVersion2:
+		version = 2
+	default:
+		serviceAuthSignatureVersion.WithLabelValues("unknown", "unknown").Inc()
+		return signatureResult{reason: rejectMalformedInput}
 	}
-	asserted := time.Unix(tsInt, 0)
-	if err := a.cfg.ReplayWindow.Validate(asserted, time.Now()); err != nil {
-		return false, rejectStaleTimestamp
+	signer := legacySigner
+	if version == 2 {
+		signer = r.Header.Get(serviceauth.SignerHeader)
+	}
+	keys, known := a.signerKeys[signer]
+	metricSigner := signer
+	if !known {
+		metricSigner = "unknown"
+	}
+	serviceAuthSignatureVersion.WithLabelValues(strconv.Itoa(version), metricSigner).Inc()
+	fail := func(reason signatureRejectReason) signatureResult {
+		return signatureResult{reason: reason, version: version}
+	}
+
+	if version == 1 && a.cfg.RequireSignatureV2 {
+		return fail(rejectV1Refused)
+	}
+	if version == 2 && !known {
+		return fail(rejectUnknownSigner)
+	}
+
+	sig := r.Header.Get(serviceauth.SignatureHeader)
+	nonce := r.Header.Get(serviceauth.NonceHeader)
+	tsInt, err := strconv.ParseInt(r.Header.Get(serviceauth.TimestampHeader), 10, 64)
+	if err != nil {
+		return fail(rejectMalformedInput)
+	}
+	if err := a.cfg.ReplayWindow.Validate(time.Unix(tsInt, 0), time.Now()); err != nil {
+		return fail(rejectStaleTimestamp)
 	}
 
 	// Verify the signature BEFORE claiming the nonce. Otherwise a
 	// flood of forged signatures would fill the nonce cache and act
 	// as a DoS vector (each forged request burns a (user, nonce) slot
 	// for the full TTL).
-	in := serviceauth.PayloadInput{
-		UserID: userID, TenantID: tenantID, Timestamp: tsInt,
-		Nonce: nonce, Method: r.Method, Path: r.URL.Path,
-	}
-	if err := serviceauth.Verify(a.cfg.Ed25519PublicKeys, sig, in); err != nil {
-		if errors.Is(err, serviceauth.ErrNoTrustedKeys) {
-			return false, rejectNoTrustedKeys
+	if version == 2 {
+		// Reads the body up to the digest limit and puts it back for the handler.
+		in, err := serviceauth.RequestPayloadV2(r, signer, userID, tenantID, nonce, tsInt)
+		if err != nil {
+			return fail(rejectUnreadableBody)
 		}
-		return false, rejectInvalidSig
+		err = serviceauth.VerifyV2(keys, sig, in)
+		if reason, bad := classifyVerifyError(err); bad {
+			return fail(reason)
+		}
+	} else {
+		in := serviceauth.PayloadInput{
+			UserID: userID, TenantID: tenantID, Timestamp: tsInt,
+			Nonce: nonce, Method: r.Method, Path: r.URL.Path,
+		}
+		err = serviceauth.Verify(keys, sig, in)
+		if reason, bad := classifyVerifyError(err); bad {
+			return fail(reason)
+		}
 	}
 
 	// Claim the nonce only after the signature is proven valid.
 	// Per-user scope means a flood of forged-sig requests cannot
 	// exhaust another user's nonce namespace.
 	if err := a.cfg.NonceStore.Claim(r.Context(), userID, nonce); err != nil {
-		return false, rejectReplayNonce
+		return fail(rejectReplayNonce)
 	}
-	return true, ""
+	return signatureResult{ok: true, version: version, signer: signer}
+}
+
+// classifyVerifyError maps a serviceauth verification error to a rejection reason.
+func classifyVerifyError(err error) (signatureRejectReason, bool) {
+	switch {
+	case err == nil:
+		return "", false
+	case errors.Is(err, serviceauth.ErrNoTrustedKeys):
+		return rejectNoTrustedKeys, true
+	case errors.Is(err, serviceauth.ErrInvalidPayloadInput):
+		return rejectMalformedInput, true
+	default:
+		return rejectInvalidSig, true
+	}
 }
 
 // hasServiceAuthSignatureHeaders returns true iff all three signature
@@ -96,7 +177,7 @@ func (a *Authenticator) verifyServiceAuthSignature(r *http.Request, userID, tena
 // is invalid" (a strong attack signal) from "client did not sign at
 // all" (Phase 1 default).
 func hasServiceAuthSignatureHeaders(r *http.Request) bool {
-	return r.Header.Get("X-Loop-Runtime-Signature") != "" &&
-		r.Header.Get("X-Loop-Runtime-Timestamp") != "" &&
-		r.Header.Get("X-Loop-Runtime-Nonce") != ""
+	return r.Header.Get(serviceauth.SignatureHeader) != "" &&
+		r.Header.Get(serviceauth.TimestampHeader) != "" &&
+		r.Header.Get(serviceauth.NonceHeader) != ""
 }

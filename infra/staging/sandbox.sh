@@ -17,7 +17,8 @@
 #
 # up reads:
 #   LOOP_RUNTIME_VPC_ID      the core VPC, an output of infra-live
-#   SANDBOX_GATEWAY_PUBKEY   base64 Ed25519 public key loop-console signs with
+#   SANDBOX_GATEWAY_PUBKEY   base64 Ed25519 public keys the sandbox trusts, comma-separated:
+#                            loop-console's and the platform MCP server's
 #   SANDBOX_IMAGE            optional; default: the pin of the staging environment
 #   REGISTRY_MIRROR_FILE     optional; the registry an image the host lacks is taken from
 #   SANDBOX_DOCKER_HOST      optional; the rootless daemon, default: what sandbox-docker.sh prints

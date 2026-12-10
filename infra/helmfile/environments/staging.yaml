@@ -123,8 +123,8 @@ platformImages:
     loopedge: "develop-954b713"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
     # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on.
-    loopconsole: "develop-a5c37d6"
-    loopconsole-dashboard: "develop-a5c37d6"
+    loopconsole: "develop-55e8a00"
+    loopconsole-dashboard: "develop-55e8a00"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. The build of release 0.2.0,
     # the first under the product name, whose templates run as loopsandbox (#388).
@@ -135,13 +135,13 @@ platformImages:
     # The release image of loopmem 0.61.0 (tag v0.61.0, commit b4f3fc1f), which the
     # company forge published; the nodes pull it through the registry mirror.
     loopmem: "0.61.0"
-    looprag: "develop-5bf198d"
+    looprag: "develop-fb88701"
     # getloopscale/loop-guardrails and loop-prompt publish these two to the forge only;
     # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
     loopguardrails: "develop-3517b40"
     loopprompt: "develop-a1134c1"
     # getloopscale/loop-store, also published to the forge only.
-    loopstore: "develop-017b709"
+    loopstore: "develop-6250a3c"
     # getloopscale/loop-skills, also published to the forge.
     loopskills: "develop-829476a"
     # getloopscale/loop-databases, also published to the forge.

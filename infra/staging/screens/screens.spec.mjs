@@ -8,7 +8,15 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 
-const { project, pillars } = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
+const { project, pillars, expectedResponses = [] } = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
+// The 4xx answers the console shows as a state, listed in pillars.json with the reason. The
+// browser logs them as failed resources; any other console error still fails the screen.
+const expected = expectedResponses.map((e) => ({ path: e.path.replaceAll('{project}', project), status: e.status }))
+const isExpected = (text, url) => {
+  if (!url) return false
+  const path = new URL(url).pathname
+  return expected.some((e) => e.path === path && text.includes(`status of ${e.status}`))
+}
 const base = (process.env.SCREENS_BASE_URL || 'https://app.staging.getloopscale.com').replace(/\/$/, '')
 const sessionFile = process.env.SCREENS_SESSION_FILE
 if (!sessionFile) throw new Error('SCREENS_SESSION_FILE is not set: the pass needs the Kratos session of the validation identity')
@@ -36,6 +44,7 @@ for (const pillar of pillars) {
         if (message.type() !== 'error') return
         // A failed resource load names no URL in its text; its location is the resource.
         const where = message.location()?.url
+        if (isExpected(message.text(), where)) return
         problems.push(`console error: ${message.text().slice(0, 300)}${where ? ` (${where})` : ''}`)
       })
       page.on('pageerror', (error) => problems.push(`uncaught: ${String(error).slice(0, 300)}`))
