@@ -295,7 +295,7 @@ var _ = Describe("J-13 Billing: checkout, webhook, portal and invoices", Label("
 			g.Expect(invoice["amount_minor"]).To(BeNumerically(">", 0))
 			g.Expect(invoice["currency"]).To(Equal("USD"))
 			g.Expect(invoice["hosted_invoice_url"]).To(HavePrefix("https://invoice.stripe.com/"))
-		}).WithContext(ctx).WithTimeout(time.Minute).WithPolling(5*time.Second).Should(Succeed())
+		}).WithContext(ctx).WithTimeout(time.Minute).WithPolling(5 * time.Second).Should(Succeed())
 	})
 
 	It("brings the team back to Hobby when the subscription is cancelled", func() {
