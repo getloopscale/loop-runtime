@@ -62,6 +62,11 @@ http://:{$EDGE_ASK_PORT} {
 		header_up Host {$EDGE_ALB_DNS_NAME}
 		# Caddy sets this by default; it is written out because the routing depends on it.
 		header_up X-Forwarded-Host {host}
+		# The viewer's address for loop-console, which reads X-Real-IP before X-Forwarded-For
+		# (chimw.RealIP) and would otherwise get the address Traefik writes there, its own peer.
+		# True-Client-IP is read before both, so the viewer does not get to set it (#416).
+		header_up X-Real-IP {remote_host}
+		header_up -True-Client-IP
 		transport http {
 			tls_trust_pool file {$EDGE_ORIGIN_CA}
 		}
