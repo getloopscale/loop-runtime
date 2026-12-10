@@ -57,6 +57,26 @@ func NewEngine(baseURL, serviceSecret string, signingKey ed25519.PrivateKey, htt
 	return &Engine{baseURL: u, secret: serviceSecret, key: signingKey, http: &client}, nil
 }
 
+// NewSandboxClient returns a client for the LoopSandbox API at baseURL, which runs with
+// LOOPSANDBOX_AUTH=gateway and trusts a request signed with signingKey for the user and team
+// it names, the way loop-console's sandbox gateway forwards one. It never sends the
+// loop-runtime-api service secret. httpClient may be nil.
+func NewSandboxClient(baseURL string, signingKey ed25519.PrivateKey, httpClient *http.Client) (*Engine, error) {
+	u, err := url.Parse(strings.TrimSuffix(baseURL, "/"))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return nil, fmt.Errorf("sandbox url %q is not an absolute URL", baseURL)
+	}
+	if len(signingKey) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("sandbox: signing key has %d bytes, want %d", len(signingKey), ed25519.PrivateKeySize)
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 60 * time.Second}
+	}
+	client := *httpClient
+	client.CheckRedirect = refuseRedirect
+	return &Engine{baseURL: u, key: signingKey, http: &client}, nil
+}
+
 // engineRequest is one call to the API. Body is sent as JSON unless RawBody is set.
 type engineRequest struct {
 	Method         string
@@ -77,8 +97,19 @@ type engineResponse struct {
 // enginePath joins segments under /api/v1, escaping each one, and refuses a segment that
 // is empty or a dot segment.
 func enginePath(segments ...string) (string, error) {
+	return apiPath("/api/v1", segments...)
+}
+
+// sandboxPath builds a path of the LoopSandbox API, escaping each segment.
+func sandboxPath(segments ...string) (string, error) {
+	return apiPath("/v1", segments...)
+}
+
+// apiPath joins prefix and the escaped segments, refusing a segment that is empty, "." or
+// "..", so no input can reach another route.
+func apiPath(prefix string, segments ...string) (string, error) {
 	var b strings.Builder
-	b.WriteString("/api/v1")
+	b.WriteString(prefix)
 	for _, s := range segments {
 		if s == "" || s == "." || s == ".." {
 			return "", fmt.Errorf("invalid path segment %q", s)
@@ -241,7 +272,10 @@ func (e *Engine) sign(r *http.Request, p Principal) error {
 	if err != nil {
 		return fmt.Errorf("engine: sign: %w", err)
 	}
-	r.Header.Set("X-Service-Auth", e.secret)
+	// The sandbox client has no secret: the shared secret belongs to loop-runtime-api alone.
+	if e.secret != "" {
+		r.Header.Set("X-Service-Auth", e.secret)
+	}
 	r.Header.Set("X-Loop-Runtime-User-ID", p.UserID)
 	r.Header.Set("X-Loop-Runtime-Tenant", p.TenantID)
 	if p.Email != "" {

@@ -633,4 +633,62 @@ var _ = Describe("MCP platform", Label("live", "dogfood", "mcp-platform"), Order
 			return isError, "get_project still answers: " + truncate(text, 200)
 		})).To(Succeed())
 	})
+	It("spec 15: the agent creates a sandbox, writes and runs a file in it, reads its output and deletes it", func() {
+		Expect(mcp).ToNot(BeNil(), "spec 15 needs the session of spec 5")
+		sb := mcp.mustCall(ctx, "create_sandbox", map[string]any{"image": "python:3.12-slim", "ttl_seconds": 600, "metadata": map[string]any{"journey": "mcp-platform"}})
+		id, _ := sb["id"].(string)
+		Expect(id).To(HavePrefix("sbx_"), "create_sandbox: %v", sb)
+		DeferCleanup(func() { _, _ = mcp.call(ctx, "delete_sandbox", map[string]any{"sandbox_id": id}) })
+
+		mcp.mustCall(ctx, "write_file", map[string]any{"sandbox_id": id, "path": "/tmp/probe.py",
+			"content": "open('/tmp/out.txt', 'w').write('" + marker + "')\nprint('" + marker + "')\n"})
+		run := mcp.mustCall(ctx, "run_command", map[string]any{"sandbox_id": id, "command": []string{"python", "/tmp/probe.py"}})
+		Expect(run["exit_code"]).To(BeEquivalentTo(0), "run_command: %v", run)
+		Expect(run["stdout"]).To(ContainSubstring(marker))
+
+		failed := mcp.mustCall(ctx, "run_command", map[string]any{"sandbox_id": id, "command": []string{"sh", "-c", "exit 7"}})
+		Expect(failed["exit_code"]).To(BeEquivalentTo(7), "a failing command is a result with its exit code: %v", failed)
+
+		read := mcp.mustCall(ctx, "read_file", map[string]any{"sandbox_id": id, "path": "/tmp/out.txt"})
+		Expect(read["content"]).To(Equal(marker))
+		Expect(read["encoding"]).To(Equal("utf8"))
+
+		listed, isError := mcp.call(ctx, "list_sandboxes", map[string]any{})
+		Expect(isError).To(BeFalse(), "list_sandboxes: %s", listed)
+		Expect(listed).To(ContainSubstring(id))
+
+		text, isError := mcp.call(ctx, "delete_sandbox", map[string]any{"sandbox_id": id})
+		Expect(isError).To(BeFalse(), "delete_sandbox: %s", text)
+		Expect(WaitFor(ctx, "spec 15: the sandbox is gone", time.Minute, pollInterval, func(ctx context.Context) (bool, string) {
+			text, isError := mcp.call(ctx, "get_sandbox", map[string]any{"sandbox_id": id})
+			if isError {
+				return true, ""
+			}
+			return strings.Contains(text, `"deleted"`) || strings.Contains(text, `"killed"`), "get_sandbox still answers: " + truncate(text, 200)
+		})).To(Succeed())
+	})
+
+	It("spec 16: the agent publishes an artifact, the page serves its content, and delete_artifact removes it", func() {
+		Expect(mcp).ToNot(BeNil(), "spec 16 needs the session of spec 5")
+		page := "<!doctype html><title>MCP probe</title><p>" + marker + "</p>"
+		art := mcp.mustCall(ctx, "publish_artifact", map[string]any{"title": "MCP probe " + marker,
+			"files": []map[string]any{{"path": "index.html", "content": page}}})
+		id, _ := art["id"].(string)
+		Expect(id).To(HavePrefix("art-"), "publish_artifact: %v", art)
+		DeferCleanup(func() { _, _ = mcp.call(ctx, "delete_artifact", map[string]any{"id": id}) })
+
+		engine := strings.TrimRight(env.CloudBaseURL, "/") + "/engine/api/v1/artifacts/" + id + "/view"
+		status, _, raw := artifactRequest(ctx, env, http.MethodGet, engine, engineJWT, "", nil)
+		Expect(status).To(Equal(http.StatusOK), "the author's view of the artifact: %s", truncate(string(raw), 300))
+		var view artifactView
+		Expect(json.Unmarshal(raw, &view)).To(Succeed())
+		status, _, raw = artifactRequest(ctx, env, http.MethodGet, view.ContentURL, "", "", nil)
+		Expect(status).To(Equal(http.StatusOK))
+		Expect(string(raw)).To(ContainSubstring(marker))
+
+		text, isError := mcp.call(ctx, "delete_artifact", map[string]any{"id": id})
+		Expect(isError).To(BeFalse(), "delete_artifact: %s", text)
+		_, isError = mcp.call(ctx, "get_artifact", map[string]any{"id": id})
+		Expect(isError).To(BeTrue(), "get_artifact still finds the deleted artifact")
+	})
 })

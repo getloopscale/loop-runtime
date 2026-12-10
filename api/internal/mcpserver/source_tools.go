@@ -67,40 +67,13 @@ type manifestService struct {
 // manifestPath. Entries are sorted and carry no time or owner, so the same files give the
 // same bytes and the API can reuse the image of a source it already built.
 func bundleSource(files []sourceFile, manifest []byte) ([]byte, error) {
-	if len(files) == 0 {
-		return nil, errEmpty("files")
-	}
-	if len(files) > maxSourceFiles {
-		return nil, fmt.Errorf("%d files; at most %d per deploy", len(files), maxSourceFiles)
+	decoded, err := decodeFiles(files, "per deploy", "deploy a larger project from GitHub")
+	if err != nil {
+		return nil, err
 	}
 	contents := map[string][]byte{}
-	total := 0
-	for _, f := range files {
-		name := path.Clean(strings.TrimPrefix(f.Path, "./"))
-		if f.Path == "" || strings.HasPrefix(f.Path, "/") || name == "." || name == ".." || strings.HasPrefix(name, "../") || strings.Contains(f.Path, "\\") {
-			return nil, fmt.Errorf("file path %q must be relative to the project root, without .. or backslashes", f.Path)
-		}
-		if _, dup := contents[name]; dup {
-			return nil, fmt.Errorf("file %q appears twice", name)
-		}
-		var data []byte
-		switch f.Encoding {
-		case "", "utf8":
-			data = []byte(f.Content)
-		case "base64":
-			decoded, err := base64.StdEncoding.DecodeString(f.Content)
-			if err != nil {
-				return nil, fmt.Errorf("file %q is not valid base64: %w", name, err)
-			}
-			data = decoded
-		default:
-			return nil, fmt.Errorf("file %q: encoding %q is not utf8 or base64", name, f.Encoding)
-		}
-		total += len(data)
-		if total > maxSourceBytes {
-			return nil, fmt.Errorf("the files add up to more than %d bytes; deploy a larger project from GitHub", maxSourceBytes)
-		}
-		contents[name] = data
+	for _, f := range decoded {
+		contents[f.path] = f.content
 	}
 	contents[manifestPath] = manifest
 
@@ -131,6 +104,55 @@ func bundleSource(files []sourceFile, manifest []byte) ([]byte, error) {
 		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+type decodedFile struct {
+	path    string
+	content []byte
+}
+
+// decodeFiles checks and decodes the files of one tool call, in the order given: each
+// path is relative, without "..", backslashes or a duplicate, and the files fit
+// maxSourceFiles and maxSourceBytes. per and larger finish the messages of the two bounds.
+func decodeFiles(files []sourceFile, per, larger string) ([]decodedFile, error) {
+	if len(files) == 0 {
+		return nil, errEmpty("files")
+	}
+	if len(files) > maxSourceFiles {
+		return nil, fmt.Errorf("%d files; at most %d %s", len(files), maxSourceFiles, per)
+	}
+	seen := map[string]bool{}
+	out := make([]decodedFile, 0, len(files))
+	total := 0
+	for _, f := range files {
+		name := path.Clean(strings.TrimPrefix(f.Path, "./"))
+		if f.Path == "" || strings.HasPrefix(f.Path, "/") || name == "." || name == ".." || strings.HasPrefix(name, "../") || strings.Contains(f.Path, "\\") {
+			return nil, fmt.Errorf("file path %q must be relative to the root, without .. or backslashes", f.Path)
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("file %q appears twice", name)
+		}
+		seen[name] = true
+		var data []byte
+		switch f.Encoding {
+		case "", "utf8":
+			data = []byte(f.Content)
+		case "base64":
+			raw, err := base64.StdEncoding.DecodeString(f.Content)
+			if err != nil {
+				return nil, fmt.Errorf("file %q is not valid base64: %w", name, err)
+			}
+			data = raw
+		default:
+			return nil, fmt.Errorf("file %q: encoding %q is not utf8 or base64", name, f.Encoding)
+		}
+		total += len(data)
+		if total > maxSourceBytes {
+			return nil, fmt.Errorf("the files add up to more than %d bytes; %s", maxSourceBytes, larger)
+		}
+		out = append(out, decodedFile{path: name, content: data})
+	}
+	return out, nil
 }
 
 // projectManifest sets the manifest's project to project, since the API files a source

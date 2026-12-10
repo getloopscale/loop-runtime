@@ -31,6 +31,7 @@ type config struct {
 	Resource            string
 	ResourceMetadataURL string
 	EngineURL           string
+	SandboxURL          string
 	ServiceSecret       string
 	SigningKey          ed25519.PrivateKey
 }
@@ -43,6 +44,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		Resource:            getenv("LOOP_RUNTIME_MCP_RESOURCE"),
 		ResourceMetadataURL: getenv("LOOP_RUNTIME_MCP_RESOURCE_METADATA_URL"),
 		EngineURL:           getenv("LOOP_RUNTIME_MCP_ENGINE_URL"),
+		SandboxURL:          strings.TrimSpace(getenv("LOOP_RUNTIME_MCP_SANDBOX_URL")),
 		ServiceSecret:       getenv("LOOP_RUNTIME_SERVICE_AUTH_SECRET"),
 	}
 	if c.Addr == "" {
@@ -94,9 +96,16 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	var sandboxes *mcpserver.Engine
+	if c.SandboxURL != "" {
+		if sandboxes, err = mcpserver.NewSandboxClient(c.SandboxURL, c.SigningKey, nil); err != nil {
+			return err
+		}
+	}
 	handler, err := mcpserver.NewHandler(mcpserver.Config{
 		Verifier:            mcpserver.NewTokenVerifier(c.JWKSURL, c.Issuer, c.Resource),
 		Engine:              engine,
+		Sandboxes:           sandboxes,
 		ResourceMetadataURL: c.ResourceMetadataURL,
 		Version:             "1",
 		Logger:              logger,

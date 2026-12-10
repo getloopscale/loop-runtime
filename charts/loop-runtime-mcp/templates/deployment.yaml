@@ -47,6 +47,10 @@ spec:
               value: {{ printf "%s/.well-known/oauth-protected-resource/mcp" (include "loop-runtime-mcp.publicUrl" .) | quote }}
             - name: LOOP_RUNTIME_MCP_ENGINE_URL
               value: {{ .Values.engineUrl | quote }}
+            {{- with .Values.sandboxUrl }}
+            - name: LOOP_RUNTIME_MCP_SANDBOX_URL
+              value: {{ . | quote }}
+            {{- end }}
             - name: LOOP_RUNTIME_SERVICE_AUTH_SECRET
               valueFrom:
                 secretKeyRef:

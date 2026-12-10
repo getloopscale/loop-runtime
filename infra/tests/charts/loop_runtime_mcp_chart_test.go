@@ -127,3 +127,25 @@ func TestStagingServesThePlatformMCPServer(t *testing.T) {
 		}
 	}
 }
+
+// The sandbox tools reach LoopSandbox where loop-console's sandbox gateway does; without
+// the URL the server runs without them.
+func TestTheMCPServerGetsTheSandboxURLOnlyWhenSet(t *testing.T) {
+	envOf := func(values string) map[string]any {
+		out := renderChart(t, uniqueChart(t, "loop-runtime-mcp"), "loop-runtime-mcp", nil, writeValues(t, values))
+		deploy := renderedObject(t, out, "Deployment", "loop-runtime-mcp")
+		c := dig(deploy, "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
+		env := map[string]any{}
+		for _, item := range c["env"].([]any) {
+			e := item.(map[string]any)
+			env[e["name"].(string)] = e["value"]
+		}
+		return env
+	}
+	if _, ok := envOf(loopRuntimeMCPValues)["LOOP_RUNTIME_MCP_SANDBOX_URL"]; ok {
+		t.Error("LOOP_RUNTIME_MCP_SANDBOX_URL is set without sandboxUrl")
+	}
+	if got := envOf(loopRuntimeMCPValues + "sandboxUrl: http://10.40.0.1:8090\n")["LOOP_RUNTIME_MCP_SANDBOX_URL"]; got != "http://10.40.0.1:8090" {
+		t.Errorf("LOOP_RUNTIME_MCP_SANDBOX_URL = %v", got)
+	}
+}
