@@ -206,3 +206,25 @@ func toolNames(t *testing.T, cs *mcp.ClientSession) map[string]bool {
 	}
 	return names
 }
+
+// LoopSandbox accepts files and working directories only under /workspace; an agent that
+// follows the schema must land there on the first try.
+func TestSandboxToolsTellTheAgentFilesLiveUnderWorkspace(t *testing.T) {
+	h, _, _ := newSandboxHarness(t)
+	res, err := h.connect(t, h.issuer.token(t, nil)).ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range res.Tools {
+		switch tool.Name {
+		case "read_file", "write_file", "run_command":
+			raw, _ := json.Marshal(tool.InputSchema)
+			if !strings.Contains(string(raw), "/workspace") {
+				t.Errorf("%s does not say paths live under /workspace: %s", tool.Name, raw)
+			}
+			if strings.Contains(string(raw), "/home/user") {
+				t.Errorf("%s still suggests /home/user, which LoopSandbox refuses", tool.Name)
+			}
+		}
+	}
+}

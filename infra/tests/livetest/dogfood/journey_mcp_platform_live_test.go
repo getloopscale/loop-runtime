@@ -640,16 +640,16 @@ var _ = Describe("MCP platform", Label("live", "dogfood", "mcp-platform"), Order
 		Expect(id).To(HavePrefix("sbx_"), "create_sandbox: %v", sb)
 		DeferCleanup(func() { _, _ = mcp.call(ctx, "delete_sandbox", map[string]any{"sandbox_id": id}) })
 
-		mcp.mustCall(ctx, "write_file", map[string]any{"sandbox_id": id, "path": "/tmp/probe.py",
-			"content": "open('/tmp/out.txt', 'w').write('" + marker + "')\nprint('" + marker + "')\n"})
-		run := mcp.mustCall(ctx, "run_command", map[string]any{"sandbox_id": id, "command": []string{"python", "/tmp/probe.py"}})
+		mcp.mustCall(ctx, "write_file", map[string]any{"sandbox_id": id, "path": "/workspace/probe.py",
+			"content": "open('/workspace/out.txt', 'w').write('" + marker + "')\nprint('" + marker + "')\n"})
+		run := mcp.mustCall(ctx, "run_command", map[string]any{"sandbox_id": id, "command": []string{"python", "/workspace/probe.py"}})
 		Expect(run["exit_code"]).To(BeEquivalentTo(0), "run_command: %v", run)
 		Expect(run["stdout"]).To(ContainSubstring(marker))
 
 		failed := mcp.mustCall(ctx, "run_command", map[string]any{"sandbox_id": id, "command": []string{"sh", "-c", "exit 7"}})
 		Expect(failed["exit_code"]).To(BeEquivalentTo(7), "a failing command is a result with its exit code: %v", failed)
 
-		read := mcp.mustCall(ctx, "read_file", map[string]any{"sandbox_id": id, "path": "/tmp/out.txt"})
+		read := mcp.mustCall(ctx, "read_file", map[string]any{"sandbox_id": id, "path": "/workspace/out.txt"})
 		Expect(read["content"]).To(Equal(marker))
 		Expect(read["encoding"]).To(Equal("utf8"))
 
