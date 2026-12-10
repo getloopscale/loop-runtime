@@ -213,3 +213,43 @@ func TestStagingValidateGivesTheScreenPassTheValidationSession(t *testing.T) {
 		t.Errorf("the screen pass did not get the validation session; log:\n%s", log)
 	}
 }
+
+// A screen may get a 4xx the console treats as a state, such as 404 NOT_CONNECTED for a
+// project with no repository. The browser logs it as a console error all the same, so the
+// pass accepts it only when pillars.json lists it with the reason, and the spec reads that
+// list.
+func TestTheScreenPassAcceptsOnlyListedExpectedResponses(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/screens/pillars.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p struct {
+		ExpectedResponses []struct {
+			Path   string `json:"path"`
+			Status int    `json:"status"`
+			Why    string `json:"why"`
+		} `json:"expectedResponses"`
+	}
+	if err := json.Unmarshal(data, &p); err != nil {
+		t.Fatal(err)
+	}
+	connect := false
+	for _, e := range p.ExpectedResponses {
+		if !strings.HasPrefix(e.Path, "/") || e.Status < 400 || e.Status > 499 || strings.TrimSpace(e.Why) == "" {
+			t.Errorf("expected response %+v needs an absolute path, a 4xx status and a reason", e)
+		}
+		if e.Path == "/engine/api/v1/projects/{project}/connect" && e.Status == 404 {
+			connect = true
+		}
+	}
+	if !connect {
+		t.Error("pillars.json does not list the 404 NOT_CONNECTED of the repository connection")
+	}
+	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/screens/screens.spec.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(spec), "expectedResponses") {
+		t.Error("screens.spec.mjs does not read expectedResponses")
+	}
+}
