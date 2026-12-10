@@ -2,7 +2,7 @@
 #   develop push  → DEV channel: build only CHANGED services (paths-filter), tags :develop/:develop-<sha>, NO sign (cheap/fast)
 #   tag v*        → RELEASE channel: build ALL 9 images + ALL charts, SBOM + provenance + keyless cosign
 #   workflow_dispatch → build ALL (unsigned), manual
-# Low-cost levers: change-detection (dev), GHA layer cache (build-publish.yml), amd64-only, cancel-in-progress (dev only).
+# Low-cost levers: change-detection (dev), GHA layer cache (build-publish.yml), amd64-only.
 name: artifacts
 on:
   push:
@@ -18,7 +18,9 @@ permissions:
   contents: read
 concurrency:
   group: artifacts-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/develop' }}   # cancel superseded DEV runs only; never release
+  # Never cancel: a develop run builds only the images its push changed, so a cancelled
+  # run's images are never built by the next one, and staging deploys stale code (#406).
+  cancel-in-progress: false
 jobs:
   plan:
     # GitHub's default is 6 HOURS: a hung job burns that in billed minutes and holds a
