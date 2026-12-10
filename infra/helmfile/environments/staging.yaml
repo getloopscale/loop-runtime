@@ -122,13 +122,14 @@ platformImages:
     # The custom domain edge, which runs without privileges (#216).
     loopedge: "develop-954b713"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
-    # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on. Build 0579f4e
+    # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on. Build cf9adb8
     # is on GHCR and not on the forge, so the nodes pull it from ghcr.io with the
-    # ghcr-pull Secret: loopconsole sha256:1d0960267823d9019100c6b2091a181d3af0d2c1f7233cf8d58dd053e3323e5d,
-    # loopconsole-dashboard sha256:e9597a5ec386b16d121dca75a9755244474cf4f576211a480c436006a62b7a45.
-    # It signs service auth v2 (getloopscale/loop-console#813).
-    loopconsole: "develop-0579f4e"
-    loopconsole-dashboard: "develop-0579f4e"
+    # ghcr-pull Secret: loopconsole sha256:1a840bc5f40056835aeb8da9d355de61a8208fbda6cb4518dcfc2625ec3183e6,
+    # loopconsole-dashboard sha256:f97508225c9ae9a3e4027255326fd3bb0c304e1102776b2326324dbe1367b63d.
+    # It signs service auth v2 (getloopscale/loop-console#813) and its Ask screen shows the
+    # cited documents (getloopscale/loop-console#816).
+    loopconsole: "develop-cf9adb8"
+    loopconsole-dashboard: "develop-cf9adb8"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. The build of release 0.2.0,
     # the first under the product name, whose templates run as loopsandbox (#388).
