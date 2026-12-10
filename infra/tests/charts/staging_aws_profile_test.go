@@ -33,10 +33,15 @@ var stagingOutputs = []string{
 	// Not an infra-live output either: the public half of the key loop-console signs
 	// with, which the task reads from the platform secret.
 	"LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY=" + stagingServiceAuthPublicKey,
+	// The same for the key the platform MCP server signs with (#399).
+	"LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY=" + stagingServiceAuthMCPPublicKey,
 }
 
 // 32 zero bytes in base64: the form of an Ed25519 public key.
 const stagingServiceAuthPublicKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+
+// 32 bytes of 0x01 in base64, another public key.
+const stagingServiceAuthMCPPublicKey = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
 
 const stagingEdgeKVSArn = "arn:aws:cloudfront::000000000000:key-value-store/edge-routes-test"
 
@@ -49,6 +54,14 @@ func TestStagingApiPublishesRoutesToTheEdgeKeyValueStore(t *testing.T) {
 	// refuses them all.
 	if got := dig(config, "data", "LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_CURRENT"); got != stagingServiceAuthPublicKey {
 		t.Errorf("LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_CURRENT = %v, want the console's public key", got)
+	}
+	// The MCP server signs with its own key, trusted for its signer name only (#399).
+	if got := dig(config, "data", "LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_CURRENT"); got != stagingServiceAuthMCPPublicKey {
+		t.Errorf("LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_CURRENT = %v, want the MCP server's public key", got)
+	}
+	// The v2 cutover is the operator's to make after measuring (#400): off by default.
+	if got := dig(config, "data", "LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE_V2"); got != "false" {
+		t.Errorf("LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE_V2 = %v, want \"false\"", got)
 	}
 	if got := dig(config, "data", "LOOP_RUNTIME_EDGE_KVS_ARN"); got != stagingEdgeKVSArn {
 		t.Errorf("LOOP_RUNTIME_EDGE_KVS_ARN = %v, want %s", got, stagingEdgeKVSArn)

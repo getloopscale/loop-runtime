@@ -278,6 +278,29 @@ func TestTheStagingAPITrustsTheKeyTheConsoleSignsWith(t *testing.T) {
 	}
 }
 
+// The platform MCP server signs with a key of its own (#399): the API trusts it under
+// the MCP server's name, and LoopSandbox, which the MCP server's sandbox tools call,
+// trusts it next to loop-console's.
+func TestTheStagingAPIAndSandboxTrustTheMCPServersKey(t *testing.T) {
+	values, err := os.ReadFile(filepath.Join(repoRoot(), "infra/helmfile/values/staging/loop-runtime-api.yaml.gotmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`loopRuntimeServiceAuthMcpEd25519PublicCurrent:\s*\{\{\s*requiredEnv "LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY"`).Match(values) {
+		t.Error("values/staging/loop-runtime-api.yaml.gotmpl does not set config.loopRuntimeServiceAuthMcpEd25519PublicCurrent from LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY")
+	}
+	taskfile, err := os.ReadFile(filepath.Join(repoRoot(), "taskfiles", "staging.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(taskfile), "export LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY") {
+		t.Error("staging:platform does not export LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY for the core sync")
+	}
+	if !strings.Contains(string(taskfile), `export SANDBOX_GATEWAY_PUBKEY="$LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY,$LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY"`) {
+		t.Error("staging:platform does not give LoopSandbox both the console's and the MCP server's public keys")
+	}
+}
+
 // The host's Docker does not go through the registry mirror of the nodes, and ghcr.io refuses
 // an anonymous pull. An image the host does not have is taken from the mirror the host
 // keeps in registry-mirror.json and given the name the pin uses.

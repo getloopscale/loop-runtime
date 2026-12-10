@@ -394,7 +394,12 @@ tasks:
         # loop-runtime-api trusts the same key: with a signing key the console signs
         # what it forwards to the API too, and an API that trusts none refuses it all.
         export LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY
-        export SANDBOX_GATEWAY_PUBKEY="$LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY"
+        # The platform MCP server signs with a key of its own (#399): the API trusts it
+        # for loop-runtime-mcp, and the sandbox next to the console's, for its sandbox tools.
+        LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY="$(aws secretsmanager get-secret-value --secret-id loop-runtime/staging/platform \
+          --query SecretString --output text | jq -er '."service-auth-mcp-ed25519-public-key"')"
+        export LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY
+        export SANDBOX_GATEWAY_PUBKEY="$LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY,$LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY"
         bash infra/staging/sandbox.sh up
         LOOP_RUNTIME_SANDBOX_API_URL="$(bash infra/staging/sandbox.sh address)"
         export LOOP_RUNTIME_SANDBOX_API_URL

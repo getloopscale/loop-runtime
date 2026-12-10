@@ -115,8 +115,15 @@ config:
   openbaoSpkiPinSha256: ""
   loopRuntimeServiceAuthEd25519PublicCurrent: ""
   loopRuntimeServiceAuthEd25519PublicPrevious: ""
+  # The platform MCP server's public keys, trusted for the signer loop-runtime-mcp only
+  # (#399). Empty refuses its signed calls.
+  loopRuntimeServiceAuthMcpEd25519PublicCurrent: ""
+  loopRuntimeServiceAuthMcpEd25519PublicPrevious: ""
   loopRuntimeServiceAuthNonceRedisAddr: ""
   loopRuntimeServiceAuthRequireSignature: "false"
+  # "true" refuses v1 signatures and unsigned calls (#400). Set it once
+  # loop_runtime_service_auth_signature_version_total shows no version 1.
+  loopRuntimeServiceAuthRequireSignatureV2: "false"
   loopRuntimeServiceAuthSecretCreatedAt: ""
   cbKey: "argocd"
   cbOpenThreshold: "3"
