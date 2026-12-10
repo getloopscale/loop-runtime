@@ -438,3 +438,18 @@ func TestStagingGivesTheMCPServerTheSandboxURL(t *testing.T) {
 		t.Errorf("the loop-runtime-mcp release does not set sandboxUrl from LOOP_RUNTIME_SANDBOX_API_URL:\n%s", release)
 	}
 }
+
+// On a fresh cluster the MCP server's service-auth Secrets appear later in the chain, so a
+// release that waits for ready pods times out and fails the rebuild (#411). It follows the
+// console: no wait, installed after loop-runtime-api.
+func TestTheMCPServerReleaseDoesNotWaitForSecretsMadeLater(t *testing.T) {
+	helmfile := readRepoFile(t, "infra", "helmfile", "core.helmfile.yaml.gotmpl")
+	release := helmfile[strings.Index(helmfile, "- name: loop-runtime-mcp"):]
+	release = release[:strings.Index(release, "\n\n")]
+	if !regexp.MustCompile(`(?m)^\s+wait: false$`).MatchString(release) {
+		t.Errorf("the loop-runtime-mcp release waits for its pods:\n%s", release)
+	}
+	if !regexp.MustCompile(`(?m)^\s+needs:\n\s+- loop-runtime-system/loop-runtime-api$`).MatchString(release) {
+		t.Errorf("the loop-runtime-mcp release does not need loop-runtime-api:\n%s", release)
+	}
+}

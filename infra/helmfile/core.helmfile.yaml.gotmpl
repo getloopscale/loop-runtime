@@ -189,6 +189,11 @@ releases:
     namespace: loop-runtime-system
     chart: ../../charts/loop-runtime-mcp
     installed: {{ ne (.Values | get "publicMcpUrl" "") "" }}
+    # Its service-auth Secrets appear later in the chain, as for loop-console: a fresh
+    # install that waited for ready pods failed the rebuild (#411).
+    wait: false
+    needs:
+      - loop-runtime-system/loop-runtime-api
     values:
 {{- if ne (.Values | get "publicMcpUrl" "") "" }}
       - image:
