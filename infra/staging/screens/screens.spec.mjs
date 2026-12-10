@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+// Opens every screen of every console pillar listed in pillars.json, signed in as the
+// validation identity, and fails a screen on any 5xx response, any browser console error
+// or uncaught exception, a redirect to the login page, the route crash screen or the 404
+// page (#414).
+import { test, expect } from '@playwright/test'
+import { readFileSync } from 'node:fs'
+
+const { project, pillars } = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
+const base = (process.env.SCREENS_BASE_URL || 'https://app.staging.getloopscale.com').replace(/\/$/, '')
+const sessionFile = process.env.SCREENS_SESSION_FILE
+if (!sessionFile) throw new Error('SCREENS_SESSION_FILE is not set: the pass needs the Kratos session of the validation identity')
+const session = readFileSync(sessionFile, 'utf8').trim()
+if (!session) throw new Error(`${sessionFile} is empty: the validation identity was not seeded`)
+// The Kratos session cookie is set for the parent domain of the console's host.
+const cookieDomain = new URL(base).hostname.replace(/^[^.]+/, '')
+
+test.beforeEach(async ({ context }) => {
+  await context.addCookies([{
+    name: 'ory_kratos_session', value: session, domain: cookieDomain, path: '/',
+    secure: true, httpOnly: true, sameSite: 'Lax',
+  }])
+})
+
+for (const pillar of pillars) {
+  for (const screen of pillar.screens) {
+    const path = screen.path.replaceAll('{project}', project)
+    test(`${pillar.label} / ${screen.name} (${path})`, async ({ page }) => {
+      const problems = []
+      page.on('response', (response) => {
+        if (response.status() >= 500) problems.push(`${response.status()} ${response.request().method()} ${response.url()}`)
+      })
+      page.on('console', (message) => {
+        if (message.type() === 'error') problems.push(`console error: ${message.text().slice(0, 300)}`)
+      })
+      page.on('pageerror', (error) => problems.push(`uncaught: ${String(error).slice(0, 300)}`))
+
+      await page.goto(base + path, { waitUntil: 'domcontentloaded' })
+      // Screens with live streams (logs, status) never go idle; the wait is bounded.
+      await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {})
+
+      await expect(page, 'the session was not accepted').not.toHaveURL(/\/login(\?|$)/)
+      await expect(page.getByRole('heading', { name: 'This page crashed' })).toHaveCount(0)
+      await expect(page.getByText("That page doesn't exist")).toHaveCount(0)
+      await expect(page.locator('main').first()).toBeVisible()
+      expect(problems, 'responses and console errors while the screen loaded').toEqual([])
+    })
+  }
+}

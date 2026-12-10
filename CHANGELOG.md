@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Staging validation opens every console screen in a browser after the journeys and reports the result as its own commit status, `staging/screens`; a test fails when a console pillar has no journey in the validate (#414).
 - The platform MCP server publishes artifacts: `publish_artifact` sends a static page with its assets (up to 500 files and 2 MiB, text or base64) as a new artifact, or as a new version when given `artifact_id` (#390).
 - The platform MCP server runs code in sandboxes for the signed-in team: `list_sandboxes`, `get_sandbox`, `create_sandbox`, `run_command` (exit code, stdout and stderr, at most 50 seconds and 256 KiB of each stream), `read_file` and `write_file` (up to 1 MiB, text or base64) and `delete_sandbox`. It calls LoopSandbox the way loop-console's sandbox gateway does, with the user and team signed and without the loop-runtime-api service secret; the chart takes the address as `sandboxUrl`, and staging sets it from `LOOP_RUNTIME_SANDBOX_API_URL` (#390).
 - The `mcp-platform` journey of `infra/staging/validate.sh` operates staging as an MCP client: it signs in through discovery, dynamic client registration, PKCE and the console's consent screen, deploys the env-probe app with `deploy_from_source`, reads its logs, scales it, sets a secret, finds its changes in the audit trail under `mcp/<client id>`, checks that another team's token, a read-only token and a token of another resource are refused, and deletes the project (14 specs). (#390)

@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package unit
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// infra/staging/screens/pillars.json lists the console's pillars, the validate journeys
+// that exercise each one and the screens the screen pass opens (#414).
+
+type stagingPillar struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Journeys []string
+	Screens  []struct {
+		Name string `json:"name"`
+		Path string `json:"path"`
+	} `json:"screens"`
+}
+
+type stagingPillars struct {
+	Project     string          `json:"project"`
+	JourneyGaps []string        `json:"journeyGaps"`
+	Pillars     []stagingPillar `json:"pillars"`
+}
+
+func readStagingPillars(t *testing.T) stagingPillars {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/screens/pillars.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p stagingPillars
+	if err := json.Unmarshal(data, &p); err != nil {
+		t.Fatalf("pillars.json: %v", err)
+	}
+	if len(p.Pillars) == 0 {
+		t.Fatal("pillars.json lists no pillar")
+	}
+	return p
+}
+
+// validateJourneys is the default label filter of infra/staging/validate.sh, split on ||.
+func validateJourneys(t *testing.T) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/validate.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(string(data))
+	if m == nil {
+		t.Fatal("validate.sh has no JOURNEYS default")
+	}
+	var labels []string
+	for _, l := range strings.Split(m[1], "||") {
+		labels = append(labels, strings.TrimSpace(l))
+	}
+	return labels
+}
+
+// A pillar is covered when every journey it names runs in the validate. The known gaps
+// can only shrink: a pillar that gained its journeys must leave journeyGaps, and a pillar
+// without them must be listed there, so a pillar never loses its journey unnoticed.
+func TestEveryConsolePillarHasItsJourneysInTheValidateOrIsAKnownGap(t *testing.T) {
+	p := readStagingPillars(t)
+	journeys := validateJourneys(t)
+	ids := map[string]bool{}
+	for _, pillar := range p.Pillars {
+		ids[pillar.ID] = true
+		if len(pillar.Journeys) == 0 {
+			t.Errorf("pillar %s names no journey", pillar.ID)
+			continue
+		}
+		var missing []string
+		for _, j := range pillar.Journeys {
+			if !slices.Contains(journeys, j) {
+				missing = append(missing, j)
+			}
+		}
+		gap := slices.Contains(p.JourneyGaps, pillar.ID)
+		switch {
+		case len(missing) > 0 && !gap:
+			t.Errorf("pillar %s: journeys %v are not in the validate's JOURNEYS", pillar.ID, missing)
+		case len(missing) == 0 && gap:
+			t.Errorf("pillar %s has all its journeys in the validate; remove it from journeyGaps", pillar.ID)
+		}
+	}
+	for _, g := range p.JourneyGaps {
+		if !ids[g] {
+			t.Errorf("journeyGaps names %s, which is not a pillar", g)
+		}
+	}
+}
+
+// Every pillar of the console's menu has at least one screen in the pass. Login, the MCP
+// server and the CLI are pillars without a screen of the signed-in console.
+func TestEveryConsolePillarHasAScreenInTheScreenPass(t *testing.T) {
+	p := readStagingPillars(t)
+	withoutScreens := []string{"login", "mcp", "cli"}
+	seen := map[string]string{}
+	for _, pillar := range p.Pillars {
+		if len(pillar.Screens) == 0 && !slices.Contains(withoutScreens, pillar.ID) {
+			t.Errorf("pillar %s has no screen in the pass", pillar.ID)
+		}
+		for _, s := range pillar.Screens {
+			if !strings.HasPrefix(s.Path, "/") {
+				t.Errorf("pillar %s, screen %s: path %q is not absolute", pillar.ID, s.Name, s.Path)
+			}
+			if other, dup := seen[pillar.ID+s.Path]; dup {
+				t.Errorf("pillar %s lists %s twice (%s)", pillar.ID, s.Path, other)
+			}
+			seen[pillar.ID+s.Path] = s.Name
+		}
+	}
+	if p.Project == "" {
+		t.Error("pillars.json names no project for the {project} screens")
+	}
+}
+
+// The pass runs in the Playwright image of the same version as the package it installs,
+// so the browsers in the image are the ones the package expects.
+func TestTheScreenPassRunsThePlaywrightImageOfItsPackage(t *testing.T) {
+	pkg, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/screens/package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		DevDependencies map[string]string `json:"devDependencies"`
+	}
+	if err := json.Unmarshal(pkg, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	version := manifest.DevDependencies["@playwright/test"]
+	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(version) {
+		t.Fatalf("@playwright/test is %q, want an exact version", version)
+	}
+	script, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/validate.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "mcr.microsoft.com/playwright:v" + version + "-noble"; !strings.Contains(string(script), want) {
+		t.Errorf("validate.sh does not run the screen pass in %s", want)
+	}
+	if _, err := os.Stat(filepath.Join(repoRoot(), "infra/staging/screens/package-lock.json")); err != nil {
+		t.Errorf("the screen pass has no package-lock.json, so npm ci cannot pin its dependencies: %v", err)
+	}
+}
+
+func TestStagingValidateReportsTheScreenPassOnItsOwnStatus(t *testing.T) {
+	h := newValidateHarness(t)
+
+	if out, err := h.validate(validatedSHA); err != nil {
+		t.Fatalf("validate failed: %v\n%s", err, out)
+	}
+
+	got := strings.Join(h.github.contexts(), ",")
+	for _, want := range []string{"staging/screens=pending", "staging/screens=success", "staging/validate=success"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("statuses %s, want %s among them", got, want)
+		}
+	}
+}
+
+// A failed screen pass reports staging/screens failure and leaves staging/validate to the
+// journeys: the two statuses answer different questions.
+func TestStagingValidateReportsAFailedScreenPassWithoutFailingTheJourneys(t *testing.T) {
+	h := newValidateHarness(t)
+	h.screensExit = "1"
+
+	out, err := h.validate(validatedSHA)
+
+	if err != nil {
+		t.Fatalf("validate failed on a failed screen pass: %v\n%s", err, out)
+	}
+	got := strings.Join(h.github.contexts(), ",")
+	for _, want := range []string{"staging/screens=failure", "staging/validate=success"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("statuses %s, want %s among them", got, want)
+		}
+	}
+}
+
+func TestStagingValidateRunsTheScreenPassWhenAJourneyFails(t *testing.T) {
+	h := newValidateHarness(t)
+	h.suiteExit = "1"
+
+	if _, err := h.validate(validatedSHA); err == nil {
+		t.Fatal("validate passed with a failed journey")
+	}
+	got := strings.Join(h.github.contexts(), ",")
+	for _, want := range []string{"staging/screens=success", "staging/validate=failure"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("statuses %s, want %s among them", got, want)
+		}
+	}
+}
+
+func TestStagingValidateGivesTheScreenPassTheValidationSession(t *testing.T) {
+	h := newValidateHarness(t)
+
+	if out, err := h.validate(validatedSHA); err != nil {
+		t.Fatalf("validate failed: %v\n%s", err, out)
+	}
+	if log := h.log(); !strings.Contains(log, "screens session="+filepath.Join(h.state, "validate/session")) {
+		t.Errorf("the screen pass did not get the validation session; log:\n%s", log)
+	}
+}

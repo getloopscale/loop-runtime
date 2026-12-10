@@ -1,0 +1,114 @@
+{
+  "comment": "The console's menu, pillar by pillar: the journeys of infra/staging/validate.sh that exercise each one, and the screens the screen pass opens. A pillar with no journey yet is listed in journeyGaps until it gets one (#414). {project} is the validation project.",
+  "project": "staging-validate",
+  "journeyGaps": ["skills", "knowledge-base", "billing", "settings", "workspace", "cli"],
+  "pillars": [
+    {"id": "overview", "label": "Overview", "journeys": ["j18"], "screens": [
+      {"name": "Overview", "path": "/"}
+    ]},
+    {"id": "projects", "label": "Projects", "journeys": ["app-lifecycle", "mcp-platform", "j07", "j10", "j11", "j22"], "screens": [
+      {"name": "Projects", "path": "/projects"},
+      {"name": "Project overview", "path": "/projects/{project}"},
+      {"name": "Deployments", "path": "/projects/{project}/deployments"},
+      {"name": "Environments", "path": "/projects/{project}/environments"},
+      {"name": "Repository", "path": "/projects/{project}/connect"},
+      {"name": "Health", "path": "/projects/{project}/status"},
+      {"name": "Logs", "path": "/projects/{project}/logs"},
+      {"name": "Scaling", "path": "/projects/{project}/scale"},
+      {"name": "Secrets", "path": "/projects/{project}/secrets"},
+      {"name": "Domains", "path": "/projects/{project}/domains"},
+      {"name": "Production checklist", "path": "/projects/{project}/readiness"}
+    ]},
+    {"id": "sandboxes", "label": "Sandboxes", "journeys": ["sandbox"], "screens": [
+      {"name": "Sandboxes", "path": "/sandboxes"}
+    ]},
+    {"id": "artifacts", "label": "Artifacts", "journeys": ["artifacts"], "screens": [
+      {"name": "Artifacts", "path": "/artifacts"}
+    ]},
+    {"id": "memory", "label": "Memory", "journeys": ["memory-edge"], "screens": [
+      {"name": "Overview", "path": "/memory"},
+      {"name": "Memories", "path": "/memory/memories"},
+      {"name": "Episodes", "path": "/memory/episodes"},
+      {"name": "Playground", "path": "/memory/playground"},
+      {"name": "Entities", "path": "/memory/entities"},
+      {"name": "Graph", "path": "/memory/graph"},
+      {"name": "Skills", "path": "/memory/skills"},
+      {"name": "Exports", "path": "/memory/exports"},
+      {"name": "Webhooks", "path": "/memory/webhooks"}
+    ]},
+    {"id": "knowledge-base", "label": "Knowledge Base", "journeys": ["rag-edge"], "screens": [
+      {"name": "Overview", "path": "/rag"},
+      {"name": "Collections", "path": "/rag/collections"},
+      {"name": "Connectors", "path": "/rag/connectors"},
+      {"name": "Documents", "path": "/rag/documents"},
+      {"name": "Wiki", "path": "/rag/wiki"},
+      {"name": "Ask", "path": "/rag/ask"},
+      {"name": "GraphRAG", "path": "/rag/graphrag"},
+      {"name": "Analytics", "path": "/rag/analytics"}
+    ]},
+    {"id": "prompts", "label": "Prompts", "journeys": ["promptly-edge", "promptly-discussion"], "screens": [
+      {"name": "Overview", "path": "/promptly"},
+      {"name": "Catalog", "path": "/promptly/catalog"},
+      {"name": "New revision", "path": "/promptly/new"}
+    ]},
+    {"id": "skills", "label": "Skills", "journeys": ["skills-edge"], "screens": [
+      {"name": "Overview", "path": "/skills"},
+      {"name": "Catalog", "path": "/skills/catalog"},
+      {"name": "Discovery", "path": "/skills/discovery"},
+      {"name": "New skill", "path": "/skills/new"},
+      {"name": "Distribution", "path": "/bundles"}
+    ]},
+    {"id": "trust", "label": "Trust", "journeys": ["trust-edge"], "screens": [
+      {"name": "Overview", "path": "/trust"},
+      {"name": "Violations", "path": "/trust/violations"},
+      {"name": "Guardrails", "path": "/trust/guardrails"},
+      {"name": "Enforcement", "path": "/trust/enforcement"}
+    ]},
+    {"id": "observability", "label": "Observability", "journeys": ["lens-judge"], "screens": [
+      {"name": "Overview", "path": "/observability"},
+      {"name": "Dashboards", "path": "/observability/dashboards"},
+      {"name": "Traces", "path": "/observability/traces"},
+      {"name": "Sessions", "path": "/observability/sessions"},
+      {"name": "Usage by user", "path": "/observability/usage-by-user"},
+      {"name": "Datasets", "path": "/observability/datasets"},
+      {"name": "Evaluators", "path": "/observability/evaluators"},
+      {"name": "Monitors", "path": "/observability/monitors"},
+      {"name": "Queues", "path": "/observability/labeling-queue"},
+      {"name": "Experiments", "path": "/observability/experiments"},
+      {"name": "Ask", "path": "/observability/ask"},
+      {"name": "Agents", "path": "/observability/agents"},
+      {"name": "Alerts", "path": "/observability/alerts"},
+      {"name": "Webhooks", "path": "/observability/webhooks"}
+    ]},
+    {"id": "databases", "label": "Databases", "journeys": ["db-entry", "db-restore"], "screens": [
+      {"name": "Databases", "path": "/databases"}
+    ]},
+    {"id": "workspace", "label": "Workspace", "journeys": ["workspace"], "screens": [
+      {"name": "Workspace", "path": "/workspaces"}
+    ]},
+    {"id": "team", "label": "Team", "journeys": ["team-roles", "j02"], "screens": [
+      {"name": "Team", "path": "/team"}
+    ]},
+    {"id": "billing", "label": "Billing", "journeys": ["j13"], "screens": [
+      {"name": "Billing", "path": "/billing"}
+    ]},
+    {"id": "api-tokens", "label": "API Tokens", "journeys": ["memory-edge", "lens-judge", "trust-edge", "promptly-edge"], "screens": [
+      {"name": "API Tokens", "path": "/tokens"},
+      {"name": "API Tokens in settings", "path": "/settings/tokens"}
+    ]},
+    {"id": "audit-log", "label": "Audit log", "journeys": ["j14", "mcp-platform"], "screens": [
+      {"name": "Audit log", "path": "/audit"}
+    ]},
+    {"id": "settings", "label": "Settings", "journeys": ["webhooks", "connected-apps"], "screens": [
+      {"name": "General", "path": "/settings"},
+      {"name": "Webhooks", "path": "/settings/webhooks"},
+      {"name": "Connected apps", "path": "/settings/connected-apps"}
+    ]},
+    {"id": "profile", "label": "Profile", "journeys": ["j15"], "screens": [
+      {"name": "Account", "path": "/profile"}
+    ]},
+    {"id": "login", "label": "Login", "journeys": ["j01", "j02", "j04", "j05"], "screens": []},
+    {"id": "mcp", "label": "MCP", "journeys": ["mcp-platform"], "screens": []},
+    {"id": "cli", "label": "CLI", "journeys": ["cli"], "screens": []}
+  ]
+}
