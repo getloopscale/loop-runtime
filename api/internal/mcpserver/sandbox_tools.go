@@ -52,19 +52,19 @@ type createSandboxInput struct {
 type runCommandInput struct {
 	SandboxID      string            `json:"sandbox_id" jsonschema:"sandbox id"`
 	Command        []string          `json:"command" jsonschema:"the program and its arguments, for example [\"python\", \"main.py\"]; use [\"sh\", \"-c\", \"...\"] for a shell line"`
-	WorkDir        string            `json:"workdir,omitempty" jsonschema:"working directory, absolute"`
+	WorkDir        string            `json:"workdir,omitempty" jsonschema:"working directory, a path under /workspace"`
 	Env            map[string]string `json:"env,omitempty" jsonschema:"extra environment variables for this command"`
 	TimeoutSeconds int               `json:"timeout_seconds,omitempty" jsonschema:"seconds before the command is stopped, 1 to 50 (default 30)"`
 }
 
 type sandboxFileInput struct {
 	SandboxID string `json:"sandbox_id" jsonschema:"sandbox id"`
-	Path      string `json:"path" jsonschema:"absolute path inside the sandbox, for example /home/user/main.py"`
+	Path      string `json:"path" jsonschema:"absolute path under /workspace, the only place the sandbox keeps files, for example /workspace/main.py"`
 }
 
 type writeFileInput struct {
 	SandboxID string `json:"sandbox_id" jsonschema:"sandbox id"`
-	Path      string `json:"path" jsonschema:"absolute path inside the sandbox; missing directories are created"`
+	Path      string `json:"path" jsonschema:"absolute path under /workspace, for example /workspace/main.py; missing directories are created"`
 	Content   string `json:"content" jsonschema:"file content: text as is, or base64 when encoding is base64"`
 	Encoding  string `json:"encoding,omitempty" jsonschema:"utf8 (default) or base64"`
 }

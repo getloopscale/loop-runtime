@@ -30,6 +30,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Staging runs the console at `develop-a5c37d6`, which lets claude.ai register as an MCP client (loop-console #810).
 - Staging runs loop-console `develop-15e6554` and its dashboard: OAuth client registration keeps only the public client members, registered clients get access tokens of 15 minutes, and Settings lists the connected apps a user can revoke (getloopscale/loop-console#806, getloopscale/loop-console#807). (#390)
 - Staging runs loop-console `develop-69e845c`, whose consent screen lets a user approve a third-party OAuth client, such as an MCP client, for one of their teams (getloopscale/loop-console#802). (#390)
 - Staging runs the sandbox service of loop-sandbox 0.2.0 as `loopsandbox`, the product name, instead of `loop-sandbox` `sha-1f26727`. `infra/staging/sandbox.sh` reads the `loopsandbox` pin and carries the `loopsandbox:template-*` images to the rootless daemon. (#388)
@@ -38,6 +39,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The MCP sandbox tools tell the agent that files and working directories live under `/workspace`, the only place LoopSandbox accepts, instead of suggesting `/home/user` (#390).
 - The MCP tool `get_runtime_logs` reads production when no environment is given, as its schema says, instead of failing with "env query required"; `deploy_from_source` now tells the agent the manifest fields the API requires and that a server must answer `GET /health` (#390, #404).
 - `build-publish.yml` leaves `org.opencontainers.image.title`, `.description` and `.licenses` to the Dockerfile of the image it builds; the labels metadata-action derived from the repository overrode them, and the forge left the license empty. (#385)
 - MCP clients that validate the OAuth registration response, such as Claude Code, can sign in to the platform MCP server. On the auth host, `public-routes` sends a `POST` to exactly `/oauth2/register` to loop-console, which drops the members Hydra returns empty; managing a registered client at `/oauth2/register/<id>` stays on Hydra. Staging runs loop-console `develop-d335cc4`, which answers that registration (getloopscale/loop-console#804). (#390)
