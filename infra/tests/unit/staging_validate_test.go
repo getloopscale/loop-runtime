@@ -29,6 +29,8 @@ type validateHarness struct {
 	planExit  string
 	suiteExit string
 	suiteOut  string
+	// screensExit is the exit code of the fake screen pass (#414).
+	screensExit string
 }
 
 func newValidateHarness(t *testing.T) *validateHarness {
@@ -38,7 +40,7 @@ func newValidateHarness(t *testing.T) *validateHarness {
 			t.Fatalf("infra/staging/validate.sh needs %s on PATH: %v", tool, err)
 		}
 	}
-	h := &validateHarness{t: t, state: filepath.Join(t.TempDir(), "state"), tokenExit: "0", planExit: "0", suiteExit: "0"}
+	h := &validateHarness{t: t, state: filepath.Join(t.TempDir(), "state"), tokenExit: "0", planExit: "0", suiteExit: "0", screensExit: "0"}
 	h.github = &fakeGitHub{published: map[string]bool{}, committed: time.Now()}
 	h.server = httptest.NewServer(h.github)
 	t.Cleanup(h.server.Close)
@@ -65,6 +67,7 @@ func (h *validateHarness) validate(args ...string) (string, error) {
 	tokenCmd := h.script("token", fmt.Sprintf("echo seeded-token > \"$LOOP_RUNTIME_DOGFOOD_JWT_PATH\"\nexit %s\n", h.tokenExit))
 	planCmd := h.script("plan", fmt.Sprintf("echo \"plan set for the tenant of $(cat \"$LOOP_RUNTIME_DOGFOOD_JWT_PATH\")\"\nexit %s\n", h.planExit))
 	suiteCmd := h.script("suite", fmt.Sprintf("echo \"jwt=$(cat \"$LOOP_RUNTIME_DOGFOOD_JWT_PATH\") deep=$LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL cloud=$LOOP_RUNTIME_DOGFOOD_CLOUD_URL member_session=$LOOP_RUNTIME_DOGFOOD_MEMBER_SESSION_PATH\"\nprintf '%%s' %q\nexit %s\n", h.suiteOut, h.suiteExit))
+	screensCmd := h.script("screens", fmt.Sprintf("echo \"screens session=$LOOP_RUNTIME_DOGFOOD_SESSION_PATH\"\nexit %s\n", h.screensExit))
 	cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(), "infra/staging/validate.sh")}, args...)...)
 	cmd.Env = append(os.Environ(),
 		"DEPLOY_GITHUB_API="+h.server.URL,
@@ -74,9 +77,22 @@ func (h *validateHarness) validate(args ...string) (string, error) {
 		"VALIDATE_TOKEN_CMD="+tokenCmd,
 		"VALIDATE_PLAN_CMD="+planCmd,
 		"VALIDATE_SUITE_CMD="+suiteCmd,
+		"VALIDATE_SCREENS_CMD="+screensCmd,
 	)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// validateStatuses are the staging/validate statuses posted, in order; the screen pass
+// posts its own context (#414).
+func (h *validateHarness) validateStatuses() []string {
+	var out []string
+	for _, c := range h.github.contexts() {
+		if strings.HasPrefix(c, "staging/validate=") {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func (h *validateHarness) log() string {
@@ -96,7 +112,7 @@ func TestStagingValidateReportsSuccessWhenTheJourneysPass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("validate failed: %v\n%s", err, out)
 	}
-	if got := strings.Join(h.github.contexts(), ","); got != "staging/validate=pending,staging/validate=success" {
+	if got := strings.Join(h.validateStatuses(), ","); got != "staging/validate=pending,staging/validate=success" {
 		t.Errorf("statuses %s, want pending then success", got)
 	}
 	for _, s := range h.github.statuses {
@@ -135,7 +151,7 @@ func TestStagingValidateReportsFailureWhenAJourneyFails(t *testing.T) {
 	if err == nil {
 		t.Fatalf("a failed suite exited 0\n%s", out)
 	}
-	if got := strings.Join(h.github.contexts(), ","); got != "staging/validate=pending,staging/validate=failure" {
+	if got := strings.Join(h.validateStatuses(), ","); got != "staging/validate=pending,staging/validate=failure" {
 		t.Errorf("statuses %s, want pending then failure", got)
 	}
 	if last := h.github.statuses[len(h.github.statuses)-1]["description"]; !strings.Contains(last, "1 staging journey specs failed") {
@@ -155,7 +171,7 @@ func TestStagingValidateReportsFailureWhenTheIdentityCannotBeSeeded(t *testing.T
 	if err == nil {
 		t.Fatalf("a failed seed exited 0\n%s", out)
 	}
-	if got := strings.Join(h.github.contexts(), ","); got != "staging/validate=pending,staging/validate=failure" {
+	if got := strings.Join(h.validateStatuses(), ","); got != "staging/validate=pending,staging/validate=failure" {
 		t.Errorf("statuses %s, want pending then failure", got)
 	}
 }
@@ -187,7 +203,7 @@ func TestStagingValidateReportsFailureWhenThePlanCannotBeSet(t *testing.T) {
 	if err == nil {
 		t.Fatalf("a failed plan step exited 0\n%s", out)
 	}
-	if got := strings.Join(h.github.contexts(), ","); got != "staging/validate=pending,staging/validate=failure" {
+	if got := strings.Join(h.validateStatuses(), ","); got != "staging/validate=pending,staging/validate=failure" {
 		t.Errorf("statuses %s, want pending then failure", got)
 	}
 	if strings.Contains(h.log(), "jwt=seeded-token") {

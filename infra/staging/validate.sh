@@ -18,7 +18,10 @@
 #   3. Puts the validation tenant on the plan of VALIDATE_PLAN (set_plan below).
 #   4. Runs the dogfood suite (infra/tests/livetest/dogfood) against the public staging
 #      hostnames, with the journeys of JOURNEYS below.
-#   5. Posts staging/validate success or failure. Any exit before that, an error in a step
+#   5. Runs the screen pass (infra/staging/screens): every console screen opened in a
+#      browser with the validation identity's session. It reports its own status,
+#      staging/screens, and never changes staging/validate (#414).
+#   6. Posts staging/validate success or failure. Any exit before that, an error in a step
 #      included, posts failure: a run never leaves the status pending.
 #
 # The log of a run is $STATE_DIR/logs/<sha>.validate.log.
@@ -40,6 +43,8 @@ TOKEN_CMD="${VALIDATE_TOKEN_CMD:-seed_token}"
 PLAN_CMD="${VALIDATE_PLAN_CMD:-set_plan}"
 PLAN="${VALIDATE_PLAN:-pro}"
 SUITE_CMD="${VALIDATE_SUITE_CMD:-run_suite}"
+# The screen pass (run_screens below, #414), replaced by a test.
+SCREENS_CMD="${VALIDATE_SCREENS_CMD:-run_screens}"
 
 # The staging hostnames the suite is pointed at (infra/tests/livetest/dogfood/helpers.go).
 export LOOP_RUNTIME_DOGFOOD_CLOUD_URL="${LOOP_RUNTIME_DOGFOOD_CLOUD_URL:-https://cloud.staging.getloopscale.com}"
@@ -198,13 +203,17 @@ fail() { log "error: $*"; exit 1; }
 TOKEN="$(<"$TOKEN_FILE")"
 
 # status <state> <description>: the staging/validate commit status of the commit.
-status() {
-  local body
-  body=$(jq -n --arg state "$1" --arg description "${2:0:140}" --arg context "staging/validate" \
+status() { status_of staging/validate "$@"; }
+
+# status_of <context> <state> <description>: a commit status of the commit.
+status_of() {
+  local body context="$1"
+  shift
+  body=$(jq -n --arg state "$1" --arg description "${2:0:140}" --arg context "$context" \
     --arg target "$STATUS_URL_BASE" '{state: $state, description: $description, context: $context, target_url: $target}')
   curl -fsS --max-time 30 -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
     -H "X-GitHub-Api-Version: 2022-11-28" -H "Content-Type: application/json" -X POST "$GITHUB_API/repos/$REPO/statuses/$sha" -d "$body" >/dev/null \
-    || { log "error: could not post staging/validate $1 on $short"; return 1; }
+    || { log "error: could not post $context $1 on $short"; return 1; }
 }
 
 reported=""
@@ -336,6 +345,29 @@ run_suite() {
     -args -ginkgo.label-filter="$JOURNEYS" -ginkgo.fail-on-empty -ginkgo.v -ginkgo.no-color
 }
 
+# run_screens: the screen pass, in the Playwright image of the version
+# infra/staging/screens/package.json pins. It shares the host's network, as the journeys
+# do, and reads the validation identity's Kratos session. The host also runs the whole
+# platform, and above a load of 10 screens turn into 502s, so the pass waits up to five
+# minutes for the load to drop below 8 and fails plainly if it does not.
+run_screens() {
+  local dir="$CHECKOUT/infra/staging/screens" work="$STATE_DIR/screens" load
+  for _ in $(seq 10); do
+    load=$(cut -d' ' -f1 /proc/loadavg)
+    awk -v l="$load" 'BEGIN { exit !(l < 8) }' && break
+    echo "host load $load; waiting for it to drop below 8 before the screen pass"
+    sleep 30
+  done
+  awk -v l="$load" 'BEGIN { exit !(l < 8) }' || { echo "host load $load stayed at 8 or above; the screen pass did not run" >&2; return 1; }
+  mkdir -p "$work" && chmod 700 "$work"
+  docker run --rm --init --ipc=host --network host \
+    -v "$dir:/screens:ro" -v "$work:/work" -v "$LOOP_RUNTIME_DOGFOOD_SESSION_PATH:/session:ro" \
+    -e SCREENS_SESSION_FILE=/session -e SCREENS_BASE_URL="$LOOP_RUNTIME_DOGFOOD_APP_URL" \
+    -e SCREENS_REPORT_FILE=/work/report.json -w /work \
+    mcr.microsoft.com/playwright:v1.60.0-noble \
+    bash -c 'cp /screens/package.json /screens/package-lock.json /screens/pillars.json /screens/*.mjs . && npm ci --no-audit --no-fund && npx playwright test'
+}
+
 status pending "validating $short"
 mkdir -p "$STATE_DIR/validate" && chmod 700 "$STATE_DIR/validate"
 log "validating $short (log: $log_file)"
@@ -354,12 +386,25 @@ if ! (cd "$CHECKOUT" && $PLAN_CMD) >>"$log_file" 2>&1; then
   fail "$short: the plan of the validation tenant could not be set; see $log_file"
 fi
 
-if (cd "$CHECKOUT" && $SUITE_CMD) >>"$log_file" 2>&1; then
+suite_code=0
+(cd "$CHECKOUT" && $SUITE_CMD) >>"$log_file" 2>&1 || suite_code=$?
+
+# The screen pass runs whatever the journeys did: a failed journey says nothing about
+# the screens of the other pillars.
+status_of staging/screens pending "opening the console screens on $short" || true
+if (cd "$CHECKOUT" && $SCREENS_CMD) >>"$log_file" 2>&1; then
+  status_of staging/screens success "every console screen opened cleanly on $short" || true
+else
+  failed=$(grep -cE '^\s+✘' "$log_file" || true)
+  status_of staging/screens failure "the screen pass failed on $short ($failed screens); see its validate log on the staging host" || true
+fi
+
+if (( suite_code == 0 )); then
   reported=yes
   status success "staging journeys passed on $short"
   log "$short validated"
 else
-  code=$?
+  code=$suite_code
   reported=yes
   failed=$(grep -cE '^\s*\[FAIL\]' "$log_file" || true)
   what="the staging journeys exited $code"
