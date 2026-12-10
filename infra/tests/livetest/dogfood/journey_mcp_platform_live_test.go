@@ -102,8 +102,14 @@ func stringsOf(v any) []string {
 // registerMCPClient registers a public client the way an MCP client does (RFC 7591) and
 // returns the answer.
 func registerMCPClient(ctx context.Context, env Env) (int, map[string]any) {
+	return registerNamedMCPClient(ctx, env, "staging-validate mcp-platform")
+}
+
+// registerNamedMCPClient is registerMCPClient with the client name the consent screen and
+// the connected apps show.
+func registerNamedMCPClient(ctx context.Context, env Env, name string) (int, map[string]any) {
 	body, err := json.Marshal(map[string]any{
-		"client_name":                "staging-validate mcp-platform",
+		"client_name":                name,
 		"redirect_uris":              []string{mcpRedirectURI},
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
@@ -119,6 +125,19 @@ func registerMCPClient(ctx context.Context, env Env) (int, map[string]any) {
 // whose Kratos session the browser carries, approves the consent screen for team, and
 // returns the access token.
 func authorizeMCP(ctx context.Context, env Env, browser *Browser, clientID, resource, team string, scopes []string) string {
+	GinkgoHelper()
+	return authorizeMCPTokens(ctx, env, browser, clientID, resource, team, scopes).AccessToken
+}
+
+// mcpTokens is what the token endpoint answers for an authorization code. RefreshToken is
+// empty unless the scopes asked for offline_access.
+type mcpTokens struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+}
+
+// authorizeMCPTokens is authorizeMCP returning the refresh token as well.
+func authorizeMCPTokens(ctx context.Context, env Env, browser *Browser, clientID, resource, team string, scopes []string) mcpTokens {
 	GinkgoHelper()
 	verifier := randomToken(32)
 	challenge := sha256.Sum256([]byte(verifier))
@@ -178,10 +197,10 @@ func authorizeMCP(ctx context.Context, env Env, browser *Browser, clientID, reso
 		next = decided.Location
 	}
 	Fail("the authorization did not come back to the client within 20 redirects")
-	return ""
+	return mcpTokens{}
 }
 
-func exchangeCode(ctx context.Context, env Env, clientID, code, verifier, resource string) string {
+func exchangeCode(ctx context.Context, env Env, clientID, code, verifier, resource string) mcpTokens {
 	GinkgoHelper()
 	Expect(code).ToNot(BeEmpty(), "the redirect carries no code")
 	form := url.Values{
@@ -202,12 +221,10 @@ func exchangeCode(ctx context.Context, env Env, clientID, code, verifier, resour
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	Expect(err).ToNot(HaveOccurred())
 	Expect(resp.StatusCode).To(Equal(http.StatusOK), "the token endpoint refused the code: %s", raw)
-	var tokens struct {
-		AccessToken string `json:"access_token"`
-	}
+	var tokens mcpTokens
 	Expect(json.Unmarshal(raw, &tokens)).To(Succeed())
 	Expect(tokens.AccessToken).ToNot(BeEmpty(), "the token endpoint answered no access_token")
-	return tokens.AccessToken
+	return tokens
 }
 
 // mcpSession is a minimal MCP client over Streamable HTTP: JSON-RPC posts with the bearer
