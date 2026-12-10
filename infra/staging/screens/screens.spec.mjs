@@ -22,14 +22,31 @@ const sessionFile = process.env.SCREENS_SESSION_FILE
 if (!sessionFile) throw new Error('SCREENS_SESSION_FILE is not set: the pass needs the Kratos session of the validation identity')
 const session = readFileSync(sessionFile, 'utf8').trim()
 if (!session) throw new Error(`${sessionFile} is empty: the validation identity was not seeded`)
+// The API's pre-auth limiter allows 120 calls a minute per address, and the whole pass is one
+// address. After each screen the pass waits until its /engine calls fit this budget, half the
+// limit, so the journeys' calls in the same window still fit (#416).
+const engineCallsPerMinute = Number(process.env.SCREENS_ENGINE_CALLS_PER_MINUTE || 60)
+if (!(engineCallsPerMinute > 0)) throw new Error(`SCREENS_ENGINE_CALLS_PER_MINUTE must be a positive number, got ${process.env.SCREENS_ENGINE_CALLS_PER_MINUTE}`)
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 // The Kratos session cookie is set for the parent domain of the console's host.
 const cookieDomain = new URL(base).hostname.replace(/^[^.]+/, '')
 
+// The /engine calls of the current screen and when it started; the pass runs one worker.
+const pace = { calls: 0, started: 0 }
+
 test.beforeEach(async ({ context }) => {
+  pace.calls = 0
+  pace.started = Date.now()
   await context.addCookies([{
     name: 'ory_kratos_session', value: session, domain: cookieDomain, path: '/',
     secure: true, httpOnly: true, sameSite: 'Lax',
   }])
+})
+
+// Runs after a failed screen too: its calls count against the limit all the same.
+test.afterEach(async () => {
+  const wait = (pace.calls * 60_000) / engineCallsPerMinute - (Date.now() - pace.started)
+  if (wait > 0) await sleep(wait)
 })
 
 for (const pillar of pillars) {
@@ -37,8 +54,12 @@ for (const pillar of pillars) {
     const path = screen.path.replaceAll('{project}', project)
     test(`${pillar.label} / ${screen.name} (${path})`, async ({ page }) => {
       const problems = []
+      page.on('request', (request) => {
+        if (new URL(request.url()).pathname.startsWith('/engine/')) pace.calls++
+      })
       page.on('response', (response) => {
         if (response.status() >= 500) problems.push(`${response.status()} ${response.request().method()} ${response.url()}`)
+        if (response.status() === 429) problems.push(`429 ${response.request().method()} ${response.url()}: rate limited, the pass outran the API's per-address limit`)
       })
       page.on('console', (message) => {
         if (message.type() !== 'error') return
