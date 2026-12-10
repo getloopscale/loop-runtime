@@ -218,7 +218,8 @@ type SSEConfig struct {
 // is optional unless a route family says otherwise; a nil guard is skipped
 // and, where it matters, recorded as a disabled surface.
 type RouteGuards struct {
-	// RateLimiter limits every authenticated mutation per tenant:user.
+	// RateLimiter limits each signed-in identity: reads in front of every
+	// protected route, mutations on the routes that declare it.
 	RateLimiter *ratelimit.RateLimiter
 	// IPRateLimit is the pre-auth per-IP limiter, mounted first so
 	// brute-force attempts are dropped before authentication (T2.4).

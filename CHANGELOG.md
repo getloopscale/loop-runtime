@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Every signed-in API response carries its quota as the `RateLimit-Policy` and `RateLimit` fields of the IETF draft (`"read";q=1000;w=60` and `"read";a=<left>;w=<seconds>`, or `"write"` for a mutation), so a client can slow down before it gets a 429. (#416)
 - `build-publish.yml` reads the private Go modules with a short-lived GitHub App token. A caller passes the app's client id as `modules_app_client_id`, optionally the repositories as `modules_app_repositories`, and the private key as the `CI_MODULES_APP_PRIVATE_KEY` secret; the job mints a read-only installation token and gives it to the build as the `gomod_token` secret. Callers that pass `GOMOD_TOKEN` or `GOMOD_SSH_KEY` work as before. (getloopscale/loop-console#809)
 - Staging validation opens every console screen in a browser after the journeys and reports the result as its own commit status, `staging/screens`; a test fails when a console pillar has no journey in the validate (#414).
 - The platform MCP server publishes artifacts: `publish_artifact` sends a static page with its assets (up to 500 files and 2 MiB, text or base64) as a new artifact, or as a new version when given `artifact_id` (#390).
@@ -41,6 +42,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Signed-in callers no longer share the 120 requests a minute of the address they come from. That limit now counts only requests with no credential or a refused one; each signed-in identity (tenant, user and the client acting for it, such as an MCP client) gets its own 1,000 reads and 120 mutations a minute. Reads used to have no per-identity limit, and mutations had 60. (#416)
 - The startup, readiness and liveness probes of a server request the `healthcheck` its `services.json` declares, with `/health` when none is declared. `POST /api/v1/builds` takes it per app as `healthcheck`, the build stores it so a scale, custom domain or redeploy probes the same path, a repository deploy reads it from the descriptor's app, `deploy_from_source` sends it, and a value that is not an HTTP path is refused with 400 `INVALID_HEALTHCHECK`. Before, every server was probed on `/health`, so an app that answered only its declared path never became ready. (#404)
 - Staging's per-source limits on the public database entry apply to the public address only. They matched any destination on port 5432, the emulated RDS included, so a cluster node's platform connections shared one budget and Hydra's database dials were reset, which made `GET /v1/connected-apps` answer 503. (#425)
 - The staging screen pass creates the validation project when it is missing before it opens the first screen. `app-lifecycle` deletes the project, and the Project overview screen got 404s whenever no later journey recreated it. (#426)

@@ -60,7 +60,7 @@ func (v *VerifyRateLimiter) Middleware() func(http.Handler) http.Handler {
 				return
 			}
 			key := uc.TenantID + ":" + domain
-			if ok, retryAfter := v.rl.counter.Allow(key); !ok {
+			if ok, retryAfter := v.rl.write.counter.Allow(key); !ok {
 				metrics.DomainVerifyRateLimitedTotal.WithLabelValues(uc.TenantID).Inc()
 
 				w.Header().Set("Content-Type", "application/json")

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/middleware/clientip"
+	"github.com/getloopscale/loop-runtime/api/internal/middleware/observability"
 	"github.com/getloopscale/loop-runtime/api/internal/middleware/slidingwindow"
 )
 
@@ -19,6 +20,22 @@ import (
 // without ever consuming downstream resources.
 //
 // T2.4 of deep-review-remediation-plan + ADR D4 (find_sec_ratelimit_post_auth_only).
+//
+// What it counts (#416)
+// ---------------------
+// Only the requests that prove no identity: one with no credential at all, and
+// one whose credential was refused (answered 401 or 403). A request that
+// authenticates is not counted here; the per-identity limiter behind auth
+// (ratelimit.go) is its limit. Counting it here made every user behind one
+// address (a company NAT, a CI runner, an agent platform, the console's own
+// proxy before it forwarded the client address) share 120 requests a minute.
+//
+// Once an address has spent its allowance, every request from it is refused
+// before auth, credential or not, until the window recovers. Letting a
+// credential through at that point would let a client keep guessing at the
+// cost of one refusal per guess. The price is that a client flooding from a
+// shared address locks out the others on it for up to a window, as any
+// address-keyed limit does.
 //
 // Trust model
 // -----------
@@ -103,18 +120,39 @@ func (l *IPRateLimiter) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		allowed, retryAfter := l.counter.Allow(key)
-		if !allowed {
-			w.Header().Set("Content-Type", "application/json")
-			slidingwindow.SetRetryAfter(w, retryAfter)
-			w.WriteHeader(http.StatusTooManyRequests)
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"code":    "RATE_LIMITED",
-				"message": "Too many requests. Please retry after the Retry-After window.",
-			})
+		if !hasCredential(r) {
+			if allowed, retryAfter := l.counter.Allow(key); !allowed {
+				writeIPRateLimited(w, retryAfter)
+				return
+			}
+			next.ServeHTTP(w, r)
 			return
 		}
 
-		next.ServeHTTP(w, r)
+		if exhausted, retryAfter := l.counter.Exhausted(key); exhausted {
+			writeIPRateLimited(w, retryAfter)
+			return
+		}
+		sw := observability.NewStatusWriter(w)
+		next.ServeHTTP(sw, r)
+		if status := sw.Status(); status == http.StatusUnauthorized || status == http.StatusForbidden {
+			l.counter.Allow(key)
+		}
+	})
+}
+
+// hasCredential reports whether r presents a credential: a bearer token or the
+// service-auth secret the console and the MCP server sign their calls with.
+func hasCredential(r *http.Request) bool {
+	return r.Header.Get("Authorization") != "" || r.Header.Get("X-Service-Auth") != ""
+}
+
+func writeIPRateLimited(w http.ResponseWriter, retryAfter time.Duration) {
+	w.Header().Set("Content-Type", "application/json")
+	slidingwindow.SetRetryAfter(w, retryAfter)
+	w.WriteHeader(http.StatusTooManyRequests)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"code":    "RATE_LIMITED",
+		"message": "Too many requests. Please retry after the Retry-After window.",
 	})
 }

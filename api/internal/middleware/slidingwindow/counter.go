@@ -63,10 +63,32 @@ func New(limit int, window time.Duration, now func() time.Time) *Counter {
 	}
 }
 
+// Decision is the outcome of one Take.
+type Decision struct {
+	// Allowed reports whether the request was admitted.
+	Allowed bool
+	// Remaining is how many more requests the trailing window admits after
+	// this one, rounded down so a client is never promised one too many.
+	Remaining int
+	// Reset is how long until the current window ends: for a refused request,
+	// the earliest moment the caller's allowance starts to recover.
+	Reset time.Duration
+}
+
 // Allow registers one request against key. It returns whether the request is
 // admitted and, when it is not, how long until the current window ends — the
 // earliest moment the caller's allowance starts to recover.
 func (c *Counter) Allow(key string) (bool, time.Duration) {
+	d := c.Take(key)
+	if d.Allowed {
+		return true, 0
+	}
+	return false, d.Reset
+}
+
+// Take registers one request against key and reports the decision with the
+// quota left, which a limiter publishes so clients can pace themselves.
+func (c *Counter) Take(key string) Decision {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -78,9 +100,35 @@ func (c *Counter) Allow(key string) (bool, time.Duration) {
 		wc = &windowCount{windowStart: now}
 		c.counters[key] = wc
 	}
+	weighted, reset := c.rollLocked(wc, now)
+	if weighted >= float64(c.limit) {
+		return Decision{Reset: reset}
+	}
+	wc.count++
+	remaining := int(math.Floor(float64(c.limit) - weighted - 1))
+	return Decision{Allowed: true, Remaining: max(0, remaining), Reset: reset}
+}
 
-	// Roll the window forward. One window elapsed keeps the previous count as
-	// the overlapping tail; two or more means nothing overlaps any more.
+// Exhausted reports, without registering a request, whether key has no
+// allowance left, and if so how long until its window ends. A key never seen
+// is not exhausted and is not stored: checking must not grow the map.
+func (c *Counter) Exhausted(key string) (bool, time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	wc, ok := c.counters[key]
+	if !ok {
+		return false, 0
+	}
+	weighted, reset := c.rollLocked(wc, c.now())
+	return weighted >= float64(c.limit), reset
+}
+
+// rollLocked moves wc's window forward to now and returns the weighted count
+// of the trailing window and the time left in the current one.
+func (c *Counter) rollLocked(wc *windowCount, now time.Time) (float64, time.Duration) {
+	// One window elapsed keeps the previous count as the overlapping tail; two
+	// or more means nothing overlaps any more.
 	switch elapsed := now.Sub(wc.windowStart); {
 	case elapsed >= 2*c.window:
 		wc.prevCount, wc.count, wc.windowStart = 0, 0, now
@@ -90,13 +138,14 @@ func (c *Counter) Allow(key string) (bool, time.Duration) {
 
 	intoWindow := now.Sub(wc.windowStart)
 	overlap := math.Max(0, 1-intoWindow.Seconds()/c.window.Seconds())
-	weighted := float64(wc.prevCount)*overlap + float64(wc.count)
-	if weighted >= float64(c.limit) {
-		return false, c.window - intoWindow
-	}
-	wc.count++
-	return true, 0
+	return float64(wc.prevCount)*overlap + float64(wc.count), c.window - intoWindow
 }
+
+// Limit is the number of requests the counter admits per window.
+func (c *Counter) Limit() int { return c.limit }
+
+// Window is the length of the counter's window.
+func (c *Counter) Window() time.Duration { return c.window }
 
 // Len reports how many keys are currently tracked.
 func (c *Counter) Len() int {
