@@ -33,23 +33,22 @@
     "externalSecret": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["store", "remoteKey", "refreshInterval", "keys", "postgresRoleSecret", "imagePull"],
+      "required": ["store", "remoteKey", "refreshInterval", "keys", "postgresRoleSecret"],
       "properties": {
         "store": { "type": "string" },
         "remoteKey": { "type": "string" },
         "refreshInterval": { "type": "string", "minLength": 1 },
         "keys": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } },
-        "postgresRoleSecret": { "type": "string" },
-        "imagePull": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["secretName", "remoteKey", "registry"],
-          "properties": {
-            "secretName": { "type": "string" },
-            "remoteKey": { "type": "string" },
-            "registry": { "type": "string" }
-          }
-        }
+        "postgresRoleSecret": { "type": "string" }
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": { "name": { "type": "string", "minLength": 1 } },
+        "additionalProperties": false
       }
     },
     "env": { "type": "object", "additionalProperties": { "type": "string" } },

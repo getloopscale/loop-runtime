@@ -10,6 +10,7 @@
 package unit
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -48,7 +49,7 @@ func TestStagingNamesTheSecretsManagerKeyOfTheGHCRPullCredential(t *testing.T) {
 func TestStagingWritesTheGHCRPullSecretWhereTheConsoleRuns(t *testing.T) {
 	core := readRepoFile(t, "infra", "helmfile", "core.helmfile.yaml.gotmpl")
 	secrets := helmfileRelease(t, core, "aws-secrets-manager")
-	if !strings.Contains(secrets, "imagePullSecret:") || !strings.Contains(secrets, "namespaces: [loop-runtime-system]") {
+	if !strings.Contains(secrets, "imagePullSecret:") || !slices.Contains(pullSecretNamespaces(t, secrets), "loop-runtime-system") {
 		t.Error("the aws-secrets-manager release does not write the ghcr-pull Secret into loop-runtime-system, the console's namespace")
 	}
 	for _, release := range []string{"loop-console", "loop-console-dashboard"} {

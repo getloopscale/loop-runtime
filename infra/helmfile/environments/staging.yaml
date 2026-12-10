@@ -141,10 +141,13 @@ platformImages:
     # a provider-rejected key answers 503 (#367) and the base image clears CVE-2026-136270 (#370).
     loopmem: "develop-657089b"
     looprag: "develop-fb88701"
-    # getloopscale/loop-guardrails and loop-prompt publish these two to the forge only;
-    # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
+    # getloopscale/loop-guardrails publishes this one to the forge only; the nodes pull it
+    # through the registry mirror (infra/staging/registry-mirror.sh).
     loopguardrails: "develop-3517b40"
-    loopprompt: "develop-a1134c1"
+    # loop-prompt develop b95139a clears the libc6 CVE (getloopscale/loop-prompt#148). It is
+    # on GHCR only, private there, and pulled with the ghcr-pull Secret:
+    # sha256:3eef757e5d7ba896003ba4f307ca406b0e028aaf6d794e2c4e1c501d1a238069.
+    loopprompt: "develop-b95139a"
     # getloopscale/loop-store, also published to the forge only.
     loopstore: "develop-6250a3c"
     # getloopscale/loop-skills, also published to the forge.
