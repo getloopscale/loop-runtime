@@ -33,7 +33,10 @@ for (const pillar of pillars) {
         if (response.status() >= 500) problems.push(`${response.status()} ${response.request().method()} ${response.url()}`)
       })
       page.on('console', (message) => {
-        if (message.type() === 'error') problems.push(`console error: ${message.text().slice(0, 300)}`)
+        if (message.type() !== 'error') return
+        // A failed resource load names no URL in its text; its location is the resource.
+        const where = message.location()?.url
+        problems.push(`console error: ${message.text().slice(0, 300)}${where ? ` (${where})` : ''}`)
       })
       page.on('pageerror', (error) => problems.push(`uncaught: ${String(error).slice(0, 300)}`))
 
