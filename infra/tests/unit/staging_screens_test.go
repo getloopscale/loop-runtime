@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -287,5 +288,27 @@ func TestTheScreenPassPacesItsCallsBelowThePerAddressLimit(t *testing.T) {
 	fmt.Sscan(string(limit[1]), &perIP)
 	if budget <= 0 || budget > perIP/2 {
 		t.Errorf("the pass budget is %d calls a minute; keep it at most half the per-address limit %d", budget, perIP)
+	}
+}
+
+// The screen pass opens the validation project's screens, and app-lifecycle step 8 deletes
+// that project. Which journey ran last used to decide whether it existed (#426), so the pass
+// sets it up itself before the first screen. The behaviour is in project.test.mjs; Node is
+// a prerequisite, as for the edge Worker tests, so its absence fails.
+func TestTheScreenPassSetsUpTheValidationProject(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal("node is not on PATH; it is a prerequisite for the screen pass tests")
+	}
+	out, err := exec.Command(node, "--test", filepath.Join(repoRoot(), "infra", "staging", "screens", "project.test.mjs")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("project.test.mjs failed: %v\n%s", err, out)
+	}
+	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/screens/screens.spec.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?s)test\.beforeAll\(.*?ensureProject\(`).Match(spec) {
+		t.Error("screens.spec.mjs does not call ensureProject in test.beforeAll")
 	}
 }

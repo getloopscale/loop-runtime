@@ -42,6 +42,7 @@ to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - Staging's per-source limits on the public database entry apply to the public address only. They matched any destination on port 5432, the emulated RDS included, so a cluster node's platform connections shared one budget and Hydra's database dials were reset, which made `GET /v1/connected-apps` answer 503. (#425)
+- The staging screen pass creates the validation project when it is missing before it opens the first screen. `app-lifecycle` deletes the project, and the Project overview screen got 404s whenever no later journey recreated it. (#426)
 - The runtime and build log streams give each line its own event id, the nanosecond timestamp Loki stored, instead of the second it was logged in. `loopscale logs --runtime` no longer drops every line after the first of each second, and the stream no longer sends the last second's lines again on each poll (#423).
 - Staging keeps the client address on its way to the API: the edge sends it in `X-Real-IP`, Traefik trusts the forwarded headers from the VPC and the pod range, and the API trusts the core pods as proxies, so its per-address limit no longer puts every console user in one bucket (#416, #393).
 - Signing in to connect an MCP client in a browser reaches the consent page: the dashboard's Content-Security-Policy allows the cloud host in `form-action`, which browsers apply to the redirects after the login form (#413).
