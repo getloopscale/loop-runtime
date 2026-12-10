@@ -4,10 +4,14 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"mime"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strconv"
 
@@ -485,9 +489,61 @@ func registerArtifactTools(s *mcp.Server, e *Engine) {
 			p, err := enginePath("artifacts", in.ID)
 			return p, nil, err
 		})
+	type publishArtifact struct {
+		ArtifactID string       `json:"artifact_id,omitempty" jsonschema:"publish a new version of this artifact; omit to create a new artifact"`
+		Title      string       `json:"title,omitempty" jsonschema:"title of a new artifact"`
+		Files      []sourceFile `json:"files" jsonschema:"the files of the page; index.html is the entry point"`
+	}
+	mutate(s, e, "publish_artifact", "Publish artifact", "Publishes a static page (HTML with its assets) at a private link, or a new version of an existing artifact when artifact_id is given. Up to 500 files and 2 MiB per call.", scopeWrite, additive,
+		func(in publishArtifact) (engineRequest, error) {
+			route := "/api/v1/artifacts"
+			if in.ArtifactID != "" {
+				var err error
+				if route, err = enginePath("artifacts", in.ArtifactID, "versions"); err != nil {
+					return engineRequest{}, err
+				}
+			}
+			files, err := decodeFiles(in.Files, "per artifact", "publish fewer or smaller files")
+			if err != nil {
+				return engineRequest{}, err
+			}
+			body, contentType, err := multipartArtifact(in.Title, files)
+			if err != nil {
+				return engineRequest{}, err
+			}
+			return engineRequest{Method: http.MethodPost, Path: route, RawBody: body, ContentType: contentType}, nil
+		})
 	mutate(s, e, "delete_artifact", "Delete artifact", "Deletes an artifact; its link stops working.", scopeDelete, destructive,
 		func(in artifactRef) (engineRequest, error) {
 			p, err := enginePath("artifacts", in.ID)
 			return engineRequest{Method: http.MethodDelete, Path: p}, err
 		})
+}
+
+// multipartArtifact builds the body the artifacts API reads: a "title" part when given and
+// one "file" part per file, whose filename is the path inside the artifact.
+func multipartArtifact(title string, files []decodedFile) (*bytes.Buffer, string, error) {
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	if title != "" {
+		if err := w.WriteField("title", title); err != nil {
+			return nil, "", err
+		}
+	}
+	for _, f := range files {
+		h := textproto.MIMEHeader{}
+		h.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": "file", "filename": f.path}))
+		h.Set("Content-Type", "application/octet-stream")
+		part, err := w.CreatePart(h)
+		if err != nil {
+			return nil, "", err
+		}
+		if _, err := part.Write(f.content); err != nil {
+			return nil, "", err
+		}
+	}
+	if err := w.Close(); err != nil {
+		return nil, "", err
+	}
+	return &body, w.FormDataContentType(), nil
 }
