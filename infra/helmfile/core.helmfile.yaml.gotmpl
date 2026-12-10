@@ -860,6 +860,11 @@ releases:
 {{- with .Values | get "publicAuthUrl" "" }}
             - {{ . | trimSuffix "/" | quote }}
 {{- end }}
+{{- /* Browsers apply form-action to the redirects after the login form, which end on
+       Hydra's consent page on the cloud host (#413). */}}
+{{- with .Values | get "dashboardOrigin" "" }}
+            - {{ . | trimSuffix "/" | quote }}
+{{- end }}
           # The shared artifacts host, which the artifact page frames.
           cspFrameOrigins:
 {{- with .Values | get "artifactsOrigin" "" }}
