@@ -1168,6 +1168,12 @@ releases:
 {{- end }}
     values:
       - values/{{ $.Environment.Name }}/{{ $svc }}.yaml.gotmpl
+{{- if $.Values | get "aws.imagePullSecret" "" }}
+      # Staging only: some of these images are private on GHCR. The aws-secrets-manager
+      # release writes ghcr-pull into this namespace; the releases only name it.
+      - imagePullSecrets:
+          - name: ghcr-pull
+{{- end }}
 {{- end }}
 
   # Wave 90: Chaos engineering (active-execution-plan §3.A.4, iter 2)
@@ -1212,6 +1218,10 @@ releases:
   - name: aws-secrets-manager
     namespace: external-secrets
     chart: ../helm/aws-secrets-manager
+    # The ghcr-pull ExternalSecret of loop-runtime-data-plane was looprag's until this
+    # release wrote it: a cluster built before that holds it under looprag's ownership, and
+    # Helm refuses to install over it without --take-ownership (Helm 3.17 or later).
+    takeOwnership: true
     needs:
       - external-secrets/external-secrets
     values:
@@ -1231,10 +1241,11 @@ releases:
         stripeSecret: {{ .Values | get "aws.stripeSecret" "" | quote }}
         githubAppSecret: {{ .Values | get "aws.githubAppSecret" "" | quote }}
 {{- with .Values | get "aws.imagePullSecret" "" }}
-        # Staging only: the registry login the nodes pull the private GHCR images with.
+        # Staging only: the registry login the nodes pull the private GHCR images with, for
+        # the console and the data-plane services.
         imagePullSecret:
           secretsManagerKey: {{ . | quote }}
-          namespaces: [loop-runtime-system]
+          namespaces: [loop-runtime-system, loop-runtime-data-plane]
 {{- end }}
 
   # The managed database brought to what loop-runtime-api boots against: identity and Gitea

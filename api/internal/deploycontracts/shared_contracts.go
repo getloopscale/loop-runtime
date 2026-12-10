@@ -27,6 +27,7 @@ type AppSpec struct {
 	Runtime     string              `json:"runtime,omitempty"`     // services.json runtime: "python" | "node" — the build-strategy key (F-dom-2)
 	Build       string              `json:"build,omitempty"`       // v2: "dockerfile", "buildpack", "custom"
 	Start       string              `json:"start,omitempty"`       // T0.2: declared services.json start command (canonical Dockerfile CMD)
+	HealthPath  string              `json:"healthcheck,omitempty"` // services.json healthcheck: the path the pod probes request (empty: /health)
 	Dockerfile  string              `json:"dockerfile,omitempty"`  // v2: Dockerfile path relative to app path
 	Rendering   string              `json:"rendering,omitempty"`   // "server" or empty; NormalizeApp refuses anything else
 	Secrets     []string            `json:"secrets,omitempty"`     // declared secret names from loopzero.yaml

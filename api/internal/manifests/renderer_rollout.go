@@ -376,6 +376,10 @@ func buildAnalysisTemplate(ri renderScope, app AppManifestInput) analysisTemplat
 // buildAppContainer constructs the container spec from app config.
 // Shared between buildDeployment (legacy) and buildRollout (progressive).
 func buildAppContainer(ri renderScope, app AppManifestInput, port int) k8sContainer {
+	healthPath := app.HealthPath
+	if healthPath == "" {
+		healthPath = DefaultHealthPath
+	}
 	falseVal := false
 	trueVal := true
 
@@ -404,20 +408,20 @@ func buildAppContainer(ri renderScope, app AppManifestInput, port int) k8sContai
 			Name: PortEnvName, Value: fmt.Sprintf("%d", port),
 		})
 		container.StartupProbe = &k8sProbe{
-			HTTPGet:          k8sHTTPGet{Path: "/health", Port: port},
+			HTTPGet:          k8sHTTPGet{Path: healthPath, Port: port},
 			PeriodSeconds:    5,
 			TimeoutSeconds:   3,
 			FailureThreshold: 30,
 		}
 		container.ReadinessProbe = &k8sProbe{
-			HTTPGet:          k8sHTTPGet{Path: "/health", Port: port},
+			HTTPGet:          k8sHTTPGet{Path: healthPath, Port: port},
 			PeriodSeconds:    10,
 			TimeoutSeconds:   3,
 			SuccessThreshold: 1,
 			FailureThreshold: 3,
 		}
 		container.LivenessProbe = &k8sProbe{
-			HTTPGet:          k8sHTTPGet{Path: "/health", Port: port},
+			HTTPGet:          k8sHTTPGet{Path: healthPath, Port: port},
 			PeriodSeconds:    15,
 			TimeoutSeconds:   3,
 			SuccessThreshold: 1,

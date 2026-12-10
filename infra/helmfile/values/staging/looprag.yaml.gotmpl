@@ -49,11 +49,6 @@ externalSecret:
     admin-bootstrap-token: looprag-admin-bootstrap-token
     openai-api-key: data-plane-openai-api-key
   postgresRoleSecret: looprag-postgres-role
-  # The image is private on GHCR.
-  imagePull:
-    secretName: ghcr-pull
-    remoteKey: {{ required "aws.imagePullSecret is not set" .Values.aws.imagePullSecret | quote }}
-    registry: ghcr.io
 
 postgres:
   # The init container that waits for the database; the service's database is external.

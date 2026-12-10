@@ -60,8 +60,10 @@ func ConvertLoopRuntimeYamlApps(rawApps map[string]map[string]interface{}) []App
 			Build:     stringField(cfg, "build"),
 			Rendering: stringField(cfg, "render"),
 			// Canonical 2026-06-16: required by canonical_dockerfile.go.
-			Start:    stringField(cfg, "start"),
-			Replicas: numberField(cfg, "replicas"),
+			Start: stringField(cfg, "start"),
+			// The path the pod probes request (#404); empty renders /health.
+			HealthPath: stringField(cfg, "healthcheck"),
+			Replicas:   numberField(cfg, "replicas"),
 		}
 		if app.Type == "" {
 			app.Type = "server"

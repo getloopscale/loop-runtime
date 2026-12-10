@@ -25,7 +25,7 @@ func TestAppSpecFromStored_CarriesEveryPersistedField(t *testing.T) {
 	derivedAtSubmit := map[string]bool{"ReusedImage": true}
 	stored := db.BuildAppSpec{
 		Name: "api", Type: "server", Rendering: "server", Port: 8080,
-		Start: "node server.js", Path: "apps/api", Build: "dockerfile", Runtime: "node",
+		Start: "node server.js", Path: "apps/api", Build: "dockerfile", Runtime: "node", HealthPath: "/ready",
 		Secrets: []string{"DB_URL"}, Replicas: 2,
 		Autoscaling: &db.BuildAppAutoscaling{MinReplicas: 1, MaxReplicas: 3, TargetCPU: 70, TargetMemory: 60},
 		ReusedImage: &db.ReusedImage{Digest: "sha256:01", Signature: "sig"},

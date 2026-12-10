@@ -137,23 +137,33 @@ func TestDataPlaneService_NoExternalSecretByDefault(t *testing.T) {
 	}
 }
 
-// A private image needs a registry login in the service's own namespace. The chart writes
-// it from the store and every pod of the service names it.
-func TestDataPlaneService_ImagePullSecretComesFromTheStore(t *testing.T) {
-	docs := renderDataPlane(t, externalSecretValues+`  imagePull:
-    secretName: ghcr-pull
-    remoteKey: loop-runtime/staging/ghcr-pull
-    registry: ghcr.io
+// A private image needs a registry login in the service's namespace. Several releases of
+// this chart share that namespace, so the chart only names the Secret: another release
+// writes it (on staging, aws-secrets-manager), and a release of this chart that wrote one
+// too would fail on Helm's ownership check.
+func TestDataPlaneService_PodsPullWithTheNamedSecretAndTheChartWritesNone(t *testing.T) {
+	docs := renderDataPlane(t, externalSecretValues+`imagePullSecrets:
+  - name: ghcr-pull
 `)
-	d := findDoc(t, docs, "ExternalSecret", "ghcr-pull")
-	for _, want := range []string{"type: kubernetes.io/dockerconfigjson", "loop-runtime/staging/ghcr-pull", "ghcr.io"} {
-		if !strings.Contains(d.raw, want) {
-			t.Errorf("ExternalSecret ghcr-pull lacks %q:\n%s", want, d.raw)
+	for _, d := range docs {
+		if d.obj.Kind == "ExternalSecret" && d.obj.Metadata.Name == "ghcr-pull" {
+			t.Errorf("the chart rendered the pull Secret ghcr-pull it only names:\n%s", d.raw)
 		}
 	}
 	dep := findDoc(t, docs, "Deployment", "loop-runtime-memory")
 	if !strings.Contains(dep.raw, "imagePullSecrets:\n        - name: ghcr-pull") {
 		t.Errorf("the Deployment does not pull with ghcr-pull:\n%s", dep.raw)
+	}
+}
+
+func TestDataPlaneService_RefusesToWriteAPullSecret(t *testing.T) {
+	_, err := renderDataPlaneE(t, externalSecretValues+`  imagePull:
+    secretName: ghcr-pull
+    remoteKey: loop-runtime/staging/ghcr-pull
+    registry: ghcr.io
+`)
+	if err == nil {
+		t.Error("the chart accepted externalSecret.imagePull: a release could write a pull Secret another release of the namespace owns")
 	}
 }
 

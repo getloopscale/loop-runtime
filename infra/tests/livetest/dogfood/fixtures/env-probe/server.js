@@ -3,7 +3,9 @@
 //
 // env-probe: the app the staging validate deploys (journey_app_lifecycle_live_test.go).
 //
-//   GET /health       {"status":"ok"}
+//   GET /health       {"status":"ok"}; with --health-path=<path> the app answers
+//                     there instead and /health is 404 (journey_mcp_platform_live_test.go
+//                     deploys it that way to prove the probes use the declared path)
 //   GET /env/<NAME>   {"present": bool, "sha256": hex or null} for the variable NAME
 //   POST /hook        a webhook receiver (journey_webhooks_live_test.go): logs the
 //                     delivery as one JSON line, with its signature, event and
@@ -24,6 +26,8 @@ const crypto = require("node:crypto");
 
 const port = Number(process.env.PORT) || 3000;
 const probeName = /^PROBE_[A-Z0-9_]{1,64}$/;
+const healthFlag = process.argv.slice(2).find((arg) => arg.startsWith("--health-path="));
+const healthPath = healthFlag ? healthFlag.slice("--health-path=".length) : "/health";
 
 function send(res, status, body) {
   res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -67,7 +71,7 @@ const server = http.createServer((req, res) => {
   if (req.method !== "GET") {
     return send(res, 405, { error: "method not allowed" });
   }
-  if (url.pathname === "/health") {
+  if (url.pathname === healthPath) {
     return send(res, 200, { status: "ok" });
   }
   const match = /^\/env\/([^/]+)$/.exec(url.pathname);
@@ -84,7 +88,7 @@ const server = http.createServer((req, res) => {
   return send(res, 404, { error: "not found" });
 });
 
-server.listen(port, "0.0.0.0", () => console.log(JSON.stringify({ msg: "listening", port })));
+server.listen(port, "0.0.0.0", () => console.log(JSON.stringify({ msg: "listening", port, health_path: healthPath })));
 
 function shutdown(signal) {
   console.log(JSON.stringify({ msg: "shutdown", signal }));

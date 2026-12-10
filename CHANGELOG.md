@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Every signed-in API response carries its quota as the `RateLimit-Policy` and `RateLimit` fields of the IETF draft (`"read";q=1000;w=60` and `"read";a=<left>;w=<seconds>`, or `"write"` for a mutation), so a client can slow down before it gets a 429. (#416)
 - `build-publish.yml` reads the private Go modules with a short-lived GitHub App token. A caller passes the app's client id as `modules_app_client_id`, optionally the repositories as `modules_app_repositories`, and the private key as the `CI_MODULES_APP_PRIVATE_KEY` secret; the job mints a read-only installation token and gives it to the build as the `gomod_token` secret. Callers that pass `GOMOD_TOKEN` or `GOMOD_SSH_KEY` work as before. (getloopscale/loop-console#809)
 - Staging validation opens every console screen in a browser after the journeys and reports the result as its own commit status, `staging/screens`; a test fails when a console pillar has no journey in the validate (#414).
 - The platform MCP server publishes artifacts: `publish_artifact` sends a static page with its assets (up to 500 files and 2 MiB, text or base64) as a new artifact, or as a new version when given `artifact_id` (#390).
@@ -32,6 +33,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `infra/helm/data-plane-service` names the registry login Secrets its pods pull with in `imagePullSecrets` and no longer writes one: `externalSecret.imagePull` is gone, because several releases share the namespace and only one can own the Secret. On staging the `aws-secrets-manager` release writes `ghcr-pull` into `loop-runtime-data-plane` too, takes over the copy looprag used to write, and every data-plane release pulls with it. (getloopscale/loop-prompt#148)
 - Staging runs the console at `develop-a5c37d6`, which lets claude.ai register as an MCP client (loop-console #810).
 - Staging runs loop-console `develop-15e6554` and its dashboard: OAuth client registration keeps only the public client members, registered clients get access tokens of 15 minutes, and Settings lists the connected apps a user can revoke (getloopscale/loop-console#806, getloopscale/loop-console#807). (#390)
 - Staging runs loop-console `develop-69e845c`, whose consent screen lets a user approve a third-party OAuth client, such as an MCP client, for one of their teams (getloopscale/loop-console#802). (#390)
@@ -41,6 +43,8 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Signed-in callers no longer share the 120 requests a minute of the address they come from. That limit now counts only requests with no credential or a refused one; each signed-in identity (tenant, user and the client acting for it, such as an MCP client) gets its own 1,000 reads and 120 mutations a minute. Reads used to have no per-identity limit, and mutations had 60. (#416)
+- The startup, readiness and liveness probes of a server request the `healthcheck` its `services.json` declares, with `/health` when none is declared. `POST /api/v1/builds` takes it per app as `healthcheck`, the build stores it so a scale, custom domain or redeploy probes the same path, a repository deploy reads it from the descriptor's app, `deploy_from_source` sends it, and a value that is not an HTTP path is refused with 400 `INVALID_HEALTHCHECK`. Before, every server was probed on `/health`, so an app that answered only its declared path never became ready. (#404)
 - Staging's per-source limits on the public database entry apply to the public address only. They matched any destination on port 5432, the emulated RDS included, so a cluster node's platform connections shared one budget and Hydra's database dials were reset, which made `GET /v1/connected-apps` answer 503. (#425)
 - The staging screen pass creates the validation project when it is missing before it opens the first screen. `app-lifecycle` deletes the project, and the Project overview screen got 404s whenever no later journey recreated it. (#426)
 - The runtime and build log streams give each line its own event id, the nanosecond timestamp Loki stored, instead of the second it was logged in. `loopscale logs --runtime` no longer drops every line after the first of each second, and the stream no longer sends the last second's lines again on each poll (#423).
@@ -57,6 +61,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- Staging runs loopprompt `develop-b95139a`, whose base image clears the libc6 CVE, instead of `develop-a1134c1`. The build is private on GHCR and absent from the forge, so the nodes pull it with the `ghcr-pull` Secret. (getloopscale/loop-prompt#148)
 - The API verifies service-auth signature v2 (`X-Loop-Runtime-Signature-Version: 2`), which also covers the raw query, the `X-Loop-Runtime-Client` header and the body: its SHA-256 up to 10 MiB, and above that `UNSIGNED-PAYLOAD` with the exact `Content-Length`, which a smaller request cannot claim. v1 is still accepted; `LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE_V2=true` (chart `config.loopRuntimeServiceAuthRequireSignatureV2`, default `"false"`) refuses v1 and unsigned calls, and `loop_runtime_service_auth_signature_version_total{version,signer}` measures the cutover. `metadata.client` in the audit trail now comes only from a v2 request, since v1 never signed the header (#400).
 - Each signing service has its own Ed25519 key. A v2 request names its service in `X-Loop-Runtime-Signer` and verifies only against that service's keys; the audit trail records it as `metadata.signer`. loop-console keeps `LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_*`, and its key alone verifies v1. The platform MCP server signs v2 as `loop-runtime-mcp` with a key of its own (`LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_*` on the API, chart `config.loopRuntimeServiceAuthMcpEd25519PublicCurrent`/`Previous`; Secret `loop-runtime-service-auth-mcp-ed25519` on the MCP chart). On staging the seed of the platform secret makes that key pair, and LoopSandbox trusts its public half next to the console's (#399).
 - `get_runtime_logs` on the platform MCP server keeps at most 8 KiB of each log line and 512 KiB per call, and says `truncated: true` when it stopped there; before, an app writing long lines could make one call hold close to a gigabyte and take down the server's pods. The server's API client also stops following redirects, which would have carried the service credentials to the redirect target (#390).

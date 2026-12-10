@@ -50,15 +50,18 @@ type AppAutoscalingInput struct {
 
 // AppInput describes a single app from the CLI request.
 type AppInput struct {
-	Name      string   `json:"name"`
-	Type      string   `json:"type,omitempty"` // "server", "worker", "frontend"
-	Port      int      `json:"port,omitempty"`
-	Path      string   `json:"path,omitempty"`
-	Runtime   string   `json:"runtime,omitempty"`   // services.json runtime: "python" | "node" — the build-strategy key (T1, F-dom-2)
-	Build     string   `json:"build,omitempty"`     // "dockerfile", "buildpack", "custom"
-	Start     string   `json:"start,omitempty"`     // T0.2: declared services.json start command (canonical Dockerfile CMD)
-	Rendering string   `json:"rendering,omitempty"` // "server" or empty; NormalizeApp refuses anything else
-	Secrets   []string `json:"secrets,omitempty"`
+	Name    string `json:"name"`
+	Type    string `json:"type,omitempty"` // "server", "worker", "frontend"
+	Port    int    `json:"port,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Runtime string `json:"runtime,omitempty"` // services.json runtime: "python" | "node" — the build-strategy key (T1, F-dom-2)
+	Build   string `json:"build,omitempty"`   // "dockerfile", "buildpack", "custom"
+	Start   string `json:"start,omitempty"`   // T0.2: declared services.json start command (canonical Dockerfile CMD)
+	// HealthPath is the services.json `healthcheck`, the path the pod probes
+	// request. Empty means /health.
+	HealthPath string   `json:"healthcheck,omitempty"`
+	Rendering  string   `json:"rendering,omitempty"` // "server" or empty; NormalizeApp refuses anything else
+	Secrets    []string `json:"secrets,omitempty"`
 	// B15: scaling config — either Replicas OR Autoscaling (never both).
 	// Orchestrator enforces plan caps and mutual exclusion.
 	Replicas    int                  `json:"replicas,omitempty"`
@@ -367,6 +370,9 @@ func validateBuildRequest(req createBuildRequest) *loopruntimeerrors.LoopRuntime
 		}
 		if err := validation.ValidateAppPath(app.Path); err != nil {
 			return loopruntimeerrors.NewLoopRuntimeError("INVALID_APP_PATH", fmt.Sprintf("Invalid path for app %q: %s", app.Name, err.Error()))
+		}
+		if err := validation.ValidateHealthPath(app.HealthPath); err != nil {
+			return loopruntimeerrors.NewLoopRuntimeError("INVALID_HEALTHCHECK", fmt.Sprintf("Invalid healthcheck for app %q: %s. Set it in services.json to the path your server answers with 200, such as /health.", app.Name, err.Error()))
 		}
 	}
 	return nil

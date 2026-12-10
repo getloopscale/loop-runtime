@@ -26,7 +26,7 @@ var probeManifest = map[string]any{
 	"project": "someone-elses-name",
 	"services": []any{map[string]any{
 		"name": "app", "runtime": "node", "type": "server", "port": 3000,
-		"start": "node server.js", "healthcheck": "/health",
+		"start": "node server.js", "healthcheck": "/",
 	}},
 }
 
@@ -130,6 +130,11 @@ func TestDeployFromSourceUploadsTheFilesAndBuildsTheManifestsServices(t *testing
 	app := apps[0].(map[string]any)
 	if app["name"] != "app" || app["runtime"] != "node" || app["type"] != "server" || app["port"] != float64(3000) || app["start"] != "node server.js" {
 		t.Errorf("build app = %v", app)
+	}
+	// The platform probes the path the manifest declares (#404); a build app
+	// without it would be probed on /health.
+	if app["healthcheck"] != "/" {
+		t.Errorf("build app healthcheck = %v, want the manifest's /", app["healthcheck"])
 	}
 	if calls[1].Header.Get("Idempotency-Key") == "" {
 		t.Error("the build was submitted without an Idempotency-Key")
@@ -315,7 +320,7 @@ func TestRuntimeLogsDefaultToProduction(t *testing.T) {
 }
 
 // An agent reads only the tool description before its first deploy. It must learn the
-// manifest fields the API requires and the /health path the platform probes (#404).
+// manifest fields the API requires and that healthcheck is the path the platform probes (#404).
 func TestDeployFromSourceTellsTheAgentWhatTheAPIRequires(t *testing.T) {
 	h := newHarness(t)
 	cs := h.connect(t, h.issuer.token(t, nil))
@@ -330,9 +335,13 @@ func TestDeployFromSourceTellsTheAgentWhatTheAPIRequires(t *testing.T) {
 			text = string(raw)
 		}
 	}
-	for _, want := range []string{"GET /health", "proxy", "dev", "cors", "passSetCookie"} {
+	for _, want := range []string{"healthcheck", "proxy", "dev", "cors", "passSetCookie"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("deploy_from_source never mentions %q", want)
 		}
+	}
+	// Before #404 the description told agents the platform ignored healthcheck.
+	if strings.Contains(text, "whatever healthcheck says") {
+		t.Error("deploy_from_source still says the platform ignores healthcheck")
 	}
 }

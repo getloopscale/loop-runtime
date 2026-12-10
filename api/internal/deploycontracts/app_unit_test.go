@@ -177,3 +177,15 @@ func TestNormalizeApp_RefusesARenderingOtherThanServer(t *testing.T) {
 		}
 	}
 }
+
+// A repository deploy skips the HTTP handler's checks, so NormalizeApp refuses
+// a healthcheck that is not an HTTP path: its probe could never succeed (#404).
+func TestNormalizeApp_RefusesAHealthcheckThatIsNotAPath(t *testing.T) {
+	_, err := NormalizeApp("web", AppSpec{Path: ".", Runtime: "node", Port: 3000, HealthPath: "health"})
+	if err == nil || !strings.Contains(err.Error(), "healthcheck") {
+		t.Fatalf("NormalizeApp error = %v, want a healthcheck refusal", err)
+	}
+	if _, err := NormalizeApp("web", AppSpec{Path: ".", Runtime: "node", Port: 3000, HealthPath: "/"}); err != nil {
+		t.Fatalf("NormalizeApp refused the valid healthcheck /: %v", err)
+	}
+}
