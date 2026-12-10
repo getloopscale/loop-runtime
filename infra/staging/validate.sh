@@ -159,17 +159,30 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     trail under the client, and checks that another team, a read-only token and a
 #     token of another resource are refused; then deletes the project. About as long as
 #     a first build of the probe app (#390).
+#   rag-edge: mints a rag key on the console, then creates a collection, ingests a text,
+#     waits for ready, asks a question whose answer must quote the document's code name
+#     with a citation, writes and reads a wiki page, and deletes the collection; checks
+#     the console's screen routes see each step. About 15 seconds.
+#   workspace: uploads, lists, downloads and deletes a file through the console's
+#     /v1/dashboard/storage routes, as the Workspace screen does, and checks that a body
+#     of another length or type than the signed upload URL names gets 403
+#     (getloopscale/loop-store#30). About a second.
+#   j13 billing: signs up a new account, buys Pro through a Stripe test mode checkout
+#     paid with a test card, checks the signed webhook moves the team to Pro and a
+#     tampered one gets 400, opens the portal, lists the paid invoice, and cancels back
+#     to Hobby. Refuses any Stripe key that is not sk_test_. About 20 seconds.
 # Left out, because staging does not run what they need:
 #   j06 j08 j09 j17 j19 j20 j21 j23 j25: read the canonical `sample` project, which the
 #     dev seed connects to a fixture GitHub repository; staging has no GitHub App, no
 #     fixture repository and no such project
-#   j13 billing: Stripe is not configured on staging (loop-console mounts no /v1/billing)
-#   j26 storage: loop-console runs with storage disabled (no /v1/storage)
+#   j26 storage: reaches /v1/storage with an API key the console screens never use, and
+#     staging mints no storage key for it; the workspace journey covers the Workspace
+#     screen through the console's own /v1/dashboard/storage routes
 #   dp-memory dp-rag dp-lens: read the data-plane endpoints and keys of the dev seed, which
 #     staging does not have (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13}"
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. Two records of that zone are fixed and were created by hand:
 #   <domain>                    CNAME  the edge (cname.staging.getloopscale.com)
@@ -177,6 +190,8 @@ JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || 
 # The journey writes the TXT value of each run at that last name through the Cloudflare
 # API, where the platform zone resolves, with a token that has Zone Read and DNS Edit on
 # that zone alone and works only from this host's addresses.
+# j13 reads the Stripe test mode keys the console runs on from this file.
+export LOOP_RUNTIME_DOGFOOD_STRIPE_FILE="${LOOP_RUNTIME_DOGFOOD_STRIPE_FILE:-/etc/loop-runtime-staging/stripe.json}"
 export LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN="${LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN:-staging-validate.theokit.dev}"
 export LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE="${LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE:-getloopscale.com}"
 export LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD="${LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD:-_loopscale-verify.staging-validate.staging}"

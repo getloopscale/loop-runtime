@@ -7,6 +7,8 @@
 // page (#414).
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { ensureProject } from './project.mjs'
 
 const { project, pillars, expectedResponses = [] } = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
 // The 4xx answers the console shows as a state, listed in pillars.json with the reason. The
@@ -33,6 +35,27 @@ const cookieDomain = new URL(base).hostname.replace(/^[^.]+/, '')
 
 // The /engine calls of the current screen and when it started; the pass runs one worker.
 const pace = { calls: 0, started: 0 }
+
+// The validation project, set up before the first screen (project.mjs, #426). The calls go
+// through the console as the screens' own do, with the validation identity's session.
+test.beforeAll(async ({ playwright }) => {
+  const api = await playwright.request.newContext({
+    baseURL: base,
+    extraHTTPHeaders: { Cookie: `ory_kratos_session=${session}`, Accept: 'application/json' },
+  })
+  try {
+    const request = async (method, path, body) => {
+      // An unsafe method with a session cookie must come from the console's own origin.
+      const headers = method === 'GET' ? {} : { 'Idempotency-Key': randomUUID(), Origin: base }
+      const response = await api.fetch(path, { method, headers, data: body })
+      return { status: response.status(), text: await response.text() }
+    }
+    const outcome = await ensureProject(request, project)
+    if (outcome === 'created') console.log(`the validation project ${project} was missing and was created`)
+  } finally {
+    await api.dispose()
+  }
+})
 
 test.beforeEach(async ({ context }) => {
   pace.calls = 0
