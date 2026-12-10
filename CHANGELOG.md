@@ -41,6 +41,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The runtime and build log streams give each line its own event id, the nanosecond timestamp Loki stored, instead of the second it was logged in. `loopscale logs --runtime` no longer drops every line after the first of each second, and the stream no longer sends the last second's lines again on each poll (#423).
 - Staging keeps the client address on its way to the API: the edge sends it in `X-Real-IP`, Traefik trusts the forwarded headers from the VPC and the pod range, and the API trusts the core pods as proxies, so its per-address limit no longer puts every console user in one bucket (#416, #393).
 - Signing in to connect an MCP client in a browser reaches the consent page: the dashboard's Content-Security-Policy allows the cloud host in `form-action`, which browsers apply to the redirects after the login form (#413).
 - The MCP sandbox tools tell the agent that files and working directories live under `/workspace`, the only place LoopSandbox accepts, instead of suggesting `/home/user` (#390).
