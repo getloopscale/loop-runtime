@@ -76,7 +76,7 @@ var _ = Describe("J-23 Previews per-PR", Label("live", "dogfood", "j23"), func()
 			Expect(preview.Status).To(Equal("active"), "preview %s of %s", preview.ID, shortSHA(sha))
 			Expect(preview.URL).To(HavePrefix("https://"))
 
-			Expect(WaitFor(ctx, "the preview answers /health over TLS", 3*time.Minute, samplePoll, func(ctx context.Context) (bool, string) {
+			Expect(WaitFor(ctx, "the preview answers /health over TLS", 3*time.Minute, 5*time.Second, func(ctx context.Context) (bool, string) {
 				code, err := CallApp(ctx, s.env.HTTPClient, preview.URL, "/health")
 				if err != nil {
 					return false, err.Error()
