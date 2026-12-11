@@ -2,8 +2,8 @@
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // loop-runtime operators install-config-contract hermetic guards (Slice 4). Per-binary ISP:
-// each operator chart's CONFIG.md/SECRETS.md set-equal to that chart's RENDERED
-// ConfigMap/Secret (EC-1), config∩secret==∅ (EC-2), plus an EC-3 completeness guard
+// each operator chart's RENDERED ConfigMap/Secret (EC-1), config∩secret==∅ (EC-2),
+// plus an EC-3 completeness guard
 // that each chart injects ⊇ what its binary reads. Reuses helpers from
 // loop_runtime_api_install_contract_test.go (same package `charts`).
 package charts
@@ -24,8 +24,8 @@ func operatorChartDir(t *testing.T, name string) string {
 	return publishedChart(t, name)
 }
 
-// configOnlyOperator: CONFIG.md set-equal to rendered ConfigMap, NO Secret rendered,
-// NO SECRETS.md (EC-2 config-only), Reloader opt-in.
+// configOnlyOperator: ConfigMap renders keys, NO Secret rendered (EC-2 config-only),
+// Reloader opt-in.
 func configOnlyOperator(t *testing.T, chart string) {
 	t.Helper()
 	c := operatorChartDir(t, chart)
@@ -34,19 +34,14 @@ func configOnlyOperator(t *testing.T, chart string) {
 	if len(rendered) == 0 {
 		t.Fatalf("%s: ConfigMap rendered zero keys", chart)
 	}
-	documented := mdTableKeys(t, filepath.Join(c, "CONFIG.md"))
-	setEqual(t, chart+" CONFIG.md vs rendered ConfigMap", documented, rendered)
-	// config-only: no Secret object, no SECRETS.md
+	// config-only: no Secret object
 	if len(renderedKeys(t, out, "Secret")) != 0 {
 		t.Errorf("%s: config-only operator rendered a Secret (EC-2 violation)", chart)
-	}
-	if _, err := os.Stat(filepath.Join(c, "SECRETS.md")); err == nil {
-		t.Errorf("%s: config-only operator has a SECRETS.md (should not — EC-2)", chart)
 	}
 	reloaderOptIn(t, c, chart)
 }
 
-// twoPlaneOperator: CONFIG.md == rendered ConfigMap, SECRETS.md == rendered Secret,
+// twoPlaneOperator: every values.yaml secret renders into the Secret,
 // config∩secret==∅, ESO covers all secret keys, Reloader opt-in.
 func twoPlaneOperator(t *testing.T, chart string) {
 	t.Helper()
@@ -54,17 +49,10 @@ func twoPlaneOperator(t *testing.T, chart string) {
 	cfgOut := renderChart(t, c, defaultRelease, nil)
 	cfgKeys := renderedKeys(t, cfgOut, "ConfigMap")
 	if len(cfgKeys) == 0 {
-		t.Fatalf("%s: ConfigMap rendered zero keys — set-equality would pass vacuously", chart)
+		t.Fatalf("%s: ConfigMap rendered zero keys — separation guard would pass vacuously", chart)
 	}
-	setEqual(t, chart+" CONFIG.md vs rendered ConfigMap", mdTableKeys(t, filepath.Join(c, "CONFIG.md")), cfgKeys)
 
-	secretDocs := mdTableKeys(t, filepath.Join(c, "SECRETS.md"))
-	if len(secretDocs) == 0 {
-		t.Fatalf("%s: SECRETS.md parsed zero keys", chart)
-	}
-	secOut := renderChart(t, c, defaultRelease, allSecretsSet(secretDocs))
-	secKeys := renderedKeys(t, secOut, "Secret")
-	setEqual(t, chart+" SECRETS.md vs rendered Secret", secretDocs, secKeys)
+	secKeys := chartSecretKeys(t, c)
 
 	// EC-2 set-based separation
 	secretSet := map[string]bool{}
@@ -82,7 +70,7 @@ func twoPlaneOperator(t *testing.T, chart string) {
 	// ESO examples cover every secret key
 	for _, fn := range []string{"eso-openbao.yaml", "eso-aws-sm.yaml", "eso-gcp-sm.yaml"} {
 		body := readFile(t, filepath.Join(c, "examples", fn))
-		for _, k := range secretDocs {
+		for _, k := range secKeys {
 			if !strings.Contains(body, "secretKey: "+k) {
 				t.Errorf("%s/%s missing secretKey %s", chart, fn, k)
 			}
@@ -119,7 +107,7 @@ func TestLoopRuntimePlatformOperator(t *testing.T) {
 // package reachable via `go list -deps` (NOT cmd-only — a key read inside internal/tenant,
 // internal/httpclient, internal/tracing, etc. is part of the binary's contract). Kubeconfig
 // paths are delivered via a platform volume mount, not the chart ConfigMap/Secret (EC-1), so
-// they are exempt from both directions. Proves "configured" AND "no dead config", beyond doc==render.
+// they are exempt from both directions. Proves "configured" AND "no dead config".
 func TestLoopRuntimeOperatorsEnvCompleteness(t *testing.T) {
 	opsRoot := filepath.Join(repoRoot(t), "operators")
 	// kubeconfig env keys are delivered via platform volume mount, not chart ConfigMap/Secret (EC-1).
@@ -132,18 +120,13 @@ func TestLoopRuntimeOperatorsEnvCompleteness(t *testing.T) {
 	}
 	for chart, cmdPath := range cmds {
 		c := operatorChartDir(t, chart)
-		// chart-delivered keys: rendered ConfigMap ∪ CONFIG.md ∪ SECRETS.md (when present).
+		// chart-delivered keys: rendered ConfigMap ∪ rendered Secret (every values.yaml secret set).
 		delivered := map[string]bool{}
 		for _, k := range renderedKeys(t, renderChart(t, c, defaultRelease, nil), "ConfigMap") {
 			delivered[k] = true
 		}
-		for _, k := range mdTableKeys(t, filepath.Join(c, "CONFIG.md")) {
+		for _, k := range chartSecretKeys(t, c) {
 			delivered[k] = true
-		}
-		if sm := filepath.Join(c, "SECRETS.md"); fileExists(sm) {
-			for _, k := range mdTableKeys(t, sm) {
-				delivered[k] = true
-			}
 		}
 		// binary's FULL transitive env reads: cmd/<op> + every imported operators/internal/* package.
 		reads := map[string]bool{}

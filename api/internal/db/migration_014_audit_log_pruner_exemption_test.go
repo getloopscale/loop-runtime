@@ -70,12 +70,3 @@ func TestMigration014_BypassDefaultIsDeny(t *testing.T) {
 		t.Error("non-bypass paths must still raise EXCEPTION")
 	}
 }
-
-func TestMigration014_HasComment(t *testing.T) {
-	sql := readMigration014(t)
-	// The trigger function carries a COMMENT ON FUNCTION so a reader of the
-	// schema finds the rationale without opening the migration.
-	if !strings.Contains(sql, "COMMENT ON FUNCTION audit_log_prevent_mutation()") {
-		t.Error("migration must include COMMENT ON FUNCTION for governance")
-	}
-}

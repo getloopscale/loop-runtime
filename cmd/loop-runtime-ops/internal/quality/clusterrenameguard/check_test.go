@@ -89,11 +89,26 @@ func TestNewFileWithGenericOccurrenceIsNotARegression(t *testing.T) {
 	root := t.TempDir()
 	baseline := Baseline{TreeSHA: "deadbeef", Generic: []Occurrence{}}
 	path := writeBaseline(t, root, baseline, map[string]string{
-		"docs/adr.md": "The CAPI management cluster is named fleet.\n",
+		"charts/fleet/values.yaml": "description: The CAPI management cluster is named fleet.\n",
 	})
 
 	if out, err := Check(Config{RepoRoot: root, BaselinePath: path, SkipAncestryCheck: true}); err != nil || out.Verdict() != verdict.Pass {
 		t.Fatalf("a generic occurrence in a file absent from the baseline must not fail: err=%v failures=%v", err, out.Failures)
+	}
+}
+
+// Documentation is outside the guard: a Markdown line the baseline captured is
+// never asserted, even when it is gone.
+func TestMarkdownOccurrenceIsNotChecked(t *testing.T) {
+	root := t.TempDir()
+	baseline := Baseline{TreeSHA: "deadbeef", Generic: []Occurrence{
+		{Path: "docs/gone.md", Token: "vault", Content: "vault means the product here"},
+	}}
+	path := writeBaseline(t, root, baseline, nil)
+
+	out, err := Check(Config{RepoRoot: root, BaselinePath: path, SkipAncestryCheck: true})
+	if err != nil || out.Verdict() != verdict.Pass || out.Checked != 0 {
+		t.Fatalf("a Markdown occurrence must not be checked: err=%v checked=%d failures=%v", err, out.Checked, out.Failures)
 	}
 }
 

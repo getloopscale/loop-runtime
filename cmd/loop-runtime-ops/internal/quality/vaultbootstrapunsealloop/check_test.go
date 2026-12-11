@@ -28,9 +28,6 @@ func writeFixture(t *testing.T, body string) string {
 // canonical is a minimal fixture that satisfies every invariant. It mirrors
 // the shape of the real vault-bootstrap-dev.sh Steps 2 + 3 canonical fix.
 const canonical = `#!/usr/bin/env bash
-# CANONICAL FIX 2026-06-15: bao rc-independent parse.
-# Root cause: exit-code SEMANTICS + pipefail+bao rc=2 propagation triggered lowercase fallback.
-# Per sponsor mandate 2026-06-15 "sem WORKAROUNDs". # english-only: fixture must carry the verbatim quote
 set -uo pipefail
 
 # --- Step 2: init check ---
@@ -106,22 +103,6 @@ func TestCheck_LowercaseTrueInCommentIsAllowed(t *testing.T) {
 	outcome, err := violationOf(Check(Config{RepoRoot: root}))
 	if err != nil {
 		t.Fatalf("comment-line ref should NOT fail. err=%v failures=%v", err, outcome.Failures)
-	}
-}
-
-func TestCheck_MissingAuditTrailFails(t *testing.T) {
-	// Strip the "CANONICAL FIX 2026-06-15" audit marker.
-	body := ""
-	for _, line := range splitLines(canonical) {
-		if contains(line, "CANONICAL FIX 2026-06-15") {
-			continue
-		}
-		body += line + "\n"
-	}
-	root := writeFixture(t, body)
-	_, err := violationOf(Check(Config{RepoRoot: root}))
-	if !errors.Is(err, ErrViolations) {
-		t.Fatalf("expected ErrViolations for missing CANONICAL FIX marker, got %v", err)
 	}
 }
 

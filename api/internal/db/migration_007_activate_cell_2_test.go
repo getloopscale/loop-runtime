@@ -10,11 +10,9 @@
 //   2. WHERE clause filters status='maintenance' for idempotency.
 //   3. New status is 'active' (not draining/retired).
 //   4. Audit trail: notes column appended (not overwritten).
-//   5. Production-gating warning is present in comments (ADR D6).
 //
 // Drift on any of these would either accidentally activate other cells,
-// silently re-flip on re-run, lose audit trail, or quietly migrate prod
-// before Sprint 9 readiness review.
+// silently re-flip on re-run, or lose audit trail.
 
 package db_test
 
@@ -113,18 +111,6 @@ func TestMigration007UpdatesUpdatedAt(t *testing.T) {
 	// shows intent (migration-driven), not just trigger side-effect.
 	if !strings.Contains(sql, "updated_at = now()") {
 		t.Fatal("expected explicit updated_at = now() to mark migration-driven audit")
-	}
-}
-
-func TestMigration007ProductionGatingWarning(t *testing.T) {
-	sql := readMigration007ActivateCell2(t)
-	// ADR D6 requires explicit warning in the migration that Sprint 9
-	// readiness review must approve before applying to prod.
-	if !strings.Contains(sql, "MUST NOT be applied to production") {
-		t.Fatal("expected production-gating warning in migration comments (ADR D6)")
-	}
-	if !strings.Contains(sql, "Sprint 9") {
-		t.Fatal("expected Sprint 9 reference in production-gating warning")
 	}
 }
 

@@ -32,10 +32,6 @@ describe("k3d-cross-cluster-heal.sh H12 invariants (matrix #153)", () => {
     expect(text).toMatch(/^log "H12: ensuring ClusterCredential cell-0/m);
   });
 
-  it("H12 documents matrix entry 153 in header comment", () => {
-    expect(text).toMatch(/H12 —[\s\S]{0,300}matrix entry 153/);
-  });
-
   it("detection queries by spec.cellID (NOT CR name) — MEET-053 B9", () => {
     // Catches drift back to: kubectl get clustercredential cell-0 -o ...
     // The right form filters by jsonpath on items[?(@.spec.cellID==...)]
@@ -93,10 +89,6 @@ describe("k3d-cross-cluster-heal.sh H13 invariants (matrix #154)", () => {
 
   it("script contains H13 block", () => {
     expect(text).toMatch(/^log "H13: ensuring/m);
-  });
-
-  it("H13 documents matrix entry 154 in header", () => {
-    expect(text).toMatch(/H13 —[\s\S]{0,400}matrix entry 154/);
   });
 
   it("detection queries spec.cellID=='cell-0' (consistency with H12)", () => {

@@ -86,8 +86,8 @@ func TestScanLines_IdentifiersOutsideGoFilesAreNotRead(t *testing.T) {
 
 func TestCheck_PortugueseDirectoryNameIsOneFinding(t *testing.T) {
 	root := newRepo(t)
-	trackFile(t, root, "infra/tests/contraprova/a.md", "English.\n") // english-only: fixture must be Portuguese to exercise the gate
-	trackFile(t, root, "infra/tests/contraprova/b.md", "English.\n") // english-only: fixture must be Portuguese to exercise the gate
+	trackFile(t, root, "infra/tests/contraprova/a.txt", "English.\n") // english-only: fixture must be Portuguese to exercise the gate
+	trackFile(t, root, "infra/tests/contraprova/b.txt", "English.\n") // english-only: fixture must be Portuguese to exercise the gate
 	r, err := Check(Config{RepoRoot: root})
 	if err != nil {
 		t.Fatal(err)
@@ -99,19 +99,19 @@ func TestCheck_PortugueseDirectoryNameIsOneFinding(t *testing.T) {
 
 func TestCheck_PortugueseFileNameIsAFinding(t *testing.T) {
 	root := newRepo(t)
-	trackFile(t, root, "infra/tests/camadas_live.md", "English.\n") // english-only: fixture must be Portuguese to exercise the gate
+	trackFile(t, root, "infra/tests/camadas_live.txt", "English.\n") // english-only: fixture must be Portuguese to exercise the gate
 	r, err := Check(Config{RepoRoot: root})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Findings) != 1 || r.Findings[0].Kind != KindPortuguesePath || r.Findings[0].Path != "infra/tests/camadas_live.md" { // english-only: fixture must be Portuguese to exercise the gate
+	if len(r.Findings) != 1 || r.Findings[0].Kind != KindPortuguesePath || r.Findings[0].Path != "infra/tests/camadas_live.txt" { // english-only: fixture must be Portuguese to exercise the gate
 		t.Fatalf("findings = %+v, want the file name reported", r.Findings)
 	}
 }
 
 func TestCheck_EnglishPathsPass(t *testing.T) {
 	root := newRepo(t)
-	trackFile(t, root, "infra/tests/counterproof/layers_live.md", "English.\n")
+	trackFile(t, root, "infra/tests/counterproof/layers_live.txt", "English.\n")
 	r, err := Check(Config{RepoRoot: root})
 	if err != nil {
 		t.Fatal(err)

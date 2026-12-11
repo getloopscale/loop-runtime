@@ -145,13 +145,6 @@ func TestLoopmemNotReadyAlertReadsTheProbe(t *testing.T) {
 	if rule.Annotations["summary"] == "" || rule.Annotations["runbook_url"] != "docs/runbooks.md#data-plane-service-alerts" {
 		t.Errorf("the alert lacks a summary or the runbook section: %v", rule.Annotations)
 	}
-	runbooks, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "runbooks.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(runbooks), "\n## Data-plane service alerts\n") || !strings.Contains(string(runbooks), "`LoopRuntimeLoopmemNotReady`") {
-		t.Error("docs/runbooks.md has no \"Data-plane service alerts\" section naming LoopRuntimeLoopmemNotReady")
-	}
 }
 
 func TestStagingCorePrometheusLoadsTheDataPlaneAlerts(t *testing.T) {

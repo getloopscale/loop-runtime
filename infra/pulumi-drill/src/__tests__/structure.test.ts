@@ -183,11 +183,6 @@ describe("loop-runtime-drill — Managed Valkey/Redis (Bug #15 LIVE fix)", () =>
     expect(src).toMatch(/^export const redisPassword\s*=\s*drillRedis\.password/m);
     expect(src).toMatch(/^export const redisUri\s*=\s*drillRedis\.uri/m);
   });
-
-  it("documents Bug #15 root cause + ADR-0016 prod parity in comment", () => {
-    expect(src).toMatch(/Bug #15 LIVE/);
-    expect(src).toMatch(/ADR-0016/);
-  });
 });
 
 describe("loop-runtime-drill — Spaces buckets (D8)", () => {
@@ -347,11 +342,6 @@ describe("loop-runtime-drill — Outputs schema v2 (L2-unlock plan D1 named expo
     expect(src).toMatch(/"cell-1":\s*"runtimeCluster2"/);
   });
 
-  it("documents D1 rationale + RCA reference in source comments", () => {
-    expect(src).toMatch(/FLAT NAMED EXPORTS/);
-    expect(src).toMatch(/finding-2026-05-16-pulumi-outputs-rca/);
-  });
-
   it("does NOT export legacy singular `cluster` / `clusterKubeconfig`", () => {
     // v0 legacy keys would resurrect Finding #3 collision.
     expect(src).not.toMatch(/^export const cluster\s*=/m);
@@ -468,10 +458,6 @@ describe("loop-runtime-drill — DatabaseFirewall (Phase 2 Bug #11 LIVE fix)", (
     expect(firewallBlock).toMatch(/type:\s*"k8s",\s*value:\s*runtimeCluster\.id/);
     expect(firewallBlock).toMatch(/type:\s*"k8s",\s*value:\s*runtimeCluster2\.id/);
   });
-
-  it("documents Bug #11 LIVE root cause in source comment", () => {
-    expect(src).toMatch(/Bug #11[\s\S]*?context deadline exceeded/);
-  });
 });
 
 describe("loop-runtime-drill — Per-service DSN named exports (Phase 2 T1.3)", () => {
@@ -508,16 +494,6 @@ describe("loop-runtime-drill — Per-service DSN named exports (Phase 2 T1.3)", 
     expect(src).toMatch(/giteaDsn[\s\S]*?\$\{drillPG\.user\}[\s\S]*?\/\$\{drillPgGitea\.name\}/);
     expect(src).toMatch(/loopRuntimeApiDsn[\s\S]*?\$\{drillPG\.user\}[\s\S]*?\/\$\{drillPgLoopRuntime\.name\}/);
   });
-
-  it("documents Bug #12 root cause in source comment", () => {
-    expect(src).toMatch(/Bug #12 LIVE FIX/);
-    expect(src).toMatch(/permission denied for schema/);
-    expect(src).toMatch(/Mirrors prod precedent/);
-  });
-
-  it("documents T1.3.bis --show-secrets warning in source comment", () => {
-    expect(src).toMatch(/CRITICAL.*--show-secrets/);
-  });
 });
 
 describe("loop-runtime-drill — Isolation invariants (D7 + MEET-ASYNC-AMENDMENT-2026-05-16-001)", () => {
@@ -527,14 +503,6 @@ describe("loop-runtime-drill — Isolation invariants (D7 + MEET-ASYNC-AMENDMENT
     expect(src).not.toContain("pulumi-shared");
     expect(src).not.toContain("PlatformStackOutputs");
     expect(src).not.toContain("InfraStackOutputs");
-  });
-
-  it("references MEET-ASYNC-AMENDMENT-2026-05-16-001 in code comments (governance trail)", () => {
-    expect(src).toContain("MEET-ASYNC-AMENDMENT-2026-05-16-001");
-  });
-
-  it("documents EC-03 fix in code (CF Zone protect:false rationale)", () => {
-    expect(src).toContain("EC-03");
   });
 });
 

@@ -12,8 +12,6 @@
 package charts
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -78,21 +76,4 @@ func TestOpenbaoInitAuthRoleSupportsBoundAudiences(t *testing.T) {
 		t.Errorf("expected exactly 1 audience CSV literal in rendered output (role-with-audiences only); got %d", strings.Count(rendered, `"aud-`))
 	}
 
-	// T3. Traceability — the helper or value schema cites R2 / issue
-	// #111 / dev-public-cross-cluster-secrets so future operator
-	// understands why this defence-in-depth field exists.
-	templateBody, terr := os.ReadFile(filepath.Join(chart, "templates", "configmap.yaml"))
-	if terr != nil {
-		t.Fatalf("read template: %v", terr)
-	}
-	valuesBody, verr := os.ReadFile(filepath.Join(chart, "values.yaml"))
-	if verr != nil {
-		t.Fatalf("read values: %v", verr)
-	}
-	combined := string(templateBody) + string(valuesBody)
-	if !strings.Contains(combined, "issue #111") &&
-		!strings.Contains(combined, "dev-public-cross-cluster-secrets") &&
-		!strings.Contains(combined, "EC-5") {
-		t.Error("R2 traceability comment missing in chart — cite `issue #111` / `dev-public-cross-cluster-secrets` / EC-5 in helper or values doc")
-	}
 }

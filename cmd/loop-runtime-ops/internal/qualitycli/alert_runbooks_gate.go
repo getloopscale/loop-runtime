@@ -28,12 +28,8 @@ func init() {
 		// Two corrections measured on 2026-08-19 (B-161, B-164), because the paragraph
 		// above told half the story:
 		//
-		//  1. The gate ALREADY tells a link apart from a runbook, in the part that can be
-		//     proven without a network: a path in this repository that does not exist on
-		//     disk, and a GitHub URL in an org other than the canonical one (`getloopscale`,
-		//     taken from the module path in the go.mod files). What it cannot assert —
-		//     whether `docs.getloopscale.com/runbooks/x` is live — is COUNTED as unverifiable
-		//     instead of silenced.
+		//  1. The gate checks that the annotation is present. It does not check that the
+		//     runbook it points at exists: documents are not tested.
 		//
 		//  2. "33 alerts" was the number for ONE directory. B-164 closed that scope: the
 		//     gate sweeps the FOUR directories of `DefaultRulesDirs`. Re-measured 2026-09-06

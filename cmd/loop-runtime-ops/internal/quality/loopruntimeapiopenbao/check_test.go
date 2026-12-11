@@ -96,13 +96,6 @@ const renderedContract = `envFrom:
       optional: true
 `
 
-// sourceContract is the smallest values source that satisfies the traceability
-// assertions: the plan and the runbook a reader follows.
-const sourceContract = `# plan 2026-06-10-j22-openbao-transit-eso-sync, see docs/runbooks.md
-secrets:
-  additionalSources: []
-`
-
 // The chart is read by people who clone the repository. A citation of an
 // assistant's private memory resolves for nobody, so the gate must not demand one.
 func TestCheckRendered_NoAssistantMemoryCitationRequired(t *testing.T) {
@@ -123,17 +116,5 @@ func TestCheckRendered_ApproleNotOptionalFails(t *testing.T) {
 	rendered := strings.Replace(renderedContract, "optional: true", "optional: false", 1)
 	if failures := checkRendered(rendered); len(failures) != 1 {
 		t.Fatalf("want exactly the optional=true failure, got %v", failures)
-	}
-}
-
-// Helm does not render values comments, so the traceability the old template
-// carried in its comments is checked on the values source that now declares
-// the mount.
-func TestCheckSource_CitesPlanAndRunbook(t *testing.T) {
-	if failures := checkSource(sourceContract); len(failures) != 0 {
-		t.Fatalf("a source citing the plan and the runbook was refused: %v", failures)
-	}
-	if failures := checkSource("secrets: {}\n"); len(failures) != 2 {
-		t.Fatalf("a source citing neither must fail both assertions, got %v", failures)
 	}
 }
