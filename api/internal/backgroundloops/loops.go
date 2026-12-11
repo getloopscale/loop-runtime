@@ -172,6 +172,12 @@ func newConvergenceLoop(cfg config.Config, d Deps, logger *slog.Logger) *release
 	loop.WithDeployEventStore(store.NewDeployEventStoreSqlc())
 	// A pending release that a newer deploy replaced is cancelled, not timed out.
 	loop.WithLatestReleases(d.ReleaseStore)
+	// A push of another project of the tenant moves the revision every
+	// Application of the tenant syncs; the manifests at the release's path
+	// tell whether the release is what runs (#447).
+	if d.GitOps != nil {
+		loop.WithManifestReader(d.GitOps)
+	}
 	return loop
 }
 
