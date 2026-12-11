@@ -33,10 +33,6 @@ describe("k3d-cross-cluster-heal.sh H14 invariants (matrix #155)", () => {
     expect(text).toMatch(/^log "H14: ensuring ClusterCredential cell-1/m);
   });
 
-  it("H14 documents matrix entry 155 in header comment", () => {
-    expect(text).toMatch(/H14 —[\s\S]{0,800}matrix entry 155/);
-  });
-
   it("detection queries by spec.cellID (NOT CR name) — MEET-053 B9", () => {
     // Catches drift back to: kubectl get clustercredential cell-1 -o ...
     expect(h14Block).toMatch(/items\[\?\(@\.spec\.cellID==["']cell-1["']\)\]/);

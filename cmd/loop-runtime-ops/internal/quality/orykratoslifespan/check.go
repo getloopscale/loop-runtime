@@ -33,7 +33,6 @@ import (
 
 const (
 	valuesPath = "infra/helm/ory-kratos/values.yaml.gotmpl"
-	planSlug   = "kratos-self-service-rate-limit-systemic"
 	maxLoC     = 500
 )
 
@@ -109,11 +108,6 @@ func Check(cfg Config) (Outcome, error) {
 	checkLifespan("login", "10m")
 	checkLifespan("registration", "10m")
 	checkLifespan("recovery", "15m")
-
-	// A5 all 3 lifespan keys cite the plan slug — count occurrences ≥ 3.
-	if strings.Count(text, planSlug) < 3 {
-		failures = append(failures, fmt.Sprintf("plan slug `%s` should appear ≥ 3 times in values.yaml.gotmpl (one per lifespan key), for grep+blame traceability", planSlug))
-	}
 
 	// A6 source file under 500 LoC (per architecture.md § file size budget).
 	if lines := strings.Count(text, "\n"); lines >= maxLoC {

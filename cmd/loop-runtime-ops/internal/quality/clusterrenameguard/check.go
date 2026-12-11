@@ -128,6 +128,11 @@ func Check(cfg Config) (Outcome, error) {
 	// Read each file once; a baseline can cite the same file many times.
 	cache := map[string]string{}
 	for _, occ := range base.Generic {
+		// Documentation is not asserted: only code and configuration lines are.
+		// That excludes Markdown files and comments (comments.go).
+		if strings.HasSuffix(occ.Path, ".md") || inCommentOnly(occ.Path, occ.Content, occ.Token) {
+			continue
+		}
 		out.Checked++
 		body, seen := cache[occ.Path]
 		if !seen {

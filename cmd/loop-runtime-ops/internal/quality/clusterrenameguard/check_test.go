@@ -40,13 +40,13 @@ func TestFailsWhenAGenericOccurrenceWasRenamed(t *testing.T) {
 	baseline := Baseline{
 		TreeSHA: "deadbeef",
 		Generic: []Occurrence{
-			{Path: "api/main.go", Token: "vault", Content: `// dispatches through the vault (OpenBao transit)`},
+			{Path: "api/main.go", Token: "vault", Content: `const transit = "the vault (OpenBao transit)"`},
 		},
 	}
 	// The line was rewritten by a blind rename: `vault` became `secrets`, but here
 	// `vault` named the OpenBao transit, not the cluster.
 	path := writeBaseline(t, root, baseline, map[string]string{
-		"api/main.go": "package main\n// dispatches through the secrets (OpenBao transit)\n",
+		"api/main.go": "package main\nconst transit = \"the secrets (OpenBao transit)\"\n",
 	})
 
 	outcome, err := Check(Config{RepoRoot: root, BaselinePath: path, SkipAncestryCheck: true})
@@ -66,13 +66,13 @@ func TestPassesWhenGenericOccurrencesAreUntouched(t *testing.T) {
 	baseline := Baseline{
 		TreeSHA: "deadbeef",
 		Generic: []Occurrence{
-			{Path: "api/main.go", Token: "vault", Content: `// dispatches through the vault (OpenBao transit)`},
+			{Path: "api/main.go", Token: "vault", Content: `const transit = "the vault (OpenBao transit)"`},
 		},
 	}
 	// The cluster identifier changed; the generic line did not. This is the whole
 	// point of the rename, so it must pass.
 	path := writeBaseline(t, root, baseline, map[string]string{
-		"api/main.go": "package main\n// dispatches through the vault (OpenBao transit)\n// cluster loop-runtime-secrets\n",
+		"api/main.go": "package main\nconst transit = \"the vault (OpenBao transit)\"\nconst cluster = \"loop-runtime-secrets\"\n",
 	})
 
 	outcome, err := Check(Config{RepoRoot: root, BaselinePath: path, SkipAncestryCheck: true})
@@ -89,11 +89,26 @@ func TestNewFileWithGenericOccurrenceIsNotARegression(t *testing.T) {
 	root := t.TempDir()
 	baseline := Baseline{TreeSHA: "deadbeef", Generic: []Occurrence{}}
 	path := writeBaseline(t, root, baseline, map[string]string{
-		"docs/adr.md": "The CAPI management cluster is named fleet.\n",
+		"charts/fleet/values.yaml": "description: The CAPI management cluster is named fleet.\n",
 	})
 
 	if out, err := Check(Config{RepoRoot: root, BaselinePath: path, SkipAncestryCheck: true}); err != nil || out.Verdict() != verdict.Pass {
 		t.Fatalf("a generic occurrence in a file absent from the baseline must not fail: err=%v failures=%v", err, out.Failures)
+	}
+}
+
+// Documentation is outside the guard: a Markdown line the baseline captured is
+// never asserted, even when it is gone.
+func TestMarkdownOccurrenceIsNotChecked(t *testing.T) {
+	root := t.TempDir()
+	baseline := Baseline{TreeSHA: "deadbeef", Generic: []Occurrence{
+		{Path: "docs/gone.md", Token: "vault", Content: "vault means the product here"},
+	}}
+	path := writeBaseline(t, root, baseline, nil)
+
+	out, err := Check(Config{RepoRoot: root, BaselinePath: path, SkipAncestryCheck: true})
+	if err != nil || out.Verdict() != verdict.Pass || out.Checked != 0 {
+		t.Fatalf("a Markdown occurrence must not be checked: err=%v checked=%d failures=%v", err, out.Checked, out.Failures)
 	}
 }
 
@@ -118,7 +133,7 @@ func TestMissingFileIsReportedAsAFailure(t *testing.T) {
 	root := t.TempDir()
 	baseline := Baseline{
 		TreeSHA: "deadbeef",
-		Generic: []Occurrence{{Path: "gone.go", Token: "vault", Content: "// vault means OpenBao"}},
+		Generic: []Occurrence{{Path: "gone.go", Token: "vault", Content: `const product = "vault means OpenBao"`}},
 	}
 	path := writeBaseline(t, root, baseline, nil)
 
@@ -145,12 +160,12 @@ func TestFollowsAGenericOccurrenceAcrossAFileRename(t *testing.T) {
 	baseline := Baseline{
 		TreeSHA: "deadbeef",
 		Generic: []Occurrence{
-			{Path: "manifests/old-name.yaml", Token: "vault", Content: "  # backed by the vault (OpenBao)"},
+			{Path: "manifests/old-name.yaml", Token: "vault", Content: "  provider: the vault (OpenBao)"},
 		},
 	}
 	// Same content, new path — the file moved, the generic line did not change.
 	path := writeBaseline(t, root, baseline, map[string]string{
-		"manifests/new-name.yaml": "kind: ClusterSecretStore\n  # backed by the vault (OpenBao)\n",
+		"manifests/new-name.yaml": "kind: ClusterSecretStore\n  provider: the vault (OpenBao)\n",
 	})
 
 	if out, err := Check(Config{RepoRoot: root, BaselinePath: path, SkipAncestryCheck: true}); err != nil || out.Verdict() != verdict.Pass {
@@ -165,11 +180,11 @@ func TestStillFailsWhenTheLineIsGoneFromTheWholeTree(t *testing.T) {
 	baseline := Baseline{
 		TreeSHA: "deadbeef",
 		Generic: []Occurrence{
-			{Path: "manifests/old-name.yaml", Token: "vault", Content: "  # backed by the vault (OpenBao)"},
+			{Path: "manifests/old-name.yaml", Token: "vault", Content: "  provider: the vault (OpenBao)"},
 		},
 	}
 	path := writeBaseline(t, root, baseline, map[string]string{
-		"manifests/new-name.yaml": "kind: ClusterSecretStore\n  # backed by the secrets (OpenBao)\n",
+		"manifests/new-name.yaml": "kind: ClusterSecretStore\n  provider: the secrets (OpenBao)\n",
 	})
 
 	if out, err := Check(Config{RepoRoot: root, BaselinePath: path, SkipAncestryCheck: true}); err != nil || out.Verdict() != verdict.Fail {

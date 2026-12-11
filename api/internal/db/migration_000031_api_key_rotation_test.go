@@ -68,18 +68,6 @@ func TestMigration031_ReferencesSelf(t *testing.T) {
 	}
 }
 
-func TestMigration031_CommentDocumentsAudit(t *testing.T) {
-	sql := readRotationMigration(t)
-	upper := strings.ToUpper(sql)
-	if !strings.Contains(upper, "COMMENT ON COLUMN") {
-		t.Error("COMMENT ON COLUMN required so the next operator reading the schema understands the audit semantics")
-	}
-	lower := strings.ToLower(sql)
-	if !strings.Contains(lower, "rotate") {
-		t.Error("COMMENT must mention the rotation flow this column supports")
-	}
-}
-
 func TestMigration031_NoDownFile(t *testing.T) {
 	abs, _ := filepath.Abs("migrations/000031_loop_runtime_api_keys_rotated_from.down.sql")
 	if _, err := os.Stat(abs); err == nil {

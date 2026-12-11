@@ -4,6 +4,8 @@
 package scripts
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -77,4 +79,30 @@ func TestLoopConsoleImageOverlayUsesGHCRCanonical(t *testing.T) {
 	if !strings.Contains(task, "ghcr-pull-token.txt") || !strings.Contains(task, "issue #104") {
 		t.Error("taskfiles/infra.yml provisioning task does NOT cite issue #104 / lacks fail-fast pre-flight")
 	}
+}
+
+// repoFile resolves a path relative to the repo root. Test lives at
+// infra/tests/scripts/; repo root is 3 levels up.
+func repoFile(t *testing.T, parts ...string) string {
+	t.Helper()
+	rel := append([]string{"..", "..", ".."}, parts...)
+	p, err := filepath.Abs(filepath.Join(rel...))
+	if err != nil {
+		t.Fatalf("resolve repo file %v: %v", parts, err)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("repo file not found at %s: %v", p, err)
+	}
+	return p
+}
+
+// readFileText reads a file verbatim. Wrapper around os.ReadFile that
+// fatals on error (test-style).
+func readFileText(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(b)
 }
