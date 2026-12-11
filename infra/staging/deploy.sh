@@ -85,11 +85,26 @@ mkdir -p "$STATE_DIR" "$LOGS"
 log() { printf '%s staging-deploy: %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
 fail() { log "error: $*"; exit 1; }
 
-[[ -r "$TOKEN_FILE" ]] || fail "no status token at $TOKEN_FILE: create a fine-grained token with Commit statuses read and write on $REPO"
-TOKEN="$(<"$TOKEN_FILE")"
+# The token GitHub calls carry: an installation token of the staging GitHub App, minted or
+# reused by github-token.sh beside this script; without the App, the token in TOKEN_FILE.
+# It is read right before each call and reaches curl through a file descriptor, never
+# the process list.
+# The copy the timer runs may have been installed without the script beside it; it reads
+# TOKEN_FILE until it hands over to the commit's own deploy.sh.
+GITHUB_TOKEN_CMD="$(dirname "${BASH_SOURCE[0]}")/github-token.sh"
+github_token() {
+  if [[ ! -f "$GITHUB_TOKEN_CMD" ]]; then
+    tr -d '[:space:]' <"$TOKEN_FILE"
+    return
+  fi
+  GITHUB_APP_API="${GITHUB_APP_API:-$GITHUB_API}" GITHUB_APP_FALLBACK_TOKEN_FILE="$TOKEN_FILE" bash "$GITHUB_TOKEN_CMD"
+}
+github_token >/dev/null || fail "no GitHub token: give the host the staging GitHub App (github-deploy-app.json) or write a fine-grained token with Commit statuses read and write on $REPO to $TOKEN_FILE"
 
 github() {
-  curl -fsS --max-time 30 -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+  local token
+  token=$(github_token) || return 1
+  curl -fsS --max-time 30 -H @<(printf 'Authorization: Bearer %s\n' "$token") -H "Accept: application/vnd.github+json" \
     -H "X-GitHub-Api-Version: 2022-11-28" "$@"
 }
 
@@ -164,7 +179,7 @@ fi
 # Each is replaced through a temporary file in the same directory, so a run that starts
 # meanwhile reads either the old copy or the new one.
 if [[ -d "$HOST_SCRIPTS_DIR" ]]; then
-  for script in rebuild.sh alarm.sh; do
+  for script in github-token.sh rebuild.sh alarm.sh; do
     from="$CHECKOUT/infra/staging/$script"
     to="$HOST_SCRIPTS_DIR/$script"
     [[ -f "$from" ]] || continue
@@ -226,9 +241,19 @@ for image in $(jq -r 'keys[]' "$STATE_DIR/git-pins.json"); do
 done
 jq '{platformImages: {tags: .}}' <<<"$next" >"$STATE_DIR/state-values.json"
 
+# stamp: each line of its input with the UTC time it was read, so the deploy log says which
+# step of a seven minute deploy the time goes to. printf's own clock, not a date per line.
+stamp() {
+  local line
+  export TZ=UTC
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    printf '%(%H:%M:%S)T %s\n' -1 "$line"
+  done
+}
+
 deploy_log="$LOGS/$sha.log"
 log "deploying $short (log: $deploy_log)"
-if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATFORM_CMD) >"$deploy_log" 2>&1; then
+if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATFORM_CMD) 2>&1 | stamp >"$deploy_log"; then
   echo "$next" >"$pins"
   echo "$sha" >"$STATE_DIR/handled"
   # The edge trusts a copy of the emulator's CA and holds the route token, the cells' origins

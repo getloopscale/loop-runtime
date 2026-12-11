@@ -4,6 +4,7 @@
 package release
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -93,6 +94,11 @@ type ReleaseConvergenceLoop struct {
 	// latest reads the newest release of an environment (set via
 	// WithLatestReleases). Nil skips the check for an overtaken release.
 	latest LatestReleases
+
+	// manifests reads a project's manifests at a GitOps commit (set via
+	// WithManifestReader). Nil keeps the strict check: the synced revision
+	// must be the release's own commit.
+	manifests GitManifestReader
 }
 
 // LatestReleases is the read the loop uses to tell whether a newer deploy of
@@ -156,6 +162,16 @@ func (r *ReleaseConvergenceLoop) WithDeployEventStore(s store.DeployEventStore) 
 // such a release retriggers syncs and times out.
 func (r *ReleaseConvergenceLoop) WithLatestReleases(l LatestReleases) *ReleaseConvergenceLoop {
 	r.latest = l
+	return r
+}
+
+// WithManifestReader wires the read of a project's manifests at a GitOps
+// commit. Every Application of a tenant syncs the same repository and branch,
+// so a later push of another project moves the revision a release waits for;
+// with the reader, a synced revision whose manifests at the release's path are
+// the release's own counts as the release deployed (#447).
+func (r *ReleaseConvergenceLoop) WithManifestReader(m GitManifestReader) *ReleaseConvergenceLoop {
+	r.manifests = m
 	return r
 }
 
@@ -442,6 +458,12 @@ func (r *ReleaseConvergenceLoop) escalateStuckController(ctx context.Context, re
 // own GitOps commit, or rapid sequential deploys could activate the wrong
 // release. A mismatch retriggers the sync; a read error waits for the next tick.
 // A release without a commit, or an unknown synced revision, is not blocked.
+//
+// Every Application of a tenant syncs the same repository and branch, so a
+// push of another project moves the synced revision past the release's commit
+// (#447). Such a revision still counts when the release's path holds the
+// release's own manifests there; a newer deploy of the same environment
+// changes them and is still refused.
 func (r *ReleaseConvergenceLoop) revisionMatches(ctx context.Context, release *db.Release, argoAppName string) bool {
 	if release.GitCommit == "" {
 		return true
@@ -452,6 +474,11 @@ func (r *ReleaseConvergenceLoop) revisionMatches(ctx context.Context, release *d
 			"release_id", release.ID, "error", err)
 		return false
 	}
+	if revision != "" && revision != release.GitCommit && r.syncedManifestsAreTheRelease(ctx, release, revision) {
+		r.logger.Info("release convergence: synced revision carries the release's manifests",
+			"release_id", release.ID, "release_commit", release.GitCommit, "synced", revision)
+		return true
+	}
 	if revision != "" && revision != release.GitCommit {
 		metrics.RevisionMismatchTotal.Inc()
 		r.logger.Warn("release convergence: revision mismatch — retriggering sync",
@@ -460,6 +487,29 @@ func (r *ReleaseConvergenceLoop) revisionMatches(ctx context.Context, release *d
 		return false
 	}
 	return true
+}
+
+// syncedManifestsAreTheRelease reports whether the manifests at the release's
+// path in the synced revision are byte for byte the ones of the release's own
+// commit. Without a reader, or when either read fails, it answers false: a
+// release is never activated on a comparison that could not be made.
+func (r *ReleaseConvergenceLoop) syncedManifestsAreTheRelease(ctx context.Context, release *db.Release, revision string) bool {
+	if r.manifests == nil {
+		return false
+	}
+	own, err := r.manifests.GetManifestsAtCommit(ctx, release.TenantID, release.ProjectID, release.Environment, release.GitCommit)
+	if err != nil {
+		r.logger.Warn("release convergence: could not read the release's manifests",
+			"release_id", release.ID, "commit", release.GitCommit, "error", err)
+		return false
+	}
+	synced, err := r.manifests.GetManifestsAtCommit(ctx, release.TenantID, release.ProjectID, release.Environment, revision)
+	if err != nil {
+		r.logger.Warn("release convergence: could not read the manifests at the synced revision",
+			"release_id", release.ID, "revision", revision, "error", err)
+		return false
+	}
+	return bytes.Equal(own, synced)
 }
 
 func (r *ReleaseConvergenceLoop) checkSync(ctx context.Context, appName string, deployedApps []string) (synced, healthy bool, err error) {

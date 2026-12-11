@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,8 @@ type validateHarness struct {
 	suiteOut  string
 	// screensExit is the exit code of the fake screen pass (#414).
 	screensExit string
+	// extraEnv is appended to the environment of validate.sh.
+	extraEnv []string
 }
 
 func newValidateHarness(t *testing.T) *validateHarness {
@@ -82,6 +85,7 @@ func (h *validateHarness) validate(args ...string) (string, error) {
 		"VALIDATE_SUITE_CMD="+suiteCmd,
 		"VALIDATE_SCREENS_CMD="+screensCmd,
 	)
+	cmd.Env = append(cmd.Env, h.extraEnv...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -263,23 +267,25 @@ func TestStagingDeployUnitLeavesTimeForTheValidation(t *testing.T) {
 	}
 }
 
-// go test prints a passing package's output only with -v, so without it a green validate
-// log holds no Ginkgo summary, and nothing on the host says how many journeys ran.
+// A test binary prints a passing suite's output only with -test.v, so without it a green
+// validate log holds no Ginkgo summary, and nothing on the host says how many journeys ran.
 func TestTheValidateSuiteLogsItsSummaryWhenItPasses(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/validate.sh"))
-	if err != nil {
-		t.Fatal(err)
+	body := runGroupBody(t)
+	if !regexp.MustCompile(`-test\.v( |$)`).MatchString(body) {
+		t.Errorf("run_group runs the suite without -test.v:\n%s", body)
 	}
-	text := string(data)
-	start := strings.Index(text, "run_suite() {")
-	end := strings.Index(text[start:], "\n}")
-	if start < 0 || end < 0 {
-		t.Fatal("no run_suite in infra/staging/validate.sh")
+}
+
+// runGroupBody is the run_group function of infra/staging/validate.sh, which runs one group
+// of journeys with the suite run_suite built.
+func runGroupBody(t *testing.T) string {
+	t.Helper()
+	script, _ := validateScript(t)
+	body := regexp.MustCompile(`(?s)run_group\(\) \{.*?\n\}`).FindString(script)
+	if body == "" {
+		t.Fatal("no run_group in infra/staging/validate.sh")
 	}
-	body := text[start : start+end]
-	if !regexp.MustCompile(`go test (\S+ )*-v( |$)`).MatchString(body) {
-		t.Errorf("run_suite runs go test without -v:\n%s", body)
-	}
+	return body
 }
 
 // validateScript is infra/staging/validate.sh, and runSuiteBody its run_suite function.
@@ -351,10 +357,10 @@ func TestStagingValidateGivesTheSuiteTheCells(t *testing.T) {
 // A build and two rollouts through canary steps take minutes. The suite's go test
 // timeout has to hold the journey, and the deploy unit has to hold the suite.
 func TestStagingValidateLeavesTimeForTheAppLifecycleJourney(t *testing.T) {
-	_, body := validateScript(t)
-	timeout := regexp.MustCompile(`-timeout (\d+)m`).FindStringSubmatch(body)
+	body := runGroupBody(t)
+	timeout := regexp.MustCompile(`-test\.timeout (\d+)m`).FindStringSubmatch(body)
 	if timeout == nil {
-		t.Fatalf("run_suite sets no go test -timeout:\n%s", body)
+		t.Fatalf("run_group sets no -test.timeout:\n%s", body)
 	}
 	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/journey_app_lifecycle_live_test.go"))
 	if err != nil {
@@ -458,5 +464,169 @@ func TestStagingValidateSelectsTheTeamRolesJourney(t *testing.T) {
 	}
 	if regexp.MustCompile(`\bSkip\(`).Match(spec) {
 		t.Error("the team roles journey calls Skip: a step that cannot run must fail, not pass as skipped")
+	}
+}
+
+// journeyGroup is one line of JOURNEY_GROUPS: the identity it acts as and its labels.
+type journeyGroup struct {
+	identity string
+	labels   []string
+}
+
+// journeyGroupFilters are the groups of JOURNEY_GROUPS in validate.sh, one per line, and
+// the labels of JOURNEYS.
+func journeyGroupFilters(t *testing.T) (groups []journeyGroup, journeys []string) {
+	t.Helper()
+	script, _ := validateScript(t)
+	m := regexp.MustCompile(`(?m)^JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(script)
+	if m == nil {
+		t.Fatal("infra/staging/validate.sh declares no default JOURNEYS")
+	}
+	for _, label := range strings.Split(m[1], "||") {
+		journeys = append(journeys, strings.TrimSpace(label))
+	}
+	g := regexp.MustCompile(`(?s)\nJOURNEY_GROUPS=\(\n(.*?)\n\)`).FindStringSubmatch(script)
+	if g == nil {
+		t.Fatal("infra/staging/validate.sh declares no JOURNEY_GROUPS array")
+	}
+	for _, line := range strings.Split(g[1], "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		identity, filter, ok := strings.Cut(strings.Trim(line, `"`), ": ")
+		if !ok {
+			t.Fatalf("JOURNEY_GROUPS line %q is not \"<identity>: <label filter>\"", line)
+		}
+		g := journeyGroup{identity: identity}
+		for _, label := range strings.Split(filter, "||") {
+			g.labels = append(g.labels, strings.TrimSpace(label))
+		}
+		groups = append(groups, g)
+	}
+	return groups, journeys
+}
+
+// The groups split JOURNEYS: every journey runs in exactly one group, and no group runs a
+// journey JOURNEYS leaves out. A journey dropped from every group would pass unseen.
+func TestStagingValidateJourneyGroupsSplitTheJourneys(t *testing.T) {
+	groups, journeys := journeyGroupFilters(t)
+	if len(groups) < 2 {
+		t.Fatalf("JOURNEY_GROUPS has %d groups: the journeys still run one after another", len(groups))
+	}
+	seen := map[string]int{}
+	for _, g := range groups {
+		for _, label := range g.labels {
+			seen[label]++
+		}
+	}
+	for _, j := range journeys {
+		if seen[j] != 1 {
+			t.Errorf("journey %s runs in %d groups, want exactly 1", j, seen[j])
+		}
+		delete(seen, j)
+	}
+	for label := range seen {
+		t.Errorf("a group runs %s, which JOURNEYS does not select", label)
+	}
+}
+
+// Journeys that share a project run in the same group, one after the other: the sample
+// project's journeys push to one fixture repository, app-lifecycle deletes the project j10,
+// j11 and j14 use, and db-entry and db-restore change the team's one database.
+func TestStagingValidateKeepsJourneysThatShareAProjectInOneGroup(t *testing.T) {
+	groups, _ := journeyGroupFilters(t)
+	together := [][]string{
+		{"j06", "j08", "j09", "j17", "j19", "j20", "j21", "j23", "j25"},
+		{"app-lifecycle", "j10", "j11", "j14"},
+		{"db-entry", "db-restore"},
+	}
+	groupOf := map[string]int{}
+	for i, g := range groups {
+		for _, label := range g.labels {
+			groupOf[label] = i
+		}
+	}
+	for _, set := range together {
+		for _, label := range set[1:] {
+			if groupOf[label] != groupOf[set[0]] {
+				t.Errorf("%s and %s run in different groups, side by side, on shared state", set[0], label)
+			}
+		}
+	}
+}
+
+// A release is activated only once Argo CD synced the team's GitOps repository at the
+// release's own commit, so two groups of one team that deploy at the same time hold each
+// other's releases back (#447). The journeys that deploy apps run on different identities,
+// or one after another in one group.
+func TestStagingValidateRunsOneDeployingGroupPerIdentity(t *testing.T) {
+	groups, _ := journeyGroupFilters(t)
+	deploying := map[string]bool{"app-lifecycle": true, "j09": true, "j23": true, "cli": true, "mcp-platform": true, "webhooks": true}
+	deployingGroup := map[string]int{}
+	for i, g := range groups {
+		for _, label := range g.labels {
+			if !deploying[label] {
+				continue
+			}
+			if other, ok := deployingGroup[g.identity]; ok && other != i {
+				t.Errorf("identity %s deploys from groups %d and %d side by side; %s is one of them", g.identity, other+1, i+1, label)
+			}
+			deployingGroup[g.identity] = i
+		}
+	}
+}
+
+// The sample journeys connect the fixture repository through the GitHub installation
+// bind_fixture_installation binds, so their group acts as the identity it binds it to.
+func TestStagingValidateBindsTheFixtureToTheSampleJourneysIdentity(t *testing.T) {
+	script, _ := validateScript(t)
+	m := regexp.MustCompile(`(?m)^FIXTURE_IDENTITY=(\S+)$`).FindStringSubmatch(script)
+	if m == nil {
+		t.Fatal("infra/staging/validate.sh sets no FIXTURE_IDENTITY")
+	}
+	groups, _ := journeyGroupFilters(t)
+	for _, g := range groups {
+		if slices.Contains(g.labels, "j09") && g.identity != m[1] {
+			t.Errorf("the sample journeys act as %s, and the fixture's installation is bound to %s", g.identity, m[1])
+		}
+	}
+	bind := regexp.MustCompile(`(?s)bind_fixture_installation\(\) \{.*?\n\}`).FindString(script)
+	if !strings.Contains(bind, `identity_dir "$FIXTURE_IDENTITY"`) || strings.Contains(bind, "LOOP_RUNTIME_DOGFOOD_JWT_PATH") {
+		t.Errorf("bind_fixture_installation does not read the token of FIXTURE_IDENTITY:\n%s", bind)
+	}
+}
+
+// run_suite builds the suite once and runs a group per JOURNEY_GROUPS entry through
+// journey-groups.sh, each with -ginkgo.fail-on-empty so a group whose filter selects
+// nothing fails.
+func TestStagingValidateRunsTheJourneyGroupsSideBySide(t *testing.T) {
+	script, body := validateScript(t)
+	if !strings.Contains(body, "infra/staging/journey-groups.sh") || !strings.Contains(body, `"${JOURNEY_GROUPS[@]}"`) {
+		t.Errorf("run_suite does not run JOURNEY_GROUPS through journey-groups.sh:\n%s", body)
+	}
+	if !regexp.MustCompile(`go test -c -tags=live`).MatchString(body) {
+		t.Errorf("run_suite does not build the suite once before the groups:\n%s", body)
+	}
+	group := regexp.MustCompile(`(?s)run_group\(\) \{.*?\n\}`).FindString(script)
+	if group == "" {
+		t.Fatal("no run_group in infra/staging/validate.sh")
+	}
+	for _, want := range []string{"-ginkgo.label-filter=", "-ginkgo.fail-on-empty", "-test.v", "LOOP_RUNTIME_DOGFOOD_JWT_PATH=", "LOOP_RUNTIME_DOGFOOD_SESSION_PATH="} {
+		if !strings.Contains(group, want) {
+			t.Errorf("run_group runs a group without %s:\n%s", want, group)
+		}
+	}
+}
+
+// A merge waited up to five minutes for the timer before its deploy started. The deploy
+// itself exits at once when develop has no new head, so the timer looks every minute.
+func TestStagingDeployTimerLooksForANewHeadEveryMinute(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/systemd/loop-runtime-staging-deploy.timer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^OnUnitInactiveSec=1min$`).Match(data) {
+		t.Errorf("loop-runtime-staging-deploy.timer does not look for a new head every minute:\n%s", data)
 	}
 }

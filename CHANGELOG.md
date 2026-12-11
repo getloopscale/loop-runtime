@@ -34,6 +34,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The staging host calls GitHub with installation tokens of its own GitHub App, so its commit statuses and alarms no longer stop when one person's API quota runs out. `infra/staging/github-token.sh` mints the token from `/etc/loop-runtime-staging/github-deploy-app.json` and reuses it until five minutes before it expires; the token in `github-status-token` stays as the fallback. (#449)
 - `infra/helm/data-plane-service` names the registry login Secrets its pods pull with in `imagePullSecrets` and no longer writes one: `externalSecret.imagePull` is gone, because several releases share the namespace and only one can own the Secret. On staging the `aws-secrets-manager` release writes `ghcr-pull` into `loop-runtime-data-plane` too, takes over the copy looprag used to write, and every data-plane release pulls with it. (getloopscale/loop-prompt#148)
 - Staging runs the console at `develop-a5c37d6`, which lets claude.ai register as an MCP client (loop-console #810).
 - Staging runs loop-console `develop-15e6554` and its dashboard: OAuth client registration keeps only the public client members, registered clients get access tokens of 15 minutes, and Settings lists the connected apps a user can revoke (getloopscale/loop-console#806, getloopscale/loop-console#807). (#390)
@@ -44,6 +45,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Two projects of one team deployed at the same time both go live. Every project of a team deploys from the same GitOps repository, so a deploy of one project moved the revision the other's release was waiting for, and that release failed with a sync timeout although its version was running. A release now also counts as deployed when the synced revision holds its own manifests at its project's path; a newer deploy of the same environment still blocks it. (#447)
 - On staging the database proxy pulls the private loopdatabases image: the `aws-secrets-manager` release also writes `ghcr-pull` into `loop-runtime-tenant-databases`, and the `loopdatabases-proxy` release names it. (#354)
 - `POST /api/v1/environments` refuses with 400 `INVALID_NAME` an environment name that makes the namespace `loop-runtime-<tenant>-<project>-<environment>` longer than 63 characters, and the message says how many characters the name may have in that project. It used to answer 500 `INTERNAL_ERROR` after preparing the GitOps path. (#434)
 - A build no longer fails on a passing server error from the transparency log. The image signing and attestation steps retry up to three times, with a growing pause, and the release still records the signature and digest of the attempt that succeeded. (#440)
