@@ -62,15 +62,18 @@ reason() {
   printf '%s' "$why"
 }
 
-# replicas_ready <context> <namespace> <name>: the controller saw the current spec, and every
-# replica it wants is updated and available.
-replicas_ready() {
-  kubectl --context "$1" -n "$2" get deployment "$3" -o json 2>/dev/null | jq -e '
+# The test of a finished rollout, on a Deployment's JSON: the controller saw its current
+# generation, and every replica of it is updated and available.
+ROLLED_OUT_JQ='
     (.spec.replicas // 1) as $want
     | (.status.observedGeneration // 0) >= (.metadata.generation // 0)
       and (.status.updatedReplicas // 0) == $want
       and (.status.availableReplicas // 0) == $want
-      and (.status.replicas // 0) == $want' >/dev/null
+      and (.status.replicas // 0) == $want'
+
+# replicas_ready <context> <namespace> <name>: the rollout of the Deployment as it is now.
+replicas_ready() {
+  kubectl --context "$1" -n "$2" get deployment "$3" -o json 2>/dev/null | jq -e "$ROLLED_OUT_JQ" >/dev/null
 }
 
 # rolled_out <context> <namespace> <name>: `rollout status` until the deadline, then the
@@ -94,6 +97,8 @@ for ctx in "$@"; do
     [[ -n "$deploy" ]] || continue
     ns=$(jq -r '.metadata.namespace' <<<"$deploy")
     name=$(jq -r '.metadata.name' <<<"$deploy")
+    # Most Deployments finished before the check runs, and the listing already says so.
+    jq -e "$ROLLED_OUT_JQ" <<<"$deploy" >/dev/null && continue
     if ! rolled_out "$ctx" "$ns" "$name"; then
       echo "rollout-check: $ctx/$ns/$name not ready: $(reason "$ctx" "$deploy")" >&2
       failed=$(( failed + 1 ))
