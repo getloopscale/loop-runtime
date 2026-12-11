@@ -1,11 +1,17 @@
-# Go toolchain plus ONE shared module and build cache for every Go job of ci.yml.
+# Go toolchain plus a module and build cache for the Go jobs of ci.yml.
 #
 # Why not setup-go's own cache: it keys on the go.sum files a job names, so each job wrote
-# its own 1.4 GB entry, and a job split in five would write five. Here the key covers every
-# go.sum in the repository, only the `build` shard of ci.yml saves (it compiles and vets
-# every module, so its cache holds what the other shards compile), and every other job only
-# restores. A pull request restores the entry `develop` saved, which GitHub allows across
-# branches in that direction only.
+# its own 1.4 GB entry. Here the key covers every go.sum in the repository plus a SCOPE,
+# and only three scopes exist, because Go's build cache is content addressed and what one
+# job compiles is reused by another only when both build the same thing:
+#   build  the workspace build and vet of every module; restored by the shards that only
+#          compile on top of it (api, secrets, tenant-isolation, race)
+#   ops    the cmd/loop-runtime-ops suite, whose module-selfcontained test builds every
+#          module with GOWORK=off (108 s with the build scope, measured 2026-12-11);
+#          restored by public-checks, which also builds with GOWORK=off
+#   infra  the infra/tests suites
+# The job that owns a scope saves it when the exact key was not restored. A pull request
+# restores what develop saved, which GitHub allows across branches in that direction only.
 name: Set up Go with the shared cache
 description: Install Go and restore the module and build cache shared by the ci.yml jobs.
 
@@ -16,6 +22,9 @@ inputs:
   go-version-file:
     description: go.mod whose Go version is installed, relative to repo-dir.
     default: api/go.mod
+  scope:
+    description: Cache scope (build, ops or infra).
+    default: build
 
 outputs:
   key:
@@ -39,12 +48,18 @@ runs:
       id: key
       shell: bash
       working-directory: ${{ inputs.repo-dir }}
+      env:
+        SCOPE: ${{ inputs.scope }}
       run: |
         set -euo pipefail
+        case "$SCOPE" in
+          build|ops|infra) ;;
+          *) echo "::error::unknown Go cache scope '$SCOPE' (build, ops or infra)"; exit 1 ;;
+        esac
         sum=$(git ls-files -z -- go.work go.work.sum '*go.sum' | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-20)
-        echo "key=go-${RUNNER_OS}-${sum}" >> "$GITHUB_OUTPUT"
+        echo "key=go-${RUNNER_OS}-${SCOPE}-${sum}" >> "$GITHUB_OUTPUT"
 
-    # The two paths must stay byte for byte equal to the save step in ci.yml: the cache
+    # The two paths must stay byte for byte equal to the save steps in ci.yml: the cache
     # version hash includes them, and a mismatch is a silent miss.
     - name: Restore the shared Go cache
       id: restore
@@ -55,4 +70,4 @@ runs:
           ~/.cache/go-build
         key: ${{ steps.key.outputs.key }}
         restore-keys: |
-          go-${{ runner.os }}-
+          go-${{ runner.os }}-${{ inputs.scope }}-

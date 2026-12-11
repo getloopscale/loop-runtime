@@ -21,18 +21,24 @@ description: Install the pinned go-task and trufflehog the cmd/loop-runtime-ops 
 runs:
   using: composite
   steps:
-    # `go install <module>@<version>` fetches through the module proxy and verifies the
-    # module against the Go checksum database, so the version pin is also an integrity pin.
-    - name: go-task (pinned)
+    # A release archive with the SHA-256 recorded here, like trufflehog below. It was
+    # `go install task@version`, which compiled go-task on every job: 43 to 60 s per job
+    # measured on 2026-12-11, more than the tests some of those jobs run.
+    - name: go-task (pinned, SHA-256 verified)
       shell: bash
       env:
-        GOWORK: "off"
-        TASK_VERSION: v3.48.0
+        TASK_VERSION: 3.48.0
+        TASK_SHA256: f4bfc4eef1b2557b262f3cc0a79976a421885cb7b9e71cfe75568a2ebe4d7ae5
       run: |
         set -euo pipefail
-        gobin="${RUNNER_TEMP}/go-task"
-        GOBIN="${gobin}" go install "github.com/go-task/task/v3/cmd/task@${TASK_VERSION}"
-        sudo install -m 0755 "${gobin}/task" /usr/local/bin/task
+        dir="${RUNNER_TEMP}/go-task"
+        archive="task_linux_amd64.tar.gz"
+        mkdir -p "${dir}"
+        curl -fsSL --retry 3 -o "${dir}/${archive}" \
+          "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/${archive}"
+        echo "${TASK_SHA256}  ${dir}/${archive}" | sha256sum -c -
+        tar -xzf "${dir}/${archive}" -C "${dir}" task
+        sudo install -m 0755 "${dir}/task" /usr/local/bin/task
         task --version
 
     # A release archive, verified against the SHA-256 recorded here rather than against a

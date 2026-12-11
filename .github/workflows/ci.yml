@@ -96,21 +96,34 @@ jobs:
       # Every shard reports, so one red does not hide another.
       fail-fast: false
       matrix:
+        # cache-scope names the Go cache a shard restores, and cache-save whether the shard
+        # owns it (see .github/actions/setup-go-cached).
         include:
-          # Compiles and vets every module and saves the shared Go cache.
+          # Compiles and vets every module.
           - shard: build
             fetch-depth: 1
+            cache-scope: build
+            cache-save: true
           - shard: api
             fetch-depth: 1
+            cache-scope: build
+            cache-save: false
           # The cmd/loop-runtime-ops suite resolves commit SHAs cited in workflow comments
           # and refuses to measure on a shallow clone, so it takes full history.
           - shard: ops
             fetch-depth: 0
-          # The secret scan of the real tree, the slowest package (81 s measured), alone.
+            cache-scope: ops
+            cache-save: true
+          # The secret scan of the real tree and its history, the slowest package of the
+          # ops suite (81 s measured), alone.
           - shard: secrets
             fetch-depth: 0
+            cache-scope: build
+            cache-save: false
           - shard: infra
             fetch-depth: 1
+            cache-scope: infra
+            cache-save: true
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         with:
@@ -122,6 +135,7 @@ jobs:
         uses: ./loop-runtime/.github/actions/private-go-workspace
         with:
           ssh-key: ${{ secrets.GOMOD_SSH_KEY }}
+          cache-scope: ${{ matrix.cache-scope }}
 
       # go-task and trufflehog: two tests of cmd/loop-runtime-ops fail loudly without
       # them, and some infra/tests call task.
@@ -143,17 +157,6 @@ jobs:
         run: |
           set -euo pipefail
           go vet ./pkg/... ./api/... ./operators/... ./cmd/loop-runtime-ops/... ./infra/scripts/... ./infra/tests/...
-
-      # Saved by this shard only, after it compiled everything. A run that restored the
-      # exact key has nothing new to save.
-      - name: Save the shared Go cache
-        if: matrix.shard == 'build' && steps.workspace.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: ${{ steps.workspace.outputs.cache-key }}
 
       - name: Test pkg and api
         if: matrix.shard == 'api'
@@ -228,6 +231,17 @@ jobs:
         run: |
           set -euo pipefail
           go test -count=1 ./charts/ ./unit/ ./livetest/dogfood/
+
+      # Saved by the shard that owns the scope, after it compiled what it compiles. A run
+      # that restored the exact key has nothing new to save.
+      - name: Save the Go cache of this scope
+        if: matrix.cache-save && steps.workspace.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.workspace.outputs.cache-key }}
 
   # Full tier only: the race detector rebuilds everything instrumented, which costs more
   # than the whole pull request budget.
@@ -389,9 +403,12 @@ jobs:
           persist-credentials: false
           path: loop-runtime
 
+      # The `ops` scope: its module-selfcontained test builds every module with
+      # GOWORK=off, which is what this job compiles too.
       - uses: ./loop-runtime/.github/actions/setup-go-cached
         with:
           go-version-file: cmd/loop-runtime-ops/go.mod
+          scope: ops
 
       - name: Build and vet the independent modules
         working-directory: loop-runtime

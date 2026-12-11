@@ -22,6 +22,9 @@ inputs:
   ssh-key:
     description: Private half of the read-only deploy key registered on getloopscale/contracts.
     required: true
+  cache-scope:
+    description: Scope of the Go cache to restore (see setup-go-cached).
+    default: build
 
 outputs:
   cache-key:
@@ -95,3 +98,5 @@ runs:
 
     - id: go
       uses: ./loop-runtime/.github/actions/setup-go-cached
+      with:
+        scope: ${{ inputs.cache-scope }}
