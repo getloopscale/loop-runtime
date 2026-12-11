@@ -129,7 +129,8 @@ func Check(cfg Config) (Outcome, error) {
 	cache := map[string]string{}
 	for _, occ := range base.Generic {
 		// Documentation is not asserted: only code and configuration lines are.
-		if strings.HasSuffix(occ.Path, ".md") {
+		// That excludes Markdown files and comments (comments.go).
+		if strings.HasSuffix(occ.Path, ".md") || inCommentOnly(occ.Path, occ.Content, occ.Token) {
 			continue
 		}
 		out.Checked++
