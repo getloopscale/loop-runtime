@@ -43,6 +43,8 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A build no longer fails on a passing server error from the transparency log. The image signing and attestation steps retry up to three times, with a growing pause, and the release still records the signature and digest of the attempt that succeeded. (#440)
+- A build that fails at a step without a retry now reports that step's own message, such as `main: Error (exit code 1)`, instead of `omitted: depends condition not met` from the task after it. (#441)
 - The staging rollout check no longer fails a rebuild whose operators became ready after their progress deadline. On a cluster built from nothing they wait more than ten minutes for the cluster kubeconfig Secret, and `kubectl rollout status` gave up on the ProgressDeadlineExceeded mark although the pods were ready a minute later; the check now waits for the replicas themselves. (#435)
 - The staging rebuild no longer fails with `namespaces "loop-runtime-data-plane" not found`. The aws-secrets-manager release writes the `ghcr-pull` ExternalSecret there before the data-plane releases create the namespace, so it now creates the namespaces it writes into and keeps them on uninstall. (#435)
 - The staging deploy fails when a Deployment a Helm release owns on core, build, cell-0 or cell-1 has not finished its rollout within five minutes of the last step of `task staging:platform`. The `staging/deploy` status names the Deployment and the reason its pods give, such as `ImagePullBackOff`. A loopprompt pod that never pulled its image used to leave the deploy green. (#431)
