@@ -204,3 +204,15 @@ test('every action in pillars.json is sound', () => {
   }
   assert.deepEqual(problems, [])
 })
+
+// The API refuses an environment whose namespace, loop-runtime-<tenant>-<project>-<env>,
+// passes 63 characters (#434). Tenants are tn- and 16 hex characters, and the pass runs in
+// staging-validate, which leaves 13 for the environment's name.
+test('the Environments action names an environment the API accepts in staging-validate', () => {
+  const pillars = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
+  const screen = pillars.pillars.flatMap((p) => p.screens).find((s) => s.name === 'Environments')
+  const typed = screen.action.steps.find((s) => s.fill !== undefined && s.creates).with
+  const name = expand(typed, { run: 'd08666c2' })
+  const namespace = `loop-runtime-tn-0123456789abcdef-staging-validate-${name}`
+  assert.ok(namespace.length <= 63, `${namespace} has ${namespace.length} characters, the API refuses more than 63`)
+})
