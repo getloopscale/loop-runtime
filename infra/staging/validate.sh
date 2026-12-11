@@ -506,20 +506,36 @@ SQL
   ) || return 1
   [[ "${row%%$'\n'*}" == "$tenant" ]] || { echo "tenant $tenant is not in the database; the installation was not bound" >&2; return 1; }
   echo "installation $installation of $LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO bound to the tenant $tenant of $FIXTURE_IDENTITY"
-  # The platform connects a repository to one project at a time (409 REPO_ALREADY_LINKED).
-  # The `sample` journeys used to act as the validation identity, and a `sample` project of
-  # any identity but FIXTURE_IDENTITY may still hold the fixture until the nightly rebuild,
-  # so it is deleted. A project that does not exist answers 404.
-  local name
+  release_the_fixture
+}
+
+# release_the_fixture: the platform connects a repository to one project at a time (409
+# REPO_ALREADY_LINKED). The `sample` journeys used to act as the validation identity, and a
+# `sample` project of any identity but FIXTURE_IDENTITY may still hold the fixture until the
+# nightly rebuild. Deleting a project leaves its repository connected (#456), so the
+# fixture is disconnected first, then the project is deleted. Either answers 404 when
+# there is nothing to undo.
+release_the_fixture() {
+  local name tmp code
+  tmp=$(mktemp -d) && chmod 700 "$tmp" || return 1
+  # shellcheck disable=SC2064 # the directory of this run, in the subshell that runs the step
+  trap "rm -rf '$tmp'" EXIT
   while read -r name; do
     [[ "$name" == "$FIXTURE_IDENTITY" ]] && continue
     printf 'Authorization: Bearer %s\n' "$(<"$(identity_dir "$name")/jwt")" >"$tmp/auth-header" || return 1
-    code=$(curl -sS --max-time 60 -o "$tmp/delete.json" -w '%{http_code}' -X DELETE -H @"$tmp/auth-header" \
+    code=$(curl -sS --max-time 60 -o "$tmp/answer.json" -w '%{http_code}' -X DELETE -H @"$tmp/auth-header" \
+      "$LOOP_RUNTIME_DOGFOOD_CLOUD_URL/engine/api/v1/projects/sample/connect") || code=000
+    case "$code" in
+      200 | 204) echo "disconnected the fixture from the sample project of identity $name" ;;
+      404) ;;
+      *) echo "DELETE the connection of the sample project of identity $name answered HTTP $code: $(head -c 300 "$tmp/answer.json")" >&2; return 1 ;;
+    esac
+    code=$(curl -sS --max-time 60 -o "$tmp/answer.json" -w '%{http_code}' -X DELETE -H @"$tmp/auth-header" \
       "$LOOP_RUNTIME_DOGFOOD_CLOUD_URL/engine/api/v1/projects/sample") || code=000
     case "$code" in
-      200 | 202 | 204) echo "deleted the sample project of identity $name, which held the fixture" ;;
+      200 | 202 | 204) echo "deleted the sample project of identity $name" ;;
       404) ;;
-      *) echo "DELETE the sample project of identity $name answered HTTP $code: $(head -c 300 "$tmp/delete.json")" >&2; return 1 ;;
+      *) echo "DELETE the sample project of identity $name answered HTTP $code: $(head -c 300 "$tmp/answer.json")" >&2; return 1 ;;
     esac
   done < <(identities)
 }
