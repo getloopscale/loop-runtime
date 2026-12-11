@@ -69,6 +69,9 @@ config:
 {{- end }}
   # Tenant apps are public under the wildcard Caddy and the app-router distribution serve (#68).
   loopRuntimePublicDomain: "apps.staging.getloopscale.app"
+  # Previews are tenant apps too, served by the same edge. Left empty, their URL would
+  # fall back to baseDomain, the console's zone, where no edge serves them (#438).
+  loopRuntimePreviewPublicDomain: "apps.staging.getloopscale.app"
   # Shared artifacts: the host their files are served from, behind the Caddy edge (EDGE_HOSTS).
   loopRuntimeArtifactsHost: "artifacts.staging.getloopscale.app"
   # The console is served on the app host and on the cloud host; the artifact page frames a

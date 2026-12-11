@@ -16,12 +16,14 @@
 #      random and never written down, and the sessions and the token stay under the state
 #      directory, mode 0600.
 #   3. Puts the validation tenant on the plan of VALIDATE_PLAN (set_plan below).
-#   4. Runs the dogfood suite (infra/tests/livetest/dogfood) against the public staging
+#   4. Binds the staging GitHub App's installation on the fixture repository to the
+#      validation tenant (bind_fixture_installation below).
+#   5. Runs the dogfood suite (infra/tests/livetest/dogfood) against the public staging
 #      hostnames, with the journeys of JOURNEYS below.
-#   5. Runs the screen pass (infra/staging/screens): every console screen opened in a
+#   6. Runs the screen pass (infra/staging/screens): every console screen opened in a
 #      browser with the validation identity's session. It reports its own status,
 #      staging/screens, and never changes staging/validate (#414).
-#   6. Posts staging/validate success or failure. Any exit before that, an error in a step
+#   7. Posts staging/validate success or failure. Any exit before that, an error in a step
 #      included, posts failure: a run never leaves the status pending.
 #
 # The log of a run is $STATE_DIR/logs/<sha>.validate.log.
@@ -38,10 +40,11 @@ STATUS_URL_BASE="${DEPLOY_STATUS_URL_BASE:-https://staging.getloopscale.com}"
 CHECKOUT="${VALIDATE_CHECKOUT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 KUBECONFIG_FILE="${VALIDATE_KUBECONFIG:-/var/lib/loop-runtime-staging/kubeconfig}"
 EMULATOR_DIR="${VALIDATE_EMULATOR_DIR:-/var/lib/aws-emulator/.aws/emulator/9597}"
-# The commands of steps 2, 3 and 4, replaced by a test. Each runs from the checkout's root.
+# The commands of steps 2 to 5, replaced by a test. Each runs from the checkout's root.
 TOKEN_CMD="${VALIDATE_TOKEN_CMD:-seed_token}"
 PLAN_CMD="${VALIDATE_PLAN_CMD:-set_plan}"
 PLAN="${VALIDATE_PLAN:-pro}"
+BIND_CMD="${VALIDATE_BIND_CMD:-bind_fixture_installation}"
 SUITE_CMD="${VALIDATE_SUITE_CMD:-run_suite}"
 # The screen pass (run_screens below, #414), replaced by a test.
 SCREENS_CMD="${VALIDATE_SCREENS_CMD:-run_screens}"
@@ -172,10 +175,18 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     paid with a test card, checks the signed webhook moves the team to Pro and a
 #     tampered one gets 400, opens the portal, lists the paid invoice, and cancels back
 #     to Hobby. Refuses any Stripe key that is not sk_test_. About 20 seconds.
+#   j06 j08 j09 j17 j19 j20 j21 j23 j25: the `sample` project, connected through the
+#     staging GitHub App to the fixture repository $LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO
+#     (infra/tests/livetest/dogfood/sample_project.go). The first of them on a fresh
+#     staging connects it and waits for the deploy of the branch's head. j09 pushes a
+#     commit to main and sees it built from GitHub, live and serving; j23 pushes to the
+#     branch of the fixture's open pull request and sees its preview built and served
+#     over TLS; j17 reads the event stream and the phase markers of a build; j19 finds a
+#     request to the app on the runtime log stream; j20 is refused a scale above the
+#     plan with 402; j21 reads every source of the readiness score; j06, j08 and j25 read
+#     the overview, the detail and the live URL. The OAuth claim that binds the
+#     installation in the product is not among them (bind_fixture_installation).
 # Left out, because staging does not run what they need:
-#   j06 j08 j09 j17 j19 j20 j21 j23 j25: read the canonical `sample` project, which the
-#     dev seed connects to a fixture GitHub repository; staging has no GitHub App, no
-#     fixture repository and no such project
 #   j26 storage: reaches /v1/storage with an API key the console screens never use, and
 #     staging mints no storage key for it; the workspace journey covers the Workspace
 #     screen through the console's own /v1/dashboard/storage routes
@@ -183,7 +194,7 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     staging does not have (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25}"
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. Two records of that zone are fixed and were created by hand:
 #   <domain>                    CNAME  the edge (cname.staging.getloopscale.com)
@@ -192,6 +203,15 @@ JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || 
 # API, where the platform zone resolves, with a token that has Zone Read and DNS Edit on
 # that zone alone and works only from this host's addresses.
 # j13 reads the Stripe test mode keys the console runs on from this file.
+# The fixture repository the staging GitHub App is installed on, and the App's keys
+# (taskfiles/staging.yml seeds the same file into the API's secret). The journeys that
+# read the `sample` project connect it to the fixture and push commits there with a
+# deploy key that can write to the fixture alone: to main, to deploy by push, and to the
+# branch of its pull request PREVIEW_PR, which stays open, to update the preview.
+GITHUB_APP_FILE="${VALIDATE_GITHUB_APP_FILE:-/etc/loop-runtime-staging/github-app.json}"
+export LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO="${LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO:-getloopscale/staging-fixture-app}"
+export LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE="${LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE:-/etc/loop-runtime-staging/fixture-deploy-key}"
+export LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR="${LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR:-1}"
 export LOOP_RUNTIME_DOGFOOD_STRIPE_FILE="${LOOP_RUNTIME_DOGFOOD_STRIPE_FILE:-/etc/loop-runtime-staging/stripe.json}"
 export LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN="${LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN:-staging-validate.theokit.dev}"
 export LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE="${LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE:-getloopscale.com}"
@@ -297,6 +317,23 @@ seed_token() {
   echo "validation identity seeded; token written to $LOOP_RUNTIME_DOGFOOD_JWT_PATH"
 }
 
+# db_conn: the address of the worker role, one field per line (host, port, user,
+# password, database, sslmode), read from the cluster. It reaches psql in the
+# environment, never on a command line.
+db_conn() {
+  local uri
+  uri=$(kubectl --context core -n loop-runtime-system get secret loop-runtime-db-credentials \
+    -o jsonpath='{.data.worker-uri}' | base64 -d) || return 1
+  [[ -n "$uri" ]] || { echo "the secret loop-runtime-db-credentials has no worker-uri" >&2; return 1; }
+  DB_URI="$uri" python3 -c '
+import os
+from urllib.parse import parse_qs, unquote, urlsplit
+u = urlsplit(os.environ["DB_URI"])
+mode = parse_qs(u.query).get("sslmode", ["prefer"])[0]
+for part in (u.hostname, u.port or 5432, unquote(u.username or ""), unquote(u.password or ""), u.path.lstrip("/"), mode):
+    print(part)'
+}
+
 # set_plan: puts the validation tenant on $PLAN. A tenant starts on Starter, whose 50
 # builds a month the journeys use up in a day of deploys; after that every build is
 # refused with HTTP 402 and the app lifecycle journey fails on a healthy staging.
@@ -307,21 +344,12 @@ seed_token() {
 # command line.
 set_plan() {
   kube_env
-  local tenant uri row
+  local tenant row
   local -a conn
   tenant=$(jq -Rr 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .tenant_id // empty' \
     "$LOOP_RUNTIME_DOGFOOD_JWT_PATH") || return 1
   [[ -n "$tenant" ]] || { echo "the validation token names no tenant" >&2; return 1; }
-  uri=$(kubectl --context core -n loop-runtime-system get secret loop-runtime-db-credentials \
-    -o jsonpath='{.data.worker-uri}' | base64 -d) || return 1
-  [[ -n "$uri" ]] || { echo "the secret loop-runtime-db-credentials has no worker-uri" >&2; return 1; }
-  mapfile -t conn < <(DB_URI="$uri" python3 -c '
-import os
-from urllib.parse import parse_qs, unquote, urlsplit
-u = urlsplit(os.environ["DB_URI"])
-mode = parse_qs(u.query).get("sslmode", ["prefer"])[0]
-for part in (u.hostname, u.port or 5432, unquote(u.username or ""), unquote(u.password or ""), u.path.lstrip("/"), mode):
-    print(part)') || return 1
+  mapfile -t conn < <(db_conn) || return 1
   [[ ${#conn[@]} -eq 6 ]] || { echo "could not read the database address" >&2; return 1; }
   row=$(PGHOST="${conn[0]}" PGPORT="${conn[1]}" PGUSER="${conn[2]}" PGPASSWORD="${conn[3]}" PGDATABASE="${conn[4]}" \
     PGSSLMODE="${conn[5]}" PGCONNECT_TIMEOUT=10 psql --no-psqlrc -At -v ON_ERROR_STOP=1 -v tenant="$tenant" -v plan="$PLAN" <<'SQL'
@@ -333,6 +361,59 @@ SQL
   ) || return 1
   [[ "${row%%$'\n'*}" == "$PLAN" ]] || { echo "tenant $tenant is not in the database; its plan was not set" >&2; return 1; }
   echo "validation tenant $tenant is on the $PLAN plan"
+}
+
+# bind_fixture_installation: binds the staging App's installation on the fixture
+# repository to the validation tenant, so the journeys can connect the fixture to
+# `sample`. In the product a member binds it by authorizing the App on GitHub
+# (POST /api/v1/integrations/github/installations/claim with the code GitHub returns),
+# which needs a person at a browser; this step writes the row that claim writes, with
+# the validation user as the one who confirmed it. The claim itself is checked by hand.
+#
+# The installation is read from GitHub with a JWT of the App, signed with the key in
+# $GITHUB_APP_FILE. Neither the key nor the JWT is written anywhere but a 0700 temporary
+# directory, which the step removes.
+bind_fixture_installation() {
+  kube_env
+  local tenant user app_id jwt now header payload installation account kind row tmp
+  local -a conn
+  tenant=$(jq -Rr 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .tenant_id // empty' \
+    "$LOOP_RUNTIME_DOGFOOD_JWT_PATH") || return 1
+  user=$(jq -Rr 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .user_id // .sub // empty' \
+    "$LOOP_RUNTIME_DOGFOOD_JWT_PATH") || return 1
+  [[ -n "$tenant" && -n "$user" ]] || { echo "the validation token names no tenant or no user" >&2; return 1; }
+  [[ -r "$GITHUB_APP_FILE" ]] || { echo "no GitHub App keys at $GITHUB_APP_FILE" >&2; return 1; }
+  app_id=$(jq -er '."app-id"' "$GITHUB_APP_FILE") || return 1
+  tmp=$(mktemp -d) && chmod 700 "$tmp" || return 1
+  # shellcheck disable=SC2064 # the directory of this run, in the subshell that runs the step
+  trap "rm -rf '$tmp'" EXIT
+  jq -er '."private-key"' "$GITHUB_APP_FILE" >"$tmp/key.pem" || return 1
+  b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+  now=$(date +%s)
+  header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+  payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$app_id" | b64url)
+  jwt="$header.$payload.$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$tmp/key.pem" | b64url)" || return 1
+  printf 'Authorization: Bearer %s\n' "$jwt" >"$tmp/auth-header"
+  curl -fsS --max-time 30 -H @"$tmp/auth-header" -H "Accept: application/vnd.github+json" \
+    "$GITHUB_API/repos/$LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO/installation" >"$tmp/installation.json" \
+    || { echo "the App is not installed on $LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO" >&2; return 1; }
+  installation=$(jq -er '.id' "$tmp/installation.json") || return 1
+  account=$(jq -er '.account.login' "$tmp/installation.json") || return 1
+  kind=$(jq -er '.account.type' "$tmp/installation.json") || return 1
+  mapfile -t conn < <(db_conn) || return 1
+  [[ ${#conn[@]} -eq 6 ]] || { echo "could not read the database address" >&2; return 1; }
+  row=$(PGHOST="${conn[0]}" PGPORT="${conn[1]}" PGUSER="${conn[2]}" PGPASSWORD="${conn[3]}" PGDATABASE="${conn[4]}" \
+    PGSSLMODE="${conn[5]}" PGCONNECT_TIMEOUT=10 psql --no-psqlrc -At -v ON_ERROR_STOP=1 -v tenant="$tenant" \
+    -v user="$user" -v installation="$installation" -v account="$account" -v kind="$kind" <<'SQL'
+INSERT INTO github_installations (id, account_login, account_type, tenant_id, verified_at, verified_by, created_at, updated_at)
+SELECT :'installation'::bigint, :'account', :'kind', id, now(), :'user', now(), now() FROM tenants WHERE id = :'tenant'
+ON CONFLICT (id) DO UPDATE SET account_login = EXCLUDED.account_login, account_type = EXCLUDED.account_type,
+  tenant_id = EXCLUDED.tenant_id, verified_at = now(), verified_by = EXCLUDED.verified_by, updated_at = now()
+RETURNING tenant_id;
+SQL
+  ) || return 1
+  [[ "${row%%$'\n'*}" == "$tenant" ]] || { echo "tenant $tenant is not in the database; the installation was not bound" >&2; return 1; }
+  echo "installation $installation of $LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO bound to the validation tenant $tenant"
 }
 
 # run_suite: the journeys of JOURNEYS, with -v so a passing run logs its summary too.
@@ -400,6 +481,12 @@ if ! (cd "$CHECKOUT" && $PLAN_CMD) >>"$log_file" 2>&1; then
   reported=yes
   status failure "could not set the plan of the validation tenant for $short; see its validate log on the staging host"
   fail "$short: the plan of the validation tenant could not be set; see $log_file"
+fi
+
+if ! (cd "$CHECKOUT" && $BIND_CMD) >>"$log_file" 2>&1; then
+  reported=yes
+  status failure "could not bind the fixture's GitHub installation for $short; see its validate log on the staging host"
+  fail "$short: the fixture's GitHub installation could not be bound to the validation tenant; see $log_file"
 fi
 
 suite_code=0

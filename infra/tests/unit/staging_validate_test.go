@@ -27,6 +27,7 @@ type validateHarness struct {
 	state     string
 	tokenExit string
 	planExit  string
+	bindExit  string
 	suiteExit string
 	suiteOut  string
 	// screensExit is the exit code of the fake screen pass (#414).
@@ -40,7 +41,7 @@ func newValidateHarness(t *testing.T) *validateHarness {
 			t.Fatalf("infra/staging/validate.sh needs %s on PATH: %v", tool, err)
 		}
 	}
-	h := &validateHarness{t: t, state: filepath.Join(t.TempDir(), "state"), tokenExit: "0", planExit: "0", suiteExit: "0", screensExit: "0"}
+	h := &validateHarness{t: t, state: filepath.Join(t.TempDir(), "state"), tokenExit: "0", planExit: "0", bindExit: "0", suiteExit: "0", screensExit: "0"}
 	h.github = &fakeGitHub{published: map[string]bool{}, committed: time.Now()}
 	h.server = httptest.NewServer(h.github)
 	t.Cleanup(h.server.Close)
@@ -66,6 +67,7 @@ func (h *validateHarness) validate(args ...string) (string, error) {
 	// fake suite records the variables it ran with.
 	tokenCmd := h.script("token", fmt.Sprintf("echo seeded-token > \"$LOOP_RUNTIME_DOGFOOD_JWT_PATH\"\nexit %s\n", h.tokenExit))
 	planCmd := h.script("plan", fmt.Sprintf("echo \"plan set for the tenant of $(cat \"$LOOP_RUNTIME_DOGFOOD_JWT_PATH\")\"\nexit %s\n", h.planExit))
+	bindCmd := h.script("bind", fmt.Sprintf("echo \"installation bound for the tenant of $(cat \"$LOOP_RUNTIME_DOGFOOD_JWT_PATH\")\"\nexit %s\n", h.bindExit))
 	suiteCmd := h.script("suite", fmt.Sprintf("echo \"jwt=$(cat \"$LOOP_RUNTIME_DOGFOOD_JWT_PATH\") deep=$LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL cloud=$LOOP_RUNTIME_DOGFOOD_CLOUD_URL member_session=$LOOP_RUNTIME_DOGFOOD_MEMBER_SESSION_PATH\"\nprintf '%%s' %q\nexit %s\n", h.suiteOut, h.suiteExit))
 	screensCmd := h.script("screens", fmt.Sprintf("echo \"screens session=$LOOP_RUNTIME_DOGFOOD_SESSION_PATH\"\nexit %s\n", h.screensExit))
 	cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(), "infra/staging/validate.sh")}, args...)...)
@@ -76,6 +78,7 @@ func (h *validateHarness) validate(args ...string) (string, error) {
 		"VALIDATE_CHECKOUT="+h.t.TempDir(),
 		"VALIDATE_TOKEN_CMD="+tokenCmd,
 		"VALIDATE_PLAN_CMD="+planCmd,
+		"VALIDATE_BIND_CMD="+bindCmd,
 		"VALIDATE_SUITE_CMD="+suiteCmd,
 		"VALIDATE_SCREENS_CMD="+screensCmd,
 	)
