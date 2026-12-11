@@ -44,6 +44,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `POST /api/v1/environments` refuses with 400 `INVALID_NAME` an environment name that makes the namespace `loop-runtime-<tenant>-<project>-<environment>` longer than 63 characters, and the message says how many characters the name may have in that project. It used to answer 500 `INTERNAL_ERROR` after preparing the GitOps path. (#434)
 - A build no longer fails on a passing server error from the transparency log. The image signing and attestation steps retry up to three times, with a growing pause, and the release still records the signature and digest of the attempt that succeeded. (#440)
 - A build that fails at a step without a retry now reports that step's own message, such as `main: Error (exit code 1)`, instead of `omitted: depends condition not met` from the task after it. (#441)
 - The staging rollout check no longer fails a rebuild whose operators became ready after their progress deadline. On a cluster built from nothing they wait more than ten minutes for the cluster kubeconfig Secret, and `kubectl rollout status` gave up on the ProgressDeadlineExceeded mark although the pods were ready a minute later; the check now waits for the replicas themselves. (#435)
