@@ -9,7 +9,7 @@
     {"id": "overview", "label": "Overview", "journeys": ["j18"], "screens": [
       {"name": "Overview", "path": "/"}
     ]},
-    {"id": "projects", "label": "Projects", "journeys": ["app-lifecycle", "mcp-platform", "j07", "j10", "j11", "j22"], "screens": [
+    {"id": "projects", "label": "Projects", "journeys": ["app-lifecycle", "mcp-platform", "j06", "j07", "j08", "j09", "j10", "j11", "j17", "j19", "j20", "j21", "j22", "j23", "j25"], "screens": [
       {"name": "Projects", "path": "/projects"},
       {"name": "Project overview", "path": "/projects/{project}"},
       {"name": "Deployments", "path": "/projects/{project}/deployments"},

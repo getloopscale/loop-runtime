@@ -388,3 +388,28 @@ func TestTheWildcardCertificateWaitsLongEnoughForHostingersDNS(t *testing.T) {
 		t.Fatalf("apps-certificate.sh: %v\n%s", err, out)
 	}
 }
+
+// A preview's URL is composed with LOOP_RUNTIME_PREVIEW_PUBLIC_DOMAIN, and an empty one
+// falls back to BASE_DOMAIN, the console's zone, where no edge serves tenant apps
+// (#438). Previews are tenant apps: their URL lives in the same zone as the permanent
+// environments'.
+func TestStagingPreviewsArePublishedInTheTenantAppZone(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/helmfile/values/staging/loop-runtime-api.yaml.gotmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := func(key string) string {
+		m := regexp.MustCompile(`(?m)^\s+` + key + `:\s*"([^"]*)"`).FindStringSubmatch(string(data))
+		if m == nil {
+			return ""
+		}
+		return m[1]
+	}
+	apps := value("loopRuntimePublicDomain")
+	if apps == "" {
+		t.Fatal("the staging API values set no loopRuntimePublicDomain")
+	}
+	if got := value("loopRuntimePreviewPublicDomain"); got != apps {
+		t.Errorf("loopRuntimePreviewPublicDomain is %q; previews must be published under the tenant app zone %q", got, apps)
+	}
+}

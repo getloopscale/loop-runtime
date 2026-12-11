@@ -3,43 +3,41 @@
 
 //go:build live
 
-// T3.2 of plan canonical-tests-rewrite-v2 v1.0 — J-17 Deployments + Realtime Logs.
-//
-// Replaces archive/canonical-tests-v1/scripts/local/dogfood-deployments.sh (~139 LOC bash)
-// with ~80 LOC Ginkgo BDD spec using shared dogfood helpers.
-//
-// Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -run J17
-//
-// LIVE pre-conditions:
-//   - dev-public infra UP (task setup with LOOP_RUNTIME_HELMFILE_ENV=dev-public)
-//   - JWT seeded at ~/.loop-runtime/local-dogfood-token.txt
-//   - cloud-dev.getloopscale.com reachable
+// J-17 Deployments + Realtime Logs of `sample`, the fixture repository the staging
+// GitHub App deploys (sample_project.go): the list of builds, the event stream of a
+// build, and its log with the ::loop-runtime:: phase markers the pipeline writes.
 
 package dogfood
 
 import (
 	"context"
+	"net/url"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
+// samplePhases are the phase groups the pipeline marks in the log of a build from a
+// repository: it clones the commit, installs the dependencies and builds the image.
+var samplePhases = []string{"clone", "install", "build"}
+
 var _ = Describe("J-17 Deployments + Realtime Logs", Label("live", "dogfood", "j17"), func() {
 	var (
 		ctx    context.Context
 		cancel context.CancelFunc
-		env    Env
-		jwt    string
+		s      sampleJourney
+		latest BuildSummary
 	)
 
 	BeforeEach(func() {
-		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Minute)
-		env = DefaultEnv()
-		var err error
-		jwt, err = LoadJWT(env)
-		Expect(err).ToNot(HaveOccurred(), "JWT seed required")
-		Expect(HealthcheckCloud(ctx, env)).To(Succeed(), "cloud-dev /health/deep prereq")
+		ctx, cancel = context.WithTimeout(context.Background(), sampleDeployBudget+5*time.Minute)
+		s = startSampleJourney(ctx)
+		status, err := s.engine.Status(ctx, SampleProject, ProbeEnvironment)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(status.ActiveRelease).ToNot(BeNil())
+		latest = BuildSummary{BuildID: status.ActiveRelease.BuildID}
 	})
 
 	AfterEach(func() {
@@ -48,34 +46,47 @@ var _ = Describe("J-17 Deployments + Realtime Logs", Label("live", "dogfood", "j
 
 	Context("Scenario A — REST list + filter forwarding", func() {
 		It("GET /engine/api/v1/projects/sample/builds returns 200 with total > 0", func() {
-			status, body, err := CurlJSON(ctx, env, "GET",
-				env.CloudBaseURL+"/engine/api/v1/projects/sample/builds?env=production", jwt, nil)
+			status, body, err := CurlJSON(ctx, s.env, "GET",
+				s.env.CloudBaseURL+"/engine/api/v1/projects/sample/builds?env=production", s.jwt, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(status).To(Equal(200))
 			Expect(body).To(HaveKey("builds"))
+			Expect(body["total"]).To(BeNumerically(">", 0))
 		})
 	})
 
-	Context("Scenario B — SSE stream first event", func() {
-		It("SSE Content-Type + first 'log' event arrives within 10s", func() {
-			// Sketch — actual SSE consumption needs a streaming client; out of scope for
-			// the spec skeleton. Real implementation will wrap eventsource.Stream or
-			// equivalent + assert event name "log" arrives within timeout.
-			Skip("SSE streaming spec — implementation in T3.2 follow-up commit")
+	Context("Scenario B — SSE stream of a build", func() {
+		It("GET /engine/api/v1/builds/{id}/stream is an event stream that replays the build's events", func() {
+			streamCtx, cancelStream := context.WithTimeout(ctx, 30*time.Second)
+			defer cancelStream()
+			contentType, names, err := s.engine.StreamEventNames(streamCtx, "/api/v1/builds/"+url.PathEscape(latest.BuildID)+"/stream", 50)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(contentType).To(HavePrefix("text/event-stream"))
+			Expect(names).ToNot(BeEmpty(), "the stream of a finished build replays its events")
+			Expect(names).To(ContainElement("build.succeeded"), "the live release's build succeeded; events %v", names)
 		})
 	})
 
-	Context("Scenario C — Loki ::loop-runtime:: marker coverage", func() {
-		It("LokiQuery returns markers for clone/install/build phases", func() {
-			Skip("Loki coverage spec — implementation in T3.2 follow-up commit")
+	Context("Scenario C — build log phase markers", func() {
+		It("the log of the live release's build shows its clone, install and build phases", func() {
+			lines, err := s.engine.BuildLog(ctx, latest.BuildID)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(lines).ToNot(BeEmpty(), "a build from GitHub has a log")
+			phases := map[string]bool{}
+			for _, line := range lines {
+				if _, rest, ok := strings.Cut(line.Content, "::loop-runtime:: phase="); ok {
+					phases[strings.Fields(rest)[0]] = true
+				}
+			}
+			for _, phase := range samplePhases {
+				Expect(phases).To(HaveKey(phase), "phases in the log: %v", phases)
+			}
 		})
 	})
 
 	Context("Scenario D — preflight health", func() {
 		It("cloud /health/deep stays 200 throughout", func() {
-			// Repeat the BeforeEach healthcheck — defense-in-depth that the
-			// service stayed healthy throughout the previous scenarios.
-			Expect(HealthcheckCloud(ctx, env)).To(Succeed())
+			Expect(HealthcheckCloud(ctx, s.env)).To(Succeed())
 		})
 	})
 })

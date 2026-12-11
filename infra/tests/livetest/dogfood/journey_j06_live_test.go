@@ -3,7 +3,8 @@
 
 //go:build live
 
-// T4.6 of plan canonical-tests-rewrite-v2 v1.0 — J-06 Overview (project overview tab).
+// J-06 Overview: the project overview tab of `sample`, the fixture repository the
+// staging GitHub App deploys (sample_project.go).
 
 package dogfood
 
@@ -19,34 +20,38 @@ var _ = Describe("J-06 Overview — project overview tab", Label("live", "dogfoo
 	var (
 		ctx    context.Context
 		cancel context.CancelFunc
-		env    Env
-		jwt    string
+		s      sampleJourney
 	)
 
 	BeforeEach(func() {
-		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Minute)
-		env = DefaultEnv()
-		var err error
-		jwt, err = LoadJWT(env)
-		Expect(err).ToNot(HaveOccurred())
-		Expect(HealthcheckCloud(ctx, env)).To(Succeed())
+		ctx, cancel = context.WithTimeout(context.Background(), sampleDeployBudget+5*time.Minute)
+		s = startSampleJourney(ctx)
 	})
 
 	AfterEach(func() { cancel() })
 
 	Context("Scenario A — project status payload", func() {
 		It("GET /engine/api/v1/projects/sample/status returns 200 with active_release", func() {
-			status, body, err := CurlJSON(ctx, env, "GET",
-				env.CloudBaseURL+"/engine/api/v1/projects/sample/status?env=production", jwt, nil)
+			status, body, err := CurlJSON(ctx, s.env, "GET",
+				s.env.CloudBaseURL+"/engine/api/v1/projects/sample/status?env=production", s.jwt, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(status).To(Equal(200))
-			Expect(body).To(Or(HaveKey("active_release"), HaveKey("status")))
+			Expect(body).To(HaveKey("active_release"))
+			Expect(body["active_release"]).ToNot(BeNil(), "sample has a release live")
 		})
 	})
 
 	Context("Scenario B — recent deployments visible", func() {
-		It("GET /engine/api/v1/projects/sample/builds?limit=5 returns up to 5", func() {
-			Skip("implementation in T4.6 follow-up — requires seeded builds")
+		It("GET /engine/api/v1/projects/sample/builds?limit=5 returns at most 5, newest first", func() {
+			builds, total, err := s.engine.Builds(ctx, SampleProject, ProbeEnvironment, 5)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(total).To(BeNumerically(">=", 1), "sample was deployed at least once")
+			Expect(builds).ToNot(BeEmpty())
+			Expect(len(builds)).To(BeNumerically("<=", 5), "the list honors limit=5")
+			for _, b := range builds {
+				Expect(b.BuildID).ToNot(BeEmpty())
+				Expect(b.CommitSHA).To(MatchRegexp(`^[0-9a-f]{40}$`), "a build from GitHub names its commit")
+			}
 		})
 	})
 })
