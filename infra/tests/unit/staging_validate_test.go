@@ -556,13 +556,12 @@ func TestStagingValidateKeepsJourneysThatShareAProjectInOneGroup(t *testing.T) {
 	}
 }
 
-// A release is activated only once Argo CD synced the team's GitOps repository at the
-// release's own commit, so two groups of one team that deploy at the same time hold each
-// other's releases back (#447). The journeys that deploy apps run on different identities,
-// or one after another in one group.
+// The journeys that deploy apps run on different identities, or one after another in one
+// group, so two groups never deploy to one project at the same time. Two projects of one
+// team deploying at once is the gitops-pair journey's own subject (#447).
 func TestStagingValidateRunsOneDeployingGroupPerIdentity(t *testing.T) {
 	groups, _ := journeyGroupFilters(t)
-	deploying := map[string]bool{"app-lifecycle": true, "j09": true, "j23": true, "cli": true, "mcp-platform": true, "webhooks": true}
+	deploying := map[string]bool{"app-lifecycle": true, "j09": true, "j23": true, "cli": true, "mcp-platform": true, "webhooks": true, "gitops-pair": true}
 	deployingGroup := map[string]int{}
 	for i, g := range groups {
 		for _, label := range g.labels {
