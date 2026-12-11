@@ -55,12 +55,15 @@ const (
 	// fails here, naming its step.
 	journeyBudget = 25 * time.Minute
 
-	buildTimeout       = 12 * time.Minute // a first build pulls the base image and pushes the app's
-	releaseTimeout     = 5 * time.Minute  // sync, canary steps and the public route
-	scaleTimeout       = 2 * time.Minute
-	logStreamTimeout   = 60 * time.Second
-	metricsTimeout     = 4 * time.Minute // the cells record the series every minute and the core federates it
-	pollInterval       = 5 * time.Second
+	buildTimeout     = 12 * time.Minute // a first build pulls the base image and pushes the app's
+	releaseTimeout   = 5 * time.Minute  // sync, canary steps and the public route
+	scaleTimeout     = 2 * time.Minute
+	logStreamTimeout = 60 * time.Second
+	metricsTimeout   = 4 * time.Minute // the cells record the series every minute and the core federates it
+	// The waits of the deploying journeys (app-lifecycle, cli, mcp-platform, webhooks) poll at
+	// this pace. app-lifecycle sets the floor of a staging validate, and at 5 s each of its
+	// 19 waits overshot by 2.5 s on average.
+	pollInterval       = 2 * time.Second
 	secondSecretName   = "PROBE_BETA"
 	firstSecretName    = "PROBE_ALPHA"
 	replicasReadyQuery = "replicas_ready"

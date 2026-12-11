@@ -288,14 +288,19 @@ func TestStagingValidateGivesTheScreenPassTheValidationSession(t *testing.T) {
 	}
 }
 
-// The screen pass opens the project the app-lifecycle group leaves with its deploy history.
-// Once that group ends the pass starts, while the other groups still run, instead of
-// waiting for the slowest of them: the suite touches SCREENS_READY_FILE when the project is
-// ready.
-func TestStagingValidateRunsTheScreenPassWhileTheJourneysStillRun(t *testing.T) {
+// The screen pass acts as the validation identity, whose groups change state its screens
+// read or change too: app-lifecycle leaves the project with its deploy history, and
+// team-roles adds the member identity that the Members screen adds and removes. The pass
+// starts once every group of that identity ended, while the groups of other identities
+// still run, instead of waiting for the slowest of them.
+func TestStagingValidateRunsTheScreenPassOnceEveryGroupOfItsIdentityEnded(t *testing.T) {
 	h := newValidateHarness(t)
 	marks := t.TempDir()
-	h.suiteBody = fmt.Sprintf(`touch "$SCREENS_READY_FILE"
+	h.suiteBody = fmt.Sprintf(`group_ended "validate: db-entry || team-roles"
+group_ended "cli: cli"
+sleep 0.5
+if [ -e %[1]q/screens ]; then echo "the screen pass started before every group of its identity ended"; exit 0; fi
+group_ended "validate: app-lifecycle || j10"
 for _ in $(seq 100); do
   if [ -e %[1]q/screens ]; then echo "the screen pass ran while the journeys ran"; exit 0; fi
   sleep 0.1
@@ -308,7 +313,7 @@ echo "the screen pass did not start while the journeys ran"
 		t.Fatalf("validate failed: %v\n%s", err, out)
 	}
 	if log := h.log(); !strings.Contains(log, "the screen pass ran while the journeys ran") {
-		t.Errorf("the screen pass waited for every journey; log:\n%s", log)
+		t.Errorf("the screen pass did not start right after the last group of its identity; log:\n%s", log)
 	}
 	got := strings.Join(h.github.contexts(), ",")
 	for _, want := range []string{"staging/screens=success", "staging/validate=success"} {
@@ -318,8 +323,7 @@ echo "the screen pass did not start while the journeys ran"
 	}
 }
 
-// A suite that never says the project is ready, such as a run of VALIDATE_JOURNEYS without
-// app-lifecycle, gets the screen pass once it ends, as before.
+// A suite whose groups never report their end gets the screen pass once it ends.
 func TestStagingValidateRunsTheScreenPassAfterTheJourneysWithoutAReadyProject(t *testing.T) {
 	h := newValidateHarness(t)
 	marks := t.TempDir()
@@ -338,7 +342,7 @@ func TestStagingValidateRunsTheScreenPassAfterTheJourneysWithoutAReadyProject(t 
 // in the log: the screen pass's lines come after the journeys', not between them.
 func TestStagingValidateKeepsTheScreenPassOutputTogether(t *testing.T) {
 	h := newValidateHarness(t)
-	h.suiteBody = "touch \"$SCREENS_READY_FILE\"\nfor i in 1 2 3 4 5; do echo journey line $i; sleep 0.1; done\n"
+	h.suiteBody = "group_ended \"validate: a\"\ngroup_ended \"validate: b\"\nfor i in 1 2 3 4 5; do echo journey line $i; sleep 0.1; done\n"
 	h.screensBody = "for i in 1 2 3 4 5; do echo screen line $i; sleep 0.1; done\n"
 
 	if out, err := h.validate(validatedSHA); err != nil {

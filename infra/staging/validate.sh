@@ -23,9 +23,9 @@
 #      by side.
 #   6. Runs the screen pass (infra/staging/screens): every console screen opened in a
 #      browser with the session of SCREENS_IDENTITY (signed out for the sign-in screens),
-#      and the main action pillars.json declares for it run there. It starts as soon as the
-#      journey group of SCREENS_AFTER_JOURNEY ends, while the other groups still run, or
-#      after the journeys when no group has it. It reports its own status,
+#      and the main action pillars.json declares for it run there. It starts as soon as every
+#      journey group of SCREENS_IDENTITY ended, while the other groups still run, or
+#      after the journeys when none reports its end. It reports its own status,
 #      staging/screens, and never changes staging/validate (#414).
 #   7. Posts staging/validate success or failure. Any exit before that, an error in a step
 #      included, posts failure: a run never leaves the status pending.
@@ -198,7 +198,7 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     staging does not have (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair}"
 # JOURNEYS split into groups that run side by side (infra/staging/journey-groups.sh), one
 # per line as "<identity>: <label filter>"; the journeys of a group run one after another,
 # as the whole suite used to. One after another the journeys took 23 minutes, most of it
@@ -207,12 +207,10 @@ JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || 
 #
 # A group acts as its identity: `validate` is the validation identity, and any other name
 # is an identity of its own, staging-validate-<name>@getloopscale.com, with a team of its
-# own (seed_token). Each team has one GitOps repository, and a release is activated only
-# once Argo CD synced that repository at the release's own commit: a deploy of another
-# project of the same team in between holds the release back until it times out (#447).
-# So at most one group of a team deploys at a time: the groups that deploy apps
-# (app-lifecycle, the `sample` journeys, cli, mcp-platform, webhooks) are on different
-# identities. Journeys that share other state share a group:
+# own (seed_token). The groups that deploy apps (app-lifecycle, the `sample` journeys, cli,
+# mcp-platform, webhooks) are on different identities, so no two groups deploy to one
+# project. Two projects of one team deploying at the same time is a journey of its own,
+# gitops-pair (#447). Journeys that share other state share a group:
 #   - the `sample` journeys push to one fixture repository, whose GitHub installation is
 #     bound to the team of FIXTURE_IDENTITY (bind_fixture_installation);
 #   - app-lifecycle deletes its project at the end, and j10, j11 and j14 use that project;
@@ -229,6 +227,7 @@ JOURNEY_GROUPS=(
 "cli: cli"
 "mcp: mcp-platform"
 "webhooks: webhooks"
+"pair: gitops-pair"
 )
 # The identity whose team the fixture's GitHub installation is bound to: the group of the
 # `sample` journeys.
@@ -241,10 +240,15 @@ fi
 # The identity the screen pass opens the console as: the validation identity, whose team
 # the Team screen searches and whose project app-lifecycle leaves its deploy history in.
 SCREENS_IDENTITY=validate
-# The journey whose group leaves the screen pass's project with a deploy history: the group
-# that runs it touches SCREENS_READY_FILE when it ends, and the pass starts then.
-SCREENS_AFTER_JOURNEY=app-lifecycle
+# The groups of that identity change state the screens read or change too (app-lifecycle's
+# deploy history, team-roles' member), so the pass starts once every one of them ended:
+# group_ended touches SCREENS_READY_FILE when the last of them reports its end.
 export SCREENS_READY_FILE="$STATE_DIR/validate/screens-ready"
+SCREENS_GROUPS=0
+for group in "${JOURNEY_GROUPS[@]}"; do
+  [[ "${group%%:*}" == "$SCREENS_IDENTITY" ]] && SCREENS_GROUPS=$(( SCREENS_GROUPS + 1 ))
+done
+export SCREENS_IDENTITY SCREENS_GROUPS
 
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. Two records of that zone are fixed and were created by hand:
@@ -564,7 +568,7 @@ run_suite() {
   export DOGFOOD_SUITE="$STATE_DIR/validate/dogfood.test"
   (cd infra/tests && GOWORK=off go test -c -tags=live -o "$DOGFOOD_SUITE" ./livetest/dogfood/) || return 1
   export -f run_group identity_dir
-  export STATE_DIR SCREENS_AFTER_JOURNEY
+  export STATE_DIR
   bash infra/staging/journey-groups.sh run_group "${JOURNEY_GROUPS[@]}"
 }
 
@@ -579,10 +583,19 @@ run_group() {
   LOOP_RUNTIME_DOGFOOD_JWT_PATH="$home/jwt" LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$home/session" \
     "$DOGFOOD_SUITE" -test.v -test.count=1 -test.timeout 30m -test.run TestDogfoodLive \
     -ginkgo.label-filter="${1#*: }" -ginkgo.fail-on-empty -ginkgo.v -ginkgo.no-color || code=$?
-  if [[ " ${1#*: } " == *" $SCREENS_AFTER_JOURNEY "* ]]; then
+  group_ended "$1"
+  return "$code"
+}
+
+# group_ended "<identity>: <label filter>": a group of the screen pass's identity ended; once
+# all SCREENS_GROUPS of them did, SCREENS_READY_FILE starts the pass. Two groups ending at
+# once both append before either counts, so the last count sees every end.
+group_ended() {
+  [[ "${1%%:*}" == "$SCREENS_IDENTITY" ]] || return 0
+  echo "$1" >>"$SCREENS_READY_FILE.ended"
+  if (( $(wc -l <"$SCREENS_READY_FILE.ended") >= SCREENS_GROUPS )); then
     touch "$SCREENS_READY_FILE"
   fi
-  return "$code"
 }
 
 # run_screens: the screen pass, in the Playwright image of the version
@@ -633,12 +646,13 @@ if ! (cd "$CHECKOUT" && $BIND_CMD) >>"$log_file" 2>&1; then
 fi
 
 # The journeys and the screen pass run side by side: the pass waits for SCREENS_READY_FILE,
-# which the group of SCREENS_AFTER_JOURNEY touches when it ends (its project then has the
-# deploy history the project screens read), or for the journeys to end. Each writes its own
+# which group_ended touches once every group of the pass's identity ended, or for the
+# journeys to end. Each writes its own
 # file, joined into the log in that order, so neither's lines land in the middle of the
 # other's. The pass runs whatever the journeys did: a failed journey says nothing about the
 # screens of the other pillars.
-rm -f "$SCREENS_READY_FILE"
+rm -f "$SCREENS_READY_FILE" "$SCREENS_READY_FILE.ended"
+export -f group_ended
 suite_out=$(mktemp "$STATE_DIR/validate/suite.XXXXXX")
 screens_out=$(mktemp "$STATE_DIR/validate/screens.XXXXXX")
 (cd "$CHECKOUT" && $SUITE_CMD) >"$suite_out" 2>&1 &
@@ -662,7 +676,7 @@ else
   failed=$(grep -cE '^\s+✘' "$screens_out" || true)
   status_of staging/screens failure "the screen pass failed on $short ($failed screens); see its validate log on the staging host" || true
 fi
-rm -f "$suite_out" "$screens_out"
+rm -f "$suite_out" "$screens_out" "$SCREENS_READY_FILE" "$SCREENS_READY_FILE.ended"
 
 if (( suite_code == 0 )); then
   reported=yes

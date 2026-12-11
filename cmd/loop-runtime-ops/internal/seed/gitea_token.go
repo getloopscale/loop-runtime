@@ -126,7 +126,7 @@ func (s *GiteaTokenSeed) Run(d Deps) Result {
 			return Result{Verdict: FAIL, Reason: fmt.Sprintf("Layer 4 rollout %s: %v", dep, err)}
 		}
 	}
-	return Result{Verdict: PASS, Reason: fmt.Sprintf("canonical Gitea token chain seeded (3 Secrets synced, token first 8=%s)", token[:min(8, len(token))])}
+	return Result{Verdict: PASS, Reason: "Gitea token chain seeded (3 Secrets synced)"}
 }
 
 // Verify probes 3 consumer Secrets have non-empty token bytes on the canonical
