@@ -4,10 +4,13 @@
 package unit
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -100,5 +103,57 @@ func TestStagingValidateGivesTheSuiteTheFixtureRepository(t *testing.T) {
 		if !regexp.MustCompile(`(?m)^export ` + name + `=`).MatchString(script) {
 			t.Errorf("validate.sh does not export %s", name)
 		}
+	}
+}
+
+// Deleting a project leaves its repository connected (#456), so the validate disconnects
+// the fixture from the `sample` project of every other identity before it deletes that
+// project. On 77f3c2b, the first run whose `sample` journeys acted as their own identity,
+// the project of the validation identity was deleted, the fixture stayed connected to it,
+// and every `sample` journey failed on 409 REPO_ALREADY_LINKED.
+func TestStagingValidateDisconnectsTheFixtureFromOtherIdentitiesBeforeDeletingTheirProject(t *testing.T) {
+	var mu sync.Mutex
+	var requests []string
+	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(cloud.Close)
+	h := newValidateHarness(t)
+	h.extraEnv = append(h.extraEnv,
+		"LOOP_RUNTIME_DOGFOOD_CLOUD_URL="+cloud.URL,
+		"VALIDATE_BIND_CMD=release_the_fixture")
+	// The fake seed writes the validation identity's token only; the others get one each.
+	for _, name := range []string{"sample", "cli", "mcp", "webhooks"} {
+		dir := filepath.Join(h.state, "validate", "identities", name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "jwt"), []byte("token-of-"+name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out, err := h.validate(validatedSHA)
+
+	if err != nil {
+		t.Fatalf("validate failed: %v\n%s\nlog:\n%s", err, out, h.log())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	got := strings.Join(requests, "\n")
+	disconnect := strings.Index(got, "DELETE /engine/api/v1/projects/sample/connect Bearer seeded-token")
+	remove := strings.Index(got, "DELETE /engine/api/v1/projects/sample Bearer seeded-token")
+	if disconnect < 0 || remove < 0 || disconnect > remove {
+		t.Errorf("the fixture is not disconnected before the project is deleted; requests:\n%s", got)
+	}
+	if strings.Contains(got, "token-of-sample") {
+		t.Errorf("the fixture was taken from the identity of the sample journeys; requests:\n%s", got)
+	}
+	if !strings.Contains(h.log(), "disconnected the fixture from the sample project of identity validate") {
+		t.Errorf("the log does not say the fixture was disconnected:\n%s", h.log())
 	}
 }

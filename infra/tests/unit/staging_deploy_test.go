@@ -521,6 +521,30 @@ func TestStagingPlatformLayersTheDeploysStateValuesOverEveryHelmfile(t *testing.
 	}
 }
 
+// Every local chart with dependencies ran `helm dependency build`, which refreshed every
+// chart repository first: 14 refreshes of about 6 s each on 77f3c2b. The platform task
+// refreshes the repositories once, before the first sync, and every sync skips the refresh.
+func TestStagingPlatformRefreshesTheChartRepositoriesOnce(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "taskfiles", "staging.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	syncs := regexp.MustCompile(`(?m)^.*\bhelmfile\b.* sync\b.*$`).FindAllString(text, -1)
+	if len(syncs) == 0 {
+		t.Fatal("taskfiles/staging.yml has no helmfile sync")
+	}
+	for _, sync := range syncs {
+		if !strings.HasSuffix(sync, " sync --skip-refresh") {
+			t.Errorf("this sync refreshes the chart repositories again: %s", strings.TrimSpace(sync))
+		}
+	}
+	update := strings.Index(text, "helm repo update")
+	if update < 0 || update > strings.Index(text, syncs[0]) {
+		t.Error("the chart repositories are not refreshed once before the first sync")
+	}
+}
+
 // A commit whose deploy failed still published its images. On 2026-12-01 the deploy of
 // the commit that built loopruntime-api with shared artifacts failed on a chart download,
 // the next head built no API image, and staging went on running an API from before it.

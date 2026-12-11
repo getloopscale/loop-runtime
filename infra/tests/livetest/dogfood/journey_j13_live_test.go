@@ -158,7 +158,7 @@ var _ = Describe("J-13 Billing: checkout, webhook, portal and invoices", Label("
 		browser, answer, err := SignUp(ctx, env, SinkAddress("billing", time.Now()), password)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(answer.Status).To(Equal(http.StatusOK), "registration: %s", answer.Body)
-		exchanged, err := browser.Do(ctx, http.MethodPost, env.CloudBaseURL+"/v1/auth/session/token", "application/json", map[string]any{}, false)
+		exchanged, err := browser.ExchangeSession(ctx, env)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(exchanged.Status).To(Equal(http.StatusOK), "the session of the new account was not exchanged for a token")
 		token, _ = exchanged.JSON()["access_token"].(string)

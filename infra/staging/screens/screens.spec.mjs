@@ -28,10 +28,11 @@ const sessionFile = process.env.SCREENS_SESSION_FILE
 if (!sessionFile) throw new Error('SCREENS_SESSION_FILE is not set: the pass needs the Kratos session of the validation identity')
 const session = readFileSync(sessionFile, 'utf8').trim()
 if (!session) throw new Error(`${sessionFile} is empty: the validation identity was not seeded`)
-// The API's pre-auth limiter allows 120 calls a minute per address, and the whole pass is one
-// address. After each screen the pass waits until its /engine calls fit this budget, half the
-// limit, so the journeys' calls in the same window still fit (#416).
-const engineCallsPerMinute = Number(process.env.SCREENS_ENGINE_CALLS_PER_MINUTE || 60)
+// The API counts the pass's calls against the validation identity: 1,000 reads a minute,
+// shared with the two journey groups that act as the same identity while the pass runs
+// (#416). After each screen the pass waits until its /engine calls fit this budget, under a
+// third of the identity's reads.
+const engineCallsPerMinute = Number(process.env.SCREENS_ENGINE_CALLS_PER_MINUTE || 300)
 if (!(engineCallsPerMinute > 0)) throw new Error(`SCREENS_ENGINE_CALLS_PER_MINUTE must be a positive number, got ${process.env.SCREENS_ENGINE_CALLS_PER_MINUTE}`)
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 // The Kratos session cookie is set for the parent domain of the console's host.

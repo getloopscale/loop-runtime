@@ -23,8 +23,10 @@
 #      by side.
 #   6. Runs the screen pass (infra/staging/screens): every console screen opened in a
 #      browser with the session of SCREENS_IDENTITY (signed out for the sign-in screens),
-#      and the main action pillars.json declares for it run there. It reports its own
-#      status, staging/screens, and never changes staging/validate (#414).
+#      and the main action pillars.json declares for it run there. It starts as soon as the
+#      journey group of SCREENS_AFTER_JOURNEY ends, while the other groups still run, or
+#      after the journeys when no group has it. It reports its own status,
+#      staging/screens, and never changes staging/validate (#414).
 #   7. Posts staging/validate success or failure. Any exit before that, an error in a step
 #      included, posts failure: a run never leaves the status pending.
 #
@@ -239,6 +241,10 @@ fi
 # The identity the screen pass opens the console as: the validation identity, whose team
 # the Team screen searches and whose project app-lifecycle leaves its deploy history in.
 SCREENS_IDENTITY=validate
+# The journey whose group leaves the screen pass's project with a deploy history: the group
+# that runs it touches SCREENS_READY_FILE when it ends, and the pass starts then.
+SCREENS_AFTER_JOURNEY=app-lifecycle
+export SCREENS_READY_FILE="$STATE_DIR/validate/screens-ready"
 
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. Two records of that zone are fixed and were created by hand:
@@ -500,20 +506,36 @@ SQL
   ) || return 1
   [[ "${row%%$'\n'*}" == "$tenant" ]] || { echo "tenant $tenant is not in the database; the installation was not bound" >&2; return 1; }
   echo "installation $installation of $LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO bound to the tenant $tenant of $FIXTURE_IDENTITY"
-  # The platform connects a repository to one project at a time (409 REPO_ALREADY_LINKED).
-  # The `sample` journeys used to act as the validation identity, and a `sample` project of
-  # any identity but FIXTURE_IDENTITY may still hold the fixture until the nightly rebuild,
-  # so it is deleted. A project that does not exist answers 404.
-  local name
+  release_the_fixture
+}
+
+# release_the_fixture: the platform connects a repository to one project at a time (409
+# REPO_ALREADY_LINKED). The `sample` journeys used to act as the validation identity, and a
+# `sample` project of any identity but FIXTURE_IDENTITY may still hold the fixture until the
+# nightly rebuild. Deleting a project leaves its repository connected (#456), so the
+# fixture is disconnected first, then the project is deleted. Either answers 404 when
+# there is nothing to undo.
+release_the_fixture() {
+  local name tmp code
+  tmp=$(mktemp -d) && chmod 700 "$tmp" || return 1
+  # shellcheck disable=SC2064 # the directory of this run, in the subshell that runs the step
+  trap "rm -rf '$tmp'" EXIT
   while read -r name; do
     [[ "$name" == "$FIXTURE_IDENTITY" ]] && continue
     printf 'Authorization: Bearer %s\n' "$(<"$(identity_dir "$name")/jwt")" >"$tmp/auth-header" || return 1
-    code=$(curl -sS --max-time 60 -o "$tmp/delete.json" -w '%{http_code}' -X DELETE -H @"$tmp/auth-header" \
+    code=$(curl -sS --max-time 60 -o "$tmp/answer.json" -w '%{http_code}' -X DELETE -H @"$tmp/auth-header" \
+      "$LOOP_RUNTIME_DOGFOOD_CLOUD_URL/engine/api/v1/projects/sample/connect") || code=000
+    case "$code" in
+      200 | 204) echo "disconnected the fixture from the sample project of identity $name" ;;
+      404) ;;
+      *) echo "DELETE the connection of the sample project of identity $name answered HTTP $code: $(head -c 300 "$tmp/answer.json")" >&2; return 1 ;;
+    esac
+    code=$(curl -sS --max-time 60 -o "$tmp/answer.json" -w '%{http_code}' -X DELETE -H @"$tmp/auth-header" \
       "$LOOP_RUNTIME_DOGFOOD_CLOUD_URL/engine/api/v1/projects/sample") || code=000
     case "$code" in
-      200 | 202 | 204) echo "deleted the sample project of identity $name, which held the fixture" ;;
+      200 | 202 | 204) echo "deleted the sample project of identity $name" ;;
       404) ;;
-      *) echo "DELETE the sample project of identity $name answered HTTP $code: $(head -c 300 "$tmp/delete.json")" >&2; return 1 ;;
+      *) echo "DELETE the sample project of identity $name answered HTTP $code: $(head -c 300 "$tmp/answer.json")" >&2; return 1 ;;
     esac
   done < <(identities)
 }
@@ -542,7 +564,7 @@ run_suite() {
   export DOGFOOD_SUITE="$STATE_DIR/validate/dogfood.test"
   (cd infra/tests && GOWORK=off go test -c -tags=live -o "$DOGFOOD_SUITE" ./livetest/dogfood/) || return 1
   export -f run_group identity_dir
-  export STATE_DIR
+  export STATE_DIR SCREENS_AFTER_JOURNEY
   bash infra/staging/journey-groups.sh run_group "${JOURNEY_GROUPS[@]}"
 }
 
@@ -551,12 +573,16 @@ run_suite() {
 # summary too. -ginkgo.fail-on-empty fails a filter that selects no spec, so a renamed label
 # cannot turn the group into a green one with nothing run.
 run_group() {
-  local home
+  local home code=0
   home=$(identity_dir "${1%%:*}")
   cd infra/tests/livetest/dogfood || return 1
   LOOP_RUNTIME_DOGFOOD_JWT_PATH="$home/jwt" LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$home/session" \
     "$DOGFOOD_SUITE" -test.v -test.count=1 -test.timeout 30m -test.run TestDogfoodLive \
-    -ginkgo.label-filter="${1#*: }" -ginkgo.fail-on-empty -ginkgo.v -ginkgo.no-color
+    -ginkgo.label-filter="${1#*: }" -ginkgo.fail-on-empty -ginkgo.v -ginkgo.no-color || code=$?
+  if [[ " ${1#*: } " == *" $SCREENS_AFTER_JOURNEY "* ]]; then
+    touch "$SCREENS_READY_FILE"
+  fi
+  return "$code"
 }
 
 # run_screens: the screen pass, in the Playwright image of the version
@@ -606,21 +632,37 @@ if ! (cd "$CHECKOUT" && $BIND_CMD) >>"$log_file" 2>&1; then
   fail "$short: the fixture's GitHub installation could not be bound to the tenant of its journeys; see $log_file"
 fi
 
+# The journeys and the screen pass run side by side: the pass waits for SCREENS_READY_FILE,
+# which the group of SCREENS_AFTER_JOURNEY touches when it ends (its project then has the
+# deploy history the project screens read), or for the journeys to end. Each writes its own
+# file, joined into the log in that order, so neither's lines land in the middle of the
+# other's. The pass runs whatever the journeys did: a failed journey says nothing about the
+# screens of the other pillars.
+rm -f "$SCREENS_READY_FILE"
+suite_out=$(mktemp "$STATE_DIR/validate/suite.XXXXXX")
+screens_out=$(mktemp "$STATE_DIR/validate/screens.XXXXXX")
+(cd "$CHECKOUT" && $SUITE_CMD) >"$suite_out" 2>&1 &
+suite_pid=$!
+(
+  while [[ ! -e "$SCREENS_READY_FILE" ]] && kill -0 "$suite_pid" 2>/dev/null; do
+    sleep 2
+  done
+  status_of staging/screens pending "opening the console screens and running their actions on $short" || true
+  cd "$CHECKOUT" && LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$(identity_dir "$SCREENS_IDENTITY")/session" $SCREENS_CMD
+) >"$screens_out" 2>&1 &
+screens_pid=$!
 suite_code=0
-(cd "$CHECKOUT" && $SUITE_CMD) >>"$log_file" 2>&1 || suite_code=$?
-
-# The screen pass runs whatever the journeys did: a failed journey says nothing about
-# the screens of the other pillars. It runs after the journeys: its project screens read
-# the deploy history app-lifecycle leaves in its project, which that journey deletes at the
-# end, and a deploy of another project of its tenant meanwhile would hold the journey's
-# release back (#447).
-status_of staging/screens pending "opening the console screens and running their actions on $short" || true
-if (cd "$CHECKOUT" && LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$(identity_dir "$SCREENS_IDENTITY")/session" $SCREENS_CMD) >>"$log_file" 2>&1; then
+wait "$suite_pid" || suite_code=$?
+screens_code=0
+wait "$screens_pid" || screens_code=$?
+cat "$suite_out" "$screens_out" >>"$log_file"
+if (( screens_code == 0 )); then
   status_of staging/screens success "every console screen opened and ran its main action on $short" || true
 else
-  failed=$(grep -cE '^\s+✘' "$log_file" || true)
+  failed=$(grep -cE '^\s+✘' "$screens_out" || true)
   status_of staging/screens failure "the screen pass failed on $short ($failed screens); see its validate log on the staging host" || true
 fi
+rm -f "$suite_out" "$screens_out"
 
 if (( suite_code == 0 )); then
   reported=yes

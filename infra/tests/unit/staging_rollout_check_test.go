@@ -356,3 +356,50 @@ func TestStagingDeployNamesTheStuckRolloutInItsStatus(t *testing.T) {
 		t.Errorf("the deploy's own error does not name the Deployment:\n%s", out)
 	}
 }
+
+// readyDeployment is a release Deployment that `get deployments -o json` already lists with
+// every replica of its current generation updated and available.
+func readyDeployment(ns, name string) string {
+	return fmt.Sprintf(`{"metadata":{"namespace":%q,"name":%q,"generation":3,
+    "annotations":{"meta.helm.sh/release-name":%q,"meta.helm.sh/release-namespace":%q}},
+  "spec":{"replicas":2,"selector":{"matchLabels":{"app.kubernetes.io/name":%q}}},
+  "status":{"observedGeneration":3,"replicas":2,"updatedReplicas":2,"readyReplicas":2,"availableReplicas":2}}`,
+		ns, name, name, ns, name)
+}
+
+// A deploy leaves about a hundred release Deployments, and nearly all of them were rolled out
+// before the check runs. One `rollout status` each took 57 s on 77f3c2b; the listing the check
+// already made says which are done, and only the others are waited for.
+func TestRolloutCheckWaitsOnlyForDeploymentsTheListingShowsUnfinished(t *testing.T) {
+	h := newRolloutHarness(t, "core")
+	h.deployments("core",
+		readyDeployment("loop-runtime-system", "done"),
+		deployment("loop-runtime-system", "rolling", "rolling"))
+
+	out, err := h.run("60", "core")
+
+	if err != nil {
+		t.Fatalf("the check failed: %v\n%s", err, out)
+	}
+	rollouts := strings.Join(h.rolloutCalls(), "\n")
+	if strings.Contains(rollouts, "deployment/done") {
+		t.Errorf("a Deployment the listing shows rolled out was waited for:\n%s", rollouts)
+	}
+	if !strings.Contains(rollouts, "deployment/rolling") {
+		t.Errorf("an unfinished Deployment was not waited for:\n%s", rollouts)
+	}
+}
+
+// A Deployment whose spec changed after its pods became ready (generation ahead of the
+// observed one) is not done yet, whatever its replica counts say.
+func TestRolloutCheckWaitsForADeploymentWhoseNewGenerationWasNotObserved(t *testing.T) {
+	h := newRolloutHarness(t, "core")
+	h.deployments("core", strings.Replace(readyDeployment("loop-runtime-system", "changed"), `"generation":3`, `"generation":4`, 1))
+
+	if out, err := h.run("60", "core"); err != nil {
+		t.Fatalf("the check failed: %v\n%s", err, out)
+	}
+	if rollouts := strings.Join(h.rolloutCalls(), "\n"); !strings.Contains(rollouts, "deployment/changed") {
+		t.Errorf("a Deployment with an unobserved generation was not waited for:\n%s", rollouts)
+	}
+}
