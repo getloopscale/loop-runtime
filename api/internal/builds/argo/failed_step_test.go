@@ -83,3 +83,19 @@ func TestFailedRequiredStep_NothingFailed(t *testing.T) {
 		t.Errorf("step = %q for a nil status", step)
 	}
 }
+
+// A step without a retry strategy is a Pod node, and its children are the next
+// tasks of the DAG, not attempts. Build build-e3d3ed83f9fd3b49 on staging
+// failed at sign-image-app and was recorded with the message of sbom-app (#441).
+func TestFailedRequiredStep_APodStepKeepsItsOwnMessage(t *testing.T) {
+	nodes := map[string]forgemodel.NodeStatus{
+		"sign": {ID: "sign", DisplayName: "sign-image-app", Type: "Pod", Phase: "Failed", Message: "main: Error (exit code 1)", StartedAt: "2026-12-11T14:04:26Z", Children: []string{"sbom"}},
+		"sbom": {ID: "sbom", DisplayName: "sbom-app", Type: "Skipped", Phase: "Omitted", Message: "omitted: depends condition not met", StartedAt: "2026-12-11T14:04:36Z"},
+	}
+
+	step, message := failedRequiredStep(&forgemodel.WorkflowStatusDetail{Phase: "Succeeded", Nodes: nodes})
+
+	if step != "sign-image-app" || message != "main: Error (exit code 1)" {
+		t.Errorf("step = %q, message = %q, want sign-image-app and its own message", step, message)
+	}
+}
