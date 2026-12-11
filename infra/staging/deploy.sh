@@ -226,9 +226,19 @@ for image in $(jq -r 'keys[]' "$STATE_DIR/git-pins.json"); do
 done
 jq '{platformImages: {tags: .}}' <<<"$next" >"$STATE_DIR/state-values.json"
 
+# stamp: each line of its input with the UTC time it was read, so the deploy log says which
+# step of a seven minute deploy the time goes to. printf's own clock, not a date per line.
+stamp() {
+  local line
+  export TZ=UTC
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    printf '%(%H:%M:%S)T %s\n' -1 "$line"
+  done
+}
+
 deploy_log="$LOGS/$sha.log"
 log "deploying $short (log: $deploy_log)"
-if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATFORM_CMD) >"$deploy_log" 2>&1; then
+if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATFORM_CMD) 2>&1 | stamp >"$deploy_log"; then
   echo "$next" >"$pins"
   echo "$sha" >"$STATE_DIR/handled"
   # The edge trusts a copy of the emulator's CA and holds the route token, the cells' origins

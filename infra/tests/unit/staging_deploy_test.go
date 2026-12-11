@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -921,5 +922,33 @@ func TestStagingDeployFailsWhenTheEdgeCannotBeSetUpAgain(t *testing.T) {
 	}
 	if got := h.validatedCommits(); len(got) != 0 {
 		t.Errorf("validated %v with an edge that trusts a stale CA", got)
+	}
+}
+
+// Every line of the deploy log carries the time it was written, so the log says which
+// sync or step of staging:platform a seven minute deploy spends its time in.
+func TestStagingDeployTimesEveryLineOfItsLog(t *testing.T) {
+	h := newDeployHarness(t)
+	sha := h.commit(stagingPins + "# change\n")
+	h.artifactsRun("completed", "success")
+	h.platformOutput = "Release \"loop-runtime-api\" has been upgraded."
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+
+	data, err := os.ReadFile(filepath.Join(h.state, "logs", sha+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	stamped := regexp.MustCompile(`^\d{2}:\d{2}:\d{2} `)
+	for _, line := range lines {
+		if !stamped.MatchString(line) {
+			t.Errorf("a deploy log line carries no time: %q", line)
+		}
+	}
+	if !strings.Contains(string(data), " Release \"loop-runtime-api\" has been upgraded.") {
+		t.Errorf("the platform's output is missing from the deploy log:\n%s", data)
 	}
 }

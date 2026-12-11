@@ -1,10 +1,11 @@
-# Looks for a new head of develop every five minutes.
+# Looks for a new head of develop every minute. A run that finds nothing new exits after one
+# git ls-remote, and a merge used to wait up to five minutes here before its deploy started.
 [Unit]
 Description=Look for a new head of develop to deploy to staging
 
 [Timer]
 OnBootSec=5min
-OnUnitInactiveSec=5min
+OnUnitInactiveSec=1min
 Persistent=false
 
 [Install]
