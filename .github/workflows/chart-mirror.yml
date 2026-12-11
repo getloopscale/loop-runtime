@@ -8,8 +8,10 @@
 # forge to push to, and the job does nothing.
 name: chart-mirror
 on:
+  # develop only: staging deploys develop, and a push to workspace mirrored charts that
+  # no deploy had asked for yet.
   push:
-    branches: [workspace, develop]
+    branches: [develop]
     paths:
       - "infra/helmfile/**"
       - "infra/staging/chart-mirror.sh"

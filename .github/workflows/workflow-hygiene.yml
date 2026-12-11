@@ -12,26 +12,11 @@
 # with it — this one. See `.github/scripts/assert_gate_observers_intact.py`.
 name: workflow-hygiene
 on:
-  # THE THREE TRIGGERS, and each covers a moment the others cannot reach.
-  #
-  # Until 2026-09-06 this block was only `push: [develop, main]`. The header above described "the TWO
-  # triggers ... the PR one kills the defect before it enters the trunk" — true when written, and
-  # false from bcb52c9ac (2026-08-12), the commit that removed `pull_request` and created the
-  # post-merge decision whose three premises B-192 measured as false. The sentence outlived the
-  # trigger for all of that time; the previous round of B-192 corrected the same untruth in
-  # `check-workflow-hygiene.sh` and in `ci.yml` and left this one two screens above.
-  #
-  # `workspace` is included because the measured window was four days and 21 commits ON IT. Without
-  # `workspace`, the first moment this file could speak about a deleted observer would be the
-  # promotion PR — which is the same four-day delay reappearing under another name.
-  #
-  # `pull_request` returns because it is the only PRE-MERGE moment at which the observer's deletion
-  # shows up: in a PR that deletes `delivery-gate-armed.yml`, that workflow does not run (it was
-  # deleted) and this one does, and fails. Without it, such a PR is green. It costs seconds; `ci.yml`
-  # stays post-merge for cost and because it is red, neither of which applies to this file.
-  push:
-    branches: [workspace, develop, main]
-    paths: [".github/**"]
+  # The pull request is the one pre-merge moment, and the only one where the deletion
+  # of `delivery-gate-armed.yml` shows up: that workflow does not run (it was deleted)
+  # and this one does, and fails. Pushes to `workspace`, `develop` and `main` were
+  # dropped on 2026-12-11: they re-ran on the same tree what the pull request had
+  # already decided, and nothing read their result.
   pull_request:
     branches: [develop, main]
     paths: [".github/**"]

@@ -13,13 +13,29 @@
 # installed: a deploy does not run here. Only the database and the load balancer path are
 # under test.
 #
-# TRIGGERS. It takes about half an hour, so it runs on a push only when what it exercises
-# changes: the chart, the CRDs, the migrations, the image's Dockerfile, or the test itself.
+# TRIGGERS. It is the heaviest job of the repository (about 8 minutes measured on GitHub),
+# so it belongs to the release tier: the promotion pull request into main, the push to main
+# and the release tag, and only when what it exercises changed: the chart, the CRDs, the
+# migrations, the image's Dockerfile, or the test itself. Until 2026-12-11 it also ran on
+# every such push to workspace and to develop, which tested the same change twice before
+# the release did. workflow_dispatch runs it on any branch on demand.
 name: aws-emulator-e2e
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/aws-emulator-e2e.yml
+      - infra/tests/awsemulator/**
+      - charts/loop-runtime-api/**
+      - charts/loop-runtime-crds/**
+      - charts/loop-runtime-common/**
+      - api/Dockerfile
+      - api/internal/db/migrations/**
+      - infra/scripts/production/provision-db-roles.sql
   push:
-    branches: [workspace, develop, main]
+    branches: [main]
+    tags: ["v*"]
     paths:
       - .github/workflows/aws-emulator-e2e.yml
       - infra/tests/awsemulator/**
@@ -110,7 +126,10 @@ jobs:
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0 (SHA-pin; issue #233)
         with:
           go-version-file: infra/tests/go.mod
-          cache-dependency-path: infra/tests/go.sum
+          # No cache: this runs on release tags, and a cache restored into a release run
+          # is a path for poisoning it (zizmor cache-poisoning). It runs rarely enough
+          # that the cold module download is the cheaper trade.
+          cache: false
 
       - name: loop-runtime-api on RDS, through the ALB
         env:
