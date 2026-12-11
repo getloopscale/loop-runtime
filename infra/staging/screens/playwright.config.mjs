@@ -8,9 +8,8 @@ import { defineConfig } from '@playwright/test'
 export default defineConfig({
   testDir: '.',
   testMatch: 'screens.spec.mjs',
-  // One browser: the pass is one identity from one address, and the API limits each address
-  // before authentication (#416). One worker also keeps the pacing in screens.spec.mjs in a
-  // single process, and spares the host, where a load above 10 turns screens into 502s.
+  // One browser: one worker keeps the pacing in screens.spec.mjs in a single process
+  // (#416), and spares the host, where a load above 10 turns screens into 502s.
   workers: 1,
   // A screen that fails once is a failure: the pass reports what the console did.
   retries: 0,

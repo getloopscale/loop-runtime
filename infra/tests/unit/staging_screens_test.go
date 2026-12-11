@@ -288,6 +288,70 @@ func TestStagingValidateGivesTheScreenPassTheValidationSession(t *testing.T) {
 	}
 }
 
+// The screen pass opens the project the app-lifecycle group leaves with its deploy history.
+// Once that group ends the pass starts, while the other groups still run, instead of
+// waiting for the slowest of them: the suite touches SCREENS_READY_FILE when the project is
+// ready.
+func TestStagingValidateRunsTheScreenPassWhileTheJourneysStillRun(t *testing.T) {
+	h := newValidateHarness(t)
+	marks := t.TempDir()
+	h.suiteBody = fmt.Sprintf(`touch "$SCREENS_READY_FILE"
+for _ in $(seq 100); do
+  if [ -e %[1]q/screens ]; then echo "the screen pass ran while the journeys ran"; exit 0; fi
+  sleep 0.1
+done
+echo "the screen pass did not start while the journeys ran"
+`, marks)
+	h.screensBody = fmt.Sprintf("touch %q/screens\n", marks)
+
+	if out, err := h.validate(validatedSHA); err != nil {
+		t.Fatalf("validate failed: %v\n%s", err, out)
+	}
+	if log := h.log(); !strings.Contains(log, "the screen pass ran while the journeys ran") {
+		t.Errorf("the screen pass waited for every journey; log:\n%s", log)
+	}
+	got := strings.Join(h.github.contexts(), ",")
+	for _, want := range []string{"staging/screens=success", "staging/validate=success"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("statuses %s, want %s among them", got, want)
+		}
+	}
+}
+
+// A suite that never says the project is ready, such as a run of VALIDATE_JOURNEYS without
+// app-lifecycle, gets the screen pass once it ends, as before.
+func TestStagingValidateRunsTheScreenPassAfterTheJourneysWithoutAReadyProject(t *testing.T) {
+	h := newValidateHarness(t)
+	marks := t.TempDir()
+	h.suiteBody = fmt.Sprintf("sleep 0.5\ntouch %q/journeys\n", marks)
+	h.screensBody = fmt.Sprintf("if [ -e %[1]q/journeys ]; then echo 'screens after the journeys'; else echo 'screens before the journeys ended'; fi\n", marks)
+
+	if out, err := h.validate(validatedSHA); err != nil {
+		t.Fatalf("validate failed: %v\n%s", err, out)
+	}
+	if log := h.log(); !strings.Contains(log, "screens after the journeys") {
+		t.Errorf("the screen pass did not wait for the journeys; log:\n%s", log)
+	}
+}
+
+// The journeys and the screen pass run side by side, so each keeps its output in one piece
+// in the log: the screen pass's lines come after the journeys', not between them.
+func TestStagingValidateKeepsTheScreenPassOutputTogether(t *testing.T) {
+	h := newValidateHarness(t)
+	h.suiteBody = "touch \"$SCREENS_READY_FILE\"\nfor i in 1 2 3 4 5; do echo journey line $i; sleep 0.1; done\n"
+	h.screensBody = "for i in 1 2 3 4 5; do echo screen line $i; sleep 0.1; done\n"
+
+	if out, err := h.validate(validatedSHA); err != nil {
+		t.Fatalf("validate failed: %v\n%s", err, out)
+	}
+	log := h.log()
+	last := strings.LastIndex(log, "journey line")
+	first := strings.Index(log, "screen line")
+	if last < 0 || first < 0 || first < last {
+		t.Errorf("the screen pass's lines are mixed with the journeys'; log:\n%s", log)
+	}
+}
+
 // A screen may get a 4xx the console treats as a state, such as 404 NOT_CONNECTED for a
 // project with no repository. The browser logs it as a console error all the same, so the
 // pass accepts it only when pillars.json lists it with the reason, and the spec reads that
@@ -328,10 +392,11 @@ func TestTheScreenPassAcceptsOnlyListedExpectedResponses(t *testing.T) {
 	}
 }
 
-// The pass signs in as one identity from one address, so the API's pre-auth limiter counts
-// all of it against one bucket. It runs one browser and paces its /engine calls below that
-// limit (#416: at two browsers it reached 147 calls a minute and every later screen got 429).
-func TestTheScreenPassPacesItsCallsBelowThePerAddressLimit(t *testing.T) {
+// The pass signs in as the validation identity, so the API counts its calls against that
+// identity's budget, which two journey groups share with it (#416: the per-address limiter
+// counts only calls with no credential). It runs one browser and paces its /engine calls to
+// at most a third of the identity's read budget.
+func TestTheScreenPassPacesItsCallsWithinTheIdentityBudget(t *testing.T) {
 	config, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/screens/playwright.config.mjs"))
 	if err != nil {
 		t.Fatal(err)
@@ -351,15 +416,15 @@ func TestTheScreenPassPacesItsCallsBelowThePerAddressLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	limit := regexp.MustCompile(`NewIPRateLimiter\(ratelimit\.IPRateLimitConfig\{\s*Limit:\s*(\d+)`).FindSubmatch(main)
+	limit := regexp.MustCompile(`NewIdentityRateLimiter\(ratelimit\.IdentityRateLimitConfig\{\s*Read:\s*ratelimit\.Budget\{Limit:\s*(\d+)`).FindSubmatch(main)
 	if limit == nil {
-		t.Fatal("api/cmd/main.go: the pre-auth IP limit was not found")
+		t.Fatal("api/cmd/main.go: the per-identity read budget was not found")
 	}
-	var budget, perIP int
+	var budget, reads int
 	fmt.Sscan(string(m[1]), &budget)
-	fmt.Sscan(string(limit[1]), &perIP)
-	if budget <= 0 || budget > perIP/2 {
-		t.Errorf("the pass budget is %d calls a minute; keep it at most half the per-address limit %d", budget, perIP)
+	fmt.Sscan(string(limit[1]), &reads)
+	if budget <= 0 || budget > reads/3 {
+		t.Errorf("the pass budget is %d calls a minute; keep it at most a third of the identity's %d reads", budget, reads)
 	}
 }
 
