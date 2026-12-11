@@ -35,11 +35,22 @@ type fakeGitHub struct {
 	// at /v2/token with service=container_registry, as a registry that issues no anonymous
 	// tokens does. The anonymous /token of GHCR then answers 401.
 	registryLogin string
+	// app, when set, issues the staging App's installation tokens at /app/, and auths
+	// records the Authorization header of every other call to the GitHub API.
+	app   *fakeGitHubApp
+	auths []string
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if f.app != nil && strings.HasPrefix(r.URL.Path, "/app/") {
+		f.app.ServeHTTP(w, r)
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if strings.HasPrefix(r.URL.Path, "/repos/") {
+		f.auths = append(f.auths, r.Header.Get("Authorization"))
+	}
 	switch {
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/"+deployRepo+"/statuses/"):
 		body, _ := io.ReadAll(r.Body)
@@ -803,6 +814,9 @@ func TestStagingDeployFailsWhenTheDatabaseEntryDoesNotApply(t *testing.T) {
 // remembered to run it (#295). A deploy now installs the commit's copies of the host scripts.
 func TestStagingDeployInstallsTheCommitsHostScripts(t *testing.T) {
 	h := newDeployHarness(t)
+	// github-token.sh is new to a host whose copies predate the staging GitHub App: the
+	// installed alarm.sh calls it from beside itself.
+	hostScripts := []string{"github-token.sh", "rebuild.sh", "alarm.sh"}
 	installed := t.TempDir()
 	for _, name := range []string{"rebuild.sh", "alarm.sh"} {
 		if err := os.WriteFile(filepath.Join(installed, name), []byte("#!/usr/bin/env bash\n# installed by hand\n"), 0o755); err != nil {
@@ -812,7 +826,7 @@ func TestStagingDeployInstallsTheCommitsHostScripts(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(h.remote, "infra/staging"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"rebuild.sh", "alarm.sh"} {
+	for _, name := range hostScripts {
 		body := fmt.Sprintf("#!/usr/bin/env bash\n# %s from the commit\n", name)
 		if err := os.WriteFile(filepath.Join(h.remote, "infra/staging", name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
@@ -827,7 +841,7 @@ func TestStagingDeployInstallsTheCommitsHostScripts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deploy failed: %v\n%s", err, out)
 	}
-	for _, name := range []string{"rebuild.sh", "alarm.sh"} {
+	for _, name := range hostScripts {
 		path := filepath.Join(installed, name)
 		got, err := os.ReadFile(path)
 		if err != nil {

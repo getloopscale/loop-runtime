@@ -280,19 +280,26 @@ log_file="$LOGS/$sha.validate.log"
 log() { printf '%s staging-validate: %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
 fail() { log "error: $*"; exit 1; }
 
-[[ -r "$TOKEN_FILE" ]] || fail "no status token at $TOKEN_FILE: create a fine-grained token with Commit statuses read and write on $REPO"
-TOKEN="$(<"$TOKEN_FILE")"
+# The token GitHub calls carry: an installation token of the staging GitHub App, minted or
+# reused by github-token.sh beside this script; without the App, the token in TOKEN_FILE.
+# It is read right before each call and reaches curl through a file descriptor, never
+# the process list.
+GITHUB_TOKEN_CMD="$(dirname "${BASH_SOURCE[0]}")/github-token.sh"
+github_token() {
+  GITHUB_APP_API="${GITHUB_APP_API:-$GITHUB_API}" GITHUB_APP_FALLBACK_TOKEN_FILE="$TOKEN_FILE" bash "$GITHUB_TOKEN_CMD"
+}
 
 # status <state> <description>: the staging/validate commit status of the commit.
 status() { status_of staging/validate "$@"; }
 
 # status_of <context> <state> <description>: a commit status of the commit.
 status_of() {
-  local body context="$1"
+  local body token context="$1"
   shift
+  token=$(github_token) || { log "error: no GitHub token to post $context $1 on $short"; return 1; }
   body=$(jq -n --arg state "$1" --arg description "${2:0:140}" --arg context "$context" \
     --arg target "$STATUS_URL_BASE" '{state: $state, description: $description, context: $context, target_url: $target}')
-  curl -fsS --max-time 30 -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+  curl -fsS --max-time 30 -H @<(printf 'Authorization: Bearer %s\n' "$token") -H "Accept: application/vnd.github+json" \
     -H "X-GitHub-Api-Version: 2022-11-28" -H "Content-Type: application/json" -X POST "$GITHUB_API/repos/$REPO/statuses/$sha" -d "$body" >/dev/null \
     || { log "error: could not post $context $1 on $short"; return 1; }
 }

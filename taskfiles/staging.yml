@@ -604,18 +604,25 @@ tasks:
   deploy:
     desc: Install the timer that deploys every new head of develop (infra/staging/deploy.sh)
     # The pull model: nothing on GitHub reaches this host. The timer reads develop, and
-    # reports back as the staging/deploy commit status with a token kept only here.
+    # reports back as the staging/deploy commit status with an installation token of the
+    # staging GitHub App (infra/staging/github-token.sh), whose key is kept only here:
+    # github-deploy-app.json names the App, its installation and the key file. The App
+    # needs Commit statuses and Issues read and write, and Contents read. Without it, a
+    # fine-grained token in github-status-token with the same permissions.
     cmds:
       - |
         set -euo pipefail
+        app=/etc/loop-runtime-staging/github-deploy-app.json
         token=/etc/loop-runtime-staging/github-status-token
-        if [ ! -s "$token" ]; then
-          echo "no status token at $token: create a fine-grained token on getloopscale/loop-runtime with Commit statuses read and write, and write it there (mode 0600)" >&2
+        if [ ! -s "$app" ] && [ ! -s "$token" ]; then
+          echo "no GitHub credential: write the staging GitHub App's $app and its key, or a fine-grained token on getloopscale/loop-runtime with Commit statuses read and write at $token (mode 0600)" >&2
           exit 1
         fi
-        chmod 600 "$token"
+        for file in "$app" "$token"; do
+          if [ -e "$file" ]; then chmod 600 "$file"; fi
+        done
         install -d -m 0755 /usr/local/lib/loop-runtime-staging
-        install -m 0755 infra/staging/deploy.sh /usr/local/lib/loop-runtime-staging/deploy.sh
+        install -m 0755 infra/staging/deploy.sh infra/staging/github-token.sh /usr/local/lib/loop-runtime-staging/
         install -m 0644 infra/staging/systemd/loop-runtime-staging-deploy.service infra/staging/systemd/loop-runtime-staging-deploy.timer /etc/systemd/system/
         systemctl daemon-reload
         systemctl enable --now loop-runtime-staging-deploy.timer
@@ -625,18 +632,17 @@ tasks:
     desc: Install the nightly rebuild, the hourly disk check and the daily token check, all alarming through GitHub issues
     # infra/staging/rebuild.sh rebuilds staging at 06:00 UTC; infra/staging/alarm.sh opens
     # a staging-alarm issue when it fails, when / is more than 80% full, or when a GitHub
-    # token the host keeps (the status token, ghcr-pull.json) expires within 14 days or is
-    # rejected. The token is the deploy's, which needs Issues read and write too.
+    # credential the host keeps (the staging GitHub App, the status token, ghcr-pull.json)
+    # is refused or expires within 14 days. The credential is the deploy's.
     cmds:
       - |
         set -euo pipefail
-        token=/etc/loop-runtime-staging/github-status-token
-        if [ ! -s "$token" ]; then
-          echo "no token at $token: see the deploy task" >&2
+        if [ ! -s /etc/loop-runtime-staging/github-deploy-app.json ] && [ ! -s /etc/loop-runtime-staging/github-status-token ]; then
+          echo "no GitHub credential: see the deploy task" >&2
           exit 1
         fi
         install -d -m 0755 /usr/local/lib/loop-runtime-staging
-        install -m 0755 infra/staging/rebuild.sh infra/staging/alarm.sh /usr/local/lib/loop-runtime-staging/
+        install -m 0755 infra/staging/github-token.sh infra/staging/rebuild.sh infra/staging/alarm.sh /usr/local/lib/loop-runtime-staging/
         install -m 0644 infra/staging/systemd/loop-runtime-staging-rebuild.service infra/staging/systemd/loop-runtime-staging-rebuild.timer \
           infra/staging/systemd/loop-runtime-staging-disk.service infra/staging/systemd/loop-runtime-staging-disk.timer \
           infra/staging/systemd/loop-runtime-staging-tokens.service infra/staging/systemd/loop-runtime-staging-tokens.timer /etc/systemd/system/

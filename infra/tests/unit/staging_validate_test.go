@@ -33,6 +33,8 @@ type validateHarness struct {
 	suiteOut  string
 	// screensExit is the exit code of the fake screen pass (#414).
 	screensExit string
+	// extraEnv is appended to the environment of validate.sh.
+	extraEnv []string
 }
 
 func newValidateHarness(t *testing.T) *validateHarness {
@@ -83,6 +85,7 @@ func (h *validateHarness) validate(args ...string) (string, error) {
 		"VALIDATE_SUITE_CMD="+suiteCmd,
 		"VALIDATE_SCREENS_CMD="+screensCmd,
 	)
+	cmd.Env = append(cmd.Env, h.extraEnv...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }

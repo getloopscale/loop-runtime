@@ -34,6 +34,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The staging host calls GitHub with installation tokens of its own GitHub App, so its commit statuses and alarms no longer stop when one person's API quota runs out. `infra/staging/github-token.sh` mints the token from `/etc/loop-runtime-staging/github-deploy-app.json` and reuses it until five minutes before it expires; the token in `github-status-token` stays as the fallback. (#449)
 - `infra/helm/data-plane-service` names the registry login Secrets its pods pull with in `imagePullSecrets` and no longer writes one: `externalSecret.imagePull` is gone, because several releases share the namespace and only one can own the Secret. On staging the `aws-secrets-manager` release writes `ghcr-pull` into `loop-runtime-data-plane` too, takes over the copy looprag used to write, and every data-plane release pulls with it. (getloopscale/loop-prompt#148)
 - Staging runs the console at `develop-a5c37d6`, which lets claude.ai register as an MCP client (loop-console #810).
 - Staging runs loop-console `develop-15e6554` and its dashboard: OAuth client registration keeps only the public client members, registered clients get access tokens of 15 minutes, and Settings lists the connected apps a user can revoke (getloopscale/loop-console#806, getloopscale/loop-console#807). (#390)
