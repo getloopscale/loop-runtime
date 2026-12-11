@@ -61,7 +61,7 @@ var _ = Describe("J-09 Project Connect", Label("live", "dogfood", "j09"), func()
 			status, err := s.engine.Status(ctx, SampleProject, ProbeEnvironment)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(status.URL).ToNot(BeEmpty(), "the live release has a URL")
-			Expect(WaitFor(ctx, "the pushed release answers /health", 2*time.Minute, samplePoll, func(ctx context.Context) (bool, string) {
+			Expect(WaitFor(ctx, "the pushed release answers /health", 2*time.Minute, 5*time.Second, func(ctx context.Context) (bool, string) {
 				code, err := CallApp(ctx, s.env.HTTPClient, status.URL, "/health")
 				if err != nil {
 					return false, err.Error()

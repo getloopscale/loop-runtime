@@ -48,10 +48,10 @@ const (
 	// without dependencies and a rollout. A first build on a fresh staging took about as
 	// long as the app lifecycle journey's first build.
 	sampleDeployBudget = 15 * time.Minute
-	// samplePoll is the pace of the waits on a deploy of the fixture. The `sample` group
-	// set the floor of the validate of e87b88f (700 s), and at 10 s each wait overshot its
-	// condition by 5 s on average.
-	samplePoll = 2 * time.Second
+	// samplePoll is the pace of the waits on a deploy of the fixture. At 2 s (e7ac663 and
+	// 7061e8b) the staging host ran out of memory and IO in every validate, so it stays at
+	// 10 s until that is understood.
+	samplePoll = 10 * time.Second
 )
 
 // Fixture is the fixture repository and what the journeys push to it with.

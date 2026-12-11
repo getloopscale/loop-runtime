@@ -61,9 +61,9 @@ const (
 	logStreamTimeout = 60 * time.Second
 	metricsTimeout   = 4 * time.Minute // the cells record the series every minute and the core federates it
 	// The waits of the deploying journeys (app-lifecycle, cli, mcp-platform, webhooks) poll at
-	// this pace. app-lifecycle sets the floor of a staging validate, and at 5 s each of its
-	// 19 waits overshot by 2.5 s on average.
-	pollInterval       = 2 * time.Second
+	// this pace. At 2 s (b3a890a to 7061e8b) the staging host ran out of memory and IO in
+	// every validate, so it stays at 5 s until that is understood.
+	pollInterval       = 5 * time.Second
 	secondSecretName   = "PROBE_BETA"
 	firstSecretName    = "PROBE_ALPHA"
 	replicasReadyQuery = "replicas_ready"
