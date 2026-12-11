@@ -31,11 +31,11 @@ func TestAmendmentExemptsARemovedPath(t *testing.T) {
 	writeAmendedBaseline(t, base, map[string]any{
 		"tree_sha": "irrelevant",
 		"generic": []map[string]any{
-			{"path": "docs/wiki/gone.md", "content": "vault means the product here"},
+			{"path": "infra/gone/values.yaml", "content": "vault means the product here"},
 		},
 		"amendments": []map[string]any{
-			{"kind": "removed", "date": "2026-09-11", "paths": []string{"docs/wiki/"},
-				"reason": "the docs consolidation deleted this subtree; the lines went with the documents, not with the rename"},
+			{"kind": "removed", "date": "2026-09-11", "paths": []string{"infra/gone/"},
+				"reason": "this subtree was deleted; the lines went with the files, not with the rename"},
 		},
 	})
 
@@ -53,10 +53,10 @@ func TestAmendmentWithoutAReasonIsNotHonoured(t *testing.T) {
 	writeAmendedBaseline(t, base, map[string]any{
 		"tree_sha": "irrelevant",
 		"generic": []map[string]any{
-			{"path": "docs/wiki/gone.md", "content": "vault means the product here"},
+			{"path": "infra/gone/values.yaml", "content": "vault means the product here"},
 		},
 		"amendments": []map[string]any{
-			{"kind": "removed", "paths": []string{"docs/wiki/"}, "reason": "   "},
+			{"kind": "removed", "paths": []string{"infra/gone/"}, "reason": "   "},
 		},
 	})
 
@@ -75,7 +75,7 @@ func TestUnamendedRemovalStillFails(t *testing.T) {
 			{"path": "api/internal/real.go", "content": "vault means the product here"},
 		},
 		"amendments": []map[string]any{
-			{"kind": "removed", "paths": []string{"docs/wiki/"}, "reason": "unrelated subtree"},
+			{"kind": "removed", "paths": []string{"infra/gone/"}, "reason": "unrelated subtree"},
 		},
 	})
 

@@ -17,6 +17,10 @@ ARG STORAGE_REDIS_VERSION=v1.9.0
 # (HIGH, fixed in v0.62.0; measured 2026-11-27). Drop this when a Caddy release requires
 # v0.62.0 or newer.
 ARG X_NET_VERSION=v0.62.0
+# Caddy v2.11.9 requires github.com/klauspost/compress v1.20.1, which trivy reports for
+# CVE-2026-116591 (HIGH, fixed in v1.20.2; measured 2026-12-11). Drop this when a Caddy
+# release requires v1.20.2 or newer.
+ARG COMPRESS_VERSION=v1.20.2
 
 # The builder image sets XCADDY_SETCAP=1, which makes xcaddy give the binary the
 # cap_net_bind_service file capability. Caddy listens on unprivileged ports here, and a
@@ -25,6 +29,7 @@ ARG X_NET_VERSION=v0.62.0
 RUN XCADDY_SETCAP=0 xcaddy build "${CADDY_VERSION}" \
       --with "github.com/pberkel/caddy-storage-redis@${STORAGE_REDIS_VERSION}" \
       --replace "golang.org/x/net=golang.org/x/net@${X_NET_VERSION}" \
+      --replace "github.com/klauspost/compress=github.com/klauspost/compress@${COMPRESS_VERSION}" \
       --output /out/caddy \
     && /out/caddy version \
     && /out/caddy list-modules | grep -q '^caddy.storage.redis$'

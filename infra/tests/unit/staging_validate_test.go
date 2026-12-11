@@ -35,6 +35,9 @@ type validateHarness struct {
 	screensExit string
 	// extraEnv is appended to the environment of validate.sh.
 	extraEnv []string
+	// suiteBody and screensBody, when set, replace the fake suite's and the fake screen
+	// pass's scripts.
+	suiteBody, screensBody string
 }
 
 func newValidateHarness(t *testing.T) *validateHarness {
@@ -71,8 +74,16 @@ func (h *validateHarness) validate(args ...string) (string, error) {
 	tokenCmd := h.script("token", fmt.Sprintf("echo seeded-token > \"$LOOP_RUNTIME_DOGFOOD_JWT_PATH\"\nexit %s\n", h.tokenExit))
 	planCmd := h.script("plan", fmt.Sprintf("echo \"plan set for the tenant of $(cat \"$LOOP_RUNTIME_DOGFOOD_JWT_PATH\")\"\nexit %s\n", h.planExit))
 	bindCmd := h.script("bind", fmt.Sprintf("echo \"installation bound for the tenant of $(cat \"$LOOP_RUNTIME_DOGFOOD_JWT_PATH\")\"\nexit %s\n", h.bindExit))
-	suiteCmd := h.script("suite", fmt.Sprintf("echo \"jwt=$(cat \"$LOOP_RUNTIME_DOGFOOD_JWT_PATH\") deep=$LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL cloud=$LOOP_RUNTIME_DOGFOOD_CLOUD_URL member_session=$LOOP_RUNTIME_DOGFOOD_MEMBER_SESSION_PATH\"\nprintf '%%s' %q\nexit %s\n", h.suiteOut, h.suiteExit))
-	screensCmd := h.script("screens", fmt.Sprintf("echo \"screens session=$LOOP_RUNTIME_DOGFOOD_SESSION_PATH\"\nexit %s\n", h.screensExit))
+	suiteBody := h.suiteBody
+	if suiteBody == "" {
+		suiteBody = fmt.Sprintf("echo \"jwt=$(cat \"$LOOP_RUNTIME_DOGFOOD_JWT_PATH\") deep=$LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL cloud=$LOOP_RUNTIME_DOGFOOD_CLOUD_URL member_session=$LOOP_RUNTIME_DOGFOOD_MEMBER_SESSION_PATH\"\nprintf '%%s' %q\nexit %s\n", h.suiteOut, h.suiteExit)
+	}
+	suiteCmd := h.script("suite", suiteBody)
+	screensBody := h.screensBody
+	if screensBody == "" {
+		screensBody = fmt.Sprintf("echo \"screens session=$LOOP_RUNTIME_DOGFOOD_SESSION_PATH\"\nexit %s\n", h.screensExit)
+	}
+	screensCmd := h.script("screens", screensBody)
 	cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(), "infra/staging/validate.sh")}, args...)...)
 	cmd.Env = append(os.Environ(),
 		"DEPLOY_GITHUB_API="+h.server.URL,

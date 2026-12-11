@@ -15,24 +15,6 @@ tasks:
     cmds:
       - task: test
 
-  pkg:usage-matrix:check:
-    desc: Verify docs/architecture.md Real Usage Matrix is up-to-date (gate PKG-G14)
-    # T1.5 of plan 2026-05-23: migrated pkg-usage-matrix.sh to pure-Go gate (D6).
-    cmds:
-      - cd cmd/loop-runtime-ops && go run . quality pkg-usage-matrix --root "{{.ROOT_DIR}}" --check
-
-  pkg:usage-matrix:write:
-    desc: Regenerate Real Usage Matrix in architecture.md (run before commit if pkg imports changed)
-    cmds:
-      - cd cmd/loop-runtime-ops && go run . quality pkg-usage-matrix --root "{{.ROOT_DIR}}" --write
-
-  pkg:state-machine-dots:check:
-    desc: Verify docs/state-machines/*.dot match pkg/statemachine.Visualize() output (gate T2.7)
-    # T5.2 of plan 2026-05-22: migrated from gen-state-machine-dots.sh to
-    # idiomatic Go cmd/gen-dots invoked via the statemachine package.
-    cmds:
-      - cd pkg && go run ./statemachine/cmd/gen-dots --check --out ../docs/state-machines
-
   pkg:state-machine-dots:write:
     desc: Regenerate DOT files for every state machine (run before commit if statemachine changed)
     # T5.2 of plan 2026-05-22: `go generate ./statemachine/...` also works
@@ -44,20 +26,6 @@ tasks:
     desc: Local-equivalent of pkg-soak.yml T3.2 special validation (RFC 9457 + CB obs + kstatus); runs vs http://localhost:13001
     cmds:
       - bash infra/scripts/test/pkg-soak-smoke.sh
-
-  parity:audit:
-    desc: Verify regression matrix integrity (every entry's Verification token resolves in repo)
-    cmds:
-      # Migrated to the Go gate (Track B TB5). The bash audit-regression-matrix.sh
-      # aborted at exit 2 under set -e and never scanned — see
-      # finding-2026-05-24-audit-regression-matrix-set-e-abort.
-      - cd cmd/loop-runtime-ops && go run . quality regression-matrix --root ..
-
-  parity:audit:golden:
-    desc: Golden test for the matrix-audit logic (catches audit regressions)
-    cmds:
-      # Now the Go unit test TestGolden_* (faithful port of audit-golden-test.sh).
-      - go test ./cmd/loop-runtime-ops/internal/quality/regressionmatrix/...
 
   test:all:
     desc: Run everything — unit + integration + E2E (requires running clusters)

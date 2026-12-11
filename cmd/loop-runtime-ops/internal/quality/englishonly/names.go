@@ -4,8 +4,6 @@
 package englishonly
 
 import (
-	"go/scanner"
-	"go/token"
 	"path"
 	"strings"
 	"unicode"
@@ -81,42 +79,6 @@ func splitName(name string) []string {
 	}
 	flush(len(runes))
 	return out
-}
-
-// scanGoIdentifiers reports the Portuguese identifiers of a Go file. Lines in
-// exempt carry an exemption marker with a reason and are skipped; the prose
-// scan has already counted them.
-func scanGoIdentifiers(rel string, data []byte, exempt map[int]bool) []Finding {
-	fset := token.NewFileSet()
-	file := fset.AddFile(rel, fset.Base(), len(data))
-	var s scanner.Scanner
-	// A nil error handler: a file the tokenizer cannot fully read still yields
-	// the identifiers it could, and compiling it is another gate's job.
-	s.Init(file, data, nil, 0)
-	type seenKey struct {
-		line int
-		name string
-	}
-	seen := map[seenKey]bool{}
-	var findings []Finding
-	for {
-		pos, tok, lit := s.Scan()
-		if tok == token.EOF {
-			return findings
-		}
-		if tok != token.IDENT {
-			continue
-		}
-		line := fset.Position(pos).Line
-		key := seenKey{line, lit}
-		if exempt[line] || seen[key] {
-			continue
-		}
-		seen[key] = true
-		if words := portugueseNameWords(lit); len(words) > 0 {
-			findings = append(findings, Finding{Path: rel, Line: line, Kind: KindPortugueseIdentifier, Evidence: words, Text: lit})
-		}
-	}
 }
 
 // pathFindings reports the Portuguese components of rel. A directory is

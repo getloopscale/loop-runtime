@@ -68,8 +68,6 @@ github.com/getkin/kin-openapi v0.144.0 h1:hIRcTH+KjLfkLpYU6bSSfdFpi0fZi1fp+hSPi4
 github.com/getkin/kin-openapi v0.144.0/go.mod h1:3BH9M9XDe/y9M5DSvEocVYAYq1w0qrhJHjC/vZi0AaY=
 github.com/getloopscale/argo-workflows-go v0.8.0 h1:zuUwguJ4smKVxlQCVea74R0q+25wct6oHu1AhVeN6uc=
 github.com/getloopscale/argo-workflows-go v0.8.0/go.mod h1:wDWMM3oKM3JUp6Ha5q1Hw6etLUPADjGlLl2UvEjtZDI=
-github.com/getloopscale/contracts v0.6.0 h1:oc+loV61GbcdEB4kYNvAW9to5L0mMjUh7Syde8XZeek=
-github.com/getloopscale/contracts v0.6.0/go.mod h1:bgujW1xEOhHQiP6B+PM2c9Lj8z/puiOjnvI83IuN9xk=
 github.com/getloopscale/contracts v0.6.1-0.20261210140002-d411d4b74240 h1:oADD5o4k2F7jGKgc+V67iz8ZwTHO0Q3D/Xx7OZvwaHw=
 github.com/getloopscale/contracts v0.6.1-0.20261210140002-d411d4b74240/go.mod h1:bgujW1xEOhHQiP6B+PM2c9Lj8z/puiOjnvI83IuN9xk=
 github.com/go-chi/chi/v5 v5.2.5 h1:Eg4myHZBjyvJmAFjFvWgrqDTXFyOzjj7YIm3L3mu6Ug=
@@ -152,8 +150,8 @@ github.com/jpillora/backoff v1.0.0 h1:uvFg412JmmHBHw7iwprIxkPMI+sGQ4kzOWsMeHnm2E
 github.com/jpillora/backoff v1.0.0/go.mod h1:J/6gKK9jxlEcS3zixgDgUAsiuZ7yrSoa/FX5e0EB2j4=
 github.com/json-iterator/go v1.1.12 h1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnrnM=
 github.com/json-iterator/go v1.1.12/go.mod h1:e30LSqwooZae/UwlEbR2852Gd8hjQvJoHmT4TnhNGBo=
-github.com/klauspost/compress v1.18.7 h1:aUyZsS4kH3QTKurYhAOwAHxllVPnOthb3vPfnF1Ehjw=
-github.com/klauspost/compress v1.18.7/go.mod h1:cwPg85FWrGar70rWktvGQj8/hthj3wpl0PGDogxkrSQ=
+github.com/klauspost/compress v1.20.2 h1:v5tiZvm1KGLyg5d5oXdXe3lsSPrbEUiKoXGia//I7Qo=
+github.com/klauspost/compress v1.20.2/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/klauspost/cpuid/v2 v2.0.1/go.mod h1:FInQzS24/EEf25PyTYn52gqo7WaD8xa0213Md/qVLRg=
 github.com/klauspost/cpuid/v2 v2.2.10 h1:tBs3QSyvjDyFTq3uoc/9xFpCuOsJQFNPiAhYdw2skhE=
 github.com/klauspost/cpuid/v2 v2.2.10/go.mod h1:hqwkgyIinND0mEev00jJYCxPNVRVXFQeu1XKlok6oO0=

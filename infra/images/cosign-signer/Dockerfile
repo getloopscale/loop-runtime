@@ -30,7 +30,7 @@ ARG COSIGN_COMMIT=3e82f50a2839855693aacf7b3d0e7e2f30774cb4
 ARG COSIGN_DEP_FIXES="\
 github.com/docker/cli@v29.4.0+incompatible \
 github.com/go-jose/go-jose/v4@v4.1.6 \
-github.com/klauspost/compress@v1.18.7 \
+github.com/klauspost/compress@v1.20.2 \
 github.com/sigstore/fulcio@v1.8.6 \
 github.com/sigstore/rekor@v1.5.2 \
 go.opentelemetry.io/otel/sdk@v1.44.0 \

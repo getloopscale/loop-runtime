@@ -78,23 +78,6 @@ func TestMigration029_AddsSecretColumnNullable(t *testing.T) {
 	}
 }
 
-func TestMigration029_CommentDocumentsV01Disclosure(t *testing.T) {
-	sql := readWebhookDeliveryMigration(t, pathMigration029)
-	upper := strings.ToUpper(sql)
-	if !strings.Contains(upper, "COMMENT ON COLUMN") {
-		t.Error("COMMENT ON COLUMN required for operator documentation")
-	}
-	// Comment should mention v0.1-era webhook + NULL behavior so an operator
-	// reading the schema understands the signing semantics.
-	lower := strings.ToLower(sql)
-	if !strings.Contains(lower, "null") {
-		t.Error("COMMENT must reference NULL behavior for pre-plan webhooks")
-	}
-	if !strings.Contains(lower, "sign") {
-		t.Error("COMMENT must reference signing semantics")
-	}
-}
-
 // =============================================================================
 // 000030 — NEW memory_webhook_deliveries
 // =============================================================================

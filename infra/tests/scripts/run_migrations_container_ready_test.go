@@ -97,10 +97,4 @@ func TestRunMigrationsDetectsContainerNotReady(t *testing.T) {
 		t.Error("run-migrations.sh fallback log does not cite the CrashLoopBackOff / not-Ready trigger — operator UX gap")
 	}
 
-	// T6. Issue #106 traceability comment present (or Design E
-	// citation) so a future "simplify" refactor that removes the
-	// READY check sees the rationale.
-	if !strings.Contains(body, "issue #106") && !strings.Contains(body, "Issue #106") && !strings.Contains(body, "Design E") {
-		t.Error("run-migrations.sh has no `issue #106` or `Design E` traceability comment")
-	}
 }

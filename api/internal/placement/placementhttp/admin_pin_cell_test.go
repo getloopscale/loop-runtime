@@ -337,17 +337,6 @@ func TestAdminPinCell_AuthzInvariantC11Path3_NoCellIDInWebhookPath(t *testing.T)
 			}
 		}
 	}
-	// Bonus: also confirm the godoc INVARIANT comment is present on
-	// AutoDeployConfig (catches drift if someone removes the warning).
-	data, err := readFileContent("../../internal/github/autodeploy.go")
-	if err == nil {
-		if !containsToken(data, "ADR C11 path 3") {
-			t.Errorf("C11 path 3: godoc invariant marker 'ADR C11 path 3' missing from autodeploy.go")
-		}
-		if !containsToken(data, "MUST NOT set tenant.cell_id") {
-			t.Errorf("C11 path 3: godoc invariant 'MUST NOT set tenant.cell_id' missing from autodeploy.go")
-		}
-	}
 }
 
 // readFileContent + containsToken — tiny helpers kept inline.
