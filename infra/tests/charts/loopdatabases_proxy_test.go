@@ -107,3 +107,41 @@ func TestProxyGetsItsUpstreamsAndKey(t *testing.T) {
 func TestProxyKeepsAReplicaThroughDisruptions(t *testing.T) {
 	wantAll(t, "the PodDisruptionBudget", proxyDoc(t, renderProxy(t, proxyValues), "PodDisruptionBudget"), "minAvailable: 1")
 }
+
+// The replicas share the count of sessions per database (loop-runtime#354) through Valkey: its
+// address, the AUTH token from a Secret and, where the server's certificate is not publicly
+// trusted, the authority from a ConfigMap.
+func TestProxySharesItsSessionCountThroughTheStore(t *testing.T) {
+	values := proxyValues + `
+maxConnectionsPerDatabase: 40
+store:
+  host: 172.29.0.1
+  port: 6379
+  passwordSecret:
+    name: loopdatabases-proxy-store
+    key: token
+  caConfigMap:
+    name: loopdatabases-proxy-emulator-ca
+    key: ca.pem
+`
+	wantAll(t, "the Deployment", proxyDoc(t, renderProxy(t, values), "Deployment"),
+		"name: LOOPDATABASES_PROXY_MAX_CONNECTIONS_PER_DATABASE\n              value: \"40\"",
+		"name: LOOPDATABASES_PROXY_VALKEY_HOST\n              value: \"172.29.0.1\"",
+		"name: LOOPDATABASES_PROXY_VALKEY_PORT\n              value: \"6379\"",
+		"name: LOOPDATABASES_PROXY_VALKEY_TLS\n              value: \"true\"",
+		"name: LOOPDATABASES_PROXY_VALKEY_PASSWORD\n              valueFrom:\n                secretKeyRef:\n                  name: loopdatabases-proxy-store\n                  key: token",
+		"name: LOOPDATABASES_PROXY_VALKEY_CA_FILE\n              value: /etc/loopdatabases-proxy/store-ca/ca.pem",
+		"mountPath: /etc/loopdatabases-proxy/store-ca",
+		"name: loopdatabases-proxy-emulator-ca",
+	)
+}
+
+// Without a store each replica counts its own sessions, under the image's default limit.
+func TestProxyWithoutAStoreSetsNoValkey(t *testing.T) {
+	deployment := proxyDoc(t, renderProxy(t, proxyValues), "Deployment")
+	for _, absent := range []string{"LOOPDATABASES_PROXY_VALKEY_", "LOOPDATABASES_PROXY_MAX_CONNECTIONS_PER_DATABASE", "store-ca"} {
+		if strings.Contains(deployment, absent) {
+			t.Errorf("the Deployment sets %s with no store or limit configured:\n%s", absent, deployment)
+		}
+	}
+}

@@ -1142,6 +1142,23 @@ releases:
         externalSecret:
           store: aws-secrets-manager
           remoteKey: {{ required "aws.platformSecret is not set" $.Values.aws.platformSecret | quote }}
+        {{- with env "LOOP_RUNTIME_CACHE_HOST" }}
+        # The replicas share the count of sessions per database (loop-runtime#354) in the
+        # platform's Valkey, with the AUTH token the aws-secrets-manager release writes.
+        store:
+          host: {{ . | quote }}
+          port: {{ env "LOOP_RUNTIME_CACHE_PORT" | default "6379" }}
+          passwordSecret:
+            name: loopdatabases-proxy-store
+            key: token
+        {{- if $.Values | get "emulator.endpoint" "" }}
+          # Staging only: the emulator's Valkey presents a certificate of its own authority,
+          # which `task staging:platform` writes into this ConfigMap.
+          caConfigMap:
+            name: loopdatabases-proxy-emulator-ca
+            key: ca.pem
+        {{- end }}
+        {{- end }}
         {{- end }}
   {{- end }}
 

@@ -93,6 +93,31 @@ spec:
             - name: LOOPDATABASES_PROXY_TRUSTED_PEERS
               value: {{ join "," . | quote }}
             {{- end }}
+            {{- with .Values.maxConnectionsPerDatabase }}
+            - name: LOOPDATABASES_PROXY_MAX_CONNECTIONS_PER_DATABASE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.store }}
+            {{- if .host }}
+            - name: LOOPDATABASES_PROXY_VALKEY_HOST
+              value: {{ .host | quote }}
+            - name: LOOPDATABASES_PROXY_VALKEY_PORT
+              value: {{ .port | quote }}
+            - name: LOOPDATABASES_PROXY_VALKEY_TLS
+              value: {{ .tls | quote }}
+            {{- if .passwordSecret.name }}
+            - name: LOOPDATABASES_PROXY_VALKEY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .passwordSecret.name }}
+                  key: {{ .passwordSecret.key }}
+            {{- end }}
+            {{- if .caConfigMap.name }}
+            - name: LOOPDATABASES_PROXY_VALKEY_CA_FILE
+              value: /etc/loopdatabases-proxy/store-ca/{{ .caConfigMap.key }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /readyz
@@ -122,6 +147,11 @@ spec:
               mountPath: /etc/loopdatabases-proxy/upstream-ca
               readOnly: true
             {{- end }}
+            {{- if and .Values.store.host .Values.store.caConfigMap.name }}
+            - name: store-ca
+              mountPath: /etc/loopdatabases-proxy/store-ca
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tls
           secret:
@@ -133,4 +163,9 @@ spec:
         - name: upstream-ca
           configMap:
             name: {{ .Values.upstreamCA.configMap }}
+        {{- end }}
+        {{- if and .Values.store.host .Values.store.caConfigMap.name }}
+        - name: store-ca
+          configMap:
+            name: {{ .Values.store.caConfigMap.name }}
         {{- end }}

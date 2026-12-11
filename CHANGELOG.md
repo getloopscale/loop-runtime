@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `infra/helm/loopdatabases-proxy` takes `maxConnectionsPerDatabase` and a `store` (Valkey host, port, TLS, the Secret with the AUTH token and the ConfigMap with its authority), and the core helmfile points the proxy at the platform Valkey when `LOOP_RUNTIME_CACHE_HOST` is set, so the replicas share one count of sessions per customer database. The `aws-secrets-manager` release writes the token as `loopdatabases-proxy-store` in `loop-runtime-tenant-databases`, and `task staging:platform` writes the emulator's authority there. (#354)
 - Every signed-in API response carries its quota as the `RateLimit-Policy` and `RateLimit` fields of the IETF draft (`"read";q=1000;w=60` and `"read";a=<left>;w=<seconds>`, or `"write"` for a mutation), so a client can slow down before it gets a 429. (#416)
 - `build-publish.yml` reads the private Go modules with a short-lived GitHub App token. A caller passes the app's client id as `modules_app_client_id`, optionally the repositories as `modules_app_repositories`, and the private key as the `CI_MODULES_APP_PRIVATE_KEY` secret; the job mints a read-only installation token and gives it to the build as the `gomod_token` secret. Callers that pass `GOMOD_TOKEN` or `GOMOD_SSH_KEY` work as before. (getloopscale/loop-console#809)
 - Staging validation opens every console screen in a browser after the journeys and reports the result as its own commit status, `staging/screens`; a test fails when a console pillar has no journey in the validate (#414).

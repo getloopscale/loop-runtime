@@ -439,6 +439,12 @@ tasks:
           DB_CERT_CONTEXT=core DB_CERT_NAMESPACE=loop-runtime-tenant-databases \
           DB_CERT_SECRET=tenant-postgres-public-tls DB_CERT_POOLER=tenant-postgres-1-pooler \
           bash infra/staging/edge/db-certificate-secret.sh
+        # Staging only: the emulator's Valkey presents a certificate of the emulator's authority,
+        # which the database proxy needs in its namespace to share its count of sessions per
+        # database (loop-runtime#354). Written on every deploy, before the core sync.
+        kubectl --context core create namespace loop-runtime-tenant-databases --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
+        kubectl --context core -n loop-runtime-tenant-databases create configmap loopdatabases-proxy-emulator-ca \
+          --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
         # The monitoring of the four clusters goes through internal ALBs whose DNSNames
         # exist only once the sync that creates each Ingress is done: the build cluster's
         # Loki (for the Promtail of core and the cells) and the federation Prometheus of
