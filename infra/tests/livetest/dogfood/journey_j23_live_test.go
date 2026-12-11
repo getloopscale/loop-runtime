@@ -51,7 +51,7 @@ var _ = Describe("J-23 Previews per-PR", Label("live", "dogfood", "j23"), func()
 			Expect(err).ToNot(HaveOccurred(), "push to the pull request's branch")
 
 			var preview Preview
-			Expect(WaitFor(ctx, "the preview of "+shortSHA(sha), sampleDeployBudget, 10*time.Second, func(ctx context.Context) (bool, string) {
+			Expect(WaitFor(ctx, "the preview of "+shortSHA(sha), sampleDeployBudget, samplePoll, func(ctx context.Context) (bool, string) {
 				previews, err := s.engine.Previews(ctx, SampleProject)
 				if err != nil {
 					return false, err.Error()
@@ -76,7 +76,7 @@ var _ = Describe("J-23 Previews per-PR", Label("live", "dogfood", "j23"), func()
 			Expect(preview.Status).To(Equal("active"), "preview %s of %s", preview.ID, shortSHA(sha))
 			Expect(preview.URL).To(HavePrefix("https://"))
 
-			Expect(WaitFor(ctx, "the preview answers /health over TLS", 3*time.Minute, 5*time.Second, func(ctx context.Context) (bool, string) {
+			Expect(WaitFor(ctx, "the preview answers /health over TLS", 3*time.Minute, samplePoll, func(ctx context.Context) (bool, string) {
 				code, err := CallApp(ctx, s.env.HTTPClient, preview.URL, "/health")
 				if err != nil {
 					return false, err.Error()

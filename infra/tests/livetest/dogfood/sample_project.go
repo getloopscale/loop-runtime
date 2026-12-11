@@ -48,6 +48,10 @@ const (
 	// without dependencies and a rollout. A first build on a fresh staging took about as
 	// long as the app lifecycle journey's first build.
 	sampleDeployBudget = 15 * time.Minute
+	// samplePoll is the pace of the waits on a deploy of the fixture. The `sample` group
+	// set the floor of the validate of e87b88f (700 s), and at 10 s each wait overshot its
+	// condition by 5 s on average.
+	samplePoll = 2 * time.Second
 )
 
 // Fixture is the fixture repository and what the journeys push to it with.
@@ -202,7 +206,7 @@ func BuildOfCommit(builds []BuildSummary, sha string) (BuildSummary, bool) {
 // one of project in production, and returns that build. A failed build ends the wait.
 func (e *Engine) WaitForCommitLive(ctx context.Context, project, sha string, timeout time.Duration) (BuildSummary, error) {
 	var found BuildSummary
-	err := WaitFor(ctx, "the deploy of "+shortSHA(sha), timeout, 10*time.Second, func(ctx context.Context) (bool, string) {
+	err := WaitFor(ctx, "the deploy of "+shortSHA(sha), timeout, samplePoll, func(ctx context.Context) (bool, string) {
 		builds, _, err := e.Builds(ctx, project, ProbeEnvironment, 20)
 		if err != nil {
 			return false, err.Error()
@@ -269,7 +273,7 @@ func (e *Engine) EnsureSample(ctx context.Context, f Fixture) (Connection, error
 	}
 	// No release live: wait for the deploy of whatever commit the connect (or an earlier
 	// run's push) started, newest first.
-	err = WaitFor(ctx, "the first deploy of "+SampleProject, sampleDeployBudget, 10*time.Second, func(ctx context.Context) (bool, string) {
+	err = WaitFor(ctx, "the first deploy of "+SampleProject, sampleDeployBudget, samplePoll, func(ctx context.Context) (bool, string) {
 		status, err := e.Status(ctx, SampleProject, ProbeEnvironment)
 		if err != nil {
 			return false, err.Error()
