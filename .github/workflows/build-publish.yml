@@ -736,8 +736,10 @@ jobs:
           username: ${{ vars.FORGE_HOST != '' && secrets.FORGE_USERNAME || github.actor }}
           password: ${{ vars.FORGE_HOST != '' && secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}
 
-      - uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
-
+      # No setup-buildx-action here: `imagetools` only talks to the registry, and the buildx
+      # plugin that ships with the runner's Docker has it. The action took 26 s of a 51 s
+      # promotion in loop-console run 48870457820.
+      #
       # `imagetools create` with one source writes the same manifest under the new tags, so
       # every channel tag names the digest the candidate run scanned and signed. The source is
       # read by digest, and each tag is read back afterwards: a tag that names anything else
