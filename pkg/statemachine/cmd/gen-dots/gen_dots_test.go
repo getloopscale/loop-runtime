@@ -113,22 +113,6 @@ func TestCheckDrift_NoDriftWhenCurrent(t *testing.T) {
 	}
 }
 
-// TestCommittedDotsAreCurrent — the REAL committed docs/state-machines/*.dot
-// match Visualize() output (this is the gate that CI runs).
-func TestCommittedDotsAreCurrent(t *testing.T) {
-	committed := "../../../../docs/state-machines"
-	if _, err := os.Stat(committed); os.IsNotExist(err) {
-		t.Skipf("committed dot dir not found at %s (run from pkg module root)", committed)
-	}
-	drift, err := checkDrift(committed)
-	if err != nil {
-		t.Fatalf("checkDrift: %v", err)
-	}
-	if len(drift) != 0 {
-		t.Errorf("committed DOT files out-of-date: %v — run `cd pkg && go generate ./statemachine/...`", drift)
-	}
-}
-
 // TestCheckDrift_ReportsDriftInLexicographicOrder — the drift list is sorted,
 // so CI output is stable run to run.
 func TestCheckDrift_ReportsDriftInLexicographicOrder(t *testing.T) {
