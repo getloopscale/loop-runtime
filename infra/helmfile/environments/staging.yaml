@@ -122,14 +122,13 @@ platformImages:
     # The custom domain edge, which runs without privileges (#216).
     loopedge: "develop-954b713"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
-    # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on. Build cf9adb8
-    # is on GHCR and not on the forge, so the nodes pull it from ghcr.io with the
-    # ghcr-pull Secret: loopconsole sha256:1a840bc5f40056835aeb8da9d355de61a8208fbda6cb4518dcfc2625ec3183e6,
-    # loopconsole-dashboard sha256:f97508225c9ae9a3e4027255326fd3bb0c304e1102776b2326324dbe1367b63d.
-    # It signs service auth v2 (getloopscale/loop-console#813) and its Ask screen shows the
-    # cited documents (getloopscale/loop-console#816).
-    loopconsole: "develop-cf9adb8"
-    loopconsole-dashboard: "develop-cf9adb8"
+    # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on. Build ced2023:
+    # loopconsole sha256:8e79b1f55d83b956a3601f4d34cd957f2538c7ac35fa677d90173a7106b2f19a,
+    # loopconsole-dashboard sha256:0319ca6d43fd005499fbdaf13b6432f567b52f2626edc8c546d64c7de6beef4b.
+    # A deleted project leaves the Projects list (getloopscale/loop-console#820), the Labeling
+    # Queue opens its export dialog when empty (#821) and Domains shows the certificate (#818).
+    loopconsole: "develop-ced2023"
+    loopconsole-dashboard: "develop-ced2023"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. The build of release 0.2.0,
     # the first under the product name, whose templates run as loopsandbox (#388).
@@ -152,8 +151,10 @@ platformImages:
     loopstore: "develop-6250a3c"
     # getloopscale/loop-skills, also published to the forge.
     loopskills: "develop-829476a"
-    # getloopscale/loop-databases, also published to the forge.
-    loopdatabases: "develop-289526f"
+    # getloopscale/loop-databases develop 1ac8283 on GHCR, private there and pulled with the
+    # ghcr-pull Secret: sha256:4ad4358ee5aac1396f70ea69f0713b349fe4c371294934367e0b5b5e0b97d7b3.
+    # Its proxy caps the sessions of each customer database (getloopscale/loop-databases#354).
+    loopdatabases: "develop-1ac8283"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
