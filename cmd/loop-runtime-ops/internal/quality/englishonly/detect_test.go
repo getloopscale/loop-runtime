@@ -8,9 +8,8 @@ import (
 	"testing"
 )
 
-// Every Portuguese fixture below carries the exemption marker on its source
-// line, so the gate that scans this repository skips the line while the test
-// still receives the Portuguese value.
+// The Portuguese fixtures below are exempt through exemptFiles, so the gate that
+// scans this repository skips them while the tests still receive Portuguese.
 
 func TestClassify_FlagsUnaccentedPortugueseProse(t *testing.T) {
 	line := "# o gate nao roda aqui porque isso ja foi medido" // english-only: fixture must be Portuguese to exercise the detector
@@ -68,36 +67,44 @@ func TestClassify_ReportsTheWordsThatDecided(t *testing.T) {
 	}
 }
 
-func TestScanLines_ExemptionWithReasonPasses(t *testing.T) {
-	src := "resp.Hint = \"Coletando dados agora, isso demora\" // " + marker + ": dashboard copy rendered in the Portuguese UI\n" // english-only: fixture must be Portuguese to exercise the detector
-	findings, exempted, err := ScanLines("a.go", src)
-	if err != nil {
-		t.Fatal(err)
+func TestScanFile_RegisteredFileIsExempt(t *testing.T) {
+	exemptFiles["a.go"] = "dashboard copy rendered in the Portuguese UI"
+	defer delete(exemptFiles, "a.go")
+	findings, exempted, ok := ScanFile("a.go", "package a\n\nvar hint = \"Coletando dados agora, isso demora\"\n")
+	if !ok {
+		t.Fatal("content was not parsed")
+	}
+	if len(findings) != 0 || exempted != 1 {
+		t.Fatalf("findings = %+v, exempted = %d; want the registered file kept", findings, exempted)
+	}
+}
+
+func TestScanFile_GoStringIsReadAndGoCommentIsNot(t *testing.T) {
+	src := "package a\n\n// isso nao existe mais\nvar hint = \"isso nao existe mais\"\n"
+	findings, _, ok := ScanFile("a.go", src)
+	if !ok {
+		t.Fatal("content was not parsed")
+	}
+	if len(findings) != 1 || findings[0].Line != 4 || findings[0].Kind != KindPortuguese {
+		t.Fatalf("findings = %+v, want only the string on line 4", findings)
+	}
+}
+
+func TestScanFile_FilesWithoutATokenizerAreNotRead(t *testing.T) {
+	findings, _, ok := ScanFile("infra/scripts/x.sh", "# isso nao existe mais\necho isso nao existe mais\n")
+	if !ok {
+		t.Fatal("content was not parsed")
 	}
 	if len(findings) != 0 {
-		t.Fatalf("findings = %+v, want none", findings)
-	}
-	if exempted != 1 {
-		t.Fatalf("exempted = %d, want 1", exempted)
+		t.Fatalf("findings = %+v, want none: shell has no tokenizer here, so only its path is judged", findings)
 	}
 }
 
-func TestScanLines_ExemptionWithoutReasonIsAFinding(t *testing.T) {
-	src := "x := 1 // " + marker + ": quote\n"
-	findings, _, err := ScanLines("a.go", src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(findings) != 1 || findings[0].Kind != KindExemptionWithoutReason {
-		t.Fatalf("findings = %+v, want one %s", findings, KindExemptionWithoutReason)
-	}
-}
-
-func TestScanLines_PortugueseLineIsAFindingWithItsLineNumber(t *testing.T) {
-	src := "first line in English\n# isso nao existe mais\n" // english-only: fixture must be Portuguese to exercise the detector
-	findings, _, err := ScanLines("taskfiles/x.yml", src)
-	if err != nil {
-		t.Fatal(err)
+func TestScanFile_PortugueseLineIsAFindingWithItsLineNumber(t *testing.T) {
+	src := "first: line in English\nsecond: isso nao existe mais\n"
+	findings, _, ok := ScanFile("taskfiles/x.yml", src)
+	if !ok {
+		t.Fatal("content was not parsed")
 	}
 	if len(findings) != 1 || findings[0].Line != 2 || findings[0].Kind != KindPortuguese {
 		t.Fatalf("findings = %+v, want one Portuguese finding on line 2", findings)
