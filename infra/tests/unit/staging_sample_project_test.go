@@ -127,7 +127,7 @@ func TestStagingValidateDisconnectsTheFixtureFromOtherIdentitiesBeforeDeletingTh
 		"LOOP_RUNTIME_DOGFOOD_CLOUD_URL="+cloud.URL,
 		"VALIDATE_BIND_CMD=release_the_fixture")
 	// The fake seed writes the validation identity's token only; the others get one each.
-	for _, name := range []string{"sample", "cli", "mcp", "webhooks"} {
+	for _, name := range []string{"sample", "cli", "mcp", "webhooks", "pair"} {
 		dir := filepath.Join(h.state, "validate", "identities", name)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
