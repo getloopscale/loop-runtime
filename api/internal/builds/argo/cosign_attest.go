@@ -195,10 +195,11 @@ echo "Attestation complete; Rekor entry: ${REKOR_ENTRY_URL:-<none>}"
 		attestSetup, attestCmd, outRekorURLPath)
 
 	return &forge.Script{
-		Name:    naming.AttestStepName(p.AppName),
-		Image:   orImage(p.SignerImage, imageCosignSigner),
-		Command: []string{"sh"},
-		Source:  script,
+		Name:          naming.AttestStepName(p.AppName),
+		RetryStrategy: transparencyLogRetry(),
+		Image:         orImage(p.SignerImage, imageCosignSigner),
+		Command:       []string{"sh"},
+		Source:        script,
 		// v1.1 EC-NEW-6: activeDeadlineSeconds bounds Rekor latency.
 		ActiveDeadlineSeconds: forge.Ptr(attestStepActiveDeadlineSeconds),
 		Outputs: []forge.Parameter{
