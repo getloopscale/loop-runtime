@@ -24,6 +24,8 @@ import (
 //	<dir>/<context>/deployments.json  what `get deployments -A -o json` prints
 //	<dir>/<context>/stuck/<ns>.<name> present: `rollout status` of that Deployment times out
 //	<dir>/<context>/pods/<ns>.json    what `get pods -n <ns> ... -o json` prints
+//	<dir>/<context>/now/<ns>.<name>   what `get deployment <name> -n <ns> -o json` prints;
+//	                                  without it, the Deployment as deployments.json lists it
 //
 // Every call is appended, one line of arguments each, to <dir>/calls.
 const fakeRolloutKubectl = `#!/usr/bin/env bash
@@ -47,6 +49,10 @@ case " $* " in
     fi
     echo "deployment \"$name\" successfully rolled out" ;;
   *" get pods "*) cat "$dir/pods/$ns.json" 2>/dev/null || echo '{"items":[]}' ;;
+  *" get deployment "*)
+    name=$(sed -E 's|.* get deployment ([^ ]+).*|\1|' <<<"$*")
+    if [[ -e "$dir/now/$ns.$name" ]]; then cat "$dir/now/$ns.$name"
+    else jq -c --arg ns "$ns" --arg name "$name" '.items[] | select(.metadata.namespace == $ns and .metadata.name == $name)' "$dir/deployments.json"; fi ;;
   *) echo "fake kubectl: unexpected $*" >&2; exit 2 ;;
 esac
 `
@@ -107,6 +113,15 @@ func (h *rolloutHarness) stuck(ctx, ns, name string) {
 	h.write(ctx+"/stuck/"+ns+"."+name, "")
 }
 
+// readyNow makes `get deployment` answer that the Deployment has every replica updated and
+// available, whatever its Progressing condition still says.
+func (h *rolloutHarness) readyNow(ctx, ns, name string) {
+	h.write(ctx+"/now/"+ns+"."+name, fmt.Sprintf(`{"metadata":{"namespace":%q,"name":%q,"generation":2},
+  "spec":{"replicas":2},
+  "status":{"observedGeneration":2,"replicas":2,"updatedReplicas":2,"readyReplicas":2,"availableReplicas":2,
+    "conditions":[{"type":"Progressing","status":"False","reason":"ProgressDeadlineExceeded"}]}}`, ns, name))
+}
+
 func (h *rolloutHarness) run(timeout string, contexts ...string) (string, error) {
 	h.t.Helper()
 	cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(), "infra/staging/rollout-check.sh")}, contexts...)...)
@@ -114,6 +129,7 @@ func (h *rolloutHarness) run(timeout string, contexts ...string) (string, error)
 		"PATH="+filepath.Join(h.dir, "bin")+":"+os.Getenv("PATH"),
 		"FAKE_KUBE_DIR="+h.dir,
 		"ROLLOUT_CHECK_TIMEOUT_SECONDS="+timeout,
+		"ROLLOUT_CHECK_POLL_SECONDS=1",
 	)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -153,7 +169,7 @@ func TestRolloutCheckNamesTheStuckDeploymentAndItsPodReason(t *testing.T) {
     "conditions":[{"type":"Ready","status":"True"}],
     "containerStatuses":[{"name":"loopprompt","ready":true,"state":{"running":{}}}]}}]}`)
 
-	out, err := h.run("60", "core")
+	out, err := h.run("2", "core")
 
 	if err == nil {
 		t.Fatalf("a Deployment stuck on ImagePullBackOff passed the check:\n%s", out)
@@ -181,12 +197,30 @@ func TestRolloutCheckNamesTheStuckDeploymentAndItsPodReason(t *testing.T) {
 
 // A Deployment with no pod at all (a quota, a missing ServiceAccount) still names a reason:
 // the Deployment's own failing condition.
+// On a cluster built from nothing the operators' pods wait more than ten minutes for the
+// loop-runtime-cluster-kubeconfigs Secret the bootstrap writes near the end of the task.
+// The Deployment is marked ProgressDeadlineExceeded, `rollout status` gives up at once,
+// and the pods become ready a minute later. The rebuild of 2026-12-11 failed on exactly
+// that (#435), so the check judges the replicas, not the condition.
+func TestRolloutCheckPassesADeploymentWhoseReplicasBecameReadyAfterItsProgressDeadline(t *testing.T) {
+	h := newRolloutHarness(t, "core")
+	h.deployments("core", deployment("loop-runtime-system", "loop-runtime-app-operator", "loop-runtime-app-operator"))
+	h.stuck("core", "loop-runtime-system", "loop-runtime-app-operator")
+	h.readyNow("core", "loop-runtime-system", "loop-runtime-app-operator")
+
+	out, err := h.run("30", "core")
+
+	if err != nil {
+		t.Fatalf("a Deployment with every replica available failed the check: %v\n%s", err, out)
+	}
+}
+
 func TestRolloutCheckFallsBackToTheDeploymentConditionWhenNoPodExists(t *testing.T) {
 	h := newRolloutHarness(t, "cell-0")
 	h.deployments("cell-0", deployment("loop-runtime-system", "loop-runtime-broker", "loop-runtime-broker"))
 	h.stuck("cell-0", "loop-runtime-system", "loop-runtime-broker")
 
-	out, err := h.run("60", "cell-0")
+	out, err := h.run("2", "cell-0")
 
 	if err == nil {
 		t.Fatalf("a stuck Deployment passed the check:\n%s", out)

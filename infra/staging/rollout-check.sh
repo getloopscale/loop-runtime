@@ -17,11 +17,20 @@
 # One deadline covers the whole pass (ROLLOUT_CHECK_TIMEOUT_SECONDS, default 300): a
 # Deployment that already rolled out answers at once, and the deploy unit stops at 60
 # minutes while deploy and validation take about 45.
+#
+# `rollout status` gives up as soon as a Deployment is marked ProgressDeadlineExceeded. On
+# a cluster built from nothing the operators wait more than ten minutes for a Secret the
+# bootstrap writes near the end, get that mark, and become ready a minute later (#435).
+# So when `rollout status` fails, the replicas decide: the check polls the Deployment
+# every ROLLOUT_CHECK_POLL_SECONDS (default 5) until every replica is updated and
+# available, or the deadline passes.
 set -euo pipefail
 
 TIMEOUT_SECONDS="${ROLLOUT_CHECK_TIMEOUT_SECONDS:-300}"
+POLL_SECONDS="${ROLLOUT_CHECK_POLL_SECONDS:-5}"
 [[ $# -gt 0 ]] || { echo "usage: rollout-check.sh <context>..." >&2; exit 2; }
 [[ "$TIMEOUT_SECONDS" =~ ^[0-9]+$ ]] || { echo "rollout-check: ROLLOUT_CHECK_TIMEOUT_SECONDS is not a number of seconds: $TIMEOUT_SECONDS" >&2; exit 2; }
+[[ "$POLL_SECONDS" =~ ^[1-9][0-9]*$ ]] || { echo "rollout-check: ROLLOUT_CHECK_POLL_SECONDS is not a positive number of seconds: $POLL_SECONDS" >&2; exit 2; }
 
 deadline=$(( $(date +%s) + TIMEOUT_SECONDS ))
 failed=0
@@ -53,6 +62,31 @@ reason() {
   printf '%s' "$why"
 }
 
+# replicas_ready <context> <namespace> <name>: the controller saw the current spec, and every
+# replica it wants is updated and available.
+replicas_ready() {
+  kubectl --context "$1" -n "$2" get deployment "$3" -o json 2>/dev/null | jq -e '
+    (.spec.replicas // 1) as $want
+    | (.status.observedGeneration // 0) >= (.metadata.generation // 0)
+      and (.status.updatedReplicas // 0) == $want
+      and (.status.availableReplicas // 0) == $want
+      and (.status.replicas // 0) == $want' >/dev/null
+}
+
+# rolled_out <context> <namespace> <name>: `rollout status` until the deadline, then the
+# replicas themselves when it gives up early on a progress deadline.
+rolled_out() {
+  local remaining
+  remaining=$(( deadline - $(date +%s) ))
+  (( remaining >= 1 )) || remaining=1
+  kubectl --context "$1" -n "$2" rollout status "deployment/$3" --timeout="${remaining}s" >/dev/null 2>&1 && return 0
+  while :; do
+    replicas_ready "$1" "$2" "$3" && return 0
+    (( $(date +%s) + POLL_SECONDS <= deadline )) || return 1
+    sleep "$POLL_SECONDS"
+  done
+}
+
 for ctx in "$@"; do
   deployments=$(kubectl --context "$ctx" get deployments -A -o json) \
     || { echo "rollout-check: could not list the Deployments of $ctx" >&2; exit 1; }
@@ -60,9 +94,7 @@ for ctx in "$@"; do
     [[ -n "$deploy" ]] || continue
     ns=$(jq -r '.metadata.namespace' <<<"$deploy")
     name=$(jq -r '.metadata.name' <<<"$deploy")
-    remaining=$(( deadline - $(date +%s) ))
-    (( remaining >= 1 )) || remaining=1
-    if ! kubectl --context "$ctx" -n "$ns" rollout status "deployment/$name" --timeout="${remaining}s" >/dev/null; then
+    if ! rolled_out "$ctx" "$ns" "$name"; then
       echo "rollout-check: $ctx/$ns/$name not ready: $(reason "$ctx" "$deploy")" >&2
       failed=$(( failed + 1 ))
     fi

@@ -43,6 +43,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The staging rollout check no longer fails a rebuild whose operators became ready after their progress deadline. On a cluster built from nothing they wait more than ten minutes for the cluster kubeconfig Secret, and `kubectl rollout status` gave up on the ProgressDeadlineExceeded mark although the pods were ready a minute later; the check now waits for the replicas themselves. (#435)
 - The staging rebuild no longer fails with `namespaces "loop-runtime-data-plane" not found`. The aws-secrets-manager release writes the `ghcr-pull` ExternalSecret there before the data-plane releases create the namespace, so it now creates the namespaces it writes into and keeps them on uninstall. (#435)
 - The staging deploy fails when a Deployment a Helm release owns on core, build, cell-0 or cell-1 has not finished its rollout within five minutes of the last step of `task staging:platform`. The `staging/deploy` status names the Deployment and the reason its pods give, such as `ImagePullBackOff`. A loopprompt pod that never pulled its image used to leave the deploy green. (#431)
 - Signed-in callers no longer share the 120 requests a minute of the address they come from. That limit now counts only requests with no credential or a refused one; each signed-in identity (tenant, user and the client acting for it, such as an MCP client) gets its own 1,000 reads and 120 mutations a minute. Reads used to have no per-identity limit, and mutations had 60. (#416)
