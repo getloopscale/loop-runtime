@@ -7,7 +7,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -179,30 +178,22 @@ func isErrType(err, target error) bool {
 // Even partial coverage of these caps catches regressions where a
 // future refactor removes or weakens the cap branch.
 
-// makeTarGzWithOversizedHeader crafts a tar.gz where the FIRST entry's
-// declared Size is `declaredSize` while actually writing `actualSize`
-// bytes of zero content. With actualSize=1 we keep the test cheap
-// (~1 KB) while still letting tar.Reader return a valid header with
-// the oversized declaration. SafeExtractTarGzReader's cap check runs
-// BEFORE the io.Copy of content, so the test trips ErrDecompressionLimit
-// without us writing the full declared size.
+// makeTarGzWithOversizedHeader crafts a tar.gz whose only entry declares
+// `declaredSize` bytes and carries none of them: the stream ends right after
+// the header block. archive/tar.Writer emits the header on WriteHeader, so
+// the bytes are taken before Close, which would refuse the missing content.
 //
-// Implementation note: archive/tar.Writer enforces Size==written bytes
-// before the next WriteHeader. We satisfy that constraint by writing
-// exactly `actualSize` bytes and then closing — the resulting tar is
-// structurally valid for the entry the test inspects (the cap check
-// trips on hdr.Size BEFORE the io.Copy consumes content, so the
-// extractor never reaches the EOF mismatch).
+// The extractor must reject the entry from its header alone, before it reads
+// any content. An extractor that copied first and checked later would meet
+// the end of the stream and fail with an EOF error instead of
+// ErrDecompressionLimit, and the test catches that. Streaming the declared
+// gigabyte of zeros, as this helper used to, proved nothing more and took
+// 80 s under the race detector.
 func makeTarGzWithOversizedHeader(t *testing.T, declaredSize int64) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-
-	// First entry declares an oversized hdr.Size; we write `declaredSize`
-	// bytes of zeros via io.CopyN so the Writer's accounting accepts the
-	// entry. With gzip streaming, the on-disk size stays small thanks to
-	// the high compressibility of zero bytes (~1 MB for a 1 GB tar).
 	hdr := &tar.Header{
 		Name:     "bomb.bin",
 		Typeflag: tar.TypeReg,
@@ -212,44 +203,17 @@ func makeTarGzWithOversizedHeader(t *testing.T, declaredSize int64) []byte {
 	if err := tw.WriteHeader(hdr); err != nil {
 		t.Fatal(err)
 	}
-	// Stream zero bytes — gzip compresses to negligible payload.
-	zr := &constReader{b: 0}
-	if _, err := io.CopyN(tw, zr, declaredSize); err != nil {
-		t.Fatal(err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatal(err)
-	}
 	if err := gz.Close(); err != nil {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
 }
 
-// constReader emits an infinite stream of one byte value. Used to feed
-// a streaming tar.Writer cheaply (high compression ratio under gzip).
-type constReader struct{ b byte }
-
-func (c *constReader) Read(p []byte) (int, error) {
-	for i := range p {
-		p[i] = c.b
-	}
-	return len(p), nil
-}
-
-// TestSafeExtractTarGz_RejectsOversizedSingleFile — trips the
-// maxSingleFileSize cap (1 GB per entry). The cap check runs BEFORE
-// the io.Copy of content (tar.go:129-132), so a header declaring
-// > maxSingleFileSize MUST surface ErrDecompressionLimit without
-// writing any extracted bytes.
-//
-// We declare a Size of maxSingleFileSize+1 and stream the same number
-// of zero bytes via gzip compression — the on-disk tar.gz stays small
-// (~1 MB) because zeros compress extremely well.
+// TestSafeExtractTarGz_RejectsOversizedSingleFile trips the
+// maxSingleFileSize cap (1 GB per entry). The cap check runs before the
+// copy of the content, so a header declaring more than maxSingleFileSize
+// must surface ErrDecompressionLimit without writing any extracted bytes.
 func TestSafeExtractTarGz_RejectsOversizedSingleFile(t *testing.T) {
-	if testing.Short() {
-		t.Skip("zip-bomb test streams ~1 GB of zeros; skipped in -short mode")
-	}
 	data := makeTarGzWithOversizedHeader(t, maxSingleFileSize+1)
 
 	tmpDir := t.TempDir()

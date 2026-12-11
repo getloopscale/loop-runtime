@@ -404,12 +404,12 @@ jobs:
           persist-credentials: false
           path: loop-runtime
 
-      # The `ops` scope: its module-selfcontained test builds every module with
-      # GOWORK=off, which is what this job compiles too.
-      - uses: ./loop-runtime/.github/actions/setup-go-cached
+      # A scope of its own: no other job builds and vets these modules with GOWORK=off.
+      - id: go
+        uses: ./loop-runtime/.github/actions/setup-go-cached
         with:
           go-version-file: cmd/loop-runtime-ops/go.mod
-          scope: ops
+          scope: public
 
       # On a same-repository pull request into develop the `go` job covers this: the
       # `build` shard vets every module with the workspace, and module-selfcontained in
@@ -440,6 +440,12 @@ jobs:
       # credential for the private module, so module-selfcontained reports api and pkg
       # NOT VERIFIED instead of failing them. The `ops` shard, which has the key,
       # verifies them.
+      #
+      # The secret scan runs here only for a fork. Everywhere else the `secrets` shard of
+      # the same run scans the same commit, and `CI gate` requires it. The package imports
+      # nothing outside the standard library and its own module, so GOWORK=off compiles
+      # the same code, and the scan reads the tree and its history, not the build. Run
+      # twice, it took 123 s here and slowed the rest of this suite beside it.
       - name: Test the independent modules
         if: >-
           github.event_name != 'pull_request' || github.base_ref == 'main' ||
@@ -447,13 +453,34 @@ jobs:
         working-directory: loop-runtime
         env:
           LOOP_RUNTIME_NO_PRIVATE_MODULE_CREDENTIAL: "1"
+          IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           set -euo pipefail
-          for m in cmd/loop-runtime-ops operators/api; do
-            echo "::group::test $m"
-            (cd "$m" && go test ./... -count=1)
-            echo "::endgroup::"
-          done
+          echo "::group::test cmd/loop-runtime-ops"
+          if [ "$IS_FORK" = true ]; then
+            (cd cmd/loop-runtime-ops && go test ./... -count=1)
+          else
+            mapfile -t pkgs < <(cd cmd/loop-runtime-ops && go list ./... | grep -v '/internal/quality/trufflehogscan$')
+            if [ "${#pkgs[@]}" -eq 0 ]; then
+              echo "::error::go list returned no package for cmd/loop-runtime-ops"
+              exit 1
+            fi
+            (cd cmd/loop-runtime-ops && go test -count=1 "${pkgs[@]}")
+          fi
+          echo "::endgroup::"
+          echo "::group::test operators/api"
+          (cd operators/api && go test ./... -count=1)
+          echo "::endgroup::"
+
+      # Saved only outside pull requests: a pull request restores what develop saved.
+      - name: Save the Go cache of this scope
+        if: github.event_name != 'pull_request' && steps.go.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.go.outputs.key }}
 
       # The quality gates, scoped to the diff the pull request proposes. Both values go
       # through `env:`: a branch name is chosen by whoever opens the pull request.
