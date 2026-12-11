@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -19,11 +20,18 @@ import (
 // journeyGroups runs journey-groups.sh with a fake group command.
 func journeyGroups(t *testing.T, group string, filters ...string) (string, error) {
 	t.Helper()
+	return journeyGroupsWith(t, nil, group, filters...)
+}
+
+// journeyGroupsWith runs journey-groups.sh with extra environment.
+func journeyGroupsWith(t *testing.T, env []string, group string, filters ...string) (string, error) {
+	t.Helper()
 	cmd := filepath.Join(t.TempDir(), "group")
 	if err := os.WriteFile(cmd, []byte("#!/usr/bin/env bash\n"+group), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	run := exec.Command("bash", append([]string{filepath.Join(repoRoot(), "infra/staging/journey-groups.sh"), cmd}, filters...)...)
+	run.Env = append(os.Environ(), env...)
 	out, err := run.CombinedOutput()
 	return string(out), err
 }
@@ -93,5 +101,66 @@ func TestJourneyGroupsRefuseARunWithNoGroup(t *testing.T) {
 	out, err := journeyGroups(t, "exit 0\n")
 	if err == nil {
 		t.Fatalf("a run with no group passed, and would select no journey:\n%s", out)
+	}
+}
+
+// The staging host runs out of memory when every group starts its first deploy at once: on
+// e7ac663 the load reached 66 on 8 cores, with 25% of the time stalled on memory, a minute
+// after seven groups started. JOURNEY_GROUPS_MAX_PARALLEL caps how many run at a time, and
+// the next group starts as soon as one ends, in the order given.
+func TestJourneyGroupsRunAtMostTheCapAtATime(t *testing.T) {
+	dir := t.TempDir()
+	group := `touch ` + dir + `/"$1"
+running=$(ls ` + dir + ` | grep -c .)
+echo "$running" >>` + dir + `.peak
+sleep 0.3
+rm -f ` + dir + `/"$1"
+echo "$1 ran"
+`
+	out, err := journeyGroupsWith(t, []string{"JOURNEY_GROUPS_MAX_PARALLEL=2"}, group, "a", "b", "c", "d", "e")
+	if err != nil {
+		t.Fatalf("journey-groups.sh failed: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(dir + ".peak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seen := range strings.Fields(string(data)) {
+		if seen != "1" && seen != "2" {
+			t.Errorf("%s groups ran at once, want at most 2", seen)
+		}
+	}
+	for _, filter := range []string{"a", "b", "c", "d", "e"} {
+		if !strings.Contains(out, filter+" ran") {
+			t.Errorf("group %s did not run:\n%s", filter, out)
+		}
+	}
+	if !regexp.MustCompile(`journey group 5 \(e\) exited 0`).MatchString(out) {
+		t.Errorf("no summary line for the last group:\n%s", out)
+	}
+}
+
+func TestJourneyGroupsRefuseACapThatIsNotAPositiveNumber(t *testing.T) {
+	out, err := journeyGroupsWith(t, []string{"JOURNEY_GROUPS_MAX_PARALLEL=0"}, "exit 0\n", "a")
+	if err == nil {
+		t.Fatalf("a cap of 0 was accepted, and would run no group:\n%s", out)
+	}
+}
+
+// validate.sh caps the groups that run at once below their number, so the host never starts
+// every first deploy together.
+func TestStagingValidateCapsTheGroupsThatRunAtOnce(t *testing.T) {
+	script, _ := validateScript(t)
+	m := regexp.MustCompile(`(?m)^export JOURNEY_GROUPS_MAX_PARALLEL=(\d+)$`).FindStringSubmatch(script)
+	if m == nil {
+		t.Fatal("validate.sh exports no JOURNEY_GROUPS_MAX_PARALLEL")
+	}
+	groups := regexp.MustCompile(`(?s)\nJOURNEY_GROUPS=\((.*?)\n\)`).FindStringSubmatch(script)
+	if groups == nil {
+		t.Fatal("validate.sh sets no JOURNEY_GROUPS")
+	}
+	count := len(regexp.MustCompile(`(?m)^"`).FindAllString(groups[1], -1))
+	if limit, _ := strconv.Atoi(m[1]); limit < 1 || limit >= count {
+		t.Errorf("JOURNEY_GROUPS_MAX_PARALLEL=%d with %d groups: it caps nothing", limit, count)
 	}
 }

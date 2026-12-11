@@ -220,14 +220,22 @@ JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || 
 # sample journeys, 270 s for webhooks, 255 s for the CLI, 50 s for mcp-platform and 180 s for
 # the rest. Side by side, the first deploy of each team took 3 to 4 minutes instead of 40
 # seconds, so each deploying journey has a group of its own.
+#
+# The staging host runs out of memory when every group starts its first deploy at once: on
+# e7ac663 the load reached 66 on 8 cores a minute after seven groups started, and on b3a890a
+# the API and Kratos answered 502 and 504 until the journeys failed. At most
+# JOURNEY_GROUPS_MAX_PARALLEL groups run at a time, in this order: the two longest first
+# (sample 700 s and pair 730 s on e87b88f and b3a890a), then the two of the validation
+# identity, whose end starts the screen pass, then the rest as places free up.
+export JOURNEY_GROUPS_MAX_PARALLEL=4
 JOURNEY_GROUPS=(
 "sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25"
-"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22"
+"pair: gitops-pair"
 "validate: app-lifecycle || j10 || j11 || j14"
+"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22"
+"webhooks: webhooks"
 "cli: cli"
 "mcp: mcp-platform"
-"webhooks: webhooks"
-"pair: gitops-pair"
 )
 # The identity whose team the fixture's GitHub installation is bound to: the group of the
 # `sample` journeys.
