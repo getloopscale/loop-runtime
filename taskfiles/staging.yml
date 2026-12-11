@@ -494,6 +494,10 @@ tasks:
       # loop-console's key and address for each data-plane service it fronts. Last, once
       # the API and loop-console are Ready: the seed restarts loop-console and waits for it.
       - bash infra/helmfile/scripts/bootstrap-aws-clusters.sh data-plane-keys
+      # Last: every Deployment a release owns has finished its rollout. Most releases sync
+      # without waiting, so a pod stuck on its image went unseen while the deploy was
+      # green (#431). Every dependency exists by now, so nothing is waited for early.
+      - bash infra/staging/rollout-check.sh core build cell-0 cell-1
 
   platform:kubeconfig:
     internal: true

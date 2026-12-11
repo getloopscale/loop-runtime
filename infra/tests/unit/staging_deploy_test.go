@@ -106,6 +106,8 @@ type deployHarness struct {
 	extraEnv []string
 	// script is the deploy.sh the timer runs; empty, the repository's.
 	script string
+	// platformOutput is a line the fake platform prints before it exits.
+	platformOutput string
 }
 
 const stagingPins = `platformImages:
@@ -181,7 +183,7 @@ func (h *deployHarness) deploy() (string, error) {
 		h.t.Fatal(err)
 	}
 	platform := filepath.Join(h.t.TempDir(), "platform")
-	platformScript := fmt.Sprintf("#!/usr/bin/env bash\ncat \"$STAGING_STATE_VALUES\" >> %q\necho >> %q\nexit %s\n", h.calls, h.calls, h.exitCode)
+	platformScript := fmt.Sprintf("#!/usr/bin/env bash\ncat \"$STAGING_STATE_VALUES\" >> %q\necho >> %q\necho %q\nexit %s\n", h.calls, h.calls, h.platformOutput, h.exitCode)
 	if err := os.WriteFile(platform, []byte(platformScript), 0o755); err != nil {
 		h.t.Fatal(err)
 	}

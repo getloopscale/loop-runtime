@@ -285,6 +285,13 @@ if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATF
 else
   code=$?
   echo "$sha" >"$STATE_DIR/handled"
+  # A rollout that did not finish (infra/staging/rollout-check.sh) is named in the status,
+  # which is where a red deploy is seen first (#431). GitHub takes 140 characters.
+  stuck=$(grep -m1 -o 'rollout-check: .* not ready: .*' "$deploy_log" | sed 's/^rollout-check: //' || true)
+  if [[ -n "$stuck" ]]; then
+    status "$sha" failure "$(cut -c1-140 <<<"$stuck")"
+    fail "$short: $stuck; see $deploy_log"
+  fi
   status "$sha" failure "task staging:platform exited $code"
   fail "$short: task staging:platform exited $code; see $deploy_log"
 fi
