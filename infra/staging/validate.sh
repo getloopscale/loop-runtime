@@ -21,8 +21,9 @@
 #   5. Runs the dogfood suite (infra/tests/livetest/dogfood) against the public staging
 #      hostnames, with the journeys of JOURNEYS below.
 #   6. Runs the screen pass (infra/staging/screens): every console screen opened in a
-#      browser with the validation identity's session. It reports its own status,
-#      staging/screens, and never changes staging/validate (#414).
+#      browser with the validation identity's session (signed out for the sign-in
+#      screens), and the main action pillars.json declares for it run there. It reports
+#      its own status, staging/screens, and never changes staging/validate (#414).
 #   7. Posts staging/validate success or failure. Any exit before that, an error in a step
 #      included, posts failure: a run never leaves the status pending.
 #
@@ -494,9 +495,9 @@ suite_code=0
 
 # The screen pass runs whatever the journeys did: a failed journey says nothing about
 # the screens of the other pillars.
-status_of staging/screens pending "opening the console screens on $short" || true
+status_of staging/screens pending "opening the console screens and running their actions on $short" || true
 if (cd "$CHECKOUT" && $SCREENS_CMD) >>"$log_file" 2>&1; then
-  status_of staging/screens success "every console screen opened cleanly on $short" || true
+  status_of staging/screens success "every console screen opened and ran its main action on $short" || true
 else
   failed=$(grep -cE '^\s+✘' "$log_file" || true)
   status_of staging/screens failure "the screen pass failed on $short ($failed screens); see its validate log on the staging host" || true

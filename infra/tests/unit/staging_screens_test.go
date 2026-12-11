@@ -23,8 +23,12 @@ type stagingPillar struct {
 	Label    string `json:"label"`
 	Journeys []string
 	Screens  []struct {
-		Name string `json:"name"`
-		Path string `json:"path"`
+		Name   string `json:"name"`
+		Path   string `json:"path"`
+		Action struct {
+			Does  string           `json:"does"`
+			Steps []map[string]any `json:"steps"`
+		} `json:"action"`
 	} `json:"screens"`
 }
 
@@ -102,28 +106,96 @@ func TestEveryConsolePillarHasItsJourneysInTheValidateOrIsAKnownGap(t *testing.T
 	}
 }
 
-// Every pillar of the console's menu has at least one screen in the pass. Login, the MCP
-// server and the CLI are pillars without a screen of the signed-in console.
-func TestEveryConsolePillarHasAScreenInTheScreenPass(t *testing.T) {
+// The screens each pillar must have in the pass, by name: the "Telas" column of section 3
+// of the plan behind #414 ("a pass that opens every screen listed and runs the main action
+// of each one"). The CLI has no screen. A pillar may list more screens than these.
+var requiredScreens = map[string][]string{
+	"overview":       {"Overview"},
+	"projects":       {"Project overview", "Deployments", "Environments", "Repository", "Health", "Logs", "Scaling", "Secrets", "Domains", "Production checklist"},
+	"sandboxes":      {"Sandboxes", "Sandbox detail"},
+	"artifacts":      {"Artifacts", "Artifact detail", "Share"},
+	"memory":         {"Overview", "Memories", "Episodes", "Playground", "Entities", "Graph", "Skills", "Exports", "Webhooks"},
+	"knowledge-base": {"Overview", "Collections", "Connectors", "Documents", "Wiki", "Ask", "GraphRAG", "Analytics"},
+	"prompts":        {"Overview", "Catalog", "New revision"},
+	"skills":         {"Overview", "Catalog", "Discovery", "New skill", "Distribution"},
+	"trust":          {"Overview", "Violations", "Guardrails", "Enforcement"},
+	"observability":  {"Traces", "Sessions", "Experiments"},
+	"databases":      {"Databases", "Network", "Restore"},
+	"workspace":      {"Workspace"},
+	"team":           {"Team", "Members"},
+	"billing":        {"Billing"},
+	"api-tokens":     {"API Tokens"},
+	"audit-log":      {"Audit log"},
+	"settings":       {"General", "Webhooks", "Connected apps"},
+	"profile":        {"Account"},
+	"login":          {"Login", "Registration", "Recovery"},
+	"mcp":            {"Consent"},
+	"cli":            {},
+}
+
+// Every pillar of section 3 has its screens in the pass, and every screen declares the
+// main action the pass runs on it. The shape of each action is checked by actions.test.mjs.
+func TestEveryConsolePillarHasItsScreensWithAnActionInTheScreenPass(t *testing.T) {
 	p := readStagingPillars(t)
-	withoutScreens := []string{"login", "mcp", "cli"}
 	seen := map[string]string{}
+	listed := map[string]bool{}
 	for _, pillar := range p.Pillars {
-		if len(pillar.Screens) == 0 && !slices.Contains(withoutScreens, pillar.ID) {
-			t.Errorf("pillar %s has no screen in the pass", pillar.ID)
+		listed[pillar.ID] = true
+		required, known := requiredScreens[pillar.ID]
+		if !known {
+			t.Errorf("pillar %s is not in section 3 of the plan; add it to requiredScreens", pillar.ID)
 		}
+		names := map[string]bool{}
 		for _, s := range pillar.Screens {
-			if !strings.HasPrefix(s.Path, "/") {
+			names[s.Name] = true
+			switch {
+			case s.Path == "" && len(s.Action.Steps) > 0 && s.Action.Steps[0]["goto"] != nil:
+				// The screen is reached by the action's first step, as the MCP consent
+				// screen is, through the authorization request of a client.
+			case !strings.HasPrefix(s.Path, "/"):
 				t.Errorf("pillar %s, screen %s: path %q is not absolute", pillar.ID, s.Name, s.Path)
 			}
-			if other, dup := seen[pillar.ID+s.Path]; dup {
-				t.Errorf("pillar %s lists %s twice (%s)", pillar.ID, s.Path, other)
+			if other, dup := seen[pillar.ID+s.Name]; dup {
+				t.Errorf("pillar %s lists the screen %s twice (%s)", pillar.ID, s.Name, other)
 			}
-			seen[pillar.ID+s.Path] = s.Name
+			seen[pillar.ID+s.Name] = s.Path
+			if strings.TrimSpace(s.Action.Does) == "" || len(s.Action.Steps) == 0 {
+				t.Errorf("pillar %s, screen %s declares no main action", pillar.ID, s.Name)
+			}
+		}
+		for _, name := range required {
+			if !names[name] {
+				t.Errorf("pillar %s has no screen %q in the pass", pillar.ID, name)
+			}
+		}
+	}
+	for id := range requiredScreens {
+		if !listed[id] {
+			t.Errorf("pillar %s of section 3 is not in pillars.json", id)
 		}
 	}
 	if p.Project == "" {
 		t.Error("pillars.json names no project for the {project} screens")
+	}
+}
+
+// The interpreter of the actions, and the shape of every action pillars.json declares,
+// are tested in actions.test.mjs.
+func TestTheScreenPassActionsAreSound(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal("node is not on PATH; it is a prerequisite for the screen pass tests")
+	}
+	out, err := exec.Command(node, "--test", filepath.Join(repoRoot(), "infra", "staging", "screens", "actions.test.mjs")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("actions.test.mjs failed: %v\n%s", err, out)
+	}
+	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/screens/screens.spec.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(spec), "runAction(") {
+		t.Error("screens.spec.mjs does not run the screens' actions")
 	}
 }
 

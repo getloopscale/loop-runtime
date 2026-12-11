@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+// Behaviour of the action interpreter (actions.mjs), run by
+// infra/tests/unit/staging_screens_test.go. A fake page records what the steps do.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { expand, locate, problemsOf, runAction, runApi } from './actions.mjs'
+
+// A page whose locators record the chain of calls that built them and what was done.
+function fakePage({ failOn } = {}) {
+  const done = []
+  const locator = (chain) => ({
+    chain,
+    getByRole: (role, options) => locator([...chain, ['role', role, options?.name instanceof RegExp ? String(options.name) : options?.name]]),
+    getByText: (text) => locator([...chain, ['text', String(text)]]),
+    getByLabel: (text) => locator([...chain, ['label', String(text)]]),
+    nth: (n) => locator([...chain, ['nth', n]]),
+    click: async () => {
+      if (failOn === 'click') throw new Error('the button is not there')
+      done.push(['click', chain])
+    },
+    fill: async (value) => done.push(['fill', chain, value]),
+  })
+  const page = locator([])
+  page.goto = async (url) => done.push(['goto', url])
+  return { page, done }
+}
+
+// Playwright's expect, reduced to the assertions the interpreter uses.
+const expect = (target) => ({
+  toBeVisible: async () => target.done?.push?.(['see', target.chain]),
+  toHaveCount: async () => {},
+  toHaveURL: async () => {},
+})
+
+test('a variable is replaced, and one with no value fails instead of staying in the text', () => {
+  assert.equal(expand('screens-{run}', { run: 'a1' }), 'screens-a1')
+  assert.throws(() => expand('/sandboxes/{sandbox}', {}), /\{sandbox\} has no value/)
+})
+
+test('a variable can be cut to its first characters, as a minute of an ISO time', () => {
+  assert.equal(expand('{latest:16}', { latest: '2026-12-11T13:05:42.123Z' }), '2026-12-11T13:05')
+})
+
+test('double braces stay as text, for a prompt template typed into a field', () => {
+  assert.equal(expand('Hello {{product}} from {run}', { run: 'a1' }), 'Hello {{product}} from a1')
+})
+
+test('a cleanup finds the object it created by a field of a list, and stops quietly when it is gone', async () => {
+  const { page } = fakePage()
+  const calls = []
+  const lists = [
+    JSON.stringify({ webhooks: [{ id: 'w1', label: 'other' }, { id: 'w2', label: 'screens-a1' }] }),
+    JSON.stringify({ webhooks: [{ id: 'w1', label: 'other' }] }),
+  ]
+  const call = async (method, path) => {
+    calls.push(`${method} ${path}`)
+    return method === 'GET' ? { status: 200, text: lists.shift() } : { status: 204, text: '' }
+  }
+  const action = {
+    does: 'adds a webhook and deletes it',
+    steps: [{ click: { role: 'button', name: 'Add webhook' } }, { see: { role: 'row', name: 'screens-{run}' } }],
+    cleanup: [
+      { api: 'GET /v1/dashboard/memory/webhooks', save: { hook: 'webhooks[label=screens-{run}].id' }, orStop: true },
+      { api: 'DELETE /v1/dashboard/memory/webhooks/{hook}' },
+    ],
+  }
+  await runAction(action, { page, expect, vars: { run: 'a1' }, base: '', call })
+  assert.deepEqual(calls, ['GET /v1/dashboard/memory/webhooks', 'DELETE /v1/dashboard/memory/webhooks/w2'])
+  calls.length = 0
+  await runAction(action, { page, expect, vars: { run: 'a1' }, base: '', call })
+  assert.deepEqual(calls, ['GET /v1/dashboard/memory/webhooks'])
+})
+
+test('a cleanup that names a list the answer does not have fails instead of stopping quietly', async () => {
+  const { page } = fakePage()
+  const call = async (method) => (method === 'GET' ? { status: 200, text: '{"items":[]}' } : { status: 204, text: '' })
+  await assert.rejects(runAction({
+    does: 'adds a collection and deletes it',
+    steps: [{ click: { role: 'button', name: 'New collection' } }, { see: { role: 'row', name: 'screens-a1' } }],
+    cleanup: [{ api: 'GET /v1/dashboard/rag/collections', save: { c: 'collections[name=screens-a1].id' }, orStop: true }],
+  }, { page, expect, vars: {}, base: '', call }), /cleanup failed: .*collections\[name=screens-a1\] names no list/)
+})
+
+test('the screen opens after setup, so its path may name what setup saved', async () => {
+  const { page } = fakePage()
+  const order = []
+  const call = async () => {
+    order.push('setup')
+    return { status: 201, text: '{"id":"sb-1"}' }
+  }
+  await runAction({
+    does: 'opens the sandbox',
+    setup: [{ api: 'POST /v1/sandboxes', save: { sandbox: 'id' } }],
+    steps: [{ click: { role: 'tab', name: 'Logs' } }, { see: { text: 'No output yet' } }],
+  }, { page, expect, vars: {}, base: '', call, open: async () => order.push('open') })
+  assert.deepEqual(order, ['setup', 'open'])
+})
+
+test('a locator is found by role and accessible name, within another, and a /name/ is a regexp', () => {
+  const { page } = fakePage()
+  const found = locate(page, { role: 'row', name: '/screens-{run}/', within: { role: 'table' } }, { run: 'a1' })
+  assert.deepEqual(found.chain, [['role', 'table', undefined], ['role', 'row', '/screens-a1/']])
+})
+
+test('an action that only opens the screen is refused', () => {
+  const problems = problemsOf({ does: 'opens', steps: [{ see: { role: 'heading', name: 'Secrets' } }] })
+  assert.ok(problems.some((p) => p.includes('only looks')), problems.join('\n'))
+})
+
+test('an action that does not end on a visible outcome is refused', () => {
+  const problems = problemsOf({ does: 'clicks', steps: [{ click: { role: 'button', name: 'Add' } }] })
+  assert.ok(problems.some((p) => p.includes('does not end on an assertion')), problems.join('\n'))
+})
+
+test('an action that creates an object must name it screens- and clean it up', () => {
+  const problems = problemsOf({
+    does: 'adds a secret',
+    steps: [
+      { fill: { label: 'Name' }, with: 'probe', creates: true },
+      { click: { role: 'button', name: 'Save' } },
+      { see: { role: 'row', name: 'probe' } },
+    ],
+  })
+  assert.ok(problems.some((p) => p.includes('does not start with screens-')), problems.join('\n'))
+  assert.ok(problems.some((p) => p.includes('has no cleanup')), problems.join('\n'))
+})
+
+test('the cleanup runs when a step fails, and the step failure is what the action reports', async () => {
+  const { page } = fakePage({ failOn: 'click' })
+  const calls = []
+  const call = async (method, path) => {
+    calls.push(`${method} ${path}`)
+    return { status: 204, text: '' }
+  }
+  const action = {
+    does: 'adds a secret and deletes it',
+    steps: [{ click: { role: 'button', name: 'Add secret' } }, { see: { role: 'row', name: 'screens-{run}' } }],
+    cleanup: [{ api: 'DELETE /engine/api/v1/projects/{project}/secrets/screens-{run}' }],
+  }
+  await assert.rejects(
+    runAction(action, { page, expect, vars: { run: 'a1', project: 'p' }, base: 'https://console', call }),
+    /the button is not there/,
+  )
+  assert.deepEqual(calls, ['DELETE /engine/api/v1/projects/p/secrets/screens-a1'])
+})
+
+test('a setup step saves a value of its answer for the steps after it', async () => {
+  const { page, done } = fakePage()
+  const call = async () => ({ status: 201, text: JSON.stringify({ sandbox: { id: 'sb-1' } }) })
+  const vars = { run: 'a1' }
+  await runAction({
+    does: 'opens the sandbox',
+    setup: [{ api: 'POST /v1/sandboxes', body: { template: 'base' }, save: { sandbox: 'sandbox.id' } }],
+    steps: [{ goto: '/sandboxes/{sandbox}' }, { click: { role: 'tab', name: 'Files' } }, { see: { role: 'heading', name: '{sandbox}' } }],
+  }, { page, expect, vars, base: 'https://console', call })
+  assert.equal(vars.sandbox, 'sb-1')
+  assert.deepEqual(done[0], ['goto', 'https://console/sandboxes/sb-1'])
+})
+
+test('an answer quoted in an error has its secrets cut out', async () => {
+  const call = async () => ({ status: 200, text: '{"password":"BHBteQTKVewOVeSRx29WjHDF05Rc","host":"db.example"}' })
+  await assert.rejects(runApi({ api: 'POST /v1/dashboard/databases', status: [201] }, call, {}), (error) => {
+    assert.doesNotMatch(error.message, /BHBteQTKVewOVeSRx29WjHDF05Rc/)
+    assert.match(error.message, /answered 200, want 201/)
+    return true
+  })
+})
+
+test('a setup answer outside the expected statuses stops the action before the screen', async () => {
+  const { page, done } = fakePage()
+  const call = async () => ({ status: 500, text: 'boom' })
+  await assert.rejects(
+    runAction({ does: 'x', setup: [{ api: 'POST /v1/artifacts' }], steps: [{ click: { role: 'button', name: 'Open' } }, { see: { text: 'x' } }] },
+      { page, expect, vars: {}, base: 'https://console', call }),
+    /POST \/v1\/artifacts answered 500/,
+  )
+  assert.deepEqual(done, [])
+})
+
+test('a pkce setup step gives an S256 challenge and a state to the steps after it', async () => {
+  const { page, done } = fakePage()
+  const vars = {}
+  await runAction({
+    does: 'opens the consent screen',
+    setup: [{ pkce: 'mcp' }],
+    steps: [{ goto: '/authorize?code_challenge={mcp_challenge}&state={mcp_state}' }, { click: { role: 'button', name: 'Deny' } }, { url: 'error=access_denied' }],
+  }, { page, expect, vars, base: '', call: async () => ({ status: 200, text: '' }) })
+  assert.match(vars.mcp_challenge, /^[A-Za-z0-9_-]{43}$/)
+  assert.match(vars.mcp_state, /^[0-9a-f]{32}$/)
+  assert.equal(done[0][1], `/authorize?code_challenge=${vars.mcp_challenge}&state=${vars.mcp_state}`)
+})
+
+// Every action pillars.json declares is sound, so a typo fails here and not on staging.
+test('every action in pillars.json is sound', () => {
+  const { pillars } = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
+  const problems = []
+  for (const pillar of pillars) {
+    for (const screen of pillar.screens) {
+      for (const p of problemsOf(screen.action)) problems.push(`${pillar.id} / ${screen.name}: ${p}`)
+    }
+  }
+  assert.deepEqual(problems, [])
+})

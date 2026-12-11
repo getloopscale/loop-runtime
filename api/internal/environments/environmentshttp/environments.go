@@ -32,6 +32,7 @@ import (
 	auth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
 	pkgdomain "github.com/getloopscale/loop-runtime/pkg/domain"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // reservedEnvironmentNames contains names that cannot be used for environments.
@@ -524,6 +525,15 @@ func (h *EnvironmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// getloopscale/loop-runtime#434: the namespace loop-runtime-<tenant>-<project>-<env> is
+	// capped at 63 characters, so how long the name may be depends on the tenant and the
+	// project. Refused here, before the GitOps path or the Tenant CR is touched; AddEnvironment
+	// used to refuse it after that and the route answered 500.
+	if longest := naming.MaxEnvNameLength(uc.TenantID, req.Project); len(req.Name) > longest {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInvalidName.Wrap(envNameTooLongMessage(req.Name, req.Project, longest)))
+		return
+	}
+
 	// The path goes first: adding the environment creates its Argo CD
 	// Application, and an Application that reads a missing directory stays in
 	// ComparisonError until the next reconciliation, minutes later. A path that
@@ -700,4 +710,17 @@ func (h *EnvironmentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		resp["warnings"] = warnings
 	}
 	httpio.WriteJSON(w, http.StatusOK, resp)
+}
+
+// envNameTooLongMessage tells the caller how long an environment name may be in this
+// project, or that the project name leaves no room for one.
+func envNameTooLongMessage(name, project string, longest int) string {
+	if longest < 1 {
+		return fmt.Sprintf("project %q leaves no room for an environment name: the namespace "+
+			"loop-runtime-<tenant>-<project>-<environment> may have at most %d characters",
+			project, naming.MaxKubernetesNameLength)
+	}
+	return fmt.Sprintf("environment name %q has %d characters; in project %q it may have at most %d characters, "+
+		"because the namespace loop-runtime-<tenant>-<project>-<environment> may have at most %d",
+		name, len(name), project, longest, naming.MaxKubernetesNameLength)
 }

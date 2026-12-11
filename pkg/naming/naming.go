@@ -112,7 +112,24 @@ func TenantNamespace(tenantName string) (string, error) {
 // canonical refactor 2026-06-07 (verbatim "TUDO DEVERIA esta separado
 // por projeto"): no special-case branches for previews vs envs.
 func Namespace(tenantSlug, projectSlug, envName string) (string, error) {
-	return composeName("namespace", "loop-runtime-%s-%s-%s", namePart{"tenant slug", tenantSlug}, namePart{"project slug", projectSlug}, namePart{"env name", envName})
+	return composeName("namespace", namespacePrefix+"%s-%s-%s", namePart{"tenant slug", tenantSlug}, namePart{"project slug", projectSlug}, namePart{"env name", envName})
+}
+
+// namespacePrefix starts every workload namespace built by Namespace.
+const namespacePrefix = "loop-runtime-"
+
+// MaxEnvNameLength returns the longest environment name for which Namespace(tenantSlug,
+// projectSlug, envName) still fits MaxKubernetesNameLength. A result below 1 means the
+// tenant and project already leave no room for any environment name.
+//
+// Namespace is the longest name built from (tenant, project, environment): the Environment
+// CR and the Argo CD Application use the same three parts without the prefix. A caller that
+// accepts environment names checks this bound before it creates anything, so a name that
+// cannot fit is refused with the limit instead of failing deep in the create path
+// (getloopscale/loop-runtime#434).
+func MaxEnvNameLength(tenantSlug, projectSlug string) int {
+	const separators = 2 // between tenant, project and environment
+	return MaxKubernetesNameLength - len(namespacePrefix) - len(tenantSlug) - len(projectSlug) - separators
 }
 
 // IsPreviewEnv reports whether an env name is a preview-flavor environment.

@@ -65,3 +65,18 @@ func TestStagingPlatformSyncsTheCustomDomainFleetAfterTheCells(t *testing.T) {
 		at += i + len(step)
 	}
 }
+
+// The database proxy reads Valkey's certificate authority from a ConfigMap in its namespace
+// (loop-runtime#354), written before the core sync that installs it, on every deploy.
+func TestStagingPlatformWritesTheStoreAuthorityForTheDatabaseProxy(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "taskfiles", "staging.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	ca := strings.Index(text, "-n loop-runtime-tenant-databases create configmap loopdatabases-proxy-emulator-ca")
+	sync := strings.Index(text, "helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl")
+	if ca < 0 || sync < 0 || ca > sync {
+		t.Fatalf("taskfiles/staging.yml must write loopdatabases-proxy-emulator-ca in loop-runtime-tenant-databases before the core sync (configmap at %d, sync at %d)", ca, sync)
+	}
+}

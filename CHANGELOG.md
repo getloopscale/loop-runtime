@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `infra/helm/loopdatabases-proxy` takes `maxConnectionsPerDatabase` and a `store` (Valkey host, port, TLS, the Secret with the AUTH token and the ConfigMap with its authority), and the core helmfile points the proxy at the platform Valkey when `LOOP_RUNTIME_CACHE_HOST` is set, so the replicas share one count of sessions per customer database. The `aws-secrets-manager` release writes the token as `loopdatabases-proxy-store` in `loop-runtime-tenant-databases`, and `task staging:platform` writes the emulator's authority there. (#354)
 - Every signed-in API response carries its quota as the `RateLimit-Policy` and `RateLimit` fields of the IETF draft (`"read";q=1000;w=60` and `"read";a=<left>;w=<seconds>`, or `"write"` for a mutation), so a client can slow down before it gets a 429. (#416)
 - `build-publish.yml` reads the private Go modules with a short-lived GitHub App token. A caller passes the app's client id as `modules_app_client_id`, optionally the repositories as `modules_app_repositories`, and the private key as the `CI_MODULES_APP_PRIVATE_KEY` secret; the job mints a read-only installation token and gives it to the build as the `gomod_token` secret. Callers that pass `GOMOD_TOKEN` or `GOMOD_SSH_KEY` work as before. (getloopscale/loop-console#809)
 - Staging validation opens every console screen in a browser after the journeys and reports the result as its own commit status, `staging/screens`; a test fails when a console pillar has no journey in the validate (#414).
@@ -43,6 +44,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `POST /api/v1/environments` refuses with 400 `INVALID_NAME` an environment name that makes the namespace `loop-runtime-<tenant>-<project>-<environment>` longer than 63 characters, and the message says how many characters the name may have in that project. It used to answer 500 `INTERNAL_ERROR` after preparing the GitOps path. (#434)
 - A build no longer fails on a passing server error from the transparency log. The image signing and attestation steps retry up to three times, with a growing pause, and the release still records the signature and digest of the attempt that succeeded. (#440)
 - A build that fails at a step without a retry now reports that step's own message, such as `main: Error (exit code 1)`, instead of `omitted: depends condition not met` from the task after it. (#441)
 - The staging rollout check no longer fails a rebuild whose operators became ready after their progress deadline. On a cluster built from nothing they wait more than ten minutes for the cluster kubeconfig Secret, and `kubectl rollout status` gave up on the ProgressDeadlineExceeded mark although the pods were ready a minute later; the check now waits for the replicas themselves. (#435)
