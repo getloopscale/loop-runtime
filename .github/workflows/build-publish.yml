@@ -68,6 +68,15 @@ on:
       # Comma-separated repositories of the caller's owner the token may read, e.g. "contracts".
       # Empty = every repository the app is installed on.
       modules_app_repositories: { required: false, type: string, default: "" }
+      # Build once, publish after the caller's gates (loop-console publish.yml). The caller runs
+      # this workflow twice. First with `candidate_tag`: the image is built, scanned and signed
+      # while the caller's tests still run, and pushed under that one tag only, so nothing a
+      # consumer pulls changes. Then, once every gate passed, with `promote_from` set to the same
+      # tag: the `promote` job copies that digest to the channel tags (:develop, :X.Y.Z, ...)
+      # without building again. The signature belongs to the digest, so the copy stays verified.
+      # Both empty = the single build-and-publish run every other caller uses.
+      candidate_tag:   { required: false, type: string,  default: "" }
+      promote_from:    { required: false, type: string,  default: "" }
     secrets:
       # Read-only deploy key for loop-runtime-contracts — the PREFERRED route since 2026-07-31. It
       # reaches exactly one repository, read-only, revocable on its own. The previous PAT died
@@ -106,6 +115,7 @@ concurrency:
 
 jobs:
   build-publish:
+    if: ${{ inputs.promote_from == '' }}
     # GitHub's default is 6 HOURS: a hung job burns that in billed minutes and holds a
     # concurrency slot the whole time.
     timeout-minutes: 30
@@ -123,6 +133,33 @@ jobs:
       # "true" or "false" only, never the key: step `if:` cannot read `secrets`.
       MODULES_APP_KEY_SET: ${{ secrets.CI_MODULES_APP_PRIVATE_KEY != '' }}
     steps:
+      # A candidate tag and a promotion push only to the resolved registry. The ECR and Docker
+      # Hub tags are pushed by the plain build-and-publish run, so with either of these inputs
+      # they would leave before the caller's gates passed, or not at all. Refused before any
+      # registry login.
+      - name: Check the candidate and promotion inputs
+        if: ${{ inputs.candidate_tag != '' || inputs.promote_from != '' }}
+        env:
+          CANDIDATE_TAG: ${{ inputs.candidate_tag }}
+          PROMOTE_FROM: ${{ inputs.promote_from }}
+          ECR_REGISTRY: ${{ inputs.ecr_registry }}
+          DOCKERHUB_IMAGE: ${{ inputs.dockerhub_image }}
+        run: |
+          set -euo pipefail
+          if [ -n "$CANDIDATE_TAG" ] && [ -n "$PROMOTE_FROM" ]; then
+            echo "::error::candidate_tag and promote_from are two runs of this workflow; pass one of them"
+            exit 1
+          fi
+          if [ -n "$ECR_REGISTRY" ] || [ -n "$DOCKERHUB_IMAGE" ]; then
+            echo "::error::candidate_tag and promote_from publish to the resolved registry only; drop ecr_registry and dockerhub_image"
+            exit 1
+          fi
+          tag="${CANDIDATE_TAG}${PROMOTE_FROM}"
+          if ! printf '%s' "$tag" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'; then
+            echo "::error::'$tag' is not a valid image tag"
+            exit 1
+          fi
+
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
@@ -430,9 +467,12 @@ jobs:
             GOMOD_GIT_HOST=${{ steps.resolve-registry.outputs.gomod_git_host }}
           # One build, both registries: the ECR tags join the same push, so GHCR and ECR hold
           # the same digest. A skipped meta-ecr leaves an empty line, which the action drops.
+          # With a candidate tag, that tag is the only one: the channel tags come later, from
+          # the `promote` job, once the caller's gates passed.
           tags: |
-            ${{ steps.meta.outputs.tags }}
-            ${{ steps.meta-ecr.outputs.tags }}
+            ${{ inputs.candidate_tag == '' && steps.meta.outputs.tags || '' }}
+            ${{ inputs.candidate_tag == '' && steps.meta-ecr.outputs.tags || '' }}
+            ${{ inputs.candidate_tag != '' && format('{0}/{1}:{2}', steps.resolve-registry.outputs.registry, inputs.image, inputs.candidate_tag) || '' }}
           labels: ${{ steps.labels.outputs.labels }}
           sbom: ${{ steps.resolve-registry.outputs.sbom }}
           provenance: ${{ steps.resolve-registry.outputs.provenance }}
@@ -545,6 +585,218 @@ jobs:
           CALLER_REPO: ${{ github.repository }}
         run: |
           cosign verify "${ECR_REF}" \
+            --certificate-identity-regexp "^https://github\.com/${OWNER}/loop-runtime/\.github/workflows/build-publish\.yml@" \
+            --certificate-github-workflow-repository "${CALLER_REPO}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+  # Second half of build once, publish after the gates (see `candidate_tag` above). No checkout
+  # and no build: the digest under `promote_from` is copied to the channel tags. The tag rules
+  # and the registry resolution are the same text as in `build-publish`, and
+  # infra/tests/unit/build_publish_candidate_tag_test.go keeps them equal.
+  promote:
+    if: ${{ inputs.promote_from != '' }}
+    timeout-minutes: 10
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    env:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      # A candidate tag and a promotion push only to the resolved registry. The ECR and Docker
+      # Hub tags are pushed by the plain build-and-publish run, so with either of these inputs
+      # they would leave before the caller's gates passed, or not at all. Refused before any
+      # registry login.
+      - name: Check the candidate and promotion inputs
+        if: ${{ inputs.candidate_tag != '' || inputs.promote_from != '' }}
+        env:
+          CANDIDATE_TAG: ${{ inputs.candidate_tag }}
+          PROMOTE_FROM: ${{ inputs.promote_from }}
+          ECR_REGISTRY: ${{ inputs.ecr_registry }}
+          DOCKERHUB_IMAGE: ${{ inputs.dockerhub_image }}
+        run: |
+          set -euo pipefail
+          if [ -n "$CANDIDATE_TAG" ] && [ -n "$PROMOTE_FROM" ]; then
+            echo "::error::candidate_tag and promote_from are two runs of this workflow; pass one of them"
+            exit 1
+          fi
+          if [ -n "$ECR_REGISTRY" ] || [ -n "$DOCKERHUB_IMAGE" ]; then
+            echo "::error::candidate_tag and promote_from publish to the resolved registry only; drop ecr_registry and dockerhub_image"
+            exit 1
+          fi
+          tag="${CANDIDATE_TAG}${PROMOTE_FROM}"
+          if ! printf '%s' "$tag" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'; then
+            echo "::error::'$tag' is not a valid image tag"
+            exit 1
+          fi
+
+      - name: Resolve registry namespace
+        id: resolve-registry
+        env:
+          EXPLICIT: ${{ inputs.registry }}
+          FORGE_HOST: ${{ vars.FORGE_HOST }}
+          OWNER: ${{ github.repository_owner }}
+          SIGN: ${{ inputs.sign }}
+          TRIVY: ${{ inputs.trivy }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          owner=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
+          if [ -n "${EXPLICIT:-}" ]; then
+            registry=$EXPLICIT
+          elif [ -n "${FORGE_HOST:-}" ]; then
+            registry="$FORGE_HOST/$owner"
+          else
+            registry="ghcr.io/$owner"
+          fi
+          if [ -n "${FORGE_HOST:-}" ]; then
+            keyless=false
+            gomod_git_host=$FORGE_HOST
+          else
+            keyless=true
+            gomod_git_host=github.com
+          fi
+          # SBOM and provenance are decided here, as text, and not by an expression in the
+          # build step: `inputs.sign && 'mode=max' || 'false'` evaluates to something buildx
+          # rejects once the switch is the string it now is.
+          if [ "${SIGN:-false}" = "true" ] && [ "$keyless" = "true" ]; then
+            sbom=true
+            provenance=mode=max
+          else
+            sbom=false
+            provenance=false
+          fi
+          # The Trivy gate is decided here too, as text. While `trivy` was a boolean input the
+          # forge delivered it as false, skipped both Trivy steps and pushed every image
+          # unscanned (#289).
+          trivy=false
+          if [ "${TRIVY:-false}" = "true" ]; then
+            trivy=true
+          fi
+          # A manual run from a branch other than develop gets the branch and the short SHA
+          # as tags. Inside a reusable workflow GitHub reports the caller's event
+          # (`workflow_dispatch`); the forge runner reports `workflow_call`. Callers only
+          # reach this workflow from develop, a release tag or a manual run, so both names
+          # identify the manual run once develop and tags are ruled out by the ref.
+          adhoc=false
+          case "${EVENT_NAME:-}" in
+            workflow_dispatch|workflow_call)
+              case "${REF:-}" in
+                refs/heads/develop) ;;
+                refs/heads/*) adhoc=true ;;
+              esac
+              ;;
+          esac
+          {
+            echo "registry=$registry"
+            echo "host=${registry%%/*}"
+            echo "keyless=$keyless"
+            echo "gomod_git_host=$gomod_git_host"
+            echo "sbom=$sbom"
+            echo "provenance=$provenance"
+            echo "adhoc=$adhoc"
+            echo "trivy=$trivy"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Compute tags (community-standard channels)
+        id: meta
+        uses: docker/metadata-action@80c7e94dd9b9319bd5eb7a0e0fe9291e23a2a2e9 # v6.1.0
+        with:
+          # Docker Hub image is added ONLY when both the input and the token are present,
+          # so a missing secret never produces an un-pushable docker.io tag.
+          images: |
+            ${{ steps.resolve-registry.outputs.registry }}/${{ inputs.image }}
+            ${{ (inputs.dockerhub_image != '' && env.DOCKERHUB_TOKEN != '') && format('docker.io/{0}', inputs.dockerhub_image) || '' }}
+          # The last two rules cover the MANUAL trigger, and they exist because their absence
+          # made that path impossible.
+          #
+          # `release-artifacts.yml` advertises `workflow_dispatch` and the `plan` job handles
+          # `IS_DISPATCH` explicitly by building EVERY image. But no tag rule fired outside
+          # `develop` and `v*` tags, so a dispatch from any other branch produced ZERO tags
+          # and buildx died with `tag is needed when pushing to registry` — measured in run
+          # 30583134483, five images at once.
+          #
+          # An advertised trigger that can never work is worse than an absent one: whoever
+          # uses it concludes the image is broken, not the workflow.
+          #
+          # Branch plus short sha (and not some `latest`): a dispatch's artifact has to be
+          # traceable to the exact commit, and must not collide with the `develop` channel CI
+          # publishes.
+          tags: |
+            type=raw,value=develop,enable=${{ github.ref == 'refs/heads/develop' }}
+            type=sha,prefix=develop-,format=short,enable=${{ github.ref == 'refs/heads/develop' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=ref,event=branch,enable=${{ steps.resolve-registry.outputs.adhoc == 'true' }}
+            type=sha,format=short,enable=${{ steps.resolve-registry.outputs.adhoc == 'true' }}
+
+      - name: Login to the image registry
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          registry: ${{ steps.resolve-registry.outputs.host }}
+          username: ${{ vars.FORGE_HOST != '' && secrets.FORGE_USERNAME || github.actor }}
+          password: ${{ vars.FORGE_HOST != '' && secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
+      # `imagetools create` with one source writes the same manifest under the new tags, so
+      # every channel tag names the digest the candidate run scanned and signed. The source is
+      # read by digest, and each tag is read back afterwards: a tag that names anything else
+      # fails the job.
+      - name: Copy the candidate digest to the channel tags
+        id: promote
+        env:
+          REPOSITORY: ${{ steps.resolve-registry.outputs.registry }}/${{ inputs.image }}
+          SOURCE_TAG: ${{ inputs.promote_from }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          digest_of() {
+            docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -r '.digest'
+          }
+          digest=$(digest_of "${REPOSITORY}:${SOURCE_TAG}")
+          if ! printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "::error::${REPOSITORY}:${SOURCE_TAG} did not resolve to a digest (got '${digest}')"
+            exit 1
+          fi
+          args=()
+          while IFS= read -r tag; do
+            if [ -n "$tag" ]; then args+=(--tag "$tag"); fi
+          done <<< "$TAGS"
+          if [ "${#args[@]}" -eq 0 ]; then
+            echo "::error::no channel tag for this ref; nothing to promote ${REPOSITORY}:${SOURCE_TAG} to"
+            exit 1
+          fi
+          docker buildx imagetools create "${args[@]}" "${REPOSITORY}@${digest}"
+          while IFS= read -r tag; do
+            if [ -z "$tag" ]; then continue; fi
+            got=$(digest_of "$tag")
+            if [ "$got" != "$digest" ]; then
+              echo "::error::${tag} names ${got}, not the candidate digest ${digest}"
+              exit 1
+            fi
+            echo "${tag} -> ${digest}"
+          done <<< "$TAGS"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Install cosign
+        if: ${{ inputs.verify == 'true' && steps.resolve-registry.outputs.keyless == 'true' }}
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Verify the signature (identity-pinned)
+        if: ${{ inputs.verify == 'true' && steps.resolve-registry.outputs.keyless == 'true' }}
+        env:
+          IMAGE_REF: ${{ steps.resolve-registry.outputs.registry }}/${{ inputs.image }}@${{ steps.promote.outputs.digest }}
+          # A certificate issued inside a reusable workflow names the REUSABLE in its SAN
+          # (this file, in getloopscale/loop-runtime) and the CALLER in its source-repository claim, so
+          # each half is pinned to the right thing (#460). The SAN alone would accept a
+          # signature any org repository produced by calling this workflow; the caller alone
+          # would accept one from any workflow of the caller. Together they are the
+          # confused-deputy guard. The owner follows the repository that runs, so a transfer
+          # does not break verification.
+          OWNER: ${{ github.repository_owner }}
+          CALLER_REPO: ${{ github.repository }}
+        run: |
+          cosign verify "${IMAGE_REF}" \
             --certificate-identity-regexp "^https://github\.com/${OWNER}/loop-runtime/\.github/workflows/build-publish\.yml@" \
             --certificate-github-workflow-repository "${CALLER_REPO}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
