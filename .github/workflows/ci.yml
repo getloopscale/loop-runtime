@@ -12,8 +12,9 @@
 #   - the race detector over pkg and api (`race`);
 #   - the integration suite against a real PostgreSQL (`tenant-isolation`), which the
 #     pull request tier runs only when api/, pkg/, go.work or this file changed;
-#   - the GOWORK=off test run of the independent modules, which on a same-repository
-#     pull request repeats what the `ops` shard already ran with the workspace.
+#   - the GOWORK=off build, vet and test run of the independent modules in
+#     public-checks, which on a same-repository pull request repeats what the `build`
+#     and `ops` shards already did.
 # Nothing left the pull request tier without landing here.
 #
 # NOT COVERED, on purpose: `task quality:gates` (needs helmfile, kubeconform, actionlint,
@@ -410,7 +411,15 @@ jobs:
           go-version-file: cmd/loop-runtime-ops/go.mod
           scope: ops
 
+      # On a same-repository pull request into develop the `go` job covers this: the
+      # `build` shard vets every module with the workspace, and module-selfcontained in
+      # the `ops` shard builds every module with GOWORK=off. Measured 2026-12-11, this
+      # step alone took 150 s with a warm cache, the longest of the pull request tier.
+      # A fork gets no `go` job, so for a fork this is the only build.
       - name: Build and vet the independent modules
+        if: >-
+          github.event_name != 'pull_request' || github.base_ref == 'main' ||
+          github.event.pull_request.head.repo.full_name != github.repository
         working-directory: loop-runtime
         run: |
           set -euo pipefail
@@ -420,9 +429,8 @@ jobs:
             echo "::endgroup::"
           done
 
-      # On a same-repository pull request into develop, the `ops` shard of `go` already
-      # ran this suite with the workspace, so this run moves to the full tier. A fork
-      # gets no `go` job, so here it is its only test run.
+      # Same split for the tests: on a same-repository pull request into develop the
+      # `ops` shard already ran this suite with the workspace.
       - if: >-
           github.event_name != 'pull_request' || github.base_ref == 'main' ||
           github.event.pull_request.head.repo.full_name != github.repository
