@@ -1,0 +1,58 @@
+# Go toolchain plus ONE shared module and build cache for every Go job of ci.yml.
+#
+# Why not setup-go's own cache: it keys on the go.sum files a job names, so each job wrote
+# its own 1.4 GB entry, and a job split in five would write five. Here the key covers every
+# go.sum in the repository, only the `build` shard of ci.yml saves (it compiles and vets
+# every module, so its cache holds what the other shards compile), and every other job only
+# restores. A pull request restores the entry `develop` saved, which GitHub allows across
+# branches in that direction only.
+name: Set up Go with the shared cache
+description: Install Go and restore the module and build cache shared by the ci.yml jobs.
+
+inputs:
+  repo-dir:
+    description: Directory of the loop-runtime checkout, relative to the workspace.
+    default: loop-runtime
+  go-version-file:
+    description: go.mod whose Go version is installed, relative to repo-dir.
+    default: api/go.mod
+
+outputs:
+  key:
+    description: The exact cache key, for a later actions/cache/save step.
+    value: ${{ steps.key.outputs.key }}
+  cache-hit:
+    description: "'true' when the exact key was restored."
+    value: ${{ steps.restore.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0 (SHA-pin; issue #233)
+      with:
+        go-version-file: ${{ inputs.repo-dir }}/${{ inputs.go-version-file }}
+        cache: false
+
+    # The key changes when a dependency changes, not when our code does: Go's build cache is
+    # content addressed, so a stale entry costs only the packages that changed since.
+    - name: Go cache key
+      id: key
+      shell: bash
+      working-directory: ${{ inputs.repo-dir }}
+      run: |
+        set -euo pipefail
+        sum=$(git ls-files -z -- go.work go.work.sum '*go.sum' | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-20)
+        echo "key=go-${RUNNER_OS}-${sum}" >> "$GITHUB_OUTPUT"
+
+    # The two paths must stay byte for byte equal to the save step in ci.yml: the cache
+    # version hash includes them, and a mismatch is a silent miss.
+    - name: Restore the shared Go cache
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: |
+          go-${{ runner.os }}-

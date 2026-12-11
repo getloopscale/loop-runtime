@@ -63,29 +63,11 @@ name: delivery-gate-armed
 # NO paths / paths-ignore, on purpose — see (1). A commit that touches only
 # `.claude/settings.json` is precisely the commit that must start this.
 on:
-  # `workspace` is in the list and it is the point of the list. The window the
-  # item measured was four days and 21 commits on `workspace`, and no workflow in
-  # this repository has a trigger that fires on a push to it — so the earliest a
-  # non-local check could possibly have spoken was the promotion PR, four days in.
-  #
-  # Measure this before trusting it, because the obvious measurement misleads:
-  # `gh run list --branch workspace` returns 50 rows. All 50 are `pull_request`
-  # events dated 2026-08-10..2026-08-12, from before bcb52c9ac ("validacao
-  # pos-merge em develop e main; PR sem acao") removed the trigger that produced
-  # them. Nothing has run on this branch since. At seconds per run a push trigger
-  # is affordable, and the push is the earliest event there is.
-  push:
-    branches: [workspace, develop, main]
-  # The promotion — `workspace -> develop -> main`, where PR #344 sat
-  # MERGEABLE/CLEAN with one check from a third-party service reporting as
-  # skipping.
-  #
-  # This comment used to call it "the check that CAN BE MADE REQUIRED". Measured
-  # 2026-09-06 and it cannot: branch protection and rulesets are both 403 on this
-  # plan (see the header). What this trigger buys is therefore narrower and worth
-  # stating exactly — the verdict EXISTS on the promotion PR, in red, before the
-  # merge, for a human to read. It does not stop the merge, and nothing in this
-  # repository does.
+  # The pull request into develop or main is the moment this check decides anything.
+  # It used to run on pushes to `workspace`, `develop` and `main` as well, to catch a
+  # disarm committed under `.claude/**`. `.claude/` is no longer versioned (.gitignore),
+  # so no push can carry that disarm any more, and a push to develop re-checks the tree
+  # its pull request already checked. Those runs were dropped on 2026-12-11.
   pull_request:
     branches: [develop, main]
   workflow_dispatch: {}
