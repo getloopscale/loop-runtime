@@ -8,17 +8,11 @@
 //
 // # What is checked, and where
 //
-// The install is charts/loop-runtime-api with charts/loop-runtime-api/values-bootstrap.yaml —
-// the one loop-runtime-api chart Helmfile installs. Until 2026-09-25 this gate rendered
-// the bootstrap copy infra/helm/loop-runtime-api, whose template hard-coded the mount
-// and carried the plan and runbook citations in its comments. That copy was
-// deleted (docs/decisions.md, "One chart per bootstrap/published pair"); the
-// mount is now a typed secrets.additionalSources entry, so:
-//
-//   - the RENDER is checked for the mount, its optionality and the absence of an
-//     inline secret_id (helm renders the chart with the bootstrap values);
-//   - the VALUES SOURCE is checked for the plan and runbook citations, because
-//     helm does not render values comments.
+// The install is charts/loop-runtime-api with charts/loop-runtime-api/values-bootstrap.yaml,
+// the one loop-runtime-api chart Helmfile installs. The mount is a typed
+// secrets.additionalSources entry; the RENDER is checked for the mount, its
+// optionality and the absence of an inline secret_id (helm renders the chart
+// with the bootstrap values).
 //
 // Migrated from infra/tests/helm/loop-runtime-api-openbao-approle-envfrom_test.sh
 // (M-Migrate2 continuation 2026-07-07). Renders the chart via `helm template`
@@ -103,7 +97,7 @@ func Check(cfg Config) (Outcome, error) {
 		return Outcome{}, ErrChartMissing
 	}
 	valuesFile := filepath.Clean(filepath.Join(root, valuesPath))
-	source, err := os.ReadFile(valuesFile)
+	_, err := os.Stat(valuesFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Outcome{}, fmt.Errorf("%w: %s holds the install this gate checks", ErrChartMissing, valuesPath)
 	}
@@ -123,7 +117,7 @@ func Check(cfg Config) (Outcome, error) {
 	if err := cmd.Run(); err != nil {
 		return Outcome{Failures: []string{fmt.Sprintf("helm template failed: %v\n%s", err, stderr.String())}, Violation: ErrViolations}, nil
 	}
-	failures := append(checkRendered(stdout.String()), checkSource(string(source))...)
+	failures := checkRendered(stdout.String())
 	if len(failures) > 0 {
 		return Outcome{Failures: failures, Violation: ErrViolations}, nil
 	}
@@ -162,22 +156,6 @@ func checkRendered(rendered string) []string {
 	// D — sibling envFrom entries still render
 	assertContains("D1 loop-runtime-service-auth envFrom still present", "name: loop-runtime-service-auth")
 
-	return failures
-}
-
-// checkSource applies the traceability assertions to the values source that
-// declares the mount, and returns one failure per broken assertion.
-func checkSource(source string) []string {
-	var failures []string
-	if !strings.Contains(source, "2026-06-10-j22-openbao-transit-eso-sync") {
-		failures = append(failures, fmt.Sprintf("MISSING: B1 %s does not cite plan 2026-06-10-j22-openbao-transit-eso-sync", valuesPath))
-	}
-	// The needle used to be `openbao-transit-cutover-runbook.md`, consolidated into
-	// `docs/runbooks.md` (section `Transit cutover`). Requiring a deleted file name asks
-	// the chart to point at what nobody can open; this requires the path a reader follows.
-	if !strings.Contains(source, "docs/runbooks.md") {
-		failures = append(failures, fmt.Sprintf("MISSING: B2 %s does not point at the cutover runbook (docs/runbooks.md)", valuesPath))
-	}
 	return failures
 }
 

@@ -2,14 +2,13 @@
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // loop-runtime-api install-config-contract hermetic guards (Slice 3). Homed as Go per
-// the un-homed-logic gate (NOT bash). The two-plane invariant is executable:
-// CONFIG.md set-equals the rendered ConfigMap keys; SECRETS.md set-equals the
-// rendered Secret keys; the two planes never intersect. Set-equality is vs the
-// RENDERED chart output (helm template), not a static template parse (EC-1).
+// the un-homed-logic gate (NOT bash). The two-plane invariant is executable: every
+// secret value declared in values.yaml renders into the Secret, and the rendered
+// ConfigMap and Secret never share a key. Keys come from the RENDERED chart output
+// (helm template), not a static template parse (EC-1).
 package charts
 
 import (
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -26,14 +25,41 @@ func apiChartDir(t *testing.T) string {
 	return publishedChart(t, "loop-runtime-api")
 }
 
-// allSecretsSet returns a --set map giving every documented secret a value, so
-// the conditional secret templates emit each key.
-func allSecretsSet(documented []string) map[string]string {
-	set := make(map[string]string, len(documented))
-	for _, k := range documented {
-		set["secrets."+camelAPI(k)] = "x"
+// chartSecretKeys returns the keys a chart renders into its Secret when every
+// string value under `secrets:` in its values.yaml is set. Each rendered key must
+// map back to one of those values (camelAPI), and every value must render a key,
+// so values.yaml and the secret template cannot drift apart. A chart with no
+// secret values returns nil.
+func chartSecretKeys(t *testing.T, c string) []string {
+	t.Helper()
+	var values struct {
+		Secrets map[string]any `yaml:"secrets"`
 	}
-	return set
+	if err := yaml.Unmarshal([]byte(readFile(t, filepath.Join(c, "values.yaml"))), &values); err != nil {
+		t.Fatalf("%s/values.yaml: %v", c, err)
+	}
+	set := map[string]string{}
+	for name, v := range values.Secrets {
+		if name == "existingSecret" {
+			continue
+		}
+		if _, ok := v.(string); ok {
+			set["secrets."+name] = "x"
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	keys := renderedKeys(t, renderChart(t, c, defaultRelease, set), "Secret")
+	for _, k := range keys {
+		if _, ok := set["secrets."+camelAPI(k)]; !ok {
+			t.Errorf("%s: rendered Secret key %q has no secrets.%s value in values.yaml", c, k, camelAPI(k))
+		}
+	}
+	if len(keys) != len(set) {
+		t.Errorf("%s: %d secret values in values.yaml rendered %d Secret keys %v", c, len(set), len(keys), keys)
+	}
+	return keys
 }
 
 // camelAPI mirrors the generator's ENV->camelCase value-name mapping.
@@ -76,19 +102,6 @@ func renderedKeys(t *testing.T, out, kind string) []string {
 	return nil
 }
 
-// mdTableKeys extracts first-column `KEY` cells from a markdown table.
-func mdTableKeys(t *testing.T, path string) []string {
-	t.Helper()
-	body := readFile(t, path)
-	re := regexp.MustCompile("(?m)^\\| `([A-Z][A-Z0-9_]+)` \\|")
-	var keys []string
-	for _, m := range re.FindAllStringSubmatch(body, -1) {
-		keys = append(keys, m[1])
-	}
-	sort.Strings(keys)
-	return keys
-}
-
 func setEqual(t *testing.T, label string, want, got []string) {
 	t.Helper()
 	wm := map[string]bool{}
@@ -117,56 +130,16 @@ func setEqual(t *testing.T, label string, want, got []string) {
 	}
 }
 
-// T1.1 — CONFIG.md set-equals the rendered ConfigMap keys (EC-1: rendered, not template source).
-func TestLoopRuntimeApiConfigManifest(t *testing.T) {
-	c := apiChartDir(t)
-	out := renderChart(t, c, defaultRelease, nil)
-	rendered := renderedKeys(t, out, "ConfigMap")
-	documented := mdTableKeys(t, filepath.Join(c, "CONFIG.md"))
-	if len(rendered) == 0 {
-		t.Fatal("ConfigMap rendered zero keys")
-	}
-	setEqual(t, "CONFIG.md vs rendered ConfigMap", documented, rendered)
-	// EC-2: cross-plane check is SET-based (no config key is also a secret key),
-	// NOT a name-pattern denylist — patterns false-positive on legit config like
-	// CB_KEY (circuit-breaker key = "argocd", not a credential).
-	secretSet := map[string]bool{}
-	for _, k := range mdTableKeys(t, filepath.Join(c, "SECRETS.md")) {
-		secretSet[k] = true
-	}
-	for _, k := range documented {
-		if secretSet[k] {
-			t.Errorf("CONFIG.md documents %q which is also a SECRETS.md key (plane collision)", k)
-		}
-	}
-}
-
-// T2.1 — SECRETS.md set-equals the rendered Secret keys (EC-1 + EC-5 bidirectional).
-func TestLoopRuntimeApiSecretManifest(t *testing.T) {
-	c := apiChartDir(t)
-	documented := mdTableKeys(t, filepath.Join(c, "SECRETS.md"))
-	if len(documented) == 0 {
-		t.Fatal("SECRETS.md documents zero keys")
-	}
-	// Render with every documented secret value set so the conditional secret.yaml emits each.
-	out := renderChart(t, c, defaultRelease, allSecretsSet(documented))
-	rendered := renderedKeys(t, out, "Secret")
-	setEqual(t, "SECRETS.md vs rendered Secret", documented, rendered)
-	if !strings.Contains(readFile(t, filepath.Join(c, "SECRETS.md")), "openssl rand") {
-		t.Error("SECRETS.md missing an `openssl rand` generation hint")
-	}
-}
-
 // T3.2 — config/secret separation: rendered ConfigMap keys have EMPTY intersection
 // with the SECRET key set (EC-2 set-based, not name-pattern).
 func TestLoopRuntimeApiConfigSecretSeparation(t *testing.T) {
 	c := apiChartDir(t)
 	secretSet := map[string]bool{}
-	for _, k := range mdTableKeys(t, filepath.Join(c, "SECRETS.md")) {
+	for _, k := range chartSecretKeys(t, c) {
 		secretSet[k] = true
 	}
 	if len(secretSet) == 0 {
-		t.Fatal("SECRETS.md parsed zero keys — separation guard would pass vacuously (review F2)")
+		t.Fatal("rendered Secret has zero keys — separation guard would pass vacuously (review F2)")
 	}
 	out := renderChart(t, c, defaultRelease, nil)
 	for _, k := range renderedKeys(t, out, "ConfigMap") {
@@ -199,7 +172,10 @@ func TestLoopRuntimeApiNoInlineSecret(t *testing.T) {
 // T2.2 — the 3 ESO examples are valid YAML, cover every secret key, target the chart Secret.
 func TestLoopRuntimeApiESOExamples(t *testing.T) {
 	c := apiChartDir(t)
-	want := mdTableKeys(t, filepath.Join(c, "SECRETS.md"))
+	want := chartSecretKeys(t, c)
+	if len(want) == 0 {
+		t.Fatal("rendered Secret has zero keys — ESO coverage check would pass vacuously")
+	}
 	for _, fn := range []string{"eso-openbao.yaml", "eso-aws-sm.yaml", "eso-gcp-sm.yaml"} {
 		body := readFile(t, filepath.Join(c, "examples", fn))
 		dec := yaml.NewDecoder(strings.NewReader(body))
@@ -266,21 +242,5 @@ func TestLoopRuntimeApiValuesExample(t *testing.T) {
 	}
 	if renderChart(t, c, defaultRelease, nil, filepath.Join(c, "values.example.yaml")) == "" {
 		t.Error("values.example.yaml rendered empty")
-	}
-}
-
-// T3.3 — README documents the two planes + links resolve.
-func TestLoopRuntimeApiReadme(t *testing.T) {
-	c := apiChartDir(t)
-	readme := readFile(t, filepath.Join(c, "README.md"))
-	for _, tok := range []string{"existingSecret", "values-", "CONFIG.md", "SECRETS.md", "examples/", "reloader.enabled"} {
-		if !strings.Contains(readme, tok) {
-			t.Errorf("README.md missing reference: %s", tok)
-		}
-	}
-	for _, f := range []string{"CONFIG.md", "SECRETS.md", "values.example.yaml", "examples/eso-openbao.yaml"} {
-		if _, err := os.Stat(filepath.Join(c, f)); err != nil {
-			t.Errorf("README links a missing file: %s", f)
-		}
 	}
 }

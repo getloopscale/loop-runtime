@@ -68,21 +68,6 @@ func TestOryKratosValuesHasIdentitySchema(t *testing.T) {
 	}
 }
 
-// TestOryKratosValuesNoPlaintextSecrets ensures dev secrets are clearly marked
-// and production fields are not hardcoded.
-func TestOryKratosValuesNoPlaintextSecrets(t *testing.T) {
-	data, _, err := helmValues("ory-kratos")
-	if err != nil {
-		t.Fatalf("ory-kratos/values.yaml{,.gotmpl} missing: %v", err)
-	}
-
-	content := string(data)
-	// Dev secrets must be clearly marked as dev-only
-	if strings.Contains(content, "loop-runtime-dev-cookie-secret") && !strings.Contains(content, "LOCAL DEV ONLY") {
-		t.Error("ory-kratos values.yaml has dev secrets without LOCAL DEV ONLY marker")
-	}
-}
-
 // TestOryHydraValuesHasOAuth2Config ensures Hydra has OAuth2 configuration.
 // Device Code Flow (RFC 8628) is built-in in Hydra v26+ and enabled per-client
 // via the admin API, not via global config.

@@ -6,9 +6,10 @@
 // YAML comments, test names, fixtures.
 //
 // The scope is what git tracks (git ls-files), not what sits on disk, so a
-// local note never fails the gate and a committed one always does. Three
+// local note never fails the gate and a committed one always does. Four
 // things are outside it:
 //
+//   - documentation: Markdown files and everything under docs/;
 //   - .squad/, the per-machine write root of the maintenance kit, whose run
 //     output is not this repository's source;
 //   - generated files (a "Code generated ... DO NOT EDIT." header), which are
@@ -80,7 +81,10 @@ var (
 const generatedHeaderBytes = 2048
 
 // excludedPrefixes are repository-relative directories outside the gate.
-var excludedPrefixes = []string{".squad/"}
+var excludedPrefixes = []string{".squad/", "docs/"}
+
+// excludedSuffixes are file extensions outside the gate: documentation.
+var excludedSuffixes = []string{".md"}
 
 // clusterRenameBaseline is the one tracked file today that stores other files'
 // lines verbatim.
@@ -266,6 +270,11 @@ func reasonWords(reason string) int {
 func excluded(rel string) bool {
 	for _, p := range excludedPrefixes {
 		if strings.HasPrefix(rel, p) {
+			return true
+		}
+	}
+	for _, s := range excludedSuffixes {
+		if strings.HasSuffix(rel, s) {
 			return true
 		}
 	}

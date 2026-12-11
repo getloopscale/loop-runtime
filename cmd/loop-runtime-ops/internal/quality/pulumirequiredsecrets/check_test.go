@@ -23,46 +23,24 @@ func writeFile(t *testing.T, root, rel, body string) {
 	}
 }
 
-// buildFixture creates the minimum repo layout to satisfy the invariant.
-// Every required prod/staging/drill key is present either as a config entry
-// or as a comment, and the SoT doc backticks each prod key.
+// buildFixture creates the minimum repo layout to satisfy the invariant:
+// every required prod and drill key is a config entry.
 func buildFixture(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 
 	writeFile(t, root, prodStackPath,
 		"config:\n"+
-			"  # Required secrets (may be encrypted-placeholder or omitted):\n"+
-			"  # spacesAccessKeyId — DO Spaces access\n"+
-			"  # spacesSecretAccessKey — DO Spaces secret\n"+
-			"  # digitaloceanToken — DO API\n"+
-			"  # cfApiToken — Cloudflare Zone + Worker\n"+
-			"  # giteaAdminPassword — Gitea admin\n"+
-			"  # minioRootPassword — MinIO root\n",
-	)
-	writeFile(t, root, stagingStackPath,
-		"config:\n"+
-			"  # spacesAccessKeyId — DO Spaces\n"+
-			"  # spacesSecretAccessKey — DO Spaces\n"+
-			"  # digitaloceanToken — DO API\n"+
-			"  # cfApiToken — Cloudflare\n",
+			"  loop-runtime-infra:spacesAccessKeyId:\n    secure: v1:a\n"+
+			"  loop-runtime-infra:spacesSecretAccessKey:\n    secure: v1:b\n"+
+			"  loop-runtime-infra:digitaloceanToken:\n    secure: v1:c\n"+
+			"  loop-runtime-infra:cfApiToken:\n    secure: v1:d\n",
 	)
 	writeFile(t, root, drillStackPath,
 		"config:\n"+
 			"  cfAccountId: some-account\n"+
 			"  spacesAccessId: some-id\n"+
 			"  spacesSecretKey: some-key\n",
-	)
-	writeFile(t, root, sotDocPath,
-		"# Credentials Required\n\n"+
-			"| Key | Purpose |\n"+
-			"|---|---|\n"+
-			"| `spacesAccessKeyId` | DO Spaces access |\n"+
-			"| `spacesSecretAccessKey` | DO Spaces secret |\n"+
-			"| `digitaloceanToken` | DO API |\n"+
-			"| `cfApiToken` | Cloudflare |\n"+
-			"| `giteaAdminPassword` | Gitea admin |\n"+
-			"| `minioRootPassword` | MinIO |\n",
 	)
 	return root
 }
@@ -77,14 +55,12 @@ func TestCheck_CanonicalPasses(t *testing.T) {
 
 func TestCheck_ProdMissingKeyFails(t *testing.T) {
 	root := buildFixture(t)
-	// Rewrite prod stack without giteaAdminPassword.
+	// Rewrite prod stack without cfApiToken.
 	writeFile(t, root, prodStackPath,
 		"config:\n"+
-			"  # spacesAccessKeyId\n"+
-			"  # spacesSecretAccessKey\n"+
-			"  # digitaloceanToken\n"+
-			"  # cfApiToken\n"+
-			"  # minioRootPassword\n",
+			"  loop-runtime-infra:spacesAccessKeyId:\n    secure: v1:a\n"+
+			"  loop-runtime-infra:spacesSecretAccessKey:\n    secure: v1:b\n"+
+			"  loop-runtime-infra:digitaloceanToken:\n    secure: v1:c\n",
 	)
 	_, err := violationOf(Check(Config{RepoRoot: root}))
 	if !errors.Is(err, ErrViolations) {
@@ -92,29 +68,25 @@ func TestCheck_ProdMissingKeyFails(t *testing.T) {
 	}
 }
 
-func TestCheck_SotDocDropsKeyFails(t *testing.T) {
+// A key named only in a comment configures nothing.
+func TestCheck_KeyOnlyInCommentFails(t *testing.T) {
 	root := buildFixture(t)
-	// Rewrite SoT dropping the backtick around cfApiToken (still bare mention — insufficient).
-	writeFile(t, root, sotDocPath,
-		"# Credentials Required\n\n"+
-			"| `spacesAccessKeyId` |\n"+
-			"| `spacesSecretAccessKey` |\n"+
-			"| `digitaloceanToken` |\n"+
-			"| cfApiToken |\n"+ // <- bare, no backticks
-			"| `giteaAdminPassword` |\n"+
-			"| `minioRootPassword` |\n",
+	writeFile(t, root, prodStackPath,
+		"config:\n"+
+			"  # pulumi config set --secret cfApiToken <value> --stack prod\n"+
+			"  loop-runtime-infra:spacesAccessKeyId:\n    secure: v1:a\n"+
+			"  loop-runtime-infra:spacesSecretAccessKey:\n    secure: v1:b\n"+
+			"  loop-runtime-infra:digitaloceanToken:\n    secure: v1:c\n",
 	)
 	_, err := violationOf(Check(Config{RepoRoot: root}))
 	if !errors.Is(err, ErrViolations) {
-		t.Fatalf("expected ErrViolations when SoT drops backticks around a required key, got %v", err)
+		t.Fatalf("expected ErrViolations when a key is only in a comment, got %v", err)
 	}
 }
 
 func TestCheck_ProdStackMissingFails(t *testing.T) {
 	root := t.TempDir()
-	// Only SoT + staging present; no prod stack file.
-	writeFile(t, root, stagingStackPath, "config:\n")
-	writeFile(t, root, sotDocPath, "# CR\n\n`spacesAccessKeyId` `spacesSecretAccessKey` `digitaloceanToken` `cfApiToken` `giteaAdminPassword` `minioRootPassword`\n")
+	// No prod stack file.
 	_, err := violationOf(Check(Config{RepoRoot: root}))
 	if !errors.Is(err, ErrViolations) {
 		t.Fatalf("expected ErrViolations when prod stack missing, got %v", err)

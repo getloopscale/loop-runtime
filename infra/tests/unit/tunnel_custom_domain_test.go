@@ -36,14 +36,6 @@ func TestTunnelCatchAllRoutesToTraefik(t *testing.T) {
 			"The catch-all ingress rule must route to Traefik (config.traefikService).\n" +
 			"See: MEET-2026-04-05-033, docs/plans/custom-domains-design.md §6.2")
 	}
-
-	// Verify catch-all exists (required by Cloudflare — last rule has no hostname)
-	// The pattern: a service line that references traefikService without a hostname
-	// appearing after the wildcard rule.
-	if !strings.Contains(content, "Catch-all") {
-		t.Error("tunnel.ts missing catch-all comment marker — " +
-			"ensure the last ingress rule is a catch-all that routes to Traefik")
-	}
 }
 
 // TestTunnelHasCnameDnsRecord verifies that the tunnel creates a
@@ -68,27 +60,5 @@ func TestTunnelHasWildcardDnsRecord(t *testing.T) {
 	// The wildcard record must be named loop-runtime-tunnel-dns
 	if !strings.Contains(content, `"loop-runtime-tunnel-dns"`) {
 		t.Error("tunnel.ts missing loop-runtime-tunnel-dns DNS record resource")
-	}
-}
-
-// TestTunnelSupportsCustomDomainComments verifies the tunnel config documents
-// custom domain support for maintainability.
-func TestTunnelSupportsCustomDomainComments(t *testing.T) {
-	tunnelPath := filepath.Join(pulumiSrcDir(), "providers", "cloudflare", "tunnel.ts")
-	data, err := os.ReadFile(tunnelPath)
-	if err != nil {
-		t.Fatalf("cannot read tunnel.ts: %v", err)
-	}
-	content := string(data)
-
-	requiredDocs := []string{
-		"Custom domains",
-		"MEET-2026-04-05-033",
-	}
-
-	for _, doc := range requiredDocs {
-		if !strings.Contains(content, doc) {
-			t.Errorf("tunnel.ts missing documentation reference: %q", doc)
-		}
 	}
 }

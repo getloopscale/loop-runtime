@@ -218,7 +218,7 @@ func TestQualityList_DefaultTabbed(t *testing.T) {
 
 // T3 — per-task attribution from a fixture taskfile returns the exact gate→task map.
 func TestTaskGateTasks_FromFixture(t *testing.T) {
-	tf := writeFixtureTaskfile(t, "advisory-lock-scope", "script-count", "regression-matrix")
+	tf := writeFixtureTaskfile(t, "advisory-lock-scope", "script-count", "mock-budget")
 	got, err := taskGateTasks(tf)
 	if err != nil {
 		t.Fatalf("taskGateTasks: %v", err)
@@ -226,7 +226,7 @@ func TestTaskGateTasks_FromFixture(t *testing.T) {
 	want := map[string][]string{
 		"advisory-lock-scope": {"gates"},
 		"script-count":        {"gates"},
-		"regression-matrix":   {"gates"},
+		"mock-budget":         {"gates"},
 	}
 	if len(got) != len(want) {
 		t.Errorf("attribution size=%d want=%d (%v)", len(got), len(want), got)

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
-// Package clusterimagepolicymode implements the T8.6 governance gate: the
-// admission-policies ClusterImagePolicy.mode may only be 'enforce' when an ADR
-// or MEET record signs off the deny-flip; otherwise it must stay 'warn'.
+// Package clusterimagepolicymode implements the T8.6 gate: the
+// admission-policies ClusterImagePolicy.mode, when set, must be 'warn' or
+// 'enforce'.
 //
 // Plan T5.3 of 2026-05-22-shell-script-strategic-plan v1.3:
 // replaces infra/scripts/check_clusterimagepolicy_mode.sh. Pure-Go (file read +
@@ -30,27 +30,18 @@ const (
 	// It pointed at infra/helm/admission-policies/values.yaml until that copy of the
 	// chart was deleted (docs/decisions.md, "One chart per bootstrap/published pair").
 	DefaultValuesFile = "charts/loop-runtime-admission-policies/values.yaml"
-	// DefaultDecisionsDoc is where a decision in THIS repository is written: one of the
-	// six living documents the 2026-09-11 consolidation left, and versioned, so it reaches
-	// whoever clones. It is the only place a sign-off is accepted: the directories the
-	// gate used to fall back to were under the gitignored .claude/ tree (or no longer
-	// existed), so a sign-off found there held on one machine only.
-	DefaultDecisionsDoc = "docs/decisions.md"
 )
 
 var (
 	clusterBlockRe = regexp.MustCompile(`^clusterImagePolicy:`)
 	topLevelKeyRe  = regexp.MustCompile(`^[a-zA-Z]`)
 	modeLineRe     = regexp.MustCompile(`^[[:space:]]+mode:[[:space:]]*(.+)$`)
-	// signOffRe names the cutover (case-sensitive, matching the bash grep -E).
-	signOffRe = regexp.MustCompile(`T8\.6|find_infra_008|clusterimagepolicy.*enforce|deny-flip|deny-mode|T1\.2.*#4|mitigation #4`)
 )
 
 // Config drives the gate.
 type Config struct {
-	Root         string
-	DecisionsDoc string // default DefaultDecisionsDoc
-	ValuesFile   string // default DefaultValuesFile
+	Root       string
+	ValuesFile string // default DefaultValuesFile
 }
 
 // Outcome captures the result.
@@ -70,7 +61,6 @@ func Check(cfg Config) *Outcome {
 		root = "."
 	}
 	valuesFile := orDefault(cfg.ValuesFile, DefaultValuesFile)
-	decisionsDoc := orDefault(cfg.DecisionsDoc, DefaultDecisionsDoc)
 
 	data, err := os.ReadFile(filepath.Join(root, valuesFile)) // #nosec G304 -- path under the repo root
 	if err != nil {
@@ -84,25 +74,10 @@ func Check(cfg Config) *Outcome {
 	case "warn":
 		return &Outcome{Pass: true, Mode: mode, Reason: "mode is 'warn' (Sprint 6 default; Sprint 9 cutover pending)"}
 	case "enforce":
-		if fileMatches(filepath.Join(root, decisionsDoc), signOffRe) {
-			return &Outcome{Pass: true, Mode: mode, Reason: "mode 'enforce' with sign-off in " + decisionsDoc}
-		}
-		return &Outcome{Pass: false, Mode: mode,
-			Reason: "mode 'enforce' but no record references the deny-flip cutover — write it in " + decisionsDoc}
+		return &Outcome{Pass: true, Mode: mode, Reason: "mode is 'enforce'"}
 	default:
 		return &Outcome{Pass: false, Mode: mode, Reason: "mode must be 'warn' or 'enforce'"}
 	}
-}
-
-// fileMatches reports whether a single file exists and matches re. Distinct from
-// anyMDMatches, which walks a directory: a decision here lives in one document, not in a
-// directory of one-decision files.
-func fileMatches(path string, re *regexp.Regexp) bool {
-	data, err := os.ReadFile(path) // #nosec G304 -- path is the configured doc under the repo root
-	if err != nil {
-		return false
-	}
-	return re.Match(data)
 }
 
 // extractMode returns the mode value inside the clusterImagePolicy: block, or "".

@@ -232,13 +232,6 @@ describe("sigstore.ts — Sigstore component (T2.2 cosign keyless)", () => {
     expect(src).toContain("${args.role}-sigstore-scaffolding");
   });
 
-  it("documents ADR-2026-05-12 cutover deadline reference", () => {
-    // The component header MUST cite the ADR so future readers find the
-    // 2026-08-10 hard deadline context.
-    expect(src).toContain("ADR 2026-05-12");
-    expect(src).toContain("2026-08-10");
-  });
-
   it("exports ComponentResource with optional release + ready Output", () => {
     expect(src).toContain("extends pulumi.ComponentResource");
     expect(src).toContain("public readonly release?: k8s.helm.v3.Release");

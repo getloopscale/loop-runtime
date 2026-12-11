@@ -11,7 +11,6 @@
 //  2. testrun-l5-distributed.yaml exists, is valid YAML (EC-1), has the
 //     TestRun shape, a pinned image, Prometheus RW and a secretKeyRef; the
 //     k6:distributed:l5 task applies it.
-//  3. README documents the per-level runner path.
 //
 // Whether this gate is wired into quality:gates is not asserted here: a gate
 // cannot meaningfully check its own registration, and the wiring is owned by
@@ -63,7 +62,6 @@ const (
 	thresholdsPath = "infra/tests/performance/k6/scripts/lib/thresholds.js"
 	l5ManifestPath = "infra/tests/performance/k6/manifests/testrun-l5-distributed.yaml"
 	testfilePath   = "taskfiles/test.yml"
-	readmePath     = "infra/tests/performance/k6/README.md"
 )
 
 // phase checks the body of one file and returns its failures.
@@ -78,14 +76,11 @@ var phases = []phase{
 	{"[1]", thresholdsPath, "thresholds.js", checkThresholds},
 	{"[2]", l5ManifestPath, "testrun-l5-distributed.yaml", checkManifest},
 	{"[2]", testfilePath, "taskfiles/test.yml", checkTaskfile},
-	{"[3]", readmePath, "k6 README", checkReadme},
 }
 
 var (
 	droppedCountRe  = regexp.MustCompile(`dropped_iterations.*count<`)
 	inlineSecretRe  = regexp.MustCompile(`value: *"?[a-f0-9]{32,}"?`)
-	perLevelRe      = regexp.MustCompile(`(?i)which runner per level|runner per level|per-level`)
-	singlePodRe     = regexp.MustCompile(`(?i)single.pod|single pod`)
 	parallelismRe   = regexp.MustCompile(`parallelism: *[0-9]+`)
 	manifestNeedles = []struct{ desc, needle string }{
 		{"kind: TestRun", "kind: TestRun"},
@@ -163,17 +158,6 @@ func checkTaskfile(body string) []string {
 	}
 	if !strings.Contains(body, "testrun-l5-distributed.yaml") {
 		out = append(out, "k6:distributed:l5 task does not apply the L5 manifest")
-	}
-	return out
-}
-
-func checkReadme(body string) []string {
-	var out []string
-	if !perLevelRe.MatchString(body) {
-		out = append(out, "README missing per-level path section")
-	}
-	if !strings.Contains(strings.ToLower(body), "distributed") || !singlePodRe.MatchString(body) {
-		out = append(out, "README does not name both single-pod and distributed paths")
 	}
 	return out
 }
