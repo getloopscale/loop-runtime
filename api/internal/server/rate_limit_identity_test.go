@@ -122,3 +122,33 @@ func TestRouter_OneIdentityOverItsReadBudgetLeavesTheRestOfTheTenantAlone(t *tes
 		t.Errorf("another identity of the same tenant: status %d, want 200", rec.Code)
 	}
 }
+
+// A credential header proves nothing until auth accepts it. On a route that never
+// checks one, a request that carries any Authorization or X-Service-Auth value is
+// still counted against its address (#490): 200 such requests in a minute leave
+// 80 refused, as they would without the header.
+func TestRouter_UnverifiedCredentialHeadersDoNotLiftTheAddressLimitOnPublicRoutes(t *testing.T) {
+	for name, header := range map[string][2]string{
+		"Authorization":  {"Authorization", "Bearer garbage"},
+		"X-Service-Auth": {"X-Service-Auth", "garbage"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := identityLimitedRouter(t, 600)
+
+			limited := 0
+			for range 200 {
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/version", nil)
+				req.RemoteAddr = sharedAddress
+				req.Header.Set(header[0], header[1])
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				if rec.Code == http.StatusTooManyRequests {
+					limited++
+				}
+			}
+			if limited != 80 {
+				t.Errorf("%d of 200 requests with %s refused with 429, want 80 (limit 120 per minute)", limited, header[0])
+			}
+		})
+	}
+}

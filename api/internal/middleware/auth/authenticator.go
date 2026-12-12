@@ -114,6 +114,7 @@ func (a *Authenticator) RequireAdminService(next http.Handler) http.Handler {
 			return
 		}
 		if a.AdminServiceAuthorized(r) {
+			markAuthenticated(r.Context())
 			next.ServeHTTP(w, r)
 			return
 		}
