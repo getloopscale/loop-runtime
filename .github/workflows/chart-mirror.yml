@@ -1,11 +1,9 @@
 # chart-mirror: copies every third-party chart the staging helmfiles install to the OCI mirror
-# on the company forge, which staging reads them from (#302). A GitHub Pages address that
-# stopped answering from the staging host failed whole rebuilds while each sync added every
-# upstream repository. infra/staging/chart-mirror.sh skips the charts already there, so a run
-# with nothing new only reads.
-#
-# It runs where the mirror lives: with FORGE_HOST unset (GitHub-hosted delivery) there is no
-# forge to push to, and the job does nothing.
+# on GHCR, ghcr.io/getloopscale/charts, which staging reads them from (#302). A GitHub Pages
+# address that stopped answering from the staging host failed whole rebuilds while each sync
+# added every upstream repository. infra/staging/chart-mirror.sh skips the charts already
+# there, so a run with nothing new only reads. The run's own token writes the packages
+# (#475); the staging host reads them with its ghcr-pull credential.
 name: chart-mirror
 on:
   # develop only: staging deploys develop, and a push to workspace mirrored charts that
@@ -27,10 +25,12 @@ concurrency:
 
 jobs:
   mirror:
-    name: "copy the staging charts to the forge mirror"
-    if: vars.FORGE_HOST != ''
+    name: "copy the staging charts to the GHCR mirror"
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
         with:
@@ -52,7 +52,7 @@ jobs:
           sudo install -m 0755 "${dir}/helmfile" /usr/local/bin/helmfile
           helmfile --version
           helm version --short
-          # The forge's runner image has no PyYAML; GitHub's has it.
+          # PyYAML reads the rendered helmfiles; install it when the runner image lacks it.
           if ! python3 -c 'import yaml' 2>/dev/null; then
             sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml
           fi
@@ -60,6 +60,7 @@ jobs:
 
       - name: Copy the charts that are missing
         env:
-          FORGE_USERNAME: ${{ secrets.FORGE_USERNAME }}
-          FORGE_TOKEN: ${{ secrets.FORGE_TOKEN }}
+          CHART_MIRROR: ghcr.io/getloopscale/charts
+          CHART_MIRROR_USERNAME: ${{ github.actor }}
+          CHART_MIRROR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash infra/staging/chart-mirror.sh push
