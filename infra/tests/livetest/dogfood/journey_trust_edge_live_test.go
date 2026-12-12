@@ -128,6 +128,18 @@ var _ = Describe("Guardrails on the app host", Label("live", "dogfood", "trust-e
 		Expect(elapsed).To(BeNumerically("<", 3*time.Second), "the PII scan of 99k dots took %s", elapsed)
 	})
 
+	// getloopscale/loop-guardrails#109: content over the 100k cap was refused with the message for
+	// empty content, so the caller looked for the wrong problem. The refusal now names the cap.
+	It("refuses content over the cap with a message that names it", func() {
+		status, out := trust("POST", "/guard", map[string]any{
+			"content":   strings.Repeat(".", 100_001),
+			"direction": "input",
+		})
+		Expect(status).To(Equal(422), "POST /v1/trust/guard: %v", out)
+		Expect(out["code"]).To(Equal("INVALID_BODY"))
+		Expect(out["message"]).To(Equal("content exceeds 100000 characters"))
+	})
+
 	// getloopscale/loop-guardrails#107: a tenant pattern with overlapping alternation passed the
 	// ReDoS check and ran on V8, where (a|a)+$ grows about 3x with every two characters: 26 took
 	// 0.9 s on staging. On RE2 it is linear, and a lookahead, which RE2 cannot run, is refused.

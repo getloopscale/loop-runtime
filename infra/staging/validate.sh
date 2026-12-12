@@ -145,7 +145,9 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     /v1/trust/guard, sees loopguardrails block it with 422, and finds the block in the
 #     tenant's enforcement events. It also sends inputs that used to stall the service, a
 #     PII scan of 99k dots and a tenant pattern (a|a)+$, and needs them answered within 3
-#     and 5 seconds (getloopscale/loop-guardrails#106, #107). The key is revoked at the end (#299).
+#     and 5 seconds (getloopscale/loop-guardrails#106, #107). Content over the 100k cap must be
+#     refused with a message that names the cap (getloopscale/loop-guardrails#109). The key is
+#     revoked at the end (#299).
 #   db-entry: takes the validation team's database from the console (created, or an
 #     existing one with a new password), connects to the public host it hands out with
 #     sslmode=verify-full and sees the session encrypted; a client without TLS, the
