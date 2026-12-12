@@ -133,10 +133,10 @@ platformImages:
     loopconsole: "develop-8f7aa4c"
     loopconsole-dashboard: "develop-8f7aa4c"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
-    # infra/staging/sandbox.sh runs it on the host's Docker. Build 89fef68 of develop answers
-    # 404, not 500, to a logs read that races the sandbox's deletion
-    # (getloopscale/loop-sandbox#52).
-    loopsandbox: "sha-89fef68"
+    # infra/staging/sandbox.sh runs it on the host's Docker. Build 60be501 of develop answers
+    # 404, not 500, to a logs read that races the sandbox's deletion, also when another API
+    # replica runs the delete (getloopscale/loop-sandbox#52, #57).
+    loopsandbox: "sha-60be501"
     # The data-plane services, each published by its own repository: loop-trace public on
     # GHCR, loop-rag private there (pulled with aws.imagePullSecret).
     # loop-trace develop 5f77cf0, the newest build on GHCR (#475).
