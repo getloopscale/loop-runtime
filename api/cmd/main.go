@@ -313,6 +313,9 @@ func setupBuildHandler(
 	if orchDeps.ReleaseStatuses != nil {
 		buildHandler = buildHandler.WithReleaseStatuses(orchDeps.ReleaseStatuses)
 	}
+	if orchDeps.DeployFailures != nil {
+		buildHandler = buildHandler.WithDeployFailures(orchDeps.DeployFailures)
+	}
 	if crossTenant == nil {
 		return buildHandler
 	}

@@ -140,6 +140,9 @@ type BuildStatusResponse struct {
 	// DeployStatus is how the deploy of this build did (see DeployStatusOf).
 	// Absent for a build that has no release in its environment.
 	DeployStatus string `json:"deploy_status,omitempty"`
+	// DeployError says why the deploy failed, as the deploy.sync_failed event
+	// does. Present only when DeployStatus is "failed" and a reason was recorded.
+	DeployError string `json:"deploy_error,omitempty"`
 }
 
 // AdmissionChecker is the minimal contract the build handler needs from
@@ -178,6 +181,8 @@ type BuildHandler struct {
 	secretResync SecretResyncer     // V9 L20: resync PG secrets to workload K8s post-envEnsurer
 	// releases is optional: nil leaves deploy_status out.
 	releases ReleaseStatusLookup
+	// failures is optional: nil leaves deploy_error out.
+	failures DeployFailureLookup
 }
 
 // EnvironmentEnsurer ensures the requested environment exists (auto-create
@@ -481,6 +486,15 @@ func (h *BuildHandler) Get(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		resp.DeployStatus = DeployStatusOf(statuses[buildID])
+	}
+	if h.failures != nil && resp != nil && resp.DeployStatus == "failed" {
+		reason, err := h.failures.DeployFailureReason(ctx, buildID)
+		if err != nil {
+			h.logger.Error("deploy failure lookup failed", "build_id", buildID, "tenant_id", uc.TenantID, "error", err)
+			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+			return
+		}
+		resp.DeployError = reason
 	}
 
 	httpio.WriteJSON(w, http.StatusOK, resp)

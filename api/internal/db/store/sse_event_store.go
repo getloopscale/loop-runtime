@@ -136,6 +136,29 @@ func (s *PostgresEventStore) ListBuildsWithoutLiveTimeline(ctx context.Context, 
 	return builds, rows.Err()
 }
 
+// DeployFailureReason returns the reason of the build's latest
+// deploy.sync_failed event, or "" when the build has none (#428).
+func (s *PostgresEventStore) DeployFailureReason(ctx context.Context, buildID string) (string, error) {
+	rows, err := s.queryDB.Query(ctx,
+		"SELECT COALESCE(data->>'reason', data->>'error', '') FROM sse_events WHERE build_id = $1 AND event_type = 'deploy.sync_failed' ORDER BY id DESC LIMIT 1",
+		buildID,
+	)
+	if err != nil {
+		return "", fmt.Errorf("event store: deploy failure reason: %w", err)
+	}
+	defer rows.Close()
+	var reason string
+	if rows.Next() {
+		if err := rows.Scan(&reason); err != nil {
+			return "", fmt.Errorf("event store: scan deploy failure reason: %w", err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", fmt.Errorf("event store: deploy failure reason rows: %w", err)
+	}
+	return reason, nil
+}
+
 // GetAfter returns all events for a build with ID greater than afterID, ordered by ID ascending.
 // Returns an empty slice (not nil) when no events match.
 func (s *PostgresEventStore) GetAfter(ctx context.Context, buildID string, afterID int64) ([]ports.SSEEvent, error) {
