@@ -165,8 +165,9 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     tools, declaring a healthcheck other than /health, which the app alone answers,
 #     so the deploy is ready only if the probes use the declared path (#404), reads its logs, scales it, sets a secret, finds the changes in the audit
 #     trail under the client, and checks that another team, a read-only token and a
-#     token of another resource are refused; then deletes the project. About as long as
-#     a first build of the probe app (#390).
+#     token of another resource are refused; then deletes the project, and checks that a
+#     registered client cannot update its registration (getloopscale/loop-console#839).
+#     About as long as a first build of the probe app (#390).
 #   probe-failure: deploys the env-probe app to its own project with a healthcheck path
 #     the app answers 404 on, waits for the deploy to fail at the sync timeout and checks
 #     that GET /builds/{id} names the probe, its GET path and port, and the 404 in

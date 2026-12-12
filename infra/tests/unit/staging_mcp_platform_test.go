@@ -44,8 +44,9 @@ func TestStagingValidateSelectsTheMCPPlatformJourney(t *testing.T) {
 	if regexp.MustCompile(`\bSkip\(`).MatchString(spec) {
 		t.Error("the mcp-platform journey calls Skip: a step that cannot run must fail, not pass as skipped")
 	}
-	if n := len(regexp.MustCompile(`(?m)^\s*It\("`).FindAllString(spec, -1)); n != 16 {
-		t.Errorf("the mcp-platform journey has %d specs, want the 16 of the acceptance plan", n)
+	// 16 of the acceptance plan, and the refused registration update (getloopscale/loop-console#839).
+	if n := len(regexp.MustCompile(`(?m)^\s*It\("`).FindAllString(spec, -1)); n != 17 {
+		t.Errorf("the mcp-platform journey has %d specs, want 17", n)
 	}
 	for _, tool := range []string{`"deploy_from_source"`, `"get_build"`, `"get_runtime_logs"`, `"scale"`, `"set_secret"`, `"list_secrets"`, `"list_audit_events"`, `"delete_project"`, `"create_sandbox"`, `"run_command"`, `"write_file"`, `"read_file"`, `"delete_sandbox"`, `"publish_artifact"`, `"delete_artifact"`} {
 		if !strings.Contains(spec, tool) {

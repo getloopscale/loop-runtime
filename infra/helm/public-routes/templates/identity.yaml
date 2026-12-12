@@ -28,10 +28,12 @@ spec:
           port: {{ .hydra.port }}
 {{- if $.Values.console.enabled }}
     # OAuth dynamic client registration goes through loop-console, which forwards it to
-    # Hydra and drops the members Hydra leaves empty, which MCP clients refuse
-    # (getloopscale/loop-console#804). Only the registration itself: managing a
-    # registered client at /oauth2/register/<id> stays on Hydra.
-    - match: Host(`{{ $host }}`) && Method(`POST`) && Path(`/oauth2/register`)
+    # Hydra, enforces the registration rules and drops the members Hydra leaves empty,
+    # which MCP clients refuse (getloopscale/loop-console#804). Every method and the
+    # client management path /oauth2/register/<id> (RFC 7592) go there too: Hydra lets a
+    # client rewrite itself with any metadata there, so the console refuses the update
+    # (getloopscale/loop-console#839).
+    - match: Host(`{{ $host }}`) && (Path(`/oauth2/register`) || PathPrefix(`/oauth2/register/`))
       kind: Rule
       priority: 400
       {{- with $.Values.middlewares }}
