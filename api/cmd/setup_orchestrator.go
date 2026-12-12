@@ -138,6 +138,8 @@ type OrchestratorDeps struct {
 	// ReleaseStatuses reads the deploy outcome of builds; nil when the release
 	// store cannot answer it.
 	ReleaseStatuses buildshttp.ReleaseStatusLookup
+	// DeployFailures reads why a build's deploy failed (#428).
+	DeployFailures buildshttp.DeployFailureLookup
 	// GitOpsPusher is nil in a boot that has no GitOps repository.
 	GitOpsPusher *gitops.GiteaGitOpsPusher
 }
@@ -548,6 +550,7 @@ func setupOrchestrator(
 	return &OrchestratorDeps{
 		GitOpsPusher:        workflows.GitOpsPusher,
 		ReleaseStatuses:     releaseStatuses,
+		DeployFailures:      stores.PgEventStore,
 		Orchestrator:        orch,
 		BuildOrchestrator:   buildOrchestrator,
 		LogsHandler:         logsHandler,

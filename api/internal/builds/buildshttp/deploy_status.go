@@ -53,3 +53,16 @@ func (h *BuildHandler) WithReleaseStatuses(l ReleaseStatusLookup) *BuildHandler 
 	h.releases = l
 	return h
 }
+
+// DeployFailureLookup reads why the deploy of a build failed: the reason of
+// its latest deploy.sync_failed event, or "" when none was recorded.
+type DeployFailureLookup interface {
+	DeployFailureReason(ctx context.Context, buildID string) (string, error)
+}
+
+// WithDeployFailures makes GET /builds/{id} carry `deploy_error` for a build
+// whose deploy failed (#428).
+func (h *BuildHandler) WithDeployFailures(l DeployFailureLookup) *BuildHandler {
+	h.failures = l
+	return h
+}

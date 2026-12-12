@@ -167,6 +167,11 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     trail under the client, and checks that another team, a read-only token and a
 #     token of another resource are refused; then deletes the project. About as long as
 #     a first build of the probe app (#390).
+#   probe-failure: deploys the env-probe app to its own project with a healthcheck path
+#     the app answers 404 on, waits for the deploy to fail at the sync timeout and checks
+#     that GET /builds/{id} names the probe, its GET path and port, and the 404 in
+#     deploy_error (#428); then deletes the project. About 7 minutes, most of it the
+#     sync timeout.
 #   rag-edge: mints a rag key on the console, then creates a collection, ingests a text,
 #     waits for ready, asks a question whose answer must quote the document's code name
 #     with a citation, writes and reads a wiki page, and deletes the collection; checks
@@ -198,7 +203,7 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     staging does not have (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure}"
 # JOURNEYS split into groups that run side by side (infra/staging/journey-groups.sh), one
 # per line as "<identity>: <label filter>"; the journeys of a group run one after another,
 # as the whole suite used to. One after another the journeys took 23 minutes, most of it
@@ -208,7 +213,7 @@ JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || 
 # A group acts as its identity: `validate` is the validation identity, and any other name
 # is an identity of its own, staging-validate-<name>@getloopscale.com, with a team of its
 # own (seed_token). The groups that deploy apps (app-lifecycle, the `sample` journeys, cli,
-# mcp-platform, webhooks) are on different identities, so no two groups deploy to one
+# mcp-platform, webhooks, probe-failure) are on different identities, so no two groups deploy to one
 # project. Two projects of one team deploying at the same time is a journey of its own,
 # gitops-pair (#447). Journeys that share other state share a group:
 #   - the `sample` journeys push to one fixture repository, whose GitHub installation is
@@ -238,6 +243,7 @@ JOURNEY_GROUPS=(
 "webhooks: webhooks"
 "cli: cli"
 "mcp: mcp-platform"
+"probe: probe-failure"
 )
 # The identity whose team the fixture's GitHub installation is bound to: the group of the
 # `sample` journeys.
