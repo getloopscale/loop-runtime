@@ -45,6 +45,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A build no longer holds its environment for good when Argo loses the result of a step and keeps reporting the workflow Running. The build reaper still spares a running workflow past the RUNNING budget, but after twice that budget (60 minutes by default) it fails the build, which frees the environment for the next deploy instead of answering 409 `DEPLOY_IN_PROGRESS`, and stops the workflow. (#464)
 - Two projects of one team deployed at the same time both go live. Every project of a team deploys from the same GitOps repository, so a deploy of one project moved the revision the other's release was waiting for, and that release failed with a sync timeout although its version was running. A release now also counts as deployed when the synced revision holds its own manifests at its project's path; a newer deploy of the same environment still blocks it. (#447)
 - On staging the database proxy pulls the private loopdatabases image: the `aws-secrets-manager` release also writes `ghcr-pull` into `loop-runtime-tenant-databases`, and the `loopdatabases-proxy` release names it. (#354)
 - `POST /api/v1/environments` refuses with 400 `INVALID_NAME` an environment name that makes the namespace `loop-runtime-<tenant>-<project>-<environment>` longer than 63 characters, and the message says how many characters the name may have in that project. It used to answer 500 `INTERNAL_ERROR` after preparing the GitOps path. (#434)
