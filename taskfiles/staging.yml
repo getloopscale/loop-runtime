@@ -494,9 +494,10 @@ tasks:
         kubectl --context core -n loop-runtime-system rollout status deployment/loop-edge --timeout=180s
         # The middlewares the routes name (traefik-rate-limit, traefik-body-limit), which
         # are not a release: infra:install:cell applies the same file after its sync.
-        # Traefik disables a route whose middleware does not exist.
+        # Traefik disables a route whose middleware does not exist. The rate limit keys on
+        # the client address the edge forwarded, past the peers staging trusts (#393).
         for ctx in core cell-0 cell-1; do
-          kubectl --context "$ctx" apply -f infra/helm/traefik/middlewares.yaml
+          bash infra/helm/traefik/render-middlewares.sh infra/helmfile/environments/staging.yaml | kubectl --context "$ctx" apply -f -
         done
         bash infra/helmfile/scripts/bootstrap-aws-clusters.sh post-core
       - task: platform:verify

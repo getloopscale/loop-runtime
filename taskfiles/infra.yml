@@ -271,7 +271,7 @@ tasks:
         sync --skip-deps
       # Post-sync: Traefik middlewares + wildcard cert + TLSStore
       # (these are non-helm CRs that depend on Traefik + cert-manager CRDs being installed)
-      - kubectl --context "{{.CELL_CTX}}" apply -f infra/helm/traefik/middlewares.yaml
+      - bash infra/helm/traefik/render-middlewares.sh "infra/helmfile/environments/${LOOP_RUNTIME_HELMFILE_ENV:-standalone-multi}.yaml" | kubectl --context "{{.CELL_CTX}}" apply -f -
       - kubectl --context "{{.CELL_CTX}}" apply -f infra/helm/cert-manager/traefik-tls.yaml
 
   infra:install:monitoring:
