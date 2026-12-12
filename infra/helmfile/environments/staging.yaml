@@ -127,12 +127,14 @@ platformImages:
     # loopconsole-dashboard sha256:0319ca6d43fd005499fbdaf13b6432f567b52f2626edc8c546d64c7de6beef4b.
     # A deleted project leaves the Projects list (getloopscale/loop-console#820), the Labeling
     # Queue opens its export dialog when empty (#821) and Domains shows the certificate (#818).
-    loopconsole: "develop-ced2023"
-    loopconsole-dashboard: "develop-ced2023"
+    # Build f6ac5dc adds the bundle delete to Distribution (getloopscale/loop-skills#215).
+    loopconsole: "develop-f6ac5dc"
+    loopconsole-dashboard: "develop-f6ac5dc"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
-    # infra/staging/sandbox.sh runs it on the host's Docker. The build of release 0.2.0,
-    # the first under the product name, whose templates run as loopsandbox (#388).
-    loopsandbox: "sha-aad3695"
+    # infra/staging/sandbox.sh runs it on the host's Docker. Build 89fef68 of develop answers
+    # 404, not 500, to a logs read that races the sandbox's deletion
+    # (getloopscale/loop-sandbox#52).
+    loopsandbox: "sha-89fef68"
     # The data-plane services, each published by its own repository: loop-trace public on
     # GHCR, loop-rag private there (pulled with aws.imagePullSecret).
     looptrace: "develop-19a43de"
@@ -149,8 +151,9 @@ platformImages:
     loopprompt: "develop-b95139a"
     # getloopscale/loop-store, also published to the forge only.
     loopstore: "develop-6250a3c"
-    # getloopscale/loop-skills, also published to the forge.
-    loopskills: "develop-829476a"
+    # getloopscale/loop-skills develop 20ffc68, public on GHCR: DELETE /v1/bundles/{id}
+    # removes a bundle with its items and tokens (getloopscale/loop-skills#215).
+    loopskills: "develop-20ffc68"
     # getloopscale/loop-databases develop 1ac8283 on GHCR, private there and pulled with the
     # ghcr-pull Secret: sha256:4ad4358ee5aac1396f70ea69f0713b349fe4c371294934367e0b5b5e0b97d7b3.
     # Its proxy caps the sessions of each customer database (getloopscale/loop-databases#354).
