@@ -104,6 +104,10 @@ type ReleaseConvergenceLoop struct {
 	// WithDiagnostics). Nil leaves a sync timeout naming only the probes the
 	// release declares.
 	diagnostics deploycontracts.WorkloadDiagnostics
+
+	// buildApps reads the app specs of a release's build (set via
+	// WithBuildApps), where the probed port and path are.
+	buildApps BuildAppsReader
 }
 
 // LatestReleases is the read the loop uses to tell whether a newer deploy of
