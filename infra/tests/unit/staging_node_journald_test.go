@@ -157,17 +157,17 @@ func TestNodeJournaldRefusesACapThatIsNotASize(t *testing.T) {
 	}
 }
 
-// A rebuild creates the nodes again, so the cap is applied with every deploy, where the
-// registry mirror is.
+// A rebuild creates the nodes again, so the cap is applied with every deploy, in the task
+// that logs helm in to the chart mirror.
 func TestStagingPlatformTaskCapsTheNodeJournals(t *testing.T) {
 	task := readRepoFile(t, "taskfiles", "staging.yml")
-	mirror := strings.Index(task, "bash infra/staging/registry-mirror.sh")
+	mirror := strings.Index(task, "bash infra/staging/chart-mirror.sh login")
 	journald := strings.Index(task, "bash infra/staging/node-journald.sh")
 	if journald < 0 {
 		t.Fatal("taskfiles/staging.yml never runs infra/staging/node-journald.sh")
 	}
 	if mirror < 0 {
-		t.Fatal("taskfiles/staging.yml no longer runs infra/staging/registry-mirror.sh")
+		t.Fatal("taskfiles/staging.yml no longer runs infra/staging/chart-mirror.sh login")
 	}
 	between := task[min(mirror, journald):max(mirror, journald)]
 	if regexp.MustCompile(`(?m)^  [a-z][a-z0-9:_-]*:$`).MatchString(between) {

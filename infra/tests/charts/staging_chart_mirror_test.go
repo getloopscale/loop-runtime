@@ -13,11 +13,11 @@ import (
 
 // The staging rebuild used to add every third-party chart repository the helmfiles name,
 // and one GitHub Pages address that stopped answering from the host failed whole rebuilds
-// (#302). In staging every repository is the OCI mirror on the company forge, which
+// (#302). In staging every repository is the OCI mirror on GHCR (#475), which
 // infra/staging/chart-mirror.sh fills from the upstream repositories. The other
 // environments keep the upstream ones.
 
-const stagingChartMirror = "git.getloopscale.com/getloopscale/charts"
+const stagingChartMirror = "ghcr.io/getloopscale/charts"
 
 // helmfileBuildEnv is what the helmfiles read with requiredEnv; build only renders them.
 var helmfileBuildEnv = []string{

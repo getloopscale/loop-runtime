@@ -6,8 +6,7 @@
 // GitHub stays the official home of the repository. When it cannot serve the deploy (no
 // anonymous read, no Actions), the staging host points the same script at the forge with
 // the DEPLOY_* variables. Two things differ there, and each has a test below: the run list
-// carries no `name`, and the registry issues no anonymous token. The nodes reach the
-// images of the forge through infra/staging/registry-mirror.sh, under the same names.
+// carries no `name`, and the registry issues no anonymous token.
 
 package unit
 

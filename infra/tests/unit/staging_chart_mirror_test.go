@@ -158,3 +158,35 @@ func TestChartMirrorWorkflowFillsGHCRWithTheRunToken(t *testing.T) {
 		t.Errorf("push step env CHART_MIRROR = %q, want a ghcr.io namespace", push["CHART_MIRROR"])
 	}
 }
+
+// On the staging host helm logs in to the mirror with the credential the host keeps for
+// GHCR (ghcr-pull.json), the password on stdin (#475).
+func TestChartMirrorLoginUsesTheGHCRCredential(t *testing.T) {
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "helm.calls")
+	stdin := filepath.Join(bin, "helm.stdin")
+	if err := os.WriteFile(filepath.Join(bin, "helm"), []byte("#!/bin/sh\necho \"$*\" >>\""+calls+"\"\ncat >\""+stdin+"\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cred := filepath.Join(bin, "ghcr-pull.json")
+	if err := os.WriteFile(cred, []byte(`{"username": "puller", "password": "pull-secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "infra/staging/chart-mirror.sh", "login")
+	cmd.Dir = repoRoot()
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "GHCR_PULL_FILE="+cred)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("chart-mirror.sh login: %v\n%s", err, out)
+	}
+	got, _ := os.ReadFile(calls)
+	if !strings.Contains(string(got), "registry login ghcr.io -u puller --password-stdin") {
+		t.Errorf("helm did not log in to ghcr.io as the GHCR puller:\n%s", got)
+	}
+	if strings.Contains(string(got), "pull-secret") || strings.Contains(string(out), "pull-secret") {
+		t.Error("the password reached a command line or the log")
+	}
+	if pw, _ := os.ReadFile(stdin); strings.TrimSpace(string(pw)) != "pull-secret" {
+		t.Errorf("helm read %q on stdin, want the GHCR password", pw)
+	}
+}

@@ -3,8 +3,8 @@
 #
 # chart-mirror.sh
 #
-# The staging helmfiles read every third-party chart from an OCI mirror on the company
-# forge (`chartMirror` in infra/helmfile/environments/staging.yaml): one GitHub Pages
+# The staging helmfiles read every third-party chart from an OCI mirror on GHCR
+# (`chartMirror` in infra/helmfile/environments/staging.yaml): one GitHub Pages
 # address that stopped answering from the host failed whole rebuilds (#302).
 #
 #   chart-mirror.sh push    copies every remote chart and version the staging helmfiles
@@ -13,9 +13,9 @@
 #                           CHART_MIRROR_USERNAME and CHART_MIRROR_TOKEN, which may push
 #                           packages. CHART_MIRROR names the mirror to fill; without it,
 #                           the one staging reads.
-#   chart-mirror.sh login   logs helm in to the mirror with the read credential the host
-#                           keeps for the nodes' image mirror (REGISTRY_MIRROR_FILE), so
-#                           the helmfile syncs can pull. Runs on the staging host.
+#   chart-mirror.sh login   logs helm in to the mirror with the GHCR read credential the
+#                           host keeps (GHCR_PULL_FILE, {"username", "password"}), so the
+#                           helmfile syncs can pull. Runs on the staging host.
 #
 # The credential goes to helm on stdin, never on a command line. Run from the repository
 # root.
@@ -103,8 +103,8 @@ push() {
 }
 
 login() {
-  local file="${REGISTRY_MIRROR_FILE:-/etc/loop-runtime-staging/registry-mirror.json}" target user
-  [ -r "$file" ] || fail "$file is missing: infra/staging/registry-mirror.sh documents it"
+  local file="${GHCR_PULL_FILE:-/etc/loop-runtime-staging/ghcr-pull.json}" target user
+  [ -r "$file" ] || fail "$file is missing: taskfiles/staging.yml documents it"
   target=$(mirror)
   user=$(jq -r '.username' "$file")
   jq -j '.password' "$file" | helm registry login "${target%%/*}" -u "$user" --password-stdin >/dev/null
