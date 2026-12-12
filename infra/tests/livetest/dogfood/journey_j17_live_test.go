@@ -6,11 +6,16 @@
 // J-17 Deployments + Realtime Logs of `sample`, the fixture repository the staging
 // GitHub App deploys (sample_project.go): the list of builds, the event stream of a
 // build, and its log with the ::loop-runtime:: phase markers the pipeline writes.
+//
+// A build of a commit an earlier build already built reuses that build's signed image
+// and runs no install or image step, so Scenario C reads the log of a build that built
+// its image, not whichever build the live release came from (#474).
 
 package dogfood
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -32,7 +37,8 @@ var _ = Describe("J-17 Deployments + Realtime Logs", Label("live", "dogfood", "j
 	)
 
 	BeforeEach(func() {
-		ctx, cancel = context.WithTimeout(context.Background(), sampleDeployBudget+5*time.Minute)
+		// Room for the first deploy of sample and for Scenario C's own deploy.
+		ctx, cancel = context.WithTimeout(context.Background(), 2*sampleDeployBudget+5*time.Minute)
 		s = startSampleJourney(ctx)
 		status, err := s.engine.Status(ctx, SampleProject, ProbeEnvironment)
 		Expect(err).ToNot(HaveOccurred())
@@ -68,8 +74,20 @@ var _ = Describe("J-17 Deployments + Realtime Logs", Label("live", "dogfood", "j
 	})
 
 	Context("Scenario C — build log phase markers", func() {
-		It("the log of the live release's build shows its clone, install and build phases", func() {
-			lines, err := s.engine.BuildLog(ctx, latest.BuildID)
+		It("the log of a build that built its image shows its clone, install and build phases", func() {
+			builds, _, err := s.engine.Builds(ctx, SampleProject, ProbeEnvironment, 20)
+			Expect(err).ToNot(HaveOccurred())
+			built, ok := NewestBuildThatBuiltItsImage(builds)
+			if !ok {
+				// Every listed build reused an image: a new commit is the build that
+				// builds one.
+				sha, err := PushFixtureCommit(ctx, s.fixture, SampleBranch, fmt.Sprintf("j17-%d", time.Now().UnixNano()))
+				Expect(err).ToNot(HaveOccurred(), "push to the fixture with the deploy key")
+				built, err = s.engine.WaitForCommitLive(ctx, SampleProject, sha, sampleDeployBudget)
+				Expect(err).ToNot(HaveOccurred(), "the push of %s deploys sample", shortSHA(sha))
+				Expect(builtEveryImage(built)).To(BeTrue(), "the build of a new commit %s built its image; apps %+v", shortSHA(sha), built.Apps)
+			}
+			lines, err := s.engine.BuildLog(ctx, built.BuildID)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(lines).ToNot(BeEmpty(), "a build from GitHub has a log")
 			phases := map[string]bool{}
@@ -79,7 +97,7 @@ var _ = Describe("J-17 Deployments + Realtime Logs", Label("live", "dogfood", "j
 				}
 			}
 			for _, phase := range samplePhases {
-				Expect(phases).To(HaveKey(phase), "phases in the log: %v", phases)
+				Expect(phases).To(HaveKey(phase), "phases in the log of %s: %v", built.BuildID, phases)
 			}
 		})
 	})
