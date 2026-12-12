@@ -147,8 +147,9 @@ func TestJourneyGroupsRefuseACapThatIsNotAPositiveNumber(t *testing.T) {
 	}
 }
 
-// validate.sh caps the groups that run at once below their number, so the host never starts
-// every first deploy together.
+// validate.sh caps the groups that run at once at two. Four at once were still too many for
+// the staging host: on 8ae53b5 the load reached 95 on 8 cores, available memory fell to
+// 1.1 GB with 42% of the time stalled on memory, and 13 specs failed on 502 answers.
 func TestStagingValidateCapsTheGroupsThatRunAtOnce(t *testing.T) {
 	script, _ := validateScript(t)
 	m := regexp.MustCompile(`(?m)^export JOURNEY_GROUPS_MAX_PARALLEL=(\d+)$`).FindStringSubmatch(script)
@@ -160,7 +161,11 @@ func TestStagingValidateCapsTheGroupsThatRunAtOnce(t *testing.T) {
 		t.Fatal("validate.sh sets no JOURNEY_GROUPS")
 	}
 	count := len(regexp.MustCompile(`(?m)^"`).FindAllString(groups[1], -1))
-	if limit, _ := strconv.Atoi(m[1]); limit < 1 || limit >= count {
+	limit, _ := strconv.Atoi(m[1])
+	if limit < 1 || limit >= count {
 		t.Errorf("JOURNEY_GROUPS_MAX_PARALLEL=%d with %d groups: it caps nothing", limit, count)
+	}
+	if limit > 2 {
+		t.Errorf("JOURNEY_GROUPS_MAX_PARALLEL=%d: more than two groups at once overload the staging host", limit)
 	}
 }
