@@ -261,15 +261,30 @@ jobs:
           persist-credentials: false
           path: loop-runtime
 
-      - uses: ./loop-runtime/.github/actions/private-go-workspace
+      # A scope of its own: the race detector instruments every package, so it reuses
+      # nothing the build scope holds (see .github/actions/setup-go-cached).
+      - id: workspace
+        uses: ./loop-runtime/.github/actions/private-go-workspace
         with:
           ssh-key: ${{ secrets.GOMOD_SSH_KEY }}
+          cache-scope: race
 
       - name: Test pkg and api with the race detector
         working-directory: loop-runtime
         run: |
           set -euo pipefail
           go test -race -count=1 ./pkg/... ./api/...
+
+      # Saved outside pull requests only: the race job runs on a pull request into main,
+      # which restores what develop saved.
+      - name: Save the Go cache of this scope
+        if: github.event_name != 'pull_request' && steps.workspace.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.workspace.outputs.cache-key }}
 
   # ---------------------------------------------------------------------------
   # Tenant isolation against a real PostgreSQL.
