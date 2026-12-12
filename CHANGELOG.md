@@ -12,6 +12,8 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
 ### Added
 
 - `GET /api/v1/builds/{id}` and `GET /api/v1/projects/{name}/builds` mark each app whose image the build reused with `image_reused: true`. A build of a commit that an earlier build of the project already built delivers that signed image and runs no install or image step, so its log shows the clone phase only; the field says why. The j17 journey of the staging validate reads the phase markers of a build that built its image, not of whichever build the live release came from. (#474)
