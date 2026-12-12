@@ -109,6 +109,11 @@ func registerMCPClient(ctx context.Context, env Env) (int, map[string]any) {
 	return registerNamedMCPClient(ctx, env, "staging-validate mcp-platform")
 }
 
+// registrationRateLimitWait bounds how long a call to /oauth2/register or /oauth2/register/<id>
+// waits out the console's limit of 10 calls a minute per client address. The journeys that
+// register clients share the validate host's address, so a run can meet the limit (#483).
+const registrationRateLimitWait = 70 * time.Second
+
 // registerNamedMCPClient is registerMCPClient with the client name the consent screen and
 // the connected apps show.
 func registerNamedMCPClient(ctx context.Context, env Env, name string) (int, map[string]any) {
@@ -120,7 +125,7 @@ func registerNamedMCPClient(ctx context.Context, env Env, name string) (int, map
 		"token_endpoint_auth_method": "none",
 	})
 	Expect(err).ToNot(HaveOccurred())
-	status, answer, err := CurlJSON(ctx, env, http.MethodPost, env.AuthBaseURL+"/oauth2/register", "", body)
+	status, answer, err := CurlJSONHonoringRateLimit(ctx, env, http.MethodPost, env.AuthBaseURL+"/oauth2/register", "", body, registrationRateLimitWait)
 	Expect(err).ToNot(HaveOccurred())
 	return status, answer
 }
@@ -742,7 +747,7 @@ var _ = Describe("MCP platform", Label("live", "dogfood", "mcp-platform"), Order
 		Expect(registrationToken).ToNot(BeEmpty(), "the registration answer carries no registration_access_token")
 		clientURL := env.AuthBaseURL + "/oauth2/register/" + url.PathEscape(id)
 		DeferCleanup(func() {
-			status, _, err := CurlJSON(context.Background(), env, http.MethodDelete, clientURL, registrationToken, nil)
+			status, _, err := CurlJSONHonoringRateLimit(context.Background(), env, http.MethodDelete, clientURL, registrationToken, nil, registrationRateLimitWait)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(status).To(Equal(http.StatusNoContent), "DELETE of the probe client")
 		})
@@ -760,11 +765,11 @@ var _ = Describe("MCP platform", Label("live", "dogfood", "mcp-platform"), Order
 			"authorization_code_grant_access_token_lifespan": "720h",
 		})
 		Expect(err).ToNot(HaveOccurred())
-		status, refusal, err := CurlJSON(ctx, env, http.MethodPut, clientURL, registrationToken, update)
+		status, refusal, err := CurlJSONHonoringRateLimit(ctx, env, http.MethodPut, clientURL, registrationToken, update, registrationRateLimitWait)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(status).To(Equal(http.StatusMethodNotAllowed), "PUT %s answered %d: %v (loop-console#839)", "/oauth2/register/<id>", status, refusal["error_description"])
 
-		status, stored, err := CurlJSON(ctx, env, http.MethodGet, clientURL, registrationToken, nil)
+		status, stored, err := CurlJSONHonoringRateLimit(ctx, env, http.MethodGet, clientURL, registrationToken, nil, registrationRateLimitWait)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(status).To(Equal(http.StatusOK), "GET of the probe client")
 		Expect(stringsOf(stored["grant_types"])).To(ConsistOf("authorization_code", "refresh_token"))
