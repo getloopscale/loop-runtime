@@ -30,12 +30,11 @@ import (
 //
 // The journey validates a payload and sees an invalid one refused, publishes a skill at 1.0.0,
 // publishes 1.1.0 over it, points the stable channel at 1.1.0, finds the skill through
-// :retrieve, packs it into a bundle that follows stable, and deletes the skill. Writes are
-// long-running operations: the API answers 202 with an operation id and a worker applies them.
-//
-// loopskills has no route that deletes a bundle (getloopscale/loop-skills#215), so the journey
-// empties its bundle and leaves the empty row to the nightly rebuild. The deleted skill's id
-// stays reserved for a while, so every run uses a fresh one.
+// :retrieve, packs it into a bundle that follows stable, deletes the bundle (a second delete
+// answers 404 and the list no longer holds it, getloopscale/loop-skills#215) and deletes the
+// skill. Writes are long-running operations: the API answers 202 with an operation id and a
+// worker applies them. The deleted skill's id stays reserved for a while, so every run uses a
+// fresh one.
 var _ = Describe("Skills on the app host", Label("live", "dogfood", "skills-edge"), Ordered, func() {
 	var (
 		ctx      context.Context
@@ -140,10 +139,10 @@ var _ = Describe("Skills on the app host", Label("live", "dogfood", "skills-edge
 
 	AfterAll(func() {
 		defer cancel()
-		// What a failed step left behind. An empty bundle is the most the API allows.
+		// What a failed step left behind.
 		if bundleID != "" {
-			status, _, raw := skills("PUT", "/bundles/"+bundleID+"/items", secret, map[string]any{"items": []any{}})
-			Expect(status).To(Equal(200), "emptying the bundle at the end: %s", raw)
+			status, _, raw := skills("DELETE", "/bundles/"+bundleID, secret, nil)
+			Expect(status).To(BeElementOf(204, 404), "deleting the bundle at the end: %s", raw)
 		}
 		if created && !deleted {
 			status, out, raw := skills("DELETE", "/skills/"+skillID, secret, nil)
@@ -266,12 +265,21 @@ var _ = Describe("Skills on the app host", Label("live", "dogfood", "skills-edge
 			"the bundle read back does not hold the skill on stable: %s", raw)
 	})
 
-	It("empties the bundle and deletes the skill", func() {
-		status, _, raw := skills("PUT", "/bundles/"+bundleID+"/items", secret, map[string]any{"items": []any{}})
-		Expect(status).To(Equal(200), "emptying the bundle: %s", raw)
+	It("deletes the bundle and the skill", func() {
+		status, _, raw := skills("DELETE", "/bundles/"+bundleID, secret, nil)
+		Expect(status).To(Equal(204), "DELETE the bundle: %s", raw)
+		status, _, raw = skills("DELETE", "/bundles/"+bundleID, secret, nil)
+		Expect(status).To(Equal(404), "a second DELETE of the bundle: %s", raw)
+		status, out, raw := skills("GET", "/bundles", secret, nil)
+		Expect(status).To(Equal(200), "GET the bundles: %s", raw)
+		list, _ := out["bundles"].([]any)
+		for _, item := range list {
+			b, _ := item.(map[string]any)
+			Expect(b["bundle_id"]).ToNot(Equal(bundleID), "the deleted bundle is still listed: %s", raw)
+		}
 		bundleID = ""
 
-		status, out, raw := skills("DELETE", "/skills/"+skillID, secret, nil)
+		status, out, raw = skills("DELETE", "/skills/"+skillID, secret, nil)
 		Expect(status).To(Equal(202), "DELETE the skill: %s", raw)
 		id, _ := out["operation_id"].(string)
 		finish(id, "the delete")
