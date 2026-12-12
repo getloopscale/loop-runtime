@@ -10,7 +10,9 @@
 #   chart-mirror.sh push    copies every remote chart and version the staging helmfiles
 #                           install from its upstream repository to the mirror, skipping
 #                           the ones already there. Runs in CI (chart-mirror.yml) with
-#                           FORGE_USERNAME and FORGE_TOKEN, which may push packages.
+#                           CHART_MIRROR_USERNAME and CHART_MIRROR_TOKEN, which may push
+#                           packages. CHART_MIRROR names the mirror to fill; without it,
+#                           the one staging reads.
 #   chart-mirror.sh login   logs helm in to the mirror with the read credential the host
 #                           keeps for the nodes' image mirror (REGISTRY_MIRROR_FILE), so
 #                           the helmfile syncs can pull. Runs on the staging host.
@@ -73,10 +75,10 @@ for rel in json.loads(sys.argv[2]):
 
 push() {
   local target user dir url oci chart version
-  target=$(mirror)
-  user="${FORGE_USERNAME:?FORGE_USERNAME is required to push to the mirror}"
-  : "${FORGE_TOKEN:?FORGE_TOKEN is required to push to the mirror}"
-  printf '%s' "$FORGE_TOKEN" | helm registry login "${target%%/*}" -u "$user" --password-stdin >/dev/null
+  target="${CHART_MIRROR:-$(mirror)}"
+  user="${CHART_MIRROR_USERNAME:?CHART_MIRROR_USERNAME is required to push to the mirror}"
+  : "${CHART_MIRROR_TOKEN:?CHART_MIRROR_TOKEN is required to push to the mirror}"
+  printf '%s' "$CHART_MIRROR_TOKEN" | helm registry login "${target%%/*}" -u "$user" --password-stdin >/dev/null
   dir=$(mktemp -d)
   # The trap runs after push returns, when the local is gone: it gets the path, not the name.
   # shellcheck disable=SC2064
