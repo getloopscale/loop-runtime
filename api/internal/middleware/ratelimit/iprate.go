@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
 	"github.com/getloopscale/loop-runtime/api/internal/middleware/clientip"
-	"github.com/getloopscale/loop-runtime/api/internal/middleware/observability"
 	"github.com/getloopscale/loop-runtime/api/internal/middleware/slidingwindow"
 )
 
@@ -24,8 +24,9 @@ import (
 // What it counts (#416)
 // ---------------------
 // Only the requests that prove no identity: one with no credential at all, and
-// one whose credential was refused (answered 401 or 403). A request that
-// authenticates is not counted here; the per-identity limiter behind auth
+// one whose credential auth did not accept, whatever the answer (#490: a route
+// that never checks credentials used to let any header value skip the count). A
+// request that authenticates is not counted here; the per-identity limiter behind auth
 // (ratelimit.go) is its limit. Counting it here made every user behind one
 // address (a company NAT, a CI runner, an agent platform, the console's own
 // proxy before it forwarded the client address) share 120 requests a minute.
@@ -133,16 +134,20 @@ func (l *IPRateLimiter) Middleware(next http.Handler) http.Handler {
 			writeIPRateLimited(w, retryAfter)
 			return
 		}
-		sw := observability.NewStatusWriter(w)
-		next.ServeHTTP(sw, r)
-		if status := sw.Status(); status == http.StatusUnauthorized || status == http.StatusForbidden {
+		// The header alone proves nothing: on a route that never checks it, any
+		// value would skip the count (#490). The request is counted unless auth
+		// accepted its credential.
+		ctx, authenticated := auth.WithAuthenticatedMarker(r.Context())
+		next.ServeHTTP(w, r.WithContext(ctx))
+		if !authenticated() {
 			l.counter.Allow(key)
 		}
 	})
 }
 
-// hasCredential reports whether r presents a credential: a bearer token or the
-// service-auth secret the console and the MCP server sign their calls with.
+// hasCredential reports whether r presents a credential header: a bearer token or
+// the service-auth secret the console and the MCP server sign their calls with.
+// Whether auth accepts it is known only after the handler ran.
 func hasCredential(r *http.Request) bool {
 	return r.Header.Get("Authorization") != "" || r.Header.Get("X-Service-Auth") != ""
 }

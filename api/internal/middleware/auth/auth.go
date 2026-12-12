@@ -183,6 +183,7 @@ func (a *Authenticator) MiddlewareWithTTL(validator TokenValidator, store Member
 							writeError(w, http.StatusForbidden, "TENANT_NOT_FOUND", "You are not a member of the requested team")
 							return
 						}
+						markAuthenticated(r.Context())
 						ctx := context.WithValue(r.Context(), userContextKey, &UserContext{
 							UserID:   userID,
 							Email:    email,
@@ -284,6 +285,7 @@ func (a *Authenticator) MiddlewareWithTTL(validator TokenValidator, store Member
 				}
 			}
 
+			markAuthenticated(r.Context())
 			reqCtx := context.WithValue(r.Context(), userContextKey, uc)
 			next.ServeHTTP(w, r.WithContext(reqCtx))
 		})
