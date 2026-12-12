@@ -35,6 +35,9 @@ func (f *fakeStatuses) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.issues.ServeHTTP(w, r)
 		return
 	}
+	f.issues.mu.Lock()
+	f.issues.auths = append(f.issues.auths, r.Header.Get("Authorization"))
+	f.issues.mu.Unlock()
 	body, _ := io.ReadAll(r.Body)
 	var s postedStatus
 	_ = json.Unmarshal(body, &s)
@@ -54,13 +57,19 @@ func stub(t *testing.T, body string) string {
 	return path
 }
 
-func restoreDrill(t *testing.T, drill string) (*fakeStatuses, error) {
+func restoreDrill(t *testing.T, drill string, extraEnv ...string) (*fakeStatuses, error) {
+	return restoreDrillWith(t, &fakeStatuses{issues: &fakeIssues{}}, drill, extraEnv...)
+}
+
+func restoreDrillWith(t *testing.T, github *fakeStatuses, drill string, extraEnv ...string) (*fakeStatuses, error) {
 	t.Helper()
-	github := &fakeStatuses{issues: &fakeIssues{}}
 	server := httptest.NewServer(github)
 	t.Cleanup(server.Close)
+	if github.issues.app != nil {
+		extraEnv = append(extraEnv, github.issues.app.appFiles(t, server.URL)...)
+	}
 	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/restore-drill.sh"), strings.Repeat("a", 40))
-	cmd.Env = append(alarmEnv(t, server),
+	cmd.Env = append(append(alarmEnv(t, server), extraEnv...),
 		"DEPLOY_STATE_DIR="+t.TempDir(),
 		"RESTORE_DRILL_CMD="+stub(t, drill),
 		"RESTORE_DRILL_ALARM_CMD=bash "+filepath.Join(repoRoot(), "infra/staging/alarm.sh"),

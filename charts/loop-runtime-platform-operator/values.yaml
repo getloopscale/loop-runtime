@@ -3,7 +3,7 @@ global:
   imagePullSecrets: []
 
 image:
-  repository: loop-runtime-platform-operator
+  repository: loopruntime-platform-operator
   tag: dev
   pullPolicy: IfNotPresent
 
@@ -151,7 +151,7 @@ databaseRestore:
   enabled: false
   namespace: loop-runtime-tenant-databases
   image:
-    repository: loop-runtime-ops
+    repository: loopruntime-ops
     tag: ""
   # Bound of the recovery of one restore; the Job gets 30 minutes more for the copy and
   # the swap.

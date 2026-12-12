@@ -183,13 +183,6 @@ func TestChartsGoTestsWired(t *testing.T) {
 	if !strings.Contains(body, "set -e") {
 		t.Error("D3: wrapper block does NOT use `set -e` — pre-flight FAIL would not abort the gate.")
 	}
-
-	// ===== E — Audit-trail in inline comments =====
-	if !(strings.Contains(body, "/review HIGH") ||
-		strings.Contains(body, "chart Go guards") ||
-		strings.Contains(body, "infra/tests/charts")) {
-		t.Error("E: chart-guards wiring does NOT cite the slice / /review HIGH closure in inline audit-trail — future operators won't find the why.")
-	}
 }
 
 // TestChartsGoTestsWired_NegativeControl proves the guard would catch

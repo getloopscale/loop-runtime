@@ -94,7 +94,7 @@ func NewSyncClient(cfg config.Config, transport *http.Transport, logger *slog.Lo
 	if err != nil {
 		return nil, fmt.Errorf("deployment sync client: %w", err)
 	}
-	return orchestrationbreaker.NewCircuitBreakerSyncClient(raw, circuitBreaker(cfg), logger), nil
+	return orchestrationbreaker.NewCircuitBreakerSyncClient(raw, circuitBreaker(cfg), logger).WithDiagnostics(raw), nil
 }
 
 // NewGitOpsPusher builds the Gitea pusher manifests are committed through.

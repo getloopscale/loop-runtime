@@ -1,16 +1,15 @@
 // Package pulumirequiredsecrets enforces T1.5 of plan
-// 2026-05-21-deep-review-remediation: every Pulumi.<env>.yaml stack
-// config must enumerate the required secret keys for that environment.
+// 2026-05-21-deep-review-remediation: the prod and drill Pulumi stack
+// configs must carry the required secret keys as config entries.
 //
-// Background: prior to this gate, Pulumi.prod.yaml + Pulumi.staging.yaml
-// shipped with ZERO `secure:` keys. Required secrets were documented
-// only in comments. `pulumi preview --stack prod` locally without the
+// Background: prior to this gate, Pulumi.prod.yaml shipped with ZERO
+// `secure:` keys. `pulumi preview --stack prod` locally without the
 // secrets emitted cryptic provider errors deep in resource creation
 // instead of a fail-fast "missing required config" error.
 //
-// EC-14 documented: an operator without PULUMI_CONFIG_PASSPHRASE gets
-// "failed to decrypt" instead of fail-fast — mitigated by documenting
-// the passphrase as pre-requisite in docs/operations.md.
+// Only config entries count. A key named in a YAML comment configures
+// nothing, so it does not satisfy the gate. The staging stack is not
+// checked: its secrets are set by the workflow at deploy time.
 //
 // Migrated from infra/tests/docs/pulumi-required-secrets_test.sh
 // (M-Migrate2 continuation 2026-07-07). Hermetic — pure text walk.
@@ -22,33 +21,18 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/quality/verdict"
 )
 
 const (
-	prodStackPath    = "infra/pulumi/Pulumi.prod.yaml"
-	stagingStackPath = "infra/pulumi/Pulumi.staging.yaml"
-	drillStackPath   = "infra/pulumi-drill/Pulumi.drill.yaml"
-	sotDocPath       = "docs/operations.md"
+	prodStackPath  = "infra/pulumi/Pulumi.prod.yaml"
+	drillStackPath = "infra/pulumi-drill/Pulumi.drill.yaml"
 )
 
-// requiredProd is the set of secret keys that Pulumi.prod.yaml MUST list
-// (either as a `secure:` entry or as a comment referencing the key).
-// Order irrelevant; a map keeps parity with the bash `declare -A`.
+// requiredProd is the set of secret keys that Pulumi.prod.yaml MUST carry
+// as config entries.
 var requiredProd = []string{
-	"spacesAccessKeyId",
-	"spacesSecretAccessKey",
-	"digitaloceanToken",
-	"cfApiToken",
-	"giteaAdminPassword",
-	"minioRootPassword",
-}
-
-// requiredStaging is the subset for staging (drops giteaAdminPassword +
-// minioRootPassword since staging inherits DOKS-managed PG + local Gitea).
-var requiredStaging = []string{
 	"spacesAccessKeyId",
 	"spacesSecretAccessKey",
 	"digitaloceanToken",
@@ -85,9 +69,9 @@ func (o Outcome) Verdict() verdict.Verdict {
 	return verdict.Pass
 }
 
-// ErrViolations means at least one required secret key is not enumerated
-// in its stack file OR missing from the SoT doc.
-var ErrViolations = errors.New("required Pulumi secret key missing from stack file OR SoT doc")
+// ErrViolations means at least one required secret key is not a config
+// entry of its stack file.
+var ErrViolations = errors.New("required Pulumi secret key missing from stack file")
 
 // Check runs the audit.
 func Check(cfg Config) (Outcome, error) {
@@ -107,18 +91,7 @@ func Check(cfg Config) (Outcome, error) {
 	} else {
 		for _, key := range requiredProd {
 			if !hasKeyMention(string(prodBody), key) {
-				failures = append(failures, fmt.Sprintf("prod: required secret '%s' NOT mentioned in %s (neither as config nor as comment)", key, prodStackPath))
-			}
-		}
-	}
-
-	// Staging stack.
-	if stagingBody, err := os.ReadFile(filepath.Join(root, stagingStackPath)); err != nil {
-		failures = append(failures, fmt.Sprintf("%s missing", stagingStackPath))
-	} else {
-		for _, key := range requiredStaging {
-			if !hasKeyMention(string(stagingBody), key) {
-				failures = append(failures, fmt.Sprintf("staging: required secret '%s' NOT mentioned in %s", key, stagingStackPath))
+				failures = append(failures, fmt.Sprintf("prod: required secret '%s' is not a config entry in %s", key, prodStackPath))
 			}
 		}
 	}
@@ -127,19 +100,7 @@ func Check(cfg Config) (Outcome, error) {
 	if drillBody, err := os.ReadFile(filepath.Join(root, drillStackPath)); err == nil {
 		for _, key := range requiredDrill {
 			if !hasKeyMention(string(drillBody), key) {
-				failures = append(failures, fmt.Sprintf("drill: required secret '%s' NOT mentioned in %s", key, drillStackPath))
-			}
-		}
-	}
-
-	// Cross-check: SoT doc lists same prod secrets.
-	if sotBody, err := os.ReadFile(filepath.Join(root, sotDocPath)); err != nil {
-		failures = append(failures, fmt.Sprintf("SoT doc missing: %s (run T1.1 first)", sotDocPath))
-	} else {
-		sot := string(sotBody)
-		for _, key := range requiredProd {
-			if !strings.Contains(sot, "`"+key+"`") {
-				failures = append(failures, fmt.Sprintf("Required secret '%s' missing from SoT doc — update %s", key, sotDocPath))
+				failures = append(failures, fmt.Sprintf("drill: required secret '%s' is not a config entry in %s", key, drillStackPath))
 			}
 		}
 	}
@@ -150,14 +111,10 @@ func Check(cfg Config) (Outcome, error) {
 	return Outcome{}, nil
 }
 
-// hasKeyMention ports the bash grep:
-//
-//	^\s*<key>:|^\s*[a-z][a-z0-9-]*:<key>:|#.*<key>
-//
-// Matches the key as a bare config entry, a namespaced config entry, or
-// inside a comment. Line-anchored via (?m).
+// hasKeyMention matches the key as a bare config entry or a namespaced
+// config entry (`<ns>:<key>:`). Line-anchored via (?m); comments never match.
 func hasKeyMention(body, key string) bool {
 	esc := regexp.QuoteMeta(key)
-	re := regexp.MustCompile(`(?m)^\s*` + esc + `:|^\s*[a-z][a-z0-9-]*:` + esc + `:|#.*` + esc)
+	re := regexp.MustCompile(`(?m)^\s*` + esc + `:|^\s*[a-z][a-z0-9-]*:` + esc + `:`)
 	return re.MatchString(body)
 }

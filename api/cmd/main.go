@@ -176,7 +176,8 @@ func main() {
 			os.Exit(1)
 		}
 		orchDeps = setupOrchestrator(dbAdapter, stores, workflows, cfg, httpTransport, logger, projectCap, envEnsurer,
-			deployEnvironmentSecrets(k8sDeps, logger), promotionAppExposer(k8sDeps), projectDeleteEnvironments(k8sDeps))
+			deployEnvironmentSecrets(k8sDeps, logger), promotionAppExposer(k8sDeps), projectDeleteEnvironments(k8sDeps),
+			newRepositoryStore(bgAdapter))
 		buildQuota := newPushBuildQuota(dbDeps.PlanLimiter, store.NewPostgresPlanUsageStore(dbAdapter.Pool).BuildsThisMonth, cfg.BillingUpgradeURL)
 		ghDeps = setupGitHub(dbAdapter, bgAdapter, stores, orchDeps.Orchestrator, k8sDeps, cfg, buildQuota, shutdownCtx, logger)
 	}
@@ -232,13 +233,21 @@ func main() {
 
 	healthServices := setupHealthServices(cfg)
 
-	rateLimiter := ratelimit.NewRateLimiter(60, 1*time.Minute)
+	// Per signed-in identity (#416). Sized from staging traffic on 2026-12-10:
+	// the busiest legitimate identity, one user opening console screens in two
+	// tabs, made 161 API reads in a rolling minute, and the journeys at most 15
+	// mutations. Each budget is at least 5 times that (1,000 reads is 6.2x, 120
+	// writes is 8x) and still bounds a runaway client.
+	rateLimiter := ratelimit.NewIdentityRateLimiter(ratelimit.IdentityRateLimitConfig{
+		Read:  ratelimit.Budget{Limit: 1000, Window: time.Minute},
+		Write: ratelimit.Budget{Limit: 120, Window: time.Minute},
+	})
 
 	// T2.4 of deep-review-remediation-plan + ADR D4 — pre-auth IP rate limit.
 	// Trusted-proxy CIDRs from env (Cloudflare egress in production; empty
-	// in dev so X-Forwarded-For is never honored). Limit defaults to
-	// 120/min/IP — enough headroom for legitimate batch CLIs, stings on
-	// brute-force.
+	// in dev so X-Forwarded-For is never honored). 120/min/IP, counting only
+	// requests with no credential or a refused one (#416): a signed-in client
+	// spends its identity's budget instead.
 	ipRateLimiter := ratelimit.NewIPRateLimiter(ratelimit.IPRateLimitConfig{
 		Limit:             120,
 		Window:            1 * time.Minute,
@@ -303,6 +312,9 @@ func setupBuildHandler(
 	buildHandler := buildshttp.NewBuildHandler(orchDeps.BuildOrchestrator, logger)
 	if orchDeps.ReleaseStatuses != nil {
 		buildHandler = buildHandler.WithReleaseStatuses(orchDeps.ReleaseStatuses)
+	}
+	if orchDeps.DeployFailures != nil {
+		buildHandler = buildHandler.WithDeployFailures(orchDeps.DeployFailures)
 	}
 	if crossTenant == nil {
 		return buildHandler

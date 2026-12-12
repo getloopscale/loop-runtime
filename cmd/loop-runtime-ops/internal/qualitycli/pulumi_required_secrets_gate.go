@@ -13,14 +13,13 @@ import (
 func init() {
 	register(Gate{
 		Name:    "pulumi-required-secrets",
-		Summary: "T1.5 — every Pulumi.<env>.yaml enumerates required secret keys (as `secure:` entry OR comment). Prod=6 keys, staging=4, drill=3 (DO token via env var per D7' sponsor override). Cross-checks prod keys also appear backticked in docs/operations.md. M-Migrate2 2026-07-07 replaces infra/tests/docs/pulumi-required-secrets_test.sh.",
+		Summary: "T1.5 — the prod and drill Pulumi stacks carry the required secret keys as config entries (a comment does not count). Prod=4 keys, drill=3 (DO token via env var per D7' sponsor override). M-Migrate2 2026-07-07 replaces infra/tests/docs/pulumi-required-secrets_test.sh.",
 		Setup:   setupPulumiRequiredSecrets,
 	})
 }
 
-// setupPulumiRequiredSecrets enforces T1.5 — every Pulumi.<env>.yaml enumerates
-// the required secret keys for that environment (either as `secure:` entry
-// or as a comment). Cross-checks the same keys appear in the SoT doc.
+// setupPulumiRequiredSecrets enforces T1.5: the prod and drill stacks carry
+// the required secret keys as config entries.
 // Migrated from infra/tests/docs/pulumi-required-secrets_test.sh
 // (M-Migrate2 continuation 2026-07-07 — final KEEP-CI-WIRED wave).
 func setupPulumiRequiredSecrets(_ *flag.FlagSet) Check {
@@ -36,7 +35,7 @@ func setupPulumiRequiredSecrets(_ *flag.FlagSet) Check {
 			}
 			return outcome, nil
 		}
-		inv.Stdout.Println("pulumi-required-secrets: PASS — prod(6) + staging(4) + drill(3) secrets all listed in Pulumi.<env>.yaml + SoT doc")
+		inv.Stdout.Println("pulumi-required-secrets: PASS — prod(4) + drill(3) secrets are config entries in Pulumi.<env>.yaml")
 		return outcome, nil
 	}
 }

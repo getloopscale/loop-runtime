@@ -13,16 +13,17 @@ import "github.com/getloopscale/loop-runtime/api/internal/db"
 // or Start rebuilds the app with the wrong strategy (loop-runtime#185).
 func AppSpecFromStored(s db.BuildAppSpec) AppSpec {
 	app := AppSpec{
-		Name:      s.Name,
-		Type:      s.Type,
-		Rendering: s.Rendering,
-		Port:      s.Port,
-		Start:     s.Start,
-		Path:      s.Path,
-		Build:     s.Build,
-		Runtime:   s.Runtime,
-		Secrets:   s.Secrets,
-		Replicas:  s.Replicas,
+		Name:       s.Name,
+		Type:       s.Type,
+		Rendering:  s.Rendering,
+		Port:       s.Port,
+		Start:      s.Start,
+		Path:       s.Path,
+		Build:      s.Build,
+		Runtime:    s.Runtime,
+		HealthPath: s.HealthPath,
+		Secrets:    s.Secrets,
+		Replicas:   s.Replicas,
 	}
 	if s.Autoscaling != nil {
 		app.Autoscaling = &AppAutoscalingSpec{

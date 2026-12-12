@@ -27,6 +27,7 @@ type AppSpec struct {
 	Runtime     string              `json:"runtime,omitempty"`     // services.json runtime: "python" | "node" — the build-strategy key (F-dom-2)
 	Build       string              `json:"build,omitempty"`       // v2: "dockerfile", "buildpack", "custom"
 	Start       string              `json:"start,omitempty"`       // T0.2: declared services.json start command (canonical Dockerfile CMD)
+	HealthPath  string              `json:"healthcheck,omitempty"` // services.json healthcheck: the path the pod probes request (empty: /health)
 	Dockerfile  string              `json:"dockerfile,omitempty"`  // v2: Dockerfile path relative to app path
 	Rendering   string              `json:"rendering,omitempty"`   // "server" or empty; NormalizeApp refuses anything else
 	Secrets     []string            `json:"secrets,omitempty"`     // declared secret names from loopzero.yaml
@@ -238,4 +239,28 @@ type GitOpsPusher interface {
 	// The operation is idempotent: if the directory doesn't exist, returns success.
 	// ArgoCD with prune: true will automatically remove the K8s resources.
 	Remove(ctx context.Context, opts GitOpsRemoveOpts) (commitSHA string, err error)
+}
+
+// ProbeFailure is the last probe failure, or restart back-off, the kubelet
+// reported for one container of a workload's pods (#428).
+type ProbeFailure struct {
+	// Workload is the Deployment or Rollout name, `<project>-<app>`.
+	Workload  string
+	Container string
+	// Reason is the event reason: "Unhealthy" when a probe failed, "BackOff"
+	// when the container keeps restarting.
+	Reason string
+	// Message is the kubelet's text, such as "Readiness probe failed: HTTP
+	// probe failed with statuscode: 404".
+	Message string
+	// Count is how many times the kubelet reported it.
+	Count int
+}
+
+// WorkloadDiagnostics reads why the workloads of a deployment Application are
+// not healthy, so a failed release can say which probe failed and what it got.
+type WorkloadDiagnostics interface {
+	// ProbeFailures returns at most one failure per workload, for the
+	// workloads named (`<project>-<app>`) in the Application appName.
+	ProbeFailures(ctx context.Context, appName string, workloads []string) ([]ProbeFailure, error)
 }

@@ -1,0 +1,36 @@
+{{- /* SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary */ -}}
+{{- /*
+The platform MCP server at its own host, https://mcp.<domain>/mcp (#390, #392). Every path
+of the host goes to the agentgateway Service, which checks the token, serves the RFC 9728
+document and forwards to the server. MCP answers with Server-Sent Events, so the route
+takes the stream middlewares: the buffering body-limit would hold a stream until it ends.
+*/ -}}
+{{- with .Values.mcp }}
+{{- if .enabled }}
+{{- $host := required "public-routes: mcp.host is required" .host }}
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: public-mcp
+  namespace: {{ .namespace }}
+  labels:
+    app.kubernetes.io/name: public-routes
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+spec:
+  entryPoints:
+    {{- toYaml $.Values.entryPoints | nindent 4 }}
+  routes:
+    - match: Host(`{{ $host }}`)
+      kind: Rule
+      {{- with $.Values.streamMiddlewares }}
+      middlewares:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      services:
+        - name: {{ .gateway.service }}
+          port: {{ .gateway.port }}
+  {{- include "public-routes.tls" (dict "root" $ "name" "public-mcp") | trim | nindent 2 }}
+{{- include "public-routes.certificate" (dict "root" $ "name" "public-mcp" "namespace" .namespace "host" $host) }}
+{{- end }}
+{{- end }}

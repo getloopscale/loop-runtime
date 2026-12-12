@@ -24,6 +24,7 @@ import (
 	"errors"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,6 +65,27 @@ type UserContext struct {
 	Email    string
 	TenantID string
 	Role     string
+	// Client names the client a trusted service acted through, such as "mcp/<client id>"
+	// for the platform MCP server. Set only from a request whose v2 service-auth
+	// signature verified, since v1 does not cover the header (#400), so the audit trail
+	// can record it.
+	Client string
+	// Signer is the service whose key verified the service-auth signature, such as
+	// loop-console or loop-runtime-mcp (#399). Empty on a Bearer or unsigned request.
+	Signer string
+}
+
+// clientPattern is the shape of X-Loop-Runtime-Client: a kind and an id.
+var clientPattern = regexp.MustCompile(`^[a-z]{1,16}/[A-Za-z0-9._:-]{1,128}$`)
+
+// trustedClient returns the client a signed service request names, or "" when the
+// header is absent or malformed.
+func trustedClient(r *http.Request) string {
+	client := r.Header.Get("X-Loop-Runtime-Client")
+	if !clientPattern.MatchString(client) {
+		return ""
+	}
+	return client
 }
 
 type contextKey string
@@ -111,20 +133,26 @@ func (a *Authenticator) MiddlewareWithTTL(validator TokenValidator, store Member
 					if userID != "" && tenantID != "" {
 						// Dual-control: Ed25519 signature gate (Phase 1 + Phase 2 logic).
 						sigPresent := hasServiceAuthSignatureHeaders(r)
+						client, signer := "", ""
 						if sigPresent {
 							serviceAuthSignaturePresent.WithLabelValues("present").Inc()
-							ok, reason := a.verifyServiceAuthSignature(r, userID, tenantID)
-							if !ok {
-								serviceAuthSignatureRejected.WithLabelValues(string(reason)).Inc()
+							res := a.verifyServiceAuthSignature(r, userID, tenantID)
+							if !res.ok {
+								serviceAuthSignatureRejected.WithLabelValues(string(res.reason)).Inc()
 								a.emitFailure(r, AuthFailureServiceMismatch,
-									"service-auth signature rejected: "+string(reason),
-									map[string]any{"requested_tenant": tenantID, "user_id": userID, "reject_reason": string(reason)})
+									"service-auth signature rejected: "+string(res.reason),
+									map[string]any{"requested_tenant": tenantID, "user_id": userID, "reject_reason": string(res.reason)})
 								writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Invalid service authentication")
 								return
 							}
+							signer = res.signer
+							// Only v2 signs the client header; under v1 it is the caller's claim.
+							if res.version == 2 {
+								client = trustedClient(r)
+							}
 						} else {
 							serviceAuthSignaturePresent.WithLabelValues("absent").Inc()
-							if a.cfg.RequireSignature {
+							if a.cfg.RequireSignature || a.cfg.RequireSignatureV2 {
 								// Phase 2+ — unsigned no longer accepted.
 								a.emitFailure(r, AuthFailureServiceMismatch,
 									"service-auth signature required (Phase 2)",
@@ -155,11 +183,14 @@ func (a *Authenticator) MiddlewareWithTTL(validator TokenValidator, store Member
 							writeError(w, http.StatusForbidden, "TENANT_NOT_FOUND", "You are not a member of the requested team")
 							return
 						}
+						markAuthenticated(r.Context())
 						ctx := context.WithValue(r.Context(), userContextKey, &UserContext{
 							UserID:   userID,
 							Email:    email,
 							TenantID: tenantID,
 							Role:     role,
+							Client:   client,
+							Signer:   signer,
 						})
 						next.ServeHTTP(w, r.WithContext(ctx))
 						return
@@ -254,6 +285,7 @@ func (a *Authenticator) MiddlewareWithTTL(validator TokenValidator, store Member
 				}
 			}
 
+			markAuthenticated(r.Context())
 			reqCtx := context.WithValue(r.Context(), userContextKey, uc)
 			next.ServeHTTP(w, r.WithContext(reqCtx))
 		})

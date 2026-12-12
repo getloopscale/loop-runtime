@@ -50,15 +50,18 @@ type AppAutoscalingInput struct {
 
 // AppInput describes a single app from the CLI request.
 type AppInput struct {
-	Name      string   `json:"name"`
-	Type      string   `json:"type,omitempty"` // "server", "worker", "frontend"
-	Port      int      `json:"port,omitempty"`
-	Path      string   `json:"path,omitempty"`
-	Runtime   string   `json:"runtime,omitempty"`   // services.json runtime: "python" | "node" — the build-strategy key (T1, F-dom-2)
-	Build     string   `json:"build,omitempty"`     // "dockerfile", "buildpack", "custom"
-	Start     string   `json:"start,omitempty"`     // T0.2: declared services.json start command (canonical Dockerfile CMD)
-	Rendering string   `json:"rendering,omitempty"` // "server" or empty; NormalizeApp refuses anything else
-	Secrets   []string `json:"secrets,omitempty"`
+	Name    string `json:"name"`
+	Type    string `json:"type,omitempty"` // "server", "worker", "frontend"
+	Port    int    `json:"port,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Runtime string `json:"runtime,omitempty"` // services.json runtime: "python" | "node" — the build-strategy key (T1, F-dom-2)
+	Build   string `json:"build,omitempty"`   // "dockerfile", "buildpack", "custom"
+	Start   string `json:"start,omitempty"`   // T0.2: declared services.json start command (canonical Dockerfile CMD)
+	// HealthPath is the services.json `healthcheck`, the path the pod probes
+	// request. Empty means /health.
+	HealthPath string   `json:"healthcheck,omitempty"`
+	Rendering  string   `json:"rendering,omitempty"` // "server" or empty; NormalizeApp refuses anything else
+	Secrets    []string `json:"secrets,omitempty"`
 	// B15: scaling config — either Replicas OR Autoscaling (never both).
 	// Orchestrator enforces plan caps and mutual exclusion.
 	Replicas    int                  `json:"replicas,omitempty"`
@@ -118,6 +121,11 @@ type RedeploySource struct {
 type BuildAppInfo struct {
 	Name string `json:"name"`
 	Type string `json:"type,omitempty"`
+	// ImageReused is true when this build did not build the app's image: an
+	// earlier build of the same commit had built and signed it, and this
+	// build delivered that image. Its log then has no install or image phase
+	// for the app.
+	ImageReused bool `json:"image_reused,omitempty"`
 }
 
 // BuildStatusResponse is the JSON response for GET /builds/:id.
@@ -137,6 +145,9 @@ type BuildStatusResponse struct {
 	// DeployStatus is how the deploy of this build did (see DeployStatusOf).
 	// Absent for a build that has no release in its environment.
 	DeployStatus string `json:"deploy_status,omitempty"`
+	// DeployError says why the deploy failed, as the deploy.sync_failed event
+	// does. Present only when DeployStatus is "failed" and a reason was recorded.
+	DeployError string `json:"deploy_error,omitempty"`
 }
 
 // AdmissionChecker is the minimal contract the build handler needs from
@@ -175,6 +186,8 @@ type BuildHandler struct {
 	secretResync SecretResyncer     // V9 L20: resync PG secrets to workload K8s post-envEnsurer
 	// releases is optional: nil leaves deploy_status out.
 	releases ReleaseStatusLookup
+	// failures is optional: nil leaves deploy_error out.
+	failures DeployFailureLookup
 }
 
 // EnvironmentEnsurer ensures the requested environment exists (auto-create
@@ -368,6 +381,9 @@ func validateBuildRequest(req createBuildRequest) *loopruntimeerrors.LoopRuntime
 		if err := validation.ValidateAppPath(app.Path); err != nil {
 			return loopruntimeerrors.NewLoopRuntimeError("INVALID_APP_PATH", fmt.Sprintf("Invalid path for app %q: %s", app.Name, err.Error()))
 		}
+		if err := validation.ValidateHealthPath(app.HealthPath); err != nil {
+			return loopruntimeerrors.NewLoopRuntimeError("INVALID_HEALTHCHECK", fmt.Sprintf("Invalid healthcheck for app %q: %s. Set it in services.json to the path your server answers with 200, such as /health.", app.Name, err.Error()))
+		}
 	}
 	return nil
 }
@@ -475,6 +491,15 @@ func (h *BuildHandler) Get(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		resp.DeployStatus = DeployStatusOf(statuses[buildID])
+	}
+	if h.failures != nil && resp != nil && resp.DeployStatus == "failed" {
+		reason, err := h.failures.DeployFailureReason(ctx, buildID)
+		if err != nil {
+			h.logger.Error("deploy failure lookup failed", "build_id", buildID, "tenant_id", uc.TenantID, "error", err)
+			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+			return
+		}
+		resp.DeployError = reason
 	}
 
 	httpio.WriteJSON(w, http.StatusOK, resp)

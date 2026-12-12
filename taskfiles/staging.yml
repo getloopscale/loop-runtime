@@ -66,7 +66,7 @@ vars:
   # console (app. and cloud., routed once profile.loopRuntimeCloud is on; until then Traefik
   # answers them 404) and the host shared artifacts are served from (artifacts., under the
   # tenant content zone, routed to the API). Grafana, ArgoCD and Gitea never are.
-  EDGE_HOSTS: api.staging.getloopscale.com,auth.staging.getloopscale.com,app.staging.getloopscale.com,cloud.staging.getloopscale.com,artifacts.staging.getloopscale.app
+  EDGE_HOSTS: api.staging.getloopscale.com,auth.staging.getloopscale.com,app.staging.getloopscale.com,cloud.staging.getloopscale.com,mcp.staging.getloopscale.com,artifacts.staging.getloopscale.app
   EDGE_CLUSTER: loop-runtime-staging-core
   EDGE_APPS_DOMAIN: apps.staging.getloopscale.app
   EDGE_APPS_KVS: loop-runtime-staging-app-routes
@@ -341,11 +341,11 @@ tasks:
       - |
         set -euo pipefail
         eval "$(task staging:platform:outputs)"
-        # A second registry the nodes try before the one the charts name, when the host
-        # keeps /etc/loop-runtime-staging/registry-mirror.json. A rebuild creates the
-        # nodes again, so this runs with every deploy.
-        bash infra/staging/registry-mirror.sh
-        # The helmfiles of staging read every chart from the OCI mirror on the forge (#302).
+        # The journal of a node lives in a tmpfs, so it is host memory: cap it on every
+        # node, which a rebuild creates again.
+        bash infra/staging/node-journald.sh
+        # The helmfiles of staging read every chart from the OCI mirror on GHCR (#302), with
+        # the ghcr-pull.json credential below (#475).
         bash infra/staging/chart-mirror.sh login
         bash infra/helmfile/scripts/seed-aws-platform-secret.sh loop-runtime/staging/platform
         # The keys of that secret a third party issues (OpenAI's, for one), which the seed
@@ -394,7 +394,12 @@ tasks:
         # loop-runtime-api trusts the same key: with a signing key the console signs
         # what it forwards to the API too, and an API that trusts none refuses it all.
         export LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY
-        export SANDBOX_GATEWAY_PUBKEY="$LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY"
+        # The platform MCP server signs with a key of its own (#399): the API trusts it
+        # for loop-runtime-mcp, and the sandbox next to the console's, for its sandbox tools.
+        LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY="$(aws secretsmanager get-secret-value --secret-id loop-runtime/staging/platform \
+          --query SecretString --output text | jq -er '."service-auth-mcp-ed25519-public-key"')"
+        export LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY
+        export SANDBOX_GATEWAY_PUBKEY="$LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY,$LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY"
         bash infra/staging/sandbox.sh up
         LOOP_RUNTIME_SANDBOX_API_URL="$(bash infra/staging/sandbox.sh address)"
         export LOOP_RUNTIME_SANDBOX_API_URL
@@ -426,6 +431,20 @@ tasks:
         # tenant secrets with its transit engine and reads the AppRole this writes.
         # The seal user's access key goes to that script alone, not into this shell.
         (eval "$(task staging:platform:openbao-seal-key)"; bash infra/staging/openbao.sh)
+        # The certificate of the customer database host, which lego keeps on this host, as the
+        # TLS Secret the database proxy mounts. A rebuild recreates the core cluster without it,
+        # and the proxy the core sync installs never becomes ready until it exists. The values
+        # match infra/staging/systemd/loop-runtime-db-certificate.service, which renews it.
+        EDGE_DB_HOST=db.staging.getloopscale.app EDGE_LEGO_DIR=/var/lib/loop-runtime-edge-certificate \
+          DB_CERT_CONTEXT=core DB_CERT_NAMESPACE=loop-runtime-tenant-databases \
+          DB_CERT_SECRET=tenant-postgres-public-tls DB_CERT_POOLER=tenant-postgres-1-pooler \
+          bash infra/staging/edge/db-certificate-secret.sh
+        # Staging only: the emulator's Valkey presents a certificate of the emulator's authority,
+        # which the database proxy needs in its namespace to share its count of sessions per
+        # database (loop-runtime#354). Written on every deploy, before the core sync.
+        kubectl --context core create namespace loop-runtime-tenant-databases --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
+        kubectl --context core -n loop-runtime-tenant-databases create configmap loopdatabases-proxy-emulator-ca \
+          --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
         # The monitoring of the four clusters goes through internal ALBs whose DNSNames
         # exist only once the sync that creates each Ingress is done: the build cluster's
         # Loki (for the Promtail of core and the cells) and the federation Prometheus of
@@ -441,8 +460,12 @@ tasks:
         # repository it names, and one that does not answer once failed whole rebuilds.
         # core's Promtail needs the Loki ALB, which the build sync creates: it is synced last.
         # So is loop-edge, the custom domain fleet: it proxies to the cells' load balancers.
-        bash infra/staging/retry.sh helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
-        bash infra/staging/retry.sh helmfile -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
+        # Every local chart with dependencies runs `helm dependency build`, which refreshed
+        # every chart repository first: 14 refreshes of about 6 s on 77f3c2b. They are
+        # refreshed once here, and every sync below skips the refresh.
+        bash infra/staging/retry.sh helm repo update
+        bash infra/staging/retry.sh helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        bash infra/staging/retry.sh helmfile -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         eval "$(bash infra/staging/monitoring-addresses.sh loki --wait 600)"
         # The cells' broker store calls loop-runtime-api's secret-fetch endpoint through core's
         # internal ALB, which the core sync above made.
@@ -451,11 +474,11 @@ tasks:
         # which the build sync above wrote into the build cluster (#56).
         bash infra/staging/tenant-signing-pubkey.sh cell-0 cell-1
         for cell in cell-0 cell-1; do
-          LOOP_RUNTIME_CELL_CONTEXT=$cell bash infra/staging/retry.sh helmfile -f infra/helmfile/cell.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
+          LOOP_RUNTIME_CELL_CONTEXT=$cell bash infra/staging/retry.sh helmfile -f infra/helmfile/cell.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         done
         eval "$(bash infra/staging/monitoring-addresses.sh metrics --wait 600)"
         # loop-runtime-api again, for a rebuild: its first core sync ran before the Loki ALB existed.
-        bash infra/staging/retry.sh helmfile --selector name=promtail --selector name=prometheus --selector name=loop-runtime-api -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
+        bash infra/staging/retry.sh helmfile --selector name=promtail --selector name=prometheus --selector name=loop-runtime-api -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         # loop-edge, the fleet that serves custom domains in production. On staging the host's
         # Caddy holds the public ports, so the fleet gets no load balancer; it runs so that
         # every deploy proves its image, its shared certificate store and its proxying.
@@ -464,13 +487,14 @@ tasks:
         eval "$(bash infra/staging/monitoring-addresses.sh cell-origins --wait 600)"
         kubectl --context core -n loop-runtime-system create configmap loop-edge-emulator-ca \
           --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
-        bash infra/staging/retry.sh helmfile --selector name=loop-edge -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync
+        bash infra/staging/retry.sh helmfile --selector name=loop-edge -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         kubectl --context core -n loop-runtime-system rollout status deployment/loop-edge --timeout=180s
         # The middlewares the routes name (traefik-rate-limit, traefik-body-limit), which
         # are not a release: infra:install:cell applies the same file after its sync.
-        # Traefik disables a route whose middleware does not exist.
+        # Traefik disables a route whose middleware does not exist. The rate limit keys on
+        # the client address the edge forwarded, past the peers staging trusts (#393).
         for ctx in core cell-0 cell-1; do
-          kubectl --context "$ctx" apply -f infra/helm/traefik/middlewares.yaml
+          bash infra/helm/traefik/render-middlewares.sh infra/helmfile/environments/staging.yaml | kubectl --context "$ctx" apply -f -
         done
         bash infra/helmfile/scripts/bootstrap-aws-clusters.sh post-core
       - task: platform:verify
@@ -481,6 +505,10 @@ tasks:
       # loop-console's key and address for each data-plane service it fronts. Last, once
       # the API and loop-console are Ready: the seed restarts loop-console and waits for it.
       - bash infra/helmfile/scripts/bootstrap-aws-clusters.sh data-plane-keys
+      # Last: every Deployment a release owns has finished its rollout. Most releases sync
+      # without waiting, so a pod stuck on its image went unseen while the deploy was
+      # green (#431). Every dependency exists by now, so nothing is waited for early.
+      - bash infra/staging/rollout-check.sh core build cell-0 cell-1
 
   platform:kubeconfig:
     internal: true
@@ -581,18 +609,25 @@ tasks:
   deploy:
     desc: Install the timer that deploys every new head of develop (infra/staging/deploy.sh)
     # The pull model: nothing on GitHub reaches this host. The timer reads develop, and
-    # reports back as the staging/deploy commit status with a token kept only here.
+    # reports back as the staging/deploy commit status with an installation token of the
+    # staging GitHub App (infra/staging/github-token.sh), whose key is kept only here:
+    # github-deploy-app.json names the App, its installation and the key file. The App
+    # needs Commit statuses and Issues read and write, and Contents read. Without it, a
+    # fine-grained token in github-status-token with the same permissions.
     cmds:
       - |
         set -euo pipefail
+        app=/etc/loop-runtime-staging/github-deploy-app.json
         token=/etc/loop-runtime-staging/github-status-token
-        if [ ! -s "$token" ]; then
-          echo "no status token at $token: create a fine-grained token on getloopscale/loop-runtime with Commit statuses read and write, and write it there (mode 0600)" >&2
+        if [ ! -s "$app" ] && [ ! -s "$token" ]; then
+          echo "no GitHub credential: write the staging GitHub App's $app and its key, or a fine-grained token on getloopscale/loop-runtime with Commit statuses read and write at $token (mode 0600)" >&2
           exit 1
         fi
-        chmod 600 "$token"
+        for file in "$app" "$token"; do
+          if [ -e "$file" ]; then chmod 600 "$file"; fi
+        done
         install -d -m 0755 /usr/local/lib/loop-runtime-staging
-        install -m 0755 infra/staging/deploy.sh /usr/local/lib/loop-runtime-staging/deploy.sh
+        install -m 0755 infra/staging/deploy.sh infra/staging/github-token.sh /usr/local/lib/loop-runtime-staging/
         install -m 0644 infra/staging/systemd/loop-runtime-staging-deploy.service infra/staging/systemd/loop-runtime-staging-deploy.timer /etc/systemd/system/
         systemctl daemon-reload
         systemctl enable --now loop-runtime-staging-deploy.timer
@@ -602,24 +637,26 @@ tasks:
     desc: Install the nightly rebuild, the hourly disk check and the daily token check, all alarming through GitHub issues
     # infra/staging/rebuild.sh rebuilds staging at 06:00 UTC; infra/staging/alarm.sh opens
     # a staging-alarm issue when it fails, when / is more than 80% full, or when a GitHub
-    # token the host keeps (the status token, ghcr-pull.json) expires within 14 days or is
-    # rejected. The token is the deploy's, which needs Issues read and write too.
+    # credential the host keeps (the staging GitHub App, the status token, ghcr-pull.json)
+    # is refused or expires within 14 days. The credential is the deploy's.
     cmds:
       - |
         set -euo pipefail
-        token=/etc/loop-runtime-staging/github-status-token
-        if [ ! -s "$token" ]; then
-          echo "no token at $token: see the deploy task" >&2
+        if [ ! -s /etc/loop-runtime-staging/github-deploy-app.json ] && [ ! -s /etc/loop-runtime-staging/github-status-token ]; then
+          echo "no GitHub credential: see the deploy task" >&2
           exit 1
         fi
         install -d -m 0755 /usr/local/lib/loop-runtime-staging
-        install -m 0755 infra/staging/rebuild.sh infra/staging/alarm.sh /usr/local/lib/loop-runtime-staging/
+        install -m 0755 infra/staging/github-token.sh infra/staging/rebuild.sh infra/staging/alarm.sh /usr/local/lib/loop-runtime-staging/
         install -m 0644 infra/staging/systemd/loop-runtime-staging-rebuild.service infra/staging/systemd/loop-runtime-staging-rebuild.timer \
           infra/staging/systemd/loop-runtime-staging-disk.service infra/staging/systemd/loop-runtime-staging-disk.timer \
           infra/staging/systemd/loop-runtime-staging-tokens.service infra/staging/systemd/loop-runtime-staging-tokens.timer /etc/systemd/system/
         # Keeps unattended-upgrades out of the rebuild window (#322).
         install -d -m 0755 /etc/systemd/system/apt-daily-upgrade.timer.d
         install -m 0644 infra/staging/systemd/apt-daily-upgrade.timer.d/rebuild-window.conf /etc/systemd/system/apt-daily-upgrade.timer.d/
+        # Keeps the upgrade from restarting containerd and the emulator (#409).
+        install -d -m 0755 /etc/needrestart/conf.d
+        install -m 0644 infra/staging/needrestart/keep-staging-running.conf /etc/needrestart/conf.d/
         systemctl daemon-reload
         systemctl restart apt-daily-upgrade.timer
         systemctl enable --now loop-runtime-staging-rebuild.timer loop-runtime-staging-disk.timer loop-runtime-staging-tokens.timer
@@ -732,7 +769,7 @@ tasks:
         echo "edge: {{.EDGE_HOSTS}} on $public -> $alb_dns"
         # Customer databases: the certificate the proxy and PgBouncer present, written as a
         # Secret on every run (a rebuild recreates the namespace).
-        install -m 0755 infra/staging/edge/db-certificate.sh /usr/local/lib/loop-runtime-staging/
+        install -m 0755 infra/staging/edge/db-certificate.sh infra/staging/edge/db-certificate-secret.sh /usr/local/lib/loop-runtime-staging/
         install -m 0644 infra/staging/systemd/loop-runtime-db-certificate.service infra/staging/systemd/loop-runtime-db-certificate.timer /etc/systemd/system/
         systemctl daemon-reload
         systemctl start loop-runtime-db-certificate.service

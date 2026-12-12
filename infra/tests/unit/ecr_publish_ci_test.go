@@ -28,17 +28,17 @@ const buildPublishWorkflow = ".github/workflows/build-publish.yml"
 // engineImageDockerfiles is every ECR repository this repository builds. The other two
 // repositories in the registry (loop-console, loop-console-dashboard) are built by loop-console.
 var engineImageDockerfiles = map[string]string{
-	"loop-runtime-api":               "api/Dockerfile",
-	"loop-runtime-tenant-operator":   "operators/Dockerfile.tenant-operator",
-	"loop-runtime-app-operator":      "operators/Dockerfile.app-operator",
-	"loop-runtime-preview-operator":  "operators/Dockerfile.preview-operator",
-	"loop-runtime-platform-operator": "operators/Dockerfile.platform-operator",
+	"loopruntime-api":               "api/Dockerfile",
+	"loopruntime-tenant-operator":   "operators/Dockerfile.tenant-operator",
+	"loopruntime-app-operator":      "operators/Dockerfile.app-operator",
+	"loopruntime-preview-operator":  "operators/Dockerfile.preview-operator",
+	"loopruntime-platform-operator": "operators/Dockerfile.platform-operator",
 	// The cells' per-tenant registry token minter (#56).
-	"loop-runtime-registry-token-minter": "operators/Dockerfile.registry-token-minter",
-	"loop-runtime-minio":                 "infra/images/minio/Dockerfile",
-	"loop-runtime-clone-runner":          "infra/images/clone-runner/Dockerfile",
-	"loop-runtime-syft-scanner":          "infra/images/syft-scanner/Dockerfile",
-	"loop-runtime-cosign-signer":         "infra/images/cosign-signer/Dockerfile",
+	"loopruntime-registry-token-minter": "operators/Dockerfile.registry-token-minter",
+	"loopruntime-minio":                 "infra/images/minio/Dockerfile",
+	"loopruntime-clone-runner":          "infra/images/clone-runner/Dockerfile",
+	"loopruntime-syft-scanner":          "infra/images/syft-scanner/Dockerfile",
+	"loopruntime-cosign-signer":         "infra/images/cosign-signer/Dockerfile",
 }
 
 type workflowStep struct {
@@ -123,7 +123,7 @@ func TestImagesJobPublishesToECRThroughOIDC(t *testing.T) {
 // and has no ECR repository yet (getloopscale/infra-live#39), so it is not in
 // engineImageDockerfiles.
 func TestReleaseMatrixBuildsTheCustomDomainEdge(t *testing.T) {
-	const image, dockerfile = "loop-edge", "infra/images/loop-edge/Dockerfile"
+	const image, dockerfile = "loopedge", "infra/images/loop-edge/Dockerfile"
 	for _, img := range planMatrix(t, loadReleaseArtifactsPlan(t)) {
 		if img.Image != image {
 			continue

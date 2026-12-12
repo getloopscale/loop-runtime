@@ -83,3 +83,28 @@ func TestAViolationOutranksAnUnreachableDependency(t *testing.T) {
 type errorString string
 
 func (e errorString) Error() string { return string(e) }
+
+// A pseudo-version (an untagged commit) fails earlier, while go resolves the version, and
+// says so differently: "<module>@<version>: invalid version: git ls-remote ...". Without
+// the credential that is the same access problem, not a defect.
+const pseudoVersionWithoutCredential = `go: downloading github.com/getloopscale/contracts v0.6.1-0.20261210140002-d411d4b74240
+cmd/setup_auth.go:18:2: github.com/getloopscale/contracts@v0.6.1-0.20261210140002-d411d4b74240: invalid version: git ls-remote -q --end-of-options origin in /home/runner/go/pkg/mod/cache/vcs/0032: exit status 128:
+	fatal: could not read Username for 'https://github.com': terminal prompts disabled
+Confirm the import path was entered correctly.
+If this is a private repository, see https://golang.org/doc/faq#git_https for additional information.
+internal/db/store/cost_wrapper.go:30:2: github.com/getloopscale/contracts@v0.6.1-0.20261210140002-d411d4b74240: invalid version: git ls-remote -q --end-of-options origin in /home/runner/go/pkg/mod/cache/vcs/0032: exit status 128
+	fatal: could not read Username for 'https://github.com': terminal prompts disabled`
+
+func TestAPseudoVersionThatCannotBeFetchedForLackOfCredentialsIsNamed(t *testing.T) {
+	mods, ok := unreachableDependencies(pseudoVersionWithoutCredential)
+	if !ok || len(mods) != 1 || mods[0] != "github.com/getloopscale/contracts" {
+		t.Fatalf("an authentication failure resolving a pseudo-version must be recognised and name it; got %v, %v", mods, ok)
+	}
+}
+
+func TestAnUnknownPseudoVersionIsNotAnAccessProblem(t *testing.T) {
+	out := `cmd/x.go:3:2: github.com/example/dep@v0.0.0-20260101000000-abcdefabcdef: invalid version: unknown revision abcdefabcdef`
+	if mods, ok := unreachableDependencies(out); ok {
+		t.Fatalf("an unknown revision is a defect, not an access problem; got %v", mods)
+	}
+}

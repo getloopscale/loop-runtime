@@ -86,7 +86,7 @@ func TestTheDatabaseEntrySendsEachClientToTheProxyWithItsAddress(t *testing.T) {
 	calls := readFile(t, log)
 	for _, want := range []string{
 		"!node-role.kubernetes.io/control-plane",
-		"nft -f " + filepath.Join(repoRoot(), "infra/staging/edge/db-entry.nft"),
+		"nft -D db_entry_address=203.0.113.7 -f " + filepath.Join(repoRoot(), "infra/staging/edge/db-entry.nft"),
 		"haproxy -c -q -f " + filepath.Join(conf, "haproxy.cfg"),
 		// The forwarder it replaces hid every client behind the host's address.
 		"systemctl disable --now loop-runtime-db-entry.socket",
@@ -129,12 +129,49 @@ func TestTheDatabaseEntryLimitsEachSourceAddress(t *testing.T) {
 		"table inet loop_runtime_db_entry",
 		"delete table inet loop_runtime_db_entry",
 		"hook input priority filter - 10",
-		"tcp dport 5432 ct state new add @db_entry_conns { ip saddr ct count over 32 }",
-		"tcp dport 5432 ct state new update @db_entry_rate { ip saddr limit rate over 10/second burst 20 packets }",
+		"ip daddr $db_entry_address tcp dport 5432 ct state new add @db_entry_conns { ip saddr ct count over 32 }",
+		"ip daddr $db_entry_address tcp dport 5432 ct state new update @db_entry_rate { ip saddr limit rate over 10/second burst 20 packets }",
 	} {
 		if !strings.Contains(rules, want) {
 			t.Errorf("db-entry.nft lacks %q", want)
 		}
+	}
+}
+
+// The emulated RDS of staging listens on 5432 too, on the emulator network, and every pod of
+// a cluster node reaches it from the node's one address. A rule on the port alone counted
+// all of a node's platform connections against one customer's budget, and Hydra's database
+// dials were reset (#425). Every rule on 5432 names the public address.
+func TestTheDatabaseEntryLimitsOnlyThePublicAddress(t *testing.T) {
+	rules := readRepoFile(t, "infra", "staging", "edge", "db-entry.nft")
+	matched := 0
+	for _, line := range strings.Split(rules, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "#") || !strings.Contains(line, "dport 5432") {
+			continue
+		}
+		matched++
+		if !strings.HasPrefix(line, "ip daddr $db_entry_address ") {
+			t.Errorf("a rule on 5432 matches any destination, the emulated RDS included: %s", line)
+		}
+	}
+	if matched == 0 {
+		t.Fatal("db-entry.nft has no rule on 5432")
+	}
+
+	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+	fakeBin(t, bin, "kubectl", log, `echo 10.40.144.4`)
+	fakeBin(t, bin, "systemctl", log, ``)
+	fakeBin(t, bin, "nft", log, ``)
+	fakeBin(t, bin, "haproxy", log, ``)
+	out, err := runEdgeScript(t, "db-entry.sh", bin, "DB_ENTRY_ADDRESS=203.0.113.7", "DB_ENTRY_CONTEXT=core",
+		"DB_ENTRY_NODE_PORT=30545", "DB_ENTRY_HEALTH_NODE_PORT=30546", "DB_ENTRY_UNIT_DIR="+t.TempDir(), "DB_ENTRY_CONFIG_DIR="+t.TempDir())
+	if err != nil {
+		t.Fatalf("db-entry.sh: %v\n%s", err, out)
+	}
+	want := "nft -D db_entry_address=203.0.113.7 -f " + filepath.Join(repoRoot(), "infra/staging/edge/db-entry.nft")
+	if calls := readFile(t, log); !strings.Contains(calls, want) {
+		t.Errorf("db-entry.sh does not load the limits for the public address; want %q in:\n%s", want, calls)
 	}
 }
 

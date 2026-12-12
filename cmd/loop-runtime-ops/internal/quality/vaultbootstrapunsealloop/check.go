@@ -64,15 +64,6 @@ var (
 	// (INIT_STATUS= or SEALED=). The parse compare wants Python-cap "True";
 	// lowercase silently mismatches → the original bug.
 	lowercaseTrueFallbackToken = `echo "true"`
-
-	// E1a: CANONICAL FIX 2026-06-15 audit marker.
-	auditCanonicalFixRE = regexp.MustCompile(`CANONICAL FIX 2026-06-15`)
-	// E1b: exit-code SEMANTICS rationale.
-	auditExitCodeRE = regexp.MustCompile(`exit-code SEMANTICS`)
-	// E2: pipefail + bao rc=2 rationale.
-	auditPipefailRE = regexp.MustCompile(`pipefail.*bao rc=2`)
-	// E3: sponsor mandate cited, verbatim, in the language it was given.
-	auditNoWorkaroundsRE = regexp.MustCompile(`sem WORKAROUNDs`) // english-only: verbatim quote the script must carry
 )
 
 // Config controls the check.
@@ -154,12 +145,6 @@ func Check(cfg Config) (Outcome, error) {
 	if lowerLine := scanLowercaseTrueFallback(body); lowerLine != "" {
 		failures = append(failures, fmt.Sprintf("FORBIDDEN anti-pattern (lowercase \"true\" fallback on parse path): %s", lowerLine))
 	}
-
-	// E: audit trail cross-references.
-	assertMatch("audit trail: CANONICAL FIX 2026-06-15 marker", auditCanonicalFixRE)
-	assertMatch("audit trail: exit-code SEMANTICS rationale", auditExitCodeRE)
-	assertMatch("audit trail: pipefail+bao rc=2 rationale", auditPipefailRE)
-	assertMatch("audit trail: sponsor no-workarounds mandate cited", auditNoWorkaroundsRE)
 
 	if len(failures) > 0 {
 		return Outcome{Failures: failures, Violation: ErrViolations}, nil

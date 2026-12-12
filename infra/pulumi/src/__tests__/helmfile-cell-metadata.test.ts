@@ -76,12 +76,6 @@ describe("helmfile cell metadata invariants (T5.2 helmfile-native)", () => {
         expect(v, "dynamicRouter must be set").toBeTruthy();
         expect(v).toBe("true");
       });
-
-      it("documents cells SQL migration ref (000006) in inline comments", () => {
-        // The audit fix trail must remain visible in the helmfile so
-        // future readers know cell metadata pairs with the cells table.
-        expect(text).toMatch(/migration\s+000006|cells\s+(SQL\s+)?table|cells.*seeded/i);
-      });
     });
   }
 

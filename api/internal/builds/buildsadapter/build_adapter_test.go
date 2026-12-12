@@ -86,3 +86,12 @@ func TestBuildListStoreAdapter_NoBuildsIsAnEmptyPage(t *testing.T) {
 		t.Fatalf("got (%v, %d, %v), want an empty page", results, total, err)
 	}
 }
+
+// The declared health path travels with the app to the orchestrator, which
+// stores it for the renderer (#404).
+func TestAppSpecsFromInput_CarriesTheHealthPath(t *testing.T) {
+	apps := appSpecsFromInput([]buildshttp.AppInput{{Name: "web", Runtime: "node", HealthPath: "/"}})
+	if apps[0].HealthPath != "/" {
+		t.Errorf("HealthPath = %q, want /", apps[0].HealthPath)
+	}
+}

@@ -53,6 +53,16 @@ func DefaultBuildReaperConfig() BuildReaperConfig {
 	return cfg
 }
 
+// RunningHardDeadline is how long a build can stay RUNNING before the reaper
+// ends it even when Argo still reports the workflow Running. Argo can lose the
+// result of a step (the pod ends, its node stays Running) and then reports the
+// workflow Running for good, which held the environment's deploy slot for hours
+// (#464). Twice the RUNNING budget leaves room for a slow build whose BuildKit
+// step retries up to its own 30 minute cap.
+func (c BuildReaperConfig) RunningHardDeadline() time.Duration {
+	return 2 * c.RunningTimeout
+}
+
 // buildTimeoutEvents maps each state the build machine times out to the event
 // the reaper fires when the budget is exceeded. Each pair is a legal machine
 // edge (TestBuildTimeoutEvents_MatchTheMachineTimeouts), and this table is the
@@ -91,7 +101,8 @@ type BuildReconcileChecker interface {
 // M-03 fix: Before marking a build as FAILED, the reaper verifies the actual
 // Argo Workflow status. If the workflow is still Running, the build is NOT reaped —
 // only a warning is logged. This prevents false positives where a legitimately slow
-// build is incorrectly marked FAILED while it's still producing artifacts.
+// build is incorrectly marked FAILED while it's still producing artifacts. Past
+// RunningHardDeadline the build is reaped anyway and its workflow stopped (#464).
 type BuildReaper struct {
 	buildStore db.BuildStore
 	checker    BuildStaleChecker
@@ -195,6 +206,22 @@ func reaperReason(event statemachine.BuildPhaseEvent, cfg BuildReaperConfig) str
 	}
 }
 
+// reaperHardDeadlineReason is the reason for a build reaped past
+// RunningHardDeadline while Argo still reported its workflow active (#464).
+func reaperHardDeadlineReason(cfg BuildReaperConfig) string {
+	return "Build was RUNNING for more than " + humanBudget(cfg.RunningHardDeadline()) + " and its workflow never reported an end. Likely cause: the build cluster lost the result of a step, so the workflow could not finish. Next: run `loopscale deploy` again; if it repeats, run `loopscale logs --build <id>` and check the build cluster's workflow controller."
+}
+
+// runningPastHardDeadline reports whether a RUNNING build started more than
+// RunningHardDeadline ago. A build with no start time is left to the RUNNING
+// budget alone.
+func (r *BuildReaper) runningPastHardDeadline(state statemachine.BuildPhase, build *db.Build) bool {
+	if state != statemachine.BPhRunning || build.StartedAt == nil {
+		return false
+	}
+	return time.Since(*build.StartedAt) >= r.cfg.RunningHardDeadline()
+}
+
 // humanBudget renders a timeout for the user: "60s" below two minutes, "N
 // minutes" for whole minutes, Go's duration syntax otherwise.
 func humanBudget(d time.Duration) string {
@@ -246,6 +273,7 @@ func (r *BuildReaper) reap(ctx context.Context) int {
 		// never make progress. Reap with a stuck-pod-shaped reason so the operator
 		// sees "container image can't be pulled" instead of the generic timeout copy.
 		var stuckPodReason string
+		pastHardDeadline := false
 		if build.WorkflowID != "" && r.workflow != nil {
 			wfStatus, wfErr := r.workflow.GetStatus(ctx, "argo", build.WorkflowID)
 			if wfErr != nil {
@@ -258,6 +286,12 @@ func (r *BuildReaper) reap(ctx context.Context) int {
 					r.logger.Warn("build reaper: workflow pod stuck in image-pull failure — reaping",
 						"build_id", s.ID, "workflow_id", build.WorkflowID, "phase", wfStatus.Phase,
 						"stuck_pod_reason", stuckPodReason)
+				} else if r.runningPastHardDeadline(s.State, build) {
+					// #464: Argo lost a step result and reports Running for good.
+					pastHardDeadline = true
+					r.logger.Warn("build reaper: workflow still reports active past the hard deadline, reaping",
+						"build_id", s.ID, "workflow_id", build.WorkflowID, "phase", wfStatus.Phase,
+						"hard_deadline", r.cfg.RunningHardDeadline())
 				} else {
 					r.logger.Warn("build reaper: workflow still active despite timeout — skipping reap",
 						"build_id", s.ID, "workflow_id", build.WorkflowID, "phase", wfStatus.Phase,
@@ -268,9 +302,12 @@ func (r *BuildReaper) reap(ctx context.Context) int {
 		}
 
 		var reason string
-		if stuckPodReason != "" {
+		switch {
+		case stuckPodReason != "":
 			reason = reaperStuckPodReason(stuckPodReason)
-		} else {
+		case pastHardDeadline:
+			reason = reaperHardDeadlineReason(r.cfg)
+		default:
 			reason = reaperReason(s.Event, r.cfg)
 		}
 
@@ -291,6 +328,15 @@ func (r *BuildReaper) reap(ctx context.Context) int {
 		}
 		if !transitioned {
 			continue // finalized by another worker since the stale query
+		}
+
+		if pastHardDeadline {
+			// The build is already FAILED and its environment free; stopping the
+			// workflow only keeps it from running on, so a failure is logged.
+			if err := r.workflow.Cancel(ctx, "argo", build.WorkflowID); err != nil {
+				r.logger.Error("build reaper: failed to stop workflow past the hard deadline",
+					"build_id", s.ID, "workflow_id", build.WorkflowID, "error", err)
+			}
 		}
 
 		r.logger.Warn("build reaper: reaped stale build",

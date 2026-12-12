@@ -400,10 +400,19 @@
         "loopRuntimeServiceAuthEd25519PublicPrevious": {
           "type": "string"
         },
+        "loopRuntimeServiceAuthMcpEd25519PublicCurrent": {
+          "type": "string"
+        },
+        "loopRuntimeServiceAuthMcpEd25519PublicPrevious": {
+          "type": "string"
+        },
         "loopRuntimeServiceAuthNonceRedisAddr": {
           "type": "string"
         },
         "loopRuntimeServiceAuthRequireSignature": {
+          "type": "string"
+        },
+        "loopRuntimeServiceAuthRequireSignatureV2": {
           "type": "string"
         },
         "loopRuntimeServiceAuthSecretCreatedAt": {

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -171,5 +172,18 @@ func TestCreate_SubmitsWithEnsureAndResyncOnTheHappyPath(t *testing.T) {
 	h := NewBuildHandler(submittingOrch(), slog.Default()).WithEnvironmentEnsurer(ensurer).WithSecretResyncer(resync)
 	if w := postBuild(h, validBuildBody); w.Code != http.StatusAccepted || ensurer.calls != 1 || resync.calls != 1 {
 		t.Fatalf("want 202 with one ensure and one resync, got %d ensure=%d resync=%d", w.Code, ensurer.calls, resync.calls)
+	}
+}
+
+// A healthcheck that is not an HTTP path would render a probe that can never
+// succeed; it is refused before any build starts (#404).
+func TestCreate_InvalidHealthcheckIsRefused(t *testing.T) {
+	w := postBuild(NewBuildHandler(submittingOrch(), slog.Default()),
+		`{"project_id":"shop","environment":"staging","apps":[{"name":"web","healthcheck":"health"}]}`)
+	if w.Code != http.StatusBadRequest || codeOf(t, w) != "INVALID_HEALTHCHECK" {
+		t.Fatalf("want 400 INVALID_HEALTHCHECK, got %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "web") {
+		t.Errorf("the refusal does not name the app: %s", w.Body.String())
 	}
 }

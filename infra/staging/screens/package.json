@@ -1,0 +1,12 @@
+{
+  "name": "loop-runtime-staging-screens",
+  "private": true,
+  "type": "module",
+  "description": "The screen pass of the staging validate: every console screen opened with the validation identity's session.",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.60.0"
+  }
+}

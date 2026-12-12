@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -111,5 +112,115 @@ var _ = Describe("Guardrails on the app host", Label("live", "dogfood", "trust-e
 			return false
 		}).WithTimeout(30*time.Second).WithPolling(3*time.Second).Should(BeTrue(),
 			"no block recorded since the journey started")
+	})
+
+	// getloopscale/loop-guardrails#106: the PII email pattern backtracked quadratically on a run
+	// of dots. On the staging service 40k dots took 1 s, so 99k, just under the 100k content cap
+	// of /v1/guard, takes about 6 s there. Fixed, the scan is linear and answers in milliseconds.
+	It("scans a long run of dots for PII within seconds", func() {
+		started := time.Now()
+		status, out := trust("POST", "/guard", map[string]any{
+			"content":   strings.Repeat(".", 99_000) + "<",
+			"direction": "input",
+		})
+		elapsed := time.Since(started)
+		Expect(status).To(Equal(200), "POST /v1/trust/guard: %v", out)
+		Expect(elapsed).To(BeNumerically("<", 3*time.Second), "the PII scan of 99k dots took %s", elapsed)
+	})
+
+	// getloopscale/loop-guardrails#109: content over the 100k cap was refused with the message for
+	// empty content, so the caller looked for the wrong problem. The refusal now names the cap.
+	It("refuses content over the cap with a message that names it", func() {
+		status, out := trust("POST", "/guard", map[string]any{
+			"content":   strings.Repeat(".", 100_001),
+			"direction": "input",
+		})
+		Expect(status).To(Equal(422), "POST /v1/trust/guard: %v", out)
+		Expect(out["code"]).To(Equal("INVALID_BODY"))
+		Expect(out["message"]).To(Equal("content exceeds 100000 characters"))
+	})
+
+	// getloopscale/loop-guardrails#107: a tenant pattern with overlapping alternation passed the
+	// ReDoS check and ran on V8, where (a|a)+$ grows about 3x with every two characters: 26 took
+	// 0.9 s on staging. On RE2 it is linear, and a lookahead, which RE2 cannot run, is refused.
+	It("runs a tenant pattern with overlapping alternation in linear time", func() {
+		started := time.Now()
+		status, out := trust("POST", "/validators:test", map[string]any{
+			"spec":    map[string]any{"kind": "regex-match", "pattern": "(a|a)+$", "action": "block"},
+			"content": strings.Repeat("a", 30) + "!",
+		})
+		elapsed := time.Since(started)
+		Expect(status).To(Equal(200), "POST /v1/trust/validators:test: %v", out)
+		Expect(elapsed).To(BeNumerically("<", 5*time.Second), "(a|a)+$ on 31 characters took %s", elapsed)
+		result, _ := out["result"].(map[string]any)
+		Expect(result["action"]).To(Equal("allow"), "the pattern cannot match a text ending in '!': %v", out)
+
+		status, out = trust("POST", "/validators:test", map[string]any{
+			"spec":    map[string]any{"kind": "regex-match", "pattern": "secret(?=\\d)", "action": "block"},
+			"content": "secret1",
+		})
+		Expect(status).To(Equal(422), "a lookahead must be refused, not run: %v", out)
+		Expect(out["code"]).To(Equal("INVALID_SPEC"))
+	})
+
+	// getloopscale/loop-guardrails#111: RE2 is linear in the input, but the constant is the
+	// compiled program. 110 copies of \w{1000} compiled to about 110,000 instructions and held
+	// /v1/guard for 18 s on 20,000 characters. Such a pattern is now refused, naming the cap.
+	It("refuses a tenant pattern whose compiled program is over the cap", func() {
+		status, out := trust("POST", "/validators:test", map[string]any{
+			"spec":    map[string]any{"kind": "regex-match", "pattern": strings.Repeat("\\w{1000}", 110), "action": "block"},
+			"content": "aaaa",
+		})
+		Expect(status).To(Equal(422), "POST /v1/trust/validators:test: %v", out)
+		Expect(out["code"]).To(Equal("INVALID_SPEC"))
+		Expect(out["message"]).To(ContainSubstring("more than the cap of 1024"))
+	})
+
+	// getloopscale/loop-guardrails#111: a pattern under the cap can still need seconds once its
+	// DFA runs out of cache: [ab]*a[ab]{994}$ took about 1.7 s on 100k a/b characters on a
+	// laptop. Tenant patterns run in a worker with a 100 ms deadline, so the call answers
+	// block soon after the deadline instead of allowing late, and a guard call made meanwhile
+	// is not held behind it. The text never matches: the character 995 from the end is a b.
+	It("blocks a tenant pattern that misses its deadline without holding other calls", func() {
+		var text strings.Builder
+		seed := uint32(7)
+		for i := 0; i < 99_000; i++ {
+			seed = seed*1103515245 + 12345
+			if i == 99_000-995 || (seed>>16)%2 == 1 {
+				text.WriteByte('b')
+			} else {
+				text.WriteByte('a')
+			}
+		}
+
+		type answer struct {
+			status  int
+			out     map[string]any
+			elapsed time.Duration
+		}
+		slow := make(chan answer, 1)
+		go func() {
+			defer GinkgoRecover()
+			started := time.Now()
+			status, out := trust("POST", "/validators:test", map[string]any{
+				"spec":    map[string]any{"kind": "regex-match", "pattern": "[ab]*a[ab]{994}$", "action": "block"},
+				"content": text.String(),
+			})
+			slow <- answer{status, out, time.Since(started)}
+		}()
+
+		time.Sleep(50 * time.Millisecond)
+		started := time.Now()
+		status, out := trust("POST", "/guard", map[string]any{"content": "What is the capital of France?", "direction": "input"})
+		fast := time.Since(started)
+		Expect(status).To(Equal(200), "POST /v1/trust/guard: %v", out)
+		Expect(fast).To(BeNumerically("<", time.Second), "a plain guard call took %s next to the slow pattern", fast)
+
+		got := <-slow
+		Expect(got.status).To(Equal(200), "POST /v1/trust/validators:test: %v", got.out)
+		result, _ := got.out["result"].(map[string]any)
+		Expect(result["action"]).To(Equal("block"), "the slow pattern must be stopped and blocked: %v", got.out)
+		Expect(result["reason"]).To(ContainSubstring("100 ms deadline"))
+		Expect(got.elapsed).To(BeNumerically("<", 3*time.Second), "the slow pattern answered after %s", got.elapsed)
 	})
 })

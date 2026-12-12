@@ -12,6 +12,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -80,6 +81,9 @@ type Response struct {
 	Status   int
 	Location string
 	Body     []byte
+	// RateLimitReset is when a refused request may be sent again, from X-RateLimit-Reset;
+	// zero when the answer names no window.
+	RateLimitReset time.Time
 }
 
 // JSON decodes the body into a map; a body that is not JSON gives an empty one.
@@ -137,6 +141,9 @@ func (b *Browser) Do(ctx context.Context, method, target, accept string, payload
 		return Response{}, fmt.Errorf("read the answer of %s %s%s: %w", method, parsed.Host, parsed.Path, err)
 	}
 	out := Response{Status: resp.StatusCode, Body: raw}
+	if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+		out.RateLimitReset = time.Unix(reset, 0)
+	}
 	if location := resp.Header.Get("Location"); location != "" {
 		next, err := parsed.Parse(location)
 		if err != nil {
@@ -168,4 +175,26 @@ func FlowAction(flow map[string]any) string {
 	ui, _ := flow["ui"].(map[string]any)
 	action, _ := ui["action"].(string)
 	return action
+}
+
+// ExchangeSession exchanges the browser's session for a bearer token at loop-console. The
+// console exchanges at most 10 sessions a minute per client address, and the journey
+// groups of a staging run all come from one host, so a 429 waits for the window its
+// answer names and asks again, until ctx ends.
+func (b *Browser) ExchangeSession(ctx context.Context, env Env) (Response, error) {
+	for {
+		answer, err := b.Do(ctx, http.MethodPost, env.CloudBaseURL+"/v1/auth/session/token", "application/json", map[string]any{}, false)
+		if err != nil || answer.Status != http.StatusTooManyRequests {
+			return answer, err
+		}
+		wait := time.Until(answer.RateLimitReset) + time.Second
+		if answer.RateLimitReset.IsZero() || wait < time.Second {
+			wait = 5 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return answer, nil
+		case <-time.After(wait):
+		}
+	}
 }

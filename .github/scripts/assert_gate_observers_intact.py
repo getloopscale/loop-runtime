@@ -30,9 +30,12 @@ that fail independently:
   invokes. Here it costs ZERO ungated pushes: the deletion is refused on the
   machine that made it, before anything leaves.
 
-  ON GITHUB, at the push and on the promotion. `.github/workflows/
-  workflow-hygiene.yml` runs it on pushes to `workspace`, `develop` and `main`
-  and on pull requests into `develop` and `main`. This is the half that still
+  ON GITHUB, on the promotion. `.github/workflows/workflow-hygiene.yml` runs
+  it on pull requests into `develop` and `main`. Both observers ran on pushes
+  to `workspace`, `develop` and `main` too until 2026-12-11; that was dropped
+  because `.claude/` is no longer versioned (.gitignore), so no push can
+  carry the disarm those triggers were added to catch, and the pull request
+  already checks the same tree before the merge. This is the half that still
   speaks when the local gate is the thing that died, which is the case the local
   half structurally cannot cover.
 
@@ -85,11 +88,6 @@ HYGIENE_WORKFLOW = ".github/workflows/workflow-hygiene.yml"
 ARMED_SCRIPT = ".github/scripts/assert_delivery_gate_armed.py"
 OBSERVERS_SCRIPT = ".github/scripts/assert_gate_observers_intact.py"
 
-# `workspace` is the point of the list, not padding in it. The window B-192
-# measured was four days and 21 commits on `workspace`; without it here the
-# earliest a non-local check could speak is the promotion PR, which is the
-# four-day delay reappearing under a new name.
-PUSH_BRANCHES = ("workspace", "develop", "main")
 PR_BRANCHES = ("develop", "main")
 
 
@@ -230,7 +228,6 @@ def require_branches(body: list[str], event: str, wanted: tuple[str, ...], repor
     if missing:
         report.bad(
             f"{label}: `{event}.branches` is {got} and does not cover {missing}. "
-            "The four-day window this whole mechanism exists for was 21 commits on `workspace`; "
             "a trigger that skips a branch cannot report a disarm that happens on it."
         )
         return
@@ -407,7 +404,6 @@ def main(argv: list[str] | None = None) -> int:
     if armed is not None:
         body = on_block(armed, report, label)
         if body is not None:
-            require_branches(body, "push", PUSH_BRANCHES, report, label)
             require_branches(body, "pull_request", PR_BRANCHES, report, label)
             forbid_paths_filter(body, report, label)
         require_runs(armed, ARMED_SCRIPT, report, label)
@@ -426,7 +422,6 @@ def main(argv: list[str] | None = None) -> int:
     if hygiene is not None:
         body = on_block(hygiene, report, label)
         if body is not None:
-            require_branches(body, "push", PUSH_BRANCHES, report, label)
             require_branches(body, "pull_request", PR_BRANCHES, report, label)
             # The watched path is OBSERVER 1's file: this observer exists to report
             # its deletion, so a filter that does not match it is the whole defect.

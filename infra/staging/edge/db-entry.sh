@@ -35,8 +35,9 @@ if ! command -v haproxy >/dev/null; then
   systemctl disable --now haproxy.service >/dev/null 2>&1 || true
 fi
 
-# Per-source limits first, so the port never listens without them (db-entry.nft).
-nft -f "$(dirname "$0")/db-entry.nft"
+# Per-source limits first, so the port never listens without them (db-entry.nft). They
+# apply to the public address alone: the emulated RDS listens on 5432 too.
+nft -D "db_entry_address=$DB_ENTRY_ADDRESS" -f "$(dirname "$0")/db-entry.nft"
 
 install -d -m 0755 "$conf"
 next="$conf/haproxy.cfg.next"

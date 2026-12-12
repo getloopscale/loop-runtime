@@ -147,10 +147,11 @@ echo "Image signed successfully"
 		imageTag, outSignaturePath, outDigestPath)
 
 	return &forge.Script{
-		Name:    naming.SignStepName(appName),
-		Image:   orImage(p.SignerImage, imageCosignSigner),
-		Command: []string{"sh"},
-		Source:  script,
+		Name:          naming.SignStepName(appName),
+		RetryStrategy: transparencyLogRetry(),
+		Image:         orImage(p.SignerImage, imageCosignSigner),
+		Command:       []string{"sh"},
+		Source:        script,
 		Outputs: []forge.Parameter{
 			{
 				Name:      "signature",
@@ -321,10 +322,11 @@ echo "Image signed successfully (keyless)"
 		outDigestPath)
 
 	return &forge.Script{
-		Name:    naming.SignStepName(p.AppName),
-		Image:   orImage(p.SignerImage, imageCosignSigner),
-		Command: []string{"sh"},
-		Source:  script,
+		Name:          naming.SignStepName(p.AppName),
+		RetryStrategy: transparencyLogRetry(),
+		Image:         orImage(p.SignerImage, imageCosignSigner),
+		Command:       []string{"sh"},
+		Source:        script,
 		Outputs: []forge.Parameter{
 			{Name: "signature", ValueFrom: &model.ValueFrom{Path: outSignaturePath}},
 			{Name: "digest", ValueFrom: &model.ValueFrom{Path: outDigestPath}},
@@ -369,4 +371,12 @@ func signKeylessVolumeMounts() []forge.VolumeBuilder {
 			Name: sigstoreTokenVolumeName, MountPath: sigstoreTokenMountPath, ReadOnly: true,
 		}, SecretName: sigstoreTokenVolumeName}, // SecretName ignored — name refers to projected vol
 	}
+}
+
+// transparencyLogRetry is the retry of the steps that write to the
+// transparency log (Rekor) over the internet. Cosign already retries an HTTP
+// call 4 times within seconds; a Rekor outage of a minute still failed a
+// staging build (#440). Signing the same digest again only adds a signature.
+func transparencyLogRetry() *forge.RetryStrategy {
+	return forge.NewRetryOnFailure(3, "15s", "2", "300s")
 }

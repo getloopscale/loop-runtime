@@ -6,6 +6,11 @@
 # it costs a TLS handshake. The chain runs before ufw's (priority filter - 10) and only ever
 # drops; everything it lets through still meets ufw.
 #
+# Only the public address (db_entry_address, which db-entry.sh defines): the emulated RDS of
+# staging listens on 5432 as well, on the emulator network, and every pod of a cluster node
+# reaches it from the node's one address. A rule on the port alone counted a whole node's
+# platform connections against one source's budget and reset Hydra's database dials (#425).
+#
 # Starting values, to be tuned against measured use. A tenant database serves 10 server
 # connections (max_db_connections), and an application pool rarely holds more than a few
 # dozen clients, so 32 concurrent connections per source leaves room for a pool plus a
@@ -32,7 +37,7 @@ table inet loop_runtime_db_entry {
 
 	chain input {
 		type filter hook input priority filter - 10; policy accept;
-		tcp dport 5432 ct state new add @db_entry_conns { ip saddr ct count over 32 } counter reject with tcp reset
-		tcp dport 5432 ct state new update @db_entry_rate { ip saddr limit rate over 10/second burst 20 packets } counter drop
+		ip daddr $db_entry_address tcp dport 5432 ct state new add @db_entry_conns { ip saddr ct count over 32 } counter reject with tcp reset
+		ip daddr $db_entry_address tcp dport 5432 ct state new update @db_entry_rate { ip saddr limit rate over 10/second burst 20 packets } counter drop
 	}
 }

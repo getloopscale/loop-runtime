@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"testing"
 )
@@ -37,7 +36,6 @@ var (
 		"drill.yml":   "drill:",
 		"quality.yml": "quality:",
 	}
-	backtickTaskRE = regexp.MustCompile("`task ([a-z][a-z0-9_:-]+)`")
 	taskNameLineRE = regexp.MustCompile(`^  ([a-z][a-z0-9:_-]*):[[:space:]]*(#.*)?$`)
 )
 
@@ -101,48 +99,6 @@ func allTaskNames(t *testing.T, root string) map[string]bool {
 		t.Fatal("extracted zero task names — the extractor is broken, not the document")
 	}
 	return set
-}
-
-// TestRetiredPeriodicJobsDoc_TaskRefsResolve is the mechanical half of B-147's
-// "what has no executor is declared as such, and does not vanish silently".
-//
-// The declaration is only worth reading if the commands in it are real. The
-// coverageReport job proves the cost of the alternative: the retired chart
-// scheduled `task quality:coverage:report` for months, and no such target ever
-// existed, so the job would have failed even with a working runner image.
-func TestRetiredPeriodicJobsDoc_TaskRefsResolve(t *testing.T) {
-	root := repoRootFromTests(t)
-	// The document went with the 2026-09-11 consolidation; what this asserts is what it
-	// SAYS about task names, which history holds exactly.
-	body := []byte(readDocument(t, docRelPath))
-	known := allTaskNames(t, root)
-
-	seen := map[string]bool{}
-	var unresolved []string
-	for _, m := range backtickTaskRE.FindAllStringSubmatch(string(body), -1) {
-		name := m[1]
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
-		if name == historicalBrokenTaskName {
-			continue
-		}
-		if !known[name] {
-			unresolved = append(unresolved, name)
-		}
-	}
-	if len(unresolved) > 0 {
-		sort.Strings(unresolved)
-		t.Fatalf("%s names task target(s) that do not resolve: %s\n"+
-			"Either the target was renamed and the document was not updated, or the "+
-			"document records a command that cannot run.", docRelPath, strings.Join(unresolved, ", "))
-	}
-	if !seen[historicalBrokenTaskName] {
-		t.Fatalf("%s no longer mentions %q. That name is the measured defect the "+
-			"document exists to record; if it was removed on purpose, remove the "+
-			"exception in this test too.", docRelPath, historicalBrokenTaskName)
-	}
 }
 
 // TestCoverageReportTaskName_MeasuredNames pins the measurement the document

@@ -712,3 +712,39 @@ func TestAppCertSecretName_emptyArgumentFailsLoudly(t *testing.T) {
 		t.Error("an empty app must fail loudly")
 	}
 }
+
+// getloopscale/loop-runtime#434: the environment name that fits depends on the tenant and
+// project, and MaxEnvNameLength is the bound Namespace enforces.
+func TestMaxEnvNameLengthIsTheLongestNameNamespaceAccepts(t *testing.T) {
+	cases := []struct{ tenant, project string }{
+		{"tn-45a2c14357926ced", "staging-validate"},
+		{"tn-test-123", "web"},
+		{"t", "p"},
+	}
+	for _, c := range cases {
+		longest := MaxEnvNameLength(c.tenant, c.project)
+		if longest < 1 {
+			t.Fatalf("MaxEnvNameLength(%q, %q) = %d, want a positive length", c.tenant, c.project, longest)
+		}
+		if _, err := Namespace(c.tenant, c.project, strings.Repeat("e", longest)); err != nil {
+			t.Errorf("Namespace with a %d-character environment name: %v", longest, err)
+		}
+		if _, err := Namespace(c.tenant, c.project, strings.Repeat("e", longest+1)); err == nil {
+			t.Errorf("Namespace with a %d-character environment name fitted, want it refused", longest+1)
+		}
+	}
+}
+
+// The staging case from the issue: a 19-character tenant id and the project staging-validate
+// leave 13 characters for the environment name.
+func TestMaxEnvNameLengthForTheStagingValidationProject(t *testing.T) {
+	if got := MaxEnvNameLength("tn-45a2c14357926ced", "staging-validate"); got != 13 {
+		t.Errorf("MaxEnvNameLength = %d, want 13", got)
+	}
+}
+
+func TestMaxEnvNameLengthIsNotPositiveWhenTheProjectLeavesNoRoom(t *testing.T) {
+	if got := MaxEnvNameLength("tn-45a2c14357926ced", strings.Repeat("p", 30)); got > 0 {
+		t.Errorf("MaxEnvNameLength = %d, want 0 or less", got)
+	}
+}

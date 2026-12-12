@@ -27,9 +27,7 @@ import (
 //	             "-o", "docs/state-machines/build.svg").Run()
 //
 // cmd/gen-dots writes one DOT file per machine (`go generate`, or
-// `task pkg:state-machine-dots:write`); `task pkg:state-machine-dots:check`
-// fails when a committed DOT no longer matches Visualize(), which catches
-// transition drift in PR review.
+// `task pkg:state-machine-dots:write`).
 func (m *Machine) Visualize() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "digraph %s {\n", dotIdent(m.name))

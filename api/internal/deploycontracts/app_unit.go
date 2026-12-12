@@ -57,7 +57,11 @@
 // expensive thing to believe — every new consumer reads this comment first.
 package deploycontracts
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/getloopscale/loop-runtime/api/internal/validation"
+)
 
 // AppUnit is a fully resolved app — all fields required, ready for build plan generation.
 // This is the normalization boundary: before AppUnit, data comes from parsing and heuristics.
@@ -103,6 +107,12 @@ func NormalizeApp(name string, raw AppSpec) (AppUnit, error) {
 	// declared rendering other than server is refused rather than ignored.
 	if raw.Rendering != "" && raw.Rendering != "server" {
 		return AppUnit{}, fmt.Errorf("app '%s': render '%s' is not supported; every app is served by its container, so remove render from its configuration", name, raw.Rendering)
+	}
+
+	// The repository deploy path reaches here without the HTTP handler's
+	// checks, so the probe path is validated again (#404).
+	if err := validation.ValidateHealthPath(raw.HealthPath); err != nil {
+		return AppUnit{}, fmt.Errorf("app '%s': %w", name, err)
 	}
 
 	// Resolve build strategy.

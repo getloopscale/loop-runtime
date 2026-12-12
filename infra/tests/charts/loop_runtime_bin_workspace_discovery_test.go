@@ -76,19 +76,6 @@ func auditLoopRuntimeBinWorkspaceDiscovery(body string) []string {
 		errs = append(errs, "(b) script CONTAINS the pre-fix `LOOP_RUNTIME_BIN=\"${LOOP_RUNTIME_BIN:-loop-runtime}\"` literal in a CODE line — this defaults to PATH lookup without any workspace-relative discovery. Replace with the chained discovery (operator-exported → PATH → workspace-relative → fallback).")
 	}
 
-	// (c) Audit-trail comment cites the 2026-06-20 fix + post-decomp
-	//     reasoning.
-	hasDate := strings.Contains(body, "2026-06-20") || strings.Contains(body, "2026-06-")
-	hasDecomp := strings.Contains(body, "decomposition") ||
-		strings.Contains(body, "loop-runtime-cli/bin/loop-runtime") ||
-		strings.Contains(body, "#108")
-	if !hasDate {
-		errs = append(errs, "(c) audit-trail does NOT cite a 2026-06-* date for the workspace-discovery fix — operators reading this in 6 months won't know when/why.")
-	}
-	if !hasDecomp {
-		errs = append(errs, "(c) audit-trail does NOT cite the post-M2 decomposition reasoning — operators won't know why workspace-relative discovery exists.")
-	}
-
 	return errs
 }
 

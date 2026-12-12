@@ -7,7 +7,8 @@
 # to PgBouncer, so this is the certificate a client checks with sslmode=verify-full.
 #
 # The Secret is written on every run, not only when lego renews: a rebuild recreates the
-# namespace without it, and lego keeps the certificate across rebuilds.
+# namespace without it, and lego keeps the certificate across rebuilds. task staging:platform
+# writes it too, before the core sync, so a rebuild does not wait for this timer.
 #
 #   EDGE_DB_HOST          the database host, e.g. db.staging.getloopscale.app
 #   EDGE_LEGO_DIR         lego's directory (account and certificates), kept across rebuilds
@@ -39,15 +40,5 @@ key="$EDGE_LEGO_DIR/certificates/$EDGE_DB_HOST.key"
 for f in "$crt" "$key"; do
   [ -s "$f" ] || { echo "lego left no $f" >&2; exit 1; }
 done
-kubectl --context "$DB_CERT_CONTEXT" -n "$DB_CERT_NAMESPACE" create secret tls "$DB_CERT_SECRET" \
-  --cert="$crt" --key="$key" --dry-run=client -o yaml |
-  kubectl --context "$DB_CERT_CONTEXT" apply -f - >/dev/null
-# CloudNativePG does not notice a change to the Secret by itself, and PgBouncer would keep the
-# old certificate until it expired. Stamping the Secret's version on the Pooler makes the
-# operator reconcile, and PgBouncer reloads the certificate without a restart. An unchanged
-# version is a no-op.
-version=$(kubectl --context "$DB_CERT_CONTEXT" -n "$DB_CERT_NAMESPACE" get secret "$DB_CERT_SECRET" \
-  -o jsonpath='{.metadata.resourceVersion}')
-kubectl --context "$DB_CERT_CONTEXT" -n "$DB_CERT_NAMESPACE" annotate pooler "$DB_CERT_POOLER" \
-  "loopscale.dev/client-tls-version=$version" --overwrite >/dev/null
-echo "db certificate: $EDGE_DB_HOST in $DB_CERT_NAMESPACE/$DB_CERT_SECRET"
+# The Secret is written by the script next to this one, which task staging:platform also runs.
+bash "$(dirname "${BASH_SOURCE[0]}")/db-certificate-secret.sh"

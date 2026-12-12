@@ -13,7 +13,9 @@
 #   alarm.sh check-disk     raises or clears "disk" against DISK_LIMIT_PERCENT of /
 #   alarm.sh check-tokens   raises or clears "token-expiry" for the host's GitHub tokens
 #
-# The token is the host's status token, with Issues read and write added.
+# The token is an installation token of the staging GitHub App, which has Issues read and
+# write (infra/staging/github-token.sh); without the App, the host's status token, with
+# Issues read and write added.
 set -euo pipefail
 
 REPO="${DEPLOY_REPO:-getloopscale/loop-runtime}"
@@ -25,17 +27,26 @@ DISK_LIMIT_PERCENT="${ALARM_DISK_LIMIT_PERCENT:-80}"
 # as "password" (ghcr-pull.json). GitHub caps their lifetime, so one of them always expires.
 TOKEN_FILES="${ALARM_TOKEN_FILES:-$TOKEN_FILE /etc/loop-runtime-staging/ghcr-pull.json}"
 TOKEN_WARN_DAYS="${ALARM_TOKEN_WARN_DAYS:-14}"
+APP_CONFIG="${GITHUB_APP_CONFIG-/etc/loop-runtime-staging/github-deploy-app.json}"
 LABEL=staging-alarm
 HOST="$(hostname)"
 
 fail() { printf 'staging-alarm: error: %s\n' "$*" >&2; exit 1; }
-[[ -r "$TOKEN_FILE" ]] || fail "no token at $TOKEN_FILE"
-TOKEN="$(<"$TOKEN_FILE")"
+# The token GitHub calls carry: an installation token of the staging GitHub App, minted or
+# reused by github-token.sh beside this script; without the App, the token in TOKEN_FILE.
+# It is read right before each call and reaches curl through a file descriptor, never
+# the process list.
+GITHUB_TOKEN_CMD="$(dirname "${BASH_SOURCE[0]}")/github-token.sh"
+github_token() {
+  GITHUB_APP_API="${GITHUB_APP_API:-$GITHUB_API}" GITHUB_APP_FALLBACK_TOKEN_FILE="$TOKEN_FILE" bash "$GITHUB_TOKEN_CMD"
+}
 
 # The body is JSON: GitHub reads it whatever the type says, but Gitea reads a body sent as
 # curl -d's default form type as an empty form and answers 422.
 github() {
-  curl -fsS --max-time 30 -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+  local token
+  token=$(github_token) || return 1
+  curl -fsS --max-time 30 -H @<(printf 'Authorization: Bearer %s\n' "$token") -H "Accept: application/vnd.github+json" \
     -H "Content-Type: application/json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"
 }
 
@@ -119,9 +130,29 @@ token_problem() {
   fi
 }
 
+# app_problem: why the staging GitHub App gets no installation token, or nothing. The token
+# is minted into a cache of its own, so a token minted a moment ago cannot hide a refusal.
+app_problem() {
+  local scratch answer
+  scratch=$(mktemp -d)
+  if ! GITHUB_APP_API="${GITHUB_APP_API:-$GITHUB_API}" GITHUB_APP_FALLBACK_TOKEN_FILE="" \
+      GITHUB_APP_TOKEN_CACHE="$scratch/token.json" bash "$GITHUB_TOKEN_CMD" >/dev/null 2>"$scratch/stderr"; then
+    answer=$(sed 's/^github-token: //' "$scratch/stderr" | head -n 1)
+    printf 'The staging GitHub App (`%s`) got no installation token: %s' "$APP_CONFIG" "$answer"
+  fi
+  rm -rf "$scratch"
+}
+
 check_tokens() {
-  local file problem problems=""
+  local file problem problems="" app=""
+  # With the App, the status token is only its fallback, and the host may have dropped it.
+  if [[ -n "$APP_CONFIG" && -r "$APP_CONFIG" ]]; then
+    app=1
+    problem=$(app_problem)
+    [[ -z "$problem" ]] || problems+="- $problem"$'\n'
+  fi
   for file in $TOKEN_FILES; do
+    [[ -n "$app" && "$file" == "$TOKEN_FILE" && ! -e "$file" ]] && continue
     if [[ ! -r "$file" ]]; then
       problems+="- \`$file\` is missing."$'\n'
       continue

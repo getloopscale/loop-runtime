@@ -1,7 +1,7 @@
 # Drill environment override for loop-runtime-platform-operator chart.
 # Plan: 2026-05-16-drill-l2-unlock-phase2 — Bug #23 LIVE fix.
 #
-# Operator chart default: image.repository=loop-runtime-platform-operator + tag=dev
+# Operator chart default: image.repository=loopruntime-platform-operator + tag=dev
 # (relative repo, used by local k3d via k3d-loop-runtime-registry). Drill needs
 # global.registry + global.imagePullSecrets for DOCR pull.
 
@@ -11,7 +11,7 @@ global:
     - name: loop-runtime-registry-pull
 
 image:
-  repository: loop-runtime-platform-operator
+  repository: loopruntime-platform-operator
   tag: '{{ env "LOOP_RUNTIME_PLATFORM_OPERATOR_TAG" | default "drill-phase2-ce4e90f0" }}'
   pullPolicy: IfNotPresent
 

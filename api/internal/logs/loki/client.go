@@ -138,6 +138,7 @@ func parseLokiStreams(resp lokiQueryResponse) ([]logs.LogEntry, error) {
 				Stream:    "stdout",
 				Content:   value[1],
 				Timestamp: time.Unix(0, ns).UTC().Format(time.RFC3339),
+				UnixNano:  ns,
 			}})
 		}
 	}

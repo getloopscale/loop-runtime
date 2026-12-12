@@ -18,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -84,13 +85,60 @@ func LoadJWT(env Env) (string, error) {
 // CurlJSON performs an authenticated GET/POST and returns body as map.
 // jwt may be "" for unauthenticated probes.
 func CurlJSON(ctx context.Context, env Env, method, url, jwt string, bodyJSON []byte) (int, map[string]any, error) {
+	status, out, _, err := curlJSON(ctx, env, method, url, jwt, bodyJSON)
+	return status, out, err
+}
+
+// CurlJSONHonoringRateLimit is CurlJSON for an endpoint that answers 429 with the time to
+// wait: Retry-After in seconds, or X-RateLimit-Reset as a Unix time, which the console's
+// limiter on /oauth2/register sets (#483). It waits that long and tries again while the
+// total wait fits maxWait; past that it returns the 429, so the caller's assertion names it.
+func CurlJSONHonoringRateLimit(ctx context.Context, env Env, method, url, jwt string, bodyJSON []byte, maxWait time.Duration) (int, map[string]any, error) {
+	waited := time.Duration(0)
+	for {
+		status, out, header, err := curlJSON(ctx, env, method, url, jwt, bodyJSON)
+		if err != nil || status != http.StatusTooManyRequests {
+			return status, out, err
+		}
+		wait, known := rateLimitWait(header, time.Now())
+		if !known || waited+wait > maxWait {
+			return status, out, nil
+		}
+		if err := Pause(ctx, wait); err != nil {
+			return status, out, err
+		}
+		waited += wait
+	}
+}
+
+// rateLimitWait reads how long a 429 asks the caller to wait. A reset in the past means
+// no wait; a whole second is added to a reset time, because it is rounded down to seconds.
+func rateLimitWait(header http.Header, now time.Time) (time.Duration, bool) {
+	if v := header.Get("Retry-After"); v != "" {
+		if seconds, err := strconv.Atoi(v); err == nil && seconds >= 0 {
+			return time.Duration(seconds) * time.Second, true
+		}
+	}
+	if v := header.Get("X-RateLimit-Reset"); v != "" {
+		if unix, err := strconv.ParseInt(v, 10, 64); err == nil {
+			wait := time.Unix(unix, 0).Add(time.Second).Sub(now)
+			if wait < 0 {
+				wait = 0
+			}
+			return wait, true
+		}
+	}
+	return 0, false
+}
+
+func curlJSON(ctx context.Context, env Env, method, url, jwt string, bodyJSON []byte) (int, map[string]any, http.Header, error) {
 	var body io.Reader
 	if bodyJSON != nil {
 		body = strings.NewReader(string(bodyJSON))
 	}
 	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
-		return 0, nil, fmt.Errorf("build %s %s: %w", method, url, err)
+		return 0, nil, nil, fmt.Errorf("build %s %s: %w", method, url, err)
 	}
 	req.Header.Set("Accept", "application/json")
 	if bodyJSON != nil {
@@ -101,18 +149,18 @@ func CurlJSON(ctx context.Context, env Env, method, url, jwt string, bodyJSON []
 	}
 	resp, err := env.HTTPClient.Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("%s %s: %w", method, url, err)
+		return 0, nil, nil, fmt.Errorf("%s %s: %w", method, url, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return resp.StatusCode, nil, fmt.Errorf("read body: %w", err)
+		return resp.StatusCode, nil, resp.Header, fmt.Errorf("read body: %w", err)
 	}
 	var out map[string]any
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &out)
 	}
-	return resp.StatusCode, out, nil
+	return resp.StatusCode, out, resp.Header, nil
 }
 
 // HealthcheckCloud asserts the deep health (Env.DeepHealthURL) returns 200.

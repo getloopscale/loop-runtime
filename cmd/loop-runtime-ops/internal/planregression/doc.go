@@ -6,7 +6,7 @@
 //
 // They are deliberately not quality gates: a gate in the registry is a
 // permanent invariant that `loop-runtime-ops quality --list` enumerates, and these
-// suites protect specific outcomes (how the platform is installed, what the
-// dev-loop docs say, how OpenCost is wired). They run under `go test ./...`
+// suites protect specific outcomes (how the platform is installed, how
+// OpenCost is wired). They run under `go test ./...`
 // as regression tests.
 package planregression

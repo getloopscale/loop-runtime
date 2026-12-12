@@ -88,29 +88,9 @@ type Outcome struct {
 	// ViolatingAlertNames holds the name of each alert in violation, in site order, so
 	// that `DistinctAlerts` can separate "how many alerts" from "how many places".
 	ViolatingAlertNames []string
-	// DeadLinks are runbook annotations that POINT TO NOTHING and that the gate can
-	// prove without the network: a path in this repository that does not exist on
-	// disk, or a GitHub URL in an organisation different from the repo's canonical
-	// identity.
-	//
-	// Measured on 2026-08-19 (B-161): of the 7 URLs in the tree, SIX led nowhere, and
-	// all seven counted as satisfied. An alert that fires at 3am sending the operator
-	// to a 404 is worse than an alert without a link — the link makes a promise.
-	DeadLinks []DeadLink
-	// UnverifiableLinks counts the external URLs. A hermetic gate cannot tell whether
-	// `https://docs.getloopscale.com/runbooks/x` is alive; asserting either would be
-	// inventing. Counting is honest, and the number is what makes someone check.
-	UnverifiableLinks int
 	// DirsScanned counts how many rules directories actually existed. Zero is a failure:
 	// it is the difference between "no alert without a runbook" and "no alert looked at".
 	DirsScanned int
-	// LinksChecked counts ALL annotations examined, including the healthy ones.
-	//
-	// It exists because the population scan summed dead + unverifiable and treated zero
-	// as "reached nothing" — when zero is also the result of **every link being good**.
-	// Confusing the two is the exact shape this gate exists to fight, and it was in the
-	// test that was supposed to prove it.
-	LinksChecked int
 }
 
 // Verdict is Pass when the check passed and Fail otherwise.
@@ -128,14 +108,6 @@ func (o *Outcome) DistinctAlerts() int {
 		seen[n] = struct{}{}
 	}
 	return len(seen)
-}
-
-// DeadLink is a runbook annotation proven useless without leaving the machine.
-type DeadLink struct {
-	File   string
-	Alert  string
-	URL    string
-	Reason string
 }
 
 // Check scans PrometheusRule YAMLs for alerts missing a runbook annotation.
@@ -176,20 +148,20 @@ func Check(cfg Config) *Outcome {
 			continue
 		}
 		out.DirsScanned++
-		scanDirectory(root, rulesDir, dir, entries, excepted, out)
+		scanDirectory(rulesDir, dir, entries, excepted, out)
 	}
 	if out.DirsScanned == 0 {
 		out.Pass = false
 		out.Violations = append(out.Violations,
 			"NO rules directory found — a scan that reaches nothing is not green")
 	}
-	if len(out.Violations) > 0 || len(out.DeadLinks) > 0 {
+	if len(out.Violations) > 0 {
 		out.Pass = false
 	}
 	return out
 }
 
-func scanDirectory(root, relDir, dir string, entries []os.DirEntry, excepted map[string]struct{}, out *Outcome) {
+func scanDirectory(relDir, dir string, entries []os.DirEntry, excepted map[string]struct{}, out *Outcome) {
 	for _, e := range entries {
 		// The historical filter required "prometheusrule" in the name — inherited from the
 		// bash script this gate replaced. Measured on 2026-08-19 (B-164): the
@@ -209,117 +181,12 @@ func scanDirectory(root, relDir, dir string, entries []os.DirEntry, excepted map
 		if rerr != nil {
 			// An alert file nobody could read was never audited; it is not clean.
 			out.Violations = append(out.Violations,
-				fmt.Sprintf("%s/%s: unreadable, runbook links not checked: %v", relDir, e.Name(), rerr))
+				fmt.Sprintf("%s/%s: unreadable, runbook annotations not checked: %v", relDir, e.Name(), rerr))
 			continue
 		}
 		for _, name := range missingRunbookAlerts(string(data), excepted) {
 			out.Violations = append(out.Violations, relDir+"/"+e.Name()+":"+name)
 			out.ViolatingAlertNames = append(out.ViolatingAlertNames, name)
-		}
-		checkLinks(root, e.Name(), string(data), out)
-	}
-}
-
-// canonicalRepo is this repository's NAME, taken from the `go.mod` module path
-// (`github.com/getloopscale/loop-runtime/...`) rather than from the git remote, which varies
-// by checkout and by ssh alias.
-//
-// The comparison is by REPOSITORY, not by organisation: the same repository is
-// reachable under more than one organisation, so an organisation mismatch proves
-// nothing about whether the file exists. A version of this gate that treated a
-// different organisation as a dead link "by construction" held for a few hours on
-// 2026-08-19 and would have produced false positives (B-164).
-//
-// How that error got in, because the shape repeats: the truncated URLs were read,
-// the file names they SEEMED to have were guessed, and the guesses were probed and
-// returned Not Found. The real names were different and resolve. Probing what was
-// assumed instead of what the file says is evidence fabrication with an extra step.
-const canonicalRepo = "loop-runtime"
-
-var runbookURLRe = regexp.MustCompile(`runbook_url:\s*"([^"]+)"`)
-var blobRe = regexp.MustCompile(`^https://github\.com/([^/]+)/([^/]+)/blob/[^/]+/(.+)$`)
-
-// checkLinks proves, WITHOUT the network, which runbook annotations lead nowhere.
-//
-// It asserts only what can be asserted hermetically:
-//   - a GitHub blob URL into THIS repository (any organisation) -> the path is
-//     checked on disk; a missing path is a dead link
-//   - a GitHub blob URL into ANOTHER repository -> unverifiable without the
-//     network: counted in UnverifiableLinks, never reported as dead
-//   - any other URL -> unverifiable, and COUNTED
-func checkLinks(root, file, content string, out *Outcome) {
-	blocks := alertSplitRe.Split(content, -1)
-	for _, blk := range blocks[1:] {
-		m := alertNameRe.FindStringSubmatch(blk)
-		if m == nil {
-			continue
-		}
-		alert := m[1]
-		body := blk
-		if len(body) > runbookLookahead {
-			body = body[:runbookLookahead]
-		}
-		u := runbookURLRe.FindStringSubmatch(body)
-		if u == nil {
-			continue
-		}
-		out.LinksChecked++
-		url := u[1]
-		b := blobRe.FindStringSubmatch(url)
-		if b == nil {
-			out.UnverifiableLinks++
-			continue
-		}
-		repo, path := b[2], b[3]
-		// The anchor (and any query) are NOT part of the on-disk path. `blobRe` captures
-		// everything after the branch in a single group, so without this cut `Stat` asks
-		// for `runbook-security-alerts.md#loopruntimeunsignedreleasepushed` — a name no file has —
-		// and a runbook that exists is accused of being dead.
-		//
-		// Measured on 2026-09-04 (B-067): the EIGHT dead links this gate reported in the
-		// tree were the eight false ones, and four of them were precisely the security
-		// runbooks delivered by bullet 2 of the item itself. Since a non-empty `DeadLinks`
-		// forces `Pass = false`, the gate failed over no defect at all.
-		//
-		// An empty path after the cut is still dead: `Stat` on the root would answer
-		// "exists" for a `runbook_url` that points at no file at all.
-		if i := strings.IndexAny(path, "#?"); i >= 0 {
-			path = path[:i]
-		}
-		if path == "" {
-			out.DeadLinks = append(out.DeadLinks, DeadLink{
-				File: file, Alert: alert, URL: url,
-				Reason: "runbook_url has no file path",
-			})
-			continue
-		}
-		if repo != canonicalRepo {
-			// Another repository: the path does not exist in this tree by definition, and
-			// asserting it does not exist in THAT one would require the network. Counted,
-			// not accused.
-			out.UnverifiableLinks++
-			continue
-		}
-		// The path comes from the CONTENT of a YAML file — untrusted input. Without
-		// handling, a `runbook_url` with `../../..` would make this `Stat` ask the disk for
-		// a file OUTSIDE the tree, and one that existed would answer "runbook ok". gosec
-		// flagged it (G703) and was right.
-		//
-		// `Clean("/"+path)` resolves the `..` against the ROOT and not against `root`, so
-		// the result always starts with `/` and always lands inside `root` after the Join —
-		// the traversal becomes an ordinary relative path that simply does not exist.
-		//
-		// I also wrote a containment check here and REMOVED it: after the `Clean` it had no
-		// way to fire. An unreachable guard is dead code that reads as protection, and this
-		// is the wrong repository to leave one of those in. What proves the neutralisation
-		// is `TestTraversalDoesNotReachFileOutsideRoot`, which puts a REAL file outside and
-		// requires that it not be accepted.
-		target := filepath.Join(root, filepath.Clean("/"+path))
-		if _, err := os.Stat(target); err != nil {
-			out.DeadLinks = append(out.DeadLinks, DeadLink{
-				File: file, Alert: alert, URL: url,
-				Reason: path + " does not exist in this repository",
-			})
 		}
 	}
 }

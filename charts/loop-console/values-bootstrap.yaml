@@ -15,7 +15,7 @@ global:
   registry: ghcr.io/getloopscale
 
 image:
-  repository: loop-console
+  repository: loopconsole
   # Issue #232 — an immutable SENTINEL, not `latest` and not a pinned version. The
   # default is only reached when an override was forgotten, so it must fail loudly
   # (ImagePullBackOff naming SET-BY-CI) rather than ship whatever `latest` is today.

@@ -254,6 +254,11 @@ func NewRouter(cfg Config) *chi.Mux {
 			r.Use(mwauth.Auth(authn, cfg.TokenValidator, cfg.MemberStore))
 			r.Use(scopeDatabaseToCaller)
 			r.Use(audit.AuditLog(cfg.Logger, cfg.AuditWriter))
+			// Every signed-in read spends its identity's read budget (#416);
+			// mutations spend the write budget their route declares.
+			if cfg.Guards.RateLimiter != nil {
+				r.Use(cfg.Guards.RateLimiter.ReadMiddleware())
+			}
 
 			// Auth routes
 			// AUDIT-10: pass UsernameLookup so Whoami can resolve display-friendly

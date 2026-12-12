@@ -402,6 +402,36 @@ func TestExtractStepOutputs_ParsesCosignAndBuildkitOutputs(t *testing.T) {
 	}
 }
 
+// A step with a retry strategy is a Retry node over its attempts, and the
+// attempt pods are named "<step>(0)", "<step>(1)". Argo copies the outputs of
+// the attempt that succeeded to the Retry node, so the step is read there under
+// its own name. Signing retries since #440; without this the release would lose
+// its signature and digest.
+func TestExtractStepOutputs_ReadsARetriedStepUnderItsOwnName(t *testing.T) {
+	signed := map[string]interface{}{
+		"parameters": []interface{}{
+			map[string]interface{}{"name": "signature", "value": "registry.example.com/org/app:abc@sha256:feed"},
+			map[string]interface{}{"name": "digest", "value": "sha256:feed"},
+		},
+	}
+	wf := map[string]interface{}{
+		"status": map[string]interface{}{
+			"nodes": map[string]interface{}{
+				"sign":   map[string]interface{}{"type": "Retry", "displayName": "sign-image-app", "outputs": signed},
+				"sign-0": map[string]interface{}{"type": "Pod", "displayName": "sign-image-app(0)", "phase": "Failed"},
+				"sign-1": map[string]interface{}{"type": "Pod", "displayName": "sign-image-app(1)", "outputs": signed},
+			},
+		},
+	}
+
+	got := extractStepOutputs(wf)
+
+	if got["sign-image-app"]["signature"] != "registry.example.com/org/app:abc@sha256:feed" ||
+		got["sign-image-app"]["digest"] != "sha256:feed" {
+		t.Errorf("sign-image-app outputs = %#v, want the signature and digest of the attempt that succeeded", got["sign-image-app"])
+	}
+}
+
 // AC-2.2: legacy/missing inputs MUST NOT panic, MUST return nil
 // (so callers can `len() == 0` and degrade gracefully).
 func TestExtractStepOutputs_DefensiveAgainstMissingFields(t *testing.T) {

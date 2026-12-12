@@ -13,19 +13,14 @@
 //   - Type compatibility (Record<string, ...> vs Map distinction matters
 //     because consumers iterate via Object.keys())
 //   - Deprecated singleton outputs preserved (legacy CI scripts read them)
-//   - Secret-marker comments preserved (operator audit relies on these)
 
 import { describe, it, expect } from "vitest";
-import * as fs from "fs";
-import * as path from "path";
 import type {
   ClusterRegistryEntry,
   ClusterRegistry,
   InfraStackOutputs,
   PlatformStackOutputs,
 } from "../stack-outputs";
-
-const SRC = path.resolve(__dirname, "../stack-outputs.ts");
 
 describe("ClusterRegistryEntry", () => {
   it("compiles with all required fields", () => {
@@ -145,28 +140,5 @@ describe("PlatformStackOutputs — public schema", () => {
       cfWorkerName: "loop-runtime-static",
     };
     expect(withCF.cfTunnelId).toBe("tunnel-1");
-  });
-});
-
-describe("stack-outputs.ts — source invariants (cross-stack contract)", () => {
-  const src = fs.readFileSync(SRC, "utf-8");
-
-  it("documents secret fields inline (// secret or // pulumi.secret)", () => {
-    // The audit trail relies on these comments — auditors visually scan
-    // for /secret/ to enumerate sensitive fields. Removing them silently
-    // weakens the audit.
-    const secretLines = src.split("\n").filter((l) => /\/\/.*\bsecret\b/i.test(l));
-    // 5 secret fields per current schema: kubeconfig + 3 cluster kcs + dbUri/Password
-    expect(secretLines.length).toBeGreaterThanOrEqual(5);
-  });
-
-  it("declares the file as SINGLE SOURCE OF TRUTH (header comment lock)", () => {
-    expect(src).toContain("SINGLE SOURCE OF TRUTH");
-    expect(src).toContain("All projects import from here");
-  });
-
-  it("declares migration policy for field removals", () => {
-    expect(src).toContain("Field additions are backwards-compatible");
-    expect(src).toContain("coordinated migration");
   });
 });

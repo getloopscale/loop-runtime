@@ -62,13 +62,10 @@ externalSecret:
   # postgres.user, password keys[postgres-password]) for the database's operator to read.
   # A postgres.roles entry asks for its own with roleSecret.
   postgresRoleSecret: ""
-  # A private image: write the registry login as this kubernetes.io/dockerconfigjson
-  # Secret, from the store secret `remoteKey` ({"username", "password"}), and have every
-  # pod pull with it. Empty secretName: no pull secret.
-  imagePull:
-    secretName: ""
-    remoteKey: ""
-    registry: ghcr.io
+
+# Registry login Secrets every pod pulls with, [{name}]. The chart does not write them:
+# several releases share a namespace, and one release owns each Secret.
+imagePullSecrets: []
 
 # Plain environment, NAME: value.
 env: {}

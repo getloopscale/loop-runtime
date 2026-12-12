@@ -27,57 +27,59 @@ func TestSplitName_SplitsCamelSnakeKebabAndDigits(t *testing.T) {
 	}
 }
 
-func TestScanLines_PortugueseGoIdentifierIsAFinding(t *testing.T) {
+func TestScanFile_PortugueseGoIdentifierIsAFinding(t *testing.T) {
 	src := "package x\n\nfunc RunContraProva() {}\n" // english-only: fixture must be Portuguese to exercise the gate
-	findings, _, err := ScanLines("infra/tests/x.go", src)
-	if err != nil {
-		t.Fatal(err)
+	findings, _, ok := ScanFile("infra/tests/x.go", src)
+	if !ok {
+		t.Fatal("content was not parsed")
 	}
 	if len(findings) != 1 || findings[0].Kind != KindPortugueseIdentifier || findings[0].Line != 3 || findings[0].Text != "RunContraProva" { // english-only: fixture must be Portuguese to exercise the gate
 		t.Fatalf("findings = %+v, want one identifier finding for RunContraProva on line 3", findings) // english-only: fixture must be Portuguese to exercise the gate
 	}
 }
 
-func TestScanLines_EnglishGoIdentifierPasses(t *testing.T) {
-	findings, _, err := ScanLines("infra/tests/x.go", "package x\n\nfunc RunCounterProof() {}\n")
-	if err != nil {
-		t.Fatal(err)
+func TestScanFile_EnglishGoIdentifierPasses(t *testing.T) {
+	findings, _, ok := ScanFile("infra/tests/x.go", "package x\n\nfunc RunCounterProof() {}\n")
+	if !ok {
+		t.Fatal("content was not parsed")
 	}
 	if len(findings) != 0 {
 		t.Fatalf("findings = %+v, want none for an English identifier", findings)
 	}
 }
 
-func TestScanLines_PortugueseWordInAGoStringOrCommentIsNotAnIdentifier(t *testing.T) {
-	// A string is a value and a comment is prose: the prose detector reads the
-	// comment, and a lone word there is below its threshold on purpose.
+func TestScanFile_PortugueseWordInAGoStringOrCommentIsNotAnIdentifier(t *testing.T) {
+	// A string is judged as prose, where a lone word is below the threshold on
+	// purpose, and a comment is not read at all.
 	src := "package x\n\n// camada\nvar layer = \"camada\"\n" // english-only: fixture must be Portuguese to exercise the gate
-	findings, _, err := ScanLines("infra/tests/x.go", src)
-	if err != nil {
-		t.Fatal(err)
+	findings, _, ok := ScanFile("infra/tests/x.go", src)
+	if !ok {
+		t.Fatal("content was not parsed")
 	}
 	if len(findings) != 0 {
 		t.Fatalf("findings = %+v, want none: neither a string nor a comment is an identifier", findings)
 	}
 }
 
-func TestScanLines_IdentifierExemptionWithAReasonKeepsIt(t *testing.T) {
-	src := "package x\n\nconst Aprovada = 1 // english-only: persisted enum value read by an external consumer\n" // english-only: fixture must be Portuguese to exercise the gate
-	findings, exempted, err := ScanLines("infra/tests/x.go", src)
-	if err != nil {
-		t.Fatal(err)
+func TestScanFile_IdentifierExemptionWithAReasonKeepsIt(t *testing.T) {
+	exemptIdentifiers["infra/tests/x.go#Aprovada"] = "persisted enum value read by an external consumer"
+	defer delete(exemptIdentifiers, "infra/tests/x.go#Aprovada")
+	src := "package x\n\nconst Aprovada = 1\n"
+	findings, exempted, ok := ScanFile("infra/tests/x.go", src)
+	if !ok {
+		t.Fatal("content was not parsed")
 	}
 	if len(findings) != 0 || exempted != 1 {
 		t.Fatalf("findings = %+v, exempted = %d; want the identifier kept by its exemption", findings, exempted)
 	}
 }
 
-func TestScanLines_IdentifiersOutsideGoFilesAreNotRead(t *testing.T) {
-	// Only Go is tokenised: in YAML, shell or TypeScript a word-level guess at
-	// what is an identifier would mistake values and prose for names.
-	findings, _, err := ScanLines("taskfiles/x.yml", "tasks:\n  camadas:\n") // english-only: fixture must be Portuguese to exercise the gate
-	if err != nil {
-		t.Fatal(err)
+func TestScanFile_IdentifiersOutsideGoFilesAreNotRead(t *testing.T) {
+	// Only Go is tokenised for names: in YAML a key is judged as prose, and a
+	// lone word is below the prose threshold.
+	findings, _, ok := ScanFile("taskfiles/x.yml", "tasks:\n  camadas:\n")
+	if !ok {
+		t.Fatal("content was not parsed")
 	}
 	if len(findings) != 0 {
 		t.Fatalf("findings = %+v, want none outside .go files", findings)
@@ -86,8 +88,8 @@ func TestScanLines_IdentifiersOutsideGoFilesAreNotRead(t *testing.T) {
 
 func TestCheck_PortugueseDirectoryNameIsOneFinding(t *testing.T) {
 	root := newRepo(t)
-	trackFile(t, root, "infra/tests/contraprova/a.md", "English.\n") // english-only: fixture must be Portuguese to exercise the gate
-	trackFile(t, root, "infra/tests/contraprova/b.md", "English.\n") // english-only: fixture must be Portuguese to exercise the gate
+	trackFile(t, root, "infra/tests/contraprova/a.txt", "English.\n") // english-only: fixture must be Portuguese to exercise the gate
+	trackFile(t, root, "infra/tests/contraprova/b.txt", "English.\n") // english-only: fixture must be Portuguese to exercise the gate
 	r, err := Check(Config{RepoRoot: root})
 	if err != nil {
 		t.Fatal(err)
@@ -99,19 +101,19 @@ func TestCheck_PortugueseDirectoryNameIsOneFinding(t *testing.T) {
 
 func TestCheck_PortugueseFileNameIsAFinding(t *testing.T) {
 	root := newRepo(t)
-	trackFile(t, root, "infra/tests/camadas_live.md", "English.\n") // english-only: fixture must be Portuguese to exercise the gate
+	trackFile(t, root, "infra/tests/camadas_live.txt", "English.\n") // english-only: fixture must be Portuguese to exercise the gate
 	r, err := Check(Config{RepoRoot: root})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Findings) != 1 || r.Findings[0].Kind != KindPortuguesePath || r.Findings[0].Path != "infra/tests/camadas_live.md" { // english-only: fixture must be Portuguese to exercise the gate
+	if len(r.Findings) != 1 || r.Findings[0].Kind != KindPortuguesePath || r.Findings[0].Path != "infra/tests/camadas_live.txt" { // english-only: fixture must be Portuguese to exercise the gate
 		t.Fatalf("findings = %+v, want the file name reported", r.Findings)
 	}
 }
 
 func TestCheck_EnglishPathsPass(t *testing.T) {
 	root := newRepo(t)
-	trackFile(t, root, "infra/tests/counterproof/layers_live.md", "English.\n")
+	trackFile(t, root, "infra/tests/counterproof/layers_live.txt", "English.\n")
 	r, err := Check(Config{RepoRoot: root})
 	if err != nil {
 		t.Fatal(err)

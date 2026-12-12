@@ -16,9 +16,18 @@
 #      random and never written down, and the sessions and the token stay under the state
 #      directory, mode 0600.
 #   3. Puts the validation tenant on the plan of VALIDATE_PLAN (set_plan below).
-#   4. Runs the dogfood suite (infra/tests/livetest/dogfood) against the public staging
-#      hostnames, with the journeys of JOURNEYS below.
-#   5. Posts staging/validate success or failure. Any exit before that, an error in a step
+#   4. Binds the staging GitHub App's installation on the fixture repository to the
+#      validation tenant (bind_fixture_installation below).
+#   5. Runs the dogfood suite (infra/tests/livetest/dogfood) against the public staging
+#      hostnames, with the journeys of JOURNEYS below, in the groups of JOURNEY_GROUPS side
+#      by side.
+#   6. Runs the screen pass (infra/staging/screens): every console screen opened in a
+#      browser with the session of SCREENS_IDENTITY (signed out for the sign-in screens),
+#      and the main action pillars.json declares for it run there. It starts as soon as every
+#      journey group of SCREENS_IDENTITY ended, while the other groups still run, or
+#      after the journeys when none reports its end. It reports its own status,
+#      staging/screens, and never changes staging/validate (#414).
+#   7. Posts staging/validate success or failure. Any exit before that, an error in a step
 #      included, posts failure: a run never leaves the status pending.
 #
 # The log of a run is $STATE_DIR/logs/<sha>.validate.log.
@@ -35,16 +44,21 @@ STATUS_URL_BASE="${DEPLOY_STATUS_URL_BASE:-https://staging.getloopscale.com}"
 CHECKOUT="${VALIDATE_CHECKOUT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 KUBECONFIG_FILE="${VALIDATE_KUBECONFIG:-/var/lib/loop-runtime-staging/kubeconfig}"
 EMULATOR_DIR="${VALIDATE_EMULATOR_DIR:-/var/lib/aws-emulator/.aws/emulator/9597}"
-# The commands of steps 2, 3 and 4, replaced by a test. Each runs from the checkout's root.
+# The commands of steps 2 to 5, replaced by a test. Each runs from the checkout's root.
 TOKEN_CMD="${VALIDATE_TOKEN_CMD:-seed_token}"
 PLAN_CMD="${VALIDATE_PLAN_CMD:-set_plan}"
 PLAN="${VALIDATE_PLAN:-pro}"
+BIND_CMD="${VALIDATE_BIND_CMD:-bind_fixture_installation}"
 SUITE_CMD="${VALIDATE_SUITE_CMD:-run_suite}"
+# The screen pass (run_screens below, #414), replaced by a test.
+SCREENS_CMD="${VALIDATE_SCREENS_CMD:-run_screens}"
 
 # The staging hostnames the suite is pointed at (infra/tests/livetest/dogfood/helpers.go).
 export LOOP_RUNTIME_DOGFOOD_CLOUD_URL="${LOOP_RUNTIME_DOGFOOD_CLOUD_URL:-https://cloud.staging.getloopscale.com}"
 export LOOP_RUNTIME_DOGFOOD_APP_URL="${LOOP_RUNTIME_DOGFOOD_APP_URL:-https://app.staging.getloopscale.com}"
 export LOOP_RUNTIME_DOGFOOD_AUTH_URL="${LOOP_RUNTIME_DOGFOOD_AUTH_URL:-https://auth.staging.getloopscale.com}"
+# The platform MCP server (#390): its own host, where the mcp-platform journey signs in.
+export LOOP_RUNTIME_DOGFOOD_MCP_URL="${LOOP_RUNTIME_DOGFOOD_MCP_URL:-https://mcp.staging.getloopscale.com/mcp}"
 # The deep health of staging is loop-runtime-api's: database, Argo CD, Gitea and the cells.
 # loop-console has no deep health (it answers 404 on /health/deep).
 export LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL="${LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL:-https://api.staging.getloopscale.com/api/v1/health/deep}"
@@ -115,12 +129,25 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     /v1/lens, asks the trace copilot one question and runs one experiment over a
 #     dataset of that trace, both answered by looptrace's model provider; the dataset
 #     is deleted and the key revoked at the end. Two gpt-4o-mini calls per deploy.
+#   memory-edge: with an API key minted on the console, writes two facts through
+#     /v1/memory, which loop-console serves from loopmem, recalls one by its meaning,
+#     consolidates the scope with one reflect that reads both, lists them and forgets them.
+#     Embedding and the reflect use loopmem's model provider: one reflect per deploy. What
+#     the journey wrote or the reflect derived is forgotten and the key revoked at the end.
 #   promptly-edge: with an API key minted on the console, lists the team's prompts on
 #     /v1/promptly, which reaches loopprompt; without a key the console refuses the call
 #     with 401. The key is revoked at the end (getloopscale/loop-console#314).
+#   promptly-discussion: from the console's dashboard, the validation identity protects a
+#     label of its team and comments a revision of a fixed prompt, and the comment carries its
+#     Kratos identity as the author; the protection is removed at the end
+#     (getloopscale/loop-prompt#73, getloopscale/loop-prompt#74).
 #   trust-edge: with an API key minted on the console, sends a prompt injection to
 #     /v1/trust/guard, sees loopguardrails block it with 422, and finds the block in the
-#     tenant's enforcement events. The key is revoked at the end (#299).
+#     tenant's enforcement events. It also sends inputs that used to stall the service, a
+#     PII scan of 99k dots and a tenant pattern (a|a)+$, and needs them answered within 3
+#     and 5 seconds (getloopscale/loop-guardrails#106, #107). Content over the 100k cap must be
+#     refused with a message that names the cap (getloopscale/loop-guardrails#109). The key is
+#     revoked at the end (#299).
 #   db-entry: takes the validation team's database from the console (created, or an
 #     existing one with a new password), connects to the public host it hands out with
 #     sslmode=verify-full and sees the session encrypted; a client without TLS, the
@@ -136,15 +163,114 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     a completed backup of tenant-postgres-1: its ScheduledBackup asks for one when the
 #     cluster is created and every night at 03:00. About 75 seconds, most of it the
 #     recovery (#271).
+#   mcp-platform: signs in to the platform MCP server as an MCP client does (discovery
+#     from the 401, dynamic client registration, authorization code with PKCE, the
+#     console's consent screen), deploys the env-probe app as mcp-validate with the
+#     tools, declaring a healthcheck other than /health, which the app alone answers,
+#     so the deploy is ready only if the probes use the declared path (#404), reads its logs, scales it, sets a secret, finds the changes in the audit
+#     trail under the client, and checks that another team, a read-only token and a
+#     token of another resource are refused; then deletes the project, and checks that a
+#     registered client cannot update its registration (getloopscale/loop-console#839).
+#     About as long as a first build of the probe app (#390).
+#   probe-failure: deploys the env-probe app to its own project with a healthcheck path
+#     the app answers 404 on, waits for the deploy to fail at the sync timeout and checks
+#     that GET /builds/{id} names the probe, its GET path and port, and the 404 in
+#     deploy_error (#428); then deletes the project. About 7 minutes, most of it the
+#     sync timeout.
+#   rag-edge: mints a rag key on the console, then creates a collection, ingests a text,
+#     waits for ready, asks a question whose answer must quote the document's code name
+#     with a citation, writes and reads a wiki page, and deletes the collection; checks
+#     the console's screen routes see each step. About 15 seconds.
+#   workspace: uploads, lists, downloads and deletes a file through the console's
+#     /v1/dashboard/storage routes, as the Workspace screen does, and checks that a body
+#     of another length or type than the signed upload URL names gets 403
+#     (getloopscale/loop-store#30). About a second.
+#   j13 billing: signs up a new account, buys Pro through a Stripe test mode checkout
+#     paid with a test card, checks the signed webhook moves the team to Pro and a
+#     tampered one gets 400, opens the portal, lists the paid invoice, and cancels back
+#     to Hobby. Refuses any Stripe key that is not sk_test_. About 20 seconds.
+#   j06 j08 j09 j17 j19 j20 j21 j23 j25: the `sample` project, connected through the
+#     staging GitHub App to the fixture repository $LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO
+#     (infra/tests/livetest/dogfood/sample_project.go). The first of them on a fresh
+#     staging connects it and waits for the deploy of the branch's head. j09 pushes a
+#     commit to main and sees it built from GitHub, live and serving; j23 pushes to the
+#     branch of the fixture's open pull request and sees its preview built and served
+#     over TLS; j17 reads the event stream and the phase markers of a build; j19 finds a
+#     request to the app on the runtime log stream; j20 is refused a scale above the
+#     plan with 402; j21 reads every source of the readiness score; j06, j08 and j25 read
+#     the overview, the detail and the live URL. The OAuth claim that binds the
+#     installation in the product is not among them (bind_fixture_installation).
 # Left out, because staging does not run what they need:
-#   j06 j08 j09 j17 j19 j20 j21 j23 j25: read the canonical `sample` project, which the
-#     dev seed connects to a fixture GitHub repository; staging has no GitHub App, no
-#     fixture repository and no such project
-#   j13 billing: Stripe is not configured on staging (loop-console mounts no /v1/billing)
-#   j26 storage: loop-console runs with storage disabled (no /v1/storage)
-#   dp-memory dp-rag dp-lens: the data-plane products are not deployed on staging
+#   j26 storage: reaches /v1/storage with an API key the console screens never use, and
+#     staging mints no storage key for it; the workspace journey covers the Workspace
+#     screen through the console's own /v1/dashboard/storage routes
+#   dp-memory dp-rag dp-lens: read the data-plane endpoints and keys of the dev seed, which
+#     staging does not have (memory-edge and lens-judge reach memory and lens with a key
+#     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || promptly-edge || trust-edge || db-entry || db-restore}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure}"
+# JOURNEYS split into groups that run side by side (infra/staging/journey-groups.sh), one
+# per line as "<identity>: <label filter>"; the journeys of a group run one after another,
+# as the whole suite used to. One after another the journeys took 23 minutes, most of it
+# waiting on builds and rollouts; side by side, a run lasts about as long as its longest
+# group. A unit test keeps every journey of JOURNEYS in exactly one group.
+#
+# A group acts as its identity: `validate` is the validation identity, and any other name
+# is an identity of its own, staging-validate-<name>@getloopscale.com, with a team of its
+# own (seed_token). The groups that deploy apps (app-lifecycle, the `sample` journeys, cli,
+# mcp-platform, webhooks, probe-failure) are on different identities, so no two groups deploy to one
+# project. Two projects of one team deploying at the same time is a journey of its own,
+# gitops-pair (#447). Journeys that share other state share a group:
+#   - the `sample` journeys push to one fixture repository, whose GitHub installation is
+#     bound to the team of FIXTURE_IDENTITY (bind_fixture_installation);
+#   - app-lifecycle deletes its project at the end, and j10, j11 and j14 use that project;
+#   - db-entry and db-restore change the validation team's one database;
+#   - team-roles adds the member identity to the validation team.
+# Spec times of a serial run on 31c8f3d (2026-12-11): 345 s for app-lifecycle, 290 s for the
+# sample journeys, 270 s for webhooks, 255 s for the CLI, 50 s for mcp-platform and 180 s for
+# the rest. Side by side, the first deploy of each team took 3 to 4 minutes instead of 40
+# seconds, so each deploying journey has a group of its own.
+#
+# The staging host runs out of memory when every group starts its first deploy at once: on
+# e7ac663 the load reached 66 on 8 cores a minute after seven groups started, and on b3a890a
+# the API and Kratos answered 502 and 504 until the journeys failed. Four at a time were
+# still too many: on 8ae53b5 the load reached 95, available memory fell to 1.1 GB and 13
+# specs failed on 502 answers. At most JOURNEY_GROUPS_MAX_PARALLEL groups run at a time, in
+# this order: the two longest first (sample 700 s and pair 730 s on e87b88f and b3a890a),
+# then the two of the validation identity, whose end starts the screen pass, then the rest
+# as places free up.
+export JOURNEY_GROUPS_MAX_PARALLEL=2
+JOURNEY_GROUPS=(
+"sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25"
+"pair: gitops-pair"
+"validate: app-lifecycle || j10 || j11 || j14"
+"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22"
+"webhooks: webhooks"
+"cli: cli"
+"mcp: mcp-platform"
+"probe: probe-failure"
+)
+# The identity whose team the fixture's GitHub installation is bound to: the group of the
+# `sample` journeys.
+FIXTURE_IDENTITY=sample
+if [[ -n "${VALIDATE_JOURNEYS:-}" ]]; then
+  # A run by hand that names its journeys runs them as one group, as the validation identity.
+  JOURNEY_GROUPS=("validate: $JOURNEYS")
+  FIXTURE_IDENTITY=validate
+fi
+# The identity the screen pass opens the console as: the validation identity, whose team
+# the Team screen searches and whose project app-lifecycle leaves its deploy history in.
+SCREENS_IDENTITY=validate
+# The groups of that identity change state the screens read or change too (app-lifecycle's
+# deploy history, team-roles' member), so the pass starts once every one of them ended:
+# group_ended touches SCREENS_READY_FILE when the last of them reports its end.
+export SCREENS_READY_FILE="$STATE_DIR/validate/screens-ready"
+SCREENS_GROUPS=0
+for group in "${JOURNEY_GROUPS[@]}"; do
+  [[ "${group%%:*}" == "$SCREENS_IDENTITY" ]] && SCREENS_GROUPS=$(( SCREENS_GROUPS + 1 ))
+done
+export SCREENS_IDENTITY SCREENS_GROUPS
+
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. Two records of that zone are fixed and were created by hand:
 #   <domain>                    CNAME  the edge (cname.staging.getloopscale.com)
@@ -152,6 +278,17 @@ JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || 
 # The journey writes the TXT value of each run at that last name through the Cloudflare
 # API, where the platform zone resolves, with a token that has Zone Read and DNS Edit on
 # that zone alone and works only from this host's addresses.
+# j13 reads the Stripe test mode keys the console runs on from this file.
+# The fixture repository the staging GitHub App is installed on, and the App's keys
+# (taskfiles/staging.yml seeds the same file into the API's secret). The journeys that
+# read the `sample` project connect it to the fixture and push commits there with a
+# deploy key that can write to the fixture alone: to main, to deploy by push, and to the
+# branch of its pull request PREVIEW_PR, which stays open, to update the preview.
+GITHUB_APP_FILE="${VALIDATE_GITHUB_APP_FILE:-/etc/loop-runtime-staging/github-app.json}"
+export LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO="${LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO:-getloopscale/staging-fixture-app}"
+export LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE="${LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE:-/etc/loop-runtime-staging/fixture-deploy-key}"
+export LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR="${LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR:-1}"
+export LOOP_RUNTIME_DOGFOOD_STRIPE_FILE="${LOOP_RUNTIME_DOGFOOD_STRIPE_FILE:-/etc/loop-runtime-staging/stripe.json}"
 export LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN="${LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN:-staging-validate.theokit.dev}"
 export LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE="${LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE:-getloopscale.com}"
 export LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD="${LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD:-_loopscale-verify.staging-validate.staging}"
@@ -174,17 +311,28 @@ log_file="$LOGS/$sha.validate.log"
 log() { printf '%s staging-validate: %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
 fail() { log "error: $*"; exit 1; }
 
-[[ -r "$TOKEN_FILE" ]] || fail "no status token at $TOKEN_FILE: create a fine-grained token with Commit statuses read and write on $REPO"
-TOKEN="$(<"$TOKEN_FILE")"
+# The token GitHub calls carry: an installation token of the staging GitHub App, minted or
+# reused by github-token.sh beside this script; without the App, the token in TOKEN_FILE.
+# It is read right before each call and reaches curl through a file descriptor, never
+# the process list.
+GITHUB_TOKEN_CMD="$(dirname "${BASH_SOURCE[0]}")/github-token.sh"
+github_token() {
+  GITHUB_APP_API="${GITHUB_APP_API:-$GITHUB_API}" GITHUB_APP_FALLBACK_TOKEN_FILE="$TOKEN_FILE" bash "$GITHUB_TOKEN_CMD"
+}
 
 # status <state> <description>: the staging/validate commit status of the commit.
-status() {
-  local body
-  body=$(jq -n --arg state "$1" --arg description "${2:0:140}" --arg context "staging/validate" \
+status() { status_of staging/validate "$@"; }
+
+# status_of <context> <state> <description>: a commit status of the commit.
+status_of() {
+  local body token context="$1"
+  shift
+  token=$(github_token) || { log "error: no GitHub token to post $context $1 on $short"; return 1; }
+  body=$(jq -n --arg state "$1" --arg description "${2:0:140}" --arg context "$context" \
     --arg target "$STATUS_URL_BASE" '{state: $state, description: $description, context: $context, target_url: $target}')
-  curl -fsS --max-time 30 -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+  curl -fsS --max-time 30 -H @<(printf 'Authorization: Bearer %s\n' "$token") -H "Accept: application/vnd.github+json" \
     -H "X-GitHub-Api-Version: 2022-11-28" -H "Content-Type: application/json" -X POST "$GITHUB_API/repos/$REPO/statuses/$sha" -d "$body" >/dev/null \
-    || { log "error: could not post staging/validate $1 on $short"; return 1; }
+    || { log "error: could not post $context $1 on $short"; return 1; }
 }
 
 reported=""
@@ -203,17 +351,39 @@ kube_env() {
     AWS_ENDPOINT_URL=https://localhost:9597 AWS_REGION=us-east-1
 }
 
-# seed_token: the validation identity in Kratos (loop-runtime-ops seed admin-loop-runtime-dev,
-# the dev seed pointed at staging), then its session exchanged at loop-console for the
-# bearer token the suite sends, written to $LOOP_RUNTIME_DOGFOOD_JWT_PATH. The same seed
-# writes the member identity's session to $MEMBER_SESSION; the journey that uses it
-# exchanges it for tokens itself, because a token names the team active when it is minted.
+# identity_dir <name>: where the session and the token of a group's identity are kept. The
+# validation identity keeps the paths it always had.
+identity_dir() {
+  if [[ "$1" == validate ]]; then
+    echo "$STATE_DIR/validate"
+  else
+    echo "$STATE_DIR/validate/identities/$1"
+  fi
+}
+
+# identities: the identities of JOURNEY_GROUPS and of the screen pass, one per line, the
+# validation identity first.
+identities() {
+  {
+    echo validate
+    printf '%s\n' "${JOURNEY_GROUPS[@]}" | sed 's/:.*//'
+    echo "$SCREENS_IDENTITY"
+    echo "$FIXTURE_IDENTITY"
+  } | awk '!seen[$0]++'
+}
+
+# seed_token: the identities of the groups in Kratos (loop-runtime-ops seed
+# admin-loop-runtime-dev, the dev seed pointed at staging), then each session exchanged at
+# loop-console for the bearer token the suite sends, written next to it (identity_dir). The
+# validation identity's token is $LOOP_RUNTIME_DOGFOOD_JWT_PATH. The same seed writes the
+# member identity's session to $MEMBER_SESSION; the journey that uses it exchanges it for
+# tokens itself, because a token names the team active when it is minted.
 #
 # It runs in a subshell inside an `if`, where bash ignores errexit: every step that can
 # fail returns on its own.
 seed_token() {
   kube_env
-  local dir="$STATE_DIR/validate" port password code
+  local dir="$STATE_DIR/validate" port password code name home email
   (cd cmd/loop-runtime-ops && GOWORK=off go build -o "$dir/loop-runtime-ops" .) || return 1
   # The Kratos admin API is never exposed; it is reached through a port-forward.
   port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') || return 1
@@ -232,24 +402,51 @@ seed_token() {
       "$dir/loop-runtime-ops" seed admin-loop-runtime-dev || return 1
     chmod 600 "$2"
   }
-  seed_identity staging-validate@getloopscale.com "$dir/session" || return 1
+  # exchange_token <home>: the session in <home>/session for a token in <home>/jwt.
+  exchange_token() {
+    # The session cookie goes to curl through a file, never on a command line.
+    printf 'Cookie: ory_kratos_session=%s\n' "$(<"$1/session")" >"$1/session-header" || return 1
+    code=$(curl -sS --max-time 30 -o "$1/exchange.json" -w '%{http_code}' -X POST \
+      -H @"$1/session-header" "$LOOP_RUNTIME_DOGFOOD_CLOUD_URL/v1/auth/session/token") || code=000
+    rm -f "$1/session-header"
+    if [[ "$code" != 200 ]]; then
+      echo "POST /v1/auth/session/token answered HTTP $code" >&2
+      rm -f "$1/exchange.json"
+      return 1
+    fi
+    jq -r '.access_token // empty' "$1/exchange.json" >"$1/jwt" || return 1
+    rm -f "$1/exchange.json"
+    chmod 600 "$1/jwt"
+    [[ -s "$1/jwt" ]] || { echo "the session exchange returned no access_token" >&2; return 1; }
+  }
   mkdir -p "$(dirname "$MEMBER_SESSION")" && chmod 700 "$(dirname "$MEMBER_SESSION")" || return 1
   seed_identity staging-validate-member@getloopscale.com "$MEMBER_SESSION" || return 1
-  # The session cookie goes to curl through a file, never on a command line.
-  printf 'Cookie: ory_kratos_session=%s\n' "$(<"$dir/session")" >"$dir/session-header" || return 1
-  code=$(curl -sS --max-time 30 -o "$dir/exchange.json" -w '%{http_code}' -X POST \
-    -H @"$dir/session-header" "$LOOP_RUNTIME_DOGFOOD_CLOUD_URL/v1/auth/session/token") || code=000
-  rm -f "$dir/session-header"
-  if [[ "$code" != 200 ]]; then
-    echo "POST /v1/auth/session/token answered HTTP $code" >&2
-    rm -f "$dir/exchange.json"
-    return 1
-  fi
-  jq -r '.access_token // empty' "$dir/exchange.json" >"$LOOP_RUNTIME_DOGFOOD_JWT_PATH" || return 1
-  rm -f "$dir/exchange.json"
-  chmod 600 "$LOOP_RUNTIME_DOGFOOD_JWT_PATH"
-  [[ -s "$LOOP_RUNTIME_DOGFOOD_JWT_PATH" ]] || { echo "the session exchange returned no access_token" >&2; return 1; }
-  echo "validation identity seeded; token written to $LOOP_RUNTIME_DOGFOOD_JWT_PATH"
+  while read -r name; do
+    home=$(identity_dir "$name")
+    email=staging-validate@getloopscale.com
+    [[ "$name" == validate ]] || email="staging-validate-$name@getloopscale.com"
+    mkdir -p "$home" && chmod 700 "$home" || return 1
+    seed_identity "$email" "$home/session" || return 1
+    exchange_token "$home" || return 1
+    echo "identity $name ($email) seeded; token written to $home/jwt"
+  done < <(identities)
+}
+
+# db_conn: the address of the worker role, one field per line (host, port, user,
+# password, database, sslmode), read from the cluster. It reaches psql in the
+# environment, never on a command line.
+db_conn() {
+  local uri
+  uri=$(kubectl --context core -n loop-runtime-system get secret loop-runtime-db-credentials \
+    -o jsonpath='{.data.worker-uri}' | base64 -d) || return 1
+  [[ -n "$uri" ]] || { echo "the secret loop-runtime-db-credentials has no worker-uri" >&2; return 1; }
+  DB_URI="$uri" python3 -c '
+import os
+from urllib.parse import parse_qs, unquote, urlsplit
+u = urlsplit(os.environ["DB_URI"])
+mode = parse_qs(u.query).get("sslmode", ["prefer"])[0]
+for part in (u.hostname, u.port or 5432, unquote(u.username or ""), unquote(u.password or ""), u.path.lstrip("/"), mode):
+    print(part)'
 }
 
 # set_plan: puts the validation tenant on $PLAN. A tenant starts on Starter, whose 50
@@ -262,39 +459,116 @@ seed_token() {
 # command line.
 set_plan() {
   kube_env
-  local tenant uri row
+  local tenant row name
   local -a conn
-  tenant=$(jq -Rr 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .tenant_id // empty' \
-    "$LOOP_RUNTIME_DOGFOOD_JWT_PATH") || return 1
-  [[ -n "$tenant" ]] || { echo "the validation token names no tenant" >&2; return 1; }
-  uri=$(kubectl --context core -n loop-runtime-system get secret loop-runtime-db-credentials \
-    -o jsonpath='{.data.worker-uri}' | base64 -d) || return 1
-  [[ -n "$uri" ]] || { echo "the secret loop-runtime-db-credentials has no worker-uri" >&2; return 1; }
-  mapfile -t conn < <(DB_URI="$uri" python3 -c '
-import os
-from urllib.parse import parse_qs, unquote, urlsplit
-u = urlsplit(os.environ["DB_URI"])
-mode = parse_qs(u.query).get("sslmode", ["prefer"])[0]
-for part in (u.hostname, u.port or 5432, unquote(u.username or ""), unquote(u.password or ""), u.path.lstrip("/"), mode):
-    print(part)') || return 1
+  mapfile -t conn < <(db_conn) || return 1
   [[ ${#conn[@]} -eq 6 ]] || { echo "could not read the database address" >&2; return 1; }
-  row=$(PGHOST="${conn[0]}" PGPORT="${conn[1]}" PGUSER="${conn[2]}" PGPASSWORD="${conn[3]}" PGDATABASE="${conn[4]}" \
-    PGSSLMODE="${conn[5]}" PGCONNECT_TIMEOUT=10 psql --no-psqlrc -At -v ON_ERROR_STOP=1 -v tenant="$tenant" -v plan="$PLAN" <<'SQL'
+  while read -r name; do
+    tenant=$(jq -Rr 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .tenant_id // empty' \
+      "$(identity_dir "$name")/jwt") || return 1
+    [[ -n "$tenant" ]] || { echo "the token of identity $name names no tenant" >&2; return 1; }
+    row=$(PGHOST="${conn[0]}" PGPORT="${conn[1]}" PGUSER="${conn[2]}" PGPASSWORD="${conn[3]}" PGDATABASE="${conn[4]}" \
+      PGSSLMODE="${conn[5]}" PGCONNECT_TIMEOUT=10 psql --no-psqlrc -At -v ON_ERROR_STOP=1 -v tenant="$tenant" -v plan="$PLAN" <<'SQL'
 INSERT INTO subscriptions (id, tenant_id, account_id, plan, status)
 SELECT 'sub-validate-' || id, id, account_id, :'plan', 'active' FROM tenants WHERE id = :'tenant'
 ON CONFLICT (account_id) DO UPDATE SET plan = EXCLUDED.plan, status = 'active', updated_at = now()
 RETURNING plan;
 SQL
-  ) || return 1
-  [[ "${row%%$'\n'*}" == "$PLAN" ]] || { echo "tenant $tenant is not in the database; its plan was not set" >&2; return 1; }
-  echo "validation tenant $tenant is on the $PLAN plan"
+    ) || return 1
+    [[ "${row%%$'\n'*}" == "$PLAN" ]] || { echo "tenant $tenant is not in the database; its plan was not set" >&2; return 1; }
+    echo "tenant $tenant of identity $name is on the $PLAN plan"
+  done < <(identities)
 }
 
-# run_suite: the journeys of JOURNEYS, with -v so a passing run logs its summary too.
+# bind_fixture_installation: binds the staging App's installation on the fixture
+# repository to the tenant of FIXTURE_IDENTITY, so the journeys can connect the fixture to
+# `sample`. In the product a member binds it by authorizing the App on GitHub
+# (POST /api/v1/integrations/github/installations/claim with the code GitHub returns),
+# which needs a person at a browser; this step writes the row that claim writes, with
+# that identity's user as the one who confirmed it. The claim itself is checked by hand.
+#
+# The installation is read from GitHub with a JWT of the App, signed with the key in
+# $GITHUB_APP_FILE. Neither the key nor the JWT is written anywhere but a 0700 temporary
+# directory, which the step removes.
+bind_fixture_installation() {
+  kube_env
+  local tenant user app_id jwt now header payload installation account kind row tmp code
+  local -a conn
+  tenant=$(jq -Rr 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .tenant_id // empty' \
+    "$(identity_dir "$FIXTURE_IDENTITY")/jwt") || return 1
+  user=$(jq -Rr 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .user_id // .sub // empty' \
+    "$(identity_dir "$FIXTURE_IDENTITY")/jwt") || return 1
+  [[ -n "$tenant" && -n "$user" ]] || { echo "the token of $FIXTURE_IDENTITY names no tenant or no user" >&2; return 1; }
+  [[ -r "$GITHUB_APP_FILE" ]] || { echo "no GitHub App keys at $GITHUB_APP_FILE" >&2; return 1; }
+  app_id=$(jq -er '."app-id"' "$GITHUB_APP_FILE") || return 1
+  tmp=$(mktemp -d) && chmod 700 "$tmp" || return 1
+  # shellcheck disable=SC2064 # the directory of this run, in the subshell that runs the step
+  trap "rm -rf '$tmp'" EXIT
+  jq -er '."private-key"' "$GITHUB_APP_FILE" >"$tmp/key.pem" || return 1
+  b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+  now=$(date +%s)
+  header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+  payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$app_id" | b64url)
+  jwt="$header.$payload.$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$tmp/key.pem" | b64url)" || return 1
+  printf 'Authorization: Bearer %s\n' "$jwt" >"$tmp/auth-header"
+  curl -fsS --max-time 30 -H @"$tmp/auth-header" -H "Accept: application/vnd.github+json" \
+    "$GITHUB_API/repos/$LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO/installation" >"$tmp/installation.json" \
+    || { echo "the App is not installed on $LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO" >&2; return 1; }
+  installation=$(jq -er '.id' "$tmp/installation.json") || return 1
+  account=$(jq -er '.account.login' "$tmp/installation.json") || return 1
+  kind=$(jq -er '.account.type' "$tmp/installation.json") || return 1
+  mapfile -t conn < <(db_conn) || return 1
+  [[ ${#conn[@]} -eq 6 ]] || { echo "could not read the database address" >&2; return 1; }
+  row=$(PGHOST="${conn[0]}" PGPORT="${conn[1]}" PGUSER="${conn[2]}" PGPASSWORD="${conn[3]}" PGDATABASE="${conn[4]}" \
+    PGSSLMODE="${conn[5]}" PGCONNECT_TIMEOUT=10 psql --no-psqlrc -At -v ON_ERROR_STOP=1 -v tenant="$tenant" \
+    -v user="$user" -v installation="$installation" -v account="$account" -v kind="$kind" <<'SQL'
+INSERT INTO github_installations (id, account_login, account_type, tenant_id, verified_at, verified_by, created_at, updated_at)
+SELECT :'installation'::bigint, :'account', :'kind', id, now(), :'user', now(), now() FROM tenants WHERE id = :'tenant'
+ON CONFLICT (id) DO UPDATE SET account_login = EXCLUDED.account_login, account_type = EXCLUDED.account_type,
+  tenant_id = EXCLUDED.tenant_id, verified_at = now(), verified_by = EXCLUDED.verified_by, updated_at = now()
+RETURNING tenant_id;
+SQL
+  ) || return 1
+  [[ "${row%%$'\n'*}" == "$tenant" ]] || { echo "tenant $tenant is not in the database; the installation was not bound" >&2; return 1; }
+  echo "installation $installation of $LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO bound to the tenant $tenant of $FIXTURE_IDENTITY"
+  release_the_fixture
+}
+
+# release_the_fixture: the platform connects a repository to one project at a time (409
+# REPO_ALREADY_LINKED). The `sample` journeys used to act as the validation identity, and a
+# `sample` project of any identity but FIXTURE_IDENTITY may still hold the fixture until the
+# nightly rebuild. Deleting a project leaves its repository connected (#456), so the
+# fixture is disconnected first, then the project is deleted. Either answers 404 when
+# there is nothing to undo.
+release_the_fixture() {
+  local name tmp code
+  tmp=$(mktemp -d) && chmod 700 "$tmp" || return 1
+  # shellcheck disable=SC2064 # the directory of this run, in the subshell that runs the step
+  trap "rm -rf '$tmp'" EXIT
+  while read -r name; do
+    [[ "$name" == "$FIXTURE_IDENTITY" ]] && continue
+    printf 'Authorization: Bearer %s\n' "$(<"$(identity_dir "$name")/jwt")" >"$tmp/auth-header" || return 1
+    code=$(curl -sS --max-time 60 -o "$tmp/answer.json" -w '%{http_code}' -X DELETE -H @"$tmp/auth-header" \
+      "$LOOP_RUNTIME_DOGFOOD_CLOUD_URL/engine/api/v1/projects/sample/connect") || code=000
+    case "$code" in
+      200 | 204) echo "disconnected the fixture from the sample project of identity $name" ;;
+      404) ;;
+      *) echo "DELETE the connection of the sample project of identity $name answered HTTP $code: $(head -c 300 "$tmp/answer.json")" >&2; return 1 ;;
+    esac
+    code=$(curl -sS --max-time 60 -o "$tmp/answer.json" -w '%{http_code}' -X DELETE -H @"$tmp/auth-header" \
+      "$LOOP_RUNTIME_DOGFOOD_CLOUD_URL/engine/api/v1/projects/sample") || code=000
+    case "$code" in
+      200 | 202 | 204) echo "deleted the sample project of identity $name" ;;
+      404) ;;
+      *) echo "DELETE the sample project of identity $name answered HTTP $code: $(head -c 300 "$tmp/answer.json")" >&2; return 1 ;;
+    esac
+  done < <(identities)
+}
+
+# run_suite: the journeys of JOURNEY_GROUPS, the groups side by side. The suite is built
+# once, and each group runs the built binary with its label filter (run_group).
 # The app lifecycle journey bounds itself to 25 minutes (journeyBudget in its spec),
-# inside the 30 minutes go test gives the suite.
-# -ginkgo.fail-on-empty fails a filter that selects
-# no spec, so a renamed label cannot turn the run into a green one with nothing run.
+# inside the 30 minutes each group is given.
 #
 # The sign-up and recovery journeys read which mails Kratos handed to the provider. That
 # is on the Kratos admin API, which is never exposed: it is reached through a
@@ -311,9 +585,61 @@ run_suite() {
     sleep 1
   done
   export LOOP_RUNTIME_DOGFOOD_KRATOS_ADMIN_URL="http://127.0.0.1:$port"
-  cd infra/tests || return 1
-  LOOP_RUNTIME_DOGFOOD_CELL_CONTEXTS="$CELL_CONTEXTS" GOWORK=off go test -v -tags=live -count=1 -timeout 30m ./livetest/dogfood/ -run TestDogfoodLive \
-    -args -ginkgo.label-filter="$JOURNEYS" -ginkgo.fail-on-empty -ginkgo.v -ginkgo.no-color
+  export LOOP_RUNTIME_DOGFOOD_CELL_CONTEXTS="$CELL_CONTEXTS"
+  export DOGFOOD_SUITE="$STATE_DIR/validate/dogfood.test"
+  (cd infra/tests && GOWORK=off go test -c -tags=live -o "$DOGFOOD_SUITE" ./livetest/dogfood/) || return 1
+  export -f run_group identity_dir
+  export STATE_DIR
+  bash infra/staging/journey-groups.sh run_group "${JOURNEY_GROUPS[@]}"
+}
+
+# run_group "<identity>: <label filter>": one group of journeys, acting as its identity, from
+# the package's directory as go test runs a suite, with -test.v so a passing run logs its
+# summary too. -ginkgo.fail-on-empty fails a filter that selects no spec, so a renamed label
+# cannot turn the group into a green one with nothing run.
+run_group() {
+  local home code=0
+  home=$(identity_dir "${1%%:*}")
+  cd infra/tests/livetest/dogfood || return 1
+  LOOP_RUNTIME_DOGFOOD_JWT_PATH="$home/jwt" LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$home/session" \
+    "$DOGFOOD_SUITE" -test.v -test.count=1 -test.timeout 30m -test.run TestDogfoodLive \
+    -ginkgo.label-filter="${1#*: }" -ginkgo.fail-on-empty -ginkgo.v -ginkgo.no-color || code=$?
+  group_ended "$1"
+  return "$code"
+}
+
+# group_ended "<identity>: <label filter>": a group of the screen pass's identity ended; once
+# all SCREENS_GROUPS of them did, SCREENS_READY_FILE starts the pass. Two groups ending at
+# once both append before either counts, so the last count sees every end.
+group_ended() {
+  [[ "${1%%:*}" == "$SCREENS_IDENTITY" ]] || return 0
+  echo "$1" >>"$SCREENS_READY_FILE.ended"
+  if (( $(wc -l <"$SCREENS_READY_FILE.ended") >= SCREENS_GROUPS )); then
+    touch "$SCREENS_READY_FILE"
+  fi
+}
+
+# run_screens: the screen pass, in the Playwright image of the version
+# infra/staging/screens/package.json pins. It shares the host's network, as the journeys
+# do, and reads the validation identity's Kratos session. The host also runs the whole
+# platform, and above a load of 10 screens turn into 502s, so the pass waits up to five
+# minutes for the load to drop below 8 and fails plainly if it does not.
+run_screens() {
+  local dir="$CHECKOUT/infra/staging/screens" work="$STATE_DIR/screens" load
+  for _ in $(seq 10); do
+    load=$(cut -d' ' -f1 /proc/loadavg)
+    awk -v l="$load" 'BEGIN { exit !(l < 8) }' && break
+    echo "host load $load; waiting for it to drop below 8 before the screen pass"
+    sleep 30
+  done
+  awk -v l="$load" 'BEGIN { exit !(l < 8) }' || { echo "host load $load stayed at 8 or above; the screen pass did not run" >&2; return 1; }
+  mkdir -p "$work" && chmod 700 "$work"
+  docker run --rm --init --ipc=host --network host \
+    -v "$dir:/screens:ro" -v "$work:/work" -v "$LOOP_RUNTIME_DOGFOOD_SESSION_PATH:/session:ro" \
+    -e SCREENS_SESSION_FILE=/session -e SCREENS_BASE_URL="$LOOP_RUNTIME_DOGFOOD_APP_URL" \
+    -e SCREENS_REPORT_FILE=/work/report.json -w /work \
+    mcr.microsoft.com/playwright:v1.60.0-noble \
+    bash -c 'cp /screens/package.json /screens/package-lock.json /screens/pillars.json /screens/*.mjs . && npm ci --no-audit --no-fund && npx playwright test'
 }
 
 status pending "validating $short"
@@ -334,12 +660,51 @@ if ! (cd "$CHECKOUT" && $PLAN_CMD) >>"$log_file" 2>&1; then
   fail "$short: the plan of the validation tenant could not be set; see $log_file"
 fi
 
-if (cd "$CHECKOUT" && $SUITE_CMD) >>"$log_file" 2>&1; then
+if ! (cd "$CHECKOUT" && $BIND_CMD) >>"$log_file" 2>&1; then
+  reported=yes
+  status failure "could not bind the fixture's GitHub installation for $short; see its validate log on the staging host"
+  fail "$short: the fixture's GitHub installation could not be bound to the tenant of its journeys; see $log_file"
+fi
+
+# The journeys and the screen pass run side by side: the pass waits for SCREENS_READY_FILE,
+# which group_ended touches once every group of the pass's identity ended, or for the
+# journeys to end. Each writes its own
+# file, joined into the log in that order, so neither's lines land in the middle of the
+# other's. The pass runs whatever the journeys did: a failed journey says nothing about the
+# screens of the other pillars.
+rm -f "$SCREENS_READY_FILE" "$SCREENS_READY_FILE.ended"
+export -f group_ended
+suite_out=$(mktemp "$STATE_DIR/validate/suite.XXXXXX")
+screens_out=$(mktemp "$STATE_DIR/validate/screens.XXXXXX")
+(cd "$CHECKOUT" && $SUITE_CMD) >"$suite_out" 2>&1 &
+suite_pid=$!
+(
+  while [[ ! -e "$SCREENS_READY_FILE" ]] && kill -0 "$suite_pid" 2>/dev/null; do
+    sleep 2
+  done
+  status_of staging/screens pending "opening the console screens and running their actions on $short" || true
+  cd "$CHECKOUT" && LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$(identity_dir "$SCREENS_IDENTITY")/session" $SCREENS_CMD
+) >"$screens_out" 2>&1 &
+screens_pid=$!
+suite_code=0
+wait "$suite_pid" || suite_code=$?
+screens_code=0
+wait "$screens_pid" || screens_code=$?
+cat "$suite_out" "$screens_out" >>"$log_file"
+if (( screens_code == 0 )); then
+  status_of staging/screens success "every console screen opened and ran its main action on $short" || true
+else
+  failed=$(grep -cE '^\s+✘' "$screens_out" || true)
+  status_of staging/screens failure "the screen pass failed on $short ($failed screens); see its validate log on the staging host" || true
+fi
+rm -f "$suite_out" "$screens_out" "$SCREENS_READY_FILE" "$SCREENS_READY_FILE.ended"
+
+if (( suite_code == 0 )); then
   reported=yes
   status success "staging journeys passed on $short"
   log "$short validated"
 else
-  code=$?
+  code=$suite_code
   reported=yes
   failed=$(grep -cE '^\s*\[FAIL\]' "$log_file" || true)
   what="the staging journeys exited $code"

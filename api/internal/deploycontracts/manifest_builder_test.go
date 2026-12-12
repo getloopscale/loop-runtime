@@ -269,3 +269,35 @@ func TestBuildManifestApps_CarriesTheAutoscalingTargets(t *testing.T) {
 		t.Errorf("autoscaling = %+v, want min 1, max 3, cpu 70, memory 60", a)
 	}
 }
+
+// The health path a build stored is the path its pods are probed on. Every
+// render of a release (deploy, scale, custom domain, rollback) goes through
+// BuildManifestApps, so dropping it here probes /health on an app that only
+// answers its declared path, and the deploy never becomes ready (#404).
+func TestBuildManifestApps_CarriesTheStoredHealthPath(t *testing.T) {
+	apps, err := BuildManifestApps(context.Background(), BuildManifestAppsInput{
+		RegistryURL: "registry.example.com",
+		TenantID:    "tn-1",
+		ProjectID:   "hello",
+		Environment: "production",
+		CommitSHA:   "abc123",
+		Apps: []db.BuildAppSpec{
+			{Name: "web", Type: "server", Port: 3000, HealthPath: "/"},
+			{Name: "legacy", Type: "server", Port: 8080},
+		},
+		AppDigests: map[string]string{"web": digestFor("web"), "legacy": digestFor("legacy")},
+	})
+	if err != nil {
+		t.Fatalf("BuildManifestApps: %v", err)
+	}
+	got := map[string]string{}
+	for _, a := range apps {
+		got[a.Name] = a.HealthPath
+	}
+	if got["web"] != "/" {
+		t.Errorf("web HealthPath = %q, want the stored /", got["web"])
+	}
+	if got["legacy"] != "" {
+		t.Errorf("legacy HealthPath = %q, want empty so the renderer applies its default", got["legacy"])
+	}
+}

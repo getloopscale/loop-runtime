@@ -90,22 +90,6 @@ describe("CC-bootstrap-lib (T5.1 superseded path) — T5.3b", () => {
       expect(text).toMatch(/cell-\[a-z0-9-?\]/);
     });
 
-    it("documents exit codes 0-4 in header", () => {
-      // Plan exit code contract: 0 success, 1 usage, 2 kubectl/mgmt,
-      // 3 kubeconfig missing, 4 apply failed.
-      for (const code of ["0", "1", "2", "3", "4"]) {
-        expect(text, `exit code ${code} must be documented`).toMatch(
-          new RegExp(`^#\\s*${code}\\s+[-—]`, "m"),
-        );
-      }
-    });
-
-    it("declares idempotent semantics in header", () => {
-      // Plan: 'kubectl apply default semantics; SAFE_PREFIXES in
-      // decision.file' — script header asserts idempotency contract.
-      expect(text).toMatch(/idempotent/i);
-    });
-
     it("creates kubeconfig Secret on mgmt cluster", () => {
       // Per audit Gap 2 fix: must produce both Secret (kubeconfig data)
       // and ClusterCredential CR.

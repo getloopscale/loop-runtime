@@ -34,7 +34,7 @@ const (
 // memberToken exchanges the member's Kratos session for a token naming the team the
 // member is in at that moment.
 func memberToken(ctx context.Context, browser *Browser, env Env) string {
-	exchanged, err := browser.Do(ctx, "POST", env.CloudBaseURL+"/v1/auth/session/token", "application/json", map[string]any{}, false)
+	exchanged, err := browser.ExchangeSession(ctx, env)
 	Expect(err).ToNot(HaveOccurred())
 	Expect(exchanged.Status).To(Equal(200), "the member's session was not exchanged for a token: %s", exchanged.Body)
 	token, _ := exchanged.JSON()["access_token"].(string)

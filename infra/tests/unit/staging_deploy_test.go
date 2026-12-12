@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -34,11 +35,22 @@ type fakeGitHub struct {
 	// at /v2/token with service=container_registry, as a registry that issues no anonymous
 	// tokens does. The anonymous /token of GHCR then answers 401.
 	registryLogin string
+	// app, when set, issues the staging App's installation tokens at /app/, and auths
+	// records the Authorization header of every other call to the GitHub API.
+	app   *fakeGitHubApp
+	auths []string
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if f.app != nil && strings.HasPrefix(r.URL.Path, "/app/") {
+		f.app.ServeHTTP(w, r)
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if strings.HasPrefix(r.URL.Path, "/repos/") {
+		f.auths = append(f.auths, r.Header.Get("Authorization"))
+	}
 	switch {
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/"+deployRepo+"/statuses/"):
 		body, _ := io.ReadAll(r.Body)
@@ -106,14 +118,16 @@ type deployHarness struct {
 	extraEnv []string
 	// script is the deploy.sh the timer runs; empty, the repository's.
 	script string
+	// platformOutput is a line the fake platform prints before it exits.
+	platformOutput string
 }
 
 const stagingPins = `platformImages:
   registry: "ghcr.io/getloopscale/"
   tags:
-    loop-runtime-api: "develop-1111111"
-    loop-runtime-minio: "develop-1111111"
-    loop-console: "develop-ccccccc"
+    loopruntime-api: "develop-1111111"
+    loopruntime-minio: "develop-1111111"
+    loopconsole: "develop-ccccccc"
 `
 
 func run(t *testing.T, dir string, name string, args ...string) string {
@@ -181,7 +195,7 @@ func (h *deployHarness) deploy() (string, error) {
 		h.t.Fatal(err)
 	}
 	platform := filepath.Join(h.t.TempDir(), "platform")
-	platformScript := fmt.Sprintf("#!/usr/bin/env bash\ncat \"$STAGING_STATE_VALUES\" >> %q\necho >> %q\nexit %s\n", h.calls, h.calls, h.exitCode)
+	platformScript := fmt.Sprintf("#!/usr/bin/env bash\ncat \"$STAGING_STATE_VALUES\" >> %q\necho >> %q\necho %q\nexit %s\n", h.calls, h.calls, h.platformOutput, h.exitCode)
 	if err := os.WriteFile(platform, []byte(platformScript), 0o755); err != nil {
 		h.t.Fatal(err)
 	}
@@ -239,7 +253,7 @@ func TestStagingDeployPinsTheImagesTheCommitPublishedAndKeepsTheOthers(t *testin
 	h := newDeployHarness(t)
 	sha := h.commit(stagingPins + "# change\n")
 	h.artifactsRun("completed", "success")
-	h.github.published["loop-runtime-api:develop-"+sha[:7]] = true
+	h.github.published["loopruntime-api:develop-"+sha[:7]] = true
 
 	out, err := h.deploy()
 
@@ -250,7 +264,7 @@ func TestStagingDeployPinsTheImagesTheCommitPublishedAndKeepsTheOthers(t *testin
 	if len(calls) != 1 {
 		t.Fatalf("the platform ran %d times, want 1\n%s", len(calls), out)
 	}
-	want := map[string]string{"loop-runtime-api": "develop-" + sha[:7], "loop-runtime-minio": "develop-1111111", "loop-console": "develop-ccccccc"}
+	want := map[string]string{"loopruntime-api": "develop-" + sha[:7], "loopruntime-minio": "develop-1111111", "loopconsole": "develop-ccccccc"}
 	for image, tag := range want {
 		if calls[0][image] != tag {
 			t.Errorf("%s deployed as %q, want %q", image, calls[0][image], tag)
@@ -328,14 +342,14 @@ func TestStagingDeployKeepsTheConsolePinsFromGit(t *testing.T) {
 	h := newDeployHarness(t)
 	sha := h.commit(stagingPins + "# change\n")
 	h.artifactsRun("completed", "success")
-	h.github.published["loop-console:develop-"+sha[:7]] = true
+	h.github.published["loopconsole:develop-"+sha[:7]] = true
 
 	if out, err := h.deploy(); err != nil {
 		t.Fatalf("deploy failed: %v\n%s", err, out)
 	}
 
-	if got := h.deployedTags()[0]["loop-console"]; got != "develop-ccccccc" {
-		t.Errorf("loop-console deployed as %q: the console's images keep the pin in git", got)
+	if got := h.deployedTags()[0]["loopconsole"]; got != "develop-ccccccc" {
+		t.Errorf("loopconsole deployed as %q: the console's images keep the pin in git", got)
 	}
 }
 
@@ -368,12 +382,12 @@ func TestStagingDeployKeepsThePreviousDeploysTagForAnImageTheCommitDidNotBuild(t
 	h := newDeployHarness(t)
 	first := h.commit(stagingPins + "# first\n")
 	h.artifactsRun("completed", "success")
-	h.github.published["loop-runtime-api:develop-"+first[:7]] = true
+	h.github.published["loopruntime-api:develop-"+first[:7]] = true
 	if out, err := h.deploy(); err != nil {
 		t.Fatalf("first deploy failed: %v\n%s", err, out)
 	}
 	second := h.commit(stagingPins + "# second\n")
-	h.github.published["loop-runtime-minio:develop-"+second[:7]] = true
+	h.github.published["loopruntime-minio:develop-"+second[:7]] = true
 
 	if out, err := h.deploy(); err != nil {
 		t.Fatalf("second deploy failed: %v\n%s", err, out)
@@ -383,7 +397,7 @@ func TestStagingDeployKeepsThePreviousDeploysTagForAnImageTheCommitDidNotBuild(t
 	if len(calls) != 2 {
 		t.Fatalf("the platform ran %d times, want 2", len(calls))
 	}
-	if calls[1]["loop-runtime-api"] != "develop-"+first[:7] || calls[1]["loop-runtime-minio"] != "develop-"+second[:7] {
+	if calls[1]["loopruntime-api"] != "develop-"+first[:7] || calls[1]["loopruntime-minio"] != "develop-"+second[:7] {
 		t.Errorf("second deploy pinned %v", calls[1])
 	}
 }
@@ -507,14 +521,38 @@ func TestStagingPlatformLayersTheDeploysStateValuesOverEveryHelmfile(t *testing.
 	}
 }
 
+// Every local chart with dependencies ran `helm dependency build`, which refreshed every
+// chart repository first: 14 refreshes of about 6 s each on 77f3c2b. The platform task
+// refreshes the repositories once, before the first sync, and every sync skips the refresh.
+func TestStagingPlatformRefreshesTheChartRepositoriesOnce(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "taskfiles", "staging.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	syncs := regexp.MustCompile(`(?m)^.*\bhelmfile\b.* sync\b.*$`).FindAllString(text, -1)
+	if len(syncs) == 0 {
+		t.Fatal("taskfiles/staging.yml has no helmfile sync")
+	}
+	for _, sync := range syncs {
+		if !strings.HasSuffix(sync, " sync --skip-refresh") {
+			t.Errorf("this sync refreshes the chart repositories again: %s", strings.TrimSpace(sync))
+		}
+	}
+	update := strings.Index(text, "helm repo update")
+	if update < 0 || update > strings.Index(text, syncs[0]) {
+		t.Error("the chart repositories are not refreshed once before the first sync")
+	}
+}
+
 // A commit whose deploy failed still published its images. On 2026-12-01 the deploy of
-// the commit that built loop-runtime-api with shared artifacts failed on a chart download,
+// the commit that built loopruntime-api with shared artifacts failed on a chart download,
 // the next head built no API image, and staging went on running an API from before it.
 func TestStagingDeployPinsTheImageOfACommitWhoseDeployFailed(t *testing.T) {
 	h := newDeployHarness(t)
 	failed := h.commit(stagingPins + "# builds the api\n")
 	h.artifactsRun("completed", "success")
-	h.github.published["loop-runtime-api:develop-"+failed[:7]] = true
+	h.github.published["loopruntime-api:develop-"+failed[:7]] = true
 	h.exitCode = "1"
 	if out, err := h.deploy(); err == nil {
 		t.Fatalf("the platform failed and the deploy passed\n%s", out)
@@ -527,8 +565,8 @@ func TestStagingDeployPinsTheImageOfACommitWhoseDeployFailed(t *testing.T) {
 	}
 
 	calls := h.deployedTags()
-	if got := calls[len(calls)-1]["loop-runtime-api"]; got != "develop-"+failed[:7] {
-		t.Errorf("loop-runtime-api deployed as %q, want develop-%s, the build of the commit whose deploy failed", got, failed[:7])
+	if got := calls[len(calls)-1]["loopruntime-api"]; got != "develop-"+failed[:7] {
+		t.Errorf("loopruntime-api deployed as %q, want develop-%s, the build of the commit whose deploy failed", got, failed[:7])
 	}
 }
 
@@ -537,7 +575,7 @@ func TestStagingDeployPinsTheImageOfACommitWhoseDeployFailed(t *testing.T) {
 func TestStagingDeployPinsTheImageOfACommitTheTimerSkipped(t *testing.T) {
 	h := newDeployHarness(t)
 	skipped := h.commit(stagingPins + "# builds the api\n")
-	h.github.published["loop-runtime-api:develop-"+skipped[:7]] = true
+	h.github.published["loopruntime-api:develop-"+skipped[:7]] = true
 	h.commit(stagingPins + "# builds nothing\n")
 	h.artifactsRun("completed", "success")
 
@@ -545,8 +583,8 @@ func TestStagingDeployPinsTheImageOfACommitTheTimerSkipped(t *testing.T) {
 		t.Fatalf("deploy failed: %v\n%s", err, out)
 	}
 
-	if got := h.deployedTags()[0]["loop-runtime-api"]; got != "develop-"+skipped[:7] {
-		t.Errorf("loop-runtime-api deployed as %q, want develop-%s", got, skipped[:7])
+	if got := h.deployedTags()[0]["loopruntime-api"]; got != "develop-"+skipped[:7] {
+		t.Errorf("loopruntime-api deployed as %q, want develop-%s", got, skipped[:7])
 	}
 }
 
@@ -556,16 +594,16 @@ func TestStagingDeployPinsTheNewestBuildSinceTheRunningOne(t *testing.T) {
 	older := h.commit(stagingPins + "# older\n")
 	newer := h.commit(stagingPins + "# newer\n")
 	h.commit(stagingPins + "# head\n")
-	h.github.published["loop-runtime-api:develop-"+older[:7]] = true
-	h.github.published["loop-runtime-api:develop-"+newer[:7]] = true
+	h.github.published["loopruntime-api:develop-"+older[:7]] = true
+	h.github.published["loopruntime-api:develop-"+newer[:7]] = true
 	h.artifactsRun("completed", "success")
 
 	if out, err := h.deploy(); err != nil {
 		t.Fatalf("deploy failed: %v\n%s", err, out)
 	}
 
-	if got := h.deployedTags()[0]["loop-runtime-api"]; got != "develop-"+newer[:7] {
-		t.Errorf("loop-runtime-api deployed as %q, want the newest build develop-%s", got, newer[:7])
+	if got := h.deployedTags()[0]["loopruntime-api"]; got != "develop-"+newer[:7] {
+		t.Errorf("loopruntime-api deployed as %q, want the newest build develop-%s", got, newer[:7])
 	}
 }
 
@@ -800,6 +838,9 @@ func TestStagingDeployFailsWhenTheDatabaseEntryDoesNotApply(t *testing.T) {
 // remembered to run it (#295). A deploy now installs the commit's copies of the host scripts.
 func TestStagingDeployInstallsTheCommitsHostScripts(t *testing.T) {
 	h := newDeployHarness(t)
+	// github-token.sh is new to a host whose copies predate the staging GitHub App: the
+	// installed alarm.sh calls it from beside itself.
+	hostScripts := []string{"github-token.sh", "rebuild.sh", "alarm.sh"}
 	installed := t.TempDir()
 	for _, name := range []string{"rebuild.sh", "alarm.sh"} {
 		if err := os.WriteFile(filepath.Join(installed, name), []byte("#!/usr/bin/env bash\n# installed by hand\n"), 0o755); err != nil {
@@ -809,7 +850,7 @@ func TestStagingDeployInstallsTheCommitsHostScripts(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(h.remote, "infra/staging"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"rebuild.sh", "alarm.sh"} {
+	for _, name := range hostScripts {
 		body := fmt.Sprintf("#!/usr/bin/env bash\n# %s from the commit\n", name)
 		if err := os.WriteFile(filepath.Join(h.remote, "infra/staging", name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
@@ -824,7 +865,7 @@ func TestStagingDeployInstallsTheCommitsHostScripts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deploy failed: %v\n%s", err, out)
 	}
-	for _, name := range []string{"rebuild.sh", "alarm.sh"} {
+	for _, name := range hostScripts {
 		path := filepath.Join(installed, name)
 		got, err := os.ReadFile(path)
 		if err != nil {
@@ -836,5 +877,116 @@ func TestStagingDeployInstallsTheCommitsHostScripts(t *testing.T) {
 		if info, err := os.Stat(path); err != nil || info.Mode().Perm()&0o111 == 0 {
 			t.Errorf("installed %s is not executable: %v", name, err)
 		}
+	}
+}
+
+// edgeCASetup writes the CA the edge trusts and the emulator's current one, and returns the file
+// the fake edge setup records its runs in. The deploy runs DEPLOY_EDGE_SETUP_CMD when the two
+// differ, which exits setupExit.
+func (h *deployHarness) edgeCASetup(edgeCA, emulatorCA, setupExit string) string {
+	h.t.Helper()
+	dir := h.t.TempDir()
+	edge, emulator := filepath.Join(dir, "edge-ca.pem"), filepath.Join(dir, "emulator-ca.pem")
+	if err := os.WriteFile(edge, []byte(edgeCA), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(emulator, []byte(emulatorCA), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+	ran := filepath.Join(dir, "ran")
+	setup := filepath.Join(dir, "setup")
+	if err := os.WriteFile(setup, []byte(fmt.Sprintf("#!/usr/bin/env bash\npwd >> %q\nexit %s\n", ran, setupExit)), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	h.extraEnv = append(h.extraEnv, "DEPLOY_EDGE_ORIGIN_CA="+edge, "DEPLOY_EMULATOR_CA="+emulator, "DEPLOY_EDGE_SETUP_CMD="+setup)
+	return ran
+}
+
+// The edge on the host trusts a copy of the AWS emulator's CA, and only `task staging:edge`
+// refreshes it, with the route token, the cells' origins and the load balancer it proxies to.
+// The nightly rebuild runs that task after the platform; on 2026-12-08 the platform of the
+// rebuild failed (#382), the edge kept yesterday's CA, and every page of staging answered 502
+// for the whole day while each deploy reported success. A CA that differs from the emulator's
+// means the emulator was rebuilt after the edge was set up, so the deploy sets the edge up again.
+func TestStagingDeploySetsTheEdgeUpAgainWhenTheEmulatorWasRebuiltAfterIt(t *testing.T) {
+	h := newDeployHarness(t)
+	ran := h.edgeCASetup("yesterday's CA", "today's CA", "0")
+	sha := h.commit(stagingPins + "# a deploy after a rebuild whose edge step never ran\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+
+	if err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	if got := appliedFiles(t, ran); len(got) != 1 || !strings.HasSuffix(got[0], "/checkout") {
+		t.Errorf("set the edge up from %v, want once from the checkout\n%s", got, out)
+	}
+	if got := h.validatedCommits(); len(got) != 1 || got[0] != sha {
+		t.Errorf("validated %v, want %s", got, sha)
+	}
+}
+
+func TestStagingDeployLeavesTheEdgeAloneWhenItTrustsTheEmulatorsCA(t *testing.T) {
+	h := newDeployHarness(t)
+	ran := h.edgeCASetup("today's CA", "today's CA", "0")
+	h.commit(stagingPins + "# an edge set up after the last rebuild\n")
+	h.artifactsRun("completed", "success")
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	if got := appliedFiles(t, ran); len(got) != 0 {
+		t.Errorf("set the edge up %v, but it trusts the emulator's CA", got)
+	}
+}
+
+func TestStagingDeployFailsWhenTheEdgeCannotBeSetUpAgain(t *testing.T) {
+	h := newDeployHarness(t)
+	h.edgeCASetup("yesterday's CA", "today's CA", "1")
+	h.commit(stagingPins + "# an edge that cannot be set up\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+
+	if err == nil {
+		t.Fatalf("an edge that could not be set up exited 0\n%s", out)
+	}
+	if !strings.Contains(out, "edge") {
+		t.Errorf("the error does not name the edge: %s", out)
+	}
+	if got := strings.Join(h.github.contexts(), ","); got != "staging/deploy=pending,staging/deploy=failure" {
+		t.Errorf("statuses %s, want pending then failure", got)
+	}
+	if got := h.validatedCommits(); len(got) != 0 {
+		t.Errorf("validated %v with an edge that trusts a stale CA", got)
+	}
+}
+
+// Every line of the deploy log carries the time it was written, so the log says which
+// sync or step of staging:platform a seven minute deploy spends its time in.
+func TestStagingDeployTimesEveryLineOfItsLog(t *testing.T) {
+	h := newDeployHarness(t)
+	sha := h.commit(stagingPins + "# change\n")
+	h.artifactsRun("completed", "success")
+	h.platformOutput = "Release \"loop-runtime-api\" has been upgraded."
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+
+	data, err := os.ReadFile(filepath.Join(h.state, "logs", sha+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	stamped := regexp.MustCompile(`^\d{2}:\d{2}:\d{2} `)
+	for _, line := range lines {
+		if !stamped.MatchString(line) {
+			t.Errorf("a deploy log line carries no time: %q", line)
+		}
+	}
+	if !strings.Contains(string(data), " Release \"loop-runtime-api\" has been upgraded.") {
+		t.Errorf("the platform's output is missing from the deploy log:\n%s", data)
 	}
 }

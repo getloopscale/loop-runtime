@@ -33,10 +33,10 @@ clusterRole: staging
 # autoscaled tenant app stays at its minimum.
 installMetricsServer: true
 clusterTopology: multi-cluster
-# Every chart repository is read from this OCI mirror on the company forge, which
+# Every chart repository is read from this OCI mirror on GHCR, which
 # infra/staging/chart-mirror.sh fills: a third-party repository that does not answer
-# from the host failed whole rebuilds (#302).
-chartMirror: git.getloopscale.com/getloopscale/charts
+# from the host failed whole rebuilds (#302). The host reads it with ghcr-pull.json (#475).
+chartMirror: ghcr.io/getloopscale/charts
 
 replicas:
   api: 1
@@ -101,51 +101,72 @@ aws:
 platformImages:
   registry: "ghcr.io/getloopscale/"
   tags:
-    # The first build that marks a failed push deploy on GitHub and refuses an app
-    # the build cannot make (#91, #92, #93).
-    loop-runtime-api: "develop-3e93755"
-    loop-runtime-tenant-operator: "develop-3e93755"
-    loop-runtime-app-operator: "develop-3e93755"
-    loop-runtime-preview-operator: "develop-3e93755"
-    loop-runtime-platform-operator: "develop-3e93755"
-    loop-runtime-minio: "develop-3e93755"
-    loop-runtime-clone-runner: "develop-3e93755"
-    loop-runtime-syft-scanner: "develop-3e93755"
-    loop-runtime-cosign-signer: "develop-3e93755"
-    # loop-runtime-ops, the image the platform operator runs a customer
-    # database restore in (#271). develop-c81e8d4 is the first build without kubectl, the
-    # one the restore journey passed against on staging.
-    loop-runtime-ops: "develop-c81e8d4"
+    # The images take the product name (#388). deploy.sh moves each engine pin to the
+    # newest develop build on GHCR; these are where the first deploy starts.
+    loopruntime-api: "develop-1d588e4"
+    loopruntime-tenant-operator: "develop-056ad23"
+    loopruntime-app-operator: "develop-056ad23"
+    loopruntime-preview-operator: "develop-056ad23"
+    loopruntime-platform-operator: "develop-056ad23"
+    loopruntime-minio: "develop-954b713"
+    loopruntime-clone-runner: "develop-954b713"
+    loopruntime-syft-scanner: "develop-954b713"
+    loopruntime-cosign-signer: "develop-954b713"
+    # loopruntime-ops, the image the platform operator runs a customer
+    # database restore in (#271).
+    loopruntime-ops: "develop-056ad23"
     # The cell's registry token minter (#56): it keeps in each opted-in tenant namespace a
     # token that reads only that tenant's repositories, for the policy-controller to read
-    # image signatures with. develop-056ad23 is its first build.
-    loop-runtime-registry-token-minter: "develop-056ad23"
-    # The first build that runs without privileges (#216).
-    loop-edge: "develop-a5438af"
+    # image signatures with.
+    loopruntime-registry-token-minter: "develop-056ad23"
+    # The custom domain edge, which runs without privileges (#216).
+    loopedge: "develop-954b713"
     # getloopscale/loop-console publishes these two (private on GHCR, pulled with
-    # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on.
-    loop-console: "develop-8b2d18a"
-    loop-console-dashboard: "develop-8b2d18a"
-    # getloopscale/loop-sandbox publishes this one, public on GHCR. It is not a chart's
-    # image: infra/staging/sandbox.sh runs it on the host's Docker. The first build
-    # with the gateway authentication, a plain `pip install` that works and no
-    # process ulimit, which a host shared with pods exceeds.
-    loop-sandbox: "sha-1f26727"
-    # The data-plane services, each published by its own repository: loop-trace and
-    # loop-mem public on GHCR, loop-rag private (pulled with aws.imagePullSecret).
-    looptrace: "develop-d2fcdf8"
-    loopmem: "develop-5a7bd5c"
-    looprag: "develop-3c3ce21"
-    # getloopscale/loop-guardrails and loop-prompt publish these two to the forge only;
-    # the nodes pull them through the registry mirror (infra/staging/registry-mirror.sh).
-    loopguardrails: "develop-fa0150a"
-    loopprompt: "develop-a1134c1"
-    # getloopscale/loop-store, also published to the forge only.
-    loopstore: "develop-bad0eb1"
-    # getloopscale/loop-skills, also published to the forge.
-    loopskills: "develop-829476a"
-    # getloopscale/loop-databases, also published to the forge.
-    loopdatabases: "develop-289526f"
+    # aws.imagePullSecret). Required while profile.loopRuntimeCloud is on. Build ced2023:
+    # loopconsole sha256:8e79b1f55d83b956a3601f4d34cd957f2538c7ac35fa677d90173a7106b2f19a,
+    # loopconsole-dashboard sha256:0319ca6d43fd005499fbdaf13b6432f567b52f2626edc8c546d64c7de6beef4b.
+    # A deleted project leaves the Projects list (getloopscale/loop-console#820), the Labeling
+    # Queue opens its export dialog when empty (#821) and Domains shows the certificate (#818).
+    # Build f6ac5dc adds the bundle delete to Distribution (getloopscale/loop-skills#215).
+    # Build 8f7aa4c answers /oauth2/register/<id> and refuses a client's update of its own
+    # registration (getloopscale/loop-console#839).
+    loopconsole: "develop-8f7aa4c"
+    loopconsole-dashboard: "develop-8f7aa4c"
+    # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
+    # infra/staging/sandbox.sh runs it on the host's Docker. Build c1f4d1d of develop answers
+    # 404, not 500, to a logs read that races the sandbox's deletion, whether another API
+    # replica or the reconciler runs it (getloopscale/loop-sandbox#52, #57, #60).
+    loopsandbox: "sha-c1f4d1d"
+    # The data-plane services, each published by its own repository: loop-trace public on
+    # GHCR, loop-rag private there (pulled with aws.imagePullSecret).
+    # loop-trace develop 5f77cf0, the newest build on GHCR (#475).
+    looptrace: "develop-5f77cf0"
+    # loop-mem develop 657089b on GHCR: reflect sends a user message (getloopscale/loop-mem#368),
+    # a provider-rejected key answers 503 (#367) and the base image clears CVE-2026-136270 (#370).
+    loopmem: "develop-657089b"
+    # loop-rag develop 05540a1 bounds the email checks, connector parsers and request bodies
+    # (getloopscale/loop-rag#321) and escapes office table cells (getloopscale/loop-rag#322).
+    looprag: "develop-05540a1"
+    # loop-guardrails develop 543608a matches the PII email pattern in linear time
+    # (getloopscale/loop-guardrails#106), runs tenant patterns on RE2
+    # (getloopscale/loop-guardrails#107), names the content cap when it refuses
+    # content that is too long (getloopscale/loop-guardrails#109), and caps the compiled
+    # size of tenant patterns and runs them in a worker with a 100 ms deadline and a
+    # bounded wait for a free worker (getloopscale/loop-guardrails#111).
+    loopguardrails: "develop-543608a"
+    # loop-prompt develop b95139a clears the libc6 CVE (getloopscale/loop-prompt#148). It is
+    # on GHCR only, private there, and pulled with the ghcr-pull Secret:
+    # sha256:3eef757e5d7ba896003ba4f307ca406b0e028aaf6d794e2c4e1c501d1a238069.
+    loopprompt: "develop-b95139a"
+    # getloopscale/loop-store, on GHCR.
+    loopstore: "develop-6250a3c"
+    # getloopscale/loop-skills develop 20ffc68, public on GHCR: DELETE /v1/bundles/{id}
+    # removes a bundle with its items and tokens (getloopscale/loop-skills#215).
+    loopskills: "develop-20ffc68"
+    # getloopscale/loop-databases develop 1ac8283 on GHCR, private there and pulled with the
+    # ghcr-pull Secret: sha256:4ad4358ee5aac1396f70ea69f0713b349fe4c371294934367e0b5b5e0b97d7b3.
+    # Its proxy caps the sessions of each customer database (getloopscale/loop-databases#354).
+    loopdatabases: "develop-1ac8283"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -186,6 +207,10 @@ platformPostgres:
     - name: looptrace
       owner: looptrace
       passwordSecret: looptrace-postgres-role
+      # Retention crosses workspaces as looptrace_worker, which its policies name, and drops
+      # partitions of spans, which only the owner may: hence the membership (loop-trace#18).
+      roles:
+        - { name: looptrace_worker, passwordSecret: looptrace-worker-postgres-role, inRoles: [looptrace] }
     - name: loopmem
       owner: loopmem
       passwordSecret: loopmem-postgres-role
@@ -408,6 +433,20 @@ uiBaseUrl: "https://app.staging.getloopscale.com"
 dashboardOrigin: "https://cloud.staging.getloopscale.com"
 publicAuthUrl: "https://auth.staging.getloopscale.com"
 publicCloudUrl: "https://cloud.staging.getloopscale.com"
+# The platform MCP server's own host (#390, #392): public-routes sends it to agentgateway.
+publicMcpUrl: "https://mcp.staging.getloopscale.com"
+# The servers agentgateway fronts (infra/helm/mcp-gateway). The platform MCP server (#390)
+# answers at the root of the MCP host.
+mcp:
+  servers:
+    - name: platform
+      path: /mcp
+      publicOrigin: "https://mcp.staging.getloopscale.com"
+      host: loop-runtime-mcp.loop-runtime-system.svc.cluster.local
+      port: 8080
+      upstreamPath: /mcp
+      # The scopes loop-runtime-mcp checks; MCP clients ask for what the metadata lists.
+      scopes: [platform.read, platform.write, platform.delete]
 # The S3 edge host. loopstore presigns Workspace URLs against it, and the dashboard's
 # Content-Security-Policy lets the browser connect to it.
 storagePublicEndpoint: "https://s3.staging.getloopscale.app"
@@ -487,3 +526,9 @@ openbao:
   replicas: 1
   nodePort: 30200
   clientCidr: "10.40.0.0/16"
+
+# The peers Traefik takes X-Forwarded-For and X-Real-IP from (helm/traefik/values-alb): the
+# VPC, where the emulator's ALB reaches a node's NodePort, and the pod range, whose node
+# gateways kube-proxy hands some of those connections from (#393, #416).
+traefik:
+  forwardedHeadersTrustedIPs: ["10.40.0.0/16", "100.64.0.0/16"]

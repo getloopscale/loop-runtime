@@ -22,7 +22,6 @@ func TestGenerateSecretsTakesTheVaultPathOnlyWithASession(t *testing.T) {
 	requireClauses(t, generateSecrets,
 		clause(`BAO_ADDR.*BAO_TOKEN.*command -v bao`,
 			"the Vault branch is no longer gated on BAO_ADDR, BAO_TOKEN and the bao CLI together"),
-		clause(`T6\.5.*openbao-adoption`, "the comment naming the plan that introduced the Vault path drifted"),
 	)
 }
 

@@ -73,7 +73,7 @@ func TestEveryStagingHelmfileSyncIsRetried(t *testing.T) {
 	var syncs []string
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "#") && strings.Contains(line, "helmfile ") && strings.HasSuffix(line, " sync") {
+		if !strings.HasPrefix(line, "#") && strings.Contains(line, "helmfile ") && (strings.HasSuffix(line, " sync") || strings.HasSuffix(line, " sync --skip-refresh")) {
 			syncs = append(syncs, line)
 		}
 	}

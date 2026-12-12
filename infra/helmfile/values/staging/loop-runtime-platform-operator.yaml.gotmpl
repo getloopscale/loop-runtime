@@ -5,7 +5,7 @@ global:
   imagePullSecrets: []
 
 image:
-  tag: {{ required "platformImages.tags.loop-runtime-platform-operator is not set" (index .Values.platformImages.tags "loop-runtime-platform-operator") | quote }}
+  tag: {{ required "platformImages.tags.loopruntime-platform-operator is not set" (index .Values.platformImages.tags "loopruntime-platform-operator") | quote }}
   pullPolicy: IfNotPresent
 
 # Customer database restores (#271): the Jobs run loop-runtime-ops from the same registry.
@@ -13,8 +13,8 @@ databaseRestore:
   enabled: true
   namespace: loop-runtime-tenant-databases
   image:
-    repository: loop-runtime-ops
-    tag: {{ required "platformImages.tags.loop-runtime-ops is not set" (index .Values.platformImages.tags "loop-runtime-ops") | quote }}
+    repository: loopruntime-ops
+    tag: {{ required "platformImages.tags.loopruntime-ops is not set" (index .Values.platformImages.tags "loopruntime-ops") | quote }}
   timeout: 20m
 
 networkPolicy:

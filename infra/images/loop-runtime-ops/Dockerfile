@@ -11,7 +11,7 @@ FROM mirror.gcr.io/library/golang:1.26.11-alpine3.23@sha256:23f198931d4bd83b4f5a
 WORKDIR /workspace
 
 ENV GOWORK=off
-ENV GOPRIVATE=github.com/getloopscale/*
+ENV GOPRIVATE=github.com/getloopscale/contracts
 
 # loop-runtime-contracts is a pinned private module (through pkg). Fetched with GOPRIVATE and
 # a buildx --secret token, never baked in a layer. git is required for the module fetch.
@@ -42,7 +42,7 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:f5b485ea962d9bd1186b2f6b3a061191539b905b82ec395de78cbfae51f20e35
 
 LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runtime"
-LABEL org.opencontainers.image.title="loop-runtime-ops"
+LABEL org.opencontainers.image.title="loopruntime-ops"
 LABEL org.opencontainers.image.description="LoopRuntime operations CLI, for database restores"
 
 COPY --from=builder /loop-runtime-ops /usr/local/bin/loop-runtime-ops

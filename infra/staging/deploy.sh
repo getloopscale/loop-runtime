@@ -19,7 +19,7 @@
 #      failed, or that the timer skipped because develop moved on, still published its
 #      images, and they reach staging with the next deploy. The first deploy starts
 #      from the tags platformImages.tags pins in the staging environment. The images
-#      other repositories build (loop-console and loop-console-dashboard from
+#      other repositories build (loopconsole and loopconsole-dashboard from
 #      getloopscale/loop-console, looptrace from getloopscale/looptrace) keep the pins in git.
 #   4. Runs `task staging:platform` at that commit with those pins, applies the commit's
 #      edge Caddyfile when it differs from the installed one, and reports staging/deploy
@@ -54,7 +54,7 @@ RUN_GRACE_SECONDS="${DEPLOY_RUN_GRACE_SECONDS:-900}"
 # loop-rag, loop-guardrails, loop-prompt, loop-store, loop-skills, loop-databases and
 # loop-sandbox). No commit here builds them, so their pins are always the ones in git. A
 # test fails when staging pins an image that is neither here nor in release-artifacts.yml.
-EXTERNAL_IMAGES="loop-console loop-console-dashboard looptrace loopmem looprag loopguardrails loopprompt loopstore loopskills loopdatabases loop-sandbox"
+EXTERNAL_IMAGES="loopconsole loopconsole-dashboard looptrace loopmem looprag loopguardrails loopprompt loopstore loopskills loopdatabases loopsandbox"
 STATUS_URL_BASE="${DEPLOY_STATUS_URL_BASE:-https://staging.getloopscale.com}"
 # The validation of a deployed commit, given its SHA. Empty: the checkout's validate.sh.
 VALIDATE_CMD="${DEPLOY_VALIDATE_CMD:-}"
@@ -67,6 +67,11 @@ EDGE_APPLY_CMD="${DEPLOY_EDGE_APPLY_CMD:-}"
 # Where `task staging:db-entry` installed the public database entry (db-entry.sh and
 # db-entry.nft), and the command that applies the commit's, run from the checkout. Empty: that
 # task.
+# The CA the edge trusts for the AWS emulator, the emulator's current CA, and the command that
+# sets the edge up again, run from the checkout. Empty: `task staging:edge`.
+EDGE_ORIGIN_CA="${DEPLOY_EDGE_ORIGIN_CA:-/etc/loop-runtime-edge/emulator-ca.pem}"
+EMULATOR_CA="${DEPLOY_EMULATOR_CA:-/var/lib/aws-emulator/.aws/emulator/9597/ca.pem}"
+EDGE_SETUP_CMD="${DEPLOY_EDGE_SETUP_CMD:-task staging:edge}"
 DB_ENTRY_DIR="${DEPLOY_DB_ENTRY_DIR:-/usr/local/lib/loop-runtime-staging}"
 DB_ENTRY_APPLY_CMD="${DEPLOY_DB_ENTRY_APPLY_CMD:-task staging:db-entry}"
 # Where `task staging:nightly` installs the scripts the nightly rebuild and the alarms run. A
@@ -80,11 +85,26 @@ mkdir -p "$STATE_DIR" "$LOGS"
 log() { printf '%s staging-deploy: %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
 fail() { log "error: $*"; exit 1; }
 
-[[ -r "$TOKEN_FILE" ]] || fail "no status token at $TOKEN_FILE: create a fine-grained token with Commit statuses read and write on $REPO"
-TOKEN="$(<"$TOKEN_FILE")"
+# The token GitHub calls carry: an installation token of the staging GitHub App, minted or
+# reused by github-token.sh beside this script; without the App, the token in TOKEN_FILE.
+# It is read right before each call and reaches curl through a file descriptor, never
+# the process list.
+# The copy the timer runs may have been installed without the script beside it; it reads
+# TOKEN_FILE until it hands over to the commit's own deploy.sh.
+GITHUB_TOKEN_CMD="$(dirname "${BASH_SOURCE[0]}")/github-token.sh"
+github_token() {
+  if [[ ! -f "$GITHUB_TOKEN_CMD" ]]; then
+    tr -d '[:space:]' <"$TOKEN_FILE"
+    return
+  fi
+  GITHUB_APP_API="${GITHUB_APP_API:-$GITHUB_API}" GITHUB_APP_FALLBACK_TOKEN_FILE="$TOKEN_FILE" bash "$GITHUB_TOKEN_CMD"
+}
+github_token >/dev/null || fail "no GitHub token: give the host the staging GitHub App (github-deploy-app.json) or write a fine-grained token with Commit statuses read and write on $REPO to $TOKEN_FILE"
 
 github() {
-  curl -fsS --max-time 30 -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+  local token
+  token=$(github_token) || return 1
+  curl -fsS --max-time 30 -H @<(printf 'Authorization: Bearer %s\n' "$token") -H "Accept: application/vnd.github+json" \
     -H "X-GitHub-Api-Version: 2022-11-28" "$@"
 }
 
@@ -159,7 +179,7 @@ fi
 # Each is replaced through a temporary file in the same directory, so a run that starts
 # meanwhile reads either the old copy or the new one.
 if [[ -d "$HOST_SCRIPTS_DIR" ]]; then
-  for script in rebuild.sh alarm.sh; do
+  for script in github-token.sh rebuild.sh alarm.sh; do
     from="$CHECKOUT/infra/staging/$script"
     to="$HOST_SCRIPTS_DIR/$script"
     [[ -f "$from" ]] || continue
@@ -221,11 +241,33 @@ for image in $(jq -r 'keys[]' "$STATE_DIR/git-pins.json"); do
 done
 jq '{platformImages: {tags: .}}' <<<"$next" >"$STATE_DIR/state-values.json"
 
+# stamp: each line of its input with the UTC time it was read, so the deploy log says which
+# step of a seven minute deploy the time goes to. printf's own clock, not a date per line.
+stamp() {
+  local line
+  export TZ=UTC
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    printf '%(%H:%M:%S)T %s\n' -1 "$line"
+  done
+}
+
 deploy_log="$LOGS/$sha.log"
 log "deploying $short (log: $deploy_log)"
-if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATFORM_CMD) >"$deploy_log" 2>&1; then
+if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATFORM_CMD) 2>&1 | stamp >"$deploy_log"; then
   echo "$next" >"$pins"
   echo "$sha" >"$STATE_DIR/handled"
+  # The edge trusts a copy of the emulator's CA and holds the route token, the cells' origins
+  # and the load balancer of the rebuild that set it up. The nightly rebuild runs
+  # `task staging:edge` after the platform, so a rebuild whose platform failed left the edge on
+  # the previous emulator, and every page of staging answered 502 while deploys succeeded
+  # (#383). A CA that differs from the emulator's means exactly that: the edge is set up again.
+  if [[ -f "$EDGE_ORIGIN_CA" && -f "$EMULATOR_CA" ]] && ! cmp -s "$EDGE_ORIGIN_CA" "$EMULATOR_CA"; then
+    log "$short: the edge trusts a previous emulator's CA; setting the edge up again"
+    if ! (cd "$CHECKOUT" && $EDGE_SETUP_CMD) >>"$deploy_log" 2>&1; then
+      status "$sha" failure "the edge could not be set up again"
+      fail "$short: the edge could not be set up again after a rebuild; see $deploy_log"
+    fi
+  fi
   # The edge runs on this host, outside the clusters, and only `task staging:edge` set it
   # up. A commit that changed its Caddyfile was validated against the previous one (#317),
   # so the commit's Caddyfile is applied here; the rest of the edge (edge.env, the
@@ -268,6 +310,13 @@ if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATF
 else
   code=$?
   echo "$sha" >"$STATE_DIR/handled"
+  # A rollout that did not finish (infra/staging/rollout-check.sh) is named in the status,
+  # which is where a red deploy is seen first (#431). GitHub takes 140 characters.
+  stuck=$(grep -m1 -o 'rollout-check: .* not ready: .*' "$deploy_log" | sed 's/^rollout-check: //' || true)
+  if [[ -n "$stuck" ]]; then
+    status "$sha" failure "$(cut -c1-140 <<<"$stuck")"
+    fail "$short: $stuck; see $deploy_log"
+  fi
   status "$sha" failure "task staging:platform exited $code"
   fail "$short: task staging:platform exited $code; see $deploy_log"
 fi

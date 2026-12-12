@@ -55,11 +55,14 @@ const (
 	// fails here, naming its step.
 	journeyBudget = 25 * time.Minute
 
-	buildTimeout       = 12 * time.Minute // a first build pulls the base image and pushes the app's
-	releaseTimeout     = 5 * time.Minute  // sync, canary steps and the public route
-	scaleTimeout       = 2 * time.Minute
-	logStreamTimeout   = 60 * time.Second
-	metricsTimeout     = 4 * time.Minute // the cells record the series every minute and the core federates it
+	buildTimeout     = 12 * time.Minute // a first build pulls the base image and pushes the app's
+	releaseTimeout   = 5 * time.Minute  // sync, canary steps and the public route
+	scaleTimeout     = 2 * time.Minute
+	logStreamTimeout = 60 * time.Second
+	metricsTimeout   = 4 * time.Minute // the cells record the series every minute and the core federates it
+	// The waits of the deploying journeys (app-lifecycle, cli, mcp-platform, webhooks) poll at
+	// this pace. At 2 s (b3a890a to 7061e8b) the staging host ran out of memory and IO in
+	// every validate, so it stays at 5 s until that is understood.
 	pollInterval       = 5 * time.Second
 	secondSecretName   = "PROBE_BETA"
 	firstSecretName    = "PROBE_ALPHA"

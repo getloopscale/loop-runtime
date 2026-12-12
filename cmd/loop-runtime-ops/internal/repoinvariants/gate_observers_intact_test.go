@@ -168,8 +168,8 @@ func TestObserversCheck_FailsWhenTheArmedWorkflowIsDeleted(t *testing.T) {
 func TestObserversCheck_FailsWhenTheArmedWorkflowGrowsAPathsFilter(t *testing.T) {
 	root := observerTree(t)
 	rewriteObserver(t, root, ".github/workflows/delivery-gate-armed.yml",
-		"  push:\n    branches: [workspace, develop, main]",
-		"  push:\n    branches: [workspace, develop, main]\n    paths: ['**/*.go']")
+		"  pull_request:\n    branches: [develop, main]",
+		"  pull_request:\n    branches: [develop, main]\n    paths: ['**/*.go']")
 
 	code, out := runObserversCheck(t, root)
 	if code == 0 {
@@ -180,20 +180,19 @@ func TestObserversCheck_FailsWhenTheArmedWorkflowGrowsAPathsFilter(t *testing.T)
 	}
 }
 
-// `workspace` is the point of the branch list, not padding in it: the measured
-// window was 21 commits on `workspace`, and dropping it puts the earliest
-// possible report back on the promotion PR — the four-day delay under a new
-// name.
-func TestObserversCheck_FailsWhenTheArmedWorkflowStopsWatchingWorkspace(t *testing.T) {
+// Both promotions are in the branch list: workspace into develop, and develop
+// into main for a release. Dropping `main` leaves the release promotion with no
+// observer at all.
+func TestObserversCheck_FailsWhenTheArmedWorkflowStopsWatchingTheReleasePromotion(t *testing.T) {
 	root := observerTree(t)
 	rewriteObserver(t, root, ".github/workflows/delivery-gate-armed.yml",
-		"branches: [workspace, develop, main]", "branches: [develop, main]")
+		"branches: [develop, main]", "branches: [develop]")
 
 	code, out := runObserversCheck(t, root)
 	if code == 0 {
-		t.Fatalf("the armed-check stopped running on the branch the whole window happened on, and this called it intact:\n%s", out)
+		t.Fatalf("the armed-check stopped running on the release promotion, and this called it intact:\n%s", out)
 	}
-	if !strings.Contains(out, "workspace") {
+	if !strings.Contains(out, "main") {
 		t.Errorf("the refusal must name the branch that is no longer covered; got:\n%s", out)
 	}
 }
@@ -203,8 +202,8 @@ func TestObserversCheck_FailsWhenTheArmedWorkflowStopsWatchingWorkspace(t *testi
 func TestObserversCheck_ReadsABranchListThatCarriesATrailingComment(t *testing.T) {
 	root := observerTree(t)
 	rewriteObserver(t, root, ".github/workflows/delivery-gate-armed.yml",
-		"branches: [workspace, develop, main]",
-		"branches: [workspace, develop, main]  # workspace is the point of the list")
+		"branches: [develop, main]",
+		"branches: [develop, main]  # main is the release promotion")
 
 	code, out := runObserversCheck(t, root)
 	if code != 0 {
@@ -218,8 +217,8 @@ func TestObserversCheck_ReadsABranchListThatCarriesATrailingComment(t *testing.T
 func TestObserversCheck_ReadsTheBlockSpellingOfTheBranchList(t *testing.T) {
 	root := observerTree(t)
 	rewriteObserver(t, root, ".github/workflows/delivery-gate-armed.yml",
-		"    branches: [workspace, develop, main]",
-		"    branches:\n      - workspace\n      - develop\n      - main")
+		"    branches: [develop, main]",
+		"    branches:\n      - develop\n      - main")
 
 	code, out := runObserversCheck(t, root)
 	if code != 0 {

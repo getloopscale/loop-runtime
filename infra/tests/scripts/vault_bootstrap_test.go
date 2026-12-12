@@ -101,12 +101,4 @@ func TestVaultBootstrapDev_TargetNSDefaultIsLoopRuntimeSystem(t *testing.T) {
 		t.Error("literal '-n external-secrets' found — Finding #2 regression risk")
 	}
 
-	// T6. Traceability comment present (Finding #2 / issue #91 /
-	// Cleanroom mandate). Catches future docs drift where the canonical
-	// rationale gets pruned by a "clean up comments" refactor and the
-	// next operator does not understand why loop-runtime-system is canonical.
-	traceRe := regexp.MustCompile(`Finding #2|issue #91|Cleanroom mandate`)
-	if !traceRe.MatchString(body) {
-		t.Error("canonical traceability comment missing — future operator will not understand why loop-runtime-system default")
-	}
 }

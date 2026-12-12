@@ -138,6 +138,8 @@ type OrchestratorDeps struct {
 	// ReleaseStatuses reads the deploy outcome of builds; nil when the release
 	// store cannot answer it.
 	ReleaseStatuses buildshttp.ReleaseStatusLookup
+	// DeployFailures reads why a build's deploy failed (#428).
+	DeployFailures buildshttp.DeployFailureLookup
 	// GitOpsPusher is nil in a boot that has no GitOps repository.
 	GitOpsPusher *gitops.GiteaGitOpsPusher
 }
@@ -193,6 +195,7 @@ func setupOrchestrator(
 	deploySecrets deploycontracts.EnvironmentSecrets,
 	promotedApps release.PromotionAppExposer,
 	projectEnvironments projects.ProjectDeleteEnvironments,
+	projectRepositories projects.ProjectDeleteRepositories,
 ) *OrchestratorDeps {
 	// The orchestrator builds its OWN project store for the deploy-time
 	// EnsureProject path (`loopscale deploy <new-name>`). It is wired through the same
@@ -516,6 +519,7 @@ func setupOrchestrator(
 		WorkflowCanceller: workflows.WorkflowSubmitter,
 		Sync:              workflows.SyncClient,
 		Environments:      projectEnvironments,
+		Repositories:      projectRepositories,
 	})
 
 	// ArgoCD sync callback activator — processes webhook from ArgoCD Notifications.
@@ -546,6 +550,7 @@ func setupOrchestrator(
 	return &OrchestratorDeps{
 		GitOpsPusher:        workflows.GitOpsPusher,
 		ReleaseStatuses:     releaseStatuses,
+		DeployFailures:      stores.PgEventStore,
 		Orchestrator:        orch,
 		BuildOrchestrator:   buildOrchestrator,
 		LogsHandler:         logsHandler,

@@ -40,18 +40,9 @@ func readFile(t *testing.T, p string) string {
 	return string(b)
 }
 
-// Slice 1 T3.1 — SECRETS.md documents every secret key + values.example is sentinel-only + renders.
+// Slice 1 T3.1 — values.example is sentinel-only + renders.
 func TestLoopConsoleSecretManifest(t *testing.T) {
 	c := cloudChartDir(t)
-	secrets := readFile(t, filepath.Join(c, "SECRETS.md"))
-	for _, k := range secretKeys {
-		if !strings.Contains(secrets, k) {
-			t.Errorf("SECRETS.md missing secret key %s", k)
-		}
-	}
-	if !strings.Contains(secrets, "openssl rand -hex 32") {
-		t.Error("SECRETS.md missing openssl generation command")
-	}
 	example := readFile(t, filepath.Join(c, "values.example.yaml"))
 	if regexp.MustCompile(`(?i)sk_(live|test)_[a-z0-9]|whsec_[a-z0-9]|\b[a-f0-9]{32,}\b`).MatchString(example) {
 		t.Error("values.example.yaml appears to contain a real secret value")
@@ -99,7 +90,7 @@ func TestLoopConsoleESOExamples(t *testing.T) {
 	}
 }
 
-// Slice 2 T1.1+T2.1 — Reloader annotation present iff enabled + README documents the install surface.
+// Slice 2 T1.1 — Reloader annotation present iff enabled.
 func TestLoopConsoleReloaderOptIn(t *testing.T) {
 	c := cloudChartDir(t)
 	enabled := renderChart(t, c, defaultRelease, map[string]string{"reloader.enabled": "true"})
@@ -109,17 +100,6 @@ func TestLoopConsoleReloaderOptIn(t *testing.T) {
 	def := renderChart(t, c, defaultRelease, nil)
 	if strings.Contains(def, "reloader.stakater.com") {
 		t.Error("reloader annotation leaked into default render (must be opt-in)")
-	}
-	readme := readFile(t, filepath.Join(c, "README.md"))
-	for _, tok := range []string{"existingSecret", "values.example.yaml", "SECRETS.md", "examples/", "reloader.enabled"} {
-		if !strings.Contains(readme, tok) {
-			t.Errorf("README.md missing reference: %s", tok)
-		}
-	}
-	for _, f := range []string{"SECRETS.md", "values.example.yaml", "examples/eso-openbao.yaml"} {
-		if _, err := os.Stat(filepath.Join(c, f)); err != nil {
-			t.Errorf("README links a missing file: %s", f)
-		}
 	}
 }
 

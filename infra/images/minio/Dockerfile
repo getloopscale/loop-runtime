@@ -24,14 +24,17 @@ ARG MINIO_TAG=RELEASE.2025-10-15T17-29-55Z
 ARG MINIO_COMMIT=9e49d5e7a648f00e26f2246f4dc28e6b07f8c84a
 # The source is archived, so no upstream release will raise these. Each module is
 # raised to the first release that fixes the findings trivy reports for this tag
-# (measured 2026-09-29, #441). Exact versions keep the build reproducible; x/net and
-# x/text are raised by what these require (grpc needs x/net >= 0.58). A pin is
-# never below what another pin requires (grpc v1.83.2 needs otel >= v1.44.0).
+# (measured 2026-09-29, #441; go-openapi/swag on 2026-12-12, #487). Exact versions
+# keep the build reproducible; x/net and x/text are raised by what these require
+# (grpc needs x/net >= 0.58). A pin is never below what another pin requires (grpc
+# v1.83.2 needs otel >= v1.44.0).
 ARG MINIO_DEP_FIXES="\
 github.com/apache/thrift@v0.24.0 \
 github.com/buger/jsonparser@v1.1.2 \
 github.com/go-jose/go-jose/v4@v4.1.6 \
-github.com/klauspost/compress@v1.18.7 \
+github.com/go-openapi/swag@v0.27.1 \
+github.com/go-openapi/swag/yamlutils@v0.27.1 \
+github.com/klauspost/compress@v1.20.2 \
 github.com/prometheus/prometheus@v0.311.3 \
 github.com/rabbitmq/amqp091-go@v1.13.0 \
 go.opentelemetry.io/otel/sdk@v1.44.0 \
@@ -63,7 +66,7 @@ ARG MINIO_TAG=RELEASE.2025-10-15T17-29-55Z
 ARG MINIO_COMMIT=9e49d5e7a648f00e26f2246f4dc28e6b07f8c84a
 
 LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runtime" \
-      org.opencontainers.image.title="loop-runtime-minio" \
+      org.opencontainers.image.title="loopruntime-minio" \
       org.opencontainers.image.version="${MINIO_TAG}" \
       org.opencontainers.image.revision="${MINIO_COMMIT}" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \

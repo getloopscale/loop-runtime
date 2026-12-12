@@ -119,7 +119,7 @@ releases:
         # Pinned by the commit CI built it from, from the environment's platform
         # registry (#435) — the same rule as every other platform image.
         images:
-          cloneRunner: "{{ .Values.platformImages.registry }}loop-runtime-clone-runner:{{ index .Values.platformImages.tags "loop-runtime-clone-runner" }}"
+          cloneRunner: "{{ .Values.platformImages.registry }}loopruntime-clone-runner:{{ index .Values.platformImages.tags "loopruntime-clone-runner" }}"
 {{- else if .Values.profile.localRegistry }}
         # The clone runner `task images:build` pushes to the local registry
         # (taskfiles/infra.yml tags it v0.1.0, the chart's default tag).
@@ -313,7 +313,7 @@ releases:
         region: {{ $.Values.aws.region | quote }}
         roleArn: {{ printf "arn:aws:iam::%s:role/%s-build-registry-push" $.Values.aws.accountId $.Values.aws.namePrefix | quote }}
         images:
-          awsCli: "{{ $.Values.platformImages.registry }}loop-runtime-syft-scanner:{{ index $.Values.platformImages.tags "loop-runtime-syft-scanner" }}"
+          awsCli: "{{ $.Values.platformImages.registry }}loopruntime-syft-scanner:{{ index $.Values.platformImages.tags "loopruntime-syft-scanner" }}"
 {{- end }}
 {{- end }}
 {{- if .Values.profile.awsLoadBalancerController }}

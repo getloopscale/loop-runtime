@@ -111,8 +111,8 @@ func TestADR0018T32_VAPTemplateExists(t *testing.T) {
 	if !strings.Contains(s, "matchConditions:") {
 		t.Error("ADR-0018 C6 regression: VAP must declare matchConditions to exclude subresources")
 	}
-	if !strings.Contains(s, `request.subResource == ""`) {
-		t.Error("ADR-0018 C6 regression: matchConditions must skip when subResource != \"\" (status subresource bypass)")
+	if !strings.Contains(s, `expression: '!has(request.subResource)'`) {
+		t.Error("ADR-0018 C6 regression: matchConditions must skip subresource requests with `!has(request.subResource)` (status subresource bypass)")
 	}
 	// Validation expression check loop-runtime-system namespace.
 	if !strings.Contains(s, `object.metadata.namespace == "loop-runtime-system"`) {

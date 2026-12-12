@@ -14,7 +14,7 @@ global:
   registry: registry.digitalocean.com/loop-runtime-system
 
 image:
-  repository: loop-runtime-api
+  repository: loopruntime-api
   # Issue #232 — an immutable SENTINEL, not `latest` and not a pinned version. This default
   # is only reached when an override was forgotten, so it must fail loudly: if it ever
   # reaches a cluster the pod fails with ImagePullBackOff naming `SET-BY-CI`.

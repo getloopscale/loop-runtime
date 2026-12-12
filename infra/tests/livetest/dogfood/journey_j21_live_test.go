@@ -3,54 +3,81 @@
 
 //go:build live
 
-// T3.2 of plan canonical-tests-rewrite-v2 — J-21 Readiness Score.
-// Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -run J21
-// LIVE pre-conditions: dev-public infra UP + JWT seeded + cloud-dev reachable.
+// J-21 Readiness Score of `sample`, the fixture repository the staging GitHub App
+// deploys (sample_project.go).
+//
+// The console computes the score itself from five API reads
+// (dashboard/src/hooks/projects/use-readiness-signals.ts in getloopscale/loop-console,
+// whose unit tests cover the tristate math). This journey checks those reads: each
+// answers for sample, and each signal they feed is measurable, so the score of a
+// connected and deployed project does not drop signals to Unknown.
 
 package dogfood
 
 import (
 	"context"
+	"fmt"
+	"net/url"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
+// replicasReadyBudget bounds the wait for the readiness poller. A deploy measured on
+// 2026-12-11 had no replicas_ready three minutes after its release went live.
+const replicasReadyBudget = 10 * time.Minute
+
 var _ = Describe("J-21 Readiness Score", Label("live", "dogfood", "j21"), func() {
 	var (
 		ctx    context.Context
 		cancel context.CancelFunc
-		env    Env
-		jwt    string
+		s      sampleJourney
 	)
 
 	BeforeEach(func() {
-		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Minute)
-		env = DefaultEnv()
-		var err error
-		jwt, err = LoadJWT(env)
-		Expect(err).ToNot(HaveOccurred(), "JWT seed required")
-		Expect(HealthcheckCloud(ctx, env)).To(Succeed(), "cloud-dev /health/deep prereq")
+		ctx, cancel = context.WithTimeout(context.Background(), sampleDeployBudget+5*time.Minute)
+		s = startSampleJourney(ctx)
 	})
 
 	AfterEach(func() { cancel() })
 
+	get := func(path string) map[string]any {
+		status, body, err := CurlJSON(ctx, s.env, "GET", s.env.CloudBaseURL+"/engine"+path, s.jwt, nil)
+		Expect(err).ToNot(HaveOccurred(), "GET %s", path)
+		Expect(status).To(Equal(200), "GET %s", path)
+		return body
+	}
+
 	Context("Scenario A — status feeds the readiness signals", func() {
 		It("GET /engine/api/v1/projects/sample/status returns 200 (source of the 8 signals)", func() {
-			status, _, err := CurlJSON(ctx, env, "GET",
-				env.CloudBaseURL+"/engine/api/v1/projects/sample/status", jwt, nil)
-			Expect(err).ToNot(HaveOccurred())
-			Expect(status).To(Equal(200))
+			get("/api/v1/projects/sample/status")
 		})
 	})
 
-	Context("Scenario B — tristate score (Unknown excluded from numerator AND denominator)", func() {
-		It("readiness score composes 8 signals with Unknown excluded", func() {
-			// The weighted 0-100 score is dashboard-computed from /status +
-			// /metrics + /signals; asserting the tristate math needs the signal
-			// payloads. Deferred to a T3.2 follow-up commit.
-			Skip("readiness score composition spec — implementation in T3.2 follow-up commit")
+	Context("Scenario B — every source of the score answers, with the signals measurable", func() {
+		It("projects, status, connection, secrets and domains answer for sample", func() {
+			projects := get("/api/v1/projects")
+			Expect(projects["projects"]).To(ContainElement(HaveKeyWithValue("name", SampleProject)))
+
+			// The API fills replicas_ready from a readiness poller, minutes after a deploy
+			// (#137); until then the console shows the replicas signal as not measured.
+			var status map[string]any
+			Expect(WaitFor(ctx, "replicas_ready on sample's status", replicasReadyBudget, 10*time.Second, func(context.Context) (bool, string) {
+				status = get("/api/v1/projects/sample/status")
+				ready, ok := status["replicas_ready"].(float64)
+				return ok && ready >= 1, fmt.Sprintf("replicas_ready is %v", status["replicas_ready"])
+			})).To(Succeed(), "the 2+ replicas signal reads replicas_ready")
+			Expect(status).To(HaveKey("replicas_desired"), "the autoscaling signal reads replicas_desired")
+
+			connection := get("/api/v1/projects/sample/connect")
+			Expect(connection).To(HaveKeyWithValue("connected", true), "the repository signal passes for a connected project")
+
+			secrets := get("/api/v1/secrets?" + url.Values{"project": {SampleProject}, "env": {ProbeEnvironment}}.Encode())
+			Expect(secrets).To(HaveKey("secrets"))
+
+			domains := get("/api/v1/domains?" + url.Values{"project": {SampleProject}}.Encode())
+			Expect(domains).ToNot(BeNil())
 		})
 	})
 })

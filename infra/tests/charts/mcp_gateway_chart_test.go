@@ -201,3 +201,70 @@ func TestMCPGatewayRefusesAServerItCannotProtect(t *testing.T) {
 		})
 	}
 }
+
+// The platform server is served at its own host, https://mcp.<domain>/mcp (#390, #392),
+// so a server may carry its own public origin. Its resource URI, the audience its tokens
+// must carry and the RFC 9728 resource, is then that origin plus its path, and its route
+// answers only on that host. Servers without one keep the shared origin.
+const mcpGatewayOwnHostValues = mcpGatewayValues + `  - name: platform
+    path: /mcp
+    publicOrigin: https://mcp.example.test
+    host: loopruntime-mcp.loop-runtime-mcp.svc.cluster.local
+    port: 8080
+    upstreamPath: /mcp
+`
+
+func TestMCPGatewayServesAServerAtItsOwnHost(t *testing.T) {
+	rendered := renderMCPGateway(t, mcpGatewayOwnHostValues)
+
+	cases := []struct {
+		name, resource string
+		hostnames      []string
+	}{
+		{"mcp-platform", "https://mcp.example.test/mcp", []string{"mcp.example.test"}},
+		{"mcp-memory", "https://app.example.test/mcp/memory", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			policy := renderedObject(t, rendered, "AgentgatewayPolicy", c.name)
+			if policy == nil {
+				t.Fatalf("no AgentgatewayPolicy named %s rendered", c.name)
+			}
+			providers, _ := dig(policy, "spec", "traffic", "jwtAuthentication", "providers").([]any)
+			if len(providers) != 1 {
+				t.Fatalf("%d JWT providers, want 1", len(providers))
+			}
+			audiences := stringList(dig(providers[0], "audiences"))
+			if !slices.Equal(audiences, []string{c.resource}) {
+				t.Errorf("audiences = %v, want [%s]", audiences, c.resource)
+			}
+			if got := dig(policy, "spec", "traffic", "jwtAuthentication", "mcp", "resourceMetadata", "resource"); got != c.resource {
+				t.Errorf("resourceMetadata.resource = %v, want %s", got, c.resource)
+			}
+
+			route := renderedObject(t, rendered, "HTTPRoute", c.name)
+			if route == nil {
+				t.Fatalf("no HTTPRoute named %s rendered", c.name)
+			}
+			if got := stringList(dig(route, "spec", "hostnames")); !slices.Equal(got, c.hostnames) && !(len(got) == 0 && len(c.hostnames) == 0) {
+				t.Errorf("hostnames = %v, want %v", got, c.hostnames)
+			}
+		})
+	}
+}
+
+func TestMCPGatewayRefusesAnOwnHostItCannotBind(t *testing.T) {
+	cases := map[string]string{
+		"own origin with slash": strings.Replace(mcpGatewayOwnHostValues, "publicOrigin: https://mcp.example.test", "publicOrigin: https://mcp.example.test/", 1),
+		"own origin with path":  strings.Replace(mcpGatewayOwnHostValues, "publicOrigin: https://mcp.example.test", "publicOrigin: https://mcp.example.test/x", 1),
+		// /mcp on the shared origin would also match every /mcp/<name> server there.
+		"bare /mcp on the shared origin": strings.Replace(mcpGatewayOwnHostValues, "    publicOrigin: https://mcp.example.test\n", "", 1),
+	}
+	for name, values := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := renderChartE(t, mcpGatewayChart(t), "mcp-gateway", nil, mcpGatewayValuesFile(t, values)); err == nil {
+				t.Errorf("rendered with %s", name)
+			}
+		})
+	}
+}

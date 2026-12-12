@@ -3,14 +3,15 @@
 
 //go:build live
 
-// T3.2 of plan canonical-tests-rewrite-v2 — J-19 Runtime Logs Streaming.
-// Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -run J19
-// LIVE pre-conditions: dev-public infra UP + JWT seeded + cloud-dev reachable.
+// J-19 Runtime Logs Streaming of `sample`, the fixture repository the staging GitHub
+// App deploys (sample_project.go).
 
 package dogfood
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -21,36 +22,47 @@ var _ = Describe("J-19 Runtime Logs Streaming", Label("live", "dogfood", "j19"),
 	var (
 		ctx    context.Context
 		cancel context.CancelFunc
-		env    Env
-		jwt    string
+		s      sampleJourney
 	)
 
 	BeforeEach(func() {
-		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Minute)
-		env = DefaultEnv()
-		var err error
-		jwt, err = LoadJWT(env)
-		Expect(err).ToNot(HaveOccurred(), "JWT seed required")
-		Expect(HealthcheckCloud(ctx, env)).To(Succeed(), "cloud-dev /health/deep prereq")
+		ctx, cancel = context.WithTimeout(context.Background(), sampleDeployBudget+5*time.Minute)
+		s = startSampleJourney(ctx)
 	})
 
 	AfterEach(func() { cancel() })
 
 	Context("Scenario A — runtime logs stream endpoint reachable", func() {
 		It("authenticated builds query succeeds before subscribing to the log stream", func() {
-			// Streaming assertion (SSE Flusher proxy + named 'log' event channel)
-			// needs a streaming client, same as j17 Scenario B; this scenario
-			// asserts the authenticated prereq only.
-			status, _, err := CurlJSON(ctx, env, "GET",
-				env.CloudBaseURL+"/engine/api/v1/projects/sample/builds", jwt, nil)
+			status, _, err := CurlJSON(ctx, s.env, "GET",
+				s.env.CloudBaseURL+"/engine/api/v1/projects/sample/builds", s.jwt, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(status).To(Equal(200))
 		})
 	})
 
-	Context("Scenario B — SSE 'log' event arrives", func() {
-		It("GET /engine/api/v1/projects/sample/logs/stream yields a 'log' event", func() {
-			Skip("SSE streaming spec — implementation in T3.2 follow-up commit (mirrors j17 Scenario B)")
+	Context("Scenario B — a request to the app arrives on the log stream", func() {
+		It("GET /engine/api/v1/projects/sample/logs/stream carries the line of a marked request", func() {
+			status, err := s.engine.Status(ctx, SampleProject, ProbeEnvironment)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(status.URL).ToNot(BeEmpty())
+			marker := fmt.Sprintf("j19-%d", time.Now().UnixNano())
+			code, err := CallApp(ctx, s.env.HTTPClient, status.URL, "/health?marker="+marker)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(code).To(Equal(http.StatusOK))
+
+			last := "the stream was not opened"
+			Expect(WaitFor(ctx, "the line with "+marker+" on the log stream", 2*time.Minute, 2*time.Second, func(ctx context.Context) (bool, string) {
+				streamCtx, cancelStream := context.WithTimeout(ctx, 20*time.Second)
+				defer cancelStream()
+				found, err := s.engine.LogStreamHas(streamCtx, SampleProject, ProbeEnvironment, "5m", marker)
+				if err != nil {
+					last = err.Error()
+				} else if !found {
+					last = "the stream answered 200 without the line"
+				}
+				return found, last
+			})).To(Succeed())
 		})
 	})
 })

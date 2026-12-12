@@ -41,11 +41,22 @@ type fakeIssues struct {
 	// CreateIssueOption.labels holds label ids. Both forges take label names when labels
 	// are added to an existing issue.
 	gitea bool
+	// app, when set, issues the staging App's installation tokens at /app/, and auths
+	// records the Authorization header of every call to the repository.
+	app   *fakeGitHubApp
+	auths []string
 }
 
 func (f *fakeIssues) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if f.app != nil && strings.HasPrefix(r.URL.Path, "/app/") {
+		f.app.ServeHTTP(w, r)
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if strings.HasPrefix(r.URL.Path, "/repos/") {
+		f.auths = append(f.auths, r.Header.Get("Authorization"))
+	}
 	base := "/repos/" + deployRepo + "/issues"
 	body, _ := io.ReadAll(r.Body)
 	var payload map[string]any

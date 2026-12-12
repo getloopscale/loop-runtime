@@ -53,6 +53,26 @@ proxyProtocol: v2
 # (externalTrafficPolicy Local), so this is the balancer, never a node.
 trustedPeers: []
 
+# Concurrent sessions one database may hold through the proxy (loop-runtime#354). Empty: the
+# image's default.
+maxConnectionsPerDatabase: ""
+
+# The Valkey where the replicas share that count. Empty host: each replica counts only its own
+# sessions, so the limit holds per replica.
+store:
+  host: ""
+  port: 6379
+  tls: true
+  # The Secret with the server's AUTH token. Empty name: no password.
+  passwordSecret:
+    name: ""
+    key: ""
+  # A ConfigMap with the authority that signs the server's certificate. Empty name: Node's
+  # public roots.
+  caConfigMap:
+    name: ""
+    key: ca.pem
+
 service:
   type: NodePort
   port: 5432

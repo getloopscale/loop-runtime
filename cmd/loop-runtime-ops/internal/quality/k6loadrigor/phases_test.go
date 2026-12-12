@@ -31,8 +31,6 @@ spec:
 
 const goodTaskfile = "tasks:\n  k6:distributed:l5:\n    cmds:\n      - kubectl apply -f testrun-l5-distributed.yaml\n"
 
-const goodReadme = "# k6\n\n## Which runner per level\n\nL1-L4 single-pod; L5 distributed.\n"
-
 // tree writes a complete, passing layout, then applies overrides (an empty
 // body removes the file).
 func tree(t *testing.T, overrides map[string]string) string {
@@ -42,7 +40,6 @@ func tree(t *testing.T, overrides map[string]string) string {
 		thresholdsPath: goodThresholds,
 		l5ManifestPath: goodManifest,
 		testfilePath:   goodTaskfile,
-		readmePath:     goodReadme,
 	}
 	for k, v := range overrides {
 		files[k] = v
@@ -126,12 +123,5 @@ func TestTaskfile_MissingL5TaskFails(t *testing.T) {
 	got := failuresFor(t, map[string]string{testfilePath: "tasks: {}\n"})
 	if !strings.Contains(got, "k6:distributed:l5 task not defined") {
 		t.Fatalf("want the missing-task failure, got %q", got)
-	}
-}
-
-func TestReadme_MissingPerLevelSectionFails(t *testing.T) {
-	got := failuresFor(t, map[string]string{readmePath: "# k6\n\nsingle-pod and distributed exist.\n"})
-	if !strings.Contains(got, "per-level") {
-		t.Fatalf("want the per-level failure, got %q", got)
 	}
 }

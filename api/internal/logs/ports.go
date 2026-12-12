@@ -19,6 +19,11 @@ type LogEntry struct {
 	Stream    string `json:"stream"`
 	Content   string `json:"content"`
 	Timestamp string `json:"timestamp"`
+	// UnixNano is the line's timestamp as Loki stored it, in nanoseconds.
+	// Timestamp shows whole seconds only, so a log stream takes its event id
+	// and its cursor from this value; lines of the same second would otherwise
+	// share one id (getloopscale/loop-runtime#423). Zero means unknown.
+	UnixNano int64 `json:"-"`
 }
 
 // LogQueryOpts controls log retrieval.

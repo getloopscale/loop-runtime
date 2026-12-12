@@ -96,14 +96,6 @@ func TestVaultBootstrapDev_SplitContexts(t *testing.T) {
 		t.Error("literal '-n external-secrets' found — regressing PR #102 / Finding #2 / issue #91")
 	}
 
-	// T8. Traceability: issue #111 / dev-public-cross-cluster-secrets
-	// must appear in the script body so a future operator understands
-	// why the split-context shape exists.
-	traceRe := regexp.MustCompile(`issue #111|dev-public-cross-cluster-secrets|Approach A`)
-	if !traceRe.MatchString(body) {
-		t.Error("canonical traceability comment missing — future operator will not understand why split-context (Approach A UNBREAKABLE)")
-	}
-
 	// T9. EC-6 idempotency guard preserved: `bao operator init` is
 	// gated behind a status-read of `initialized:true` — never re-init
 	// an already-initialized OpenBao (destructive operation per

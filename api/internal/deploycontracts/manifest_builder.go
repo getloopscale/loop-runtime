@@ -88,6 +88,7 @@ func BuildManifestApps(ctx context.Context, input BuildManifestAppsInput) ([]man
 			Name:          app.Name,
 			Type:          app.Type,
 			Port:          app.Port,
+			HealthPath:    app.HealthPath,
 			ImageRef:      imageRef,
 			Secrets:       app.Secrets,
 			Replicas:      app.Replicas,

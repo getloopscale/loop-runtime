@@ -16,6 +16,15 @@
 service:
   type: NodePort
 
+# Traefik drops X-Forwarded-For and X-Real-IP from a peer it does not trust, and its peer
+# behind instance targets is a node (or a node's pod gateway, after kube-proxy), never the
+# client. Trusting those addresses keeps the client address the edge wrote, which the rate
+# limits (#393) and the API's per-address limit (#416) count by. Empty trusts no one.
+ports:
+  websecure:
+    forwardedHeaders:
+      trustedIPs: {{ .Values | get "traefik.forwardedHeadersTrustedIPs" list | toJson }}
+
 extraObjects:
   - apiVersion: networking.k8s.io/v1
     kind: Ingress

@@ -1,0 +1,102 @@
+# The Go workspace as a developer has it: this repository plus the PRIVATE sibling
+# `getloopscale/contracts`, checked out next to it as ../loop-runtime-contracts, which is
+# where go.work points.
+#
+# WHY TWO CHECKOUTS. `GOWORK=off` with one checkout works for api/Dockerfile, which builds
+# only api/cmd, and fails for the whole repository: cmd/loop-runtime-ops does not declare
+# jackc/pgx/v5 in its go.mod, and api/go.sum and infra/scripts lack the `/go.mod` hash
+# line that go.work supplies. Keeping the workspace makes CI resolve modules the way a
+# developer does.
+#
+# WHY A DEPLOY KEY. The need is read access to one repository. The key reaches exactly
+# that, read only, and is revoked on its own. The earlier GOMOD_TOKEN died with "Bad
+# credentials" (run 30621505439) and took down 10 builds without naming the cause.
+#
+# WHICH VERSION. Derived from go.mod, never fixed here. A checkout with no `ref:` brought
+# the default branch of contracts, 12 commits behind what go.mod asked for, and the build
+# died on `undefined: plan.MetricCPUCoreSeconds` (run 30627506396).
+name: Private Go workspace
+description: Check out the private contracts module at the version go.mod requires, then set up Go with the shared cache.
+
+inputs:
+  ssh-key:
+    description: Private half of the read-only deploy key registered on getloopscale/contracts.
+    required: true
+  cache-scope:
+    description: Scope of the Go cache to restore (see setup-go-cached).
+    default: build
+
+outputs:
+  cache-key:
+    description: Exact key of the shared Go cache.
+    value: ${{ steps.go.outputs.key }}
+  cache-hit:
+    description: "'true' when the exact key was restored."
+    value: ${{ steps.go.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Deploy key for the private module
+      shell: bash
+      env:
+        GOMOD_SSH_KEY: ${{ inputs.ssh-key }}
+      run: |
+        set -euo pipefail
+        if [ -z "${GOMOD_SSH_KEY:-}" ]; then
+          echo "::error::GOMOD_SSH_KEY is empty. api/go.mod requires github.com/getloopscale/contracts (private); register the private half of the read-only deploy key."
+          exit 1
+        fi
+        mkdir -p ~/.ssh && chmod 700 ~/.ssh
+        printenv GOMOD_SSH_KEY > ~/.ssh/gomod_key
+        chmod 600 ~/.ssh/gomod_key
+        ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+        # IdentitiesOnly and IdentityAgent=none: otherwise the runner's agent can offer
+        # another key first and GitHub answers `Repository not found`.
+        cat >> ~/.ssh/config <<'SSHCFG'
+        Host github.com
+          IdentityFile ~/.ssh/gomod_key
+          IdentitiesOnly yes
+          IdentityAgent none
+        SSHCFG
+        # Go fetches modules over HTTPS; the rewrite to SSH is what makes the key apply.
+        git config --global url."git@github.com:getloopscale/".insteadOf "https://github.com/getloopscale/"
+
+    - name: Resolve the contracts version go.mod requires
+      id: contracts
+      shell: bash
+      run: |
+        set -euo pipefail
+        pkg_v=$(awk '/getloopscale\/contracts/ {print $2}' loop-runtime/pkg/go.mod | head -1)
+        api_v=$(awk '/getloopscale\/contracts/ {print $2}' loop-runtime/api/go.mod | head -1)
+        if [ -z "$pkg_v" ]; then
+          echo "::error::loop-runtime/pkg/go.mod does not declare getloopscale/contracts, so there is no version to check out."
+          exit 1
+        fi
+        # go.work hides which of two diverging versions wins; fail instead of picking one.
+        if [ "$pkg_v" != "$api_v" ]; then
+          echo "::error::pkg/go.mod asks for $pkg_v and api/go.mod asks for $api_v. Align them."
+          exit 1
+        fi
+        ref="$pkg_v"
+        # A pseudo-version (vX.Y.Z-0.<timestamp>-<12 hex>) names an untagged commit.
+        # actions/checkout needs the full SHA, resolved here in a blobless clone.
+        if [[ "$ref" =~ [.-][0-9]{14}-([0-9a-f]{12})$ ]]; then
+          git clone --quiet --bare --filter=blob:none git@github.com:getloopscale/contracts.git "$RUNNER_TEMP/contracts-resolve"
+          ref=$(git -C "$RUNNER_TEMP/contracts-resolve" rev-parse --verify "${BASH_REMATCH[1]}^{commit}")
+        fi
+        echo "contracts: $pkg_v ($ref)"
+        echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+      with:
+        persist-credentials: false
+        repository: getloopscale/contracts
+        ref: ${{ steps.contracts.outputs.ref }}
+        path: loop-runtime-contracts
+        ssh-key: ${{ inputs.ssh-key }}
+
+    - id: go
+      uses: ./loop-runtime/.github/actions/setup-go-cached
+      with:
+        scope: ${{ inputs.cache-scope }}

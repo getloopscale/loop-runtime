@@ -103,8 +103,8 @@ func TestStaging_ThePlatformOperatorRunsRestoresFromThePublishedImage(t *testing
 	for k, v := range dig(config, "data").(map[string]any) {
 		env[k], _ = v.(string)
 	}
-	if !regexp.MustCompile(`^ghcr\.io/getloopscale/loop-runtime-ops:develop-[0-9a-f]{7}$`).MatchString(env["DATABASE_RESTORE_IMAGE"]) {
-		t.Errorf("DATABASE_RESTORE_IMAGE = %q, want loop-runtime-ops at a develop build", env["DATABASE_RESTORE_IMAGE"])
+	if !regexp.MustCompile(`^ghcr\.io/getloopscale/loopruntime-ops:develop-[0-9a-f]{7}$`).MatchString(env["DATABASE_RESTORE_IMAGE"]) {
+		t.Errorf("DATABASE_RESTORE_IMAGE = %q, want loopruntime-ops at a develop build", env["DATABASE_RESTORE_IMAGE"])
 	}
 	if env["DATABASE_RESTORE_NAMESPACE"] != "loop-runtime-tenant-databases" {
 		t.Errorf("DATABASE_RESTORE_NAMESPACE = %q", env["DATABASE_RESTORE_NAMESPACE"])

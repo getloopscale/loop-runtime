@@ -46,8 +46,8 @@ func TestStagingRunsTheCustomDomainFleetAgainstTheEmulator(t *testing.T) {
 	if renderedObject(t, rendered, "Deployment", "loop-edge") == nil {
 		t.Fatal("staging renders no loop-edge Deployment")
 	}
-	if !strings.Contains(rendered, "image: ghcr.io/getloopscale/loop-edge:develop-") {
-		t.Error("the fleet does not run the loop-edge image CI published to the platform registry")
+	if !strings.Contains(rendered, "image: ghcr.io/getloopscale/loopedge:develop-") {
+		t.Error("the fleet does not run the loopedge image CI published to the platform registry")
 	}
 	if !strings.Contains(rendered, "name: loop-edge-emulator-ca") || !strings.Contains(rendered, "name: loop-edge-store") {
 		t.Error("the fleet does not read the emulator's authority and the store's token")
@@ -85,5 +85,26 @@ func TestTheFleetIsNotInstalledWhereItIsNotConfigured(t *testing.T) {
 	rendered := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "dev", "loop-edge", "charts/loop-edge")
 	if strings.Contains(rendered, "kind: Deployment") {
 		t.Errorf("dev installs loop-edge without configuring it:\n%s", rendered)
+	}
+}
+
+// The platform MCP server's signing key reaches its pod the way loop-console's does: an
+// ExternalSecret of the platform secret, under a name of its own (#399).
+func TestStagingGivesTheMCPServerASigningKeyOfItsOwn(t *testing.T) {
+	rendered := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "staging", "aws-secrets-manager", "infra/helm/aws-secrets-manager", stagingOutputs...)
+	secret := renderedObject(t, rendered, "ExternalSecret", "loop-runtime-service-auth-mcp-ed25519")
+	if secret == nil {
+		t.Fatal("no ExternalSecret loop-runtime-service-auth-mcp-ed25519")
+	}
+	if got := dig(secret, "metadata", "namespace"); got != "loop-runtime-system" {
+		t.Errorf("namespace = %v, want loop-runtime-system", got)
+	}
+	data, _ := dig(secret, "spec", "data").([]any)
+	if len(data) != 1 {
+		t.Fatalf("reads %d keys, want the private key alone", len(data))
+	}
+	entry, _ := data[0].(map[string]any)
+	if entry["secretKey"] != "private" || dig(entry, "remoteRef", "property") != "service-auth-mcp-ed25519-private-key" {
+		t.Errorf("does not read the MCP server's private key: %v", entry)
 	}
 }

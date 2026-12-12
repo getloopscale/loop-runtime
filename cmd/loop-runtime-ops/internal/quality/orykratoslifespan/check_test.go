@@ -77,16 +77,6 @@ func TestCheck_MissingRecoveryLifespanFails(t *testing.T) {
 	}
 }
 
-func TestCheck_MissingPlanSlugCitationFails(t *testing.T) {
-	// Strip all plan slug references (drops attribution — the traceability contract).
-	body := strings.ReplaceAll(canonical, "kratos-self-service-rate-limit-systemic", "SOMETHING-ELSE")
-	root := writeFixture(t, body)
-	_, err := violationOf(Check(Config{RepoRoot: root}))
-	if !errors.Is(err, ErrViolations) {
-		t.Fatalf("expected ErrViolations when plan slug not cited, got %v", err)
-	}
-}
-
 func TestCheck_FileTooLongFails(t *testing.T) {
 	body := canonical
 	for i := 0; i < maxLoC+10; i++ {

@@ -58,15 +58,16 @@ func (a *BuildListStoreAdapter) ListByProjectAndEnv(ctx context.Context, tenantI
 // is (nil, nil) so the omitempty JSON tag drops the field; a value that is not
 // an array of apps is an error for the caller to record.
 // loopzero.yaml apps schema: [{ "name": "...", "type": "...", "port": N,
-// "rendering": "..." }] — we surface only name + type per the dashboard
-// Apps card contract (BuildAppInfo in api/internal/routes/builds.go).
+// "rendering": "..." }]: we surface name, type and whether the build reused
+// the app's image (BuildAppInfo in api/internal/builds/buildshttp/builds.go).
 func decodeAppsSpecForListing(raw json.RawMessage) ([]buildshttp.BuildAppInfo, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
 	var parsed []struct {
-		Name string `json:"name"`
-		Type string `json:"type"`
+		Name        string          `json:"name"`
+		Type        string          `json:"type"`
+		ReusedImage json.RawMessage `json:"reused_image"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, fmt.Errorf("decode apps_spec: %w", err)
@@ -76,7 +77,8 @@ func decodeAppsSpecForListing(raw json.RawMessage) ([]buildshttp.BuildAppInfo, e
 	}
 	out := make([]buildshttp.BuildAppInfo, len(parsed))
 	for i, p := range parsed {
-		out[i] = buildshttp.BuildAppInfo{Name: p.Name, Type: p.Type}
+		reused := len(p.ReusedImage) > 0 && string(p.ReusedImage) != "null"
+		out[i] = buildshttp.BuildAppInfo{Name: p.Name, Type: p.Type, ImageReused: reused}
 	}
 	return out, nil
 }

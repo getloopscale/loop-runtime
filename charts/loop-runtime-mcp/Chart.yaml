@@ -1,0 +1,12 @@
+apiVersion: v2
+name: loop-runtime-mcp
+description: The platform MCP server, which lets MCP clients operate LoopScale for a signed-in user
+type: application
+version: 0.1.0
+appVersion: "dev"
+home: https://github.com/getloopscale/loop-runtime
+sources:
+  - https://github.com/getloopscale/loop-runtime
+maintainers:
+  - name: LoopRuntime Team
+    url: https://getloopscale.com

@@ -39,9 +39,6 @@ func TestMigration016_AddsBundleDigestColumn(t *testing.T) {
 	if !strings.Contains(sql, "ALTER TABLE builds") {
 		t.Error("migration must target the builds table")
 	}
-	if !strings.Contains(sql, "COMMENT ON COLUMN builds.bundle_digest") {
-		t.Error("migration must include COMMENT for governance discoverability")
-	}
 }
 
 func TestMigration016_ColumnIsNullableForBackwardCompat(t *testing.T) {

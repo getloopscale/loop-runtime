@@ -24,7 +24,7 @@ ARG MC_COMMIT=7394ce0dd2a80935aded936b09fa12cbb3cb8096
 # (measured 2026-09-29, #441). Exact versions keep the build reproducible; x/net
 # and x/text are raised by what these require (grpc needs x/net >= 0.58).
 ARG MC_DEP_FIXES="\
-github.com/klauspost/compress@v1.18.7 \
+github.com/klauspost/compress@v1.20.2 \
 github.com/prometheus/prometheus@v0.311.3 \
 golang.org/x/crypto@v0.58.0 \
 golang.org/x/net@v0.62.0 \
@@ -48,7 +48,7 @@ ARG MC_TAG=RELEASE.2025-08-13T08-35-41Z
 ARG MC_COMMIT=7394ce0dd2a80935aded936b09fa12cbb3cb8096
 
 LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runtime" \
-      org.opencontainers.image.title="loop-runtime-clone-runner" \
+      org.opencontainers.image.title="loopruntime-clone-runner" \
       io.loop-runtime.mc.release="${MC_TAG}" \
       io.loop-runtime.mc.revision="${MC_COMMIT}"
 

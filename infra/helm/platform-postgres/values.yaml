@@ -109,6 +109,8 @@ recovery:
 # ship them, and the owner could not create one that is not trusted. `roles` are further
 # login roles of the service, each with a passwordSecret of its own. They get no privilege
 # here: the service's migrations grant what each may do.
+# A role's `inRoles` makes it a member of those roles, for one that must act as the owner
+# on some objects (looptrace_worker drops partitions of spans).
 # `permissions` is the operator's Database permissions block, for example
 # `connect: [{name: public, type: revoke}]`; the operator applies it to an existing cluster too.
 # Two entries may share an owner, which is then managed once with the first entry's attributes.

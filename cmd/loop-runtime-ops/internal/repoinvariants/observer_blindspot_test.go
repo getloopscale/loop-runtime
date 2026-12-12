@@ -93,10 +93,10 @@ func TestObserverCheck_RejectsAPathsIgnoreThatNamesTheWatchedFile(t *testing.T) 
 				"on:\n  # excluded outright\n", 1) +
 				"\n# paths-ignore probe\n"
 		})
-		// Put the exclusion where the parser reads it: under the push event.
+		// Put the exclusion where the parser reads it: under the pull_request event.
 		editWorkflow(t, dir, "workflow-hygiene.yml", func(s string) string {
-			return strings.Replace(s, "  push:",
-				"  push:\n    paths-ignore:\n      - '.github/workflows/delivery-gate-armed.yml'", 1)
+			return strings.Replace(s, "  pull_request:",
+				"  pull_request:\n    paths-ignore:\n      - '.github/workflows/delivery-gate-armed.yml'", 1)
 		})
 	})
 	if code == 0 {

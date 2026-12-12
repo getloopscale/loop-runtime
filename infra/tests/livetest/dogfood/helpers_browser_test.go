@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadSession_ReadsTheFileTheVariableNames(t *testing.T) {
@@ -75,5 +77,61 @@ func TestBrowser_RefusesAHostOutsideTheEnvironment(t *testing.T) {
 	_, err = browser.Do(context.Background(), "GET", "https://github.com/login/oauth/authorize", "text/html", nil, false)
 	if err == nil || !strings.Contains(err.Error(), "outside the environment") {
 		t.Fatalf("a request to another host gave %v; want a refusal", err)
+	}
+}
+
+// loop-console exchanges at most 10 sessions a minute per client address, and every journey
+// group of a staging run comes from the same host. On 77f3c2b team-roles was refused with 429
+// while the other groups exchanged their own sessions; the exchange waits for the window the
+// answer names and asks again.
+func TestBrowser_ExchangeSessionWaitsOutTheRateLimitWindow(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Second).Unix(), 10))
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"code":"RATE_LIMITED"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"access_token":"the-token"}`))
+	}))
+	defer server.Close()
+	env := Env{AuthBaseURL: server.URL, CloudBaseURL: server.URL, AppBaseURL: server.URL}
+	browser, err := NewBrowser(env, "the-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	answer, err := browser.ExchangeSession(context.Background(), env)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.Status != http.StatusOK || calls != 2 {
+		t.Fatalf("got status %d after %d calls; want 200 after waiting out one 429", answer.Status, calls)
+	}
+}
+
+// The wait is bounded: a limiter that never lets the exchange through ends in its 429,
+// not in a journey that hangs until the suite times out.
+func TestBrowser_ExchangeSessionGivesUpWhenTheContextEnds(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	env := Env{AuthBaseURL: server.URL, CloudBaseURL: server.URL, AppBaseURL: server.URL}
+	browser, err := NewBrowser(env, "the-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	answer, err := browser.ExchangeSession(ctx, env)
+
+	if err == nil && answer.Status != http.StatusTooManyRequests {
+		t.Fatalf("got status %d and no error; want the 429 or the context's error", answer.Status)
 	}
 }

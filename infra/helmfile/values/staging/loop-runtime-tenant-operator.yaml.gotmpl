@@ -5,7 +5,7 @@ global:
   imagePullSecrets: []
 
 image:
-  tag: {{ required "platformImages.tags.loop-runtime-tenant-operator is not set" (index .Values.platformImages.tags "loop-runtime-tenant-operator") | quote }}
+  tag: {{ required "platformImages.tags.loopruntime-tenant-operator is not set" (index .Values.platformImages.tags "loopruntime-tenant-operator") | quote }}
   pullPolicy: IfNotPresent
 
 networkPolicy:

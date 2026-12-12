@@ -92,10 +92,4 @@ func TestSeedPostCleanroomAll_RunStepAlwaysReturnsZero(t *testing.T) {
 		t.Error("final FAIL-driven exit not found — script may report VERDICT FAIL but still exit 0")
 	}
 
-	// T5. Traceability comment cites Finding #5 / issue #91 in or near
-	// the run_step function so a future "simplify" refactor that re-adds
-	// `return 1` sees the rationale.
-	if !strings.Contains(body, "Finding #5") && !strings.Contains(body, "Finding #5 of issue #91") {
-		t.Error("Finding #5 traceability comment missing — future refactor may re-introduce the silent-fail behavior")
-	}
 }

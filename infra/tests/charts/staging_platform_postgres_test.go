@@ -254,7 +254,8 @@ func TestStaging_PlatformPostgresImageShipsTheExtensionsItsDatabasesDeclare(t *t
 	}
 }
 
-// The three data-plane services are published by other repositories, under these names.
+// The three data-plane services are published by other repositories, under these names, at
+// a develop build (develop-<sha7>) or a release (X.Y.Z).
 func TestStaging_PinsTheDataPlaneImagesByTheNameTheyArePublishedWith(t *testing.T) {
 	for service, repository := range map[string]string{
 		"loopmem": "ghcr.io/getloopscale/loopmem", "looprag": "ghcr.io/getloopscale/looprag", "looptrace": "ghcr.io/getloopscale/looptrace",
@@ -268,8 +269,8 @@ func TestStaging_PinsTheDataPlaneImagesByTheNameTheyArePublishedWith(t *testing.
 		}
 		containers, _ := dig(deployment, "spec", "template", "spec", "containers").([]any)
 		image, _ := dig(containers[0].(map[string]any), "image").(string)
-		if !regexp.MustCompile("^" + regexp.QuoteMeta(repository) + `:develop-[0-9a-f]{7}$`).MatchString(image) {
-			t.Errorf("%s runs %q, want %s at a develop build", service, image, repository)
+		if !regexp.MustCompile("^" + regexp.QuoteMeta(repository) + `:(develop-[0-9a-f]{7}|[0-9]+\.[0-9]+\.[0-9]+)$`).MatchString(image) {
+			t.Errorf("%s runs %q, want %s at a develop build or a release", service, image, repository)
 		}
 	}
 }

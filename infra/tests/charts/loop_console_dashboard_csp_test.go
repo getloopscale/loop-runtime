@@ -84,7 +84,9 @@ func TestStagingDashboardAllowsItsAuthCloudAndStorageHosts(t *testing.T) {
 		"https://cloud.staging.getloopscale.com",
 		"https://s3.staging.getloopscale.app",
 	}
-	wantForm := []any{"https://auth.staging.getloopscale.com"}
+	// The cloud host serves Hydra's login and consent URLs. Browsers apply form-action to the
+	// redirects after the login form, which end on the consent page there (#413).
+	wantForm := []any{"https://auth.staging.getloopscale.com", "https://cloud.staging.getloopscale.com"}
 	if !equalAny(connect, wantConnect) {
 		t.Errorf("config.cspConnectOrigins = %v, want %v", connect, wantConnect)
 	}

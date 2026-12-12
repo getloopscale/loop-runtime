@@ -165,13 +165,17 @@ func (f *fakeEventStoreReaper) Append(_ context.Context, buildID, eventType stri
 }
 
 type fakeWorkflowReaper struct {
-	statuses map[string]*deploycontracts.WorkflowStatus
+	statuses  map[string]*deploycontracts.WorkflowStatus
+	cancelled []string
 }
 
 func (f *fakeWorkflowReaper) Submit(_ context.Context, _ deploycontracts.WorkflowSpec) (string, error) {
 	return "", nil
 }
-func (f *fakeWorkflowReaper) Cancel(_ context.Context, _, _ string) error { return nil }
+func (f *fakeWorkflowReaper) Cancel(_ context.Context, _, id string) error {
+	f.cancelled = append(f.cancelled, id)
+	return nil
+}
 func (f *fakeWorkflowReaper) GetStatus(_ context.Context, _, id string) (*deploycontracts.WorkflowStatus, error) {
 	if f.statuses == nil {
 		return nil, fmt.Errorf("not found")
@@ -366,9 +370,13 @@ func TestBuildReaper_ReapsRunningBuildWhenPodsStuckInImagePullBackOff(t *testing
 // invariant against future refactors that might collapse the two paths).
 func TestBuildReaper_RespectsM03GateWhenWorkflowRunningWithoutStuckPods(t *testing.T) {
 	bs := newFakeBuildStoreReaper()
+	cfg := DefaultBuildReaperConfig()
+	// Past the RUNNING budget, still inside the hard deadline (#464).
+	startedAt := time.Now().Add(-(cfg.RunningTimeout + cfg.RunningTimeout/2))
 	bs.builds["build-slow"] = &db.Build{
 		ID: "build-slow", TenantID: "tn-1", ProjectID: "proj-1",
 		Environment: "production", Status: "RUNNING", WorkflowID: "wf-slow",
+		StartedAt: &startedAt,
 	}
 
 	checker := &fakeStaleChecker{
@@ -385,11 +393,59 @@ func TestBuildReaper_RespectsM03GateWhenWorkflowRunningWithoutStuckPods(t *testi
 	}
 
 	reaper := NewBuildReaper(bs, checker, &fakeLockerReaper{}, wf, nil,
-		slog.Default(), DefaultBuildReaperConfig(), &fakeReconcileChecker{})
+		slog.Default(), cfg, &fakeReconcileChecker{})
 
 	reaped := reaper.ReapOnce(context.Background())
 	if reaped != 0 {
 		t.Fatalf("expected 0 reaped (M-03 gate protects slow-but-progressing build), got %d", reaped)
+	}
+	if len(wf.cancelled) != 0 {
+		t.Fatalf("a slow build inside the hard deadline must keep its workflow, cancelled %v", wf.cancelled)
+	}
+}
+
+// Argo can lose the result of a step: the pod ends, the node stays Running and the
+// workflow reports Running for good. The build then held its environment's deploy
+// slot for hours and every later deploy got 409 DEPLOY_IN_PROGRESS (#464). Past the
+// hard deadline the reaper ends the build whatever Argo says, and stops the workflow.
+func TestBuildReaper_ReapsRunningBuildPastHardDeadlineEvenWhenWorkflowReportsRunning(t *testing.T) {
+	cfg := DefaultBuildReaperConfig()
+	startedAt := time.Now().Add(-(cfg.RunningHardDeadline() + time.Minute))
+	bs := newFakeBuildStoreReaper()
+	bs.builds["build-lost"] = &db.Build{
+		ID: "build-lost", TenantID: "tn-1", ProjectID: "proj-1",
+		Environment: "gitops-pair-b", Status: "RUNNING", WorkflowID: "wf-lost",
+		StartedAt: &startedAt,
+	}
+	checker := &fakeStaleChecker{result: []StaleBuild{
+		{ID: "build-lost", State: statemachine.BPhRunning, Event: statemachine.BPEventTimeout},
+	}}
+	wf := &fakeWorkflowReaper{statuses: map[string]*deploycontracts.WorkflowStatus{
+		"wf-lost": {Phase: "Running"},
+	}}
+	es := &fakeEventStoreReaper{}
+	reaper := NewBuildReaper(bs, checker, &fakeLockerReaper{}, wf, es,
+		slog.Default(), cfg, &fakeReconcileChecker{})
+
+	reaped := reaper.ReapOnce(context.Background())
+
+	if reaped != 1 {
+		t.Fatalf("expected the build past the hard deadline to be reaped, got %d", reaped)
+	}
+	if bs.lastStatus["build-lost"] != string(statemachine.BPEventTimeout) {
+		t.Errorf("expected timeout event, got %q", bs.lastStatus["build-lost"])
+	}
+	if bs.builds["build-lost"].Status != "FAILED" {
+		t.Errorf("expected the build to leave RUNNING so the environment takes the next deploy, got %q", bs.builds["build-lost"].Status)
+	}
+	if msg := bs.lastError["build-lost"]; !containsAny(msg, humanBudget(cfg.RunningHardDeadline())) {
+		t.Errorf("expected the reason to name the hard deadline %s, got %q", humanBudget(cfg.RunningHardDeadline()), msg)
+	}
+	if len(wf.cancelled) != 1 || wf.cancelled[0] != "wf-lost" {
+		t.Errorf("expected the wedged workflow wf-lost to be stopped, cancelled %v", wf.cancelled)
+	}
+	if len(es.events) != 1 || es.events[0].EventType != "build.failed" {
+		t.Fatalf("expected build.failed SSE event, got %v", es.events)
 	}
 }
 

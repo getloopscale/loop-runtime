@@ -3,8 +3,13 @@
 //
 // env-probe: the app the staging validate deploys (journey_app_lifecycle_live_test.go).
 //
-//   GET /health       {"status":"ok"}
+//   GET /health       {"status":"ok"}; with --health-path=<path> the app answers
+//                     there instead and /health is 404 (journey_mcp_platform_live_test.go
+//                     deploys it that way to prove the probes use the declared path)
 //   GET /env/<NAME>   {"present": bool, "sha256": hex or null} for the variable NAME
+//   POST /hook        a webhook receiver (journey_webhooks_live_test.go): logs the
+//                     delivery as one JSON line, with its signature, event and
+//                     idempotency headers and the body in base64, and answers 200
 //
 // The value of a variable never leaves the process: the caller compares the
 // SHA-256 with the one of the value it set. Only names that start with PROBE_
@@ -21,20 +26,52 @@ const crypto = require("node:crypto");
 
 const port = Number(process.env.PORT) || 3000;
 const probeName = /^PROBE_[A-Z0-9_]{1,64}$/;
+const healthFlag = process.argv.slice(2).find((arg) => arg.startsWith("--health-path="));
+const healthPath = healthFlag ? healthFlag.slice("--health-path=".length) : "/health";
 
 function send(res, status, body) {
   res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   res.end(JSON.stringify(body));
 }
 
+// receiveHook logs a webhook delivery exactly as it arrived, so the journey can check the
+// signature against the raw bytes: the body goes to the log in base64.
+function receiveHook(req, res, url) {
+  const chunks = [];
+  let size = 0;
+  req.on("data", (chunk) => {
+    size += chunk.length;
+    if (size <= 64 * 1024) {
+      chunks.push(chunk);
+    }
+  });
+  req.on("end", () => {
+    if (size > 64 * 1024) {
+      return send(res, 413, { error: "body too large" });
+    }
+    console.log(JSON.stringify({
+      msg: "webhook",
+      marker: url.searchParams.get("marker"),
+      event: req.headers["x-loopscale-event"] || null,
+      signature: req.headers["x-loopscale-signature"] || null,
+      idempotency_key: req.headers["idempotency-key"] || null,
+      body_b64: Buffer.concat(chunks).toString("base64"),
+    }));
+    send(res, 200, { received: true });
+  });
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://env-probe");
   console.log(JSON.stringify({ msg: "request", method: req.method, path: url.pathname, marker: url.searchParams.get("marker") }));
 
+  if (req.method === "POST" && url.pathname === "/hook") {
+    return receiveHook(req, res, url);
+  }
   if (req.method !== "GET") {
     return send(res, 405, { error: "method not allowed" });
   }
-  if (url.pathname === "/health") {
+  if (url.pathname === healthPath) {
     return send(res, 200, { status: "ok" });
   }
   const match = /^\/env\/([^/]+)$/.exec(url.pathname);
@@ -51,7 +88,7 @@ const server = http.createServer((req, res) => {
   return send(res, 404, { error: "not found" });
 });
 
-server.listen(port, "0.0.0.0", () => console.log(JSON.stringify({ msg: "listening", port })));
+server.listen(port, "0.0.0.0", () => console.log(JSON.stringify({ msg: "listening", port, health_path: healthPath })));
 
 function shutdown(signal) {
   console.log(JSON.stringify({ msg: "shutdown", signal }));

@@ -13,7 +13,7 @@ import (
 func init() {
 	register(Gate{
 		Name:    "english-only",
-		Summary: "Everything git tracks is written in English; a line keeps Portuguese only with an inline exemption that states its reason.",
+		Summary: "Go strings and identifiers, YAML and JSON keys and values, and tracked paths are English; comments are not read, and exemptions are registered with a reason.",
 		Setup:   setupEnglishOnly,
 	})
 }
@@ -34,15 +34,13 @@ func setupEnglishOnly(_ *flag.FlagSet) Check {
 			inv.Stderr.Println("")
 			inv.Stderr.Println("To fix: translate the line, or rename the identifier, file or directory")
 			inv.Stderr.Println("and every reference to it. Keep Portuguese only where its language is a")
-			inv.Stderr.Println("requirement — product copy, a verbatim quotation, a fixture that must be")
-			inv.Stderr.Println("Portuguese — and say why on the line itself: the word english-only, a colon,")
-			inv.Stderr.Println("and a reason of at least five words.")
+			inv.Stderr.Println("requirement (product copy, a verbatim quotation, a fixture that must be")
+			inv.Stderr.Println("Portuguese) and register it in englishonly/exemptions.go with a reason of at")
+			inv.Stderr.Println("least five words.")
 			return r, nil
 		}
-		// The gate name comes from the invocation: written literally, it would read
-		// as an exemption marker to the gate itself.
-		inv.Stdout.Printf("%s: PASS — %d tracked text file(s) scanned, %d generated skipped, %d exempted line(s) with a reason\n",
-			inv.Name, r.Files, r.Generated, r.Exempted)
+		inv.Stdout.Printf("%s: PASS — %d tracked text file(s) scanned, %d generated skipped, %d unparsable YAML/JSON not read, %d registered exemption(s) used\n",
+			inv.Name, r.Files, r.Generated, r.Unparsed, r.Exempted)
 		return r, nil
 	}
 }

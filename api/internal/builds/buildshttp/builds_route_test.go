@@ -689,3 +689,27 @@ func TestErrorMapping(t *testing.T) {
 		}
 	})
 }
+
+// The CLI and the MCP tool send each service's services.json `healthcheck` with
+// the build. The handler must hand it to the orchestrator, which stores it as
+// the path the pods are probed on (#404).
+func TestCreate_PassesTheDeclaredHealthcheckToTheOrchestrator(t *testing.T) {
+	orch := &fakeBuildOrchestrator{submitResp: &buildshttp.SubmitBuildResult{BuildID: "build-1"}}
+	handler := newBuildHandler(orch, "test-secret")
+	body := `{"project_id":"hello","environment":"production","apps":[{"name":"web","type":"server","port":3000,"healthcheck":"/"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/builds", bytes.NewBufferString(body)).
+		WithContext(authtest.Context("github-lucas", "acme", "owner"))
+	rec := httptest.NewRecorder()
+
+	handler.Create(rec, req)
+
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if orch.lastSubmitReq == nil || len(orch.lastSubmitReq.Apps) != 1 {
+		t.Fatalf("SubmitBuild apps = %+v, want the one app", orch.lastSubmitReq)
+	}
+	if got := orch.lastSubmitReq.Apps[0].HealthPath; got != "/" {
+		t.Errorf("HealthPath = %q, want the declared /", got)
+	}
+}

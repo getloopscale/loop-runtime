@@ -3,7 +3,7 @@ global:
   imagePullSecrets: []
 
 image:
-  repository: loop-runtime-app-operator
+  repository: loopruntime-app-operator
   tag: dev
   pullPolicy: IfNotPresent
 

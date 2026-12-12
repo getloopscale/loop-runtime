@@ -247,10 +247,15 @@ func (t *logTail) poll(ctx context.Context) (bool, error) {
 }
 
 // send emits each Loki entry as a `log` event whose id is its nanosecond
-// timestamp (the resume anchor), and advances the cursor.
+// timestamp (the resume anchor), and advances the cursor. The id comes from
+// UnixNano: the displayed Timestamp has whole seconds only, and an id cut to
+// the second made clients drop every later line of that second as a repeat.
 func (t *logTail) send(entries []logs.LogEntry) error {
 	for _, entry := range entries {
-		nsID := timestampToNano(entry.Timestamp)
+		nsID := entry.UnixNano
+		if nsID == 0 {
+			nsID = timestampToNano(entry.Timestamp)
+		}
 		data, err := json.Marshal(sseLogEvent{Timestamp: entry.Timestamp, Line: entry.Content, Step: entry.Step})
 		if err != nil {
 			return fmt.Errorf("encoding log line: %w", err)

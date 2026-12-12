@@ -97,7 +97,6 @@ cmd/loop-runtime-ops/internal/quality/canonicalfixturerepo/check_failclosed_test
 cmd/loop-runtime-ops/internal/quality/chartdefaulttags/check_test.go	t.Skipf("%s", out.Reason)
 cmd/loop-runtime-ops/internal/quality/clusterrolenosecretsstar/check_failclosed_test.go	t.Skip("permission-based walk-error test needs non-root (root bypasses chmod 000)")
 cmd/loop-runtime-ops/internal/quality/clusterrolenosecretsstar/check_test.go	t.Skip("CLAUDE.md not found — cannot resolve repo root")
-cmd/loop-runtime-ops/internal/quality/credentialssot/check_test.go	t.Skip("could not locate docs/operations.md within 8 parent dirs")
 cmd/loop-runtime-ops/internal/quality/dashboardpromtool/check_test.go	t.Skip("promtool IS installed — skip-on-missing test N/A")
 cmd/loop-runtime-ops/internal/quality/day30day60cronjobs/check_test.go	t.Skip("helm not on PATH — skipping LIVE chart render")
 cmd/loop-runtime-ops/internal/quality/day30day60cronjobs/check_test.go	t.Skip("could not locate ROADMAP.md (skipping)")
@@ -115,7 +114,6 @@ cmd/loop-runtime-ops/internal/quality/nopulumiinlinesecrets/check_failclosed_tes
 cmd/loop-runtime-ops/internal/quality/oidccredadminloopruntime/check_failclosed_test.go	t.Skip("permission-based walk-error test needs non-root (root bypasses chmod 000)")
 cmd/loop-runtime-ops/internal/quality/openbaoinitauth/check_test.go	t.Skip("helm not on PATH — skipping")
 cmd/loop-runtime-ops/internal/quality/openbaoinitauth/check_test.go	t.Skip("could not locate ROADMAP.md")
-cmd/loop-runtime-ops/internal/quality/optionbeso/check_test.go	t.Skip("could not locate the Option B doc within 8 parent dirs; skipping real-repo assertion")
 cmd/loop-runtime-ops/internal/quality/orykratoslifespan/check_test.go	t.Skip("could not locate infra/helm/ory-kratos/values.yaml.gotmpl within 8 parent dirs")
 cmd/loop-runtime-ops/internal/quality/orykratospublicurls/check_test.go	t.Skip("helmfile not available — cannot exercise allowlist path")
 cmd/loop-runtime-ops/internal/quality/orykratospublicurls/check_test.go	t.Skip("no allowlist means test can't distinguish paths without helmfile — accepting either")
@@ -128,7 +126,6 @@ cmd/loop-runtime-ops/internal/quality/shellcheckadvisory/check_test.go	t.Skip("s
 cmd/loop-runtime-ops/internal/quality/shellcheckadvisory/check_test.go	t.Skip("shellcheck not installed")
 cmd/loop-runtime-ops/internal/quality/shellcheckadvisory/check_test.go	t.Skip("shellcheck not installed")
 cmd/loop-runtime-ops/internal/quality/shellcheckadvisory/check_test.go	t.Skip("could not locate infra/scripts/local within 8 parent dirs")
-cmd/loop-runtime-ops/internal/quality/skillpaths/check_test.go	t.Skip("could not locate Taskfile.yml + .claude/skills within 8 parent dirs; skipping")
 cmd/loop-runtime-ops/internal/quality/skiplink/check_test.go	"package a\nfunc TestX(t *testing.T) {\n t.Skip(\"no reason\")\n}\n")
 cmd/loop-runtime-ops/internal/quality/skiplink/check_test.go	"package a\nfunc TestX(t *testing.T) {\n t.Skip(\"intentional\")\n}\n")
 cmd/loop-runtime-ops/internal/quality/skiplink/check_test.go	"package a\nfunc TestX(t *testing.T) {\n t.Skip(\"old\")\n}\n")
@@ -149,9 +146,6 @@ cmd/loop-runtime-ops/internal/quality/vaultpromalerts/check_test.go	t.Skipf("cou
 cmd/loop-runtime-ops/internal/quality/webhookcanonicalpath/check_failclosed_test.go	t.Skip("permission-based walk-error test needs non-root (root bypasses chmod 000)")
 cmd/loop-runtime-ops/internal/quality/workercsp/check_test.go	t.Skipf("worker not found from this path: %s", out.Reason)
 infra/pulumi/src/__tests__/helmfile-environments-parity.test.ts	it.skip('helmfile binary not available — skipping parity test', () => {});
-infra/pulumi/src/__tests__/production-runbooks.test.ts	it.skip("runbook files removed — docs/runbooks/ deleted in governance consolidation 2026-05-11", () => {});
-infra/pulumi/src/__tests__/production-runbooks.test.ts	it.skip("runbook files removed — docs/runbooks/ deleted in governance consolidation 2026-05-11", () => {});
-infra/pulumi/src/__tests__/production-runbooks.test.ts	it.skip("runbook files removed — docs/runbooks/ deleted in governance consolidation 2026-05-11", () => {});
 infra/tests/chaos/cell_isolation_test.go	t.Skip("LOOP_RUNTIME_CHAOS_TEST not set; skipping LIVE k3d chaos test")
 infra/tests/chaos/cell_isolation_test.go	t.Skip("k3d cluster loop-runtime-cell-0 is not running; skipping (re-run after task setup)")
 infra/tests/charts/openbao_cert_san_canonical_test.go	t.Skip("helm not on PATH — skipping render assertion")

@@ -55,10 +55,12 @@ func AuditLog(logger *slog.Logger, auditWriter AuditWriter) func(http.Handler) h
 			}
 
 			uc := auth.GetUserContext(r.Context())
-			var tenantID, userID string
+			var tenantID, userID, client, signer string
 			if uc != nil {
 				tenantID = uc.TenantID
 				userID = uc.UserID
+				client = uc.Client
+				signer = uc.Signer
 				fields = append(fields, "user_id", uc.UserID, "tenant_id", uc.TenantID)
 			}
 
@@ -75,20 +77,21 @@ func AuditLog(logger *slog.Logger, auditWriter AuditWriter) func(http.Handler) h
 			// Write to audit_log table (fire-and-forget)
 			if auditWriter != nil && tenantID != "" {
 				action, resourceType := resolveIdentity(r)
-				auditWriter(
-					tenantID,
-					action,
-					userID,
-					resourceType,
-					resolveResourceID(r),
-					correlationID,
-					map[string]any{
-						"status":      wrapped.Status(),
-						"method":      r.Method,
-						"path":        r.URL.Path,
-						"duration_ms": time.Since(start).Milliseconds(),
-					},
-				)
+				metadata := map[string]any{
+					"status":      wrapped.Status(),
+					"method":      r.Method,
+					"path":        r.URL.Path,
+					"duration_ms": time.Since(start).Milliseconds(),
+				}
+				// The client a trusted service acted through, such as an MCP client (#390).
+				if client != "" {
+					metadata["client"] = client
+				}
+				// The service whose key signed the request, such as loop-runtime-mcp (#399).
+				if signer != "" {
+					metadata["signer"] = signer
+				}
+				auditWriter(tenantID, action, userID, resourceType, resolveResourceID(r), correlationID, metadata)
 			}
 		})
 	}

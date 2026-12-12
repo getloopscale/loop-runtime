@@ -3,9 +3,8 @@
 
 //go:build live
 
-// T3.2 of plan canonical-tests-rewrite-v2 — J-08 Project Detail Overview.
-// Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -run J08
-// LIVE pre-conditions: dev-public infra UP + JWT seeded + cloud-dev reachable.
+// J-08 Project Detail Overview of `sample`, the fixture repository the staging GitHub
+// App deploys (sample_project.go).
 
 package dogfood
 
@@ -21,25 +20,20 @@ var _ = Describe("J-08 Project Detail Overview", Label("live", "dogfood", "j08")
 	var (
 		ctx    context.Context
 		cancel context.CancelFunc
-		env    Env
-		jwt    string
+		s      sampleJourney
 	)
 
 	BeforeEach(func() {
-		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Minute)
-		env = DefaultEnv()
-		var err error
-		jwt, err = LoadJWT(env)
-		Expect(err).ToNot(HaveOccurred(), "JWT seed required")
-		Expect(HealthcheckCloud(ctx, env)).To(Succeed(), "cloud-dev /health/deep prereq")
+		ctx, cancel = context.WithTimeout(context.Background(), sampleDeployBudget+5*time.Minute)
+		s = startSampleJourney(ctx)
 	})
 
 	AfterEach(func() { cancel() })
 
 	Context("Scenario A — REST detail", func() {
 		It("GET /engine/api/v1/projects/sample returns 200 with a body", func() {
-			status, body, err := CurlJSON(ctx, env, "GET",
-				env.CloudBaseURL+"/engine/api/v1/projects/sample", jwt, nil)
+			status, body, err := CurlJSON(ctx, s.env, "GET",
+				s.env.CloudBaseURL+"/engine/api/v1/projects/sample", s.jwt, nil)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(status).To(Equal(200))
 			Expect(body).ToNot(BeNil())
@@ -48,7 +42,7 @@ var _ = Describe("J-08 Project Detail Overview", Label("live", "dogfood", "j08")
 
 	Context("Scenario B — preflight health", func() {
 		It("cloud /health/deep stays 200 throughout", func() {
-			Expect(HealthcheckCloud(ctx, env)).To(Succeed())
+			Expect(HealthcheckCloud(ctx, s.env)).To(Succeed())
 		})
 	})
 })

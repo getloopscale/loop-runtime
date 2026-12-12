@@ -238,3 +238,21 @@ func TestSubmitBuild_SignedImageLookupFailureFailsTheSubmit(t *testing.T) {
 		t.Errorf("submitted workflows = %d, want 0 after a failed lookup", len(f.workflow.submitted))
 	}
 }
+
+// SubmitBuild stores each app's declared health path with the build: the
+// reconcile loop and every later render read the probe path from there (#404).
+func TestSubmitBuild_StoresTheDeclaredHealthPath(t *testing.T) {
+	f := newOrchestratorFakes()
+	orch := orchestratorWithFinder(f, &fakeSignedImageFinder{})
+	req := twoAppSubmitReq("1111111111111111111111111111111111111111")
+	req.Apps[0].HealthPath = "/"
+
+	buildID, _, _ := submitAndBuildWorkflow(t, f, orch, req)
+
+	if got := storedSpecFor(t, f, buildID, "api").HealthPath; got != "/" {
+		t.Errorf("stored api HealthPath = %q, want the declared /", got)
+	}
+	if got := storedSpecFor(t, f, buildID, "web").HealthPath; got != "" {
+		t.Errorf("stored web HealthPath = %q, want empty (none declared)", got)
+	}
+}

@@ -159,7 +159,7 @@ func TestLoopEdgeIsAFleetBehindOneLoadBalancer(t *testing.T) {
 	deployment := loopEdgeDoc(t, docs, "Deployment")
 	wantAll(t, "the Deployment", deployment,
 		"replicas: 2",
-		"image: registry.example.test/loop-edge:test",
+		"image: registry.example.test/loopedge:test",
 		"runAsNonRoot: true",
 		"readOnlyRootFilesystem: true",
 		"containerPort: 8443",

@@ -3,17 +3,19 @@
 #
 # chart-mirror.sh
 #
-# The staging helmfiles read every third-party chart from an OCI mirror on the company
-# forge (`chartMirror` in infra/helmfile/environments/staging.yaml): one GitHub Pages
+# The staging helmfiles read every third-party chart from an OCI mirror on GHCR
+# (`chartMirror` in infra/helmfile/environments/staging.yaml): one GitHub Pages
 # address that stopped answering from the host failed whole rebuilds (#302).
 #
 #   chart-mirror.sh push    copies every remote chart and version the staging helmfiles
 #                           install from its upstream repository to the mirror, skipping
 #                           the ones already there. Runs in CI (chart-mirror.yml) with
-#                           FORGE_USERNAME and FORGE_TOKEN, which may push packages.
-#   chart-mirror.sh login   logs helm in to the mirror with the read credential the host
-#                           keeps for the nodes' image mirror (REGISTRY_MIRROR_FILE), so
-#                           the helmfile syncs can pull. Runs on the staging host.
+#                           CHART_MIRROR_USERNAME and CHART_MIRROR_TOKEN, which may push
+#                           packages. CHART_MIRROR names the mirror to fill; without it,
+#                           the one staging reads.
+#   chart-mirror.sh login   logs helm in to the mirror with the GHCR read credential the
+#                           host keeps (GHCR_PULL_FILE, {"username", "password"}), so the
+#                           helmfile syncs can pull. Runs on the staging host.
 #
 # The credential goes to helm on stdin, never on a command line. Run from the repository
 # root.
@@ -73,10 +75,10 @@ for rel in json.loads(sys.argv[2]):
 
 push() {
   local target user dir url oci chart version
-  target=$(mirror)
-  user="${FORGE_USERNAME:?FORGE_USERNAME is required to push to the mirror}"
-  : "${FORGE_TOKEN:?FORGE_TOKEN is required to push to the mirror}"
-  printf '%s' "$FORGE_TOKEN" | helm registry login "${target%%/*}" -u "$user" --password-stdin >/dev/null
+  target="${CHART_MIRROR:-$(mirror)}"
+  user="${CHART_MIRROR_USERNAME:?CHART_MIRROR_USERNAME is required to push to the mirror}"
+  : "${CHART_MIRROR_TOKEN:?CHART_MIRROR_TOKEN is required to push to the mirror}"
+  printf '%s' "$CHART_MIRROR_TOKEN" | helm registry login "${target%%/*}" -u "$user" --password-stdin >/dev/null
   dir=$(mktemp -d)
   # The trap runs after push returns, when the local is gone: it gets the path, not the name.
   # shellcheck disable=SC2064
@@ -101,8 +103,8 @@ push() {
 }
 
 login() {
-  local file="${REGISTRY_MIRROR_FILE:-/etc/loop-runtime-staging/registry-mirror.json}" target user
-  [ -r "$file" ] || fail "$file is missing: infra/staging/registry-mirror.sh documents it"
+  local file="${GHCR_PULL_FILE:-/etc/loop-runtime-staging/ghcr-pull.json}" target user
+  [ -r "$file" ] || fail "$file is missing: taskfiles/staging.yml documents it"
   target=$(mirror)
   user=$(jq -r '.username' "$file")
   jq -j '.password' "$file" | helm registry login "${target%%/*}" -u "$user" --password-stdin >/dev/null

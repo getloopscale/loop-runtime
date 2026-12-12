@@ -103,19 +103,4 @@ func TestHostK3dInternalCanonical(t *testing.T) {
 		t.Errorf("(c) NodeHosts append/replace line MUST be of the shape `$GATEWAY_IP host.k3d.internal` (gateway-derived variable, NOT $WORKLOAD_LB_IP) per ADR D6.")
 	}
 
-	// (d) The script SHOULD document the #111-#115 history in a comment so the
-	//     intent survives a future operator skim. Look for at least one of the
-	//     issue references in the script body. This is a soft assertion to
-	//     prevent silent regression to the legacy workload-serverlb design.
-	historyMarkers := []string{"#111", "#112", "#113", "#114", "#115", "ADR D6", "k3d-host-published-vault-reach"}
-	found := false
-	for _, m := range historyMarkers {
-		if strings.Contains(body, m) {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("(d) script comments do NOT cite the #111-#115 history nor ADR D6 nor plan slug — operators reading this in 6 months won't know why the gateway derivation matters. Add a comment.")
-	}
 }

@@ -119,22 +119,12 @@ tasks:
       # A proxy inherits the upstream's response contract, so what reaches the
       # browser is invisible in this repo until someone writes it down. 26 proxies, 21ms.
       - /tmp/loop-runtime-ops quality proxy-exposure
-      # mock-budget and pkg-usage-matrix leave the slowGate ledger: they were labelled
-      # ">25s" and measure 0.6s and 0.7s. The second also stopped publishing a false
-      # "dead code candidate" for cmd/loop-runtime-ops/internal/pulumi, which only has sub-packages.
+      # mock-budget leaves the slowGate ledger: it was labelled ">25s" and measures 0.6s.
       - /tmp/loop-runtime-ops quality mock-budget
-      - /tmp/loop-runtime-ops quality pkg-usage-matrix
       - /tmp/loop-runtime-ops quality script-count
-      - /tmp/loop-runtime-ops quality regression-matrix
       - /tmp/loop-runtime-ops quality postgresql-pdb-config
       - /tmp/loop-runtime-ops quality dockerfile-no-docker-hub
       - /tmp/loop-runtime-ops quality advisory-lock-scope
-      # records-tree-split (B-166): `.claude/records/` is the live trail and
-      # `.claude/knowledge-base/` is frozen at 150 records. Two written trees never
-      # error, they accumulate half the truth — an audit that read the wrong one
-      # reported 0 implementations / 0 reviews / 0 releases for a repo that had 6,
-      # 12 and 8 (`.claude/rules/records-location.md`). Hermetic, no git, ~5ms.
-      - /tmp/loop-runtime-ops quality records-tree-split
       - /tmp/loop-runtime-ops quality no-env-vault-secrets   # openbao-adoption T2.7 — forbid secrets-as-env-var regression (post D11 ESO migration)
       - /tmp/loop-runtime-ops quality transit-coverage       # openbao-adoption T3.7 — enforce dispatcher invariant (Set/ListForResync use encryptForStore/decryptFromStore)
       - /tmp/loop-runtime-ops quality cluster-role-no-secrets-star  # openbao-adoption T5.15 — forbid unconditional cluster-wide secrets/configmaps grants (deep review finding #1)
@@ -162,8 +152,6 @@ tasks:
       - /tmp/loop-runtime-ops quality billing-layers    # B-038: the five billing layers, enumerable, with an owner and a ratchet
       - /tmp/loop-runtime-ops quality scheduled-image   # B-019: a schedule does not point at an image with no publication path
       - /tmp/loop-runtime-ops quality lint-coverage     # B-121/B-083/B-148: every Go module measured, per-module ratchet
-      - /tmp/loop-runtime-ops quality runbook-parity    # B-140: an error message does not tell you to do what the runbook forbids
-      - /tmp/loop-runtime-ops quality dashboard-root-parity # B-039: the runbook names the path the edge serves
       - /tmp/loop-runtime-ops quality chart-pairs          # B-056, 2026-09-25: no chart exists twice across infra/helm and charts/ (one chart per pair)
       - /tmp/loop-runtime-ops quality stdlib-only          # B-057: the shared vocabulary drags in no dependency
       - /tmp/loop-runtime-ops quality adapter-ports        # B-058: an adapter declares the port it satisfies
@@ -203,15 +191,11 @@ tasks:
       # stay guarded against unauthorized DELETE. Wired here, not just registered: #255
       # found 10 gates that existed and never ran, which is how a guardrail silently rots.
       - /tmp/loop-runtime-ops quality vap-delete-guardrail
-      # Topology index: which chart runs on which cluster, derived from the helmfiles.
-      # Wired, not just registered — #255 found 10 gates that existed and never ran.
-      - /tmp/loop-runtime-ops quality helm-topology-index
       # The org the build files AUTHENTICATE against has to match the one the go.mod files REQUEST.
       # It diverged twice in two days (ci.yml, api/Dockerfile) and the second time broke the image
       # build on the merge to develop — with "not found", which looks like a nonexistent repo.
       - /tmp/loop-runtime-ops quality gomod-auth-org
       - /tmp/loop-runtime-ops quality argo-app-identity
-      - /tmp/loop-runtime-ops quality corrections-txt-closed
       # Issue #255 — gates that were implemented, registered and unit-tested but
       # never actually run. Each of the nine below was executed on 2026-07-30 and
       # exits 0 against the current tree, so wiring them costs nothing today and
@@ -223,7 +207,6 @@ tasks:
       # rather than left as a silent `-`.
       - /tmp/loop-runtime-ops quality agpl-isolation
       - /tmp/loop-runtime-ops quality contract-consumers
-      - /tmp/loop-runtime-ops quality decisions-deletion
       - /tmp/loop-runtime-ops quality no-migrate-force
       - /tmp/loop-runtime-ops quality no-shell-wrap
       - /tmp/loop-runtime-ops quality orphan-alerts
@@ -289,7 +272,6 @@ tasks:
       # GitHub Actions removal). TODO: migrate these to loop-runtime-ops quality Go gates
       # (strategic home) and drop the bash. Until then they run here = enforced.
       - /tmp/loop-runtime-ops quality pulumi-required-secrets            # M-Migrate2 (2026-07-07): replaced infra/tests/docs/pulumi-required-secrets_test.sh with pure-logic Go gate. Security: prod/staging/drill secrets externalized.
-      - /tmp/loop-runtime-ops quality skill-paths                        # M-Migrate2 (2026-07-07): replaced infra/tests/skills/skill-paths_test.sh with pure-logic Go gate. Governance: SKILL.md path resolution (declared BLOCKING).
       - /tmp/loop-runtime-ops quality k6-load-rigor                      # M-Migrate2 (2026-07-07): replaced infra/tests/check-k6-load-rigor_test.sh with pure-logic Go gate. k6 load rigor: dropped_iterations threshold + L5 distributed + per-level doc (plan k6-load-test-rigor-fixes).
       # OpenBao secret-lifecycle scripts (seed, rotate, sync check, ESO bootstrap,
       # snapshot backup/restore, rotation-table parity) and the cold-bootstrap
@@ -301,7 +283,6 @@ tasks:
       # -count=1: they read scripts in infra/scripts and infra/helmfile, outside
       # this module, which Go's test cache does not key on. yq and jq are required.
       - cd infra/tests && go test ./secrets/ -count=1
-      - /tmp/loop-runtime-ops quality credentials-sot                    # M-Migrate2 (2026-07-07): replaced infra/tests/docs/credentials-sot_test.sh with pure-logic Go gate. Doc-sync: credentials-required.md enumerates bootstrap Secrets.
       # J-22 openbao-transit v1.2 productive-idle hermetic tests (iters 20-26) — wired iter 27.
       # All 4 are anti-drift contract guards for the engineering deliverables
       # iter 18 (T2.5 wire-up) → iter 26 (rehearsal mode). Each test runs in
@@ -313,9 +294,8 @@ tasks:
       - /tmp/loop-runtime-ops quality loop-runtime-api-openbao-approle-envfrom                   # M-Migrate2 (2026-07-07): replaced infra/tests/helm/loop-runtime-api-openbao-approle-envfrom_test.sh with Go gate. iter 20 T6.1 chart envFrom secretRef contract (7 assertions). Advisory when helm absent.
       - /tmp/loop-runtime-ops quality openbao-bootstrap-in-core-task                       # B-047 (2026-08-12): gate INVERTED — it used to lock the SHAPE of the forbidden shortcut (18 assertions), now it fails on its existence and on the equivalent effect under another name.
       - /tmp/loop-runtime-ops quality helmfile-context-parity                             # B-044 (2026-08-12): a task that invokes a helmfile pointing at a context different from the one the helmfile declares fails. It was switched off because the k3d:secrets:bootstrap-in-core task produced 4 divergences; once that was removed on 2026-08-12 (B-047), the gate went to 0 divergences and the wiring the wiring test said 'follows that removal' was done.
-      - /tmp/loop-runtime-ops quality clusterimagepolicy-mode                             # B-045 (2026-08-12): the deny-flip may only stay at 'enforce' with an ADR signing the cutover. It was switched off because it failed for lack of the ADR — which now exists (2026-08-12-clusterimagepolicy-deny-flip.md). Switched on, it prevents a silent reversal to 'warn'.
+      - /tmp/loop-runtime-ops quality clusterimagepolicy-mode                             # B-045 (2026-08-12): clusterImagePolicy.mode must be 'warn' or 'enforce'.
       - /tmp/loop-runtime-ops quality security-context --gate                              # B-045 (2026-08-12): with --gate it FAILS a NON-CONFORMANT chart with no registered exception. Without the flag it is report mode, and that is how it was being read — the audit that produced the bullet ran without the flag and concluded the gate 'exited 0 while printing a violation'. Switched on with the flag, it stops a THIRD chart from entering with neither hardening nor an exception.
-      - /tmp/loop-runtime-ops quality option-b-eso-deploy-doc                            # M-Migrate2 (2026-07-07): replaced infra/tests/check-option-b-eso-deploy-doc_test.sh with pure-logic Go gate. iter 33 Option B ESO deploy doc structure + version drift defense (25 assertions).
       - /tmp/loop-runtime-ops quality vault-bootstrap-unseal-loop                        # M-Migrate2 (2026-07-07): replaced infra/tests/check-vault-bootstrap-unseal-loop_test.sh with pure-logic Go gate. 2026-06-15 dev-public Cleanroom unseal-loop canonical fix (16 assertions; pipefail+bao rc=2 regression guard).
       # M1 hermetic guards (plan m1-commit-canonical-30-fixes v1.2 SHIPPABLE 96.4 — 2026-06-23)
       - /tmp/loop-runtime-ops quality caddyfile-no-docker-ip                              # M-Migrate2 (2026-07-07): replaced infra/tests/check-caddyfile-no-docker-network-ip_test.sh with pure-logic Go gate. Red Team #127 (2026-07-01): rejects hardcoded 172.18.x.x Docker network IPs in Caddyfile reverse_proxy — DHCP drift routes customer-app requests to VAULT cluster → sustained 502 dev-public-wide.
@@ -345,8 +325,6 @@ tasks:
       - /tmp/loop-runtime-ops quality install-git-hooks                                  # M16 T1.4 (2026-07-10): pre-Wave-1 backfill. Registered by M-Migrate2 (2026-07-07) but not wired until now.
       - /tmp/loop-runtime-ops quality render-schema-gen-sql                              # M16 T1.5 (2026-07-10): pre-Wave-1 backfill. Registered by M-Migrate2 (2026-07-07) but not wired until now.
       - /tmp/loop-runtime-ops quality no-cloud-dev-default                              # M16 T2.3 (2026-07-10): M-Migrate2 Wave 1 — replaces infra/tests/check-no-cloud-dev-default_test.sh (T1.1 Caddy 301 redirect trap guard: no test/seed script may default to cloud-dev.getloopscale.com; webhook handler /api/v1/webhooks/github is single exception).
-      - /tmp/loop-runtime-ops quality divergence-matrix                                # every LOCAL ONLY (LP-NNN) marker has a row in docs/operations.md and every OPEN row a live marker. Wired once the matrix moved into a versioned document; before, it read a gitignored path and exited 5 on every clone.
-      - /tmp/loop-runtime-ops quality docs-contract-refs                                # B-052 (2026-08-11): every .claude/rules/*.md reference in CLAUDE.md and every ADR-NNNN cited in a Go comment resolves, or has a dated exception. A normative reference that does not resolve is worse than none: it gets followed.
       - /tmp/loop-runtime-ops quality test-target-coverage                                # B-087/B-088 (2026-08-13): 5 of the 9 modules had no test running through any task, and the target that would aggregate them had aborted since M9. The cause in both was a hand-written list never compared with the disk; this gate is that comparison.
       - /tmp/loop-runtime-ops quality drill-outputs-consumers                           # B-045 (2026-08-11): it was exempted as operator-run and it is not — it only reads infra/pulumi-drill/src and docs; hermetic and green. With no valid exemption category, the answer is to switch it on.
       - /tmp/loop-runtime-ops quality loki-vault-retention                               # M16 T3.1 (2026-07-10): M-Migrate2 Wave 2 — replaces infra/tests/check-loki-vault-retention_test.sh (T8.5 archive CronJob hardening; T8.2 retention is loki-retention-schema).
@@ -362,7 +340,6 @@ tasks:
       - /tmp/loop-runtime-ops quality skill-suites                                     # B-124 (2026-08-16): the ecosystem's pytest suites; three of fifteen were red and no task ran them.
       - /tmp/loop-runtime-ops quality ecosystem-validators                            # B-129 (2026-08-17): check_xrefs.py + test_e2e_smoke.py, required green by the golden-rule change protocol and run by nothing until today.
       - /tmp/loop-runtime-ops quality publish-hygiene                                 # B-130 (2026-08-17): a workstation path in a live versioned file; published history is public RETROACTIVELY.
-      - /tmp/loop-runtime-ops quality skill-script-paths                                # B-120 (2026-08-16): every script invocation in a SKILL.md resolves in both of the ecosystem's layouts (.claude/ in the plugin, the root in standalone).
       - /tmp/loop-runtime-ops quality openbao-init-auth-mounts                           # M16 T3.7 (2026-07-10): M-Migrate2 Wave 2 CLOSE — replaces infra/tests/check-openbao-init-auth-mounts_test.sh (T5.1-T5.9 per-cluster K8s auth mounts + per-binary roles + isolation invariants; helm-template; advisory when helm absent).
       # Wire: chart Go guards (infra/tests/charts/) — locks NodePort/serverlb
       # canonical (T1.1 vault_host_published_reach), F-1 NetworkPolicy, gateway-

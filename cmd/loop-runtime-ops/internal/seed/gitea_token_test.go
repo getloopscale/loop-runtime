@@ -122,6 +122,28 @@ func TestGiteaToken_HappyPath_CreatesOrgAndMintsAndSyncs3Secrets(t *testing.T) {
 	}
 }
 
+// The seed's verdict lands in the staging deploy log, so it names no part of the token: the
+// log of every deploy printed its first eight characters.
+func TestGiteaToken_VerdictNamesNoPartOfTheToken(t *testing.T) {
+	server, _ := stubGiteaServer(t, false)
+	defer server.Close()
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(
+		giteaAdminWithCreds("loop-runtime-admin", "adminpw", "stale-token"),
+		makeLoopRuntimeAPIDeployment(),
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "loop-runtime-system", Name: "loop-runtime-api-tokens"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "loop-runtime-system", Name: "loop-runtime-tenant-operator"}},
+	).Build()
+
+	got := NewGiteaTokenSeed().Run(Deps{Ctx: context.Background(), Kube: NewKubeClient(c), PortForwardCtor: pfCtorPointingAt(server)})
+
+	if got.Verdict != PASS {
+		t.Fatalf("Verdict = %s (%s), want PASS", got.Verdict, got.Reason)
+	}
+	if token := "canonical-gitea-sha1"; strings.Contains(got.Reason, token[:4]) {
+		t.Errorf("the verdict names part of the token: %q", got.Reason)
+	}
+}
+
 func TestGiteaToken_FailWhenGiteaAdminMissing(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(newScheme(t)).Build()
 	deps := Deps{Ctx: context.Background(), Kube: NewKubeClient(c)}

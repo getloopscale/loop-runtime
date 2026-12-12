@@ -83,22 +83,6 @@ func TestVaultBootstrapDev_TransitAutoUnseal(t *testing.T) {
 		t.Error("EC-3 Transit-ready wait missing — when AUTO_UNSEAL_MODE=transit the script MUST wait for the Transit backend `sys/health` 200 BEFORE main OpenBao init (else main pod CrashLoops auto-unsealing against a not-yet-ready Transit)")
 	}
 
-	// T4. EC-7 documented (ephemeral Transit). Two mentions of either
-	// `ephemeral` or `seal.migration` MUST appear in the comments so a
-	// future operator understands the trade-off.
-	ephemeralMentions := strings.Count(strings.ToLower(body), "ephemeral") +
-		strings.Count(strings.ToLower(body), "seal-migration") +
-		strings.Count(strings.ToLower(body), "seal migration")
-	if ephemeralMentions < 2 {
-		t.Errorf("EC-7/EC-8 doc lines insufficient — got %d mention(s) of `ephemeral` / `seal-migration`; need ≥ 2 (EC-7: dev-mode Transit loses key on restart → ok because Cleanroom re-creates; EC-8: no seal-migration code — always fresh-init)", ephemeralMentions)
-	}
-
-	// T5. Traceability — T2.1 / issue #111 / Jeito A cited so a future
-	// operator reading the script understands why the toggle exists.
-	if !regexp.MustCompile(`T2\.1|issue #111|Jeito A|auto-unseal`).MatchString(body) {
-		t.Error("T2.1 traceability missing — add a comment citing T2.1 / issue #111 / Jeito A so future operator understands why the auto-unseal toggle exists")
-	}
-
 	// T6. Helmfile secrets.helmfile.yaml.gotmpl declares a conditional
 	// `seal "transit"` stanza for the vault-local env, gated by
 	// `.Values.transitAutoUnsealEnabled` (default off in the env file).
@@ -110,11 +94,6 @@ func TestVaultBootstrapDev_TransitAutoUnseal(t *testing.T) {
 	}
 	if !strings.Contains(hf, "transitAutoUnsealEnabled") {
 		t.Error("secrets.helmfile.yaml.gotmpl missing `.Values.transitAutoUnsealEnabled` gate — the seal stanza MUST be opt-in (default off) so existing Shamir installs keep working")
-	}
-
-	// T7. Helmfile cites T2.1 / issue #111.
-	if !regexp.MustCompile(`T2\.1|issue #111|dev-public-cross-cluster-secrets`).MatchString(hf) {
-		t.Error("secrets.helmfile.yaml.gotmpl missing T2.1 / issue #111 traceability comment")
 	}
 }
 

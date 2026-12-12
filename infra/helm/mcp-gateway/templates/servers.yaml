@@ -1,5 +1,6 @@
 {{- range .Values.servers }}
-{{- $resource := printf "%s%s" $.Values.publicOrigin .path }}
+{{- $origin := .publicOrigin | default $.Values.publicOrigin }}
+{{- $resource := printf "%s%s" $origin .path }}
 {{- $name := printf "mcp-%s" .name }}
 ---
 apiVersion: agentgateway.dev/v1alpha1
@@ -28,6 +29,11 @@ metadata:
 spec:
   parentRefs:
     - name: mcp
+  {{- if .publicOrigin }}
+  # A server at its own host answers only there (#392).
+  hostnames:
+    - {{ .publicOrigin | trimPrefix "https://" | trimPrefix "http://" | quote }}
+  {{- end }}
   rules:
     - matches:
         - path: { type: PathPrefix, value: {{ .path }} }
@@ -69,6 +75,13 @@ spec:
         # client accepts.
         resourceMetadata:
           resource: {{ $resource | quote }}
+          {{- with .scopes }}
+          # The scopes the server checks (RFC 9728 scopes_supported). A client whose 401
+          # names no scope asks for these; without them it asks for none, and the token it
+          # gets passes no tool.
+          scopes_supported:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
   # The gateway strips the token by default. The server validates it too, so it is passed
   # through — to this resource only, which is the audience it was issued for.
   backend:

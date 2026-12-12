@@ -354,6 +354,10 @@ func failedRequiredStep(status *forgemodel.WorkflowStatusDetail) (step, message 
 		return "", ""
 	}
 	message = failed.Message
+	if failed.Type != "Retry" {
+		// The children of a Pod node are the next tasks of the DAG.
+		return failed.DisplayName, message
+	}
 	lastAttempt := ""
 	for _, child := range failed.Children {
 		attempt, ok := status.Nodes[child]
@@ -416,7 +420,7 @@ func containsStuckSignal(msg string) bool {
 }
 
 // extractStepOutputs walks `status.nodes[*]` on a workflow CR and
-// returns each Pod node's output parameters keyed by displayName.
+// returns each Pod or Retry node's output parameters keyed by displayName.
 //
 // Argo writes per-node outputs at `status.nodes.<nodeId>.outputs.parameters`,
 // each entry being `{name, value}`. The `displayName` of the node is what
@@ -445,9 +449,11 @@ func extractStepOutputs(wfObject map[string]interface{}) map[string]map[string]s
 		if !ok {
 			continue
 		}
-		// Only Pod-type nodes have actual outputs (Steps/DAG nodes
-		// aggregate from children but don't declare their own).
-		if t, _ := node["type"].(string); t != "Pod" {
+		// Pod nodes hold the outputs a step declares. A step with a retry
+		// strategy is a Retry node named after the step, whose attempts are
+		// pods named "<step>(N)"; Argo copies the outputs of the attempt that
+		// succeeded to it. Steps/DAG nodes are skipped.
+		if t, _ := node["type"].(string); t != "Pod" && t != "Retry" {
 			continue
 		}
 		display, _ := node["displayName"].(string)

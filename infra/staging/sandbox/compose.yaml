@@ -36,7 +36,8 @@ services:
       # Sandboxes reach the public internet through the guard container of each one.
       LOOPSANDBOX_CONTAINER_NETWORK: "on"
       # loop-console authenticates the customer and signs the request; the API trusts
-      # the public half of the console's key and nothing else.
+      # the public halves of the console's key and of the platform MCP server's, whose
+      # sandbox tools call it too, and nothing else.
       LOOPSANDBOX_AUTH: gateway
       LOOPSANDBOX_GATEWAY_PUBKEYS: ${SANDBOX_GATEWAY_PUBKEY:?}
       LOOPSANDBOX_GATEWAY_TENANT_PLAN: team

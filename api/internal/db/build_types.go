@@ -87,10 +87,15 @@ type BuildAppSpec struct {
 	// (which auto-detected these at build time) means the canonical Dockerfile
 	// generator needs them from the stored spec, not from heuristics.
 	// JSONB back-compat: legacy rows omit these keys → decode as empty.
-	Start       string               `json:"start,omitempty"`
-	Path        string               `json:"path,omitempty"`
-	Build       string               `json:"build,omitempty"`
-	Runtime     string               `json:"runtime,omitempty"` // T0.1 (F-dom-2 wiring): persisted services.json runtime (python|node)
+	Start   string `json:"start,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Build   string `json:"build,omitempty"`
+	Runtime string `json:"runtime,omitempty"` // T0.1 (F-dom-2 wiring): persisted services.json runtime (python|node)
+	// HealthPath is the services.json `healthcheck`: the path the pod probes
+	// request. It is stored with the build so every later render of the same
+	// release (scale, custom domain, rollback) probes the same path. Rows
+	// written before #404 omit it and render the default /health.
+	HealthPath  string               `json:"healthcheck,omitempty"`
 	Secrets     []string             `json:"secrets,omitempty"`
 	Replicas    int                  `json:"replicas,omitempty"`
 	Autoscaling *BuildAppAutoscaling `json:"autoscaling,omitempty"`

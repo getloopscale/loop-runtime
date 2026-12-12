@@ -1,0 +1,14 @@
+{{- if gt (int .Values.replicaCount) 1 }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: loop-runtime-mcp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "loop-runtime-mcp.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "loop-runtime-mcp.selector" . | nindent 6 }}
+{{- end }}

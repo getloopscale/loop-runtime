@@ -1,39 +1,25 @@
 // SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
-// Package englishonly is the english-only gate: everything this repository
-// versions is written in English — comments, docstrings, log and error text,
-// YAML comments, test names, fixtures.
+// Package englishonly is the english-only gate: the strings, keys, values and
+// names this repository versions are written in English.
 //
-// The scope is what git tracks (git ls-files), not what sits on disk, so a
-// local note never fails the gate and a committed one always does. Three
-// things are outside it:
+// It reads only text a parser proves is not a comment (tokens.go): Go string
+// literals and identifiers, YAML and JSON keys and values, and the components
+// of every tracked path. Comments are documentation, and no gate reads
+// documentation, so comments, Markdown and docs/ are out of scope.
 //
-//   - .squad/, the per-machine write root of the maintenance kit, whose run
-//     output is not this repository's source;
-//   - generated files (a "Code generated ... DO NOT EDIT." header), which are
-//     fixed at their generator, never by hand;
-//   - binary files.
+// The scope is what git tracks (git ls-files), not what sits on disk. Also
+// outside it: .squad/, the per-machine write root of the maintenance kit;
+// generated files (a "Code generated ... DO NOT EDIT." header); binary files.
 //
-// A line keeps Portuguese only with an exemption marker on the line itself:
-// the word english-only, a colon, and the reason. The reason is mandatory and
-// must be at least minReasonWords words, because a silent opt-out is the thing
-// the gate exists to prevent. The legitimate cases are copy whose language is
-// a product requirement, verbatim quotations, and fixtures that must be
-// Portuguese to exercise what they test. A marker with no reason is itself a
-// finding. JSON cannot carry a comment, so a JSON file that stores other
-// files' lines verbatim is registered in verbatimCaptures instead, with the
-// keys that hold the captures and the reason.
-//
-// Prose and names are read separately (names.go). The prose detector skips
-// identifiers and paths; Go identifiers and the components of tracked paths
-// are judged against their own word list, so a Portuguese package, file,
-// type or constant is a finding too. A Go identifier keeps its name with the
-// same line marker; a path has no line to carry one and is renamed instead.
+// Portuguese stays only where its language is a requirement (product copy,
+// verbatim quotations, fixtures that must be Portuguese), registered in
+// exemptions.go with a reason of at least minReasonWords words. JSON files
+// that store other files' lines verbatim are registered in verbatimCaptures.
 //
 // Why a repository gate: the only language check was an advisory editor hook
-// in a local, gitignored kit. It ran on the file being edited, never on the
-// tree, and ~313 lines of Portuguese had accumulated in 74 files (#380).
+// in a local, gitignored kit, and Portuguese had accumulated in 74 files (#380).
 package englishonly
 
 import (
@@ -48,39 +34,28 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/quality/linescan"
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/quality/verdict"
 )
 
-// marker is the exemption key. It is assembled rather than written with its
-// colon so this file does not carry a reasonless marker of its own.
-const marker = "english-only"
-
-// minReasonWords is the shortest reason an exemption may give. "quote" or
-// "verbatim label" says that an exemption was taken, not why this line needs
-// one.
+// minReasonWords is the shortest reason a registered exemption may give.
+// "quote" or "verbatim label" says that an exemption was taken, not why it is
+// needed.
 const minReasonWords = 5
 
-// Finding kinds.
-const (
-	KindPortuguese             = "portuguese"
-	KindExemptionWithoutReason = "exemption-without-reason"
-)
+// KindPortuguese is a string, key or value that reads as Portuguese prose.
+const KindPortuguese = "portuguese"
 
-var (
-	markerRE = regexp.MustCompile(regexp.QuoteMeta(marker+":") + `(.*)$`)
-	// commentClosers end a comment that carried the marker; they are not part
-	// of the reason.
-	commentClosers = strings.NewReplacer("*/", " ", "-->", " ", "#}", " ", "}}", " ")
-	generatedRE    = regexp.MustCompile(`(?m)^.*Code generated .* DO NOT EDIT\.`)
-)
+var generatedRE = regexp.MustCompile(`(?m)^.*Code generated .* DO NOT EDIT\.`)
 
 // generatedHeaderBytes is how far into a file the generated header is looked
 // for; the Go convention puts it before the package clause.
 const generatedHeaderBytes = 2048
 
 // excludedPrefixes are repository-relative directories outside the gate.
-var excludedPrefixes = []string{".squad/"}
+var excludedPrefixes = []string{".squad/", "docs/"}
+
+// excludedSuffixes are file extensions outside the gate: documentation.
+var excludedSuffixes = []string{".md"}
 
 // clusterRenameBaseline is the one tracked file today that stores other files'
 // lines verbatim.
@@ -104,27 +79,6 @@ var verbatimCaptures = map[string]capture{
 	},
 }
 
-// jsonKeyRE reads the key of a one-line JSON member: `  "content": "..."`.
-var jsonKeyRE = regexp.MustCompile(`^\s*"([^"]+)"\s*:`)
-
-// isVerbatimCapture reports whether line holds a registered capture of rel.
-func isVerbatimCapture(rel, line string) bool {
-	c, ok := verbatimCaptures[rel]
-	if !ok {
-		return false
-	}
-	m := jsonKeyRE.FindStringSubmatch(line)
-	if m == nil {
-		return false
-	}
-	for _, k := range c.keys {
-		if m[1] == k {
-			return true
-		}
-	}
-	return false
-}
-
 // Config configures a run.
 type Config struct {
 	RepoRoot string
@@ -145,8 +99,6 @@ func (f Finding) String() string {
 		return fmt.Sprintf("%s:%d: Portuguese identifier %s (%s)", f.Path, f.Line, f.Text, strings.Join(f.Evidence, ", "))
 	case KindPortuguesePath:
 		return fmt.Sprintf("%s: Portuguese file or directory name (%s)", f.Path, strings.Join(f.Evidence, ", "))
-	case KindExemptionWithoutReason:
-		return fmt.Sprintf("%s:%d: exemption marker without a reason of at least %d words: %s", f.Path, f.Line, minReasonWords, f.Text)
 	default:
 		return fmt.Sprintf("%s:%d: Portuguese (%s): %s", f.Path, f.Line, strings.Join(f.Evidence, ", "), f.Text)
 	}
@@ -158,8 +110,12 @@ type Report struct {
 	Files int
 	// Generated counts the tracked files skipped as generated.
 	Generated int
-	// Exempted counts lines kept by a marker with a reason.
+	// Exempted counts files, identifiers and captured values kept by a
+	// registered exemption.
 	Exempted int
+	// Unparsed counts YAML/JSON files the parser refused; their content is not
+	// read (see tokens.go).
+	Unparsed int
 	Findings []Finding
 }
 
@@ -198,9 +154,10 @@ func Check(cfg Config) (Report, error) {
 			r.Generated++
 			continue
 		}
-		findings, exempted, err := scan(rel, data)
-		if err != nil {
-			return r, err
+		findings, exempted, parsed := scanFile(rel, data)
+		if !parsed {
+			r.Unparsed++
+			continue
 		}
 		r.Files++
 		r.Exempted += exempted
@@ -212,50 +169,17 @@ func Check(cfg Config) (Report, error) {
 	return r, nil
 }
 
-// ScanLines scans one file's content as if it were tracked at rel, and returns
-// its findings and how many lines an exemption kept.
-func ScanLines(rel, content string) ([]Finding, int, error) {
-	return scan(rel, []byte(content))
-}
-
-func scan(rel string, data []byte) ([]Finding, int, error) {
-	lines, err := linescan.Lines(data)
-	if err != nil {
-		return nil, 0, fmt.Errorf("%s: %w", rel, err)
-	}
-	var (
-		findings    []Finding
-		exempted    int
-		exemptLines = map[int]bool{}
-	)
-	for i, line := range lines {
-		if m := markerRE.FindStringSubmatch(line); m != nil {
-			if reasonWords(m[1]) >= minReasonWords {
-				exempted++
-				exemptLines[i+1] = true
-				continue
-			}
-			findings = append(findings, Finding{Path: rel, Line: i + 1, Kind: KindExemptionWithoutReason, Text: strings.TrimSpace(line)})
-			continue
-		}
-		if isVerbatimCapture(rel, line) {
-			exempted++
-			continue
-		}
-		if v := Classify(line); v.Portuguese {
-			findings = append(findings, Finding{Path: rel, Line: i + 1, Kind: KindPortuguese, Evidence: v.Evidence, Text: strings.TrimSpace(line)})
-		}
-	}
-	if strings.HasSuffix(rel, ".go") {
-		findings = append(findings, scanGoIdentifiers(rel, data, exemptLines)...)
-	}
-	return findings, exempted, nil
+// ScanFile scans one file's content as if it were tracked at rel, and returns
+// its findings and how many exemptions it used. ok is false when a YAML or
+// JSON file could not be parsed.
+func ScanFile(rel, content string) (findings []Finding, exempted int, ok bool) {
+	return scanFile(rel, []byte(content))
 }
 
 // reasonWords counts the words of an exemption reason: fields with a letter.
 func reasonWords(reason string) int {
 	n := 0
-	for _, f := range strings.Fields(commentClosers.Replace(reason)) {
+	for _, f := range strings.Fields(reason) {
 		if strings.IndexFunc(f, unicode.IsLetter) >= 0 {
 			n++
 		}
@@ -266,6 +190,11 @@ func reasonWords(reason string) int {
 func excluded(rel string) bool {
 	for _, p := range excludedPrefixes {
 		if strings.HasPrefix(rel, p) {
+			return true
+		}
+	}
+	for _, s := range excludedSuffixes {
+		if strings.HasSuffix(rel, s) {
 			return true
 		}
 	}

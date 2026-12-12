@@ -83,8 +83,9 @@ func (a *BuildOrchestratorAdapter) GetBuildStatus(ctx context.Context, buildID s
 	}
 	for _, app := range apps {
 		resp.Apps = append(resp.Apps, buildshttp.BuildAppInfo{
-			Name: app.Name,
-			Type: app.Type,
+			Name:        app.Name,
+			Type:        app.Type,
+			ImageReused: app.ReusedImage != nil,
 		})
 	}
 	return resp, nil
@@ -140,9 +141,10 @@ func (a *BuildOrchestratorAdapter) GetRedeploySource(ctx context.Context, tenant
 			Runtime: s.Runtime, // loop-runtime#185: redeploy MUST preserve services.json runtime (F-dom-2) —
 			//                       adapter was silently dropping it → empty runtime → unsupportedStrategy
 			//                       → "Failed to build manifests with custom domains" → SYNC_FAILED.
-			Rendering: s.Rendering,
-			Secrets:   s.Secrets,
-			Replicas:  s.Replicas,
+			Rendering:  s.Rendering,
+			HealthPath: s.HealthPath, // #404: a redeploy probes the same path
+			Secrets:    s.Secrets,
+			Replicas:   s.Replicas,
 		}
 		if s.Autoscaling != nil {
 			ai.Autoscaling = &buildshttp.AppAutoscalingInput{
@@ -184,15 +186,16 @@ func appSpecsFromInput(in []buildshttp.AppInput) []deploycontracts.AppSpec {
 			appPort = 8080
 		}
 		spec := deploycontracts.AppSpec{
-			Name:      app.Name,
-			Type:      appType,
-			Port:      appPort,
-			Path:      app.Path,
-			Runtime:   app.Runtime, // F-dom-2: services.json runtime is the build-strategy key
-			Build:     app.Build,
-			Start:     app.Start, // T0.2: declared start → canonical Dockerfile CMD
-			Rendering: app.Rendering,
-			Secrets:   app.Secrets,
+			Name:       app.Name,
+			Type:       appType,
+			Port:       appPort,
+			Path:       app.Path,
+			Runtime:    app.Runtime, // F-dom-2: services.json runtime is the build-strategy key
+			Build:      app.Build,
+			Start:      app.Start,      // T0.2: declared start → canonical Dockerfile CMD
+			HealthPath: app.HealthPath, // #404: the path the pod probes request
+			Rendering:  app.Rendering,
+			Secrets:    app.Secrets,
 			// B15: forward scaling config so plan caps and mutual exclusion
 			// are enforced at the authoritative gate.
 			Replicas: app.Replicas,

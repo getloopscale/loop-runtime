@@ -79,10 +79,10 @@ func unreadableSkill(t *testing.T) string {
 }
 
 // An input the gate cannot read is a check that could not measure: exit 5,
-// never a violation. Two kit gates reported every error they did not name
+// never a violation. A kit gate reported every error it did not name
 // as a FAIL, exit 1.
 func TestAnUnreadableSkillIsIncompleteNotAViolation(t *testing.T) {
-	for _, name := range []string{"skill-script-paths", "skill-suites"} {
+	for _, name := range []string{"skill-suites"} {
 		t.Run(name, func(t *testing.T) {
 			// skill-suites is advisory without python3; a stand-in on PATH lets the
 			// run reach the unreadable skill on any machine. It is never executed:

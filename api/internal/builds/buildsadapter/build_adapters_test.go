@@ -342,3 +342,21 @@ func TestGetRedeploySource_PreservesRuntime(t *testing.T) {
 		t.Fatalf("Runtime dropped by redeploy adapter: got=%q want=%q — reproduces loop-runtime#185 cascade", got, "node")
 	}
 }
+
+// A redeploy rebuilds from the stored spec; losing the health path there probes
+// /health again on an app that answers only its declared path (#404).
+func TestGetRedeploySource_PreservesTheHealthPath(t *testing.T) {
+	store := &fakeBuildStore{
+		build: &db.Build{ID: "build-source", TenantID: "tn-1", ProjectID: "hello", Environment: "production",
+			CommitSHA: "dcd30d4a3a70b6775684e2a9e32945d57663a9f0", Status: "SUCCEEDED"},
+		apps: []db.BuildAppSpec{{Name: "web", Type: "server", Runtime: "node", Port: 3000, Start: "node server.js", HealthPath: "/"}},
+	}
+	adapter := &BuildOrchestratorAdapter{BuildStore: store}
+	src, err := adapter.GetRedeploySource(context.Background(), "tn-1", "build-source")
+	if err != nil {
+		t.Fatalf("GetRedeploySource: %v", err)
+	}
+	if got := src.Apps[0].HealthPath; got != "/" {
+		t.Errorf("HealthPath = %q, want the stored /", got)
+	}
+}
