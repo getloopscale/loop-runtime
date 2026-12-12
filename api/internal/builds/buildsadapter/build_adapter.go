@@ -83,8 +83,9 @@ func (a *BuildOrchestratorAdapter) GetBuildStatus(ctx context.Context, buildID s
 	}
 	for _, app := range apps {
 		resp.Apps = append(resp.Apps, buildshttp.BuildAppInfo{
-			Name: app.Name,
-			Type: app.Type,
+			Name:        app.Name,
+			Type:        app.Type,
+			ImageReused: app.ReusedImage != nil,
 		})
 	}
 	return resp, nil

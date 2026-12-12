@@ -23,6 +23,32 @@ func TestBuildOfCommit_FindsTheBuildOfTheCommit(t *testing.T) {
 	}
 }
 
+func TestNewestBuildThatBuiltItsImage_SkipsFailedBuildsAndReusedImages(t *testing.T) {
+	builds := []BuildSummary{
+		{BuildID: "reused", Status: "SUCCEEDED", Apps: []BuildApp{{Name: "web", ImageReused: true}}},
+		{BuildID: "failed", Status: "FAILED", Apps: []BuildApp{{Name: "web"}}},
+		{BuildID: "built", Status: "SUCCEEDED", Apps: []BuildApp{{Name: "web"}}},
+		{BuildID: "older", Status: "SUCCEEDED", Apps: []BuildApp{{Name: "web"}}},
+	}
+
+	got, ok := NewestBuildThatBuiltItsImage(builds)
+
+	if !ok || got.BuildID != "built" {
+		t.Errorf("NewestBuildThatBuiltItsImage = %+v, %v; want built", got, ok)
+	}
+}
+
+func TestNewestBuildThatBuiltItsImage_NeedsABuildWithApps(t *testing.T) {
+	builds := []BuildSummary{
+		{BuildID: "reused", Status: "SUCCEEDED", Apps: []BuildApp{{Name: "web", ImageReused: true}}},
+		{BuildID: "no-apps", Status: "SUCCEEDED"},
+	}
+
+	if got, ok := NewestBuildThatBuiltItsImage(builds); ok {
+		t.Errorf("found %+v; a build that reused its image or lists no app built nothing", got)
+	}
+}
+
 func TestEventNames_ReadsTheEventLinesUpToMax(t *testing.T) {
 	stream := "id: 1\nevent: build.started\ndata: {}\n\n: heartbeat\n\nevent: build.succeeded\ndata: {}\n\nevent: deploy.completed\ndata: {}\n\n"
 

@@ -121,6 +121,11 @@ type RedeploySource struct {
 type BuildAppInfo struct {
 	Name string `json:"name"`
 	Type string `json:"type,omitempty"`
+	// ImageReused is true when this build did not build the app's image: an
+	// earlier build of the same commit had built and signed it, and this
+	// build delivered that image. Its log then has no install or image phase
+	// for the app.
+	ImageReused bool `json:"image_reused,omitempty"`
 }
 
 // BuildStatusResponse is the JSON response for GET /builds/:id.

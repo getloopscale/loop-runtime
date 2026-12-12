@@ -173,12 +173,20 @@ func (e *Engine) Connect(ctx context.Context, project string, f Fixture, install
 
 // BuildSummary is one build of a project's list.
 type BuildSummary struct {
-	BuildID      string `json:"build_id"`
-	Status       string `json:"status"`
-	CommitSHA    string `json:"commit_sha"`
-	CreatedBy    string `json:"created_by"`
-	Error        string `json:"error"`
-	DeployStatus string `json:"deploy_status"`
+	BuildID      string     `json:"build_id"`
+	Status       string     `json:"status"`
+	CommitSHA    string     `json:"commit_sha"`
+	CreatedBy    string     `json:"created_by"`
+	Error        string     `json:"error"`
+	DeployStatus string     `json:"deploy_status"`
+	Apps         []BuildApp `json:"apps"`
+}
+
+// BuildApp is one app of a build. ImageReused says the build delivered the image
+// an earlier build of the same commit had built, so it ran no install or image step.
+type BuildApp struct {
+	Name        string `json:"name"`
+	ImageReused bool   `json:"image_reused"`
 }
 
 // Builds lists the latest builds of project in environment, newest first.
@@ -200,6 +208,29 @@ func BuildOfCommit(builds []BuildSummary, sha string) (BuildSummary, bool) {
 		}
 	}
 	return BuildSummary{}, false
+}
+
+// NewestBuildThatBuiltItsImage finds, among builds listed newest first, the newest
+// build that succeeded and built the image of every app it lists.
+func NewestBuildThatBuiltItsImage(builds []BuildSummary) (BuildSummary, bool) {
+	for _, b := range builds {
+		if BuildOutcome(b.Status) == "succeeded" && builtEveryImage(b) {
+			return b, true
+		}
+	}
+	return BuildSummary{}, false
+}
+
+func builtEveryImage(b BuildSummary) bool {
+	if len(b.Apps) == 0 {
+		return false
+	}
+	for _, app := range b.Apps {
+		if app.ImageReused {
+			return false
+		}
+	}
+	return true
 }
 
 // WaitForCommitLive waits until a build of sha succeeded and its release is the active
