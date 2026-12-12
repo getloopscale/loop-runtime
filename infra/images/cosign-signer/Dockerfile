@@ -22,14 +22,16 @@ FROM mirror.gcr.io/library/golang:1.26.11-alpine3.23@sha256:23f198931d4bd83b4f5a
 ARG COSIGN_TAG=v2.6.5
 ARG COSIGN_COMMIT=3e82f50a2839855693aacf7b3d0e7e2f30774cb4
 # Each module raised to the first release that fixes the findings trivy reports for
-# this tag (measured 2026-09-29). Exact versions keep the build reproducible;
-# x/net and x/text are raised by what these require (grpc needs x/net >= 0.58), so
-# pinning them lower is refused by Go. A pin is never
-# below what another pin requires (grpc v1.83.2 needs otel >= v1.44.0, fulcio v1.8.6
-# needs docker/cli >= v29.4.0): Go refuses the lower one.
+# this tag (measured 2026-09-29; go-openapi/swag on 2026-12-12, #487). Exact
+# versions keep the build reproducible; x/net and x/text are raised by what these
+# require (grpc needs x/net >= 0.58), so pinning them lower is refused by Go. A pin
+# is never below what another pin requires (grpc v1.83.2 needs otel >= v1.44.0,
+# fulcio v1.8.6 needs docker/cli >= v29.4.0): Go refuses the lower one.
 ARG COSIGN_DEP_FIXES="\
 github.com/docker/cli@v29.4.0+incompatible \
 github.com/go-jose/go-jose/v4@v4.1.6 \
+github.com/go-openapi/swag@v0.27.1 \
+github.com/go-openapi/swag/yamlutils@v0.27.1 \
 github.com/klauspost/compress@v1.20.2 \
 github.com/sigstore/fulcio@v1.8.6 \
 github.com/sigstore/rekor@v1.5.2 \
