@@ -115,17 +115,17 @@ var _ = Describe("Guardrails on the app host", Label("live", "dogfood", "trust-e
 	})
 
 	// getloopscale/loop-guardrails#106: the PII email pattern backtracked quadratically on a run
-	// of dots, and on the staging service 40k dots took 1 s, so 160k held it for about 16 s. Fixed,
-	// the scan is linear and the answer comes back in well under a second.
+	// of dots. On the staging service 40k dots took 1 s, so 99k, just under the 100k content cap
+	// of /v1/guard, takes about 6 s there. Fixed, the scan is linear and answers in milliseconds.
 	It("scans a long run of dots for PII within seconds", func() {
 		started := time.Now()
 		status, out := trust("POST", "/guard", map[string]any{
-			"content":   strings.Repeat(".", 160_000) + "<",
+			"content":   strings.Repeat(".", 99_000) + "<",
 			"direction": "input",
 		})
 		elapsed := time.Since(started)
 		Expect(status).To(Equal(200), "POST /v1/trust/guard: %v", out)
-		Expect(elapsed).To(BeNumerically("<", 5*time.Second), "the PII scan of 160k dots took %s", elapsed)
+		Expect(elapsed).To(BeNumerically("<", 3*time.Second), "the PII scan of 99k dots took %s", elapsed)
 	})
 
 	// getloopscale/loop-guardrails#107: a tenant pattern with overlapping alternation passed the
