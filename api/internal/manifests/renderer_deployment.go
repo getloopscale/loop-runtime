@@ -227,7 +227,7 @@ func buildHTTPScaledObject(ri renderScope, app AppManifestInput) kedaHTTPScaledO
 	}
 	port := app.Port
 	if port == 0 {
-		port = 3000
+		port = DefaultAppPort
 	}
 
 	// Collect all hostnames: auto-generated + custom domains

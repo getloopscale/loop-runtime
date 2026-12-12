@@ -99,6 +99,11 @@ type ReleaseConvergenceLoop struct {
 	// WithManifestReader). Nil keeps the strict check: the synced revision
 	// must be the release's own commit.
 	manifests GitManifestReader
+
+	// diagnostics reads the probe failures of a release's pods (set via
+	// WithDiagnostics). Nil leaves a sync timeout naming only the probes the
+	// release declares.
+	diagnostics deploycontracts.WorkloadDiagnostics
 }
 
 // LatestReleases is the read the loop uses to tell whether a newer deploy of
@@ -172,6 +177,13 @@ func (r *ReleaseConvergenceLoop) WithLatestReleases(l LatestReleases) *ReleaseCo
 // the release's own counts as the release deployed (#447).
 func (r *ReleaseConvergenceLoop) WithManifestReader(m GitManifestReader) *ReleaseConvergenceLoop {
 	r.manifests = m
+	return r
+}
+
+// WithDiagnostics wires the read of the probe failures of a release's pods, so
+// a release that times out says which probe failed and what it got (#428).
+func (r *ReleaseConvergenceLoop) WithDiagnostics(d deploycontracts.WorkloadDiagnostics) *ReleaseConvergenceLoop {
+	r.diagnostics = d
 	return r
 }
 
@@ -388,7 +400,7 @@ func (r *ReleaseConvergenceLoop) handleSyncTimeout(ctx context.Context, release 
 		"release_id", release.ID, "build_id", release.BuildID,
 		"elapsed", elapsed, "timeout", r.cfg.SyncTimeout)
 	deploycontracts.TerminateStuckSync(ctx, r.sync_, argoAppName, r.logger.With("release_id", release.ID, "reason", "sync_timeout"))
-	r.failRelease(ctx, release, "Sync timeout: service did not become healthy within the time limit")
+	r.failRelease(ctx, release, r.syncTimeoutReason(ctx, release, argoAppName))
 }
 
 // deployedAppNames lists the Kubernetes workload names ArgoCD health is filtered

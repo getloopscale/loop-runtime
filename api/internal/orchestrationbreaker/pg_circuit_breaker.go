@@ -65,6 +65,28 @@ type CircuitBreakerSyncClient struct {
 	inner   deploycontracts.SyncClient
 	logger  *slog.Logger
 	breaker *circuitbreaker.Breaker
+	// diagnostics reads why workloads are unhealthy (set via WithDiagnostics).
+	diagnostics deploycontracts.WorkloadDiagnostics
+}
+
+// errNoWorkloadDiagnostics is returned by ProbeFailures when no reader is wired.
+var errNoWorkloadDiagnostics = errors.New("argocd sync client: no workload diagnostics configured")
+
+// WithDiagnostics wires the reader of the workloads' probe failures, normally
+// the same Argo CD client the breaker wraps.
+func (cb *CircuitBreakerSyncClient) WithDiagnostics(d deploycontracts.WorkloadDiagnostics) *CircuitBreakerSyncClient {
+	cb.diagnostics = d
+	return cb
+}
+
+// ProbeFailures reads the probe failures of an Application's workloads. It is
+// a read made after a release already failed, to explain it, so it does not
+// go through the breaker: its outcome must not open the breaker for syncs.
+func (cb *CircuitBreakerSyncClient) ProbeFailures(ctx context.Context, appName string, workloads []string) ([]deploycontracts.ProbeFailure, error) {
+	if cb.diagnostics == nil {
+		return nil, errNoWorkloadDiagnostics
+	}
+	return cb.diagnostics.ProbeFailures(ctx, appName, workloads)
 }
 
 // Compile-time assertion that *CircuitBreakerSyncClient satisfies the full

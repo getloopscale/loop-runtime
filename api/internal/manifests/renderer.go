@@ -132,6 +132,10 @@ const (
 // healthcheck.
 const DefaultHealthPath = "/health"
 
+// DefaultAppPort is the port a server app listens on, and its probes request,
+// when services.json declares none.
+const DefaultAppPort = 3000
+
 type AppManifestInput struct {
 	Name     string            // e.g., "api", "worker", "dashboard"
 	Type     string            // "server", "worker", "frontend"
