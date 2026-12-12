@@ -2,10 +2,8 @@
 // Copyright 2025-2026 The LoopRuntime Authors
 //
 // The console images (loopconsole, loopconsole-dashboard) are private packages on GHCR.
-// Staging's nodes try the forge registry first (infra/staging/registry-mirror.sh) and fall
-// back to ghcr.io, where only the `ghcr-pull` Secret lets them in. A console build that is
-// on GHCR and not on the forge, and every build once the mirror is gone, reaches the pods
-// only through that Secret. These tests keep each link of that chain in place.
+// Staging's nodes pull them from ghcr.io, where only the `ghcr-pull` Secret lets them in,
+// so every console build reaches the pods only through that Secret. These tests keep each link of that chain in place.
 
 package unit
 

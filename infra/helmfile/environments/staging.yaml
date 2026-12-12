@@ -33,10 +33,10 @@ clusterRole: staging
 # autoscaled tenant app stays at its minimum.
 installMetricsServer: true
 clusterTopology: multi-cluster
-# Every chart repository is read from this OCI mirror on the company forge, which
+# Every chart repository is read from this OCI mirror on GHCR, which
 # infra/staging/chart-mirror.sh fills: a third-party repository that does not answer
-# from the host failed whole rebuilds (#302).
-chartMirror: git.getloopscale.com/getloopscale/charts
+# from the host failed whole rebuilds (#302). The host reads it with ghcr-pull.json (#475).
+chartMirror: ghcr.io/getloopscale/charts
 
 replicas:
   api: 1
@@ -101,8 +101,8 @@ aws:
 platformImages:
   registry: "ghcr.io/getloopscale/"
   tags:
-    # The images take the product name (#388). Each pin is the build staging ran when
-    # they moved, copied on the forge registry under the new name.
+    # The images take the product name (#388). deploy.sh moves each engine pin to the
+    # newest develop build on GHCR; these are where the first deploy starts.
     loopruntime-api: "develop-1d588e4"
     loopruntime-tenant-operator: "develop-056ad23"
     loopruntime-app-operator: "develop-056ad23"
@@ -137,19 +137,19 @@ platformImages:
     loopsandbox: "sha-89fef68"
     # The data-plane services, each published by its own repository: loop-trace public on
     # GHCR, loop-rag private there (pulled with aws.imagePullSecret).
-    looptrace: "develop-19a43de"
+    # loop-trace develop 5f77cf0, the newest build on GHCR (#475).
+    looptrace: "develop-5f77cf0"
     # loop-mem develop 657089b on GHCR: reflect sends a user message (getloopscale/loop-mem#368),
     # a provider-rejected key answers 503 (#367) and the base image clears CVE-2026-136270 (#370).
     loopmem: "develop-657089b"
     looprag: "develop-fb88701"
-    # getloopscale/loop-guardrails publishes this one to the forge only; the nodes pull it
-    # through the registry mirror (infra/staging/registry-mirror.sh).
-    loopguardrails: "develop-3517b40"
+    # getloopscale/loop-guardrails develop 34d9acc, the only build on GHCR (#475).
+    loopguardrails: "develop-34d9acc"
     # loop-prompt develop b95139a clears the libc6 CVE (getloopscale/loop-prompt#148). It is
     # on GHCR only, private there, and pulled with the ghcr-pull Secret:
     # sha256:3eef757e5d7ba896003ba4f307ca406b0e028aaf6d794e2c4e1c501d1a238069.
     loopprompt: "develop-b95139a"
-    # getloopscale/loop-store, also published to the forge only.
+    # getloopscale/loop-store, on GHCR.
     loopstore: "develop-6250a3c"
     # getloopscale/loop-skills develop 20ffc68, public on GHCR: DELETE /v1/bundles/{id}
     # removes a bundle with its items and tokens (getloopscale/loop-skills#215).

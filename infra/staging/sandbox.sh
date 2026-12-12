@@ -20,7 +20,8 @@
 #   SANDBOX_GATEWAY_PUBKEY   base64 Ed25519 public keys the sandbox trusts, comma-separated:
 #                            loop-console's and the platform MCP server's
 #   SANDBOX_IMAGE            optional; default: the pin of the staging environment
-#   REGISTRY_MIRROR_FILE     optional; the registry an image the host lacks is taken from
+#   GHCR_PULL_FILE           optional; the GHCR read credential an image the host lacks is
+#                            pulled with, default /etc/loop-runtime-staging/ghcr-pull.json
 #   SANDBOX_DOCKER_HOST      optional; the rootless daemon, default: what sandbox-docker.sh prints
 set -euo pipefail
 
@@ -80,30 +81,25 @@ carry_templates() {
   done < <(docker images --format '{{.Repository}}:{{.Tag}}' "$repository" | grep ':template-' || true)
 }
 
-# from_mirror <image>: an image the host does not have is pulled from the registry mirror
-# of REGISTRY_MIRROR_FILE (the file infra/staging/registry-mirror.sh gives the nodes) and
-# tagged with the name it was asked for. The host's Docker does not go through the mirror
-# of the nodes, and the registry the pin names may refuse the host. Without the file, or
-# for an image of another registry, compose pulls the image as before. The login lives in
-# a directory removed on return, and the password travels on stdin.
-from_mirror() {
-  local image="$1" file="${REGISTRY_MIRROR_FILE:-/etc/loop-runtime-staging/registry-mirror.json}"
-  local upstream mirror username mirrored config
+# pull_missing <image>: an image the host does not have is pulled from its registry with
+# the GHCR read credential of GHCR_PULL_FILE ({"username", "password"}): ghcr.io refuses an
+# anonymous pull, and the host's Docker keeps no login (#475). Without the file, or for an
+# image of another registry, compose pulls the image as before. The login lives in a
+# directory removed on return, and the password travels on stdin.
+pull_missing() {
+  local image="$1" file="${GHCR_PULL_FILE:-/etc/loop-runtime-staging/ghcr-pull.json}"
+  local username config
   sdocker image inspect "$image" >/dev/null 2>&1 && return 0
   [ -f "$file" ] || return 0
-  upstream="$(jq -r '.upstream // ""' "$file")"
-  mirror="$(jq -r '.mirror // ""' "$file")"
+  case "$image" in ghcr.io/*) ;; *) return 0 ;; esac
   username="$(jq -r '.username // ""' "$file")"
-  [ -n "$upstream" ] && [ -n "$mirror" ] && [ -n "$username" ] || fail "$file lacks upstream, mirror or username"
-  case "$image" in "$upstream"/*) ;; *) return 0 ;; esac
-  mirrored="$mirror/${image#"$upstream"/}"
+  [ -n "$username" ] || fail "$file lacks username"
   config="$(mktemp -d)"
-  if jq -r '.password // ""' "$file" | sdocker --config "$config" login --username "$username" --password-stdin "$mirror" >/dev/null 2>&1 &&
-    sdocker --config "$config" pull --quiet "$mirrored" >/dev/null; then
-    sdocker tag "$mirrored" "$image"
-    log "took $image from $mirror"
+  if jq -r '.password // ""' "$file" | sdocker --config "$config" login --username "$username" --password-stdin ghcr.io >/dev/null 2>&1 &&
+    sdocker --config "$config" pull --quiet "$image" >/dev/null; then
+    log "pulled $image"
   else
-    log "warning: $mirrored could not be pulled; compose will try $image"
+    log "warning: $image could not be pulled with $file; compose will try it"
   fi
   rm -rf "$config"
 }
@@ -141,7 +137,7 @@ case "${1:-}" in
         "$image" "$SANDBOX_GATEWAY_PUBKEY" "$bind" "${SANDBOX_DOCKER_HOST#unix://}"
     } >"$STATE/env")
 
-    from_mirror "$image"
+    pull_missing "$image"
     carry_templates "$image"
     compose up -d --wait --quiet-pull
     for _ in $(seq 1 60); do

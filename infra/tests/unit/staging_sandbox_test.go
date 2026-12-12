@@ -301,44 +301,47 @@ func TestTheStagingAPIAndSandboxTrustTheMCPServersKey(t *testing.T) {
 	}
 }
 
-// The host's Docker does not go through the registry mirror of the nodes, and ghcr.io refuses
-// an anonymous pull. An image the host does not have is taken from the mirror the host
-// keeps in registry-mirror.json and given the name the pin uses.
-func TestSandboxUpTakesAMissingImageFromTheRegistryMirror(t *testing.T) {
+// ghcr.io refuses an anonymous pull, and the host's Docker keeps no login. An image the
+// host does not have is pulled from its own registry with the credential the host keeps
+// in ghcr-pull.json, under the name the pin uses (#475).
+func TestSandboxUpPullsAMissingImageWithTheGHCRCredential(t *testing.T) {
 	h := newSandboxHost(t)
-	mirror := filepath.Join(h.state, "registry-mirror.json")
-	if err := os.WriteFile(mirror, []byte(`{"upstream": "ghcr.io", "mirror": "git.example.com", "username": "puller", "password": "mirror-secret"}`), 0o600); err != nil {
+	cred := filepath.Join(h.state, "ghcr-pull.json")
+	if err := os.WriteFile(cred, []byte(`{"username": "puller", "password": "pull-secret"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	_, stderr, err := h.run([]string{"LOOP_RUNTIME_VPC_ID=vpc-core", "SANDBOX_GATEWAY_PUBKEY=cHVibGlj",
-		"REGISTRY_MIRROR_FILE=" + mirror, "FAKE_IMAGE_MISSING=1"}, "up")
+		"GHCR_PULL_FILE=" + cred, "FAKE_IMAGE_MISSING=1"}, "up")
 
 	if err != nil {
 		t.Fatalf("sandbox.sh up: %v\n%s", err, stderr)
 	}
 	calls := h.file("calls")
 	for _, want := range []string{
-		"login --username puller --password-stdin git.example.com",
-		"pull --quiet git.example.com/getloopscale/loopsandbox:sha-abc1234",
-		"tag git.example.com/getloopscale/loopsandbox:sha-abc1234 ghcr.io/getloopscale/loopsandbox:sha-abc1234",
+		"login --username puller --password-stdin ghcr.io",
+		"pull --quiet ghcr.io/getloopscale/loopsandbox:sha-abc1234",
 	} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("docker was not asked to %q:\n%s", want, calls)
 		}
 	}
-	if strings.Contains(calls, "mirror-secret") || strings.Contains(stderr, "mirror-secret") {
-		t.Error("the mirror password reached a command line or the log")
+	if strings.Contains(calls, " tag ") {
+		t.Errorf("the image comes under the name the pin uses; nothing needs a tag:\n%s", calls)
 	}
-	if got := h.file("login.stdin"); strings.TrimSpace(got) != "mirror-secret" {
-		t.Errorf("docker login read %q on stdin, want the mirror password", got)
+	if strings.Contains(calls, "pull-secret") || strings.Contains(stderr, "pull-secret") {
+		t.Error("the GHCR password reached a command line or the log")
+	}
+	if got := h.file("login.stdin"); strings.TrimSpace(got) != "pull-secret" {
+		t.Errorf("docker login read %q on stdin, want the GHCR password", got)
 	}
 	if !strings.Contains(h.file("env"), "SANDBOX_IMAGE=ghcr.io/getloopscale/loopsandbox:sha-abc1234\n") {
-		t.Error("the service must still run under the name the pin uses")
+		t.Error("the service must run under the name the pin uses")
 	}
 }
 
-func TestSandboxUpDoesNotPullAnImageTheHostHas(t *testing.T) {
+// The forge's registry mirror is gone: a registry-mirror.json left on a host is not read.
+func TestSandboxUpIgnoresAForgeMirrorFile(t *testing.T) {
 	h := newSandboxHost(t)
 	mirror := filepath.Join(h.state, "registry-mirror.json")
 	if err := os.WriteFile(mirror, []byte(`{"upstream": "ghcr.io", "mirror": "git.example.com", "username": "puller", "password": "mirror-secret"}`), 0o600); err != nil {
@@ -346,28 +349,46 @@ func TestSandboxUpDoesNotPullAnImageTheHostHas(t *testing.T) {
 	}
 
 	_, stderr, err := h.run([]string{"LOOP_RUNTIME_VPC_ID=vpc-core", "SANDBOX_GATEWAY_PUBKEY=cHVibGlj",
-		"REGISTRY_MIRROR_FILE=" + mirror}, "up")
+		"REGISTRY_MIRROR_FILE=" + mirror, "GHCR_PULL_FILE=" + filepath.Join(h.state, "absent.json"), "FAKE_IMAGE_MISSING=1"}, "up")
 
 	if err != nil {
 		t.Fatalf("sandbox.sh up: %v\n%s", err, stderr)
 	}
-	if calls := h.file("calls"); strings.Contains(calls, "login") || strings.Contains(calls, "pull --quiet git.example.com") {
-		t.Errorf("the host has the image, yet docker was sent to the mirror:\n%s", calls)
+	if calls := h.file("calls"); strings.Contains(calls, "git.example.com") {
+		t.Errorf("docker was sent to the forge mirror:\n%s", calls)
 	}
 }
 
-func TestSandboxUpLeavesAMissingImageToComposeWithoutAMirror(t *testing.T) {
+func TestSandboxUpDoesNotPullAnImageTheHostHas(t *testing.T) {
+	h := newSandboxHost(t)
+	cred := filepath.Join(h.state, "ghcr-pull.json")
+	if err := os.WriteFile(cred, []byte(`{"username": "puller", "password": "pull-secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, stderr, err := h.run([]string{"LOOP_RUNTIME_VPC_ID=vpc-core", "SANDBOX_GATEWAY_PUBKEY=cHVibGlj",
+		"GHCR_PULL_FILE=" + cred}, "up")
+
+	if err != nil {
+		t.Fatalf("sandbox.sh up: %v\n%s", err, stderr)
+	}
+	if calls := h.file("calls"); strings.Contains(calls, "login") || strings.Contains(calls, "pull --quiet ghcr.io/getloopscale/loopsandbox") {
+		t.Errorf("the host has the image, yet docker pulled it:\n%s", calls)
+	}
+}
+
+func TestSandboxUpLeavesAMissingImageToComposeWithoutACredential(t *testing.T) {
 	h := newSandboxHost(t)
 
 	_, stderr, err := h.run([]string{"LOOP_RUNTIME_VPC_ID=vpc-core", "SANDBOX_GATEWAY_PUBKEY=cHVibGlj",
-		"REGISTRY_MIRROR_FILE=" + filepath.Join(h.state, "absent.json"), "FAKE_IMAGE_MISSING=1"}, "up")
+		"GHCR_PULL_FILE=" + filepath.Join(h.state, "absent.json"), "FAKE_IMAGE_MISSING=1"}, "up")
 
 	if err != nil {
 		t.Fatalf("sandbox.sh up: %v\n%s", err, stderr)
 	}
 	calls := h.file("calls")
 	if strings.Contains(calls, "login") {
-		t.Errorf("no mirror file, yet docker login was called:\n%s", calls)
+		t.Errorf("no credential file, yet docker login was called:\n%s", calls)
 	}
 	if !strings.Contains(calls, "up -d --wait") {
 		t.Errorf("docker compose was not asked to start the service:\n%s", calls)
