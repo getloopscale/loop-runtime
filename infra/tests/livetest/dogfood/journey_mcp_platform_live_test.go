@@ -732,4 +732,46 @@ var _ = Describe("MCP platform", Label("live", "dogfood", "mcp-platform"), Order
 		_, isError = mcp.call(ctx, "get_artifact", map[string]any{"id": id})
 		Expect(isError).To(BeTrue(), "get_artifact still finds the deleted artifact")
 	})
+
+	It("spec 17: a registered client cannot update its registration to lift the registration rules", func() {
+		status, answer := registerNamedMCPClient(ctx, env, "staging-validate mcp-update-probe")
+		Expect(status).To(Equal(http.StatusCreated), "POST /oauth2/register: %v", answer["error_description"])
+		id, _ := answer["client_id"].(string)
+		registrationToken, _ := answer["registration_access_token"].(string)
+		Expect(id).ToNot(BeEmpty())
+		Expect(registrationToken).ToNot(BeEmpty(), "the registration answer carries no registration_access_token")
+		clientURL := env.AuthBaseURL + "/oauth2/register/" + url.PathEscape(id)
+		DeferCleanup(func() {
+			status, _, err := CurlJSON(context.Background(), env, http.MethodDelete, clientURL, registrationToken, nil)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(status).To(Equal(http.StatusNoContent), "DELETE of the probe client")
+		})
+
+		// What a client gave itself through Hydra's RFC 7592 update on staging (loop-console#839).
+		update, err := json.Marshal(map[string]any{
+			"client_name":                "staging-validate mcp-update-probe",
+			"redirect_uris":              []string{mcpRedirectURI},
+			"grant_types":                []string{"authorization_code", "refresh_token", "client_credentials"},
+			"response_types":             []string{"code", "token"},
+			"token_endpoint_auth_method": "private_key_jwt",
+			"jwks_uri":                   "https://example.com/jwks.json",
+			"audience":                   []string{endpoint},
+			"scope":                      "openid offline_access admin",
+			"authorization_code_grant_access_token_lifespan": "720h",
+		})
+		Expect(err).ToNot(HaveOccurred())
+		status, refusal, err := CurlJSON(ctx, env, http.MethodPut, clientURL, registrationToken, update)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(status).To(Equal(http.StatusMethodNotAllowed), "PUT %s answered %d: %v (loop-console#839)", "/oauth2/register/<id>", status, refusal["error_description"])
+
+		status, stored, err := CurlJSON(ctx, env, http.MethodGet, clientURL, registrationToken, nil)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(status).To(Equal(http.StatusOK), "GET of the probe client")
+		Expect(stringsOf(stored["grant_types"])).To(ConsistOf("authorization_code", "refresh_token"))
+		Expect(stringsOf(stored["response_types"])).To(ConsistOf("code"))
+		Expect(stored["token_endpoint_auth_method"]).To(Equal("none"))
+		Expect(stored["jwks_uri"]).To(Or(BeNil(), Equal("")))
+		Expect(stringsOf(stored["audience"])).To(BeEmpty())
+		Expect(stored["authorization_code_grant_access_token_lifespan"]).ToNot(Equal("720h0m0s"))
+	})
 })

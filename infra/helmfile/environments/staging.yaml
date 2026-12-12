@@ -128,8 +128,10 @@ platformImages:
     # A deleted project leaves the Projects list (getloopscale/loop-console#820), the Labeling
     # Queue opens its export dialog when empty (#821) and Domains shows the certificate (#818).
     # Build f6ac5dc adds the bundle delete to Distribution (getloopscale/loop-skills#215).
-    loopconsole: "develop-f6ac5dc"
-    loopconsole-dashboard: "develop-f6ac5dc"
+    # Build 8f7aa4c answers /oauth2/register/<id> and refuses a client's update of its own
+    # registration (getloopscale/loop-console#839).
+    loopconsole: "develop-8f7aa4c"
+    loopconsole-dashboard: "develop-8f7aa4c"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. Build 89fef68 of develop answers
     # 404, not 500, to a logs read that races the sandbox's deletion
