@@ -147,10 +147,11 @@ platformImages:
     # loop-rag develop 05540a1 bounds the email checks, connector parsers and request bodies
     # (getloopscale/loop-rag#321) and escapes office table cells (getloopscale/loop-rag#322).
     looprag: "develop-05540a1"
-    # loop-guardrails develop 0c2e78b matches the PII email pattern in linear time
-    # (getloopscale/loop-guardrails#106) and runs tenant patterns on RE2
-    # (getloopscale/loop-guardrails#107).
-    loopguardrails: "develop-0c2e78b"
+    # loop-guardrails develop 4e24fe1 matches the PII email pattern in linear time
+    # (getloopscale/loop-guardrails#106), runs tenant patterns on RE2
+    # (getloopscale/loop-guardrails#107) and names the content cap when it refuses
+    # content that is too long (getloopscale/loop-guardrails#109).
+    loopguardrails: "develop-4e24fe1"
     # loop-prompt develop b95139a clears the libc6 CVE (getloopscale/loop-prompt#148). It is
     # on GHCR only, private there, and pulled with the ghcr-pull Secret:
     # sha256:3eef757e5d7ba896003ba4f307ca406b0e028aaf6d794e2c4e1c501d1a238069.
