@@ -183,6 +183,10 @@ func newConvergenceLoop(cfg config.Config, d Deps, logger *slog.Logger) *release
 	if d.Sync != nil {
 		loop.WithDiagnostics(d.Sync)
 	}
+	// The probed port and path are in the build's app specs (#428).
+	if d.BuildStore != nil {
+		loop.WithBuildApps(d.BuildStore)
+	}
 	return loop
 }
 

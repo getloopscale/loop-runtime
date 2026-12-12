@@ -34,7 +34,33 @@ func (f *fakeWorkloadDiagnostics) ProbeFailures(_ context.Context, appName strin
 // timeOutRelease runs one convergence pass over a release that is past its
 // sync timeout, synced but never healthy, and returns the deploy.sync_failed
 // reason the CLI, the console and the MCP read.
-func timeOutRelease(t *testing.T, apps string, diagnostics deploycontracts.WorkloadDiagnostics) string {
+// fakeBuildApps answers the app specs a build was submitted with.
+type fakeBuildApps struct {
+	specs []db.BuildAppSpec
+	err   error
+}
+
+func (f *fakeBuildApps) GetBuildApps(_ context.Context, _ string) ([]db.BuildAppSpec, error) {
+	return f.specs, f.err
+}
+
+// releaseAppsOf is the release's apps in the shape the build callback writes them
+// (deploycontracts.AppRelease): names and images, no port and no healthcheck.
+func releaseAppsOf(specs []db.BuildAppSpec) string {
+	apps := make([]deploycontracts.AppRelease, 0, len(specs))
+	for _, s := range specs {
+		apps = append(apps, deploycontracts.AppRelease{Name: s.Name, ImageDigest: "registry/" + s.Name + ":abc", Type: "server", Rendering: s.Rendering})
+	}
+	raw, _ := json.Marshal(apps)
+	return string(raw)
+}
+
+func timeOutRelease(t *testing.T, specs []db.BuildAppSpec, diagnostics deploycontracts.WorkloadDiagnostics) string {
+	t.Helper()
+	return timeOutReleaseWith(t, releaseAppsOf(specs), &fakeBuildApps{specs: specs}, diagnostics)
+}
+
+func timeOutReleaseWith(t *testing.T, apps string, buildApps BuildAppsReader, diagnostics deploycontracts.WorkloadDiagnostics) string {
 	t.Helper()
 	rs := newFakeConvergenceReleaseStore()
 	rel := db.Release{
@@ -54,6 +80,9 @@ func timeOutRelease(t *testing.T, apps string, diagnostics deploycontracts.Workl
 	)
 	if diagnostics != nil {
 		loop.WithDiagnostics(diagnostics)
+	}
+	if buildApps != nil {
+		loop.WithBuildApps(buildApps)
 	}
 
 	loop.verifyRelease(context.Background(), &rs.pending[0])
@@ -91,7 +120,7 @@ func TestSyncTimeoutNamesTheProbeAndTheStatusItGot(t *testing.T) {
 		Message: "Readiness probe failed: HTTP probe failed with statuscode: 404",
 	}}}
 
-	reason := timeOutRelease(t, `[{"name":"web","port":3000,"healthcheck":"/ready"}]`, diagnostics)
+	reason := timeOutRelease(t, []db.BuildAppSpec{{Name: "web", Port: 3000, HealthPath: "/ready"}}, diagnostics)
 
 	assertReasonHas(t, reason,
 		"readiness probe GET :3000/ready answered 404",
@@ -111,7 +140,7 @@ func TestSyncTimeoutNamesARefusedConnectionOnTheDeclaredPort(t *testing.T) {
 		Message: `Startup probe failed: Get "http://10.244.1.7:8080/healthz": dial tcp 10.244.1.7:8080: connect: connection refused`,
 	}}}
 
-	reason := timeOutRelease(t, `[{"name":"api","port":8080,"healthcheck":"/healthz"}]`, diagnostics)
+	reason := timeOutRelease(t, []db.BuildAppSpec{{Name: "api", Port: 8080, HealthPath: "/healthz"}}, diagnostics)
 
 	assertReasonHas(t, reason,
 		"startup probe GET :8080/healthz refused the connection",
@@ -124,7 +153,7 @@ func TestSyncTimeoutNamesAContainerThatKeepsRestarting(t *testing.T) {
 		Message: "Back-off restarting failed container web in pod proj-1-web-7d9f_tn-1(abc)",
 	}}}
 
-	reason := timeOutRelease(t, `[{"name":"web"}]`, diagnostics)
+	reason := timeOutRelease(t, []db.BuildAppSpec{{Name: "web"}}, diagnostics)
 
 	assertReasonHas(t, reason, "container web keeps restarting", "loopscale logs")
 }
@@ -134,7 +163,7 @@ func TestSyncTimeoutNamesAContainerThatKeepsRestarting(t *testing.T) {
 func TestSyncTimeoutNamesTheDeclaredProbeWhenNoResultCanBeRead(t *testing.T) {
 	diagnostics := &fakeWorkloadDiagnostics{err: errors.New("events unavailable")}
 
-	reason := timeOutRelease(t, `[{"name":"web"},{"name":"site","rendering":"static"}]`, diagnostics)
+	reason := timeOutRelease(t, []db.BuildAppSpec{{Name: "web"}, {Name: "site", Rendering: "static"}}, diagnostics)
 
 	assertReasonHas(t, reason, "did not become healthy", "web is probed with GET :3000/health")
 	if strings.Contains(reason, "site") {
@@ -148,10 +177,28 @@ func TestSyncTimeoutReasonStillClassifiesAsPodUnhealthy(t *testing.T) {
 		Message: `Readiness probe failed: Get "http://10.0.0.1:3000/health": context deadline exceeded (Client.Timeout exceeded while awaiting headers)`,
 	}}}
 
-	reason := timeOutRelease(t, `[{"name":"web"}]`, diagnostics)
+	reason := timeOutRelease(t, []db.BuildAppSpec{{Name: "web"}}, diagnostics)
 
 	assertReasonHas(t, reason, "readiness probe GET :3000/health got no answer within")
 	if got := classifyAbortReason(reason); got != "pod-unhealthy" {
 		t.Errorf("classifyAbortReason = %q, want pod-unhealthy", got)
+	}
+}
+
+// The healthcheck the probes request is in the build's app specs, not in the
+// release's apps. A release that cannot read them names no path rather than a
+// wrong one.
+func TestSyncTimeoutNamesNoPathWhenTheBuildAppsCannotBeRead(t *testing.T) {
+	diagnostics := &fakeWorkloadDiagnostics{failures: []deploycontracts.ProbeFailure{{
+		Workload: "proj-1-web", Container: "web", Reason: "Unhealthy", Count: 54,
+		Message: "Startup probe failed: HTTP probe failed with statuscode: 404",
+	}}}
+	specs := []db.BuildAppSpec{{Name: "web", Port: 3000, HealthPath: "/ready"}}
+
+	reason := timeOutReleaseWith(t, releaseAppsOf(specs), &fakeBuildApps{err: errors.New("db down")}, diagnostics)
+
+	assertReasonHas(t, reason, "web: startup probe answered 404 (container web, 54 failures)")
+	if strings.Contains(reason, "/health") {
+		t.Errorf("the reason names a path the build did not declare: %q", reason)
 	}
 }
