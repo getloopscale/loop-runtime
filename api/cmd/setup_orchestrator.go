@@ -193,6 +193,7 @@ func setupOrchestrator(
 	deploySecrets deploycontracts.EnvironmentSecrets,
 	promotedApps release.PromotionAppExposer,
 	projectEnvironments projects.ProjectDeleteEnvironments,
+	projectRepositories projects.ProjectDeleteRepositories,
 ) *OrchestratorDeps {
 	// The orchestrator builds its OWN project store for the deploy-time
 	// EnsureProject path (`loopscale deploy <new-name>`). It is wired through the same
@@ -516,6 +517,7 @@ func setupOrchestrator(
 		WorkflowCanceller: workflows.WorkflowSubmitter,
 		Sync:              workflows.SyncClient,
 		Environments:      projectEnvironments,
+		Repositories:      projectRepositories,
 	})
 
 	// ArgoCD sync callback activator — processes webhook from ArgoCD Notifications.

@@ -45,6 +45,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Deleting a project disconnects its GitHub repository, so another project can connect it. The link used to outlive the project, and every other project got 409 `REPO_ALREADY_LINKED` for that repository. If the repository cannot be disconnected, the delete fails and keeps the project, so it can be retried. (#456)
 - A build no longer holds its environment for good when Argo loses the result of a step and keeps reporting the workflow Running. The build reaper still spares a running workflow past the RUNNING budget, but after twice that budget (60 minutes by default) it fails the build, which frees the environment for the next deploy instead of answering 409 `DEPLOY_IN_PROGRESS`, and stops the workflow. (#464)
 - Two projects of one team deployed at the same time both go live. Every project of a team deploys from the same GitOps repository, so a deploy of one project moved the revision the other's release was waiting for, and that release failed with a sync timeout although its version was running. A release now also counts as deployed when the synced revision holds its own manifests at its project's path; a newer deploy of the same environment still blocks it. (#447)
 - On staging the database proxy pulls the private loopdatabases image: the `aws-secrets-manager` release also writes `ghcr-pull` into `loop-runtime-tenant-databases`, and the `loopdatabases-proxy` release names it. (#354)
