@@ -246,10 +246,12 @@ func TestSafeExtractTarGz_RejectsFileCountLimit(t *testing.T) {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	// maxFileCount+1 zero-byte regular files
+	// maxFileCount+1 zero-byte regular entries. They share one name: the
+	// budget counts entries, not distinct paths, and a single destination file
+	// keeps the run from creating (and cleaning up) 100k directory entries.
 	for i := 0; i <= maxFileCount; i++ {
 		hdr := &tar.Header{
-			Name:     "file" + itoa(i),
+			Name:     "file",
 			Typeflag: tar.TypeReg,
 			Mode:     0644,
 			Size:     0,
@@ -273,29 +275,4 @@ func TestSafeExtractTarGz_RejectsFileCountLimit(t *testing.T) {
 	if !isErrType(err, ErrFileCountLimit) {
 		t.Errorf("expected ErrFileCountLimit, got: %v", err)
 	}
-}
-
-// itoa is a tiny stdlib-free int-to-string helper to keep this test
-// file's import surface small (the encoding pattern doesn't matter,
-// just uniqueness of file names within the loop).
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
 }

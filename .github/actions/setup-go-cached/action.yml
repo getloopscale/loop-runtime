@@ -2,10 +2,14 @@
 #
 # Why not setup-go's own cache: it keys on the go.sum files a job names, so each job wrote
 # its own 1.4 GB entry. Here the key covers every go.sum in the repository plus a SCOPE,
-# and only four scopes exist, because Go's build cache is content addressed and what one
+# and only five scopes exist, because Go's build cache is content addressed and what one
 # job compiles is reused by another only when both build the same thing:
 #   build  the workspace build and vet of every module; restored by the shards that only
-#          compile on top of it (api, secrets, tenant-isolation, race)
+#          compile on top of it (api, secrets, tenant-isolation)
+#   race   the race detector run over pkg and api. -race instruments every package,
+#          dependencies included, so nothing in the build scope serves it. On the build
+#          scope its test step took 269 s while its 60 packages ran for 100 s in total,
+#          four at a time (develop run 48917561794, measured 2026-12-12)
 #   ops    the cmd/loop-runtime-ops suite, whose module-selfcontained test builds every
 #          module with GOWORK=off (108 s with the build scope, measured 2026-12-11)
 #   public public-checks: build, vet and tests of the independent modules with GOWORK=off.
@@ -26,7 +30,7 @@ inputs:
     description: go.mod whose Go version is installed, relative to repo-dir.
     default: api/go.mod
   scope:
-    description: Cache scope (build, ops, public or infra).
+    description: Cache scope (build, race, ops, public or infra).
     default: build
 
 outputs:
@@ -56,8 +60,8 @@ runs:
       run: |
         set -euo pipefail
         case "$SCOPE" in
-          build|ops|public|infra) ;;
-          *) echo "::error::unknown Go cache scope '$SCOPE' (build, ops, public or infra)"; exit 1 ;;
+          build|race|ops|public|infra) ;;
+          *) echo "::error::unknown Go cache scope '$SCOPE' (build, race, ops, public or infra)"; exit 1 ;;
         esac
         sum=$(git ls-files -z -- go.work go.work.sum '*go.sum' | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-20)
         echo "key=go-${RUNNER_OS}-${SCOPE}-${sum}" >> "$GITHUB_OUTPUT"
