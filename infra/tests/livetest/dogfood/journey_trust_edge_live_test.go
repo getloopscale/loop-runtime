@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -111,5 +112,42 @@ var _ = Describe("Guardrails on the app host", Label("live", "dogfood", "trust-e
 			return false
 		}).WithTimeout(30*time.Second).WithPolling(3*time.Second).Should(BeTrue(),
 			"no block recorded since the journey started")
+	})
+
+	// getloopscale/loop-guardrails#106: the PII email pattern backtracked quadratically on a run
+	// of dots, and on the staging service 40k dots took 1 s, so 160k held it for about 16 s. Fixed,
+	// the scan is linear and the answer comes back in well under a second.
+	It("scans a long run of dots for PII within seconds", func() {
+		started := time.Now()
+		status, out := trust("POST", "/guard", map[string]any{
+			"content":   strings.Repeat(".", 160_000) + "<",
+			"direction": "input",
+		})
+		elapsed := time.Since(started)
+		Expect(status).To(Equal(200), "POST /v1/trust/guard: %v", out)
+		Expect(elapsed).To(BeNumerically("<", 5*time.Second), "the PII scan of 160k dots took %s", elapsed)
+	})
+
+	// getloopscale/loop-guardrails#107: a tenant pattern with overlapping alternation passed the
+	// ReDoS check and ran on V8, where (a|a)+$ grows about 3x with every two characters: 26 took
+	// 0.9 s on staging. On RE2 it is linear, and a lookahead, which RE2 cannot run, is refused.
+	It("runs a tenant pattern with overlapping alternation in linear time", func() {
+		started := time.Now()
+		status, out := trust("POST", "/validators:test", map[string]any{
+			"spec":    map[string]any{"kind": "regex-match", "pattern": "(a|a)+$", "action": "block"},
+			"content": strings.Repeat("a", 30) + "!",
+		})
+		elapsed := time.Since(started)
+		Expect(status).To(Equal(200), "POST /v1/trust/validators:test: %v", out)
+		Expect(elapsed).To(BeNumerically("<", 5*time.Second), "(a|a)+$ on 31 characters took %s", elapsed)
+		result, _ := out["result"].(map[string]any)
+		Expect(result["action"]).To(Equal("allow"), "the pattern cannot match a text ending in '!': %v", out)
+
+		status, out = trust("POST", "/validators:test", map[string]any{
+			"spec":    map[string]any{"kind": "regex-match", "pattern": "secret(?=\\d)", "action": "block"},
+			"content": "secret1",
+		})
+		Expect(status).To(Equal(422), "a lookahead must be refused, not run: %v", out)
+		Expect(out["code"]).To(Equal("INVALID_SPEC"))
 	})
 })

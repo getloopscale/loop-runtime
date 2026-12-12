@@ -144,9 +144,13 @@ platformImages:
     # loop-mem develop 657089b on GHCR: reflect sends a user message (getloopscale/loop-mem#368),
     # a provider-rejected key answers 503 (#367) and the base image clears CVE-2026-136270 (#370).
     loopmem: "develop-657089b"
-    looprag: "develop-fb88701"
-    # getloopscale/loop-guardrails develop 34d9acc, the only build on GHCR (#475).
-    loopguardrails: "develop-34d9acc"
+    # loop-rag develop 05540a1 bounds the email checks, connector parsers and request bodies
+    # (getloopscale/loop-rag#321) and escapes office table cells (getloopscale/loop-rag#322).
+    looprag: "develop-05540a1"
+    # loop-guardrails develop 0c2e78b matches the PII email pattern in linear time
+    # (getloopscale/loop-guardrails#106) and runs tenant patterns on RE2
+    # (getloopscale/loop-guardrails#107).
+    loopguardrails: "develop-0c2e78b"
     # loop-prompt develop b95139a clears the libc6 CVE (getloopscale/loop-prompt#148). It is
     # on GHCR only, private there, and pulled with the ghcr-pull Secret:
     # sha256:3eef757e5d7ba896003ba4f307ca406b0e028aaf6d794e2c4e1c501d1a238069.
