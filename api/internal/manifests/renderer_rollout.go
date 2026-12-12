@@ -271,7 +271,7 @@ func buildRolloutService(ri renderScope, app AppManifestInput, svcName string, p
 		"runtime.getloopscale.com/project": ri.ProjectID,
 	}
 	if port == 0 {
-		port = 3000
+		port = DefaultAppPort
 	}
 	return k8sService{
 		APIVersion: "v1",
@@ -301,7 +301,7 @@ func buildTraefikService(ri renderScope, app AppManifestInput, port int) traefik
 	labels := commonLabels(ri, app)
 	resName := resourceName(ri.ProjectID, app.Name)
 	if port == 0 {
-		port = 3000
+		port = DefaultAppPort
 	}
 	return traefikWeightedService{
 		APIVersion: "traefik.io/v1alpha1",

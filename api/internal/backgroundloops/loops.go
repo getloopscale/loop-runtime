@@ -178,6 +178,11 @@ func newConvergenceLoop(cfg config.Config, d Deps, logger *slog.Logger) *release
 	if d.GitOps != nil {
 		loop.WithManifestReader(d.GitOps)
 	}
+	// A release that times out names the probe that failed and what it got,
+	// read from its pods' events through Argo CD (#428).
+	if d.Sync != nil {
+		loop.WithDiagnostics(d.Sync)
+	}
 	return loop
 }
 

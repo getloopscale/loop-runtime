@@ -5,6 +5,7 @@ package projects
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
@@ -34,6 +36,14 @@ type ProjectDeleterDeps struct {
 	WorkflowCanceller WorkflowCanceller                  // nil-safe: skips workflow cancel if not set
 	Sync              deploycontracts.SyncRecoveryClient // nil-safe: skips ArgoCD sync trigger if not set
 	Environments      ProjectDeleteEnvironments          // nil-safe: when nil, the tenant keeps the project's environments
+	Repositories      ProjectDeleteRepositories          // nil-safe: when nil, the project's repository stays connected
+}
+
+// ProjectDeleteRepositories is the repository-link operation project deletion
+// needs: disconnecting the project's GitHub repository (ISP). It answers
+// ports.ErrRepositoryNotLinked when the project has no repository.
+type ProjectDeleteRepositories interface {
+	UnlinkRepository(ctx context.Context, tenantID, projectName string) error
 }
 
 // ProjectDeleteEnvironments is the tenant operation project deletion needs: taking
@@ -79,6 +89,7 @@ type ProjectDeleter struct {
 	workflowCanceller WorkflowCanceller
 	sync              deploycontracts.SyncRecoveryClient
 	environments      ProjectDeleteEnvironments
+	repositories      ProjectDeleteRepositories
 }
 
 // NewProjectDeleter creates a new ProjectDeleter with all dependencies injected.
@@ -94,6 +105,7 @@ func NewProjectDeleter(deps ProjectDeleterDeps) *ProjectDeleter {
 		workflowCanceller: deps.WorkflowCanceller,
 		sync:              deps.Sync,
 		environments:      deps.Environments,
+		repositories:      deps.Repositories,
 	}
 }
 
@@ -220,6 +232,13 @@ func (d *ProjectDeleter) Delete(ctx context.Context, req ProjectDeleteInput) (*P
 			return nil, err
 		}
 
+		// The repository link is keyed by project name, not by the project row,
+		// so it outlives the project unless it is removed here, and the
+		// repository could then never be connected to another project (#456).
+		if err := d.disconnectRepository(ctx, req.TenantID, projectNameForQueries); err != nil {
+			return nil, err
+		}
+
 		// All environments removed — delete the project record
 		if err := d.projectStore.DeleteProject(ctx, req.TenantID, req.ProjectID); err != nil {
 			slog.Warn("failed to delete project record (non-fatal, environments already cleaned)",
@@ -246,6 +265,20 @@ func (d *ProjectDeleter) removeFromTenant(ctx context.Context, tenantID, project
 			project, err)
 	}
 	return nil
+}
+
+// disconnectRepository removes the project's repository link. A project with no
+// repository is fine. Any other failure stops the delete before the project
+// record goes, so the project stays visible and the delete can be retried.
+func (d *ProjectDeleter) disconnectRepository(ctx context.Context, tenantID, project string) error {
+	if d.repositories == nil {
+		return nil
+	}
+	err := d.repositories.UnlinkRepository(ctx, tenantID, project)
+	if err == nil || errors.Is(err, ports.ErrRepositoryNotLinked) {
+		return nil
+	}
+	return fmt.Errorf("project delete: disconnect the repository of %s (the project is kept, retry the delete): %w", project, err)
 }
 
 // applicationExpected reports whether the environment still has an Argo CD
