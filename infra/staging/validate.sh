@@ -223,11 +223,13 @@ JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || 
 #
 # The staging host runs out of memory when every group starts its first deploy at once: on
 # e7ac663 the load reached 66 on 8 cores a minute after seven groups started, and on b3a890a
-# the API and Kratos answered 502 and 504 until the journeys failed. At most
-# JOURNEY_GROUPS_MAX_PARALLEL groups run at a time, in this order: the two longest first
-# (sample 700 s and pair 730 s on e87b88f and b3a890a), then the two of the validation
-# identity, whose end starts the screen pass, then the rest as places free up.
-export JOURNEY_GROUPS_MAX_PARALLEL=4
+# the API and Kratos answered 502 and 504 until the journeys failed. Four at a time were
+# still too many: on 8ae53b5 the load reached 95, available memory fell to 1.1 GB and 13
+# specs failed on 502 answers. At most JOURNEY_GROUPS_MAX_PARALLEL groups run at a time, in
+# this order: the two longest first (sample 700 s and pair 730 s on e87b88f and b3a890a),
+# then the two of the validation identity, whose end starts the screen pass, then the rest
+# as places free up.
+export JOURNEY_GROUPS_MAX_PARALLEL=2
 JOURNEY_GROUPS=(
 "sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25"
 "pair: gitops-pair"
