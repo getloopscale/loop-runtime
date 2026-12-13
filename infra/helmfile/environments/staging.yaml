@@ -152,8 +152,10 @@ platformImages:
     # (getloopscale/loop-guardrails#107), names the content cap when it refuses
     # content that is too long (getloopscale/loop-guardrails#109), and caps the compiled
     # size of tenant patterns and runs them in a worker with a 100 ms deadline and a
-    # bounded wait for a free worker (getloopscale/loop-guardrails#111).
-    loopguardrails: "develop-543608a"
+    # bounded wait for a free worker (getloopscale/loop-guardrails#111). develop ee44222
+    # serializes validator creates per workspace, so two concurrent creates cannot both pass
+    # the count limit or the pattern cap (getloopscale/loop-guardrails#114).
+    loopguardrails: "develop-ee44222"
     # loop-prompt develop b95139a clears the libc6 CVE (getloopscale/loop-prompt#148). It is
     # on GHCR only, private there, and pulled with the ghcr-pull Secret:
     # sha256:3eef757e5d7ba896003ba4f307ca406b0e028aaf6d794e2c4e1c501d1a238069.
