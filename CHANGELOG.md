@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Staging's certificates for the tenant apps and the database host are issued over DNS-01 through Cloudflare, where the getloopscale.app zone moved on 2026-12-13. The renewal timers read a Cloudflare token scoped to that zone from `/etc/loop-runtime-edge/cloudflare-dns-token` instead of the Hostinger API token. (#500)
 - Staging's platform hosts (api, auth, app, cloud, mcp and artifacts) answer `/robots.txt` with `Disallow: /` and send `X-Robots-Tag: noindex, nofollow` on every response, so search engines stop indexing them under the company's domain. (#497)
 
 ## [0.4.0] - 2026-12-12
