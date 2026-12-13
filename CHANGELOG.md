@@ -12,6 +12,10 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Migration 000078 adds `early_access_grants`, the hashed addresses allowed to create an account while loop-console's early access gate is on, and the chart's `config.earlyAccessGate` sets `EARLY_ACCESS_GATE`. The staging and prod overlays turn the gate on. (getloopscale/loop-console#844)
+
 ### Changed
 
 - Staging's certificates for the tenant apps and the database host are issued over DNS-01 through Cloudflare, where the getloopscale.app zone moved on 2026-12-13. The renewal timers read a Cloudflare token scoped to that zone from `/etc/loop-runtime-edge/cloudflare-dns-token` instead of the Hostinger API token. (#500)

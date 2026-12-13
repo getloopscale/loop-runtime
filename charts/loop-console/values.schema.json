@@ -299,6 +299,11 @@
           "type": "string",
           "pattern": "^$|^https?://[^\\s]+$",
           "description": "Prometheus the cost aggregator reads; unset, the aggregator does not start (LOOP_RUNTIME_PROMETHEUS_URL)."
+        },
+        "earlyAccessGate": {
+          "type": "string",
+          "enum": ["", "true", "false"],
+          "description": "EARLY_ACCESS_GATE: \"true\" lets only addresses in early_access_grants create an account. Empty or \"false\" leaves signup open."
         }
       }
     },
