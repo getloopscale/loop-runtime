@@ -58,6 +58,13 @@ http://:{$EDGE_ASK_PORT} {
 }
 
 {$EDGE_HOSTS} {
+	# Staging is not for search engines. These hosts live under the company's own domain,
+	# and Google had indexed some of them. Deferred, so a backend header cannot replace it.
+	header >X-Robots-Tag "noindex, nofollow"
+	@robots path /robots.txt
+	respond @robots "User-agent: *
+Disallow: /
+" 200
 	reverse_proxy {$EDGE_ORIGIN} {
 		header_up Host {$EDGE_ALB_DNS_NAME}
 		# Caddy sets this by default; it is written out because the routing depends on it.

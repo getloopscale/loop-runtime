@@ -12,6 +12,10 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Staging's platform hosts (api, auth, app, cloud, mcp and artifacts) answer `/robots.txt` with `Disallow: /` and send `X-Robots-Tag: noindex, nofollow` on every response, so search engines stop indexing them under the company's domain. (#497)
+
 ## [0.4.0] - 2026-12-12
 
 ### Added
