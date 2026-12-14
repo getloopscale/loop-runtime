@@ -133,10 +133,11 @@ platformImages:
     loopconsole: "develop-8f7aa4c"
     loopconsole-dashboard: "develop-8f7aa4c"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
-    # infra/staging/sandbox.sh runs it on the host's Docker. Build 6eed16c of develop has no
-    # fake driver and no default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER,
-    # and it sets container (getloopscale/loop-sandbox#62).
-    loopsandbox: "sha-6eed16c"
+    # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
+    # default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER, and it sets container
+    # (getloopscale/loop-sandbox#62). Build 2705d7a is release 0.5.0, which answers
+    # image_pull_failed when an image pull fails (getloopscale/loop-sandbox#71).
+    loopsandbox: "sha-2705d7a"
     # The data-plane services, each published by its own repository: loop-trace public on
     # GHCR, loop-rag private there (pulled with aws.imagePullSecret).
     # loop-trace develop 9f9cc5e adds the observability:mint-write scope, which loopprompt's
