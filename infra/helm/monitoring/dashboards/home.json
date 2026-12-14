@@ -76,6 +76,17 @@
     {
       "asDropdown": false,
       "icon": "external link",
+      "includeVars": false,
+      "keepTime": true,
+      "tags": [],
+      "targetBlank": false,
+      "title": "Clusters Overview",
+      "type": "link",
+      "url": "/d/loop-runtime-clusters-overview"
+    },
+    {
+      "asDropdown": false,
+      "icon": "external link",
       "includeVars": true,
       "keepTime": true,
       "tags": [],
@@ -173,6 +184,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
+      "description": "Scrape health of the loop-runtime-api /metrics endpoint (job loop-runtime-api-metrics, core cluster).",
       "fieldConfig": {
         "defaults": {
           "thresholds": {
@@ -235,7 +247,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "up{job=\"kubernetes-pods\", app=\"loop-runtime-api\"}",
+          "expr": "max(up{job=\"loop-runtime-api-metrics\"})",
           "legendFormat": "",
           "refId": "A"
         }
@@ -319,6 +331,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
+      "description": "Available replicas of the gitea Deployment in core (loop-runtime-system). Gitea exports no metrics of its own here, so this reads kube-state-metrics.",
       "fieldConfig": {
         "defaults": {
           "thresholds": {
@@ -381,7 +394,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "up{job=~\".*gitea.*\"}",
+          "expr": "clamp_max(sum(kube_deployment_status_replicas_available{cluster=\"core\", namespace=\"loop-runtime-system\", deployment=\"gitea\"}), 1)",
           "legendFormat": "",
           "refId": "A"
         }
@@ -392,6 +405,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
+      "description": "Running argocd-application-controller pods in the argocd namespace of the core cluster.",
       "fieldConfig": {
         "defaults": {
           "thresholds": {
@@ -454,7 +468,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "clamp_max(count(kube_pod_status_phase{namespace=\"loop-runtime-system\", pod=~\"argocd-application-controller.*\", phase=\"Running\"}), 1)",
+          "expr": "clamp_max(sum(kube_pod_status_phase{cluster=\"core\", namespace=\"argocd\", pod=~\"argocd-application-controller.*\", phase=\"Running\"}), 1)",
           "legendFormat": "",
           "refId": "A"
         }
@@ -465,6 +479,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
+      "description": "Available replicas of the Argo Workflows controller Deployment in the build cluster (namespace argo). The controller's own metrics are not scraped, so this reads kube-state-metrics.",
       "fieldConfig": {
         "defaults": {
           "thresholds": {
@@ -527,7 +542,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "up{job=\"argo-workflows\"}",
+          "expr": "clamp_max(sum(kube_deployment_status_replicas_available{cluster=\"build\", namespace=\"argo\", deployment=\"argo-workflows-workflow-controller\"}), 1)",
           "legendFormat": "",
           "refId": "A"
         }
@@ -943,7 +958,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "loop_runtime_build_queue_depth or vector(0)",
+          "expr": "sum(loop_runtime_build_queue_depth) or vector(0)",
           "legendFormat": "",
           "refId": "A"
         }
@@ -1435,7 +1450,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "loop_runtime_sse_connections_active or vector(0)",
+          "expr": "sum(loop_runtime_sse_connections_active) or vector(0)",
           "legendFormat": "",
           "refId": "A"
         }
