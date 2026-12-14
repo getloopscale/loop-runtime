@@ -36,4 +36,6 @@ func init() {
 	// #470 — loop-console's data-plane admin keys, then the edge that depends on them.
 	seedRegistry.Register(seed.NewDataPlaneAdminKeysSeed())
 	seedRegistry.Register(seed.NewDataPlaneEdgeSeed())
+	// loop-prompt#67 — the looptrace key loopprompt mints per-workspace span export keys with.
+	seedRegistry.Register(seed.NewLoopPromptSpanExportSeed())
 }

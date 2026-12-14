@@ -28,7 +28,7 @@
 //
 // Pivot rationale: original implementation was a bash test
 // (infra/tests/check-stripe-sot-shape_test.sh) but that triggered
-// the unhomed-baseline gate (domain "test" un-homed +1). Per
+// the shell-script ratchet (domain "test" un-homed +1). Per
 // goal "ALWAYS FAANG LEVEL, and without rework, NO WORKAROUNDS",
 // re-implemented as Go test in the canonical hermetic test umbrella
 // (infra/tests/charts/) which runs via `go test ./charts/` already

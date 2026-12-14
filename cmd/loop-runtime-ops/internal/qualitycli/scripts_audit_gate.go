@@ -16,7 +16,7 @@ func init() {
 	register(Gate{
 		Name:    "scripts-audit",
 		Summary: "Audits shell scripts against the allowlist ledger.",
-		// emits the CSV ledger; no-new-bash is the gate
+		// emits the CSV ledger
 		Wiring: utility,
 		Setup:  setupScriptsAudit,
 	})

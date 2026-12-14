@@ -21,7 +21,7 @@
 //     parent dir, so unrelated same-basename files never collide.
 //   - Comment/provenance exclusion: lines that are pure comments or carry
 //     "Migrated from"/"replaced by"/"per plan" provenance are not "live".
-//   - EC-04 parity with nonewbash: base-ref unreachable fails LOUD.
+//   - EC-04: base-ref unreachable fails LOUD.
 package danglingrefs
 
 import (
@@ -49,9 +49,8 @@ type Outcome struct {
 func (o Outcome) Verdict() verdict.Verdict { return verdict.FromPass(o.Pass) }
 
 // excludedPathFragments are files that legitimately NAME a deleted script
-// without being a live caller (the allowlist, the audit CSV).
+// without being a live caller (the audit CSV).
 var excludedPathFragments = []string{
-	"shell-scripts-allowlist.md",
 	"scripts-audit",
 }
 

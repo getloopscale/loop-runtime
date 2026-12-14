@@ -27,6 +27,14 @@ env:
   NODE_ENV: production
 secretEnv:
   - { name: LOOPPROMPT_ADMIN_BOOTSTRAP_TOKEN, key: admin-bootstrap-token }
+  # looptrace's OTLP address and an observability:mint-write key, with which loopprompt mints a
+  # short-lived write key per workspace, so each tenant's prompt spans land in the tenant's
+  # own workspace (loop-prompt#67). `loop-runtime-ops seed loopprompt-span-export` writes both
+  # after the deploy and rolls loopprompt. Until then neither is set and tracing is off;
+  # loopprompt refuses to start with the address and no key, which is why both come from
+  # one Secret.
+  - { name: LOOPPROMPT_OTLP_ENDPOINT, secret: loopprompt-span-export, key: otlp-endpoint, optional: true }
+  - { name: LOOPPROMPT_LOOPTRACE_MINT_KEY, secret: loopprompt-span-export, key: mint-key, optional: true }
 
 externalSecret:
   store: aws-secrets-manager

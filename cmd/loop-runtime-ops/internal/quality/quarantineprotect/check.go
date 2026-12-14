@@ -14,7 +14,7 @@
 // DELETE operations are allowed ONLY when the PR title contains the marker
 // `[ARCHIVE-DELETE]` (anti-accidental-delete safeguard).
 //
-// EC-04 (from nonewbash precedent): gate fails LOUD with BASE_REF_UNREACHABLE
+// EC-04: gate fails LOUD with BASE_REF_UNREACHABLE
 // when base-ref is unreachable (shallow clone).
 package quarantineprotect
 
@@ -69,7 +69,7 @@ func Check(cfg Config) (*Outcome, error) {
 		addedOrMod = cfg.DiffAddedOrMod
 		deleted = cfg.DiffDeleted
 	} else {
-		// Pre-flight: verify base-ref reachable (EC-04 from nonewbash).
+		// Pre-flight: verify base-ref reachable (EC-04).
 		if err := revrange.VerifyReachable(cfg.RepoRoot, cfg.BaseRef); err != nil {
 			return nil, err
 		}

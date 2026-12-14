@@ -19,7 +19,7 @@ func init() {
 }
 
 func setupSecurityContext(fs *flag.FlagSet) Check {
-	gate := fs.Bool("gate", false, "gate mode: exit 1 if any NON-CONFORMANT chart lacks an ADR exception")
+	gate := fs.Bool("gate", false, "gate mode: exit 1 on a NON-CONFORMANT chart that is not listed in "+securitycontext.DefaultExceptionsPath+", or on a listed chart that conforms")
 	return func(inv Invocation) (verdict.Result, error) {
 		o, err := securitycontext.Check(securitycontext.Config{Root: inv.Root, Gate: *gate})
 		if err != nil {
@@ -28,13 +28,22 @@ func setupSecurityContext(fs *flag.FlagSet) Check {
 
 		if *gate {
 			if o.Verdict() == verdict.Pass {
-				inv.Stdout.Println("✅ securityContext audit GREEN — 0 NON-CONFORMANT charts without ADR exception.")
+				inv.Stdout.Println("✅ securityContext audit GREEN: every NON-CONFORMANT chart is listed with a reason.")
 				return o, nil
 			}
-			inv.Stderr.Printf("❌ securityContext audit FAILED — %d NON-CONFORMANT chart(s) without ADR:\n", len(o.Violations))
-			for _, v := range o.Violations {
-				inv.Stderr.Printf("  - %s\n", v)
-				inv.Stderr.Printf("    Action: fix securityContext in infra/helm/%s/, OR create infra/helm/%s/ADR-securitycontext-exception.md\n", v, v)
+			if len(o.Violations) > 0 {
+				inv.Stderr.Printf("❌ securityContext audit FAILED: %d NON-CONFORMANT chart(s) not listed:\n", len(o.Violations))
+				for _, v := range o.Violations {
+					inv.Stderr.Printf("  - %s\n", v)
+					inv.Stderr.Printf("    Action: set the securityContext values in infra/helm/%s/, or list it with the reason in %s\n", v, securitycontext.DefaultExceptionsPath)
+				}
+			}
+			if len(o.StaleExceptions) > 0 {
+				inv.Stderr.Printf("❌ securityContext audit FAILED: %d listed chart(s) are no longer NON-CONFORMANT:\n", len(o.StaleExceptions))
+				for _, v := range o.StaleExceptions {
+					inv.Stderr.Printf("  - %s\n", v)
+					inv.Stderr.Printf("    Action: delete its entry from %s\n", securitycontext.DefaultExceptionsPath)
+				}
 			}
 			return o, nil
 		}
@@ -49,7 +58,7 @@ func setupSecurityContext(fs *flag.FlagSet) Check {
 		inv.Stdout.Println("# securityContext Audit — infra/helm/")
 		inv.Stdout.Println()
 		inv.Stdout.Printf("**Charts inspected:** %d\n\n", len(o.Charts))
-		inv.Stdout.Println("| Chart | runAsNonRoot | readOnlyRootFS | drop:[ALL] | allowPrivilegeEscalation:false | Status | ADR Exception |")
+		inv.Stdout.Println("| Chart | runAsNonRoot | readOnlyRootFS | drop:[ALL] | allowPrivilegeEscalation:false | Status | Exception |")
 		inv.Stdout.Println("|---|---|---|---|---|---|---|")
 		var conformant, partial, nonconf, na int
 		for _, c := range o.Charts {
@@ -58,9 +67,9 @@ func setupSecurityContext(fs *flag.FlagSet) Check {
 				na++
 				continue
 			}
-			adr := "—"
-			if c.HasADR {
-				adr = "✅ exists"
+			adr := "-"
+			if c.Exception != "" {
+				adr = "✅ " + c.Exception
 			} else if c.Status == "NON-CONFORMANT" {
 				adr = "❌ missing"
 			}
@@ -75,7 +84,7 @@ func setupSecurityContext(fs *flag.FlagSet) Check {
 				nonconf++
 			}
 		}
-		inv.Stdout.Printf("\n## Summary\n\n- CONFORMANT: %d/%d\n- PARTIAL: %d/%d\n- NON-CONFORMANT: %d/%d\n- N/A (no pods): %d/%d\n- NON-CONFORMANT without ADR: %d\n",
+		inv.Stdout.Printf("\n## Summary\n\n- CONFORMANT: %d/%d\n- PARTIAL: %d/%d\n- NON-CONFORMANT: %d/%d\n- N/A (no pods): %d/%d\n- NON-CONFORMANT not listed: %d\n",
 			conformant, len(o.Charts), partial, len(o.Charts), nonconf, len(o.Charts), na, len(o.Charts), len(o.Violations))
 		return o, nil
 	}

@@ -126,12 +126,13 @@ func Check(cfg Config) (Outcome, error) {
 }
 
 // isTextCandidate returns true if the file extension suggests a text/script.
-// Conservative: covers .sh, .bash, .go, .py, .yaml, .yml, .md, and no-ext
-// executables (which live under infra/scripts/local/).
+// Conservative: covers .sh, .bash, .go, .py, .yaml, .yml, and no-ext
+// executables (which live under infra/scripts/local/). Markdown is prose and
+// is not read.
 func isTextCandidate(path string) bool {
 	ext := filepath.Ext(path)
 	switch ext {
-	case ".sh", ".bash", ".go", ".py", ".yaml", ".yml", ".md", "":
+	case ".sh", ".bash", ".go", ".py", ".yaml", ".yml", "":
 		return true
 	}
 	return false

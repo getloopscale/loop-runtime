@@ -19,7 +19,7 @@
 //
 // # Why a monotonic ratchet
 //
-// So this gate does what `unhomed-logic` does for shell scripts: it COUNTS the
+// So this gate does what `script-count` does for shell scripts: it COUNTS the
 // debt and forbids it from growing. The baseline may fall — that is real homing —
 // and may never rise. Surface fifty-one cannot be born mute.
 //

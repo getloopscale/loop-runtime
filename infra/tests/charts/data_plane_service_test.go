@@ -224,6 +224,28 @@ func TestDataPlaneServiceReadsSecretsFromTheExistingSecret(t *testing.T) {
 	}
 }
 
+// A secretEnv entry may name a Secret other than existingSecret, which External Secrets owns
+// and nothing else may write. Marked optional, a missing Secret or key leaves the variable
+// unset and the pod still starts: loopprompt's span export Secret is written by a seed that
+// runs after the deploy (loop-prompt#67).
+func TestDataPlaneServiceReadsAnOptionalSecretEnvFromItsOwnSecret(t *testing.T) {
+	values := strings.Replace(dataPlaneValues, "secretEnv:\n", "secretEnv:\n"+
+		"  - { name: LOOPPROMPT_LOOPTRACE_MINT_KEY, secret: loopprompt-span-export, key: mint-key, optional: true }\n", 1)
+	env := asWorkload(t, findDoc(t, renderDataPlane(t, values), "Deployment", "loop-runtime-memory")).Spec.Template.Spec.Containers[0].Env
+	i := envIndex(env, "LOOPPROMPT_LOOPTRACE_MINT_KEY")
+	if i < 0 {
+		t.Fatalf("LOOPPROMPT_LOOPTRACE_MINT_KEY not in env: %+v", env)
+	}
+	ref, _ := env[i].ValueFrom["secretKeyRef"].(map[string]any)
+	if ref["name"] != "loopprompt-span-export" || ref["key"] != "mint-key" || ref["optional"] != true {
+		t.Errorf("valueFrom = %v, want optional secret loopprompt-span-export key mint-key", env[i].ValueFrom)
+	}
+	j := envIndex(env, "OPENAI_API_KEY")
+	if ref, _ := env[j].ValueFrom["secretKeyRef"].(map[string]any); ref["name"] != "loop-runtime-memory" || ref["optional"] != nil {
+		t.Errorf("an entry without secret must keep existingSecret and stay required: %v", env[j].ValueFrom)
+	}
+}
+
 // The edge reaches the service at a fixed host port, so the node port must be pinned
 // (an unpinned one moves on every recreation and the cluster's port map stops matching).
 func TestDataPlaneServiceIsReachableOnItsPinnedNodePort(t *testing.T) {

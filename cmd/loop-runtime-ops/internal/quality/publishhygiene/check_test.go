@@ -49,7 +49,7 @@ func gitTree(t *testing.T, files map[string]string) string {
 }
 
 func TestRealHomePathIsALeak(t *testing.T) {
-	root := gitTree(t, map[string]string{"a.md": "see " + realHome("project/x") + "\n"})
+	root := gitTree(t, map[string]string{"a.txt": "see " + realHome("project/x") + "\n"})
 	out, err := violationOf(Check(Config{RepoRoot: root, Exemptions: []Exemption{}}))
 	if !errors.Is(err, ErrLeak) {
 		t.Fatalf("a real user home is a leak; err=%v", err)
@@ -81,9 +81,9 @@ func TestSyntheticHomesAndNonRoutableIPsAreNotLeaks(t *testing.T) {
 // purpose, and the live target declared in `rules/live-target.txt`, which is a contract.
 func TestIPHalfIsDeliberatelyOutOfScope(t *testing.T) {
 	root := gitTree(t, map[string]string{
-		"runbook.md":  "ssh operator@165.227.121.20\n",
-		"versions.md": "Accepted tags: `13.3.2.1-1`, `15.5-10`\n",
-		"cf.go":       `const cf = "173.245.48.0/20"` + "\n",
+		"runbook.sh":   "ssh operator@165.227.121.20\n",
+		"versions.txt": "Accepted tags: `13.3.2.1-1`, `15.5-10`\n",
+		"cf.go":        `const cf = "173.245.48.0/20"` + "\n",
 	})
 	if _, err := violationOf(Check(Config{RepoRoot: root, Exemptions: []Exemption{}})); err != nil {
 		t.Fatalf("this lock measures HOME PATH; addresses are loop-runtime-rag's scope: %v", err)
@@ -94,11 +94,10 @@ func TestIPHalfIsDeliberatelyOutOfScope(t *testing.T) {
 // `docs/README.md` forbids rewriting a dated record to match the present.
 func TestAuditTrailIsNotScanned(t *testing.T) {
 	root := gitTree(t, map[string]string{
-		"docs/wiki/reviews/old.md":              "ran in " + realHome("loop-runtime") + "\n",
-		"docs/operations/baselines/b.md":        "measured in " + realHome("loop-runtime") + "\n",
-		"CHANGELOG.md":                          "fixed in " + realHome("loop-runtime") + "\n",
-		".claude/knowledge-base/decisions/x.md": "measured in " + realHome("m") + "\n",
-		"live.md":                               "no leak\n",
+		"docs/wiki/reviews/old.json":              "ran in " + realHome("loop-runtime") + "\n",
+		"docs/operations/baselines/junit.xml":     "measured in " + realHome("loop-runtime") + "\n",
+		".claude/knowledge-base/decisions/x.yaml": "measured in " + realHome("m") + "\n",
+		"live.txt": "no leak\n",
 	})
 	out, err := violationOf(Check(Config{RepoRoot: root, Exemptions: []Exemption{}}))
 	if err != nil {
@@ -113,7 +112,7 @@ func TestAuditTrailIsNotScanned(t *testing.T) {
 func TestExemptionNeedsReasonAndSunset(t *testing.T) {
 	root := gitTree(t, map[string]string{
 		"deploy.conf": "root " + realHome("dist") + "\n",
-		"clean.md":    "no leak\n", // without a scanned file, the verdict would be ErrNothingScanned
+		"clean.txt":   "no leak\n", // without a scanned file, the verdict would be ErrNothingScanned
 	})
 	for _, e := range []Exemption{
 		{Path: "deploy.conf", Sunset: "2026-11-17"},
@@ -130,6 +129,23 @@ func TestExemptionNeedsReasonAndSunset(t *testing.T) {
 	}
 	if out.Exempt != 1 {
 		t.Fatalf("the exemption must be COUNTED so its existence shows; got %d", out.Exempt)
+	}
+}
+
+// Markdown is prose, and the gate reads code and configuration only. A path in a
+// .md or .mdx file is not scanned; the same path in a config file still is.
+func TestMarkdownIsNotScanned(t *testing.T) {
+	root := gitTree(t, map[string]string{
+		"notes.md":       "ran in " + realHome("loop-runtime") + "\n",
+		"site/page.mdx":  "ran in " + realHome("loop-runtime") + "\n",
+		"deploy/app.yml": "workdir: /home/runner/work/x\n",
+	})
+	out, err := violationOf(Check(Config{RepoRoot: root, Exemptions: []Exemption{}}))
+	if err != nil {
+		t.Fatalf("markdown is not scanned: %v (%+v)", err, out.Findings)
+	}
+	if out.Scanned != 1 {
+		t.Fatalf("only the config file should be scanned; scanned=%d", out.Scanned)
 	}
 }
 
@@ -164,7 +180,7 @@ func TestRealTreeIsClean(t *testing.T) {
 // a workstation path next to a minified or base64 line is still a leak.
 func TestLeakBeforeAVeryLongLineIsKept(t *testing.T) {
 	long := strings.Repeat("x", 2*1024*1024)
-	root := gitTree(t, map[string]string{"a.md": "see " + realHome("x") + "\n" + long + "\n"})
+	root := gitTree(t, map[string]string{"a.txt": "see " + realHome("x") + "\n" + long + "\n"})
 
 	out, err := violationOf(Check(Config{RepoRoot: root}))
 
@@ -175,11 +191,11 @@ func TestLeakBeforeAVeryLongLineIsKept(t *testing.T) {
 
 // A versioned file the gate cannot read is not a clean file.
 func TestUnreadableVersionedFileIsUnverified(t *testing.T) {
-	root := gitTree(t, map[string]string{"a.md": "clean\n", "b.md": "clean\n"})
-	if err := os.Remove(filepath.Join(root, "b.md")); err != nil {
+	root := gitTree(t, map[string]string{"a.txt": "clean\n", "b.txt": "clean\n"})
+	if err := os.Remove(filepath.Join(root, "b.txt")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(root, "missing-target"), filepath.Join(root, "b.md")); err != nil {
+	if err := os.Symlink(filepath.Join(root, "missing-target"), filepath.Join(root, "b.txt")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -192,7 +208,7 @@ func TestUnreadableVersionedFileIsUnverified(t *testing.T) {
 
 // A binary file is not a text leak and is counted apart, not as scanned text.
 func TestBinaryFileIsSkippedAndCounted(t *testing.T) {
-	root := gitTree(t, map[string]string{"a.md": "clean\n", "logo.png": "\x89PNG\x00" + realHome("x")})
+	root := gitTree(t, map[string]string{"a.txt": "clean\n", "logo.png": "\x89PNG\x00" + realHome("x")})
 
 	out, err := violationOf(Check(Config{RepoRoot: root}))
 
