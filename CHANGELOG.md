@@ -12,6 +12,10 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Staging serves Grafana at `https://grafana.staging.getloopscale.com`, behind Grafana's own login. Anonymous access and sign-up are off, the session cookie is HTTPS only, and the admin password is `grafana-admin-password` of the platform secret, which the seed generates and a staging host can pin in `platform-issued-keys.json`. An environment turns this on with `grafana.publicHost`; the route leaves out Grafana's `/metrics`, and the metrics store stays without a public host. (#516)
+
 ### Changed
 
 - Staging keeps its metrics in a Prometheus on a host of its own, reached from the staging host through a WireGuard tunnel (`infra/staging/metrics-store`, installed and updated by its `install.sh`). The Prometheus of core, of the build cluster and of each cell runs in agent mode and writes there with a `cluster` label, so core no longer federates the other clusters or keeps a 15 day TSDB on the host the clusters share. The store evaluates the tenant app recording rules and the platform-postgres and data-plane alerts, and Grafana, OpenCost and loop-runtime-api query it through the `monitoring/metrics-store` Service on core. The tenant app recording rules keep `cluster` in every aggregation and join, and moved to `infra/helm/monitoring/tenant-app-recording-rules.yml`. `values-prometheus-federation.yaml`, `LOOP_RUNTIME_METRICS_ALB_DNS_NAMES` and `monitoring-addresses.sh metrics` are removed. (#514)

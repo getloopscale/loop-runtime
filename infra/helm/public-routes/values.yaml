@@ -73,3 +73,12 @@ mcp:
   gateway:
     service: mcp
     port: 8080
+
+# Grafana at its own host (templates/grafana.yaml), behind Grafana's own login. Its live
+# views stream, so the route takes the stream middlewares.
+grafana:
+  enabled: false
+  host: ""
+  namespace: monitoring
+  service: grafana
+  port: 3000

@@ -1,5 +1,53 @@
 # grafana values used by mgmt helmfile.
 adminPassword: "" # blank → grafana auto-generates
+# Grafana's own login is the only way in: no anonymous viewer, and nobody signs up.
+grafana.ini:
+  auth.anonymous:
+    enabled: false
+  users:
+    allow_sign_up: false
+{{- with .Values | get "grafana.publicHost" "" }}
+  # Served in the browser at its own host (public-routes): links and redirects use it, and
+  # the session cookie travels over HTTPS only.
+  server:
+    domain: {{ . | quote }}
+    root_url: {{ printf "https://%s/" . | quote }}
+  security:
+    cookie_secure: true
+    cookie_samesite: lax
+# The admin password is grafana-admin-password of the platform secret, not one the chart
+# makes up at every install. Grafana sets it when it creates its database.
+admin:
+  existingSecret: grafana-admin
+  userKey: admin-user
+  passwordKey: admin-password
+# The chart passes extraObjects through tpl, so this ExternalSecret carries no template
+# expression: the password is copied as it is, and the user name merged in beside it.
+extraObjects:
+  - apiVersion: external-secrets.io/v1
+    kind: ExternalSecret
+    metadata:
+      name: grafana-admin
+      namespace: monitoring
+    spec:
+      refreshInterval: 1h
+      secretStoreRef:
+        kind: ClusterSecretStore
+        name: aws-secrets-manager
+      target:
+        name: grafana-admin
+        creationPolicy: Owner
+        template:
+          engineVersion: v2
+          mergePolicy: Merge
+          data:
+            admin-user: admin
+      data:
+        - secretKey: admin-password
+          remoteRef:
+            key: {{ $.Values.aws.platformSecret | quote }}
+            property: grafana-admin-password
+{{- end }}
 persistence:
   enabled: true
   size: 10Gi
