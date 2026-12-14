@@ -15,14 +15,15 @@ grafana.ini:
   security:
     cookie_secure: true
     cookie_samesite: lax
-# The admin password is grafana-admin-password of the platform secret, not one the chart
-# makes up at every install. Grafana sets it when it creates its database.
+# The admin login is grafana-admin-user and grafana-admin-password of the platform secret,
+# not one the chart makes up at every install. Grafana creates its admin with them when it
+# creates its database. The repository names the keys, never the values.
 admin:
   existingSecret: grafana-admin
   userKey: admin-user
   passwordKey: admin-password
-# The chart passes extraObjects through tpl, so this ExternalSecret carries no template
-# expression: the password is copied as it is, and the user name merged in beside it.
+# The chart passes extraObjects through tpl, so this ExternalSecret carries no template:
+# each value is copied as it is.
 extraObjects:
   - apiVersion: external-secrets.io/v1
     kind: ExternalSecret
@@ -37,12 +38,11 @@ extraObjects:
       target:
         name: grafana-admin
         creationPolicy: Owner
-        template:
-          engineVersion: v2
-          mergePolicy: Merge
-          data:
-            admin-user: admin
       data:
+        - secretKey: admin-user
+          remoteRef:
+            key: {{ $.Values.aws.platformSecret | quote }}
+            property: grafana-admin-user
         - secretKey: admin-password
           remoteRef:
             key: {{ $.Values.aws.platformSecret | quote }}

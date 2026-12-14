@@ -4,6 +4,7 @@
 package unit
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -64,18 +65,53 @@ func TestTheStagingEdgeDoesNotExposeTheMetricsStore(t *testing.T) {
 	}
 }
 
-// Grafana's admin logs in with grafana-admin-password of the platform secret. The seed
-// makes one where the secret has none, and keeps it on later runs; a host that keeps its
-// own value in platform-issued-keys.json writes it over the generated one.
-func TestTheSeedMakesTheGrafanaAdminPasswordAndKeepsIt(t *testing.T) {
+// Grafana's admin logs in with grafana-admin-user and grafana-admin-password of the
+// platform secret. The seed makes both where the secret has none and keeps them on later
+// runs, so a cluster built from nothing has a login.
+func TestTheSeedMakesTheGrafanaAdminLoginAndKeepsIt(t *testing.T) {
 	h := newIssuedKeysHarness(t, `{}`)
 	runPlatformSeed(t, h)
-	first := h.secret()["grafana-admin-password"]
-	if len(first) < 32 {
-		t.Fatalf("grafana-admin-password has %d characters, want at least 32", len(first))
+	first := h.secret()
+	for _, key := range []string{"grafana-admin-user", "grafana-admin-password"} {
+		if len(first[key]) < 32 {
+			t.Fatalf("%s has %d characters, want at least 32", key, len(first[key]))
+		}
+		if first[key] == "admin" {
+			t.Fatalf("%s is admin", key)
+		}
 	}
 	runPlatformSeed(t, h)
-	if h.secret()["grafana-admin-password"] != first {
-		t.Error("grafana-admin-password changed on a second run")
+	again := h.secret()
+	for _, key := range []string{"grafana-admin-user", "grafana-admin-password"} {
+		if again[key] != first[key] {
+			t.Errorf("%s changed on a second run", key)
+		}
+	}
+}
+
+// The staging host pins its own login in platform-issued-keys.json. Written after the
+// seed on every deploy, it replaces the generated one and a later seed leaves it alone,
+// so every rebuild starts Grafana with the same login.
+func TestAPinnedGrafanaAdminLoginOutlivesTheSeed(t *testing.T) {
+	h := newIssuedKeysHarness(t, `{}`)
+	pinned := map[string]string{"grafana-admin-user": "pinned-login-for-test", "grafana-admin-password": "pinned-password-for-test"}
+	data, err := json.Marshal(pinned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.file, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for run := 0; run < 2; run++ {
+		runPlatformSeed(t, h)
+		if out, err := h.run(); err != nil {
+			t.Fatalf("run %d: platform-issued-keys.sh: %v\n%s", run, err, out)
+		}
+		got := h.secret()
+		for key, want := range pinned {
+			if got[key] != want {
+				t.Errorf("run %d: %s = %q, want the pinned value", run, key, got[key])
+			}
+		}
 	}
 }
