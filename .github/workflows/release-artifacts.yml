@@ -179,6 +179,34 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
         with:
           persist-credentials: false   # zizmor artipacked: no later step pushes
+      # The version every chart of this run is published at. Chart.yaml's `version` never moved,
+      # so each develop push and each tag overwrote the same OCI tag and a chart version did
+      # not name one content (#495). A release tag gives its own version; any other ref gives
+      # a 0.0.0 prerelease with the ref, the run number and the commit, which sorts below every
+      # release and never collides with another build. The `g` before the short hash keeps
+      # the identifier alphanumeric: an all-digit hash with a leading zero is invalid SemVer.
+      - name: Chart version for this build
+        id: chart-version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" = tag ]; then
+            version="${REF_NAME#v}"
+          else
+            channel="$(printf '%s' "$REF_NAME" | tr -c 'A-Za-z0-9' '-')"
+            version="0.0.0-${channel}.${RUN_NUMBER}.g${SHA:0:7}"
+          fi
+          ident='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          semver="^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-${ident}(\.${ident})*)?\$"
+          if ! [[ "$version" =~ $semver ]]; then
+            echo "::error::chart version '${version}' from ${REF_TYPE} '${REF_NAME}' is not SemVer 2.0 without build metadata"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
       # GHCR with the run's own token, or the company forge with its credentials when the
       # repository variable FORGE_HOST is set (the same switch build-publish.yml reads).
       - name: Login to the chart registry (helm)
@@ -203,6 +231,7 @@ jobs:
         env:
           OWNER: ${{ github.repository_owner }}
           REGISTRY_HOST: ${{ vars.FORGE_HOST || 'ghcr.io' }}
+          CHART_VERSION: ${{ steps.chart-version.outputs.version }}
         run: |
           set -euo pipefail
           # lowercase: account names preserve case, OCI references do not.
@@ -213,7 +242,10 @@ jobs:
           for c in charts/*/; do
             [ -f "$c/Chart.yaml" ] || continue
             helm dependency update "$c"
-            helm package "$c" -d /tmp/charts
+            # Chart.yaml's version is not what gets published: see the chart-version step.
+            # Dependencies keep their own Chart.yaml versions, so a dependent still resolves
+            # loop-runtime-common through its file:// constraint.
+            helm package "$c" -d /tmp/charts --version "$CHART_VERSION"
           done
           # Every merge pushes every chart, so a transient GHCR error (run 45447262098: `failed
           # to perform "Tag" on destination: ...: not found`) is retried before the run fails.
