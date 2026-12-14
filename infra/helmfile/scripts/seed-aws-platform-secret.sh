@@ -28,7 +28,8 @@ current="$(aws secretsmanager get-secret-value --secret-id "$SECRET_ID" --query 
 # key=generator. hex32 is 32 random bytes as hex (the API's AES key format, and a safe
 # password alphabet for URIs); alnum32 is 32 characters for the Ory cookie/cipher keys,
 # which require at least 32; placeholder marks a credential a third party issues;
-# ed25519 is a signing key pair, made by openssl.
+# ed25519 is a signing key pair, made by openssl; noreply-email is hex32 at the reserved
+# .invalid domain (RFC 2606), an address no mail can reach.
 generated="$(CURRENT="$current" python3 -I - <<'PY'
 import base64, json, os, secrets, string, subprocess, sys
 
@@ -85,10 +86,13 @@ wanted = {
     "loopdatabases-provisioner-password": "hex32",
     # The database proxy's credential for loopdatabases' lookup route (loop-databases#5).
     "loopdatabases-proxy-key": "hex32",
-    # Grafana's admin login and password, where the environment serves Grafana at a
-    # public host (environments/<env>.yaml grafana.publicHost). A host that keeps its own
-    # values in platform-issued-keys.json writes them over these after the seed.
+    # Grafana's admin login, email and password, where the environment serves Grafana at
+    # a public host (environments/<env>.yaml grafana.publicHost). Grafana takes the email
+    # as a login too, so it is random rather than its default admin@localhost. A host
+    # that keeps its own values in platform-issued-keys.json writes them over these after
+    # the seed.
     "grafana-admin-user": "hex32",
+    "grafana-admin-email": "noreply-email",
     "grafana-admin-password": "hex32",
     # OpenAI issues the key loopmem and looprag embed with. Until the operator puts the
     # real one in the secret, the first embedding call fails with OpenAI's own refusal.
@@ -139,6 +143,8 @@ for key, kind in wanted.items():
         doc[key] = secrets.token_hex(32)
     elif kind == "ed25519":
         doc[key] = ed25519_private_key()
+    elif kind == "noreply-email":
+        doc[key] = secrets.token_hex(32) + "@users.noreply.invalid"
     else:
         doc[key] = "".join(secrets.choice(alphabet) for _ in range(32))
     added.append(key)

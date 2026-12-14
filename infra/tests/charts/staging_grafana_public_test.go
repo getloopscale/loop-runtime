@@ -40,7 +40,15 @@ func TestStagingGrafanaAnswersOnItsHostOnlyAfterLogin(t *testing.T) {
 	if got := dig(values, "adminUser"); got != nil {
 		t.Errorf("adminUser = %v, want unset: the login comes from the Secret", got)
 	}
-	for _, key := range []string{"GF_SECURITY_ADMIN_USER", "GF_SECURITY_ADMIN_PASSWORD"} {
+	// Grafana logs a user in by email as well as by login, and its admin's default email
+	// is admin@localhost: the email comes from the Secret too.
+	if ref := dig(values, "envValueFrom", "GF_SECURITY_ADMIN_EMAIL", "secretKeyRef"); dig(ref, "name") != "grafana-admin" || dig(ref, "key") != "admin-email" {
+		t.Errorf("envValueFrom.GF_SECURITY_ADMIN_EMAIL.secretKeyRef = %v, want admin-email of grafana-admin", ref)
+	}
+	if got := dig(values, "grafana.ini", "security", "admin_email"); got != nil {
+		t.Errorf("grafana.ini security.admin_email = %v, want unset: the email comes from the Secret", got)
+	}
+	for _, key := range []string{"GF_SECURITY_ADMIN_USER", "GF_SECURITY_ADMIN_PASSWORD", "GF_SECURITY_ADMIN_EMAIL"} {
 		if got := dig(values, "env", key); got != nil {
 			t.Errorf("env.%s = %v, want unset: it would replace the Secret", key, got)
 		}
@@ -63,7 +71,7 @@ func TestStagingGrafanaAnswersOnItsHostOnlyAfterLogin(t *testing.T) {
 		}
 		// Both halves of the login come from the platform secret: the repository names
 		// the keys, never the values.
-		want := map[string]string{"admin-user": "grafana-admin-user", "admin-password": "grafana-admin-password"}
+		want := map[string]string{"admin-user": "grafana-admin-user", "admin-password": "grafana-admin-password", "admin-email": "grafana-admin-email"}
 		data, _ := dig(obj, "spec", "data").([]any)
 		got := map[string]string{}
 		for _, d := range data {
@@ -74,7 +82,7 @@ func TestStagingGrafanaAnswersOnItsHostOnlyAfterLogin(t *testing.T) {
 			prop, _ := dig(d, "remoteRef", "property").(string)
 			got[key] = prop
 		}
-		if len(got) != len(want) || got["admin-user"] != want["admin-user"] || got["admin-password"] != want["admin-password"] {
+		if len(got) != len(want) || got["admin-user"] != want["admin-user"] || got["admin-password"] != want["admin-password"] || got["admin-email"] != want["admin-email"] {
 			t.Errorf("ExternalSecret grafana-admin data = %v, want %v", got, want)
 		}
 		if tmpl := dig(obj, "spec", "target", "template"); tmpl != nil {

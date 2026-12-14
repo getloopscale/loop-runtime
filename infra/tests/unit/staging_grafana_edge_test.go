@@ -65,9 +65,10 @@ func TestTheStagingEdgeDoesNotExposeTheMetricsStore(t *testing.T) {
 	}
 }
 
-// Grafana's admin logs in with grafana-admin-user and grafana-admin-password of the
-// platform secret. The seed makes both where the secret has none and keeps them on later
-// runs, so a cluster built from nothing has a login.
+// Grafana's admin logs in with grafana-admin-user, or with grafana-admin-email, and
+// grafana-admin-password of the platform secret. The seed makes all three where the
+// secret has none and keeps them on later runs, so a cluster built from nothing has a
+// login, and the email is not Grafana's default admin@localhost.
 func TestTheSeedMakesTheGrafanaAdminLoginAndKeepsIt(t *testing.T) {
 	h := newIssuedKeysHarness(t, `{}`)
 	runPlatformSeed(t, h)
@@ -80,9 +81,14 @@ func TestTheSeedMakesTheGrafanaAdminLoginAndKeepsIt(t *testing.T) {
 			t.Fatalf("%s is admin", key)
 		}
 	}
+	email := first["grafana-admin-email"]
+	local, domain, ok := strings.Cut(email, "@")
+	if !ok || len(local) < 32 || domain == "" || email == "admin@localhost" {
+		t.Fatalf("grafana-admin-email = %q, want a random local part of at least 32 characters and a domain", email)
+	}
 	runPlatformSeed(t, h)
 	again := h.secret()
-	for _, key := range []string{"grafana-admin-user", "grafana-admin-password"} {
+	for _, key := range []string{"grafana-admin-user", "grafana-admin-password", "grafana-admin-email"} {
 		if again[key] != first[key] {
 			t.Errorf("%s changed on a second run", key)
 		}
@@ -94,7 +100,7 @@ func TestTheSeedMakesTheGrafanaAdminLoginAndKeepsIt(t *testing.T) {
 // so every rebuild starts Grafana with the same login.
 func TestAPinnedGrafanaAdminLoginOutlivesTheSeed(t *testing.T) {
 	h := newIssuedKeysHarness(t, `{}`)
-	pinned := map[string]string{"grafana-admin-user": "pinned-login-for-test", "grafana-admin-password": "pinned-password-for-test"}
+	pinned := map[string]string{"grafana-admin-user": "pinned-login-for-test", "grafana-admin-password": "pinned-password-for-test", "grafana-admin-email": "pinned@example.test"}
 	data, err := json.Marshal(pinned)
 	if err != nil {
 		t.Fatal(err)
