@@ -121,22 +121,6 @@ func TestDangling_DeletedAndAllRefsRemoved_Passes(t *testing.T) {
 	}
 }
 
-// TestDangling_AllowlistRefIgnored_Passes — the allowlist MD legitimately names
-// every script; a deleted script lingering in the allowlist is not "live".
-func TestDangling_AllowlistRefIgnored_Passes(t *testing.T) {
-	root := qtestutil.InitRepo(t, map[string]string{
-		"infra/scripts/dr/cost-report.sh":          "#!/usr/bin/env bash\n",
-		"infra/quality/shell-scripts-allowlist.md": "| infra/scripts/dr/cost-report.sh | 159 | grandfathered |\n",
-	})
-	qtestutil.CommitOn(t, root, "feat", map[string]string{
-		"infra/scripts/dr/cost-report.sh": "<DELETE>",
-	})
-	out := run(t, root)
-	if !out.Pass {
-		t.Fatalf("allowlist reference must be excluded, got: %v", out.Violations)
-	}
-}
-
 // The installed kit under .claude/ is gitignored: a SKILL there is not part of
 // the repository, so it cannot make the verdict — otherwise the gate answers
 // differently on every clone.

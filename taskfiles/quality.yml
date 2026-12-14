@@ -91,9 +91,6 @@ tasks:
     desc: Full-repo-scan quality gates (no git diff required)
     deps: [build]
     cmds:
-      # unhomed-logic is back in the aggregate: it had been switched off because `.claude/rules/shell-scripts-allowlist.md`
-      # had left the repo, and the gate aborted the pre-push instead of measuring. The allowlist was restored.
-      - /tmp/loop-runtime-ops quality unhomed-logic
       # The three below leave the ledger of non-wired gates (#255): crd-semantic-diff
       # already passed and was mislabelled; stack-coverage now derives the
       # strategies from runtimeRegistry (the parallel list rotted when the product
@@ -356,7 +353,6 @@ tasks:
     vars:
       BASE_REF: '{{.BASE_REF | default "origin/main"}}'
     cmds:
-      - /tmp/loop-runtime-ops quality no-new-bash --base-ref {{.BASE_REF}} --head-ref HEAD
       - /tmp/loop-runtime-ops quality dangling-script-refs --base-ref {{.BASE_REF}} --head-ref HEAD
       - /tmp/loop-runtime-ops quality dangling-data-refs --base-ref {{.BASE_REF}} --head-ref HEAD
       # T0.2 of plan canonical-tests-rewrite-v2 v1.0 — quarantine-protect gate

@@ -84,7 +84,7 @@ var ErrExemptionWithoutSunset = errors.New("an exemption must carry a sunset (YY
 // Exemption is a module deliberately left without a test target.
 //
 // It carries a Sunset for the same reason every other allowlist in this
-// repository does (code-quality-golden-rule.md § 4, shell-scripts-allowlist.md):
+// repository does (code-quality-golden-rule.md § 4):
 // an exemption without a date is a decision that outlives its reason, and
 // nothing can detect that it went stale.
 type Exemption struct {

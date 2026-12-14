@@ -24,7 +24,7 @@
 // # Why a Go gate around pytest
 //
 // The repository's rule is that new operational logic lives in a quality gate rather
-// than a new shell script (`rules/shell-scripts-allowlist.md`, D3). This gate is the
+// than a new shell script (D3). This gate is the
 // thinnest thing that satisfies it: it discovers the suites, runs each one, and reports
 // which failed. It does not reimplement pytest, and it does not parse its output beyond
 // the exit status — the failure detail belongs to pytest, and repeating it here would be
