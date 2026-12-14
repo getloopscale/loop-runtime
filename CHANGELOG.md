@@ -12,15 +12,17 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-14
+
 ### Added
 
-- `loop-runtime-ops seed loopprompt-span-export` gives loopprompt looptrace's OTLP address and an `observability:mint-write` key, in `loop-runtime-data-plane/loopprompt-span-export`, and rolls loopprompt onto them. loopprompt mints a short-lived write key per workspace with it, so each tenant's prompt spans land in the tenant's own looptrace workspace (getloopscale/loop-prompt#67). The key is minted with looptrace's bootstrap token and kept while looptrace lists it as active; otherwise the stored id is revoked and a new key is minted. Staging runs the seed in the `data-plane-keys` phase, after `data-plane-admin-keys`.
-- The data-plane-service chart reads a `secretEnv` entry from another Secret with `secret`, and `optional: true` leaves the variable unset while that Secret or key does not exist.
+- `loop-runtime-ops seed loopprompt-span-export` gives loopprompt looptrace's OTLP address and an `observability:mint-write` key, in `loop-runtime-data-plane/loopprompt-span-export`, and rolls loopprompt onto them. loopprompt mints a short-lived write key per workspace with it, so each tenant's prompt spans land in the tenant's own looptrace workspace (getloopscale/loop-prompt#67). The key is minted with looptrace's bootstrap token and kept while looptrace lists it as active; otherwise the stored id is revoked and a new key is minted. Staging runs the seed in the `data-plane-keys` phase, after `data-plane-admin-keys`. (#506)
+- The data-plane-service chart reads a `secretEnv` entry from another Secret with `secret`, and `optional: true` leaves the variable unset while that Secret or key does not exist. (#506)
 
 ### Changed
 
 - The `artifacts` workflow publishes each chart at a version that belongs to the build. A `vX.Y.Z` tag publishes every chart as `X.Y.Z`, and a develop push publishes `0.0.0-develop.<run>.g<sha7>`. Each push used to overwrite the version in `Chart.yaml`, so a pinned chart version could change content after the fact (#495).
-- Staging runs loop-trace develop 9f9cc5e, which adds the `observability:mint-write` scope, and loop-prompt develop bafcc9d, which exports each workspace's spans under a key of that workspace. loopprompt reads `LOOPPROMPT_OTLP_ENDPOINT` and `LOOPPROMPT_LOOPTRACE_MINT_KEY` from `loopprompt-span-export` (getloopscale/loop-prompt#67).
+- Staging runs loop-trace develop 9f9cc5e, which adds the `observability:mint-write` scope, and loop-prompt develop fde512e, which keeps bafcc9d's export of each workspace's spans under a key of that workspace. loopprompt reads `LOOPPROMPT_OTLP_ENDPOINT` and `LOOPPROMPT_LOOPTRACE_MINT_KEY` from `loopprompt-span-export` (getloopscale/loop-prompt#67). (#506, #507)
 - Staging's platform hosts (api, auth, app, cloud, mcp and artifacts) answer `/robots.txt` with `Disallow: /` and send `X-Robots-Tag: noindex, nofollow` on every response, so search engines stop indexing them under the company's domain. (#497)
 
 ### Fixed
