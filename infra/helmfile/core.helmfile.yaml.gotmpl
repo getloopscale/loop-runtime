@@ -503,6 +503,7 @@ releases:
     version: 25.27.0
     values:
       - ../helm/monitoring/values-prometheus.yaml
+      - ../helm/monitoring/values-prometheus-scrape-jobs.yaml
       # Iter 13 LIVE bug fix: drill env override disables alertmanager
       # (no Slack webhook + PagerDuty Secret in drill → CrashLoopBackOff).
       # Layered values per env (T2.2 — empty stub in non-drill envs).
