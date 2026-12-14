@@ -133,10 +133,10 @@ platformImages:
     loopconsole: "develop-8f7aa4c"
     loopconsole-dashboard: "develop-8f7aa4c"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
-    # infra/staging/sandbox.sh runs it on the host's Docker. Build c1f4d1d of develop answers
-    # 404, not 500, to a logs read that races the sandbox's deletion, whether another API
-    # replica or the reconciler runs it (getloopscale/loop-sandbox#52, #57, #60).
-    loopsandbox: "sha-c1f4d1d"
+    # infra/staging/sandbox.sh runs it on the host's Docker. Build 6eed16c of develop has no
+    # fake driver and no default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER,
+    # and it sets container (getloopscale/loop-sandbox#62).
+    loopsandbox: "sha-6eed16c"
     # The data-plane services, each published by its own repository: loop-trace public on
     # GHCR, loop-rag private there (pulled with aws.imagePullSecret).
     # loop-trace develop 5f77cf0, the newest build on GHCR (#475).
