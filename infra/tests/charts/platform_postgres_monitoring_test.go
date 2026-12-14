@@ -132,24 +132,12 @@ func TestDevCorePrometheusHasNoPlatformPostgresJob(t *testing.T) {
 	}
 }
 
-func TestStagingCorePrometheusLoadsThePlatformPostgresAlerts(t *testing.T) {
-	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", "staging", "prometheus", stagingOutputs...)
-	groups, _ := dig(values, "serverFiles", "alerting_rules.yml", "groups").([]any)
-	loaded := map[string]bool{}
-	for _, g := range groups {
-		rules, _ := dig(g.(map[string]any), "rules").([]any)
-		for _, r := range rules {
-			name, _ := r.(map[string]any)["alert"].(string)
-			loaded[name] = true
-		}
-	}
+func TestStagingMetricsStoreLoadsThePlatformPostgresAlerts(t *testing.T) {
+	loaded := metricsStoreAlerts(t)
 	for name := range platformPostgresAlerts(t) {
 		if !loaded[name] {
-			t.Errorf("the staging core Prometheus does not load %s", name)
+			t.Errorf("the staging metrics store does not load %s", name)
 		}
-	}
-	if len(loaded) == 0 {
-		t.Error("the staging core Prometheus loads no alert rule")
 	}
 }
 

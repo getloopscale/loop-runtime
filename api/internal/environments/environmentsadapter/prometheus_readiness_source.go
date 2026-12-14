@@ -17,9 +17,8 @@ import (
 )
 
 // ReplicasReadyQuery sums ready replicas per (tenant, project, environment)
-// over the series each cell's Prometheus records per tenant app and the core
-// Prometheus federates
-// (infra/helm/monitoring/values-tenant-app-recording-rules.yaml).
+// over the series the metrics store records per tenant app
+// (infra/helm/monitoring/tenant-app-recording-rules.yml).
 //
 // Tenant workloads run as Argo Rollouts, so no Deployment series describes
 // them, and kube-state-metrics exports no ReplicaSet labels to join on. The

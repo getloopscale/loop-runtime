@@ -1,0 +1,26 @@
+# The metrics store of staging, on a host of its own (install.sh). It listens on the
+# store's end of the WireGuard tunnel only (wireguard.sh), never on a public address.
+#
+# Retention: staging writes about 2,600 samples a second (measured on the core
+# Prometheus on 2026-12-14), some 300 MB a day once compressed, more with the series
+# every 06:00 UTC rebuild renames. Thirty days fit in 10 to 15 GB; the size cap keeps
+# the store under 40 GB of the host's disk whatever the churn.
+name: loop-runtime-metrics-store
+services:
+  prometheus:
+    image: quay.io/prometheus/prometheus:v2.55.1@sha256:2659f4c2ebb718e7695cb9b25ffa7d6be64db013daba13e05c875451cf51b0d3
+    network_mode: host
+    restart: unless-stopped
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.retention.size=40GB
+      - --web.listen-address=10.77.0.1:9090
+      - --web.enable-remote-write-receiver
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./rules:/etc/prometheus/rules:ro
+      - /var/lib/loop-runtime-metrics-store:/prometheus

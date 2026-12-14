@@ -508,6 +508,46 @@ releases:
       # (no Slack webhook + PagerDuty Secret in drill → CrashLoopBackOff).
       # Layered values per env (T2.2 — empty stub in non-drill envs).
       - values/{{ .Environment.Name }}/prometheus.yaml.gotmpl
+{{- with .Values | getOrNil "metricsStore" }}
+      # The environment keeps its series in a metrics store outside the clusters
+      # (environments/<env>.yaml `metricsStore:`): this Prometheus is an agent that writes
+      # core's series there, and monitoring/metrics-store is the Service every consumer
+      # on core queries the store through.
+      - ../helm/monitoring/values-prometheus-agent.yaml
+      - server:
+          global:
+            external_labels:
+              cluster: core
+          remoteWrite:
+            - url: {{ printf "http://%s:%v/api/v1/write" .address .port | quote }}
+        extraManifests:
+          - |
+            apiVersion: v1
+            kind: Service
+            metadata:
+              name: metrics-store
+              namespace: monitoring
+            spec:
+              ports:
+                - name: http
+                  port: {{ .port }}
+                  targetPort: {{ .port }}
+          - |
+            apiVersion: discovery.k8s.io/v1
+            kind: EndpointSlice
+            metadata:
+              name: metrics-store
+              namespace: monitoring
+              labels:
+                kubernetes.io/service-name: metrics-store
+            addressType: IPv4
+            ports:
+              - name: http
+                port: {{ .port }}
+            endpoints:
+              - addresses:
+                  - {{ .address | quote }}
+{{- end }}
 
   - name: grafana
     namespace: monitoring
@@ -516,10 +556,10 @@ releases:
     needs:
       - monitoring/prometheus
     values:
-      - ../helm/monitoring/values-grafana.yaml
+      - ../helm/monitoring/values-grafana.yaml.gotmpl
 
   # The repository's Grafana dashboards, one ConfigMap each (labelled grafana_dashboard=1),
-  # which Grafana's dashboard sidecar loads (values-grafana.yaml). The chart's
+  # which Grafana's dashboard sidecar loads (values-grafana.yaml.gotmpl). The chart's
   # PrometheusRules stay off: this Prometheus reads its rules from values-prometheus.yaml,
   # not from Prometheus Operator objects.
   - name: loop-runtime-monitoring

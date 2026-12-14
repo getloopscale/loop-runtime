@@ -16,7 +16,7 @@ import (
 // The Grafana the helmfiles install shows the repository's dashboards: the core helmfile
 // installs charts/loop-runtime-monitoring, one ConfigMap per infra/helm/monitoring/dashboards
 // file labelled grafana_dashboard=1, and Grafana's dashboard sidecar loads every ConfigMap
-// with that label. Before this, values-grafana.yaml had no sidecar and no helmfile
+// with that label. Before this, values-grafana.yaml.gotmpl had no sidecar and no helmfile
 // installed the chart, so staging's Grafana started with no dashboard at all.
 
 func TestCoreHelmfileInstallsEveryRepositoryDashboard(t *testing.T) {

@@ -206,8 +206,8 @@ func (h *MetricsProxyHandler) Get(w http.ResponseWriter, r *http.Request) {
 	httpio.WriteJSON(w, http.StatusOK, resp)
 }
 
-// The series a cell's Prometheus records per tenant app and the core Prometheus
-// federates (infra/helm/monitoring/values-tenant-app-recording-rules.yaml). Each
+// The series the metrics store records per tenant app
+// (infra/helm/monitoring/tenant-app-recording-rules.yml). Each
 // carries tenant_id, project, app and environment. A tenant app is an Argo
 // Rollout that LoopScale does not instrument, so its replicas come from pod
 // readiness and its traffic from the cell's ingress (getloopscale/loop-runtime#107).

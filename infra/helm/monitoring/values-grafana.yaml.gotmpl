@@ -14,6 +14,9 @@ service:
   type: ClusterIP
   port: 3000
 # The dashboards (infra/helm/monitoring/dashboards) name their datasources by these uids.
+# Prometheus is the core Prometheus, or the metrics store of an environment that keeps
+# its series outside the clusters (environments/<env>.yaml `metricsStore:`), through the
+# Service the core prometheus release renders for it.
 datasources:
   datasources.yaml:
     apiVersion: 1
@@ -21,7 +24,11 @@ datasources:
       - name: Prometheus
         type: prometheus
         uid: prometheus
+{{- with .Values | getOrNil "metricsStore" }}
+        url: http://metrics-store.monitoring.svc.cluster.local:{{ .port }}
+{{- else }}
         url: http://prometheus-server.monitoring.svc.cluster.local:80
+{{- end }}
         access: proxy
         isDefault: true
       - name: Loki
