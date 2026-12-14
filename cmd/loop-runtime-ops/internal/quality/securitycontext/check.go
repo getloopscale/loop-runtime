@@ -10,17 +10,25 @@
 // replaces bash grep/find. No external CLI. (The "helm" in the chart dir path
 // is a directory name, not a helm invocation.)
 //
-// A chart that is NON-CONFORMANT but legitimately needs privilege documents an
-// ADR-of-exception at infra/helm/<chart>/ADR-securitycontext-exception.md.
+// A chart that is NON-CONFORMANT but cannot be hardened is listed, with the
+// reason, in DefaultExceptionsPath. The list is data the gate parses: an entry
+// needs a chart that exists and a reason, and an entry for a chart that is no
+// longer NON-CONFORMANT fails the gate until it is deleted.
 package securitycontext
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/quality/verdict"
 )
@@ -28,7 +36,9 @@ import (
 // DefaultHelmDir holds bootstrap charts, relative to repo root.
 const DefaultHelmDir = "infra/helm"
 
-const adrExceptionFile = "ADR-securitycontext-exception.md"
+// DefaultExceptionsPath lists the charts allowed to stay NON-CONFORMANT,
+// relative to repo root.
+const DefaultExceptionsPath = "infra/quality/security-context-exceptions.yaml"
 
 var (
 	runAsNonRootRe = regexp.MustCompile(`runAsNonRoot:[[:space:]]*true`)
@@ -50,29 +60,36 @@ type ChartResult struct {
 	DropAll        bool
 	NoPrivEsc      bool
 	Status         string // "CONFORMANT" | "PARTIAL" | "NON-CONFORMANT" | "N/A"
-	HasADR         bool
+	// Exception is the listed reason the chart may stay NON-CONFORMANT, or "".
+	Exception string
 }
 
 // Config drives the gate.
 type Config struct {
 	Root    string
 	HelmDir string // default DefaultHelmDir (relative to Root)
-	// Gate enforces the audit: a NON-CONFORMANT chart without an ADR exception
-	// fails the run. Without it the run is a report and never fails.
+	// ExceptionsPath defaults to DefaultExceptionsPath (relative to Root). An
+	// absent file lists no exception.
+	ExceptionsPath string
+	// Gate enforces the audit: an unlisted NON-CONFORMANT chart, or a listed
+	// chart that is no longer NON-CONFORMANT, fails the run. Without it the run
+	// is a report and never fails.
 	Gate bool
 }
 
 // Outcome captures the result.
 type Outcome struct {
-	Pass       bool // true if no NON-CONFORMANT chart lacks an ADR exception
+	Pass       bool // true if no violation and no stale exception
 	Charts     []ChartResult
-	Violations []string // chart names NON-CONFORMANT without ADR
+	Violations []string // NON-CONFORMANT charts that are not listed
+	// StaleExceptions are listed charts that are no longer NON-CONFORMANT.
+	StaleExceptions []string
 	// Gated records that the run enforced the audit (Config.Gate).
 	Gated bool
 }
 
-// Verdict is Fail when an enforced audit found a NON-CONFORMANT chart without
-// an ADR exception, and Pass otherwise: a report run never fails.
+// Verdict is Fail when an enforced audit found an unlisted NON-CONFORMANT chart
+// or a stale exception, and Pass otherwise: a report run never fails.
 func (o Outcome) Verdict() verdict.Verdict {
 	if !o.Gated {
 		return verdict.Pass
@@ -103,7 +120,25 @@ func Check(cfg Config) (*Outcome, error) {
 	}
 	sort.Strings(chartNames)
 
-	out := &Outcome{Pass: true}
+	exceptionsPath := cfg.ExceptionsPath
+	if exceptionsPath == "" {
+		exceptionsPath = DefaultExceptionsPath
+	}
+	listed, err := loadExceptions(filepath.Join(root, exceptionsPath))
+	if err != nil {
+		return nil, err
+	}
+	known := map[string]bool{}
+	for _, name := range chartNames {
+		known[name] = true
+	}
+	for _, name := range sortedKeys(listed) {
+		if !known[name] {
+			return nil, fmt.Errorf("%s lists chart %q, which is not under %s: delete the entry", exceptionsPath, name, helmDir)
+		}
+	}
+
+	out := &Outcome{Pass: true, Gated: cfg.Gate}
 	for _, name := range chartNames {
 		dir := filepath.Join(base, name)
 		cr := ChartResult{Name: name}
@@ -132,14 +167,19 @@ func Check(cfg Config) (*Outcome, error) {
 			}
 		}
 		cr.Status = classify(cr)
-		cr.HasADR = fileExists(filepath.Join(dir, adrExceptionFile))
+		cr.Exception = listed[name]
 
-		if cr.Status == "NON-CONFORMANT" && !cr.HasADR {
+		if cr.Status == "NON-CONFORMANT" && cr.Exception == "" {
 			out.Violations = append(out.Violations, name)
 		}
 		out.Charts = append(out.Charts, cr)
 	}
-	if len(out.Violations) > 0 {
+	for _, cr := range out.Charts {
+		if cr.Exception != "" && cr.Status != "NON-CONFORMANT" {
+			out.StaleExceptions = append(out.StaleExceptions, cr.Name)
+		}
+	}
+	if len(out.Violations) > 0 || len(out.StaleExceptions) > 0 {
 		out.Pass = false
 	}
 	return out, nil
@@ -214,7 +254,50 @@ func dirMatches(dir string, re *regexp.Regexp) (bool, error) {
 	return matched, err
 }
 
-func fileExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
+// exceptionList is the shape of the exceptions file.
+type exceptionList struct {
+	Exceptions []struct {
+		Chart  string `yaml:"chart"`
+		Reason string `yaml:"reason"`
+	} `yaml:"exceptions"`
+}
+
+// loadExceptions reads the exceptions file into chart -> reason. A missing file
+// lists nothing; a malformed one, an unknown field, an entry without a chart or
+// a reason, or a chart listed twice is an error.
+func loadExceptions(path string) (map[string]string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	var list exceptionList
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&list); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	out := map[string]string{}
+	for i, e := range list.Exceptions {
+		chart, reason := strings.TrimSpace(e.Chart), strings.TrimSpace(e.Reason)
+		if chart == "" || reason == "" {
+			return nil, fmt.Errorf("%s: entry %d needs both chart and reason", path, i+1)
+		}
+		if _, dup := out[chart]; dup {
+			return nil, fmt.Errorf("%s: chart %q is listed twice", path, chart)
+		}
+		out[chart] = reason
+	}
+	return out, nil
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

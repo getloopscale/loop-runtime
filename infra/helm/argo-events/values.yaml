@@ -3,9 +3,26 @@
 
 # Upstream chart subkey — overrides for argo-events helm chart 2.4.x.
 argo-events:
+  # The image sets no user, so the pod names one: 9731 is the user the upstream chart
+  # suggests for these images. The controller writes nothing to disk.
+  global:
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 9731
+      runAsGroup: 9731
+      fsGroup: 9731
+      seccompProfile:
+        type: RuntimeDefault
+
   # Controller configuration
   controller:
     replicas: 1  # dev default; prod overlay raises to 2
+    containerSecurityContext:
+      readOnlyRootFilesystem: true
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+          - ALL
     resources:
       requests:
         cpu: 100m

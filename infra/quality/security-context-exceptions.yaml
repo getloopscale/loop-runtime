@@ -1,0 +1,13 @@
+# Charts under infra/helm that may stay NON-CONFORMANT in the security-context gate
+# (task quality:gates). Every entry needs the chart and the reason it cannot be hardened.
+# The gate fails on an entry for a chart that has since been hardened.
+exceptions:
+  - chart: nfs-server-provisioner
+    reason: >-
+      The NFS Ganesha server runs as root and needs the DAC_READ_SEARCH and SYS_RESOURCE
+      capabilities the upstream chart adds; it writes the exports under /export.
+  - chart: platform-postgres
+    reason: >-
+      The chart renders CloudNativePG Cluster and Pooler resources, not pods. The operator
+      builds the pods and sets runAsNonRoot, readOnlyRootFilesystem, allowPrivilegeEscalation
+      false and drop ALL on every container itself.

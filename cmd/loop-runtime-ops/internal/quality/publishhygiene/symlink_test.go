@@ -14,7 +14,7 @@ import (
 // link's target text (mode 120000), not as whatever the target contains.
 func gitTreeWithSymlink(t *testing.T, target string) string {
 	t.Helper()
-	root := gitTree(t, map[string]string{"a.md": "clean\n", "shared/dir/x.yaml": "clean\n"})
+	root := gitTree(t, map[string]string{"a.txt": "clean\n", "shared/dir/x.yaml": "clean\n"})
 	if err := os.MkdirAll(filepath.Join(root, "chart"), 0o755); err != nil {
 		t.Fatal(err)
 	}

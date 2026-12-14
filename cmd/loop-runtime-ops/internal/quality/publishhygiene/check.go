@@ -52,6 +52,11 @@
 // The honest consequence is that this gate protects what is **written from now on**,
 // not what was already recorded. Saying so is the alternative to a green that
 // overstates itself.
+//
+// # Markdown is not scanned
+//
+// `.md` and `.mdx` files are prose, and the quality gates read code and configuration,
+// never prose. Code, scripts, configuration and data files are scanned.
 package publishhygiene
 
 import (
@@ -114,8 +119,15 @@ var auditTrailPrefixes = []string{
 	// when the measurement was taken.
 	".claude/records/",
 	"archive/",
-	"CHANGELOG.md",
-	"BACKLOG.md",
+}
+
+// isProse reports whether a path is a markdown file, which the gate does not read.
+func isProse(rel string) bool {
+	switch strings.ToLower(filepath.Ext(rel)) {
+	case ".md", ".mdx":
+		return true
+	}
+	return false
 }
 
 // Exemption is a live file allowed to carry the address, with a reason and a sunset.
@@ -201,7 +213,7 @@ func Check(cfg Config) (Outcome, error) {
 	}
 	for _, f := range files {
 		rel := f.path
-		if isAuditTrail(rel) {
+		if isProse(rel) || isAuditTrail(rel) {
 			continue
 		}
 		if exempt[rel] {

@@ -77,6 +77,20 @@ func TestCheck_ForbiddenPattern_FAIL(t *testing.T) {
 	}
 }
 
+// Markdown is prose, and the gate reads code and configuration only: a
+// cloud-dev default in a .md file is not scanned, the same line in a script is.
+func TestCheck_MarkdownIsNotScanned(t *testing.T) {
+	root := t.TempDir()
+	writeExec(t, filepath.Join(root, "infra/scripts/local/README.md"), forbiddenScript)
+	writeExec(t, filepath.Join(root, "infra/tests/e2e/notes.mdx"), forbiddenScript)
+	writeExec(t, filepath.Join(root, "infra/scripts/local/setup.sh"), cleanScript)
+
+	outcome, err := violationOf(Check(Config{RepoRoot: root}))
+	if err != nil {
+		t.Fatalf("markdown is not scanned; got %v; failures=%v", err, outcome.Failures)
+	}
+}
+
 func TestCheck_WebhookHandlerException_PASS(t *testing.T) {
 	root := t.TempDir()
 	writeExec(t, filepath.Join(root, "infra/scripts/local/webhook.sh"), webhookAllowedScript)
