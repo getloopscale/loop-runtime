@@ -555,6 +555,10 @@ releases:
     version: 8.5.2
     needs:
       - monitoring/prometheus
+{{- if .Values | get "grafana.publicHost" "" }}
+      # The admin password's ExternalSecret reads through this release's store.
+      - external-secrets/aws-secrets-manager
+{{- end }}
     values:
       - ../helm/monitoring/values-grafana.yaml.gotmpl
 
@@ -997,6 +1001,10 @@ releases:
         mcp:
           enabled: {{ ne (.Values | get "publicMcpUrl" "") "" }}
           host: {{ .Values | get "publicMcpUrl" "" | trimPrefix "https://" | trimSuffix "/" | quote }}
+        # Grafana at its own host, where the environment names one (grafana.publicHost).
+        grafana:
+          enabled: {{ ne (.Values | get "grafana.publicHost" "") "" }}
+          host: {{ .Values | get "grafana.publicHost" "" | quote }}
         # A data-plane API is public when its service runs here and loop-console fronts it
         # (getloopscale/loop-runtime#299).
         # loopprompt serves its API without /v1, so its route drops the prefix entirely

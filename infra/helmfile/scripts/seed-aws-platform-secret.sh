@@ -85,6 +85,10 @@ wanted = {
     "loopdatabases-provisioner-password": "hex32",
     # The database proxy's credential for loopdatabases' lookup route (loop-databases#5).
     "loopdatabases-proxy-key": "hex32",
+    # Grafana's admin login, where the environment serves Grafana at a public host
+    # (environments/<env>.yaml grafana.publicHost). A host that keeps its own value in
+    # platform-issued-keys.json writes it over this one after the seed.
+    "grafana-admin-password": "hex32",
     # OpenAI issues the key loopmem and looprag embed with. Until the operator puts the
     # real one in the secret, the first embedding call fails with OpenAI's own refusal.
     "data-plane-openai-api-key": "placeholder",
