@@ -5,8 +5,8 @@
 // Phase 0 T0.1 of plan 2026-05-22-shell-script-strategic-plan
 // lands this minimal skeleton with a single subcommand: `quality scripts-audit`.
 //
-// Future subcommands (Phase 5/6/7 of plan): quality no-new-bash,
-// quality no-shell-wrap, quality pluto, quality opencost.
+// Future subcommands (Phase 5/6/7 of plan): quality no-shell-wrap,
+// quality pluto, quality opencost.
 //
 // Exit codes (CLAUDE.md Rule 4 — PERMANENT):
 //

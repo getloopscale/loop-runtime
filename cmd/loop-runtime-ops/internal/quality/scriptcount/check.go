@@ -5,14 +5,9 @@
 // canonical shell scripts (.sh) in the repository, for the Script Minimization
 // Program (2026-05-24-script-minimization-program-plan, T0.1).
 //
-// It complements:
-//   - no-new-bash (blocks ADDING a .sh not in the allowlist), and
-//   - unhomed-logic (counts un-homed scripts by allowlist disposition),
-//
-// by enforcing the raw canonical .sh count never regresses above a baseline.
+// It enforces that the raw canonical .sh count never regresses above a baseline.
 // This catches the "half-migration leftover" failure (a Go gate is added but
-// the bash it replaced is never deleted) at the program level even when
-// unhomed-logic would not flag it.
+// the bash it replaced is never deleted) at the program level.
 //
 // Design constraints:
 //   - Source of truth is the git index (`git ls-files`), NOT the on-disk tree.

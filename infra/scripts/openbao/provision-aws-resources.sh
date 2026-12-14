@@ -23,7 +23,6 @@
 #   -h | --help                  this message
 #
 # Idempotency: re-run = no-op. Each resource pre-checked; created only if absent.
-# Allowlisted in .claude/rules/shell-scripts-allowlist.md (SCRIPT.4).
 
 set -euo pipefail
 

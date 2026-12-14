@@ -96,7 +96,7 @@ A stray `./loop-runtime-ops` at the repo root is a **gitignored local build arti
 binary. It can be arbitrarily stale and is absent in a fresh clone. Always build first;
 never read it as the oracle.
 
-**Adding a new `.sh` file is FORBIDDEN by default** (`no-new-bash` gate). New logic belongs
+**Do not add new `.sh` files** (`script-count` holds the count). New logic belongs
 in `cmd/loop-runtime-ops/internal/quality/` (Go), `infra/helmfile/` (declarative), or
 `infra/tests/e2e/` (Ginkgo).
 

@@ -513,9 +513,6 @@ jobs:
             exit 1
           fi
           (cd cmd/loop-runtime-ops && go build -o /tmp/loop-runtime-ops .)
-          # `no-new-bash` is not here: its allowlist lives under `.claude/`, which is not
-          # versioned, so it would be red on every pull request for a reason unrelated
-          # to the change.
           /tmp/loop-runtime-ops quality dangling-script-refs --base-ref "$BASE_REF" --head-ref HEAD
           /tmp/loop-runtime-ops quality dangling-data-refs --base-ref "$BASE_REF" --head-ref HEAD
 

@@ -105,13 +105,13 @@ func TestOperatorRunWithEmptyExternalInputIsRejected(t *testing.T) {
 // Negative control: the wiring matcher detects an orphan and a prefix collision.
 func TestGateIsWired_RejectsAbsentNamesAndPrefixCollisions(t *testing.T) {
 	taskfile := loadQualityTaskfile(t)
-	if !gateIsWired(taskfile, "no-new-bash") {
-		t.Fatal("setup: no-new-bash is wired in quality.yml but gateIsWired says otherwise")
+	if !gateIsWired(taskfile, "script-count") {
+		t.Fatal("setup: script-count is wired in quality.yml but gateIsWired says otherwise")
 	}
 	if gateIsWired(taskfile, "gate-that-does-not-exist-anywhere") {
 		t.Error("gateIsWired matched a name absent from quality.yml — every orphan would pass")
 	}
-	if gateIsWired(taskfile, "no-new-bash-extended") {
+	if gateIsWired(taskfile, "script-count-extended") {
 		t.Error("gateIsWired matched on a shared prefix — orphans with a wired prefix would slip through")
 	}
 }
