@@ -48,7 +48,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- range $root.Values.secretEnv }}
 - name: {{ .name }}
   valueFrom:
-    secretKeyRef: { name: {{ $root.Values.existingSecret }}, key: {{ .key }} }
+    secretKeyRef: { name: {{ .secret | default $root.Values.existingSecret }}, key: {{ .key }}{{ if .optional }}, optional: true{{ end }} }
 {{- end }}
 {{- range $k, $v := merge (dict) (.workerEnv | default dict) (get $root.Values "env") }}
 - name: {{ $k }}

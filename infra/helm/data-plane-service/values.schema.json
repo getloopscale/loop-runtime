@@ -59,7 +59,9 @@
         "required": ["name", "key"],
         "properties": {
           "name": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
-          "key": { "type": "string", "minLength": 1 }
+          "key": { "type": "string", "minLength": 1 },
+          "secret": { "type": "string", "minLength": 1 },
+          "optional": { "type": "boolean" }
         },
         "additionalProperties": false
       }
