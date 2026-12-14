@@ -1,5 +1,17 @@
 k6-operator:
   manager:
+    # The image runs as 65532; the manager keeps its metrics certificate in memory and
+    # writes nothing to disk.
+    podSecurityContext:
+      runAsNonRoot: true
+      seccompProfile:
+        type: RuntimeDefault
+    containerSecurityContext:
+      readOnlyRootFilesystem: true
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+          - ALL
     resources:
       limits:
         cpu: 200m

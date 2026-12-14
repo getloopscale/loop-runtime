@@ -81,22 +81,92 @@ func TestNonConformantWithoutADRFails(t *testing.T) {
 	}
 }
 
-func TestNonConformantWithADRPasses(t *testing.T) {
+// exceptions writes the exception list at its default path under root.
+func exceptions(t *testing.T, root, body string) {
+	t.Helper()
+	p := filepath.Join(root, DefaultExceptionsPath)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+}
+
+const privilegedTmpl = "kind: DaemonSet\nspec: {}\n"
+
+func TestListedNonConformantChartPasses(t *testing.T) {
 	root := t.TempDir()
-	chart(t, root, "privileged", map[string]string{
-		"templates/deploy.yaml": "kind: DaemonSet\nspec: {}\n",
-		adrExceptionFile:        "# ADR: this chart needs host privilege.\n",
-	})
-	o, err := Check(Config{Root: root})
+	chart(t, root, "privileged", map[string]string{"templates/deploy.yaml": privilegedTmpl})
+	exceptions(t, root, "exceptions:\n  - chart: privileged\n    reason: needs host privilege\n")
+	o, err := Check(Config{Root: root, Gate: true})
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
 	c := find(o, "privileged")
-	if c == nil || !c.HasADR {
-		t.Errorf("expected HasADR, got %+v", c)
+	if c == nil || c.Exception != "needs host privilege" {
+		t.Errorf("expected the listed reason, got %+v", c)
 	}
 	if !o.Pass {
-		t.Errorf("NON-CONFORMANT with ADR should pass, violations=%v", o.Violations)
+		t.Errorf("a listed NON-CONFORMANT chart should pass, violations=%v", o.Violations)
+	}
+}
+
+// The exception used to be the existence of ADR-securitycontext-exception.md in the
+// chart. A markdown file no longer excuses anything.
+func TestAMarkdownFileInTheChartIsNotAnException(t *testing.T) {
+	root := t.TempDir()
+	chart(t, root, "privileged", map[string]string{
+		"templates/deploy.yaml":            privilegedTmpl,
+		"ADR-securitycontext-exception.md": "# ADR: this chart needs host privilege.\n",
+	})
+	o, err := Check(Config{Root: root, Gate: true})
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if o.Pass || len(o.Violations) != 1 || o.Violations[0] != "privileged" {
+		t.Errorf("expected violation [privileged], got %v", o.Violations)
+	}
+}
+
+func TestAnExceptionWithoutAReasonIsAnError(t *testing.T) {
+	root := t.TempDir()
+	chart(t, root, "privileged", map[string]string{"templates/deploy.yaml": privilegedTmpl})
+	exceptions(t, root, "exceptions:\n  - chart: privileged\n")
+	if _, err := Check(Config{Root: root, Gate: true}); err == nil {
+		t.Fatal("an exception with no reason must be an error")
+	}
+}
+
+func TestAnExceptionForAChartThatDoesNotExistIsAnError(t *testing.T) {
+	root := t.TempDir()
+	chart(t, root, "good", map[string]string{"templates/deploy.yaml": conformantTmpl})
+	exceptions(t, root, "exceptions:\n  - chart: gone\n    reason: removed long ago\n")
+	if _, err := Check(Config{Root: root, Gate: true}); err == nil {
+		t.Fatal("an exception naming no chart must be an error")
+	}
+}
+
+// An exception outlives its reason when the chart gets hardened: the gate says so.
+func TestAnExceptionForAChartThatIsNotNonConformantIsAViolation(t *testing.T) {
+	root := t.TempDir()
+	chart(t, root, "good", map[string]string{"templates/deploy.yaml": conformantTmpl})
+	exceptions(t, root, "exceptions:\n  - chart: good\n    reason: was privileged once\n")
+	o, err := Check(Config{Root: root, Gate: true})
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if o.Pass || len(o.StaleExceptions) != 1 || o.StaleExceptions[0] != "good" {
+		t.Errorf("expected stale exception [good], got pass=%v stale=%v", o.Pass, o.StaleExceptions)
+	}
+}
+
+func TestAnUnknownFieldInTheExceptionListIsAnError(t *testing.T) {
+	root := t.TempDir()
+	chart(t, root, "privileged", map[string]string{"templates/deploy.yaml": privilegedTmpl})
+	exceptions(t, root, "exceptions:\n  - chart: privileged\n    reson: typo\n")
+	if _, err := Check(Config{Root: root, Gate: true}); err == nil {
+		t.Fatal("a misspelled field must be an error, not a missing reason read as empty")
 	}
 }
 
@@ -110,7 +180,7 @@ func TestPartialChart(t *testing.T) {
 	if c == nil || c.Status != "PARTIAL" {
 		t.Errorf("expected PARTIAL (2/4), got %+v", c)
 	}
-	// PARTIAL is not a violation (only NON-CONFORMANT without ADR is).
+	// PARTIAL is not a violation (only an unlisted NON-CONFORMANT chart is).
 	if !o.Pass {
 		t.Errorf("PARTIAL should not fail the gate, violations=%v", o.Violations)
 	}
