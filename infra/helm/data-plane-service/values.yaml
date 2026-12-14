@@ -70,7 +70,9 @@ imagePullSecrets: []
 # Plain environment, NAME: value.
 env: {}
 
-# Environment read from existingSecret: [{name, key}].
+# Environment read from existingSecret: [{name, key}]. `secret` reads another Secret, such as
+# one a seed writes after the deploy; `optional: true` leaves the variable unset while that
+# Secret or key does not exist, instead of keeping the pod from starting.
 secretEnv: []
 
 # Extra processes of the same image — same environment, no port, no probe.

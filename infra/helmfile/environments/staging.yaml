@@ -139,8 +139,9 @@ platformImages:
     loopsandbox: "sha-6eed16c"
     # The data-plane services, each published by its own repository: loop-trace public on
     # GHCR, loop-rag private there (pulled with aws.imagePullSecret).
-    # loop-trace develop 5f77cf0, the newest build on GHCR (#475).
-    looptrace: "develop-5f77cf0"
+    # loop-trace develop 9f9cc5e adds the observability:mint-write scope, which loopprompt's
+    # span export key holds (getloopscale/loop-prompt#67).
+    looptrace: "develop-9f9cc5e"
     # loop-mem develop 657089b on GHCR: reflect sends a user message (getloopscale/loop-mem#368),
     # a provider-rejected key answers 503 (#367) and the base image clears CVE-2026-136270 (#370).
     loopmem: "develop-657089b"
@@ -156,10 +157,10 @@ platformImages:
     # serializes validator creates per workspace, so two concurrent creates cannot both pass
     # the count limit or the pattern cap (getloopscale/loop-guardrails#114).
     loopguardrails: "develop-ee44222"
-    # loop-prompt develop b95139a clears the libc6 CVE (getloopscale/loop-prompt#148). It is
-    # on GHCR only, private there, and pulled with the ghcr-pull Secret:
-    # sha256:3eef757e5d7ba896003ba4f307ca406b0e028aaf6d794e2c4e1c501d1a238069.
-    loopprompt: "develop-b95139a"
+    # loop-prompt develop bafcc9d exports each workspace's spans under a key of that workspace
+    # (getloopscale/loop-prompt#67). It is on GHCR only, private there, and pulled with the
+    # ghcr-pull Secret.
+    loopprompt: "develop-bafcc9d"
     # getloopscale/loop-store, on GHCR.
     loopstore: "develop-6250a3c"
     # getloopscale/loop-skills develop 20ffc68, public on GHCR: DELETE /v1/bundles/{id}
