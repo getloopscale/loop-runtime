@@ -26,6 +26,7 @@ to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - Every Prometheus the helmfiles install (core, and the federation Prometheus of the build cluster and each cell) drops the API server's histogram buckets at the scrape, `apiserver_*`, `etcd_*` and the rest of the `kubernetes-apiservers` job's `_bucket` series. They were about 180k of the 376k head series of the staging core Prometheus, which was OOMKilled at its 2Gi limit, and nothing reads them. The counters and the `_sum` and `_count` series stay. The other scrape jobs are the chart's defaults, now listed in `infra/helm/monitoring/values-prometheus-scrape-jobs.yaml`. (#465)
+- A data-plane service on an external database (staging's platform PostgreSQL) starts only once its user can open its database. `wait-for-postgres` ran `pg_isready`, which passes as soon as the server answers, about a minute before the operator creates the databases, so after every staging rebuild loopdatabases, loopguardrails, loopprompt, loopskills and loopstore failed with `database "<name>" does not exist` and restarted two or three times. (#418)
 
 ## [0.4.0] - 2026-12-12
 
