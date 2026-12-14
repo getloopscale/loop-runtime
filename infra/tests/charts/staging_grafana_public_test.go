@@ -32,6 +32,19 @@ func TestStagingGrafanaAnswersOnItsHostOnlyAfterLogin(t *testing.T) {
 	if got := dig(values, "admin", "existingSecret"); got != "grafana-admin" {
 		t.Errorf("admin.existingSecret = %v, want grafana-admin, written from Secrets Manager", got)
 	}
+	if got := dig(values, "admin", "userKey"); got != "admin-user" {
+		t.Errorf("admin.userKey = %v, want admin-user: the login comes from the Secret", got)
+	}
+	// The chart's adminUser applies only without existingSecret; set here it would be a
+	// login written in the repository.
+	if got := dig(values, "adminUser"); got != nil {
+		t.Errorf("adminUser = %v, want unset: the login comes from the Secret", got)
+	}
+	for _, key := range []string{"GF_SECURITY_ADMIN_USER", "GF_SECURITY_ADMIN_PASSWORD"} {
+		if got := dig(values, "env", key); got != nil {
+			t.Errorf("env.%s = %v, want unset: it would replace the Secret", key, got)
+		}
+	}
 
 	// The Secret the admin login reads, from the platform secret through the cluster's store.
 	var found bool
@@ -48,9 +61,24 @@ func TestStagingGrafanaAnswersOnItsHostOnlyAfterLogin(t *testing.T) {
 		if store := dig(obj, "spec", "secretStoreRef", "name"); store != "aws-secrets-manager" {
 			t.Errorf("ExternalSecret grafana-admin store = %v, want aws-secrets-manager", store)
 		}
+		// Both halves of the login come from the platform secret: the repository names
+		// the keys, never the values.
+		want := map[string]string{"admin-user": "grafana-admin-user", "admin-password": "grafana-admin-password"}
 		data, _ := dig(obj, "spec", "data").([]any)
-		if len(data) != 1 || dig(data[0], "remoteRef", "key") != "loop-runtime/staging/platform" || dig(data[0], "remoteRef", "property") != "grafana-admin-password" {
-			t.Errorf("ExternalSecret grafana-admin data = %v, want grafana-admin-password of loop-runtime/staging/platform", data)
+		got := map[string]string{}
+		for _, d := range data {
+			if dig(d, "remoteRef", "key") != "loop-runtime/staging/platform" {
+				t.Errorf("ExternalSecret grafana-admin reads %v, want loop-runtime/staging/platform", dig(d, "remoteRef", "key"))
+			}
+			key, _ := dig(d, "secretKey").(string)
+			prop, _ := dig(d, "remoteRef", "property").(string)
+			got[key] = prop
+		}
+		if len(got) != len(want) || got["admin-user"] != want["admin-user"] || got["admin-password"] != want["admin-password"] {
+			t.Errorf("ExternalSecret grafana-admin data = %v, want %v", got, want)
+		}
+		if tmpl := dig(obj, "spec", "target", "template"); tmpl != nil {
+			t.Errorf("ExternalSecret grafana-admin has a template %v: a value written there would be a login in the repository", tmpl)
 		}
 	}
 	if !found {
