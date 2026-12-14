@@ -445,13 +445,11 @@ tasks:
         kubectl --context core create namespace loop-runtime-tenant-databases --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
         kubectl --context core -n loop-runtime-tenant-databases create configmap loopdatabases-proxy-emulator-ca \
           --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
-        # The monitoring of the four clusters goes through internal ALBs whose DNSNames
-        # exist only once the sync that creates each Ingress is done: the build cluster's
-        # Loki (for the Promtail of core and the cells) and the federation Prometheus of
-        # the build cluster and of each cell (for the core Prometheus). What a previous
-        # deploy published is read first, so the core Prometheus keeps federating during
-        # the syncs; a rebuild has none yet.
-        eval "$(bash infra/staging/monitoring-addresses.sh metrics)"
+        # The logs of the four clusters go to the build cluster's Loki through an internal
+        # ALB whose DNSName exists only once the build sync that creates its Ingress is
+        # done. What a previous deploy published is read first; a rebuild has none yet.
+        # The metrics need no address: every cluster's Prometheus agent writes to the
+        # metrics store at the fixed address environments/staging.yaml names.
         # loop-runtime-api reads the build cluster's Loki through the same ALB as Promtail.
         eval "$(bash infra/staging/monitoring-addresses.sh loki)"
         # infra/staging/deploy.sh pins the images of the commit it deploys through
@@ -476,9 +474,8 @@ tasks:
         for cell in cell-0 cell-1; do
           LOOP_RUNTIME_CELL_CONTEXT=$cell bash infra/staging/retry.sh helmfile -f infra/helmfile/cell.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         done
-        eval "$(bash infra/staging/monitoring-addresses.sh metrics --wait 600)"
         # loop-runtime-api again, for a rebuild: its first core sync ran before the Loki ALB existed.
-        bash infra/staging/retry.sh helmfile --selector name=promtail --selector name=prometheus --selector name=loop-runtime-api -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        bash infra/staging/retry.sh helmfile --selector name=promtail --selector name=loop-runtime-api -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         # loop-edge, the fleet that serves custom domains in production. On staging the host's
         # Caddy holds the public ports, so the fleet gets no load balancer; it runs so that
         # every deploy proves its image, its shared certificate store and its proxying.

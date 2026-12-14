@@ -5,9 +5,8 @@ import (
 	"testing"
 )
 
-// The Status signals read the series each cell records per tenant app
-// (infra/helm/monitoring/values-tenant-app-recording-rules.yaml) and the core
-// Prometheus federates. A tenant app is an Argo Rollout that LoopScale does not
+// The Status signals read the series the metrics store records per tenant app
+// (infra/helm/monitoring/tenant-app-recording-rules.yml). A tenant app is an Argo Rollout that LoopScale does not
 // instrument, so kube_deployment_status_replicas_ready and http_requests_total
 // hold nothing for it (getloopscale/loop-runtime#107).
 func TestBuildPromQL_ReadsTheSeriesRecordedPerTenantApp(t *testing.T) {

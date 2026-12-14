@@ -18,8 +18,8 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/status/statushttp"
 )
 
-// The series each cell's Prometheus records per tenant app and the core
-// Prometheus federates (infra/helm/monitoring/values-tenant-app-recording-rules.yaml).
+// The series the metrics store records per tenant app
+// (infra/helm/monitoring/tenant-app-recording-rules.yml).
 // Each carries tenant_id, project, app and environment.
 const (
 	appReadyReplicasSeries      = "loop_runtime_app:kube_pod_status_ready:sum"

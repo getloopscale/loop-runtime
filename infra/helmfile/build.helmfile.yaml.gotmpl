@@ -48,7 +48,7 @@ repositories:
     url: https://charts.external-secrets.io
   - name: eks
     url: https://aws.github.io/eks-charts
-  # The federation Prometheus (profile.awsLoadBalancerController).
+  # The Prometheus agent (metricsStore).
   - name: prometheus-community
     url: https://prometheus-community.github.io/helm-charts
 
@@ -316,22 +316,48 @@ releases:
           awsCli: "{{ $.Values.platformImages.registry }}loopruntime-syft-scanner:{{ index $.Values.platformImages.tags "loopruntime-syft-scanner" }}"
 {{- end }}
 {{- end }}
-{{- if .Values.profile.awsLoadBalancerController }}
+{{- with .Values | getOrNil "metricsStore" }}
 
-  # This cluster's metrics for the core Prometheus, which federates them through the
-  # internal ALB of ../helm/monitoring/values-prometheus-federation.yaml. The build
+  # This cluster's metrics, written to the environment's metrics store
+  # (environments/<env>.yaml `metricsStore:`) by a Prometheus in agent mode
+  # (../helm/monitoring/values-prometheus-agent.yaml), labelled cluster=build. The build
   # cluster runs no kube-state-metrics of its own, so the chart's is installed.
+  - name: prometheus-agent
+    namespace: monitoring
+    chart: prometheus-community/prometheus
+    version: 25.27.0
+    values:
+      - ../helm/monitoring/values-prometheus-agent.yaml
+      - ../helm/monitoring/values-prometheus-scrape-jobs.yaml
+      - kube-state-metrics:
+          enabled: true
+        prometheus-pushgateway:
+          enabled: false
+        prometheus-node-exporter:
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+        server:
+          global:
+            external_labels:
+              cluster: build
+          remoteWrite:
+            - url: {{ printf "http://%s:%v/api/v1/write" .address .port | quote }}
+
+  # The federation Prometheus this cluster ran before the metrics store, which core
+  # scraped through an internal ALB. Helmfile deletes a release marked not installed
+  # before it syncs the others, so its node-exporter frees the host port before the
+  # agent's starts. Once every staging cluster has been rebuilt it is gone for good.
   - name: prometheus-federation
     namespace: monitoring
     chart: prometheus-community/prometheus
     version: 25.27.0
-    needs:
-      - kube-system/aws-load-balancer-controller
-    values:
-      - ../helm/monitoring/values-prometheus-federation.yaml
-      - ../helm/monitoring/values-prometheus-scrape-jobs.yaml
-      - kube-state-metrics:
-          enabled: true
+    installed: false
+{{- end }}
+{{- if .Values.profile.awsLoadBalancerController }}
 
   # The AWS Load Balancer Controller, with infra-live's `identity/build-lb-controller` role.
   - name: aws-load-balancer-controller

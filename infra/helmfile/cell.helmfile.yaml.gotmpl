@@ -182,25 +182,50 @@ releases:
         serviceAccount:
           annotations:
             eks.amazonaws.com/role-arn: {{ printf "%s-lb-controller" $rolePrefix | quote }}
+{{- end }}
+{{- end }}
+{{- with .Values | getOrNil "metricsStore" }}
 
-  # This cell's metrics for the core Prometheus, which federates them through the
-  # internal ALB of ../helm/monitoring/values-prometheus-federation.yaml. The cell's own
+  # This cell's metrics, written to the environment's metrics store
+  # (environments/<env>.yaml `metricsStore:`) by a Prometheus in agent mode
+  # (../helm/monitoring/values-prometheus-agent.yaml), labelled with the cell's id. The
+  # store records the per-app series loop-runtime-api reads
+  # (../helm/monitoring/tenant-app-recording-rules.yml). The cell's own
   # kube-state-metrics release below is scraped through its prometheus.io/scrape Service.
+  - name: prometheus-agent
+    namespace: monitoring
+    chart: prometheus-community/prometheus
+    version: 25.27.0
+    values:
+      - ../helm/monitoring/values-prometheus-agent.yaml
+      - ../helm/monitoring/values-prometheus-scrape-jobs.yaml
+      - kube-state-metrics:
+          enabled: false
+        prometheus-pushgateway:
+          enabled: false
+        prometheus-node-exporter:
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+        server:
+          global:
+            external_labels:
+              cluster: {{ requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" | required "LOOP_RUNTIME_CELL_CONTEXT must end in cell-<N> to label the cell's series" | quote }}
+          remoteWrite:
+            - url: {{ printf "http://%s:%v/api/v1/write" .address .port | quote }}
+
+  # The federation Prometheus this cell ran before the metrics store, which core scraped
+  # through an internal ALB. Helmfile deletes a release marked not installed before it
+  # syncs the others, so its node-exporter frees the host port before the agent's
+  # starts. Once every staging cluster has been rebuilt it is gone for good.
   - name: prometheus-federation
     namespace: monitoring
     chart: prometheus-community/prometheus
     version: 25.27.0
-    needs:
-      - kube-system/aws-load-balancer-controller
-    values:
-      - ../helm/monitoring/values-prometheus-federation.yaml
-      - ../helm/monitoring/values-prometheus-scrape-jobs.yaml
-      # Ready replicas and request rate per tenant app, which core federates and
-      # loop-runtime-api reads for the project Status tab.
-      - ../helm/monitoring/values-tenant-app-recording-rules.yaml
-      - kube-state-metrics:
-          enabled: false
-{{- end }}
+    installed: false
 {{- end }}
 
   # The ESO secret-fetch broker: a webhook ClusterSecretStore through which ExternalSecrets

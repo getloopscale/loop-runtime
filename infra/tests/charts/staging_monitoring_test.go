@@ -5,7 +5,6 @@ package charts
 
 import (
 	"bytes"
-	"path/filepath"
 	"strings"
 	"testing"
 	"text/template"
@@ -13,28 +12,22 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Staging's monitoring collects from all four clusters, the way production is laid out:
-// one Loki on the build cluster and one Prometheus on core, each reached from the other
-// clusters through an internal ALB the AWS Load Balancer Controller creates for an
-// Ingress. `task staging:platform` reads each ALB's DNSName from its Ingress status and
-// exports it before the syncs that need it (infra/staging/monitoring-addresses.sh).
+// Staging's logs go to one Loki on the build cluster, reached from the other clusters
+// through an internal ALB the AWS Load Balancer Controller creates for an Ingress.
+// `task staging:platform` reads the ALB's DNSName from its Ingress status and exports it
+// before the syncs that need it (infra/staging/monitoring-addresses.sh). Its metrics go
+// to the metrics store (staging_metrics_store_test.go).
 
 const (
 	stagingLokiALB    = "internal-k8s-monitori-lokiinte-0123456789.us-east-1.elb.amazonaws.com"
-	stagingBuildALB   = "internal-k8s-monitori-promethe-1111111111.us-east-1.elb.amazonaws.com"
-	stagingCell0ALB   = "internal-k8s-monitori-promethe-2222222222.us-east-1.elb.amazonaws.com"
-	stagingCell1ALB   = "internal-k8s-monitori-promethe-3333333333.us-east-1.elb.amazonaws.com"
 	stagingEmulatorLB = "https://172.29.0.1:9597/_aws/elasticloadbalancing/"
 )
 
-// stagingMonitoringOutputs are the infra-live outputs plus the two monitoring addresses
-// the platform task exports once the build cluster and the cells are synced.
+// stagingMonitoringOutputs are the infra-live outputs plus the Loki address the platform
+// task exports once the build cluster is synced.
 func stagingMonitoringOutputs(extra ...string) []string {
 	env := append([]string{}, stagingOutputs...)
-	env = append(env,
-		"LOOP_RUNTIME_LOKI_ALB_DNS_NAME="+stagingLokiALB,
-		"LOOP_RUNTIME_METRICS_ALB_DNS_NAMES=build="+stagingBuildALB+",cell-0="+stagingCell0ALB+",cell-1="+stagingCell1ALB,
-	)
+	env = append(env, "LOOP_RUNTIME_LOKI_ALB_DNS_NAME="+stagingLokiALB)
 	return append(env, extra...)
 }
 
@@ -153,22 +146,6 @@ func TestStagingLokiIsPublishedThroughAnInternalALB(t *testing.T) {
 	}
 }
 
-// Each remote cluster runs a Prometheus of its own that scrapes it (kube-state-metrics,
-// node-exporter, the kubelets and cAdvisor) and that core federates, published through
-// an internal ALB.
-func TestStagingRemoteClustersPublishAFederationPrometheus(t *testing.T) {
-	for _, helmfile := range []string{"build.helmfile.yaml.gotmpl", "cell.helmfile.yaml.gotmpl"} {
-		t.Run(helmfile, func(t *testing.T) {
-			values := helmfileValues(t, helmfile, "staging", "prometheus-federation", stagingOutputs...)
-			if got := dig(values, "server", "service", "type"); got != "NodePort" {
-				t.Errorf("server.service.type = %v, want NodePort for instance targets", got)
-			}
-			objects, _ := values["extraManifests"].([]any)
-			assertInternalInstanceALB(t, albIngress(t, objects, "prometheus-federation"))
-		})
-	}
-}
-
 // coreScrapeJobs evaluates the core Prometheus' extraScrapeConfigs the way the chart
 // does (`tpl` over the release values) and decodes the jobs. The template uses only the
 // builtins text/template and Helm share.
@@ -206,58 +183,15 @@ func staticTargets(job map[string]any) []string {
 	return targets
 }
 
-// Core's Prometheus federates each remote cluster through that cluster's ALB, one job
-// per cluster, every series labelled with the cluster it came from.
-func TestStagingCorePrometheusFederatesEveryRemoteCluster(t *testing.T) {
-	jobs := coreScrapeJobs(t, "staging", stagingMonitoringOutputs()...)
-	want := map[string]string{"build": stagingBuildALB, "cell-0": stagingCell0ALB, "cell-1": stagingCell1ALB}
-	for cluster, alb := range want {
-		var job map[string]any
-		for _, j := range jobs {
-			if dig(j, "static_configs", 0, "labels", "cluster") == cluster {
-				job = j
-			}
-		}
-		if job == nil {
-			t.Errorf("no scrape job labels its target cluster=%s", cluster)
-			continue
-		}
-		if got := job["metrics_path"]; got != "/_aws/elasticloadbalancing/"+alb+"/federate" {
-			t.Errorf("%s: metrics_path = %v, want the federate endpoint behind %s", cluster, got, alb)
-		}
-		if got := job["scheme"]; got != "https" {
-			t.Errorf("%s: scheme = %v, want https (the emulator's endpoint)", cluster, got)
-		}
-		if got := staticTargets(job); len(got) != 1 || got[0] != "172.29.0.1:9597" {
-			t.Errorf("%s: targets = %v, want [172.29.0.1:9597]", cluster, got)
-		}
-		if job["honor_labels"] != true {
-			t.Errorf("%s: honor_labels = %v, want true so federated series keep their job and instance", cluster, job["honor_labels"])
-		}
-		match, _ := dig(job, "params", "match[]").([]any)
-		if len(match) == 0 {
-			t.Errorf("%s: params match[] is empty; /federate returns nothing without a selector", cluster)
-		}
-	}
-}
-
 // The k3d cell's kube-state-metrics NodePort is a dev topology; on staging it can only
-// fail (`lookup k3d-loop-runtime-cell-0-server-0 ... server misbehaving`). It is not rendered,
-// also on the first core sync of a rebuild, before the remote ALBs exist.
+// fail (`lookup k3d-loop-runtime-cell-0-server-0 ... server misbehaving`). It is not rendered.
 func TestStagingCorePrometheusHasNoK3dTarget(t *testing.T) {
-	for name, env := range map[string][]string{
-		"addresses known":    stagingMonitoringOutputs(),
-		"before the remotes": stagingOutputs,
-	} {
-		t.Run(name, func(t *testing.T) {
-			for _, job := range coreScrapeJobs(t, "staging", env...) {
-				for _, target := range staticTargets(job) {
-					if strings.Contains(target, "k3d") {
-						t.Errorf("job %v scrapes %s, a k3d node", job["job_name"], target)
-					}
-				}
+	for _, job := range coreScrapeJobs(t, "staging", stagingOutputs...) {
+		for _, target := range staticTargets(job) {
+			if strings.Contains(target, "k3d") {
+				t.Errorf("job %v scrapes %s, a k3d node", job["job_name"], target)
 			}
-		})
+		}
 	}
 }
 
@@ -361,34 +295,5 @@ func TestStagingPromtailCollectsEachClustersPlatformPods(t *testing.T) {
 func TestDevPromtailHasNoPlatformPodsJob(t *testing.T) {
 	if promtailJobs(t, "build.helmfile.yaml.gotmpl", "dev", nil)["platform-pods"] != nil {
 		t.Error("dev renders a platform-pods job; it is staging's")
-	}
-}
-
-// A DNSName that carries anything but DNS name characters (a backslash an interpreter
-// left in, a quote) fails the core render instead of ending up in a scrape path.
-func TestStagingCorePrometheusRefusesAMalformedALBName(t *testing.T) {
-	env := append(append([]string{}, stagingOutputs...),
-		`LOOP_RUNTIME_METRICS_ALB_DNS_NAMES=build=`+stagingBuildALB+`\,cell-0=`+stagingCell0ALB+`\,cell-1=`+stagingCell1ALB)
-	_, stderr, err := helmfileRunResult(t, env, "-f", "infra/helmfile/core.helmfile.yaml.gotmpl", "-e", "staging",
-		"--selector", "name=prometheus", "--output-file-template", filepath.Join(t.TempDir(), "{{ .Release.Name }}.yaml"), "write-values")
-	out := stderr
-	if err == nil {
-		t.Fatal("the core prometheus rendered with backslashes in LOOP_RUNTIME_METRICS_ALB_DNS_NAMES")
-	}
-	if !strings.Contains(out, "is not <cluster>=<DNSName>") {
-		t.Errorf("render failed without naming the malformed pair:\n%s", truncate(out, 800))
-	}
-}
-
-// The Status page and the readiness badges query the core Prometheus, which federates
-// the cells; the staging API named none and the Status page answered
-// prometheus_not_configured (getloopscale/loop-runtime#102).
-func TestStagingAPIQueriesTheCorePrometheus(t *testing.T) {
-	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", "staging", "loop-runtime-api", stagingOutputs...)
-	if got := dig(values, "dataPlanePoller", "enabled"); got != true {
-		t.Errorf("dataPlanePoller.enabled = %v, want true", got)
-	}
-	if got := dig(values, "dataPlanePoller", "prometheusUrl"); got != "http://prometheus-server.monitoring.svc.cluster.local:80" {
-		t.Errorf("dataPlanePoller.prometheusUrl = %v, want the core Prometheus", got)
 	}
 }

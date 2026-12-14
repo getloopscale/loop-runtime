@@ -1,0 +1,16 @@
+# The metrics store of staging. It scrapes only itself: the Prometheus agent of every
+# cluster (infra/helm/monitoring/values-prometheus-agent.yaml) writes to it with
+# remote_write, each series labelled with its cluster.
+#
+# No Alertmanager: the alerts are evaluated and shown at /alerts and /api/v1/alerts. The
+# Alertmanager core ran on staging had no receiver secret and delivered nothing.
+global:
+  scrape_interval: 1m
+  evaluation_interval: 1m
+rule_files:
+  - /etc/prometheus/rules/*.yml
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets:
+          - 10.77.0.1:9090

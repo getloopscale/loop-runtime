@@ -223,6 +223,17 @@ jobs:
           sudo install -m 0755 "${dir}/promtool" /usr/local/bin/promtool
           promtool --version
 
+      # The chart tests render the metrics store's rule files with PyYAML
+      # (infra/staging/metrics-store/render_rules.py); install it when the runner image lacks it.
+      - name: PyYAML
+        if: matrix.shard == 'infra'
+        run: |
+          set -euo pipefail
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml
+          fi
+          python3 -c 'import yaml'
+
       # Without the `live` tag only the offline tests of the journeys run: they check the
       # probe app and the client the staging journeys use, so a broken fixture fails here
       # and not on the staging host.

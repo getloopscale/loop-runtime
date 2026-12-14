@@ -1,13 +1,14 @@
 # The scrape jobs of every Prometheus the helmfiles install from
-# prometheus-community/prometheus 25.27.0: core (values-prometheus.yaml) and the
-# federation Prometheus of each remote cluster (values-prometheus-federation.yaml).
+# prometheus-community/prometheus 25.27.0: core (values-prometheus.yaml) and, in an
+# environment with a metrics store, the agent of each cluster
+# (values-prometheus-agent.yaml).
 #
 # These are the chart's own default jobs, copied from its values.yaml, with one change:
 # the kubernetes-apiservers job drops every histogram bucket the API server exposes
 # (apiserver_*, etcd_*, workqueue_* and the rest). Those buckets were about 180k of the
 # 376k head series of the staging core Prometheus, which was OOMKilled at its 2Gi limit
 # (getloopscale/loop-runtime#465), and no rule, dashboard or code reads them. Dropping
-# them in each cluster also keeps core from federating them. The counters and the _sum
+# them in each cluster also keeps them out of the metrics store. The counters and the _sum
 # and _count series of each histogram stay.
 #
 # Helm replaces a list instead of merging it, so the whole list lives here. When the

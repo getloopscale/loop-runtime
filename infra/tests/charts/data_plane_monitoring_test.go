@@ -147,20 +147,11 @@ func TestLoopmemNotReadyAlertReadsTheProbe(t *testing.T) {
 	}
 }
 
-func TestStagingCorePrometheusLoadsTheDataPlaneAlerts(t *testing.T) {
-	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", "staging", "prometheus", stagingOutputs...)
-	groups, _ := dig(values, "serverFiles", "alerting_rules.yml", "groups").([]any)
-	loaded := map[string]bool{}
-	for _, g := range groups {
-		rules, _ := dig(g.(map[string]any), "rules").([]any)
-		for _, r := range rules {
-			name, _ := r.(map[string]any)["alert"].(string)
-			loaded[name] = true
-		}
-	}
+func TestStagingMetricsStoreLoadsTheDataPlaneAlerts(t *testing.T) {
+	loaded := metricsStoreAlerts(t)
 	for name := range dataPlaneAlerts(t) {
 		if !loaded[name] {
-			t.Errorf("the staging core Prometheus does not load %s", name)
+			t.Errorf("the staging metrics store does not load %s", name)
 		}
 	}
 }
