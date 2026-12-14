@@ -194,6 +194,7 @@ releases:
       - kube-system/aws-load-balancer-controller
     values:
       - ../helm/monitoring/values-prometheus-federation.yaml
+      - ../helm/monitoring/values-prometheus-scrape-jobs.yaml
       # Ready replicas and request rate per tenant app, which core federates and
       # loop-runtime-api reads for the project Status tab.
       - ../helm/monitoring/values-tenant-app-recording-rules.yaml

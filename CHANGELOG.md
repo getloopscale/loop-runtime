@@ -23,6 +23,10 @@ to [Semantic Versioning](https://semver.org/).
 - Staging runs loop-trace develop 9f9cc5e, which adds the `observability:mint-write` scope, and loop-prompt develop bafcc9d, which exports each workspace's spans under a key of that workspace. loopprompt reads `LOOPPROMPT_OTLP_ENDPOINT` and `LOOPPROMPT_LOOPTRACE_MINT_KEY` from `loopprompt-span-export` (getloopscale/loop-prompt#67).
 - Staging's platform hosts (api, auth, app, cloud, mcp and artifacts) answer `/robots.txt` with `Disallow: /` and send `X-Robots-Tag: noindex, nofollow` on every response, so search engines stop indexing them under the company's domain. (#497)
 
+### Fixed
+
+- Every Prometheus the helmfiles install (core, and the federation Prometheus of the build cluster and each cell) drops the API server's histogram buckets at the scrape, `apiserver_*`, `etcd_*` and the rest of the `kubernetes-apiservers` job's `_bucket` series. They were about 180k of the 376k head series of the staging core Prometheus, which was OOMKilled at its 2Gi limit, and nothing reads them. The counters and the `_sum` and `_count` series stay. The other scrape jobs are the chart's defaults, now listed in `infra/helm/monitoring/values-prometheus-scrape-jobs.yaml`. (#465)
+
 ## [0.4.0] - 2026-12-12
 
 ### Added

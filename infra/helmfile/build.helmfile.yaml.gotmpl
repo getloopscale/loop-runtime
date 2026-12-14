@@ -329,6 +329,7 @@ releases:
       - kube-system/aws-load-balancer-controller
     values:
       - ../helm/monitoring/values-prometheus-federation.yaml
+      - ../helm/monitoring/values-prometheus-scrape-jobs.yaml
       - kube-state-metrics:
           enabled: true
 
