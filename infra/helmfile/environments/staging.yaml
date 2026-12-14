@@ -145,9 +145,11 @@ platformImages:
     # loop-mem develop 657089b on GHCR: reflect sends a user message (getloopscale/loop-mem#368),
     # a provider-rejected key answers 503 (#367) and the base image clears CVE-2026-136270 (#370).
     loopmem: "develop-657089b"
-    # loop-rag develop 05540a1 bounds the email checks, connector parsers and request bodies
-    # (getloopscale/loop-rag#321) and escapes office table cells (getloopscale/loop-rag#322).
-    looprag: "develop-05540a1"
+    # loop-rag develop 775e089 logs the worker's analytics sink failures
+    # (getloopscale/loop-rag#203). It keeps the bounded email checks, connector parsers and
+    # request bodies (getloopscale/loop-rag#321) and the escaped office table cells
+    # (getloopscale/loop-rag#322).
+    looprag: "develop-775e089"
     # loop-guardrails develop 543608a matches the PII email pattern in linear time
     # (getloopscale/loop-guardrails#106), runs tenant patterns on RE2
     # (getloopscale/loop-guardrails#107), names the content cap when it refuses
