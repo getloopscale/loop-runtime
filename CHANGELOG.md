@@ -14,7 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Staging serves Grafana at `https://grafana.staging.getloopscale.com`, behind Grafana's own login. Anonymous access and sign-up are off, the session cookie is HTTPS only, and the admin password is `grafana-admin-password` of the platform secret, which the seed generates and a staging host can pin in `platform-issued-keys.json`. An environment turns this on with `grafana.publicHost`; the route leaves out Grafana's `/metrics`, and the metrics store stays without a public host. (#PRNUM)
+- Staging serves Grafana at `https://grafana.staging.getloopscale.com`, behind Grafana's own login. Anonymous access and sign-up are off, the session cookie is HTTPS only, and the admin password is `grafana-admin-password` of the platform secret, which the seed generates and a staging host can pin in `platform-issued-keys.json`. An environment turns this on with `grafana.publicHost`; the route leaves out Grafana's `/metrics`, and the metrics store stays without a public host. (#516)
 
 ### Changed
 
