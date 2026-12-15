@@ -45,6 +45,7 @@ var preprodOutputs = []string{
 	"LOOP_RUNTIME_CORE_API_INTERNAL_CERTIFICATE_ARN=" + preprodSecretFetchCertARN,
 	"LOOP_RUNTIME_CORE_API_INTERNAL_URL=https://secret-fetch.internal.preprod.getloopscale.com",
 	"LOOP_RUNTIME_LOKI_ALB_DNS_NAME=internal-loki-test.us-east-1.elb.amazonaws.com",
+	"LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME=internal-metrics-store-test.us-east-1.elb.amazonaws.com",
 	"LOOP_RUNTIME_CELL_ORIGINS=cell-0=origin-cell-0.preprod.getloopscale.app,cell-1=origin-cell-1.preprod.getloopscale.app",
 	"LOOP_RUNTIME_GITHUB_APP_SLUG=loopscale-preprod-test",
 	"LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY=" + stagingServiceAuthPublicKey,
