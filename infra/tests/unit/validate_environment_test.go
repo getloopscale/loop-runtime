@@ -4,6 +4,11 @@
 package unit
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,12 +66,24 @@ func runValidate(t *testing.T, script string, args []string, extraEnv ...string)
 	}
 	write("bin/aws", `case "$*" in
   *"$MISSING_SECRET"*) exit 1 ;;
+  *preprod/github-app*) cat "$RECORD/github-app.json" ;;
   *preprod/stripe*) echo '{"api-key":"sk_test_0123456789abcdef","webhook-secret":"whsec_x","price-pro":"price_x"}' ;;
   *get-secret-value*) echo a-secret-of-the-environment ;;
 esac`)
 	write("bin/kubectl", `echo "$*" >>"$RECORD/kubectl"
 case "$*" in *clusterIP*) echo 172.20.0.1 ;; *"apply -f -"*) cat >>"$RECORD/kubectl" ;; esac`)
-	write("bin/curl", `echo '{"data":[{"status":"'"${WEBHOOK:-enabled}"'","url":"https://app.preprod.getloopscale.com/v1/webhooks/stripe"}]}'`)
+	writeAppSecret(t, filepath.Join(dir, "github-app.json"))
+	write("bin/curl", `out=/dev/stdout code=200 answer=
+while (( $# )); do case "$1" in -o) out=$2; shift ;; -w) status=yes; shift ;; https://*) url=$1 ;; esac; shift; done
+case "$url" in
+  */repos/getloopscale/preprod-fixture-app/installation)
+    answer='{"id":7,"account":{"login":"getloopscale"}}'; [[ -z "$APP_NOT_INSTALLED" ]] || { code=404 answer='{}'; } ;;
+  */access_tokens) code=201 answer='{"token":"ghs_stand_in"}' ;;
+  */installation/repositories*) answer=${APP_REACHES:-'{"total_count":1,"repositories":[{"full_name":"getloopscale/preprod-fixture-app"}]}'} ;;
+  */installation/token) exit 0 ;;
+esac
+[[ -z "$answer$status" ]] || { echo "$answer" >"$out"; echo "$code"; exit 0; }
+echo '{"data":[{"status":"'"${WEBHOOK:-enabled}"'","url":"https://app.preprod.getloopscale.com/v1/webhooks/stripe"}]}'`)
 	write("bin/python3", `case "$*" in *getaddrinfo*|*"import yaml"*) exit 0 ;; esac
 exec `+lookPath(t, "python3")+` "$@"`)
 	for _, name := range []string{"docker", "helm"} {
@@ -100,6 +117,23 @@ true`)
 	}
 	return validateRun{out: string(out), err: err, groups: read("groups"), env: read("env"), kubectl: read("kubectl"),
 		evidence: read("validate-evidence/" + validatedSHA + ".validate.log")}
+}
+
+// writeAppSecret writes the secret of a GitHub App with a key of this test.
+func writeAppSecret(t *testing.T, path string) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	secret, err := json.Marshal(map[string]string{"app-id": "1", "private-key": string(block)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, secret, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func lookPath(t *testing.T, name string) string {
@@ -251,6 +285,33 @@ func TestAPreprodRunNamesWhatIsMissingBeforeAnyJourney(t *testing.T) {
 	for _, want := range []string{"the secret loop-runtime/preprod/validate-dns-token", "Stripe test webhook"} {
 		if !strings.Contains(run.out, want) {
 			t.Errorf("the refusal does not name %q:\n%s", want, run.out)
+		}
+	}
+}
+
+// The App of preprod deploys the fixture and nothing else of the organization.
+func TestAPreprodRunRefusesAnAppThatReachesMoreOrLessThanTheFixture(t *testing.T) {
+	const settings = "https://github.com/organizations/getloopscale/settings/installations/7"
+	for name, c := range map[string]struct {
+		env  string
+		want []string
+	}{
+		"not installed":  {"APP_NOT_INSTALLED=yes", []string{"not installed on getloopscale/preprod-fixture-app"}},
+		"one more":       {`APP_REACHES={"total_count":2,"repositories":[{"full_name":"getloopscale/preprod-fixture-app"},{"full_name":"getloopscale/other"}]}`, []string{"reaches 2 repositories", settings}},
+		"another one":    {`APP_REACHES={"total_count":1,"repositories":[{"full_name":"getloopscale/other"}]}`, []string{"does not reach", settings}},
+		"no list at all": {`APP_REACHES={"message":"Bad credentials"}`, []string{"could not be read"}},
+	} {
+		run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, c.env)
+		if run.err == nil || run.groups != "" {
+			t.Errorf("%s: the run went on: %v\n%s", name, run.err, run.out)
+		}
+		for _, want := range c.want {
+			if !strings.Contains(run.out, want) {
+				t.Errorf("%s: the refusal does not say %q:\n%s", name, want, run.out)
+			}
+		}
+		if strings.Contains(run.out, "getloopscale/other") || strings.Contains(run.out, "ghs_stand_in") {
+			t.Errorf("%s: the log names another repository or the token:\n%s", name, run.out)
 		}
 	}
 }

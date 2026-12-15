@@ -14,7 +14,8 @@
 #
 # Once, by hand:
 #   - the repository getloopscale/preprod-fixture-app, a copy of staging-fixture-app with its
-#     open pull request 1 from the branch `preview`, and the App loopscale-preprod installed on it;
+#     open pull request 1 from the branch `preview`, and the App loopscale-preprod installed on it
+#     and on no other repository;
 #   - loop-runtime/preprod/validate-fixture-key, a deploy key that writes to that repository;
 #   - loop-runtime/preprod/validate-dns-token, a Cloudflare token with Zone Read and DNS Edit on
 #     theokit.dev alone, the test zone;
@@ -125,9 +126,34 @@ stripe_webhook_enabled() {
     jq -e 'any(.data[]; .status == "enabled" and (.url | test("^https://[a-z]+\\.preprod\\.getloopscale\\.com/")))' >/dev/null
 }
 
+# app_reach: what is wrong with the repositories preprod's GitHub App reaches, or nothing when it
+# reaches the fixture alone. Another repository is counted, never named: this goes to the log.
+app_reach() (
+  repo=$LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO api=(curl -sS --max-time 30 -H "Accept: application/vnd.github+json")
+  unread="the repositories the GitHub App of preprod reaches: they could not be read"
+  tmp=$(mktemp -d) && chmod 700 "$tmp" || { echo "$unread"; exit; }
+  trap 'rm -rf "$tmp"' EXIT
+  github_app_auth "$tmp" || { echo "$unread"; exit; }
+  code=$("${api[@]}" -H @"$tmp/auth-header" -o "$tmp/installation" -w '%{http_code}' "$GITHUB_API/repos/$repo/installation") || code=000
+  [[ "$code" != 404 ]] || { echo "the GitHub App of preprod, which is not installed on $repo"; exit; }
+  id=$(jq -er '.id' "$tmp/installation") && owner=$(jq -er '.account.login' "$tmp/installation") || { echo "$unread (HTTP $code)"; exit; }
+  # The token may read names and nothing else, and is revoked once they are read.
+  code=$("${api[@]}" -H @"$tmp/auth-header" -o "$tmp/token" -w '%{http_code}' -d '{"permissions":{"metadata":"read"}}' "$GITHUB_API/app/installations/$id/access_tokens") || code=000
+  jq -er '"Authorization: Bearer \(.token // empty)"' "$tmp/token" >"$tmp/token-header" || { echo "$unread (HTTP $code)"; exit; }
+  code=$("${api[@]}" -H @"$tmp/token-header" -o "$tmp/repositories" -w '%{http_code}' "$GITHUB_API/installation/repositories?per_page=100") || code=000
+  "${api[@]}" -H @"$tmp/token-header" -o /dev/null -X DELETE "$GITHUB_API/installation/token" || true
+  count=$(jq -er '.total_count' "$tmp/repositories") || { echo "$unread (HTTP $code)"; exit; }
+  settings="https://github.com/organizations/$owner/settings/installations/$id"
+  if (( count > 1 )); then
+    echo "its GitHub App limited to $repo: it reaches $count repositories. Leave only that one in $settings"
+  elif ! jq -e --arg repo "$repo" 'any(.repositories[]; .full_name == $repo)' "$tmp/repositories" >/dev/null; then
+    echo "its GitHub App on $repo, which it does not reach. Select that one alone in $settings"
+  fi
+)
+
 # prepare: what a run needs, checked before any journey starts and named all at once.
 prepare() {
-  local tool name cluster address missing=()
+  local tool name cluster address reach missing=()
   for tool in aws curl docker git go helm jq kubectl openssl python3 ssh; do
     command -v "$tool" >/dev/null || missing+=("the command $tool")
   done
@@ -140,6 +166,10 @@ prepare() {
       (umask 077; aws secretsmanager get-secret-value --secret-id "loop-runtime/preprod/$name" \
         --query SecretString --output text >"$SECRETS_DIR/$name") || missing+=("the secret loop-runtime/preprod/$name")
     done
+    if [[ -s "$SECRETS_DIR/github-app" ]]; then
+      reach=$(app_reach)
+      [[ -z "$reach" ]] || missing+=("$reach")
+    fi
     for cluster in core $CELL_CONTEXTS; do
       kubectl --context "$cluster" --request-timeout=30s get namespaces >/dev/null || missing+=("the API of $cluster")
     done
