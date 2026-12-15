@@ -87,7 +87,12 @@ func TestOnlyStagingDeploysReachTheRecoveryKeys(t *testing.T) {
 		"taskfiles/staging.yml":                                  "runs staging's proof",
 	}
 	root := repoRoot(t)
+	// Initialises the vault of a real AWS environment: run once, on its own. It may store the
+	// keys it has just been given, and neither read them back nor be a step of another script.
+	const initialiser = "infra/preprod/openbao-init.sh"
 	handles := regexp.MustCompile(`(?i)recovery[_-]?keys|openbao-recovery|generate-root`)
+	reads := regexp.MustCompile(`get-secret-value|GetSecretValue|resolve:secretsmanager`)
+	calls := regexp.MustCompile(`^((ba)?sh |exec |source |\. )?\S*openbao-init\.sh\b`)
 	list := exec.Command("git", "-C", root, "ls-files", "-z", "--", ".github", "Taskfile.yml", "taskfiles", "infra", "charts", "cmd")
 	out, err := list.Output()
 	if err != nil {
@@ -104,7 +109,19 @@ func TestOnlyStagingDeploysReachTheRecoveryKeys(t *testing.T) {
 		}
 		for _, line := range strings.Split(string(content), "\n") {
 			code := strings.TrimSpace(line)
-			if strings.HasPrefix(code, "#") || strings.HasPrefix(code, "//") || !handles.MatchString(code) {
+			if strings.HasPrefix(code, "#") || strings.HasPrefix(code, "//") {
+				continue
+			}
+			if calls.MatchString(code) {
+				t.Errorf("%s initialises OpenBao as one of its steps: %s", file, code)
+			}
+			if file == initialiser {
+				if reads.MatchString(code) {
+					t.Errorf("%s reads a secret, and may only write one: %s", file, code)
+				}
+				continue
+			}
+			if !handles.MatchString(code) {
 				continue
 			}
 			found[file] = true
