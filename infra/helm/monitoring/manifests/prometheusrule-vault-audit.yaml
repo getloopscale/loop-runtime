@@ -87,11 +87,14 @@ spec:
         # Alert 3: Vault sealed (engine down) — emergency. All loop-runtime-api
         # workloads using K8s auth login will fail; cached secrets continue
         # serving but no rotation possible.
+        # The core Prometheus asks OpenBao's health endpoint, through the blackbox exporter and
+        # the address loop-runtime-api uses (values-prometheus.yaml `openbaoHealth`). It answers
+        # 200 only when initialized and unsealed. `up` covers the exporter itself being down.
         - alert: VaultSealedOrDown
           expr: |
-            vault_core_unsealed{job="openbao"} == 0
+            probe_success{job="openbao"} == 0
             or
-            absent(vault_core_unsealed{job="openbao"})
+            up{job="openbao"} == 0
           for: 1m
           labels:
             severity: critical
@@ -99,11 +102,11 @@ spec:
             domain: vault
           annotations:
             runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultsealedordown"
-            summary: "OpenBao Vault is sealed OR scrape down"
+            summary: "OpenBao is sealed or unreachable from the core cluster"
             description: |
-              vault_core_unsealed=0 (sealed) OR the metrics scrape itself is
-              absent (Vault pod down / network partition). Either way, all
-              new Vault operations fail. loop-runtime-api keeps no cached copy of
+              OpenBao's health endpoint does not answer 200 from the core
+              cluster: it is sealed, down or cut off. Either way, all new
+              Vault operations fail. loop-runtime-api keeps no cached copy of
               secret values: every secret encrypt/decrypt through Transit
               fails until Vault is back.
               Triage: `kubectl -n secrets-system get pods openbao-0` + check

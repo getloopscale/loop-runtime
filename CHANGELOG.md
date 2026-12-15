@@ -33,6 +33,14 @@ to [Semantic Versioning](https://semver.org/).
 
 - `VaultAuditLogStalled` and `LoopRuntimeReleaseAttestationRekorURLNullRate` can fire. Both compared vectors whose labels never matched, so their result was always empty. (#540)
 - `BuildFailureRateHigh` and `LoopRuntimeBuildPipelineBudgetBurn` fire when builds fail. They matched `status="FAILED"`, and the API writes `failed`. (#547)
+- Seven alerts no longer fire on a healthy platform, and fire on the outage they name. (#534)
+  - `LoopRuntimeTraefikDown` and `LoopRuntimePolicyControllerDown` read each cluster's available pods, so a cell that loses its Traefik is reported while core still has one.
+  - `VaultSealedOrDown` reads a probe of OpenBao's health endpoint that core makes at the address the API uses (`openbaoHealth`). Nothing scraped the metric it read before.
+  - `LoopRuntimeCFTunnelDisconnected` ignores an environment that runs no tunnel.
+  - `LoopRuntimeCertificateIssuanceFailed` reads the `Ready=True` condition only. It matched the two other conditions of every healthy certificate.
+  - The drift and release divergence gauges drop a release that is no longer active. A project deleted while unhealthy kept `LoopRuntimeDriftDetected` firing until the API restarted, and a healthy project could hide an unhealthy one of the same environment.
+  - The build reconcile loop records a tick that finds no build, so `LoopRuntimeReconcileLoopStale` stays quiet on an idle platform.
+- The blackbox exporter loads its configured modules. They sat outside `config`, where the chart does not read them, so only the chart's default `http_2xx` existed. (#534)
 - The three critical Sigstore alerts (`LoopRuntimeCosignSignSlow`, `LoopRuntimeCosignSignErrorRate`, `LoopRuntimeReleaseAttestationRekorURLNullRate`) load. Each carried the label `runtime.getloopscale.com/plan`, which is not a valid Prometheus label name, so Prometheus refused the whole rule group. (#525)
 - The API, Gitea, ArgoCD and Argo Workflows tiles of the System Home dashboard show data on staging. They selected scrape jobs that only the local k3d stack had and looked for the Argo CD controller outside the `argocd` namespace. Gitea and Argo Workflows now read their Deployment's available replicas, since neither exports metrics of its own. (#519)
 - Grafana latency panels no longer print NaN or a made-up 0 when nothing happened in their window. Every `histogram_quantile` query in the dashboards drops NaN with `>= 0` instead of falling back to `vector(0)`, and its panel says what was missing, such as "No builds in window" on System Home's Deploy Duration p95. (#521)

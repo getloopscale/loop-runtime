@@ -42,10 +42,10 @@ tests:
               description: "Policy denials at `secret/data/x` exceed 5/min over\n5min. Indicates a workload attempting paths outside its policy\n(legitimate misconfig OR adversary exploring scope).\nTriage: identify workload via audit log accessor; verify policy\nattached to its role; check for recent role changes.\n"
               runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultpolicydenialratehigh"
               summary: "Vault policy denial rate > 5/min for secret/data/x"
-  # VaultSealedOrDown: OpenBao reports itself sealed.
+  # VaultSealedOrDown: OpenBao's health endpoint does not answer 200.
   - interval: 1m
     input_series:
-      - series: 'vault_core_unsealed{job="openbao",instance="openbao-0"}'
+      - series: 'probe_success{job="openbao",instance="https://openbao:8200/v1/sys/health"}'
         values: '0x20'
     alert_rule_test:
       - eval_time: 10m
@@ -53,14 +53,14 @@ tests:
         exp_alerts:
           - exp_labels:
               domain: "vault"
-              instance: "openbao-0"
+              instance: "https://openbao:8200/v1/sys/health"
               job: "openbao"
               severity: "critical"
               team: "platform-security"
             exp_annotations:
-              description: "vault_core_unsealed=0 (sealed) OR the metrics scrape itself is\nabsent (Vault pod down / network partition). Either way, all\nnew Vault operations fail. loop-runtime-api keeps no cached copy of\nsecret values: every secret encrypt/decrypt through Transit\nfails until Vault is back.\nTriage: `kubectl -n secrets-system get pods openbao-0` + check\nfor recent restart events. Unseal procedure: see runbook.\n"
+              description: "OpenBao's health endpoint does not answer 200 from the core\ncluster: it is sealed, down or cut off. Either way, all new\nVault operations fail. loop-runtime-api keeps no cached copy of\nsecret values: every secret encrypt/decrypt through Transit\nfails until Vault is back.\nTriage: `kubectl -n secrets-system get pods openbao-0` + check\nfor recent restart events. Unseal procedure: see runbook.\n"
               runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultsealedordown"
-              summary: "OpenBao Vault is sealed OR scrape down"
+              summary: "OpenBao is sealed or unreachable from the core cluster"
   # VaultAuditLogStalled: requests flow but the audit log's last entry is from the epoch.
   - interval: 1m
     input_series:
@@ -102,7 +102,7 @@ tests:
   # VaultSealedOrDown stays silent: OpenBao is unsealed.
   - interval: 1m
     input_series:
-      - series: 'vault_core_unsealed{job="openbao",instance="openbao-0"}'
+      - series: 'probe_success{job="openbao",instance="https://openbao:8200/v1/sys/health"}'
         values: '1x20'
     alert_rule_test:
       - eval_time: 10m
