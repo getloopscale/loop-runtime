@@ -48,6 +48,10 @@ var unseenOnStaging = map[string]alertsignals.Unseen{
 		Reason:   "kube-state-metrics exports a reason only while a container waits for it",
 		Evidence: `kube_pod_container_status_restarts_total`,
 	},
+	`velero_backup_last_successful_timestamp{job="velero",schedule="velero-loop-runtime-full-backup"}`: {
+		Reason:   "the full backup runs on Sundays, and the nightly rebuild leaves most days without one",
+		Evidence: `velero_backup_last_successful_timestamp{job="velero",schedule="velero-loop-runtime-crds-backup"}`,
+	},
 	`kubelet_volume_stats_available_bytes{namespace="loop-runtime-data-plane",persistentvolumeclaim=~"platform-postgres-.+"}`: {
 		Reason:   "the kubelet measures CSI volumes such as EBS, and staging's are local-path",
 		Evidence: `kubelet_running_pods{cluster="core"}`,
