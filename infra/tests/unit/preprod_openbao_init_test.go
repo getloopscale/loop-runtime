@@ -73,10 +73,6 @@ func newOpenBaoHarness(t *testing.T, seal bool) *openBaoHarness {
 	if err := os.Chmod(h.dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	dockerRun(t, "run", "-d", "--name", h.server, "--network", id, "--user", "100:1000", "-e", "BAO_ADDR=http://127.0.0.1:8200",
-		"-v", file+":/config.hcl:ro", "--entrypoint", "bao", preprodOpenBaoImage, "server", "-config=/config.hcl")
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", h.server).Run() })
-
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -93,6 +89,19 @@ func newOpenBaoHarness(t *testing.T, seal bool) *openBaoHarness {
 	sum := sha256.Sum256(spki)
 	h.pin = hex.EncodeToString(sum[:])
 	h.write(filepath.Join(h.dir, "tls.crt"), string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), 0o644)
+
+	// What a pod has mounted, which OpenBao reads when auth/kubernetes is configured.
+	account := filepath.Join(h.dir, "serviceaccount")
+	if err := os.Mkdir(account, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.write(filepath.Join(account, "ca.crt"), h.file("tls.crt"), 0o644)
+	h.write(filepath.Join(account, "token"), "unused", 0o644)
+
+	dockerRun(t, "run", "-d", "--name", h.server, "--network", id, "--user", "100:1000", "-e", "BAO_ADDR=http://127.0.0.1:8200",
+		"-v", file+":/config.hcl:ro",
+		"-v", account+":/var/run/secrets/kubernetes.io/serviceaccount:ro", "--entrypoint", "bao", preprodOpenBaoImage, "server", "-config=/config.hcl")
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", h.server).Run() })
 
 	// What Terraform creates the secret with: a value that is not one.
 	h.write(filepath.Join(h.dir, "recovery"), "placeholder", 0o600)

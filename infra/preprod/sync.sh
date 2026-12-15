@@ -12,9 +12,9 @@
 #   Loki           on build; Promtail of core, the cells and secrets pushes to it, and
 #                  loop-runtime-api reads it
 #
-#   secrets    OpenBao on the secrets cluster, and its certificate. Initialise the vault after
-#              it, which also runs the openbao-init release: loop-runtime-api needs the AppRole
-#              in core's loop-runtime-system/loop-runtime-openbao-approle.
+#   secrets    OpenBao on the secrets cluster, and its certificate. Run openbao-init.sh after
+#              it, which initialises the vault, runs the openbao-init release and gives
+#              loop-runtime-api its AppRole on core.
 #   platform   core, build, the cells, then core's Promtail, API and loop-edge again, and last
 #              the secrets cluster's snapshot agent, Promtail and Prometheus agent, which
 #              carry OpenBao's audit trail. Refuses without both halves of the AppRole.
@@ -81,7 +81,7 @@ case "$phase" in
     halves="$(kubectl --context core -n loop-runtime-system get secret loop-runtime-openbao-approle \
       -o 'go-template={{if .data.OPENBAO_VAULT_ROLE_ID}}role {{end}}{{if .data.OPENBAO_VAULT_SECRET_ID}}secret{{end}}' 2>/dev/null || true)"
     if [[ "$halves" != "role secret" ]]; then
-      log "core's loop-runtime-system/loop-runtime-openbao-approle holds '$halves', not both halves of the AppRole: run '$0 secrets' and initialise OpenBao first"
+      log "core's loop-runtime-system/loop-runtime-openbao-approle holds '$halves', not both halves of the AppRole: run '$0 secrets' and infra/preprod/openbao-init.sh first"
       exit 1
     fi
     unset LOOP_RUNTIME_LOKI_ALB_DNS_NAME LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME LOOP_RUNTIME_CELL_CONTEXT
