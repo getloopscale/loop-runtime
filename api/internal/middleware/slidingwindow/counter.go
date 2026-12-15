@@ -28,6 +28,32 @@ import (
 	"time"
 )
 
+// Limiter is what a rate limiter needs from a counter. Counter implements it in
+// process memory; a Store counter implements it in a store the replicas share.
+type Limiter interface {
+	// Take registers one request against key and reports the decision.
+	Take(key string) Decision
+	// Allow is Take reduced to whether the request is admitted and, when it is
+	// not, how long until the window ends.
+	Allow(key string) (bool, time.Duration)
+	// Exhausted reports, without registering a request, whether key has no
+	// allowance left and how long until its window ends.
+	Exhausted(key string) (bool, time.Duration)
+	// Limit is the number of requests admitted per window.
+	Limit() int
+	// Window is the length of the window.
+	Window() time.Duration
+}
+
+// Factory builds the counter of one named limit. name tells the limits apart
+// in a shared store; now is the clock, nil meaning time.Now.
+type Factory func(name string, limit int, window time.Duration, now func() time.Time) Limiter
+
+// InMemory is the Factory of counters held in this process alone.
+func InMemory(_ string, limit int, window time.Duration, now func() time.Time) Limiter {
+	return New(limit, window, now)
+}
+
 // Counter is a keyed sliding-window request counter, safe for concurrent use.
 //
 // Keys idle for two whole windows no longer weigh on any decision and are
