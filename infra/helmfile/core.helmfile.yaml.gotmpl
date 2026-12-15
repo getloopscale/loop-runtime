@@ -245,6 +245,8 @@ releases:
   - name: traefik
     labels:
       profile: dashboard-only
+      # Read by ../helm/traefik/values-alb.yaml.gotmpl: core's edge serves the console and the API.
+      edge: console
     namespace: traefik
     chart: traefik/traefik
     version: 28.3.0
@@ -977,6 +979,15 @@ releases:
         service:
           type: {{ . | quote }}
           annotations: {}
+{{- else }}
+{{- if .Values | get "loadBalancers.edgeTags" false }}
+        # The chart's network load balancer, tagged for infra-live, which writes the record
+        # custom domains CNAME to (cname.<domain>) from it (environments/preprod.yaml). Helm
+        # merges the map, so the chart's own annotations stay.
+        service:
+          annotations:
+            service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags: "loopscale:edge=custom-domains"
+{{- end }}
 {{- end }}
 {{- end }}
 

@@ -118,6 +118,10 @@ releases:
     namespace: traefik
     chart: traefik/traefik
     version: 28.3.0
+    labels:
+      # Read by ../helm/traefik/values-alb.yaml.gotmpl: a cell's edge is the origin the
+      # public app edge (CloudFront) forwards tenant traffic to.
+      edge: origin
     needs:
       - cert-manager/cert-manager
 {{- if .Values.profile.awsLoadBalancerController }}

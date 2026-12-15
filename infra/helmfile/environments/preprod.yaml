@@ -1,0 +1,393 @@
+# Helmfile environment: preprod
+#
+# Production's stack on real AWS, built for a test window and destroyed after it
+# (getloopscale/loop-runtime#68). getloopscale/infra-live `preprod` creates it in the account
+# 697741969364, us-east-1: five EKS clusters (loop-runtime-preprod-{core,build,cell-0,cell-1,
+# secrets}), RDS PostgreSQL, ElastiCache Valkey, S3, Secrets Manager, one IRSA role per
+# workload that calls AWS, the tenant registry in ECR and the CloudFront app edge. Every
+# resource is named as staging's with `staging` replaced by `preprod`.
+#
+# The charts are staging's. What staging needs only because it runs on the AWS emulator
+# (its endpoint block, the GHCR pull Secret, the `standard` StorageClass, the host's
+# Caddy, HAProxy and sandbox) has no counterpart here.
+#
+# Environment variables a sync reads (dummy values pass `helmfile template`; a real sync
+# exports the outputs of infra-live and of the clusters):
+#
+#   LOOP_RUNTIME_DB_HOST, LOOP_RUNTIME_DB_PORT, LOOP_RUNTIME_DB_NAME   data/rds address, port, db_name
+#   LOOP_RUNTIME_DB_MASTER_SECRET                              data/rds master_user_secret_arn
+#   LOOP_RUNTIME_CACHE_HOST, LOOP_RUNTIME_CACHE_PORT               data/valkey primary_endpoint_address, port
+#   LOOP_RUNTIME_CACHE_AUTH_SECRET                             data/valkey auth_token_secret_arn
+#   LOOP_RUNTIME_VPC_ID                                        networking/vpc vpc_id
+#   LOOP_RUNTIME_EDGE_KVS_ARN                                  edge/app-routes arn
+#   LOOP_RUNTIME_CONSOLE_CERTIFICATE_ARN                       ACM, the console entry's names (below)
+#   LOOP_RUNTIME_ORIGIN_CERTIFICATE_ARN                        ACM, the cells' origin names (below)
+#   LOOP_RUNTIME_CORE_API_INTERNAL_CERTIFICATE_ARN             ACM, the secret-fetch name (below)
+#   LOOP_RUNTIME_CORE_API_INTERNAL_URL                         https://<the secret-fetch name>
+#   OPENBAO_AWS_KMS_KEY_ID                                     security/kms-openbao-unseal key id
+#   LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY               from the platform secret
+#   LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY           from the platform secret
+#   LOOP_RUNTIME_GITHUB_APP_SLUG, LOOP_RUNTIME_GITHUB_APP_CLIENT_ID   the preprod GitHub App
+#   LOOP_RUNTIME_CELL_CONTEXT                                  per cell sync, ends in cell-<N>
+#   LOOP_RUNTIME_LOKI_ALB_DNS_NAME                             build's loki-internal Ingress, after the build sync
+#   LOOP_RUNTIME_CELL_ORIGINS                                  <cell>=<origin name>,... for loop-edge
+#
+# Load balancers and DNS. infra-live writes the DNS records in Cloudflare and finds each load
+# balancer by its tags. Every load balancer the AWS Load Balancer Controller creates carries
+# loopscale:env=preprod (loadBalancers.defaultTags) and the controller's own
+# elbv2.k8s.aws/cluster=<cluster name>, which tells the cells apart. The ones that need a
+# name also carry loopscale:edge:
+#
+#   loopscale:edge  load balancer                         cluster   names infra-live points at it
+#   console         ALB of Ingress traefik/traefik-edge    core      api., app., auth., cloud., mcp.,
+#                   internet-facing, HTTPS 443                       grafana. under preprod.getloopscale.com,
+#                                                                    and artifacts.preprod.getloopscale.app
+#   origin          ALB of Ingress traefik/traefik-edge    cell-N    the origin name of the cell, which
+#                   internet-facing, HTTPS 443                       CloudFront and loop-edge send to
+#   secret-fetch    ALB of Ingress loop-runtime-system/    core      the host of
+#                   loop-runtime-api-secret-fetch,                   LOOP_RUNTIME_CORE_API_INTERNAL_URL
+#                   internal, HTTPS 443
+#   custom-domains  NLB of Service loop-runtime-system/    core      cname.preprod.getloopscale.com, which
+#                   loop-edge, internet-facing, TCP                  customers' domains CNAME to
+#
+# The ALB tags are set with `alb.ingress.kubernetes.io/tags`, the NLB's with
+# `service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags`. Each HTTPS
+# listener serves the ACM certificate infra-live issues, validated through Cloudflare DNS,
+# for the names of its row; loop-edge obtains its own certificates per custom domain. The
+# build cluster's loki-internal ALB has no name: the other clusters reach it by its
+# DNSName (LOOP_RUNTIME_LOKI_ALB_DNS_NAME).
+
+domain: preprod.getloopscale.com
+dnsZone: preprod.getloopscale.com
+
+clusterRole: preprod
+
+installMetricsServer: true
+clusterTopology: multi-cluster
+# No chartMirror: the runner that syncs reads the upstream chart repositories.
+
+replicas:
+  api: 1
+  controller: 1
+  argocd: 1
+  gitea: 1
+
+# The cells' Traefik serves tenant apps behind the origin ALB, which does not validate the
+# certificate of its target. The Certificates tenant apps ask for (letsencrypt-prod) are
+# issued by a self-signed issuer of that name, and are seen only by the ALB on that hop
+# inside the VPC: public TLS is ACM's, at CloudFront and on the ALB listener.
+certIssuer:
+  kind: ClusterIssuer
+  name: letsencrypt-prod
+  selfSigned: true
+
+# The AWS account and the names infra-live gives every resource of this environment:
+# `<namePrefix>-<cluster>` for the EKS clusters, `<namePrefix>-<cluster>-<workload>` for
+# the IRSA roles, `<namePrefix>-<purpose>-<accountId>` for the buckets. The nodes pull
+# images from ECR with their node role: there is no imagePullSecret.
+aws:
+  accountId: "697741969364"
+  region: us-east-1
+  namePrefix: loop-runtime-preprod
+  # security/secrets. `infra/helmfile/scripts/seed-aws-platform-secret.sh` fills in the
+  # keys it lacks.
+  platformSecret: loop-runtime/preprod/platform
+  signingKeySecret: loop-runtime/preprod/cosign-signing-key
+  # Seeded out of band, as on staging: Resend's key ({"api-key"}), Stripe's test-mode keys
+  # and plan prices, and the preprod GitHub App's keys.
+  resendSecret: loop-runtime/preprod/resend
+  stripeSecret: loop-runtime/preprod/stripe
+  githubAppSecret: loop-runtime/preprod/github-app
+
+# The VPC (infra-live networking/vpc). The VPC CNI gives pods addresses in it.
+vpcCidr: "10.50.0.0/16"
+
+# The AWS Load Balancer Controller of every cluster (see the table above).
+loadBalancers:
+  # On every load balancer, target group and security group the controllers create, for
+  # the teardown sweep.
+  defaultTags:
+    loopscale:env: preprod
+  # loopscale:edge on the load balancers infra-live names.
+  edgeTags: true
+  # The traefik-edge ALBs listen on HTTPS 443 with the ACM certificate of their role.
+  acmListeners: true
+
+# Platform images, from the account's long-lived ECR repositories (infra-live
+# dev/registry/ecr, which preprod pulls from and never owns). ECR tags are immutable: the
+# publish workflow pushes the full commit SHA (and the version, on a release tag), never a
+# moving tag. Pinned to the commits staging runs.
+platformImages:
+  registry: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"
+  tags:
+    loopruntime-api: "1d588e4de03b0c817888819de92aeb7236a96dd3"
+    loopruntime-tenant-operator: "056ad23e0ccb2f0ece5920450ec1c38b00485f4e"
+    loopruntime-app-operator: "056ad23e0ccb2f0ece5920450ec1c38b00485f4e"
+    loopruntime-preview-operator: "056ad23e0ccb2f0ece5920450ec1c38b00485f4e"
+    loopruntime-platform-operator: "056ad23e0ccb2f0ece5920450ec1c38b00485f4e"
+    loopruntime-minio: "954b7136f7d22fa85c7dac5d7d5f643cd8836d27"
+    loopruntime-clone-runner: "954b7136f7d22fa85c7dac5d7d5f643cd8836d27"
+    loopruntime-syft-scanner: "954b7136f7d22fa85c7dac5d7d5f643cd8836d27"
+    loopruntime-cosign-signer: "954b7136f7d22fa85c7dac5d7d5f643cd8836d27"
+    loopruntime-ops: "056ad23e0ccb2f0ece5920450ec1c38b00485f4e"
+    loopruntime-registry-token-minter: "056ad23e0ccb2f0ece5920450ec1c38b00485f4e"
+    loopedge: "954b7136f7d22fa85c7dac5d7d5f643cd8836d27"
+    loopconsole: "8f7aa4c07ea9e12a05ff2113ae466ddaf22bef4c"
+    loopconsole-dashboard: "8f7aa4c07ea9e12a05ff2113ae466ddaf22bef4c"
+    looptrace: "9f9cc5e3db7b7d2f73c5dd558f47707d341133e9"
+    loopmem: "657089bcc7c75f34b24a61cb6298e401032b4d70"
+    looprag: "775e089a2df63e4b0e5779eddbe67c21b5576283"
+    loopguardrails: "ee4422212f5fc88f626c7b56027c0479454ea40b"
+    loopprompt: "fde512ecea3edc61b6de5c72c8ab0a6d9acf9aae"
+    loopstore: "6250a3c9efab30523c2117ec87359e79a59a7154"
+    loopskills: "20ffc68f938797a65c5110522d2ad554f85d617a"
+    loopdatabases: "1ac82838dcd71327c0b72851db694dd53589833c"
+
+# The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
+# Cluster on the core cluster and one database per service. RDS stays the control plane's
+# database. One instance, as on staging: the test window does not exercise its failover.
+platformPostgres:
+  enabled: true
+  image: "ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie@sha256:6f17393bf934a41fec47439306a17e087c5c2f419ddd5bf4b8dc0241da4bceb0"
+  instances: 1
+  storage: 5Gi
+  walStorage: 2Gi
+  cpu: 500m
+  memory: 512Mi
+  # Base backups and the WAL archive go to <namePrefix>-postgres-backups-<accountId>, as
+  # the role <namePrefix>-core-platform-postgres (infra-live storage/s3 and
+  # identity/core-platform-postgres).
+  backup:
+    bucketPurpose: postgres-backups
+    retention: 7d
+  databases:
+    - name: looptrace
+      owner: looptrace
+      passwordSecret: looptrace-postgres-role
+      roles:
+        - { name: looptrace_worker, passwordSecret: looptrace-worker-postgres-role, inRoles: [looptrace] }
+    - name: loopmem
+      owner: loopmem
+      passwordSecret: loopmem-postgres-role
+      extensions: [vector]
+      roles:
+        - { name: loopmem_app, passwordSecret: loopmem-app-postgres-role }
+        - { name: loopmem_worker, passwordSecret: loopmem-worker-postgres-role }
+    - name: looprag
+      owner: looprag
+      passwordSecret: looprag-postgres-role
+      extensions: [vector]
+      roles:
+        - { name: rag_app, passwordSecret: looprag-app-postgres-role }
+        - { name: rag_worker, passwordSecret: looprag-worker-postgres-role }
+    - name: loopguardrails
+      owner: loopguardrails
+      passwordSecret: loopguardrails-postgres-role
+      extensions: [vector]
+    - name: loopprompt
+      owner: loopprompt
+      passwordSecret: loopprompt-postgres-role
+    - name: loopstore
+      owner: loopstore
+      passwordSecret: loopstore-postgres-role
+    - name: loopskills
+      owner: loopskills
+      passwordSecret: loopskills-postgres-role
+      extensions: [vector]
+    - name: loopdatabases
+      owner: loopdatabases
+      passwordSecret: loopdatabases-postgres-role
+
+# PostgreSQL for the databases customers create for their own applications. No public
+# entry: staging's reaches the tenant pooler through HAProxy on its host and a certificate
+# issued there, and on AWS no load balancer fronts the database proxy yet. Customer
+# databases are created and restored, and reached from inside the core cluster only.
+tenantPostgres:
+  backup:
+    bucketPurpose: tenant-postgres-backups
+    retention: 7d
+  clusters:
+    - name: tenant-postgres-1
+      instances: 1
+      storage: 5Gi
+      cpu: 250m
+      memory: 512Mi
+      pooler:
+        instances: 1
+        poolMode: transaction
+        parameters:
+          max_client_conn: "1000"
+          max_db_connections: "10"
+          server_idle_timeout: "60"
+          client_login_timeout: "10"
+      databases:
+        - name: tenant_template
+          owner: loopdatabases_provisioner
+          passwordSecret: loopdatabases-provisioner-role
+          ownerCreatedb: true
+          ownerCreaterole: true
+          isTemplate: true
+          extensions: [vector]
+        - name: loopdatabases_admin
+          owner: loopdatabases_provisioner
+          passwordSecret: loopdatabases-provisioner-role
+          permissions:
+            connect:
+              - name: public
+                type: revoke
+      postInitSQL:
+        - REVOKE CONNECT ON DATABASE postgres FROM PUBLIC
+        - REVOKE CONNECT ON DATABASE template1 FROM PUBLIC
+      roleSecrets:
+        - secret: loopdatabases-provisioner-role
+          user: loopdatabases_provisioner
+          property: loopdatabases-provisioner-password
+      directClients:
+        - namespace: loop-runtime-data-plane
+          podLabels:
+            app.kubernetes.io/name: loopdatabases
+      caReader: true
+      databaseRestore:
+        enabled: true
+        requesters:
+          - namespace: loop-runtime-data-plane
+            serviceAccount: loopdatabases
+
+dataPlane:
+  services:
+    - looptrace
+    - loopmem
+    - looprag
+    - loopguardrails
+    - loopprompt
+    - loopstore
+    - loopskills
+    - loopdatabases
+
+registries:
+  docrPrefix: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"
+
+# Where builds push tenant app images and the cells pull them from: ECR creates
+# `<repositoryPrefix>/<tenant>/<project>-<app>` on the build's first push, under the
+# creation template of infra-live preprod/registry/ecr, and identity/build-registry-push is
+# the role allowed to push there.
+tenantRegistry:
+  host: "697741969364.dkr.ecr.us-east-1.amazonaws.com"
+  repositoryPrefix: loop-runtime-preprod-tenants
+
+loki:
+  maxGlobalStreamsPerUser: 50000
+
+policyMode: enforce
+tenantImageSignature:
+  enabled: true
+  mode: enforce
+  publicKeySecret: tenant-signing-pubkey
+
+# RDS, not an in-cluster PostgreSQL.
+inClusterPostgres: false
+
+# The cluster's default StorageClass for the charts that take one.
+underlyingStorageClass: ""
+
+# The default StorageClass the EBS CSI add-on creates (infra-live compute/eks), for the
+# charts that must name a class.
+defaultStorageClass: ebs-csi-default-sc
+
+# storage/s3
+sourceBucket: loop-runtime-preprod-builds-697741969364
+artifactsBucket: loop-runtime-preprod-artifacts-697741969364
+staticAssetsBucket: loop-runtime-preprod-static-assets-697741969364
+
+# storage/s3 velero-backups. No s3Url: the AWS SDK resolves the S3 endpoint.
+velero:
+  bucket: loop-runtime-preprod-velero-backups-697741969364
+  region: us-east-1
+  s3Url: ""
+
+# The console and the API under getloopscale.com; everything a customer publishes under
+# getloopscale.app (decided 2026-12-01).
+uiBaseUrl: "https://app.preprod.getloopscale.com"
+dashboardOrigin: "https://cloud.preprod.getloopscale.com"
+publicAuthUrl: "https://auth.preprod.getloopscale.com"
+publicCloudUrl: "https://cloud.preprod.getloopscale.com"
+publicMcpUrl: "https://mcp.preprod.getloopscale.com"
+grafana:
+  publicHost: grafana.preprod.getloopscale.com
+mcp:
+  servers:
+    - name: platform
+      path: /mcp
+      publicOrigin: "https://mcp.preprod.getloopscale.com"
+      host: loop-runtime-mcp.loop-runtime-system.svc.cluster.local
+      port: 8080
+      upstreamPath: /mcp
+      scopes: [platform.read, platform.write, platform.delete]
+# Tenant apps, behind CloudFront (infra-live edge/app-router).
+appsDomain: "apps.preprod.getloopscale.app"
+# S3's regional endpoint: loopstore presigns Workspace URLs path style against it, and the
+# dashboard's Content-Security-Policy lets the browser connect to it.
+storagePublicEndpoint: "https://s3.us-east-1.amazonaws.com"
+# The host shared artifacts are served from, through the console entry.
+artifactsOrigin: "https://artifacts.preprod.getloopscale.app"
+cookieDomain: "preprod.getloopscale.com"
+corsAllowedOrigins:
+  - "https://app.preprod.getloopscale.com"
+  - "https://cloud.preprod.getloopscale.com"
+allowedReturnUrls:
+  - "https://app.preprod.getloopscale.com"
+  - "https://app.preprod.getloopscale.com/"
+  - "https://cloud.preprod.getloopscale.com"
+  - "https://cloud.preprod.getloopscale.com/"
+publicRoutes:
+  enabled: true
+  # TLS terminates on the core ALB, as for the API route.
+  certIssuer: CFManaged
+
+dashboardRoute:
+  login: /login
+  register: /register
+  recovery: /recovery
+  verification: /verification
+  settings: /settings
+  error: /login
+
+# loop-edge, the Caddy fleet that serves tenants' custom domains, on the core cluster
+# behind its own network load balancer (the chart's default Service), with certificates
+# from Let's Encrypt. The cells' origin names come from LOOP_RUNTIME_CELL_ORIGINS.
+customDomainEdge:
+  enabled: true
+  issuer: acme
+  acmeEmail: admin@getloopscale.com
+  platformDomains:
+    - getloopscale.com
+    - getloopscale.app
+
+profile:
+  highAvailability: false
+  managedRedis: true
+  kedaHttpAddon: false
+  staticAssets: false
+  loopRuntimeCloud: true
+  smokeTest: false
+  localObjectStore: false
+  inClusterObjectStore: false
+  awsSecretsManager: true
+  awsLoadBalancerController: true
+  localRegistry: false
+  secretFetchBroker: true
+
+# The secrets plane (secrets.helmfile, on the `secrets` cluster). One Raft voter: the node
+# group has one node. clientCidr is the VPC, where the core cluster's loop-runtime-api
+# reaches the NodePort from.
+openbaoEnabled: true
+openbao:
+  replicas: 1
+  nodePort: 30200
+  clientCidr: "10.50.0.0/16"
+snapshotAgentEnabled: true
+
+# The peers Traefik takes X-Forwarded-For and X-Real-IP from: the VPC, where the ALB and
+# the nodes are (#393, #416).
+traefik:
+  forwardedHeadersTrustedIPs: ["10.50.0.0/16"]
