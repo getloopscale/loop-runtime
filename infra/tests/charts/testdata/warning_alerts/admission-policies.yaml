@@ -1,0 +1,34 @@
+# Cases for `promtool test rules`, run by TestRewrittenWarningsFireUnderPromtool. Each alert
+# here could not fire before #556; each has a case that makes it fire and one that keeps it
+# silent.
+rule_files:
+  - rules/admission-policies.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimePolicyControllerVerificationFailureRateHigh: one pod in ten is refused.
+  - interval: 1m
+    input_series:
+      - series: 'policy_controller_request_count{cluster="cell-0",admission_allowed="true"}'
+        values: '0+54x30'
+      - series: 'policy_controller_request_count{cluster="cell-0",admission_allowed="false"}'
+        values: '0+6x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimePolicyControllerVerificationFailureRateHigh
+        exp_alerts:
+          - exp_labels:
+              cluster: "cell-0"
+              loop_runtime_component: "policy-controller"
+              severity: "warning"
+            exp_annotations:
+              description: "More than 5% of admission requests on cell-0 were refused in the last 5 minutes. Possible regression in the build pipeline (un-signed images) or rotated key drift."
+              summary: "policy-controller refuses more than 5% of its requests"
+  # LoopRuntimePolicyControllerVerificationFailureRateHigh: stays silent: every pod is admitted.
+  - interval: 1m
+    input_series:
+      - series: 'policy_controller_request_count{cluster="cell-0",admission_allowed="true"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimePolicyControllerVerificationFailureRateHigh
+        exp_alerts: []

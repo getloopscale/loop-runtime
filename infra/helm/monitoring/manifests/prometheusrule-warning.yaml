@@ -72,14 +72,15 @@ spec:
             description: "ArgoCD application count exceeds 400. Reconciliation degradation likely."
             runbook: "Implement application controller sharding (--application-namespaces). Scale controller resources."
 
+        # The last bucket of the histogram is 16 s, so a higher limit could never be reached.
         - alert: LoopRuntimeArgoCDSyncSlow
-          expr: histogram_quantile(0.95, sum(rate(argocd_app_reconcile_duration_seconds_bucket[5m])) by (le)) > 30
+          expr: histogram_quantile(0.95, sum(rate(argocd_app_reconcile_bucket[5m])) by (le)) > 10
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "ArgoCD sync duration p95 exceeds 30s"
-            description: "ArgoCD application reconciliation is taking longer than 30 seconds (p95)."
+            summary: "ArgoCD reconciliation p95 exceeds 10s"
+            description: "ArgoCD application reconciliation is taking longer than 10 seconds (p95)."
             runbook: "Check ArgoCD controller resources and application count. May indicate capacity issues."
 
         # MEET-2026-03-31-023 T0-3: Build stuck in RELEASING state.
@@ -117,16 +118,6 @@ spec:
             description: "The build reconcile loop may have crashed or be stuck. Check API pod logs."
             runbook: "Check API pod health and logs. Restart API pod if loop is stuck."
 
-        - alert: LoopRuntimeMinIODown
-          expr: up{job=~".*minio.*"} == 0
-          for: 2m
-          labels:
-            severity: warning
-          annotations:
-            summary: "MinIO is down"
-            description: "MinIO has been unreachable for more than 2 minutes. Build cache unavailable. Source uploads will fail."
-            runbook: "Check MinIO pod status. Verify PVC. Builds will run without cache (slower but not blocked)."
-
         # WS.1: Service auth secret approaching 90-day rotation deadline.
         # Fires at 80 days (6912000s) to give operators 10 days to rotate.
         - alert: LoopRuntimeServiceAuthSecretExpiring
@@ -153,6 +144,8 @@ spec:
     # Workload Protection Alerts (MEET-2026-03-30-021)
     # ═══════════════════════════════════════════════════
 
+    # Four of these describe a customer's own app, so they are info: visible in Alertmanager,
+    # sent to nobody. An app that crashes for 30 minutes is LoopRuntimeAppCrashLoopCritical.
     - name: loop-runtime.workload.warning
       rules:
         # F1-C4: CrashLoopBackOff for 5+ minutes (reduced from 10m per SRE review)
@@ -165,7 +158,7 @@ spec:
             > 0
           for: 5m
           labels:
-            severity: warning
+            severity: info
           annotations:
             summary: "App pod {{ $labels.pod }} in {{ $labels.namespace }} stuck in CrashLoopBackOff"
             description: "Pod has been crash-looping for 5+ minutes. Resources consumed without serving traffic."
@@ -183,24 +176,30 @@ spec:
             > 0
           for: 5m
           labels:
-            severity: warning
+            severity: info
           annotations:
             summary: "App pod {{ $labels.pod }} in {{ $labels.namespace }} cannot pull image"
             description: "Image pull failing for 5+ minutes. Possible causes: wrong image tag, registry auth, network."
             runbook: "Verify image exists in registry. Check registry credentials. Redeploy with correct image."
 
+        # An app's web process is an Argo Rollout and its workers are Deployments.
         # F1-C4: Replica mismatch for 5+ minutes (reduced from 15m per SRE review)
         - alert: LoopRuntimeAppReplicaMismatch
           expr: |
             (
-              kube_deployment_spec_replicas
-              - kube_deployment_status_replicas_ready
+              (kube_deployment_spec_replicas - kube_deployment_status_replicas_ready)
+              or
+              label_replace(
+                max by (cluster, namespace, name) (rollout_info_replicas_desired)
+                - max by (cluster, namespace, name) (rollout_info_replicas_available),
+                "deployment", "$1", "name", "(.+)"
+              )
             ) * on(cluster, namespace) group_left()
             kube_namespace_labels{label_runtime_getloopscale_com_managed_by="environment-controller"}
             > 0
           for: 5m
           labels:
-            severity: warning
+            severity: info
           annotations:
             summary: "Deployment {{ $labels.deployment }} in {{ $labels.namespace }} has unavailable replicas"
             description: "Desired replicas != ready replicas for 5+ minutes. App may be partially down."
@@ -225,16 +224,23 @@ spec:
         # F1-C5: ProgressDeadlineExceeded — primary signal for stuck deploys
         - alert: LoopRuntimeAppDeployStuck
           expr: |
-            kube_deployment_status_condition{condition="Progressing",status="false"}
+            (
+              kube_deployment_status_condition{condition="Progressing",status="false"}
+              or
+              label_replace(
+                max by (cluster, namespace, name) (rollout_info{phase=~"Timeout|Abort|Error|InvalidSpec"}),
+                "deployment", "$1", "name", "(.+)"
+              )
+            )
             * on(cluster, namespace) group_left()
             kube_namespace_labels{label_runtime_getloopscale_com_managed_by="environment-controller"}
             > 0
           for: 1m
           labels:
-            severity: warning
+            severity: info
           annotations:
             summary: "Deployment {{ $labels.deployment }} in {{ $labels.namespace }} failed to progress"
-            description: "Deployment hit progressDeadlineSeconds (210s). New pods could not become ready."
+            description: "The new version of the app did not come up: it passed its progress deadline or its rollout was aborted."
             runbook: "Check pod events and logs. Likely causes: image crash, failing health check, insufficient resources. Use `loopscale rollback` to revert."
 
     - name: loop-runtime.workload.critical

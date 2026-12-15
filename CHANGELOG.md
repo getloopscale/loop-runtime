@@ -14,15 +14,16 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 - The journeys and the console screen pass run against preprod as well as staging: `infra/preprod/validate.sh <sha>` runs from a machine inside its VPC, and exits 0 only when both passed. `infra/validate/environments/` holds what differs between the two, and lists each journey preprod cannot run with the reason. The billing journey runs there only with `VALIDATE_BILLING=on`. No address falls back to staging any more. (#68)
-- `infra/preprod/install.sh` installs the platform on the preprod clusters in two phases: `openbao`, the vault alone and not initialised, and `platform`, which goes from the generated secrets to every Deployment ready and can run again after a failure. `platform` stops before it changes anything while OpenBao is not initialised and unsealed. (#68)
 
+- `LoopRuntimeServiceAuthNonceStoreDown` pages when loop-runtime-api refuses signed service requests because its shared nonce store does not answer. (#579)
+- `infra/preprod/install.sh` installs the platform on the preprod clusters in two phases: `openbao`, the vault alone and not initialised, and `platform`, which goes from the generated secrets to every Deployment ready and can run again after a failure. `platform` stops before it changes anything while OpenBao is not initialised and unsealed. (#68)
 - `infra/preprod/network-check.sh` fails the preprod sync when the secrets cluster cannot reach Loki or the metrics store, when core cannot reach OpenBao, or when a cell can. (#68)
 - Preprod delivers its alerts to the same inbox and phone as staging. Each one carries the label `environment` and its summary starts with `[preprod]`. (#68)
-- The `preprod-images` workflow copies the images preprod pins from GHCR to Amazon ECR by digest, with their signatures, and a pull request that changes the pins fails when one of them does not exist. (#68)
 - `infra/preprod/openbao-init.sh` initialises OpenBao on real AWS, once: the KMS key unseals it, its recovery keys go to Secrets Manager and are never read back, `loop-runtime-api` gets its AppRole and the root token is revoked, on a failure too. It refuses an initialised vault; `--recreate-vault` starts over when a run stopped halfway. (#68)
 - A pull request that changes the images preprod pins fails when a public one does not exist, and names the private ones, which it does not check. getloopscale/infra-live copies the images to Amazon ECR (#68).
-- `infra/preprod/openbao-init.sh` initialises OpenBao on real AWS: the KMS key unseals it, its recovery keys go to Secrets Manager, `loop-runtime-api` gets its AppRole and the root token is revoked. (#68)
 - preprod runs LoopSandbox on the KVM node of cell-0, each sandbox in a Firecracker microVM. The console and the platform MCP server reach it at `https://sandbox.preprod.getloopscale.com`, an internal load balancer, and sign what they send. `seed-aws-platform-secret.sh` generates its database password and its two keys. (#549)
+- The warning `LoopRuntimePlatformContainerOOMKilled`, for a platform container that restarts twice in 2 hours, the last time killed over its memory limit. It is ready again within seconds, so no other alert saw it. (#594)
+- Every cell runs an edge canary, a small web server outside any tenant, and staging's metrics store host asks for it every 30 seconds through public DNS, TLS and the edge. The critical alert `LoopRuntimeTenantURLUnreachable` fires when a canary does not answer for 3 minutes. The environment key `edgeCanary` turns it on, and `LOOP_RUNTIME_EDGE_CANARY_CELLS` names the cells whose routes the API publishes. (#557)
 - A staging rebuild that fails, is killed or still runs after 45 minutes is pushed to the phone straight from the staging host, as well as opening its issue, because Alertmanager holds the other alerts back during the rebuild. (#552)
 - Staging's alerts wait while the nightly rebuild runs, from 06:00 to 07:15 UTC, and the ones still firing are delivered when it ends (`infra/staging/metrics-store/rules/staging-rebuild.yml`). (#552)
 - CI refuses an alert or recording rule that reads a range shorter than four scrapes, which can hold a single sample. `LoopRuntimeServiceAuthSignatureNoTrustedKeys` now reads 5 minutes instead of 1. (#552)
@@ -42,7 +43,9 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- loop-runtime-api reaches the nonce store at `LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_ADDR` over TLS only and verifies the server's certificate. `LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_CA_FILE` names the authority when it is not a public one, and an installation with a plain Redis there must turn TLS on. (#579)
 - Preprod's API runs without a CPU limit. The chart's 500m paused it in the middle of bursts while the node was idle. Its CPU request and its memory limit stay. (#577)
+- Alerts on a customer's own app no longer send email: `LoopRuntimeAppCrashLoop`, `LoopRuntimeAppImagePullFailed`, `LoopRuntimeAppReplicaMismatch` and `LoopRuntimeAppDeployStuck` are now `info`. An app that crashes for 30 minutes still raises the critical `LoopRuntimeAppCrashLoopCritical`. (#556)
 - Every environment keeps its metrics, not only staging. Where an environment names no store outside the clusters (`metricsStore:`), core runs one, the `metrics-store` release: a Prometheus server with the per-app recording rules and every alert of `infra/helm/monitoring/manifests`, answering at `monitoring/metrics-store:9090` like staging's store. The Prometheus of core, of the build cluster and of each cell is an agent in every environment and writes there with its `cluster` label, so core's series carry `cluster="core"` too. The other clusters write through core's internal ALB on AWS (`monitoring-addresses.sh metrics-store`, `LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME`) or at the environment's `metricsStoreWriteUrl`. The store's Alertmanager uses `alertmanager.yml` and runs where the environment names `aws.resendSecret` and `aws.alertingSecret` (`{"ntfy-url"}`). Grafana, OpenCost, the wiring ConfigMap and the chaos runner query `metrics-store` instead of `prometheus-server`. (#524)
 - The staging metrics store evaluates every alert of the repository, 125 instead of 11: every `infra/helm/monitoring/manifests/prometheusrule-*.yaml`, the Sloth SLO burn rates included, and the alerts of the admission-policies chart. A rule file added to that directory is loaded without a change to `render_rules.py`. (#525)
 - Staging keeps its metrics in a Prometheus on a host of its own, reached from the staging host through a WireGuard tunnel (`infra/staging/metrics-store`, installed and updated by its `install.sh`). The Prometheus of core, of the build cluster and of each cell runs in agent mode and writes there with a `cluster` label, so core no longer federates the other clusters or keeps a 15 day TSDB on the host the clusters share. The store evaluates the tenant app recording rules and the platform-postgres and data-plane alerts, and Grafana, OpenCost and loop-runtime-api query it through the `monitoring/metrics-store` Service on core. The tenant app recording rules keep `cluster` in every aggregation and join, and moved to `infra/helm/monitoring/tenant-app-recording-rules.yml`. `values-prometheus-federation.yaml`, `LOOP_RUNTIME_METRICS_ALB_DNS_NAMES` and `monitoring-addresses.sh metrics` are removed. (#514)
@@ -51,6 +54,8 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
+- Warning alerts with no signal behind them: `GiteaAuthLatencyHigh`, `LoopRuntimeDBSlowQueries`, `LoopRuntimeMinIODown`, `LoopRuntimeOTelSpanDropRate`, `LoopRuntimeWorkqueueTerminalWriteFailed`, `AdmissionDeniedRateHigh_OutsideChaos` and `ChaosWindowStuckOpen`, and `LoopRuntimeMisplacedTenant`, which duplicated `MisplacedTenantDetected`. The info alert `LoopRuntimePolicyControllerVerificationFailuresPresent` goes too: it read the metric policy-controller does not have. (#556)
+- The `tenant` label of `loop_runtime_domain_cname_check_failures_total`. The API log names the domain and the tenant of each failed check. (#556)
 - Seven critical alerts that could never fire. (#552)
   - The code or exporter they read does not exist: `MultiCellRouterErrorRate`, `LoopRuntimeCosignSignSlow`, `Phase6RollbackLatencyExceeds705ms`, `LoopRuntimePostgresDown` and `LoopRuntimePostgresBackupStale`. The platform PostgreSQL alerts cover the in-cluster database.
   - `CellUnhealthy` duplicated `ClusterCredentialDisconnected`.
@@ -59,6 +64,9 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The build timeline no longer shows a step twice when the API runs more than one replica or restarts during a build. Each replica watches the build cluster, and a step event is now written only if the build's stream does not hold it yet for that attempt of the step. (#580)
+- Tempo no longer runs out of memory each time it completes a block of traces: blocks last 10 minutes instead of 30, and the chart's 1 GiB memory ballast is off. (#594)
+- Nine warning alerts that could never fire now can: five read a metric under a name nothing exports or a gauge nobody sets (`LoopRuntimeOTelExportFailureRate`, `LoopRuntimePolicyControllerVerificationFailureRateHigh`, `LoopRuntimeSBOMGenerationStalled`, `LoopRuntimeArgoCDSyncSlow`, `LoopRuntimeDomainProvisioningStuck`), two ignored the Argo Rollouts that run tenant apps (`LoopRuntimeAppReplicaMismatch`, `LoopRuntimeAppDeployStuck`), and `LoopRuntimeDomainCNAMELost` and `LoopRuntimeDomainHealthCheckerDown` missed the first failures. The failure counters behind the release, secret and service signature warnings are exported at zero, so the first failure counts. (#556)
 - A release built without attestation no longer counts as one missing its Rekor URL. With attestation off, ten minutes of steady deploys could raise the critical `LoopRuntimeReleaseAttestationRekorURLNullRate`. (#540)
 - The `Watchdog` alert pings the dead man's switch every minute. Its repeat interval equalled the group interval, so Alertmanager skipped every other ping. (#525)
 - Critical alerts that read series nothing exported can fire. (#552)
@@ -97,6 +105,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- A signed service request accepted by one API replica is refused by the others. The replicas share the used nonces in the platform's Valkey through the chart's new `serviceAuthNonceStore`; before, each one kept its own. While the store does not answer, signed requests get 503 `AUTH_SERVICE_UNAVAILABLE`. (#579)
 - Promtail no longer runs as root. It runs as uid and gid 10001 with `runAsNonRoot`, and reads the node's pod logs, which the kubelet writes as `root:root` with mode 0640, through group 0 as a supplementary group, holding no capability. A `positions-owner` init container gives `/run/promtail` to that uid with only `CHOWN` and exits, so the positions file kept from earlier runs is still read and logs are not shipped twice. (#531)
 
 ## [0.5.0] - 2026-12-14

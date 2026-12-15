@@ -77,7 +77,8 @@ This table is **set-equal** to the rendered ConfigMap keys (hermetic Go guard `T
 | `LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_PREVIOUS` | (empty) | N | - | service-auth verify public key (previous) |
 | `LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_CURRENT` | (empty) | N | - | public key of the platform MCP server, trusted for the signer loop-runtime-mcp (current) |
 | `LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_PREVIOUS` | (empty) | N | - | public key of the platform MCP server (previous) |
-| `LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_ADDR` | (empty) | N | internal-url | service-auth nonce Redis addr |
+| `LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_ADDR` | (empty) | N | internal-url | `host:port` of the Redis or Valkey the replicas remember service-auth nonces in, reached over TLS only |
+| `LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_CA_FILE` | (empty) | N | - | PEM of the authority that store's certificate chains to (empty: system roots) |
 | `LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE` | `false` | N | - | enforce service-auth signature |
 | `LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE_V2` | `false` | N | - | refuse v1 signatures and unsigned service-auth |
 | `LOOP_RUNTIME_SERVICE_AUTH_SECRET_CREATED_AT` | (empty) | N | - | service-auth secret creation ts (rotation metric) |
@@ -126,6 +127,7 @@ This table is **set-equal** to the rendered ConfigMap keys (hermetic Go guard `T
 | `STATIC_ASSETS_BUCKET` | (empty) | N | - | bucket builds upload SBOMs to, under `sbom/`; empty selects `loop-runtime-static-assets` |
 | `LOOP_RUNTIME_TENANT_REGISTRY_ECR` | false | N | - | `true` when the tenant registry is ECR: a build checks a reused image still exists (ecr:DescribeImages) and builds it again when it expired |
 | `LOOP_RUNTIME_EDGE_KVS_ARN` | (empty) | N | - | CloudFront KeyValueStore the edge reads each app's host to cell route from; empty publishes none there |
+| `LOOP_RUNTIME_EDGE_CANARY_CELLS` | (empty) | N | - | cells that run an edge canary, separated by commas: the API publishes the route of each; empty publishes none |
 | `LOOP_RUNTIME_BUILD_WORKSPACE_STORAGE_CLASS` | (empty) | N | - | StorageClass of the build workspace PVC; empty uses the build cluster's default |
 
 > **public-url** = browser-facing `https://`; **internal-url** = cluster DNS `http://`. Never mix (redirect-loop bug class).

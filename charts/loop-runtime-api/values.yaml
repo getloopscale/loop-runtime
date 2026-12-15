@@ -85,6 +85,9 @@ config:
   # CloudFront KeyValueStore ARN the edge reads the host to cell routes from. Empty
   # publishes none there (the Cloudflare KV, when configured, is used instead).
   edgeKvsArn: ""
+  # The cells that run an edge canary (infra/helm/edge-canary), separated by commas. The
+  # API publishes the route of each one. Empty publishes none.
+  edgeCanaryCells: ""
   # The tenant registry is ECR: a build asks it whether an image an earlier build signed
   # still exists before reusing it, and builds the app again when it expired (#73). The
   # API's role needs ecr:DescribeImages on the tenant repositories.
@@ -220,6 +223,24 @@ rateLimitStore:
   host: ""
   port: 6379
   tls: true
+  # The AUTH token.
+  passwordSecret:
+    name: ""
+    key: token
+  # The authority the server's certificate chains to; without it, the system roots.
+  caConfigMap:
+    name: ""
+    key: ca.pem
+
+# Where the replicas remember the nonces of signed service requests, a Redis or Valkey
+# (#579). More than one replica needs it: without a host each replica remembers alone, and a
+# request used on one is accepted once more by every other. The API always connects over TLS
+# and verifies the certificate. While the store does not answer, signed requests are refused
+# with 503 and loop_runtime_service_auth_nonce_store_errors_total grows. These win over
+# config.loopRuntimeServiceAuthNonceRedisAddr and its password in the Secret.
+serviceAuthNonceStore:
+  host: ""
+  port: 6379
   # The AUTH token.
   passwordSecret:
     name: ""

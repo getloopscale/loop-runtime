@@ -351,6 +351,9 @@
         "edgeKvsArn": {
           "type": "string"
         },
+        "edgeCanaryCells": {
+          "type": "string"
+        },
         "tenantRegistryEcr": {
           "type": "boolean"
         },
@@ -1015,6 +1018,47 @@
         },
         "tls": {
           "type": "boolean"
+        },
+        "passwordSecret": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "caConfigMap": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "serviceAuthNonceStore": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The Redis or Valkey the replicas remember the nonces of signed service requests in, over verified TLS (#579). An empty host keeps them per replica.",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
         },
         "passwordSecret": {
           "type": "object",
