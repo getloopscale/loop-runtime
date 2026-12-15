@@ -113,7 +113,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "sum(rate(loop_runtime_deploys_total{status=\"succeeded\"}[30m])) / sum(rate(loop_runtime_deploys_total[30m])) or vector(1)",
+          "expr": "sum(rate(loop_runtime_deploys_total{status=\"success\"}[30m])) / sum(rate(loop_runtime_deploys_total[30m])) or vector(1)",
           "legendFormat": "Success Rate",
           "refId": "A"
         }
