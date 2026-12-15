@@ -155,6 +155,26 @@ spec:
                    then cleared — unusual).
             runbook: concepts/operations/service-auth-ed25519-rollout-runbook.md
 
+        # The replicas share the nonces of signed requests in the platform's Valkey (#579).
+        # While it does not answer, nobody can tell a first use from a replay and every
+        # signed request is refused, so the console stops working.
+        - alert: LoopRuntimeServiceAuthNonceStoreDown
+          expr: sum(rate(loop_runtime_service_auth_nonce_store_errors_total[2m])) > 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: the API refuses signed service requests because its nonce store does not answer
+            description: |
+              loop-runtime-api answers 503 AUTH_SERVICE_UNAVAILABLE to the console and the
+              platform MCP server: it cannot check whether a signed request was used before.
+              Users see the console fail; calls with a user token still work.
+              Check the platform Valkey (data/valkey), the loop-runtime-api-store Secret and,
+              on staging, the loop-runtime-api-store-emulator-ca ConfigMap. The API logs the
+              cause as "service-auth: signed request refused". An API pod that restarts
+              meanwhile does not become ready until the store answers.
+            runbook: "docs/runbooks.md"
+
         # Replay-attack telemetry. Non-zero `replay_nonce` rate over
         # 5min is unusual (clients shouldn't reuse nonces); over 10min
         # sustained suggests either a buggy client OR replay attempt.

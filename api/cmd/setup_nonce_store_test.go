@@ -4,9 +4,21 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
 	"log/slog"
+	"math/big"
+	"net"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 
@@ -33,23 +45,82 @@ func TestSetupServiceAuthNonceStore_DefaultsToInMemory(t *testing.T) {
 	}
 }
 
-// TestSetupServiceAuthNonceStore_InstallsRedisWhenAddrSet — happy
-// path: operator sets LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_ADDR pointing at a
-// reachable Redis. Bootstrap installs *RedisNonceStore so multi-replica
-// API replay protection works.
-func TestSetupServiceAuthNonceStore_InstallsRedisWhenAddrSet(t *testing.T) {
-	srv := miniredis.RunT(t)
+// The shared store is reached over TLS, with the server's certificate checked against the
+// authority the operator names.
+func TestServiceAuthNonceStoreIsSharedOverVerifiedTLS(t *testing.T) {
+	serverTLS, caFile := storeCertificate(t)
+	srv := miniredis.NewMiniRedis()
+	if err := srv.StartTLS(serverTLS); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
 	t.Setenv("LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_ADDR", srv.Addr())
+	t.Setenv("LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_CA_FILE", caFile)
 
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	store, err := setupServiceAuthNonceStore(logger)
+	a, err := setupServiceAuthNonceStore(quietLogger())
 	if err != nil {
-		t.Fatalf("setupServiceAuthNonceStore: %v", err)
+		t.Fatal(err)
 	}
+	b, err := setupServiceAuthNonceStore(quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Claim(t.Context(), "u-1", "nonce"); err != nil {
+		t.Fatalf("first claim: %v", err)
+	}
+	if err := b.Claim(t.Context(), "u-1", "nonce"); !errors.Is(err, serviceauth.ErrNonceReused) {
+		t.Errorf("second claim through another client: %v, want ErrNonceReused", err)
+	}
+}
 
-	if _, ok := store.(*serviceauth.RedisNonceStore); !ok {
-		t.Fatalf("expected RedisNonceStore when env set, got %T", store)
+func TestServiceAuthNonceStoreRefusesAServerItCannotVerify(t *testing.T) {
+	serverTLS, _ := storeCertificate(t)
+	_, otherCA := storeCertificate(t)
+	overTLS := miniredis.NewMiniRedis()
+	if err := overTLS.StartTLS(serverTLS); err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(overTLS.Close)
+	for name, c := range map[string]struct{ addr, caFile string }{
+		"no TLS":               {miniredis.RunT(t).Addr(), ""},
+		"unknown authority":    {overTLS.Addr(), ""},
+		"another authority":    {overTLS.Addr(), otherCA},
+		"authority not there":  {overTLS.Addr(), "/nonexistent/ca.pem"},
+		"address without port": {"valkey", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_ADDR", c.addr)
+			t.Setenv("LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_CA_FILE", c.caFile)
+			if store, err := setupServiceAuthNonceStore(quietLogger()); err == nil {
+				t.Errorf("got a %T, want a refusal to boot", store)
+			}
+		})
+	}
+}
+
+// storeCertificate returns a server certificate for 127.0.0.1 and the PEM file of the
+// authority that issued it, which is itself.
+func storeCertificate(t *testing.T) (*tls.Config, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "store"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}, caFile
 }
 
 // Falling back to a per-process store when Redis is unreachable at boot would

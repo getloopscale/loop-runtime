@@ -5,8 +5,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 	"log/slog"
 	"net"
@@ -45,8 +43,7 @@ func setupRateLimitCounters(logger *slog.Logger) (slidingwindow.Factory, error) 
 		logger.Info("rate limits: counted per replica (set LOOP_RUNTIME_RATE_LIMIT_STORE_ADDR to share them)")
 		return nil, nil
 	}
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
+	if _, _, err := net.SplitHostPort(addr); err != nil {
 		return nil, fmt.Errorf("LOOP_RUNTIME_RATE_LIMIT_STORE_ADDR=%q is not host:port: %w", addr, err)
 	}
 
@@ -62,18 +59,9 @@ func setupRateLimitCounters(logger *slog.Logger) (slidingwindow.Factory, error) 
 	}
 	switch v := strings.TrimSpace(os.Getenv("LOOP_RUNTIME_RATE_LIMIT_STORE_TLS")); v {
 	case "", "true":
-		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
-		if caFile := os.Getenv("LOOP_RUNTIME_RATE_LIMIT_STORE_CA_FILE"); caFile != "" {
-			// The path is the operator's: the mount of a ConfigMap the chart names.
-			pem, err := os.ReadFile(caFile) // #nosec G304
-			if err != nil {
-				return nil, fmt.Errorf("LOOP_RUNTIME_RATE_LIMIT_STORE_CA_FILE: %w", err)
-			}
-			pool := x509.NewCertPool()
-			if !pool.AppendCertsFromPEM(pem) {
-				return nil, fmt.Errorf("LOOP_RUNTIME_RATE_LIMIT_STORE_CA_FILE=%s holds no PEM certificate", caFile)
-			}
-			tlsConfig.RootCAs = pool
+		tlsConfig, err := sharedStoreTLS(addr, "LOOP_RUNTIME_RATE_LIMIT_STORE_CA_FILE")
+		if err != nil {
+			return nil, fmt.Errorf("rate limits: %w", err)
 		}
 		opts.TLSConfig = tlsConfig
 	case "false":
