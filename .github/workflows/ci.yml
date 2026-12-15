@@ -17,6 +17,15 @@
 #     and `ops` shards already did.
 # Nothing left the pull request tier without landing here.
 #
+# WHAT A RUN LEAVES OUT (2026-12-15), decided by .github/scripts/ci_scope.py in `changes`:
+#   - A push to develop skips `go` and `secrets` when the merged pull request's own green run
+#     checked the same tree, by hash. Of the 106 pushes from 2026-12-09 to 2026-12-15, 97 merged
+#     a pull request whose last green run started after develop had reached the merge base. The
+#     rest of the full tier always runs.
+#   - A pull request into develop that changes Markdown only skips `go`. The push filter below
+#     always left those commits out of develop. `secrets` and `public-checks` still run on it.
+# Anything that cannot be read counts as "run it", and `CI gate` accepts each skip by name.
+#
 # NOT COVERED, on purpose: `task quality:gates` (needs helmfile, kubeconform, actionlint,
 # trivy and golangci-lint, and fails loudly without them) and the operators suite
 # (Ginkgo plus envtest). The AWS emulator e2e runs in aws-emulator-e2e.yml, on the
@@ -53,18 +62,43 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Which areas a pull request touched. Only the integration suite reads it.
+  # Which work this run needs: the areas a pull request touched, and what another run answers for.
   changes:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/develop')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read # the run behind a proof, and the Go caches develop holds
       contents: read
       pull-requests: read
+      statuses: read # the proof itself
     outputs:
       integration: ${{ steps.filter.outputs.integration }}
+      docs-only: ${{ steps.scope.outputs.docs-only }}
+      proven: ${{ steps.scope.outputs.proven }}
     steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+        with:
+          persist-credentials: false
+      - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          docs_only=false; proven=false
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            proven=$(python3 .github/scripts/ci_scope.py proven-tree)
+          elif [ "$BASE_REF" = develop ]; then
+            docs_only=$(python3 .github/scripts/ci_scope.py docs-only)
+          fi
+          {
+            echo "docs-only=$docs_only"
+            echo "proven=$proven"
+          } >> "$GITHUB_OUTPUT"
       - id: filter
+        if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3 (SHA-pin; issue #233)
         with:
           filters: |
@@ -84,9 +118,13 @@ jobs:
   # `CI gate` accepts that skip by name, for a fork only.
   go:
     name: go (${{ matrix.shard }})
+    needs: [changes]
     if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      needs.changes.outputs.proven != 'true' &&
+      needs.changes.outputs.docs-only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -115,12 +153,6 @@ jobs:
             fetch-depth: 0
             cache-scope: ops
             cache-save: true
-          # The secret scan of the real tree and its history, the slowest package of the
-          # ops suite (81 s measured), alone.
-          - shard: secrets
-            fetch-depth: 0
-            cache-scope: build
-            cache-save: false
           - shard: infra
             fetch-depth: 1
             cache-scope: infra
@@ -140,7 +172,7 @@ jobs:
 
       # go-task and trufflehog: two tests of cmd/loop-runtime-ops fail loudly without
       # them, and some infra/tests call task.
-      - if: matrix.shard == 'ops' || matrix.shard == 'secrets' || matrix.shard == 'infra'
+      - if: matrix.shard == 'ops' || matrix.shard == 'infra'
         uses: ./loop-runtime/.github/actions/test-prerequisites
 
       # One `go` invocation over every module of go.work except contracts, which has CI of
@@ -177,13 +209,6 @@ jobs:
             exit 1
           fi
           go test -count=1 "${pkgs[@]}"
-
-      - name: Secret scan of the real tree
-        if: matrix.shard == 'secrets'
-        working-directory: loop-runtime/cmd/loop-runtime-ops
-        run: |
-          set -euo pipefail
-          go test -count=1 ./internal/quality/trufflehogscan/
 
       # The chart tests render every chart with helm (on the runner image) and the staging
       # Helmfile with helmfile; 17 had broken while no workflow ran them (#80).
@@ -254,6 +279,38 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
           key: ${{ steps.workspace.outputs.cache-key }}
+
+  # The secret scan of the real tree and its history, the slowest package of the ops suite. A job
+  # of its own, and not a shard of `go`, because it also runs on a pull request that changes only
+  # Markdown: a secret in a document is still a secret.
+  secrets:
+    name: secrets
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      needs.changes.outputs.proven != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          path: loop-runtime
+      # The package imports nothing outside the standard library and its own module, so it needs
+      # neither the workspace nor the private contracts module, as in secret-scan.yml.
+      - uses: ./loop-runtime/.github/actions/setup-go-cached
+        with:
+          go-version-file: cmd/loop-runtime-ops/go.mod
+          scope: public
+      - uses: ./loop-runtime/.github/actions/test-prerequisites
+      - name: Secret scan of the real tree
+        working-directory: loop-runtime/cmd/loop-runtime-ops
+        run: go test -count=1 ./internal/quality/trufflehogscan/
 
   # Full tier only: the race detector rebuilds everything instrumented, which costs more
   # than the whole pull request budget.
@@ -467,7 +524,7 @@ jobs:
       # NOT VERIFIED instead of failing them. The `ops` shard, which has the key,
       # verifies them.
       #
-      # The secret scan runs here only for a fork. Everywhere else the `secrets` shard of
+      # The secret scan runs here only for a fork. Everywhere else the `secrets` job of
       # the same run scans the same commit, and `CI gate` requires it. The package imports
       # nothing outside the standard library and its own module, so GOWORK=off compiles
       # the same code, and the scan reads the tree and its history, not the build. Run
@@ -534,16 +591,23 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks]
+    needs: [changes, go, secrets, race, tenant-isolation, public-checks]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: write # the proof that this tree passed, on the head of the pull request
     steps:
       - name: Require the jobs of this tier to be green
         env:
           FULL_TIER: ${{ github.event_name != 'pull_request' || github.base_ref == 'main' }}
           IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           IS_PR: ${{ github.event_name == 'pull_request' }}
+          IS_DEVELOP_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs-only }}
+          PROVEN: ${{ needs.changes.outputs.proven }}
+          SECRETS: ${{ needs.secrets.result }}
           CHANGES: ${{ needs.changes.result }}
           INTEGRATION_CHANGED: ${{ needs.changes.outputs.integration }}
           GO: ${{ needs.go.result }}
@@ -558,15 +622,29 @@ jobs:
           # public-checks depends on no secret, so it may never skip.
           [ "$PUBLIC" = success ] || bad "public-checks is $PUBLIC"
 
-          if [ "$IS_PR" = true ]; then
+          if [ "$IS_PR" = true ] || [ "$IS_DEVELOP_PUSH" = true ]; then
             [ "$CHANGES" = success ] || bad "changes is $CHANGES"
           fi
 
           if [ "$GO" != success ]; then
             if [ "$GO" = skipped ] && [ "$IS_FORK" = true ]; then
               echo "::notice::go skipped: a fork pull request receives no secret for the private module"
+            elif [ "$GO" = skipped ] && [ "$IS_PR" = true ] && [ "$FULL_TIER" = false ] && [ "$DOCS_ONLY" = true ]; then
+              echo "::notice::go skipped: this pull request changes Markdown only"
+            elif [ "$GO" = skipped ] && [ "$IS_DEVELOP_PUSH" = true ] && [ "$PROVEN" = true ]; then
+              echo "::notice::go skipped: the pull request's green run checked this same tree"
             else
               bad "go is $GO"
+            fi
+          fi
+
+          if [ "$SECRETS" != success ]; then
+            if [ "$SECRETS" = skipped ] && [ "$IS_FORK" = true ]; then
+              echo "::notice::secrets skipped: on a fork pull request public-checks runs the scan"
+            elif [ "$SECRETS" = skipped ] && [ "$IS_DEVELOP_PUSH" = true ] && [ "$PROVEN" = true ]; then
+              echo "::notice::secrets skipped: the pull request's green run scanned this same tree"
+            else
+              bad "secrets is $SECRETS"
             fi
           fi
 
@@ -593,3 +671,22 @@ jobs:
           fi
 
           exit "$fail"
+
+      # Read by ci_scope.py on the push to develop. Written only when `go` and `secrets` ran and
+      # passed here. A failed write costs a repeated run on develop and says nothing about the
+      # change, so it warns and the gate keeps its verdict.
+      - name: Record the tree this run proved
+        if: >-
+          github.event_name == 'pull_request' && github.base_ref == 'develop' &&
+          needs.go.result == 'success' && needs.secrets.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if ! tree=$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${GITHUB_SHA}" --jq .tree.sha) ||
+             ! gh api --silent "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
+               -f state=success -f context=ci/proven-tree -f "description=${tree}" \
+               -f "target_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"; then
+            echo "::warning::could not record the proven tree; develop will run the whole tier"
+          fi
