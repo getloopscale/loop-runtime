@@ -140,12 +140,7 @@ func TestTracesReachTheTempoThatIsInstalled(t *testing.T) {
 // Tempo was killed over its memory limit each time it completed a 30 minute block (#594). A
 // key the chart does not read changes nothing, so this reads what the pinned chart renders.
 func TestTempoCompletesItsBlocksWithinItsMemoryLimit(t *testing.T) {
-	const helmfile = "core.helmfile.yaml.gotmpl"
-	values, err := yaml.Marshal(helmfileValues(t, helmfile, "staging", "tempo", stagingOutputs...))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rendered := renderPinnedChart(t, helmfile, "tempo", "monitoring", values)
+	rendered := renderThirdPartyRelease(t, "core.helmfile.yaml.gotmpl", "staging", "tempo", stagingOutputs...)
 
 	var config struct {
 		Ingester struct {
