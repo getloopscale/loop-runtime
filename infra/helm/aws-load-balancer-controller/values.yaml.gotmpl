@@ -9,6 +9,12 @@ vpcId: {{ env "LOOP_RUNTIME_VPC_ID" | quote }}
 
 replicaCount: 1
 
+# Tags the controller puts on every load balancer, target group and security group it
+# creates, besides its own (environments/<env>.yaml `loadBalancers.defaultTags`). An
+# environment that is torn down by a sweep over its tag sets it, so a load balancer left
+# behind by a deleted Ingress or Service is still found.
+defaultTags: {{ .Values | get "loadBalancers.defaultTags" dict | toJson }}
+
 serviceAccount:
   create: true
   name: aws-load-balancer-controller

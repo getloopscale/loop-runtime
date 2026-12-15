@@ -113,12 +113,16 @@ type alertmanagerConfig struct {
 	} `yaml:"receivers"`
 }
 
-// receiverFor follows the first matching child route for a single severity label, the
-// way Alertmanager does for routes without `continue`.
+// receiverFor follows the first matching child route for an alert with only a severity
+// label, the way Alertmanager does for routes without `continue`. A route that matches on
+// alertname (Watchdog's) does not match such an alert.
 func (c alertmanagerConfig) receiverFor(t *testing.T, severity string) string {
 	t.Helper()
 	for _, r := range c.Route.Routes {
 		for _, m := range r.Matchers {
+			if strings.HasPrefix(m, "alertname=") {
+				continue
+			}
 			re := regexp.MustCompile(`^severity(=~|=)"(.*)"$`)
 			parts := re.FindStringSubmatch(m)
 			if parts == nil {
