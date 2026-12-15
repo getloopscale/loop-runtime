@@ -14,7 +14,6 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 - The journeys and the console screen pass run against preprod as well as staging: `infra/preprod/validate.sh <sha>` runs from a machine inside its VPC, and exits 0 only when both passed. `infra/validate/environments/` holds what differs between the two, and lists each journey preprod cannot run with the reason. The billing journey runs there only with `VALIDATE_BILLING=on`. No address falls back to staging any more. (#68)
-- `infra/preprod/install.sh` installs the platform on the preprod clusters in two phases: `openbao`, the vault alone and not initialised, and `platform`, which goes from the generated secrets to every Deployment ready and can run again after a failure. `platform` stops before it changes anything while OpenBao is not initialised and unsealed. (#68)
 
 - `infra/preprod/install.sh` installs the platform on the preprod clusters in two phases: `openbao`, the vault alone and not initialised, and `platform`, which goes from the generated secrets to every Deployment ready and can run again after a failure. `platform` stops before it changes anything while OpenBao is not initialised and unsealed. (#68)
 - `infra/preprod/network-check.sh` fails the preprod sync when the secrets cluster cannot reach Loki or the metrics store, when core cannot reach OpenBao, or when a cell can. (#68)
