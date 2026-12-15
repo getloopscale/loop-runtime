@@ -120,6 +120,10 @@ case "$*" in
   *" get secret loop-runtime-openbao-approle"*)
     [[ ! -e "$STATE/core.loop-runtime-openbao-approle.OPENBAO_VAULT_ROLE_ID" ]] || printf 'role '
     [[ ! -e "$STATE/core.loop-runtime-openbao-approle.OPENBAO_VAULT_SECRET_ID" ]] || printf secret ;;
+  *" get pod openbao-0"*) [[ -z "${NO_POD:-}" ]] ;;
+  # The claim of a vault scaled to zero, and the server on an empty one.
+  *" delete persistentvolumeclaim data-openbao-0"*) docker exec "$SERVER" rm -rf /tmp/data ;;
+  *" scale statefulset/openbao --replicas=1"*) docker restart "$SERVER" >/dev/null ;;
   *" delete secret openbao-init-token"*) rm -f "$STATE/secrets.openbao-init-token.BAO_TOKEN" ;;
   *" apply "*)
     manifest="$(cat)"
@@ -136,16 +140,17 @@ esac
 	// The release's job needs the token in the cluster, and mounts auth/kubernetes.
 	h.write(filepath.Join(h.bin, "helmfile"), `#!/usr/bin/env bash
 echo "helmfile $*" >> "$STATE/arguments"
+cp "$STATE/secrets.openbao-init-token.BAO_TOKEN" "$STATE/root-token-seen"
 [[ -z "${FAIL_HELMFILE:-}" ]] || { echo "release openbao-init failed" >&2; exit 1; }
 docker exec -e BAO_TOKEN="$(cat "$STATE/secrets.openbao-init-token.BAO_TOKEN")" "$SERVER" bao auth enable kubernetes
 `, 0o755)
 	h.write(filepath.Join(h.bin, "aws"), `#!/usr/bin/env bash
 echo "aws $*" >> "$STATE/arguments"
 case "$*" in
-  *"get-secret-value"*"loop-runtime/preprod/openbao-recovery"*) [[ -z "${NO_READ:-}" ]] || exit 254; cat "$STATE/recovery" ;;
   *"put-secret-value"*"loop-runtime/preprod/openbao-recovery"*"file:///dev/stdin"*)
     value="$(cat)"
     [[ -z "${NO_WRITE:-}" ]] || exit 254
+    if [[ -n "${NO_KEYS_WRITE:-}" && "$value" == *recovery_keys* ]]; then printf '%s' "$value" > "$STATE/refused"; exit 254; fi
     printf '%s' "$value" > "$STATE/recovery" ;;
   *) exit 2 ;;
 esac
@@ -170,9 +175,11 @@ func (h *openBaoHarness) eventually(what string, ok func() bool) {
 	h.t.Fatalf("timed out waiting for %s", what)
 }
 
-func (h *openBaoHarness) run(env ...string) (string, error) {
+// run takes the script and its arguments in one string, with a caller's xtrace on.
+func (h *openBaoHarness) run(command string, env ...string) (string, error) {
 	h.t.Helper()
-	cmd := exec.Command("bash", "-x", filepath.Join(repoRoot(), "infra", "preprod", "openbao-init.sh"))
+	words := strings.Fields(command)
+	cmd := exec.Command("bash", append([]string{"-x", filepath.Join(repoRoot(), "infra", "preprod", words[0])}, words[1:]...)...)
 	cmd.Env = append(os.Environ(), "PATH="+h.bin+":"+os.Getenv("PATH"), "STATE="+h.dir, "SERVER="+h.server,
 		"OPENBAO_AWS_KMS_KEY_ID=unused", "OPENBAO_POLL_SECONDS=0.2", "OPENBAO_TIMEOUT_SECONDS=30")
 	cmd.Env = append(cmd.Env, env...)
@@ -190,13 +197,12 @@ func (h *openBaoHarness) file(name string) string {
 
 type recoverySecret struct {
 	Keys []string `json:"recovery_keys_b64"`
-	Root string   `json:"root_token"`
 }
 
-func (h *openBaoHarness) recovery() recoverySecret {
+func (h *openBaoHarness) recovery(file string) recoverySecret {
 	h.t.Helper()
 	var s recoverySecret
-	if err := json.Unmarshal([]byte(h.file("recovery")), &s); err != nil {
+	if err := json.Unmarshal([]byte(h.file(file)), &s); err != nil {
 		h.t.Fatalf("the recovery secret is not JSON: %v", err)
 	}
 	return s
@@ -226,81 +232,136 @@ func (h *openBaoHarness) assertNothingLeaked(output string, secrets ...string) {
 	}
 }
 
-func TestOpenBaoIsInitialisedWithItsKeysInSecretsManagerOnly(t *testing.T) {
+// assertNoRootToken checks that the token the openbao-init release ran with is gone everywhere.
+func (h *openBaoHarness) assertNoRootToken() {
+	h.t.Helper()
+	root := h.file("root-token-seen")
+	if root == "" {
+		h.t.Fatal("the release ran with no root token")
+	}
+	if exec.Command("docker", "exec", "-e", "BAO_TOKEN="+root, h.server, "bao", "token", "lookup").Run() == nil {
+		h.t.Error("the root token still works")
+	}
+	if h.file("secrets.openbao-init-token.BAO_TOKEN") != "" {
+		h.t.Error("the root token is still in the cluster")
+	}
+	if strings.Contains(h.file("recovery"), root) {
+		h.t.Error("the root token is in Secrets Manager")
+	}
+}
+
+const (
+	roleIDFile   = "core.loop-runtime-openbao-approle.OPENBAO_VAULT_ROLE_ID"
+	secretIDFile = "core.loop-runtime-openbao-approle.OPENBAO_VAULT_SECRET_ID"
+)
+
+func TestOpenBaoIsInitialisedOnceWithItsKeysInSecretsManagerOnly(t *testing.T) {
 	h := newOpenBaoHarness(t, true)
+	if out, err := h.run("openbao-ready.sh"); err == nil || !strings.Contains(out, "openbao-init") {
+		t.Errorf("err = %v; a vault that is not initialised is not ready, and the way on is the action openbao-init:\n%s", err, out)
+	}
 
-	// The release fails after the vault is initialised: the run stops, and the next continues.
-	first, err := h.run("FAIL_HELMFILE=1")
-	if err == nil {
-		t.Fatalf("a failed release must fail the run:\n%s", first)
-	}
-	interrupted := h.recovery()
-	if len(interrupted.Keys) != 5 || interrupted.Root == "" {
-		t.Fatalf("after the interruption the secret holds %d keys, root token present: %t; want five and the token", len(interrupted.Keys), interrupted.Root != "")
-	}
-	second, err := h.run()
+	out, err := h.run("openbao-init.sh")
 	if err != nil {
-		t.Fatalf("the second run did not continue: %v\n%s", err, second)
+		t.Fatalf("openbao-init.sh: %v\n%s", err, out)
 	}
-
-	done := h.recovery()
-	if strings.Join(done.Keys, ",") != strings.Join(interrupted.Keys, ",") {
-		t.Error("the recovery keys changed")
+	done := h.recovery("recovery")
+	if len(done.Keys) != 5 {
+		t.Fatalf("Secrets Manager holds %d recovery keys, want 5", len(done.Keys))
 	}
-	if done.Root != "" || h.file("secrets.openbao-init-token.BAO_TOKEN") != "" {
-		t.Error("the root token is still stored")
-	}
-	if exec.Command("docker", "exec", "-e", "BAO_TOKEN="+interrupted.Root, h.server, "bao", "token", "lookup").Run() == nil {
-		t.Error("the root token still works")
-	}
-
-	roleID, secretID := h.file("core.loop-runtime-openbao-approle.OPENBAO_VAULT_ROLE_ID"), h.file("core.loop-runtime-openbao-approle.OPENBAO_VAULT_SECRET_ID")
+	h.assertNoRootToken()
+	roleID, secretID := h.file(roleIDFile), h.file(secretIDFile)
 	if out, err := exec.Command("docker", "exec", h.server, "bao", "write", "auth/approle/login", "role_id="+roleID, "secret_id="+secretID).CombinedOutput(); err != nil {
 		t.Errorf("loop-runtime-api cannot log in with what core holds: %v\n%s", err, out)
 	}
 	if got := h.file("core.openbao-spki-pin.OPENBAO_SPKI_PIN_SHA256"); got != h.pin {
 		t.Errorf("pin = %q, want %s", got, h.pin)
 	}
+	h.assertNothingLeaked(out, append(done.Keys, h.file("root-token-seen"), roleID, secretID)...)
+
+	// The seal opens the vault after a restart, and the install finds it ready and tells core
+	// where it is.
+	dockerRun(t, "restart", h.server)
+	if out, err := h.run("openbao-ready.sh"); err != nil {
+		t.Fatalf("openbao-ready.sh on a finished vault: %v\n%s", err, out)
+	}
 	for _, want := range []string{"10.50.140.7", "30200", "openbao-secrets-cluster"} {
 		if !strings.Contains(h.file("core.address"), want) {
 			t.Errorf("core's address for OpenBao lacks %s", want)
 		}
 	}
-	h.assertNothingLeaked(first+second, append(interrupted.Keys, interrupted.Root, roleID, secretID)...)
 
-	// The seal opens the vault after a restart, and a third run changes neither keys nor AppRole.
-	dockerRun(t, "restart", h.server)
-	if out, err := h.run(); err != nil {
-		t.Fatalf("a run on a finished vault failed: %v\n%s", err, out)
+	// A vault in use is initialised once, and not thrown away by a typo.
+	for _, command := range []string{"openbao-init.sh", "openbao-init.sh --recreate-vault"} {
+		if out, err := h.run(command); err == nil {
+			t.Errorf("%s ran on a vault in use:\n%s", command, out)
+		}
 	}
-	if h.recovery().Keys[0] != done.Keys[0] || h.file("core.loop-runtime-openbao-approle.OPENBAO_VAULT_SECRET_ID") != secretID {
-		t.Error("a run on a finished vault replaced its keys or its AppRole")
+	if h.recovery("recovery").Keys[0] != done.Keys[0] || h.file(secretIDFile) != secretID {
+		t.Error("a refused run replaced the keys or the AppRole")
+	}
+	// Nothing here may read the recovery keys: three of them make a root token.
+	if strings.Contains(h.file("arguments"), "get-secret-value") {
+		t.Error("a script read the recovery keys back")
+	}
+}
+
+// A run that stops halfway leaves a vault nobody can finish: it says so, leaves no root token,
+// and the vault, still empty, is made again.
+func TestOpenBaoInitThatStopsHalfwayStartsOverOnANewVault(t *testing.T) {
+	for name, tc := range map[string]struct{ env, keysIn, says string }{
+		"the recovery keys cannot be stored": {"NO_KEYS_WRITE=1", "refused", "lost"},
+		"the release fails":                  {"FAIL_HELMFILE=1", "recovery", "recreate"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newOpenBaoHarness(t, true)
+			first, err := h.run("openbao-init.sh", tc.env)
+			if err == nil || !strings.Contains(first, tc.says) || !strings.Contains(first, "--recreate-vault") {
+				t.Fatalf("err = %v; want a failure that says %q and how to start over:\n%s", err, tc.says, first)
+			}
+			keys := h.recovery(tc.keysIn).Keys
+			if len(keys) != 5 {
+				t.Fatalf("the stand-in saw %d keys, want 5", len(keys))
+			}
+			h.assertNothingLeaked(first, keys...)
+			if h.file("root-token-seen") != "" {
+				h.assertNoRootToken()
+			}
+			if out, err := h.run("openbao-init.sh"); err == nil || !strings.Contains(out, "already initialised") {
+				t.Errorf("err = %v; a second run must refuse the initialised vault:\n%s", err, out)
+			}
+			if out, err := h.run("openbao-ready.sh"); err == nil {
+				t.Errorf("a vault without loop-runtime-api's AppRole is not ready:\n%s", out)
+			}
+			if out, err := h.run("openbao-init.sh --recreate-vault"); err != nil {
+				t.Fatalf("starting over: %v\n%s", err, out)
+			}
+			if again := h.recovery("recovery").Keys; len(again) != 5 || again[0] == keys[0] {
+				t.Error("the new vault's keys are not in Secrets Manager")
+			}
+			h.assertNoRootToken()
+		})
 	}
 }
 
 func TestOpenBaoIsNotInitialisedWhenItsKeysCouldBeLost(t *testing.T) {
 	for name, tc := range map[string]struct {
-		seal     bool
-		recovery string
-		env      string
-		says     string
+		seal      bool
+		env, says string
 	}{
-		"the secret cannot be read":      {true, "placeholder", "NO_READ=1", "cannot read"},
-		"the secret cannot be written":   {true, "placeholder", "NO_WRITE=1", "cannot write"},
-		"the secret holds other keys":    {true, `{"recovery_keys_b64":["a"]}`, "", "another one"},
-		"the vault does not auto-unseal": {false, "placeholder", "", "no KMS seal"},
+		"the secret cannot be written":   {true, "NO_WRITE=1", "cannot write"},
+		"the vault does not auto-unseal": {false, "UNUSED=1", "no KMS seal"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newOpenBaoHarness(t, tc.seal)
-			h.write(filepath.Join(h.dir, "recovery"), tc.recovery, 0o600)
-			out, err := h.run(tc.env)
+			out, err := h.run("openbao-init.sh", tc.env)
 			if err == nil || !strings.Contains(out, tc.says) {
 				t.Errorf("err = %v; want a refusal that says %q:\n%s", err, tc.says, out)
 			}
 			if h.initialized() {
 				t.Error("the vault was initialised")
 			}
-			if h.file("recovery") != tc.recovery {
+			if h.file("recovery") != "placeholder" {
 				t.Error("the secret changed")
 			}
 		})

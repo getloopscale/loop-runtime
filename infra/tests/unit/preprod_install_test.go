@@ -14,7 +14,7 @@ import (
 
 // preprodInstall runs infra/preprod/install.sh in a tree where every script it calls only writes
 // down its name and arguments. env adds to the environment of the run and its stand-ins.
-func preprodInstall(t *testing.T, env ...string) (calls []string, output string, err error) {
+func preprodInstall(t *testing.T, phase string, env ...string) (calls []string, output string, err error) {
 	t.Helper()
 	root, log := t.TempDir(), filepath.Join(t.TempDir(), "calls")
 	write := func(path, body string) {
@@ -32,17 +32,21 @@ func preprodInstall(t *testing.T, env ...string) (calls []string, output string,
 	}
 	write("infra/preprod/install.sh", string(script))
 	for _, path := range []string{
-		"infra/preprod/sync.sh", "infra/preprod/openbao-init.sh", "infra/staging/rollout-check.sh",
+		"infra/preprod/sync.sh", "infra/preprod/openbao-init.sh", "infra/preprod/openbao-ready.sh", "infra/staging/platform-issued-keys.sh", "infra/staging/rollout-check.sh",
 		"infra/helmfile/scripts/seed-aws-platform-secret.sh", "infra/helmfile/scripts/seed-aws-cosign-key.sh",
 		"infra/helmfile/scripts/bootstrap-aws-clusters.sh",
 	} {
 		write(path, `call="$(basename "$0")${*:+ $*}"
 echo "$call" >> "$CALLS"
 [[ "$call" != "sync.sh platform" ]] || echo "keys ${LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY:-} ${LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY:-}" >> "$CALLS"
+[[ "$call" != platform-issued-keys.sh* ]] || echo "issued $(stat -c %a "$PLATFORM_ISSUED_KEYS_FILE") $(cat "$PLATFORM_ISSUED_KEYS_FILE")" >> "$CALLS"
 [[ "$call" != "${FAILS:-}" ]]
 `)
 	}
 	write("bin/aws", `case "$*" in
+  *get-secret-value*platform-issued-keys*)
+    [[ -z "${NO_ISSUED_KEYS:-}" ]] || { echo "An error occurred (${NO_ISSUED_KEYS}) when calling GetSecretValue" >&2; exit 254; }
+    echo issued-keys ;;
   *get-secret-value*) echo "${PLATFORM_SECRET_VALUE:-{\"service-auth-ed25519-public-key\":\"console-key\",\"service-auth-mcp-ed25519-public-key\":\"mcp-key\"\}}" ;;
 esac
 `)
@@ -54,6 +58,7 @@ esac
 esac
 `)
 	cmd := exec.Command("bash", filepath.Join(root, "infra", "preprod", "install.sh"))
+	cmd.Args = append(cmd.Args, strings.Fields(phase)...)
 	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(root, "bin")+":"+os.Getenv("PATH"), "CALLS="+log,
 		"INSTALL_READY_ATTEMPTS=2", "INSTALL_READY_PAUSE_SECONDS=0")
 	cmd.Env = append(cmd.Env, env...)
@@ -67,17 +72,19 @@ esac
 // Every step reads what an earlier one wrote: the syncs read the seeded secrets and the CRDs,
 // the platform reads OpenBao's AppRole, and the seeds of the API need it connected and ready.
 func TestPreprodInstallRunsEachStepAfterWhatItReads(t *testing.T) {
-	calls, out, err := preprodInstall(t)
+	calls, out, err := preprodInstall(t, "platform")
 	if err != nil {
 		t.Fatalf("install.sh: %v\n%s", err, out)
 	}
 	want := []string{
+		"openbao-ready.sh",
 		"seed-aws-platform-secret.sh loop-runtime/preprod/platform",
+		"platform-issued-keys.sh loop-runtime/preprod/platform", "issued 600 issued-keys",
 		"seed-aws-cosign-key.sh loop-runtime/preprod/cosign-signing-key",
 		"bootstrap-aws-clusters.sh pre-core",
 		"crds core", "crds build", "crds cell-0", "crds cell-1", "crds secrets",
 		"sync.sh secrets",
-		"openbao-init.sh",
+		"openbao-ready.sh",
 		"sync.sh platform", "keys console-key mcp-key",
 		"bootstrap-aws-clusters.sh post-core",
 		"api ready?",
@@ -90,15 +97,39 @@ func TestPreprodInstallRunsEachStepAfterWhatItReads(t *testing.T) {
 	}
 }
 
+// The vault alone, once per stack: it needs the CRDs of its cluster and nothing of the platform.
+func TestPreprodInitialisesOpenBaoApartFromThePlatform(t *testing.T) {
+	for _, flag := range []string{"", " --recreate-vault"} {
+		calls, out, err := preprodInstall(t, "openbao"+flag)
+		if err != nil {
+			t.Fatalf("install.sh openbao%s: %v\n%s", flag, err, out)
+		}
+		if want := []string{"crds secrets", "sync.sh secrets", "openbao-init.sh" + flag}; !slices.Equal(calls, want) {
+			t.Errorf("steps = %q, want %q", calls, want)
+		}
+	}
+}
+
+// Without keys of a third party the platform still installs; a read that fails is not their absence.
+func TestPreprodInstallGoesOnWithoutThirdPartyKeys(t *testing.T) {
+	calls, out, err := preprodInstall(t, "platform", "NO_ISSUED_KEYS=ResourceNotFoundException")
+	if err != nil || slices.Contains(calls, "platform-issued-keys.sh loop-runtime/preprod/platform") {
+		t.Errorf("err = %v, steps = %q\n%s", err, calls, out)
+	}
+	if _, out, err := preprodInstall(t, "platform", "NO_ISSUED_KEYS=AccessDeniedException"); err == nil {
+		t.Errorf("a refused read passed for no keys:\n%s", out)
+	}
+}
+
 func TestPreprodInstallStopsAtTheFirstFailure(t *testing.T) {
 	for name, tc := range map[string]struct{ env, last, says string }{
 		"a cluster does not answer":  {"SILENT=cell-1", "", "cell-1"},
 		"no service-auth keys":       {"PLATFORM_SECRET_VALUE={}", "seed-aws-cosign-key.sh loop-runtime/preprod/cosign-signing-key", "service-auth"},
-		"OpenBao is not initialised": {"FAILS=openbao-init.sh", "openbao-init.sh", ""},
+		"OpenBao is not initialised": {"FAILS=openbao-ready.sh", "openbao-ready.sh", ""},
 		"the API never gets ready":   {"NOT_READY=1", "api ready?", "not ready"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			calls, out, err := preprodInstall(t, tc.env)
+			calls, out, err := preprodInstall(t, "platform", tc.env)
 			if err == nil {
 				t.Fatalf("install.sh went on after %s", name)
 			}
