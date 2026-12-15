@@ -1,0 +1,98 @@
+# preprod overlay for charts/loop-runtime-api, layered on charts/loop-runtime-api/values-bootstrap.yaml.
+#
+# Credentials arrive from Secrets Manager: loop-runtime-db-credentials, loop-runtime-api-internal,
+# loop-runtime-service-auth and loop-runtime-edge-route-token are ExternalSecrets of the
+# aws-secrets-manager release. The ServiceAccount carries the IRSA role infra-live creates
+# for it (`identity/core-loop-runtime-api`, trusting loop-runtime-system:loop-runtime-api).
+global:
+  registry: {{ required "platformImages.registry is not set" .Values.platformImages.registry | trimSuffix "/" }}
+
+image:
+  repository: loopruntime-api
+  tag: {{ required "platformImages.tags.loopruntime-api is not set" (index .Values.platformImages.tags "loopruntime-api") | quote }}
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: {{ printf "arn:aws:iam::%s:role/%s-core-loop-runtime-api" .Values.aws.accountId .Values.aws.namePrefix | quote }}
+
+ingressRoute:
+  host: {{ printf "api.%s" .Values.domain | quote }}
+  # Shared artifacts are served by the API on a host of their own under the tenant content
+  # zone, so an artifact never runs on the console's or the API's origin (config below).
+  extraHosts:
+    - {{ .Values.artifactsOrigin | trimPrefix "https://" | quote }}
+  # Public TLS terminates on the core ALB with ACM certificates (loadBalancers in
+  # environments/preprod.yaml), and the ALB does not validate the certificate Traefik
+  # presents, so the route asks cert-manager for none and Traefik serves its default one.
+  certIssuer: CFManaged
+
+config:
+  loopRuntimeEnv: "production"
+  # The API's peers are Traefik and loop-console, pods of the core cluster. The VPC CNI gives
+  # pods addresses of the VPC (infra-live networking/vpc), so that is the range it believes
+  # X-Forwarded-For from (#416).
+  loopRuntimeTrustedProxyCidrs: {{ .Values.vpcCidr | quote }}
+  # The public half of the key loop-console signs its forwarded calls with
+  # (service-auth-ed25519-public-key of the platform secret).
+  loopRuntimeServiceAuthEd25519PublicCurrent: {{ requiredEnv "LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY" | quote }}
+  # The public half of the platform MCP server's own key (service-auth-mcp-ed25519-public-key),
+  # trusted for the signer loop-runtime-mcp only (#399).
+  loopRuntimeServiceAuthMcpEd25519PublicCurrent: {{ requiredEnv "LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY" | quote }}
+  loopRuntimeServiceAuthRequireSignatureV2: "true"
+  # Tenant secrets are encrypted by OpenBao's transit engine on the secrets cluster (ADR
+  # 2026-11-25 tenant secrets on OpenBao). The AppRole and the SPKI pin arrive through the
+  # Secrets values-bootstrap.yaml names (loop-runtime-openbao-approle, openbao-spki-pin).
+  openbaoTransitEnabled: "true"
+  openbaoVaultAddr: "https://openbao.secrets-system.svc.cluster.local:8200"
+  # environments/preprod.yaml tenantRegistry: builds push tenant images there.
+  registryUrl: {{ printf "%s/%s" .Values.tenantRegistry.host .Values.tenantRegistry.repositoryPrefix | quote }}
+  tenantRegistryEcr: true
+  # The build cluster's Loki, through its internal ALB (monitoring/loki-internal), whose
+  # DNSName resolves in the VPC. Read from that Ingress after the build sync; before it
+  # there is none and the chart's default stands.
+{{- with env "LOOP_RUNTIME_LOKI_ALB_DNS_NAME" }}
+  lokiUrl: {{ printf "http://%s" . | quote }}
+{{- end }}
+  # Tenant apps are public under the wildcard CloudFront and the app-router distribution
+  # serve (#68).
+  loopRuntimePublicDomain: {{ .Values.appsDomain | quote }}
+  loopRuntimePreviewPublicDomain: {{ .Values.appsDomain | quote }}
+  loopRuntimeArtifactsHost: {{ .Values.artifactsOrigin | trimPrefix "https://" | quote }}
+  loopRuntimeArtifactsFrameAncestors: {{ printf "%s %s" .Values.uiBaseUrl .Values.dashboardOrigin | quote }}
+  baseDomain: {{ .Values.domain | quote }}
+  # The CloudFront KeyValueStore the API publishes the host to cell routes of tenant apps
+  # to (infra-live edge/app-routes) (#68).
+  edgeKvsArn: {{ requiredEnv "LOOP_RUNTIME_EDGE_KVS_ARN" | quote }}
+  corsAllowedOrigin: {{ .Values.dashboardOrigin | quote }}
+  billingUpgradeUrl: {{ printf "%s/billing" (.Values.uiBaseUrl | trimSuffix "/") | quote }}
+  # Empty: with no static key and the IRSA role above, the API signs with the AWS
+  # credential chain and takes the S3 endpoint from the region. The bucket is
+  # environments/preprod.yaml sourceBucket, which the role is granted.
+  minioEndpoint: ""
+  loopRuntimeCosignImage: "{{ .Values.platformImages.registry }}loopruntime-cosign-signer:{{ index .Values.platformImages.tags "loopruntime-cosign-signer" }}"
+  loopRuntimeSyftImage: "{{ .Values.platformImages.registry }}loopruntime-syft-scanner:{{ index .Values.platformImages.tags "loopruntime-syft-scanner" }}"
+  jwtIssuer: {{ printf "%s/" (.Values.publicAuthUrl | trimSuffix "/") | quote }}
+  jwksUrl: "http://ory-hydra-public.loop-runtime-auth.svc.cluster.local:4444/.well-known/jwks.json"
+  mgmtKubeContext: "in-cluster"
+  buildKubeContext: "build"
+  runtimeKubeContext: "cell-0"
+
+# The Status page's metrics and the readiness badges come from the Prometheus server on
+# core. Until the other clusters write their series there (#524), it sees core alone.
+dataPlanePoller:
+  enabled: true
+  prometheusUrl: "http://prometheus-server.monitoring.svc.cluster.local:80"
+
+# The internal ALB the cells' External Secrets call the secret-fetch broker through
+# (cell.helmfile release loop-runtime-broker, at LOOP_RUNTIME_CORE_API_INTERNAL_URL). Its
+# HTTPS 443 listener serves the ACM certificate infra-live issued for that name, and the
+# tag is how infra-live finds the ALB to write the name's record (loadBalancers in
+# environments/preprod.yaml).
+secretFetchLoadBalancer:
+  enabled: {{ .Values.profile.secretFetchBroker }}
+  certificateArn: {{ requiredEnv "LOOP_RUNTIME_CORE_API_INTERNAL_CERTIFICATE_ARN" | quote }}
+  tags:
+    loopscale:edge: secret-fetch

@@ -1,0 +1,35 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/data-plane.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
+rule_files:
+  - rules/data-plane.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeLoopmemNotReady: loopmem's readiness probe fails.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="data-plane-health",service="loopmem",instance="http://loopmem/ready"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeLoopmemNotReady
+        exp_alerts:
+          - exp_labels:
+              instance: "http://loopmem/ready"
+              job: "data-plane-health"
+              service: "loopmem"
+              severity: "critical"
+            exp_annotations:
+              description: "The readiness probe of http://loopmem/ready has failed, or has not run, for 5 minutes. remember, recall and reflect answer 503 or fail, and loop-console's /v1/memory answers 502."
+              runbook_url: "docs/runbooks.md#data-plane-service-alerts"
+              summary: "loopmem is not ready: memory calls fail"
+  # LoopRuntimeLoopmemNotReady stays silent: loopmem is ready.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="data-plane-health",service="loopmem",instance="http://loopmem/ready"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeLoopmemNotReady
+        exp_alerts: []

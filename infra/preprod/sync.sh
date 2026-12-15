@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+# Copyright 2025-2026 The LoopRuntime Authors
+#
+# sync.sh <secrets|platform>
+#
+# The helmfile syncs of the preprod environment, in the order its clusters need each other.
+# Two load balancers exist only after the sync that creates their Ingress, and other
+# clusters read their names:
+#
+#   metrics store  on core; the agents of build, the cells and secrets write to it
+#   Loki           on build; Promtail of core, the cells and secrets pushes to it, and
+#                  loop-runtime-api reads it
+#
+#   secrets    OpenBao on the secrets cluster, and its certificate. Initialise the vault after
+#              it, which also runs the openbao-init release: loop-runtime-api needs the AppRole
+#              in core's loop-runtime-system/loop-runtime-openbao-approle.
+#   platform   core, build, the cells, then core's Promtail, API and loop-edge again, and last
+#              the secrets cluster's snapshot agent, Promtail and Prometheus agent, which
+#              carry OpenBao's audit trail. Refuses without both halves of the AppRole.
+#
+# Before `platform`: infra/helmfile/scripts/seed-aws-platform-secret.sh,
+# seed-aws-cosign-key.sh and `bootstrap-aws-clusters.sh pre-core`, and the Prometheus Operator
+# CRDs on every cluster. After it: the other phases of bootstrap-aws-clusters.sh.
+#
+# The variables infra/helmfile/environments/preprod.yaml lists come from the caller, except
+# the two load balancer names and the cell, which this script sets. Contexts, one kubeconfig:
+# core, build, cell-0, cell-1, secrets. Idempotent: run it again after a failure.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+usage="usage: $0 <secrets|platform>"
+phase="${1:?$usage}"
+export LOOP_RUNTIME_CORE_CONTEXT=core LOOP_RUNTIME_BUILD_CONTEXT=build
+cells=(cell-0 cell-1)
+
+log() { printf 'preprod-sync: %s\n' "$*" >&2; }
+
+# require <variable>...: every missing one is named at once.
+require() {
+  local name missing=()
+  for name in "$@"; do
+    [[ -n "${!name:-}" ]] || missing+=("$name")
+  done
+  if (( ${#missing[@]} > 0 )); then
+    log "not set: ${missing[*]} (infra/helmfile/environments/preprod.yaml says where each comes from)"
+    exit 1
+  fi
+}
+
+# sync <core|build|cell|secrets> [helmfile arguments]
+sync() {
+  local file="$1"
+  shift
+  log "sync $file ${LOOP_RUNTIME_CELL_CONTEXT:-} $*"
+  bash infra/staging/retry.sh helmfile -f "infra/helmfile/$file.helmfile.yaml.gotmpl" -e preprod "$@" sync
+}
+
+# address <loki|metrics-store>: exports the name of a load balancer the last sync created.
+address() {
+  local assignment
+  assignment="$(bash infra/staging/monitoring-addresses.sh "$1" --wait 600)"
+  eval "$assignment"
+}
+
+case "$phase" in
+  secrets)
+    require OPENBAO_AWS_KMS_KEY_ID
+    # The helmfile names the local context; --kube-context replaces it.
+    sync secrets --kube-context secrets --selector name=cert-manager --selector name=cluster-issuer \
+      --selector name=openbao-cert --selector name=openbao
+    ;;
+  platform)
+    require LOOP_RUNTIME_DB_HOST LOOP_RUNTIME_DB_PORT LOOP_RUNTIME_DB_NAME LOOP_RUNTIME_DB_MASTER_SECRET \
+      LOOP_RUNTIME_CACHE_HOST LOOP_RUNTIME_CACHE_PORT LOOP_RUNTIME_CACHE_AUTH_SECRET LOOP_RUNTIME_VPC_ID \
+      LOOP_RUNTIME_EDGE_KVS_ARN LOOP_RUNTIME_CONSOLE_CERTIFICATE_ARN LOOP_RUNTIME_ORIGIN_CERTIFICATE_ARN \
+      LOOP_RUNTIME_CORE_API_INTERNAL_CERTIFICATE_ARN LOOP_RUNTIME_CORE_API_INTERNAL_URL LOOP_RUNTIME_CELL_ORIGINS \
+      LOOP_RUNTIME_GITHUB_APP_SLUG LOOP_RUNTIME_GITHUB_APP_CLIENT_ID LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY \
+      LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY OPENBAO_AWS_KMS_KEY_ID
+    halves="$(kubectl --context core -n loop-runtime-system get secret loop-runtime-openbao-approle \
+      -o 'go-template={{if .data.OPENBAO_VAULT_ROLE_ID}}role {{end}}{{if .data.OPENBAO_VAULT_SECRET_ID}}secret{{end}}' 2>/dev/null || true)"
+    if [[ "$halves" != "role secret" ]]; then
+      log "core's loop-runtime-system/loop-runtime-openbao-approle holds '$halves', not both halves of the AppRole: run '$0 secrets' and initialise OpenBao first"
+      exit 1
+    fi
+    unset LOOP_RUNTIME_LOKI_ALB_DNS_NAME LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME LOOP_RUNTIME_CELL_CONTEXT
+
+    sync core --selector 'name!=promtail,name!=loop-edge'
+    address metrics-store
+    sync build
+    address loki
+    # The cells verify tenant images against the key the build sync wrote.
+    bash infra/staging/tenant-signing-pubkey.sh "${cells[@]}"
+    for cell in "${cells[@]}"; do
+      LOOP_RUNTIME_CELL_CONTEXT="$cell" sync cell
+    done
+    sync core --selector name=promtail --selector name=loop-runtime-api --selector name=loop-edge
+    sync secrets --kube-context secrets --selector name=openbao-snapshot-agent --selector name=promtail --selector name=prometheus-agent
+    # Traefik disables a route whose middleware does not exist, and these are in no release.
+    for cluster in core "${cells[@]}"; do
+      bash infra/helm/traefik/render-middlewares.sh infra/helmfile/environments/preprod.yaml | kubectl --context "$cluster" apply -f -
+    done
+    ;;
+  *)
+    echo "$usage" >&2
+    exit 2
+    ;;
+esac
+log "$phase done"
