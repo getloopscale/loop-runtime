@@ -17,7 +17,7 @@
 #              loop-runtime-api its AppRole on core.
 #   platform   core, build, the cells, then core's Promtail, API and loop-edge again, and last
 #              the secrets cluster's snapshot agent, Promtail and Prometheus agent, which
-#              carry OpenBao's audit trail. Refuses without both halves of the AppRole.
+#              carry OpenBao's audit trail. Ends with network-check.sh. Refuses without both halves of the AppRole.
 #
 # Before `platform`: infra/helmfile/scripts/seed-aws-platform-secret.sh,
 # seed-aws-cosign-key.sh and `bootstrap-aws-clusters.sh pre-core`, and the Prometheus Operator
@@ -101,6 +101,7 @@ case "$phase" in
     for cluster in core "${cells[@]}"; do
       bash infra/helm/traefik/render-middlewares.sh infra/helmfile/environments/preprod.yaml | kubectl --context "$cluster" apply -f -
     done
+    bash infra/preprod/network-check.sh
     ;;
   *)
     echo "$usage" >&2
