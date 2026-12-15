@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Copyright 2025-2026 The LoopRuntime Authors
 #
-# monitoring-addresses.sh <loki|core-api|cell-origins> [--wait <seconds>]
+# monitoring-addresses.sh <loki|core-api|metrics-store|cell-origins> [--wait <seconds>]
 #
 # Prints, as shell exports for `eval`, the DNSNames of the internal ALBs staging's
 # monitoring and the cells' secret broker are reached through. The AWS Load Balancer Controller writes each one into
@@ -14,6 +14,11 @@
 #   core-api  LOOP_RUNTIME_CORE_API_ALB_DNS_NAME: core's secret-fetch ALB
 #             (loop-runtime-system/loop-runtime-api-secret-fetch), read after the core sync, for
 #             the broker store of the cells (cell.helmfile release loop-runtime-broker).
+#
+#   metrics-store LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME: core's metrics store
+#             (monitoring/metrics-store-internal), read after the core sync, for the
+#             Prometheus agents of the build cluster and the cells, in an AWS environment
+#             that names no store outside the clusters (staging names one).
 #
 #   cell-origins  LOOP_RUNTIME_CELL_ORIGINS: `<cell>=<DNSName>,...`, the public load
 #             balancer of each cell (traefik/traefik-edge), read after the cells, for the
@@ -35,7 +40,7 @@
 #   CELL_CONTEXTS   the cells, space-separated (default: "cell-0 cell-1")
 set -euo pipefail
 
-USAGE="usage: $0 <loki|core-api|cell-origins> [--wait <seconds>]"
+USAGE="usage: $0 <loki|core-api|metrics-store|cell-origins> [--wait <seconds>]"
 WHAT="${1:?$USAGE}"
 WAIT=""
 if [[ $# -ge 2 ]]; then
@@ -101,6 +106,10 @@ case "$WHAT" in
   core-api)
     read_name "$CORE_CONTEXT" loop-runtime-system loop-runtime-api-secret-fetch
     printf 'export LOOP_RUNTIME_CORE_API_ALB_DNS_NAME="%s"\n' "$name"
+    ;;
+  metrics-store)
+    read_name "$CORE_CONTEXT" monitoring metrics-store-internal
+    printf 'export LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME="%s"\n' "$name"
     ;;
   cell-origins)
     pairs=()

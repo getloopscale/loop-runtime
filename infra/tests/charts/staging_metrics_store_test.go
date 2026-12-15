@@ -179,14 +179,23 @@ func TestStagingConsumersQueryTheMetricsStore(t *testing.T) {
 	}
 }
 
-// dev keeps the Grafana datasource on the core Prometheus server.
-func TestDevGrafanaQueriesTheCorePrometheus(t *testing.T) {
+// dev, which names no store outside the clusters, points Grafana at the metrics-store
+// release on core, through the same Service name and port as staging (#524).
+func TestDevGrafanaQueriesTheMetricsStoreOnCore(t *testing.T) {
 	grafana := helmfileValues(t, "core.helmfile.yaml.gotmpl", "dev", "grafana")
 	datasources, _ := dig(grafana, "datasources", "datasources.yaml", "datasources").([]any)
+	found := false
 	for _, d := range datasources {
-		if dig(d, "uid") == "prometheus" && dig(d, "url") != "http://prometheus-server.monitoring.svc.cluster.local:80" {
-			t.Errorf("dev Grafana's Prometheus datasource url = %v, want the core Prometheus server", dig(d, "url"))
+		if dig(d, "uid") != "prometheus" {
+			continue
 		}
+		found = true
+		if dig(d, "url") != stagingStoreQueryURL {
+			t.Errorf("dev Grafana's Prometheus datasource url = %v, want the metrics store, %s", dig(d, "url"), stagingStoreQueryURL)
+		}
+	}
+	if !found {
+		t.Error("dev Grafana has no datasource with uid prometheus")
 	}
 }
 

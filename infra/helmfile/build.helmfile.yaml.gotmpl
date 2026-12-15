@@ -316,10 +316,26 @@ releases:
           awsCli: "{{ $.Values.platformImages.registry }}loopruntime-syft-scanner:{{ index $.Values.platformImages.tags "loopruntime-syft-scanner" }}"
 {{- end }}
 {{- end }}
+{{- /*
+  Where this cluster's agent writes: the store the environment names outside the clusters
+  (`metricsStore:`, staging), or else the store release on core (core.helmfile
+  metrics-store), through its internal ALB on AWS (LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME,
+  which infra/staging/monitoring-addresses.sh reads after the core sync) or at the address
+  the environment names in `metricsStoreWriteUrl`.
+*/}}
+{{- $metricsWriteUrl := "" }}
 {{- with .Values | getOrNil "metricsStore" }}
+{{- $metricsWriteUrl = printf "http://%s:%v/api/v1/write" .address .port }}
+{{- else }}
+{{- if .Values.profile.awsLoadBalancerController }}
+{{- $metricsWriteUrl = printf "http://%s/api/v1/write" (env "LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME" | required "LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME is not set: the DNSName of core's metrics store ALB (Ingress monitoring/metrics-store-internal), which this cluster's Prometheus agent writes to") }}
+{{- else }}
+{{- $metricsWriteUrl = .Values | get "metricsStoreWriteUrl" "" | required "metricsStoreWriteUrl is not set in environments/<env>.yaml: the remote_write address of core's metrics store, which this cluster's Prometheus agent writes to" }}
+{{- end }}
+{{- end }}
 
-  # This cluster's metrics, written to the environment's metrics store
-  # (environments/<env>.yaml `metricsStore:`) by a Prometheus in agent mode
+  # This cluster's metrics, written to the environment's metrics store by a Prometheus
+  # in agent mode
   # (../helm/monitoring/values-prometheus-agent.yaml), labelled cluster=build. The build
   # cluster runs no kube-state-metrics of its own, so the chart's is installed.
   - name: prometheus-agent
@@ -345,7 +361,7 @@ releases:
             external_labels:
               cluster: build
           remoteWrite:
-            - url: {{ printf "http://%s:%v/api/v1/write" .address .port | quote }}
+            - url: {{ $metricsWriteUrl | quote }}
 
   # The federation Prometheus this cluster ran before the metrics store, which core
   # scraped through an internal ALB. Helmfile deletes a release marked not installed
@@ -356,7 +372,6 @@ releases:
     chart: prometheus-community/prometheus
     version: 25.27.0
     installed: false
-{{- end }}
 {{- if .Values.profile.awsLoadBalancerController }}
 
   # The AWS Load Balancer Controller, with infra-live's `identity/build-lb-controller` role.
