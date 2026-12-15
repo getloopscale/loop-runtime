@@ -97,16 +97,16 @@ func TestPreprodInstallRunsEachStepAfterWhatItReads(t *testing.T) {
 	}
 }
 
-// The vault alone, once per stack: it needs the CRDs of its cluster and nothing of the platform.
-func TestPreprodInitialisesOpenBaoApartFromThePlatform(t *testing.T) {
-	for _, flag := range []string{"", " --recreate-vault"} {
-		calls, out, err := preprodInstall(t, "openbao"+flag)
-		if err != nil {
-			t.Fatalf("install.sh openbao%s: %v\n%s", flag, err, out)
-		}
-		if want := []string{"crds secrets", "sync.sh secrets", "openbao-init.sh" + flag}; !slices.Equal(calls, want) {
-			t.Errorf("steps = %q, want %q", calls, want)
-		}
+// The vault alone, before its initialisation, which is never a step of this script: whoever
+// runs the install must not get the recovery keys. It needs the CRDs of its cluster and nothing
+// of the platform.
+func TestPreprodInstallsOpenBaoApartFromThePlatform(t *testing.T) {
+	calls, out, err := preprodInstall(t, "openbao")
+	if err != nil {
+		t.Fatalf("install.sh openbao: %v\n%s", err, out)
+	}
+	if want := []string{"crds secrets", "sync.sh secrets"}; !slices.Equal(calls, want) {
+		t.Errorf("steps = %q, want %q", calls, want)
 	}
 }
 

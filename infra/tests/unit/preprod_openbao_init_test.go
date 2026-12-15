@@ -151,7 +151,12 @@ case "$*" in
     value="$(cat)"
     [[ -z "${NO_WRITE:-}" ]] || exit 254
     if [[ -n "${NO_KEYS_WRITE:-}" && "$value" == *recovery_keys* ]]; then printf '%s' "$value" > "$STATE/refused"; exit 254; fi
-    printf '%s' "$value" > "$STATE/recovery" ;;
+    [[ -n "${LOSES_WRITE:-}" ]] || printf '%s' "$value" > "$STATE/recovery"
+    echo "version-$(wc -l < "$STATE/arguments")" | tee "$STATE/answered" ;;
+  *"describe-secret"*"loop-runtime/preprod/openbao-recovery"*)
+    current="$(cat "$STATE/answered")"
+    [[ -z "${LOSES_WRITE:-}" ]] || current=version-of-before
+    printf '{"VersionIdsToStages": {"%s": ["AWSCURRENT"]}}' "$current" ;;
   *) exit 2 ;;
 esac
 `, 0o755)
@@ -350,6 +355,7 @@ func TestOpenBaoIsNotInitialisedWhenItsKeysCouldBeLost(t *testing.T) {
 		env, says string
 	}{
 		"the secret cannot be written":   {true, "NO_WRITE=1", "cannot write"},
+		"the write did not take effect":  {true, "LOSES_WRITE=1", "cannot write"},
 		"the vault does not auto-unseal": {false, "UNUSED=1", "no KMS seal"},
 	} {
 		t.Run(name, func(t *testing.T) {
