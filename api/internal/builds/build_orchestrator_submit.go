@@ -279,7 +279,6 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		o.deployTimelineSpawn(context.Background(), buildID)
 	}
 
-	metrics.DeploysTotal.WithLabelValues(req.TenantID, req.Environment, "submitted").Inc()
 	metrics.BuildQueueDepth.Inc()
 
 	span.SetAttributes(attribute.String("loop-runtime.build_id", buildID))

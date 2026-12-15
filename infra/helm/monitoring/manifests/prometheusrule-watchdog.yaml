@@ -1,0 +1,22 @@
+# The alert that always fires. Alertmanager sends it every minute to a dead man's switch
+# outside the platform (infra/helm/monitoring/alertmanager.yml, receiver deadmans-switch),
+# which raises its own notice when the pings stop: when the store, its rule evaluation,
+# its Alertmanager or their host is down, nothing else would say so.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: loop-runtime-watchdog
+  namespace: monitoring
+  labels:
+    release: monitoring
+spec:
+  groups:
+    - name: loop-runtime.watchdog
+      rules:
+        - alert: Watchdog
+          expr: vector(1)
+          labels:
+            severity: none
+          annotations:
+            summary: "The alerting pipeline is alive"
+            description: "Always firing. The dead man's switch raises a notice when it stops arriving."
