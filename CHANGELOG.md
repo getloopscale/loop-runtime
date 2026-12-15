@@ -62,6 +62,7 @@ to [Semantic Versioning](https://semver.org/).
 - Traces reach Tempo and open in Grafana. The collector exported to a Service that does not exist, and Grafana read a port Tempo does not serve. (#554)
 - The Velero backup alerts match the schedules, and a backup is stale after two of its own intervals, or 8 days for the weekly one, instead of 12 hours for all. (#555)
 - `LoopRuntimeReleaseAttestationRekorURLNullRate` can fire. It compared vectors whose labels never matched, so its result was always empty. (#540)
+- loopdatabases no longer restarts after a rebuild because its database on a tenant cluster does not exist yet. The `data-plane-service` chart takes `postgres.waitForURIs`, the variables that hold the URI of another database the service opens on boot, and an init container waits until each one opens (#418)
 - OpenBao's recovery keys can produce a new root token. Its server refused `generate-root`, so on an environment whose root token was revoked after the init ceremony nobody could get another. The server now allows it on a listener of the pod's own loopback, `infra/scripts/openbao/root-token-from-recovery-keys.sh` runs it, and every staging deploy proves it (#573)
 - `VaultAuditLogStalled` and `LoopRuntimeReleaseAttestationRekorURLNullRate` can fire. Both compared vectors whose labels never matched, so their result was always empty. (#540)
 - `BuildFailureRateHigh` and `LoopRuntimeBuildPipelineBudgetBurn` fire when builds fail. They matched `status="FAILED"`, and the API writes `failed`. (#547)
