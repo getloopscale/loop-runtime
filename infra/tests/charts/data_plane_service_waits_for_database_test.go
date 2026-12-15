@@ -48,7 +48,7 @@ func TestDataPlaneService_WaitsForEveryDatabaseItIsToldAbout(t *testing.T) {
 	values := strings.Replace(externalPostgresValues, "env:\n", `secretEnv:
   - { name: OTHER_PASSWORD, key: other-password }
 env:
-  OTHER_URI: "postgres://other:$(OTHER_PASSWORD)@elsewhere:5432/other_admin"
+  OTHER_URI: "the-other-uri?password=$(OTHER_PASSWORD)"
 `, 1) + "  waitForURIs: [OTHER_URI]\n"
 	w := asWorkload(t, findDoc(t, renderDataPlane(t, values), "Deployment", "loop-runtime-memory"))
 	for _, c := range w.Spec.Template.Spec.InitContainers {
