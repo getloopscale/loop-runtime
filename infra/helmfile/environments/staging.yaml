@@ -130,8 +130,10 @@ platformImages:
     # Build f6ac5dc adds the bundle delete to Distribution (getloopscale/loop-skills#215).
     # Build 8f7aa4c answers /oauth2/register/<id> and refuses a client's update of its own
     # registration (getloopscale/loop-console#839).
-    loopconsole: "develop-8f7aa4c"
-    loopconsole-dashboard: "develop-8f7aa4c"
+    # Build c0ce60c requires STRIPE_MODE and refuses a key of the other mode at boot
+    # (getloopscale/loop-console#847); staging sets stripeMode "test".
+    loopconsole: "develop-c0ce60c"
+    loopconsole-dashboard: "develop-c0ce60c"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
     # default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER, and it sets container
