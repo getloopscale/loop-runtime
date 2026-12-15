@@ -212,6 +212,23 @@ secrets:
   # envFrom source, the ConfigMap included.
   keyRefs: []
 
+# Where the replicas share their rate limit counts, a Redis or Valkey (#430). With no host
+# each replica counts in its own memory and admits the whole budget by itself. When the
+# store fails, a request is counted in the replica's memory and
+# loop_runtime_api_rate_limit_store_errors_total grows.
+rateLimitStore:
+  host: ""
+  port: 6379
+  tls: true
+  # The AUTH token.
+  passwordSecret:
+    name: ""
+    key: token
+  # The authority the server's certificate chains to; without it, the system roots.
+  caConfigMap:
+    name: ""
+    key: ca.pem
+
 kubeconfig:
   build:
     existingConfigMap: ""
