@@ -37,6 +37,9 @@ echo "$file|${LOOP_RUNTIME_CELL_CONTEXT:-}|${selector% }|metrics=${LOOP_RUNTIME_
   *"get ingress loki-internal"*) printf loki.example.com ;;
   *"get ingress metrics-store-internal"*) printf store.example.com ;;
   *"get secret loop-runtime-openbao-approle"*) printf '%s' "$APPROLE" ;;
+  *" run "*" 30200 "*) printf closed ;;
+  *" run "*) printf '%s' "${PROBE:-open}" ;;
+  *"get nodes"*) printf 10.50.140.7 ;;
   *"apply -f -"*) cat >/dev/null ;;
   *"get secret cosign-signing-key"*) printf -- '-----BEGIN PUBLIC KEY-----' | base64 ;;
 esac
@@ -44,7 +47,8 @@ esac
 	write("helm", "")
 	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "preprod", "sync.sh"), phase)
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "CALLS="+log, "APPROLE="+approle,
-		"RETRY_ATTEMPTS=1", "RETRY_PAUSE_SECONDS=0")
+		"RETRY_ATTEMPTS=1", "RETRY_PAUSE_SECONDS=0",
+		"NETWORK_CHECK_ATTEMPTS=1")
 	for _, name := range []string{
 		"LOOP_RUNTIME_DB_HOST", "LOOP_RUNTIME_DB_PORT", "LOOP_RUNTIME_DB_NAME", "LOOP_RUNTIME_DB_MASTER_SECRET",
 		"LOOP_RUNTIME_CACHE_HOST", "LOOP_RUNTIME_CACHE_PORT", "LOOP_RUNTIME_CACHE_AUTH_SECRET", "LOOP_RUNTIME_VPC_ID",
