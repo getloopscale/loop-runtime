@@ -48,23 +48,32 @@ func TestThirdPartyChartsAcceptOurValues(t *testing.T) {
 	for env, outputs := range map[string][]string{"staging": stagingOutputs, "preprod": preprodOutputs} {
 		for _, file := range files {
 			helmfile := filepath.Base(file)
-			extraEnv := slices.Concat(helmfileBuildEnv, outputs)
-			repos := upstreamRepositories(t, helmfile, env, extraEnv)
-			rendered := 0
-			for _, r := range listReleases(t, helmfile, env, extraEnv) {
-				if !r.Installed || !isThirdParty(t, r, repos) {
-					continue
-				}
-				rendered++
-				t.Run(strings.Join([]string{env, strings.TrimSuffix(helmfile, ".helmfile.yaml.gotmpl"), r.Name}, "/"), func(t *testing.T) {
-					t.Parallel()
-					if out := renderThirdPartyRelease(t, helmfile, env, r.Name, extraEnv...); !strings.Contains(out, "\nkind: ") {
-						t.Errorf("%s renders no object", r.Chart)
-					}
-				})
+			clusters := []string{strings.TrimSuffix(helmfile, ".helmfile.yaml.gotmpl")}
+			if helmfile == "cell.helmfile.yaml.gotmpl" {
+				clusters = []string{"cell-0", "cell-1"}
 			}
-			if rendered == 0 {
-				t.Errorf("%s installs no third-party chart in %s: the release list is wrong", helmfile, env)
+			for _, cluster := range clusters {
+				extraEnv := slices.Concat(helmfileBuildEnv, outputs)
+				if len(clusters) > 1 {
+					extraEnv = append(extraEnv, "LOOP_RUNTIME_CELL_CONTEXT="+cluster)
+				}
+				repos := upstreamRepositories(t, helmfile, env, extraEnv)
+				rendered := 0
+				for _, r := range listReleases(t, helmfile, env, extraEnv) {
+					if !r.Installed || !isThirdParty(t, r, repos) {
+						continue
+					}
+					rendered++
+					t.Run(strings.Join([]string{env, cluster, r.Name}, "/"), func(t *testing.T) {
+						t.Parallel()
+						if out := renderThirdPartyRelease(t, helmfile, env, r.Name, extraEnv...); !strings.Contains(out, "\nkind: ") {
+							t.Errorf("%s renders no object", r.Chart)
+						}
+					})
+				}
+				if rendered == 0 {
+					t.Errorf("%s installs no third-party chart in %s %s: the release list is wrong", helmfile, env, cluster)
+				}
 			}
 		}
 	}
