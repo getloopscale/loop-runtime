@@ -22,7 +22,7 @@ import (
 // metricsStoreEnv is the Prometheus every staging cluster writes to.
 const metricsStoreEnv = "LOOP_RUNTIME_DOGFOOD_METRICS_STORE_URL"
 
-// unseenOnStaging lists what a critical alert reads and a healthy staging never exports.
+// unseenOnStaging lists what an alert reads and a healthy staging does not export.
 var unseenOnStaging = map[string]alertsignals.Unseen{
 	`loop_runtime_builds_total{status="failed"}`: {
 		Reason:   "labelled by tenant, so the series starts at a tenant's first failed build",
@@ -68,12 +68,56 @@ var unseenOnStaging = map[string]alertsignals.Unseen{
 		Reason:   "the kubelet measures CSI volumes such as EBS, and staging's are local-path",
 		Evidence: `kubelet_running_pods{cluster="core"}`,
 	},
+	`loop_runtime_build_tenant_backpressure_total`: {
+		Reason:   "labelled by tenant, so the series starts when a tenant first reaches its build limit",
+		Evidence: `loop_runtime_builds_total{status="succeeded"}`,
+	},
+	`loop_runtime_domain_tls_expiry_days`: {
+		Reason:   "set only for a custom domain whose certificate ends within 30 days",
+		Evidence: `loop_runtime_domain_health_checker_errors_total{check="tls_expiry"}`,
+	},
+	`loop_runtime_operator_reconcile_errors_total`: {
+		Reason:   "labelled by error type, so the series starts at an operator's first error",
+		Evidence: `loop_runtime_operator_reconcile_total`,
+	},
+	`argo_workflows_k8s_request_total{status_code="403"}`: {
+		Reason:   "the series starts at the first request the API server refuses",
+		Evidence: `argo_workflows_k8s_request_total{status_code="200"}`,
+	},
+	`policy_controller_request_count{admission_allowed="false"}`: {
+		Reason:   "the series starts at the first pod the webhook refuses",
+		Evidence: `policy_controller_request_count{admission_allowed!=""}`,
+	},
+	`argocd_app_info{health_status="Progressing"}`: {
+		Reason:   "exists while an application is progressing",
+		Evidence: `argocd_app_info`,
+	},
+	`rollout_info{phase=~"Timeout|Abort|Error|InvalidSpec"}`: {
+		Reason:   "exists while the rollout of an app is failed",
+		Evidence: `rollout_info`,
+	},
+	`kube_pod_container_status_waiting_reason{reason="ImagePullBackOff"}`: {
+		Reason:   "kube-state-metrics exports a reason only while a container waits for it",
+		Evidence: `kube_pod_container_status_restarts_total`,
+	},
+	`kube_pod_container_status_waiting_reason{reason="ErrImagePull"}`: {
+		Reason:   "kube-state-metrics exports a reason only while a container waits for it",
+		Evidence: `kube_pod_container_status_restarts_total`,
+	},
+	`kubelet_volume_stats_used_bytes{persistentvolumeclaim=~".*tempo.*"}`: {
+		Reason:   "the kubelet measures CSI volumes such as EBS, and staging's are local-path",
+		Evidence: `kubelet_running_pods{cluster="core"}`,
+	},
+	`kubelet_volume_stats_capacity_bytes{persistentvolumeclaim=~".*tempo.*"}`: {
+		Reason:   "the kubelet measures CSI volumes such as EBS, and staging's are local-path",
+		Evidence: `kubelet_running_pods{cluster="core"}`,
+	},
 }
 
-// Every critical alert reads series that something exports (#552). 26 of 56 did not: they
-// looked like coverage and could never fire.
-var _ = Describe("Critical alerts have a signal", Label("live", "dogfood", "alert-signals"), func() {
-	It("finds every series a critical alert reads in the metrics store", func() {
+// Every alert that reaches a person reads series that something exports (#552, #556). 26 of
+// 56 critical ones did not: they looked like coverage and could never fire.
+var _ = Describe("Alerts have a signal", Label("live", "dogfood", "alert-signals"), func() {
+	It("finds every series an alert reads in the metrics store", func() {
 		store := os.Getenv(metricsStoreEnv)
 		Expect(store).ToNot(BeEmpty(), "%s is not set", metricsStoreEnv)
 
@@ -89,8 +133,8 @@ var _ = Describe("Critical alerts have a signal", Label("live", "dogfood", "aler
 		Eventually(func(g Gomega, ctx context.Context) {
 			absent, stale, err := alertsignals.Find(ctx, rules, query, unseenOnStaging)
 			g.Expect(err).ToNot(HaveOccurred())
-			g.Expect(absent).To(BeEmpty(), "these critical alerts cannot fire: nothing exports what they read")
-			g.Expect(stale).To(BeEmpty(), "no critical alert reads these any more: remove them from unseenOnStaging")
+			g.Expect(absent).To(BeEmpty(), "these alerts cannot fire: nothing exports what they read")
+			g.Expect(stale).To(BeEmpty(), "no alert reads these any more: remove them from unseenOnStaging")
 		}).WithContext(context.Background()).WithTimeout(5 * time.Minute).WithPolling(20 * time.Second).Should(Succeed())
 	})
 })

@@ -340,7 +340,7 @@
       },
       "targets": [
         {
-          "expr": "ALERTS{alertname=~\"GiteaAuthLatencyHigh|ArgoWorkflowQuotaExceeded|HPAAtMaxReplicas|PVCPendingSustained|TenantReconcileBacklog|BuildFailureRateHigh|LoopRuntimePodCrashLooping|LoopRuntimeHighAPILatency\"}",
+          "expr": "ALERTS{alertname=~\"ArgoWorkflowQuotaExceeded|HPAAtMaxReplicas|PVCPendingSustained|TenantReconcileBacklog|BuildFailureRateHigh|LoopRuntimePodCrashLooping|LoopRuntimeHighAPILatency\"}",
           "format": "table"
         }
       ]

@@ -51,6 +51,7 @@ func TestComponentsWithCriticalAlertsAreAnnotatedForTheScrape(t *testing.T) {
 		{"core.helmfile.yaml.gotmpl", "staging", "argocd", []any{"controller", "metrics", "service", "annotations"}, "8082", stagingOutputs},
 		{"core.helmfile.yaml.gotmpl", "staging", "otel-collector", []any{"podAnnotations"}, "8890", stagingOutputs},
 		{"cell.helmfile.yaml.gotmpl", "staging", "policy-controller", []any{"webhook", "podAnnotations"}, "9090", append([]string{"LOOP_RUNTIME_CELL_CONTEXT=cell-0"}, stagingOutputs...)},
+		{"cell.helmfile.yaml.gotmpl", "staging", "argo-rollouts", []any{"argo-rollouts", "controller", "podAnnotations"}, "8090", append([]string{"LOOP_RUNTIME_CELL_CONTEXT=cell-0"}, stagingOutputs...)},
 	} {
 		values := helmfileValues(t, tc.helmfile, tc.env, tc.release, tc.extraEnv...)
 		got := dig(values, tc.annotations...)

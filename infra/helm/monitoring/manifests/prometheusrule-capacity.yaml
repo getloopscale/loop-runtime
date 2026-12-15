@@ -18,27 +18,6 @@ spec:
     - name: loop-runtime.capacity
       interval: 1m
       rules:
-        # Alert 1: Gitea auth latency — symptom of CPU saturation before
-        # 401s start cascading. Catches bug #44 mode before workflows fail.
-        - alert: GiteaAuthLatencyHigh
-          expr: |
-            histogram_quantile(0.95,
-              sum by (le) (rate(gitea_http_request_duration_seconds_bucket[5m]))
-            ) > 2
-          for: 5m
-          labels:
-            severity: warning
-            component: gitea
-            task: T-07
-          annotations:
-            summary: "Gitea p95 auth latency > 2s"
-            runbook: "docs/runbooks.md"
-            description: |
-              Gitea is returning auth responses slower than 2s at p95.
-              This was the leading indicator of bug #44 (c=30 saturation).
-              Expected: HPA scales up gitea replicas. If HPA at max,
-              either bump maxReplicas or investigate DB/Redis backend.
-
         # Alert 2: Argo workflow 403 rate — ResourceQuota exceeded
         # (bug #41). Cell is saturated at current quota; either bump
         # quota or reduce concurrency upstream.

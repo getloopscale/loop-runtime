@@ -38,6 +38,8 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
+- Warning alerts with no signal behind them: `GiteaAuthLatencyHigh`, `LoopRuntimeDBSlowQueries`, `LoopRuntimeMinIODown`, `LoopRuntimeOTelSpanDropRate`, `LoopRuntimeWorkqueueTerminalWriteFailed`, `AdmissionDeniedRateHigh_OutsideChaos` and `ChaosWindowStuckOpen`, and `LoopRuntimeMisplacedTenant`, which duplicated `MisplacedTenantDetected`. The info alert `LoopRuntimePolicyControllerVerificationFailuresPresent` goes too: it read the metric policy-controller does not have. (#556)
+- The `tenant` label of `loop_runtime_domain_cname_check_failures_total`. The API log names the domain and the tenant of each failed check. (#556)
 - Seven critical alerts that could never fire. (#552)
   - The code or exporter they read does not exist: `MultiCellRouterErrorRate`, `LoopRuntimeCosignSignSlow`, `Phase6RollbackLatencyExceeds705ms`, `LoopRuntimePostgresDown` and `LoopRuntimePostgresBackupStale`. The platform PostgreSQL alerts cover the in-cluster database.
   - `CellUnhealthy` duplicated `ClusterCredentialDisconnected`.
@@ -46,6 +48,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Nine warning alerts that could never fire now can: five read a metric under a name nothing exports or a gauge nobody sets (`LoopRuntimeOTelExportFailureRate`, `LoopRuntimePolicyControllerVerificationFailureRateHigh`, `LoopRuntimeSBOMGenerationStalled`, `LoopRuntimeArgoCDSyncSlow`, `LoopRuntimeDomainProvisioningStuck`), two ignored the Argo Rollouts that run tenant apps (`LoopRuntimeAppReplicaMismatch`, `LoopRuntimeAppDeployStuck`), and `LoopRuntimeDomainCNAMELost` and `LoopRuntimeDomainHealthCheckerDown` missed the first failures. The failure counters behind the release, secret and service signature warnings are exported at zero, so the first failure counts. (#556)
 - Critical alerts that read series nothing exported can fire. (#552)
   - `LoopRuntimeBuildClusterUnreachable`, `LoopRuntimeGiteaDown`, `LoopRuntimeTempoDown` and `LoopRuntimeOTelCollectorDown` read the component's available pods, and fire too when the component is gone.
   - `LoopRuntimeAPIProbeFailure`, `LoopRuntimePolicyControllerWebhookLatencyCritical` and the `LoopRuntimeApp*` workload alerts read the names and labels that are exported. The workload alerts also match on cluster, so a namespace on two cells no longer breaks them.

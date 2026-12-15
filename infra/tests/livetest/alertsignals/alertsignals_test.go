@@ -24,7 +24,8 @@ func TestSelectorsFollowRecordedSeriesToWhatIsExported(t *testing.T) {
 		{Record: "sli:errors", Expr: `rate(build_errors_total[5m])`, Labels: map[string]string{"slo": "build"}},
 		critical("APIBurn", `max(sli:errors{slo="api"}) > 0.1`),
 		critical("TempoDown", `up{job="tempo"} == 0 or absent(up{job="tempo"} offset 5m)`),
-		{Alert: "Minor", Expr: `ignored > 0`, Labels: map[string]string{"severity": "warning"}},
+		{Alert: "Minor", Expr: `queue_depth > 5`, Labels: map[string]string{"severity": "warning"}},
+		{Alert: "Note", Expr: `ignored > 0`, Labels: map[string]string{"severity": "info"}},
 	}
 	got, err := Selectors(rules)
 	if err != nil {
@@ -32,6 +33,7 @@ func TestSelectorsFollowRecordedSeriesToWhatIsExported(t *testing.T) {
 	}
 	want := map[string][]string{
 		"APIBurn":   {`api_errors_total`},
+		"Minor":     {`queue_depth`},
 		"TempoDown": {`up{job="tempo"}`},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -78,7 +80,7 @@ func TestFindFailsInsteadOfPassingWhenItCannotLook(t *testing.T) {
 		t.Error("an unreachable store reads as no missing signal")
 	}
 	if _, _, err := Find(context.Background(), []Rule{{Record: "a", Expr: "b"}}, down, nil); err == nil {
-		t.Error("a rule set with no critical alert reads as no missing signal")
+		t.Error("a rule set with no alert reads as no missing signal")
 	}
 }
 
