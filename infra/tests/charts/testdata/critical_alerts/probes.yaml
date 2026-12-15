@@ -1,0 +1,25 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/probes.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry; every such alert needs a case here.
+rule_files:
+  - rules/probes.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeAPIProbeFailure: the API probe fails.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="probe/monitoring/loop-runtime-api-probe",instance="https://api/health"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeAPIProbeFailure
+        exp_alerts:
+          - exp_labels:
+              instance: "https://api/health"
+              job: "probe/monitoring/loop-runtime-api-probe"
+              severity: "critical"
+            exp_annotations:
+              description: "Blackbox probe to https://api/health has been failing for 2+ minutes."
+              runbook: "Check target service health. Verify network policies allow probe traffic. Check blackbox-exporter logs."
+              summary: "API probe failed for https://api/health"

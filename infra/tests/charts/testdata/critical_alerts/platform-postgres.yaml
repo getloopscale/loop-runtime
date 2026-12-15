@@ -1,0 +1,132 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/platform-postgres.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry; every such alert needs a case here.
+rule_files:
+  - rules/platform-postgres.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimePlatformPostgresDown: the platform-postgres target is down.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="platform-postgres",pod="platform-postgres-1"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePlatformPostgresDown
+        exp_alerts:
+          - exp_labels:
+              job: "platform-postgres"
+              pod: "platform-postgres-1"
+              severity: "critical"
+            exp_annotations:
+              description: "No metrics from platform-postgres-1 for 3 minutes. With one instance the data-plane services have no database."
+              runbook_url: "docs/runbooks.md#platform-postgresql-alerts"
+              summary: "A platform PostgreSQL instance is down or not scraped"
+  # LoopRuntimePlatformPostgresWALArchiveFailing: WAL archiving fails once a minute.
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_pg_stat_archiver_failed_count{job="platform-postgres",pod="platform-postgres-1"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimePlatformPostgresWALArchiveFailing
+        exp_alerts:
+          - exp_labels:
+              job: "platform-postgres"
+              pod: "platform-postgres-1"
+              severity: "critical"
+            exp_annotations:
+              description: "Archive attempts failed in the last 15 minutes. Recovery stops at the last archived segment and the WAL volume fills."
+              runbook_url: "docs/runbooks.md#platform-postgresql-alerts"
+              summary: "PostgreSQL platform-postgres-1 is failing to archive WAL"
+  # LoopRuntimePlatformPostgresWALArchiveBacklog: 50 WAL files wait to be archived.
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_collector_pg_wal_archive_status{value="ready",job="platform-postgres",pod="platform-postgres-1"}'
+        values: '50x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimePlatformPostgresWALArchiveBacklog
+        exp_alerts:
+          - exp_labels:
+              job: "platform-postgres"
+              pod: "platform-postgres-1"
+              severity: "critical"
+              value: "ready"
+            exp_annotations:
+              description: "Segments are produced faster than they reach the bucket, or the archive is stuck."
+              runbook_url: "docs/runbooks.md#platform-postgresql-alerts"
+              summary: "PostgreSQL platform-postgres-1 has 50 WAL segments waiting to be archived"
+  # LoopRuntimePlatformPostgresBackupStale: the last backup is three days before the start.
+  - interval: 1m
+    input_series:
+      - series: 'barman_cloud_cloudnative_pg_io_last_available_backup_timestamp{job="platform-postgres",pod="platform-postgres-1"}'
+        values: '-259200x60'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: LoopRuntimePlatformPostgresBackupStale
+        exp_alerts:
+          - exp_labels:
+              job: "platform-postgres"
+              pod: "platform-postgres-1"
+              severity: "critical"
+            exp_annotations:
+              description: "Without a recent base backup a recovery replays every WAL segment since the last one, or has nothing to start from."
+              runbook_url: "docs/runbooks.md#platform-postgresql-alerts"
+              summary: "PostgreSQL platform-postgres-1 has no base backup from the last two days"
+  # LoopRuntimePlatformPostgresVolumeFilling: 10% of the volume is free.
+  - interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{namespace="loop-runtime-data-plane",persistentvolumeclaim="platform-postgres-1"}'
+        values: '1x40'
+      - series: 'kubelet_volume_stats_capacity_bytes{namespace="loop-runtime-data-plane",persistentvolumeclaim="platform-postgres-1"}'
+        values: '10x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimePlatformPostgresVolumeFilling
+        exp_alerts:
+          - exp_labels:
+              namespace: "loop-runtime-data-plane"
+              persistentvolumeclaim: "platform-postgres-1"
+              severity: "critical"
+            exp_annotations:
+              description: "A full data or WAL volume stops PostgreSQL."
+              runbook_url: "docs/runbooks.md#platform-postgresql-alerts"
+              summary: "PostgreSQL volume platform-postgres-1 has less than 20% free"
+  # LoopRuntimePlatformPostgresSyncReplicaMissing: one synchronous replica expected, none observed.
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_collector_sync_replicas{value="observed",job="platform-postgres",pod="platform-postgres-1"}'
+        values: '0x20'
+      - series: 'cnpg_collector_sync_replicas{value="expected",job="platform-postgres",pod="platform-postgres-1"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePlatformPostgresSyncReplicaMissing
+        exp_alerts:
+          - exp_labels:
+              job: "platform-postgres"
+              pod: "platform-postgres-1"
+              severity: "critical"
+            exp_annotations:
+              description: "With required durability, commits wait until a standby is back."
+              runbook_url: "docs/runbooks.md#platform-postgresql-alerts"
+              summary: "PostgreSQL platform-postgres-1 has fewer synchronous standbys than it requires"
+  # LoopRuntimePlatformPostgresTransactionIDAgeHigh: a database's xid age is 1.5 billion.
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_pg_database_xid_age{job="platform-postgres",pod="platform-postgres-1",datname="looprag"}'
+        values: '1500000000x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimePlatformPostgresTransactionIDAgeHigh
+        exp_alerts:
+          - exp_labels:
+              datname: "looprag"
+              pod: "platform-postgres-1"
+              severity: "critical"
+            exp_annotations:
+              description: "Vacuum is not freezing rows. At 2 billion PostgreSQL refuses writes."
+              runbook_url: "docs/runbooks.md#platform-postgresql-alerts"
+              summary: "Database looprag on platform-postgres-1 is halfway to transaction ID wraparound"

@@ -118,7 +118,8 @@ spec:
             (
               sum(rate(vault_audit_log_request_count[1m])) > 0
             )
-            and
+            # on(): the sum has no labels and the timestamp keeps job and instance.
+            and on()
             (
               (time() - vault_audit_log_entry_timestamp_seconds) > 600
             )

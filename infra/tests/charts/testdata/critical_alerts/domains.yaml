@@ -1,0 +1,25 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/domains.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry; every such alert needs a case here.
+rule_files:
+  - rules/domains.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeCertificateExpiryUrgent: the certificate expires one day after the start.
+  - interval: 1m
+    input_series:
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{name="acme-shop",namespace="loop-runtime-tn-acme"}'
+        values: '86400x200'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: LoopRuntimeCertificateExpiryUrgent
+        exp_alerts:
+          - exp_labels:
+              name: "acme-shop"
+              namespace: "loop-runtime-tn-acme"
+              severity: "critical"
+            exp_annotations:
+              description: "Certificate acme-shop in namespace loop-runtime-tn-acme expires in 22h 0m 0s."
+              runbook: "cert-manager should auto-renew 30 days before expiry. If this fires, renewal is broken. Check cert-manager logs, ClusterIssuer status, and DNS reachability. Escalate immediately."
+              summary: "TLS certificate expires in less than 7 days"

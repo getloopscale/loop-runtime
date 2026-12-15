@@ -1,0 +1,64 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/sigstore.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry; every such alert needs a case here.
+rule_files:
+  - rules/sigstore.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeCosignSignSlow: every signature takes between 60 and 120 seconds.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_cosign_sign_duration_seconds_bucket{le="60"}'
+        values: '0+0x40'
+      - series: 'loop_runtime_cosign_sign_duration_seconds_bucket{le="120"}'
+        values: '0+60x40'
+      - series: 'loop_runtime_cosign_sign_duration_seconds_bucket{le="+Inf"}'
+        values: '0+60x40'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoopRuntimeCosignSignSlow
+        exp_alerts:
+          - exp_labels:
+              domain: "sigstore"
+              severity: "critical"
+            exp_annotations:
+              description: "Cosign sign step P99 latency exceeded 60s over the last 10m. Investigate Fulcio cert-issue or Rekor-record subcalls."
+              runbook: "https://docs.getloopscale.com/runbooks/alerts/LoopRuntimeCosignSignSlow"
+              summary: "Cosign sign P99 latency > 60s"
+  # LoopRuntimeCosignSignErrorRate: half the signatures fail.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_cosign_sign_errors_total'
+        values: '0+30x40'
+      - series: 'loop_runtime_cosign_sign_total'
+        values: '0+60x40'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoopRuntimeCosignSignErrorRate
+        exp_alerts:
+          - exp_labels:
+              domain: "sigstore"
+              severity: "critical"
+            exp_annotations:
+              description: "Cosign sign error rate exceeded 1% over 10m. Group by `component` (fulcio|rekor|ctlog) to root-cause via loop_runtime_cosign_sign_errors_total."
+              runbook: "https://docs.getloopscale.com/runbooks/alerts/LoopRuntimeCosignSignErrorRate"
+              summary: "Cosign sign error rate > 1%"
+  # LoopRuntimeReleaseAttestationRekorURLNullRate: every attestation has a null Rekor URL.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_release_attestation_rekor_url_null_total{result="null"}'
+        values: '0+60x40'
+      - series: 'loop_runtime_release_attestation_rekor_url_null_total{result="populated"}'
+        values: '0+0x40'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoopRuntimeReleaseAttestationRekorURLNullRate
+        exp_alerts:
+          - exp_labels:
+              domain: "sigstore"
+              severity: "critical"
+            exp_annotations:
+              description: "More than 1% of releases over 10m landed with null image_attestation_rekor_url. Inspect attest step output extraction (cosign_attest.go) + release_store.go enrichment path."
+              runbook: "https://docs.getloopscale.com/runbooks/alerts/LoopRuntimeReleaseAttestationRekorURLNullRate"
+              summary: "Release attestation Rekor-URL null rate > 1%"

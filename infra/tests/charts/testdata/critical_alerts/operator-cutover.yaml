@@ -1,0 +1,26 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/operator-cutover.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry; every such alert needs a case here.
+rule_files:
+  - rules/operator-cutover.yml
+evaluation_interval: 1m
+tests:
+  # ZeroReadyOperatorWindow: the tenant operator has no ready replica.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_ready{namespace="loop-runtime-system",deployment="loop-runtime-tenant-operator"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ZeroReadyOperatorWindow
+        exp_alerts:
+          - exp_labels:
+              deployment: "loop-runtime-tenant-operator"
+              loop_runtime_component: "operator-split"
+              loop_runtime_phase: "cutover-active"
+              severity: "critical"
+            exp_annotations:
+              description: "loop-runtime-tenant-operator has 0 Ready replicas for >30s.\nPer Invariant I-2 (LeaderElection) + production-design\nveto C6, the cutover MUST NOT produce a window where 0\nreconcilers run > 30s. This alert is the executable\nversion of that invariant.\n\nInvestigate as an OOM / CrashLoop of that operator:\n`kubectl -n loop-runtime-system describe deploy loop-runtime-tenant-operator`\nand the previous container's logs.\n"
+              runbook: "docs/runbooks.md"
+              summary: "Zero-Ready window for loop-runtime-tenant-operator > 30s"

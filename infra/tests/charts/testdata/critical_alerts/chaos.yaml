@@ -1,0 +1,27 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/chaos.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry; every such alert needs a case here.
+rule_files:
+  - rules/chaos.yml
+evaluation_interval: 1m
+tests:
+  # PGCircuitBreakerOpen_OutsideChaos: the breaker is open and no chaos experiment runs.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_pg_circuit_breaker_state{instance="api-0"}'
+        values: '2x20'
+      - series: 'loop_runtime_chaos_active'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PGCircuitBreakerOpen_OutsideChaos
+        exp_alerts:
+          - exp_labels:
+              instance: "api-0"
+              runtime_getloopscale_com_inhibit_during_chaos: "true"
+              severity: "critical"
+            exp_annotations:
+              description: "Connection pool saturated (>90%) and rejecting mutations.\nNo chaos window active \u2014 this is a real saturation incident.\n"
+              runbook: "docs/runbooks.md"
+              summary: "PG circuit breaker open outside chaos window"
