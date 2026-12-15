@@ -59,22 +59,3 @@ spec:
               OpenBao audits requests and none goes to the device named `file`. A device it
               cannot open at start is skipped, and its log says `sanity check failed`.
               Make /openbao/audit writable and restart the pod.
-
-        - alert: VaultAuditTrailNotShipped
-          expr: |
-            sum by (cluster) (increase(vault_audit_log_request_count{job="openbao-telemetry"}[15m])) > 0
-            unless
-            sum by (cluster) (increase(vault_audit_log_request_count{type=~"success|failure"}[15m])) > 0
-          for: 5m
-          labels:
-            severity: warning
-            team: platform-security
-            domain: vault
-          annotations:
-            runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultaudittrailnotshipped"
-            summary: "OpenBao's audit trail on {{ $labels.cluster }} does not reach Promtail"
-            description: |
-              OpenBao audits requests and Promtail reads no audit entry from its pod log, so
-              Loki has no trail and the auth failure and policy denial alerts are blind. The
-              entries are still in /openbao/audit/audit.log. Check the Promtail pod on
-              OpenBao's node and the `stdout` audit device.
