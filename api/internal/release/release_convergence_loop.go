@@ -409,7 +409,8 @@ func (r *ReleaseConvergenceLoop) handleSyncTimeout(ctx context.Context, release 
 		"release_id", release.ID, "build_id", release.BuildID,
 		"elapsed", elapsed, "timeout", r.cfg.SyncTimeout)
 	deploycontracts.TerminateStuckSync(ctx, r.sync_, argoAppName, r.logger.With("release_id", release.ID, "reason", "sync_timeout"))
-	r.failRelease(ctx, release, r.syncTimeoutReason(ctx, release, argoAppName))
+	reason, outcome := r.syncTimeoutReason(ctx, release, argoAppName)
+	r.failRelease(ctx, release, reason, outcome)
 }
 
 // deployedAppNames lists the Kubernetes workload names ArgoCD health is filtered
@@ -565,7 +566,9 @@ func (r *ReleaseConvergenceLoop) activateRelease(ctx context.Context, release *d
 		"release_id", release.ID, "build_id", release.BuildID)
 }
 
-func (r *ReleaseConvergenceLoop) failRelease(ctx context.Context, release *db.Release, reason string) {
+// failRelease ends a release as SYNC_FAILED. outcome is the metrics.DeploysTotal status:
+// metrics.DeployFailed or metrics.DeployAppUnhealthy.
+func (r *ReleaseConvergenceLoop) failRelease(ctx context.Context, release *db.Release, reason, outcome string) {
 	err := r.locker.WithLock(ctx, release.TenantID, release.ProjectID, release.Environment, func(tx db.DBTX) error {
 		_, err := r.releaseStore.UpdateStatus(ctx, tx, release.ID, string(statemachine.RPEventSyncFailed))
 		return err
@@ -577,6 +580,7 @@ func (r *ReleaseConvergenceLoop) failRelease(ctx context.Context, release *db.Re
 		return
 	}
 
+	metrics.DeploysTotal.WithLabelValues(release.TenantID, release.Environment, outcome).Inc()
 	r.logger.Warn("release convergence: release failed",
 		"release_id", release.ID, "reason", reason)
 	notifyDeployFailed(ctx, DeployFailure{

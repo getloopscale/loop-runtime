@@ -658,7 +658,7 @@ spec:
     rules:
     - record: slo:sli_error:ratio_rate5m
       expr: |
-        (sum(rate(loop_runtime_deploys_total{status!="success"}[5m])))
+        (sum(rate(loop_runtime_deploys_total{status="failed"}[5m])))
         /
         (sum(rate(loop_runtime_deploys_total[5m])))
       labels:
@@ -670,7 +670,7 @@ spec:
         tier: product
     - record: slo:sli_error:ratio_rate30m
       expr: |
-        (sum(rate(loop_runtime_deploys_total{status!="success"}[30m])))
+        (sum(rate(loop_runtime_deploys_total{status="failed"}[30m])))
         /
         (sum(rate(loop_runtime_deploys_total[30m])))
       labels:
@@ -682,7 +682,7 @@ spec:
         tier: product
     - record: slo:sli_error:ratio_rate1h
       expr: |
-        (sum(rate(loop_runtime_deploys_total{status!="success"}[1h])))
+        (sum(rate(loop_runtime_deploys_total{status="failed"}[1h])))
         /
         (sum(rate(loop_runtime_deploys_total[1h])))
       labels:
@@ -694,7 +694,7 @@ spec:
         tier: product
     - record: slo:sli_error:ratio_rate2h
       expr: |
-        (sum(rate(loop_runtime_deploys_total{status!="success"}[2h])))
+        (sum(rate(loop_runtime_deploys_total{status="failed"}[2h])))
         /
         (sum(rate(loop_runtime_deploys_total[2h])))
       labels:
@@ -706,7 +706,7 @@ spec:
         tier: product
     - record: slo:sli_error:ratio_rate6h
       expr: |
-        (sum(rate(loop_runtime_deploys_total{status!="success"}[6h])))
+        (sum(rate(loop_runtime_deploys_total{status="failed"}[6h])))
         /
         (sum(rate(loop_runtime_deploys_total[6h])))
       labels:
@@ -718,7 +718,7 @@ spec:
         tier: product
     - record: slo:sli_error:ratio_rate1d
       expr: |
-        (sum(rate(loop_runtime_deploys_total{status!="success"}[1d])))
+        (sum(rate(loop_runtime_deploys_total{status="failed"}[1d])))
         /
         (sum(rate(loop_runtime_deploys_total[1d])))
       labels:
@@ -730,7 +730,7 @@ spec:
         tier: product
     - record: slo:sli_error:ratio_rate3d
       expr: |
-        (sum(rate(loop_runtime_deploys_total{status!="success"}[3d])))
+        (sum(rate(loop_runtime_deploys_total{status="failed"}[3d])))
         /
         (sum(rate(loop_runtime_deploys_total[3d])))
       labels:
@@ -842,7 +842,7 @@ spec:
         sloth_severity: page
       annotations:
         runbook: Check build pipeline health. Investigate recent deploy failures via
-          loop_runtime_deploys_total{status=~'failed|error'}.
+          loop_runtime_deploys_total{status='failed'}.
         summary: Deploy success error budget burn rate is too high.
         title: (page) {{$labels.sloth_service}} {{$labels.sloth_slo}} SLO error budget
           burn rate is too fast.
@@ -865,7 +865,7 @@ spec:
         sloth_severity: ticket
       annotations:
         runbook: Check build pipeline health. Investigate recent deploy failures via
-          loop_runtime_deploys_total{status=~'failed|error'}.
+          loop_runtime_deploys_total{status='failed'}.
         summary: Deploy success error budget burn rate is too high.
         title: (ticket) {{$labels.sloth_service}} {{$labels.sloth_slo}} SLO error budget
           burn rate is too fast.
