@@ -49,7 +49,7 @@ func TestThirdPartyChartsAcceptOurValues(t *testing.T) {
 		for _, file := range files {
 			helmfile := filepath.Base(file)
 			extraEnv := slices.Concat(helmfileBuildEnv, outputs)
-			repos := upstreamRepositories(t, helmfile, env)
+			repos := upstreamRepositories(t, helmfile, env, extraEnv)
 			rendered := 0
 			for _, r := range listReleases(t, helmfile, env, extraEnv) {
 				if !r.Installed || !isThirdParty(t, r, repos) {
@@ -112,10 +112,10 @@ func isThirdParty(t *testing.T, r listedRelease, repos map[string]builtRepositor
 
 // upstreamRepositories returns a helmfile's chart repositories by name. Staging reads the
 // same charts from a private mirror, which the empty chartMirror turns off.
-func upstreamRepositories(t *testing.T, helmfile, env string) map[string]builtRepository {
+func upstreamRepositories(t *testing.T, helmfile, env string, extraEnv []string) map[string]builtRepository {
 	t.Helper()
 	repos := map[string]builtRepository{}
-	for _, r := range builtRepositories(t, helmfile, env, "--state-values-set", "chartMirror=") {
+	for _, r := range builtRepositoriesWith(t, slices.Concat(helmfileBuildEnv, extraEnv), helmfile, env, "--state-values-set", "chartMirror=") {
 		repos[r.Name] = r
 	}
 	return repos
@@ -170,7 +170,7 @@ func renderThirdPartyRelease(t *testing.T, helmfile, env, release string, extraE
 	if isLocalChart(r.Chart) {
 		chartDir = wrapperWithDependencies(t, localChartDir(t, r.Chart))
 	} else {
-		chartDir = fetchChart(t, pinnedChart(t, helmfile, env, r))
+		chartDir = fetchChart(t, pinnedChart(t, helmfile, env, r, extraEnv))
 	}
 	out, stderr, err := helmfileRunResult(t, extraEnv,
 		"-f", "infra/helmfile/"+helmfile, "-e", env, "--selector", "name="+release, "--chart", chartDir, "template")
@@ -182,13 +182,13 @@ func renderThirdPartyRelease(t *testing.T, helmfile, env, release string, extraE
 }
 
 // pinnedChart resolves a release's chart to its upstream repository.
-func pinnedChart(t *testing.T, helmfile, env string, r listedRelease) remoteChart {
+func pinnedChart(t *testing.T, helmfile, env string, r listedRelease, extraEnv []string) remoteChart {
 	t.Helper()
 	if r.Version == "" {
 		t.Fatalf("%s pins no version for %s", helmfile, r.Chart)
 	}
 	name, chart, _ := strings.Cut(r.Chart, "/")
-	repo, ok := upstreamRepositories(t, helmfile, env)[name]
+	repo, ok := upstreamRepositories(t, helmfile, env, extraEnv)[name]
 	if !ok {
 		t.Fatalf("%s has no repository %s", helmfile, name)
 	}
