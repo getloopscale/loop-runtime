@@ -10,6 +10,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
@@ -304,10 +305,16 @@ func (o *RollbackOrchestrator) beginRollback(ctx context.Context, req RollbackRe
 	return current, target, rollbackID, nil
 }
 
-// closeRecord writes the outcome of the rollback on its record. A failure to
+// closeRecord counts the rollback and writes its outcome on its record. Every started
+// rollback ends here, once. A failure to
 // write it is logged and changes nothing else: the releases are already
 // settled, and the record then stays in progress.
 func (o *RollbackOrchestrator) closeRecord(work context.Context, run rollbackRun, status, failureReason string) {
+	outcome := metrics.RollbackSucceeded
+	if status == db.RollbackFailed {
+		outcome = metrics.RollbackFailed
+	}
+	metrics.RollbacksTotal.WithLabelValues(run.req.TenantID, run.req.Environment, outcome).Inc()
 	if o.deps.Log == nil || run.id == "" {
 		return
 	}

@@ -1,0 +1,270 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/critical.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
+rule_files:
+  - rules/critical.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeDriftDetected: an environment reports drift.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_drift_detected{tenant="tn-acme",env="production"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeDriftDetected
+        exp_alerts:
+          - exp_labels:
+              env: "production"
+              severity: "critical"
+              tenant: "tn-acme"
+            exp_annotations:
+              description: "Cluster state diverges from desired state in Git for more than 5 minutes."
+              runbook: "Check ArgoCD sync status. If auto-sync is enabled, investigate why it failed. If manual sync, trigger sync via API."
+              summary: "Drift detected in tn-acme/production"
+  # LoopRuntimeBuildClusterUnreachable: the Argo Workflows target is down.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="argo-workflows",instance="argo:9090"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeBuildClusterUnreachable
+        exp_alerts:
+          - exp_labels:
+              instance: "argo:9090"
+              job: "argo-workflows"
+              severity: "critical"
+            exp_annotations:
+              description: "Argo Workflows controller in the build cluster has been down for more than 2 minutes. No new builds can start."
+              runbook: "Check k3d-loop-runtime-build cluster health. Verify argo-workflows pods are running. Check network connectivity between clusters."
+              summary: "Build cluster is unreachable"
+  # LoopRuntimePostgresDown: the exporter says Postgres is down.
+  - interval: 1m
+    input_series:
+      - series: 'pg_up{instance="pg:9187"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePostgresDown
+        exp_alerts:
+          - exp_labels:
+              instance: "pg:9187"
+              severity: "critical"
+            exp_annotations:
+              description: "PostgreSQL has been unreachable for more than 1 minute. All mutations are blocked."
+              runbook: "Check PostgreSQL pod status. Verify PVC is bound. Check pod logs for crash reasons."
+              summary: "PostgreSQL is down"
+  # LoopRuntimePostgresBackupStale: the last backup is 100000 seconds before the start.
+  - interval: 1m
+    input_series:
+      - series: 'pg_last_backup_timestamp{instance="pg:9187"}'
+        values: '-100000x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePostgresBackupStale
+        exp_alerts:
+          - exp_labels:
+              instance: "pg:9187"
+              severity: "critical"
+            exp_annotations:
+              description: "Last PostgreSQL backup is older than 25 hours. Data loss risk in case of failure."
+              runbook: "Check backup CronJob status. Verify MinIO connectivity. Trigger manual backup."
+              summary: "PostgreSQL backup is stale (>25h)"
+  # LoopRuntimeGiteaDown: the Gitea target is down.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="gitea",instance="gitea:3000"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeGiteaDown
+        exp_alerts:
+          - exp_labels:
+              instance: "gitea:3000"
+              job: "gitea"
+              severity: "critical"
+            exp_annotations:
+              description: "Gitea has been unreachable for more than 2 minutes. Builds cannot clone source code. GitOps pushes will fail."
+              runbook: "Check Gitea pod status. Verify PVC is bound. Check pod logs. If data loss, restore from MinIO backup (RPO: 6h)."
+              summary: "Gitea is down"
+  # LoopRuntimeArgoCDCircuitOpen: the Argo CD circuit is open.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_argocd_circuit_state{instance="api-0"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeArgoCDCircuitOpen
+        exp_alerts:
+          - exp_labels:
+              instance: "api-0"
+              severity: "critical"
+            exp_annotations:
+              description: "ArgoCD health gate tripped after 3 consecutive failures. New deployments are rejected with 503."
+              runbook: "Check ArgoCD server and controller health. Once ArgoCD recovers, circuit will close after 2 consecutive successful checks."
+              summary: "ArgoCD circuit breaker is OPEN"
+  # LoopRuntimeTraefikDown: a cell has no Traefik pod while core has two.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="core",namespace="traefik",deployment="traefik"}'
+        values: '2x20'
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="traefik",deployment="traefik"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeTraefikDown
+        exp_alerts:
+          - exp_labels:
+              cluster: "cell-0"
+              severity: "critical"
+            exp_annotations:
+              description: "No Traefik pod of cluster cell-0 has been available for 1+ minutes. On core, the dashboard, API, auth and CLI are blocked; on a cell, its tenant apps are."
+              runbook: "Check Traefik pod status in the traefik namespace of that cluster. Verify PDB (minAvailable: 1). Check node health. Restart deployment if needed."
+              summary: "Traefik ingress controller is down"
+  # LoopRuntimeTraefikDown: core does not report its Traefik at all.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="traefik",deployment="traefik"}'
+        values: '2x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeTraefikDown
+        exp_alerts:
+          - exp_labels:
+              cluster: "core"
+              deployment: "traefik"
+              namespace: "traefik"
+              severity: "critical"
+            exp_annotations:
+              description: "No Traefik pod of cluster core has been available for 1+ minutes. On core, the dashboard, API, auth and CLI are blocked; on a cell, its tenant apps are."
+              runbook: "Check Traefik pod status in the traefik namespace of that cluster. Verify PDB (minAvailable: 1). Check node health. Restart deployment if needed."
+              summary: "Traefik ingress controller is down"
+  # LoopRuntimeCellDiscoveryEmpty: cell discovery finds no cell.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_cell_discovery_count{instance="api-0"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeCellDiscoveryEmpty
+        exp_alerts:
+          - exp_labels:
+              instance: "api-0"
+              severity: "critical"
+            exp_annotations:
+              description: "No ClusterCredential CRDs found or all disconnected. All deploy, rollback, and status operations will fail."
+              runbook: "1) Check ClusterCredential CRs: kubectl get clustercredentials -n loop-runtime-system. 2) Verify status.connected=true. 3) If missing, check Pulumi bootstrap. 4) Rollback: set LOOP_RUNTIME_SINGLE_CELL=true on loop-runtime-api deployment."
+              summary: "Zero cells discovered by DynamicRouter"
+  # LoopRuntimeCFTunnelDisconnected: two replicas asked for, none connected.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="loop-runtime-system",deployment="cloudflared"}'
+        values: '0x20'
+      - series: 'kube_deployment_spec_replicas{cluster="cell-0",namespace="loop-runtime-system",deployment="cloudflared"}'
+        values: '2x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeCFTunnelDisconnected
+        exp_alerts:
+          - exp_labels:
+              cluster: "cell-0"
+              severity: "critical"
+            exp_annotations:
+              runbook: "docs/runbooks.md"
+              summary: "Cloudflare Tunnel disconnected \u2014 all user traffic blocked"
+  # LoopRuntimeDriftDetected stays silent: no drift.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_drift_detected{tenant="tn-acme",env="production"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeDriftDetected
+        exp_alerts: []
+  # LoopRuntimeBuildClusterUnreachable stays silent: the build cluster answers.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="argo-workflows",instance="argo:9090"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeBuildClusterUnreachable
+        exp_alerts: []
+  # LoopRuntimePostgresDown stays silent: Postgres is up.
+  - interval: 1m
+    input_series:
+      - series: 'pg_up{instance="pg:9187"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePostgresDown
+        exp_alerts: []
+  # LoopRuntimePostgresBackupStale stays silent: the last backup is minutes old.
+  - interval: 1m
+    input_series:
+      - series: 'pg_last_backup_timestamp{instance="pg:9187"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePostgresBackupStale
+        exp_alerts: []
+  # LoopRuntimeGiteaDown stays silent: Gitea is up.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="gitea",instance="gitea:3000"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeGiteaDown
+        exp_alerts: []
+  # LoopRuntimeArgoCDCircuitOpen stays silent: the circuit is closed.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_argocd_circuit_state{instance="api-0"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeArgoCDCircuitOpen
+        exp_alerts: []
+  # LoopRuntimeTraefikDown stays silent: one of two pods is available.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="core",namespace="traefik",deployment="traefik"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeTraefikDown
+        exp_alerts: []
+  # LoopRuntimeCellDiscoveryEmpty stays silent: two cells are discovered.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_cell_discovery_count{instance="api-0"}'
+        values: '2x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeCellDiscoveryEmpty
+        exp_alerts: []
+  # LoopRuntimeCFTunnelDisconnected stays silent: both replicas are connected.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="loop-runtime-system",deployment="cloudflared"}'
+        values: '2x20'
+      - series: 'kube_deployment_spec_replicas{cluster="cell-0",namespace="loop-runtime-system",deployment="cloudflared"}'
+        values: '2x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeCFTunnelDisconnected
+        exp_alerts: []
+  # LoopRuntimeCFTunnelDisconnected stays silent: the environment runs no tunnel.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="loop-runtime-system",deployment="cloudflared"}'
+        values: '0x20'
+      - series: 'kube_deployment_spec_replicas{cluster="cell-0",namespace="loop-runtime-system",deployment="cloudflared"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeCFTunnelDisconnected
+        exp_alerts: []

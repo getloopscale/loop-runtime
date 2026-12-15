@@ -19,11 +19,28 @@ var (
 	})
 )
 
+// The final statuses of DeploysTotal and RollbacksTotal.
+const (
+	// DeploySucceeded: the release went live.
+	DeploySucceeded = "success"
+	// DeployFailed: the platform did not bring the release up.
+	DeployFailed = "failed"
+	// DeployAppUnhealthy: the release's pods ran, and the app crashed or failed its own
+	// health check. It does not count against the platform's deploy SLO.
+	DeployAppUnhealthy = "app_unhealthy"
+
+	RollbackSucceeded = "success"
+	RollbackFailed    = "failed"
+)
+
 // Deploy/release metrics — emitted when releases transition states.
 var (
+	// DeploysTotal counts each release once, when it ends. infra/sloth/deploy-success.yaml
+	// reads the Deploy* statuses below. A build that fails never becomes a release:
+	// BuildsTotal counts it.
 	DeploysTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "loop_runtime_deploys_total",
-		Help: "Total number of deploy attempts by final status.",
+		Help: "Total number of deploys by final status: success, failed or app_unhealthy.",
 	}, []string{"tenant", "environment", "status"})
 
 	// CHG-2026-04-25-ATTESTATION-WIRE Phase 7: counts releases by
@@ -68,7 +85,7 @@ var (
 var (
 	RollbacksTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "loop_runtime_rollbacks_total",
-		Help: "Total number of rollback attempts by final status.",
+		Help: "Total number of rollback attempts by final status: success or failed.",
 	}, []string{"tenant", "environment", "status"})
 
 	RollbackDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{

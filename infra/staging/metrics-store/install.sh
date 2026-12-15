@@ -18,7 +18,9 @@
 #    running store sees them.
 # 3. The Alertmanager's credentials, kept on the staging host only (mode 600): the
 #    Resend key of /etc/loop-runtime-staging/resend.json, the one Kratos's courier sends
-#    with, and the ntfy topic of /etc/loop-runtime-staging/ntfy-alert-topic. They go from
+#    with, the ntfy topic of /etc/loop-runtime-staging/ntfy-alert-topic and the ping
+#    address of the dead man's switch in /etc/loop-runtime-staging/deadmans-switch-url,
+#    which the always-firing Watchdog alert reaches every minute. They go from
 #    one host to the other through this machine's ssh pipes, never through a file here
 #    and never printed, into /opt/loop-runtime-metrics-store/secrets (mode 600, the
 #    container's user).
@@ -92,7 +94,7 @@ rm -f "$dir"/rules/*.yml
 cp "$staged"/rules/*.yml "$dir/rules/"
 chmod -R a+rX "$dir"
 # The credentials the previous step wrote stay readable by the container's user alone.
-[[ -s "$dir/secrets/resend-api-key" && -s "$dir/secrets/ntfy-url" ]] || { echo "install.sh: the Alertmanager's credentials are missing in $dir/secrets" >&2; exit 1; }
+[[ -s "$dir/secrets/resend-api-key" && -s "$dir/secrets/ntfy-url" && -s "$dir/secrets/deadmans-switch-url" ]] || { echo "install.sh: the Alertmanager's credentials are missing in $dir/secrets" >&2; exit 1; }
 chown -R 65534:65534 "$dir/secrets"
 chmod 700 "$dir/secrets"
 chmod 600 "$dir/secrets"/*
@@ -111,24 +113,29 @@ curl -fsS -o /dev/null http://127.0.0.1:9093/-/ready
 curl -fsS -o /dev/null -X POST http://127.0.0.1:9093/-/reload
 REMOTE
 
-# Read on the staging host: the Resend key and the ntfy topic, one per line.
+# Read on the staging host: the Resend key, the ntfy topic and the dead man's switch, one
+# per line.
 read -r -d '' read_credentials <<'REMOTE' || true
 set -euo pipefail
 key="$(jq -er '."api-key"' /etc/loop-runtime-staging/resend.json)"
 topic="$(tr -d '[:space:]' </etc/loop-runtime-staging/ntfy-alert-topic)"
-printf '%s\n%s\n' "$key" "$topic"
+ping="$(tr -d '[:space:]' </etc/loop-runtime-staging/deadmans-switch-url)"
+printf '%s\n%s\n%s\n' "$key" "$topic" "$ping"
 REMOTE
 
-# Written on the store host, from those two lines on its standard input.
+# Written on the store host, from those three lines on its standard input.
 read -r -d '' write_credentials <<'REMOTE' || true
 set -euo pipefail
 umask 077
 dir="$1"
 IFS= read -r key
 IFS= read -r topic
+IFS= read -r ping
 [[ "$key" =~ ^re_[A-Za-z0-9_]+$ ]] || { echo "install.sh: the staging host's resend.json holds no Resend key" >&2; exit 1; }
 [[ "$topic" =~ ^[A-Za-z0-9_-]{16,64}$ ]] || { echo "install.sh: the staging host's ntfy-alert-topic is not a topic of 16 to 64 letters, digits, - or _" >&2; exit 1; }
+[[ "$ping" =~ ^https://[A-Za-z0-9.-]+/[A-Za-z0-9/_-]+$ ]] || { echo "install.sh: the staging host's deadmans-switch-url is not an https ping address" >&2; exit 1; }
 install -d -m 700 "$dir/secrets"
+printf '%s' "$ping" >"$dir/secrets/deadmans-switch-url"
 printf '%s' "$key" >"$dir/secrets/resend-api-key"
 printf 'https://ntfy.sh/%s?template=alertmanager&priority=high' "$topic" >"$dir/secrets/ntfy-url"
 REMOTE
