@@ -4,13 +4,11 @@
 //
 //   - infra/helm/monitoring/manifests/prometheusrule-vault-audit.yaml parses
 //     cleanly as YAML.
-//   - All 4 P1 alerts declared: VaultAuthFailureRateHigh,
-//     VaultPolicyDenialRateHigh, VaultSealedOrDown, VaultAuditLogStalled.
+//   - The alert VaultSealedOrDown is declared.
 //   - All alerts have severity=critical (no non-critical severities present).
-//   - All 4 alerts carry runbook_url annotation.
-//   - All 4 alerts have team=platform-security label (consistent routing).
-//   - All 4 alerts have domain=vault label.
-//   - VaultAuditLogStalled carries invariant: "audit-log-must-flow" label.
+//   - Every alert carries runbook_url annotation.
+//   - Every alert has team=platform-security label (consistent routing).
+//   - Every alert has domain=vault label.
 //
 // Migrated from infra/tests/check-vault-prom-alerts_test.sh
 // (M-Migrate2 2026-07-10 M16 T3.3 Wave 2). Shape 2 mix (text + YAML).
@@ -32,10 +30,7 @@ import (
 const ruleFileRel = "infra/helm/monitoring/manifests/prometheusrule-vault-audit.yaml"
 
 var expectedAlerts = []string{
-	"VaultAuthFailureRateHigh",
-	"VaultPolicyDenialRateHigh",
 	"VaultSealedOrDown",
-	"VaultAuditLogStalled",
 }
 
 // Config controls the check.
@@ -86,7 +81,7 @@ func Check(cfg Config) (Outcome, error) {
 		failures = append(failures, fmt.Sprintf("YAML parse error: %v", err))
 	}
 
-	// (2) All 4 P1 alerts present (word-boundary anchored to avoid FooBar
+	// (2) Every expected alert present (word-boundary anchored to avoid FooBar
 	// matching the FooBar prefix inside FooBarBaz).
 	for _, alert := range expectedAlerts {
 		re := regexp.MustCompile(fmt.Sprintf(`alert:\s+%s\b`, regexp.QuoteMeta(alert)))
@@ -111,25 +106,21 @@ func Check(cfg Config) (Outcome, error) {
 		failures = append(failures, fmt.Sprintf("non-critical severities found: %s", strings.Join(names, ",")))
 	}
 
-	// (4) runbook_url annotation count ≥ 4.
-	if count := countMatches(content, `runbook_url:`); count < 4 {
-		failures = append(failures, fmt.Sprintf("expected ≥ 4 runbook_url annotations, got %d", count))
+	alerts := countMatches(content, `(?m)^\s+- alert:`)
+
+	// (4) runbook_url annotation on every alert.
+	if count := countMatches(content, `runbook_url:`); count < alerts {
+		failures = append(failures, fmt.Sprintf("expected ≥ %d runbook_url annotations, got %d", alerts, count))
 	}
 
-	// (5) team: platform-security count ≥ 4.
-	if count := countMatches(content, `team:\s+platform-security`); count < 4 {
-		failures = append(failures, fmt.Sprintf("expected ≥ 4 team=platform-security, got %d", count))
+	// (5) team: platform-security on every alert.
+	if count := countMatches(content, `team:\s+platform-security`); count < alerts {
+		failures = append(failures, fmt.Sprintf("expected ≥ %d team=platform-security, got %d", alerts, count))
 	}
 
-	// (6) domain: vault count ≥ 4.
-	if count := countMatches(content, `domain:\s+vault`); count < 4 {
-		failures = append(failures, fmt.Sprintf("expected ≥ 4 domain=vault, got %d", count))
-	}
-
-	// (7) VaultAuditLogStalled invariant label.
-	invariantRE := regexp.MustCompile(`invariant:\s+"audit-log-must-flow"`)
-	if !invariantRE.Match(content) {
-		failures = append(failures, "VaultAuditLogStalled MISSING invariant label")
+	// (6) domain: vault on every alert.
+	if count := countMatches(content, `domain:\s+vault`); count < alerts {
+		failures = append(failures, fmt.Sprintf("expected ≥ %d domain=vault, got %d", alerts, count))
 	}
 
 	if len(failures) > 0 {

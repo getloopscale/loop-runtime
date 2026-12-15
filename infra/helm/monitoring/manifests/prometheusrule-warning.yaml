@@ -146,9 +146,9 @@ spec:
         # F1-C4: CrashLoopBackOff for 5+ minutes (reduced from 10m per SRE review)
         - alert: LoopRuntimeAppCrashLoop
           expr: |
-            max by (namespace, pod) (
+            max by (cluster, namespace, pod) (
               kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}
-            ) * on(namespace) group_left()
+            ) * on(cluster, namespace) group_left()
             kube_namespace_labels{label_runtime_getloopscale_com_managed_by="environment-controller"}
             > 0
           for: 5m
@@ -162,11 +162,11 @@ spec:
         # Image pull failure for 5+ minutes
         - alert: LoopRuntimeAppImagePullFailed
           expr: |
-            max by (namespace, pod) (
+            max by (cluster, namespace, pod) (
               kube_pod_container_status_waiting_reason{reason="ImagePullBackOff"}
               or
               kube_pod_container_status_waiting_reason{reason="ErrImagePull"}
-            ) * on(namespace) group_left()
+            ) * on(cluster, namespace) group_left()
             kube_namespace_labels{label_runtime_getloopscale_com_managed_by="environment-controller"}
             > 0
           for: 5m
@@ -183,7 +183,7 @@ spec:
             (
               kube_deployment_spec_replicas
               - kube_deployment_status_replicas_ready
-            ) * on(namespace) group_left()
+            ) * on(cluster, namespace) group_left()
             kube_namespace_labels{label_runtime_getloopscale_com_managed_by="environment-controller"}
             > 0
           for: 5m
@@ -199,7 +199,7 @@ spec:
           expr: |
             increase(
               kube_pod_container_status_restarts_total[30m]
-            ) * on(namespace) group_left()
+            ) * on(cluster, namespace) group_left()
             kube_namespace_labels{label_runtime_getloopscale_com_managed_by="environment-controller"}
             > 10
           for: 5m
@@ -214,7 +214,7 @@ spec:
         - alert: LoopRuntimeAppDeployStuck
           expr: |
             kube_deployment_status_condition{condition="Progressing",status="false"}
-            * on(namespace) group_left()
+            * on(cluster, namespace) group_left()
             kube_namespace_labels{label_runtime_getloopscale_com_managed_by="environment-controller"}
             > 0
           for: 1m
@@ -230,9 +230,9 @@ spec:
         # F1-C6: CrashLoopBackOff persisting for 30+ minutes — critical escalation
         - alert: LoopRuntimeAppCrashLoopCritical
           expr: |
-            max by (namespace, pod) (
+            max by (cluster, namespace, pod) (
               kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}
-            ) * on(namespace) group_left()
+            ) * on(cluster, namespace) group_left()
             kube_namespace_labels{label_runtime_getloopscale_com_managed_by="environment-controller"}
             > 0
           for: 30m

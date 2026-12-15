@@ -14,7 +14,9 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- CI makes every critical alert fire under `promtool test rules`, 56 of them with the Sloth burn rates and the admission-policies alerts, each against the labels and annotations it must carry, and keeps each silent on healthy series (`infra/tests/charts/testdata/critical_alerts`). A critical rule that can no longer fire, one that pages on healthy series, or a new critical alert without both cases fails the infra shard. (#526)
+- Every staging validation checks that something exports the series each critical alert reads, following recording rules to their source, and fails on an alert that could never fire (`alert-signals` in `infra/staging/validate.sh`). (#552)
+- Prometheus scrapes the four operators, the Argo CD application controllers, the Sigstore policy-controller and the OpenTelemetry collector. (#552)
+- CI makes every critical alert fire under `promtool test rules`, the Sloth burn rates and the admission-policies alerts included, each against the labels and annotations it must carry, and keeps each silent on healthy series (`infra/tests/charts/testdata/critical_alerts`). A critical rule that can no longer fire, one that pages on healthy series, or a new critical alert without both cases fails the infra shard. (#526)
 - OpenBao is snapshotted every hour and the nightly restore drill proves the snapshots restore. The `openbao-snapshot-agent` chart now runs a CronJob whose `bao` container saves a Raft snapshot, logged in through the `kubernetes` auth mount as role `bao-snapshot`, and whose AWS CLI container uploads it to the `openbao-backups` bucket under the IRSA role `<namePrefix>-secrets-openbao-snapshot`; old snapshots expire by the bucket's lifecycle rule. Staging installs it, and `infra/staging/openbao.sh` writes the `kubernetes` auth mount's config. `loop-runtime-ops drill openbao-restore` writes a marker secret, runs the CronJob once, restores the uploaded snapshot into a scratch server that unseals with the running server's seal and reads the marker back; `infra/staging/restore-drill.sh` runs it after the two PostgreSQL drills. The chart no longer reads static S3 keys from `openbao-snapshot-s3-creds`, and `infra/scripts/openbao/enable-vault-backup.sh`, which wrote that Secret, is gone (#529).
 - The `loop-console` chart takes `config.stripeMode` (`test` or `live`), rendered as `STRIPE_MODE`; the console refuses to boot when its Stripe key belongs to the other mode. Staging sets `test` and pins the console build that enforces it, `develop-c0ce60c` (getloopscale/loop-console#847).
 - Staging serves Grafana at `https://grafana.staging.getloopscale.com`, behind Grafana's own login. Anonymous access and sign-up are off, the session cookie is HTTPS only, and the admin login, email and password are `grafana-admin-user`, `grafana-admin-email` and `grafana-admin-password` of the platform secret, which the seed generates and a staging host can pin in `platform-issued-keys.json`. Grafana takes the email as a login too, so it is no longer its default `admin@localhost`. An environment turns this on with `grafana.publicHost`; the route leaves out Grafana's `/metrics`, and the metrics store stays without a public host. (#516, #517, #518)
@@ -29,9 +31,27 @@ to [Semantic Versioning](https://semver.org/).
 
 - The k6 load suite holds every level to the same targets as the Sloth SLOs: deploy p95 under 300 s, builds at 99% SUCCEEDED, deploys at 99.5% live and API 5xx at 0.1% or less. It used to pass a run at a 600 s deploy p95, and each level's p99 override silently dropped the p95 limit. L2 runs the nominal load of 50 tenants pushing every 10 minutes. (#528)
 
+### Removed
+
+- Ten critical alerts that could never fire. (#552)
+  - The code or exporter they read does not exist: `MultiCellRouterErrorRate`, `LoopRuntimeCosignSignSlow`, `Phase6RollbackLatencyExceeds705ms`, `LoopRuntimePostgresDown` and `LoopRuntimePostgresBackupStale`. The platform PostgreSQL alerts cover the in-cluster database.
+  - `CellUnhealthy` duplicated `ClusterCredentialDisconnected`.
+  - `VaultAuthFailureRateHigh`, `VaultPolicyDenialRateHigh` and `VaultAuditLogStalled` need an OpenBao audit log, which does not exist yet (#553).
+  - `LoopRuntimeTenantAvailabilityBudgetBurn` and its SLO need a probe of tenant URLs, which does not exist yet (#557).
+- The `dogfood-gate:open` and `dogfood-gate:close` tasks and the Dogfood SLO Gate dashboard, which served the removed rollback gate alert. (#552)
+
 ### Fixed
 
-- `VaultAuditLogStalled` and `LoopRuntimeReleaseAttestationRekorURLNullRate` can fire. Both compared vectors whose labels never matched, so their result was always empty. (#540)
+- Critical alerts that read series nothing exported can fire. (#552)
+  - `LoopRuntimeBuildClusterUnreachable`, `LoopRuntimeGiteaDown`, `LoopRuntimeTempoDown` and `LoopRuntimeOTelCollectorDown` read the component's available pods, and fire too when the component is gone.
+  - `LoopRuntimeAPIProbeFailure`, `LoopRuntimePolicyControllerWebhookLatencyCritical` and the `LoopRuntimeApp*` workload alerts read the names and labels that are exported. The workload alerts also match on cluster, so a namespace on two cells no longer breaks them.
+  - `ClusterCredentialDisconnected` and `CellCapacityCritical` read gauges nothing set. The API now reports each cell's connection, and the capacity is a count of the cell's tenant pods.
+  - `LoopRuntimePGCircuitBreakerOpen` replaces `PGCircuitBreakerOpen_OutsideChaos`, whose metric did not exist, and fires when the API refuses writes.
+  - The counters of rejected service signatures, Cosign signatures, refused writes, misplaced tenants and domain provisioning start at zero, so the first failure counts.
+- `LoopRuntimeCosignSignErrorRate` counts a build that fails at its sign step. Only builds that succeeded were counted. (#552)
+- Traces reach Tempo and open in Grafana. The collector exported to a Service that does not exist, and Grafana read a port Tempo does not serve. (#554)
+- The Velero backup alerts match the schedules, and a backup is stale after two of its own intervals, or 8 days for the weekly one, instead of 12 hours for all. (#555)
+- `LoopRuntimeReleaseAttestationRekorURLNullRate` can fire. It compared vectors whose labels never matched, so its result was always empty. (#540)
 - `BuildFailureRateHigh` and `LoopRuntimeBuildPipelineBudgetBurn` fire when builds fail. They matched `status="FAILED"`, and the API writes `failed`. (#547)
 - Seven alerts no longer fire on a healthy platform, and fire on the outage they name. (#534)
   - `LoopRuntimeTraefikDown` and `LoopRuntimePolicyControllerDown` read each cluster's available pods, so a cell that loses its Traefik is reported while core still has one.
@@ -43,7 +63,7 @@ to [Semantic Versioning](https://semver.org/).
 - `loop_runtime_deploys_total` counts each deploy once, when it ends, as `success`, `failed` or `app_unhealthy`. The API only ever wrote `submitted`, which the deploy success SLO read as an error, so its critical alert fired on every deploy. An app that crashes or fails its own health check does not count against the SLO. (#544)
 - `loop_runtime_rollbacks_total` counts rollbacks, as `success` or `failed`. Nothing incremented it, so the rollback SLO had no data. (#548)
 - The blackbox exporter loads its configured modules. They sat outside `config`, where the chart does not read them, so only the chart's default `http_2xx` existed. (#534)
-- The three critical Sigstore alerts (`LoopRuntimeCosignSignSlow`, `LoopRuntimeCosignSignErrorRate`, `LoopRuntimeReleaseAttestationRekorURLNullRate`) load. Each carried the label `runtime.getloopscale.com/plan`, which is not a valid Prometheus label name, so Prometheus refused the whole rule group. (#525)
+- The critical Sigstore alerts (`LoopRuntimeCosignSignErrorRate`, `LoopRuntimeReleaseAttestationRekorURLNullRate`) load. Each carried the label `runtime.getloopscale.com/plan`, which is not a valid Prometheus label name, so Prometheus refused the whole rule group. (#525)
 - The API, Gitea, ArgoCD and Argo Workflows tiles of the System Home dashboard show data on staging. They selected scrape jobs that only the local k3d stack had and looked for the Argo CD controller outside the `argocd` namespace. Gitea and Argo Workflows now read their Deployment's available replicas, since neither exports metrics of its own. (#519)
 - Grafana latency panels no longer print NaN or a made-up 0 when nothing happened in their window. Every `histogram_quantile` query in the dashboards drops NaN with `>= 0` instead of falling back to `vector(0)`, and its panel says what was missing, such as "No builds in window" on System Home's Deploy Duration p95. (#521)
 - The Argo Workflows dashboard shows data. The workflow controller's metrics Service carries the `prometheus.io/*` annotations, so the cluster Prometheus scrapes it, and the dashboard reads the series Argo Workflows v4.0.3 exports in the build cluster. It no longer asks for `argo_workflows_pod_pending_count`, which does not exist, reads workflow conditions with `status="True"`, shows uptime in milliseconds, and counts workflows and pods that finished in the time range instead of summing every phase they passed through. (#522)

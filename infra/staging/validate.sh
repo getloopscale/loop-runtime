@@ -62,6 +62,9 @@ export LOOP_RUNTIME_DOGFOOD_MCP_URL="${LOOP_RUNTIME_DOGFOOD_MCP_URL:-https://mcp
 # The deep health of staging is loop-runtime-api's: database, Argo CD, Gitea and the cells.
 # loop-console has no deep health (it answers 404 on /health/deep).
 export LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL="${LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL:-https://api.staging.getloopscale.com/api/v1/health/deep}"
+# The Prometheus every staging cluster writes to (infra/staging/metrics-store), through the
+# host's WireGuard.
+export LOOP_RUNTIME_DOGFOOD_METRICS_STORE_URL="${LOOP_RUNTIME_DOGFOOD_METRICS_STORE_URL:-http://10.77.0.1:9090}"
 export LOOP_RUNTIME_DOGFOOD_JWT_PATH="$STATE_DIR/validate/jwt"
 # The Kratos session of the validation identity, for the journeys that act as its browser.
 export LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$STATE_DIR/validate/session"
@@ -189,6 +192,10 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     paid with a test card, checks the signed webhook moves the team to Pro and a
 #     tampered one gets 400, opens the portal, lists the paid invoice, and cancels back
 #     to Hobby. Refuses any Stripe key that is not sk_test_. About 20 seconds.
+#   alert-signals: renders the repository's alert rules and asks the metrics store for every
+#     series a critical alert reads, in the last 6 hours. An alert whose series nothing
+#     exports can never fire, and fails the run here (#552). A second, or up to 5 minutes
+#     when a deploy has just added an exporter.
 #   j06 j08 j09 j17 j19 j20 j21 j23 j25: the `sample` project, connected through the
 #     staging GitHub App to the fixture repository $LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO
 #     (infra/tests/livetest/dogfood/sample_project.go). The first of them on a fresh
@@ -208,7 +215,7 @@ export LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGI
 #     staging does not have (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || alert-signals}"
 # JOURNEYS split into groups that run side by side (infra/staging/journey-groups.sh), one
 # per line as "<identity>: <label filter>"; the journeys of a group run one after another,
 # as the whole suite used to. One after another the journeys took 23 minutes, most of it
@@ -244,7 +251,7 @@ JOURNEY_GROUPS=(
 "sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25"
 "pair: gitops-pair"
 "validate: app-lifecycle || j10 || j11 || j14"
-"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22"
+"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || alert-signals"
 "webhooks: webhooks"
 "cli: cli"
 "mcp: mcp-platform"

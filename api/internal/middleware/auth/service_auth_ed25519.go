@@ -61,6 +61,23 @@ const (
 	rejectV1Refused signatureRejectReason = "signature_v1_refused"
 )
 
+// Every reason starts at zero: Prometheus does not count the first increment of a series
+// it has never seen, so the first rejections would not reach the critical alerts on them.
+func init() {
+	for _, reason := range []signatureRejectReason{
+		rejectInvalidSig,
+		rejectStaleTimestamp,
+		rejectReplayNonce,
+		rejectNoTrustedKeys,
+		rejectMalformedInput,
+		rejectUnknownSigner,
+		rejectUnreadableBody,
+		rejectV1Refused,
+	} {
+		serviceAuthSignatureRejected.WithLabelValues(string(reason))
+	}
+}
+
 // legacySigner is the service a v1 signature is attributed to. v1 carries no signer, and
 // before per-service keys (#399) the only v1 key was loop-console's, so v1 verifies
 // against loop-console's keys alone.

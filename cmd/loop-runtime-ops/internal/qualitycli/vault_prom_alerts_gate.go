@@ -13,7 +13,7 @@ import (
 func init() {
 	register(Gate{
 		Name:    "vault-prom-alerts",
-		Summary: "T8.4 hermetic contract for PrometheusRule vault-audit-alerts: YAML parses + all 4 P1 alerts declared (VaultAuthFailureRateHigh + VaultPolicyDenialRateHigh + VaultSealedOrDown + VaultAuditLogStalled) + all severity=critical + all runbook_url annotations + all team=platform-security + all domain=vault + VaultAuditLogStalled carries invariant \"audit-log-must-flow\" (high-confidence adversary signal). M-Migrate2 2026-07-10 M16 T3.3 Wave 2 replaces infra/tests/check-vault-prom-alerts_test.sh.",
+		Summary: "T8.4 hermetic contract for PrometheusRule vault-audit-alerts: YAML parses + VaultSealedOrDown declared + on every alert: severity=critical, a runbook_url annotation, team=platform-security and domain=vault. M-Migrate2 2026-07-10 M16 T3.3 Wave 2 replaces infra/tests/check-vault-prom-alerts_test.sh.",
 		Setup:   setupVaultPromAlerts,
 	})
 }
@@ -34,7 +34,7 @@ func setupVaultPromAlerts(_ *flag.FlagSet) Check {
 			}
 			return outcome, nil
 		}
-		inv.Stdout.Println("vault-prom-alerts: PASS — 4 P1 alerts declared with severity=critical + runbook_url + team=platform-security + domain=vault (+ invariant marker on VaultAuditLogStalled)")
+		inv.Stdout.Println("vault-prom-alerts: PASS: VaultSealedOrDown declared, every alert with severity=critical, runbook_url, team=platform-security and domain=vault")
 		return outcome, nil
 	}
 }

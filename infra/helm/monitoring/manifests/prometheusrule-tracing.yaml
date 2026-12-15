@@ -13,14 +13,17 @@ spec:
     - name: loop-runtime-tracing
       rules:
         - alert: LoopRuntimeTempoDown
-          expr: 'up{job="tempo"} == 0'
+          expr: |
+            kube_statefulset_status_replicas_ready{cluster="core",statefulset="tempo"} == 0
+            or
+            absent(kube_statefulset_status_replicas_ready{cluster="core",statefulset="tempo"})
           for: 2m
           labels:
             severity: critical
           annotations:
             summary: "Grafana Tempo is down"
             description: "Tempo trace backend unreachable for 2+ minutes. Traces are being lost."
-            runbook: "Check pod status: kubectl -n loop-runtime-system get pods -l app.kubernetes.io/name=tempo"
+            runbook: "Check pod status: kubectl -n monitoring get pods -l app.kubernetes.io/name=tempo"
 
         - alert: LoopRuntimeTempoStorageHigh
           expr: |
@@ -36,17 +39,24 @@ spec:
             description: "Tempo storage at {{ $value | humanizePercentage }}. Reduce retention or increase PVC."
 
         - alert: LoopRuntimeOTelCollectorDown
-          expr: 'up{job="otel-collector"} == 0'
+          expr: |
+            kube_deployment_status_replicas_available{cluster="core",deployment="otel-collector-opentelemetry-collector"} == 0
+            or
+            absent(kube_deployment_status_replicas_available{cluster="core",deployment="otel-collector-opentelemetry-collector"})
           for: 2m
           labels:
             severity: critical
           annotations:
             summary: "OTel Collector is down"
             description: "OTel Collector unreachable for 2+ minutes. All traces and OTel metrics are being lost."
-            runbook: "Check pod: kubectl -n loop-runtime-system get pods -l app.kubernetes.io/name=opentelemetry-collector"
+            runbook: "Check pod: kubectl -n monitoring get pods -l app.kubernetes.io/name=opentelemetry-collector"
 
         - alert: LoopRuntimeCollectorExportErrors
-          expr: 'increase(otelcol_exporter_send_failed_spans_total[5m]) > 0'
+          # Refused by Tempo, or dropped because the sending queue is full.
+          expr: |
+            sum by (cluster, exporter) (
+              increase({__name__=~"otelcol_exporter_(send|enqueue)_failed_spans"}[5m])
+            ) > 0
           for: 5m
           labels:
             severity: warning

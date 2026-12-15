@@ -45,8 +45,11 @@ func TestMisplacedTenantScan_CountsTenantsOutsideTheCanonicalNamespace(t *testin
 	if got := testutil.ToFloat64(metrics.MisplacedTenantTotal.WithLabelValues("team-x")); got != 1 {
 		t.Fatalf("misplaced in team-x = %v, want 1", got)
 	}
-	if n := testutil.CollectAndCount(metrics.MisplacedTenantTotal); n != 2 {
-		t.Fatalf("series = %d, want only the two misplaced namespaces (loop-runtime-system is never reported)", n)
+	if n := testutil.CollectAndCount(metrics.MisplacedTenantTotal); n != 3 {
+		t.Fatalf("series = %d, want the two misplaced namespaces and loop-runtime-system", n)
+	}
+	if got := testutil.ToFloat64(metrics.MisplacedTenantTotal.WithLabelValues(constants.NamespacePlatformSystem)); got != 0 {
+		t.Fatalf("loop-runtime-system = %v, want 0: a Tenant there is in its place", got)
 	}
 }
 
@@ -60,8 +63,8 @@ func TestMisplacedTenantScan_ClearsANamespaceThatWasFixed(t *testing.T) {
 		t.Fatalf("scan: %v", err)
 	}
 
-	if n := testutil.CollectAndCount(metrics.MisplacedTenantTotal); n != 0 {
-		t.Fatalf("series = %d, want none once no Tenant is misplaced", n)
+	if n := testutil.CollectAndCount(metrics.MisplacedTenantTotal); n != 1 {
+		t.Fatalf("series = %d, want only loop-runtime-system once no Tenant is misplaced", n)
 	}
 }
 
