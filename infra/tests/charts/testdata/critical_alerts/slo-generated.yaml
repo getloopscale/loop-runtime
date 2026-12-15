@@ -1,0 +1,314 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/slo-generated.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
+rule_files:
+  - rules/slo-generated.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeAPIAvailabilityBudgetBurn: every API request answers 503.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_api_requests_total{status="503"}'
+        values: '0+60x80'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: LoopRuntimeAPIAvailabilityBudgetBurn
+        exp_alerts:
+          - exp_labels:
+              category: "availability"
+              owner: "platform-team"
+              severity: "critical"
+              sloth_id: "loop-runtime-api-api-availability"
+              sloth_service: "loop-runtime-api"
+              sloth_severity: "page"
+              sloth_slo: "api-availability"
+              tier: "infrastructure"
+            exp_annotations:
+              runbook: "Check API pod health. Review error logs. Check database connectivity."
+              summary: "API availability error budget burn rate is too high."
+              title: "(page) loop-runtime-api api-availability SLO error budget burn rate is too fast."
+          - exp_labels:
+              category: "availability"
+              owner: "platform-team"
+              severity: "warning"
+              sloth_id: "loop-runtime-api-api-availability"
+              sloth_service: "loop-runtime-api"
+              sloth_severity: "ticket"
+              sloth_slo: "api-availability"
+              tier: "infrastructure"
+            exp_annotations:
+              runbook: "Check API pod health. Review error logs. Check database connectivity."
+              summary: "API availability error budget burn rate is too high."
+              title: "(ticket) loop-runtime-api api-availability SLO error budget burn rate is too fast."
+  # LoopRuntimeBuildPipelineBudgetBurn: every build fails.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_builds_total{status="failed"}'
+        values: '0+60x80'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: LoopRuntimeBuildPipelineBudgetBurn
+        exp_alerts:
+          - exp_labels:
+              category: "build"
+              owner: "platform-team"
+              severity: "critical"
+              sloth_id: "loop-runtime-builds-build-pipeline-success"
+              sloth_service: "loop-runtime-builds"
+              sloth_severity: "page"
+              sloth_slo: "build-pipeline-success"
+              tier: "infrastructure"
+            exp_annotations:
+              runbook: "Check Argo Workflows health. Review build failure reasons. Check BuildKit and registry connectivity."
+              summary: "Build pipeline error budget burn rate is too high."
+              title: "(page) loop-runtime-builds build-pipeline-success SLO error budget burn rate is too fast."
+          - exp_labels:
+              category: "build"
+              owner: "platform-team"
+              severity: "warning"
+              sloth_id: "loop-runtime-builds-build-pipeline-success"
+              sloth_service: "loop-runtime-builds"
+              sloth_severity: "ticket"
+              sloth_slo: "build-pipeline-success"
+              tier: "infrastructure"
+            exp_annotations:
+              runbook: "Check Argo Workflows health. Review build failure reasons. Check BuildKit and registry connectivity."
+              summary: "Build pipeline error budget burn rate is too high."
+              title: "(ticket) loop-runtime-builds build-pipeline-success SLO error budget burn rate is too fast."
+  # LoopRuntimeDeployLatencyBudgetBurn: every deploy takes longer than 300 seconds.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_deploy_duration_seconds_bucket{le="300"}'
+        values: '0+0x80'
+      - series: 'loop_runtime_deploy_duration_seconds_bucket{le="+Inf"}'
+        values: '0+60x80'
+      - series: 'loop_runtime_deploy_duration_seconds_count'
+        values: '0+60x80'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: LoopRuntimeDeployLatencyBudgetBurn
+        exp_alerts:
+          - exp_labels:
+              category: "deploy"
+              owner: "platform-team"
+              severity: "critical"
+              sloth_id: "loop-runtime-deploys-deploy-latency-5m"
+              sloth_service: "loop-runtime-deploys"
+              sloth_severity: "page"
+              sloth_slo: "deploy-latency-5m"
+              tier: "product"
+            exp_annotations:
+              runbook: "Check build durations by framework. Investigate cache hit rate. Review build queue depth."
+              summary: "Deploy latency SLO error budget burn rate is too high."
+              title: "(page) loop-runtime-deploys deploy-latency-5m SLO error budget burn rate is too fast."
+          - exp_labels:
+              category: "deploy"
+              owner: "platform-team"
+              severity: "warning"
+              sloth_id: "loop-runtime-deploys-deploy-latency-5m"
+              sloth_service: "loop-runtime-deploys"
+              sloth_severity: "ticket"
+              sloth_slo: "deploy-latency-5m"
+              tier: "product"
+            exp_annotations:
+              runbook: "Check build durations by framework. Investigate cache hit rate. Review build queue depth."
+              summary: "Deploy latency SLO error budget burn rate is too high."
+              title: "(ticket) loop-runtime-deploys deploy-latency-5m SLO error budget burn rate is too fast."
+  # LoopRuntimeDeploySuccessBudgetBurn: every deploy fails.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_deploys_total{status="failed"}'
+        values: '0+60x80'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: LoopRuntimeDeploySuccessBudgetBurn
+        exp_alerts:
+          - exp_labels:
+              category: "deploy"
+              owner: "platform-team"
+              severity: "critical"
+              sloth_id: "loop-runtime-deploys-deploy-success-rate"
+              sloth_service: "loop-runtime-deploys"
+              sloth_severity: "page"
+              sloth_slo: "deploy-success-rate"
+              tier: "product"
+            exp_annotations:
+              runbook: "Check build pipeline health. Investigate recent deploy failures via loop_runtime_deploys_total{status='failed'}."
+              summary: "Deploy success error budget burn rate is too high."
+              title: "(page) loop-runtime-deploys deploy-success-rate SLO error budget burn rate is too fast."
+          - exp_labels:
+              category: "deploy"
+              owner: "platform-team"
+              severity: "warning"
+              sloth_id: "loop-runtime-deploys-deploy-success-rate"
+              sloth_service: "loop-runtime-deploys"
+              sloth_severity: "ticket"
+              sloth_slo: "deploy-success-rate"
+              tier: "product"
+            exp_annotations:
+              runbook: "Check build pipeline health. Investigate recent deploy failures via loop_runtime_deploys_total{status='failed'}."
+              summary: "Deploy success error budget burn rate is too high."
+              title: "(ticket) loop-runtime-deploys deploy-success-rate SLO error budget burn rate is too fast."
+  # LoopRuntimeDomainProvisioningBudgetBurn: every domain provisioning fails.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_domain_provisioning_duration_seconds_count{result="failure"}'
+        values: '0+60x80'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: LoopRuntimeDomainProvisioningBudgetBurn
+        exp_alerts:
+          - exp_labels:
+              category: "domains"
+              owner: "platform-team"
+              severity: "critical"
+              sloth_id: "loop-runtime-domains-domain-provisioning-success"
+              sloth_service: "loop-runtime-domains"
+              sloth_severity: "page"
+              sloth_slo: "domain-provisioning-success"
+              tier: "product"
+            exp_annotations:
+              runbook: "Check Cloudflare API errors. Verify DNS propagation. Review zone creation logs."
+              summary: "Domain provisioning error budget burn rate is too high."
+              title: "(page) loop-runtime-domains domain-provisioning-success SLO error budget burn rate is too fast."
+          - exp_labels:
+              category: "domains"
+              owner: "platform-team"
+              severity: "warning"
+              sloth_id: "loop-runtime-domains-domain-provisioning-success"
+              sloth_service: "loop-runtime-domains"
+              sloth_severity: "ticket"
+              sloth_slo: "domain-provisioning-success"
+              tier: "product"
+            exp_annotations:
+              runbook: "Check Cloudflare API errors. Verify DNS propagation. Review zone creation logs."
+              summary: "Domain provisioning error budget burn rate is too high."
+              title: "(ticket) loop-runtime-domains domain-provisioning-success SLO error budget burn rate is too fast."
+  # LoopRuntimeRollbackSuccessBudgetBurn: every rollback fails.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_rollbacks_total{status="failed"}'
+        values: '0+60x80'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: LoopRuntimeRollbackSuccessBudgetBurn
+        exp_alerts:
+          - exp_labels:
+              category: "reliability"
+              owner: "platform-team"
+              severity: "critical"
+              sloth_id: "loop-runtime-rollbacks-rollback-success-rate"
+              sloth_service: "loop-runtime-rollbacks"
+              sloth_severity: "page"
+              sloth_slo: "rollback-success-rate"
+              tier: "product"
+            exp_annotations:
+              runbook: "Investigate rollback failures. Check ArgoCD sync health. Verify Gitea is accessible."
+              summary: "Rollback success error budget burn rate is too high."
+              title: "(page) loop-runtime-rollbacks rollback-success-rate SLO error budget burn rate is too fast."
+          - exp_labels:
+              category: "reliability"
+              owner: "platform-team"
+              severity: "warning"
+              sloth_id: "loop-runtime-rollbacks-rollback-success-rate"
+              sloth_service: "loop-runtime-rollbacks"
+              sloth_severity: "ticket"
+              sloth_slo: "rollback-success-rate"
+              tier: "product"
+            exp_annotations:
+              runbook: "Investigate rollback failures. Check ArgoCD sync health. Verify Gitea is accessible."
+              summary: "Rollback success error budget burn rate is too high."
+              title: "(ticket) loop-runtime-rollbacks rollback-success-rate SLO error budget burn rate is too fast."
+  # LoopRuntimeTenantAvailabilityBudgetBurn: the tenant URL probe always fails.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="probe/monitoring/loop-runtime-api-probe",instance="https://app/health"}'
+        values: '0x80'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: LoopRuntimeTenantAvailabilityBudgetBurn
+        exp_alerts:
+          - exp_labels:
+              category: "availability"
+              owner: "platform-team"
+              severity: "critical"
+              sloth_id: "loop-runtime-tenant-availability-tenant-url-availability"
+              sloth_service: "loop-runtime-tenant-availability"
+              sloth_severity: "page"
+              sloth_slo: "tenant-url-availability"
+              tier: "product"
+            exp_annotations:
+              runbook: "Check Traefik health. Verify CF Tunnel connectivity. Check tenant pod status."
+              summary: "Tenant availability error budget burn rate is too high."
+              title: "(page) loop-runtime-tenant-availability tenant-url-availability SLO error budget burn rate is too fast."
+          - exp_labels:
+              category: "availability"
+              owner: "platform-team"
+              severity: "warning"
+              sloth_id: "loop-runtime-tenant-availability-tenant-url-availability"
+              sloth_service: "loop-runtime-tenant-availability"
+              sloth_severity: "ticket"
+              sloth_slo: "tenant-url-availability"
+              tier: "product"
+            exp_annotations:
+              runbook: "Check Traefik health. Verify CF Tunnel connectivity. Check tenant pod status."
+              summary: "Tenant availability error budget burn rate is too high."
+              title: "(ticket) loop-runtime-tenant-availability tenant-url-availability SLO error budget burn rate is too fast."
+  # Every burn rate stays silent on healthy traffic: 1 event in 6001 fails, one deploy in
+  # ten is an app that fails its own health check, every deploy ends within five minutes
+  # and the probe succeeds. One case for all seven, since they read different metrics.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_api_requests_total{status="503"}'
+        values: '0+1x80'
+      - series: 'loop_runtime_api_requests_total{status="200"}'
+        values: '0+6000x80'
+      - series: 'loop_runtime_builds_total{status="failed"}'
+        values: '0+1x80'
+      - series: 'loop_runtime_builds_total{status="succeeded"}'
+        values: '0+6000x80'
+      - series: 'loop_runtime_deploy_duration_seconds_bucket{le="300"}'
+        values: '0+60x80'
+      - series: 'loop_runtime_deploy_duration_seconds_bucket{le="+Inf"}'
+        values: '0+60x80'
+      - series: 'loop_runtime_deploy_duration_seconds_count'
+        values: '0+60x80'
+      - series: 'loop_runtime_deploys_total{status="failed"}'
+        values: '0+1x80'
+      - series: 'loop_runtime_deploys_total{status="success"}'
+        values: '0+6000x80'
+      - series: 'loop_runtime_deploys_total{status="app_unhealthy"}'
+        values: '0+660x80'
+      - series: 'loop_runtime_domain_provisioning_duration_seconds_count{result="failure"}'
+        values: '0+1x80'
+      - series: 'loop_runtime_domain_provisioning_duration_seconds_count{result="success"}'
+        values: '0+6000x80'
+      - series: 'loop_runtime_rollbacks_total{status="failed"}'
+        values: '0+1x80'
+      - series: 'loop_runtime_rollbacks_total{status="success"}'
+        values: '0+6000x80'
+      - series: 'probe_success{job="probe/monitoring/loop-runtime-api-probe",instance="https://app/health"}'
+        values: '1x80'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: LoopRuntimeAPIAvailabilityBudgetBurn
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoopRuntimeBuildPipelineBudgetBurn
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoopRuntimeDeployLatencyBudgetBurn
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoopRuntimeDeploySuccessBudgetBurn
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoopRuntimeDomainProvisioningBudgetBurn
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoopRuntimeRollbackSuccessBudgetBurn
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoopRuntimeTenantAvailabilityBudgetBurn
+        exp_alerts: []

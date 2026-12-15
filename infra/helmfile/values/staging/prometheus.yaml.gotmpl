@@ -19,3 +19,9 @@ dataPlaneHealth:
     - service: loopmem
       url: http://loopmem.loop-runtime-data-plane.svc:8080/v1/health/ready
 {{- end }}
+{{- if .Values | get "openbaoEnabled" false }}
+# OpenBao on the secrets cluster, at the address values/staging/loop-runtime-api.yaml.gotmpl
+# gives the API. A standby answers 200 too: the NodePort may reach any voter.
+openbaoHealth:
+  url: https://openbao.secrets-system.svc.cluster.local:8200/v1/sys/health?standbyok=true
+{{- end }}

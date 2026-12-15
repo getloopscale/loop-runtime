@@ -89,14 +89,16 @@ spec:
         # ─────────────────────────────────────────────────────────────────
         - alert: LoopRuntimePolicyControllerDown
           expr: |
-            absent(up{namespace="cosign-system",job=~".*policy-controller.*"} == 1)
+            sum by (cluster) (kube_deployment_status_replicas_available{namespace="cosign-system",deployment="policy-controller-webhook"}) == 0
+            or
+            absent(kube_deployment_status_replicas_available{namespace="cosign-system",deployment="policy-controller-webhook"})
           for: 5m
           labels:
             severity: critical
             loop_runtime_component: policy-controller
           annotations:
             summary: "policy-controller is unreachable"
-            description: "Sigstore policy-controller has been unreachable for 5 minutes. In Audit mode (D4) admissions still succeed but lose verification visibility; in Deny mode admissions FAIL CLOSED for tenant namespaces."
+            description: "No Sigstore policy-controller pod has been available for 5 minutes. In Audit mode (D4) admissions still succeed but lose verification visibility; in Deny mode admissions FAIL CLOSED for tenant namespaces."
 
         # ─────────────────────────────────────────────────────────────────
         # T2.3 of maturity-3-62-to-4-0-roadmap: image digest enforcement
