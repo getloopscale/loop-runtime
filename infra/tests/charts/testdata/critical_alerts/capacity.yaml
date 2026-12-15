@@ -1,7 +1,7 @@
 # Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
 # rules/capacity.yml, which render_rules.py writes from the repository's rule sources. Each
 # case makes one critical (or page) alert fire, with the labels and annotations it
-# must carry; every such alert needs a case here.
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
 rule_files:
   - rules/capacity.yml
 evaluation_interval: 1m
@@ -9,9 +9,9 @@ tests:
   # BuildFailureRateHigh: half the builds fail.
   - interval: 1m
     input_series:
-      - series: 'loop_runtime_builds_total{status="FAILED"}'
+      - series: 'loop_runtime_builds_total{status="failed"}'
         values: '0+30x20'
-      - series: 'loop_runtime_builds_total{status="SUCCEEDED"}'
+      - series: 'loop_runtime_builds_total{status="succeeded"}'
         values: '0+30x20'
     alert_rule_test:
       - eval_time: 10m
@@ -25,3 +25,14 @@ tests:
               description: ">10% of recent builds failing. Check the most-recent\nfailed workflow's failing step to identify root cause.\nCommon failure modes:\n- cosign sign-image (bug #39): TUF permission\n- restore-cache timeout: MinIO saturation\n- CELL_AT_CAPACITY: admission backpressure (not a bug)\n"
               runbook: "docs/runbooks.md"
               summary: "Build failure rate > 10% for 5m"
+  # BuildFailureRateHigh stays silent: 1 build in 61 fails.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_builds_total{status="failed"}'
+        values: '0+1x20'
+      - series: 'loop_runtime_builds_total{status="succeeded"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: BuildFailureRateHigh
+        exp_alerts: []

@@ -1,7 +1,7 @@
 # Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
 # rules/slo-generated.yml, which render_rules.py writes from the repository's rule sources. Each
 # case makes one critical (or page) alert fire, with the labels and annotations it
-# must carry; every such alert needs a case here.
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
 rule_files:
   - rules/slo-generated.yml
 evaluation_interval: 1m
@@ -44,7 +44,7 @@ tests:
   # LoopRuntimeBuildPipelineBudgetBurn: every build fails.
   - interval: 1m
     input_series:
-      - series: 'loop_runtime_builds_total{status="FAILED"}'
+      - series: 'loop_runtime_builds_total{status="failed"}'
         values: '0+60x80'
     alert_rule_test:
       - eval_time: 70m
@@ -153,7 +153,7 @@ tests:
   # LoopRuntimeDomainProvisioningBudgetBurn: every domain provisioning fails.
   - interval: 1m
     input_series:
-      - series: 'loop_runtime_domain_provisioning_duration_seconds_count{result="error"}'
+      - series: 'loop_runtime_domain_provisioning_duration_seconds_count{result="failure"}'
         values: '0+60x80'
     alert_rule_test:
       - eval_time: 70m
@@ -255,3 +255,59 @@ tests:
               runbook: "Check Traefik health. Verify CF Tunnel connectivity. Check tenant pod status."
               summary: "Tenant availability error budget burn rate is too high."
               title: "(ticket) loop-runtime-tenant-availability tenant-url-availability SLO error budget burn rate is too fast."
+  # Every burn rate stays silent on healthy traffic: 1 event in 6001 fails, every deploy
+  # ends within five minutes and the probe succeeds. One case for all seven, since they
+  # read different metrics. The API does not emit status="success" for deploys yet (#544)
+  # and does not count rollbacks yet (#548).
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_api_requests_total{status="503"}'
+        values: '0+1x80'
+      - series: 'loop_runtime_api_requests_total{status="200"}'
+        values: '0+6000x80'
+      - series: 'loop_runtime_builds_total{status="failed"}'
+        values: '0+1x80'
+      - series: 'loop_runtime_builds_total{status="succeeded"}'
+        values: '0+6000x80'
+      - series: 'loop_runtime_deploy_duration_seconds_bucket{le="300"}'
+        values: '0+60x80'
+      - series: 'loop_runtime_deploy_duration_seconds_bucket{le="+Inf"}'
+        values: '0+60x80'
+      - series: 'loop_runtime_deploy_duration_seconds_count'
+        values: '0+60x80'
+      - series: 'loop_runtime_deploys_total{status="failed"}'
+        values: '0+1x80'
+      - series: 'loop_runtime_deploys_total{status="success"}'
+        values: '0+6000x80'
+      - series: 'loop_runtime_domain_provisioning_duration_seconds_count{result="failure"}'
+        values: '0+1x80'
+      - series: 'loop_runtime_domain_provisioning_duration_seconds_count{result="success"}'
+        values: '0+6000x80'
+      - series: 'loop_runtime_rollbacks_total{status="failed"}'
+        values: '0+1x80'
+      - series: 'loop_runtime_rollbacks_total{status="success"}'
+        values: '0+6000x80'
+      - series: 'probe_success{job="probe/monitoring/loop-runtime-api-probe",instance="https://app/health"}'
+        values: '1x80'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: LoopRuntimeAPIAvailabilityBudgetBurn
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoopRuntimeBuildPipelineBudgetBurn
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoopRuntimeDeployLatencyBudgetBurn
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoopRuntimeDeploySuccessBudgetBurn
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoopRuntimeDomainProvisioningBudgetBurn
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoopRuntimeRollbackSuccessBudgetBurn
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoopRuntimeTenantAvailabilityBudgetBurn
+        exp_alerts: []

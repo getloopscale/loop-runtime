@@ -1,7 +1,7 @@
 # Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
 # rules/pulumi-state.yml, which render_rules.py writes from the repository's rule sources. Each
 # case makes one critical (or page) alert fire, with the labels and annotations it
-# must carry; every such alert needs a case here.
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
 rule_files:
   - rules/pulumi-state.yml
 evaluation_interval: 1m
@@ -22,3 +22,12 @@ tests:
               description: "loop_runtime_pulumi_stacks_total = 5 for >6h, exceeds\nthe expected baseline of 4 (dev/prod/staging/homolog).\nUnexpected stacks suggest a parallel project was re-introduced \u2014\nan operator or workflow created a stack outside the\ncanonical infra/pulumi/ project. Verify via:\n  cd infra/pulumi && pulumi stack ls --json | jq '.[].name'\nCompare against canonical names. Remove or document\nthe new stack per C26 (parallel-project re-introduction\nprocess).\n"
               runbook: "docs/runbooks.md"
               summary: "Pulumi stack count exceeds expected baseline (potential parallel-project regression)"
+  # PulumiOrphanStackDetected stays silent: four stacks, the expected number.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_pulumi_stacks_total'
+        values: '4x450'
+    alert_rule_test:
+      - eval_time: 7h
+        alertname: PulumiOrphanStackDetected
+        exp_alerts: []

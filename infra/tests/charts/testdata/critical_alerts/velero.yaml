@@ -1,7 +1,7 @@
 # Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
 # rules/velero.yml, which render_rules.py writes from the repository's rule sources. Each
 # case makes one critical (or page) alert fire, with the labels and annotations it
-# must carry; every such alert needs a case here.
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
 rule_files:
   - rules/velero.yml
 evaluation_interval: 1m
@@ -55,3 +55,30 @@ tests:
               description: "Velero deployment has been unreachable for >2 minutes. No backups will run while the server is down."
               runbook: "docs/runbooks.md"
               summary: "Velero server is down"
+  # LoopRuntimeVeleroBackupStale stays silent: the last backup is minutes old.
+  - interval: 1m
+    input_series:
+      - series: 'velero_backup_last_successful_timestamp{schedule="loop-runtime-daily"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimeVeleroBackupStale
+        exp_alerts: []
+  # LoopRuntimeVeleroBackupFailing stays silent: no backup failed.
+  - interval: 1m
+    input_series:
+      - series: 'velero_backup_failure_total{schedule="loop-runtime-daily"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeVeleroBackupFailing
+        exp_alerts: []
+  # LoopRuntimeVeleroServerDown stays silent: Velero is up.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="velero",instance="velero:8085"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeVeleroServerDown
+        exp_alerts: []

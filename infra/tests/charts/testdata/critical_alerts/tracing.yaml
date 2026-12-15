@@ -1,7 +1,7 @@
 # Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
 # rules/tracing.yml, which render_rules.py writes from the repository's rule sources. Each
 # case makes one critical (or page) alert fire, with the labels and annotations it
-# must carry; every such alert needs a case here.
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
 rule_files:
   - rules/tracing.yml
 evaluation_interval: 1m
@@ -40,3 +40,21 @@ tests:
               description: "OTel Collector unreachable for 2+ minutes. All traces and OTel metrics are being lost."
               runbook: "Check pod: kubectl -n loop-runtime-system get pods -l app.kubernetes.io/name=opentelemetry-collector"
               summary: "OTel Collector is down"
+  # LoopRuntimeTempoDown stays silent: Tempo is up.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="tempo",instance="tempo:3200"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeTempoDown
+        exp_alerts: []
+  # LoopRuntimeOTelCollectorDown stays silent: the collector is up.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="otel-collector",instance="otel:8888"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeOTelCollectorDown
+        exp_alerts: []

@@ -1,7 +1,7 @@
 # Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
 # rules/critical.yml, which render_rules.py writes from the repository's rule sources. Each
 # case makes one critical (or page) alert fire, with the labels and annotations it
-# must carry; every such alert needs a case here.
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
 rule_files:
   - rules/critical.yml
 evaluation_interval: 1m
@@ -152,3 +152,84 @@ tests:
             exp_annotations:
               runbook: "docs/runbooks.md"
               summary: "Cloudflare Tunnel disconnected \u2014 all user traffic blocked"
+  # LoopRuntimeDriftDetected stays silent: no drift.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_drift_detected{tenant="tn-acme",env="production"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeDriftDetected
+        exp_alerts: []
+  # LoopRuntimeBuildClusterUnreachable stays silent: the build cluster answers.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="argo-workflows",instance="argo:9090"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeBuildClusterUnreachable
+        exp_alerts: []
+  # LoopRuntimePostgresDown stays silent: Postgres is up.
+  - interval: 1m
+    input_series:
+      - series: 'pg_up{instance="pg:9187"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePostgresDown
+        exp_alerts: []
+  # LoopRuntimePostgresBackupStale stays silent: the last backup is minutes old.
+  - interval: 1m
+    input_series:
+      - series: 'pg_last_backup_timestamp{instance="pg:9187"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePostgresBackupStale
+        exp_alerts: []
+  # LoopRuntimeGiteaDown stays silent: Gitea is up.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="gitea",instance="gitea:3000"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeGiteaDown
+        exp_alerts: []
+  # LoopRuntimeArgoCDCircuitOpen stays silent: the circuit is closed.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_argocd_circuit_state{instance="api-0"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeArgoCDCircuitOpen
+        exp_alerts: []
+  # LoopRuntimeTraefikDown stays silent: Traefik is up.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="traefik",instance="traefik:9100"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeTraefikDown
+        exp_alerts: []
+  # LoopRuntimeCellDiscoveryEmpty stays silent: two cells are discovered.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_cell_discovery_count{instance="api-0"}'
+        values: '2x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeCellDiscoveryEmpty
+        exp_alerts: []
+  # LoopRuntimeCFTunnelDisconnected stays silent: the tunnel holds four connections.
+  - interval: 1m
+    input_series:
+      - series: 'cloudflared_tunnel_connections{status="connected",instance="cloudflared-0"}'
+        values: '4x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeCFTunnelDisconnected
+        exp_alerts: []

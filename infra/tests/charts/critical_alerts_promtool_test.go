@@ -17,6 +17,8 @@ import (
 // Every critical alert has a promtool case that makes it fire (#526). A rule that can
 // no longer fire, because its metric was renamed, its threshold moved or its vector
 // matching drops every series, fails here instead of going quiet in production.
+// Each alert also has a case on healthy series where it must stay silent, so a rule
+// that pages on a working platform fails here too.
 // The cases live in testdata/critical_alerts, one file per rule file render_rules.py
 // writes, and each case states the labels and annotations the alert must carry.
 
@@ -103,7 +105,7 @@ func TestCriticalAlertsFireUnderPromtool(t *testing.T) {
 	if err != nil || len(caseFiles) == 0 {
 		t.Fatalf("no promtool cases in %s (%v)", criticalAlertCases, err)
 	}
-	fired := map[string]bool{}
+	fired, silent := map[string]bool{}, map[string]bool{}
 	for _, f := range caseFiles {
 		raw, err := os.ReadFile(f)
 		if err != nil {
@@ -122,6 +124,8 @@ func TestCriticalAlertsFireUnderPromtool(t *testing.T) {
 			for _, a := range tc.AlertRuleTest {
 				if len(a.ExpAlerts) > 0 {
 					fired[a.Alertname] = true
+				} else {
+					silent[a.Alertname] = true
 				}
 			}
 		}
@@ -129,16 +133,24 @@ func TestCriticalAlertsFireUnderPromtool(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var untested []string
-	for name, file := range critical {
-		if !fired[name] {
-			untested = append(untested, name+" ("+file+")")
+	for _, want := range []struct {
+		covered map[string]bool
+		outcome string
+	}{
+		{fired, "makes them fire"},
+		{silent, "keeps them silent on healthy series"},
+	} {
+		var untested []string
+		for name, file := range critical {
+			if !want.covered[name] {
+				untested = append(untested, name+" ("+file+")")
+			}
 		}
-	}
-	sort.Strings(untested)
-	if len(untested) > 0 {
-		t.Errorf("%d critical alerts have no promtool case that makes them fire; add one to %s:\n  %s",
-			len(untested), criticalAlertCases, strings.Join(untested, "\n  "))
+		sort.Strings(untested)
+		if len(untested) > 0 {
+			t.Errorf("%d critical alerts have no promtool case that %s; add one to %s:\n  %s",
+				len(untested), want.outcome, criticalAlertCases, strings.Join(untested, "\n  "))
+		}
 	}
 
 	for _, f := range caseFiles {

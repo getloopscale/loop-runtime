@@ -1,7 +1,7 @@
 # Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
 # rules/admission-policies.yml, which render_rules.py writes from the repository's rule sources. Each
 # case makes one critical (or page) alert fire, with the labels and annotations it
-# must carry; every such alert needs a case here.
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
 rule_files:
   - rules/admission-policies.yml
 evaluation_interval: 1m
@@ -59,3 +59,36 @@ tests:
             exp_annotations:
               description: "1 Tenant CR(s) found in namespace `loop-runtime-tn-acme`.\nPer ADR-0018 v2, all Tenant + Environment CRs MUST live in `loop-runtime-system`.\nPossible causes: restored backup with stale CRs, admin bypass via direct\nkubectl apply, ValidatingAdmissionPolicy not active, or operator\nmisconfiguration.\nAction: run `task migrate:tenants -- --apply` to reconcile, OR investigate\nwho created the misplaced CR via audit log.\n"
               summary: "Tenant CR detected outside canonical namespace `loop-runtime-system` (ADR-0018 invariant violated)"
+  # LoopRuntimePolicyControllerWebhookLatencyCritical stays silent: every call answers within a second.
+  - interval: 1m
+    input_series:
+      - series: 'policy_controller_webhook_duration_seconds_bucket{le="1"}'
+        values: '0+60x20'
+      - series: 'policy_controller_webhook_duration_seconds_bucket{le="2.5"}'
+        values: '0+60x20'
+      - series: 'policy_controller_webhook_duration_seconds_bucket{le="5"}'
+        values: '0+60x20'
+      - series: 'policy_controller_webhook_duration_seconds_bucket{le="+Inf"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePolicyControllerWebhookLatencyCritical
+        exp_alerts: []
+  # LoopRuntimePolicyControllerDown stays silent: the webhook is up.
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="cosign-system",job="policy-controller-webhook"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePolicyControllerDown
+        exp_alerts: []
+  # MisplacedTenantDetected stays silent: no tenant is misplaced.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_misplaced_tenant_total{namespace="loop-runtime-tn-acme"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MisplacedTenantDetected
+        exp_alerts: []
