@@ -238,9 +238,19 @@ func main() {
 	// tabs, made 161 API reads in a rolling minute, and the journeys at most 15
 	// mutations. Each budget is at least 5 times that (1,000 reads is 6.2x, 120
 	// writes is 8x) and still bounds a runaway client.
+	//
+	// The replicas share the counts through the platform's Valkey when
+	// LOOP_RUNTIME_RATE_LIMIT_STORE_ADDR names it (#430); otherwise each
+	// replica admits the whole budget on its own.
+	rateLimitCounters, err := setupRateLimitCounters(logger)
+	if err != nil {
+		logger.Error("rate limit store misconfigured", "error", err)
+		os.Exit(1)
+	}
 	rateLimiter := ratelimit.NewIdentityRateLimiter(ratelimit.IdentityRateLimitConfig{
-		Read:  ratelimit.Budget{Limit: 1000, Window: time.Minute},
-		Write: ratelimit.Budget{Limit: 120, Window: time.Minute},
+		Read:     ratelimit.Budget{Limit: 1000, Window: time.Minute},
+		Write:    ratelimit.Budget{Limit: 120, Window: time.Minute},
+		Counters: rateLimitCounters,
 	})
 
 	// T2.4 of deep-review-remediation-plan + ADR D4 — pre-auth IP rate limit.
@@ -252,6 +262,7 @@ func main() {
 		Limit:             120,
 		Window:            1 * time.Minute,
 		TrustedProxyCIDRs: trustedProxyCIDRs,
+		Counters:          rateLimitCounters,
 	})
 
 	srvCfg := buildServerConfig(serverWiring{
@@ -273,7 +284,7 @@ func main() {
 	// (1 reverify per 30 seconds). Composition over duplication: VerifyRateLimiter
 	// wraps RateLimiter internally — see plan m3-verify-rate-limit-middleware
 	// ADR D1.
-	verifyRateLimiter := ratelimit.NewVerifyRateLimiter(1, 30*time.Second)
+	verifyRateLimiter := ratelimit.NewSharedVerifyRateLimiter(1, 30*time.Second, rateLimitCounters)
 	srvCfg.Guards.VerifyRateLimiter = verifyRateLimiter
 
 	srvCfg.Secrets.FetchHandler = newSecretFetchBroker(cfg, transit, dbAdapter, bgAdapter, stores, logger)

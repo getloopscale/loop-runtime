@@ -87,6 +87,10 @@ config:
   jwtIssuer: ""
   # Where Stripe checkout returns the browser (BILLING_RETURN_URL).
   billingReturnUrl: ""
+  # The mode of the Stripe key in STRIPE_API_KEY (STRIPE_MODE): "test" or "live". The
+  # console refuses to boot when the key does not match it, and requires it in its
+  # production mode or with a key set (getloopscale/loop-console#847).
+  stripeMode: ""
   # The OTLP gRPC collector traces are exported to, host:port (OTEL_EXPORTER_OTLP_ENDPOINT).
   # Unset, the console dials its built-in default.
   otelExporterOtlpEndpoint: ""

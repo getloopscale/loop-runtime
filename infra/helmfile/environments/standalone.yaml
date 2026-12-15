@@ -37,6 +37,13 @@ certIssuer:
   kind: ClusterIssuer
   name: selfsigned-issuer
 
+# The metrics store is the metrics-store release on core (core.helmfile). The core
+# serverlb publishes host port 9090 on node port 30004 (infra/k3d/core-cluster.yaml), so
+# the store takes that node port and the Prometheus agents of the other clusters write to
+# it through the host (crossCluster.prometheusApi names the same address).
+metricsStoreNodePort: 30004
+metricsStoreWriteUrl: "http://host.k3d.internal:9090/api/v1/write"
+
 loki:
   maxGlobalStreamsPerUser: 50000
   # Audit M08 #18 / §6.C.4b — promtail cross-cluster push target (env-specific).
