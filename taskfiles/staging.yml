@@ -446,6 +446,10 @@ tasks:
         kubectl --context core create namespace loop-runtime-tenant-databases --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
         kubectl --context core -n loop-runtime-tenant-databases create configmap loopdatabases-proxy-emulator-ca \
           --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
+        # The same authority for loop-runtime-api, whose replicas share their rate limit counts
+        # in that Valkey (loop-runtime#430).
+        kubectl --context core -n loop-runtime-system create configmap loop-runtime-api-store-emulator-ca \
+          --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
         # The logs of the four clusters go to the build cluster's Loki through an internal
         # ALB whose DNSName exists only once the build sync that creates its Ingress is
         # done. What a previous deploy published is read first; a rebuild has none yet.
@@ -477,6 +481,11 @@ tasks:
         done
         # loop-runtime-api again, for a rebuild: its first core sync ran before the Loki ALB existed.
         bash infra/staging/retry.sh helmfile --selector name=promtail --selector name=loop-runtime-api -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        # The secrets cluster's Promtail and Prometheus agent, which ship OpenBao's audit
+        # trail and its counters (#553): after the build sync, for the Loki ALB. Then the
+        # trail is proved: a marker's read reaches Loki and its value does not.
+        bash infra/staging/retry.sh helmfile --selector name=promtail --selector name=prometheus-agent -f infra/helmfile/secrets.helmfile.yaml.gotmpl --kube-context secrets -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        bash infra/staging/openbao-audit-check.sh
         # loop-edge, the fleet that serves custom domains in production. On staging the host's
         # Caddy holds the public ports, so the fleet gets no load balancer; it runs so that
         # every deploy proves its image, its shared certificate store and its proxying.

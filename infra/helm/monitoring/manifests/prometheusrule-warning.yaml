@@ -21,6 +21,18 @@ spec:
             description: "API request latency (p99) has been above 5 seconds for 5 minutes."
             runbook: "Check downstream dependencies (Gitea, Argo, PostgreSQL). Scaling API pods only helps if API itself is the bottleneck."
 
+        # #430: the API replicas share their rate limit counts in Valkey. While the store
+        # fails, each replica counts alone and admits the whole budget by itself.
+        - alert: LoopRuntimeRateLimitStoreFailing
+          expr: sum(rate(loop_runtime_api_rate_limit_store_errors_total[5m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "API rate limits are counted per replica: the shared store is failing"
+            description: "loop-runtime-api could not reach its rate limit store for 10 minutes. Each replica counts in its own memory, so a client can get up to the number of replicas times its budget."
+            runbook: "Check the platform Valkey (data/valkey) and the API logs for 'rate limits: the shared store failed'. Verify the loop-runtime-api-store Secret and, on staging, the loop-runtime-api-store-emulator-ca ConfigMap."
+
         - alert: LoopRuntimeBuildQueueBacklog
           expr: loop_runtime_build_queue_depth > 10
           for: 5m
