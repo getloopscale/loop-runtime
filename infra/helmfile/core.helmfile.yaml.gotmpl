@@ -749,6 +749,19 @@ releases:
             name: loop-runtime-api-store-emulator-ca
             key: ca.pem
 {{- end }}
+      # And the nonces of signed service requests, so each one is good for one use on all of
+      # them (#579).
+      - serviceAuthNonceStore:
+          host: {{ . | quote }}
+          port: {{ env "LOOP_RUNTIME_CACHE_PORT" | default "6379" }}
+          passwordSecret:
+            name: loop-runtime-api-store
+            key: token
+{{- if $.Values | get "emulator.endpoint" "" }}
+          caConfigMap:
+            name: loop-runtime-api-store-emulator-ca
+            key: ca.pem
+{{- end }}
 {{- end }}
 {{- end }}
       # Layered values per env (T2.2): image channel, pull secret, per-environment

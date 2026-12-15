@@ -15,6 +15,7 @@ to [Semantic Versioning](https://semver.org/).
 ### Added
 - The journeys and the console screen pass run against preprod as well as staging: `infra/preprod/validate.sh <sha>` runs from a machine inside its VPC, and exits 0 only when both passed. `infra/validate/environments/` holds what differs between the two, and lists each journey preprod cannot run with the reason. The billing journey runs there only with `VALIDATE_BILLING=on`. No address falls back to staging any more. (#68)
 
+- `LoopRuntimeServiceAuthNonceStoreDown` pages when loop-runtime-api refuses signed service requests because its shared nonce store does not answer. (#579)
 - `infra/preprod/install.sh` installs the platform on the preprod clusters in two phases: `openbao`, the vault alone and not initialised, and `platform`, which goes from the generated secrets to every Deployment ready and can run again after a failure. `platform` stops before it changes anything while OpenBao is not initialised and unsealed. (#68)
 - `infra/preprod/network-check.sh` fails the preprod sync when the secrets cluster cannot reach Loki or the metrics store, when core cannot reach OpenBao, or when a cell can. (#68)
 - Preprod delivers its alerts to the same inbox and phone as staging. Each one carries the label `environment` and its summary starts with `[preprod]`. (#68)
@@ -42,6 +43,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- loop-runtime-api reaches the nonce store at `LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_ADDR` over TLS only and verifies the server's certificate. `LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_CA_FILE` names the authority when it is not a public one, and an installation with a plain Redis there must turn TLS on. (#579)
 - Preprod's API runs without a CPU limit. The chart's 500m paused it in the middle of bursts while the node was idle. Its CPU request and its memory limit stay. (#577)
 - Alerts on a customer's own app no longer send email: `LoopRuntimeAppCrashLoop`, `LoopRuntimeAppImagePullFailed`, `LoopRuntimeAppReplicaMismatch` and `LoopRuntimeAppDeployStuck` are now `info`. An app that crashes for 30 minutes still raises the critical `LoopRuntimeAppCrashLoopCritical`. (#556)
 - Every environment keeps its metrics, not only staging. Where an environment names no store outside the clusters (`metricsStore:`), core runs one, the `metrics-store` release: a Prometheus server with the per-app recording rules and every alert of `infra/helm/monitoring/manifests`, answering at `monitoring/metrics-store:9090` like staging's store. The Prometheus of core, of the build cluster and of each cell is an agent in every environment and writes there with its `cluster` label, so core's series carry `cluster="core"` too. The other clusters write through core's internal ALB on AWS (`monitoring-addresses.sh metrics-store`, `LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME`) or at the environment's `metricsStoreWriteUrl`. The store's Alertmanager uses `alertmanager.yml` and runs where the environment names `aws.resendSecret` and `aws.alertingSecret` (`{"ntfy-url"}`). Grafana, OpenCost, the wiring ConfigMap and the chaos runner query `metrics-store` instead of `prometheus-server`. (#524)
@@ -62,6 +64,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The build timeline no longer shows a step twice when the API runs more than one replica or restarts during a build. Each replica watches the build cluster, and a step event is now written only if the build's stream does not hold it yet for that attempt of the step. (#580)
 - Tempo no longer runs out of memory each time it completes a block of traces: blocks last 10 minutes instead of 30, and the chart's 1 GiB memory ballast is off. (#594)
 - Nine warning alerts that could never fire now can: five read a metric under a name nothing exports or a gauge nobody sets (`LoopRuntimeOTelExportFailureRate`, `LoopRuntimePolicyControllerVerificationFailureRateHigh`, `LoopRuntimeSBOMGenerationStalled`, `LoopRuntimeArgoCDSyncSlow`, `LoopRuntimeDomainProvisioningStuck`), two ignored the Argo Rollouts that run tenant apps (`LoopRuntimeAppReplicaMismatch`, `LoopRuntimeAppDeployStuck`), and `LoopRuntimeDomainCNAMELost` and `LoopRuntimeDomainHealthCheckerDown` missed the first failures. The failure counters behind the release, secret and service signature warnings are exported at zero, so the first failure counts. (#556)
 - A release built without attestation no longer counts as one missing its Rekor URL. With attestation off, ten minutes of steady deploys could raise the critical `LoopRuntimeReleaseAttestationRekorURLNullRate`. (#540)
@@ -102,6 +105,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- A signed service request accepted by one API replica is refused by the others. The replicas share the used nonces in the platform's Valkey through the chart's new `serviceAuthNonceStore`; before, each one kept its own. While the store does not answer, signed requests get 503 `AUTH_SERVICE_UNAVAILABLE`. (#579)
 - Promtail no longer runs as root. It runs as uid and gid 10001 with `runAsNonRoot`, and reads the node's pod logs, which the kubelet writes as `root:root` with mode 0640, through group 0 as a supplementary group, holding no capability. A `positions-owner` init container gives `/run/promtail` to that uid with only `CHOWN` and exits, so the positions file kept from earlier runs is still read and logs are not shipped twice. (#531)
 
 ## [0.5.0] - 2026-12-14
