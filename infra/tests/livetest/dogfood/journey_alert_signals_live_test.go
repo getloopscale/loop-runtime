@@ -93,18 +93,6 @@ var unseenOnStaging = map[string]alertsignals.Unseen{
 		Reason:   "exists while an application is progressing",
 		Evidence: `argocd_app_info`,
 	},
-	`rollout_info{phase=~"Timeout|Abort|Error|InvalidSpec"}`: {
-		Reason:   "exists while the rollout of an app is failed",
-		Evidence: `rollout_info`,
-	},
-	`kube_pod_container_status_waiting_reason{reason="ImagePullBackOff"}`: {
-		Reason:   "kube-state-metrics exports a reason only while a container waits for it",
-		Evidence: `kube_pod_container_status_restarts_total`,
-	},
-	`kube_pod_container_status_waiting_reason{reason="ErrImagePull"}`: {
-		Reason:   "kube-state-metrics exports a reason only while a container waits for it",
-		Evidence: `kube_pod_container_status_restarts_total`,
-	},
 	`kubelet_volume_stats_used_bytes{persistentvolumeclaim=~".*tempo.*"}`: {
 		Reason:   "the kubelet measures CSI volumes such as EBS, and staging's are local-path",
 		Evidence: `kubelet_running_pods{cluster="core"}`,
