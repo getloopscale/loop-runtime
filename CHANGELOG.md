@@ -21,6 +21,8 @@ to [Semantic Versioning](https://semver.org/).
 
 - Staging keeps its metrics in a Prometheus on a host of its own, reached from the staging host through a WireGuard tunnel (`infra/staging/metrics-store`, installed and updated by its `install.sh`). The Prometheus of core, of the build cluster and of each cell runs in agent mode and writes there with a `cluster` label, so core no longer federates the other clusters or keeps a 15 day TSDB on the host the clusters share. The store evaluates the tenant app recording rules and the platform-postgres and data-plane alerts, and Grafana, OpenCost and loop-runtime-api query it through the `monitoring/metrics-store` Service on core. The tenant app recording rules keep `cluster` in every aggregation and join, and moved to `infra/helm/monitoring/tenant-app-recording-rules.yml`. `values-prometheus-federation.yaml`, `LOOP_RUNTIME_METRICS_ALB_DNS_NAMES` and `monitoring-addresses.sh metrics` are removed. (#514)
 
+- The k6 load suite holds every level to the same targets as the Sloth SLOs: deploy p95 under 300 s, builds at 99% SUCCEEDED, deploys at 99.5% live and API 5xx at 0.1% or less. It used to pass a run at a 600 s deploy p95, and each level's p99 override silently dropped the p95 limit. L2 runs the nominal load of 50 tenants pushing every 10 minutes. (#528)
+
 ### Fixed
 
 - The API, Gitea, ArgoCD and Argo Workflows tiles of the System Home dashboard show data on staging. They selected scrape jobs that only the local k3d stack had and looked for the Argo CD controller outside the `argocd` namespace. Gitea and Argo Workflows now read their Deployment's available replicas, since neither exports metrics of its own. (#519)
