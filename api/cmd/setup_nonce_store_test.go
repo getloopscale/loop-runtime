@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,6 +96,35 @@ func TestServiceAuthNonceStoreRefusesAServerItCannotVerify(t *testing.T) {
 				t.Errorf("got a %T, want a refusal to boot", store)
 			}
 		})
+	}
+}
+
+// The password arrives from a Secret: an empty or a stale one must stop the boot, and say so.
+func TestServiceAuthNonceStoreRefusesToBootWithoutItsPassword(t *testing.T) {
+	serverTLS, caFile := storeCertificate(t)
+	srv := miniredis.NewMiniRedis()
+	srv.RequireAuth("the-token")
+	if err := srv.StartTLS(serverTLS); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	t.Setenv("LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_ADDR", srv.Addr())
+	t.Setenv("LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_CA_FILE", caFile)
+	for name, c := range map[string]struct{ password, want string }{
+		"empty": {"", "NOAUTH"},
+		"wrong": {"another-token", "WRONGPASS"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_PASSWORD", c.password)
+			_, err := setupServiceAuthNonceStore(quietLogger())
+			if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "service-auth nonce store") {
+				t.Errorf("setup returned %v, want a refusal that names the store and holds %s", err, c.want)
+			}
+		})
+	}
+	t.Setenv("LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_PASSWORD", "the-token")
+	if _, err := setupServiceAuthNonceStore(quietLogger()); err != nil {
+		t.Errorf("the right password is refused: %v", err)
 	}
 }
 

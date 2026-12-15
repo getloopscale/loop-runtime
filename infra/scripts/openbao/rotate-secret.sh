@@ -63,7 +63,6 @@ loop-runtime-api-github|loop-runtime-api
 loop-runtime-api-stripe|loop-runtime-api
 loop-runtime-service-auth|loop-runtime-api
 loop-runtime-service-auth-ed25519-pub|loop-runtime-api
-loop-runtime-service-auth-redis|loop-runtime-api
 vault-spki-pin|loop-runtime-api
 loop-runtime-service-auth-ed25519|loop-console
 loop-console-stripe|loop-console
