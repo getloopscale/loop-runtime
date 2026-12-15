@@ -46,6 +46,9 @@ type IdentityRateLimitConfig struct {
 	Write Budget
 	// Clock is the time source; nil means time.Now.
 	Clock func() time.Time
+	// Counters builds the two counters; nil keeps them in this process. With a
+	// shared store every replica charges the same count (#430).
+	Counters slidingwindow.Factory
 }
 
 // RateLimiter limits each signed-in identity, with separate budgets for reads
@@ -64,7 +67,7 @@ type RateLimiter struct {
 // quota is one named budget and its counter.
 type quota struct {
 	name    string
-	counter *slidingwindow.Counter
+	counter slidingwindow.Limiter
 }
 
 // NewRateLimiter creates a rate limiter that allows `rate` requests per
@@ -76,9 +79,20 @@ func NewRateLimiter(rate int, window time.Duration) *RateLimiter {
 
 // NewIdentityRateLimiter creates a rate limiter with the given read and write budgets.
 func NewIdentityRateLimiter(cfg IdentityRateLimitConfig) *RateLimiter {
+	return newIdentityRateLimiter(cfg, "identity")
+}
+
+// newIdentityRateLimiter names its counters after prefix, so two limiters keyed
+// alike (the identity one and the domain re-verification one) never share a
+// count in a shared store.
+func newIdentityRateLimiter(cfg IdentityRateLimitConfig, prefix string) *RateLimiter {
+	counters := cfg.Counters
+	if counters == nil {
+		counters = slidingwindow.InMemory
+	}
 	return &RateLimiter{
-		read:  quota{name: "read", counter: slidingwindow.New(cfg.Read.Limit, cfg.Read.Window, cfg.Clock)},
-		write: quota{name: "write", counter: slidingwindow.New(cfg.Write.Limit, cfg.Write.Window, cfg.Clock)},
+		read:  quota{name: "read", counter: counters(prefix+"-read", cfg.Read.Limit, cfg.Read.Window, cfg.Clock)},
+		write: quota{name: "write", counter: counters(prefix+"-write", cfg.Write.Limit, cfg.Write.Window, cfg.Clock)},
 	}
 }
 
