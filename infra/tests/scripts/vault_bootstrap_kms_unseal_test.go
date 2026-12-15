@@ -22,12 +22,19 @@ const fakeKubectl = `#!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
 case "$*" in
   *"bao status -format=json"*) echo '{"initialized": false, "sealed": true}' ;;
-  *"bao operator init"*) echo '{"root_token": "root-from-init", "recovery_keys_b64": ["k1", "k2", "k3", "k4", "k5"]}' ;;
+  *"bao operator init"*) echo '{"root_token": "root-from-init", "recovery_keys_b64": ["k1", "k2", "k3", "k4", "k5"], "unseal_keys_b64": ["share-1", "share-2", "share-3"]}' ;;
 esac
 exit 0
 `
 
-func runBootstrapWithFakeVault(t *testing.T, env ...string) (calls string, initFile string) {
+func runBootstrapWithFakeVault(t *testing.T, env ...string) (calls, initFile string) {
+	t.Helper()
+	calls, initFile, _ = bootstrapFakeVault(t, env...)
+	return calls, initFile
+}
+
+// bootstrapFakeVault also returns what the script printed.
+func bootstrapFakeVault(t *testing.T, env ...string) (calls, initFile, output string) {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
@@ -55,14 +62,15 @@ func runBootstrapWithFakeVault(t *testing.T, env ...string) (calls string, initF
 		"TARGET_CONTEXT=vault",
 	)
 	cmd.Env = append(cmd.Env, env...)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("vault-bootstrap-dev.sh failed: %v\n%s", err, out)
 	}
 	b, err := os.ReadFile(log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(b), initFile
+	return string(b), initFile, string(out)
 }
 
 func TestAKMSAutoUnsealedVaultIsInitialisedWithRecoveryKeys(t *testing.T) {
@@ -97,5 +105,20 @@ func TestAShamirVaultIsStillInitialisedWithUnsealShares(t *testing.T) {
 
 	if !strings.Contains(calls, "bao operator init -key-shares=5 -key-threshold=3 -format=json") {
 		t.Errorf("the default Shamir vault was not initialised with key shares; kubectl calls:\n%s", calls)
+	}
+}
+
+// The deploy log is a file any user of the host can read.
+func TestTheBootstrapPrintsNoTokenAndNoUnsealShare(t *testing.T) {
+	for _, mode := range []string{"awskms", "shamir"} {
+		_, _, output := bootstrapFakeVault(t, "AUTO_UNSEAL_MODE="+mode)
+		if !strings.Contains(output, "openbao-init-token") {
+			t.Fatalf("%s: step 4 did not run, so this proves nothing", mode)
+		}
+		for _, secret := range []string{"root-from-init", "share-1", "share-2", "share-3"} {
+			if strings.Contains(output, secret) {
+				t.Errorf("%s: the output holds %s", mode, secret)
+			}
+		}
 	}
 }

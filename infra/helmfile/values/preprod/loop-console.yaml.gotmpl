@@ -1,0 +1,67 @@
+# preprod overlay for charts/loop-console, layered on charts/loop-console/values-bootstrap.yaml.
+#
+# Installed when environments/preprod.yaml turns profile.loopRuntimeCloud on, together with
+# loop-console-dashboard and the app host route of the public-routes release. The nodes pull
+# its images from ECR with their node role, so it lists no pull Secret.
+{{- if .Values.profile.loopRuntimeCloud }}
+global:
+  registry: {{ required "platformImages.registry is not set" .Values.platformImages.registry | trimSuffix "/" }}
+
+image:
+  repository: loopconsole
+  tag: {{ required "platformImages.tags.loopconsole is not set: pin the image CI published" (index .Values.platformImages.tags "loopconsole") | quote }}
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# SESSION_TOKEN_SECRET and Stripe's test-mode keys, written by the aws-secrets-manager
+# release from Secrets Manager.
+existingSecret: loop-console-secrets
+
+config:
+  # The console's production mode ("prod"): it refuses to start without its database,
+  # session, service-auth and Stripe secrets, instead of making them up.
+  loopRuntimeEnv: "prod"
+  appPublicUrl: {{ .Values.uiBaseUrl | quote }}
+  authCookieDomain: {{ .Values.cookieDomain | quote }}
+  kratosInternalUrl: "http://ory-kratos-public.loop-runtime-auth.svc.cluster.local:80"
+  # The issuer Hydra emits (values/preprod/ory-hydra.yaml.gotmpl).
+  jwtIssuer: {{ printf "%s/" (.Values.publicAuthUrl | trimSuffix "/") | quote }}
+  # The GitHub App of this environment the install button sends the browser to
+  # (github.com/apps/<slug>/installations/new); aws.githubAppSecret holds its keys. Its
+  # webhook and callback point at this environment's hosts, so it is not staging's App.
+  githubAppSlug: {{ requiredEnv "LOOP_RUNTIME_GITHUB_APP_SLUG" | quote }}
+  # The OAuth client id of that App, public. GitHub returns the browser to
+  # <appPublicUrl>/v1/integrations/github/callback.
+  githubAppClientId: {{ env "LOOP_RUNTIME_GITHUB_APP_CLIENT_ID" | quote }}
+  # The sandbox service. No release installs it on EKS yet (getloopscale/loop-sandbox#83):
+  # until one does, this is empty and the console's sandbox gateway has nowhere to forward.
+  # The console signs what it forwards with the key of the loop-runtime-service-auth-ed25519
+  # Secret, written by the aws-secrets-manager release.
+  sandboxApiUrl: {{ env "LOOP_RUNTIME_SANDBOX_API_URL" | quote }}
+  # Workspace files: loopstore (values/preprod/loopstore.yaml.gotmpl), which admits the
+  # console alone.
+  storageUpstreamUrl: "http://loopstore.loop-runtime-data-plane.svc.cluster.local:8080"
+  # The platform MCP server (#390): the resource MCP clients ask for at consent.
+  consentAllowedResources:
+    - {{ printf "%s/mcp" (required "publicMcpUrl is not set" .Values.publicMcpUrl | trimSuffix "/") | quote }}
+
+# The cloud host: the whole control plane API. The app host is the public-routes release.
+ingressRoute:
+  enabled: true
+  host: {{ .Values.dashboardOrigin | trimPrefix "https://" | quote }}
+  middlewares:
+    - name: rate-limit
+      namespace: traefik
+    - name: body-limit
+      namespace: traefik
+  # GET .../stream (Server-Sent Events) without body-limit, whose buffering holds the
+  # response until it ends.
+  streamMiddlewares:
+    - name: rate-limit
+      namespace: traefik
+  # TLS terminates on the core ALB; see values/preprod/loop-runtime-api.yaml.gotmpl.
+  certIssuer: CFManaged
+{{- else }}
+{}
+{{- end }}
