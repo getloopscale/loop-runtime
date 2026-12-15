@@ -4,9 +4,11 @@
 package charts
 
 import (
+	"bytes"
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -59,18 +61,20 @@ func TestComponentsWithCriticalAlertsAreAnnotatedForTheScrape(t *testing.T) {
 	}
 }
 
-// The schema of the policy-controller chart accepts no pod or Service annotation, and Helm
-// refuses the whole release over one. So a job of its own finds the webhook's pods.
-func TestPolicyControllerIsScrapedWithoutAnnotations(t *testing.T) {
+// The policy-controller chart comes from another repository and its schema accepts no pod or
+// Service annotation: Helm refused the release over one and the staging deploy failed
+// (#552). So this renders the pinned chart with the values the helmfile passes, and checks
+// that the scrape job finds the pods the chart makes.
+func TestPolicyControllerChartAcceptsOurValuesAndIsScraped(t *testing.T) {
 	env := append([]string{"LOOP_RUNTIME_CELL_CONTEXT=cell-0"}, stagingOutputs...)
-	values := helmfileValues(t, "cell.helmfile.yaml.gotmpl", "staging", "policy-controller", env...)
-	for _, path := range [][]any{{"webhook", "podAnnotations"}, {"webhook", "service", "annotations"}} {
-		if got := dig(values, path...); got != nil {
-			t.Errorf("%v = %v, and the chart's schema allows no key there", path, got)
-		}
+	const helmfile = "cell.helmfile.yaml.gotmpl"
+	values, err := yaml.Marshal(helmfileValues(t, helmfile, "staging", "policy-controller", env...))
+	if err != nil {
+		t.Fatal(err)
 	}
+	rendered := renderPinnedChart(t, helmfile, "policy-controller", "cosign-system", values)
 
-	agent := helmfileValues(t, "cell.helmfile.yaml.gotmpl", "staging", "prometheus-agent", env...)
+	agent := helmfileValues(t, helmfile, "staging", "prometheus-agent", env...)
 	jobs, _ := dig(agent, "serverFiles", "prometheus.yml", "scrape_configs").([]any)
 	i := slices.IndexFunc(jobs, func(j any) bool { return dig(j, "job_name") == "policy-controller" })
 	if i < 0 {
@@ -79,9 +83,49 @@ func TestPolicyControllerIsScrapedWithoutAnnotations(t *testing.T) {
 	if got := dig(jobs[i], "kubernetes_sd_configs", 0, "namespaces", "names", 0); got != "cosign-system" {
 		t.Errorf("the job looks for pods in %v, want cosign-system", got)
 	}
-	if got := dig(jobs[i], "relabel_configs", 0, "regex"); got != "policy-controller-webhook;metrics" {
-		t.Errorf("the job keeps %v, want the metrics port of the webhook's pods", got)
+	keep := regexp.MustCompile("^(?:" + fmt.Sprint(dig(jobs[i], "relabel_configs", 0, "regex")) + ")$")
+	for _, d := range renderedObjectsOfKind(t, rendered, "Deployment") {
+		label := dig(d, "spec", "template", "metadata", "labels", "control-plane")
+		ports, _ := dig(d, "spec", "template", "spec", "containers", 0, "ports").([]any)
+		for _, p := range ports {
+			if keep.MatchString(fmt.Sprintf("%v;%v", label, dig(p, "name"))) {
+				return
+			}
+		}
 	}
+	t.Errorf("the job keeps %s, which matches no port of the chart's Deployments", keep)
+}
+
+// renderPinnedChart renders a release whose chart is in a remote repository, at the
+// repository and version its helmfile pins. Unlike helmfileValues, it needs the network.
+func renderPinnedChart(t *testing.T, helmfile, release, namespace string, values []byte) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "infra", "helmfile", helmfile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := regexp.MustCompile(`(?m)^  - name: ` + release + `\n(?:    .*\n)*?    chart: ([^/\s]+)/(\S+)\n(?:    .*\n)*?    version: (\S+)`).FindSubmatch(raw)
+	if pin == nil {
+		t.Fatalf("%s pins no remote chart for %s", helmfile, release)
+	}
+	repo := regexp.MustCompile(`(?m)^  - name: ` + string(pin[1]) + `\n    url: (\S+)`).FindSubmatch(raw)
+	if repo == nil {
+		t.Fatalf("%s has no repository %s", helmfile, pin[1])
+	}
+	file := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(file, values, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("helm", "template", release, string(pin[2]), "--repo", string(repo[1]),
+		"--version", string(pin[3]), "--namespace", namespace, "-f", file)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		_, howToRead := ClassifyRenderFailure(stderr.String())
+		t.Fatalf("helm refuses %s %s with our values: %v\n%s\n\n%s", pin[2], pin[3], err, truncate(stderr.String(), 1500), howToRead)
+	}
+	return string(out)
 }
 
 // The workload alerts join on kube_namespace_labels, which kube-state-metrics exports only
