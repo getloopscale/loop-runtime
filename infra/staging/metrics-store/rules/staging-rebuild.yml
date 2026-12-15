@@ -1,0 +1,17 @@
+# Staging only. The nightly rebuild (infra/staging/systemd/loop-runtime-staging-rebuild.timer)
+# takes every cluster down at 06:00 UTC, and the deploy and the validation after it end by
+# about 07:15. Every alert on a component that is gone would page during that time.
+#
+# alertmanager.yml holds the other alerts back while this one fires. An alert whose cause is
+# still there at 07:15 is delivered then, and a rebuild that fails, is killed or runs
+# for too long is pushed to the phone by infra/staging/alarm.sh, without Alertmanager.
+groups:
+  - name: staging-rebuild
+    rules:
+      - alert: StagingRebuild
+        expr: hour() == 6 or (hour() == 7 and minute() < 15)
+        labels:
+          severity: info
+        annotations:
+          summary: Staging is being rebuilt
+          description: The nightly rebuild runs from 06:00 to about 07:15 UTC. Other alerts wait until it ends.

@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package charts
+
+import (
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Critical alerts read metrics that their component exported and no Prometheus scraped
+// (#552). Each case here is one of those wires.
+
+func TestOperatorMetricsServicesAreScraped(t *testing.T) {
+	for _, operator := range []string{"app", "platform", "preview", "tenant"} {
+		chart := "loop-runtime-" + operator + "-operator"
+		rendered := renderChart(t, uniqueChart(t, chart), chart, nil)
+		services := renderedObjectsOfKind(t, rendered, "Service")
+		if len(services) != 1 {
+			t.Fatalf("%s renders %d Services, want one", chart, len(services))
+		}
+		if got := dig(services[0], "metadata", "annotations", "prometheus.io/scrape"); got != "true" {
+			t.Errorf("%s: prometheus.io/scrape = %v, want \"true\"", chart, got)
+		}
+		annotated := dig(services[0], "metadata", "annotations", "prometheus.io/port")
+		ports, _ := dig(services[0], "spec", "ports").([]any)
+		serves := slices.ContainsFunc(ports, func(p any) bool {
+			return dig(p, "name") == "metrics" && fmt.Sprint(dig(p, "port")) == annotated
+		})
+		if !serves {
+			t.Errorf("%s: the annotation sends Prometheus to port %v, which is not its metrics port: %v", chart, annotated, ports)
+		}
+	}
+}
+
+func TestComponentsWithCriticalAlertsAreAnnotatedForTheScrape(t *testing.T) {
+	for _, tc := range []struct {
+		helmfile, env, release string
+		annotations            []any
+		port                   string
+		extraEnv               []string
+	}{
+		{"core.helmfile.yaml.gotmpl", "staging", "argocd", []any{"controller", "metrics", "service", "annotations"}, "8082", stagingOutputs},
+		{"core.helmfile.yaml.gotmpl", "staging", "otel-collector", []any{"podAnnotations"}, "8890", stagingOutputs},
+		{"cell.helmfile.yaml.gotmpl", "staging", "policy-controller", []any{"webhook", "podAnnotations"}, "9090", append([]string{"LOOP_RUNTIME_CELL_CONTEXT=cell-0"}, stagingOutputs...)},
+	} {
+		values := helmfileValues(t, tc.helmfile, tc.env, tc.release, tc.extraEnv...)
+		got := dig(values, tc.annotations...)
+		if dig(got, "prometheus.io/scrape") != "true" || dig(got, "prometheus.io/port") != tc.port {
+			t.Errorf("%s: annotations = %v, want a scrape of port %s", tc.release, got, tc.port)
+		}
+	}
+}
+
+// The workload alerts join on kube_namespace_labels, which kube-state-metrics exports only
+// for the labels its allowlist names.
+func TestKubeStateMetricsExportsTheNamespaceLabelTheWorkloadAlertsJoinOn(t *testing.T) {
+	values := helmfileValues(t, "cell.helmfile.yaml.gotmpl", "staging", "kube-state-metrics", append([]string{"LOOP_RUNTIME_CELL_CONTEXT=cell-0"}, stagingOutputs...)...)
+	allowed, _ := dig(values, "metricLabelsAllowlist").([]any)
+	if !slices.Contains(allowed, any("namespaces=[runtime.getloopscale.com/managed-by]")) {
+		t.Errorf("metricLabelsAllowlist = %v", allowed)
+	}
+}
+
+// The collector exported traces to a Service that does not exist and Grafana read Tempo on a
+// port it does not serve, so every trace on staging was lost.
+func TestTracesReachTheTempoThatIsInstalled(t *testing.T) {
+	// The chart's Service, whose ports its templates fix.
+	const queryPort, otlpPort = "3100", "4317"
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "infra", "helmfile", "core.helmfile.yaml.gotmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := regexp.MustCompile(`(?m)^  - name: tempo\n    namespace: (\S+)`).FindSubmatch(raw)
+	if release == nil {
+		t.Fatal("core.helmfile.yaml.gotmpl has no tempo release")
+	}
+	host := "tempo." + string(release[1]) + ".svc"
+
+	collector := helmfileValues(t, "core.helmfile.yaml.gotmpl", "staging", "otel-collector", stagingOutputs...)
+	if got := dig(collector, "config", "exporters", "otlp/tempo", "endpoint"); got != host+":"+otlpPort {
+		t.Errorf("the collector exports to %v, and Tempo is %s:%s", got, host, otlpPort)
+	}
+
+	grafana := helmfileValues(t, "core.helmfile.yaml.gotmpl", "staging", "grafana", stagingOutputs...)
+	b, err := yaml.Marshal(dig(grafana, "datasources"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range regexp.MustCompile(`url: (\S*tempo\S*)`).FindAllStringSubmatch(string(b), -1) {
+		parsed, err := url.Parse(u[1])
+		if err != nil || !strings.HasPrefix(parsed.Hostname(), host) || parsed.Port() != queryPort {
+			t.Errorf("Grafana reads Tempo at %s, and it answers at %s:%s", u[1], host, queryPort)
+		}
+		return
+	}
+	t.Error("Grafana has no Tempo data source")
+}

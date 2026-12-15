@@ -23,72 +23,94 @@ tests:
               description: "Cluster state diverges from desired state in Git for more than 5 minutes."
               runbook: "Check ArgoCD sync status. If auto-sync is enabled, investigate why it failed. If manual sync, trigger sync via API."
               summary: "Drift detected in tn-acme/production"
-  # LoopRuntimeBuildClusterUnreachable: the Argo Workflows target is down.
+  # LoopRuntimeBuildClusterUnreachable: no Argo Workflows controller is available.
   - interval: 1m
     input_series:
-      - series: 'up{job="argo-workflows",instance="argo:9090"}'
+      - series: 'kube_deployment_status_replicas_available{cluster="build",namespace="argo",deployment="argo-workflows-workflow-controller"}'
         values: '0x20'
     alert_rule_test:
       - eval_time: 10m
         alertname: LoopRuntimeBuildClusterUnreachable
         exp_alerts:
           - exp_labels:
-              instance: "argo:9090"
-              job: "argo-workflows"
+              cluster: "build"
+              deployment: "argo-workflows-workflow-controller"
+              namespace: "argo"
               severity: "critical"
             exp_annotations:
               description: "Argo Workflows controller in the build cluster has been down for more than 2 minutes. No new builds can start."
               runbook: "Check k3d-loop-runtime-build cluster health. Verify argo-workflows pods are running. Check network connectivity between clusters."
               summary: "Build cluster is unreachable"
-  # LoopRuntimePostgresDown: the exporter says Postgres is down.
+  # LoopRuntimeBuildClusterUnreachable: the Argo Workflows controller was deleted, so its series is gone.
   - interval: 1m
     input_series:
-      - series: 'pg_up{instance="pg:9187"}'
-        values: '0x20'
+      - series: 'up{job="x"}'
+        values: '1x20'
     alert_rule_test:
       - eval_time: 10m
-        alertname: LoopRuntimePostgresDown
+        alertname: LoopRuntimeBuildClusterUnreachable
         exp_alerts:
           - exp_labels:
-              instance: "pg:9187"
+              cluster: "build"
+              deployment: "argo-workflows-workflow-controller"
               severity: "critical"
             exp_annotations:
-              description: "PostgreSQL has been unreachable for more than 1 minute. All mutations are blocked."
-              runbook: "Check PostgreSQL pod status. Verify PVC is bound. Check pod logs for crash reasons."
-              summary: "PostgreSQL is down"
-  # LoopRuntimePostgresBackupStale: the last backup is 100000 seconds before the start.
+              description: "Argo Workflows controller in the build cluster has been down for more than 2 minutes. No new builds can start."
+              runbook: "Check k3d-loop-runtime-build cluster health. Verify argo-workflows pods are running. Check network connectivity between clusters."
+              summary: "Build cluster is unreachable"
+  # LoopRuntimeBuildClusterUnreachable stays silent: a Argo Workflows controller is available.
   - interval: 1m
     input_series:
-      - series: 'pg_last_backup_timestamp{instance="pg:9187"}'
-        values: '-100000x20'
+      - series: 'kube_deployment_status_replicas_available{cluster="build",namespace="argo",deployment="argo-workflows-workflow-controller"}'
+        values: '1x20'
     alert_rule_test:
       - eval_time: 10m
-        alertname: LoopRuntimePostgresBackupStale
-        exp_alerts:
-          - exp_labels:
-              instance: "pg:9187"
-              severity: "critical"
-            exp_annotations:
-              description: "Last PostgreSQL backup is older than 25 hours. Data loss risk in case of failure."
-              runbook: "Check backup CronJob status. Verify MinIO connectivity. Trigger manual backup."
-              summary: "PostgreSQL backup is stale (>25h)"
-  # LoopRuntimeGiteaDown: the Gitea target is down.
+        alertname: LoopRuntimeBuildClusterUnreachable
+        exp_alerts: []
+  # LoopRuntimeGiteaDown: no Gitea pod is available.
   - interval: 1m
     input_series:
-      - series: 'up{job="gitea",instance="gitea:3000"}'
+      - series: 'kube_deployment_status_replicas_available{cluster="core",namespace="loop-runtime-system",deployment="gitea"}'
         values: '0x20'
     alert_rule_test:
       - eval_time: 10m
         alertname: LoopRuntimeGiteaDown
         exp_alerts:
           - exp_labels:
-              instance: "gitea:3000"
-              job: "gitea"
+              cluster: "core"
+              deployment: "gitea"
+              namespace: "loop-runtime-system"
               severity: "critical"
             exp_annotations:
               description: "Gitea has been unreachable for more than 2 minutes. Builds cannot clone source code. GitOps pushes will fail."
               runbook: "Check Gitea pod status. Verify PVC is bound. Check pod logs. If data loss, restore from MinIO backup (RPO: 6h)."
               summary: "Gitea is down"
+  # LoopRuntimeGiteaDown: the Gitea pod was deleted, so its series is gone.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="x"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeGiteaDown
+        exp_alerts:
+          - exp_labels:
+              cluster: "core"
+              deployment: "gitea"
+              severity: "critical"
+            exp_annotations:
+              description: "Gitea has been unreachable for more than 2 minutes. Builds cannot clone source code. GitOps pushes will fail."
+              runbook: "Check Gitea pod status. Verify PVC is bound. Check pod logs. If data loss, restore from MinIO backup (RPO: 6h)."
+              summary: "Gitea is down"
+  # LoopRuntimeGiteaDown stays silent: a Gitea pod is available.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="core",namespace="loop-runtime-system",deployment="gitea"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeGiteaDown
+        exp_alerts: []
   # LoopRuntimeArgoCDCircuitOpen: the Argo CD circuit is open.
   - interval: 1m
     input_series:
@@ -183,42 +205,6 @@ tests:
       - eval_time: 10m
         alertname: LoopRuntimeDriftDetected
         exp_alerts: []
-  # LoopRuntimeBuildClusterUnreachable stays silent: the build cluster answers.
-  - interval: 1m
-    input_series:
-      - series: 'up{job="argo-workflows",instance="argo:9090"}'
-        values: '1x20'
-    alert_rule_test:
-      - eval_time: 10m
-        alertname: LoopRuntimeBuildClusterUnreachable
-        exp_alerts: []
-  # LoopRuntimePostgresDown stays silent: Postgres is up.
-  - interval: 1m
-    input_series:
-      - series: 'pg_up{instance="pg:9187"}'
-        values: '1x20'
-    alert_rule_test:
-      - eval_time: 10m
-        alertname: LoopRuntimePostgresDown
-        exp_alerts: []
-  # LoopRuntimePostgresBackupStale stays silent: the last backup is minutes old.
-  - interval: 1m
-    input_series:
-      - series: 'pg_last_backup_timestamp{instance="pg:9187"}'
-        values: '0x20'
-    alert_rule_test:
-      - eval_time: 10m
-        alertname: LoopRuntimePostgresBackupStale
-        exp_alerts: []
-  # LoopRuntimeGiteaDown stays silent: Gitea is up.
-  - interval: 1m
-    input_series:
-      - series: 'up{job="gitea",instance="gitea:3000"}'
-        values: '1x20'
-    alert_rule_test:
-      - eval_time: 10m
-        alertname: LoopRuntimeGiteaDown
-        exp_alerts: []
   # LoopRuntimeArgoCDCircuitOpen stays silent: the circuit is closed.
   - interval: 1m
     input_series:
@@ -267,4 +253,29 @@ tests:
     alert_rule_test:
       - eval_time: 10m
         alertname: LoopRuntimeCFTunnelDisconnected
+        exp_alerts: []
+  # LoopRuntimePGCircuitBreakerOpen: one write a minute is refused, counted from zero.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_pg_circuit_breaker_tripped_total{cluster="core",method="POST"}'
+        values: '0 0 0+1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePGCircuitBreakerOpen
+        exp_alerts:
+          - exp_labels:
+              cluster: "core"
+              severity: "critical"
+            exp_annotations:
+              description: "loop-runtime-api answered 503 to 5 mutation requests in the last 5 minutes. Reads still work."
+              runbook: "Compare loop_runtime_postgres_connections_active with loop_runtime_postgres_pool_max_conns. Look for slow queries or a blocked migration in pg_stat_activity."
+              summary: "The API is refusing writes because its PostgreSQL pool is saturated"
+  # LoopRuntimePGCircuitBreakerOpen stays silent: no write is refused.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_pg_circuit_breaker_tripped_total{cluster="core",method="POST"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePGCircuitBreakerOpen
         exp_alerts: []

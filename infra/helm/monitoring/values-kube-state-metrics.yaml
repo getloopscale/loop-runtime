@@ -20,6 +20,10 @@ service:
 # kube-state-metrics exports no object label unless it is listed. The metrics store
 # joins on them to record each app's ready replicas and request rate by tenant, project,
 # app and environment (tenant-app-recording-rules.yml).
+#
+# The namespace label tells a tenant app's namespace from a platform one: the workload
+# alerts (prometheusrule-warning.yaml) join on kube_namespace_labels.
 metricLabelsAllowlist:
+  - namespaces=[runtime.getloopscale.com/managed-by]
   - pods=[runtime.getloopscale.com/tenant,runtime.getloopscale.com/project,runtime.getloopscale.com/app-name,runtime.getloopscale.com/environment]
   - services=[runtime.getloopscale.com/tenant,runtime.getloopscale.com/project,runtime.getloopscale.com/app-name,runtime.getloopscale.com/environment]
