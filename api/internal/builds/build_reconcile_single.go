@@ -12,6 +12,8 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/dbtx"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 
 	"go.opentelemetry.io/otel"
@@ -89,12 +91,23 @@ func (r *BuildReconcileLoop) reconcileBuild(ctx context.Context, build *db.Build
 				"build_id", build.ID, "workflow_id", build.WorkflowID, "phase", status.Phase)
 			return
 		}
+		observeFailedSignStep(status)
 		r.failBuild(ctx, build, workflowFailureReason(status))
 	case "Running", "Pending":
 		// Workflow is still active — nothing to do
 	default:
 		r.logger.Warn("reconcile loop: unknown workflow phase",
 			"build_id", build.ID, "workflow_id", build.WorkflowID, "phase", status.Phase)
+	}
+}
+
+// observeFailedSignStep counts a build that failed because its sign step did. A failed
+// workflow never reaches emitSigstoreObservations, so without this the error rate stayed at
+// zero while no image could be signed. Argo keeps only the exit code, which names no
+// Sigstore component.
+func observeFailedSignStep(status *deploycontracts.WorkflowStatus) {
+	if naming.IsSignStep(status.FailedStep) {
+		metrics.ObserveCosignSign(false, "other")
 	}
 }
 

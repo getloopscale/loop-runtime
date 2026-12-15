@@ -546,7 +546,7 @@ Values and tokens are HMACs in both. Below, `kubectl` means
 2. Make `/openbao/audit` writable by uid 100, then `kubectl delete pod openbao-0`. The KMS seal
    unseals the new pod; requests fail until it has.
 
-### VaultAuditTrailNotShipped
+### When Promtail ships no audit entry (VaultAuditLogStalled)
 
 1. `kubectl --context <secrets cluster> -n monitoring get pods -l app.kubernetes.io/name=promtail`
    and the log of the one on OpenBao's node.
