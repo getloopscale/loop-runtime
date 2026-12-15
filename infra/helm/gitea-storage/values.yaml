@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+# The name Gitea's claim asks for.
+storageClass: gitea-encrypted
+# The KMS key of the volume. Empty: the account's AWS managed key for EBS, whose snapshots
+# cannot be shared with another account.
+kmsKeyId: ""

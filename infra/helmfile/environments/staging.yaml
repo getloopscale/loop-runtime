@@ -419,6 +419,12 @@ underlyingStorageClass: ""
 # it gp2; staging only: the emulator's EKS clusters name it `standard`.
 defaultStorageClass: standard
 
+# Gitea's repositories on EBS, with a snapshot in every backup (#530).
+giteaVolume:
+  storageClass: gitea-encrypted
+  # Staging only: the emulator's EKS clusters have no add-ons.
+  driverFromChart: true
+
 cell0Id: cell-0
 cell1Id: cell-1
 cells:

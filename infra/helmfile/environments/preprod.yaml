@@ -297,6 +297,12 @@ underlyingStorageClass: ""
 # charts that must name a class.
 defaultStorageClass: ebs-csi-default-sc
 
+# Gitea's repositories on EBS, with a snapshot in every backup (#530). The key is infra-live
+# security/kms-gitea-volume, which core's EBS CSI add-on may encrypt with.
+giteaVolume:
+  storageClass: gitea-encrypted
+  kmsKeyId: arn:aws:kms:us-east-1:697741969364:alias/loop-runtime-preprod-gitea-volume
+
 # storage/s3
 sourceBucket: loop-runtime-preprod-builds-697741969364
 artifactsBucket: loop-runtime-preprod-artifacts-697741969364
