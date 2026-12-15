@@ -158,9 +158,10 @@ spec:
         # The replicas share the nonces of signed requests in the platform's Valkey (#579).
         # While it does not answer, nobody can tell a first use from a replay and every
         # signed request is refused, so the console stops working.
+        # `for` is as long as the range, so one stall that failed a burst of requests does not page.
         - alert: LoopRuntimeServiceAuthNonceStoreDown
-          expr: sum(rate(loop_runtime_service_auth_nonce_store_errors_total[2m])) > 0
-          for: 2m
+          expr: sum(rate(loop_runtime_service_auth_nonce_store_errors_total[5m])) > 0
+          for: 5m
           labels:
             severity: critical
           annotations:
