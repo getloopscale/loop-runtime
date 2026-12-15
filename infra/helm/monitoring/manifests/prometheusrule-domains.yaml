@@ -64,7 +64,8 @@ spec:
     - name: loop-runtime.certificates
       rules:
         - alert: LoopRuntimeCertificateIssuanceFailed
-          expr: certmanager_certificate_ready_status == 0
+          # cert-manager exports one series per condition; only "True" says the certificate is ready.
+          expr: certmanager_certificate_ready_status{condition="True"} == 0
           for: 10m
           labels:
             severity: warning

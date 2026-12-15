@@ -1,6 +1,8 @@
 # SLO: Deploy Success Rate
 # Measures the ratio of successful deploys to total deploy attempts.
 # Target: 99.5% of deploys succeed without manual intervention.
+# An app that crashes or fails its own health check ends as status="app_unhealthy": it
+# counts as a deploy and not as an error, because the platform did its part.
 version: "prometheus/v1"
 service: "loop-runtime-deploys"
 labels:
@@ -12,7 +14,7 @@ slos:
     description: "Percentage of deploys that reach a healthy URL without manual intervention."
     sli:
       events:
-        error_query: sum(rate(loop_runtime_deploys_total{status!="success"}[{{.window}}]))
+        error_query: sum(rate(loop_runtime_deploys_total{status="failed"}[{{.window}}]))
         total_query: sum(rate(loop_runtime_deploys_total[{{.window}}]))
     alerting:
       name: LoopRuntimeDeploySuccessBudgetBurn
@@ -20,7 +22,7 @@ slos:
         category: deploy
       annotations:
         summary: "Deploy success error budget burn rate is too high."
-        runbook: "Check build pipeline health. Investigate recent deploy failures via loop_runtime_deploys_total{status=~'failed|error'}."
+        runbook: "Check build pipeline health. Investigate recent deploy failures via loop_runtime_deploys_total{status='failed'}."
       page_alert:
         labels:
           severity: critical

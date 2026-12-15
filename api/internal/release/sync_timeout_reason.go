@@ -14,6 +14,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 )
 
 // syncTimeoutHeadline opens every sync timeout reason. Consumers match it, so
@@ -104,15 +105,17 @@ func serverApps(project string, specs []db.BuildAppSpec, known bool) []probedApp
 
 // syncTimeoutReason says why a release did not become healthy: for each server
 // app, the last probe failure its pods reported, or the probe it declares when
-// no failure could be read (#428).
-func (r *ReleaseConvergenceLoop) syncTimeoutReason(ctx context.Context, release *db.Release, argoAppName string) string {
+// no failure could be read (#428). outcome is the metrics.DeploysTotal status it
+// supports: app_unhealthy when a pod's events blame the app, failed otherwise.
+func (r *ReleaseConvergenceLoop) syncTimeoutReason(ctx context.Context, release *db.Release, argoAppName string) (reason, outcome string) {
+	outcome = metrics.DeployFailed
 	apps, err := r.probedApps(ctx, release)
 	if err != nil {
 		r.logger.Error("release convergence: sync timeout without probe details", "release_id", release.ID, "error", err)
-		return syncTimeoutHeadline
+		return syncTimeoutHeadline, outcome
 	}
 	if len(apps) == 0 {
-		return syncTimeoutHeadline
+		return syncTimeoutHeadline, outcome
 	}
 	failures := map[string]deploycontracts.ProbeFailure{}
 	if r.diagnostics != nil {
@@ -129,6 +132,9 @@ func (r *ReleaseConvergenceLoop) syncTimeoutReason(ctx context.Context, release 
 		}
 		for _, f := range found {
 			failures[f.Workload] = f
+			if appIsAtFault(f) {
+				outcome = metrics.DeployAppUnhealthy
+			}
 		}
 	}
 	details := make([]string, 0, len(apps))
@@ -143,7 +149,14 @@ func (r *ReleaseConvergenceLoop) syncTimeoutReason(ctx context.Context, release 
 		}
 		details = append(details, fmt.Sprintf("%s is probed with %s", app.name, app.request()))
 	}
-	return syncTimeoutHeadline + ". " + strings.Join(details, ". ") + "."
+	return syncTimeoutHeadline + ". " + strings.Join(details, ". ") + ".", outcome
+}
+
+// appIsAtFault reports whether a pod's failure is the app's own: it answered its probe
+// wrong or crashed. An image that cannot be pulled backs off too, and that is the
+// platform's failure, since the platform built and pushed the image.
+func appIsAtFault(f deploycontracts.ProbeFailure) bool {
+	return f.Reason != "BackOff" || !strings.Contains(f.Message, "pulling image")
 }
 
 var (
