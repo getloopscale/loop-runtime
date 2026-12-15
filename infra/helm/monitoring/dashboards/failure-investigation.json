@@ -472,7 +472,8 @@
               "mode": "none"
             }
           },
-          "unit": "s"
+          "unit": "s",
+          "noValue": "No API requests in window"
         }
       },
       "gridPos": {
@@ -495,7 +496,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "histogram_quantile(0.99, sum(rate(loop_runtime_api_request_duration_seconds_bucket[5m])) by (le, path))",
+          "expr": "histogram_quantile(0.99, sum(rate(loop_runtime_api_request_duration_seconds_bucket[5m])) by (le, path)) >= 0",
           "legendFormat": "p99 {{path}}",
           "refId": "A"
         }
@@ -751,7 +752,8 @@
               "mode": "none"
             }
           },
-          "unit": "s"
+          "unit": "s",
+          "noValue": "No locks held in window"
         }
       },
       "gridPos": {
@@ -774,7 +776,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "histogram_quantile(0.99, sum(rate(loop_runtime_lock_hold_duration_seconds_bucket[5m])) by (le, tenant))",
+          "expr": "histogram_quantile(0.99, sum(rate(loop_runtime_lock_hold_duration_seconds_bucket[5m])) by (le, tenant)) >= 0",
           "legendFormat": "p99 {{tenant}}",
           "refId": "A"
         }
@@ -1057,7 +1059,8 @@
               "mode": "none"
             }
           },
-          "unit": "s"
+          "unit": "s",
+          "noValue": "No builds in window"
         }
       },
       "gridPos": {
@@ -1080,7 +1083,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_build_duration_seconds_bucket[5m])) by (le))",
+          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_build_duration_seconds_bucket[5m])) by (le)) >= 0",
           "legendFormat": "p95",
           "refId": "A"
         }

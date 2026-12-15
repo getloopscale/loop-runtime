@@ -43,6 +43,13 @@ controller:
     enabled: true
     port: 9090
     path: /metrics
+  # The chart serves the metrics through the argo-workflows-workflow-controller Service.
+  # These annotations let the cluster Prometheus' kubernetes-service-endpoints job scrape
+  # it (values-prometheus-scrape-jobs.yaml); port and path repeat metricsConfig. (#522)
+  serviceAnnotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9090"
+    prometheus.io/path: /metrics
 
 # Workflow execution ServiceAccount and RBAC.
 # The WorkflowTemplate (loop-runtime-build-nodejs-v1) specifies serviceAccountName: loop-runtime-build-sa.

@@ -140,7 +140,7 @@
       },
       "targets": [
         {
-          "expr": "label_replace(histogram_quantile(0.95, sum(rate(argocd_app_reconcile_duration_seconds_bucket[5m])) by (le, cluster)), \"cluster\", \"core\", \"cluster\", \"\")",
+          "expr": "label_replace(histogram_quantile(0.95, sum(rate(argocd_app_reconcile_duration_seconds_bucket[5m])) by (le, cluster)), \"cluster\", \"core\", \"cluster\", \"\") >= 0",
           "legendFormat": "{{ cluster }}"
         }
       ],
@@ -149,7 +149,8 @@
           "unit": "s",
           "color": {
             "mode": "palette-classic"
-          }
+          },
+          "noValue": "No Argo CD reconciles in window"
         }
       },
       "datasource": {
@@ -196,7 +197,7 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_gitops_operation_duration_seconds_bucket[15m])) by (le, tenant, environment))",
+          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_gitops_operation_duration_seconds_bucket[15m])) by (le, tenant, environment)) >= 0",
           "legendFormat": "{{ tenant }}/{{ environment }}"
         }
       ],
@@ -205,7 +206,8 @@
           "unit": "s",
           "color": {
             "mode": "palette-classic"
-          }
+          },
+          "noValue": "No GitOps operations in window"
         }
       },
       "datasource": {

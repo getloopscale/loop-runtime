@@ -693,7 +693,8 @@
               "mode": "none"
             }
           },
-          "unit": "s"
+          "unit": "s",
+          "noValue": "No deploys in window"
         }
       },
       "gridPos": {
@@ -716,17 +717,17 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum(rate(loop_runtime_deploy_lead_time_seconds_bucket[1h])) by (le))",
+          "expr": "histogram_quantile(0.50, sum(rate(loop_runtime_deploy_lead_time_seconds_bucket[1h])) by (le)) >= 0",
           "legendFormat": "p50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_deploy_lead_time_seconds_bucket[1h])) by (le))",
+          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_deploy_lead_time_seconds_bucket[1h])) by (le)) >= 0",
           "legendFormat": "p95",
           "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, sum(rate(loop_runtime_deploy_lead_time_seconds_bucket[1h])) by (le))",
+          "expr": "histogram_quantile(0.99, sum(rate(loop_runtime_deploy_lead_time_seconds_bucket[1h])) by (le)) >= 0",
           "legendFormat": "p99",
           "refId": "C"
         }
