@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Every cell runs an edge canary, a small web server outside any tenant, and staging's metrics store host asks for it every 30 seconds through public DNS, TLS and the edge. The critical alert `LoopRuntimeTenantURLUnreachable` fires when a canary does not answer for 3 minutes. The environment key `edgeCanary` turns it on, and `LOOP_RUNTIME_EDGE_CANARY_CELLS` names the cells whose routes the API publishes. (#557)
 - A staging rebuild that fails, is killed or still runs after 45 minutes is pushed to the phone straight from the staging host, as well as opening its issue, because Alertmanager holds the other alerts back during the rebuild. (#552)
 - Staging's alerts wait while the nightly rebuild runs, from 06:00 to 07:15 UTC, and the ones still firing are delivered when it ends (`infra/staging/metrics-store/rules/staging-rebuild.yml`). (#552)
 - CI refuses an alert or recording rule that reads a range shorter than four scrapes, which can hold a single sample. `LoopRuntimeServiceAuthSignatureNoTrustedKeys` now reads 5 minutes instead of 1. (#552)

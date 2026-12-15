@@ -66,6 +66,9 @@ trap 'rm -rf "$bundle"' EXIT
 cp "$HERE/compose.yaml" "$HERE/prometheus.yml" "$MONITORING/alertmanager.yml" "$bundle/"
 python3 -I "$HERE/render_rules.py" "$bundle/rules"
 cp "$HERE"/rules/*.yml "$bundle/rules/"
+# The modules are the ones the blackbox exporter on core runs with.
+python3 -I -c 'import sys, yaml; yaml.safe_dump(yaml.safe_load(open(sys.argv[1]))["config"], sys.stdout)' \
+  "$MONITORING/../blackbox-exporter/values.yaml" >"$bundle/blackbox.yml"
 
 # Runs on the store host with the bundle as a tar on its standard input.
 read -r -d '' store_script <<'REMOTE' || true
@@ -88,7 +91,7 @@ if ! docker run --rm -v "$staged:/etc/alertmanager:ro" --entrypoint amtool "$am_
 fi
 install -d -m 755 "$dir" "$dir/rules"
 install -d -m 755 -o 65534 -g 65534 "$data" "$am_data"
-cp "$staged/compose.yaml" "$staged/prometheus.yml" "$staged/alertmanager.yml" "$dir/"
+cp "$staged/compose.yaml" "$staged/prometheus.yml" "$staged/alertmanager.yml" "$staged/blackbox.yml" "$dir/"
 rm -f "$dir"/rules/*.yml
 cp "$staged"/rules/*.yml "$dir/rules/"
 chmod -R a+rX "$dir"
@@ -110,6 +113,11 @@ for _ in $(seq 30); do
 done
 curl -fsS -o /dev/null http://127.0.0.1:9093/-/ready
 curl -fsS -o /dev/null -X POST http://127.0.0.1:9093/-/reload
+for _ in $(seq 30); do
+  curl -fs -o /dev/null http://127.0.0.1:9115/-/healthy && break
+  sleep 2
+done
+curl -fsS -o /dev/null -X POST http://127.0.0.1:9115/-/reload
 REMOTE
 
 # Read on the staging host: the Resend key and the ntfy topic, one per line.

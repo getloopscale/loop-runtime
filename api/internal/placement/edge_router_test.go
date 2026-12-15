@@ -6,6 +6,7 @@ package placement
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -241,5 +242,39 @@ func TestEdgeRouteSourcesFailWhenOneSourceFails(t *testing.T) {
 	routes, err := sources.ListEdgeRoutes(context.Background())
 	if !errors.Is(err, failing) || routes != nil {
 		t.Fatalf("ListEdgeRoutes = %v, %v; want no routes and the source's error", routes, err)
+	}
+}
+
+// A route that names its cell is the platform's own and has no tenant to place (#557).
+func TestEdgeRouterResolvesARouteThatNamesItsCell(t *testing.T) {
+	src := &fakeEdgeRoutes{routes: []EdgeRoute{{Hostname: "edge-canary-cell-1.loop-runtime.local", CellID: "cell-1"}}}
+	r := newTestEdgeRouter(src, fakeTenantCells{})
+
+	if got, err := r.Resolve(context.Background(), "edge-canary-cell-1.prod-dev.getloopscale.app"); err != nil || got != "cell-1" {
+		t.Errorf("resolved to %q, %v; want cell-1", got, err)
+	}
+}
+
+// A tenant that publishes the canary's label must not take its route, in any order.
+func TestEdgeRouterKeepsThePlatformsRouteWhenATenantPublishesItsLabel(t *testing.T) {
+	platform := EdgeRoute{Hostname: "edge-canary-cell-1.loop-runtime.local", CellID: "cell-1"}
+	tenant := EdgeRoute{Hostname: "edge-canary-cell-1.loop-runtime.local", TenantID: "tn-a"}
+	for _, routes := range [][]EdgeRoute{{platform, tenant}, {tenant, platform}} {
+		r := newTestEdgeRouter(&fakeEdgeRoutes{routes: routes}, fakeTenantCells{"tn-a": "cell-0"})
+
+		if got, err := r.Resolve(context.Background(), "edge-canary-cell-1.prod-dev.getloopscale.app"); err != nil || got != "cell-1" {
+			t.Errorf("%v resolved to %q, %v; want cell-1", routes, got, err)
+		}
+	}
+}
+
+func TestCanaryRoutesPublishOneHostPerCell(t *testing.T) {
+	routes, err := CanaryRoutes{Cells: []string{"cell-0", "cell-1"}, InternalDomain: internalDomain}.ListEdgeRoutes(context.Background())
+	want := []EdgeRoute{
+		{Hostname: "edge-canary-cell-0.loop-runtime.local", CellID: "cell-0"},
+		{Hostname: "edge-canary-cell-1.loop-runtime.local", CellID: "cell-1"},
+	}
+	if err != nil || !slices.Equal(routes, want) {
+		t.Errorf("routes = %v, %v; want %v", routes, err, want)
 	}
 }
