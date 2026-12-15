@@ -53,6 +53,10 @@ var unseenOnStaging = map[string]alertsignals.Unseen{
 		Reason:   "Promtail counts an outcome once it reads one, and no policy denies a healthy staging",
 		Evidence: `vault_audit_log_request_count{type="success"}`,
 	},
+	`vault_audit_device_write_failures_total`: {
+		Reason:   "Promtail counts a failure once it reads one, and OpenBao's audit devices fail no write on a healthy staging",
+		Evidence: `vault_audit_log_request_count{type="success"}`,
+	},
 	`kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}`: {
 		Reason:   "kube-state-metrics exports a reason only while a container waits for it",
 		Evidence: `kube_pod_container_status_restarts_total`,
