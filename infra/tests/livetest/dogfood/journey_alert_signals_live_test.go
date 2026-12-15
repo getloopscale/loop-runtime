@@ -57,6 +57,10 @@ var unseenOnStaging = map[string]alertsignals.Unseen{
 		Reason:   "kube-state-metrics exports a reason only while a container waits for it",
 		Evidence: `kube_pod_container_status_restarts_total`,
 	},
+	`velero_backup_last_successful_timestamp{job="velero",schedule="velero-loop-runtime-gitea-backup"}`: {
+		Reason:   "the backup runs at 02:00 and the 06:00 rebuild starts Velero from nothing, so from noon on the last 6 hours hold no sample",
+		Evidence: `velero_backup_last_successful_timestamp{job="velero",schedule="velero-loop-runtime-crds-backup"}`,
+	},
 	`velero_backup_last_successful_timestamp{job="velero",schedule="velero-loop-runtime-full-backup"}`: {
 		Reason:   "the full backup runs on Sundays, and the nightly rebuild leaves most days without one",
 		Evidence: `velero_backup_last_successful_timestamp{job="velero",schedule="velero-loop-runtime-crds-backup"}`,
