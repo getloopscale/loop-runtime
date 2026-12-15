@@ -78,21 +78,21 @@ func TestPreprodSyncsEachClusterAfterTheLoadBalancersItReads(t *testing.T) {
 		"cell|cell-0||metrics=store.example.com loki=loki.example.com",
 		"cell|cell-1||metrics=store.example.com loki=loki.example.com",
 		"core||name=promtail name=loop-runtime-api name=loop-edge|metrics=store.example.com loki=loki.example.com",
-		"secrets|||metrics=store.example.com loki=loki.example.com",
+		"secrets||name=openbao-snapshot-agent name=promtail name=prometheus-agent|metrics=store.example.com loki=loki.example.com",
 	}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("syncs:\n  %s\nwant:\n  %s", strings.Join(calls, "\n  "), strings.Join(want, "\n  "))
 	}
 }
 
-// The first phase installs OpenBao without the releases that ship its logs and metrics,
-// which need addresses the platform phase creates.
+// The first phase installs OpenBao and what it needs to start. The other releases of its
+// cluster need an initialised vault or addresses the platform phase creates.
 func TestPreprodInstallsOpenBaoBeforeThePlatform(t *testing.T) {
 	calls, out, err := preprodSync(t, "secrets", "")
 	if err != nil {
 		t.Fatalf("sync.sh secrets: %v\n%s", err, out)
 	}
-	if want := []string{"secrets||name!=promtail,name!=prometheus-agent|metrics= loki="}; !slices.Equal(calls, want) {
+	if want := []string{"secrets||name=cert-manager name=cluster-issuer name=openbao-cert name=openbao|metrics= loki="}; !slices.Equal(calls, want) {
 		t.Fatalf("syncs = %v, want %v", calls, want)
 	}
 }

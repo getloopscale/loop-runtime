@@ -12,12 +12,12 @@
 #   Loki           on build; Promtail of core, the cells and secrets pushes to it, and
 #                  loop-runtime-api reads it
 #
-#   secrets    OpenBao on the secrets cluster, without the releases that ship its logs and
-#              metrics. Initialise the vault after it: loop-runtime-api needs the AppRole in
-#              core's loop-runtime-system/loop-runtime-openbao-approle.
+#   secrets    OpenBao on the secrets cluster, and its certificate. Initialise the vault after
+#              it, which also runs the openbao-init release: loop-runtime-api needs the AppRole
+#              in core's loop-runtime-system/loop-runtime-openbao-approle.
 #   platform   core, build, the cells, then core's Promtail, API and loop-edge again, and last
-#              the whole secrets helmfile, whose Promtail and Prometheus agent carry
-#              OpenBao's audit trail. Refuses without both halves of the AppRole.
+#              the secrets cluster's snapshot agent, Promtail and Prometheus agent, which
+#              carry OpenBao's audit trail. Refuses without both halves of the AppRole.
 #
 # Before `platform`: infra/helmfile/scripts/seed-aws-platform-secret.sh,
 # seed-aws-cosign-key.sh and `bootstrap-aws-clusters.sh pre-core`, and the Prometheus Operator
@@ -68,7 +68,8 @@ case "$phase" in
   secrets)
     require OPENBAO_AWS_KMS_KEY_ID
     # The helmfile names the local context; --kube-context replaces it.
-    sync secrets --kube-context secrets --selector 'name!=promtail,name!=prometheus-agent'
+    sync secrets --kube-context secrets --selector name=cert-manager --selector name=cluster-issuer \
+      --selector name=openbao-cert --selector name=openbao
     ;;
   platform)
     require LOOP_RUNTIME_DB_HOST LOOP_RUNTIME_DB_PORT LOOP_RUNTIME_DB_NAME LOOP_RUNTIME_DB_MASTER_SECRET \
@@ -95,7 +96,7 @@ case "$phase" in
       LOOP_RUNTIME_CELL_CONTEXT="$cell" sync cell
     done
     sync core --selector name=promtail --selector name=loop-runtime-api --selector name=loop-edge
-    sync secrets --kube-context secrets
+    sync secrets --kube-context secrets --selector name=openbao-snapshot-agent --selector name=promtail --selector name=prometheus-agent
     # Traefik disables a route whose middleware does not exist, and these are in no release.
     for cluster in core "${cells[@]}"; do
       bash infra/helm/traefik/render-middlewares.sh infra/helmfile/environments/preprod.yaml | kubectl --context "$cluster" apply -f -
