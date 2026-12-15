@@ -145,14 +145,6 @@ externalSecrets:
       - secretKey: LOOP_RUNTIME_ADMIN_SERVICE_AUTH_SECRET_PREVIOUS
         vaultKey: admin/service_auth_secret_previous
 
-  - targetSecret: loop-runtime-service-auth-redis
-    targetNamespace: loop-runtime-system
-    vaultBinary: api
-    vaultCategory: secrets
-    data:
-      - secretKey: password
-        vaultKey: nonce_redis/password
-
   # === loop-console binary (3 secrets) ===
 
   # Phase 3.3 ALIGN: loop-console Deployment already references Secret
