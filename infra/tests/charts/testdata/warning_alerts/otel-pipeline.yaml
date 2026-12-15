@@ -1,0 +1,36 @@
+# Cases for `promtool test rules`, run by TestRewrittenWarningsFireUnderPromtool. Each alert
+# here could not fire before #556; each has a case that makes it fire and one that keeps it
+# silent.
+rule_files:
+  - rules/otel-pipeline.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeOTelExportFailureRate: Tempo refuses one span in ten.
+  - interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_send_failed_spans{exporter="otlp/tempo"}'
+        values: '0+6x30'
+      - series: 'otelcol_exporter_sent_spans{exporter="otlp/tempo"}'
+        values: '0+54x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimeOTelExportFailureRate
+        exp_alerts:
+          - exp_labels:
+              exporter: "otlp/tempo"
+              severity: "warning"
+            exp_annotations:
+              description: "10% of span exports failing."
+              runbook: "Check Tempo connectivity. Verify Collector to Tempo network path. Check Tempo disk usage."
+              summary: "OTel Collector export failure rate > 5%"
+  # LoopRuntimeOTelExportFailureRate: stays silent: every span is sent.
+  - interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_send_failed_spans{exporter="otlp/tempo"}'
+        values: '0x30'
+      - series: 'otelcol_exporter_sent_spans{exporter="otlp/tempo"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimeOTelExportFailureRate
+        exp_alerts: []

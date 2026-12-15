@@ -44,9 +44,6 @@ var (
 	//   "assigned"   — cell found, request routed normally
 	//   "fallback"   — primary cell unavailable, default-cell substituted
 	//   "error"      — cell_id empty or unknown, no fallback possible
-	//
-	// Alert MultiCellRouterErrorRate fires when
-	// rate(loop_runtime_cell_routing_decisions_total{decision="error"}[5m]) > 0.01.
 	CellRoutingDecisions = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "loop_runtime_cell_routing_decisions_total",
 		Help: "Routing decisions made by DynamicRouter, labelled by cell + outcome (assigned|fallback|error).",
@@ -60,40 +57,13 @@ var (
 		Help: "Edge host-to-cell lookups served by /internal/edge/route, labelled by outcome.",
 	}, []string{"outcome"})
 
-	// CellHealth is 1 if the cell's ClusterCredential reports
-	// status.connected=true AND its kubeconfig responds to a probe within
-	// the refresh interval, else 0. Aggregates the connectivity SoT (CC
-	// CRD) into a single boolean for alerting.
-	//
-	// Alert CellUnhealthy fires when loop_runtime_cell_health == 0 for any cell
-	// for 2 consecutive minutes. Pages on-call.
-	CellHealth = promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "loop_runtime_cell_health",
-		Help: "1 if cell's ClusterCredential is connected and reachable, 0 otherwise.",
-	}, []string{"cell"})
-
-	// CellCapacityPods tracks the number of pods (across all tenant
-	// namespaces) currently scheduled on each cell. Feeds capacity
-	// planning + the `cells.capacity_tenants_max` gate (when consumer
-	// in placement layer ships, T5.5 follow-up). Updated by a periodic
-	// collector (planned: every 60s, mirroring CellDiscoveryCount).
-	CellCapacityPods = promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "loop_runtime_cell_capacity_pods",
-		Help: "Number of pods currently scheduled on each cell (sum across tenant namespaces).",
-	}, []string{"cell"})
-
-	// ClusterCredentialStatus mirrors ClusterCredential CR
-	// status.connected as a per-cell gauge. Lets alerts trigger on
-	// connectivity flapping without polling K8s API directly. Audit
-	// T0.1 action item A5.
-	//
-	// Distinct from CellHealth: this is the RAW CC status; CellHealth
-	// adds active probing (a CC may report connected=true but the API
-	// server became unreachable in the last 60s).
+	// ClusterCredentialStatus mirrors each ClusterCredential's status.connected, which the
+	// platform operator sets from a request to the cell's /healthz. placement.K8sCellStore
+	// writes it on every read of the cells. Alert: ClusterCredentialDisconnected.
 	ClusterCredentialStatus = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "loop_runtime_cluster_credential_status",
-		Help: "1 if ClusterCredential.status.connected=true, 0 otherwise. Per-cell.",
-	}, []string{"cell", "connected"})
+		Help: "1 if the cell's ClusterCredential reports status.connected=true, 0 otherwise.",
+	}, []string{"cell"})
 
 	// PulumiArchivesTotal tracks the number of Pulumi state archives
 	// in s3://loop-runtime-archive/pulumi-state/. CHG-2026-04-30-INFRA-NORMALIZE

@@ -1,3 +1,6 @@
+# No latency alert: the sign step is not timed yet (emitSigstoreObservations,
+# api/internal/builds), so there is no duration to compare.
+#
 # T4.2 of plan 2026-05-28-meet-001-engineering-closure-plan.md.
 # CR-8 (MEET-2026-05-28-001 SRE review): "no SLO for sign-step
 # end-to-end, no SLO for attest-step, no error budget for
@@ -24,28 +27,6 @@ spec:
   groups:
     - name: loop-runtime.sigstore
       rules:
-        # 1. Sign step P99 latency. The cosign sign duration histogram
-        # uses LinearBuckets(1, 5, 12) so the realistic worst-case bin
-        # is 56s; alert fires when P99 exceeds 60s for 10 minutes.
-        # Operators investigate Fulcio cert issuance or Rekor record
-        # latency (the two components inside the sign step) using the
-        # loop_runtime_cosign_sign_errors_total{component} counter for
-        # attribution.
-        - alert: LoopRuntimeCosignSignSlow
-          expr: |
-            histogram_quantile(
-              0.99,
-              rate(loop_runtime_cosign_sign_duration_seconds_bucket[10m])
-            ) > 60
-          for: 10m
-          labels:
-            severity: critical
-            domain: sigstore
-          annotations:
-            summary: "Cosign sign P99 latency > 60s"
-            description: "Cosign sign step P99 latency exceeded 60s over the last 10m. Investigate Fulcio cert-issue or Rekor-record subcalls."
-            runbook: "https://docs.getloopscale.com/runbooks/alerts/LoopRuntimeCosignSignSlow"
-
         # 2. Sign error rate. Denominator (sign_total) added in T4.1
         # specifically as part of EC-7. Threshold 1% over 10m of 5m
         # rate windows.

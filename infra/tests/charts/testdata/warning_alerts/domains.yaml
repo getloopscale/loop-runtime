@@ -1,0 +1,82 @@
+# Cases for `promtool test rules`, run by TestRewrittenWarningsFireUnderPromtool. Each alert
+# here could not fire before #556; each has a case that makes it fire and one that keeps it
+# silent.
+rule_files:
+  - rules/domains.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeDomainProvisioningStuck: the health checker gave up on one domain.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_domain_provisioning_timeouts_total'
+        values: '0x5 1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeDomainProvisioningStuck
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "A custom domain spent an hour in provisioning and was marked failed. The API log line 'domain provisioning timed out' names it."
+              runbook: "Check DomainProvisioner logs. Verify ArgoCD sync is working. Check cert-manager for pending Certificate CRs. If HTTP-01 challenge fails, verify CNAME resolves through CF Tunnel."
+              summary: "Custom domain stuck in provisioning"
+  # LoopRuntimeDomainProvisioningStuck: stays silent: no domain timed out.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_domain_provisioning_timeouts_total'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeDomainProvisioningStuck
+        exp_alerts: []
+  # LoopRuntimeDomainCNAMELost: one weekly check failed.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_domain_cname_check_failures_total'
+        values: '0x5 1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeDomainCNAMELost
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "A custom domain no longer points to the platform. The API log line 'CNAME check failed' names the domain and the tenant."
+              runbook: "DomainHealthChecker weekly CNAME re-verification failed. After 14 days (2 consecutive failures), the domain degrades to failed and IngressRoute is removed. Contact tenant if pattern persists."
+              summary: "Custom domain CNAME check failing"
+  # LoopRuntimeDomainCNAMELost: stays silent: every check passed.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_domain_cname_check_failures_total'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeDomainCNAMELost
+        exp_alerts: []
+  # LoopRuntimeDomainHealthCheckerDown: the certificate check fails every minute.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_domain_health_checker_errors_total{check="tls_expiry"}'
+        values: '0+1x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: LoopRuntimeDomainHealthCheckerDown
+        exp_alerts:
+          - exp_labels:
+              check: "tls_expiry"
+              severity: "warning"
+            exp_annotations:
+              description: "Domain health checker has 5+ errors in tls_expiry check in the last 30 minutes."
+              runbook: "Check API leader pod logs for DomainHealthChecker errors. Verify database connectivity."
+              summary: "Domain health checker producing errors"
+  # LoopRuntimeDomainHealthCheckerDown: stays silent: a customer has not created the DNS record.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_domain_health_checker_errors_total{check="auto_verify"}'
+        values: '0+1x60'
+      - series: 'loop_runtime_domain_health_checker_errors_total{check="tls_expiry"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: LoopRuntimeDomainHealthCheckerDown
+        exp_alerts: []

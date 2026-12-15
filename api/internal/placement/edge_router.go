@@ -22,10 +22,12 @@ var ErrEdgeRouteNotFound = errors.New("placement: no route publishes this host")
 // cannot be told apart from a host that exists. The edge should answer 503, not 404.
 var ErrEdgeRoutesNotLoaded = errors.New("placement: edge route index not loaded")
 
-// EdgeRoute is one published hostname and the tenant that owns it.
+// EdgeRoute is one published hostname and who owns it: a tenant, whose placement names
+// the cell, or the platform itself, which names the cell in CellID.
 type EdgeRoute struct {
 	Hostname string
 	TenantID string
+	CellID   string
 }
 
 // EdgeRouteSource lists every published route across all cells.
@@ -193,11 +195,22 @@ func (r *EdgeRouter) refreshLocked(ctx context.Context) error {
 		return fmt.Errorf("list edge routes: %w", err)
 	}
 
+	platform := map[string]string{} // key → cell
+	for _, rt := range routes {
+		if key := r.keyForRoute(rt.Hostname); key != "" && rt.CellID != "" {
+			platform[key] = rt.CellID
+		}
+	}
+
 	owners := map[string]string{} // key → tenant
 	ambiguous := map[string]bool{}
 	for _, rt := range routes {
 		key := r.keyForRoute(rt.Hostname)
 		if key == "" || rt.TenantID == "" {
+			continue
+		}
+		if _, taken := platform[key]; taken {
+			r.logger.Warn("edge route label belongs to the platform; the tenant's route is not routed", "key", key, "tenant_id", rt.TenantID)
 			continue
 		}
 		if prev, ok := owners[key]; ok && prev != rt.TenantID {
@@ -208,7 +221,10 @@ func (r *EdgeRouter) refreshLocked(ctx context.Context) error {
 	}
 
 	tenantCell := map[string]string{}
-	index := make(map[string]string, len(owners))
+	index := make(map[string]string, len(owners)+len(platform))
+	for key, cell := range platform {
+		index[key] = cell
+	}
 	skipped := 0
 	for key, tenant := range owners {
 		if ambiguous[key] {

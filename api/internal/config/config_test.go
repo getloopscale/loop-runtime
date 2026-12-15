@@ -5,6 +5,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -825,5 +826,15 @@ func TestLoad_ChecksReusedImagesInECROnlyWhenAsked(t *testing.T) {
 	t.Setenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR", "true")
 	if !Load().TenantRegistryECR {
 		t.Error("TenantRegistryECR is off with LOOP_RUNTIME_TENANT_REGISTRY_ECR=true")
+	}
+}
+
+func TestLoad_ReadsTheCellsThatRunAnEdgeCanary(t *testing.T) {
+	t.Setenv("LOOP_RUNTIME_EDGE_CANARY_CELLS", "cell-0, cell-1,")
+	if got := strings.Join(Load().EdgeCanaryCellIDs(), "|"); got != "cell-0|cell-1" {
+		t.Errorf("cells = %q, want cell-0|cell-1", got)
+	}
+	if got := (Config{}).EdgeCanaryCellIDs(); len(got) != 0 {
+		t.Errorf("no setting gives the cells %q", got)
 	}
 }

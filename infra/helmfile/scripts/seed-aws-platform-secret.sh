@@ -86,6 +86,11 @@ wanted = {
     "loopdatabases-provisioner-password": "hex32",
     # The database proxy's credential for loopdatabases' lookup route (loop-databases#5).
     "loopdatabases-proxy-key": "hex32",
+    # LoopSandbox: its PostgreSQL password, the key that seals snapshots and paused
+    # sandboxes, and the key that seals the secrets tenants store.
+    "loopsandbox-db-password": "hex32",
+    "loopsandbox-snapshot-key": "hex32",
+    "loopsandbox-secrets-key": "hex32",
     # Grafana's admin login, email and password, where the environment serves Grafana at
     # a public host (environments/<env>.yaml grafana.publicHost). Grafana takes the email
     # as a login too, so it is random rather than its default admin@localhost. A host

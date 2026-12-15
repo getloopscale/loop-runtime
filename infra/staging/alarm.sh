@@ -13,6 +13,10 @@
 #   alarm.sh check-disk     raises or clears "disk" against DISK_LIMIT_PERCENT of /
 #   alarm.sh check-tokens   raises or clears "token-expiry" for the host's GitHub tokens
 #
+# The "rebuild" alarm is also pushed to the phone through ntfy, straight from this host:
+# Alertmanager holds every alert back while the rebuild runs
+# (infra/staging/metrics-store/rules/staging-rebuild.yml).
+#
 # The token is an installation token of the staging GitHub App, which has Issues read and
 # write (infra/staging/github-token.sh); without the App, the host's status token, with
 # Issues read and write added.
@@ -28,6 +32,8 @@ DISK_LIMIT_PERCENT="${ALARM_DISK_LIMIT_PERCENT:-80}"
 TOKEN_FILES="${ALARM_TOKEN_FILES:-$TOKEN_FILE /etc/loop-runtime-staging/ghcr-pull.json}"
 TOKEN_WARN_DAYS="${ALARM_TOKEN_WARN_DAYS:-14}"
 APP_CONFIG="${GITHUB_APP_CONFIG-/etc/loop-runtime-staging/github-deploy-app.json}"
+NTFY_URL="${ALARM_NTFY_URL:-https://ntfy.sh}"
+NTFY_TOPIC_FILE="${ALARM_NTFY_TOPIC_FILE:-/etc/loop-runtime-staging/ntfy-alert-topic}"
 LABEL=staging-alarm
 HOST="$(hostname)"
 
@@ -62,8 +68,24 @@ comment() {
   github -X POST "$GITHUB_API/repos/$REPO/issues/$1/comments" -d "$(jq -n --arg body "$2" '{body: $body}')" >/dev/null
 }
 
+# push <alarm> <summary>: sends it to the phone. Whoever knows the topic can read it, so it
+# reaches curl through a file descriptor. A push that fails must not stop the issue.
+push() {
+  local topic
+  if ! topic=$(tr -d '[:space:]' <"$NTFY_TOPIC_FILE" 2>/dev/null) || [[ -z "$topic" ]]; then
+    echo "staging-alarm: no ntfy topic in $NTFY_TOPIC_FILE; the $1 alarm is not pushed" >&2
+    return 0
+  fi
+  curl -fsS --max-time 30 -o /dev/null -K <(printf 'url = "%s/%s"\n' "$NTFY_URL" "$topic") \
+    -H "Title: $(title_of "$1")" -H "Priority: high" --data-binary "$2" \
+    || echo "staging-alarm: ntfy did not take the $1 alarm" >&2
+}
+
 raise() {
   local alarm=$1 summary=$2 details="" body number
+  if [[ "$alarm" == rebuild ]]; then
+    push "$alarm" "$summary"
+  fi
   if [[ -n "${3:-}" && -f "$3" ]]; then
     details=$(tail -n 60 "$3")
   fi

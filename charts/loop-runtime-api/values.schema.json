@@ -351,6 +351,9 @@
         "edgeKvsArn": {
           "type": "string"
         },
+        "edgeCanaryCells": {
+          "type": "string"
+        },
         "tenantRegistryEcr": {
           "type": "boolean"
         },
