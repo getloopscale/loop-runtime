@@ -1,0 +1,84 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/velero.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
+rule_files:
+  - rules/velero.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeVeleroBackupStale: the last successful backup is a day before the start.
+  - interval: 1m
+    input_series:
+      - series: 'velero_backup_last_successful_timestamp{schedule="loop-runtime-daily"}'
+        values: '-86400x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimeVeleroBackupStale
+        exp_alerts:
+          - exp_labels:
+              schedule: "loop-runtime-daily"
+              severity: "critical"
+            exp_annotations:
+              description: "Last successful run of schedule loop-runtime-daily is older than 12 hours. RPO exceeded \u2014 risk of data loss in case of cluster failure."
+              runbook: "docs/runbooks.md"
+              summary: "Velero backup 'loop-runtime-daily' is stale (>12h)"
+  # LoopRuntimeVeleroBackupFailing: a backup failed.
+  - interval: 1m
+    input_series:
+      - series: 'velero_backup_failure_total{schedule="loop-runtime-daily"}'
+        values: '0 0 1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeVeleroBackupFailing
+        exp_alerts:
+          - exp_labels:
+              schedule: "loop-runtime-daily"
+              severity: "critical"
+            exp_annotations:
+              description: "Schedule loop-runtime-daily produced one or more failed backups in the last 6 hours."
+              runbook: "docs/runbooks.md"
+              summary: "Velero backup 'loop-runtime-daily' is failing"
+  # LoopRuntimeVeleroServerDown: the Velero target is down.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="velero",instance="velero:8085"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeVeleroServerDown
+        exp_alerts:
+          - exp_labels:
+              instance: "velero:8085"
+              job: "velero"
+              severity: "critical"
+            exp_annotations:
+              description: "Velero deployment has been unreachable for >2 minutes. No backups will run while the server is down."
+              runbook: "docs/runbooks.md"
+              summary: "Velero server is down"
+  # LoopRuntimeVeleroBackupStale stays silent: the last backup is minutes old.
+  - interval: 1m
+    input_series:
+      - series: 'velero_backup_last_successful_timestamp{schedule="loop-runtime-daily"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimeVeleroBackupStale
+        exp_alerts: []
+  # LoopRuntimeVeleroBackupFailing stays silent: no backup failed.
+  - interval: 1m
+    input_series:
+      - series: 'velero_backup_failure_total{schedule="loop-runtime-daily"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeVeleroBackupFailing
+        exp_alerts: []
+  # LoopRuntimeVeleroServerDown stays silent: Velero is up.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="velero",instance="velero:8085"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeVeleroServerDown
+        exp_alerts: []
