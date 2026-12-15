@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package unit
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// preprodSync runs infra/preprod/sync.sh with a helmfile that writes down each call and the
+// load balancer names it was given, and a kubectl that answers for the Ingresses and the
+// OpenBao AppRole. approle is what core's loop-runtime-openbao-approle holds.
+func preprodSync(t *testing.T, phase, approle string, unset ...string) (calls []string, output string, err error) {
+	t.Helper()
+	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/usr/bin/env bash\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("helmfile", `file="" selector=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[i]}" in
+    -f) file="$(basename "${args[i+1]}" .helmfile.yaml.gotmpl)" ;;
+    --selector) selector+="${args[i+1]} " ;;
+  esac
+done
+echo "$file|${LOOP_RUNTIME_CELL_CONTEXT:-}|${selector% }|metrics=${LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME:-} loki=${LOOP_RUNTIME_LOKI_ALB_DNS_NAME:-}" >> "$CALLS"
+`)
+	write("kubectl", `case "$*" in
+  *"get ingress loki-internal"*) printf loki.example.com ;;
+  *"get ingress metrics-store-internal"*) printf store.example.com ;;
+  *"get secret loop-runtime-openbao-approle"*) printf '%s' "$APPROLE" ;;
+  *"apply -f -"*) cat >/dev/null ;;
+  *"get secret cosign-signing-key"*) printf -- '-----BEGIN PUBLIC KEY-----' | base64 ;;
+esac
+`)
+	write("helm", "")
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "preprod", "sync.sh"), phase)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "CALLS="+log, "APPROLE="+approle,
+		"RETRY_ATTEMPTS=1", "RETRY_PAUSE_SECONDS=0")
+	for _, name := range []string{
+		"LOOP_RUNTIME_DB_HOST", "LOOP_RUNTIME_DB_PORT", "LOOP_RUNTIME_DB_NAME", "LOOP_RUNTIME_DB_MASTER_SECRET",
+		"LOOP_RUNTIME_CACHE_HOST", "LOOP_RUNTIME_CACHE_PORT", "LOOP_RUNTIME_CACHE_AUTH_SECRET", "LOOP_RUNTIME_VPC_ID",
+		"LOOP_RUNTIME_EDGE_KVS_ARN", "LOOP_RUNTIME_CONSOLE_CERTIFICATE_ARN", "LOOP_RUNTIME_ORIGIN_CERTIFICATE_ARN",
+		"LOOP_RUNTIME_CORE_API_INTERNAL_CERTIFICATE_ARN", "LOOP_RUNTIME_CORE_API_INTERNAL_URL", "LOOP_RUNTIME_CELL_ORIGINS",
+		"LOOP_RUNTIME_GITHUB_APP_SLUG", "LOOP_RUNTIME_GITHUB_APP_CLIENT_ID", "LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY",
+		"LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY", "OPENBAO_AWS_KMS_KEY_ID",
+	} {
+		if !slices.Contains(unset, name) {
+			cmd.Env = append(cmd.Env, name+"=set")
+		}
+	}
+	out, err := cmd.CombinedOutput()
+	if b, readErr := os.ReadFile(log); readErr == nil {
+		calls = strings.Split(strings.TrimSpace(string(b)), "\n")
+	}
+	return calls, string(out), err
+}
+
+// Each cluster is synced once what it reads exists: the build cluster and the cells write
+// their metrics to core's store, core, the cells and the secrets cluster send their logs to
+// the build cluster's Loki, and both answer on load balancers a sync creates.
+func TestPreprodSyncsEachClusterAfterTheLoadBalancersItReads(t *testing.T) {
+	calls, out, err := preprodSync(t, "platform", "role secret")
+	if err != nil {
+		t.Fatalf("sync.sh platform: %v\n%s", err, out)
+	}
+	want := []string{
+		"core||name!=promtail,name!=loop-edge|metrics= loki=",
+		"build|||metrics=store.example.com loki=",
+		"cell|cell-0||metrics=store.example.com loki=loki.example.com",
+		"cell|cell-1||metrics=store.example.com loki=loki.example.com",
+		"core||name=promtail name=loop-runtime-api name=loop-edge|metrics=store.example.com loki=loki.example.com",
+		"secrets||name=openbao-snapshot-agent name=promtail name=prometheus-agent|metrics=store.example.com loki=loki.example.com",
+	}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("syncs:\n  %s\nwant:\n  %s", strings.Join(calls, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+// The first phase installs OpenBao and what it needs to start. The other releases of its
+// cluster need an initialised vault or addresses the platform phase creates.
+func TestPreprodInstallsOpenBaoBeforeThePlatform(t *testing.T) {
+	calls, out, err := preprodSync(t, "secrets", "")
+	if err != nil {
+		t.Fatalf("sync.sh secrets: %v\n%s", err, out)
+	}
+	if want := []string{"secrets||name=cert-manager name=cluster-issuer name=openbao-cert name=openbao|metrics= loki="}; !slices.Equal(calls, want) {
+		t.Fatalf("syncs = %v, want %v", calls, want)
+	}
+}
+
+func TestPreprodSyncRefusesBeforeTouchingACluster(t *testing.T) {
+	for name, tc := range map[string]struct {
+		phase, approle, unset, says string
+	}{
+		"OpenBao not initialised": {"platform", "role", "", "loop-runtime-openbao-approle"},
+		"an output is missing":    {"platform", "role secret", "LOOP_RUNTIME_DB_HOST", "LOOP_RUNTIME_DB_HOST"},
+		"unknown phase":           {"everything", "role secret", "", "usage"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls, out, err := preprodSync(t, tc.phase, tc.approle, tc.unset)
+			if err == nil || len(calls) != 0 {
+				t.Fatalf("err = %v, syncs = %v; want a refusal before the first sync", err, calls)
+			}
+			if !strings.Contains(out, tc.says) {
+				t.Errorf("the refusal does not name %s:\n%s", tc.says, out)
+			}
+		})
+	}
+}

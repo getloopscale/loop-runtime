@@ -864,6 +864,12 @@
         },
         "plaintextListener": {
           "type": "boolean"
+        },
+        "tags": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       }
     },
