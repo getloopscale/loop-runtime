@@ -48,6 +48,8 @@ type Absent struct {
 	Selector string
 }
 
+func (a Absent) String() string { return a.Alert + ": " + a.Selector }
+
 // Query runs an instant query and returns how many series it answers with.
 type Query func(ctx context.Context, promql string) (int, error)
 

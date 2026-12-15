@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -133,7 +134,12 @@ var _ = Describe("Alerts have a signal", Label("live", "dogfood", "alert-signals
 		Eventually(func(g Gomega, ctx context.Context) {
 			absent, stale, err := alertsignals.Find(ctx, rules, query, unseenOnStaging)
 			g.Expect(err).ToNot(HaveOccurred())
-			g.Expect(absent).To(BeEmpty(), "these alerts cannot fire: nothing exports what they read")
+			// Gomega cuts a long value short, and the cut would hide the last alerts.
+			lines := make([]string, 0, len(absent))
+			for _, a := range absent {
+				lines = append(lines, a.String())
+			}
+			g.Expect(lines).To(HaveLen(0), "these alerts cannot fire, because nothing exports what they read:\n%s", strings.Join(lines, "\n"))
 			g.Expect(stale).To(BeEmpty(), "no alert reads these any more: remove them from unseenOnStaging")
 		}).WithContext(context.Background()).WithTimeout(5 * time.Minute).WithPolling(20 * time.Second).Should(Succeed())
 	})
