@@ -82,7 +82,7 @@ jobs:
           persist-credentials: false
       - id: scope
         env:
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_REF: ${{ github.base_ref }}
         run: |
@@ -672,21 +672,19 @@ jobs:
 
           exit "$fail"
 
-      # Read by ci_scope.py on the push to develop. Written only when `go` and `secrets` ran and
-      # passed here. A failed write costs a repeated run on develop and says nothing about the
-      # change, so it warns and the gate keeps its verdict.
-      - name: Record the tree this run proved
-        if: >-
+      # The proof ci_scope.py reads on the push to develop, written only when `go` and `secrets`
+      # ran and passed here. A status that cannot be written costs a repeated run on develop and
+      # says nothing about the change, so the script warns and the gate keeps its verdict.
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+        if: &proved >-
           github.event_name == 'pull_request' && github.base_ref == 'develop' &&
           needs.go.result == 'success' && needs.secrets.result == 'success'
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Record the tree this run proved
+        if: *proved
         env:
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          if ! tree=$(gh api "repos/${GITHUB_REPOSITORY}/git/commits/${GITHUB_SHA}" --jq .tree.sha) ||
-             ! gh api --silent "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
-               -f state=success -f context=ci/proven-tree -f "description=${tree}" \
-               -f "target_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"; then
-            echo "::warning::could not record the proven tree; develop will run the whole tier"
-          fi
+        run: python3 .github/scripts/ci_scope.py record-tree

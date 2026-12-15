@@ -5,9 +5,13 @@ package unit
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -26,35 +30,54 @@ const (
 
 type object = map[string]any
 
-// fakeAPI answers `gh api <path>` from a map. A path outside the map fails, as an API error does.
+// fakeAPI is the GitHub API as a map from path to answer. A path outside the map is a 404, and a
+// value of type pages is served one page at a time.
 type fakeAPI map[string]any
 
-func (api fakeAPI) run(t *testing.T, command string) string {
+type pages [][]object
+
+// run executes ci_scope.py against the fake API and returns what it printed and what it posted.
+func (api fakeAPI) run(t *testing.T, command string) (printed string, posted map[string]object) {
 	t.Helper()
-	bin := t.TempDir()
-	answers, err := json.Marshal(api)
-	if err != nil {
-		t.Fatal(err)
-	}
-	write := func(name, content string) {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(content), 0o700); err != nil { //nolint:gosec // a stand-in executable in a test directory
-			t.Fatal(err)
+	posted = map[string]object{}
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.RequestURI(), "/")
+		if r.Method == http.MethodPost {
+			body := object{}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("POST %s: %v", path, err)
+			}
+			posted[path] = body
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte("{}"))
+			return
 		}
-	}
-	write("answers.json", string(answers))
-	write("gh", `#!/usr/bin/env python3
-import json, os, sys
-answers = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "answers.json")))
-path = sys.argv[2]
-if path not in answers:
-    sys.exit("HTTP 404: " + path)
-json.dump([answers[path]] if "--slurp" in sys.argv else answers[path], sys.stdout)
-`)
+		path, number, _ := strings.Cut(path, "&fake-page=")
+		answer, ok := api[path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if split, paged := answer.(pages); paged {
+			at, _ := strconv.Atoi(number)
+			if at+1 < len(split) {
+				w.Header().Set("Link", fmt.Sprintf(`<%s/%s&fake-page=%d>; rel="next"`, server.URL, path, at+1))
+			}
+			answer = split[at]
+		}
+		if err := json.NewEncoder(w).Encode(answer); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+
 	cmd := exec.Command("python3", filepath.Join(repoRoot(), ".github", "scripts", "ci_scope.py"), command) //nolint:gosec // a fixed script of this repository
 	cmd.Dir = repoRoot()
 	cmd.Env = append(os.Environ(),
-		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"GITHUB_REPOSITORY="+scopeRepo, "GITHUB_SHA="+scopeMerge, "PR_NUMBER=7", "RUNNER_OS=Linux")
+		"GITHUB_API_URL="+server.URL, "GITHUB_TOKEN=fake", "GITHUB_SERVER_URL=https://github.com", //nolint:gosec // not a credential
+		"GITHUB_REPOSITORY="+scopeRepo, "GITHUB_SHA="+scopeMerge, "GITHUB_RUN_ID=42",
+		"HEAD_SHA="+scopeHead, "PR_NUMBER=7", "RUNNER_OS=Linux")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -62,7 +85,7 @@ json.dump([answers[path]] if "--slurp" in sys.argv else answers[path], sys.stdou
 		t.Fatalf("ci_scope.py %s: %v\n%s", command, err, stderr.String())
 	}
 	t.Log(strings.TrimSpace(stderr.String()))
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(string(out)), posted
 }
 
 func goCacheKey(t *testing.T, scope string) string {
@@ -109,7 +132,7 @@ func provenAPI(t *testing.T, change func(api fakeAPI, status, run object)) fakeA
 }
 
 func TestProvenTreeNeedsAGreenRunOfTheSameTree(t *testing.T) {
-	if got := provenAPI(t, nil).run(t, "proven-tree"); got != "true" {
+	if got, _ := provenAPI(t, nil).run(t, "proven-tree"); got != "true" {
 		t.Fatalf("a tree its pull request proved: got %s, want true", got)
 	}
 	base := "repos/" + scopeRepo
@@ -133,10 +156,27 @@ func TestProvenTreeNeedsAGreenRunOfTheSameTree(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := provenAPI(t, change).run(t, "proven-tree"); got != "false" {
+			if got, _ := provenAPI(t, change).run(t, "proven-tree"); got != "false" {
 				t.Errorf("got %s, want false: develop would skip tests nobody ran", got)
 			}
 		})
+	}
+}
+
+// What record-tree writes is what proven-tree accepts.
+func TestTheRecordedTreeIsTheOneDevelopAccepts(t *testing.T) {
+	base := "repos/" + scopeRepo
+	_, posted := provenAPI(t, nil).run(t, "record-tree")
+	proof, ok := posted[base+"/statuses/"+scopeHead]
+	if !ok {
+		t.Fatalf("no status written on the head of the pull request: %v", posted)
+	}
+	proof["creator"] = object{"login": "github-actions[bot]"}
+	api := provenAPI(t, func(api fakeAPI, _, _ object) {
+		api[base+"/commits/"+scopeHead+"/statuses?per_page=100"] = []object{proof}
+	})
+	if got, _ := api.run(t, "proven-tree"); got != "true" {
+		t.Errorf("develop refused the proof %v", proof)
 	}
 }
 
@@ -152,15 +192,18 @@ func TestDocsOnlyMeansEveryFileIsMarkdown(t *testing.T) {
 		api  fakeAPI
 		want string
 	}{
-		"only Markdown":                 {files(object{"filename": "README.md"}, object{"filename": "api/NOTES.md"}), "true"},
-		"one file of code":              {files(object{"filename": "README.md"}, object{"filename": "api/main.go"}), "false"},
-		"code renamed to Markdown":      {files(object{"filename": "api/main.md", "previous_filename": "api/main.go"}), "false"},
+		"only Markdown":            {files(object{"filename": "README.md"}, object{"filename": "api/NOTES.md"}), "true"},
+		"one file of code":         {files(object{"filename": "README.md"}, object{"filename": "api/main.go"}), "false"},
+		"code renamed to Markdown": {files(object{"filename": "api/main.md", "previous_filename": "api/main.go"}), "false"},
+		"code on the second page": {fakeAPI{"repos/" + scopeRepo + "/pulls/7/files?per_page=100": pages{
+			{{"filename": "README.md"}}, {{"filename": "api/main.go"}},
+		}}, "false"},
 		"a list GitHub may have cut":    {files(tooMany...), "false"},
 		"no file":                       {files(), "false"},
 		"a list that could not be read": {fakeAPI{}, "false"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := tc.api.run(t, "docs-only"); got != tc.want {
+			if got, _ := tc.api.run(t, "docs-only"); got != tc.want {
 				t.Errorf("got %s, want %s", got, tc.want)
 			}
 		})
@@ -190,7 +233,7 @@ func TestAPushIsCoveredOnlyByAPullRequestRunThatExists(t *testing.T) {
 			if tc.runs != nil {
 				api[base+"/actions/workflows/ci.yml/runs?event=pull_request&head_sha="+scopeMerge] = tc.runs
 			}
-			if got := api.run(t, "pr-scans"); got != tc.want {
+			if got, _ := api.run(t, "pr-scans"); got != tc.want {
 				t.Errorf("got %s, want %s", got, tc.want)
 			}
 		})
