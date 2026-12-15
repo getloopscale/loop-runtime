@@ -33,6 +33,7 @@ to [Semantic Versioning](https://semver.org/).
 
 - `VaultAuditLogStalled` and `LoopRuntimeReleaseAttestationRekorURLNullRate` can fire. Both compared vectors whose labels never matched, so their result was always empty. (#540)
 - `BuildFailureRateHigh` and `LoopRuntimeBuildPipelineBudgetBurn` fire when builds fail. They matched `status="FAILED"`, and the API writes `failed`. (#547)
+- The OpenBao bootstrap no longer writes the root token and the unseal shares to the deploy log. (#564)
 - The API's rate limits hold across replicas. The per-identity read and write budgets, the pre-auth address limit and the domain re-verification limit count in the platform's Valkey when `rateLimitStore` names it, so two replicas admit the configured budget in total instead of once each. Staging sets it from the platform Valkey, with the `loop-runtime-api-store` token and the emulator's CA. When the store fails or takes over 100 ms, the request is counted in the replica's own memory, as before, and `loop_runtime_api_rate_limit_store_errors_total` grows; the `LoopRuntimeRateLimitStoreFailing` alert fires after 10 minutes of it. (#430)
 
 - The three critical Sigstore alerts (`LoopRuntimeCosignSignSlow`, `LoopRuntimeCosignSignErrorRate`, `LoopRuntimeReleaseAttestationRekorURLNullRate`) load. Each carried the label `runtime.getloopscale.com/plan`, which is not a valid Prometheus label name, so Prometheus refused the whole rule group. (#525)
