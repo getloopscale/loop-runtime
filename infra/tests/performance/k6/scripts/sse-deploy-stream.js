@@ -38,7 +38,7 @@ import {
   submitBuild,
   getBuildStatus,
   healthCheck,
-  seedTenants,
+  seedTenants, signedIn,
   deleteTenants,
   API_URL,
   RUN_ID,
@@ -141,11 +141,10 @@ export default function (data) {
     const sseStart = Date.now();
 
     const sseRes = http.get(sseURL, {
-      headers: {
-        Authorization: `Bearer ${tenant.token}`,
+      headers: Object.assign(signedIn(tenant), {
         'Accept': 'text/event-stream',
         'Cache-Control': 'no-cache',
-      },
+      }),
       tags: { endpoint: 'sse_build_events' },
       timeout: `${SSE_TIMEOUT_MS}ms`,
     });

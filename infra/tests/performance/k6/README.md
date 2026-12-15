@@ -38,23 +38,23 @@ Every test tenant is a real account, made the way a customer makes one (#527):
 
 1. Kratos' browser registration flow at `K6_AUTH_URL`, with an address at Resend's
    delivery sink (`delivered+k6-<run>-<label>@resend.dev`).
-2. loop-console exchanges the session for a bearer token at
-   `K6_CLOUD_URL/v1/auth/session/token`. It allows 10 exchanges a minute per client
-   address, so seeding N tenants takes about N/10 minutes.
-3. The first token creates the team; the first project creates its Tenant CR.
+2. The registration signs the account in, and its Kratos session cookie is the credential
+   from there on, the one the dashboard uses.
+3. The first call creates the team; the first project creates its Tenant CR.
 
-Every call then carries that token: the API through the console's `/engine` proxy
+Every call then carries that cookie: the API through the console's `/engine` proxy
 (`K6_API_URL`, the CLI's `LOOPSCALE_URL`), sandboxes, API keys and RAG on `K6_APP_URL`.
-Nothing is seeded in the database and no Secret is read. Each script's `teardown()`
-deletes its projects and then its tenants as their owner (`DELETE /api/v1/tenants/{id}`,
-kept for a grace period before the purge), and fails the run when a deletion is refused.
+The console checks the session with Kratos on every call, so that time is part of each
+measured latency. A session lasts 24 hours. Nothing is seeded in the database and no Secret
+is read. Each script's `teardown()` deletes its projects and then its tenants as their owner
+(`DELETE /api/v1/tenants/{id}`, kept for a grace period before the purge), and fails the run
+when a deletion is refused.
 
 | Variable | Default |
 |---|---|
 | `K6_API_URL` | `$K6_APP_URL/engine` |
 | `K6_HEALTH_URL` | the API Service in the cluster, port 3001 |
 | `K6_AUTH_URL` | `https://auth.staging.getloopscale.com` |
-| `K6_CLOUD_URL` | `https://cloud.staging.getloopscale.com` |
 | `K6_APP_URL` | `https://app.staging.getloopscale.com` |
 | `K6_TENANTS` | each script's own |
 | `K6_RUN_ID` | a timestamp; names the run's accounts and projects |

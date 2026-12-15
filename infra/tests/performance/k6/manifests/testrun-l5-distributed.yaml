@@ -34,8 +34,6 @@ spec:
         value: "http://loop-runtime-api.loop-runtime-system.svc.cluster.local:3001/api/v1/health"
       - name: K6_AUTH_URL
         value: "https://auth.staging.getloopscale.com"
-      - name: K6_CLOUD_URL
-        value: "https://cloud.staging.getloopscale.com"
       - name: K6_APP_URL
         value: "https://app.staging.getloopscale.com"
       - name: K6_PROMETHEUS_RW_SERVER_URL

@@ -33,7 +33,7 @@ import { group } from 'k6';
 import { Trend, Counter } from 'k6/metrics';
 import http from 'k6/http';
 
-import { API_URL, HEALTH_URL, healthCheck, seedTenants, deleteTenants, createProject, RUN_ID } from './lib/loop-runtime-api.js';
+import { API_URL, HEALTH_URL, healthCheck, seedTenants, signedIn, deleteTenants, createProject, RUN_ID } from './lib/loop-runtime-api.js';
 
 // -----------------------------------------------------------------------
 // Custom Metrics — one Trend per endpoint for independent SLO tracking
@@ -85,10 +85,7 @@ export const options = {
 // -----------------------------------------------------------------------
 
 function authHeaders(tenant) {
-  return {
-    Authorization: `Bearer ${tenant.token}`,
-    'Content-Type': 'application/json',
-  };
+  return Object.assign(signedIn(tenant), { 'Content-Type': 'application/json' });
 }
 
 // -----------------------------------------------------------------------

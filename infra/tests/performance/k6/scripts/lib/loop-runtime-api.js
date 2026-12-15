@@ -5,12 +5,11 @@
 //
 // Every caller goes through the path a customer takes (#527):
 //
-//   - A test tenant is a real account: Kratos registration, then loop-console
-//     exchanges the session for a bearer token, the first token creates the
-//     team, and the first project creates its Tenant CR. Nothing is written to
-//     the database by hand.
-//   - Every API call carries that bearer token. There is no service-auth
-//     shortcut.
+//   - A test tenant is a real account: Kratos registration signs it in, its
+//     first call creates the team, and the first project creates its Tenant CR.
+//     Nothing is written to the database by hand.
+//   - Every call carries that session's cookie, the credential the dashboard
+//     uses. There is no service-auth shortcut.
 //   - A deploy is the CLI's: upload the source with its services.json, submit
 //     the build, wait for SUCCEEDED, wait for the release to be the active one
 //     and get 200 from the app's URL.
@@ -29,12 +28,10 @@ import { Counter, Trend, Rate } from 'k6/metrics';
 
 // Kratos' public URL, where an account registers.
 export const AUTH_URL = __ENV.K6_AUTH_URL || 'https://auth.staging.getloopscale.com';
-// loop-console's backend, which exchanges a Kratos session for a bearer token.
-export const CLOUD_URL = __ENV.K6_CLOUD_URL || 'https://cloud.staging.getloopscale.com';
 // The console's app host, which serves /v1/sandboxes, /v1/api-keys and /v1/rag.
 export const APP_URL = __ENV.K6_APP_URL || 'https://app.staging.getloopscale.com';
 // The API as a customer reaches it: the console's /engine proxy, the CLI's
-// LOOPSCALE_URL. The proxy checks the bearer token and signs the call to the API.
+// LOOPSCALE_URL. The proxy checks the session and signs the call to the API.
 export const API_URL = __ENV.K6_API_URL || `${APP_URL}/engine`;
 // The API's own health route. In the cluster it is the Service on port 3001;
 // from outside, https://api.<domain>/api/v1/health.
@@ -81,10 +78,21 @@ const pollingIsExpected = http.expectedStatuses({ min: 200, max: 599 });
 /* ------------------------------------------------------------------ */
 
 /**
- * @typedef {{ email: string, token: string, id: string }} Tenant
+ * @typedef {{ email: string, session: string, id: string }} Tenant session is the Cookie header
  * @typedef {{ status: number, body: any }} Answer
  * @typedef {{ source: ArrayBuffer, manifest: any }} Bundle the app and its services.json
  */
+
+/**
+ * The headers that sign a request in as the tenant. k6 sends no Origin and no
+ * Sec-Fetch-Site, so the console's cross-site check lets its writes through.
+ *
+ * @param {Tenant} tenant
+ * @returns {{ Cookie: string }}
+ */
+export function signedIn(tenant) {
+  return { Cookie: tenant.session };
+}
 
 function safeJSON(body) {
   if (typeof body !== 'string' || body === '') {
@@ -109,7 +117,7 @@ function safeJSON(body) {
  */
 export function api(tenant, method, path, payload, opts) {
   opts = opts || {};
-  const headers = Object.assign({ Authorization: `Bearer ${tenant.token}` }, opts.headers || {});
+  const headers = Object.assign(signedIn(tenant), opts.headers || {});
   let body = null;
   if (payload !== undefined && payload !== null) {
     if (typeof payload === 'object') {
@@ -175,8 +183,8 @@ function flowField(flow, name) {
 
 /**
  * Registers a new account and returns it as a tenant: Kratos' browser
- * registration flow, loop-console's session exchange, and the team the first
- * token creates. The address is at Resend's delivery sink, which accepts the
+ * registration flow, which signs the account in, and the team its first call
+ * creates. The address is at Resend's delivery sink, which accepts the
  * verification mail and delivers it nowhere.
  *
  * @param {string} label
@@ -202,36 +210,11 @@ export function signUp(label) {
     throw new Error(`registration of ${email}: HTTP ${registered.status}: ${String(registered.body).slice(0, 300)}`);
   }
 
-  // loop-console exchanges at most 10 sessions a minute per client address and
-  // says when to come back.
-  let token = '';
-  for (let attempt = 0; attempt < 20 && !token; attempt++) {
-    const exchanged = http.post(`${CLOUD_URL}/v1/auth/session/token`, '{}', {
-      jar,
-      headers: Object.assign({ 'Content-Type': 'application/json' }, accept),
-      tags: { endpoint: 'session_exchange' },
-      responseCallback: http.expectedStatuses(200, 429),
-    });
-    if (exchanged.status === 200) {
-      const answer = safeJSON(/** @type {string} */ (exchanged.body));
-      token = (answer && answer.access_token) || '';
-      if (!token) {
-        throw new Error(`the session exchange for ${email} returned no access_token`);
-      }
-    } else if (exchanged.status === 429) {
-      const reset = parseInt(/** @type {string} */ (exchanged.headers['X-Ratelimit-Reset'] || '0'), 10);
-      const wait = reset > 0 ? Math.max(1, reset - Math.floor(Date.now() / 1000) + 1) : 5;
-      sleep(Math.min(wait, 60));
-    } else {
-      throw new Error(`the session exchange for ${email}: HTTP ${exchanged.status}`);
-    }
-  }
-  if (!token) {
-    throw new Error(`the session exchange for ${email} stayed rate limited`);
-  }
+  const cookies = jar.cookiesForURL(AUTH_URL);
+  const session = Object.keys(cookies).map((name) => `${name}=${cookies[name][0]}`).join('; ');
 
-  // The first token of a new account names its team.
-  const tenant = { email, token, id: '' };
+  // The first call of a new account creates its team.
+  const tenant = { email, session, id: '' };
   const billing = api(tenant, 'GET', '/api/v1/billing', null, { endpoint: 'billing' });
   if (billing.status !== 200 || !billing.body || !billing.body.team) {
     throw new Error(`GET /api/v1/billing for ${email}: HTTP ${billing.status}`);
@@ -331,7 +314,7 @@ export function uploadSource(tenant, project, bundle) {
   };
   const start = Date.now();
   const res = http.post(`${API_URL}/api/v1/source/upload`, form, {
-    headers: { Authorization: `Bearer ${tenant.token}`, 'Idempotency-Key': uuid() },
+    headers: Object.assign(signedIn(tenant), { 'Idempotency-Key': uuid() }),
     tags: { endpoint: 'source_upload' },
   });
   uploadDuration.add(Date.now() - start);
@@ -507,8 +490,8 @@ export function deployApp(tenant, project, bundle) {
 /* ------------------------------------------------------------------ */
 
 /**
- * One call to the console's app host (APP_URL), with the tenant's bearer token
- * or, when key is given, with that API key.
+ * One call to the console's app host (APP_URL), signed in as the
+ * tenant or, when key is given, with that API key.
  *
  * @param {Tenant} tenant
  * @param {string} method
@@ -519,10 +502,10 @@ export function deployApp(tenant, project, bundle) {
  */
 export function app(tenant, method, path, payload, opts) {
   opts = opts || {};
-  const headers = {
-    Authorization: `Bearer ${opts.key || tenant.token}`,
-    Accept: 'application/json',
-  };
+  const headers = Object.assign(
+    { Accept: 'application/json' },
+    opts.key ? { Authorization: `Bearer ${opts.key}` } : signedIn(tenant),
+  );
   let body = null;
   if (payload !== undefined && payload !== null) {
     body = JSON.stringify(payload);

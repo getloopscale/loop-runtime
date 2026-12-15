@@ -214,6 +214,33 @@ func TestK6SeedsNoTenantBySQL(t *testing.T) {
 	}
 }
 
+// loop-console is dropping the HS256 token it exchanges a session for, and keeps the
+// session cookie. A script on the exchange would lose its login with it.
+func TestK6SignsInWithTheSessionCookie(t *testing.T) {
+	var scripts []string
+	for _, pattern := range []string{"*.js", "lib/*.js"} {
+		found, err := filepath.Glob(filepath.Join(repoRoot(), k6Dir, "scripts", pattern))
+		if err != nil {
+			t.Fatal(err)
+		}
+		scripts = append(scripts, found...)
+	}
+	if len(scripts) == 0 {
+		t.Fatal("found no k6 script")
+	}
+	for _, p := range scripts {
+		body, err := os.ReadFile(p) // #nosec G304
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, marker := range []string{"/v1/auth/session/token", "tenant.token"} {
+			if strings.Contains(string(body), marker) {
+				t.Errorf("%s still signs in with the exchanged token (%q)", filepath.Base(p), marker)
+			}
+		}
+	}
+}
+
 // A rate or a percentile with no sample passes its threshold, so a run in which every
 // upload was refused passed all the build and deploy targets. A counter with no sample
 // is 0, and fails.

@@ -23,7 +23,7 @@
 #   K6_NAMESPACE                 where the Job runs (default: loop-runtime-system)
 #   K6_DOMAIN                    the environment's public domain
 #                                (default: staging.getloopscale.com)
-#   K6_API_URL, K6_AUTH_URL, K6_CLOUD_URL, K6_APP_URL
+#   K6_API_URL, K6_AUTH_URL, K6_APP_URL
 #                                override the URLs derived from K6_DOMAIN
 #   K6_PROMETHEUS_RW_SERVER_URL  remote write endpoint (default: the metrics store
 #                                in the monitoring namespace)
@@ -62,7 +62,6 @@ K6_BIN="${K6_BIN:-k6}"
 K6_NAMESPACE="${K6_NAMESPACE:-loop-runtime-system}"
 K6_DOMAIN="${K6_DOMAIN:-staging.getloopscale.com}"
 K6_AUTH_URL="${K6_AUTH_URL:-https://auth.$K6_DOMAIN}"
-K6_CLOUD_URL="${K6_CLOUD_URL:-https://cloud.$K6_DOMAIN}"
 K6_APP_URL="${K6_APP_URL:-https://app.$K6_DOMAIN}"
 K6_API_URL="${K6_API_URL:-$K6_APP_URL/engine}"
 K6_PROMETHEUS_RW_SERVER_URL="${K6_PROMETHEUS_RW_SERVER_URL:-http://metrics-store.monitoring.svc.cluster.local:9090/api/v1/write}"
@@ -104,10 +103,10 @@ fi
 kubectl -n "$K6_NAMESPACE" delete job "$JOB_NAME" --ignore-not-found --wait=true
 
 echo "[3/4] starting the Job"
-export K6_SUITE_CONFIGMAP K6_NAMESPACE K6_RUN_ID K6_TENANTS K6_API_URL K6_AUTH_URL K6_CLOUD_URL K6_APP_URL K6_PROMETHEUS_RW_SERVER_URL
+export K6_SUITE_CONFIGMAP K6_NAMESPACE K6_RUN_ID K6_TENANTS K6_API_URL K6_AUTH_URL K6_APP_URL K6_PROMETHEUS_RW_SERVER_URL
 # Only these names are substituted, so a literal $ elsewhere in the template stays.
 # shellcheck disable=SC2016 # the list names variables for envsubst, not the shell
-envsubst '${K6_SUITE_CONFIGMAP} ${K6_NAMESPACE} ${K6_RUN_ID} ${K6_TENANTS} ${K6_API_URL} ${K6_AUTH_URL} ${K6_CLOUD_URL} ${K6_APP_URL} ${K6_PROMETHEUS_RW_SERVER_URL}' \
+envsubst '${K6_SUITE_CONFIGMAP} ${K6_NAMESPACE} ${K6_RUN_ID} ${K6_TENANTS} ${K6_API_URL} ${K6_AUTH_URL} ${K6_APP_URL} ${K6_PROMETHEUS_RW_SERVER_URL}' \
   < "$K6_DIR/job-template.yaml" | kubectl apply -f -
 
 echo "[4/4] following the logs"
