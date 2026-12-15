@@ -65,6 +65,8 @@ func TestLoadFixture_RefusesAnIncompleteEnvironment(t *testing.T) {
 	if err := os.WriteFile(key, []byte("k"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv(FixtureRemoteEnv, "ssh://git@git.example:443")
+	t.Setenv(IdentityEmailEnv, "validate@example.com")
 	cases := map[string][3]string{
 		"no repository":      {"", key, "1"},
 		"a repository name":  {"staging-fixture-app", key, "1"},
@@ -85,8 +87,16 @@ func TestLoadFixture_RefusesAnIncompleteEnvironment(t *testing.T) {
 	t.Setenv(FixtureRepoEnv, "o/r")
 	t.Setenv(FixtureKeyFileEnv, key)
 	t.Setenv(FixturePreviewPREnv, "1")
+	for _, name := range []string{FixtureRemoteEnv, IdentityEmailEnv} {
+		t.Run("without "+name, func(t *testing.T) {
+			t.Setenv(name, "")
+			if _, err := LoadFixture(); err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("LoadFixture = %v, want an error that names %s", err, name)
+			}
+		})
+	}
 	f, err := LoadFixture()
-	if err != nil || f.Repo != "o/r" || f.PreviewPR != 1 || f.PreviewBranch != "preview" {
+	if err != nil || f.Repo != "o/r" || f.Remote != "ssh://git@git.example:443" || f.AuthorEmail != "validate@example.com" || f.PreviewPR != 1 || f.PreviewBranch != "preview" {
 		t.Errorf("LoadFixture = %+v, %v", f, err)
 	}
 }

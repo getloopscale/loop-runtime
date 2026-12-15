@@ -125,10 +125,13 @@ var _ = Describe("Alerts have a signal", Label("live", "dogfood", "alert-signals
 		rules, err := alertsignals.Load(rulesDir)
 		Expect(err).ToNot(HaveOccurred())
 
+		unseen, err := unseenWithVolumeStats(unseenOnStaging, os.Getenv(VolumeStatsEnv))
+		Expect(err).ToNot(HaveOccurred())
+
 		query := alertsignals.PrometheusQuery(&http.Client{Timeout: 30 * time.Second}, store)
 		// An exporter the deploy just added is first scraped up to a minute after it starts.
 		Eventually(func(g Gomega, ctx context.Context) {
-			absent, stale, err := alertsignals.Find(ctx, rules, query, unseenOnStaging)
+			absent, stale, err := alertsignals.Find(ctx, rules, query, unseen)
 			g.Expect(err).ToNot(HaveOccurred())
 			// Gomega cuts a long value short, and the cut would hide the last alerts.
 			lines := make([]string, 0, len(absent))
