@@ -6,6 +6,7 @@ package unit
 import (
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,5 +57,21 @@ func TestTheSeedMakesTheMCPServerASigningKeyOfItsOwn(t *testing.T) {
 		if again[k] != secret[k] {
 			t.Errorf("%s changed on a second run", k)
 		}
+	}
+}
+
+// LoopSandbox reads its snapshot key and its secrets key as 64 hexadecimal characters, 32
+// bytes, and refuses to start with anything else.
+func TestTheSeedMakesLoopSandboxKeysItsAPIAccepts(t *testing.T) {
+	h := newIssuedKeysHarness(t, `{}`)
+	runPlatformSeed(t, h)
+	secret := h.secret()
+	for _, k := range []string{"loopsandbox-db-password", "loopsandbox-snapshot-key", "loopsandbox-secrets-key"} {
+		if raw, err := hex.DecodeString(secret[k]); err != nil || len(raw) != 32 {
+			t.Errorf("%s is not 32 bytes in hexadecimal (%d bytes, %v)", k, len(raw), err)
+		}
+	}
+	if secret["loopsandbox-snapshot-key"] == secret["loopsandbox-secrets-key"] {
+		t.Error("the snapshot key and the secrets key are the same")
 	}
 }
