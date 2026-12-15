@@ -32,7 +32,8 @@ route:
       receiver: deadmans-switch
       group_wait: 0s
       group_interval: 1m
-      repeat_interval: 1m
+      # Less than group_interval: an equal value skips every other ping.
+      repeat_interval: 30s
     - matchers: ['severity=~"critical|page"']
       receiver: email-and-phone
     - matchers: ['severity="info"']

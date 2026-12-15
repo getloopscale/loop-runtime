@@ -49,6 +49,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The `Watchdog` alert pings the dead man's switch every minute. Its repeat interval equalled the group interval, so Alertmanager skipped every other ping. (#525)
 - Critical alerts that read series nothing exported can fire. (#552)
   - `LoopRuntimeBuildClusterUnreachable`, `LoopRuntimeGiteaDown`, `LoopRuntimeTempoDown` and `LoopRuntimeOTelCollectorDown` read the component's available pods, and fire too when the component is gone.
   - `LoopRuntimeAPIProbeFailure`, `LoopRuntimePolicyControllerWebhookLatencyCritical` and the `LoopRuntimeApp*` workload alerts read the names and labels that are exported. The workload alerts also match on cluster, so a namespace on two cells no longer breaks them.
