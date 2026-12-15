@@ -117,7 +117,18 @@ status() {
     || fail "could not post staging/deploy $2 on $1"
 }
 
-sha=$(git ls-remote "$REMOTE" "refs/heads/$BRANCH" | cut -f1)
+# git_remote <git arguments>: git with the token above as its credential for $REMOTE, which a
+# private repository asks for. git runs github-token.sh itself, so the token is never in a
+# process list, a log or the checkout's configuration. A public repository asks for nothing.
+git_remote() {
+  local credential=()
+  if [[ "$REMOTE" =~ ^https?://[^/]+ && -f "$GITHUB_TOKEN_CMD" ]]; then
+    credential=(-c "credential.${BASH_REMATCH[0]}.helper=" -c "credential.${BASH_REMATCH[0]}.helper=!bash '$GITHUB_TOKEN_CMD' credential")
+  fi
+  GIT_TERMINAL_PROMPT=0 GITHUB_APP_API="${GITHUB_APP_API:-$GITHUB_API}" GITHUB_APP_FALLBACK_TOKEN_FILE="$TOKEN_FILE" git "${credential[@]}" "$@"
+}
+
+sha=$(git_remote ls-remote "$REMOTE" "refs/heads/$BRANCH" | cut -f1)
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "no head for $BRANCH on $REMOTE (got '$sha')"
 short=${sha:0:7}
 if [[ -f "$STATE_DIR/handled" && "$(<"$STATE_DIR/handled")" == "$sha" ]]; then
@@ -160,14 +171,13 @@ else
 fi
 
 if [[ ! -d "$CHECKOUT/.git" ]]; then
-  git clone --quiet "$REMOTE" "$CHECKOUT"
+  git_remote clone --quiet "$REMOTE" "$CHECKOUT"
 fi
-git -C "$CHECKOUT" fetch --quiet origin "$BRANCH"
+git_remote -C "$CHECKOUT" fetch --quiet origin "$BRANCH"
 git -C "$CHECKOUT" switch --quiet --detach "$sha"
 
-# The timer runs a copy of this script that `task staging:deploy-timer` installed, and no
-# deploy updates that copy. The commit's own script deploys it instead, so a change to
-# this file takes effect with the commit that makes it. Once: the copy it hands over to
+# The timer runs a copy of this script that `task staging:deploy-timer` installed. The commit's
+# own script deploys instead, so a change to this file takes effect with the commit that makes it. Once: the copy it hands over to
 # does not hand over again, even if develop moved meanwhile.
 own="$CHECKOUT/infra/staging/deploy.sh"
 if [[ -z "${DEPLOY_HANDED_OVER:-}" && -f "$own" ]] && ! cmp -s "$own" "${BASH_SOURCE[0]}"; then
@@ -175,11 +185,13 @@ if [[ -z "${DEPLOY_HANDED_OVER:-}" && -f "$own" ]] && ! cmp -s "$own" "${BASH_SO
   DEPLOY_HANDED_OVER=1 exec bash "$own" "$@"
 fi
 
-# The rebuild and the alarms run installed copies too, and nothing else updates them (#295).
+# The rebuild and the alarms run installed copies too, and nothing else updates them (#295). The
+# timer's copy of this script is one more: it reads the repository before it hands over, so it
+# needs the commit's way of doing that.
 # Each is replaced through a temporary file in the same directory, so a run that starts
 # meanwhile reads either the old copy or the new one.
 if [[ -d "$HOST_SCRIPTS_DIR" ]]; then
-  for script in github-token.sh rebuild.sh alarm.sh; do
+  for script in github-token.sh deploy.sh rebuild.sh alarm.sh; do
     from="$CHECKOUT/infra/staging/$script"
     to="$HOST_SCRIPTS_DIR/$script"
     [[ -f "$from" ]] || continue

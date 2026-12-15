@@ -15,7 +15,8 @@
 #
 # Without the App's configuration, or when GitHub refuses the App, the token in
 # GITHUB_APP_FALLBACK_TOKEN_FILE is printed instead, with a warning on stderr when the App
-# was refused. Neither the key, the JWT nor a token ever reaches stderr or a command line.
+# was refused. Called as `github-token.sh credential get` it is a git credential helper and
+# answers in git's format; git's other requests, store and erase, do nothing. Neither the key, the JWT nor a token ever reaches stderr or a command line.
 #
 #   GITHUB_APP_CONFIG               {"app_id", "installation_id", "private_key_file"}; set
 #                                   empty, no App (a forge other than GitHub)
@@ -28,6 +29,20 @@ CONFIG="${GITHUB_APP_CONFIG-/etc/loop-runtime-staging/github-deploy-app.json}"
 API="${GITHUB_APP_API:-https://api.github.com}"
 CACHE="${GITHUB_APP_TOKEN_CACHE:-/run/loop-runtime-staging/github-app-token.json}"
 FALLBACK="${GITHUB_APP_FALLBACK_TOKEN_FILE:-}"
+MODE="${1:-}"
+
+# print_token: copies a token from stdin to stdout, as git asks for it when git is the caller.
+print_token() {
+  if [[ "$MODE" == credential ]]; then
+    printf 'username=x-access-token\npassword='
+    cat
+    printf '\n'
+  else
+    cat
+  fi
+}
+[[ "$MODE" != credential || "${2:-}" == get ]] || exit 0
+
 # A cached token closer than this to its expiry is replaced.
 MARGIN_SECONDS=300
 
@@ -37,7 +52,7 @@ warn() { printf 'github-token: %s\n' "$*" >&2; }
 fallback() {
   if [[ -n "$FALLBACK" && -r "$FALLBACK" ]]; then
     [[ -z "$1" ]] || warn "$1; using the token in $FALLBACK"
-    tr -d '[:space:]' <"$FALLBACK"
+    tr -d '[:space:]' <"$FALLBACK" | print_token
     exit 0
   fi
   warn "${1:-no App configuration at $CONFIG} and no fallback token"
@@ -55,7 +70,7 @@ now=$(date -u +%s)
 if [[ -s "$CACHE" ]]; then
   expires=$(jq -r '.expires_at // empty' "$CACHE" 2>/dev/null || true)
   if [[ -n "$expires" ]] && (( $(date -u -d "$expires" +%s) - now > MARGIN_SECONDS )); then
-    jq -j '.token' "$CACHE"
+    jq -j '.token' "$CACHE" | print_token
     exit 0
   fi
 fi
@@ -83,4 +98,4 @@ fi
 jq -e '.token and .expires_at' "$work/answer.json" >/dev/null || fallback "GitHub's answer holds no token and expiry"
 jq '{token, expires_at}' "$work/answer.json" >"$work/cache.json"
 mv -f "$work/cache.json" "$CACHE"
-jq -j '.token' "$CACHE"
+jq -j '.token' "$CACHE" | print_token

@@ -34,6 +34,9 @@ LATE_AFTER="${REBUILD_LATE_AFTER:-2700}"
 # Exists while a failure of this run has been reported.
 REPORTED="$STATE_DIR/rebuild-reported"
 
+TOKEN_FILE="${DEPLOY_STATUS_TOKEN_FILE:-/etc/loop-runtime-staging/github-status-token}"
+GITHUB_TOKEN_CMD="$(dirname "${BASH_SOURCE[0]}")/github-token.sh"
+
 CHECKOUT="$STATE_DIR/checkout"
 LOGS="$STATE_DIR/logs"
 mkdir -p "$LOGS"
@@ -48,10 +51,21 @@ if [[ "${1:-}" == stopped ]]; then
 fi
 rm -f "$REPORTED"
 
+# git_remote <git arguments>: git with the token of the staging GitHub App as its credential for $REMOTE, which a
+# private repository asks for. git runs github-token.sh itself, so the token is never in a
+# process list, a log or the checkout's configuration. A public repository asks for nothing.
+git_remote() {
+  local credential=()
+  if [[ "$REMOTE" =~ ^https?://[^/]+ && -f "$GITHUB_TOKEN_CMD" ]]; then
+    credential=(-c "credential.${BASH_REMATCH[0]}.helper=" -c "credential.${BASH_REMATCH[0]}.helper=!bash '$GITHUB_TOKEN_CMD' credential")
+  fi
+  GIT_TERMINAL_PROMPT=0 GITHUB_APP_API="${GITHUB_APP_API:-https://api.github.com}" GITHUB_APP_FALLBACK_TOKEN_FILE="$TOKEN_FILE" git "${credential[@]}" "$@"
+}
+
 if [[ ! -d "$CHECKOUT/.git" ]]; then
-  git clone --quiet "$REMOTE" "$CHECKOUT"
+  git_remote clone --quiet "$REMOTE" "$CHECKOUT"
 fi
-git -C "$CHECKOUT" fetch --quiet origin "$BRANCH"
+git_remote -C "$CHECKOUT" fetch --quiet origin "$BRANCH"
 git -C "$CHECKOUT" switch --quiet --detach FETCH_HEAD
 sha=$(git -C "$CHECKOUT" rev-parse HEAD)
 
