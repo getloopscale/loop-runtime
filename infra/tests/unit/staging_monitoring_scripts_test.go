@@ -129,6 +129,28 @@ func TestMonitoringAddressesExportsTheCoreAPISecretFetchALB(t *testing.T) {
 	}
 }
 
+// The build cluster's and the cells' Prometheus agents write to the metrics store on core
+// through the internal ALB of Ingress monitoring/metrics-store-internal, read after the
+// core sync, in an AWS environment that names no store outside the clusters (#524).
+func TestMonitoringAddressesExportsTheMetricsStoreALB(t *testing.T) {
+	const storeALB = "internal-k8s-monitori-metricss-5555555555.us-east-1.elb.amazonaws.com"
+	f := newFakeCluster(t, fakeIngressKubectl)
+	f.publish("core", "metrics-store-internal", storeALB)
+
+	out, stderr, err := f.run("monitoring-addresses.sh", "metrics-store", "--wait", "5")
+
+	if err != nil {
+		t.Fatalf("monitoring-addresses.sh metrics-store: %v\n%s", err, stderr)
+	}
+	if got := exported(t, out, "LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME"); got != storeALB {
+		t.Errorf("LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME = %q, want %q", got, storeALB)
+	}
+	calls, _ := os.ReadFile(filepath.Join(f.state, "calls"))
+	if !strings.Contains(string(calls), "--context core -n monitoring get ingress metrics-store-internal") {
+		t.Errorf("the store's Ingress was not read from core's monitoring namespace: %s", calls)
+	}
+}
+
 // The platform task evals the output in Task's own shell interpreter, which kept the
 // backslashes `printf %q` puts before each comma: the core Prometheus then scraped
 // `<DNSName>\/federate` for build and cell-0 and got 404 (deploy of a49a25d). The line is
