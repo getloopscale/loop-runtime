@@ -2,16 +2,16 @@
 # SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Copyright 2025-2026 The LoopRuntime Authors
 #
-# install.sh openbao [--recreate-vault]
+# install.sh openbao
 # install.sh platform
 #
 # Installs loop-runtime on the clusters of preprod, from nothing to every Deployment ready. It is
 # what `task staging:platform` is to staging, without what staging needs for the AWS emulator.
 #
-#   openbao    once per stack, first: OpenBao on the secrets cluster, and its initialisation
-#              (openbao-init.sh, which explains --recreate-vault)
+#   openbao    first: OpenBao on the secrets cluster, not initialised. openbao-init.sh does
+#              that next, once per stack, on its own and with other credentials.
 #   platform   everything else. Refuses, before it changes anything, while OpenBao is not
-#              initialised and unsealed. It never reads OpenBao's recovery keys.
+#              initialised and unsealed.
 #
 # getloopscale/infra-live's preprod-clusters.yml runs it on the runner inside the VPC, since the
 # clusters' API is private, with the outputs of the stack as the variables sync.sh names. Needs
@@ -30,11 +30,10 @@ PLATFORM_SECRET=loop-runtime/preprod/platform
 ISSUED_KEYS_SECRET=loop-runtime/preprod/platform-issued-keys
 READY_ATTEMPTS="${INSTALL_READY_ATTEMPTS:-24}"
 READY_PAUSE_SECONDS="${INSTALL_READY_PAUSE_SECONDS:-5}"
-usage="usage: $0 <openbao [--recreate-vault]|platform>"
+usage="usage: $0 <openbao|platform>"
 phase="${1:?$usage}"
-shift
 case "$phase" in
-  openbao) clusters=(core secrets) ;;
+  openbao) clusters=(secrets) ;;
   platform) clusters=(core build cell-0 cell-1 secrets) ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
@@ -66,7 +65,7 @@ monitoring_crds() {
 if [[ "$phase" == openbao ]]; then
   monitoring_crds secrets
   bash infra/preprod/sync.sh secrets
-  bash infra/preprod/openbao-init.sh "$@"
+  log "OpenBao is installed; openbao-init.sh comes next, unless it has run on this stack"
   exit 0
 fi
 

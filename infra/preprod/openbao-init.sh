@@ -5,11 +5,13 @@
 # openbao-init.sh [--recreate-vault]
 #
 # Initialises OpenBao on the secrets cluster of a real AWS environment, once per stack, and gives
-# loop-runtime-api on core its credentials. `install.sh openbao` runs it, apart from the install
-# of the platform, with credentials that may write the recovery keys and not read them.
+# loop-runtime-api on core its credentials. It comes after `install.sh openbao`, and no other
+# script calls it: getloopscale/infra-live's preprod-clusters.yml runs it by itself (action
+# openbao-init), with credentials that may write the recovery keys and not read them.
 #
 #   1. `operator init` with recovery keys: the KMS seal unseals the vault by itself, now and at
-#      every restart. The keys go straight to Secrets Manager (OPENBAO_RECOVERY_SECRET). Three of
+#      every restart. The keys go straight to Secrets Manager (OPENBAO_RECOVERY_SECRET), over
+#      those of a vault that stood there before, and are never read back. Three of
 #      the five make a new root token (infra/scripts/openbao/root-token-from-recovery-keys.sh).
 #   2. The openbao-init release: engines, auth mounts, policies.
 #   3. The loop-runtime-api AppRole, whose two halves go to core with the pin of the vault's
@@ -47,8 +49,15 @@ source infra/preprod/openbao-lib.sh
 log() { printf 'openbao-init: %s\n' "$*" >&2; }
 start_over="The vault is still empty: start over with --recreate-vault (preprod-clusters, action openbao-init, recreate_vault)"
 
-# The value is on standard input.
-store() { aws secretsmanager put-secret-value --secret-id "$RECOVERY_SECRET" --secret-string file:///dev/stdin >/dev/null; }
+# The value is on standard input. Stored means that the version Secrets Manager answered with is
+# the current one; the value is not read back to check.
+store() {
+  local version
+  version="$(aws secretsmanager put-secret-value --secret-id "$RECOVERY_SECRET" --secret-string file:///dev/stdin \
+    --query VersionId --output text)" && [[ -n "$version" ]] || return 1
+  aws secretsmanager describe-secret --secret-id "$RECOVERY_SECRET" --output json |
+    jq -e --arg version "$version" '.VersionIdsToStages[$version] // [] | index("AWSCURRENT") != null' >/dev/null
+}
 # The client runs inside the server's pod, so BAO_SKIP_VERIFY skips the check on loopback only.
 as_root() {
   printf '%s\n' "$root_token" | vault_cluster exec -i openbao-0 -c openbao -- \
