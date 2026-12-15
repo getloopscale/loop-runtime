@@ -101,6 +101,9 @@ aws:
   # Seeded out of band, as on staging: Resend's key ({"api-key"}), Stripe's test-mode keys
   # and plan prices, and the preprod GitHub App's keys.
   resendSecret: loop-runtime/preprod/resend
+  # {"ntfy-url"}: the phone's topic, in the form values-metrics-store.yaml.gotmpl shows. With
+  # resendSecret it turns the metrics store's Alertmanager on.
+  alertingSecret: loop-runtime/preprod/alerting
   stripeSecret: loop-runtime/preprod/stripe
   githubAppSecret: loop-runtime/preprod/github-app
 

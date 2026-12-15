@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Preprod delivers its alerts to the same inbox and phone as staging. Each one carries the label `environment` and its summary starts with `[preprod]`. (#68)
 - The `preprod-images` workflow copies the images preprod pins from GHCR to Amazon ECR by digest, with their signatures, and a pull request that changes the pins fails when one of them does not exist. (#68)
 - `infra/preprod/openbao-init.sh` initialises OpenBao on real AWS: the KMS key unseals it, its recovery keys go to Secrets Manager, `loop-runtime-api` gets its AppRole and the root token is revoked. (#68)
 - preprod runs LoopSandbox on the KVM node of cell-0, each sandbox in a Firecracker microVM. The console and the platform MCP server reach it at `https://sandbox.preprod.getloopscale.com`, an internal load balancer, and sign what they send. `seed-aws-platform-secret.sh` generates its database password and its two keys. (#549)
