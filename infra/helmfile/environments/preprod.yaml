@@ -124,7 +124,7 @@ loadBalancers:
 # Platform images, from the account's long-lived ECR repositories (infra-live
 # dev/registry/ecr, which preprod pulls from and never owns). ECR tags are immutable and
 # are full commit SHAs. Pinned to the commits staging runs; a new pin reaches ECR when someone
-# dispatches preprod-images.yml from develop (infra/preprod/images.sh).
+# dispatches getloopscale/infra-live's preprod-images.yml, action copy, with this repository's commit.
 platformImages:
   registry: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"
   tags:
