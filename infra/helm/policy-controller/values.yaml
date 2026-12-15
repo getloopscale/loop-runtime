@@ -10,11 +10,6 @@ webhook:
   # once tenant namespaces opt in (#56) a single pod would stop every admission when it
   # restarts. The chart spreads the pods across nodes by default.
   replicaCount: 2
-  # The kubernetes-pods job of the cell's Prometheus agent scrapes it. The chart passes no
-  # annotation to its metrics Service.
-  podAnnotations:
-    prometheus.io/scrape: "true"
-    prometheus.io/port: "9090"
   podDisruptionBudget:
     enabled: true
     minAvailable: 1
