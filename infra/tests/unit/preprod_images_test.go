@@ -30,7 +30,8 @@ case "$1" in
   resolve) cat "$(file "$2")" 2>/dev/null || { echo "Error: $2: not found" >&2; exit 1; } ;;
   cp)
     [[ "$2" == -r ]] || { echo "the copy leaves the signatures behind" >&2; exit 2; }
-    printf '%s' "${3#*@}" > "$(file "$4")" ;;
+    case "$3" in *@*) digest="${3#*@}" ;; *) digest="$(cat "$(file "$3")")" ;; esac
+    printf '%s' "$digest" > "$(file "$4")" ;;
   *) exit 2 ;;
 esac
 `
@@ -71,6 +72,8 @@ func TestPreprodImagesAreCopiedToECRUnderTheirFullCommit(t *testing.T) {
 	} {
 		putImage(t, world, "ghcr.io/getloopscale/"+image, digest)
 	}
+	// loop-sandbox's signature is a tag of its own.
+	putImage(t, world, "ghcr.io/getloopscale/loopsandbox:sha256-bb.sig", "sha256:signature")
 	for run := 1; run <= 2; run++ {
 		if out, err := runPreprodImages(t, world, pins, "copy"); err != nil {
 			t.Fatalf("run %d: %v\n%s", run, err, out)
@@ -81,9 +84,12 @@ func TestPreprodImagesAreCopiedToECRUnderTheirFullCommit(t *testing.T) {
 			t.Errorf("%s in ECR = %q, want %s", image, got, want)
 		}
 	}
+	if got := imageAt(world, preprodECR+"/loopsandbox:sha256-bb.sig"); got != "sha256:signature" {
+		t.Errorf("the signature in ECR = %q: it stayed behind", got)
+	}
 	calls, _ := os.ReadFile(filepath.Join(world, "calls"))
-	if n := strings.Count(string(calls), "oras cp"); n != 3 {
-		t.Errorf("%d copies in two runs, want 3: the second run has nothing to do", n)
+	if n := strings.Count(string(calls), "oras cp"); n != 4 {
+		t.Errorf("%d copies in two runs, want 4: the second run has nothing to do", n)
 	}
 }
 

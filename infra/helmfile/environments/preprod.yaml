@@ -119,26 +119,26 @@ loadBalancers:
   acmListeners: true
 
 # Platform images, from the account's long-lived ECR repositories (infra-live
-# dev/registry/ecr, which preprod pulls from and never owns). ECR tags are immutable: the
-# publish workflow pushes the full commit SHA (and the version, on a release tag), never a
-# moving tag. Pinned to the commits staging runs.
+# dev/registry/ecr, which preprod pulls from and never owns). ECR tags are immutable and
+# are full commit SHAs. Pinned to the commits staging runs; a new pin reaches ECR when someone
+# dispatches preprod-images.yml from develop (infra/preprod/images.sh).
 platformImages:
   registry: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"
   tags:
-    loopruntime-api: "1d588e4de03b0c817888819de92aeb7236a96dd3"
-    loopruntime-tenant-operator: "056ad23e0ccb2f0ece5920450ec1c38b00485f4e"
-    loopruntime-app-operator: "056ad23e0ccb2f0ece5920450ec1c38b00485f4e"
-    loopruntime-preview-operator: "056ad23e0ccb2f0ece5920450ec1c38b00485f4e"
-    loopruntime-platform-operator: "056ad23e0ccb2f0ece5920450ec1c38b00485f4e"
-    loopruntime-minio: "954b7136f7d22fa85c7dac5d7d5f643cd8836d27"
-    loopruntime-clone-runner: "954b7136f7d22fa85c7dac5d7d5f643cd8836d27"
-    loopruntime-syft-scanner: "954b7136f7d22fa85c7dac5d7d5f643cd8836d27"
-    loopruntime-cosign-signer: "954b7136f7d22fa85c7dac5d7d5f643cd8836d27"
-    loopruntime-ops: "056ad23e0ccb2f0ece5920450ec1c38b00485f4e"
-    loopruntime-registry-token-minter: "056ad23e0ccb2f0ece5920450ec1c38b00485f4e"
-    loopedge: "954b7136f7d22fa85c7dac5d7d5f643cd8836d27"
-    loopconsole: "8f7aa4c07ea9e12a05ff2113ae466ddaf22bef4c"
-    loopconsole-dashboard: "8f7aa4c07ea9e12a05ff2113ae466ddaf22bef4c"
+    loopruntime-api: "aef166d87c6ccd68d928fcf10928549ba171cc7c"
+    loopruntime-tenant-operator: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
+    loopruntime-app-operator: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
+    loopruntime-preview-operator: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
+    loopruntime-platform-operator: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
+    loopruntime-minio: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
+    loopruntime-clone-runner: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
+    loopruntime-syft-scanner: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
+    loopruntime-cosign-signer: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
+    loopruntime-ops: "aef166d87c6ccd68d928fcf10928549ba171cc7c"
+    loopruntime-registry-token-minter: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
+    loopedge: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
+    loopconsole: "c0ce60c679674b993abc5eeca004895c188621f4"
+    loopconsole-dashboard: "c0ce60c679674b993abc5eeca004895c188621f4"
     looptrace: "9f9cc5e3db7b7d2f73c5dd558f47707d341133e9"
     loopmem: "657089bcc7c75f34b24a61cb6298e401032b4d70"
     looprag: "775e089a2df63e4b0e5779eddbe67c21b5576283"
