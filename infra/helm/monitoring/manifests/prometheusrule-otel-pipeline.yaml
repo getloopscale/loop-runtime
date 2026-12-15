@@ -10,18 +10,8 @@ spec:
   groups:
     - name: loop-runtime.telemetry-pipeline
       rules:
-        - alert: LoopRuntimeOTelSpanDropRate
-          expr: rate(otelcol_processor_dropped_spans_total[5m]) > 0
-          for: 5m
-          labels:
-            severity: warning
-          annotations:
-            summary: "OTel Collector dropping spans"
-            description: "{{ $value }} spans/s being dropped. Check Collector queue capacity and Tempo health."
-            runbook: "Check OTel Collector logs. Verify Tempo is accepting traces. Consider increasing queue size."
-
         - alert: LoopRuntimeOTelExportFailureRate
-          expr: rate(otelcol_exporter_send_failed_spans_total[5m]) / (rate(otelcol_exporter_sent_spans_total[5m]) + rate(otelcol_exporter_send_failed_spans_total[5m])) > 0.05
+          expr: rate(otelcol_exporter_send_failed_spans[5m]) / (rate(otelcol_exporter_sent_spans[5m]) + rate(otelcol_exporter_send_failed_spans[5m])) > 0.05
           for: 10m
           labels:
             severity: warning

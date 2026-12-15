@@ -31,3 +31,22 @@ func TestSignatureRejectionsAreExportedBeforeTheFirstOne(t *testing.T) {
 		}
 	}
 }
+
+// The unsigned traffic alert reads the rate of outcome="absent" (#556).
+func TestUnsignedTrafficIsExportedBeforeTheFirstRequest(t *testing.T) {
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range families {
+		if f.GetName() != "loop_runtime_service_auth_signature_present_total" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			if m.GetLabel()[0].GetValue() == "absent" {
+				return
+			}
+		}
+	}
+	t.Error(`no series for outcome "absent"`)
+}

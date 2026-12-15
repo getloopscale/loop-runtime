@@ -57,7 +57,7 @@ var (
 
 // DefaultExceptionList are pre-T5.8-baseline alerts permitted without a runbook.
 var DefaultExceptionList = []string{
-	"PulumiOrphanStackDetected", "GiteaAuthLatencyHigh", "ArgoWorkflowQuotaExceeded",
+	"PulumiOrphanStackDetected", "ArgoWorkflowQuotaExceeded",
 	"HPAAtMaxReplicas", "PVCPendingSustained", "TenantReconcileBacklog",
 	"BuildFailureRateHigh", "LoopRuntimeQueueSlow", "LoopRuntimeDeployFailureRate",
 	"LoopRuntimeLockContention", "LoopRuntimeSyncSlow", "LoopRuntimeBuildQueueSlow",

@@ -34,6 +34,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Alerts on a customer's own app no longer send email: `LoopRuntimeAppCrashLoop`, `LoopRuntimeAppImagePullFailed`, `LoopRuntimeAppReplicaMismatch` and `LoopRuntimeAppDeployStuck` are now `info`. An app that crashes for 30 minutes still raises the critical `LoopRuntimeAppCrashLoopCritical`. (#556)
 - Every environment keeps its metrics, not only staging. Where an environment names no store outside the clusters (`metricsStore:`), core runs one, the `metrics-store` release: a Prometheus server with the per-app recording rules and every alert of `infra/helm/monitoring/manifests`, answering at `monitoring/metrics-store:9090` like staging's store. The Prometheus of core, of the build cluster and of each cell is an agent in every environment and writes there with its `cluster` label, so core's series carry `cluster="core"` too. The other clusters write through core's internal ALB on AWS (`monitoring-addresses.sh metrics-store`, `LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME`) or at the environment's `metricsStoreWriteUrl`. The store's Alertmanager uses `alertmanager.yml` and runs where the environment names `aws.resendSecret` and `aws.alertingSecret` (`{"ntfy-url"}`). Grafana, OpenCost, the wiring ConfigMap and the chaos runner query `metrics-store` instead of `prometheus-server`. (#524)
 - The staging metrics store evaluates every alert of the repository, 125 instead of 11: every `infra/helm/monitoring/manifests/prometheusrule-*.yaml`, the Sloth SLO burn rates included, and the alerts of the admission-policies chart. A rule file added to that directory is loaded without a change to `render_rules.py`. (#525)
 - Staging keeps its metrics in a Prometheus on a host of its own, reached from the staging host through a WireGuard tunnel (`infra/staging/metrics-store`, installed and updated by its `install.sh`). The Prometheus of core, of the build cluster and of each cell runs in agent mode and writes there with a `cluster` label, so core no longer federates the other clusters or keeps a 15 day TSDB on the host the clusters share. The store evaluates the tenant app recording rules and the platform-postgres and data-plane alerts, and Grafana, OpenCost and loop-runtime-api query it through the `monitoring/metrics-store` Service on core. The tenant app recording rules keep `cluster` in every aggregation and join, and moved to `infra/helm/monitoring/tenant-app-recording-rules.yml`. `values-prometheus-federation.yaml`, `LOOP_RUNTIME_METRICS_ALB_DNS_NAMES` and `monitoring-addresses.sh metrics` are removed. (#514)
@@ -42,6 +43,8 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
+- Warning alerts with no signal behind them: `GiteaAuthLatencyHigh`, `LoopRuntimeDBSlowQueries`, `LoopRuntimeMinIODown`, `LoopRuntimeOTelSpanDropRate`, `LoopRuntimeWorkqueueTerminalWriteFailed`, `AdmissionDeniedRateHigh_OutsideChaos` and `ChaosWindowStuckOpen`, and `LoopRuntimeMisplacedTenant`, which duplicated `MisplacedTenantDetected`. The info alert `LoopRuntimePolicyControllerVerificationFailuresPresent` goes too: it read the metric policy-controller does not have. (#556)
+- The `tenant` label of `loop_runtime_domain_cname_check_failures_total`. The API log names the domain and the tenant of each failed check. (#556)
 - Seven critical alerts that could never fire. (#552)
   - The code or exporter they read does not exist: `MultiCellRouterErrorRate`, `LoopRuntimeCosignSignSlow`, `Phase6RollbackLatencyExceeds705ms`, `LoopRuntimePostgresDown` and `LoopRuntimePostgresBackupStale`. The platform PostgreSQL alerts cover the in-cluster database.
   - `CellUnhealthy` duplicated `ClusterCredentialDisconnected`.
@@ -50,6 +53,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Nine warning alerts that could never fire now can: five read a metric under a name nothing exports or a gauge nobody sets (`LoopRuntimeOTelExportFailureRate`, `LoopRuntimePolicyControllerVerificationFailureRateHigh`, `LoopRuntimeSBOMGenerationStalled`, `LoopRuntimeArgoCDSyncSlow`, `LoopRuntimeDomainProvisioningStuck`), two ignored the Argo Rollouts that run tenant apps (`LoopRuntimeAppReplicaMismatch`, `LoopRuntimeAppDeployStuck`), and `LoopRuntimeDomainCNAMELost` and `LoopRuntimeDomainHealthCheckerDown` missed the first failures. The failure counters behind the release, secret and service signature warnings are exported at zero, so the first failure counts. (#556)
 - A release built without attestation no longer counts as one missing its Rekor URL. With attestation off, ten minutes of steady deploys could raise the critical `LoopRuntimeReleaseAttestationRekorURLNullRate`. (#540)
 - The `Watchdog` alert pings the dead man's switch every minute. Its repeat interval equalled the group interval, so Alertmanager skipped every other ping. (#525)
 - Critical alerts that read series nothing exported can fire. (#552)

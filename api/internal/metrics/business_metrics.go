@@ -165,28 +165,6 @@ var (
 		Help: "Secret read-path decrypt failures, by reason (B-126).",
 	}, []string{"reason"})
 
-	// WorkqueueTerminalWriteFailTotal counts cases where the workqueue
-	// consumer's terminal-state write (Complete or Fail) FAILED — the
-	// underlying DB INSERT/UPDATE returned error. Without this metric,
-	// such failures are silent: handler.Complete fails → item stays
-	// InFlight → re-dequeued → handler runs twice → duplicate side-effects.
-	//
-	// T1.7 of deep-review-remediation-plan (closes find_workqueue_silent_db_errors HIGH).
-	//
-	// Label `terminal` ∈ {complete, fail} indicates which path failed:
-	//   - "complete" — successful handler followed by FAILED Complete write
-	//                  (most dangerous: leads to duplicate handler invocation)
-	//   - "fail"     — failed handler followed by FAILED Fail write
-	//                  (orphan rows accumulate in workqueue table)
-	//
-	// Alert opportunity: sum(rate(loop_runtime_workqueue_terminal_write_fail_total[5m])) > 0
-	// indicates the queue is in an at-least-once-becomes-at-most-once degenerate
-	// state and operators should investigate immediately.
-	WorkqueueTerminalWriteFailTotal = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "loop_runtime_workqueue_terminal_write_fail_total",
-		Help: "Workqueue consumer terminal-state DB write failures (Complete/Fail).",
-	}, []string{"terminal"})
-
 	// CellPinnerCRPatchFailTotal counts CellPinner.Pin operations where the
 	// PostgreSQL UPDATE on tenants.cell_id succeeded but the subsequent
 	// Tenant CR MergePatch FAILED. Result: DB and CR diverged. The operator
@@ -252,3 +230,19 @@ var (
 		Help: "Total compensating DNS-provider deletes that failed during custom domain setup.",
 	}, []string{"operation"})
 )
+
+// The alerts on secret delivery read the rate of "fail" and "skip", and a rate needs a
+// series that existed before the first one (#556).
+func init() {
+	for _, result := range []string{"success", "fail", "skip"} {
+		SecretExternalSecretTotal.WithLabelValues(result)
+	}
+}
+
+// ExportReleaseFailures exports, at zero, the failure counters of a release that is still
+// being built. They are labelled by environment, and an alert on their rate misses the first
+// failure of a series that did not exist (#556). It must run before the release is created.
+func ExportReleaseFailures(tenant, environment string) {
+	ReleaseSignedTotal.WithLabelValues(tenant, environment, "false")
+	ReleaseAppAttestationSaveFailTotal.WithLabelValues(environment)
+}
