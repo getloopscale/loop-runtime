@@ -46,6 +46,8 @@ secretsKey:
 
 # The bundled PostgreSQL, on a volume: the cells are not let into RDS.
 postgres:
+  # The chart's version, pulled from the mirror and by digest like the other services'.
+  image: mirror.gcr.io/library/postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
   existingSecret: loopsandbox-postgres
   storage:
     size: 5Gi
