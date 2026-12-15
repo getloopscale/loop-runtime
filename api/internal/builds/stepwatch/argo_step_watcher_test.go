@@ -10,8 +10,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/getloopscale/loop-runtime/api/internal/sse"
 )
 
 // fakeSource emits a scripted sequence of ArgoNodeEvents synchronously.
@@ -42,25 +40,13 @@ type fakeStoreCall struct {
 	Data      json.RawMessage
 }
 
-func (f *fakeStore) Append(ctx context.Context, buildID string, eventType string, data json.RawMessage) (int64, error) {
+// AppendStepOnce accepts every event: what a step event is compared by is the
+// store's decision, tested against a database in tests/integration.
+func (f *fakeStore) AppendStepOnce(_ context.Context, buildID string, eventType string, data json.RawMessage) (int64, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.appended = append(f.appended, fakeStoreCall{BuildID: buildID, EventType: eventType, Data: data})
-	return int64(len(f.appended)), nil
-}
-
-func (f *fakeStore) GetAfter(ctx context.Context, buildID string, afterID int64) ([]sse.SSEEvent, error) {
-	return nil, nil
-}
-
-// Plan J-17 T2.3 stub — argo_step_watcher only Appends, never reads
-// project-level events. Returning empty is correct for these tests.
-func (f *fakeStore) GetAfterForProject(_ context.Context, _ string, _ string, _ int64) ([]sse.SSEEvent, error) {
-	return nil, nil
-}
-
-func (f *fakeStore) Prune(ctx context.Context, olderThan time.Duration) (int64, error) {
-	return 0, nil
+	return int64(len(f.appended)), true, nil
 }
 
 type fakeTerminalStore struct {
@@ -71,7 +57,7 @@ func (f *fakeTerminalStore) TerminalIDs(ctx context.Context) (map[string]struct{
 	return f.ids, nil
 }
 
-func newTestWatcher(source WorkflowNodeSource, store sse.EventStore, terminal *fakeTerminalStore) *ArgoStepWatcher {
+func newTestWatcher(source WorkflowNodeSource, store StepEventStore, terminal *fakeTerminalStore) *ArgoStepWatcher {
 	if terminal == nil {
 		terminal = &fakeTerminalStore{ids: map[string]struct{}{}}
 	}

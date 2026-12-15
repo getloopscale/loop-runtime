@@ -31,6 +31,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The build timeline no longer shows a step twice when the API runs more than one replica or restarts during a build. Each replica watches the build cluster, and a step event is now written only if the build's stream does not hold it yet for that attempt of the step. (#580)
 - `VaultAuditLogStalled` and `LoopRuntimeReleaseAttestationRekorURLNullRate` can fire. Both compared vectors whose labels never matched, so their result was always empty. (#540)
 - `BuildFailureRateHigh` and `LoopRuntimeBuildPipelineBudgetBurn` fire when builds fail. They matched `status="FAILED"`, and the API writes `failed`. (#547)
 - Seven alerts no longer fire on a healthy platform, and fire on the outage they name. (#534)
