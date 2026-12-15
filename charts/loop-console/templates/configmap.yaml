@@ -24,6 +24,9 @@ data:
   {{- with .Values.config.jwtIssuer }}
   JWT_ISSUER: {{ . | quote }}
   {{- end }}
+  {{- with .Values.config.stripeMode }}
+  STRIPE_MODE: {{ . | quote }}
+  {{- end }}
   {{- with .Values.config.billingReturnUrl }}
   BILLING_RETURN_URL: {{ . | quote }}
   {{- end }}
