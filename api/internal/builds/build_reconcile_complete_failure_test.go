@@ -322,6 +322,25 @@ func TestEnrichAttestation_EmitsRekorURLNullCounter(t *testing.T) {
 	}
 }
 
+// Attestation is optional, and a build that reuses an image has no attest step either.
+// Neither release failed to get a Rekor URL: nobody asked for one.
+func TestEnrichAttestation_NoAttestStep_CountsNoAttestFailure(t *testing.T) {
+	metrics.CosignAttestTotal.Reset()
+	metrics.ReleaseAttestationRekorURLPersist.Reset()
+	apps := []deploycontracts.AppRelease{{Name: "api"}}
+	status := &deploycontracts.WorkflowStatus{
+		Phase:   "Succeeded",
+		Outputs: map[string]map[string]string{"sign-image-api": {"signature": "sig"}},
+	}
+	enrichAppReleasesWithAttestation(apps, status)
+	if got := testutil.ToFloat64(metrics.CosignAttestTotal.WithLabelValues("failure")); got != 0 {
+		t.Errorf("attest_total{failure} = %v, want 0", got)
+	}
+	if got := testutil.ToFloat64(metrics.ReleaseAttestationRekorURLPersist.WithLabelValues("null")); got != 0 {
+		t.Errorf("rekor_url{null} = %v, want 0", got)
+	}
+}
+
 func TestEnrichAttestation_NilStatus_NoMetricEmission(t *testing.T) {
 	metrics.CosignSignTotal.Reset()
 	metrics.ReleaseAttestationRekorURLPersist.Reset()

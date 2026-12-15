@@ -274,6 +274,10 @@ secretFetchLoadBalancer:
   # An HTTP 80 listener instead, for an ALB reached only through a TLS hop of its own
   # (staging's AWS emulator). Never on a network the bearer token could be read from.
   plaintextListener: false
+  # Tags the AWS Load Balancer Controller puts on the ALB, besides its own and its
+  # defaultTags. An environment that looks the ALB up by tag (to write the DNS record of
+  # the name its certificate carries) sets them here.
+  tags: {}
 
 reloader:
   enabled: false

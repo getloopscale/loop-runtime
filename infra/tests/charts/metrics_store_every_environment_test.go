@@ -65,6 +65,9 @@ func environmentOutputs(env string) []string {
 	if env == "staging" {
 		return stagingOutputs
 	}
+	if env == "preprod" {
+		return preprodOutputs
+	}
 	return []string{
 		"LOOP_RUNTIME_CELL_CONTEXT=cell-0",
 		// prod's cells call core's secret-fetch ALB (cell.helmfile loop-runtime-broker).

@@ -25,3 +25,9 @@ func TestSigningExportsBothResultsBeforeTheFirstBuild(t *testing.T) {
 		t.Errorf("%d loop_runtime_cosign_sign_errors_total series, want fulcio and other", n)
 	}
 }
+
+func TestAttestationExportsBothRekorResultsBeforeTheFirstRelease(t *testing.T) {
+	if n := testutil.CollectAndCount(ReleaseAttestationRekorURLPersist); n != 2 {
+		t.Errorf("%d loop_runtime_release_attestation_rekor_url_null_total series, want null and populated", n)
+	}
+}
