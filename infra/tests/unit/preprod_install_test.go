@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package unit
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// preprodInstall runs infra/preprod/install.sh in a tree where every script it calls only writes
+// down its name and arguments. env adds to the environment of the run and its stand-ins.
+func preprodInstall(t *testing.T, env ...string) (calls []string, output string, err error) {
+	t.Helper()
+	root, log := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+	write := func(path, body string) {
+		full := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("#!/usr/bin/env bash\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script, readErr := os.ReadFile(filepath.Join(repoRoot(), "infra", "preprod", "install.sh"))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	write("infra/preprod/install.sh", string(script))
+	for _, path := range []string{
+		"infra/preprod/sync.sh", "infra/preprod/openbao-init.sh", "infra/staging/rollout-check.sh",
+		"infra/helmfile/scripts/seed-aws-platform-secret.sh", "infra/helmfile/scripts/seed-aws-cosign-key.sh",
+		"infra/helmfile/scripts/bootstrap-aws-clusters.sh",
+	} {
+		write(path, `call="$(basename "$0")${*:+ $*}"
+echo "$call" >> "$CALLS"
+[[ "$call" != "sync.sh platform" ]] || echo "keys ${LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY:-} ${LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY:-}" >> "$CALLS"
+[[ "$call" != "${FAILS:-}" ]]
+`)
+	}
+	write("bin/aws", `case "$*" in
+  *get-secret-value*) echo "${PLATFORM_SECRET_VALUE:-{\"service-auth-ed25519-public-key\":\"console-key\",\"service-auth-mcp-ed25519-public-key\":\"mcp-key\"\}}" ;;
+esac
+`)
+	write("bin/kubectl", `case "$*" in
+  "--context ${SILENT:-none} "*) exit 1 ;;
+  *"apply -f -"*) cat >/dev/null ;;
+  *"apply --server-side"*) echo "crds $2" >> "$CALLS" ;;
+  *"health/ready"*) echo "api ready?" >> "$CALLS"; [[ -z "${NOT_READY:-}" ]] ;;
+esac
+`)
+	cmd := exec.Command("bash", filepath.Join(root, "infra", "preprod", "install.sh"))
+	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(root, "bin")+":"+os.Getenv("PATH"), "CALLS="+log,
+		"INSTALL_READY_ATTEMPTS=2", "INSTALL_READY_PAUSE_SECONDS=0")
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	if b, readErr := os.ReadFile(log); readErr == nil {
+		calls = strings.Split(strings.TrimSpace(string(b)), "\n")
+	}
+	return calls, string(out), err
+}
+
+// Every step reads what an earlier one wrote: the syncs read the seeded secrets and the CRDs,
+// the platform reads OpenBao's AppRole, and the seeds of the API need it connected and ready.
+func TestPreprodInstallRunsEachStepAfterWhatItReads(t *testing.T) {
+	calls, out, err := preprodInstall(t)
+	if err != nil {
+		t.Fatalf("install.sh: %v\n%s", err, out)
+	}
+	want := []string{
+		"seed-aws-platform-secret.sh loop-runtime/preprod/platform",
+		"seed-aws-cosign-key.sh loop-runtime/preprod/cosign-signing-key",
+		"bootstrap-aws-clusters.sh pre-core",
+		"crds core", "crds build", "crds cell-0", "crds cell-1", "crds secrets",
+		"sync.sh secrets",
+		"openbao-init.sh",
+		"sync.sh platform", "keys console-key mcp-key",
+		"bootstrap-aws-clusters.sh post-core",
+		"api ready?",
+		"bootstrap-aws-clusters.sh broker-tokens",
+		"bootstrap-aws-clusters.sh data-plane-keys",
+		"rollout-check.sh core build cell-0 cell-1 secrets",
+	}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("steps:\n  %s\nwant:\n  %s", strings.Join(calls, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+func TestPreprodInstallStopsAtTheFirstFailure(t *testing.T) {
+	for name, tc := range map[string]struct{ env, last, says string }{
+		"a cluster does not answer":  {"SILENT=cell-1", "", "cell-1"},
+		"no service-auth keys":       {"PLATFORM_SECRET_VALUE={}", "seed-aws-cosign-key.sh loop-runtime/preprod/cosign-signing-key", "service-auth"},
+		"OpenBao is not initialised": {"FAILS=openbao-init.sh", "openbao-init.sh", ""},
+		"the API never gets ready":   {"NOT_READY=1", "api ready?", "not ready"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls, out, err := preprodInstall(t, tc.env)
+			if err == nil {
+				t.Fatalf("install.sh went on after %s", name)
+			}
+			last := ""
+			if len(calls) > 0 {
+				last = calls[len(calls)-1]
+			}
+			if last != tc.last {
+				t.Errorf("last step = %q, want %q", last, tc.last)
+			}
+			if !strings.Contains(out, tc.says) {
+				t.Errorf("the output does not say %q:\n%s", tc.says, out)
+			}
+		})
+	}
+}
