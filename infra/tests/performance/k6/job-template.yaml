@@ -29,6 +29,9 @@ spec:
         app.kubernetes.io/name: k6-runner
     spec:
       restartPolicy: Never
+      # Deleting the Job stops a run early. k6 then still runs teardown(), which
+      # deletes the tenants, so it needs longer than the default 30 s.
+      terminationGracePeriodSeconds: 600
       securityContext:
         runAsNonRoot: true
         runAsUser: 12345
