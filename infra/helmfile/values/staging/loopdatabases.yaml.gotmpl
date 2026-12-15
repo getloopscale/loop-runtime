@@ -68,6 +68,8 @@ postgres:
   database: loopdatabases
   user: loopdatabases
   uriEnv: LOOPDATABASES_PG_URI
+  # One per entry of LOOPDATABASES_CLUSTERS: the service opens them all when it starts (#418).
+  waitForURIs: [LOOPDATABASES_CLUSTER_URI_TENANT_POSTGRES_1]
   external:
     host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
     port: 5432

@@ -37,6 +37,43 @@ func TestDataPlaneService_ExternalPostgresWaitsForTheServiceDatabase(t *testing.
 		t.Errorf("PGPASSWORD reads %v, want looptrace/postgres-password", wait.Env[i].ValueFrom)
 	}
 
+	waitsForTheDatabase(t, wait, []string{"PGPASSWORD=unused"}, `case " $* " in *" -U looptrace "*) ;; *) echo "psql: wrong user: $*" >&2; exit 2 ;; esac
+case " $* " in *" -d looptrace "*) ;; *) echo "psql: wrong database: $*" >&2; exit 2 ;; esac`)
+}
+
+// loopdatabases opens a second database at boot, on another cluster whose operator creates it
+// later than its own, and exited twice with 3D000 after the rebuild of 2026-12-15 (#418). Each
+// URI named in postgres.waitForURIs is opened before the service starts.
+func TestDataPlaneService_WaitsForEveryDatabaseItIsToldAbout(t *testing.T) {
+	values := strings.Replace(externalPostgresValues, "env:\n", `secretEnv:
+  - { name: OTHER_PASSWORD, key: other-password }
+env:
+  OTHER_URI: "postgres://other:$(OTHER_PASSWORD)@elsewhere:5432/other_admin"
+`, 1) + "  waitForURIs: [OTHER_URI]\n"
+	w := asWorkload(t, findDoc(t, renderDataPlane(t, values), "Deployment", "loop-runtime-memory"))
+	for _, c := range w.Spec.Template.Spec.InitContainers {
+		if c.Name != "wait-for-other-databases" {
+			continue
+		}
+		password, uri := envIndex(c.Env, "OTHER_PASSWORD"), envIndex(c.Env, "OTHER_URI")
+		if password < 0 || uri < password {
+			t.Fatalf("OTHER_URI (%d) needs OTHER_PASSWORD (%d) defined before it", uri, password)
+		}
+		waitsForTheDatabase(t, c, []string{"OTHER_URI=the-other-uri"},
+			`case " $* " in *" the-other-uri "*) ;; *) echo "psql: wrong database: $*" >&2; exit 2 ;; esac`)
+		return
+	}
+	t.Fatal("no init container waits for the database of OTHER_URI")
+}
+
+// waitsForTheDatabase runs the script of an init container and fails unless it waits while the
+// server answers and the database does not exist, and ends once it does. wrongLogin is shell
+// that exits non-zero for a login other than the expected one.
+func waitsForTheDatabase(t *testing.T, wait container, env []string, wrongLogin string) {
+	t.Helper()
+	if len(wait.Command) != 3 {
+		t.Fatalf("%s command = %q, want [sh -c <script>]", wait.Name, wait.Command)
+	}
 	bin, state := t.TempDir(), t.TempDir()
 	exists := filepath.Join(state, "database-exists")
 	stub := func(name, body string) {
@@ -47,14 +84,13 @@ func TestDataPlaneService_ExternalPostgresWaitsForTheServiceDatabase(t *testing.
 	// The server accepts connections from the start.
 	stub("pg_isready", "exit 0")
 	// A login succeeds only as the service's user on the service's database, once it exists.
-	stub("psql", `case " $* " in *" -U looptrace "*) ;; *) echo "psql: wrong user: $*" >&2; exit 2 ;; esac
-case " $* " in *" -d looptrace "*) ;; *) echo "psql: wrong database: $*" >&2; exit 2 ;; esac
-[ -f '`+exists+`' ] || { echo 'psql: FATAL: database "looptrace" does not exist' >&2; exit 2; }
+	stub("psql", wrongLogin+`
+[ -f '`+exists+`' ] || { echo 'psql: FATAL: database does not exist' >&2; exit 2; }
 exit 0`)
 	stub("sleep", "exec /bin/sleep 0.05")
 
 	cmd := exec.Command("/bin/sh", "-c", wait.Command[2])
-	cmd.Env = []string{"PATH=" + bin, "PGPASSWORD=unused"}
+	cmd.Env = append([]string{"PATH=" + bin}, env...)
 	var output strings.Builder
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Start(); err != nil {
@@ -66,7 +102,7 @@ exit 0`)
 
 	select {
 	case err := <-done:
-		t.Fatalf("wait-for-postgres finished (err %v) while the server answered and the database did not exist yet; the service would start and fail with 3D000\n%s", err, output.String())
+		t.Fatalf("%s finished (err %v) while the server answered and the database did not exist yet; the service would start and fail with 3D000\n%s", wait.Name, err, output.String())
 	case <-time.After(time.Second):
 	}
 
@@ -76,9 +112,9 @@ exit 0`)
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("wait-for-postgres failed once the database existed: %v\n%s", err, output.String())
+			t.Fatalf("%s failed once the database existed: %v\n%s", wait.Name, err, output.String())
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatalf("wait-for-postgres still waits after the database exists\n%s", output.String())
+		t.Fatalf("%s still waits after the database exists\n%s", wait.Name, output.String())
 	}
 }
