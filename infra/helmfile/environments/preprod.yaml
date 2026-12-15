@@ -12,7 +12,8 @@
 # Caddy, HAProxy and sandbox) has no counterpart here.
 #
 # Environment variables a sync reads (dummy values pass `helmfile template`; a real sync
-# exports the outputs of infra-live and of the clusters):
+# exports the outputs of infra-live and of the clusters). infra/preprod/sync.sh runs the
+# syncs in order and reads the two monitoring load balancers itself:
 #
 #   LOOP_RUNTIME_DB_HOST, LOOP_RUNTIME_DB_PORT, LOOP_RUNTIME_DB_NAME   data/rds address, port, db_name
 #   LOOP_RUNTIME_DB_MASTER_SECRET                              data/rds master_user_secret_arn
@@ -30,6 +31,7 @@
 #   LOOP_RUNTIME_GITHUB_APP_SLUG, LOOP_RUNTIME_GITHUB_APP_CLIENT_ID   the preprod GitHub App
 #   LOOP_RUNTIME_CELL_CONTEXT                                  per cell sync, ends in cell-<N>
 #   LOOP_RUNTIME_LOKI_ALB_DNS_NAME                             build's loki-internal Ingress, after the build sync
+#   LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME                    core's metrics-store-internal Ingress, after the core sync
 #   LOOP_RUNTIME_CELL_ORIGINS                                  <cell>=<origin name>,... for loop-edge
 #
 # Load balancers and DNS. infra-live writes the DNS records in Cloudflare and finds each load
@@ -55,7 +57,8 @@
 # listener serves the ACM certificate infra-live issues, validated through Cloudflare DNS,
 # for the names of its row; loop-edge obtains its own certificates per custom domain. The
 # build cluster's loki-internal ALB has no name: the other clusters reach it by its
-# DNSName (LOOP_RUNTIME_LOKI_ALB_DNS_NAME).
+# DNSName (LOOP_RUNTIME_LOKI_ALB_DNS_NAME). So is core's metrics-store-internal ALB
+# (LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME).
 
 domain: preprod.getloopscale.com
 dnsZone: preprod.getloopscale.com

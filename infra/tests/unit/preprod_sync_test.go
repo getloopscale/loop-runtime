@@ -37,6 +37,7 @@ echo "$file|${LOOP_RUNTIME_CELL_CONTEXT:-}|${selector% }|metrics=${LOOP_RUNTIME_
   *"get ingress loki-internal"*) printf loki.example.com ;;
   *"get ingress metrics-store-internal"*) printf store.example.com ;;
   *"get secret loop-runtime-openbao-approle"*) printf '%s' "$APPROLE" ;;
+  *"apply -f -"*) cat >/dev/null ;;
   *"get secret cosign-signing-key"*) printf -- '-----BEGIN PUBLIC KEY-----' | base64 ;;
 esac
 `)
