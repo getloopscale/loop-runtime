@@ -33,6 +33,14 @@ to [Semantic Versioning](https://semver.org/).
 
 - `VaultAuditLogStalled` and `LoopRuntimeReleaseAttestationRekorURLNullRate` can fire. Both compared vectors whose labels never matched, so their result was always empty. (#540)
 - `BuildFailureRateHigh` and `LoopRuntimeBuildPipelineBudgetBurn` fire when builds fail. They matched `status="FAILED"`, and the API writes `failed`. (#547)
+- Seven alerts no longer fire on a healthy platform, and fire on the outage they name. (#534)
+  - `LoopRuntimeTraefikDown` and `LoopRuntimePolicyControllerDown` read each cluster's available pods, so a cell that loses its Traefik is reported while core still has one.
+  - `VaultSealedOrDown` reads a probe of OpenBao's health endpoint that core makes at the address the API uses (`openbaoHealth`). Nothing scraped the metric it read before.
+  - `LoopRuntimeCFTunnelDisconnected` ignores an environment that runs no tunnel.
+  - `LoopRuntimeCertificateIssuanceFailed` reads the `Ready=True` condition only. It matched the two other conditions of every healthy certificate.
+  - The drift and release divergence gauges drop a release that is no longer active. A project deleted while unhealthy kept `LoopRuntimeDriftDetected` firing until the API restarted, and a healthy project could hide an unhealthy one of the same environment.
+  - The build reconcile loop records a tick that finds no build, so `LoopRuntimeReconcileLoopStale` stays quiet on an idle platform.
+- The blackbox exporter loads its configured modules. They sat outside `config`, where the chart does not read them, so only the chart's default `http_2xx` existed. (#534)
 - The OpenBao bootstrap no longer writes the root token and the unseal shares to the deploy log. (#564)
 - The API's rate limits hold across replicas. The per-identity read and write budgets, the pre-auth address limit and the domain re-verification limit count in the platform's Valkey when `rateLimitStore` names it, so two replicas admit the configured budget in total instead of once each. Staging sets it from the platform Valkey, with the `loop-runtime-api-store` token and the emulator's CA. When the store fails or takes over 100 ms, the request is counted in the replica's own memory, as before, and `loop_runtime_api_rate_limit_store_errors_total` grows; the `LoopRuntimeRateLimitStoreFailing` alert fires after 10 minutes of it. (#430)
 

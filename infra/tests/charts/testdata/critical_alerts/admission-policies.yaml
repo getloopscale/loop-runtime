@@ -27,20 +27,21 @@ tests:
             exp_annotations:
               description: "Sigstore policy-controller webhook p99 has been above 1s for 5 minutes \u2014 admission is severely degraded. New pods cannot start in tenant namespaces until latency recovers."
               summary: "policy-controller webhook p99 latency > 1s"
-  # LoopRuntimePolicyControllerDown: the policy controller's only target is down.
+  # LoopRuntimePolicyControllerDown: no webhook pod of a cell is available.
   - interval: 1m
     input_series:
-      - series: 'up{namespace="cosign-system",job="policy-controller-webhook"}'
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="cosign-system",deployment="policy-controller-webhook"}'
         values: '0x20'
     alert_rule_test:
       - eval_time: 10m
         alertname: LoopRuntimePolicyControllerDown
         exp_alerts:
           - exp_labels:
+              cluster: "cell-0"
               loop_runtime_component: "policy-controller"
               severity: "critical"
             exp_annotations:
-              description: "Sigstore policy-controller has been unreachable for 5 minutes. In Audit mode (D4) admissions still succeed but lose verification visibility; in Deny mode admissions FAIL CLOSED for tenant namespaces."
+              description: "No Sigstore policy-controller pod has been available for 5 minutes. In Audit mode (D4) admissions still succeed but lose verification visibility; in Deny mode admissions FAIL CLOSED for tenant namespaces."
               summary: "policy-controller is unreachable"
   # MisplacedTenantDetected: a Tenant CR sits in a tenant namespace.
   - interval: 1m
@@ -77,7 +78,7 @@ tests:
   # LoopRuntimePolicyControllerDown stays silent: the webhook is up.
   - interval: 1m
     input_series:
-      - series: 'up{namespace="cosign-system",job="policy-controller-webhook"}'
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="cosign-system",deployment="policy-controller-webhook"}'
         values: '1x20'
     alert_rule_test:
       - eval_time: 10m

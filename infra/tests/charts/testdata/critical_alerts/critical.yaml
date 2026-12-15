@@ -105,20 +105,41 @@ tests:
               description: "ArgoCD health gate tripped after 3 consecutive failures. New deployments are rejected with 503."
               runbook: "Check ArgoCD server and controller health. Once ArgoCD recovers, circuit will close after 2 consecutive successful checks."
               summary: "ArgoCD circuit breaker is OPEN"
-  # LoopRuntimeTraefikDown: the Traefik target is down.
+  # LoopRuntimeTraefikDown: a cell has no Traefik pod while core has two.
   - interval: 1m
     input_series:
-      - series: 'up{job="traefik",instance="traefik:9100"}'
+      - series: 'kube_deployment_status_replicas_available{cluster="core",namespace="traefik",deployment="traefik"}'
+        values: '2x20'
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="traefik",deployment="traefik"}'
         values: '0x20'
     alert_rule_test:
       - eval_time: 10m
         alertname: LoopRuntimeTraefikDown
         exp_alerts:
           - exp_labels:
+              cluster: "cell-0"
               severity: "critical"
             exp_annotations:
-              description: "Traefik has been unreachable for 1+ minutes. ALL platform traffic (dashboard, API, auth, CLI) is blocked."
-              runbook: "Check Traefik pod status in loop-runtime-system namespace. Verify PDB (minAvailable: 1). Check node health. Restart deployment if needed."
+              description: "No Traefik pod of cluster cell-0 has been available for 1+ minutes. On core, the dashboard, API, auth and CLI are blocked; on a cell, its tenant apps are."
+              runbook: "Check Traefik pod status in the traefik namespace of that cluster. Verify PDB (minAvailable: 1). Check node health. Restart deployment if needed."
+              summary: "Traefik ingress controller is down"
+  # LoopRuntimeTraefikDown: core does not report its Traefik at all.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="traefik",deployment="traefik"}'
+        values: '2x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeTraefikDown
+        exp_alerts:
+          - exp_labels:
+              cluster: "core"
+              deployment: "traefik"
+              namespace: "traefik"
+              severity: "critical"
+            exp_annotations:
+              description: "No Traefik pod of cluster core has been available for 1+ minutes. On core, the dashboard, API, auth and CLI are blocked; on a cell, its tenant apps are."
+              runbook: "Check Traefik pod status in the traefik namespace of that cluster. Verify PDB (minAvailable: 1). Check node health. Restart deployment if needed."
               summary: "Traefik ingress controller is down"
   # LoopRuntimeCellDiscoveryEmpty: cell discovery finds no cell.
   - interval: 1m
@@ -136,19 +157,20 @@ tests:
               description: "No ClusterCredential CRDs found or all disconnected. All deploy, rollback, and status operations will fail."
               runbook: "1) Check ClusterCredential CRs: kubectl get clustercredentials -n loop-runtime-system. 2) Verify status.connected=true. 3) If missing, check Pulumi bootstrap. 4) Rollback: set LOOP_RUNTIME_SINGLE_CELL=true on loop-runtime-api deployment."
               summary: "Zero cells discovered by DynamicRouter"
-  # LoopRuntimeCFTunnelDisconnected: the tunnel has no connection.
+  # LoopRuntimeCFTunnelDisconnected: two replicas asked for, none connected.
   - interval: 1m
     input_series:
-      - series: 'cloudflared_tunnel_connections{status="connected",instance="cloudflared-0"}'
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="loop-runtime-system",deployment="cloudflared"}'
         values: '0x20'
+      - series: 'kube_deployment_spec_replicas{cluster="cell-0",namespace="loop-runtime-system",deployment="cloudflared"}'
+        values: '2x20'
     alert_rule_test:
       - eval_time: 10m
         alertname: LoopRuntimeCFTunnelDisconnected
         exp_alerts:
           - exp_labels:
-              instance: "cloudflared-0"
+              cluster: "cell-0"
               severity: "critical"
-              status: "connected"
             exp_annotations:
               runbook: "docs/runbooks.md"
               summary: "Cloudflare Tunnel disconnected \u2014 all user traffic blocked"
@@ -206,10 +228,10 @@ tests:
       - eval_time: 10m
         alertname: LoopRuntimeArgoCDCircuitOpen
         exp_alerts: []
-  # LoopRuntimeTraefikDown stays silent: Traefik is up.
+  # LoopRuntimeTraefikDown stays silent: one of two pods is available.
   - interval: 1m
     input_series:
-      - series: 'up{job="traefik",instance="traefik:9100"}'
+      - series: 'kube_deployment_status_replicas_available{cluster="core",namespace="traefik",deployment="traefik"}'
         values: '1x20'
     alert_rule_test:
       - eval_time: 10m
@@ -224,11 +246,24 @@ tests:
       - eval_time: 10m
         alertname: LoopRuntimeCellDiscoveryEmpty
         exp_alerts: []
-  # LoopRuntimeCFTunnelDisconnected stays silent: the tunnel holds four connections.
+  # LoopRuntimeCFTunnelDisconnected stays silent: both replicas are connected.
   - interval: 1m
     input_series:
-      - series: 'cloudflared_tunnel_connections{status="connected",instance="cloudflared-0"}'
-        values: '4x20'
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="loop-runtime-system",deployment="cloudflared"}'
+        values: '2x20'
+      - series: 'kube_deployment_spec_replicas{cluster="cell-0",namespace="loop-runtime-system",deployment="cloudflared"}'
+        values: '2x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeCFTunnelDisconnected
+        exp_alerts: []
+  # LoopRuntimeCFTunnelDisconnected stays silent: the environment runs no tunnel.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="loop-runtime-system",deployment="cloudflared"}'
+        values: '0x20'
+      - series: 'kube_deployment_spec_replicas{cluster="cell-0",namespace="loop-runtime-system",deployment="cloudflared"}'
+        values: '0x20'
     alert_rule_test:
       - eval_time: 10m
         alertname: LoopRuntimeCFTunnelDisconnected
