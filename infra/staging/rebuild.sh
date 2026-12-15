@@ -14,6 +14,10 @@
 # A good rebuild is followed by the restore drill of the platform's PostgreSQL
 # (infra/staging/restore-drill.sh of the rebuilt checkout), which reports its own status
 # and alarm. A failed drill fails this run, after everything above has been done.
+#
+#   rebuild.sh           rebuilds
+#   rebuild.sh stopped   the unit's ExecStopPost: raises the alarm when systemd killed the
+#                        rebuild, or could not start it, and the rebuild reported nothing
 set -euo pipefail
 
 REMOTE="${DEPLOY_REMOTE:-https://github.com/getloopscale/loop-runtime.git}"
@@ -24,10 +28,25 @@ ALARM="${REBUILD_ALARM_CMD:-/usr/local/lib/loop-runtime-staging/alarm.sh}"
 # The restore drill, given the rebuilt commit. Empty: the checkout's restore-drill.sh.
 RESTORE_DRILL_CMD="${REBUILD_RESTORE_DRILL_CMD:-}"
 
+# Seconds after which a rebuild that still runs raises the alarm. It is not stopped. The
+# rebuilds of 2026-12-12 to 2026-12-14 took 26 to 28 minutes.
+LATE_AFTER="${REBUILD_LATE_AFTER:-2700}"
+# Exists while a failure of this run has been reported.
+REPORTED="$STATE_DIR/rebuild-reported"
+
 CHECKOUT="$STATE_DIR/checkout"
 LOGS="$STATE_DIR/logs"
 mkdir -p "$LOGS"
 log() { printf '%s staging-rebuild: %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
+
+if [[ "${1:-}" == stopped ]]; then
+  if [[ "${SERVICE_RESULT:-success}" != success && ! -e "$REPORTED" ]]; then
+    $ALARM raise rebuild "The nightly rebuild stopped before it ended: systemd reports $SERVICE_RESULT."
+  fi
+  rm -f "$REPORTED"
+  exit 0
+fi
+rm -f "$REPORTED"
 
 if [[ ! -d "$CHECKOUT/.git" ]]; then
   git clone --quiet "$REMOTE" "$CHECKOUT"
@@ -42,12 +61,19 @@ if [[ -f "$STATE_DIR/state-values.json" ]]; then
 fi
 rebuild_log="$LOGS/rebuild-$(date -u +%Y%m%dT%H%M%SZ).log"
 log "rebuilding staging at ${sha:0:7} (log: $rebuild_log)"
+(sleep "$LATE_AFTER" && $ALARM raise rebuild "The nightly rebuild at ${sha:0:7} is still running after $((LATE_AFTER / 60)) minutes." "$rebuild_log") &
+late=$!
+stop_late() { pkill -P "$late" || true; kill "$late" 2>/dev/null || true; }
+trap stop_late EXIT
 if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$values" $UP_CMD) >"$rebuild_log" 2>&1; then
+  stop_late
   rm -f "$STATE_DIR/handled"
   $ALARM clear rebuild "the nightly rebuild at ${sha:0:7} succeeded."
   log "rebuilt at ${sha:0:7}"
 else
   code=$?
+  stop_late
+  touch "$REPORTED"
   $ALARM raise rebuild "The nightly rebuild at ${sha:0:7} failed: \`$UP_CMD\` exited $code." "$rebuild_log"
   log "error: the rebuild at ${sha:0:7} exited $code; see $rebuild_log"
   exit "$code"
@@ -60,4 +86,5 @@ if [[ -z "$RESTORE_DRILL_CMD" ]]; then
   fi
   RESTORE_DRILL_CMD="bash $CHECKOUT/infra/staging/restore-drill.sh"
 fi
-$RESTORE_DRILL_CMD "$sha"
+# The drill raises its own alarm.
+$RESTORE_DRILL_CMD "$sha" || { code=$?; touch "$REPORTED"; exit "$code"; }

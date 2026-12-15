@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A staging rebuild that fails, is killed or still runs after 45 minutes is pushed to the phone straight from the staging host, as well as opening its issue, because Alertmanager holds the other alerts back during the rebuild. (#552)
 - Staging's alerts wait while the nightly rebuild runs, from 06:00 to 07:15 UTC, and the ones still firing are delivered when it ends (`infra/staging/metrics-store/rules/staging-rebuild.yml`). (#552)
 - CI refuses an alert or recording rule that reads a range shorter than four scrapes, which can hold a single sample. `LoopRuntimeServiceAuthSignatureNoTrustedKeys` now reads 5 minutes instead of 1. (#552)
 - Every staging validation checks that something exports the series each critical alert reads, following recording rules to their source, and fails on an alert that could never fire (`alert-signals` in `infra/staging/validate.sh`). (#552)
