@@ -50,13 +50,37 @@ func TestComponentsWithCriticalAlertsAreAnnotatedForTheScrape(t *testing.T) {
 	}{
 		{"core.helmfile.yaml.gotmpl", "staging", "argocd", []any{"controller", "metrics", "service", "annotations"}, "8082", stagingOutputs},
 		{"core.helmfile.yaml.gotmpl", "staging", "otel-collector", []any{"podAnnotations"}, "8890", stagingOutputs},
-		{"cell.helmfile.yaml.gotmpl", "staging", "policy-controller", []any{"webhook", "podAnnotations"}, "9090", append([]string{"LOOP_RUNTIME_CELL_CONTEXT=cell-0"}, stagingOutputs...)},
 	} {
 		values := helmfileValues(t, tc.helmfile, tc.env, tc.release, tc.extraEnv...)
 		got := dig(values, tc.annotations...)
 		if dig(got, "prometheus.io/scrape") != "true" || dig(got, "prometheus.io/port") != tc.port {
 			t.Errorf("%s: annotations = %v, want a scrape of port %s", tc.release, got, tc.port)
 		}
+	}
+}
+
+// The schema of the policy-controller chart accepts no pod or Service annotation, and Helm
+// refuses the whole release over one. So a job of its own finds the webhook's pods.
+func TestPolicyControllerIsScrapedWithoutAnnotations(t *testing.T) {
+	env := append([]string{"LOOP_RUNTIME_CELL_CONTEXT=cell-0"}, stagingOutputs...)
+	values := helmfileValues(t, "cell.helmfile.yaml.gotmpl", "staging", "policy-controller", env...)
+	for _, path := range [][]any{{"webhook", "podAnnotations"}, {"webhook", "service", "annotations"}} {
+		if got := dig(values, path...); got != nil {
+			t.Errorf("%v = %v, and the chart's schema allows no key there", path, got)
+		}
+	}
+
+	agent := helmfileValues(t, "cell.helmfile.yaml.gotmpl", "staging", "prometheus-agent", env...)
+	jobs, _ := dig(agent, "serverFiles", "prometheus.yml", "scrape_configs").([]any)
+	i := slices.IndexFunc(jobs, func(j any) bool { return dig(j, "job_name") == "policy-controller" })
+	if i < 0 {
+		t.Fatal("the cell's agent has no policy-controller job")
+	}
+	if got := dig(jobs[i], "kubernetes_sd_configs", 0, "namespaces", "names", 0); got != "cosign-system" {
+		t.Errorf("the job looks for pods in %v, want cosign-system", got)
+	}
+	if got := dig(jobs[i], "relabel_configs", 0, "regex"); got != "policy-controller-webhook;metrics" {
+		t.Errorf("the job keeps %v, want the metrics port of the webhook's pods", got)
 	}
 }
 
