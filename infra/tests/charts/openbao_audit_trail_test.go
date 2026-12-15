@@ -75,6 +75,8 @@ func withoutBlocks(config string, headers ...string) string {
 type auditedServer struct {
 	t           *testing.T
 	name, token string
+	// keys are the unseal keys, two of which are a quorum.
+	keys []string
 }
 
 func (s auditedServer) exec(args ...string) (string, error) {
@@ -125,7 +127,7 @@ func startAuditedServer(t *testing.T) auditedServer {
 	server := auditedServer{t: t, name: name}
 	var initOut string
 	eventually(t, "OpenBao to initialise", func() bool {
-		out, err := server.exec("bao", "operator", "init", "-key-shares=1", "-key-threshold=1", "-format=json")
+		out, err := server.exec("bao", "operator", "init", "-key-shares=3", "-key-threshold=2", "-format=json")
 		initOut = out
 		return err == nil
 	})
@@ -133,11 +135,13 @@ func startAuditedServer(t *testing.T) auditedServer {
 		Unseal []string `json:"unseal_keys_b64"`
 		Root   string   `json:"root_token"`
 	}
-	if err := json.Unmarshal([]byte(initOut), &keys); err != nil || len(keys.Unseal) == 0 {
+	if err := json.Unmarshal([]byte(initOut), &keys); err != nil || len(keys.Unseal) != 3 {
 		t.Fatalf("decode the init output: %v", err)
 	}
-	server.token = keys.Root
-	server.must("bao", "operator", "unseal", keys.Unseal[0])
+	server.token, server.keys = keys.Root, keys.Unseal
+	for _, key := range keys.Unseal[:2] {
+		server.must("bao", "operator", "unseal", key)
+	}
 	eventually(t, "OpenBao to become active", func() bool { _, err := server.exec("bao", "token", "lookup"); return err == nil })
 	return server
 }
