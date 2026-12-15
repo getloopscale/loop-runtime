@@ -49,9 +49,10 @@ func TestThirdPartyChartsAcceptOurValues(t *testing.T) {
 		for _, file := range files {
 			helmfile := filepath.Base(file)
 			extraEnv := slices.Concat(helmfileBuildEnv, outputs)
+			repos := upstreamRepositories(t, helmfile, env)
 			rendered := 0
 			for _, r := range listReleases(t, helmfile, env, extraEnv) {
-				if !r.Installed || !isThirdParty(t, r) {
+				if !r.Installed || !isThirdParty(t, r, repos) {
 					continue
 				}
 				rendered++
@@ -94,11 +95,30 @@ func listReleases(t *testing.T, helmfile, env string, extraEnv []string) []liste
 
 func isLocalChart(chart string) bool { return strings.HasPrefix(chart, ".") }
 
+// ourChartRegistry holds the charts our own repositories publish. They are private, and a
+// pull request has no credential for them.
+const ourChartRegistry = "ghcr.io/getloopscale/"
+
 // isThirdParty says whether a release installs a chart somebody else publishes: directly, or
 // through a chart of ours that only wraps it (velero, opencost).
-func isThirdParty(t *testing.T, r listedRelease) bool {
+func isThirdParty(t *testing.T, r listedRelease, repos map[string]builtRepository) bool {
 	t.Helper()
-	return !isLocalChart(r.Chart) || len(remoteDependencies(t, localChartDir(t, r.Chart))) > 0
+	if isLocalChart(r.Chart) {
+		return len(remoteDependencies(t, localChartDir(t, r.Chart))) > 0
+	}
+	repo, _, _ := strings.Cut(r.Chart, "/")
+	return !strings.HasPrefix(repos[repo].URL, ourChartRegistry)
+}
+
+// upstreamRepositories returns a helmfile's chart repositories by name. Staging reads the
+// same charts from a private mirror, which the empty chartMirror turns off.
+func upstreamRepositories(t *testing.T, helmfile, env string) map[string]builtRepository {
+	t.Helper()
+	repos := map[string]builtRepository{}
+	for _, r := range builtRepositories(t, helmfile, env, "--state-values-set", "chartMirror=") {
+		repos[r.Name] = r
+	}
+	return repos
 }
 
 func localChartDir(t *testing.T, chart string) string {
@@ -161,21 +181,18 @@ func renderThirdPartyRelease(t *testing.T, helmfile, env, release string, extraE
 	return out
 }
 
-// pinnedChart resolves a release's chart to its upstream repository. Staging reads the same
-// charts from a private mirror, which a pull request has no credential for.
+// pinnedChart resolves a release's chart to its upstream repository.
 func pinnedChart(t *testing.T, helmfile, env string, r listedRelease) remoteChart {
 	t.Helper()
 	if r.Version == "" {
 		t.Fatalf("%s pins no version for %s", helmfile, r.Chart)
 	}
-	repo, name, _ := strings.Cut(r.Chart, "/")
-	for _, known := range builtRepositories(t, helmfile, env, "--state-values-set", "chartMirror=") {
-		if known.Name == repo {
-			return remoteChart{url: known.URL, name: name, version: r.Version, oci: known.OCI}
-		}
+	name, chart, _ := strings.Cut(r.Chart, "/")
+	repo, ok := upstreamRepositories(t, helmfile, env)[name]
+	if !ok {
+		t.Fatalf("%s has no repository %s", helmfile, name)
 	}
-	t.Fatalf("%s has no repository %s", helmfile, repo)
-	return remoteChart{}
+	return remoteChart{url: repo.URL, name: chart, version: r.Version, oci: repo.OCI}
 }
 
 // wrapperWithDependencies copies a chart of ours and adds the charts it depends on, so the

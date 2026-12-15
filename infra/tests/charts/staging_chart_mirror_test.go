@@ -24,6 +24,8 @@ var helmfileBuildEnv = []string{
 	"LOOP_RUNTIME_DB_PASSWORD=unused",
 	"LOOP_RUNTIME_CELL_CONTEXT=cell-0",
 	"LOOP_RUNTIME_CORE_API_ALB_DNS_NAME=core.example",
+	"LOOP_RUNTIME_LOKI_ALB_DNS_NAME=loki.example",
+	"LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME=metrics-store.example",
 	"OPENBAO_AWS_KMS_KEY_ID=unused",
 }
 
