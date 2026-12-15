@@ -46,6 +46,11 @@ type PGCircuitBreaker struct {
 
 // NewPGCircuitBreaker creates a circuit breaker with the given config.
 func NewPGCircuitBreaker(cfg PGCircuitBreakerConfig) *PGCircuitBreaker {
+	// Prometheus does not count the first increment of a series it has never seen, so the
+	// first refusals would not reach LoopRuntimePGCircuitBreakerOpen.
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		metrics.PGCircuitBreakerTripped.WithLabelValues(method)
+	}
 	return &PGCircuitBreaker{cfg: cfg}
 }
 

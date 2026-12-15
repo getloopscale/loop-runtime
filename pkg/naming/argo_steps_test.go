@@ -127,3 +127,16 @@ func TestSBOMStepName_EmptyAppName_PanicsExplicitly(t *testing.T) {
 	}()
 	_ = SBOMStepName("")
 }
+
+func TestIsSignStep_AcceptsOnlyTheSignStepOfAnApp(t *testing.T) {
+	for step, want := range map[string]bool{
+		SignStepName("web"):       true,
+		AttestStepName("web"):     false,
+		BuildImageStepName("web"): false,
+		"":                        false,
+	} {
+		if got := IsSignStep(step); got != want {
+			t.Errorf("IsSignStep(%q) = %v, want %v", step, got, want)
+		}
+	}
+}

@@ -3,6 +3,8 @@
 
 package naming
 
+import "strings"
+
 // argo_steps.go — Single source of truth for Argo Workflow step display names
 // consumed by producer (api/internal/argo/cosign.go, cosign_attest.go,
 // workflow_builder.go) AND consumer (api/internal/services/build_reconcile_complete.go).
@@ -19,6 +21,8 @@ package naming
 // trailing-dash retorno would propagate "sign-image-" as a step name and
 // cause invisible map lookup failures downstream.
 
+const signStepPrefix = "sign-image-"
+
 // SignStepName returns the Argo Workflow display name for the cosign sign
 // step of `app`. Producer: api/internal/argo/cosign.go cosignSignTemplate.
 // Consumer: api/internal/services/build_reconcile_complete.go enrichment.
@@ -26,7 +30,12 @@ func SignStepName(app string) string {
 	if app == "" {
 		panic("naming.SignStepName: empty app name (programming error)")
 	}
-	return "sign-image-" + app
+	return signStepPrefix + app
+}
+
+// IsSignStep tells whether step is the sign step of some app.
+func IsSignStep(step string) bool {
+	return strings.HasPrefix(step, signStepPrefix)
 }
 
 // AttestStepName returns the Argo Workflow display name for the cosign

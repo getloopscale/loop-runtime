@@ -135,7 +135,9 @@ func alarmEnv(t *testing.T, server *httptest.Server) []string {
 	if err := os.WriteFile(token, []byte("token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return append(os.Environ(), "DEPLOY_GITHUB_API="+server.URL, "DEPLOY_STATUS_TOKEN_FILE="+token)
+	// No topic unless the test serves one: on the staging host the default file pages a person.
+	return append(os.Environ(), "DEPLOY_GITHUB_API="+server.URL, "DEPLOY_STATUS_TOKEN_FILE="+token,
+		"ALARM_NTFY_TOPIC_FILE="+filepath.Join(t.TempDir(), "absent"))
 }
 
 func runAlarm(t *testing.T, env []string, args ...string) string {
