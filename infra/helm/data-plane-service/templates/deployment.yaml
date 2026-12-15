@@ -79,6 +79,32 @@ spec:
             - { name: tmp, mountPath: /tmp }
             {{- include "dps.postgresCAMount" $ | nindent 12 }}
           {{- end }}
+        {{- with $.Values.postgres.waitForURIs }}
+        # The other databases the service opens on boot, each by the variable that holds its
+        # URI: a login proves that the database and the role exist and that the role may connect.
+        - name: wait-for-other-databases
+          image: {{ $.Values.postgres.image }}
+          command:
+            - sh
+            - -c
+            - |
+              {{- range . }}
+              until psql "${{ . }}" -tAc 'SELECT 1' >/dev/null; do sleep 2; done
+              {{- end }}
+          env:
+            - { name: PGCONNECT_TIMEOUT, value: "5" }
+            {{- include "dps.env" (dict "root" $ "process" "app") | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            {{- include "dps.postgresCAMount" $ | nindent 12 }}
+        {{- end }}
         {{- if not $.Values.postgres.external.host }}
         {{- with $.Values.postgres.roles }}
         # Each declared role is created without superuser or BYPASSRLS, or brought back
