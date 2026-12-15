@@ -363,18 +363,16 @@ func emitSigstoreObservations(status *deploycontracts.WorkflowStatus, appName, r
 	}
 
 	// attest_total: success when the attest step produced a non-null URL.
-	// Empty / "unknown" URL counts as failure with Rekor attribution.
-	attestStep := naming.AttestStepName(appName)
-	attestOK := false
-	var attestComponent string
-	if _, ok := status.Outputs[attestStep]; ok {
-		if rekorURL != "" {
-			attestOK = true
-		} else {
-			attestComponent = "rekor"
-		}
+	// Empty / "unknown" URL counts as failure with Rekor attribution. A build without
+	// the step (attestation off, or a reused image) had no URL to persist.
+	if _, ok := status.Outputs[naming.AttestStepName(appName)]; !ok {
+		return
 	}
-	metrics.ObserveCosignAttest(attestOK, attestComponent)
+	if rekorURL != "" {
+		metrics.ObserveCosignAttest(true, "")
+	} else {
+		metrics.ObserveCosignAttest(false, "rekor")
+	}
 
 	// rekor_url null/populated SLI counter.
 	metrics.ObserveRekorURLPersist(rekorURL)

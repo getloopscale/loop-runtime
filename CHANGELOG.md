@@ -49,6 +49,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A release built without attestation no longer counts as one missing its Rekor URL. With attestation off, ten minutes of steady deploys could raise the critical `LoopRuntimeReleaseAttestationRekorURLNullRate`. (#540)
 - The `Watchdog` alert pings the dead man's switch every minute. Its repeat interval equalled the group interval, so Alertmanager skipped every other ping. (#525)
 - Critical alerts that read series nothing exported can fire. (#552)
   - `LoopRuntimeBuildClusterUnreachable`, `LoopRuntimeGiteaDown`, `LoopRuntimeTempoDown` and `LoopRuntimeOTelCollectorDown` read the component's available pods, and fire too when the component is gone.
