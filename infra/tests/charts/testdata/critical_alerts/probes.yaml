@@ -9,7 +9,7 @@ tests:
   # LoopRuntimeAPIProbeFailure: the API probe fails.
   - interval: 1m
     input_series:
-      - series: 'probe_success{job="probe/monitoring/loop-runtime-api-probe",instance="https://api/health"}'
+      - series: 'probe_success{job="loop-runtime-api-health",instance="https://api/health"}'
         values: '0x20'
     alert_rule_test:
       - eval_time: 10m
@@ -17,7 +17,7 @@ tests:
         exp_alerts:
           - exp_labels:
               instance: "https://api/health"
-              job: "probe/monitoring/loop-runtime-api-probe"
+              job: "loop-runtime-api-health"
               severity: "critical"
             exp_annotations:
               description: "Blackbox probe to https://api/health has been failing for 2+ minutes."
@@ -26,7 +26,7 @@ tests:
   # LoopRuntimeAPIProbeFailure stays silent: the probe succeeds.
   - interval: 1m
     input_series:
-      - series: 'probe_success{job="probe/monitoring/loop-runtime-api-probe",instance="https://api/health"}'
+      - series: 'probe_success{job="loop-runtime-api-health",instance="https://api/health"}'
         values: '1x20'
     alert_rule_test:
       - eval_time: 10m

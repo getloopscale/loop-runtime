@@ -94,6 +94,19 @@ var (
 	})
 )
 
+// The sign outcomes start at zero: Prometheus does not count the first increment of a
+// series it has never seen, so LoopRuntimeCosignSignErrorRate would miss the first errors.
+// So do the Rekor outcomes, which no release counts where attestation is off.
+func init() {
+	CosignSignTotal.WithLabelValues("success")
+	CosignSignTotal.WithLabelValues("failure")
+	for _, component := range []string{"fulcio", "other"} {
+		CosignSignErrors.WithLabelValues(component)
+	}
+	ReleaseAttestationRekorURLPersist.WithLabelValues("null")
+	ReleaseAttestationRekorURLPersist.WithLabelValues("populated")
+}
+
 // ObserveCosignSign records the outcome of a sign step and, on failure, the
 // Sigstore component it is attributed to. It observes no latency: a caller
 // that did not time the step must not put a 0s sample into the histogram,

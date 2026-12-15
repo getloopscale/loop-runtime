@@ -821,18 +821,21 @@ tests:
               description: "ArgoCD application count exceeds 400. Reconciliation degradation likely."
               runbook: "Implement application controller sharding (--application-namespaces). Scale controller resources."
               summary: "ArgoCD managing 400+ applications \u2014 critical threshold"
-  # LoopRuntimeAppCrashLoopCritical: a tenant pod crash loops for 40 minutes.
+  # LoopRuntimeAppCrashLoopCritical: a tenant pod crash loops for 40 minutes, and the namespace exists on two cells.
   - interval: 1m
     input_series:
-      - series: 'kube_pod_container_status_waiting_reason{namespace="loop-runtime-tn-acme-shop-production",pod="web-1",reason="CrashLoopBackOff"}'
+      - series: 'kube_pod_container_status_waiting_reason{cluster="cell-0",namespace="loop-runtime-tn-acme-shop-production",pod="web-1",reason="CrashLoopBackOff"}'
         values: '1x60'
-      - series: 'kube_namespace_labels{namespace="loop-runtime-tn-acme-shop-production",label_runtime_getloopscale_com_managed_by="environment-controller"}'
+      - series: 'kube_namespace_labels{cluster="cell-0",namespace="loop-runtime-tn-acme-shop-production",label_runtime_getloopscale_com_managed_by="environment-controller"}'
+        values: '1x60'
+      - series: 'kube_namespace_labels{cluster="cell-1",namespace="loop-runtime-tn-acme-shop-production",label_runtime_getloopscale_com_managed_by="environment-controller"}'
         values: '1x60'
     alert_rule_test:
       - eval_time: 40m
         alertname: LoopRuntimeAppCrashLoopCritical
         exp_alerts:
           - exp_labels:
+              cluster: "cell-0"
               namespace: "loop-runtime-tn-acme-shop-production"
               pod: "web-1"
               severity: "critical"
@@ -840,6 +843,15 @@ tests:
               description: "Pod has been crash-looping for 30+ minutes. Actively consuming cluster resources with zero value. May affect other tenants."
               runbook: "Immediate action required. Contact tenant owner. If unreachable, consider rollback via API. This pod is wasting cluster resources."
               summary: "App pod web-1 in loop-runtime-tn-acme-shop-production crash-looping for 30+ minutes"
+  # LoopRuntimeAppCrashLoopCritical stays silent: the pod is not in a crash loop.
+  - interval: 1m
+    input_series:
+      - series: 'kube_namespace_labels{cluster="cell-0",namespace="loop-runtime-tn-acme-shop-production",label_runtime_getloopscale_com_managed_by="environment-controller"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: LoopRuntimeAppCrashLoopCritical
+        exp_alerts: []
   # LoopRuntimeArgoCDAppCountCritical stays silent: two applications.
   - interval: 1m
     input_series:
@@ -850,15 +862,4 @@ tests:
     alert_rule_test:
       - eval_time: 10m
         alertname: LoopRuntimeArgoCDAppCountCritical
-        exp_alerts: []
-  # LoopRuntimeAppCrashLoopCritical stays silent: the pod is not in a crash loop.
-  - interval: 1m
-    input_series:
-      - series: 'kube_pod_container_status_waiting_reason{namespace="loop-runtime-tn-acme-shop-production",pod="web-1",reason="CrashLoopBackOff"}'
-        values: '0x60'
-      - series: 'kube_namespace_labels{namespace="loop-runtime-tn-acme-shop-production",label_runtime_getloopscale_com_managed_by="environment-controller"}'
-        values: '1x60'
-    alert_rule_test:
-      - eval_time: 40m
-        alertname: LoopRuntimeAppCrashLoopCritical
         exp_alerts: []

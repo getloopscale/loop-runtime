@@ -22,6 +22,12 @@
 #      the secrets cluster's nodes at the NodePort, so loop-runtime-api dials
 #      openbao.secrets-system.svc.cluster.local:8200, the name the certificate carries.
 #
+# OpenBao audits every request to its pod log and to a volume (#553). When the rendered
+# StatefulSet differs from the running pod, the pod is replaced (roll_server): the chart's
+# update strategy is OnDelete, so nothing else would do it. The KMS seal unseals the new
+# pod; until then, about half a minute, loop-runtime-api cannot encrypt or decrypt a
+# tenant secret.
+#
 # Steps 2 and 3 run only when the vault is new or core lacks either AppRole half; a
 # deploy of a running staging refreshes the endpoints and nothing else.
 set -euo pipefail
@@ -30,6 +36,8 @@ SECRETS_CONTEXT="${SECRETS_CONTEXT:-secrets}"
 CORE_CONTEXT="${CORE_CONTEXT:-core}"
 INIT_FILE="${OPENBAO_INIT_FILE:-/var/lib/loop-runtime-staging/openbao-init.json}"
 NODE_PORT="${OPENBAO_NODE_PORT:-30200}"
+ROLL_TIMEOUT_SECONDS="${OPENBAO_ROLL_TIMEOUT_SECONDS:-300}"
+ROLL_POLL_SECONDS="${OPENBAO_ROLL_POLL_SECONDS:-3}"
 : "${OPENBAO_AWS_KMS_KEY_ID:?the awskms seal key (infra-live security/kms-openbao-unseal key_arn)}"
 export OPENBAO_AWS_KMS_KEY_ID
 : "${OPENBAO_SEAL_ACCESS_KEY_ID:?access key id of the seal user (infra-live identity/secrets-openbao-seal-user)}"
@@ -44,6 +52,49 @@ bao_status() {
     env BAO_SKIP_VERIFY=true bao status -format=json 2>/dev/null || true
 }
 
+sk() { kubectl --context "$SECRETS_CONTEXT" -n secrets-system "$@"; }
+
+# roll_server: replaces openbao-0 when it does not run the StatefulSet's current revision, and
+# waits until the new pod is unsealed. Staging runs one voter; with more, the standbys go
+# first and the leader last. A fresh vault is uninitialised here and the bootstrap below
+# unseals it, so only a vault that was unsealed before has to be unsealed after.
+roll_server() {
+  local want have uid before deadline status
+  deadline=$(( $(date +%s) + ROLL_TIMEOUT_SECONDS ))
+  # The controller writes the revision of a StatefulSet a moment after the sync.
+  until [[ "$(sk get statefulset openbao -o 'jsonpath={.metadata.generation}')" == "$(sk get statefulset openbao -o 'jsonpath={.status.observedGeneration}')" ]]; do
+    (( $(date +%s) < deadline )) || { log "the openbao StatefulSet's revision was not computed"; return 1; }
+    sleep "$ROLL_POLL_SECONDS"
+  done
+  want=$(sk get statefulset openbao -o 'jsonpath={.status.updateRevision}')
+  have=$(sk get pod openbao-0 --ignore-not-found -o 'jsonpath={.metadata.labels.controller-revision-hash}')
+  [[ -n "$want" ]] || { log "the openbao StatefulSet has no revision"; return 1; }
+  if [[ -z "$have" || "$have" == "$want" ]]; then
+    return 0
+  fi
+  before=$(bao_status)
+  uid=$(sk get pod openbao-0 -o 'jsonpath={.metadata.uid}')
+  log "replacing openbao-0: it runs revision $have, the StatefulSet is at $want"
+  sk delete pod openbao-0 --wait=true --timeout=120s >/dev/null
+  while :; do
+    if [[ "$(sk get pod openbao-0 --ignore-not-found -o 'jsonpath={.metadata.uid}')" != "$uid" ]]; then
+      status=$(bao_status)
+      if [[ "$status" == *'"sealed": false'* ]] || [[ -n "$status" && "$before" != *'"sealed": false'* ]]; then
+        log "openbao-0 runs $want and is unsealed"
+        return 0
+      fi
+    fi
+    if (( $(date +%s) >= deadline )); then
+      log "openbao-0 did not come back unsealed within ${ROLL_TIMEOUT_SECONDS}s; its data volume is untouched."
+      log "way back: delete statefulset openbao --cascade=orphan, helm -n secrets-system rollback openbao, delete pod openbao-0"
+      sk get pod openbao-0 -o wide >&2 || true
+      sk logs openbao-0 -c openbao --tail=20 2>/dev/null | grep -v '^{' >&2 || true
+      return 1
+    fi
+    sleep "$ROLL_POLL_SECONDS"
+  done
+}
+
 hf --selector name=cert-manager sync
 hf --selector name=cluster-issuer sync
 hf --selector name=openbao-cert sync
@@ -54,7 +105,15 @@ kubectl --context "$SECRETS_CONTEXT" -n secrets-system create secret generic ope
   --from-literal=secret_access_key="$OPENBAO_SEAL_SECRET_ACCESS_KEY" \
   --dry-run=client -o yaml | kubectl --context "$SECRETS_CONTEXT" apply -f - >/dev/null
 kubectl --context "$SECRETS_CONTEXT" -n secrets-system wait --for=condition=Ready certificate/openbao --timeout=180s
+# A StatefulSet refuses a new volumeClaimTemplate. One installed before the audit volume is
+# deleted and its pod left running; the sync recreates it and it adopts the pod.
+claims=$(sk get statefulset openbao --ignore-not-found -o 'jsonpath={range .spec.volumeClaimTemplates[*]}{.metadata.name}{" "}{end}')
+if [[ -n "$claims" && " $claims " != *" audit "* ]]; then
+  log "the openbao StatefulSet has no audit volume claim; recreating it around the running pod"
+  sk delete statefulset openbao --cascade=orphan >/dev/null
+fi
 hf --selector name=openbao sync
+roll_server
 
 approle_halves=$(kubectl --context "$CORE_CONTEXT" -n loop-runtime-system get secret loop-runtime-openbao-approle \
   -o 'go-template={{if .data.OPENBAO_VAULT_ROLE_ID}}role {{end}}{{if .data.OPENBAO_VAULT_SECRET_ID}}secret{{end}}' 2>/dev/null || true)

@@ -32,11 +32,17 @@ route:
       receiver: deadmans-switch
       group_wait: 0s
       group_interval: 1m
-      repeat_interval: 1m
+      # Less than group_interval: an equal value skips every other ping.
+      repeat_interval: 30s
     - matchers: ['severity=~"critical|page"']
       receiver: email-and-phone
     - matchers: ['severity="info"']
       receiver: none
+# Staging's nightly rebuild (infra/staging/metrics-store/rules/staging-rebuild.yml). No
+# other environment has that alert, so there this rule holds nothing back.
+inhibit_rules:
+  - source_matchers: ['alertname="StagingRebuild"']
+    target_matchers: ['severity=~"warning|critical|page"']
 receivers:
   - name: none
   - name: email

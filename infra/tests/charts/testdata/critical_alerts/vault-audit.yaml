@@ -61,18 +61,57 @@ tests:
               description: "OpenBao's health endpoint does not answer 200 from the core\ncluster: it is sealed, down or cut off. Either way, all new\nVault operations fail. loop-runtime-api keeps no cached copy of\nsecret values: every secret encrypt/decrypt through Transit\nfails until Vault is back.\nTriage: `kubectl -n secrets-system get pods openbao-0` + check\nfor recent restart events. Unseal procedure: see runbook.\n"
               runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultsealedordown"
               summary: "OpenBao is sealed or unreachable from the core cluster"
-  # VaultAuditLogStalled: requests flow but the audit log's last entry is from the epoch.
+  # VaultAuditLogStalled: OpenBao audits a request a minute and the last entry Promtail read is from the start.
   - interval: 1m
     input_series:
-      - series: 'vault_audit_log_request_count{type="success",path="secret/data/x"}'
-        values: '0+60x40'
-      - series: 'vault_audit_log_entry_timestamp_seconds{instance="openbao-0"}'
+      - series: 'vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}'
+        values: '0+1x40'
+      - series: 'vault_audit_log_entry_timestamp_seconds{cluster="secrets",job="promtail"}'
         values: '0x40'
     alert_rule_test:
       - eval_time: 20m
         alertname: VaultAuditLogStalled
         exp_alerts:
           - exp_labels:
+              cluster: "secrets"
+              domain: "vault"
+              invariant: "audit-log-must-flow"
+              severity: "critical"
+              team: "platform-security"
+            exp_annotations:
+              description: "Vault is processing requests (vault_audit_log_request_count > 0)\nbut no audit log entries have been appended for 10+ minutes.\nThis is a HIGH-CONFIDENCE adversary signal \u2014 audit device may\nhave been disabled or tampered with to hide subsequent operations.\nTriage: `bao audit list` (verify all expected devices still\nenabled); check Vault file/syslog audit device target writable;\ncompare /v1/sys/health to audit emit counter.\n"
+              runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultauditlogstalled"
+              summary: "OpenBao audit log silent > 10min despite active traffic"
+  # VaultAuditLogStalled: the same, and Promtail is gone with its timestamp.
+  - interval: 1m
+    input_series:
+      - series: 'vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: VaultAuditLogStalled
+        exp_alerts:
+          - exp_labels:
+              cluster: "secrets"
+              domain: "vault"
+              invariant: "audit-log-must-flow"
+              severity: "critical"
+              team: "platform-security"
+            exp_annotations:
+              description: "Vault is processing requests (vault_audit_log_request_count > 0)\nbut no audit log entries have been appended for 10+ minutes.\nThis is a HIGH-CONFIDENCE adversary signal \u2014 audit device may\nhave been disabled or tampered with to hide subsequent operations.\nTriage: `bao audit list` (verify all expected devices still\nenabled); check Vault file/syslog audit device target writable;\ncompare /v1/sys/health to audit emit counter.\n"
+              runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultauditlogstalled"
+              summary: "OpenBao audit log silent > 10min despite active traffic"
+  # VaultAuditLogStalled: the vault is asked once, and nothing is read.
+  - interval: 1m
+    input_series:
+      - series: 'vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}'
+        values: '0x15 1x30'
+    alert_rule_test:
+      - eval_time: 22m
+        alertname: VaultAuditLogStalled
+        exp_alerts:
+          - exp_labels:
+              cluster: "secrets"
               domain: "vault"
               invariant: "audit-log-must-flow"
               severity: "critical"
@@ -108,14 +147,58 @@ tests:
       - eval_time: 10m
         alertname: VaultSealedOrDown
         exp_alerts: []
-  # VaultAuditLogStalled stays silent: the log receives entries as requests arrive.
+  # VaultAuditLogStalled stays silent: Promtail reads an entry for each request.
   - interval: 1m
     input_series:
-      - series: 'vault_audit_log_request_count{type="success",path="secret/data/x"}'
-        values: '0+60x40'
-      - series: 'vault_audit_log_entry_timestamp_seconds{instance="openbao-0"}'
+      - series: 'vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}'
+        values: '0+1x40'
+      - series: 'vault_audit_log_entry_timestamp_seconds{cluster="secrets",job="promtail"}'
         values: '0+60x40'
     alert_rule_test:
       - eval_time: 20m
+        alertname: VaultAuditLogStalled
+        exp_alerts: []
+  # VaultAuditLogStalled stays silent: OpenBao is idle, so its last entry is old.
+  - interval: 1m
+    input_series:
+      - series: 'vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}'
+        values: '7x40'
+      - series: 'vault_audit_log_entry_timestamp_seconds{cluster="secrets",job="promtail"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: VaultAuditLogStalled
+        exp_alerts: []
+  # VaultAuditLogStalled stays silent: the vault is asked every 12 minutes and each request is read.
+  - interval: 1m
+    input_series:
+      - series: 'vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}'
+        values: '0x2 1x11 2x11 3x11'
+      - series: 'vault_audit_log_entry_timestamp_seconds{cluster="secrets",job="promtail",instance="a"}'
+        values: '120x11 840x11 1560x11'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: VaultAuditLogStalled
+        exp_alerts: []
+  # VaultAuditLogStalled stays silent: the vault is asked every 12 minutes and each request is read.
+  - interval: 1m
+    input_series:
+      - series: 'vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}'
+        values: '0x2 1x11 2x11 3x11'
+      - series: 'vault_audit_log_entry_timestamp_seconds{cluster="secrets",job="promtail",instance="a"}'
+        values: '120x11 840x11 1560x11'
+    alert_rule_test:
+      - eval_time: 23m
+        alertname: VaultAuditLogStalled
+        exp_alerts: []
+  # VaultAuditLogStalled stays silent: a new Promtail pod has read no entry yet.
+  - interval: 1m
+    input_series:
+      - series: 'vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}'
+        values: '0+1x10 10x20'
+      - series: 'vault_audit_log_entry_timestamp_seconds{cluster="secrets",job="promtail",instance="a"}'
+        values: '0+60x10 stale'
+    alert_rule_test:
+      - eval_time: 17m
         alertname: VaultAuditLogStalled
         exp_alerts: []

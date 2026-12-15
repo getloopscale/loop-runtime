@@ -5,7 +5,7 @@
 # metrics natively at :8085/metrics and Phase 3.2 wires the scrape job.
 #
 # 4 alerts cover the full lifecycle:
-#   - BackupStale     critical 12h     — schedule didn't run / partial run
+#   - BackupStale     critical         no successful run for two intervals of the schedule
 #   - BackupFailing   critical 0m      — any backup failed in the last 6h
 #   - ServerDown      critical 2m      — velero deployment unhealthy
 #   - BackupPartial   warning  0m      — backup completed but missed items
@@ -21,21 +21,29 @@ spec:
   groups:
     - name: loop-runtime.velero
       rules:
-        # Replaces the ORPHAN LoopRuntimeGiteaBackupStale: covers ALL of LoopRuntime's
-        # schedules (loop-runtime-*-backup) with a 12-hour window — a conservative RPO
-        # for the 6h schedules and a safety net for the weekly full backup.
+        # The chart names each Schedule after its release, so the label reads
+        # velero-loop-runtime-*. These rules matched loop-runtime-.* and no series (#552).
+        # job="velero" keeps one of the two scrapes of the server: its pod is annotated too.
+        # The limit is two intervals of each schedule in infra/helm/velero/values-schedules.yaml:
+        # 12 hours for the ones that run every 6, 2 days for Gitea's daily one, and 8 days
+        # for the weekly full backup, which gets one day of grace instead of a second week.
         - alert: LoopRuntimeVeleroBackupStale
-          expr: time() - velero_backup_last_successful_timestamp{schedule=~"loop-runtime-.*"} > 43200
+          expr: |
+            time() - velero_backup_last_successful_timestamp{job="velero",schedule=~"velero-loop-runtime-.+",schedule!~"velero-loop-runtime-(gitea|full)-backup"} > 12 * 3600
+            or
+            time() - velero_backup_last_successful_timestamp{job="velero",schedule="velero-loop-runtime-gitea-backup"} > 48 * 3600
+            or
+            time() - velero_backup_last_successful_timestamp{job="velero",schedule="velero-loop-runtime-full-backup"} > 8 * 86400
           for: 5m
           labels:
             severity: critical
           annotations:
-            summary: "Velero backup '{{ $labels.schedule }}' is stale (>12h)"
+            summary: "Velero backup '{{ $labels.schedule }}' is stale"
             runbook: "docs/runbooks.md"
-            description: "Last successful run of schedule {{ $labels.schedule }} is older than 12 hours. RPO exceeded — risk of data loss in case of cluster failure."
+            description: "The last successful run of schedule {{ $labels.schedule }} was {{ $value | humanizeDuration }} ago, longer than its schedule allows. Losing the cluster now loses that much."
 
         - alert: LoopRuntimeVeleroBackupFailing
-          expr: increase(velero_backup_failure_total{schedule=~"loop-runtime-.*"}[6h]) > 0
+          expr: increase(velero_backup_failure_total{job="velero",schedule=~"velero-loop-runtime-.+"}[6h]) > 0
           for: 0m
           labels:
             severity: critical
@@ -55,7 +63,7 @@ spec:
             description: "Velero deployment has been unreachable for >2 minutes. No backups will run while the server is down."
 
         - alert: LoopRuntimeVeleroBackupPartial
-          expr: velero_backup_partial_failure_total{schedule=~"loop-runtime-.*"} > 0
+          expr: increase(velero_backup_partial_failure_total{job="velero",schedule=~"velero-loop-runtime-.+"}[6h]) > 0
           for: 0m
           labels:
             severity: warning

@@ -11,7 +11,7 @@
   "links": [
     {
       "title": "OpenBao Audit Runbook",
-      "url": "https://docs.getloopscale.com/runbooks/vault-audit-stalled",
+      "url": "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#security-and-vault-audit-alerts",
       "type": "link"
     }
   ],
@@ -69,7 +69,7 @@
       },
       "targets": [
         {
-          "expr": "vault_core_unsealed{job=\"openbao\"}",
+          "expr": "probe_success{job=\"openbao\"}",
           "refId": "A"
         }
       ]
@@ -107,14 +107,13 @@
     {
       "title": "Top Accessors (last 1h)",
       "type": "table",
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "datasource": {"type": "loki", "uid": "loki"},
       "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
       "id": 5,
       "targets": [
         {
-          "expr": "topk(20, sum(rate(vault_audit_log_request_count[1h])) by (accessor, path))",
-          "instant": true,
-          "format": "table",
+          "expr": "topk(20, sum by (accessor, path) (count_over_time({loop_runtime_component=\"vault-audit\"} | json type=\"type\", accessor=\"auth.accessor\", path=\"request.path\" | type=\"response\" | accessor!=\"\" [1h])))",
+          "queryType": "instant",
           "refId": "A"
         }
       ]

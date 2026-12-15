@@ -16,7 +16,7 @@ import (
 // were written, reviewed, committed and loaded by nothing: capacity, database,
 // domains, multi-cell, otel-pipeline, probes, registry, sigstore, tracing,
 // vault-audit, velero, pulumi-state, service-auth-ed25519, chaos,
-// dogfood-slo-gate, operator-cutover, deep-review-remediation.
+// operator-cutover, deep-review-remediation.
 //
 // The defect is not the 17 files. It is that adding a rule file did not add an
 // alert, and nothing said so. This test asserts the class: every
@@ -99,7 +99,7 @@ func TestMonitoringRules_BurnRateRulesExistAndAreApplied(t *testing.T) {
 
 	// SRE-10.2: the point is a fast page AND a slow ticket, not one threshold.
 	// Sloth emits each SLO's alert twice, once per window.
-	if n := strings.Count(content, "- alert:"); n < 14 {
-		t.Errorf("only %d alerts generated; 7 SLO specs should each yield a page and a ticket (14)", n)
+	if n := strings.Count(content, "- alert:"); n < 12 {
+		t.Errorf("only %d alerts generated; 6 SLO specs should each yield a page and a ticket (12)", n)
 	}
 }
