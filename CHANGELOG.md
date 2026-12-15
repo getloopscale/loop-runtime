@@ -13,6 +13,7 @@ to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `infra/preprod/install.sh` installs the platform on the preprod clusters, from nothing to every Deployment ready: the generated secrets, OpenBao, the syncs in order, and the seeds that need a running API (#68).
 
 - `infra/preprod/network-check.sh` fails the preprod sync when the secrets cluster cannot reach Loki or the metrics store, when core cannot reach OpenBao, or when a cell can. (#68)
 - Preprod delivers its alerts to the same inbox and phone as staging. Each one carries the label `environment` and its summary starts with `[preprod]`. (#68)
