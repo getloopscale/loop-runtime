@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- CI refuses an alert or recording rule that reads a range shorter than four scrapes, which can hold a single sample. `LoopRuntimeServiceAuthSignatureNoTrustedKeys` now reads 5 minutes instead of 1. (#552)
 - Every staging validation checks that something exports the series each critical alert reads, following recording rules to their source, and fails on an alert that could never fire (`alert-signals` in `infra/staging/validate.sh`). (#552)
 - Prometheus scrapes the four operators, the Argo CD application controllers, the Sigstore policy-controller and the OpenTelemetry collector. (#552)
 - CI makes every critical alert fire under `promtool test rules`, the Sloth burn rates and the admission-policies alerts included, each against the labels and annotations it must carry, and keeps each silent on healthy series (`infra/tests/charts/testdata/critical_alerts`). A critical rule that can no longer fire, one that pages on healthy series, or a new critical alert without both cases fails the infra shard. (#526)
@@ -33,10 +34,9 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
-- Ten critical alerts that could never fire. (#552)
+- Seven critical alerts that could never fire. (#552)
   - The code or exporter they read does not exist: `MultiCellRouterErrorRate`, `LoopRuntimeCosignSignSlow`, `Phase6RollbackLatencyExceeds705ms`, `LoopRuntimePostgresDown` and `LoopRuntimePostgresBackupStale`. The platform PostgreSQL alerts cover the in-cluster database.
   - `CellUnhealthy` duplicated `ClusterCredentialDisconnected`.
-  - `VaultAuthFailureRateHigh`, `VaultPolicyDenialRateHigh` and `VaultAuditLogStalled` need an OpenBao audit log, which does not exist yet (#553).
   - `LoopRuntimeTenantAvailabilityBudgetBurn` and its SLO need a probe of tenant URLs, which does not exist yet (#557).
 - The `dogfood-gate:open` and `dogfood-gate:close` tasks and the Dogfood SLO Gate dashboard, which served the removed rollback gate alert. (#552)
 
@@ -47,6 +47,7 @@ to [Semantic Versioning](https://semver.org/).
   - `LoopRuntimeAPIProbeFailure`, `LoopRuntimePolicyControllerWebhookLatencyCritical` and the `LoopRuntimeApp*` workload alerts read the names and labels that are exported. The workload alerts also match on cluster, so a namespace on two cells no longer breaks them.
   - `ClusterCredentialDisconnected` and `CellCapacityCritical` read gauges nothing set. The API now reports each cell's connection, and the capacity is a count of the cell's tenant pods.
   - `LoopRuntimePGCircuitBreakerOpen` replaces `PGCircuitBreakerOpen_OutsideChaos`, whose metric did not exist, and fires when the API refuses writes.
+  - `VaultAuditLogStalled` compares OpenBao's own count of audited requests with the last entry Promtail read, and fires too when Promtail is gone. It took a rate over one scrape. It needs the audit log of #553.
   - The counters of rejected service signatures, Cosign signatures, refused writes, misplaced tenants and domain provisioning start at zero, so the first failure counts.
 - `LoopRuntimeCosignSignErrorRate` counts a build that fails at its sign step. Only builds that succeeded were counted. (#552)
 - Traces reach Tempo and open in Grafana. The collector exported to a Service that does not exist, and Grafana read a port Tempo does not serve. (#554)

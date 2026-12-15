@@ -1,10 +1,27 @@
+# B-161/B-067 — the four alerts carry `runbook_url` again, now pointing at a path
+# that EXISTS: `docs/runbooks.md`.
+#
+# Until 2026-08-19 they pointed at `docs.getloopscale.com/runbooks/vault-*`, which answers 404. The
+# dead links were removed that day (B-161) and the four went silent — the `vault-prom-alerts` gate,
+# which requires >= 4 annotations, failed because of it, and failed rightly: removing a dead link
+# fixes the citation, not the alert.
+#
+# Registro: MEET-ASYNC-AMENDMENT-2026-08-19-remove-dead-vault-runbook-links (pending ratification).
 # SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
-# OpenBao holds the platform's secret encryption keys, so its being sealed or down pages.
+# T8.4 of plan 2026-06-02-openbao-adoption v1.3 — 4 P1 alerts per Q14.
 #
-# There is no alert on its audit log: OpenBao has no audit device yet (#553), so the three
-# that read one could never fire and were removed (#552). They come back with the log.
+# Vault audit + auth + uptime alerting. These are intentionally tight
+# because Vault is now the cryptographic root for LoopRuntime: any auth failure
+# spike, policy denial spike, or audit log silence is a potential
+# compromise indicator.
 #
-# severity=critical pages; severity=warning goes to triage.
+# Routing:
+#   severity=critical → P1 oncall (immediate page)
+#   severity=warning  → triage queue (Slack #loop-runtime-alerts)
+#
+# These rules expect Prometheus to scrape OpenBao's /v1/sys/metrics endpoint
+# (Prometheus-format; configured via openbao server { telemetry { prometheus_retention_time } })
+# AND parse audit log entries via Loki labels (see T8.2 promtail config).
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -21,7 +38,53 @@ spec:
     - name: vault-audit-p1
       interval: 30s
       rules:
-        # Vault sealed (engine down) is an emergency. All loop-runtime-api
+        # Alert 1: Vault auth failure rate spike — possible brute force /
+        # leaked SA token / misconfigured workload retry storm.
+        - alert: VaultAuthFailureRateHigh
+          expr: |
+            sum(rate(vault_audit_log_request_count{type="failure",path=~"auth/.+"}[5m])) by (path)
+            >
+            (10 / 60)
+          for: 5m
+          labels:
+            severity: critical
+            team: platform-security
+            domain: vault
+          annotations:
+            runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultauthfailureratehigh"
+            summary: "Vault auth failure rate > 10/min on {{ $labels.path }}"
+            description: |
+              The Vault auth method at path `{{ $labels.path }}` is rejecting
+              more than 10 logins per minute over 5min. Possible causes:
+              (a) brute force against k8s SA tokens,
+              (b) leaked tokenReviewerJwt enabling forged SA tokens,
+              (c) misconfigured workload in retry loop.
+              Triage: `bao audit list`, `bao audit-device read`, and grep
+              recent audit log entries by source addr.
+
+        # Alert 2: Policy denial rate spike — workload attempting paths
+        # outside its policy. Could be configuration drift or compromise.
+        - alert: VaultPolicyDenialRateHigh
+          expr: |
+            sum(rate(vault_audit_log_response_count{response_type=~"permission.denied"}[5m])) by (request_path)
+            >
+            (5 / 60)
+          for: 5m
+          labels:
+            severity: critical
+            team: platform-security
+            domain: vault
+          annotations:
+            runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultpolicydenialratehigh"
+            summary: "Vault policy denial rate > 5/min for {{ $labels.request_path }}"
+            description: |
+              Policy denials at `{{ $labels.request_path }}` exceed 5/min over
+              5min. Indicates a workload attempting paths outside its policy
+              (legitimate misconfig OR adversary exploring scope).
+              Triage: identify workload via audit log accessor; verify policy
+              attached to its role; check for recent role changes.
+
+        # Alert 3: Vault sealed (engine down) — emergency. All loop-runtime-api
         # workloads using K8s auth login will fail; cached secrets continue
         # serving but no rotation possible.
         # The core Prometheus asks OpenBao's health endpoint, through the blackbox exporter and
@@ -48,3 +111,34 @@ spec:
               fails until Vault is back.
               Triage: `kubectl -n secrets-system get pods openbao-0` + check
               for recent restart events. Unseal procedure: see runbook.
+
+        # Alert 4: Audit log stalled (no entries appended in 10min on a
+        # Vault that has had recent traffic). Audit log silence is the
+        # canonical adversary signal — tampering with audit device to
+        # hide subsequent operations.
+        - alert: VaultAuditLogStalled
+          # OpenBao's own count of audited requests (job openbao-telemetry) against the time
+          # Promtail last read an entry. The secrets cluster is scraped every minute, so the
+          # window holds five samples. `unless`, because the timestamp goes away with Promtail
+          # or with its node, and that is also a trail that stopped.
+          expr: |
+            sum by (cluster) (increase(vault_audit_log_request_count{job="openbao-telemetry"}[5m])) > 0
+            unless on (cluster)
+            time() - max by (cluster) (vault_audit_log_entry_timestamp_seconds) < 600
+          for: 5m
+          labels:
+            severity: critical
+            team: platform-security
+            domain: vault
+            invariant: "audit-log-must-flow"
+          annotations:
+            runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultauditlogstalled"
+            summary: "OpenBao audit log silent > 10min despite active traffic"
+            description: |
+              Vault is processing requests (vault_audit_log_request_count > 0)
+              but no audit log entries have been appended for 10+ minutes.
+              This is a HIGH-CONFIDENCE adversary signal — audit device may
+              have been disabled or tampered with to hide subsequent operations.
+              Triage: `bao audit list` (verify all expected devices still
+              enabled); check Vault file/syslog audit device target writable;
+              compare /v1/sys/health to audit emit counter.

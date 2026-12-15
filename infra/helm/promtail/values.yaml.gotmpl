@@ -227,7 +227,8 @@ config:
       # ────────────────────────────────────────────────────────────────
       # T8.1 of plan 2026-06-02-openbao-adoption v1.4 — Vault audit log
       # scrape. Targets secrets-system NS specifically; tags namespace +
-      # pod, which the openbao-audit dashboard reads.
+      # pod so VaultAuditLogStalled + VaultPolicyDenialRateHigh alerts
+      # can correlate by labels.
       # ────────────────────────────────────────────────────────────────
       - job_name: vault-audit
         kubernetes_sd_configs:

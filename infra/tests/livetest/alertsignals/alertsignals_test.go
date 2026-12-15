@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func critical(name, expr string) Rule {
@@ -103,5 +104,20 @@ func TestPrometheusQueryTellsNoSeriesFromAnError(t *testing.T) {
 	}
 	if _, err := query(context.Background(), "((("); err == nil {
 		t.Error("an error answer reads as no series")
+	}
+}
+
+func TestShortWindowsNamesTheRuleAndItsRange(t *testing.T) {
+	got, err := ShortWindows([]Rule{
+		critical("OneSample", `sum(rate(requests_total[1m])) > 0`),
+		critical("Enough", `sum(rate(requests_total[4m])) > 0 and absent_over_time(up[1h])`),
+		{Record: "job:errors", Expr: `increase(errors_total[90s])`},
+		critical("NoRange", `up == 0`),
+	}, 4*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"OneSample [1m0s]", "job:errors [1m30s]"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("short = %v, want %v", got, want)
 	}
 }

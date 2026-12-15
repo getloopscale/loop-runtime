@@ -22,7 +22,8 @@ func writeFile(t *testing.T, path, body string) {
 	}
 }
 
-// canonicalRuleBody has the expected alert with its severity/runbook/team/domain labels.
+// canonicalRuleBody has all 4 alerts each with severity/runbook/team/domain
+// labels, and VaultAuditLogStalled carries the invariant marker.
 const canonicalRuleBody = `apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -31,6 +32,22 @@ spec:
   groups:
     - name: vault
       rules:
+        - alert: VaultAuthFailureRateHigh
+          expr: rate(vault_auth_failure[5m]) > 5
+          labels:
+            severity: critical
+            team: platform-security
+            domain: vault
+          annotations:
+            runbook_url: https://runbooks/vault-auth-failure
+        - alert: VaultPolicyDenialRateHigh
+          expr: rate(vault_policy_denial[5m]) > 5
+          labels:
+            severity: critical
+            team: platform-security
+            domain: vault
+          annotations:
+            runbook_url: https://runbooks/vault-policy-denial
         - alert: VaultSealedOrDown
           expr: vault_sealed == 1
           labels:
@@ -39,6 +56,15 @@ spec:
             domain: vault
           annotations:
             runbook_url: https://runbooks/vault-sealed
+        - alert: VaultAuditLogStalled
+          expr: absent_over_time(vault_audit_log{}[10m])
+          labels:
+            severity: critical
+            team: platform-security
+            domain: vault
+            invariant: "audit-log-must-flow"
+          annotations:
+            runbook_url: https://runbooks/vault-audit-stalled
 `
 
 func TestCheck_HappyPath_PASS(t *testing.T) {
@@ -81,8 +107,8 @@ func TestCheck_MissingAlert_FAIL(t *testing.T) {
 
 func TestCheck_NonCriticalSeverity_FAIL(t *testing.T) {
 	root := t.TempDir()
-	broken := replaceFirst(canonicalRuleBody, "severity: critical\n            team: platform-security\n            domain: vault\n          annotations:\n            runbook_url: https://runbooks/vault-sealed",
-		"severity: warning\n            team: platform-security\n            domain: vault\n          annotations:\n            runbook_url: https://runbooks/vault-sealed")
+	broken := replaceFirst(canonicalRuleBody, "severity: critical\n            team: platform-security\n            domain: vault\n          annotations:\n            runbook_url: https://runbooks/vault-auth-failure",
+		"severity: warning\n            team: platform-security\n            domain: vault\n          annotations:\n            runbook_url: https://runbooks/vault-auth-failure")
 	writeFile(t, filepath.Join(root, ruleFileRel), broken)
 	outcome, err := violationOf(Check(Config{RepoRoot: root}))
 	if !errors.Is(err, ErrViolations) {
@@ -93,22 +119,17 @@ func TestCheck_NonCriticalSeverity_FAIL(t *testing.T) {
 	}
 }
 
-func TestCheck_AlertWithoutRunbook_FAIL(t *testing.T) {
+func TestCheck_MissingInvariant_FAIL(t *testing.T) {
 	root := t.TempDir()
-	// A second alert that carries every label and no runbook.
-	broken := canonicalRuleBody + `        - alert: VaultSomethingElse
-          labels:
-            severity: critical
-            team: platform-security
-            domain: vault
-`
+	// Remove invariant marker.
+	broken := replaceFirst(canonicalRuleBody, "invariant: \"audit-log-must-flow\"\n", "")
 	writeFile(t, filepath.Join(root, ruleFileRel), broken)
 	outcome, err := violationOf(Check(Config{RepoRoot: root}))
 	if !errors.Is(err, ErrViolations) {
 		t.Fatalf("expected ErrViolations, got %v", err)
 	}
-	if !hasSubstring(outcome.Failures, "runbook_url") {
-		t.Fatalf("expected a runbook_url failure, got %v", outcome.Failures)
+	if !hasSubstring(outcome.Failures, "invariant label") {
+		t.Fatalf("expected invariant failure, got %v", outcome.Failures)
 	}
 }
 

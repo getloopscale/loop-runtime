@@ -6,6 +6,42 @@ rule_files:
   - rules/vault-audit.yml
 evaluation_interval: 1m
 tests:
+  # VaultAuthFailureRateHigh: one failed login a second.
+  - interval: 1m
+    input_series:
+      - series: 'vault_audit_log_request_count{type="failure",path="auth/kubernetes/login"}'
+        values: '0+60x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: VaultAuthFailureRateHigh
+        exp_alerts:
+          - exp_labels:
+              domain: "vault"
+              path: "auth/kubernetes/login"
+              severity: "critical"
+              team: "platform-security"
+            exp_annotations:
+              description: "The Vault auth method at path `auth/kubernetes/login` is rejecting\nmore than 10 logins per minute over 5min. Possible causes:\n(a) brute force against k8s SA tokens,\n(b) leaked tokenReviewerJwt enabling forged SA tokens,\n(c) misconfigured workload in retry loop.\nTriage: `bao audit list`, `bao audit-device read`, and grep\nrecent audit log entries by source addr.\n"
+              runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultauthfailureratehigh"
+              summary: "Vault auth failure rate > 10/min on auth/kubernetes/login"
+  # VaultPolicyDenialRateHigh: one permission denied a second.
+  - interval: 1m
+    input_series:
+      - series: 'vault_audit_log_response_count{response_type="permission denied",request_path="secret/data/x"}'
+        values: '0+60x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: VaultPolicyDenialRateHigh
+        exp_alerts:
+          - exp_labels:
+              domain: "vault"
+              request_path: "secret/data/x"
+              severity: "critical"
+              team: "platform-security"
+            exp_annotations:
+              description: "Policy denials at `secret/data/x` exceed 5/min over\n5min. Indicates a workload attempting paths outside its policy\n(legitimate misconfig OR adversary exploring scope).\nTriage: identify workload via audit log accessor; verify policy\nattached to its role; check for recent role changes.\n"
+              runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultpolicydenialratehigh"
+              summary: "Vault policy denial rate > 5/min for secret/data/x"
   # VaultSealedOrDown: OpenBao's health endpoint does not answer 200.
   - interval: 1m
     input_series:
@@ -25,6 +61,64 @@ tests:
               description: "OpenBao's health endpoint does not answer 200 from the core\ncluster: it is sealed, down or cut off. Either way, all new\nVault operations fail. loop-runtime-api keeps no cached copy of\nsecret values: every secret encrypt/decrypt through Transit\nfails until Vault is back.\nTriage: `kubectl -n secrets-system get pods openbao-0` + check\nfor recent restart events. Unseal procedure: see runbook.\n"
               runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultsealedordown"
               summary: "OpenBao is sealed or unreachable from the core cluster"
+  # VaultAuditLogStalled: OpenBao audits a request a minute and the last entry Promtail read is from the start.
+  - interval: 1m
+    input_series:
+      - series: 'vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}'
+        values: '0+1x40'
+      - series: 'vault_audit_log_entry_timestamp_seconds{cluster="secrets",job="promtail"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: VaultAuditLogStalled
+        exp_alerts:
+          - exp_labels:
+              cluster: "secrets"
+              domain: "vault"
+              invariant: "audit-log-must-flow"
+              severity: "critical"
+              team: "platform-security"
+            exp_annotations:
+              description: "Vault is processing requests (vault_audit_log_request_count > 0)\nbut no audit log entries have been appended for 10+ minutes.\nThis is a HIGH-CONFIDENCE adversary signal \u2014 audit device may\nhave been disabled or tampered with to hide subsequent operations.\nTriage: `bao audit list` (verify all expected devices still\nenabled); check Vault file/syslog audit device target writable;\ncompare /v1/sys/health to audit emit counter.\n"
+              runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultauditlogstalled"
+              summary: "OpenBao audit log silent > 10min despite active traffic"
+  # VaultAuditLogStalled: the same, and Promtail is gone with its timestamp.
+  - interval: 1m
+    input_series:
+      - series: 'vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: VaultAuditLogStalled
+        exp_alerts:
+          - exp_labels:
+              cluster: "secrets"
+              domain: "vault"
+              invariant: "audit-log-must-flow"
+              severity: "critical"
+              team: "platform-security"
+            exp_annotations:
+              description: "Vault is processing requests (vault_audit_log_request_count > 0)\nbut no audit log entries have been appended for 10+ minutes.\nThis is a HIGH-CONFIDENCE adversary signal \u2014 audit device may\nhave been disabled or tampered with to hide subsequent operations.\nTriage: `bao audit list` (verify all expected devices still\nenabled); check Vault file/syslog audit device target writable;\ncompare /v1/sys/health to audit emit counter.\n"
+              runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultauditlogstalled"
+              summary: "OpenBao audit log silent > 10min despite active traffic"
+  # VaultAuthFailureRateHigh stays silent: one failed login every 10 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'vault_audit_log_request_count{type="failure",path="auth/kubernetes/login"}'
+        values: '0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 2 2 2 2 2'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: VaultAuthFailureRateHigh
+        exp_alerts: []
+  # VaultPolicyDenialRateHigh stays silent: no request is denied.
+  - interval: 1m
+    input_series:
+      - series: 'vault_audit_log_response_count{response_type="permission denied",request_path="secret/data/x"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: VaultPolicyDenialRateHigh
+        exp_alerts: []
   # VaultSealedOrDown stays silent: OpenBao is unsealed.
   - interval: 1m
     input_series:
@@ -33,4 +127,26 @@ tests:
     alert_rule_test:
       - eval_time: 10m
         alertname: VaultSealedOrDown
+        exp_alerts: []
+  # VaultAuditLogStalled stays silent: Promtail reads an entry for each request.
+  - interval: 1m
+    input_series:
+      - series: 'vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}'
+        values: '0+1x40'
+      - series: 'vault_audit_log_entry_timestamp_seconds{cluster="secrets",job="promtail"}'
+        values: '0+60x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: VaultAuditLogStalled
+        exp_alerts: []
+  # VaultAuditLogStalled stays silent: OpenBao is idle, so its last entry is old.
+  - interval: 1m
+    input_series:
+      - series: 'vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}'
+        values: '7x40'
+      - series: 'vault_audit_log_entry_timestamp_seconds{cluster="secrets",job="promtail"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: VaultAuditLogStalled
         exp_alerts: []

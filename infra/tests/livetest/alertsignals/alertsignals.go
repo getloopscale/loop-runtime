@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/VictoriaMetrics/metricsql"
 	"gopkg.in/yaml.v3"
@@ -161,6 +162,30 @@ func admits(filters []metricsql.LabelFilter, static map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// ShortWindows returns the rules that read a range shorter than floor, each with its range.
+// rate and increase need two samples in the range: over a range of one scrape interval they
+// see one, and answer nothing.
+func ShortWindows(rules []Rule, floor time.Duration) ([]string, error) {
+	var short []string
+	for _, r := range rules {
+		tree, err := metricsql.Parse(r.Expr)
+		if err != nil {
+			return nil, fmt.Errorf("parse %q: %w", r.Expr, err)
+		}
+		metricsql.VisitAll(tree, func(node metricsql.Expr) {
+			roll, ok := node.(*metricsql.RollupExpr)
+			if !ok || roll.Window == nil {
+				return
+			}
+			if window := time.Duration(roll.Window.Duration(0)) * time.Millisecond; window < floor {
+				short = append(short, fmt.Sprintf("%s%s [%s]", r.Alert, r.Record, window))
+			}
+		})
+	}
+	sort.Strings(short)
+	return short, nil
 }
 
 // Unseen is why a selector may match nothing on a healthy platform.

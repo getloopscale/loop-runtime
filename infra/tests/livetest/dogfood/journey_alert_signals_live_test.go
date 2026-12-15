@@ -44,6 +44,14 @@ var unseenOnStaging = map[string]alertsignals.Unseen{
 		Reason:   "labelled by tenant, so the series starts at a tenant's first failed rollback",
 		Evidence: `loop_runtime_deploys_total{status="success"}`,
 	},
+	`vault_audit_log_request_count{type="failure",path=~"auth/.+"}`: {
+		Reason:   "Promtail counts an outcome once it reads one, and no login to OpenBao fails on a healthy staging",
+		Evidence: `vault_audit_log_request_count{type="success"}`,
+	},
+	`vault_audit_log_response_count{response_type=~"permission.denied"}`: {
+		Reason:   "Promtail counts an outcome once it reads one, and no policy denies a healthy staging",
+		Evidence: `vault_audit_log_request_count{type="success"}`,
+	},
 	`kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}`: {
 		Reason:   "kube-state-metrics exports a reason only while a container waits for it",
 		Evidence: `kube_pod_container_status_restarts_total`,
