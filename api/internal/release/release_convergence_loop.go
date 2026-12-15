@@ -91,6 +91,11 @@ type ReleaseConvergenceLoop struct {
 	// Prevents infinite retry loops (max 3 retriggers per release).
 	syncRetriggers sync.Map // releaseID → int
 
+	// unhealthy is the last health verdict of each ACTIVE release, the state behind the
+	// drift and divergence gauges. Only healthCheckActiveReleases, which never overlaps
+	// itself, reads or writes it.
+	unhealthy map[healthKey]bool
+
 	// latest reads the newest release of an environment (set via
 	// WithLatestReleases). Nil skips the check for an overtaken release.
 	latest LatestReleases
@@ -748,7 +753,13 @@ func (r *ReleaseConvergenceLoop) healthCheckActiveReleases(ctx context.Context) 
 		return
 	}
 
+	verdicts := make(map[healthKey]bool, len(releases))
 	for _, rel := range releases {
+		// A release that cannot be judged in this pass keeps its last verdict.
+		key := healthKey{tenant: rel.TenantID, project: rel.ProjectID, environment: rel.Environment}
+		if last, known := r.unhealthy[key]; known {
+			verdicts[key] = last
+		}
 		argoAppName, nameErr := naming.ArgoAppName(rel.TenantID, rel.ProjectID, rel.Environment)
 		if nameErr != nil {
 			r.logger.Error("release convergence: argocd application name",
@@ -780,17 +791,51 @@ func (r *ReleaseConvergenceLoop) healthCheckActiveReleases(ctx context.Context) 
 			continue
 		}
 
+		verdicts[key] = !healthy
 		if !healthy {
-			metrics.ReleaseStateDivergence.WithLabelValues(rel.TenantID, rel.ProjectID, rel.Environment).Set(1)
-			metrics.DriftDetected.WithLabelValues(rel.TenantID, rel.Environment).Set(1)
 			// Phase 4A: False success — release was ACTIVE but is now unhealthy.
 			metrics.FalseSuccessTotal.WithLabelValues(rel.TenantID, rel.Environment).Inc()
 			r.logger.Warn("health check: ACTIVE release is unhealthy in ArgoCD",
 				"release_id", rel.ID, "tenant", rel.TenantID,
 				"project", rel.ProjectID, "env", rel.Environment)
-		} else {
-			metrics.ReleaseStateDivergence.WithLabelValues(rel.TenantID, rel.ProjectID, rel.Environment).Set(0)
-			metrics.DriftDetected.WithLabelValues(rel.TenantID, rel.Environment).Set(0)
 		}
 	}
+	r.publishHealth(verdicts)
+}
+
+// healthKey names the environment of a project, which has one ACTIVE release.
+type healthKey struct{ tenant, project, environment string }
+
+// environmentKey names an environment of a tenant, which several projects share.
+type environmentKey struct{ tenant, environment string }
+
+// publishHealth sets the gauges to the verdicts of one pass and removes the series of
+// the releases that are no longer ACTIVE. Without the removal a project deleted while it
+// was unhealthy kept the critical drift alert firing until the API restarted (#534).
+func (r *ReleaseConvergenceLoop) publishHealth(verdicts map[healthKey]bool) {
+	drift := map[environmentKey]bool{}
+	for key, unhealthy := range verdicts {
+		metrics.ReleaseStateDivergence.WithLabelValues(key.tenant, key.project, key.environment).Set(gaugeValue(unhealthy))
+		env := environmentKey{tenant: key.tenant, environment: key.environment}
+		drift[env] = drift[env] || unhealthy
+	}
+	for env, unhealthy := range drift {
+		metrics.DriftDetected.WithLabelValues(env.tenant, env.environment).Set(gaugeValue(unhealthy))
+	}
+	for key := range r.unhealthy {
+		if _, active := verdicts[key]; !active {
+			metrics.ReleaseStateDivergence.DeleteLabelValues(key.tenant, key.project, key.environment)
+		}
+		if _, active := drift[environmentKey{tenant: key.tenant, environment: key.environment}]; !active {
+			metrics.DriftDetected.DeleteLabelValues(key.tenant, key.environment)
+		}
+	}
+	r.unhealthy = verdicts
+}
+
+func gaugeValue(on bool) float64 {
+	if on {
+		return 1
+	}
+	return 0
 }
