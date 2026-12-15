@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -71,7 +72,7 @@ func runValidate(t *testing.T, script string, args []string, extraEnv ...string)
   *get-secret-value*) echo a-secret-of-the-environment ;;
 esac`)
 	write("bin/kubectl", `echo "$*" >>"$RECORD/kubectl"
-case "$*" in *clusterIP*) echo 172.20.0.1 ;; *"apply -f -"*) cat >>"$RECORD/kubectl" ;; esac`)
+case "$*" in *api/v1/rules*) jq -c "${STORE_RULES:-.}" "$RULES" ;; *clusterIP*) echo 172.20.0.1 ;; *"apply -f -"*) cat >>"$RECORD/kubectl" ;; esac`)
 	writeAppSecret(t, filepath.Join(dir, "github-app.json"))
 	write("bin/curl", `out=/dev/stdout code=200 answer=
 while (( $# )); do case "$1" in -o) out=$2; shift ;; -w) status=yes; shift ;; https://*) url=$1 ;; esac; shift; done
@@ -86,9 +87,7 @@ esac
 echo '{"data":[{"status":"'"${WEBHOOK:-enabled}"'","url":"https://app.preprod.getloopscale.com/v1/webhooks/stripe"}]}'`)
 	write("bin/python3", `case "$*" in *getaddrinfo*|*"import yaml"*) exit 0 ;; esac
 exec `+lookPath(t, "python3")+` "$@"`)
-	for _, name := range []string{"docker", "helm"} {
-		write("bin/"+name, "exit 0")
-	}
+	write("bin/docker", "exit 0")
 	// The suite's command is sourced into validate.sh, so it can read its arrays.
 	suite := write("suite", recordSuite+`echo "a line with a-secret-of-the-environment"
 echo "  [FAIL] only when asked" | grep -c "$FAIL_SUITE" >/dev/null && exit 1
@@ -100,7 +99,7 @@ true`)
 		}
 	}
 	cmd.Env = append(cmd.Env, "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"),
-		"RECORD="+dir, "RUNNER_TEMP="+dir, "KUBECONFIG="+filepath.Join(dir, "kubeconfig"), "MISSING_SECRET=none", "FAIL_SUITE=never",
+		"RECORD="+dir, "RUNNER_TEMP="+dir, "KUBECONFIG="+filepath.Join(dir, "kubeconfig"), "MISSING_SECRET=none", "FAIL_SUITE=never", "RULES="+loadedRules(t),
 		"VALIDATE_CHECKOUT="+dir, "VALIDATE_TOKEN_CMD=true", "VALIDATE_PLAN_CMD=true", "VALIDATE_BIND_CMD=true",
 		"VALIDATE_SUITE_CMD=source "+suite, "VALIDATE_SCREENS_CMD=true", "DEPLOY_STATE_DIR="+filepath.Join(dir, "state"))
 	cmd.Env = append(cmd.Env, extraEnv...)
@@ -117,6 +116,35 @@ true`)
 	}
 	return validateRun{out: string(out), err: err, groups: read("groups"), env: read("env"), kubectl: read("kubectl"),
 		evidence: read("validate-evidence/" + validatedSHA + ".validate.log")}
+}
+
+var renderedRules = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "rules-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	// What Prometheus answers on /api/v1/rules when it loads every rule file of the commit.
+	return exec.Command("bash", "-c", `set -e
+python3 -I "$1/infra/staging/metrics-store/render_rules.py" "$2"
+python3 -I -c 'import glob, json, sys, yaml
+groups = [g for f in glob.glob(sys.argv[1] + "/*.yml") for g in yaml.safe_load(open(f))["groups"]]
+print(json.dumps({"data": {"groups": [{"rules": [{"type": "alerting", "name": r["alert"], "labels": r.get("labels", {}), "health": "ok"} for r in g["rules"] if "alert" in r]} for g in groups]}}))' "$2"`,
+		"bash", repoRoot(), dir).Output()
+})
+
+// loadedRules is the answer of a metrics store that loads every alert of the commit.
+func loadedRules(t *testing.T) string {
+	t.Helper()
+	rules, err := renderedRules()
+	if err != nil {
+		t.Fatalf("render the alert rules: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "rules.json")
+	if err := os.WriteFile(path, rules, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // writeAppSecret writes the secret of a GitHub App with a key of this test.
@@ -285,6 +313,26 @@ func TestAPreprodRunNamesWhatIsMissingBeforeAnyJourney(t *testing.T) {
 	for _, want := range []string{"the secret loop-runtime/preprod/validate-dns-token", "Stripe test webhook"} {
 		if !strings.Contains(run.out, want) {
 			t.Errorf("the refusal does not name %q:\n%s", want, run.out)
+		}
+	}
+}
+
+// A rule file the store does not load is an alert nobody hears about (#600).
+func TestAPreprodRunRefusesAStoreWithoutEveryAlertOfTheCommit(t *testing.T) {
+	const alert = "LoopRuntimePolicyControllerDown"
+	for name, c := range map[string]struct{ rules, want string }{
+		"one is missing":      {`del(.data.groups[].rules[] | select(.name == "` + alert + `"))`, "not loaded: " + alert},
+		"one lost its level":  {`(.data.groups[].rules[] | select(.name == "` + alert + `") | .labels.severity) = "info"`, "not loaded: " + alert},
+		"one is left over":    {`.data.groups[0].rules += [{"type":"alerting","name":"RemovedLongAgo","labels":{},"health":"ok"}]`, "not in the commit: RemovedLongAgo"},
+		"one cannot evaluate": {`(.data.groups[].rules[] | select(.name == "` + alert + `") | .health) = "err"`, "cannot be evaluated: " + alert},
+		"no answer":           {`empty`, "could not be read"},
+	} {
+		run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "STORE_RULES="+c.rules)
+		if run.err == nil || run.groups != "" {
+			t.Errorf("%s: the run went on: %v\n%s", name, run.err, run.out)
+		}
+		if !strings.Contains(run.out, c.want) {
+			t.Errorf("%s: the refusal does not say %q:\n%s", name, c.want, run.out)
 		}
 	}
 }

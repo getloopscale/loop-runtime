@@ -151,9 +151,54 @@ app_reach() (
   fi
 )
 
+# alert_rules: compares the alerts core's metrics store has loaded with the ones of this commit,
+# by name and severity. Prints how many it loads, or fails with each difference (#600).
+alert_rules() (
+  tmp=$(mktemp -d) || exit 1
+  trap 'rm -rf "$tmp"' EXIT
+  python3 -I "$(dirname "${BASH_SOURCE[0]}")/../../staging/metrics-store/render_rules.py" "$tmp/rules" >"$tmp/render.log" 2>&1 ||
+    { echo "the alerts of this commit, which could not be rendered: $(tail -n 1 "$tmp/render.log")"; exit 1; }
+  kubectl --context core --request-timeout=60s -n monitoring exec deploy/metrics-store -c prometheus-server -- \
+    wget -q -T 30 -O- 'http://127.0.0.1:9090/api/v1/rules?type=alert' >"$tmp/loaded.json" || true
+  python3 -I - "$tmp" <<'PY'
+import collections, glob, json, sys
+
+import yaml
+
+tmp = sys.argv[1]
+want, loaded, broken = collections.Counter(), collections.Counter(), []
+for path in glob.glob(tmp + "/rules/*.yml"):
+    with open(path, encoding="utf-8") as f:
+        for group in yaml.safe_load(f)["groups"]:
+            want.update((r["alert"], r.get("labels", {}).get("severity", "")) for r in group["rules"] if "alert" in r)
+try:
+    with open(tmp + "/loaded.json", encoding="utf-8") as f:
+        groups = json.load(f)["data"]["groups"]
+except (ValueError, KeyError, TypeError):
+    print("the alerts of core's metrics store, which could not be read")
+    raise SystemExit(1)
+for group in groups:
+    for rule in group["rules"]:
+        if rule["type"] == "alerting":
+            loaded[rule["name"], rule["labels"].get("severity", "")] += 1
+            if rule["health"] == "err":
+                broken.append((rule["name"], ""))
+
+def names(alerts):
+    return ", ".join(sorted({name for name, _ in alerts}))
+
+wrong = [f"{what}: {names(alerts)}" for what, alerts in (
+    ("not loaded", want - loaded), ("not in the commit", loaded - want), ("cannot be evaluated", broken)) if alerts]
+if wrong:
+    print(f"the {want.total()} alert rules of this commit in core's metrics store, which has {loaded.total()}; " + "; ".join(wrong))
+    raise SystemExit(1)
+print(f"core's metrics store loads the {want.total()} alert rules of this commit")
+PY
+)
+
 # prepare: what a run needs, checked before any journey starts and named all at once.
 prepare() {
-  local tool name cluster address reach missing=()
+  local tool name cluster address reach rules missing=()
   for tool in aws curl docker git go helm jq kubectl openssl python3 ssh; do
     command -v "$tool" >/dev/null || missing+=("the command $tool")
   done
@@ -173,6 +218,7 @@ prepare() {
     for cluster in core $CELL_CONTEXTS; do
       kubectl --context "$cluster" --request-timeout=30s get namespaces >/dev/null || missing+=("the API of $cluster")
     done
+    if rules=$(alert_rules); then echo "$rules"; else missing+=("$rules"); fi
     # It names the load balancer of loop-edge, and exists after the second apply of the stack.
     for name in cname.preprod.getloopscale.com "$LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN"; do
       python3 -I -c 'import socket, sys; socket.getaddrinfo(sys.argv[1], 443)' "$name" 2>/dev/null || missing+=("an address for $name")
