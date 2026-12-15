@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/getloopscale/loop-runtime/api/internal/middleware/slidingwindow"
 )
 
 // TestIPRateLimit_120PerMinute_ReturnsLast40As429 — T2.4 DoD test.
@@ -168,7 +170,7 @@ func TestIPRateLimit_EvictsAddressesIdleForTwoWindows(t *testing.T) {
 	now = now.Add(2*time.Minute + time.Second)
 	serveFrom("203.0.113.5:1")
 
-	if got := limiter.counter.Len(); got != 1 {
+	if got := limiter.counter.(*slidingwindow.Counter).Len(); got != 1 {
 		t.Errorf("tracked %d addresses after the rotating /64s went idle for two windows, want 1", got)
 	}
 }
