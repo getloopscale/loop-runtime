@@ -840,7 +840,8 @@ func TestStagingDeployInstallsTheCommitsHostScripts(t *testing.T) {
 	h := newDeployHarness(t)
 	// github-token.sh is new to a host whose copies predate the staging GitHub App: the
 	// installed alarm.sh calls it from beside itself.
-	hostScripts := []string{"github-token.sh", "rebuild.sh", "alarm.sh"}
+	// deploy.sh is the timer's copy, which reads the repository before it hands over.
+	hostScripts := []string{"github-token.sh", "deploy.sh", "rebuild.sh", "alarm.sh"}
 	installed := t.TempDir()
 	for _, name := range []string{"rebuild.sh", "alarm.sh"} {
 		if err := os.WriteFile(filepath.Join(installed, name), []byte("#!/usr/bin/env bash\n# installed by hand\n"), 0o755); err != nil {
@@ -852,6 +853,13 @@ func TestStagingDeployInstallsTheCommitsHostScripts(t *testing.T) {
 	}
 	for _, name := range hostScripts {
 		body := fmt.Sprintf("#!/usr/bin/env bash\n# %s from the commit\n", name)
+		if name == "deploy.sh" { // the run is handed over to this one
+			script, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/deploy.sh"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = string(script) + "# deploy.sh from the commit\n"
+		}
 		if err := os.WriteFile(filepath.Join(h.remote, "infra/staging", name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
