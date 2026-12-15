@@ -29,6 +29,18 @@ services:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./rules:/etc/prometheus/rules:ro
       - /var/lib/loop-runtime-metrics-store:/prometheus
+  # Probes the edge canary of each cell from this host, which is outside staging, through
+  # public DNS, TLS and the edge (prometheus.yml, job edge-canary).
+  blackbox-exporter:
+    image: quay.io/prometheus/blackbox-exporter:v0.25.0@sha256:b04a9fef4fa086a02fc7fcd8dcdbc4b7b35cc30cdee860fdc6a19dd8b208d63e
+    network_mode: host
+    restart: unless-stopped
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/blackbox/blackbox.yml
+      - --web.listen-address=127.0.0.1:9115
+    volumes:
+      - ./blackbox.yml:/etc/blackbox/blackbox.yml:ro
   alertmanager:
     image: quay.io/prometheus/alertmanager:v0.28.1@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
     network_mode: host

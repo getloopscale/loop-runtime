@@ -1,0 +1,47 @@
+# Cases for `promtool test rules`, run by TestRewrittenWarningsFireUnderPromtool. Each alert
+# here could not fire before #556; each has a case that makes it fire and one that keeps it
+# silent.
+rule_files:
+  - rules/deep-review-remediation.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeSBOMGenerationStalled: releases are created and none has an SBOM.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_release_signed_total{signed="true"}'
+        values: '0+1x40'
+      - series: 'loop_runtime_sbom_generated_total'
+        values: '5x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoopRuntimeSBOMGenerationStalled
+        exp_alerts:
+          - exp_labels:
+              loop_runtime_component: "supply-chain"
+              severity: "warning"
+            exp_annotations:
+              description: "Releases were created in the last 30 minutes and none of them has an\nSBOM: the syft step of the build fails without failing the build.\n"
+              runbook: "docs/runbooks.md"
+              summary: "Releases are created without an SBOM"
+  # LoopRuntimeSBOMGenerationStalled: stays silent: every release has one.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_release_signed_total{signed="true"}'
+        values: '0+1x40'
+      - series: 'loop_runtime_sbom_generated_total'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoopRuntimeSBOMGenerationStalled
+        exp_alerts: []
+  # LoopRuntimeSBOMGenerationStalled: stays silent: no release was created.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_release_signed_total{signed="true"}'
+        values: '5x40'
+      - series: 'loop_runtime_sbom_generated_total'
+        values: '5x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoopRuntimeSBOMGenerationStalled
+        exp_alerts: []

@@ -4,16 +4,15 @@
 package charts
 
 import (
-	"bytes"
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -52,6 +51,7 @@ func TestComponentsWithCriticalAlertsAreAnnotatedForTheScrape(t *testing.T) {
 	}{
 		{"core.helmfile.yaml.gotmpl", "staging", "argocd", []any{"controller", "metrics", "service", "annotations"}, "8082", stagingOutputs},
 		{"core.helmfile.yaml.gotmpl", "staging", "otel-collector", []any{"podAnnotations"}, "8890", stagingOutputs},
+		{"cell.helmfile.yaml.gotmpl", "staging", "argo-rollouts", []any{"argo-rollouts", "controller", "podAnnotations"}, "8090", append([]string{"LOOP_RUNTIME_CELL_CONTEXT=cell-0"}, stagingOutputs...)},
 	} {
 		values := helmfileValues(t, tc.helmfile, tc.env, tc.release, tc.extraEnv...)
 		got := dig(values, tc.annotations...)
@@ -68,11 +68,7 @@ func TestComponentsWithCriticalAlertsAreAnnotatedForTheScrape(t *testing.T) {
 func TestPolicyControllerChartAcceptsOurValuesAndIsScraped(t *testing.T) {
 	env := append([]string{"LOOP_RUNTIME_CELL_CONTEXT=cell-0"}, stagingOutputs...)
 	const helmfile = "cell.helmfile.yaml.gotmpl"
-	values, err := yaml.Marshal(helmfileValues(t, helmfile, "staging", "policy-controller", env...))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rendered := renderPinnedChart(t, helmfile, "policy-controller", "cosign-system", values)
+	rendered := renderThirdPartyRelease(t, helmfile, "staging", "policy-controller", env...)
 
 	agent := helmfileValues(t, helmfile, "staging", "prometheus-agent", env...)
 	jobs, _ := dig(agent, "serverFiles", "prometheus.yml", "scrape_configs").([]any)
@@ -94,38 +90,6 @@ func TestPolicyControllerChartAcceptsOurValuesAndIsScraped(t *testing.T) {
 		}
 	}
 	t.Errorf("the job keeps %s, which matches no port of the chart's Deployments", keep)
-}
-
-// renderPinnedChart renders a release whose chart is in a remote repository, at the
-// repository and version its helmfile pins. Unlike helmfileValues, it needs the network.
-func renderPinnedChart(t *testing.T, helmfile, release, namespace string, values []byte) string {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "infra", "helmfile", helmfile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pin := regexp.MustCompile(`(?m)^  - name: ` + release + `\n(?:    .*\n)*?    chart: ([^/\s]+)/(\S+)\n(?:    .*\n)*?    version: (\S+)`).FindSubmatch(raw)
-	if pin == nil {
-		t.Fatalf("%s pins no remote chart for %s", helmfile, release)
-	}
-	repo := regexp.MustCompile(`(?m)^  - name: ` + string(pin[1]) + `\n    url: (\S+)`).FindSubmatch(raw)
-	if repo == nil {
-		t.Fatalf("%s has no repository %s", helmfile, pin[1])
-	}
-	file := filepath.Join(t.TempDir(), "values.yaml")
-	if err := os.WriteFile(file, values, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("helm", "template", release, string(pin[2]), "--repo", string(repo[1]),
-		"--version", string(pin[3]), "--namespace", namespace, "-f", file)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		_, howToRead := ClassifyRenderFailure(stderr.String())
-		t.Fatalf("helm refuses %s %s with our values: %v\n%s\n\n%s", pin[2], pin[3], err, truncate(stderr.String(), 1500), howToRead)
-	}
-	return string(out)
 }
 
 // The workload alerts join on kube_namespace_labels, which kube-state-metrics exports only
@@ -171,4 +135,34 @@ func TestTracesReachTheTempoThatIsInstalled(t *testing.T) {
 		return
 	}
 	t.Error("Grafana has no Tempo data source")
+}
+
+// Tempo was killed over its memory limit each time it completed a 30 minute block (#594). A
+// key the chart does not read changes nothing, so this reads what the pinned chart renders.
+func TestTempoCompletesItsBlocksWithinItsMemoryLimit(t *testing.T) {
+	rendered := renderThirdPartyRelease(t, "core.helmfile.yaml.gotmpl", "staging", "tempo", stagingOutputs...)
+
+	var config struct {
+		Ingester struct {
+			MaxBlockDuration time.Duration `yaml:"max_block_duration"`
+		} `yaml:"ingester"`
+	}
+	for _, cm := range renderedObjectsOfKind(t, rendered, "ConfigMap") {
+		if raw, ok := dig(cm, "data", "tempo.yaml").(string); ok {
+			if err := yaml.Unmarshal([]byte(raw), &config); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if d := config.Ingester.MaxBlockDuration; d <= 0 || d > 10*time.Minute {
+		t.Errorf("Tempo's max_block_duration = %v, want at most 10m: a longer block does not fit in its memory", d)
+	}
+	sets := renderedObjectsOfKind(t, rendered, "StatefulSet")
+	if len(sets) != 1 {
+		t.Fatalf("the chart renders %d StatefulSets, want one", len(sets))
+	}
+	args, _ := dig(sets[0], "spec", "template", "spec", "containers", 0, "args").([]any)
+	if !slices.Contains(args, any("-mem-ballast-size-mbs=0")) {
+		t.Errorf("Tempo's args = %v, want no memory ballast", args)
+	}
 }

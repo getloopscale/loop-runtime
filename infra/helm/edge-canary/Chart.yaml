@@ -1,0 +1,8 @@
+apiVersion: v2
+name: edge-canary
+description: |
+  One web server per cell that the platform probes from outside through DNS, TLS, the edge
+  and the cell's Traefik: the path a visitor of a tenant app takes. loop-runtime-api
+  publishes its host to cell route (LOOP_RUNTIME_EDGE_CANARY_CELLS).
+type: application
+version: 0.1.0

@@ -375,9 +375,8 @@ tunnel pod.
 
 ## Tenant correctness — quiet and expensive
 
-`LoopRuntimeMisplacedTenant` (5m) · `LoopRuntimeCellPinnerCRPatchDiverged` (2m) ·
-`LoopRuntimeTenantDeletionStuck` (5m) · `LoopRuntimeSBOMGenerationStalled` (5m) ·
-`LoopRuntimeWorkqueueTerminalWriteFailed` (2m).
+`MisplacedTenantDetected` (5m) · `LoopRuntimeCellPinnerCRPatchDiverged` (2m) ·
+`LoopRuntimeTenantDeletionStuck` (5m) · `LoopRuntimeSBOMGenerationStalled` (5m).
 
 These do not page loudly and cost the most when ignored — a misplaced tenant means routing
 and the database disagree about where a customer lives.

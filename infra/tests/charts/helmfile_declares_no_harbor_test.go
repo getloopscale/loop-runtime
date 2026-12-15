@@ -38,6 +38,7 @@ type listedRelease struct {
 	Name      string `json:"name"`
 	Namespace string `json:"namespace"`
 	Chart     string `json:"chart"`
+	Version   string `json:"version"`
 	Installed bool   `json:"installed"`
 }
 

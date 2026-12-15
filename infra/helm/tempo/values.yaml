@@ -25,6 +25,12 @@ tempo:
         http:
           endpoint: "0.0.0.0:4318"
   retention: 168h  # 7 days, same as Loki
+  # An open block keeps one file per flush, and completing it reads them all at once: with the
+  # default of 30 minutes that peaked near 525 MiB and Tempo was killed at every block (#594).
+  ingester:
+    max_block_duration: 10m
+  # The chart defaults to a 1 GiB ballast, which delays Go's garbage collector past the limit.
+  memBallastSizeMbs: 0
   storage:
     trace:
       backend: local

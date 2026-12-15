@@ -24,6 +24,7 @@ var helmfileBuildEnv = []string{
 	"LOOP_RUNTIME_DB_PASSWORD=unused",
 	"LOOP_RUNTIME_CELL_CONTEXT=cell-0",
 	"LOOP_RUNTIME_CORE_API_ALB_DNS_NAME=core.example",
+	"LOOP_RUNTIME_LOKI_ALB_DNS_NAME=loki.example",
 	"OPENBAO_AWS_KMS_KEY_ID=unused",
 }
 
@@ -35,10 +36,17 @@ type builtRepository struct {
 
 func builtRepositories(t *testing.T, helmfile, env string, extra ...string) []builtRepository {
 	t.Helper()
+	return builtRepositoriesWith(t, helmfileBuildEnv, helmfile, env, extra...)
+}
+
+// builtRepositoriesWith is builtRepositories for an environment that reads more than
+// helmfileBuildEnv holds.
+func builtRepositoriesWith(t *testing.T, extraEnv []string, helmfile, env string, extra ...string) []builtRepository {
+	t.Helper()
 	// A selector that matches no release: build then renders the repositories without
 	// pulling a chart, and an OCI repository would be pulled from the network.
 	args := append([]string{"-f", "infra/helmfile/" + helmfile, "-e", env, "--selector", "name=no-release-has-this-name"}, extra...)
-	out, stderr, err := helmfileRunResult(t, helmfileBuildEnv, append(args, "build")...)
+	out, stderr, err := helmfileRunResult(t, extraEnv, append(args, "build")...)
 	if err != nil && !strings.Contains(stderr, "no releases found that matches specified selector") {
 		t.Fatalf("helmfile build of %s: %v\n%s", helmfile, err, truncate(stderr, 1500))
 	}
