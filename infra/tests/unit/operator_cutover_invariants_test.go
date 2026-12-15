@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -271,17 +272,9 @@ func TestT11_CellsMigrationPresent(t *testing.T) {
 
 // T-12 — multi-cell observability shipped.
 //
-// B-182: this used to stat the PromRule and stop there. The deleted multi-cell.yml
-// preflight went one step further — `test "$count" -ge 7` over the alert entries —
-// and that assertion died with the workflow. Counted 2026-09-06: the rule declares
-// exactly 7 alerts, one per metric pair Phase 5 T5.4 shipped. The floor stays at 7
-// because that is the number on-call was promised; alerts may be added, never
-// dropped below it.
-//
-// The count comes from parsing the manifest rather than from the workflow's
-// `grep -cE "^        - alert: "`, which was pinned to one exact indentation and
-// would have started counting zero after any reformat. Parsing also proves the
-// manifest is valid YAML, which the grep never did.
+// The alerts are named, not counted: on-call must not lose one of these by accident. Phase 5
+// T5.4 shipped two more, removed in #552: CellUnhealthy duplicated
+// ClusterCredentialDisconnected, and nothing ever emitted what MultiCellRouterErrorRate read.
 func TestT12_MultiCellObservabilityShipped(t *testing.T) {
 	const rule = "infra/helm/monitoring/manifests/prometheusrule-multi-cell.yaml"
 	data, err := os.ReadFile(filepath.Join(repoRoot(), rule))
@@ -308,11 +301,11 @@ func TestT12_MultiCellObservabilityShipped(t *testing.T) {
 			}
 		}
 	}
-	const minAlerts = 7
-	if len(alerts) < minAlerts {
-		t.Errorf("%s declares %d alert(s) %v, expected at least %d \u2014 Phase 5 T5.4 shipped "+
-			"seven and multi-cell.yml's preflight held that floor until the workflow was "+
-			"deleted in 5b32b76f0", rule, len(alerts), alerts, minAlerts)
+	for _, want := range []string{"ClusterCredentialDisconnected", "CellCapacityWarning", "CellCapacityCritical",
+		"CellDiscoveryEmpty", "OrphanedTenants"} {
+		if !slices.Contains(alerts, want) {
+			t.Errorf("%s does not declare %s; it has %v", rule, want, alerts)
+		}
 	}
 }
 
