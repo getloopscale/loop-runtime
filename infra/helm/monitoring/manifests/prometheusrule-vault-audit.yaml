@@ -117,15 +117,16 @@ spec:
         # canonical adversary signal — tampering with audit device to
         # hide subsequent operations.
         - alert: VaultAuditLogStalled
+          # OpenBao's own count of audited requests (job openbao-telemetry) against the time
+          # Promtail last read an entry. Both reach back 10 minutes: a shorter request window
+          # would miss a vault asked once in a while, and a longer one would fire between two
+          # of its requests. `unless`, because no timestamp at all is also a trail that
+          # stopped, and last_over_time, because a new Promtail pod has none until it reads
+          # an entry.
           expr: |
-            (
-              sum(rate(vault_audit_log_request_count[1m])) > 0
-            )
-            # on(): the sum has no labels and the timestamp keeps job and instance.
-            and on()
-            (
-              (time() - vault_audit_log_entry_timestamp_seconds) > 600
-            )
+            sum by (cluster) (increase(vault_audit_log_request_count{job="openbao-telemetry"}[10m])) > 0
+            unless on (cluster)
+            time() - max by (cluster) (last_over_time(vault_audit_log_entry_timestamp_seconds[10m])) < 600
           for: 5m
           labels:
             severity: critical

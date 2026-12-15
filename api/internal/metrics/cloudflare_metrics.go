@@ -85,3 +85,11 @@ var (
 		Buckets: []float64{60, 300, 900, 1800, 3600, 7200, 14400, 43200, 86400},
 	}, []string{"result"})
 )
+
+// The domain provisioning burn rate reads the rate of the failure count, and a rate needs a
+// series that existed before the first failure (#552).
+func init() {
+	for _, result := range []string{"success", "failure"} {
+		DomainProvisioningDuration.WithLabelValues(result)
+	}
+}

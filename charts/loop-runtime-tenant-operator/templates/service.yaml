@@ -4,6 +4,11 @@ metadata:
   name: {{ include "loop-runtime-common.fullname" . }}
   labels:
     {{- include "loop-runtime-common.labels" . | nindent 4 }}
+  # Read by the kubernetes-service-endpoints job of the cluster's Prometheus
+  # (infra/helm/monitoring/values-prometheus-scrape-jobs.yaml).
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: {{ .Values.service.metricsPort | quote }}
 spec:
   type: {{ .Values.service.type }}
   selector:
