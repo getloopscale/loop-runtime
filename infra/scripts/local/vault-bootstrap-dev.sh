@@ -87,6 +87,7 @@ TARGET_NS="${ESO_TARGET_NS:-loop-runtime-system}"
 DRY_RUN="${DRY_RUN:-0}"
 
 log() { printf '[vault-bootstrap-dev] %s\n' "$*" >&2; }
+# run logs the whole command: never give it one that carries a token or an unseal share.
 run() {
   log "+ $*"
   [[ "$DRY_RUN" -eq 1 ]] && return 0
@@ -237,7 +238,8 @@ if [[ "$SEALED" == "True" ]]; then
   fi
   for i in 0 1 2; do
     SHARD=$(python3 -c "import json; print(json.load(open('$UNSEAL_FILE'))['unseal_keys_b64'][$i])")
-    run bao operator unseal "$SHARD"
+    log "+ bao operator unseal (share $((i + 1)) of 3)"
+    [[ "$DRY_RUN" -eq 1 ]] || bao operator unseal "$SHARD"
   done
 else
   log "Skip: vault already unsealed"
@@ -250,7 +252,7 @@ ROOT_TOKEN=$(python3 -c "import json; print(json.load(open('$UNSEAL_FILE'))['roo
 if [[ -n "$ROOT_TOKEN" ]]; then
   # openbao-init-token lives in the vault cluster (consumed by the
   # openbao-init helmfile sync at Step 5 — policy bootstrap).
-  run kubectl --context "$OPENBAO_CONTEXT" -n "$NS" create secret generic openbao-init-token \
+  [[ "$DRY_RUN" -eq 1 ]] || kubectl --context "$OPENBAO_CONTEXT" -n "$NS" create secret generic openbao-init-token \
     --from-literal=BAO_TOKEN="$ROOT_TOKEN" \
     --dry-run=client -o yaml | kubectl --context "$OPENBAO_CONTEXT" -n "$NS" apply -f -
 fi

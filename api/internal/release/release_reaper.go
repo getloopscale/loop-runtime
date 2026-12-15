@@ -13,6 +13,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/events"
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
 
@@ -170,6 +171,7 @@ func (r *ReleaseReaper) reap(ctx context.Context) int {
 
 		reason := releaseReaperReason(s.Event)
 
+		transitioned := false
 		err = r.locker.WithLock(ctx, s.TenantID, s.ProjectID, s.Environment, func(tx db.DBTX) error {
 			// Re-fetch inside lock
 			release, err = r.releaseStore.GetByID(ctx, s.ID)
@@ -203,6 +205,7 @@ func (r *ReleaseReaper) reap(ctx context.Context) int {
 				r.logger.Error("release reaper: failed to append side_effects audit",
 					"release_id", s.ID, "error", err)
 			}
+			transitioned = true
 			return nil
 		})
 
@@ -210,6 +213,10 @@ func (r *ReleaseReaper) reap(ctx context.Context) int {
 			r.logger.Error("release reaper: failed to transition release",
 				"release_id", s.ID, "from", s.State, "event", s.Event, "error", err)
 			continue
+		}
+
+		if transitioned {
+			metrics.DeploysTotal.WithLabelValues(s.TenantID, s.Environment, metrics.DeployFailed).Inc()
 		}
 
 		// Emit SSE event so the CLI gets notified immediately

@@ -73,12 +73,13 @@ spec:
         # 10m means the attestation persistence pipeline is degraded.
         - alert: LoopRuntimeReleaseAttestationRekorURLNullRate
           expr: |
+            # Summed on both sides: the two results carry different `result` labels,
+            # so adding the two rates series by series matched nothing.
             (
-              rate(loop_runtime_release_attestation_rekor_url_null_total{result="null"}[5m])
+              sum(rate(loop_runtime_release_attestation_rekor_url_null_total{result="null"}[5m]))
               /
               clamp_min(
-                rate(loop_runtime_release_attestation_rekor_url_null_total{result="null"}[5m])
-                + rate(loop_runtime_release_attestation_rekor_url_null_total{result="populated"}[5m]),
+                sum(rate(loop_runtime_release_attestation_rekor_url_null_total{result=~"null|populated"}[5m])),
                 0.01
               )
             ) > 0.01

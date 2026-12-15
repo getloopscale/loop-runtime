@@ -12,7 +12,7 @@ slos:
     description: "Percentage of builds that complete successfully (SUCCEEDED state)."
     sli:
       events:
-        error_query: sum(rate(loop_runtime_builds_total{status=~"FAILED|CANCELLED"}[{{.window}}]))
+        error_query: sum(rate(loop_runtime_builds_total{status=~"failed|cancelled"}[{{.window}}]))
         total_query: sum(rate(loop_runtime_builds_total[{{.window}}]))
     alerting:
       name: LoopRuntimeBuildPipelineBudgetBurn
