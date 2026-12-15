@@ -527,6 +527,26 @@ jobs:
           /tmp/loop-runtime-ops quality dangling-script-refs --base-ref "$BASE_REF" --head-ref HEAD
           /tmp/loop-runtime-ops quality dangling-data-refs --base-ref "$BASE_REF" --head-ref HEAD
 
+  # The k6 load test scripts: a type check against the k6 0.52 API (@types/k6) and a lint,
+  # so a script that calls a function the library no longer exports, or reads a field
+  # that is not there, fails here instead of in a run against staging (#527). No load
+  # runs in CI. The Node on the runner image is enough: nothing here depends on a version.
+  k6-scripts:
+    name: k6 scripts (type check and lint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+      - name: Type check and lint
+        working-directory: infra/tests/performance/k6
+        run: |
+          set -euo pipefail
+          node --version
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm run check
+
   # ---------------------------------------------------------------------------
   # ONE required check. A required check that is SKIPPED reports as passing, so this job
   # runs always() and asserts every result itself, and each skip it accepts is named
@@ -534,7 +554,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks]
+    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -550,6 +570,7 @@ jobs:
           RACE: ${{ needs.race.result }}
           TENANT: ${{ needs.tenant-isolation.result }}
           PUBLIC: ${{ needs.public-checks.result }}
+          K6_SCRIPTS: ${{ needs.k6-scripts.result }}
         run: |
           set -euo pipefail
           fail=0
@@ -557,6 +578,8 @@ jobs:
 
           # public-checks depends on no secret, so it may never skip.
           [ "$PUBLIC" = success ] || bad "public-checks is $PUBLIC"
+          # k6-scripts depends on no secret either.
+          [ "$K6_SCRIPTS" = success ] || bad "k6-scripts is $K6_SCRIPTS"
 
           if [ "$IS_PR" = true ]; then
             [ "$CHANGES" = success ] || bad "changes is $CHANGES"

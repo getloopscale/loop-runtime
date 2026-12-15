@@ -20,20 +20,20 @@
 // can handle high concurrency without connection pool exhaustion or
 // PG advisory lock starvation.
 //
-// Pre-requisites:
-//   - Tenant `k6-api-tn-0` must exist in the DB with a pre-seeded
-//     project and at least one build (for GET /builds/{id}).
-//   - Seed SQL in the k6 Job template handles this.
+// Tenant: setup() signs up one real account and creates a project for it;
+// teardown() deletes the account. All traffic goes out as that one identity, so
+// the API's per-identity rate limit answers part of it with 429, which this
+// script counts as working.
 //
 // Roadmap coverage:
 //   - Sprint 8: API latency under sustained load
 //   - Hardening H4: observability baseline per endpoint
 
-import { group, sleep } from 'k6';
+import { group } from 'k6';
 import { Trend, Counter } from 'k6/metrics';
 import http from 'k6/http';
 
-import { API_URL, SVC_AUTH, healthCheck } from './lib/loop-runtime-api.js';
+import { API_URL, HEALTH_URL, healthCheck, seedTenants, deleteTenants, createProject, RUN_ID } from './lib/loop-runtime-api.js';
 
 // -----------------------------------------------------------------------
 // Custom Metrics — one Trend per endpoint for independent SLO tracking
@@ -84,20 +84,9 @@ export const options = {
 // Configuration
 // -----------------------------------------------------------------------
 
-// Pre-seeded test data references.
-const TENANT_ID = 'k6-api-tn-0';
-const USER_ID = 'k6-api-user-0';
-const EMAIL = 'k6-api-0@loop-runtime.test';
-
-// Pre-seeded build ID — populated in setup() by listing builds.
-let SEED_BUILD_ID = null;
-
-function authHeaders() {
+function authHeaders(tenant) {
   return {
-    'X-Service-Auth': SVC_AUTH,
-    'X-Loop-Runtime-User-ID': USER_ID,
-    'X-Loop-Runtime-Tenant': TENANT_ID,
-    'X-Loop-Runtime-Email': EMAIL,
+    Authorization: `Bearer ${tenant.token}`,
     'Content-Type': 'application/json',
   };
 }
@@ -108,27 +97,22 @@ function authHeaders() {
 
 export function setup() {
   if (!healthCheck()) {
-    throw new Error('API health check failed — aborting api-endpoints test');
+    throw new Error('API health check failed, aborting api-endpoints');
   }
+  const tenant = seedTenants(1, 'api')[0];
+  createProject(tenant, `k6-api-${RUN_ID}`);
 
-  // Discover a pre-seeded build ID for GET /builds/{id} tests.
-  // If none exists, we'll use a placeholder that returns 404 (still tests latency).
-  let buildID = 'seed-build-placeholder';
-  const res = http.get(`${API_URL}/api/v1/builds?limit=1`, {
-    headers: authHeaders(),
-  });
+  // GET /builds/{id} needs an id. A new account has no build, so the request
+  // answers 404, which still measures the lookup.
+  let buildID = 'no-build-yet';
+  const res = http.get(`${API_URL}/api/v1/builds?limit=1`, { headers: authHeaders(tenant) });
   if (res.status === 200) {
-    try {
-      const body = JSON.parse(res.body);
-      if (body && body.builds && body.builds.length > 0) {
-        buildID = body.builds[0].id || body.builds[0].build_id;
-      }
-    } catch (_) {
-      // Use placeholder — GET will return 404 but latency is still measured.
+    const body = /** @type {{ builds?: Array<{ id?: string, build_id?: string }> }} */ (res.json());
+    if (body && body.builds && body.builds.length > 0) {
+      buildID = body.builds[0].id || body.builds[0].build_id;
     }
   }
-
-  return { buildID };
+  return { tenant, buildID };
 }
 
 // -----------------------------------------------------------------------
@@ -145,16 +129,16 @@ export default function (data) {
     testHealth();
   } else if (roll < 0.35) {
     // 25% — List projects (authenticated read).
-    testProjectsList();
+    testProjectsList(data.tenant);
   } else if (roll < 0.55) {
     // 20% — Get build status (authenticated read, single resource).
-    testBuildsGet(data.buildID);
+    testBuildsGet(data.tenant, data.buildID);
   } else if (roll < 0.80) {
     // 25% — List environments (authenticated read).
-    testEnvsList();
+    testEnvsList(data.tenant);
   } else {
     // 20% — Create project (authenticated write, tests lock contention).
-    testProjectsCreate();
+    testProjectsCreate(data.tenant);
   }
 }
 
@@ -165,7 +149,7 @@ export default function (data) {
 function testHealth() {
   group('GET /health', function () {
     const start = Date.now();
-    const res = http.get(`${API_URL}/api/v1/health`, {
+    const res = http.get(HEALTH_URL, {
       tags: { endpoint: 'health' },
     });
     healthDuration.add(Date.now() - start);
@@ -176,11 +160,11 @@ function testHealth() {
   });
 }
 
-function testProjectsList() {
+function testProjectsList(tenant) {
   group('GET /projects', function () {
     const start = Date.now();
     const res = http.get(`${API_URL}/api/v1/projects`, {
-      headers: authHeaders(),
+      headers: authHeaders(tenant),
       tags: { endpoint: 'projects_list' },
     });
     projectsListDuration.add(Date.now() - start);
@@ -191,11 +175,11 @@ function testProjectsList() {
   });
 }
 
-function testBuildsGet(buildID) {
+function testBuildsGet(tenant, buildID) {
   group('GET /builds/{id}', function () {
     const start = Date.now();
     const res = http.get(`${API_URL}/api/v1/builds/${buildID}`, {
-      headers: authHeaders(),
+      headers: authHeaders(tenant),
       tags: { endpoint: 'builds_get' },
     });
     buildsGetDuration.add(Date.now() - start);
@@ -207,11 +191,11 @@ function testBuildsGet(buildID) {
   });
 }
 
-function testEnvsList() {
+function testEnvsList(tenant) {
   group('GET /environments', function () {
     const start = Date.now();
     const res = http.get(`${API_URL}/api/v1/environments`, {
-      headers: authHeaders(),
+      headers: authHeaders(tenant),
       tags: { endpoint: 'envs_list' },
     });
     envsListDuration.add(Date.now() - start);
@@ -222,7 +206,7 @@ function testEnvsList() {
   });
 }
 
-function testProjectsCreate() {
+function testProjectsCreate(tenant) {
   group('POST /projects', function () {
     // Use unique project name per iteration to avoid 409 conflicts piling up.
     // Format: k6-api-proj-{timestamp}-{random} (collision-free).
@@ -231,7 +215,7 @@ function testProjectsCreate() {
 
     const start = Date.now();
     const res = http.post(`${API_URL}/api/v1/projects`, body, {
-      headers: authHeaders(),
+      headers: authHeaders(tenant),
       tags: { endpoint: 'projects_create' },
     });
     projectsCreateDuration.add(Date.now() - start);
@@ -248,9 +232,13 @@ function testProjectsCreate() {
 // Teardown
 // -----------------------------------------------------------------------
 
-export function teardown() {
+export function teardown(data) {
   if (!healthCheck()) {
-    console.error('API unhealthy after api-endpoints test — investigate!');
+    console.error('API unhealthy after the api-endpoints run');
+  }
+  const refused = deleteTenants([data.tenant]);
+  if (refused > 0) {
+    throw new Error(`${refused} cleanup calls were refused; see the log above`);
   }
 }
 

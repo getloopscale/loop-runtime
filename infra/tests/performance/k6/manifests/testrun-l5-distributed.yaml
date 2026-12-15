@@ -2,12 +2,14 @@
 # Requires k6-operator installed (infra/helm/k6-operator/).
 # Splits the 5,000-tenant multi-cell test across 16 pods — L5 is the
 # largest test (maxVUs:1000), where a single k6 pod becomes the
-# generator bottleneck. Mirrors testrun-l4-distributed.yaml; the
-# fixture-builder + fixtures volumes are declared at the runner level
-# (correct pod-spec placement) and the build-fixture initContainer only
-# mounts them.
+# generator bottleneck. Mirrors testrun-l4-distributed.yaml.
 #
 # Apply via: task k6:distributed:l5
+#
+# The script runs as the k6 archive `task k6:distributed:l5` builds first
+# (run-k6.sh with K6_ARCHIVE_ONLY=1): the script, its imports and the app bundle in
+# one tar, kept in the ConfigMap k6-suite. The tenants are real signups the script
+# makes in setup(), and its teardown() deletes them; no Secret is read.
 apiVersion: k6.io/v1alpha1
 kind: TestRun
 metadata:
@@ -20,26 +22,24 @@ spec:
   parallelism: 16
   script:
     configMap:
-      name: k6-scripts
-      file: scripts/l5-multicell.js
+      name: k6-suite
+      file: archive.tar
   runner:
     image: grafana/k6:0.52.0
     env:
+      # The API as a customer reaches it, through the console's /engine proxy.
       - name: K6_API_URL
-        value: "http://loop-runtime-api.loop-runtime-system.svc.cluster.local:8080"
-      - name: K6_SVC_AUTH
-        valueFrom:
-          secretKeyRef:
-            name: loop-runtime-api-secrets
-            key: LOOP_RUNTIME_SERVICE_AUTH_SECRET
-      - name: K6_BUNDLE_PATH
-        value: "/fixtures/bundle.bin"
+        value: "https://app.staging.getloopscale.com/engine"
+      - name: K6_HEALTH_URL
+        value: "http://loop-runtime-api.loop-runtime-system.svc.cluster.local:3001/api/v1/health"
+      - name: K6_AUTH_URL
+        value: "https://auth.staging.getloopscale.com"
+      - name: K6_CLOUD_URL
+        value: "https://cloud.staging.getloopscale.com"
+      - name: K6_APP_URL
+        value: "https://app.staging.getloopscale.com"
       - name: K6_PROMETHEUS_RW_SERVER_URL
-        value: "http://prometheus-server.loop-runtime-system.svc.cluster.local/api/v1/write"
-      - name: K6_TENANT_COUNT
-        value: "5000"
-      - name: K6_TENANTS_PER_CELL
-        value: "500"
+        value: "http://metrics-store.monitoring.svc.cluster.local:9090/api/v1/write"
     resources:
       limits:
         cpu: "2"
@@ -47,23 +47,3 @@ spec:
       requests:
         cpu: "500m"
         memory: "512Mi"
-    volumeMounts:
-      - name: fixtures
-        mountPath: /fixtures
-        readOnly: true
-    volumes:
-      - name: fixtures
-        emptyDir: {}
-      - name: fixture-builder
-        configMap:
-          name: k6-fixture-builder
-          defaultMode: 0755
-    initContainers:
-      - name: build-fixture
-        image: alpine:3.21
-        command: ["sh", "/scripts/build-bundle.sh"]
-        volumeMounts:
-          - name: fixture-builder
-            mountPath: /scripts
-          - name: fixtures
-            mountPath: /fixtures

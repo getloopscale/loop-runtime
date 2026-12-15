@@ -25,7 +25,7 @@
 //     the terminal event via SSE?) while ensuring the test always finishes.
 //
 // Run:
-//   K6_API_URL=http://... K6_SVC_AUTH=... k6 run sse-deploy-stream.js
+//   infra/tests/runner/run-k6.sh scripts/sse-deploy-stream.js
 
 import { group, sleep } from 'k6';
 import http from 'k6/http';
@@ -38,10 +38,12 @@ import {
   submitBuild,
   getBuildStatus,
   healthCheck,
+  seedTenants,
+  deleteTenants,
   API_URL,
-  SVC_AUTH,
+  RUN_ID,
 } from './lib/loop-runtime-api.js';
-import { loadBundleBytes } from '../fixtures/bundle-builder.js';
+import { bundle } from '../fixtures/bundle-builder.js';
 
 // -----------------------------------------------------------------------
 // Custom SSE metrics
@@ -57,6 +59,8 @@ const sseBuildTerminalReceived = new Rate('loop_runtime_sse_build_terminal_recei
 // -----------------------------------------------------------------------
 
 export const options = {
+  setupTimeout: '10m',
+  teardownTimeout: '10m',
   scenarios: {
     sse_stream: {
       executor: 'constant-arrival-rate',
@@ -84,7 +88,7 @@ export const options = {
 // Constants
 // -----------------------------------------------------------------------
 
-const TENANT_COUNT = 10;
+const TENANT_COUNT = parseInt(__ENV.K6_TENANTS || '10', 10);
 const SSE_TIMEOUT_MS = 10 * 60 * 1000;  // 10 minutes max per SSE stream
 const POLL_INTERVAL_MS = 15 * 1000;      // 15s poll fallback
 
@@ -97,19 +101,11 @@ export function setup() {
     throw new Error('API health check failed — aborting SSE test');
   }
 
-  const bundle = loadBundleBytes();
-
-  // Pre-create tenant projects.
-  for (let i = 0; i < TENANT_COUNT; i++) {
-    const tenantID = `k6-sse-tn-${i}`;
-    const userID = `k6-sse-user-${i}`;
-    const email = `k6-sse-${i}@loop-runtime.test`;
-    const projectName = `k6-sse-app-${i}`;
-    createProject(tenantID, projectName, userID, email);
-    sleep(0.2);
+  const tenants = seedTenants(TENANT_COUNT, 'sse');
+  for (const tenant of tenants) {
+    createProject(tenant, `k6-sse-${RUN_ID}`);
   }
-
-  return { bundle };
+  return { tenants };
 }
 
 // -----------------------------------------------------------------------
@@ -118,26 +114,19 @@ export function setup() {
 
 export default function (data) {
   const iter = exec.scenario.iterationInTest;
-  const tenantIdx = iter % TENANT_COUNT;
-
-  const tenantID = `k6-sse-tn-${tenantIdx}`;
-  const userID = `k6-sse-user-${tenantIdx}`;
-  const email = `k6-sse-${tenantIdx}@loop-runtime.test`;
-  const projectName = `k6-sse-app-${tenantIdx}`;
+  const tenant = data.tenants[iter % data.tenants.length];
+  const projectName = `k6-sse-${RUN_ID}`;
 
   let buildID = null;
 
   group('submit_build', function () {
     // 1. Upload source
-    const upload = uploadSource(tenantID, projectName, data.bundle, userID, email);
-    if (!upload.ok) return;
+    const upload = uploadSource(tenant, projectName, bundle);
+    if (!upload.sourceID) return;
 
     // 2. Submit build
-    const idempKey = `k6-sse-${tenantIdx}-${iter}-${Date.now()}`;
-    const build = submitBuild(
-      tenantID, projectName, upload.commitSHA, idempKey, userID, email
-    );
-    if (!build.ok) return;
+    const build = submitBuild(tenant, projectName, upload.sourceID);
+    if (!build.buildID) return;
 
     buildID = build.buildID;
   });
@@ -153,10 +142,7 @@ export default function (data) {
 
     const sseRes = http.get(sseURL, {
       headers: {
-        'X-Service-Auth': SVC_AUTH,
-        'X-Loop-Runtime-User-ID': userID,
-        'X-Loop-Runtime-Tenant': tenantID,
-        'X-Loop-Runtime-Email': email,
+        Authorization: `Bearer ${tenant.token}`,
         'Accept': 'text/event-stream',
         'Cache-Control': 'no-cache',
       },
@@ -168,10 +154,11 @@ export default function (data) {
 
     // Parse SSE response body for events.
     // SSE format: "event: <name>\ndata: <json>\n\n"
-    const gotSSE = sseRes.status === 200 && sseRes.body && sseRes.body.length > 0;
+    const sseBody = typeof sseRes.body === 'string' ? sseRes.body : '';
+    const gotSSE = sseRes.status === 200 && sseBody.length > 0;
 
     if (gotSSE) {
-      const events = parseSSEEvents(sseRes.body);
+      const events = parseSSEEvents(sseBody);
       const eventCount = events.length;
       sseEventsReceived.add(eventCount);
 
@@ -200,7 +187,7 @@ export default function (data) {
         // Connection timed out without terminal — likely a drop
         sseConnectionDrops.add(1);
       }
-    } else if (sseRes.status === 200 && (!sseRes.body || sseRes.body.length === 0)) {
+    } else if (sseRes.status === 200) {
       // Connected but got nothing — connection drop
       sseConnectionDrops.add(1);
       sseConnectDuration.add(SSE_TIMEOUT_MS);
@@ -213,7 +200,7 @@ export default function (data) {
 
       // Fallback: poll until terminal so the test still validates
       // build completion even when SSE is broken.
-      pollUntilTerminal(tenantID, buildID, userID, email);
+      pollUntilTerminal(tenant, buildID);
     }
   });
 }
@@ -265,10 +252,10 @@ function parseSSEEvents(body) {
  * Does NOT emit deploy metrics (that is loop-runtime-api.js's job) — only
  * ensures the VU finishes gracefully.
  */
-function pollUntilTerminal(tenantID, buildID, userID, email) {
+function pollUntilTerminal(tenant, buildID) {
   const start = Date.now();
   while (Date.now() - start < SSE_TIMEOUT_MS) {
-    const r = getBuildStatus(tenantID, buildID, userID, email);
+    const r = getBuildStatus(tenant, buildID);
     if (r.buildStatus === 'SUCCEEDED' || r.buildStatus === 'FAILED' || r.buildStatus === 'CANCELLED') {
       return r.buildStatus;
     }
@@ -281,11 +268,13 @@ function pollUntilTerminal(tenantID, buildID, userID, email) {
 // Teardown
 // -----------------------------------------------------------------------
 
-export function teardown() {
+export function teardown(data) {
   if (!healthCheck()) {
-    console.error('SSE TEST: API unhealthy after test — possible connection leak');
-  } else {
-    console.log('SSE TEST: API healthy after test');
+    console.error('SSE run: the API is unhealthy afterwards, a possible connection leak');
+  }
+  const refused = deleteTenants(data.tenants);
+  if (refused > 0) {
+    throw new Error(`${refused} cleanup calls were refused; see the log above`);
   }
 }
 

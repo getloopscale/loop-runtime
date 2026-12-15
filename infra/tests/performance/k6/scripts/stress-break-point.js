@@ -22,23 +22,30 @@
 // and verify the system queues+drains without crashing.
 
 import { group } from 'k6';
-import { check } from 'k6';
+
+import exec from 'k6/execution';
+import { Counter } from 'k6/metrics';
 
 import {
   createProject,
   uploadSource,
   submitBuild,
   healthCheck,
-  admissionReject,
-  lockConflict,
+  seedTenants,
+  deleteTenants,
+  RUN_ID,
 } from './lib/loop-runtime-api.js';
-import { Counter } from 'k6/metrics';
-import { loadBundleBytes } from '../fixtures/bundle-builder.js';
+import { bundle } from '../fixtures/bundle-builder.js';
+
+// Real accounts, signed up in setup(); 50 also stresses the per-tenant quota.
+const tenantCount = parseInt(__ENV.K6_TENANTS || '50', 10);
 
 const serverErrors = new Counter('loop_runtime_stress_5xx_total');
 const connectionErrors = new Counter('loop_runtime_stress_conn_error_total');
 
 export const options = {
+  setupTimeout: `${Math.ceil(tenantCount / 10) + 5}m`,
+  teardownTimeout: '15m',
   scenarios: {
     stress_rampup: {
       executor: 'ramping-arrival-rate',
@@ -75,7 +82,11 @@ export function setup() {
   if (!healthCheck()) {
     throw new Error('API health check failed — aborting stress test');
   }
-  return { bundle: loadBundleBytes() };
+  const tenants = seedTenants(tenantCount, 'stress');
+  for (const tenant of tenants) {
+    createProject(tenant, `k6-stress-${RUN_ID}`);
+  }
+  return { tenants };
 }
 
 export default function (data) {
@@ -83,31 +94,20 @@ export default function (data) {
   // complete. The point is to saturate the admission gate, not to
   // verify end-to-end deploy.
 
-  const iter = __ITER + __VU * 10000; // unique ID across all VUs/iters
-  const tenantID = `k6-stress-tn-${iter % 50}`; // 50 tenants, stress per-tenant quota too
-  const userID = `k6-stress-user-${iter % 50}`;
-  const email = `k6-stress-${iter % 50}@loop-runtime.test`;
-  const projectName = `k6-stress-app-${iter % 50}`;
-
-  // First visit to a tenant creates the project.
-  if (iter < 50) {
-    createProject(tenantID, projectName, userID, email);
-  }
+  const tenant = data.tenants[exec.scenario.iterationInTest % data.tenants.length];
+  const projectName = `k6-stress-${RUN_ID}`;
 
   group('upload', function () {
-    const r = uploadSource(tenantID, projectName, data.bundle, userID, email);
-    if (!r.ok) return;
-    classifyError(r.status);
+    const r = uploadSource(tenant, projectName, bundle);
+    if (!r.sourceID) {
+      classifyError(r.status);
+      return;
+    }
 
     group('submit', function () {
-      const idempKey = `k6-stress-${iter}-${Date.now()}`;
-      const r2 = submitBuild(tenantID, projectName, r.commitSHA, idempKey, userID, email);
-      classifyError(r2.status);
-
-      if (r2.status === 429) {
-        // Expected — we're stressing admission. Log the Retry-After
-        // hint so we can verify it scales with saturation.
-        console.log(`admission 429 retryAfter=${r2.retryAfter}`);
+      const r2 = submitBuild(tenant, projectName, r.sourceID);
+      if (!r2.buildID) {
+        classifyError(r2.status);
       }
     });
   });
@@ -125,11 +125,15 @@ function classifyError(status) {
   }
 }
 
-export function teardown() {
+export function teardown(data) {
   if (!healthCheck()) {
-    console.error('BREAK POINT: API unhealthy after stress test — platform crashed');
+    console.error('BREAK POINT: the API is unhealthy after the stress run');
   } else {
-    console.log('SURVIVED: API healthy after stress test — graceful degradation OK');
+    console.log('SURVIVED: the API is healthy after the stress run');
+  }
+  const refused = deleteTenants(data.tenants);
+  if (refused > 0) {
+    throw new Error(`${refused} cleanup calls were refused; see the log above`);
   }
 }
 
