@@ -65,6 +65,7 @@ bundle="$(mktemp -d)"
 trap 'rm -rf "$bundle"' EXIT
 cp "$HERE/compose.yaml" "$HERE/prometheus.yml" "$MONITORING/alertmanager.yml" "$bundle/"
 python3 -I "$HERE/render_rules.py" "$bundle/rules"
+cp "$HERE"/rules/*.yml "$bundle/rules/"
 
 # Runs on the store host with the bundle as a tar on its standard input.
 read -r -d '' store_script <<'REMOTE' || true

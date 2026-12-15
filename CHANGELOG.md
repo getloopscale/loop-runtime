@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Staging's alerts wait while the nightly rebuild runs, from 06:00 to 07:15 UTC, and the ones still firing are delivered when it ends (`infra/staging/metrics-store/rules/staging-rebuild.yml`). (#552)
 - CI refuses an alert or recording rule that reads a range shorter than four scrapes, which can hold a single sample. `LoopRuntimeServiceAuthSignatureNoTrustedKeys` now reads 5 minutes instead of 1. (#552)
 - Every staging validation checks that something exports the series each critical alert reads, following recording rules to their source, and fails on an alert that could never fire (`alert-signals` in `infra/staging/validate.sh`). (#552)
 - Prometheus scrapes the four operators, the Argo CD application controllers, the Sigstore policy-controller and the OpenTelemetry collector. (#552)

@@ -1,0 +1,20 @@
+# Cases for `promtool test rules`. promtool starts at midnight UTC, so eval_time is the
+# time of day.
+rule_files:
+  - rules/staging-rebuild.yml
+evaluation_interval: 5m
+tests:
+  - interval: 5m
+    input_series: []
+    alert_rule_test:
+      - {eval_time: 5h55m, alertname: StagingRebuild, exp_alerts: []}
+      - eval_time: 6h
+        alertname: StagingRebuild
+        exp_alerts: &firing
+          - exp_labels: {severity: info}
+            exp_annotations:
+              summary: Staging is being rebuilt
+              description: The nightly rebuild runs from 06:00 to about 07:15 UTC. Other alerts wait until it ends.
+      - {eval_time: 7h10m, alertname: StagingRebuild, exp_alerts: *firing}
+      - {eval_time: 7h15m, alertname: StagingRebuild, exp_alerts: []}
+      - {eval_time: 18h, alertname: StagingRebuild, exp_alerts: []}
