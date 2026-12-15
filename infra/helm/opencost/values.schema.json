@@ -26,7 +26,7 @@
                     "url": {
                       "type": "string",
                       "pattern": "^https?://",
-                      "description": "Prometheus URL — typically http://prometheus-server.monitoring.svc.cluster.local"
+                      "description": "Prometheus URL — typically http://metrics-store.monitoring.svc.cluster.local:9090"
                     }
                   }
                 }

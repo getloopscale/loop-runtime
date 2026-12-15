@@ -66,8 +66,8 @@ func TestOpenCostValues_ExternalPrometheus(t *testing.T) {
 	if !strings.Contains(content, "external:") {
 		t.Errorf("values.yaml should configure external Prometheus")
 	}
-	if !strings.Contains(content, "prometheus-server.monitoring.svc.cluster.local") {
-		t.Errorf("values.yaml should point external Prometheus to monitoring/prometheus")
+	if !strings.Contains(content, "metrics-store.monitoring.svc.cluster.local:9090") {
+		t.Errorf("values.yaml should point external Prometheus to the metrics store, monitoring/metrics-store")
 	}
 }
 
