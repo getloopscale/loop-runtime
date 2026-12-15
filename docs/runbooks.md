@@ -76,6 +76,18 @@ assembled, or when the decision gate has not been recorded.
 
 **A quarterly drill is mandatory**, with a broader annual DR exercise.
 
+### No root token left (OpenBao unsealed)
+
+The init ceremony revokes the root token. When an administrator needs one again:
+
+1. Record the decision and retrieve 3 recovery keys, as in phases 1 and 2 above.
+2. `infra/scripts/openbao/root-token-from-recovery-keys.sh /dev/shm/root-token`, with the keys
+   on standard input, one per line. It needs `kubectl exec` on the active OpenBao pod
+   (`OPENBAO_CONTEXT`, `OPENBAO_POD`).
+3. Do the work with the token, then `bao token revoke -self` and delete the file.
+
+Every staging deploy runs this with staging's own keys (`infra/staging/openbao-recovery-check.sh`).
+
 ## Vault / OpenBao supporting procedures
 
 | Procedure | Shape |
