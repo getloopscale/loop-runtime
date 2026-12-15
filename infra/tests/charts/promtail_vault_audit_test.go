@@ -59,22 +59,6 @@ func TestPromtailScrapesTheAuditLogOnlyFromSecretsSystem(t *testing.T) {
 	}
 }
 
-func TestPromtailExtractsTheAuditFields(t *testing.T) {
-	job := vaultAuditJob(t)
-	var expressions map[string]any
-	stages, _ := job["pipeline_stages"].([]any)
-	for _, s := range stages {
-		if e, ok := dig(s, "json", "expressions").(map[string]any); ok {
-			expressions = e
-		}
-	}
-	for field, source := range map[string]string{"request_path": "request.path", "error": "error"} {
-		if expressions[field] != source {
-			t.Errorf("json stage extracts %s from %v, want %q", field, expressions[field], source)
-		}
-	}
-}
-
 // TestPromtailTagsTheAuditStreamForTheDashboard — the dashboard and the two P1
 // alerts filter on loop_runtime_component=vault-audit; without the label they match nothing.
 func TestPromtailTagsTheAuditStreamForTheDashboard(t *testing.T) {

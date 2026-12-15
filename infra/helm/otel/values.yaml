@@ -6,6 +6,11 @@ image:
 
 mode: deployment
 
+# The collector's own metrics (service.telemetry below), for LoopRuntimeCollectorExportErrors.
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "8890"
+
 # Hardened securityContext (INF-G08 + plan ADR D7).
 podSecurityContext:
   runAsNonRoot: true
@@ -75,7 +80,7 @@ config:
       endpoint: 0.0.0.0:8889
     # Traces to Tempo (MEET-020, was: debug exporter)
     otlp/tempo:
-      endpoint: "tempo.loop-runtime-system.svc:4317"
+      endpoint: "tempo.monitoring.svc:4317"
       tls:
         insecure: true  # In-cluster communication, no TLS needed
 

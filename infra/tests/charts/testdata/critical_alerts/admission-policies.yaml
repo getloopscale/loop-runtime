@@ -6,27 +6,43 @@ rule_files:
   - rules/admission-policies.yml
 evaluation_interval: 1m
 tests:
-  # LoopRuntimePolicyControllerWebhookLatencyCritical: every webhook call takes between 2.5 and 5 seconds.
+  # LoopRuntimePolicyControllerWebhookLatencyCritical: every webhook call takes between 2 and 5 seconds.
   - interval: 1m
     input_series:
-      - series: 'policy_controller_webhook_duration_seconds_bucket{le="1"}'
-        values: '0+0x20'
-      - series: 'policy_controller_webhook_duration_seconds_bucket{le="2.5"}'
-        values: '0+0x20'
-      - series: 'policy_controller_webhook_duration_seconds_bucket{le="5"}'
+      - series: 'policy_controller_request_latencies_bucket{cluster="cell-0",request_operation="CREATE",le="1000"}'
+        values: '0x20'
+      - series: 'policy_controller_request_latencies_bucket{cluster="cell-0",request_operation="CREATE",le="2000"}'
+        values: '0x20'
+      - series: 'policy_controller_request_latencies_bucket{cluster="cell-0",request_operation="CREATE",le="5000"}'
         values: '0+60x20'
-      - series: 'policy_controller_webhook_duration_seconds_bucket{le="+Inf"}'
+      - series: 'policy_controller_request_latencies_bucket{cluster="cell-0",request_operation="CREATE",le="+Inf"}'
         values: '0+60x20'
     alert_rule_test:
       - eval_time: 10m
         alertname: LoopRuntimePolicyControllerWebhookLatencyCritical
         exp_alerts:
           - exp_labels:
+              cluster: "cell-0"
               loop_runtime_component: "policy-controller"
               severity: "critical"
             exp_annotations:
               description: "Sigstore policy-controller webhook p99 has been above 1s for 5 minutes \u2014 admission is severely degraded. New pods cannot start in tenant namespaces until latency recovers."
               summary: "policy-controller webhook p99 latency > 1s"
+  # LoopRuntimePolicyControllerWebhookLatencyCritical stays silent: every call answers within a second.
+  - interval: 1m
+    input_series:
+      - series: 'policy_controller_request_latencies_bucket{cluster="cell-0",request_operation="CREATE",le="1000"}'
+        values: '0+60x20'
+      - series: 'policy_controller_request_latencies_bucket{cluster="cell-0",request_operation="CREATE",le="2000"}'
+        values: '0+60x20'
+      - series: 'policy_controller_request_latencies_bucket{cluster="cell-0",request_operation="CREATE",le="5000"}'
+        values: '0+60x20'
+      - series: 'policy_controller_request_latencies_bucket{cluster="cell-0",request_operation="CREATE",le="+Inf"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePolicyControllerWebhookLatencyCritical
+        exp_alerts: []
   # LoopRuntimePolicyControllerDown: no webhook pod of a cell is available.
   - interval: 1m
     input_series:
@@ -46,6 +62,8 @@ tests:
   # MisplacedTenantDetected: a Tenant CR sits in a tenant namespace.
   - interval: 1m
     input_series:
+      - series: 'loop_runtime_misplaced_tenant_total{namespace="loop-runtime-system"}'
+        values: '0x20'
       - series: 'loop_runtime_misplaced_tenant_total{namespace="loop-runtime-tn-acme"}'
         values: '1x20'
     alert_rule_test:
@@ -60,20 +78,14 @@ tests:
             exp_annotations:
               description: "1 Tenant CR(s) found in namespace `loop-runtime-tn-acme`.\nPer ADR-0018 v2, all Tenant + Environment CRs MUST live in `loop-runtime-system`.\nPossible causes: restored backup with stale CRs, admin bypass via direct\nkubectl apply, ValidatingAdmissionPolicy not active, or operator\nmisconfiguration.\nAction: run `task migrate:tenants -- --apply` to reconcile, OR investigate\nwho created the misplaced CR via audit log.\n"
               summary: "Tenant CR detected outside canonical namespace `loop-runtime-system` (ADR-0018 invariant violated)"
-  # LoopRuntimePolicyControllerWebhookLatencyCritical stays silent: every call answers within a second.
+  # MisplacedTenantDetected stays silent: the scan reports only the canonical namespace.
   - interval: 1m
     input_series:
-      - series: 'policy_controller_webhook_duration_seconds_bucket{le="1"}'
-        values: '0+60x20'
-      - series: 'policy_controller_webhook_duration_seconds_bucket{le="2.5"}'
-        values: '0+60x20'
-      - series: 'policy_controller_webhook_duration_seconds_bucket{le="5"}'
-        values: '0+60x20'
-      - series: 'policy_controller_webhook_duration_seconds_bucket{le="+Inf"}'
-        values: '0+60x20'
+      - series: 'loop_runtime_misplaced_tenant_total{namespace="loop-runtime-system"}'
+        values: '0x20'
     alert_rule_test:
       - eval_time: 10m
-        alertname: LoopRuntimePolicyControllerWebhookLatencyCritical
+        alertname: MisplacedTenantDetected
         exp_alerts: []
   # LoopRuntimePolicyControllerDown stays silent: the webhook is up.
   - interval: 1m
@@ -83,13 +95,4 @@ tests:
     alert_rule_test:
       - eval_time: 10m
         alertname: LoopRuntimePolicyControllerDown
-        exp_alerts: []
-  # MisplacedTenantDetected stays silent: no tenant is misplaced.
-  - interval: 1m
-    input_series:
-      - series: 'loop_runtime_misplaced_tenant_total{namespace="loop-runtime-tn-acme"}'
-        values: '0x20'
-    alert_rule_test:
-      - eval_time: 10m
-        alertname: MisplacedTenantDetected
         exp_alerts: []
