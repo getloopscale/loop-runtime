@@ -27,6 +27,8 @@
 #                                override the URLs derived from K6_DOMAIN
 #   K6_PROMETHEUS_RW_SERVER_URL  remote write endpoint (default: the metrics store
 #                                in the monitoring namespace)
+#   K6_DURATION, K6_SANDBOX_RATE, K6_RAG_RATE
+#                                load settings of the sandbox and RAG scripts
 #   K6_RUN_ID                    names the run's accounts and its testid label
 #   K6_SUITE_CONFIGMAP           the ConfigMap that holds the archive (default: k6-suite)
 #   K6_ARCHIVE_ONLY=1            stop after writing the ConfigMap; the k6-operator
@@ -81,7 +83,16 @@ trap 'rm -rf "$work"' EXIT
 echo "[1/4] packing the app bundle and the k6 archive"
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
   -czf "$K6_DIR/fixtures/bundle.tar.gz" -C "$FIXTURE_DIR" .
-(cd "$K6_DIR" && "$K6_BIN" archive --quiet -O "$work/archive.tar" "$K6_SCRIPT")
+cp "$FIXTURE_DIR/.loopzero/services.json" "$K6_DIR/fixtures/services.json"
+# k6 evaluates the script's options here, not in the Job, so the settings that shape
+# the load go into the archive.
+settings=()
+for name in K6_TENANTS K6_DURATION K6_SANDBOX_RATE K6_RAG_RATE; do
+  if [[ -n "${!name:-}" ]]; then
+    settings+=(-e "$name=${!name}")
+  fi
+done
+(cd "$K6_DIR" && "$K6_BIN" archive --quiet "${settings[@]}" -O "$work/archive.tar" "$K6_SCRIPT")
 
 echo "[2/4] writing the archive to the ConfigMap $K6_SUITE_CONFIGMAP"
 kubectl -n "$K6_NAMESPACE" create configmap "$K6_SUITE_CONFIGMAP" \
@@ -106,14 +117,22 @@ kubectl -n "$K6_NAMESPACE" logs -f "job/$JOB_NAME" -c k6 || true
 
 # The log stream can end before the Job records its result.
 for _ in $(seq 1 60); do
-  if [[ "$(kubectl -n "$K6_NAMESPACE" get job "$JOB_NAME" -o jsonpath='{.status.conditions[?(@.type=="Complete")].status}')" == "True" ]]; then
-    echo "k6 run $K6_RUN_ID passed"
-    exit 0
-  fi
-  if [[ "$(kubectl -n "$K6_NAMESPACE" get job "$JOB_NAME" -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}')" == "True" ]]; then
-    echo "k6 run $K6_RUN_ID failed; the logs above say which threshold or call" >&2
-    exit 1
-  fi
+  conditions="$(kubectl -n "$K6_NAMESPACE" get job "$JOB_NAME" --ignore-not-found \
+    -o jsonpath='{.metadata.name}{range .status.conditions[*]} {.type}={.status}{end}')"
+  case "$conditions" in
+    "")
+      echo "k6 run $K6_RUN_ID was stopped: its Job was deleted" >&2
+      exit 1
+      ;;
+    *" Complete=True"*)
+      echo "k6 run $K6_RUN_ID passed"
+      exit 0
+      ;;
+    *" Failed=True"*)
+      echo "k6 run $K6_RUN_ID failed; the logs above say which threshold or call" >&2
+      exit 1
+      ;;
+  esac
   sleep 5
 done
 echo "k6 run $K6_RUN_ID: the Job has no result after the logs ended" >&2

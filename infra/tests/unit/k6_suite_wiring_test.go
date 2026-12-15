@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -209,6 +210,50 @@ func TestK6SeedsNoTenantBySQL(t *testing.T) {
 		}
 		if !strings.Contains(string(body), "seedTenants(") {
 			t.Errorf("%s does not sign up its tenants with seedTenants", filepath.Base(p))
+		}
+	}
+}
+
+// A rate or a percentile with no sample passes its threshold, so a run in which every
+// upload was refused passed all the build and deploy targets. A counter with no sample
+// is 0, and fails.
+func TestK6RunWithoutALiveDeployFails(t *testing.T) {
+	for level, thresholds := range k6ThresholdsByLevel(t) {
+		exprs := thresholds["loop_runtime_app_live_total"]
+		if len(exprs) != 1 || exprs[0] != "count>=1" {
+			t.Errorf("level %s passes with no live deploy: loop_runtime_app_live_total = %v, want [count>=1]", level, exprs)
+		}
+	}
+}
+
+// k6 evaluates a script's options when it builds the archive, so a setting that only
+// reaches the Job changes the number of tenants and not the number of VUs.
+func TestK6ArchiveIsBuiltWithTheRunSettings(t *testing.T) {
+	bin := t.TempDir()
+	argsFile := filepath.Join(bin, "k6-args")
+	stubs := map[string]string{
+		"k6":      "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$K6_STUB_ARGS\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = -O ] && : > \"$2\"; shift; done\n",
+		"kubectl": "#!/bin/sh\n[ \"$1 $2\" = 'config current-context' ] && echo staging-test\n[ -t 0 ] || cat > /dev/null\nexit 0\n",
+	}
+	for name, body := range stubs {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil { // #nosec G306
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tests", "runner", "run-k6.sh"), "scripts/sandbox-churn.js", "2")
+	cmd.Env = append(os.Environ(),
+		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"K6_STUB_ARGS="+argsFile, "K6_BIN=k6", "K6_ARCHIVE_ONLY=1", "K6_KUBE_CONTEXT=", "K6_SANDBOX_RATE=3")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("run-k6.sh: %v\n%s", err, out)
+	}
+	args, err := os.ReadFile(argsFile) // #nosec G304
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"K6_TENANTS=2", "K6_SANDBOX_RATE=3"} {
+		if !strings.Contains(string(args), "-e\n"+want+"\n") {
+			t.Errorf("k6 archive was not given -e %s; got %q", want, args)
 		}
 	}
 }

@@ -29,8 +29,8 @@ k6 run -e K6_TENANTS=2 -e K6_HEALTH_URL=https://api.staging.getloopscale.com/api
   scripts/l1-10-tenants.js
 ```
 
-Running from your machine needs `fixtures/bundle.tar.gz`, which `run-k6.sh` builds
-(a gzipped tar of `infra/tests/livetest/dogfood/fixtures/env-probe`).
+Running from your machine needs `fixtures/bundle.tar.gz` and `fixtures/services.json`,
+which `run-k6.sh` makes from `infra/tests/livetest/dogfood/fixtures/env-probe`.
 
 ## Tenants and auth
 

@@ -51,6 +51,7 @@ export const buildSubmitSuccess = new Rate('loop_runtime_build_submit_success');
 export const buildSucceeded = new Rate('loop_runtime_build_succeeded');
 export const projectCreated = new Rate('loop_runtime_project_created');
 
+export const uploadSuccess = new Rate('loop_runtime_upload_success');
 export const uploadDuration = new Trend('loop_runtime_upload_duration_ms', true);
 export const buildSubmitDuration = new Trend('loop_runtime_build_submit_duration_ms', true);
 // From the build's submission to its release being the active one: the span
@@ -58,6 +59,7 @@ export const buildSubmitDuration = new Trend('loop_runtime_build_submit_duration
 export const deployDuration = new Trend('loop_runtime_deploy_duration_ms', true);
 
 export const appVerified = new Rate('loop_runtime_app_verified');
+export const appLive = new Counter('loop_runtime_app_live_total');
 // From the release being active to the first 200 at the app's URL.
 export const appVerifyDuration = new Trend('loop_runtime_app_verify_duration_ms', true);
 
@@ -81,6 +83,7 @@ const pollingIsExpected = http.expectedStatuses({ min: 200, max: 599 });
 /**
  * @typedef {{ email: string, token: string, id: string }} Tenant
  * @typedef {{ status: number, body: any }} Answer
+ * @typedef {{ source: ArrayBuffer, manifest: any }} Bundle the app and its services.json
  */
 
 function safeJSON(body) {
@@ -312,36 +315,19 @@ export function createProject(tenant, name) {
 }
 
 /**
- * The services.json the CLI uploads for one Node app on port 3000.
- *
- * @param {string} project
- * @returns {string}
- */
-export function servicesJSON(project) {
-  return JSON.stringify({
-    version: 2,
-    project,
-    services: [{
-      name: 'app', runtime: 'node', type: 'server', port: 3000,
-      start: 'node server.js', healthcheck: '/health',
-    }],
-  });
-}
-
-/**
  * Uploads the source bundle with its manifest. sourceID is '' when the upload
  * was refused.
  * The manifest part goes first: the API refuses another order.
  *
  * @param {Tenant} tenant
  * @param {string} project
- * @param {ArrayBuffer} bundle a gzipped tar of the app
+ * @param {Bundle} bundle
  * @returns {{ sourceID: string, status: number }}
  */
 export function uploadSource(tenant, project, bundle) {
   const form = {
-    services_json: http.file(servicesJSON(project), 'services.json', 'application/json'),
-    bundle: http.file(bundle, 'bundle.tar.gz', 'application/octet-stream'),
+    services_json: http.file(JSON.stringify(Object.assign({}, bundle.manifest, { project })), 'services.json', 'application/json'),
+    bundle: http.file(bundle.source, 'bundle.tar.gz', 'application/octet-stream'),
   };
   const start = Date.now();
   const res = http.post(`${API_URL}/api/v1/source/upload`, form, {
@@ -351,7 +337,9 @@ export function uploadSource(tenant, project, bundle) {
   uploadDuration.add(Date.now() - start);
   apiServerError.add(res.status >= 500 ? 1 : 0);
   const body = safeJSON(/** @type {string} */ (res.body));
-  if ((res.status === 200 || res.status === 201) && body && body.commit_sha) {
+  const ok = (res.status === 200 || res.status === 201) && !!(body && body.commit_sha);
+  uploadSuccess.add(ok ? 1 : 0);
+  if (ok) {
     return { sourceID: body.commit_sha, status: res.status };
   }
   console.error(`upload for ${project}: HTTP ${res.status} ${String(res.body).slice(0, 300)}`);
@@ -467,6 +455,7 @@ export function verifyAppLive(url, timeoutMs) {
     const res = http.get(url, { tags: { endpoint: 'app_verify' }, timeout: '10s', responseCallback: pollingIsExpected });
     if (res.status === 200) {
       appVerified.add(1);
+      appLive.add(1);
       appVerifyDuration.add(Date.now() - start);
       return true;
     }
@@ -485,7 +474,7 @@ export function verifyAppLive(url, timeoutMs) {
  *
  * @param {Tenant} tenant
  * @param {string} project
- * @param {ArrayBuffer} bundle
+ * @param {Bundle} bundle
  * @returns {boolean}
  */
 export function deployApp(tenant, project, bundle) {

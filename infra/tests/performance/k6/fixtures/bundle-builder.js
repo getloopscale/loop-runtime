@@ -7,6 +7,12 @@
 // infra/tests/runner/run-k6.sh builds it, and `k6 archive` carries it inside the
 // archive the cluster runs. k6 reads files only while the script loads, so this
 // module reads it at import and every script shares it.
+//
+// services.json is the fixture's own manifest, copied beside the bundle, so the
+// suite uploads the manifest the API accepts from the journeys.
 
-/** @type {ArrayBuffer} */
-export const bundle = open('./bundle.tar.gz', 'b');
+/** @type {{ source: ArrayBuffer, manifest: any }} */
+export const bundle = {
+  source: open('./bundle.tar.gz', 'b'),
+  manifest: JSON.parse(open('./services.json')),
+};
