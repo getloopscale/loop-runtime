@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package openbaorestore
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+const runningConfig = `
+listener "tcp" {
+  address = "[::]:8200"
+}
+storage "raft" {
+  path = "/openbao/data"
+  retry_join {
+    leader_api_addr = "https://openbao-0.openbao-internal:8200"
+  }
+}
+seal "awskms" {
+  region = "us-east-1"
+  kms_key_id = "arn:aws:kms:us-east-1:000000000000:key/unseal"
+  endpoint = "https://172.29.0.1:9597"
+}
+service_registration "kubernetes" {}`
+
+// vault is a fake Platform: a running server whose kv holds what was put, a snapshot
+// that copies it at the moment the CronJob runs, and a scratch server that holds what
+// was restored into it.
+type vault struct {
+	clock      time.Time
+	running    map[string]string
+	snapshots  map[string]map[string]string
+	listing    []Snapshot
+	scratch    map[string]string
+	scratchUp  bool
+	copied     string
+	applied    string
+	deletes    int
+	restoreErr error
+	// skipUpload makes the CronJob run without uploading anything.
+	skipUpload bool
+}
+
+func newVault() *vault {
+	return &vault{clock: time.Date(2026, 12, 15, 2, 0, 0, 500, time.UTC), running: map[string]string{}, snapshots: map[string]map[string]string{}}
+}
+
+func (v *vault) now() time.Time { v.clock = v.clock.Add(time.Second); return v.clock }
+
+func (v *vault) ServerConfig(context.Context) (string, error) { return runningConfig, nil }
+
+func (v *vault) Bao(_ context.Context, pod, token string, args ...string) (string, error) {
+	cmd := strings.Join(args, " ")
+	switch {
+	case pod == "openbao-0" && strings.HasPrefix(cmd, "kv put -mount=secret restore-drill/marker run="):
+		v.running["run"] = strings.TrimPrefix(cmd, "kv put -mount=secret restore-drill/marker run=")
+		return "", nil
+	case pod == ScratchName && cmd == "status -format=json":
+		return `{"initialized": true, "sealed": false}`, nil
+	case pod == ScratchName && strings.HasPrefix(cmd, "operator init"):
+		return `{"root_token": "scratch-token"}`, nil
+	case pod == ScratchName && cmd == "operator raft list-peers":
+		return "", nil
+	case pod == ScratchName && strings.HasPrefix(cmd, "operator raft snapshot restore -force "):
+		if token != "scratch-token" {
+			return "", errors.New("permission denied")
+		}
+		if v.restoreErr != nil {
+			return "", v.restoreErr
+		}
+		v.scratch = v.snapshots[v.copied]
+		return "", nil
+	case pod == ScratchName && cmd == "kv get -mount=secret -field=run restore-drill/marker":
+		if v.scratch == nil || token != "root-token" {
+			return "", errors.New("no value")
+		}
+		return v.scratch["run"], nil
+	}
+	return "", errors.New("unexpected bao call: " + pod + " " + cmd)
+}
+
+func (v *vault) RunSnapshotJob(context.Context, string, time.Duration) error {
+	if v.skipUpload {
+		return nil
+	}
+	key := "openbao-" + v.clock.Format("20060102T150405Z") + ".snap"
+	copyOf := map[string]string{}
+	for k, val := range v.running {
+		copyOf[k] = val
+	}
+	v.snapshots[key] = copyOf
+	v.listing = append(v.listing, Snapshot{Key: key, LastModified: v.now().Truncate(time.Second), Size: 92888})
+	return nil
+}
+
+func (v *vault) Snapshots(context.Context) ([]Snapshot, error) { return v.listing, nil }
+
+func (v *vault) CopySnapshot(_ context.Context, key, _, _ string) error {
+	v.copied = key
+	return nil
+}
+
+func (v *vault) Apply(_ context.Context, m []byte) error { v.applied = string(m); v.scratchUp = true; return nil }
+
+func (v *vault) WaitReady(context.Context, string, time.Duration) error { return nil }
+
+func (v *vault) DeleteScratch(context.Context) error {
+	v.deletes++
+	v.scratchUp, v.scratch = false, nil
+	return nil
+}
+
+func opts(v *vault) Options {
+	return Options{Pod: "openbao-0", RootToken: "root-token", Image: "quay.io/openbao/openbao:2.5.4",
+		Timeout: 50 * time.Millisecond, Poll: time.Millisecond, RunID: "20261215T020000.000000001Z", Now: v.now}
+}
+
+func TestRunRestoresTheMarkerWrittenBeforeTheSnapshot(t *testing.T) {
+	v := newVault()
+	report, err := Run(context.Background(), v, opts(v))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !report.MarkerRecovered || report.Snapshot == "" || report.SnapshotBytes != 92888 {
+		t.Errorf("report = %+v, want the marker recovered from the uploaded snapshot", report)
+	}
+	if v.scratchUp {
+		t.Error("the scratch server is still there after the drill")
+	}
+	if !strings.Contains(v.applied, `kms_key_id = "arn:aws:kms:us-east-1:000000000000:key/unseal"`) {
+		t.Errorf("the scratch server does not unseal with the running server's key:\n%s", v.applied)
+	}
+	if strings.Contains(v.applied, "retry_join") {
+		t.Errorf("the scratch server would try to join the running cluster:\n%s", v.applied)
+	}
+}
+
+func TestRunFailsWhenTheRestoredVaultLacksTheMarker(t *testing.T) {
+	v := newVault()
+	// An older snapshot, taken before the marker, is all the restore sees.
+	v.snapshots["old.snap"] = map[string]string{"run": "an earlier run"}
+	v.listing = []Snapshot{{Key: "old.snap", LastModified: v.clock.Add(-time.Hour), Size: 1}}
+	v.skipUpload = true
+	_, err := Run(context.Background(), v, opts(v))
+	if !errors.Is(err, ErrNoSnapshot) {
+		t.Fatalf("Run = %v, want ErrNoSnapshot: a snapshot older than the marker proves nothing", err)
+	}
+}
+
+func TestRunReportsAMarkerThatDidNotComeBack(t *testing.T) {
+	v := newVault()
+	o := opts(v)
+	// The snapshot carries the marker, then the running vault moves on: the restored
+	// value must be the run's own id or the drill fails.
+	v.running["run"] = "stale"
+	inner := &stalePlatform{vault: v}
+	_, err := Run(context.Background(), inner, o)
+	if !errors.Is(err, ErrMarkerMismatch) {
+		t.Fatalf("Run = %v, want ErrMarkerMismatch", err)
+	}
+	if v.scratchUp {
+		t.Error("the scratch server is still there after a failed drill")
+	}
+}
+
+// stalePlatform drops the marker write, so the snapshot holds an older value.
+type stalePlatform struct{ *vault }
+
+func (s *stalePlatform) Bao(ctx context.Context, pod, token string, args ...string) (string, error) {
+	if pod == "openbao-0" && len(args) > 1 && args[0] == "kv" && args[1] == "put" {
+		return "", nil
+	}
+	return s.vault.Bao(ctx, pod, token, args...)
+}
+
+func TestRunRemovesTheScratchServerWhenTheRestoreFails(t *testing.T) {
+	v := newVault()
+	v.restoreErr = errors.New("snapshot is corrupt")
+	_, err := Run(context.Background(), v, opts(v))
+	if err == nil || !strings.Contains(err.Error(), "snapshot is corrupt") {
+		t.Fatalf("Run = %v, want the restore's error", err)
+	}
+	if v.scratchUp {
+		t.Error("the scratch server is still there after a failed restore")
+	}
+}
+
+func TestSealStanzaKeepsNestedBlocksAndRefusesAConfigWithoutOne(t *testing.T) {
+	got, err := SealStanza(runningConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(got, `seal "awskms" {`) || !strings.HasSuffix(got, "}") || strings.Contains(got, "service_registration") {
+		t.Errorf("SealStanza = %q", got)
+	}
+	if _, err := SealStanza(`storage "raft" {}`); !errors.Is(err, ErrNoSeal) {
+		t.Errorf("SealStanza without a seal = %v, want ErrNoSeal", err)
+	}
+}
+
+func TestBucketOfCronJobReadsTheUploadDestination(t *testing.T) {
+	raw := []byte(`{"spec":{"jobTemplate":{"spec":{"template":{"spec":{"containers":[{"name":"upload","env":[{"name":"S3_URI","value":"s3://loop-runtime-staging-openbao-backups-000000000000/"}]}]}}}}}}`)
+	bucket, prefix, err := BucketOfCronJob(raw)
+	if err != nil || bucket != "loop-runtime-staging-openbao-backups-000000000000" || prefix != "" {
+		t.Errorf("BucketOfCronJob = %q, %q, %v", bucket, prefix, err)
+	}
+}
+
+func TestParseListingOfAnEmptyBucket(t *testing.T) {
+	got, err := parseListing(nil)
+	if err != nil || len(got) != 0 {
+		t.Errorf("parseListing(empty) = %v, %v", got, err)
+	}
+	got, err = parseListing([]byte(`{"Contents":[{"Key":"a.snap","LastModified":"2026-12-15T02:00:01+00:00","Size":3}]}`))
+	if err != nil || len(got) != 1 || got[0].Size != 3 {
+		t.Errorf("parseListing = %v, %v", got, err)
+	}
+}

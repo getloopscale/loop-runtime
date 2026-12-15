@@ -41,7 +41,6 @@ spec:
           labels:
             severity: critical
             domain: sigstore
-            runtime.getloopscale.com/plan: 2026-05-28-meet-001-engineering-closure
           annotations:
             summary: "Cosign sign P99 latency > 60s"
             description: "Cosign sign step P99 latency exceeded 60s over the last 10m. Investigate Fulcio cert-issue or Rekor-record subcalls."
@@ -61,7 +60,6 @@ spec:
           labels:
             severity: critical
             domain: sigstore
-            runtime.getloopscale.com/plan: 2026-05-28-meet-001-engineering-closure
           annotations:
             summary: "Cosign sign error rate > 1%"
             description: "Cosign sign error rate exceeded 1% over 10m. Group by `component` (fulcio|rekor|ctlog) to root-cause via loop_runtime_cosign_sign_errors_total."
@@ -88,7 +86,6 @@ spec:
           labels:
             severity: critical
             domain: sigstore
-            runtime.getloopscale.com/plan: 2026-05-28-meet-001-engineering-closure
           annotations:
             summary: "Release attestation Rekor-URL null rate > 1%"
             description: "More than 1% of releases over 10m landed with null image_attestation_rekor_url. Inspect attest step output extraction (cosign_attest.go) + release_store.go enrichment path."
