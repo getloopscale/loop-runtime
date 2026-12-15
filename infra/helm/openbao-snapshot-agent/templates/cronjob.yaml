@@ -1,5 +1,5 @@
 {{/* SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary */}}
-{{/* Phase 8 D12 — CronJob wrapping openbao-snapshot-agent v0.3.0. */}}
+{{- $uri := required "s3.uri is required: the bucket the snapshots go to" .Values.s3.uri }}
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -15,18 +15,36 @@ spec:
   concurrencyPolicy: {{ .Values.concurrencyPolicy }}
   jobTemplate:
     spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds }}
       template:
         metadata:
           labels:
             app.kubernetes.io/name: openbao-snapshot
         spec:
           restartPolicy: Never
-          automountServiceAccountToken: true
           serviceAccountName: {{ .Values.serviceAccount.name }}
-          containers:
-            - name: openbao-snapshot
-              image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
-              imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            fsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            # Saves the snapshot where the upload container reads it. The file name
+            # carries the time, so the bucket keeps one object per run.
+            - name: snapshot
+              image: "{{ .Values.snapshotImage.repository }}:{{ .Values.snapshotImage.tag }}"
+              imagePullPolicy: {{ .Values.snapshotImage.pullPolicy }}
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  BAO_TOKEN=$(bao write -field=token "auth/$BAO_AUTH_PATH/login" role="$BAO_ROLE" \
+                    jwt=@/var/run/secrets/kubernetes.io/serviceaccount/token)
+                  export BAO_TOKEN
+                  bao operator raft snapshot save "/snapshots/openbao-$(date -u +%Y%m%dT%H%M%SZ).snap"
               env:
                 - name: BAO_ADDR
                   value: {{ .Values.vault.addr | quote }}
@@ -36,25 +54,13 @@ spec:
                   value: {{ .Values.vault.role | quote }}
                 - name: BAO_CACERT
                   value: /etc/openbao/ca/ca.crt
-                - name: S3_HOST
-                  value: {{ .Values.s3.host | quote }}
-                - name: S3_BUCKET
-                  value: {{ .Values.s3.bucket | quote }}
-                - name: S3_URI
-                  value: {{ .Values.s3.uri | quote }}
-                - name: S3_EXPIRE_DAYS
-                  value: {{ .Values.s3.expireDays | quote }}
-                - name: AWS_ACCESS_KEY_ID
-                  valueFrom:
-                    secretKeyRef:
-                      name: {{ .Values.s3.credsSecretName }}
-                      key: AWS_ACCESS_KEY_ID
-                - name: AWS_SECRET_ACCESS_KEY
-                  valueFrom:
-                    secretKeyRef:
-                      name: {{ .Values.s3.credsSecretName }}
-                      key: AWS_SECRET_ACCESS_KEY
+                - name: HOME
+                  value: /tmp
               volumeMounts:
+                - name: snapshots
+                  mountPath: /snapshots
+                - name: tmp
+                  mountPath: /tmp
                 - name: vault-ca
                   mountPath: /etc/openbao/ca
                   readOnly: true
@@ -62,12 +68,41 @@ spec:
                 {{- toYaml .Values.resources | nindent 16 }}
               securityContext:
                 runAsNonRoot: true
-                runAsUser: 65534
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+          containers:
+            - name: upload
+              image: "{{ .Values.uploadImage.repository }}:{{ .Values.uploadImage.tag }}"
+              imagePullPolicy: {{ .Values.uploadImage.pullPolicy }}
+              command: ["/bin/sh", "-ec", "aws s3 cp --recursive --only-show-errors /snapshots/ \"$S3_URI\" && ls /snapshots"]
+              env:
+                - name: S3_URI
+                  value: {{ $uri | quote }}
+                - name: AWS_REGION
+                  value: {{ .Values.s3.region | quote }}
+                - name: HOME
+                  value: /tmp
+              volumeMounts:
+                - name: snapshots
+                  mountPath: /snapshots
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+              resources:
+                {{- toYaml .Values.resources | nindent 16 }}
+              securityContext:
+                runAsNonRoot: true
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true
                 capabilities:
                   drop: ["ALL"]
           volumes:
+            - name: snapshots
+              emptyDir: {}
+            - name: tmp
+              emptyDir: {}
             - name: vault-ca
               secret:
                 secretName: {{ .Values.vault.caSecretName }}
@@ -83,4 +118,8 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: openbao-snapshot
+  {{- with .Values.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 {{- end }}

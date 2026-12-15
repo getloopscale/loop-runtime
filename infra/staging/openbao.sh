@@ -77,6 +77,18 @@ else
   log "AppRole role_id written to $CORE_CONTEXT loop-runtime-system/loop-runtime-openbao-approle"
 fi
 
+# The snapshot CronJob (openbao-snapshot-agent, #529) logs in through the `kubernetes`
+# auth mount as role bao-snapshot. openbao-init enables the mount and the role but cannot
+# write its config; with only the host, OpenBao reviews the pod's token against this
+# cluster's API with its own service account (system:auth-delegator, from the chart).
+# Written on every run, so a fresh vault and a running one end the same.
+root_token=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["root_token"])' "$INIT_FILE")
+kubectl --context "$SECRETS_CONTEXT" -n secrets-system exec openbao-0 -- \
+  env BAO_TOKEN="$root_token" BAO_SKIP_VERIFY=true bao write auth/kubernetes/config \
+  kubernetes_host=https://kubernetes.default.svc:443 >/dev/null
+unset root_token
+hf --selector name=openbao-snapshot-agent sync
+
 # The secrets cluster's worker nodes; the control-plane node of the emulator's kind
 # cluster is no node of an EKS cluster and is left out.
 mapfile -t node_ips < <(kubectl --context "$SECRETS_CONTEXT" get nodes \
