@@ -1,0 +1,167 @@
+# The metrics store of an environment that does not name one outside the clusters (no
+# `metricsStore:` in environments/<env>.yaml): a Prometheus server on core, release
+# metrics-store of core.helmfile. The Prometheus of every cluster, core's included, is an
+# agent (values-prometheus-agent.yaml) that writes here with remote_write, each series
+# labelled with its cluster, and every consumer queries the Service monitoring/metrics-store
+# on port 9090, the same name and port staging's store answers on.
+#
+# It scrapes only itself. It evaluates the per-app recording rules loop-runtime-api reads
+# (tenant-app-recording-rules.yml) and every alert of manifests/prometheusrule-*.yaml, read
+# from those files at render time, so a rule file added there is loaded here too. The
+# staging store renders the same sources with infra/staging/metrics-store/render_rules.py.
+#
+# The other clusters reach it through:
+#   - an internal ALB (profile.awsLoadBalancerController): the metrics-store-internal
+#     Ingress, whose DNSName infra/staging/monitoring-addresses.sh reads after the core
+#     sync (LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME);
+#   - a node port (`metricsStoreNodePort`), on the k3d topologies whose core serverlb
+#     publishes it on the host;
+#   - or any address the environment names in `metricsStoreWriteUrl`.
+#
+# Its Alertmanager (infra/helm/monitoring/alertmanager.yml, the one staging's store uses)
+# runs where the environment names its receivers' secrets in Secrets Manager: Resend's key
+# (aws.resendSecret, {"api-key"}, the one Kratos sends with) and the ntfy push address
+# (aws.alertingSecret, {"ntfy-url": "https://ntfy.sh/<topic>?template=alertmanager&priority=high"}).
+# The ExternalSecret below writes them into monitoring/alertmanager-receivers, as the files
+# the configuration names. Without them nothing is delivered and the alerts are listed at
+# /alerts.
+{{- $alerting := and (.Values | get "aws.resendSecret" "") (.Values | get "aws.alertingSecret" "") }}
+{{- $alertGroups := list }}
+{{- range $file := readDir "manifests" }}
+{{- if regexMatch "/prometheusrule-[^/]+\\.yaml$" $file }}
+{{- $alertGroups = concat $alertGroups (readFile $file | fromYaml | get "spec.groups") }}
+{{- end }}
+{{- end }}
+server:
+  fullnameOverride: metrics-store
+  global:
+    scrape_interval: 1m
+    evaluation_interval: 1m
+  extraFlags:
+    - web.enable-lifecycle
+    - web.enable-remote-write-receiver
+  retention: 15d
+  persistentVolume:
+    enabled: true
+    size: 50Gi
+  resources:
+    requests:
+      cpu: 200m
+      memory: 1Gi
+    limits:
+      cpu: "1"
+      memory: 3Gi
+  service:
+    servicePort: 9090
+{{- with .Values | getOrNil "metricsStoreNodePort" }}
+    type: NodePort
+    nodePort: {{ . }}
+{{- end }}
+{{- if or .Values.profile.awsLoadBalancerController $alerting }}
+extraManifests:
+{{- end }}
+{{- if $alerting }}
+  # The chart passes extraManifests through tpl, so this ExternalSecret carries no
+  # template: each value is copied as it is.
+  - |
+    apiVersion: external-secrets.io/v1
+    kind: ExternalSecret
+    metadata:
+      name: alertmanager-receivers
+      namespace: monitoring
+    spec:
+      refreshInterval: 1h
+      secretStoreRef:
+        kind: ClusterSecretStore
+        name: aws-secrets-manager
+      target:
+        name: alertmanager-receivers
+        creationPolicy: Owner
+      data:
+        - secretKey: resend-api-key
+          remoteRef:
+            key: {{ .Values.aws.resendSecret | quote }}
+            property: api-key
+        - secretKey: ntfy-url
+          remoteRef:
+            key: {{ .Values.aws.alertingSecret | quote }}
+            property: ntfy-url
+{{- end }}
+{{- if .Values.profile.awsLoadBalancerController }}
+  # The address the build cluster's and the cells' agents write to: an internal ALB on
+  # instance targets, as for the build cluster's Loki (../loki/values-alb.yaml).
+  - |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      name: metrics-store-internal
+      namespace: monitoring
+    spec:
+      type: NodePort
+      selector:
+        app.kubernetes.io/name: prometheus
+        app.kubernetes.io/instance: metrics-store
+        app.kubernetes.io/component: server
+      ports:
+        - name: http
+          port: 9090
+          targetPort: 9090
+          protocol: TCP
+  - |
+    apiVersion: networking.k8s.io/v1
+    kind: Ingress
+    metadata:
+      name: metrics-store-internal
+      namespace: monitoring
+      annotations:
+        alb.ingress.kubernetes.io/scheme: internal
+        alb.ingress.kubernetes.io/target-type: instance
+        alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+        alb.ingress.kubernetes.io/backend-protocol: HTTP
+        alb.ingress.kubernetes.io/healthcheck-path: /-/ready
+    spec:
+      ingressClassName: alb
+      rules:
+        - http:
+            paths:
+              - path: /api/v1/write
+                pathType: Exact
+                backend:
+                  service:
+                    name: metrics-store-internal
+                    port:
+                      name: http
+{{- end }}
+kube-state-metrics:
+  enabled: false
+prometheus-node-exporter:
+  enabled: false
+prometheus-pushgateway:
+  enabled: false
+alertmanager:
+  enabled: {{ if $alerting }}true{{ else }}false{{ end }}
+{{- if $alerting }}
+  # The version staging's store runs (infra/staging/metrics-store/compose.yaml), not the
+  # chart's v0.27.0, so the one configuration file behaves the same in both.
+  image:
+    tag: v0.28.1
+  config:
+{{ readFile "alertmanager.yml" | fromYaml | toYaml | indent 4 }}
+  extraSecretMounts:
+    - name: receivers
+      mountPath: /etc/alertmanager/secrets
+      secretName: alertmanager-receivers
+      readOnly: true
+{{- end }}
+serverFiles:
+  prometheus.yml:
+    scrape_configs:
+      - job_name: metrics-store
+        static_configs:
+          - targets:
+              - localhost:9090
+  recording_rules.yml:
+{{ readFile "tenant-app-recording-rules.yml" | fromYaml | toYaml | indent 4 }}
+  alerting_rules.yml:
+    groups:
+{{ $alertGroups | toYaml | indent 6 }}

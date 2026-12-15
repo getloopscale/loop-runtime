@@ -509,7 +509,8 @@ emulator:
 # their node, a container on the host's Docker network, which the host routes into the
 # tunnel. Every consumer on core queries it through the selectorless Service
 # monitoring/metrics-store, which the core prometheus release renders. An environment
-# without `metricsStore:` keeps a server on core that federates the other clusters.
+# without `metricsStore:` runs its store on core instead (core.helmfile release
+# metrics-store), and the agents write there.
 metricsStore:
   address: "10.77.0.1"
   port: 9090

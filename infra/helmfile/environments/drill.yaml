@@ -76,6 +76,11 @@ certIssuer:
 registries:
   docrPrefix: "registry.digitalocean.com/loop-runtime-drill/"
 
+# The metrics store is the metrics-store release on core (core.helmfile). The Prometheus
+# agents of the build cluster and the cells write to it at this address, which the
+# environment publishes the way it publishes its Loki (loki.pushUrl).
+metricsStoreWriteUrl: "http://metrics-store-internal.drill.drill.getloopscale.com:9090/api/v1/write"
+
 loki:
   maxGlobalStreamsPerUser: 50000
   pushUrl: http://loki-internal.drill.drill.getloopscale.com:3100/loki/api/v1/push
