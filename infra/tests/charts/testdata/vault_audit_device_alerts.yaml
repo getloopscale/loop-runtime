@@ -1,0 +1,191 @@
+# Cases for `promtool test rules`, run by TestVaultAuditDeviceAlerts against the rules
+# render_rules.py writes: each alert fires on its failure and stays silent on a healthy
+# vault and on an idle one.
+rule_files:
+- rules/vault-audit-device.yml
+evaluation_interval: 1m
+tests:
+- interval: 1m
+  input_series:
+  - series: vault_audit_device_write_failures_total{cluster="secrets"}
+    values: 0+10x40
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: VaultAuditDeviceWriteFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        team: platform-security
+        domain: vault
+        cluster: secrets
+      exp_annotations:
+        runbook_url: https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultauditdevicewritefailing
+        summary: An OpenBao audit device on secrets cannot record entries
+        description: 'OpenBao logs `backend failed to log` for one of its audit devices and serves
+
+          on the other. If that one fails too, OpenBao answers no request.
+
+          Usual cause: the audit volume is full. `kubectl -n secrets-system exec
+
+          openbao-0 -c openbao -- df /openbao/audit`, and the audit-rotate container''s log.
+
+          '
+- interval: 1m
+  input_series:
+  - series: vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 0+10x40
+  - series: vault_audit_log_request_count{cluster="secrets",type="success",path="transit/"}
+    values: 0+10x40
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: VaultAuditFileDeviceMissing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        team: platform-security
+        domain: vault
+        cluster: secrets
+      exp_annotations:
+        runbook_url: https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultauditfiledevicemissing
+        summary: OpenBao on secrets runs without its file audit device
+        description: 'OpenBao audits requests and none goes to the device named `file`. A device it
+
+          cannot open at start is skipped, and its log says `sanity check failed`.
+
+          Make /openbao/audit writable and restart the pod.
+
+          '
+- interval: 1m
+  input_series:
+  - series: vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 0+10x40
+  - series: vault_audit_file__log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 0+10x40
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: VaultAuditTrailNotShipped
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        team: platform-security
+        domain: vault
+        cluster: secrets
+      exp_annotations:
+        runbook_url: https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultaudittrailnotshipped
+        summary: OpenBao's audit trail on secrets does not reach Promtail
+        description: 'OpenBao audits requests and Promtail reads no audit entry from its pod log, so
+
+          Loki has no trail and the auth failure and policy denial alerts are blind. The
+
+          entries are still in /openbao/audit/audit.log. Check the Promtail pod on
+
+          OpenBao''s node and the `stdout` audit device.
+
+          '
+- interval: 1m
+  input_series:
+  - series: vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 0+10x40
+  - series: vault_audit_file__log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 0+10x40
+  - series: vault_audit_log_request_count{cluster="secrets",type="success",path="transit/"}
+    values: 5x40
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: VaultAuditTrailNotShipped
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        team: platform-security
+        domain: vault
+        cluster: secrets
+      exp_annotations:
+        runbook_url: https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultaudittrailnotshipped
+        summary: OpenBao's audit trail on secrets does not reach Promtail
+        description: 'OpenBao audits requests and Promtail reads no audit entry from its pod log, so
+
+          Loki has no trail and the auth failure and policy denial alerts are blind. The
+
+          entries are still in /openbao/audit/audit.log. Check the Promtail pod on
+
+          OpenBao''s node and the `stdout` audit device.
+
+          '
+- interval: 1m
+  input_series:
+  - series: vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 0+10x40
+  - series: vault_audit_file__log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 0+10x40
+  - series: vault_audit_log_request_count{cluster="secrets",type="success",path="transit/"}
+    values: 0+10x40
+  - series: vault_audit_device_write_failures_total{cluster="secrets"}
+    values: 5x40
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: VaultAuditDeviceWriteFailing
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 0+10x40
+  - series: vault_audit_file__log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 0+10x40
+  - series: vault_audit_log_request_count{cluster="secrets",type="success",path="transit/"}
+    values: 0+10x40
+  - series: vault_audit_device_write_failures_total{cluster="secrets"}
+    values: 5x40
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: VaultAuditFileDeviceMissing
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 0+10x40
+  - series: vault_audit_file__log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 0+10x40
+  - series: vault_audit_log_request_count{cluster="secrets",type="success",path="transit/"}
+    values: 0+10x40
+  - series: vault_audit_device_write_failures_total{cluster="secrets"}
+    values: 5x40
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: VaultAuditTrailNotShipped
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 5x40
+  - series: vault_audit_file__log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 5x40
+  - series: vault_audit_log_request_count{cluster="secrets",type="success",path="transit/"}
+    values: 5x40
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: VaultAuditDeviceWriteFailing
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 5x40
+  - series: vault_audit_file__log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 5x40
+  - series: vault_audit_log_request_count{cluster="secrets",type="success",path="transit/"}
+    values: 5x40
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: VaultAuditFileDeviceMissing
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: vault_audit_log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 5x40
+  - series: vault_audit_file__log_request_count{cluster="secrets",job="openbao-telemetry"}
+    values: 5x40
+  - series: vault_audit_log_request_count{cluster="secrets",type="success",path="transit/"}
+    values: 5x40
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: VaultAuditTrailNotShipped
+    exp_alerts: []
