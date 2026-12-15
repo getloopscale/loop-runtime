@@ -4,6 +4,7 @@
 package charts
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -82,6 +83,16 @@ func TestPreprodSandboxLoadBalancerIsInternalAndNamed(t *testing.T) {
 	mcp := helmfileValues(t, "core.helmfile.yaml.gotmpl", "preprod", "loop-runtime-mcp", preprodOutputs...)
 	if got := dig(mcp, "sandboxUrl"); got != preprodSandboxURL {
 		t.Errorf("loop-runtime-mcp sandboxUrl = %v, want %s", got, preprodSandboxURL)
+	}
+}
+
+// The chart's default is a Docker Hub tag. Docker Hub limits anonymous pulls per address, and
+// the nodes of preprod share a NAT address; a tag also moves between two installs.
+func TestPreprodSandboxPostgresImageIsPinnedOnTheMirror(t *testing.T) {
+	v := helmfileValues(t, "cell.helmfile.yaml.gotmpl", "preprod", "loopsandbox", preprodOutputs...)
+	image := toString(dig(v, "postgres", "image"))
+	if !regexp.MustCompile(`^mirror\.gcr\.io/library/postgres:16-alpine@sha256:[0-9a-f]{64}$`).MatchString(image) {
+		t.Errorf("postgres.image = %q, want PostgreSQL 16, the chart's version, on mirror.gcr.io by digest", image)
 	}
 }
 
