@@ -22,7 +22,12 @@ spec:
             runbook: "Check ArgoCD sync status. If auto-sync is enabled, investigate why it failed. If manual sync, trigger sync via API."
 
         - alert: LoopRuntimeBuildClusterUnreachable
-          expr: up{job="argo-workflows"} == 0
+          # kube-state-metrics of the build cluster reports the controller, and its series stop
+          # when the cluster or its Prometheus agent is gone.
+          expr: |
+            kube_deployment_status_replicas_available{cluster="build",deployment="argo-workflows-workflow-controller"} == 0
+            or
+            absent(kube_deployment_status_replicas_available{cluster="build",deployment="argo-workflows-workflow-controller"})
           for: 2m
           labels:
             severity: critical
@@ -31,28 +36,23 @@ spec:
             description: "Argo Workflows controller in the build cluster has been down for more than 2 minutes. No new builds can start."
             runbook: "Check k3d-loop-runtime-build cluster health. Verify argo-workflows pods are running. Check network connectivity between clusters."
 
-        - alert: LoopRuntimePostgresDown
-          expr: pg_up == 0
-          for: 1m
+        # The API refuses mutations while its pool is above the threshold
+        # (api/internal/middleware/policy/pgcircuitbreaker.go) and counts each refusal.
+        - alert: LoopRuntimePGCircuitBreakerOpen
+          expr: sum by (cluster) (increase(loop_runtime_pg_circuit_breaker_tripped_total[5m])) > 0
+          for: 3m
           labels:
             severity: critical
           annotations:
-            summary: "PostgreSQL is down"
-            description: "PostgreSQL has been unreachable for more than 1 minute. All mutations are blocked."
-            runbook: "Check PostgreSQL pod status. Verify PVC is bound. Check pod logs for crash reasons."
-
-        - alert: LoopRuntimePostgresBackupStale
-          expr: time() - pg_last_backup_timestamp > 90000
-          for: 0m
-          labels:
-            severity: critical
-          annotations:
-            summary: "PostgreSQL backup is stale (>25h)"
-            description: "Last PostgreSQL backup is older than 25 hours. Data loss risk in case of failure."
-            runbook: "Check backup CronJob status. Verify MinIO connectivity. Trigger manual backup."
+            summary: "The API is refusing writes because its PostgreSQL pool is saturated"
+            description: "loop-runtime-api answered 503 to {{ $value | humanize }} mutation requests in the last 5 minutes. Reads still work."
+            runbook: "Compare loop_runtime_postgres_connections_active with loop_runtime_postgres_pool_max_conns. Look for slow queries or a blocked migration in pg_stat_activity."
 
         - alert: LoopRuntimeGiteaDown
-          expr: up{job=~".*gitea.*"} == 0
+          expr: |
+            kube_deployment_status_replicas_available{cluster="core",deployment="gitea"} == 0
+            or
+            absent(kube_deployment_status_replicas_available{cluster="core",deployment="gitea"})
           for: 2m
           labels:
             severity: critical

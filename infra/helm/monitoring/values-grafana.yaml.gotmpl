@@ -99,7 +99,7 @@ datasources:
       - name: Tempo
         type: tempo
         uid: tempo
-        url: http://tempo.monitoring.svc.cluster.local:3200
+        url: http://tempo.monitoring.svc.cluster.local:3100
         access: proxy
 # Loads every ConfigMap in this namespace labelled grafana_dashboard=1: the core helmfile's
 # loop-runtime-monitoring release renders one per infra/helm/monitoring/dashboards file.

@@ -37,47 +37,6 @@ tasks:
           grep -A2 "^loki:" ../helmfile/environments/{{.STACK}}.yaml | sed 's/^/  /'
         fi
 
-  dogfood-gate:open:
-    desc: |
-      §6.A.4 Phase 6 Dogfood Gate — Phase 1: open the gate window.
-      Creates ConfigMap `loop-runtime-dogfood-gate-window` with annotation
-      `runtime.getloopscale.com/dogfood-window=active` in the target namespace. The
-      PrometheusRule recording rule `loop_runtime_dogfood_gate_window_active`
-      flips to 1 within 30s.
-
-      Variables:
-        CONTEXT — kubectl context (default: drill-mgmt)
-        NAMESPACE — loop-runtime namespace (default: loop-runtime-system)
-    vars:
-      CONTEXT: '{{.CONTEXT | default "drill-mgmt"}}'
-      NAMESPACE: '{{.NAMESPACE | default "loop-runtime-system"}}'
-    cmds:
-      - |
-        kubectl --context {{.CONTEXT}} -n {{.NAMESPACE}} create configmap \
-          loop-runtime-dogfood-gate-window \
-          --from-literal=opened=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
-          --dry-run=client -o yaml | \
-          kubectl --context {{.CONTEXT}} apply -f -
-      - kubectl --context {{.CONTEXT}} annotate cm loop-runtime-dogfood-gate-window -n {{.NAMESPACE}} runtime.getloopscale.com/dogfood-window=active --overwrite
-      - echo "Gate window OPENED. Watch panel 1 of dashboard 'Phase 6 Dogfood Gate'."
-
-  dogfood-gate:close:
-    desc: |
-      §6.A.4 Phase 6 Dogfood Gate — Phase 6: close the gate window.
-      Removes the `runtime.getloopscale.com/dogfood-window` annotation. Use BOTH on
-      success AND abort — closing the window is mandatory so the
-      alert evaluation stops scoping.
-
-      Variables:
-        CONTEXT — kubectl context (default: drill-mgmt)
-        NAMESPACE — loop-runtime namespace (default: loop-runtime-system)
-    vars:
-      CONTEXT: '{{.CONTEXT | default "drill-mgmt"}}'
-      NAMESPACE: '{{.NAMESPACE | default "loop-runtime-system"}}'
-    cmds:
-      - kubectl --context {{.CONTEXT}} annotate cm loop-runtime-dogfood-gate-window -n {{.NAMESPACE}} runtime.getloopscale.com/dogfood-window- --overwrite || true
-      - echo "Gate window CLOSED. File sign-off audit per runbook Phase 5."
-
   dogfood-gate:traffic:
     desc: |
       §6.A.4 Phase 6 Dogfood Gate — Phase 2: start k6 traffic generator
@@ -97,9 +56,7 @@ tasks:
   dogfood-gate:traffic-stop:
     desc: |
       §6.A.4 Phase 6 Dogfood Gate — stop the k6 traffic generator
-      tmux session. Use AFTER `dogfood-gate:close` so SLO assertions
-      stop being evaluated against a system that's no longer under
-      sustained load.
+      tmux session.
     cmds:
       - tmux send-keys -t phase6-traffic C-c 2>/dev/null || true
       - sleep 2

@@ -132,7 +132,7 @@ spec:
         # immediately — the gate is operationally broken.
         - alert: LoopRuntimeServiceAuthSignatureNoTrustedKeys
           expr: |
-            sum(rate(loop_runtime_service_auth_signature_rejected_total{reason="no_trusted_keys"}[1m])) > 0
+            sum(rate(loop_runtime_service_auth_signature_rejected_total{reason="no_trusted_keys"}[5m])) > 0
           for: 2m
           labels:
             severity: critical

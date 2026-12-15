@@ -107,6 +107,7 @@ func (r *BuildReconcileLoop) reconcile(ctx context.Context) {
 			continue
 		}
 		tenantActive[build.TenantID]++
+		metrics.ExportReleaseFailures(build.TenantID, build.Environment)
 
 		b := build // capture loop variable
 

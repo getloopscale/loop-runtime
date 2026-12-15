@@ -10,6 +10,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 )
 
@@ -36,5 +37,19 @@ func TestReconcileLoop_ATickThatCannotReadTheBuildsIsNotASuccess(t *testing.T) {
 
 	if got := testutil.ToFloat64(last); got != 0 {
 		t.Errorf("a tick that could not read the builds recorded a success at %v", got)
+	}
+}
+
+// The release comes minutes after the loop first sees its build, so a first failed release
+// has a series to be counted against (#556).
+func TestReconcileLoop_ABuildExportsTheFailuresOfItsRelease(t *testing.T) {
+	fakes := newReconcileLoopFakes()
+	fakes.buildStore.builds["b-1"] = &db.Build{ID: "b-1", TenantID: "tn-a", Environment: "failures-env", Status: "QUEUED"}
+	before := testutil.CollectAndCount(metrics.ReleaseAppAttestationSaveFailTotal)
+
+	fakes.buildLoop(BuildReconcileLoopConfig{}).reconcile(context.Background())
+
+	if got := testutil.CollectAndCount(metrics.ReleaseAppAttestationSaveFailTotal) - before; got != 1 {
+		t.Errorf("the tick exported %d attestation failure series, want 1", got)
 	}
 }

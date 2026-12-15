@@ -32,11 +32,22 @@
 {{- $alertGroups = concat $alertGroups (readFile $file | fromYaml | get "spec.groups") }}
 {{- end }}
 {{- end }}
+{{- /* Environments share the inbox and the phone. The email lists an alert's labels, external
+       ones included; ntfy's template shows its name and summary and no label. */ -}}
+{{- range $group := $alertGroups }}
+{{- range $rule := $group.rules }}
+{{- if hasKey $rule "alert" }}
+{{- $_ := set $rule.annotations "summary" (printf "[%s] %s" $.Environment.Name $rule.annotations.summary) }}
+{{- end }}
+{{- end }}
+{{- end }}
 server:
   fullnameOverride: metrics-store
   global:
     scrape_interval: 1m
     evaluation_interval: 1m
+    external_labels:
+      environment: {{ .Environment.Name }}
   extraFlags:
     - web.enable-lifecycle
     - web.enable-remote-write-receiver

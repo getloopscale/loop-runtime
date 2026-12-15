@@ -25,11 +25,12 @@ spec:
         # ─────────────────────────────────────────────────────────────────
         # Webhook latency — admission path SLO
         # ─────────────────────────────────────────────────────────────────
+        # The webhook reports milliseconds. Conversions carry no request_operation.
         - alert: LoopRuntimePolicyControllerWebhookLatencyHigh
           expr: |
             histogram_quantile(0.99,
-              sum by (le) (rate(policy_controller_webhook_duration_seconds_bucket[5m]))
-            ) > 0.5
+              sum by (cluster, le) (rate(policy_controller_request_latencies_bucket{request_operation!=""}[5m]))
+            ) > 500
           for: 10m
           labels:
             severity: warning
@@ -41,8 +42,8 @@ spec:
         - alert: LoopRuntimePolicyControllerWebhookLatencyCritical
           expr: |
             histogram_quantile(0.99,
-              sum by (le) (rate(policy_controller_webhook_duration_seconds_bucket[5m]))
-            ) > 1.0
+              sum by (cluster, le) (rate(policy_controller_request_latencies_bucket{request_operation!=""}[5m]))
+            ) > 1000
           for: 5m
           labels:
             severity: critical
@@ -54,35 +55,22 @@ spec:
         # ─────────────────────────────────────────────────────────────────
         # Verification failures — supply chain integrity
         # ─────────────────────────────────────────────────────────────────
-        # In Audit mode (D4) failures are LOGGED but admitted. This alert
-        # surfaces the ratio so operators can decide when to flip to Deny.
-        - alert: LoopRuntimePolicyControllerVerificationFailuresPresent
-          expr: |
-            increase(policy_controller_image_signature_verifications_total{result="failure"}[15m]) > 0
-          for: 0m
-          labels:
-            severity: info
-            loop_runtime_component: policy-controller
-          annotations:
-            summary: "policy-controller observed signature verification failures"
-            description: {{ printf "{{ $value }} verification failure(s) in the last 15m. In Audit mode these are admitted; review the audit log before flipping to Deny." | quote }}
-
-        # When in Deny mode (post-audit), even a single sustained failure
-        # blocks deploys. Different threshold/severity for that case.
+        # The webhook counts its decisions, not why it took them. It refuses a pod only when
+        # the image has no valid signature.
         - alert: LoopRuntimePolicyControllerVerificationFailureRateHigh
           expr: |
             (
-              sum(rate(policy_controller_image_signature_verifications_total{result="failure"}[5m]))
+              sum by (cluster) (rate(policy_controller_request_count{admission_allowed="false"}[5m]))
               /
-              clamp_min(sum(rate(policy_controller_image_signature_verifications_total[5m])), 0.001)
+              clamp_min(sum by (cluster) (rate(policy_controller_request_count{admission_allowed!=""}[5m])), 0.001)
             ) > 0.05
           for: 10m
           labels:
             severity: warning
             loop_runtime_component: policy-controller
           annotations:
-            summary: "policy-controller verification failure rate > 5%"
-            description: "More than 5% of admission decisions failed verification in the last 5m. Possible regression in the build pipeline (un-signed images) or rotated key drift."
+            summary: "policy-controller refuses more than 5% of its requests"
+            description: "More than 5% of admission requests on {{ "{{ $labels.cluster }}" }} were refused in the last 5 minutes. Possible regression in the build pipeline (un-signed images) or rotated key drift."
 
         # ─────────────────────────────────────────────────────────────────
         # Controller availability

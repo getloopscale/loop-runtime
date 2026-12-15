@@ -63,15 +63,25 @@ var (
 		Help: "Total DNS verification failures.",
 	}, []string{"tenant"})
 
-	DomainCNAMECheckFailures = promauto.NewCounterVec(prometheus.CounterOpts{
+	// No tenant label: the check runs once a week, so a series that started at a tenant's
+	// first failure would stay flat for seven days and its alert would miss that failure
+	// (#556). The log line names the domain and the tenant.
+	DomainCNAMECheckFailures = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "loop_runtime_domain_cname_check_failures_total",
 		Help: "Total CNAME re-verification failures for active domains.",
-	}, []string{"tenant"})
+	})
 
 	DomainHealthCheckerErrors = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "loop_runtime_domain_health_checker_errors_total",
 		Help: "Total errors in the domain health checker by check type.",
 	}, []string{"check"})
+
+	// DomainProvisioningTimeouts counts the domains the health checker gave up on after an
+	// hour in provisioning. The customer has to deploy again.
+	DomainProvisioningTimeouts = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "loop_runtime_domain_provisioning_timeouts_total",
+		Help: "Custom domains marked failed after an hour in provisioning.",
+	})
 
 	// v2: CF Zone Management metrics
 	DomainCFZoneErrors = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -85,3 +95,14 @@ var (
 		Buckets: []float64{60, 300, 900, 1800, 3600, 7200, 14400, 43200, 86400},
 	}, []string{"result"})
 )
+
+// The domain provisioning burn rate reads the rate of the failure count, and a rate needs a
+// series that existed before the first failure (#552).
+func init() {
+	for _, result := range []string{"success", "failure"} {
+		DomainProvisioningDuration.WithLabelValues(result)
+	}
+	for _, check := range []string{"app_removed", "auto_verify", "provisioning_timeout", "tls_expiry"} {
+		DomainHealthCheckerErrors.WithLabelValues(check)
+	}
+}

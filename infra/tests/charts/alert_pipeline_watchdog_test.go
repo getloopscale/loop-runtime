@@ -4,9 +4,11 @@
 package charts
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -67,8 +69,18 @@ func TestWatchdogAlwaysFiresAndReachesTheDeadMansSwitchEveryMinute(t *testing.T)
 		t.Fatalf("the first route does not match Watchdog: %v", routes)
 	}
 	route, _ = routes[0].(map[string]any)
-	if route["receiver"] != "deadmans-switch" || route["repeat_interval"] != "1m" || route["group_interval"] != "1m" {
-		t.Errorf("Watchdog route = %v, want receiver deadmans-switch repeated every minute", route)
+	if route["receiver"] != "deadmans-switch" || route["group_interval"] != "1m" {
+		t.Errorf("Watchdog route = %v, want receiver deadmans-switch, flushed every minute", route)
+	}
+	// Alertmanager records a notification when the receiver answers, so at the next flush
+	// it is a little younger than group_interval. With an equal repeat_interval that flush
+	// sends nothing, and the pings leave every second minute.
+	repeat, err := time.ParseDuration(fmt.Sprint(route["repeat_interval"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repeat >= time.Minute {
+		t.Errorf("repeat_interval = %s, want less than group_interval (1m), or every other ping is skipped", repeat)
 	}
 	for _, r := range c.Receivers {
 		if r.Name != "deadmans-switch" {
