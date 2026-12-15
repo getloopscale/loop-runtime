@@ -5,6 +5,11 @@
 # Prometheus on 2026-12-14), some 300 MB a day once compressed, more with the series
 # every 06:00 UTC rebuild renames. Thirty days fit in 10 to 15 GB; the size cap keeps
 # the store under 40 GB of the host's disk whatever the churn.
+#
+# The store evaluates every alert (render_rules.py) and sends them to the Alertmanager
+# beside it, which listens on the loopback only and delivers by email and ntfy
+# (infra/helm/monitoring/alertmanager.yml). Its credentials are files install.sh copies
+# from the staging host into secrets/, readable by the container's user alone.
 name: loop-runtime-metrics-store
 services:
   prometheus:
@@ -24,3 +29,17 @@ services:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./rules:/etc/prometheus/rules:ro
       - /var/lib/loop-runtime-metrics-store:/prometheus
+  alertmanager:
+    image: quay.io/prometheus/alertmanager:v0.28.1@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
+    network_mode: host
+    restart: unless-stopped
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --web.listen-address=127.0.0.1:9093
+      - --cluster.listen-address=
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./secrets:/etc/alertmanager/secrets:ro
+      - /var/lib/loop-runtime-alertmanager:/alertmanager

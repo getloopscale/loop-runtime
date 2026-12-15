@@ -2,11 +2,16 @@
 # cluster (infra/helm/monitoring/values-prometheus-agent.yaml) writes to it with
 # remote_write, each series labelled with its cluster.
 #
-# No Alertmanager: the alerts are evaluated and shown at /alerts and /api/v1/alerts. The
-# Alertmanager core ran on staging had no receiver secret and delivered nothing.
+# It evaluates every rule of the repository (render_rules.py) and sends the alerts to the
+# Alertmanager beside it (compose.yaml), which delivers them by email and ntfy.
 global:
   scrape_interval: 1m
   evaluation_interval: 1m
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - 127.0.0.1:9093
 rule_files:
   - /etc/prometheus/rules/*.yml
 scrape_configs:
@@ -14,3 +19,7 @@ scrape_configs:
     static_configs:
       - targets:
           - 10.77.0.1:9090
+  - job_name: alertmanager
+    static_configs:
+      - targets:
+          - 127.0.0.1:9093
