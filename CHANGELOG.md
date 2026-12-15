@@ -27,6 +27,10 @@ to [Semantic Versioning](https://semver.org/).
 - Grafana latency panels no longer print NaN or a made-up 0 when nothing happened in their window. Every `histogram_quantile` query in the dashboards drops NaN with `>= 0` instead of falling back to `vector(0)`, and its panel says what was missing, such as "No builds in window" on System Home's Deploy Duration p95. (#521)
 - The Argo Workflows dashboard shows data. The workflow controller's metrics Service carries the `prometheus.io/*` annotations, so the cluster Prometheus scrapes it, and the dashboard reads the series Argo Workflows v4.0.3 exports in the build cluster. It no longer asks for `argo_workflows_pod_pending_count`, which does not exist, reads workflow conditions with `status="True"`, shows uptime in milliseconds, and counts workflows and pods that finished in the time range instead of summing every phase they passed through. (#522)
 
+### Security
+
+- Promtail no longer runs as root. It runs as uid and gid 10001 with `runAsNonRoot`, and reads the node's pod logs, which the kubelet writes as `root:root` with mode 0640, through group 0 as a supplementary group, holding no capability. A `positions-owner` init container gives `/run/promtail` to that uid with only `CHOWN` and exits, so the positions file kept from earlier runs is still read and logs are not shipped twice. (#531)
+
 ## [0.5.0] - 2026-12-14
 
 ### Added
