@@ -63,6 +63,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- loop-runtime-api no longer answers 503 to a validly signed request when the connection to its nonce store was closed. It sends the claim again on a new connection, and a replayed request is still refused. (#610)
 - An upgrade of loop-runtime-api no longer fails with `failed to create patch` when the shared nonce store is on. `values-bootstrap.yaml` declared `LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_PASSWORD` a second time, from the Secret `loop-runtime-service-auth-redis`, which the API no longer reads. (#579)
 - The build timeline no longer shows a step twice when the API runs more than one replica or restarts during a build. Each replica watches the build cluster, and a step event is now written only if the build's stream does not hold it yet for that attempt of the step. (#580)
 - Tempo no longer runs out of memory each time it completes a block of traces: blocks last 10 minutes instead of 30, and the chart's 1 GiB memory ballast is off. (#594)
