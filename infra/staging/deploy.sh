@@ -74,6 +74,9 @@ EMULATOR_CA="${DEPLOY_EMULATOR_CA:-/var/lib/aws-emulator/.aws/emulator/9597/ca.p
 EDGE_SETUP_CMD="${DEPLOY_EDGE_SETUP_CMD:-task staging:edge}"
 DB_ENTRY_DIR="${DEPLOY_DB_ENTRY_DIR:-/usr/local/lib/loop-runtime-staging}"
 DB_ENTRY_APPLY_CMD="${DEPLOY_DB_ENTRY_APPLY_CMD:-task staging:db-entry}"
+# The command that loads the commit's alert rules into the metrics store, run from the checkout.
+# Empty: the checkout's infra/staging/metrics-store/push-config.sh.
+METRICS_STORE_CMD="${DEPLOY_METRICS_STORE_CMD:-}"
 # Where `task staging:nightly` installs the scripts the nightly rebuild and the alarms run. A
 # deploy replaces them with the commit's copies; a directory that does not exist is skipped.
 HOST_SCRIPTS_DIR="${DEPLOY_HOST_SCRIPTS_DIR:-/usr/local/lib/loop-runtime-staging}"
@@ -295,6 +298,19 @@ if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATF
     if ! (cd "$CHECKOUT" && $DB_ENTRY_APPLY_CMD) >>"$deploy_log" 2>&1; then
       status "$sha" failure "the database entry did not apply"
       fail "$short: the database entry did not apply; see $deploy_log"
+    fi
+  fi
+  # The metrics store runs on a host of its own, outside the platform sync and the rebuild. A
+  # merged rule was evaluated there only once somebody ran install.sh, and nothing said so
+  # (#599). Sent on every deploy, so the store never keeps another commit's rules.
+  if [[ -z "$METRICS_STORE_CMD" && -f "$CHECKOUT/infra/staging/metrics-store/push-config.sh" ]]; then
+    METRICS_STORE_CMD="env RETRY_PAUSE_SECONDS=10 bash $CHECKOUT/infra/staging/retry.sh bash $CHECKOUT/infra/staging/metrics-store/push-config.sh"
+  fi
+  if [[ -n "$METRICS_STORE_CMD" ]]; then
+    log "$short: loading the commit's alert rules into the metrics store"
+    if ! (cd "$CHECKOUT" && $METRICS_STORE_CMD) >>"$deploy_log" 2>&1; then
+      status "$sha" failure "the metrics store did not load the alert rules"
+      fail "$short: the metrics store did not load the commit's alert rules; see $deploy_log"
     fi
   fi
   status "$sha" success "deployed $short"
