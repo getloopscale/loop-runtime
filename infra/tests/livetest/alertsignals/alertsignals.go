@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
-// Package alertsignals finds the critical alerts that cannot fire because nothing exports
-// what they read. On 2026-12-15 that was 26 of 56 (#552): a scrape job that never existed, a
+// Package alertsignals finds the alerts that cannot fire because nothing exports what they
+// read. On 2026-12-15 that was 26 of 56 critical alerts (#552), and warnings too (#556): a scrape job that never existed, a
 // metric renamed by a chart, a gauge declared and never set. promtool cannot see it, since a
 // promtool case supplies the series itself.
 package alertsignals
@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -29,6 +30,10 @@ import (
 // reported six hours later.
 const Lookback = "6h"
 
+// delivered are the severities Alertmanager sends to a person
+// (infra/helm/monitoring/alertmanager.yml).
+var delivered = []string{"critical", "page", "warning"}
+
 // Rule is one recording or alerting rule.
 type Rule struct {
 	Alert  string            `yaml:"alert"`
@@ -37,11 +42,13 @@ type Rule struct {
 	Labels map[string]string `yaml:"labels"`
 }
 
-// Absent is a selector of a critical alert that matches no series.
+// Absent is a selector of a delivered alert that matches no series.
 type Absent struct {
 	Alert    string
 	Selector string
 }
+
+func (a Absent) String() string { return a.Alert + ": " + a.Selector }
 
 // Query runs an instant query and returns how many series it answers with.
 type Query func(ctx context.Context, promql string) (int, error)
@@ -77,7 +84,7 @@ func Load(dir string) ([]Rule, error) {
 	return rules, nil
 }
 
-// Selectors returns, for each critical alert, the selectors on exported series its
+// Selectors returns, for each delivered alert, the selectors on exported series its
 // expression depends on. A selector on a recorded series is replaced by those of the rules
 // that record it and that its own matchers admit.
 func Selectors(rules []Rule) (map[string][]string, error) {
@@ -89,7 +96,7 @@ func Selectors(rules []Rule) (map[string][]string, error) {
 	}
 	out := map[string][]string{}
 	for _, r := range rules {
-		if r.Alert == "" || (r.Labels["severity"] != "critical" && r.Labels["severity"] != "page") {
+		if r.Alert == "" || !slices.Contains(delivered, r.Labels["severity"]) {
 			continue
 		}
 		found := map[string]bool{}
@@ -196,8 +203,8 @@ type Unseen struct {
 	Evidence string
 }
 
-// Find returns the selectors of critical alerts that matched no series within Lookback,
-// and the entries of unseen that no critical alert reads any more. A selector listed in
+// Find returns the selectors of delivered alerts that matched no series within Lookback,
+// and the entries of unseen that no delivered alert reads any more. A selector listed in
 // unseen is judged by its evidence.
 func Find(ctx context.Context, rules []Rule, query Query, unseen map[string]Unseen) (absent []Absent, stale []string, err error) {
 	byAlert, err := Selectors(rules)
@@ -205,7 +212,7 @@ func Find(ctx context.Context, rules []Rule, query Query, unseen map[string]Unse
 		return nil, nil, err
 	}
 	if len(byAlert) == 0 {
-		return nil, nil, fmt.Errorf("no critical alert among %d rules", len(rules))
+		return nil, nil, fmt.Errorf("no delivered alert among %d rules", len(rules))
 	}
 	count := map[string]int{}
 	read := map[string]bool{}

@@ -37,3 +37,15 @@ config:
         preferred_ip_protocol: ip4
         tls_config:
           insecure_skip_verify: true
+
+    # A cell's edge canary (infra/helm/edge-canary), asked for at its public address: the
+    # certificate has to be valid, and the body has to be the canary's.
+    edge_canary:
+      prober: http
+      timeout: 10s
+      http:
+        valid_status_codes: [200]
+        fail_if_not_ssl: true
+        fail_if_body_not_matches_regexp:
+          - "^loop-runtime edge canary cell-[0-9]+$"
+        preferred_ip_protocol: ip4
