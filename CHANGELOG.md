@@ -30,6 +30,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- loopdatabases no longer restarts after a rebuild because its database on a tenant cluster does not exist yet. The `data-plane-service` chart takes `postgres.waitForURIs`, the variables that hold the URI of another database the service opens on boot, and an init container waits until each one opens (#418)
 - The OpenBao bootstrap no longer writes the root token and the unseal shares to the deploy log. (#564)
 - The API's rate limits hold across replicas. The per-identity read and write budgets, the pre-auth address limit and the domain re-verification limit count in the platform's Valkey when `rateLimitStore` names it, so two replicas admit the configured budget in total instead of once each. Staging sets it from the platform Valkey, with the `loop-runtime-api-store` token and the emulator's CA. When the store fails or takes over 100 ms, the request is counted in the replica's own memory, as before, and `loop_runtime_api_rate_limit_store_errors_total` grows; the `LoopRuntimeRateLimitStoreFailing` alert fires after 10 minutes of it. (#430)
 

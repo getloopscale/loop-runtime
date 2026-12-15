@@ -4,6 +4,7 @@
 package charts
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -96,6 +97,39 @@ func TestStaging_LoopdatabasesReachesTheTenantPrimaryWithAVerifiedCertificate(t 
 	}
 	if !mounted {
 		t.Error("the tenant cluster's CA is not mounted where the URI reads it")
+	}
+}
+
+// #418: the service opens a database on every cluster of LOOPDATABASES_CLUSTERS at boot and exits
+// when one does not exist yet, so its pod waits for each of them first.
+func TestStaging_LoopdatabasesWaitsForTheDatabaseOfEveryCluster(t *testing.T) {
+	deployment := renderedObject(t, renderStagingLoopdatabases(t), "Deployment", "loopdatabases")
+	if deployment == nil {
+		t.Fatal("the loopdatabases release renders no Deployment")
+	}
+	var clusters []struct{ Name string }
+	for _, e := range asSlice(dig(asSlice(dig(deployment, "spec", "template", "spec", "containers"))[0], "env")) {
+		if dig(e, "name") == "LOOPDATABASES_CLUSTERS" {
+			value, _ := dig(e, "value").(string)
+			if err := json.Unmarshal([]byte(value), &clusters); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(clusters) == 0 {
+		t.Fatal("LOOPDATABASES_CLUSTERS names no cluster")
+	}
+	var script string
+	for _, c := range asSlice(dig(deployment, "spec", "template", "spec", "initContainers")) {
+		if dig(c, "name") == "wait-for-other-databases" {
+			script = fmt.Sprint(dig(c, "command"))
+		}
+	}
+	for _, cluster := range clusters {
+		uri := "LOOPDATABASES_CLUSTER_URI_" + strings.ToUpper(strings.ReplaceAll(cluster.Name, "-", "_"))
+		if !strings.Contains(script, `"$`+uri+`"`) {
+			t.Errorf("no init container waits for the database of %s (%s)", cluster.Name, uri)
+		}
 	}
 }
 
