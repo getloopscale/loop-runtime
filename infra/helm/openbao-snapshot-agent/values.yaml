@@ -1,42 +1,40 @@
 # SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
-# Phase 8 D12 — openbao-snapshot-agent CronJob values.
 
-# Image (matches Chart.appVersion).
-image:
-  repository: ghcr.io/openbao/openbao-snapshot-agent
-  tag: "v0.3.0"
+# The bao CLI: the same image the OpenBao server and openbao-init run.
+snapshotImage:
+  repository: quay.io/openbao/openbao
+  tag: "2.5.4"
   pullPolicy: IfNotPresent
 
-# CronJob schedule (default hourly per pattern Vault HA snapshot best
-# practice). Override per-env (drill = less frequent; prod = hourly).
-schedule: "0 * * * *"
+# The AWS CLI, pinned by digest. It reads the IRSA web identity the pod identity webhook
+# injects, so no access key is stored anywhere.
+uploadImage:
+  repository: public.ecr.aws/aws-cli/aws-cli
+  tag: "2.32.0@sha256:4255e1b5d8f89b094e3a8afc785b302c62367612e090bc03cb978f734413c35f"
+  pullPolicy: IfNotPresent
 
-# CronJob behavior
+schedule: "0 * * * *"
 successfulJobsHistoryLimit: 3
 failedJobsHistoryLimit: 5
-concurrencyPolicy: Forbid  # avoid overlapping snapshots if previous still running
+concurrencyPolicy: Forbid
+# A Job that cannot finish in this time is stopped, so a hung login or upload does not
+# hold the next hour's run back under concurrencyPolicy Forbid.
+activeDeadlineSeconds: 900
 
-# Vault endpoint reached from snapshot pod (intra-cluster).
+# OpenBao as the snapshot pod reaches it, inside the secrets cluster.
 vault:
   addr: "https://openbao.secrets-system.svc.cluster.local:8200"
   authPath: "kubernetes"
-  role: "bao-snapshot"  # Vault role provisioned via openbao-init authRoles (Phase 8 follow-up)
-  # CA cert for Vault TLS verify (from openbao-cert chart). Mounted via
-  # extraVolumes — Secret openbao-tls already in secrets-system NS.
+  role: "bao-snapshot"
+  # The CA of OpenBao's certificate (openbao-cert chart).
   caSecretName: "openbao-tls"
   caSecretKey: "ca.crt"
 
-# S3-compatible storage (DO Spaces in prod; minio standalone for vault-local).
 s3:
-  host: "sfo3.digitaloceanspaces.com"  # override per env (nyc3 for staging)
-  bucket: "loop-runtime-openbao-backups-prod"   # override per env (SCRIPT.5 created buckets)
-  uri: "s3://loop-runtime-openbao-backups-prod"
-  expireDays: "90"  # snapshot retention (Q12 of openbao-adoption ADR)
-  # Existing Secret with AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY
-  # (operator provisions per env from ~/.openbao-<env>-resources.env).
-  credsSecretName: "openbao-snapshot-s3-creds"
+  # s3://<bucket>/<prefix>/. Required: the environment names its bucket.
+  uri: ""
+  region: "us-east-1"
 
-# Resources (small — 1 minute snapshot job, mostly I/O)
 resources:
   requests:
     cpu: 50m
@@ -45,7 +43,8 @@ resources:
     cpu: 200m
     memory: 256Mi
 
-# ServiceAccount + RBAC
 serviceAccount:
   create: true
   name: bao-snapshot
+  # eks.amazonaws.com/role-arn of the role that may write to the bucket.
+  annotations: {}

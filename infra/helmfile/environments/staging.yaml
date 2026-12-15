@@ -130,8 +130,10 @@ platformImages:
     # Build f6ac5dc adds the bundle delete to Distribution (getloopscale/loop-skills#215).
     # Build 8f7aa4c answers /oauth2/register/<id> and refuses a client's update of its own
     # registration (getloopscale/loop-console#839).
-    loopconsole: "develop-8f7aa4c"
-    loopconsole-dashboard: "develop-8f7aa4c"
+    # Build c0ce60c requires STRIPE_MODE and refuses a key of the other mode at boot
+    # (getloopscale/loop-console#847); staging sets stripeMode "test".
+    loopconsole: "develop-c0ce60c"
+    loopconsole-dashboard: "develop-c0ce60c"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
     # default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER, and it sets container
@@ -509,7 +511,8 @@ emulator:
 # their node, a container on the host's Docker network, which the host routes into the
 # tunnel. Every consumer on core queries it through the selectorless Service
 # monitoring/metrics-store, which the core prometheus release renders. An environment
-# without `metricsStore:` keeps a server on core that federates the other clusters.
+# without `metricsStore:` runs its store on core instead (core.helmfile release
+# metrics-store), and the agents write there.
 metricsStore:
   address: "10.77.0.1"
   port: 9090
@@ -554,6 +557,9 @@ openbao:
   replicas: 1
   nodePort: 30200
   clientCidr: "10.40.0.0/16"
+# An hourly Raft snapshot of OpenBao to the openbao-backups bucket (#529). The nightly
+# restore drill restores the newest one into a scratch server and reads a marker back.
+snapshotAgentEnabled: true
 
 # The peers Traefik takes X-Forwarded-For and X-Real-IP from (helm/traefik/values-alb): the
 # VPC, where the emulator's ALB reaches a node's NodePort, and the pod range, whose node
