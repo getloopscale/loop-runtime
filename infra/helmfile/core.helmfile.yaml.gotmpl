@@ -203,6 +203,10 @@ releases:
         publicUrl: {{ .Values.publicMcpUrl | trimSuffix "/" | quote }}
         # The LoopSandbox API the console's sandbox gateway uses (staging:platform exports it).
         sandboxUrl: {{ env "LOOP_RUNTIME_SANDBOX_API_URL" | quote }}
+{{- with .Values | get "sandbox.host" "" }}
+      # This environment installs LoopSandbox itself (cell.helmfile), at this host.
+      - sandboxUrl: {{ printf "https://%s" . | quote }}
+{{- end }}
 {{- else }}
       - {}
 {{- end }}
