@@ -25,11 +25,12 @@ spec:
         # ─────────────────────────────────────────────────────────────────
         # Webhook latency — admission path SLO
         # ─────────────────────────────────────────────────────────────────
+        # The webhook reports milliseconds. Conversions carry no request_operation.
         - alert: LoopRuntimePolicyControllerWebhookLatencyHigh
           expr: |
             histogram_quantile(0.99,
-              sum by (le) (rate(policy_controller_webhook_duration_seconds_bucket[5m]))
-            ) > 0.5
+              sum by (cluster, le) (rate(policy_controller_request_latencies_bucket{request_operation!=""}[5m]))
+            ) > 500
           for: 10m
           labels:
             severity: warning
@@ -41,8 +42,8 @@ spec:
         - alert: LoopRuntimePolicyControllerWebhookLatencyCritical
           expr: |
             histogram_quantile(0.99,
-              sum by (le) (rate(policy_controller_webhook_duration_seconds_bucket[5m]))
-            ) > 1.0
+              sum by (cluster, le) (rate(policy_controller_request_latencies_bucket{request_operation!=""}[5m]))
+            ) > 1000
           for: 5m
           labels:
             severity: critical
