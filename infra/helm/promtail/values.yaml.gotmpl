@@ -225,10 +225,16 @@ config:
             target_label: loop_runtime_component
 
       # ────────────────────────────────────────────────────────────────
-      # T8.1 of plan 2026-06-02-openbao-adoption v1.4 — Vault audit log
-      # scrape. Targets secrets-system NS specifically; tags namespace +
-      # pod so VaultAuditLogStalled + VaultPolicyDenialRateHigh alerts
-      # can correlate by labels.
+      # Namespace secrets-system of the secrets cluster. The OpenBao server's log carries
+      # its audit trail (the `stdout` audit device of secrets.helmfile) and is labelled
+      # loop_runtime_component=vault-audit; the namespace's other pods are shipped without
+      # that label.
+      #
+      # The counters and the gauge are what prometheusrule-vault-audit*.yaml and the
+      # openbao-audit dashboard read. They count responses: a refused call is logged as a
+      # request and as a response. `path` and `request_path` are the mount, not the whole
+      # path, which a caller can make up without end. The labels set for the counters are
+      # dropped before the line is shipped, so they make no Loki stream.
       # ────────────────────────────────────────────────────────────────
       - job_name: vault-audit
         kubernetes_sd_configs:
@@ -238,12 +244,99 @@ config:
                 - secrets-system
         pipeline_stages:
           - cri: {}
-          - json:
-              expressions:
-                request_path: request.path
-                request_id: request.id
-                error: error
-                type: type
+          - match:
+              selector: '{loop_runtime_component="vault-audit"}'
+              stages:
+                - json:
+                    expressions:
+                      request_path: request.path
+                      error: error
+                      type: type
+                      mount: request.mount_point
+                      # A refused login answers an error body and no top level error.
+                      response_error: response.data.error
+                - labels:
+                    type:
+                    path: mount
+                    request_path: mount
+                    failure: error
+                    login_failure: response_error
+          - match:
+              selector: '{loop_runtime_component="vault-audit", type="response", path=""}'
+              stages:
+                - static_labels:
+                    path: unrouted
+                    request_path: unrouted
+          - match:
+              selector: '{loop_runtime_component="vault-audit", failure=~"(?s).*permission denied.*"}'
+              stages:
+                - static_labels:
+                    response_type: permission denied
+          - match:
+              selector: '{loop_runtime_component="vault-audit", type="response"}'
+              stages:
+                - template:
+                    source: shipped_at
+                    template: '{{`{{"{{ now | unixEpoch }}"}}`}}'
+                - match:
+                    selector: '{failure="", login_failure=""}'
+                    stages:
+                      - static_labels:
+                          type: success
+                - match:
+                    selector: '{type="response"}'
+                    stages:
+                      - static_labels:
+                          type: failure
+                - labeldrop: [failure, login_failure]
+                - match:
+                    selector: '{response_type="permission denied"}'
+                    stages:
+                      - metrics:
+                          response_count:
+                            type: Counter
+                            description: Audited responses OpenBao refused, by mount.
+                            prefix: vault_audit_log_
+                            max_idle_duration: 24h
+                            config:
+                              match_all: true
+                              action: inc
+                - labeldrop: [request_path, response_type]
+                - metrics:
+                    request_count:
+                      type: Counter
+                      description: Audited requests OpenBao answered, by outcome and mount.
+                      prefix: vault_audit_log_
+                      max_idle_duration: 24h
+                      config:
+                        match_all: true
+                        action: inc
+                - labeldrop: [type, path]
+                - metrics:
+                    entry_timestamp_seconds:
+                      type: Gauge
+                      description: When the last audit entry was read from the pod log.
+                      prefix: vault_audit_log_
+                      source: shipped_at
+                      max_idle_duration: 24h
+                      config:
+                        action: set
+          - labeldrop: [type, path, request_path, response_type, failure, login_failure]
+          # OpenBao goes on serving while one audit device works, and says only in its log
+          # that another one failed. `sanity check failed` is a device it could not open at
+          # start, which it then runs without.
+          - match:
+              selector: '{loop_runtime_component="vault-audit"} |~ "\\[ERROR\\] +(audit: backend failed to log|core: sanity check failed; unable to open)"'
+              stages:
+                - metrics:
+                    write_failures_total:
+                      type: Counter
+                      description: Audit entries a device could not record, and devices that could not be opened.
+                      prefix: vault_audit_device_
+                      max_idle_duration: 24h
+                      config:
+                        match_all: true
+                        action: inc
         relabel_configs:
           # __path__ for log file tailing
           - source_labels: [__meta_kubernetes_pod_uid, __meta_kubernetes_pod_container_name]
@@ -257,8 +350,10 @@ config:
           - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
             regex: "(.+)"
             target_label: app
-          # Fixed component label so Grafana dashboards can filter
-          - target_label: loop_runtime_component
+          # The label the dashboard, the alerts and the archive select the trail by.
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name, __meta_kubernetes_pod_label_component, __meta_kubernetes_pod_container_name]
+            regex: openbao;server;openbao
+            target_label: loop_runtime_component
             replacement: vault-audit
 {{- if .Environment.Values.profile.awsLoadBalancerController }}
 

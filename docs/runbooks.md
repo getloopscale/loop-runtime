@@ -76,6 +76,18 @@ assembled, or when the decision gate has not been recorded.
 
 **A quarterly drill is mandatory**, with a broader annual DR exercise.
 
+### No root token left (OpenBao unsealed)
+
+The init ceremony revokes the root token. When an administrator needs one again:
+
+1. Record the decision and retrieve 3 recovery keys, as in phases 1 and 2 above.
+2. `infra/scripts/openbao/root-token-from-recovery-keys.sh /dev/shm/root-token`, with the keys
+   on standard input, one per line. It needs `kubectl exec` on the active OpenBao pod
+   (`OPENBAO_CONTEXT`, `OPENBAO_POD`).
+3. Do the work with the token, then `bao token revoke -self` and delete the file.
+
+Every staging deploy runs this with staging's own keys (`infra/staging/openbao-recovery-check.sh`).
+
 ## Vault / OpenBao supporting procedures
 
 | Procedure | Shape |
@@ -512,6 +524,33 @@ Rollback is the same values toggle.
 
 Separate runbooks covered delivery-security alerts and OpenBao audit alerts. Both are in git
 at the SHA above.
+
+OpenBao audits every request on two devices: `stdout`, which Promtail ships to Loki as
+`{loop_runtime_component="vault-audit"}`, and `file`, at `/openbao/audit/audit.log` on a volume
+of its own. It serves while one of them can record, and answers nothing when neither can.
+Values and tokens are HMACs in both. Below, `kubectl` means
+`kubectl --context <secrets cluster> -n secrets-system`.
+
+### VaultAuditDeviceWriteFailing
+
+1. `kubectl logs openbao-0 -c openbao | grep 'backend failed to log'` names the device.
+2. `kubectl exec openbao-0 -c openbao -- df -h /openbao/audit`. On a full volume, read why
+   rotation stopped (`kubectl logs openbao-0 -c audit-rotate`), copy the oldest
+   `audit.log.<n>` off the volume and delete it. OpenBao writes again on the next request,
+   with no restart.
+
+### VaultAuditFileDeviceMissing
+
+1. `kubectl logs openbao-0 -c openbao | grep 'sanity check failed'` says why the file could not
+   be opened at start.
+2. Make `/openbao/audit` writable by uid 100, then `kubectl delete pod openbao-0`. The KMS seal
+   unseals the new pod; requests fail until it has.
+
+### VaultAuditTrailNotShipped
+
+1. `kubectl --context <secrets cluster> -n monitoring get pods -l app.kubernetes.io/name=promtail`
+   and the log of the one on OpenBao's node.
+2. The entries missing from Loki are in `/openbao/audit/audit.log` and its rotated files.
 
 ## Related
 

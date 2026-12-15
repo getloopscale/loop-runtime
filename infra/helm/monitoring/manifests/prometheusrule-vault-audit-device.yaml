@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+# Copyright 2025-2026 The LoopRuntime Authors
+#
+# OpenBao's audit trail losing one of its two copies (#553). OpenBao goes on serving while
+# one audit device can record, so these are warnings: the trail still exists, and the next
+# failure is the one that stops every request. prometheusrule-vault-audit.yaml holds the
+# critical alerts.
+#
+# Two sources, both from the secrets cluster:
+#   job="openbao-telemetry"  OpenBao's own metrics. `vault_audit_log_request_count` counts
+#                            every audited request and `vault_audit_file__log_request_count`
+#                            those handed to the device named `file`, failed or not.
+#   Promtail                 the counters it derives from the server's log
+#                            (infra/helm/promtail/values.yaml.gotmpl), which carry `type`.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: vault-audit-device-alerts
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/managed-by: helm
+    app.kubernetes.io/part-of: loop-runtime-platform
+spec:
+  groups:
+    - name: vault-audit-device
+      interval: 30s
+      rules:
+        - alert: VaultAuditDeviceWriteFailing
+          expr: |
+            sum by (cluster) (increase(vault_audit_device_write_failures_total[10m])) > 0
+          for: 2m
+          labels:
+            severity: warning
+            team: platform-security
+            domain: vault
+          annotations:
+            runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultauditdevicewritefailing"
+            summary: "An OpenBao audit device on {{ $labels.cluster }} cannot record entries"
+            description: |
+              OpenBao logs `backend failed to log` for one of its audit devices and serves
+              on the other. If that one fails too, OpenBao answers no request.
+              Usual cause: the audit volume is full. `kubectl -n secrets-system exec
+              openbao-0 -c openbao -- df /openbao/audit`, and the audit-rotate container's log.
+
+        - alert: VaultAuditFileDeviceMissing
+          expr: |
+            sum by (cluster) (increase(vault_audit_log_request_count{job="openbao-telemetry"}[15m])) > 0
+            unless
+            sum by (cluster) (increase(vault_audit_file__log_request_count{job="openbao-telemetry"}[15m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+            team: platform-security
+            domain: vault
+          annotations:
+            runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultauditfiledevicemissing"
+            summary: "OpenBao on {{ $labels.cluster }} runs without its file audit device"
+            description: |
+              OpenBao audits requests and none goes to the device named `file`. A device it
+              cannot open at start is skipped, and its log says `sanity check failed`.
+              Make /openbao/audit writable and restart the pod.
+
+        - alert: VaultAuditTrailNotShipped
+          expr: |
+            sum by (cluster) (increase(vault_audit_log_request_count{job="openbao-telemetry"}[15m])) > 0
+            unless
+            sum by (cluster) (increase(vault_audit_log_request_count{type=~"success|failure"}[15m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+            team: platform-security
+            domain: vault
+          annotations:
+            runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#vaultaudittrailnotshipped"
+            summary: "OpenBao's audit trail on {{ $labels.cluster }} does not reach Promtail"
+            description: |
+              OpenBao audits requests and Promtail reads no audit entry from its pod log, so
+              Loki has no trail and the auth failure and policy denial alerts are blind. The
+              entries are still in /openbao/audit/audit.log. Check the Promtail pod on
+              OpenBao's node and the `stdout` audit device.

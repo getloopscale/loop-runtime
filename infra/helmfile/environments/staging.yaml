@@ -557,6 +557,10 @@ openbao:
   replicas: 1
   nodePort: 30200
   clientCidr: "10.40.0.0/16"
+  # The audit volume shares the host's one disk: 16 rotated files of 64 MiB.
+  auditStorage:
+    size: 2Gi
+    filesKept: 16
 # An hourly Raft snapshot of OpenBao to the openbao-backups bucket (#529). The nightly
 # restore drill restores the newest one into a scratch server and reads a marker back.
 snapshotAgentEnabled: true
