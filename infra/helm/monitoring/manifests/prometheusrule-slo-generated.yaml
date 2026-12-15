@@ -228,7 +228,7 @@ spec:
     rules:
     - record: slo:sli_error:ratio_rate5m
       expr: |
-        (sum(rate(loop_runtime_builds_total{status=~"FAILED|CANCELLED"}[5m])))
+        (sum(rate(loop_runtime_builds_total{status=~"failed|cancelled"}[5m])))
         /
         (sum(rate(loop_runtime_builds_total[5m])))
       labels:
@@ -240,7 +240,7 @@ spec:
         tier: infrastructure
     - record: slo:sli_error:ratio_rate30m
       expr: |
-        (sum(rate(loop_runtime_builds_total{status=~"FAILED|CANCELLED"}[30m])))
+        (sum(rate(loop_runtime_builds_total{status=~"failed|cancelled"}[30m])))
         /
         (sum(rate(loop_runtime_builds_total[30m])))
       labels:
@@ -252,7 +252,7 @@ spec:
         tier: infrastructure
     - record: slo:sli_error:ratio_rate1h
       expr: |
-        (sum(rate(loop_runtime_builds_total{status=~"FAILED|CANCELLED"}[1h])))
+        (sum(rate(loop_runtime_builds_total{status=~"failed|cancelled"}[1h])))
         /
         (sum(rate(loop_runtime_builds_total[1h])))
       labels:
@@ -264,7 +264,7 @@ spec:
         tier: infrastructure
     - record: slo:sli_error:ratio_rate2h
       expr: |
-        (sum(rate(loop_runtime_builds_total{status=~"FAILED|CANCELLED"}[2h])))
+        (sum(rate(loop_runtime_builds_total{status=~"failed|cancelled"}[2h])))
         /
         (sum(rate(loop_runtime_builds_total[2h])))
       labels:
@@ -276,7 +276,7 @@ spec:
         tier: infrastructure
     - record: slo:sli_error:ratio_rate6h
       expr: |
-        (sum(rate(loop_runtime_builds_total{status=~"FAILED|CANCELLED"}[6h])))
+        (sum(rate(loop_runtime_builds_total{status=~"failed|cancelled"}[6h])))
         /
         (sum(rate(loop_runtime_builds_total[6h])))
       labels:
@@ -288,7 +288,7 @@ spec:
         tier: infrastructure
     - record: slo:sli_error:ratio_rate1d
       expr: |
-        (sum(rate(loop_runtime_builds_total{status=~"FAILED|CANCELLED"}[1d])))
+        (sum(rate(loop_runtime_builds_total{status=~"failed|cancelled"}[1d])))
         /
         (sum(rate(loop_runtime_builds_total[1d])))
       labels:
@@ -300,7 +300,7 @@ spec:
         tier: infrastructure
     - record: slo:sli_error:ratio_rate3d
       expr: |
-        (sum(rate(loop_runtime_builds_total{status=~"FAILED|CANCELLED"}[3d])))
+        (sum(rate(loop_runtime_builds_total{status=~"failed|cancelled"}[3d])))
         /
         (sum(rate(loop_runtime_builds_total[3d])))
       labels:

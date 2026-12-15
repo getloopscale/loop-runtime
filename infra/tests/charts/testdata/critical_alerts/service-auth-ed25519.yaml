@@ -1,0 +1,58 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/service-auth-ed25519.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
+rule_files:
+  - rules/service-auth-ed25519.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeServiceAuthSignatureForgeryRate: one forged signature a second.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_service_auth_signature_rejected_total{reason="invalid_signature"}'
+        values: '0+60x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimeServiceAuthSignatureForgeryRate
+        exp_alerts:
+          - exp_labels:
+              audit: "M10-G1"
+              severity: "critical"
+            exp_annotations:
+              description: "`loop_runtime_service_auth_signature_rejected_total{reason=\"invalid_signature\"}`\nrate > 0.01/s sustained 10m. Possible causes (in order\nof likelihood):\n  1. Rotation window mismatch \u2014 cloud is signing with\n     key version N, API trust set is at N-1 only.\n     Fix: roll cloud pods OR populate previous public.\n  2. Active forgery \u2014 attacker has the shared secret but\n     not the Ed25519 private. Page on-call; investigate\n     audit_log for source IP patterns.\n  3. Stack drift \u2014 different stacks share the cloud\u2192\n     engine path but have different keypairs. Should not\n     happen post-Pulumi-consolidation; if it does,\n     ServiceAuthEd25519 component config is out of sync.\n"
+              runbook: "concepts/operations/service-auth-ed25519-rollout-runbook.md"
+              summary: "service-auth signature forgery rate elevated"
+  # LoopRuntimeServiceAuthSignatureNoTrustedKeys: requests rejected for want of a trusted key.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_service_auth_signature_rejected_total{reason="no_trusted_keys"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeServiceAuthSignatureNoTrustedKeys
+        exp_alerts:
+          - exp_labels:
+              audit: "M10-G1"
+              severity: "critical"
+            exp_annotations:
+              description: "API received signed requests but\n`ServiceAuthEd25519PublicKeys` is empty \u2014 every signed\nrequest is being rejected. Either:\n  1. ESO has not yet synced\n     `loop-runtime-service-auth-ed25519-pub` Secret. Check\n     ExternalSecret status: kubectl get externalsecret\n     loop-runtime-service-auth-ed25519-pub -n loop-runtime-system.\n  2. Pulumi component was not invoked (set\n     serviceAuthEd25519Enabled=true + run pulumi up).\n  3. LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_CURRENT was set to\n     garbage and the loader fell back to empty rather\n     than crashing (would only happen if env was set\n     then cleared \u2014 unusual).\n"
+              runbook: "concepts/operations/service-auth-ed25519-rollout-runbook.md"
+              summary: "service-auth Ed25519 trust set is empty \u2014 fail-closed rejecting signed requests"
+  # LoopRuntimeServiceAuthSignatureForgeryRate stays silent: no signature is rejected.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_service_auth_signature_rejected_total{reason="invalid_signature"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimeServiceAuthSignatureForgeryRate
+        exp_alerts: []
+  # LoopRuntimeServiceAuthSignatureNoTrustedKeys stays silent: no signature is rejected.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_service_auth_signature_rejected_total{reason="no_trusted_keys"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeServiceAuthSignatureNoTrustedKeys
+        exp_alerts: []
