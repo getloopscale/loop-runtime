@@ -1379,7 +1379,8 @@
             "lineWidth": 2,
             "spanNulls": true
           },
-          "unit": "s"
+          "unit": "s",
+          "noValue": "No builds in window"
         }
       },
       "gridPos": {
@@ -1411,7 +1412,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "histogram_quantile(0.95, sum by (tenant, le) (rate(loop_runtime_build_duration_seconds_bucket[15m])))",
+          "expr": "histogram_quantile(0.95, sum by (tenant, le) (rate(loop_runtime_build_duration_seconds_bucket[15m]))) >= 0",
           "legendFormat": "{{tenant}}",
           "refId": "A"
         }
@@ -1518,7 +1519,8 @@
                 "value": 300
               }
             ]
-          }
+          },
+          "noValue": "No builds in window"
         }
       },
       "gridPos": {
@@ -1549,7 +1551,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "histogram_quantile(0.95, sum by (tenant, le) (rate(loop_runtime_build_duration_seconds_bucket[15m])))",
+          "expr": "histogram_quantile(0.95, sum by (tenant, le) (rate(loop_runtime_build_duration_seconds_bucket[15m]))) >= 0",
           "legendFormat": "{{tenant}}",
           "refId": "A"
         }

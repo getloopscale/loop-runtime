@@ -128,8 +128,13 @@ type dashboardFile struct {
 }
 
 type dashboardPanel struct {
-	Title   string `json:"title"`
-	Type    string `json:"type"`
+	Title       string `json:"title"`
+	Type        string `json:"type"`
+	FieldConfig struct {
+		Defaults struct {
+			NoValue string `json:"noValue"`
+		} `json:"defaults"`
+	} `json:"fieldConfig"`
 	Targets []struct {
 		Expr string `json:"expr"`
 	} `json:"targets"`
@@ -288,4 +293,54 @@ func TestSystemHomeSelectsOnlyDeclaredScrapeJobs(t *testing.T) {
 			}
 		}
 	}
+}
+
+// histogram_quantile over a window with no observations returns NaN, which Grafana prints
+// as "NaN", and `or vector(0)` does not replace it because the series exists. Where the
+// buckets are missing, `or vector(0)` prints 0, a duration nobody measured. Every quantile
+// query drops NaN with `>= 0` (a duration is never negative, and NaN fails every
+// comparison), so an empty window returns no series and the panel shows its noValue text
+// instead. System Home's Deploy Duration p95 printed NaN on staging whenever no build had
+// finished in the last five minutes (#521).
+func TestHistogramQuantilePanelsShowNoValueInsteadOfNaN(t *testing.T) {
+	files, err := filepath.Glob("../../helm/monitoring/dashboards/*.json")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no dashboards found: %v", err)
+	}
+	dropsNaN := regexp.MustCompile(`>=\s*0\s*$`)
+	var walk func(file string, panels []dashboardPanel)
+	walk = func(file string, panels []dashboardPanel) {
+		for _, panel := range panels {
+			quantile := false
+			for _, target := range panel.Targets {
+				if !strings.Contains(target.Expr, "histogram_quantile") {
+					continue
+				}
+				quantile = true
+				if !dropsNaN.MatchString(target.Expr) {
+					t.Errorf("%s, panel %q: the quantile does not drop NaN with a trailing >= 0: %s", file, panel.Title, target.Expr)
+				}
+				if strings.Contains(target.Expr, "vector(0)") {
+					t.Errorf("%s, panel %q: the quantile falls back to vector(0), a duration nobody measured: %s", file, panel.Title, target.Expr)
+				}
+			}
+			if quantile && strings.TrimSpace(panel.FieldConfig.Defaults.NoValue) == "" {
+				t.Errorf("%s, panel %q: a quantile panel without a noValue text shows a bare \"No data\" for an empty window", file, panel.Title)
+			}
+			walk(file, panel.Panels)
+		}
+	}
+	for _, file := range files {
+		walk(filepath.Base(file), readDashboard(t, filepath.Base(file)).Panels)
+	}
+
+	for _, panel := range readDashboard(t, "home.json").Panels {
+		if panel.Title == "Deploy Duration p95" {
+			if got := panel.FieldConfig.Defaults.NoValue; !strings.Contains(strings.ToLower(got), "no builds") {
+				t.Errorf("Deploy Duration p95 noValue is %q, want it to say there were no builds", got)
+			}
+			return
+		}
+	}
+	t.Error("home.json has no Deploy Duration p95 panel")
 }
