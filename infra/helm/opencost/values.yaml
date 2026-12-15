@@ -10,12 +10,12 @@
 #   - Attribution: via namespace label `runtime.getloopscale.com/tenant` (LoopRuntime already emits)
 
 opencost:
-  # Use the existing Prometheus deployed at monitoring/prometheus
+  # The environment's metrics store, through the Service monitoring/metrics-store
   opencost:
     prometheus:
       external:
         enabled: true
-        url: http://prometheus-server.monitoring.svc.cluster.local
+        url: http://metrics-store.monitoring.svc.cluster.local:9090
       # We use LoopRuntime's existing Prometheus — disable internal
       internal:
         enabled: false

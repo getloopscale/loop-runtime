@@ -308,6 +308,59 @@ config:
             target_label: app
 {{- end }}
 
+# Promtail runs as a non-root uid (#531); the chart default is uid 0 and gid 0.
+# The kubelet writes container logs as root:root, 0750 for /var/log/pods and 0640
+# for each file, so group 0 as a supplementary group is what lets promtail read
+# them, with no capability. The positions file sits on the hostPath /run/promtail,
+# which the kubelet creates owned by root: the init container below hands that
+# directory to the uid, holding CHOWN and nothing else, and exits.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  supplementalGroups:
+    - 0
+
+containerSecurityContext:
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+
+# The chart passes this list through tpl, so the image line below names the same
+# image the promtail container runs and the node pulls nothing new.
+initContainer:
+  - name: positions-owner
+    image: '{{`{{ .Values.global.imageRegistry | default .Values.image.registry }}/{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}`}}'
+    imagePullPolicy: IfNotPresent
+    command:
+      - chown
+      - -R
+      - "10001:10001"
+      - /run/promtail
+    securityContext:
+      runAsNonRoot: false
+      runAsUser: 0
+      runAsGroup: 0
+      readOnlyRootFilesystem: true
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+          - ALL
+        add:
+          - CHOWN
+    volumeMounts:
+      - name: run
+        mountPath: /run/promtail
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        cpu: 50m
+        memory: 32Mi
+
 resources:
   requests:
     cpu: 50m
