@@ -1,12 +1,7 @@
-# preprod-images: puts the images infra/helmfile/environments/preprod.yaml pins in Amazon ECR,
-# which the preprod clusters pull from. The images are the ones staging runs, copied by digest,
-# so nothing is built again.
-#
-# A pull request that changes the pins checks that each image exists. The copy is dispatched by
-# hand from develop: the AWS role trusts this repository's develop and main refs and no other
-# (infra-live iam-bootstrap/). It needs the repository variables ECR_REGISTRY and
-# AWS_IMAGE_PUBLISH_ROLE_ARN, and read access to each private package, which the package's
-# settings grant to this repository.
+# preprod-images: a pull request that changes the images infra/helmfile/environments/preprod.yaml
+# pins checks that each public one exists. The private ones are named in the run's summary and left
+# out (infra/preprod/images.sh says why). getloopscale/infra-live's workflow of the same name
+# checks those, and copies all of them to Amazon ECR.
 name: preprod-images
 on:
   pull_request:
@@ -14,13 +9,12 @@ on:
       - "infra/helmfile/environments/preprod.yaml"
       - "infra/preprod/images.sh"
       - ".github/workflows/preprod-images.yml"
-  workflow_dispatch: {}
 permissions:
   contents: read
 
 concurrency:
   group: preprod-images-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 env:
   ORAS_VERSION: 1.4.0
@@ -28,13 +22,9 @@ env:
 
 jobs:
   check:
-    name: "the pinned images exist"
-    if: ${{ github.event_name == 'pull_request' }}
+    name: "the pinned public images exist"
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: read
-      packages: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -46,53 +36,5 @@ jobs:
           curl -fsSL --retry 3 -o "$archive" "https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/oras_${ORAS_VERSION}_linux_amd64.tar.gz"
           echo "${ORAS_SHA256}  ${archive}" | sha256sum -c -
           sudo tar -xzf "$archive" -C /usr/local/bin oras
-      - name: Check
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GHCR_USERNAME: ${{ github.actor }}
-        run: |
-          set -euo pipefail
-          printf '%s' "$GHCR_TOKEN" | oras login ghcr.io --username "$GHCR_USERNAME" --password-stdin
-          bash infra/preprod/images.sh check
-
-  copy:
-    name: "copy the pinned images to ECR"
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      packages: read
-      id-token: write # assumes the ECR publish role
-    steps:
-      - name: Refuse to run without the registry and the role
-        env:
-          ECR_REGISTRY: ${{ vars.ECR_REGISTRY }}
-          AWS_ROLE: ${{ vars.AWS_IMAGE_PUBLISH_ROLE_ARN }}
-        run: |
-          set -euo pipefail
-          [ -n "$ECR_REGISTRY" ] && [ -n "$AWS_ROLE" ] || { echo "::error::set the repository variables ECR_REGISTRY and AWS_IMAGE_PUBLISH_ROLE_ARN"; exit 1; }
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-      - name: oras (pinned, SHA-256 verified)
-        run: |
-          set -euo pipefail
-          archive="${RUNNER_TEMP}/oras.tar.gz"
-          curl -fsSL --retry 3 -o "$archive" "https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/oras_${ORAS_VERSION}_linux_amd64.tar.gz"
-          echo "${ORAS_SHA256}  ${archive}" | sha256sum -c -
-          sudo tar -xzf "$archive" -C /usr/local/bin oras
-      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          role-to-assume: ${{ vars.AWS_IMAGE_PUBLISH_ROLE_ARN }}
-          aws-region: us-east-1
-      # oras reads the login this action writes to ~/.docker/config.json.
-      - uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2.1.7
-      - name: Copy
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GHCR_USERNAME: ${{ github.actor }}
-        run: |
-          set -euo pipefail
-          printf '%s' "$GHCR_TOKEN" | oras login ghcr.io --username "$GHCR_USERNAME" --password-stdin
-          bash infra/preprod/images.sh copy
+      - name: Check, as anyone can read them
+        run: bash infra/preprod/images.sh
