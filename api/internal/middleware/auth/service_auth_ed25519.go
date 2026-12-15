@@ -76,6 +76,9 @@ func init() {
 	} {
 		serviceAuthSignatureRejected.WithLabelValues(string(reason))
 	}
+	for _, outcome := range []string{"present", "absent"} {
+		serviceAuthSignaturePresent.WithLabelValues(outcome)
+	}
 }
 
 // legacySigner is the service a v1 signature is attributed to. v1 carries no signer, and

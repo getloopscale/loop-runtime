@@ -280,8 +280,10 @@ func (h *DomainHealthChecker) checkCNAME(ctx context.Context) {
 
 		// CNAME missing — increment consecutive failures
 		// F-004: emit CNAME check failure metric
-		metrics.DomainCNAMECheckFailures.WithLabelValues(d.TenantID).Inc()
+		metrics.DomainCNAMECheckFailures.Inc()
 		failures := d.CNAMEConsecutiveFailures + 1
+		h.logger.Warn("domain health: CNAME check failed",
+			"domain", d.Domain, "tenant_id", d.TenantID, "consecutive_failures", failures)
 		if err := h.store.UpdateCNAMECheck(ctx, d.Domain, now, failures); err != nil {
 			h.logger.Error("domain health: CNAME check update failed", "error", err, "domain", d.Domain)
 			continue
@@ -368,6 +370,7 @@ func (h *DomainHealthChecker) checkProvisioningTimeout(ctx context.Context) {
 			"Provisioning timed out after 1 hour. Run `loopscale deploy` to retry."); err != nil {
 			h.logger.Error("domain health: provisioning timeout transition failed", "error", err, "domain", d.Domain)
 		} else {
+			metrics.DomainProvisioningTimeouts.Inc()
 			h.logger.Warn("domain health: domain provisioning timed out", "domain", d.Domain)
 		}
 	}
