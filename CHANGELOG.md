@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The warning `LoopRuntimePlatformContainerOOMKilled`, for a platform container that restarts twice in 2 hours, the last time killed over its memory limit. It is ready again within seconds, so no other alert saw it. (#594)
 - Every cell runs an edge canary, a small web server outside any tenant, and staging's metrics store host asks for it every 30 seconds through public DNS, TLS and the edge. The critical alert `LoopRuntimeTenantURLUnreachable` fires when a canary does not answer for 3 minutes. The environment key `edgeCanary` turns it on, and `LOOP_RUNTIME_EDGE_CANARY_CELLS` names the cells whose routes the API publishes. (#557)
 - A staging rebuild that fails, is killed or still runs after 45 minutes is pushed to the phone straight from the staging host, as well as opening its issue, because Alertmanager holds the other alerts back during the rebuild. (#552)
 - Staging's alerts wait while the nightly rebuild runs, from 06:00 to 07:15 UTC, and the ones still firing are delivered when it ends (`infra/staging/metrics-store/rules/staging-rebuild.yml`). (#552)
@@ -53,6 +54,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Tempo no longer runs out of memory each time it completes a block of traces: blocks last 10 minutes instead of 30, and the chart's 1 GiB memory ballast is off. (#594)
 - Nine warning alerts that could never fire now can: five read a metric under a name nothing exports or a gauge nobody sets (`LoopRuntimeOTelExportFailureRate`, `LoopRuntimePolicyControllerVerificationFailureRateHigh`, `LoopRuntimeSBOMGenerationStalled`, `LoopRuntimeArgoCDSyncSlow`, `LoopRuntimeDomainProvisioningStuck`), two ignored the Argo Rollouts that run tenant apps (`LoopRuntimeAppReplicaMismatch`, `LoopRuntimeAppDeployStuck`), and `LoopRuntimeDomainCNAMELost` and `LoopRuntimeDomainHealthCheckerDown` missed the first failures. The failure counters behind the release, secret and service signature warnings are exported at zero, so the first failure counts. (#556)
 - A release built without attestation no longer counts as one missing its Rekor URL. With attestation off, ten minutes of steady deploys could raise the critical `LoopRuntimeReleaseAttestationRekorURLNullRate`. (#540)
 - The `Watchdog` alert pings the dead man's switch every minute. Its repeat interval equalled the group interval, so Alertmanager skipped every other ping. (#525)

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -172,4 +173,39 @@ func TestTracesReachTheTempoThatIsInstalled(t *testing.T) {
 		return
 	}
 	t.Error("Grafana has no Tempo data source")
+}
+
+// Tempo was killed over its memory limit each time it completed a 30 minute block (#594). A
+// key the chart does not read changes nothing, so this reads what the pinned chart renders.
+func TestTempoCompletesItsBlocksWithinItsMemoryLimit(t *testing.T) {
+	const helmfile = "core.helmfile.yaml.gotmpl"
+	values, err := yaml.Marshal(helmfileValues(t, helmfile, "staging", "tempo", stagingOutputs...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered := renderPinnedChart(t, helmfile, "tempo", "monitoring", values)
+
+	var config struct {
+		Ingester struct {
+			MaxBlockDuration time.Duration `yaml:"max_block_duration"`
+		} `yaml:"ingester"`
+	}
+	for _, cm := range renderedObjectsOfKind(t, rendered, "ConfigMap") {
+		if raw, ok := dig(cm, "data", "tempo.yaml").(string); ok {
+			if err := yaml.Unmarshal([]byte(raw), &config); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if d := config.Ingester.MaxBlockDuration; d <= 0 || d > 10*time.Minute {
+		t.Errorf("Tempo's max_block_duration = %v, want at most 10m: a longer block does not fit in its memory", d)
+	}
+	sets := renderedObjectsOfKind(t, rendered, "StatefulSet")
+	if len(sets) != 1 {
+		t.Fatalf("the chart renders %d StatefulSets, want one", len(sets))
+	}
+	args, _ := dig(sets[0], "spec", "template", "spec", "containers", 0, "args").([]any)
+	if !slices.Contains(args, any("-mem-ballast-size-mbs=0")) {
+		t.Errorf("Tempo's args = %v, want no memory ballast", args)
+	}
 }
