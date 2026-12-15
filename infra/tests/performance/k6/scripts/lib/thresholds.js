@@ -1,87 +1,88 @@
 // SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 //
-// SLO thresholds for k6 load tests.
+// Load targets for the k6 suite.
 //
-// These numbers come from cell-budget and the SLO
-// targets in each roadmap item. Changing a threshold here must be
-// justified against the budget doc — k6 will fail the test (non-zero
-// exit code) when any threshold is breached, which feeds directly
-// into CI pass/fail.
+// Every number below states where it comes from. There are three origins:
 //
-// The thresholds are split into three tiers:
+//   - Decision B5 of the AWS pre-production plan, approved by the owner on
+//     2026-12-15: deploy p95 under 300 s and the nominal load.
+//   - A Sloth SLO in infra/sloth/. The k6 threshold repeats the SLO objective,
+//     and infra/tests/unit/load_targets_match_slos_test.go fails when the two
+//     drift apart. Change the SLO and the threshold together.
+//   - No recorded decision. These came with the first version of the suite
+//     (dbd8a71ac, 2026-04-10) and stay as guards that fail a run which fell
+//     apart. They are not targets anyone agreed to; do not quote them as such.
 //
-//   1. base — universal SLOs every load level must meet (L1 through L5).
-//      e.g., "any 5xx is a bug, p99 must stay under the deploy budget."
+// A breached threshold makes k6 exit non-zero.
 //
-//   2. perLevel — level-specific tightenings. L5 demands tighter
-//      latency than L2 because the whole point of the roadmap is to
-//      prove linear scalability.
-//
-//   3. custom metrics — references to the Rate/Trend metrics defined
-//      in lib/loop-runtime-api.js. Scripts can opt-in per test.
+// This file must stay free of k6 imports: the unit test evaluates it in Node.
 
-export const base = {
-  // HTTP layer — measured by k6 automatically.
-  'http_req_failed':   ['rate<0.01'],      // < 1% non-2xx at HTTP level
-  'http_req_duration': [
-    'p(50)<2000',                           // p50 < 2s
-    'p(95)<10000',                          // p95 < 10s
-    'p(99)<30000',                          // p99 < 30s (API only, not deploy)
-  ],
-
-  // Generator health — under `ramping-arrival-rate`, dropped iterations
-  // mean the k6 pod (not the platform) was the bottleneck: VUs hit the
-  // `maxVUs` ceiling and k6 dropped queued load → the run SILENTLY
-  // under-loaded the platform, making any SLO claim from it false.
-  // Fail when more than a handful drop. N=100 is a starting absolute
-  // (warm-up tolerance); calibrate against the first LIVE operator run
-  // per cell-budget. `dropped_iterations` is a Counter
-  // → use count< (a rate< form would be a silent no-op).
-  'dropped_iterations': ['count<100'],
-
-  // Custom LoopRuntime metrics.
-  'loop_runtime_build_submit_success':   ['rate>0.99'],  // ≥ 99% submissions accepted
-  'loop_runtime_project_created':        ['rate>0.99'],  // ≥ 99% project creations succeed
-  'loop_runtime_build_succeeded':        ['rate>0.99'],  // ≥ 99% builds reach SUCCEEDED
-  'loop_runtime_app_verified':           ['rate>0.99'],  // ≥ 99% apps verified live (HTTP 200)
-  'loop_runtime_upload_duration_ms':     ['p(95)<10000'], // upload < 10s
-  'loop_runtime_build_submit_duration_ms': ['p(95)<2000'], // build submit < 2s
-  'loop_runtime_deploy_duration_ms':     ['p(95)<600000'], // deploy < 600s (CLAUDE.md budget)
-  'loop_runtime_app_verify_duration_ms': ['p(95)<120000'], // app live within 120s of build SUCCEEDED
+// Nominal load. Origin: decision B5 (50 tenants, each pushing every 10 minutes).
+// The L2 script derives its arrival rate from these two numbers.
+export const nominalLoad = {
+  tenants: 50,
+  pushIntervalMinutes: 10,
 };
 
-// Per-level tightenings. Merge into base to get the final thresholds.
+export const base = {
+  // Origin: no recorded decision (guard).
+  'http_req_failed':   ['rate<0.01'],
+  // Origin: no recorded decision (guard).
+  'http_req_duration': [
+    'p(50)<2000',
+    'p(95)<10000',
+    'p(99)<30000',
+  ],
+
+  // Origin: Sloth SLO api-availability (infra/sloth/api-availability.yaml),
+  // 99.9% of API requests without a 5xx.
+  'loop_runtime_api_server_error': ['rate<=0.001'],
+
+  // Generator health. Under an arrival-rate executor, dropped iterations mean
+  // k6 hit its maxVUs ceiling and silently sent less load than planned, which
+  // makes any SLO claim from the run false. `dropped_iterations` is a Counter,
+  // so the bound is `count<` (a `rate<` bound would never fire).
+  // Origin: no recorded decision (guard); the k6loadrigor gate requires it here.
+  'dropped_iterations': ['count<100'],
+
+  // Origin: Sloth SLO build-pipeline-success (infra/sloth/build-pipeline.yaml), 99%.
+  'loop_runtime_build_succeeded':   ['rate>=0.99'],
+  // Origin: Sloth SLO deploy-success-rate (infra/sloth/deploy-success.yaml), 99.5%.
+  // The suite counts a deploy as a success when the app answers 200 at its URL.
+  'loop_runtime_app_verified':      ['rate>=0.995'],
+  // Origin: decision B5, and the Sloth SLO deploy-latency-5m
+  // (infra/sloth/deploy-latency.yaml): 95% of deploys under 300 s.
+  'loop_runtime_deploy_duration_ms': ['p(95)<300000'],
+
+  // Origin: no recorded decision (guards).
+  'loop_runtime_build_submit_success':     ['rate>0.99'],
+  'loop_runtime_project_created':          ['rate>0.99'],
+  'loop_runtime_upload_duration_ms':       ['p(95)<10000'],
+  'loop_runtime_build_submit_duration_ms': ['p(95)<2000'],
+  'loop_runtime_app_verify_duration_ms':   ['p(95)<120000'],
+};
+
+// Per-level overrides. Every level runs the base targets: the SLOs do not get
+// looser as load grows. A level that needs its own number needs a recorded
+// decision first, and an override here replaces the base entry for that metric.
 export const perLevel = {
-  l1: {
-    'loop_runtime_deploy_duration_ms': ['p(99)<600000'], // L1: p99 < 10min
-  },
-  l2: {
-    'loop_runtime_deploy_duration_ms': ['p(99)<600000'], // L2: p99 < 10min
-    'loop_runtime_build_succeeded':    ['rate>0.99'],    // >= 99%
-  },
-  l3: {
-    'loop_runtime_deploy_duration_ms': ['p(99)<900000'], // L3: p99 < 15min (more contention)
-    'loop_runtime_build_succeeded':    ['rate>0.995'],   // >= 99.5% per roadmap 08
-  },
-  l4: {
-    'loop_runtime_deploy_duration_ms': ['p(99)<1200000'], // L4: p99 < 20min
-    'loop_runtime_build_succeeded':    ['rate>0.99'],     // >= 99% per roadmap 08
-  },
-  l5: {
-    'loop_runtime_deploy_duration_ms': ['p(99)<1500000'], // L5: p99 < 25min
-    'loop_runtime_build_succeeded':    ['rate>0.99'],     // >= 99% per roadmap 08
-  },
+  l1: {},
+  l2: {},
+  l3: {},
+  l4: {},
+  l5: {},
 };
 
 /**
- * Combines base thresholds with a per-level override. Use in your
- * script's options.thresholds field.
+ * Returns the thresholds for a load level, for a script's options.thresholds.
  *
  * @param {keyof perLevel} level
- * @returns {object} merged threshold map
+ * @returns {object} threshold map
  */
 export function thresholdsFor(level) {
-  const overrides = perLevel[level] || {};
-  return Object.assign({}, base, overrides);
+  if (!(level in perLevel)) {
+    throw new Error(`unknown load level ${level}`);
+  }
+  return Object.assign({}, base, perLevel[level]);
 }

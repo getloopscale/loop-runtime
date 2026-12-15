@@ -66,7 +66,7 @@ increasing load.
 | File | Purpose |
 |------|---------|
 | `scripts/lib/loop-runtime-api.js` | Shared API client (auth, request helpers, custom metrics) |
-| `scripts/lib/thresholds.js` | SLO thresholds — the `cell-budget.md` they were derived from exists in no commit |
+| `scripts/lib/thresholds.js` | Load targets and the nominal load, each with its origin |
 
 ### Fixtures
 
@@ -76,16 +76,19 @@ increasing load.
 
 ## Thresholds (SLOs)
 
-Every script enforces thresholds hardcoded in `scripts/lib/thresholds.js`. They were described as derived from `cell-budget` until 2026-09-11; that file exists in no commit.
-A failed threshold fails the k6 exit code → fails the Job → fails CI.
+Every script enforces the thresholds in `scripts/lib/thresholds.js`, and each number there names its origin: decision B5 of the AWS pre-production plan (deploy p95 and nominal load), a Sloth SLO in `infra/sloth/`, or no recorded decision (a guard, not a target). `infra/tests/unit/load_targets_match_slos_test.go` fails when a shared target and its SLO differ.
+A failed threshold fails the k6 exit code, which fails the Job.
 
 ```js
 // Base thresholds (all levels)
-http_req_failed:            rate < 1%
-http_req_duration:          p50 < 2s, p95 < 10s, p99 < 30s
-loop_runtime_build_succeeded:       rate > 99%
-loop_runtime_app_verified:          rate > 99%
-loop_runtime_deploy_duration_ms:    p95 < 600s
+loop_runtime_deploy_duration_ms:    p95 < 300s     // B5, SLO deploy-latency-5m
+loop_runtime_build_succeeded:       rate >= 99%    // SLO build-pipeline-success
+loop_runtime_app_verified:          rate >= 99.5%  // SLO deploy-success-rate
+loop_runtime_api_server_error:      rate <= 0.1%   // SLO api-availability
+http_req_failed:                    rate < 1%      // guard
+http_req_duration:                  p50 < 2s, p95 < 10s, p99 < 30s  // guard
+
+// Nominal load (B5): 50 tenants, each pushing every 10 minutes (L2)
 
 // API-specific (api-endpoints.js)
 loop_runtime_api_health_duration:   p99 < 100ms
