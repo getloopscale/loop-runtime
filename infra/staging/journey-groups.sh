@@ -3,7 +3,7 @@
 # Copyright 2025-2026 The LoopRuntime Authors
 #
 # journey-groups.sh <command> <filter>...: runs `<command> <filter>` once for each filter,
-# all of them at the same time, and exits 1 when any of them failed. infra/staging/validate.sh
+# all of them at the same time, and exits 1 when any of them failed. infra/validate/validate.sh
 # runs the staging journeys this way, one Ginkgo label filter per group: run one after
 # another they took 23 minutes, most of it waiting on builds and rollouts.
 #

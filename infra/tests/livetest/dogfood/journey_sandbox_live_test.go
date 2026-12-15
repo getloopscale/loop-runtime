@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -173,7 +174,8 @@ var _ = Describe("Sandbox — code sandboxes with the LoopScale credential", Lab
 		})
 
 		It("never reaches an address inside the platform", func() {
-			addrs := strings.Fields(envOr(SandboxInternalAddrsEnv, "169.254.169.254:80 10.40.0.1:8090 10.40.0.1:22 172.29.0.1:9597 172.17.0.1:22 172.18.0.1:6443"))
+			addrs := strings.Fields(os.Getenv(SandboxInternalAddrsEnv))
+			Expect(addrs).ToNot(BeEmpty(), "%s names no address: they differ in each environment", SandboxInternalAddrsEnv)
 			// The guard accepts the connection itself and closes it, so a connect that
 			// succeeds proves nothing. What counts is that no byte of the destination
 			// comes back: the probe exits 3 when one does.

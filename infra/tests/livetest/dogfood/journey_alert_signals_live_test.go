@@ -84,10 +84,13 @@ var _ = Describe("Critical alerts have a signal", Label("live", "dogfood", "aler
 		rules, err := alertsignals.Load(rulesDir)
 		Expect(err).ToNot(HaveOccurred())
 
+		unseen, err := unseenWithVolumeStats(unseenOnStaging, os.Getenv(VolumeStatsEnv))
+		Expect(err).ToNot(HaveOccurred())
+
 		query := alertsignals.PrometheusQuery(&http.Client{Timeout: 30 * time.Second}, store)
 		// An exporter the deploy just added is first scraped up to a minute after it starts.
 		Eventually(func(g Gomega, ctx context.Context) {
-			absent, stale, err := alertsignals.Find(ctx, rules, query, unseenOnStaging)
+			absent, stale, err := alertsignals.Find(ctx, rules, query, unseen)
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(absent).To(BeEmpty(), "these critical alerts cannot fire: nothing exports what they read")
 			g.Expect(stale).To(BeEmpty(), "no critical alert reads these any more: remove them from unseenOnStaging")

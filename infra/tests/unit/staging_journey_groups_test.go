@@ -152,8 +152,9 @@ func TestJourneyGroupsRefuseACapThatIsNotAPositiveNumber(t *testing.T) {
 // 1.1 GB with 42% of the time stalled on memory, and 13 specs failed on 502 answers.
 func TestStagingValidateCapsTheGroupsThatRunAtOnce(t *testing.T) {
 	script, _ := validateScript(t)
-	m := regexp.MustCompile(`(?m)^export JOURNEY_GROUPS_MAX_PARALLEL=(\d+)$`).FindStringSubmatch(script)
-	if m == nil {
+	settings := readRepoFile(t, "infra", "validate", "environments", "staging.sh")
+	m := regexp.MustCompile(`(?m)^JOURNEY_GROUPS_MAX_PARALLEL=(\d+)$`).FindStringSubmatch(settings)
+	if m == nil || !regexp.MustCompile(`(?m)^export JOURNEY_GROUPS_MAX_PARALLEL$`).MatchString(script) {
 		t.Fatal("validate.sh exports no JOURNEY_GROUPS_MAX_PARALLEL")
 	}
 	groups := regexp.MustCompile(`(?s)\nJOURNEY_GROUPS=\((.*?)\n\)`).FindStringSubmatch(script)

@@ -18,7 +18,7 @@ import (
 )
 
 // SessionPathEnv names the file that holds the validation identity's Kratos
-// session, the value of its ory_kratos_session cookie. infra/staging/validate.sh
+// session, the value of its ory_kratos_session cookie. infra/validate/validate.sh
 // writes it when it seeds the identity.
 const SessionPathEnv = "LOOP_RUNTIME_DOGFOOD_SESSION_PATH"
 

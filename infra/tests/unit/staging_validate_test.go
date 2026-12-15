@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// infra/staging/validate.sh is run against a GitHub served by the test, with a token
+// infra/validate/validate.sh is run against a GitHub served by the test, with a token
 // command and a suite command that stand in for the Kratos seed and the dogfood suite.
 
 const validatedSHA = "0123456789abcdef0123456789abcdef01234567"
@@ -44,7 +44,7 @@ func newValidateHarness(t *testing.T) *validateHarness {
 	t.Helper()
 	for _, tool := range []string{"curl", "jq"} {
 		if _, err := exec.LookPath(tool); err != nil {
-			t.Fatalf("infra/staging/validate.sh needs %s on PATH: %v", tool, err)
+			t.Fatalf("infra/validate/validate.sh needs %s on PATH: %v", tool, err)
 		}
 	}
 	h := &validateHarness{t: t, state: filepath.Join(t.TempDir(), "state"), tokenExit: "0", planExit: "0", bindExit: "0", suiteExit: "0", screensExit: "0"}
@@ -257,7 +257,7 @@ func TestStagingValidateRefusesAnArgumentThatIsNotACommit(t *testing.T) {
 }
 
 func TestStagingValidateFailsAJourneyFilterThatSelectsNothing(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/validate.sh"))
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/validate/validate.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,33 +287,33 @@ func TestTheValidateSuiteLogsItsSummaryWhenItPasses(t *testing.T) {
 	}
 }
 
-// runGroupBody is the run_group function of infra/staging/validate.sh, which runs one group
+// runGroupBody is the run_group function of infra/validate/validate.sh, which runs one group
 // of journeys with the suite run_suite built.
 func runGroupBody(t *testing.T) string {
 	t.Helper()
 	script, _ := validateScript(t)
 	body := regexp.MustCompile(`(?s)run_group\(\) \{.*?\n\}`).FindString(script)
 	if body == "" {
-		t.Fatal("no run_group in infra/staging/validate.sh")
+		t.Fatal("no run_group in infra/validate/validate.sh")
 	}
 	return body
 }
 
-// validateScript is infra/staging/validate.sh, and runSuiteBody its run_suite function.
+// validateScript is infra/validate/validate.sh, and runSuiteBody its run_suite function.
 func validateScript(t *testing.T) (script, runSuiteBody string) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/validate.sh"))
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/validate/validate.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	script = string(data)
 	start := strings.Index(script, "run_suite() {")
 	if start < 0 {
-		t.Fatal("no run_suite in infra/staging/validate.sh")
+		t.Fatal("no run_suite in infra/validate/validate.sh")
 	}
 	end := strings.Index(script[start:], "\n}")
 	if end < 0 {
-		t.Fatal("run_suite in infra/staging/validate.sh has no end")
+		t.Fatal("run_suite in infra/validate/validate.sh has no end")
 	}
 	return script, script[start : start+end]
 }
@@ -326,7 +326,7 @@ func TestStagingValidateSelectsTheAppLifecycleJourney(t *testing.T) {
 	script, _ := validateScript(t)
 	journeys := regexp.MustCompile(`(?m)^JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(script)
 	if journeys == nil {
-		t.Fatal("infra/staging/validate.sh declares no default JOURNEYS")
+		t.Fatal("infra/validate/validate.sh declares no default JOURNEYS")
 	}
 	selected := false
 	for _, label := range strings.Split(journeys[1], "||") {
@@ -395,7 +395,7 @@ func TestStagingValidateSelectsTheArtifactsJourney(t *testing.T) {
 	script, _ := validateScript(t)
 	journeys := regexp.MustCompile(`(?m)^JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(script)
 	if journeys == nil {
-		t.Fatal("infra/staging/validate.sh declares no default JOURNEYS")
+		t.Fatal("infra/validate/validate.sh declares no default JOURNEYS")
 	}
 	selected := false
 	for _, label := range strings.Split(journeys[1], "||") {
@@ -437,11 +437,11 @@ func TestStagingValidateSeedsTheMemberIdentity(t *testing.T) {
 	script, _ := validateScript(t)
 	start := strings.Index(script, "seed_token() {")
 	if start < 0 {
-		t.Fatal("no seed_token in infra/staging/validate.sh")
+		t.Fatal("no seed_token in infra/validate/validate.sh")
 	}
 	body := script[start : start+strings.Index(script[start:], "\n}")]
-	if !strings.Contains(body, "staging-validate-member@getloopscale.com") {
-		t.Error("seed_token does not seed staging-validate-member@getloopscale.com, so the team roles journey has no member to act as")
+	if !strings.Contains(body, `seed_identity "$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL"`) {
+		t.Error("seed_token does not seed the member identity, so the team roles journey has no member to act as")
 	}
 	if !strings.Contains(body, `"$MEMBER_SESSION"`) {
 		t.Error("seed_token does not write the member's session where the suite reads it ($MEMBER_SESSION)")
@@ -452,7 +452,7 @@ func TestStagingValidateSelectsTheTeamRolesJourney(t *testing.T) {
 	script, _ := validateScript(t)
 	journeys := regexp.MustCompile(`(?m)^JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(script)
 	if journeys == nil {
-		t.Fatal("infra/staging/validate.sh declares no default JOURNEYS")
+		t.Fatal("infra/validate/validate.sh declares no default JOURNEYS")
 	}
 	selected := false
 	for _, label := range strings.Split(journeys[1], "||") {
@@ -491,14 +491,14 @@ func journeyGroupFilters(t *testing.T) (groups []journeyGroup, journeys []string
 	script, _ := validateScript(t)
 	m := regexp.MustCompile(`(?m)^JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(script)
 	if m == nil {
-		t.Fatal("infra/staging/validate.sh declares no default JOURNEYS")
+		t.Fatal("infra/validate/validate.sh declares no default JOURNEYS")
 	}
 	for _, label := range strings.Split(m[1], "||") {
 		journeys = append(journeys, strings.TrimSpace(label))
 	}
 	g := regexp.MustCompile(`(?s)\nJOURNEY_GROUPS=\(\n(.*?)\n\)`).FindStringSubmatch(script)
 	if g == nil {
-		t.Fatal("infra/staging/validate.sh declares no JOURNEY_GROUPS array")
+		t.Fatal("infra/validate/validate.sh declares no JOURNEY_GROUPS array")
 	}
 	for _, line := range strings.Split(g[1], "\n") {
 		line = strings.TrimSpace(line)
@@ -593,7 +593,7 @@ func TestStagingValidateBindsTheFixtureToTheSampleJourneysIdentity(t *testing.T)
 	script, _ := validateScript(t)
 	m := regexp.MustCompile(`(?m)^FIXTURE_IDENTITY=(\S+)$`).FindStringSubmatch(script)
 	if m == nil {
-		t.Fatal("infra/staging/validate.sh sets no FIXTURE_IDENTITY")
+		t.Fatal("infra/validate/validate.sh sets no FIXTURE_IDENTITY")
 	}
 	groups, _ := journeyGroupFilters(t)
 	for _, g := range groups {
@@ -620,7 +620,7 @@ func TestStagingValidateRunsTheJourneyGroupsSideBySide(t *testing.T) {
 	}
 	group := regexp.MustCompile(`(?s)run_group\(\) \{.*?\n\}`).FindString(script)
 	if group == "" {
-		t.Fatal("no run_group in infra/staging/validate.sh")
+		t.Fatal("no run_group in infra/validate/validate.sh")
 	}
 	for _, want := range []string{"-ginkgo.label-filter=", "-ginkgo.fail-on-empty", "-test.v", "LOOP_RUNTIME_DOGFOOD_JWT_PATH=", "LOOP_RUNTIME_DOGFOOD_SESSION_PATH="} {
 		if !strings.Contains(group, want) {

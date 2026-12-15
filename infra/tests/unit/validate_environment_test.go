@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package unit
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// infra/validate/validate.sh runs the same journeys and screens against staging and preprod.
+// These tests run it with stand-ins for the suite, the screens and the machine's commands.
+
+var dogfoodLabels = regexp.MustCompile(`Label\("live", "dogfood", "([^"]+)"`)
+
+// validateRun is one run of validate.sh with a suite that records its groups and variables.
+type validateRun struct {
+	out      string
+	err      error
+	groups   string
+	env      string
+	evidence string
+	kubectl  string
+}
+
+// journeys are the labels the run's groups select.
+func (r validateRun) journeys() []string {
+	var labels []string
+	for _, line := range strings.Fields(strings.ReplaceAll(r.groups, "||", " ")) {
+		if !strings.HasSuffix(line, ":") {
+			labels = append(labels, line)
+		}
+	}
+	slices.Sort(labels)
+	return labels
+}
+
+const recordSuite = `for g in "${JOURNEY_GROUPS[@]}"; do echo "$g"; done >"$RECORD/groups"
+env | grep ^LOOP_RUNTIME_DOGFOOD_ >"$RECORD/env"
+`
+
+// runValidate runs script with commands of the machine replaced: aws writes a secret,
+// kubectl records what it is asked.
+func runValidate(t *testing.T, script string, args []string, extraEnv ...string) validateRun {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("#!/usr/bin/env bash\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	write("bin/aws", `case "$*" in
+  *"$MISSING_SECRET"*) exit 1 ;;
+  *preprod/stripe*) echo '{"api-key":"sk_test_0123456789abcdef","webhook-secret":"whsec_x","price-pro":"price_x"}' ;;
+  *get-secret-value*) echo a-secret-of-the-environment ;;
+esac`)
+	write("bin/kubectl", `echo "$*" >>"$RECORD/kubectl"
+case "$*" in *clusterIP*) echo 172.20.0.1 ;; *"apply -f -"*) cat >>"$RECORD/kubectl" ;; esac`)
+	write("bin/curl", `echo '{"data":[{"status":"'"${WEBHOOK:-enabled}"'","url":"https://app.preprod.getloopscale.com/v1/webhooks/stripe"}]}'`)
+	write("bin/python3", `case "$*" in *getaddrinfo*|*"import yaml"*) exit 0 ;; esac
+exec `+lookPath(t, "python3")+` "$@"`)
+	for _, name := range []string{"docker", "helm"} {
+		write("bin/"+name, "exit 0")
+	}
+	// The suite's command is sourced into validate.sh, so it can read its arrays.
+	suite := write("suite", recordSuite+`echo "a line with a-secret-of-the-environment"
+echo "  [FAIL] only when asked" | grep -c "$FAIL_SUITE" >/dev/null && exit 1
+true`)
+	cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(), script)}, args...)...)
+	for _, v := range os.Environ() {
+		if !strings.HasPrefix(v, "LOOP_RUNTIME_DOGFOOD_") && !strings.HasPrefix(v, "VALIDATE_") {
+			cmd.Env = append(cmd.Env, v)
+		}
+	}
+	cmd.Env = append(cmd.Env, "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"),
+		"RECORD="+dir, "RUNNER_TEMP="+dir, "KUBECONFIG="+filepath.Join(dir, "kubeconfig"), "MISSING_SECRET=none", "FAIL_SUITE=never",
+		"VALIDATE_CHECKOUT="+dir, "VALIDATE_TOKEN_CMD=true", "VALIDATE_PLAN_CMD=true", "VALIDATE_BIND_CMD=true",
+		"VALIDATE_SUITE_CMD=source "+suite, "VALIDATE_SCREENS_CMD=true", "DEPLOY_STATE_DIR="+filepath.Join(dir, "state"))
+	cmd.Env = append(cmd.Env, extraEnv...)
+	out, err := cmd.CombinedOutput()
+	read := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "validate-secrets", "*")); len(left) > 0 {
+		t.Errorf("the run left its secrets behind: %v", left)
+	}
+	return validateRun{out: string(out), err: err, groups: read("groups"), env: read("env"), kubectl: read("kubectl"),
+		evidence: read("validate-evidence/" + validatedSHA + ".validate.log")}
+}
+
+func lookPath(t *testing.T, name string) string {
+	t.Helper()
+	path, err := exec.LookPath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// stagingRun runs the staging validation against a GitHub of the test.
+func stagingRun(t *testing.T) validateRun {
+	t.Helper()
+	h := newValidateHarness(t)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("status-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return runValidate(t, "infra/staging/validate.sh", []string{validatedSHA}, "DEPLOY_GITHUB_API="+h.server.URL, "DEPLOY_STATUS_TOKEN_FILE="+token)
+}
+
+// Nothing falls back to staging: the environment is an argument, and an unknown one is refused.
+func TestValidateRefusesARunThatNamesNoEnvironment(t *testing.T) {
+	for _, args := range [][]string{{}, {validatedSHA}, {"production", validatedSHA}, {"../staging", validatedSHA}, {"preprod"}} {
+		run := runValidate(t, "infra/validate/validate.sh", args)
+		if run.err == nil || !strings.Contains(run.out, "usage: ") || run.groups != "" {
+			t.Errorf("validate.sh %v ran: %v\n%s", args, run.err, run.out)
+		}
+	}
+}
+
+// Staging runs every journey of the suite but those no environment has the means for.
+func TestStagingLeavesNoJourneyOut(t *testing.T) {
+	run := stagingRun(t)
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	nowhere := []string{"dp-lens", "dp-memory", "dp-rag", "j26"}
+	var want []string
+	specs, err := filepath.Glob(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/*_live_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range specs {
+		data, err := os.ReadFile(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range dogfoodLabels.FindAllStringSubmatch(string(data), -1) {
+			if !slices.Contains(nowhere, m[1]) {
+				want = append(want, m[1])
+			}
+		}
+	}
+	slices.Sort(want)
+	if got := run.journeys(); !slices.Equal(got, want) {
+		t.Errorf("staging runs %v\nwant %v", got, want)
+	}
+}
+
+// Preprod runs what staging runs, less the journeys its settings declare with a reason, and the
+// run's log names each one.
+func TestPreprodRunsStagingsJourneysLessTheDeclaredOnes(t *testing.T) {
+	staging, preprod := stagingRun(t), runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA})
+	if preprod.err != nil {
+		t.Fatalf("%v\n%s", preprod.err, preprod.out)
+	}
+	leftOut := regexp.MustCompile(`(?m)^left out on preprod: (\S+): (.+)$`).FindAllStringSubmatch(preprod.evidence, -1)
+	got := preprod.journeys()
+	for _, m := range leftOut {
+		if len(strings.Fields(m[2])) < 5 {
+			t.Errorf("%s is left out for %q: say why preprod cannot run it", m[1], m[2])
+		}
+		got = append(got, m[1])
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, staging.journeys()) {
+		t.Errorf("preprod runs or declares %v\nstaging runs %v", got, staging.journeys())
+	}
+	if len(leftOut) != 4 {
+		t.Errorf("preprod leaves out %d journeys, want 4: s3-edge, db-entry, db-restore and j13", len(leftOut))
+	}
+	if !strings.Contains(preprod.out, "billing was not run") {
+		t.Errorf("a run without billing does not say so where the job shows it:\n%s", preprod.out)
+	}
+}
+
+func TestAPreprodRunWithBillingRunsItsJourney(t *testing.T) {
+	run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "VALIDATE_BILLING=on")
+	if run.err != nil || !slices.Contains(run.journeys(), "j13") || strings.Contains(run.out, "billing was not run") {
+		t.Errorf("billing did not run: %v %v\n%s", run.err, run.journeys(), run.out)
+	}
+	if run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "VALIDATE_BILLING=yes"); run.err == nil || run.groups != "" {
+		t.Errorf("VALIDATE_BILLING=yes was accepted:\n%s", run.out)
+	}
+}
+
+// A variable left over from a staging run reaches no preprod run.
+func TestAPreprodRunReadsNoStagingAddress(t *testing.T) {
+	run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA},
+		"LOOP_RUNTIME_DOGFOOD_CLOUD_URL=https://cloud.staging.getloopscale.com",
+		"LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO=getloopscale/staging-fixture-app",
+		"LOOP_RUNTIME_DOGFOOD_STRIPE_FILE=/etc/loop-runtime-staging/stripe.json",
+		"DEPLOY_STATE_DIR=/var/lib/loop-runtime-staging/deploy")
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	if strings.Contains(run.env, "staging") || !strings.Contains(run.env, "https://cloud.preprod.getloopscale.com") {
+		t.Errorf("the suite ran with:\n%s", run.env)
+	}
+	if !strings.Contains(run.env, "LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS=169.254.169.254:80 10.50.0.2:53 172.20.0.1:443\n") {
+		t.Errorf("the sandbox journey does not probe the API of its own cluster:\n%s", run.env)
+	}
+}
+
+// Every variable one environment sets, the other sets too, and the suite gets them all: one
+// that is missing would leave the suite on a default.
+func TestTheEnvironmentsSetTheSameVariablesAndTheSuiteGetsThem(t *testing.T) {
+	names := func(environment string) []string {
+		data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/validate/environments", environment+".sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var found []string
+		for _, m := range regexp.MustCompile(`(?m)(?:^| )(LOOP_RUNTIME_DOGFOOD_[A-Z0-9_]+)=`).FindAllStringSubmatch(string(data), -1) {
+			found = append(found, m[1])
+		}
+		slices.Sort(found)
+		return slices.Compact(found)
+	}
+	staging, preprod := names("staging"), names("preprod")
+	if !slices.Equal(staging, preprod) {
+		t.Errorf("staging sets %v\npreprod sets %v", staging, preprod)
+	}
+	run := stagingRun(t)
+	for _, name := range staging {
+		if !regexp.MustCompile(`(?m)^` + name + `=.`).MatchString(run.env) {
+			t.Errorf("the suite runs on staging without %s:\n%s", name, run.env)
+		}
+	}
+}
+
+func TestAPreprodRunNamesWhatIsMissingBeforeAnyJourney(t *testing.T) {
+	run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "MISSING_SECRET=validate-dns-token", "VALIDATE_BILLING=on", "WEBHOOK=disabled")
+	if run.err == nil || run.groups != "" {
+		t.Fatalf("the run went on: %v\n%s", run.err, run.out)
+	}
+	for _, want := range []string{"the secret loop-runtime/preprod/validate-dns-token", "Stripe test webhook"} {
+		if !strings.Contains(run.out, want) {
+			t.Errorf("the refusal does not name %q:\n%s", want, run.out)
+		}
+	}
+}
+
+// Preprod posts no status, so its exit code carries the screens too.
+func TestAPreprodRunFailsWhenTheJourneysOrTheScreensFail(t *testing.T) {
+	for name, env := range map[string]string{"journeys": "FAIL_SUITE=FAIL", "screens": "VALIDATE_SCREENS_CMD=false"} {
+		if run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, env); run.err == nil {
+			t.Errorf("a run whose %s failed exited 0:\n%s", name, run.out)
+		}
+	}
+}
+
+func TestAPreprodRunLeavesEvidenceWithoutSecretsAndNoDatabaseClient(t *testing.T) {
+	run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA})
+	if !strings.Contains(run.evidence, "a line with [redacted]") || strings.Contains(run.evidence, "a-secret-of-the-environment") {
+		t.Errorf("the evidence is not redacted:\n%s", run.evidence)
+	}
+	if !strings.Contains(run.kubectl, "kind: Pod") || !strings.Contains(run.kubectl, "delete pod validate-sql") {
+		t.Errorf("the database client was not started and deleted:\n%s", run.kubectl)
+	}
+}
+
+// The screen pass has no address of its own to fall back to.
+func TestTheScreenPassNamesNoEnvironment(t *testing.T) {
+	for _, name := range []string{"screens.spec.mjs", "pillars.json"} {
+		data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/screens", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found := regexp.MustCompile(`[a-z-]+\.(staging|preprod)\.getloopscale|staging-validate[a-z-]*@`).FindString(string(data)); found != "" {
+			t.Errorf("%s names %s: the environment's addresses come from validate.sh", name, found)
+		}
+	}
+}
