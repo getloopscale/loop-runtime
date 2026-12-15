@@ -96,3 +96,48 @@ tests:
       - eval_time: 10m
         alertname: LoopRuntimePolicyControllerDown
         exp_alerts: []
+  # PlatformDeleteGuardrailDenied: the first denial ever creates the series.
+  - interval: 1m
+    input_series:
+      - series: 'apiserver_validating_admission_policy_check_total{cluster="core",policy="loop-runtime-protect-platform-deletes",policy_binding="loop-runtime-protect-platform-deletes-binding",error_type="invalid_error",enforcement_action="deny"}'
+        values: '_x10 1x10'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: PlatformDeleteGuardrailDenied
+        exp_alerts:
+          - exp_labels:
+              cluster: "core"
+              policy: "loop-runtime-protect-platform-deletes"
+              severity: "critical"
+            exp_annotations:
+              description: "A delete against Application, AppProject, Tenant, Environment, ClusterCredential or one of their definitions was refused. Either a real mistake was just prevented, or a legitimate teardown path is missing from the exemption list and is now blocked."
+              runbook_url: "https://github.com/getloopscale/loop-runtime/blob/main/docs/runbooks.md"
+              summary: "Delete of a protected platform resource was denied"
+  # PlatformDeleteGuardrailDenied: a later denial raises the counter.
+  - interval: 1m
+    input_series:
+      - series: 'apiserver_validating_admission_policy_check_total{cluster="core",policy="loop-runtime-protect-platform-deletes",policy_binding="loop-runtime-protect-platform-deletes-binding",error_type="invalid_error",enforcement_action="deny"}'
+        values: '1x20 2x10'
+    alert_rule_test:
+      - eval_time: 22m
+        alertname: PlatformDeleteGuardrailDenied
+        exp_alerts:
+          - exp_labels:
+              cluster: "core"
+              policy: "loop-runtime-protect-platform-deletes"
+              severity: "critical"
+            exp_annotations:
+              description: "A delete against Application, AppProject, Tenant, Environment, ClusterCredential or one of their definitions was refused. Either a real mistake was just prevented, or a legitimate teardown path is missing from the exemption list and is now blocked."
+              runbook_url: "https://github.com/getloopscale/loop-runtime/blob/main/docs/runbooks.md"
+              summary: "Delete of a protected platform resource was denied"
+  # PlatformDeleteGuardrailDenied stays silent: the policy only warned, and the one denial is old.
+  - interval: 1m
+    input_series:
+      - series: 'apiserver_validating_admission_policy_check_total{cluster="core",policy="loop-runtime-protect-platform-deletes",policy_binding="loop-runtime-protect-platform-deletes-binding",error_type="invalid_error",enforcement_action="warn"}'
+        values: '0+1x30'
+      - series: 'apiserver_validating_admission_policy_check_total{cluster="core",policy="loop-runtime-protect-platform-deletes",policy_binding="loop-runtime-protect-platform-deletes-binding",error_type="invalid_error",enforcement_action="deny"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PlatformDeleteGuardrailDenied
+        exp_alerts: []

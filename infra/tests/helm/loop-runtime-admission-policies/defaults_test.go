@@ -7,7 +7,7 @@
 //   - 6 ValidatingAdmissionPolicy (VAP)
 //   - 6 ValidatingAdmissionPolicyBinding (one per VAP)
 //   - 1 ClusterImagePolicy (cosign signature gate)
-//   - 2 PrometheusRule (policy-controller-alerts + tenant-namespace-alerts)
+//   - 3 PrometheusRule (policy-controller, tenant-namespace and protect-platform-deletes alerts)
 //
 // Critical structural invariants:
 //   - Every VAP has exactly one matching VAPBinding
@@ -29,7 +29,8 @@ import (
 // The default render — what every cell install receives. The counts were 6/6/2
 // and had gone stale: loop-runtime-require-image-digest (T2.3, default ON in warn mode)
 // is the seventh policy and binding. The PrometheusRules are
-// loop-runtime-policy-controller-alerts and loop-runtime-tenant-namespace-alerts; a third,
+// loop-runtime-policy-controller-alerts, loop-runtime-tenant-namespace-alerts and
+// loop-runtime-protect-platform-deletes-alerts; another,
 // loop-runtime-harbor-mirror-alerts, left with the Harbor mirror on 2026-09-25.
 const (
 	chartName        = "loop-runtime-admission-policies"
@@ -37,7 +38,7 @@ const (
 	expectedVAPs     = 7
 	expectedBindings = 7
 	expectedCIPs     = 1
-	expectedPRs      = 2
+	expectedPRs      = 3
 )
 
 // VAP minimal schema — full type is in k8s.io/api/admissionregistration/v1
@@ -254,7 +255,7 @@ func TestAdmission_PrometheusRuleCount(t *testing.T) {
 	docs := chartrender.SplitYAMLByKind(renderAll(t), "PrometheusRule")
 	require.Equalf(t, expectedPRs, len(docs),
 		"PrometheusRule count drifted — want %d (policy-controller-alerts "+
-			"+ tenant-namespace-alerts), got %d", expectedPRs, len(docs))
+			"+ tenant-namespace-alerts + protect-platform-deletes-alerts), got %d", expectedPRs, len(docs))
 }
 
 func containsAny(s string, needles ...string) bool {

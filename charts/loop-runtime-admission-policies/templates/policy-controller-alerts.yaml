@@ -102,7 +102,7 @@ spec:
         # uses :tag — investigate before the sponsor flip.
         - alert: LoopRuntimeImageDigestWarnRatePresent
           expr: |
-            increase(apiserver_admission_policy_check_failures_total{policy="loop-runtime-require-image-digest"}[15m]) > 0
+            sum by (cluster) (increase(apiserver_validating_admission_policy_check_total{policy="loop-runtime-require-image-digest"}[15m])) > 0
           for: 0m
           labels:
             severity: info
