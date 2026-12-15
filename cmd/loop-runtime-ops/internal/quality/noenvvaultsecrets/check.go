@@ -107,7 +107,7 @@ var DefaultAllowlist = []string{
 	"LOOP_RUNTIME_ADMIN_SERVICE_AUTH_SECRET_PREVIOUS", // legitimate via ESO loop-runtime-api-admin
 	"LOOP_RUNTIME_BOOTSTRAP_SECRET",                   // legitimate via ESO loop-runtime-api-internal
 	"LOOP_RUNTIME_ARGO_CALLBACK_SECRET",               // legitimate via ESO loop-runtime-api-internal
-	"LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_PASSWORD",  // legitimate via ESO loop-runtime-service-auth-redis
+	"LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_PASSWORD",  // legitimate via ESO loop-runtime-api-store
 	"AWS_SECRET_ACCESS_KEY",                           // openbao-snapshot-s3-creds Secret (D12 backup)
 	"AWS_ACCESS_KEY_ID",                               // openbao-snapshot-s3-creds Secret (D12 backup)
 }

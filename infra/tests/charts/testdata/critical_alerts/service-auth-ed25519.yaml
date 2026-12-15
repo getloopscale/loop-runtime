@@ -56,3 +56,43 @@ tests:
       - eval_time: 10m
         alertname: LoopRuntimeServiceAuthSignatureNoTrustedKeys
         exp_alerts: []
+  # LoopRuntimeServiceAuthNonceStoreDown: the shared nonce store does not answer.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_service_auth_nonce_store_errors_total'
+        values: '0+60x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: LoopRuntimeServiceAuthNonceStoreDown
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations:
+              description: "loop-runtime-api answers 503 AUTH_SERVICE_UNAVAILABLE to the console and the\nplatform MCP server: it cannot check whether a signed request was used before.\nUsers see the console fail; calls with a user token still work.\nCheck the platform Valkey (data/valkey), the loop-runtime-api-store Secret and,\non staging, the loop-runtime-api-store-emulator-ca ConfigMap. The API logs the\ncause as \"service-auth: signed request refused\". An API pod that restarts\nmeanwhile does not become ready until the store answers.\n"
+              runbook: "docs/runbooks.md"
+              summary: "the API refuses signed service requests because its nonce store does not answer"
+  # LoopRuntimeServiceAuthNonceStoreDown stays silent: the store stalled once, under a page
+  # that sends many requests at a time, and answered again.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_service_auth_nonce_store_errors_total'
+        values: '0 0 20x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoopRuntimeServiceAuthNonceStoreDown
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: LoopRuntimeServiceAuthNonceStoreDown
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: LoopRuntimeServiceAuthNonceStoreDown
+        exp_alerts: []
+  # LoopRuntimeServiceAuthNonceStoreDown stays silent: the store answers every claim.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_service_auth_nonce_store_errors_total'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: LoopRuntimeServiceAuthNonceStoreDown
+        exp_alerts: []
