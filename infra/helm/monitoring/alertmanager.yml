@@ -1,0 +1,44 @@
+# The Alertmanager next to a metrics store: staging's on the store host
+# (infra/staging/metrics-store/compose.yaml) and the one of the store release on core
+# (core.helmfile.yaml.gotmpl, environments without `metricsStore:`). One file for both.
+#
+# Every warning and critical alert goes by email to admin@getloopscale.com through
+# Resend's SMTP relay, from getloopscale.com, the domain the Resend account verifies. A
+# critical one (or `page`, the one admission-policies alert that uses it) also goes to the
+# phone as an ntfy push. Both send the resolved notice. An info alert is not delivered.
+#
+# The credentials are files in /etc/alertmanager/secrets, never values here:
+#   resend-api-key  Resend's API key, the SMTP password
+#   ntfy-url        https://ntfy.sh/<topic>?template=alertmanager&priority=high; the
+#                   topic is the secret, since anyone who knows it can read the pushes
+global:
+  resolve_timeout: 5m
+  smtp_smarthost: smtp.resend.com:587
+  smtp_from: LoopScale alerts <alerts@getloopscale.com>
+  smtp_auth_username: resend
+  smtp_auth_password_file: /etc/alertmanager/secrets/resend-api-key
+  smtp_require_tls: true
+route:
+  receiver: email
+  group_by: [alertname, cluster, severity]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity=~"critical|page"']
+      receiver: email-and-phone
+    - matchers: ['severity="info"']
+      receiver: none
+receivers:
+  - name: none
+  - name: email
+    email_configs:
+      - to: admin@getloopscale.com
+        send_resolved: true
+  - name: email-and-phone
+    email_configs:
+      - to: admin@getloopscale.com
+        send_resolved: true
+    webhook_configs:
+      - url_file: /etc/alertmanager/secrets/ntfy-url
+        send_resolved: true

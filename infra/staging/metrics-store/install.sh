@@ -11,10 +11,18 @@
 #
 # 1. WireGuard on both hosts (wireguard.sh): each generates its own key and hands over
 #    only the public half.
-# 2. The store: compose.yaml, prometheus.yml and the rule files render_rules.py writes,
-#    in /opt/loop-runtime-metrics-store, data in /var/lib/loop-runtime-metrics-store.
-#    promtool checks the configuration and the rules before the running store sees them.
-# 3. The staging host must reach the store through the tunnel, or the run fails.
+# 2. The store: compose.yaml, prometheus.yml, the rule files render_rules.py writes and
+#    the Alertmanager's configuration (infra/helm/monitoring/alertmanager.yml), in
+#    /opt/loop-runtime-metrics-store, data in /var/lib/loop-runtime-metrics-store and
+#    /var/lib/loop-runtime-alertmanager. promtool and amtool check them before the
+#    running store sees them.
+# 3. The Alertmanager's credentials, kept on the staging host only (mode 600): the
+#    Resend key of /etc/loop-runtime-staging/resend.json, the one Kratos's courier sends
+#    with, and the ntfy topic of /etc/loop-runtime-staging/ntfy-alert-topic. They go from
+#    one host to the other through this machine's ssh pipes, never through a file here
+#    and never printed, into /opt/loop-runtime-metrics-store/secrets (mode 600, the
+#    container's user).
+# 4. The staging host must reach the store through the tunnel, or the run fails.
 #
 # Every step is idempotent, so the same command rebuilds a new store host and applies a
 # change to the rules or to compose.yaml. The staging rebuild does not touch either host's
@@ -29,8 +37,17 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIR=/opt/loop-runtime-metrics-store
 DATA=/var/lib/loop-runtime-metrics-store
-IMAGE="$(sed -n 's/^ *image: *//p' "$HERE/compose.yaml")"
-[[ -n "$IMAGE" ]] || { echo "install.sh: no image in compose.yaml" >&2; exit 1; }
+AM_DATA=/var/lib/loop-runtime-alertmanager
+# image_of <service>: the image compose.yaml pins for the service.
+image_of() {
+  local image
+  image="$(awk -v svc="  $1:" '$0 == svc { found = 1; next } found && /^ *image: */ { sub(/^ *image: */, ""); print; exit }' "$HERE/compose.yaml")"
+  [[ -n "$image" ]] || { echo "install.sh: no image for $1 in compose.yaml" >&2; exit 1; }
+  printf '%s' "$image"
+}
+IMAGE="$(image_of prometheus)"
+AM_IMAGE="$(image_of alertmanager)"
+MONITORING="$HERE/../../helm/monitoring"
 
 on() { local host="$1"; shift; ssh -o BatchMode=yes "$host" "$@"; }
 wireguard() { local host="$1"; shift; on "$host" bash -s -- "$@" <"$HERE/wireguard.sh"; }
@@ -46,13 +63,13 @@ wireguard "$STAGING_SSH" peer "$store_key" "$METRICS_STORE_PUBLIC_IP"
 
 bundle="$(mktemp -d)"
 trap 'rm -rf "$bundle"' EXIT
-cp "$HERE/compose.yaml" "$HERE/prometheus.yml" "$bundle/"
+cp "$HERE/compose.yaml" "$HERE/prometheus.yml" "$MONITORING/alertmanager.yml" "$bundle/"
 python3 -I "$HERE/render_rules.py" "$bundle/rules"
 
 # Runs on the store host with the bundle as a tar on its standard input.
 read -r -d '' store_script <<'REMOTE' || true
 set -euo pipefail
-dir="$1" data="$2" image="$3"
+dir="$1" data="$2" image="$3" am_image="$4" am_data="$5"
 staged="$(mktemp -d)"
 trap 'rm -rf "$staged"' EXIT
 tar -C "$staged" -xf -
@@ -63,12 +80,22 @@ if ! docker run --rm -v "$staged:/etc/prometheus:ro" --entrypoint promtool "$ima
   echo "install.sh: promtool refused the configuration or the rules; the store was not changed" >&2
   exit 1
 fi
+docker pull -q "$am_image" >/dev/null
+if ! docker run --rm -v "$staged:/etc/alertmanager:ro" --entrypoint amtool "$am_image" check-config /etc/alertmanager/alertmanager.yml >&2; then
+  echo "install.sh: amtool refused the Alertmanager configuration; the store was not changed" >&2
+  exit 1
+fi
 install -d -m 755 "$dir" "$dir/rules"
-install -d -m 755 -o 65534 -g 65534 "$data"
-cp "$staged/compose.yaml" "$staged/prometheus.yml" "$dir/"
+install -d -m 755 -o 65534 -g 65534 "$data" "$am_data"
+cp "$staged/compose.yaml" "$staged/prometheus.yml" "$staged/alertmanager.yml" "$dir/"
 rm -f "$dir"/rules/*.yml
 cp "$staged"/rules/*.yml "$dir/rules/"
 chmod -R a+rX "$dir"
+# The credentials the previous step wrote stay readable by the container's user alone.
+[[ -s "$dir/secrets/resend-api-key" && -s "$dir/secrets/ntfy-url" ]] || { echo "install.sh: the Alertmanager's credentials are missing in $dir/secrets" >&2; exit 1; }
+chown -R 65534:65534 "$dir/secrets"
+chmod 700 "$dir/secrets"
+chmod 600 "$dir/secrets"/*
 docker compose -f "$dir/compose.yaml" up -d --quiet-pull
 for _ in $(seq 60); do
   curl -fs -o /dev/null http://10.77.0.1:9090/-/ready && break
@@ -76,10 +103,41 @@ for _ in $(seq 60); do
 done
 curl -fsS -o /dev/null http://10.77.0.1:9090/-/ready
 curl -fsS -o /dev/null -X POST http://10.77.0.1:9090/-/reload
+for _ in $(seq 30); do
+  curl -fs -o /dev/null http://127.0.0.1:9093/-/ready && break
+  sleep 2
+done
+curl -fsS -o /dev/null http://127.0.0.1:9093/-/ready
+curl -fsS -o /dev/null -X POST http://127.0.0.1:9093/-/reload
 REMOTE
 
+# Read on the staging host: the Resend key and the ntfy topic, one per line.
+read -r -d '' read_credentials <<'REMOTE' || true
+set -euo pipefail
+key="$(jq -er '."api-key"' /etc/loop-runtime-staging/resend.json)"
+topic="$(tr -d '[:space:]' </etc/loop-runtime-staging/ntfy-alert-topic)"
+printf '%s\n%s\n' "$key" "$topic"
+REMOTE
+
+# Written on the store host, from those two lines on its standard input.
+read -r -d '' write_credentials <<'REMOTE' || true
+set -euo pipefail
+umask 077
+dir="$1"
+IFS= read -r key
+IFS= read -r topic
+[[ "$key" =~ ^re_[A-Za-z0-9_]+$ ]] || { echo "install.sh: the staging host's resend.json holds no Resend key" >&2; exit 1; }
+[[ "$topic" =~ ^[A-Za-z0-9_-]{16,64}$ ]] || { echo "install.sh: the staging host's ntfy-alert-topic is not a topic of 16 to 64 letters, digits, - or _" >&2; exit 1; }
+install -d -m 700 "$dir/secrets"
+printf '%s' "$key" >"$dir/secrets/resend-api-key"
+printf 'https://ntfy.sh/%s?template=alertmanager&priority=high' "$topic" >"$dir/secrets/ntfy-url"
+REMOTE
+
+echo "install.sh: Alertmanager credentials"
+on "$STAGING_SSH" "bash -c $(printf '%q' "$read_credentials")" | on "$METRICS_STORE_SSH" "bash -c $(printf '%q' "$write_credentials") write-credentials $DIR"
+
 echo "install.sh: store files"
-tar -C "$bundle" -cf - . | on "$METRICS_STORE_SSH" "bash -c $(printf '%q' "$store_script") install-store $DIR $DATA $IMAGE"
+tar -C "$bundle" -cf - . | on "$METRICS_STORE_SSH" "bash -c $(printf '%q' "$store_script") install-store $DIR $DATA $IMAGE $AM_IMAGE $AM_DATA"
 
 echo "install.sh: reaching the store from the staging host through the tunnel"
 on "$STAGING_SSH" "for _ in \$(seq 15); do curl -fs -o /dev/null --max-time 5 http://10.77.0.1:9090/-/ready && exit 0; sleep 2; done; echo 'the staging host does not reach 10.77.0.1:9090' >&2; exit 1"

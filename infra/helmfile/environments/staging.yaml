@@ -554,6 +554,9 @@ openbao:
   replicas: 1
   nodePort: 30200
   clientCidr: "10.40.0.0/16"
+# An hourly Raft snapshot of OpenBao to the openbao-backups bucket (#529). The nightly
+# restore drill restores the newest one into a scratch server and reads a marker back.
+snapshotAgentEnabled: true
 
 # The peers Traefik takes X-Forwarded-For and X-Real-IP from (helm/traefik/values-alb): the
 # VPC, where the emulator's ALB reaches a node's NodePort, and the pod range, whose node
