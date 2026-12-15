@@ -1,24 +1,17 @@
 # SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
-# Phase 8 D12 of plan 2026-06-02-loop-runtime-api-vault-integration v1.8.
+# Hourly Raft snapshots of OpenBao to S3, on the secrets cluster (loop-runtime#529).
 #
-# Wrapper for openbao-snapshot-agent v0.3.0 (upstream openbao org).
-# Deploys a CronJob on the loop-runtime-secrets cluster that runs `bao operator raft snapshot
-# save` periodically + an S3-compatible upload to DO Spaces.
+# The CronJob runs two containers in one pod. `snapshot`, the OpenBao server image, logs
+# in through the `kubernetes` auth mount as role bao-snapshot (openbao-init authRoles)
+# and saves a Raft snapshot to a shared emptyDir. `upload`, the AWS CLI, copies it to the
+# bucket as the IRSA role on the ServiceAccount. The bucket's lifecycle rule expires old
+# snapshots (infra-live _envcommon/storage-s3.hcl, openbao-backups).
 #
-# Pre-reqs (operator-time):
-#   1. loop-runtime-secrets cluster up + openbao-init Job completed (Vault role
-#      `bao-snapshot` provisioned via openbao-init authRoles extension)
-#   2. K8s Secret `openbao-snapshot-s3-creds` in the secrets-system NS containing
-#      AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY (DO Spaces creds from
-#      ~/.openbao-<env>-resources.env per SCRIPT.5)
-#
-# Replaces the Phase 8 runbook section "snapshot procedure manual" — the agent
-# automates it completely.
+# Pre-reqs: auth/kubernetes/config written (infra/staging/openbao.sh does it on staging),
+# the bucket and the IRSA role (infra-live identity/secrets-openbao-snapshot).
 apiVersion: v2
 name: openbao-snapshot-agent
-description: |
-  Wrapper for openbao/openbao-snapshot-agent v0.3.0 CronJob.
-  Auto-snapshots Vault Raft → DO Spaces (S3-compatible) per schedule.
+description: Hourly OpenBao Raft snapshots uploaded to S3 under an IRSA role.
 type: application
-version: 0.1.0
-appVersion: "0.3.0"
+version: 0.2.0
+appVersion: "2.5.4"

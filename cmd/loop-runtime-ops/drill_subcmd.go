@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/drill/cost"
+	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/drill/openbaorestore"
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/drill/postgresrestore"
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/shellrun"
 )
@@ -47,6 +48,14 @@ SUBCOMMANDS:
                                     limit and settings, and that no other database
                                     changed, and drop it. Prints a JSON
                                     report; exits 1 when the restore is not what it should be.
+  openbao-restore [--context <ctx>] [--namespace <ns>] [--init-file <path>] [--timeout <d>]
+                                    Prove OpenBao restores from the snapshots its CronJob
+                                    uploads: write a marker secret, run the CronJob once,
+                                    restore the snapshot it uploaded into a scratch server
+                                    that unseals with the same seal, read the marker back,
+                                    and delete the scratch server. Reads the bucket with the
+                                    shell's AWS configuration. Prints a JSON report; exits 1
+                                    when the marker does not come back.
 `
 
 func runDrill(args []string) int {
@@ -64,6 +73,8 @@ func runDrill(args []string) int {
 		return runDrillPostgresRestore(args[1:])
 	case "tenant-database-restore":
 		return runDrillTenantDatabaseRestore(args[1:])
+	case "openbao-restore":
+		return runDrillOpenBaoRestore(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown drill subcommand: %s\n\n%s", args[0], drillHelpText)
 		return 1
@@ -172,5 +183,61 @@ func runDrillTenantDatabaseRestore(args []string) int {
 	fmt.Fprintf(os.Stderr, "[drill tenant-database-restore] %s restored to %s in %s, closed for %s\n",
 		report.Restore.Database, report.Restore.Target.Format(time.RFC3339), report.Restore.RecoveryTime.Round(time.Second),
 		report.Restore.SwapTime.Round(time.Millisecond))
+	return 0
+}
+
+// runDrillOpenBaoRestore restores OpenBao's newest snapshot into a scratch server
+// (internal/drill/openbaorestore) and reports whether the marker came back.
+func runDrillOpenBaoRestore(args []string) int {
+	fs := flag.NewFlagSet("drill openbao-restore", flag.ContinueOnError)
+	kubeContext := fs.String("context", "", "kubeconfig context of the secrets cluster (default: the current one)")
+	namespace := fs.String("namespace", "secrets-system", "namespace of OpenBao and its snapshot CronJob")
+	pod := fs.String("pod", "openbao-0", "running OpenBao pod the marker is written to")
+	initFile := fs.String("init-file", "/var/lib/loop-runtime-staging/openbao-init.json", "the vault's init output, whose root_token reads and writes the marker")
+	timeout := fs.Duration("timeout", 10*time.Minute, "bound of each wait: the snapshot Job, the scratch server, the restore")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	raw, err := os.ReadFile(*initFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "drill openbao-restore: read %s: %v\n", *initFile, err)
+		return 1
+	}
+	var initOut struct {
+		RootToken string `json:"root_token"`
+	}
+	if err := json.Unmarshal(raw, &initOut); err != nil || initOut.RootToken == "" {
+		fmt.Fprintf(os.Stderr, "drill openbao-restore: %s holds no root_token\n", *initFile)
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	platform := openbaorestore.Kubectl{
+		Context: *kubeContext, Namespace: *namespace,
+		ConfigMap: "openbao-config", ConfigKey: "extraconfig-from-values.hcl", CronJob: "openbao-snapshot",
+	}
+	image, err := platform.Image(ctx, *pod)
+	if err != nil || image == "" {
+		fmt.Fprintf(os.Stderr, "drill openbao-restore: read the image of %s: %v\n", *pod, err)
+		return 1
+	}
+	report, err := openbaorestore.Run(ctx, platform, openbaorestore.Options{
+		Pod: *pod, RootToken: initOut.RootToken, Image: image,
+		Timeout: *timeout, Poll: 2 * time.Second,
+		RunID: time.Now().UTC().Format("20060102T150405.000000000Z"),
+	})
+	out, encodeErr := json.MarshalIndent(report, "", "  ")
+	if encodeErr != nil {
+		fmt.Fprintf(os.Stderr, "drill openbao-restore: encode the report: %v\n", encodeErr)
+		return 1
+	}
+	fmt.Println(string(out))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "drill openbao-restore: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(os.Stderr, "[drill openbao-restore] marker %s restored from %s in %s (snapshot taken in %s)\n",
+		report.RunID, report.Snapshot, report.RestoreTime.Round(time.Second), report.SnapshotWait.Round(time.Second))
 	return 0
 }
