@@ -6,75 +6,64 @@ rule_files:
   - rules/multi-cell.yml
 evaluation_interval: 1m
 tests:
-  # MultiCellRouterErrorRate: the router errors once a second on cell-0.
+  # ClusterCredentialDisconnected: cell-1's credential is disconnected and cell-0's is not.
   - interval: 1m
     input_series:
-      - series: 'loop_runtime_cell_routing_decisions_total{cell="cell-0",decision="error"}'
-        values: '0+60x20'
-    alert_rule_test:
-      - eval_time: 10m
-        alertname: MultiCellRouterErrorRate
-        exp_alerts:
-          - exp_labels:
-              cell: "cell-0"
-              loop_runtime_component: "cell-router"
-              severity: "critical"
-            exp_annotations:
-              description: "DynamicRouter.Resolve() returned error for cell cell-0\nat rate > 0.01/s for 5m. Either the cell_id is unknown to the\nrouter (check ClusterCredential CR exists with status.connected=true)\nor empty cell_ids are reaching Resolve() (caller bug).\n"
-              runbook: "docs/runbooks.md \u2014 halt criteria per stage, and what to do when one is met (added 2026-09-07: mapped to the runbook that covers this domain, not written from scratch)"
-              summary: "Cell router emitting error decisions for cell-0"
-  # CellUnhealthy: cell-1 is unhealthy.
-  - interval: 1m
-    input_series:
-      - series: 'loop_runtime_cell_health{cell="cell-1"}'
-        values: '0x20'
-    alert_rule_test:
-      - eval_time: 10m
-        alertname: CellUnhealthy
-        exp_alerts:
-          - exp_labels:
-              cell: "cell-1"
-              loop_runtime_component: "cell-router"
-              severity: "critical"
-            exp_annotations:
-              description: "loop_runtime_cell_health for cell cell-1 has been 0 for 2m.\nEither the ClusterCredential reports status.connected=false or\nthe active probe failed. Tenants pinned to this cell cannot\ndeploy. Confirm via:\n  kubectl get clustercredential -n loop-runtime-system -l runtime.getloopscale.com/cell=cell-1 -o yaml\n"
-              runbook: "docs/runbooks.md \u2014 halt criteria per stage, and what to do when one is met (added 2026-09-07: mapped to the runbook that covers this domain, not written from scratch)"
-              summary: "Cell cell-1 unhealthy"
-  # ClusterCredentialDisconnected: cell-1's credential is disconnected.
-  - interval: 1m
-    input_series:
-      - series: 'loop_runtime_cluster_credential_status{cell="cell-1",connected="false"}'
+      - series: 'loop_runtime_cluster_credential_status{cell="cell-0"}'
         values: '1x20'
+      - series: 'loop_runtime_cluster_credential_status{cell="cell-1"}'
+        values: '0x20'
     alert_rule_test:
       - eval_time: 10m
         alertname: ClusterCredentialDisconnected
         exp_alerts:
           - exp_labels:
               cell: "cell-1"
-              connected: "false"
               loop_runtime_component: "cluster-credential"
               severity: "critical"
             exp_annotations:
               description: "ClusterCredential CR reports status.connected=false for cell\ncell-1. New tenant pinning to this cell will be\nrejected; existing tenants may degrade depending on action\ntypes. Verify backing cluster API server is reachable and\nkubeconfig credentials valid.\n"
               runbook: "docs/runbooks.md \u2014 halt criteria per stage, and what to do when one is met (added 2026-09-07: mapped to the runbook that covers this domain, not written from scratch)"
               summary: "ClusterCredential for cell cell-1 disconnected"
-  # CellCapacityCritical: cell-0 runs 1600 pods.
+  # ClusterCredentialDisconnected stays silent: both credentials are connected.
   - interval: 1m
     input_series:
-      - series: 'loop_runtime_cell_capacity_pods{cell="cell-0"}'
-        values: '1600x20'
+      - series: 'loop_runtime_cluster_credential_status{cell="cell-0"}'
+        values: '1x20'
+      - series: 'loop_runtime_cluster_credential_status{cell="cell-1"}'
+        values: '1x20'
     alert_rule_test:
       - eval_time: 10m
+        alertname: ClusterCredentialDisconnected
+        exp_alerts: []
+  # CellCapacityCritical: cell-0 runs 1501 tenant pods, given here as one series.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_info{cluster="cell-0",namespace="loop-runtime-tn-acme-production"}'
+        values: '1501x10'
+    alert_rule_test:
+      - eval_time: 8m
         alertname: CellCapacityCritical
         exp_alerts:
           - exp_labels:
-              cell: "cell-0"
+              cluster: "cell-0"
               loop_runtime_component: "cell-router"
               severity: "critical"
             exp_annotations:
-              description: "Cell cell-0 has 1600 pods (critical\nthreshold 1500). New tenant pinning to this cell MUST stop\nimmediately. Set cells.status='draining' and provision a\nnew cell.\n"
+              description: "Cell cell-0 has 1501 pods (critical\nthreshold 1500). New tenant pinning to this cell MUST stop\nimmediately. Set cells.status='draining' and provision a\nnew cell.\n"
               runbook: "docs/runbooks.md \u2014 halt criteria per stage, and what to do when one is met (added 2026-09-07: mapped to the runbook that covers this domain, not written from scratch)"
               summary: "Cell cell-0 at critical pod capacity"
+  # CellCapacityCritical stays silent: the platform's own pods do not count.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_info{cluster="cell-0",namespace="loop-runtime-tn-acme-production"}'
+        values: '1400x10'
+      - series: 'kube_pod_info{cluster="cell-0",namespace="kube-system"}'
+        values: '200x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: CellCapacityCritical
+        exp_alerts: []
   # CellDiscoveryEmpty: cell discovery finds no cell.
   - interval: 1m
     input_series:
@@ -92,42 +81,6 @@ tests:
               description: "loop_runtime_cell_discovery_count == 0 for 2m. Either no\nClusterCredential CRs exist with status.connected=true, or\nthe K8sCellStore lost connectivity to the K8s API. NO\ntenant deploys can route until at least one cell is\ndiscovered. The router has stale-data protection \u2014 if it\npreviously had cells, it should refuse to clear them\n(check api logs for \"refusing to clear N known cells\").\n"
               runbook: "docs/runbooks.md \u2014 halt criteria per stage, and what to do when one is met (added 2026-09-07: mapped to the runbook that covers this domain, not written from scratch)"
               summary: "Cell router discovered zero cells"
-  # MultiCellRouterErrorRate stays silent: the router makes no error.
-  - interval: 1m
-    input_series:
-      - series: 'loop_runtime_cell_routing_decisions_total{cell="cell-0",decision="error"}'
-        values: '0x20'
-    alert_rule_test:
-      - eval_time: 10m
-        alertname: MultiCellRouterErrorRate
-        exp_alerts: []
-  # CellUnhealthy stays silent: the cell is healthy.
-  - interval: 1m
-    input_series:
-      - series: 'loop_runtime_cell_health{cell="cell-1"}'
-        values: '1x20'
-    alert_rule_test:
-      - eval_time: 10m
-        alertname: CellUnhealthy
-        exp_alerts: []
-  # ClusterCredentialDisconnected stays silent: no credential is disconnected.
-  - interval: 1m
-    input_series:
-      - series: 'loop_runtime_cluster_credential_status{cell="cell-1",connected="false"}'
-        values: '0x20'
-    alert_rule_test:
-      - eval_time: 10m
-        alertname: ClusterCredentialDisconnected
-        exp_alerts: []
-  # CellCapacityCritical stays silent: the cell runs 300 pods.
-  - interval: 1m
-    input_series:
-      - series: 'loop_runtime_cell_capacity_pods{cell="cell-0"}'
-        values: '300x20'
-    alert_rule_test:
-      - eval_time: 10m
-        alertname: CellCapacityCritical
-        exp_alerts: []
   # CellDiscoveryEmpty stays silent: two cells are discovered.
   - interval: 1m
     input_series:

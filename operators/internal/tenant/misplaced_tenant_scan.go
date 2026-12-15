@@ -68,7 +68,9 @@ func scanMisplacedTenants(ctx context.Context, reader client.Reader) error {
 	if err := reader.List(ctx, &tenants); err != nil {
 		return fmt.Errorf("list Tenants cluster-wide: %w", err)
 	}
-	perNamespace := map[string]int{}
+	// The canonical namespace is always published, at zero: without a misplaced Tenant the
+	// metric would have no series, and nothing would tell a clean scan from no scan.
+	perNamespace := map[string]int{constants.NamespacePlatformSystem: 0}
 	for _, t := range tenants.Items {
 		if t.Namespace != constants.NamespacePlatformSystem {
 			perNamespace[t.Namespace]++

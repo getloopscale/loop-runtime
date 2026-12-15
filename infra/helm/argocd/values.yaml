@@ -76,6 +76,12 @@ controller:
       memory: "512Mi"  # was 256Mi
   metrics:
     enabled: true
+    # Scraped by the kubernetes-service-endpoints job. Each controller reports the
+    # Applications of its own shard.
+    service:
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8082"
     serviceMonitor:
       enabled: true
       additionalLabels:

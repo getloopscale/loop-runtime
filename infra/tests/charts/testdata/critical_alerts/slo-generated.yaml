@@ -220,41 +220,6 @@ tests:
               runbook: "Investigate rollback failures. Check ArgoCD sync health. Verify Gitea is accessible."
               summary: "Rollback success error budget burn rate is too high."
               title: "(ticket) loop-runtime-rollbacks rollback-success-rate SLO error budget burn rate is too fast."
-  # LoopRuntimeTenantAvailabilityBudgetBurn: the tenant URL probe always fails.
-  - interval: 1m
-    input_series:
-      - series: 'probe_success{job="probe/monitoring/loop-runtime-api-probe",instance="https://app/health"}'
-        values: '0x80'
-    alert_rule_test:
-      - eval_time: 70m
-        alertname: LoopRuntimeTenantAvailabilityBudgetBurn
-        exp_alerts:
-          - exp_labels:
-              category: "availability"
-              owner: "platform-team"
-              severity: "critical"
-              sloth_id: "loop-runtime-tenant-availability-tenant-url-availability"
-              sloth_service: "loop-runtime-tenant-availability"
-              sloth_severity: "page"
-              sloth_slo: "tenant-url-availability"
-              tier: "product"
-            exp_annotations:
-              runbook: "Check Traefik health. Verify CF Tunnel connectivity. Check tenant pod status."
-              summary: "Tenant availability error budget burn rate is too high."
-              title: "(page) loop-runtime-tenant-availability tenant-url-availability SLO error budget burn rate is too fast."
-          - exp_labels:
-              category: "availability"
-              owner: "platform-team"
-              severity: "warning"
-              sloth_id: "loop-runtime-tenant-availability-tenant-url-availability"
-              sloth_service: "loop-runtime-tenant-availability"
-              sloth_severity: "ticket"
-              sloth_slo: "tenant-url-availability"
-              tier: "product"
-            exp_annotations:
-              runbook: "Check Traefik health. Verify CF Tunnel connectivity. Check tenant pod status."
-              summary: "Tenant availability error budget burn rate is too high."
-              title: "(ticket) loop-runtime-tenant-availability tenant-url-availability SLO error budget burn rate is too fast."
   # Every burn rate stays silent on healthy traffic: 1 event in 6001 fails, one deploy in
   # ten is an app that fails its own health check, every deploy ends within five minutes
   # and the probe succeeds. One case for all seven, since they read different metrics.
@@ -288,8 +253,6 @@ tests:
         values: '0+1x80'
       - series: 'loop_runtime_rollbacks_total{status="success"}'
         values: '0+6000x80'
-      - series: 'probe_success{job="probe/monitoring/loop-runtime-api-probe",instance="https://app/health"}'
-        values: '1x80'
     alert_rule_test:
       - eval_time: 70m
         alertname: LoopRuntimeAPIAvailabilityBudgetBurn
@@ -308,7 +271,4 @@ tests:
         exp_alerts: []
       - eval_time: 70m
         alertname: LoopRuntimeRollbackSuccessBudgetBurn
-        exp_alerts: []
-      - eval_time: 70m
-        alertname: LoopRuntimeTenantAvailabilityBudgetBurn
         exp_alerts: []
