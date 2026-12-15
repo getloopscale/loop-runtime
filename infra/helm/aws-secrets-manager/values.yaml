@@ -53,6 +53,11 @@ buildSigningKey:
   namespace: argo
   secretsManagerKey: ""
 
+# LoopSandbox's Secrets (templates/sandbox-externalsecrets.yaml), written into `namespace`. Off
+# while it is empty; only the cell that runs the sandboxes sets it.
+sandboxSecrets:
+  namespace: ""
+
 # Third-party credentials staging cannot generate, each a Secrets Manager secret of its own
 # (a JSON object). Empty: the key Resend issues is read from the platform secret
 # (`resend-api-key`), and loop-console gets no Stripe keys.

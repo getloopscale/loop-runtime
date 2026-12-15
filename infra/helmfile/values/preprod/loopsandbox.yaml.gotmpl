@@ -1,0 +1,72 @@
+# LoopSandbox (getloopscale/loop-sandbox deployments/kubernetes/loopsandbox) on the cell with
+# the KVM node (#549). Each sandbox is a Firecracker microVM. Values that name AWS resources
+# follow infra-live: storage/s3, identity/cell-0-loopsandbox, edge/dns and the `sandbox` node
+# group of env.hcl.
+{{- $tag := index .Values.platformImages.tags "loopsandbox" | required "platformImages.tags.loopsandbox is not set" }}
+image:
+  repository: {{ printf "%sloopsandbox" .Values.platformImages.registry | quote }}
+  tag: {{ $tag | quote }}
+
+driver: firecracker
+firecracker:
+  # The root filesystem holds the sandbox agent of the API's commit: one tag for both.
+  assetsImage: {{ printf "%sloopsandbox-firecracker:%s" .Values.platformImages.registry $tag | quote }}
+  nodeSelector:
+    loopscale.dev/sandbox: firecracker
+  tolerations:
+    - key: loopsandbox
+      operator: Equal
+      value: firecracker
+      effect: NoSchedule
+  snapshotKey:
+    existingSecret: loopsandbox-keys
+    key: snapshot-key
+  snapshotStore:
+    bucket: {{ printf "%s-sandbox-snapshots-%s" .Values.aws.namePrefix .Values.aws.accountId | quote }}
+    region: {{ .Values.aws.region | quote }}
+
+serviceAccount:
+  create: true
+  name: loopsandbox-api
+  annotations:
+    eks.amazonaws.com/role-arn: {{ printf "arn:aws:iam::%s:role/%s-%s-loopsandbox" .Values.aws.accountId .Values.aws.namePrefix .Values.sandbox.cell | quote }}
+
+# loop-console and the platform MCP server authenticate the customer and sign what they
+# forward; the API trusts their two keys and nothing else.
+auth:
+  mode: gateway
+  gateway:
+    publicKeys:
+      existingSecret: loopsandbox-keys
+      key: gateway-keys
+    tenantPlan: team
+secretsKey:
+  existingSecret: loopsandbox-keys
+  key: secrets-key
+
+# The bundled PostgreSQL, on a volume: the cells are not let into RDS.
+postgres:
+  existingSecret: loopsandbox-postgres
+  storage:
+    size: 5Gi
+# The firecracker driver runs its worker loops in the API: there is no queue to serve.
+nats:
+  enabled: false
+
+# Core calls the API from another cluster of the same VPC. The certificate is the wildcard of
+# preprod.getloopscale.com that this cell's origin ALB serves too. The targets are the pod's
+# own VPC address. An exec or a log stream may stay quiet longer than the ALB's 60 seconds.
+ingress:
+  enabled: true
+  className: alb
+  host: {{ .Values.sandbox.host | quote }}
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internal
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/inbound-cidrs: {{ .Values.vpcCidr | quote }}
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/certificate-arn: {{ requiredEnv "LOOP_RUNTIME_ORIGIN_CERTIFICATE_ARN" | quote }}
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/healthcheck-path: /v1/readyz
+    alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=3600
+    alb.ingress.kubernetes.io/tags: loopscale:edge=sandbox

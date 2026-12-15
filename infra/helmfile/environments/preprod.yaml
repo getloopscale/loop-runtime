@@ -47,6 +47,8 @@
 #   secret-fetch    ALB of Ingress loop-runtime-system/    core      the host of
 #                   loop-runtime-api-secret-fetch,                   LOOP_RUNTIME_CORE_API_INTERNAL_URL
 #                   internal, HTTPS 443
+#   sandbox         ALB of Ingress loop-runtime-sandbox/   cell-0    sandbox.preprod.getloopscale.com,
+#                   loopsandbox-api, internal, HTTPS 443             which the console and MCP call
 #   custom-domains  NLB of Service loop-runtime-system/    core      cname.preprod.getloopscale.com, which
 #                   loop-edge, internet-facing, TCP                  customers' domains CNAME to
 #
@@ -142,6 +144,8 @@ platformImages:
     loopstore: "6250a3c9efab30523c2117ec87359e79a59a7154"
     loopskills: "20ffc68f938797a65c5110522d2ad554f85d617a"
     loopdatabases: "1ac82838dcd71327c0b72851db694dd53589833c"
+    # loopsandbox-firecracker, the files its microVMs boot from, has the same tag.
+    loopsandbox: "1c0f9d3d4f5dbceaaf1a9f09cfe08c3356f5e0d8"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -263,6 +267,13 @@ dataPlane:
     - loopstore
     - loopskills
     - loopdatabases
+
+# LoopSandbox (#549): the cell whose node group has KVM, the name of its internal load
+# balancer, and the chart loop-sandbox published from the commit of platformImages.
+sandbox:
+  cell: cell-0
+  host: sandbox.preprod.getloopscale.com
+  chartVersion: 0.5.0-sha-1c0f9d3
 
 registries:
   docrPrefix: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"

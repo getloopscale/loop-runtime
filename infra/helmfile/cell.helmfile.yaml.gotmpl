@@ -79,6 +79,13 @@ repositories:
   # The AWS Load Balancer Controller (profile.awsLoadBalancerController).
   - name: eks
     url: https://aws.github.io/eks-charts
+{{- if .Values | getOrNil "sandbox" }}
+  # LoopSandbox's chart, which loop-sandbox's supply-chain workflow publishes. The package is
+  # private: whoever syncs logs in first (helm registry login ghcr.io).
+  - name: loopsandbox
+    url: ghcr.io/getloopscale/charts
+    oci: true
+{{- end }}
 
 # Pre-sync setup (called by the CLI orchestrator BEFORE this helmfile runs):
 #   bash infra/helmfile/scripts/generate-runtime-secrets.sh <env> <cluster-id>
@@ -170,6 +177,11 @@ releases:
       - external-secrets/external-secrets
     values:
       - region: {{ .Values.aws.region | quote }}
+{{- if eq $cell (.Values | get "sandbox.cell" "") }}
+        platformSecret: {{ .Values.aws.platformSecret | quote }}
+        sandboxSecrets:
+          namespace: loop-runtime-sandbox
+{{- end }}
 {{- end }}
 {{- if .Values.profile.awsLoadBalancerController }}
 
@@ -230,6 +242,20 @@ releases:
     chart: prometheus-community/prometheus
     version: 25.27.0
     installed: false
+{{- end }}
+
+{{- if eq (requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$") (.Values | get "sandbox.cell" "none") }}
+
+  # LoopSandbox, on the one cell with a KVM node (environments/<env>.yaml `sandbox:`).
+  - name: loopsandbox
+    namespace: loop-runtime-sandbox
+    chart: loopsandbox/loopsandbox
+    version: {{ .Values.sandbox.chartVersion | quote }}
+    needs:
+      - external-secrets/aws-secrets-manager
+      - kube-system/aws-load-balancer-controller
+    values:
+      - values/{{ .Environment.Name }}/loopsandbox.yaml.gotmpl
 {{- end }}
 
   # The ESO secret-fetch broker: a webhook ClusterSecretStore through which ExternalSecrets
