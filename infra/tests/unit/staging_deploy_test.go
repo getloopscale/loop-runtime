@@ -218,6 +218,8 @@ func (h *deployHarness) deploy() (string, error) {
 		"DEPLOY_STATUS_TOKEN_FILE="+token,
 		"DEPLOY_PLATFORM_CMD="+platform,
 	)
+	// The fake commits carry no push-rules.sh, and a deploy without it fails.
+	cmd.Env = append(cmd.Env, "DEPLOY_METRICS_STORE_CMD=true")
 	cmd.Env = append(cmd.Env, h.extraEnv...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err

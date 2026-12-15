@@ -8,9 +8,11 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -18,8 +20,7 @@ import (
 
 // Alert rules reached staging only when somebody ran install.sh by hand, so a merged rule
 // was not evaluated and nothing said so (#599). The deploy now sends the commit's
-// configuration to the metrics store: push-config.sh on the staging host, load-config.sh on
-// the store.
+// rules to the metrics store: push-rules.sh on the staging host, load-rules.sh on the store.
 
 func (h *deployHarness) metricsStorePush(exit string) string {
 	h.t.Helper()
@@ -45,7 +46,7 @@ func TestStagingDeployLoadsTheCommitsAlertRules(t *testing.T) {
 		t.Fatalf("deploy failed: %v\n%s", err, out)
 	}
 	if got := appliedFiles(t, pushed); !slices.Equal(got, []string{sha}) {
-		t.Errorf("the store got the configuration of %v, want %s once\n%s", got, sha, out)
+		t.Errorf("the store got the rules of %v, want %s once\n%s", got, sha, out)
 	}
 }
 
@@ -68,36 +69,86 @@ func TestStagingDeployFailsWhenTheMetricsStoreRefusesTheRules(t *testing.T) {
 	}
 }
 
-// storeHost stands in for the store: its directory as install.sh leaves it, and a docker and
-// a curl that record their calls. docker exits dockerExit, which is how promtool refuses.
-type storeHost struct {
-	t     *testing.T
-	dir   string
-	calls string
-	bin   string
+// The step used to be skipped when the script was missing, which left the deploy green with
+// another commit's rules.
+func TestStagingDeployFailsWhenTheCommitCannotLoadItsRules(t *testing.T) {
+	h := newDeployHarness(t)
+	h.extraEnv = append(h.extraEnv, "DEPLOY_METRICS_STORE_CMD=")
+	h.commit(stagingPins + "# no push-rules.sh\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+
+	if err == nil || !strings.Contains(out, "push-rules.sh") {
+		t.Fatalf("err = %v, want a failure that names push-rules.sh\n%s", err, out)
+	}
+	if got := strings.Join(h.github.contexts(), ","); got != "staging/deploy=pending,staging/deploy=failure" {
+		t.Errorf("statuses %s, want pending then failure", got)
+	}
 }
 
-func newStoreHost(t *testing.T, dockerExit string) *storeHost {
-	t.Helper()
-	s := &storeHost{t: t, dir: filepath.Join(t.TempDir(), "store"), bin: t.TempDir()}
-	s.calls = filepath.Join(s.bin, "calls")
-	compose, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/metrics-store/compose.yaml"))
-	if err != nil {
-		t.Fatal(err)
+var scriptBesideIt = regexp.MustCompile(`\$HERE/([A-Za-z0-9_-]+\.(?:sh|py|yml|yaml))`)
+
+// No test runs install.sh, since it needs both hosts, so a script it calls could be missing
+// from a commit and only an operator would find out, halfway through.
+func TestMetricsStoreScriptsFindTheFilesTheyCall(t *testing.T) {
+	dir := filepath.Join(repoRoot(), "infra/staging/metrics-store")
+	for script, atLeast := range map[string]int{"install.sh": 5, "push-rules.sh": 1, "write-rules.sh": 1} {
+		raw, err := os.ReadFile(filepath.Join(dir, script))
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		named := map[string]bool{}
+		for _, m := range scriptBesideIt.FindAllStringSubmatch(string(raw), -1) {
+			named[m[1]] = true
+			if _, err := os.Stat(filepath.Join(dir, m[1])); err != nil {
+				t.Errorf("%s uses a file that does not exist: %v", script, err)
+			}
+		}
+		if len(named) < atLeast {
+			t.Errorf("%s names %d files beside it, want at least %d: the pattern no longer matches", script, len(named), atLeast)
+		}
 	}
+}
+
+// storeHost stands in for the store: its directory as install.sh leaves it, a promtool that
+// exits promtoolExit and a curl whose reload exits reloadExit. load-rules.sh takes no setting
+// from its environment, since it runs for whoever holds the key, so the copy under test has
+// its constants replaced.
+type storeHost struct {
+	t      *testing.T
+	dir    string
+	calls  string
+	loader string
+}
+
+func newStoreHost(t *testing.T, promtoolExit, reloadExit string) *storeHost {
+	t.Helper()
+	root := t.TempDir()
+	s := &storeHost{t: t, dir: filepath.Join(root, "store"), calls: filepath.Join(root, "calls"), loader: filepath.Join(root, "load-rules.sh")}
+	s.write(filepath.Join(s.dir, "promtool"), fmt.Sprintf("#!/usr/bin/env bash\nexit %s\n", promtoolExit), 0o755)
+	s.write(filepath.Join(root, "bin", "curl"), fmt.Sprintf("#!/usr/bin/env bash\necho \"$*\" >> %q\n[[ \"$*\" == */-/reload ]] && exit %s\nexit 0\n", s.calls, reloadExit), 0o755)
 	for name, content := range map[string]string{
-		"compose.yaml":           string(compose),
-		"secrets/resend-api-key": "kept",
-		"prometheus.yml":         "old",
-		"alertmanager.yml":       "old",
-		"blackbox.yml":           "old",
-		"rules/kept.yml":         "old",
-		"rules/removed.yml":      "old",
+		"prometheus.yml": "old", "secrets/resend-api-key": "kept", "rules/kept.yml": "old", "rules/removed.yml": "old",
 	} {
 		s.write(filepath.Join(s.dir, name), content, 0o644)
 	}
-	s.write(filepath.Join(s.bin, "docker"), fmt.Sprintf("#!/usr/bin/env bash\necho \"docker $*\" >> %q\n[[ $1 == run ]] && exit %s\nexit 0\n", s.calls, dockerExit), 0o755)
-	s.write(filepath.Join(s.bin, "curl"), fmt.Sprintf("#!/usr/bin/env bash\necho \"curl $*\" >> %q\n", s.calls), 0o755)
+	raw, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/metrics-store/load-rules.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(raw)
+	for old, replacement := range map[string]string{
+		"DIR=/opt/loop-runtime-metrics-store\n": "DIR=" + s.dir + "\n",
+		"export PATH=":                          "export PATH=" + filepath.Join(root, "bin") + ":",
+	} {
+		if strings.Count(script, old) != 1 {
+			t.Fatalf("load-rules.sh holds %q %d times, want once", old, strings.Count(script, old))
+		}
+		script = strings.Replace(script, old, replacement, 1)
+	}
+	s.write(s.loader, script, 0o755)
 	return s
 }
 
@@ -111,32 +162,39 @@ func (s *storeHost) write(path, content string, mode os.FileMode) {
 	}
 }
 
-func (s *storeHost) read(name string) string {
+// files returns everything under the store's directory, by path.
+func (s *storeHost) files() map[string]string {
 	s.t.Helper()
-	b, err := os.ReadFile(filepath.Join(s.dir, name))
-	if os.IsNotExist(err) {
-		return "(absent)"
-	}
+	found := map[string]string{}
+	err := filepath.WalkDir(s.dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Name() == "promtool" {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		rel, _ := filepath.Rel(s.dir, path)
+		found[rel] = string(b)
+		return err
+	})
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	return string(b)
+	return found
 }
 
-func (s *storeHost) load(bundle io.Reader) (string, error) {
+// load runs the loader as sshd runs a login shell, with a command nobody should get to run.
+func (s *storeHost) load(rules io.Reader) (string, error) {
 	s.t.Helper()
-	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/metrics-store/load-config.sh"))
-	cmd.Env = append(os.Environ(), "PATH="+s.bin+":"+os.Getenv("PATH"), "METRICS_STORE_DIR="+s.dir)
-	cmd.Stdin = bundle
+	cmd := exec.Command(s.loader, "-c", "touch "+filepath.Join(s.dir, "ran"))
+	cmd.Stdin = rules
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
 
-func storeBundle(t *testing.T, extra ...*tar.Header) *bytes.Buffer {
+func ruleTar(t *testing.T, extra ...*tar.Header) *bytes.Buffer {
 	t.Helper()
 	var b bytes.Buffer
 	w := tar.NewWriter(&b)
-	for _, name := range []string{"prometheus.yml", "alertmanager.yml", "blackbox.yml", "rules/kept.yml", "rules/added.yml"} {
+	for _, name := range []string{"kept.yml", "added.yml"} {
 		extra = append(extra, &tar.Header{Name: name, Mode: 0o644, Size: 3, Typeflag: tar.TypeReg})
 	}
 	for _, h := range extra {
@@ -144,7 +202,7 @@ func storeBundle(t *testing.T, extra ...*tar.Header) *bytes.Buffer {
 			t.Fatal(err)
 		}
 		if h.Typeflag == tar.TypeReg {
-			if _, err := w.Write([]byte("new")); err != nil {
+			if _, err := w.Write(bytes.Repeat([]byte("new"), int(h.Size)/3)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -155,54 +213,50 @@ func storeBundle(t *testing.T, extra ...*tar.Header) *bytes.Buffer {
 	return &b
 }
 
-func TestMetricsStoreLoadsTheConfigurationItIsSent(t *testing.T) {
-	s := newStoreHost(t, "0")
+func TestMetricsStoreReplacesOnlyItsRules(t *testing.T) {
+	s := newStoreHost(t, "0", "0")
 
-	out, err := s.load(storeBundle(t))
+	out, err := s.load(ruleTar(t))
 
 	if err != nil {
-		t.Fatalf("load-config.sh: %v\n%s", err, out)
+		t.Fatalf("load-rules.sh: %v\n%s", err, out)
 	}
-	for name, want := range map[string]string{
-		"prometheus.yml": "new", "alertmanager.yml": "new", "blackbox.yml": "new",
-		"rules/kept.yml": "new", "rules/added.yml": "new", "rules/removed.yml": "(absent)",
-		"secrets/resend-api-key": "kept",
-	} {
-		if got := s.read(name); got != want {
-			t.Errorf("%s = %q, want %q", name, got, want)
-		}
+	want := map[string]string{
+		"prometheus.yml": "old", "secrets/resend-api-key": "kept", "rules/kept.yml": "new", "rules/added.yml": "new",
 	}
-	calls, _ := os.ReadFile(s.calls)
-	for _, port := range []string{"10.77.0.1:9090", "127.0.0.1:9093", "127.0.0.1:9115"} {
-		if !strings.Contains(string(calls), "http://"+port+"/-/reload") {
-			t.Errorf("nothing reloaded %s:\n%s", port, calls)
-		}
+	if got := s.files(); !maps.Equal(got, want) {
+		t.Errorf("the store holds %v, want %v", got, want)
 	}
-	if strings.Contains(string(calls), "docker compose") {
-		t.Errorf("a deploy must not recreate the store's containers:\n%s", calls)
+	if calls, _ := os.ReadFile(s.calls); !strings.Contains(string(calls), "-X POST http://10.77.0.1:9090/-/reload") {
+		t.Errorf("Prometheus was not reloaded:\n%s", calls)
 	}
 }
 
-func TestMetricsStoreKeepsItsConfigurationWhenItRefusesTheNewOne(t *testing.T) {
+func TestMetricsStoreKeepsItsRulesWhenItRefusesTheNewOnes(t *testing.T) {
+	regular := func(name string, size int64) *tar.Header {
+		return &tar.Header{Name: name, Mode: 0o644, Size: size, Typeflag: tar.TypeReg}
+	}
 	for _, tc := range []struct {
-		name, dockerExit string
-		extra            []*tar.Header
+		name, promtoolExit, reloadExit string
+		extra                          []*tar.Header
 	}{
-		{"promtool refuses it", "1", nil},
-		{"it holds a link", "0", []*tar.Header{{Name: "rules/link.yml", Linkname: "../../store/secrets/resend-api-key", Typeflag: tar.TypeSymlink}}},
-		{"it holds another file", "0", []*tar.Header{{Name: "compose.yaml", Mode: 0o644, Size: 3, Typeflag: tar.TypeReg}}},
+		{"promtool refuses them", "1", "0", nil},
+		{"Prometheus refuses to load them", "0", "22", nil},
+		{"one is a link", "0", "0", []*tar.Header{{Name: "link.yml", Linkname: "/etc/passwd", Typeflag: tar.TypeSymlink}}},
+		{"one is another configuration", "0", "0", []*tar.Header{regular("compose.yaml", 3)}},
+		{"one is in a directory", "0", "0", []*tar.Header{{Name: "sub/", Mode: 0o755, Typeflag: tar.TypeDir}, regular("sub/x.yml", 3)}},
+		{"one leaves the directory", "0", "0", []*tar.Header{regular("../../prometheus.yml", 3)}},
+		{"they are larger than any rule set", "0", "0", []*tar.Header{regular("huge.yml", 6<<20)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newStoreHost(t, tc.dockerExit)
-			out, err := s.load(storeBundle(t, tc.extra...))
+			s := newStoreHost(t, tc.promtoolExit, tc.reloadExit)
+			before := s.files()
+			out, err := s.load(ruleTar(t, tc.extra...))
 			if err == nil {
-				t.Fatalf("load-config.sh exited 0\n%s", out)
+				t.Fatalf("load-rules.sh exited 0\n%s", out)
 			}
-			if s.read("rules/kept.yml") != "old" || s.read("rules/added.yml") != "(absent)" || s.read("prometheus.yml") != "old" {
-				t.Errorf("the running configuration changed\n%s", out)
-			}
-			if calls, _ := os.ReadFile(s.calls); strings.Contains(string(calls), "/-/reload") {
-				t.Errorf("the store was reloaded:\n%s", calls)
+			if after := s.files(); !maps.Equal(after, before) {
+				t.Errorf("the store changed from %v to %v\n%s", before, after, out)
 			}
 		})
 	}
@@ -223,7 +277,7 @@ func TestStagingHostSendsTheRenderedRulesToTheStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	push := func() (string, error) {
-		cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/metrics-store/push-config.sh"))
+		cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/metrics-store/push-rules.sh"))
 		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "METRICS_STORE_KEY_DIR="+host)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
@@ -239,7 +293,7 @@ func TestStagingHostSendsTheRenderedRulesToTheStore(t *testing.T) {
 		}
 	}
 	if out, err := push(); err != nil {
-		t.Fatalf("push-config.sh: %v\n%s", err, out)
+		t.Fatalf("push-rules.sh: %v\n%s", err, out)
 	}
 	raw, err := os.ReadFile(sent)
 	if err != nil {
@@ -256,12 +310,12 @@ func TestStagingHostSendsTheRenderedRulesToTheStore(t *testing.T) {
 		}
 		names = append(names, strings.TrimPrefix(h.Name, "./"))
 	}
-	for _, want := range []string{"prometheus.yml", "alertmanager.yml", "blackbox.yml", "rules/capacity.yml", "rules/admission-policies.yml", "rules/staging-rebuild.yml"} {
+	for _, want := range []string{"tenant-apps.yml", "capacity.yml", "admission-policies.yml", "staging-rebuild.yml"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("the store was not sent %s: %v", want, names)
 		}
 	}
-	if got, _ := os.ReadFile(args); !strings.Contains(string(got), "StrictHostKeyChecking=yes") {
-		t.Errorf("ssh ran without checking the store's host key: %s", got)
+	if got, _ := os.ReadFile(args); !strings.Contains(string(got), "StrictHostKeyChecking=yes") || !strings.Contains(string(got), " loop-runtime-rules@10.77.0.1") {
+		t.Errorf("ssh did not go to the rules account, or ran without checking the store's host key: %s", got)
 	}
 }
