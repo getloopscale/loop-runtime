@@ -199,3 +199,24 @@ func TestRollback_CompletesWithTheSecretStoreRegistryAndBuildsDown(t *testing.T)
 		t.Errorf("the rollback asked the secret store %d time(s), want none", env.secrets.called)
 	}
 }
+
+// emptyBuilds is a build store whose builds list no apps.
+type emptyBuilds struct{ shopBuilds }
+
+func (emptyBuilds) GetBuildApps(context.Context, string) ([]db.BuildAppSpec, error) { return nil, nil }
+
+// Manifests with no app in them would take down everything the environment runs.
+func TestRollback_RefusesABuildThatListsNoApps(t *testing.T) {
+	env := newShopEnvironment(t, savedReplicas{}, activeDomains{}, &fakeSyncContainer{})
+	env.orch.deps.Renderer.(*scaling.ReleaseScaler).Builds = emptyBuilds{}
+
+	_, err := env.orch.Rollback(context.Background(), shopRollback)
+	env.orch.Wait()
+
+	if err == nil || len(env.pusher.pushes) != 0 {
+		t.Fatalf("err = %v with %d push(es), want a refusal and none", err, len(env.pusher.pushes))
+	}
+	if got := env.releases.status("rel-new"); got != string(statemachine.ReleaseActive) {
+		t.Errorf("running release is %s, want ACTIVE", got)
+	}
+}

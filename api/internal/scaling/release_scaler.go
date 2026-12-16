@@ -187,6 +187,10 @@ func (s *ReleaseScaler) renderRelease(ctx context.Context, release *db.Release) 
 	if err != nil {
 		return "", false, fmt.Errorf("scaling: read apps of build %s: %w", release.BuildID, err)
 	}
+	// Pushed, an empty list would take every app of the environment down.
+	if len(apps) == 0 {
+		return "", false, fmt.Errorf("scaling: build %s of release %s lists no apps", release.BuildID, release.ID)
+	}
 	stored, anySaved := StoredScaling{Configs: s.Configs}, false
 	for i := range apps {
 		var saved bool
