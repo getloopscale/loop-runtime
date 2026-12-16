@@ -25,9 +25,15 @@
 #    and never printed, into /opt/loop-runtime-metrics-store/secrets (mode 600, the
 #    container's user).
 # 4. The staging host must reach the store through the tunnel, or the run fails.
+# 5. The account loop-runtime-rules on the store, which every staging deploy uses to load its
+#    commit's rules (push-rules.sh). It owns the rules directory and nothing else, has no
+#    password, and its login shell is load-rules.sh. The store accepts for it one key, made
+#    on the staging host (/etc/loop-runtime-staging/metrics-store-key), from the tunnel only.
+#    root's keys do not change.
 #
 # Every step is idempotent, so the same command rebuilds a new store host and applies a
-# change to the rules or to compose.yaml. The staging rebuild does not touch either host's
+# change to compose.yaml, prometheus.yml or the other two configurations, which no deploy
+# does. The staging rebuild does not touch either host's
 # part: the clusters' agents find the store at the same address after every rebuild.
 set -euo pipefail
 
@@ -54,6 +60,16 @@ MONITORING="$HERE/../../helm/monitoring"
 on() { local host="$1"; shift; ssh -o BatchMode=yes "$host" "$@"; }
 wireguard() { local host="$1"; shift; on "$host" bash -s -- "$@" <"$HERE/wireguard.sh"; }
 
+# Built before either host is touched, so a checkout that cannot build it changes nothing.
+bundle="$(mktemp -d)"
+trap 'rm -rf "$bundle"' EXIT
+cp "$HERE/compose.yaml" "$HERE/prometheus.yml" "$MONITORING/alertmanager.yml" "$bundle/"
+cp "$HERE/load-rules.sh" "$bundle/"
+bash "$HERE/write-rules.sh" "$bundle/rules"
+# The modules are the ones the blackbox exporter on core runs with.
+python3 -I -c 'import sys, yaml; yaml.safe_dump(yaml.safe_load(open(sys.argv[1]))["config"], sys.stdout)' \
+  "$MONITORING/../blackbox-exporter/values.yaml" >"$bundle/blackbox.yml"
+
 echo "install.sh: WireGuard keys"
 store_key="$(wireguard "$METRICS_STORE_SSH" pubkey)"
 staging_key="$(wireguard "$STAGING_SSH" pubkey)"
@@ -62,15 +78,6 @@ echo "install.sh: WireGuard store end"
 wireguard "$METRICS_STORE_SSH" store "$staging_key" "$STAGING_PUBLIC_IP"
 echo "install.sh: WireGuard staging end"
 wireguard "$STAGING_SSH" peer "$store_key" "$METRICS_STORE_PUBLIC_IP"
-
-bundle="$(mktemp -d)"
-trap 'rm -rf "$bundle"' EXIT
-cp "$HERE/compose.yaml" "$HERE/prometheus.yml" "$MONITORING/alertmanager.yml" "$bundle/"
-python3 -I "$HERE/render_rules.py" "$bundle/rules"
-cp "$HERE"/rules/*.yml "$bundle/rules/"
-# The modules are the ones the blackbox exporter on core runs with.
-python3 -I -c 'import sys, yaml; yaml.safe_dump(yaml.safe_load(open(sys.argv[1]))["config"], sys.stdout)' \
-  "$MONITORING/../blackbox-exporter/values.yaml" >"$bundle/blackbox.yml"
 
 # Runs on the store host with the bundle as a tar on its standard input.
 read -r -d '' store_script <<'REMOTE' || true
@@ -94,21 +101,31 @@ fi
 install -d -m 755 "$dir" "$dir/rules"
 install -d -m 755 -o 65534 -g 65534 "$data" "$am_data"
 cp "$staged/compose.yaml" "$staged/prometheus.yml" "$staged/alertmanager.yml" "$staged/blackbox.yml" "$dir/"
-rm -f "$dir"/rules/*.yml
-cp "$staged"/rules/*.yml "$dir/rules/"
 chmod -R a+rX "$dir"
+# The promtool of the Prometheus that runs here, for an account that may not use docker.
+container="$(docker create "$image")"
+docker cp -q "$container:/bin/promtool" "$dir/promtool.new"
+docker rm "$container" >/dev/null
+chown root:root "$dir/promtool.new"
+chmod 755 "$dir/promtool.new"
+mv -f "$dir/promtool.new" "$dir/promtool"
+install -o root -g root -m 755 "$staged/load-rules.sh" "$dir/load-rules.sh.new"
+mv -f "$dir/load-rules.sh.new" "$dir/load-rules.sh"
+rules_user=loop-runtime-rules
+id "$rules_user" >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir "/var/lib/$rules_user" --shell "$dir/load-rules.sh" "$rules_user"
+# No password matches '*', and unlike a locked account sshd still takes its key.
+usermod --password '*' --shell "$dir/load-rules.sh" "$rules_user"
+# root owns the home and the key file, so the account cannot add a key.
+install -d -o root -g root -m 755 "/var/lib/$rules_user" "/var/lib/$rules_user/.ssh"
+chown -R "$rules_user:$rules_user" "$dir/rules"
 # The credentials the previous step wrote stay readable by the container's user alone.
 [[ -s "$dir/secrets/resend-api-key" && -s "$dir/secrets/ntfy-url" && -s "$dir/secrets/deadmans-switch-url" ]] || { echo "install.sh: the Alertmanager's credentials are missing in $dir/secrets" >&2; exit 1; }
 chown -R 65534:65534 "$dir/secrets"
 chmod 700 "$dir/secrets"
 chmod 600 "$dir/secrets"/*
 docker compose -f "$dir/compose.yaml" up -d --quiet-pull
-for _ in $(seq 60); do
-  curl -fs -o /dev/null http://10.77.0.1:9090/-/ready && break
-  sleep 2
-done
-curl -fsS -o /dev/null http://10.77.0.1:9090/-/ready
-curl -fsS -o /dev/null -X POST http://10.77.0.1:9090/-/reload
+# Loads the rules as a deploy does, and the reload takes prometheus.yml too.
+tar -C "$staged/rules" -cf - . | (cd / && runuser -u "$rules_user" -- "$dir/load-rules.sh")
 for _ in $(seq 30); do
   curl -fs -o /dev/null http://127.0.0.1:9093/-/ready && break
   sleep 2
@@ -157,4 +174,32 @@ tar -C "$bundle" -cf - . | on "$METRICS_STORE_SSH" "bash -c $(printf '%q' "$stor
 
 echo "install.sh: reaching the store from the staging host through the tunnel"
 on "$STAGING_SSH" "for _ in \$(seq 15); do curl -fs -o /dev/null --max-time 5 http://10.77.0.1:9090/-/ready && exit 0; sleep 2; done; echo 'the staging host does not reach 10.77.0.1:9090' >&2; exit 1"
+
+# On the staging host, with the store's host key on standard input: prints the public half
+# of the deploy's key, which it makes once.
+read -r -d '' deploy_key <<'REMOTE' || true
+set -euo pipefail
+key=/etc/loop-runtime-staging/metrics-store-key
+[[ -s "$key" ]] || ssh-keygen -q -t ed25519 -N '' -C loop-runtime-staging-deploy -f "$key" </dev/null
+read -r type blob _
+[[ "$type" == ssh-ed25519 && -n "$blob" ]] || { echo "install.sh: the store has no ed25519 host key" >&2; exit 1; }
+printf '10.77.0.1 %s %s\n' "$type" "$blob" >/etc/loop-runtime-staging/metrics-store-known-hosts
+cat "$key.pub"
+REMOTE
+
+# On the store host, with that public key on standard input: the only key of the account.
+read -r -d '' authorize_key <<'REMOTE' || true
+set -euo pipefail
+read -r type blob _
+[[ "$type" == ssh-ed25519 && "$blob" =~ ^[A-Za-z0-9+/=]+$ ]] || { echo "install.sh: the staging host gave no ed25519 key" >&2; exit 1; }
+file=/var/lib/loop-runtime-rules/.ssh/authorized_keys
+printf 'restrict,from="10.77.0.2",command="load-rules" %s %s loop-runtime-staging-deploy\n' "$type" "$blob" >"$file.new"
+chmod 644 "$file.new"
+mv -f "$file.new" "$file"
+REMOTE
+
+echo "install.sh: the deploy's key to the store's rules"
+on "$METRICS_STORE_SSH" cat /etc/ssh/ssh_host_ed25519_key.pub \
+  | on "$STAGING_SSH" "bash -c $(printf '%q' "$deploy_key")" \
+  | on "$METRICS_STORE_SSH" "bash -c $(printf '%q' "$authorize_key")"
 echo "install.sh: done"

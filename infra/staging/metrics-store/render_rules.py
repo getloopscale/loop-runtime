@@ -16,7 +16,7 @@
 #   admission-policies.yml   the alerts of charts/loop-runtime-admission-policies, which
 #                            are helm templates: rendered with the chart's own values
 #
-# The sources stay the single definition; install.sh runs this before it ships the files.
+# The sources stay the single definition; write-rules.sh runs this before the files are shipped.
 # The store release on core (infra/helm/monitoring/values-metrics-store.yaml.gotmpl) reads
 # the same sources itself, since the machine that installs it may have no PyYAML.
 import glob
