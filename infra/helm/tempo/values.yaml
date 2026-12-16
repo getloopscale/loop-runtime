@@ -31,6 +31,11 @@ tempo:
     max_block_duration: 10m
   # The chart defaults to a 1 GiB ballast, which delays Go's garbage collector past the limit.
   memBallastSizeMbs: 0
+  # Go collects garbage harder as Tempo nears this. Go can pass it, and the container's limit
+  # also counts memory outside Go, so the two are 174 MiB apart.
+  extraEnv:
+    - name: GOMEMLIMIT
+      value: 850MiB
   storage:
     trace:
       backend: local
@@ -39,13 +44,14 @@ tempo:
       wal:
         path: /var/tempo/wal
 
+  # Compacting blocks is the peak: 450 MiB on staging, and 681 MiB at four times its traces.
   resources:
     limits:
       cpu: "300m"
-      memory: "512Mi"
+      memory: "1Gi"
     requests:
       cpu: "100m"
-      memory: "256Mi"
+      memory: "512Mi"
 
   # Hardened container securityContext (INF-G08 + plan ADR D7).
   # Tempo writes traces to /var/tempo (PVC mount); root FS can be read-only.

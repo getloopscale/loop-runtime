@@ -8,7 +8,7 @@
 // through loop-console's /engine proxy, which names the team in the token it mints, so
 // the switch is followed by a new token (getloopscale/loop-console#717, #718).
 // Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=team-roles
-// LIVE pre-conditions: infra/staging/validate.sh seeded the member identity and points
+// LIVE pre-conditions: infra/validate/validate.sh seeded the member identity and points
 // LOOP_RUNTIME_DOGFOOD_MEMBER_SESSION_PATH at its Kratos session.
 
 package dogfood

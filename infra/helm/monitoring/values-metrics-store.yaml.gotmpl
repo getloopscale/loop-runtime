@@ -6,9 +6,8 @@
 # on port 9090, the same name and port staging's store answers on.
 #
 # It scrapes only itself. It evaluates the per-app recording rules loop-runtime-api reads
-# (tenant-app-recording-rules.yml) and every alert of manifests/prometheusrule-*.yaml, read
-# from those files at render time, so a rule file added there is loaded here too. The
-# staging store renders the same sources with infra/staging/metrics-store/render_rules.py.
+# (tenant-app-recording-rules.yml) and every alert of manifests/prometheusrule-*.yaml and of
+# the admission-policies chart, read from those sources at render time. The staging store renders the same sources with infra/staging/metrics-store/render_rules.py.
 #
 # The other clusters reach it through:
 #   - an internal ALB (profile.awsLoadBalancerController): the metrics-store-internal
@@ -30,6 +29,16 @@
 {{- range $file := readDir "manifests" }}
 {{- if regexMatch "/prometheusrule-[^/]+\\.yaml$" $file }}
 {{- $alertGroups = concat $alertGroups (readFile $file | fromYaml | get "spec.groups") }}
+{{- end }}
+{{- end }}
+{{- /* The alerts of a chart are helm templates. A chart that starts to declare some is added
+       here and to render_rules.py. */ -}}
+{{- range $chart := list "loop-runtime-admission-policies" }}
+{{- range $doc := exec "helm" (list "template" $chart (printf "../../../charts/%s" $chart)) | splitList "\n---\n" }}
+{{- $object := fromYaml $doc }}
+{{- if eq ($object | get "kind" "") "PrometheusRule" }}
+{{- $alertGroups = concat $alertGroups ($object | get "spec.groups") }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- /* Environments share the inbox and the phone. The email lists an alert's labels, external

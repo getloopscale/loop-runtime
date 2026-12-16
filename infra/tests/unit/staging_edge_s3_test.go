@@ -112,7 +112,7 @@ func TestStagingValidateSelectsTheS3EdgeJourney(t *testing.T) {
 	script, _ := validateScript(t)
 	journeys := regexp.MustCompile(`(?m)^JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(script)
 	if journeys == nil {
-		t.Fatal("infra/staging/validate.sh declares no default JOURNEYS")
+		t.Fatal("infra/validate/validate.sh declares no default JOURNEYS")
 	}
 	selected := false
 	for _, label := range strings.Split(journeys[1], "||") {

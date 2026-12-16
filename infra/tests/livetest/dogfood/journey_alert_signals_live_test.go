@@ -93,6 +93,10 @@ var unseenOnStaging = map[string]alertsignals.Unseen{
 		Reason:   "the series starts at the first request the API server refuses",
 		Evidence: `argo_workflows_k8s_request_total{status_code="200"}`,
 	},
+	`apiserver_validating_admission_policy_check_total{policy="loop-runtime-protect-platform-deletes",enforcement_action="deny"}`: {
+		Reason:   "the delete guardrail warns on staging, and the series starts at the first delete it denies",
+		Evidence: `apiserver_cel_compilation_duration_seconds_count{cluster="core"}`,
+	},
 	`policy_controller_request_count{admission_allowed="false"}`: {
 		Reason:   "the series starts at the first pod the webhook refuses",
 		Evidence: `policy_controller_request_count{admission_allowed!=""}`,
@@ -125,10 +129,13 @@ var _ = Describe("Alerts have a signal", Label("live", "dogfood", "alert-signals
 		rules, err := alertsignals.Load(rulesDir)
 		Expect(err).ToNot(HaveOccurred())
 
+		unseen, err := unseenWithVolumeStats(unseenOnStaging, os.Getenv(VolumeStatsEnv))
+		Expect(err).ToNot(HaveOccurred())
+
 		query := alertsignals.PrometheusQuery(&http.Client{Timeout: 30 * time.Second}, store)
 		// An exporter the deploy just added is first scraped up to a minute after it starts.
 		Eventually(func(g Gomega, ctx context.Context) {
-			absent, stale, err := alertsignals.Find(ctx, rules, query, unseenOnStaging)
+			absent, stale, err := alertsignals.Find(ctx, rules, query, unseen)
 			g.Expect(err).ToNot(HaveOccurred())
 			// Gomega cuts a long value short, and the cut would hide the last alerts.
 			lines := make([]string, 0, len(absent))

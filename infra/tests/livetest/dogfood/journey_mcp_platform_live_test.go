@@ -13,7 +13,7 @@
 //
 // Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=mcp-platform
 //
-// LIVE pre-conditions: infra/staging/validate.sh points LOOP_RUNTIME_DOGFOOD_MCP_URL at the
+// LIVE pre-conditions: infra/validate/validate.sh points LOOP_RUNTIME_DOGFOOD_MCP_URL at the
 // server, LOOP_RUNTIME_DOGFOOD_SESSION_PATH at the validation identity's Kratos session,
 // LOOP_RUNTIME_DOGFOOD_MEMBER_SESSION_PATH at the member identity's (another team), and
 // LOOP_RUNTIME_DOGFOOD_JWT_PATH at the validation identity's engine token.
