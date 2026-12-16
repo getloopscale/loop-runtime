@@ -16,9 +16,9 @@ import (
 // The image database-bootstrap runs the roles SQL with (infra/helm/database-bootstrap/values.yaml).
 const provisionRolesPostgresImage = testimages.Postgres
 
-// rolesPostgres is a throwaway Postgres in Docker with a database `app` owned by `owner`, a
-// role that has CREATEROLE and CREATEDB and is not a superuser: what a managed database such
-// as RDS gives as its master user.
+// rolesPostgres is a throwaway Postgres in Docker with a database `app` owned by `owner`, the
+// role RDS gives as its master user: CREATEROLE, CREATEDB and INHERIT, a member of
+// rds_superuser, and not a superuser.
 type rolesPostgres struct {
 	t         *testing.T
 	container string
@@ -51,7 +51,10 @@ func startRolesPostgres(t *testing.T) *rolesPostgres {
 		}
 		time.Sleep(time.Second)
 	}
-	pg.mustPsql("postgres", "postgres", "-c", "CREATE ROLE owner LOGIN CREATEROLE CREATEDB NOSUPERUSER")
+	// RDS's master user: never SUPERUSER, a member of rds_superuser, which holds CREATEROLE and
+	// CREATEDB without being a superuser either (#656).
+	pg.mustPsql("postgres", "postgres", "-c", "CREATE ROLE rds_superuser NOLOGIN NOSUPERUSER CREATEROLE CREATEDB")
+	pg.mustPsql("postgres", "postgres", "-c", "CREATE ROLE owner LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE IN ROLE rds_superuser")
 	pg.mustPsql("postgres", "postgres", "-c", "CREATE DATABASE app OWNER owner")
 
 	sql, err := filepath.Abs(filepath.Join("..", "..", "scripts", "production", "provision-db-roles.sql"))
