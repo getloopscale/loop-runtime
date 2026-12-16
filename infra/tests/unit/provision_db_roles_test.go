@@ -9,10 +9,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/getloopscale/loop-runtime/infra/tests/testimages"
 )
 
 // The image database-bootstrap runs the roles SQL with (infra/helm/database-bootstrap/values.yaml).
-const provisionRolesPostgresImage = "postgres:16.10-alpine3.22"
+const provisionRolesPostgresImage = testimages.Postgres
 
 // rolesPostgres is a throwaway Postgres in Docker with a database `app` owned by `owner`, a
 // role that has CREATEROLE and CREATEDB and is not a superuser: what a managed database such
