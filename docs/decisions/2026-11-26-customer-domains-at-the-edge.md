@@ -41,7 +41,7 @@ by us, and nothing was created on AWS to test option C.
 3. In production the fleet sits behind a network load balancer, and customers point their
    CNAME at it. It needs certificate storage shared by its instances.
 4. Staging already runs this, with one Caddy on the host. On 2026-11-26
-   `https://staging-app.theokit.dev/health` answered 200 with a Let's Encrypt certificate
+   `https://staging-app.loopscale.test/health` answered 200 with a Let's Encrypt certificate
    issued on demand, and an unregistered host was refused.
 
 5. On 2026-11-27 the maintainer settled where the fleet runs and what it shares. It runs as
