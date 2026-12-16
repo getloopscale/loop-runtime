@@ -15,6 +15,7 @@ EMULATOR_DIR="${VALIDATE_EMULATOR_DIR:-/var/lib/aws-emulator/.aws/emulator/9597}
 
 # Every journey runs on staging.
 LEFT_OUT=()
+ONLY_JOURNEY=""
 
 # The staging host runs out of memory when every group starts its first deploy at once: on
 # e7ac663 the load reached 66 on 8 cores a minute after seven groups started, and on b3a890a
