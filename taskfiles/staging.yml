@@ -43,6 +43,14 @@ vars:
   # come from infra/tools/tools.lock, the preprod runner's as well (#647). kind is the one the
   # emulator's own CI runs its harness with.
   KIND_VERSION: v0.31.0
+  # The Kubernetes minor the staging clusters run; infra/staging/cluster-version-check.sh fails
+  # the deploy when they run another one.
+  STAGING_KUBERNETES_VERSION: "1.34"
+  # STAGING_KUBECTL_EXCEPTION (#658): the lock's kubectl follows production, v1.37.4, which does
+  # not support a 1.34 server (kubectl allows one minor of skew). Until the staging clusters move
+  # to 1.37, the host keeps this kubectl and installs everything else from the lock. A unit test
+  # fails once STAGING_KUBERNETES_VERSION reaches 1.36 with this exception still here.
+  KUBECTL_VERSION: v1.35.0
   # The versions infra-live's CI plans and applies with.
   TERRAFORM_VERSION: 1.14.6
   TERRAGRUNT_VERSION: v1.0.8
@@ -143,8 +151,17 @@ tasks:
           echo "$(awk '$2 == "terragrunt_linux_amd64" {print $1}' "$tmp/terragrunt.sums")  $tmp/terragrunt" | sha256sum --check --quiet
           install_binary "$tmp/terragrunt" terragrunt
         fi
-        # The tools preprod installs with, from the same lock and installer (#647).
-        bash infra/tools/install-tools.sh infra/tools/tools.lock /usr/local/bin
+        # STAGING_KUBECTL_EXCEPTION (#658): kubectl stays the host's own, at KUBECTL_VERSION.
+        if ! kubectl version --client 2>/dev/null | grep -q "{{.KUBECTL_VERSION}}"; then
+          curl -fsSLo "$tmp/kubectl" "https://dl.k8s.io/release/{{.KUBECTL_VERSION}}/bin/linux/amd64/kubectl"
+          curl -fsSLo "$tmp/kubectl.sha256" "https://dl.k8s.io/release/{{.KUBECTL_VERSION}}/bin/linux/amd64/kubectl.sha256"
+          echo "$(cat "$tmp/kubectl.sha256")  $tmp/kubectl" | sha256sum --check --quiet
+          install_binary "$tmp/kubectl" kubectl
+        fi
+        # The tools preprod installs with, from the same lock and installer (#647), minus kubectl.
+        mkdir -p {{.STAGING_ROOT}}
+        grep -vP '^kubectl\t' infra/tools/tools.lock > {{.STAGING_ROOT}}/tools.lock
+        bash infra/tools/install-tools.sh {{.STAGING_ROOT}}/tools.lock /usr/local/bin
       - kind version
       - kubectl version --client
       - helm version --short
@@ -300,6 +317,7 @@ tasks:
       # host:tools only downloads what is missing or at another version.
       - task: host:tools
       - task: platform:kubeconfig
+      - bash infra/staging/cluster-version-check.sh {{.STAGING_KUBERNETES_VERSION}} core build cell-0 cell-1 secrets
       - |
         set -euo pipefail
         eval "$(task staging:platform:outputs)"
