@@ -32,7 +32,7 @@ func preprodInstall(t *testing.T, phase string, env ...string) (calls []string, 
 	}
 	write("infra/preprod/install.sh", string(script))
 	for _, path := range []string{
-		"infra/preprod/sync.sh", "infra/preprod/openbao-init.sh", "infra/preprod/openbao-ready.sh", "infra/staging/platform-issued-keys.sh", "infra/staging/rollout-check.sh",
+		"infra/preprod/sync.sh", "infra/preprod/preflight.sh", "infra/preprod/openbao-init.sh", "infra/preprod/openbao-ready.sh", "infra/staging/platform-issued-keys.sh", "infra/staging/rollout-check.sh",
 		"infra/helmfile/scripts/seed-aws-platform-secret.sh", "infra/helmfile/scripts/seed-aws-cosign-key.sh",
 		"infra/helmfile/scripts/bootstrap-aws-clusters.sh",
 	} {
@@ -55,7 +55,6 @@ esac
 		write("bin/"+tool, "exit 0\n")
 	}
 	write("bin/kubectl", `case "$*" in
-  "--context ${SILENT:-none} "*) exit 1 ;;
   *"apply -f -"*) cat >/dev/null ;;
   *"apply --server-side"*) echo "crds $2" >> "$CALLS" ;;
   *"health/ready"*) echo "api ready?" >> "$CALLS"; [[ -z "${NOT_READY:-}" ]] ;;
@@ -81,6 +80,7 @@ func TestPreprodInstallRunsEachStepAfterWhatItReads(t *testing.T) {
 		t.Fatalf("install.sh: %v\n%s", err, out)
 	}
 	want := []string{
+		"preflight.sh platform",
 		"openbao-ready.sh",
 		"seed-aws-platform-secret.sh loop-runtime/preprod/platform",
 		"platform-issued-keys.sh loop-runtime/preprod/platform", "issued 600 issued-keys",
@@ -109,7 +109,7 @@ func TestPreprodInstallsOpenBaoApartFromThePlatform(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install.sh openbao: %v\n%s", err, out)
 	}
-	if want := []string{"crds secrets", "sync.sh secrets"}; !slices.Equal(calls, want) {
+	if want := []string{"preflight.sh openbao", "crds secrets", "sync.sh secrets"}; !slices.Equal(calls, want) {
 		t.Errorf("steps = %q, want %q", calls, want)
 	}
 }
@@ -127,7 +127,7 @@ func TestPreprodInstallGoesOnWithoutThirdPartyKeys(t *testing.T) {
 
 func TestPreprodInstallStopsAtTheFirstFailure(t *testing.T) {
 	for name, tc := range map[string]struct{ env, last, says string }{
-		"a cluster does not answer":  {"SILENT=cell-1", "", "cell-1"},
+		"the preflight fails":        {"FAILS=preflight.sh platform", "preflight.sh platform", ""},
 		"no service-auth keys":       {"PLATFORM_SECRET_VALUE={}", "seed-aws-cosign-key.sh loop-runtime/preprod/cosign-signing-key", "service-auth"},
 		"OpenBao is not initialised": {"FAILS=openbao-ready.sh", "openbao-ready.sh", ""},
 		"the API never gets ready":   {"NOT_READY=1", "api ready?", "not ready"},

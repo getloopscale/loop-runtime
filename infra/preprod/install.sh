@@ -15,7 +15,7 @@
 #
 # getloopscale/infra-live's preprod-clusters.yml runs it on the runner inside the VPC, since the
 # clusters' API is private, with the outputs of the stack as the variables sync.sh names. Needs
-# aws, kubectl, helm, helmfile, cosign, go, jq, yq (mikefarah's v4), openssl and python3, and AWS
+# aws, kubectl, helm, helmfile, cosign, curl, go, jq, yq (mikefarah's v4), openssl and python3, and AWS
 # credentials that may read and write the secrets under loop-runtime/preprod/.
 #
 # `platform` is idempotent: run it again after a failure. Secrets and keys that exist are kept.
@@ -24,6 +24,9 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 CRDS="https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.96.0/example/prometheus-operator-crd"
+# The ServiceMonitor, PodMonitor and PrometheusRule kinds the charts create objects of.
+MONITORING_CRDS="$CRDS/monitoring.coreos.com_servicemonitors.yaml $CRDS/monitoring.coreos.com_prometheusrules.yaml $CRDS/monitoring.coreos.com_podmonitors.yaml"
+export MONITORING_CRDS
 PLATFORM_SECRET=loop-runtime/preprod/platform
 # {"data-plane-openai-api-key": "..."}: keys a third party issues. Kept apart from the platform
 # secret, which goes with the stack.
@@ -44,7 +47,7 @@ scripts=infra/helmfile/scripts
 # Every tool, checked before any cluster is touched: a missing one used to show only at the step
 # that needed it, a whole install later (#645).
 missing=()
-for tool in aws kubectl helm helmfile cosign go jq yq openssl python3; do
+for tool in aws kubectl helm helmfile cosign curl go jq yq openssl python3; do
   command -v "$tool" >/dev/null || missing+=("$tool")
 done
 if ((${#missing[@]})); then
@@ -56,20 +59,19 @@ KUBECONFIG="$(mktemp)" # mode 0600
 export KUBECONFIG
 issued="$(mktemp)"
 trap 'rm -f "$KUBECONFIG" "$issued"' EXIT
-for cluster in "${clusters[@]}"; do
-  aws eks update-kubeconfig --name "loop-runtime-preprod-$cluster" --alias "$cluster" >/dev/null
-  kubectl --context "$cluster" --request-timeout=30s get namespaces >/dev/null || { log "the API of $cluster does not answer"; exit 1; }
-done
+# Credentials, the clusters' APIs, the CRDs and every chart, before the first change: a chart
+# repository that did not answer used to stop the install inside a sync (#644). It writes the
+# kubeconfig's contexts.
+bash infra/preprod/preflight.sh "$phase"
 
-# The ServiceMonitor, PodMonitor and PrometheusRule kinds the charts create objects of.
 monitoring_crds() {
-  local cluster
+  local cluster url files=()
+  for url in $MONITORING_CRDS; do
+    files+=(-f "$url")
+  done
   for cluster in "$@"; do
     kubectl --context "$cluster" create namespace monitoring --dry-run=client -o yaml | kubectl --context "$cluster" apply -f - >/dev/null
-    kubectl --context "$cluster" apply --server-side \
-      -f "$CRDS/monitoring.coreos.com_servicemonitors.yaml" \
-      -f "$CRDS/monitoring.coreos.com_prometheusrules.yaml" \
-      -f "$CRDS/monitoring.coreos.com_podmonitors.yaml" >/dev/null
+    kubectl --context "$cluster" apply --server-side "${files[@]}" >/dev/null
   done
 }
 

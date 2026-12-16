@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `infra/preprod/install.sh` runs `infra/preprod/preflight.sh` before it changes anything: it checks the AWS credentials, the API of every cluster of the phase, the Prometheus Operator CRD downloads, and downloads every chart the phase installs, with the remote dependencies of the local charts. It names every problem in one run, so a chart repository that does not answer stops the install before the first sync and not inside it. (#652)
 - Migration 000078 adds `early_access_grants`, the hashed addresses allowed to create an account while loop-console's early access gate is on, and the chart's `config.earlyAccessGate` sets `EARLY_ACCESS_GATE`. The staging and prod overlays turn the gate on. (getloopscale/loop-console#844)
 
 ### Changed
