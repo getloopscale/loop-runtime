@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	valkeyImage    = "valkey/valkey:8.1"
+	valkeyImage    = "mirror.gcr.io/valkey/valkey:8.1@sha256:d7fbb828d41b0d6859be1f33d53f65b5f7c3f07a4052e6b83b3b3664d2f147cd"
 	valkeyPassword = "test-token"
 	serviceSecret  = "test-service-secret"
 )

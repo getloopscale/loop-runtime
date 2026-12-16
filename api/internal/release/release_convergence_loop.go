@@ -56,6 +56,11 @@ type ReleaseConvergenceStore interface {
 	GetByIDTx(ctx context.Context, tx db.DBTX, id string) (*db.Release, error)
 }
 
+// GitManifestReader reads manifests from the history of the GitOps repository.
+type GitManifestReader interface {
+	GetManifestsAtCommit(ctx context.Context, tenantID, projectID, env, commitSHA string) ([]byte, error)
+}
+
 // ReleaseConvergenceLoop asynchronously verifies that PENDING releases
 // converge (ArgoCD syncs and apps become healthy).
 //

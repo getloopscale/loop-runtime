@@ -48,9 +48,13 @@ type RollbackOrchestratorDeps struct {
 	// before Phase 5 flips any release state. Required — it is the same
 	// activator the build path uses, wired at the composition root.
 	Delivery deploycontracts.DeliveryActivator
+	// Renderer renders the manifests of the release being delivered with the
+	// environment's current domains and scale (scaling.ReleaseScaler). Required.
+	Renderer ReleaseRenderer
 	// SavedScale delivers the environment's saved scaling configuration to the
-	// reactivated release (scaling.ReleaseScaler). Optional: without it the
-	// environment keeps the replica count of the rolled back manifests.
+	// reactivated release (scaling.ReleaseScaler), for a scale saved while the
+	// rollback was running. Optional: without it such a scale waits for the
+	// next deploy.
 	SavedScale SavedScaleDeliverer
 	// PublicDomain is the operator's public wildcard (LOOP_RUNTIME_PUBLIC_DOMAIN). The
 	// rollback URL is composed on it, falling back to the request's BaseDomain
@@ -118,6 +122,13 @@ type RollbackResult struct {
 	URL         string
 }
 
+// errRollbackRendererNotWired is returned when the orchestrator was constructed
+// without a ReleaseRenderer, before any release state changes.
+var errRollbackRendererNotWired = &loopruntimeerrors.LoopRuntimeError{
+	Code:    loopruntimeerrors.ErrInternalError.Code,
+	Message: "rollback orchestrator: no release renderer wired; set RollbackOrchestratorDeps.Renderer at the composition root",
+}
+
 // errRollbackDeliveryNotWired is returned when the orchestrator was constructed
 // without a DeliveryActivator — a wiring bug, refused before any release state
 // changes rather than discovered as a nil-interface panic mid-rollback.
@@ -168,6 +179,9 @@ func (o *RollbackOrchestrator) Rollback(ctx context.Context, req RollbackRequest
 	if o.deps.Delivery == nil {
 		return nil, errRollbackDeliveryNotWired
 	}
+	if o.deps.Renderer == nil {
+		return nil, errRollbackRendererNotWired
+	}
 
 	logger := o.deps.Logger.With(
 		"tenant_id", req.TenantID,
@@ -176,12 +190,13 @@ func (o *RollbackOrchestrator) Rollback(ctx context.Context, req RollbackRequest
 		"correlation_id", req.CorrelationID,
 	)
 
-	currentRelease, targetRelease, rollbackID, err := o.beginRollback(ctx, req)
+	begun, err := o.beginRollback(ctx, req)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
+	currentRelease, targetRelease, rollbackID := begun.current, begun.target, begun.id
 
 	logger.Info("rollback initiated",
 		"current_release", currentRelease.ID,
@@ -200,6 +215,7 @@ func (o *RollbackOrchestrator) Rollback(ctx context.Context, req RollbackRequest
 			ProjectName:   req.ProjectName,
 			Environment:   req.Environment,
 			TargetRelease: rollbackTargetFrom(targetRelease),
+			Manifests:     begun.manifests,
 			CorrelationID: req.CorrelationID,
 		},
 	}
@@ -245,10 +261,24 @@ type rollbackRun struct {
 	logger   *slog.Logger
 }
 
-// beginRollback resolves the target, moves the current ACTIVE release to
-// ROLLING_BACK and records the rollback, inside the environment lock.
-func (o *RollbackOrchestrator) beginRollback(ctx context.Context, req RollbackRequest) (current, target *db.Release, rollbackID string, err error) {
-	err = o.deps.Locker.WithLock(ctx, req.TenantID, req.ProjectID, req.Environment, func(tx db.DBTX) error {
+// begunRollback is what beginRollback decided under the environment lock.
+type begunRollback struct {
+	// id names the record of the rollback; empty when none is kept.
+	id              string
+	current, target *db.Release
+	// manifests are the target's, rendered for the environment as it is now.
+	manifests string
+}
+
+// beginRollback resolves the target, renders its manifests, moves the current
+// ACTIVE release to ROLLING_BACK and records the rollback, inside the
+// environment lock.
+func (o *RollbackOrchestrator) beginRollback(ctx context.Context, req RollbackRequest) (begunRollback, error) {
+	var (
+		current, target       *db.Release
+		rollbackID, manifests string
+	)
+	err := o.deps.Locker.WithLock(ctx, req.TenantID, req.ProjectID, req.Environment, func(tx db.DBTX) error {
 		active, err := o.deps.Releases.GetActiveByEnvTx(ctx, tx, req.TenantID, req.ProjectID, req.Environment)
 		if err != nil {
 			return fmt.Errorf("rollback: get active release: %w", err)
@@ -281,6 +311,14 @@ func (o *RollbackOrchestrator) beginRollback(ctx context.Context, req RollbackRe
 			target = found
 		}
 
+		// Rendered, never read back from the target's commit: that one has the
+		// domains and the scale of its day, and pushing it took down a domain
+		// added since (#625). A render that fails leaves the environment as it
+		// is.
+		if manifests, err = o.deps.Renderer.RenderRelease(ctx, target); err != nil {
+			return fmt.Errorf("rollback: render release %s: %w", target.ID, err)
+		}
+
 		if _, err := o.deps.Releases.UpdateStatus(ctx, tx, current.ID, string(statemachine.RPEventRollbackStarted)); err != nil {
 			return fmt.Errorf("rollback: transition to ROLLING_BACK: %w", err)
 		}
@@ -300,9 +338,9 @@ func (o *RollbackOrchestrator) beginRollback(ctx context.Context, req RollbackRe
 		return nil
 	})
 	if err != nil {
-		return nil, nil, "", err
+		return begunRollback{}, err
 	}
-	return current, target, rollbackID, nil
+	return begunRollback{id: rollbackID, current: current, target: target, manifests: manifests}, nil
 }
 
 // closeRecord counts the rollback and writes its outcome on its record. Every started
@@ -476,9 +514,9 @@ func (o *RollbackOrchestrator) keepCurrentActive(work context.Context, run rollb
 // The rollback pushed the target's manifests before it was abandoned. Left
 // there, the cluster converges on the target at its next sync while the API
 // reports the other release, which is the disagreement found on staging (#121).
-// The delivery is the one a rollback uses, aimed at the release kept active;
-// its sync is not awaited, and the saved scale follows it as it follows a
-// rollback, because a release's own manifests carry its build's replica count.
+// The delivery is the one a rollback uses, aimed at the release kept active
+// and rendered for the environment as it is now; its sync is not awaited, and
+// the saved scale follows it as it follows a rollback.
 //
 // It runs only when this rollback put the release back to ACTIVE. When
 // something else moved the environment on, a deploy for one, the manifests in
@@ -488,7 +526,11 @@ func (o *RollbackOrchestrator) restoreKeptRelease(work context.Context, run roll
 	defer cancel()
 	restore := run.delivery
 	restore.TargetRelease = rollbackTargetFrom(run.current)
-	if err := o.deps.Delivery.Rollback(ctx, restore); err != nil {
+	var err error
+	if restore.Manifests, err = o.deps.Renderer.RenderRelease(ctx, run.current); err == nil {
+		err = o.deps.Delivery.Rollback(ctx, restore)
+	}
+	if err != nil {
 		run.logger.Error("rollback abandoned, and the manifests of the release kept active could not be delivered again; the cluster may run the rollback target while the API reports the release kept active, until the next deploy",
 			"current_release", run.current.ID, "target_release", run.target.ID, "error", err)
 		return
@@ -507,18 +549,20 @@ func rollbackFailureReason(cause error) string {
 	return cause.Error()
 }
 
-// deliverSavedScale puts the environment's saved scaling configuration back
-// over the rolled back manifests, which carry the replica count of the older
-// release. It runs after the target is ACTIVE, because the scaler renders the
-// active release. A failure does not fail the rollback: the older release is
-// serving, and a repeated scale request delivers the config again.
+// deliverSavedScale delivers the environment's saved scaling configuration
+// again after a rollback. The rolled back manifests already have the one saved
+// when they were rendered; a scale requested while the rollback ran was saved
+// and not delivered, because no release was active. It runs after the target is
+// ACTIVE, because the scaler renders the active release. A failure does not
+// fail the rollback: the older release is serving, and a repeated scale request
+// delivers the config again.
 func (o *RollbackOrchestrator) deliverSavedScale(ctx context.Context, logger *slog.Logger, req RollbackRequest) {
 	if o.deps.SavedScale == nil {
 		return
 	}
 	delivered, err := o.deps.SavedScale.DeliverSaved(ctx, req.TenantID, req.ProjectID, req.Environment)
 	if err != nil {
-		logger.Error("rollback: saved scaling config not delivered; the environment runs the replica count of the rolled back release",
+		logger.Error("rollback: saved scaling config not delivered again; a scale requested while the rollback ran is not applied",
 			"error", err)
 		return
 	}

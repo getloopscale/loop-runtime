@@ -248,13 +248,31 @@ jobs:
       # Without the `live` tag only the offline tests of the journeys run: they check the
       # probe app and the client the staging journeys use, so a broken fixture fails here
       # and not on the staging host.
+      # The Docker-based tests pull their images from mirrors by digest
+      # (infra/tests/testimages). Docker Hub is made unreachable here so a test that pulls
+      # from it fails on the PR that adds it, not on a later PR the day Docker Hub answers
+      # 429 (#650).
+      - name: Make Docker Hub unreachable for the tests
+        if: matrix.shard == 'infra'
+        run: |
+          set -euo pipefail
+          for host in docker.io index.docker.io registry-1.docker.io auth.docker.io \
+            registry.hub.docker.com production.cloudflare.docker.com; do
+            echo "0.0.0.0 ${host}" | sudo tee -a /etc/hosts >/dev/null
+          done
+          if timeout 60 docker pull -q docker.io/library/hello-world:latest >/dev/null 2>&1; then
+            echo "::error::docker.io still answers, so the tests would not prove they avoid it"
+            exit 1
+          fi
+          echo "docker.io is unreachable"
+
       - name: Test the charts, the infra unit tests and the journeys' offline tests
         if: matrix.shard == 'infra'
         working-directory: loop-runtime/infra/tests
         run: |
           set -euo pipefail
           export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
-          go test -count=1 ./charts/ ./unit/ ./livetest/dogfood/
+          go test -count=1 ./charts/ ./unit/ ./testimages/ ./livetest/dogfood/
 
       # Saved by the shard that owns the scope, after it compiled what it compiles. A run
       # that restored the exact key has nothing new to save.
@@ -335,7 +353,8 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16
+        # Docker Hub rate limits anonymous pulls on shared runners (#650).
+        image: mirror.gcr.io/library/postgres:16@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: loop_runtime_test
@@ -539,6 +558,26 @@ jobs:
           /tmp/loop-runtime-ops quality dangling-script-refs --base-ref "$BASE_REF" --head-ref HEAD
           /tmp/loop-runtime-ops quality dangling-data-refs --base-ref "$BASE_REF" --head-ref HEAD
 
+  # The k6 load test scripts: a type check against the k6 0.52 API (@types/k6) and a lint,
+  # so a script that calls a function the library no longer exports, or reads a field
+  # that is not there, fails here instead of in a run against staging (#527). No load
+  # runs in CI. The Node on the runner image is enough: nothing here depends on a version.
+  k6-scripts:
+    name: k6 scripts (type check and lint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+      - name: Type check and lint
+        working-directory: infra/tests/performance/k6
+        run: |
+          set -euo pipefail
+          node --version
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm run check
+
   # ---------------------------------------------------------------------------
   # ONE required check. A required check that is SKIPPED reports as passing, so this job
   # runs always() and asserts every result itself, and each skip it accepts is named
@@ -546,7 +585,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks]
+    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -562,6 +601,7 @@ jobs:
           RACE: ${{ needs.race.result }}
           TENANT: ${{ needs.tenant-isolation.result }}
           PUBLIC: ${{ needs.public-checks.result }}
+          K6_SCRIPTS: ${{ needs.k6-scripts.result }}
         run: |
           set -euo pipefail
           fail=0
@@ -569,6 +609,8 @@ jobs:
 
           # public-checks depends on no secret, so it may never skip.
           [ "$PUBLIC" = success ] || bad "public-checks is $PUBLIC"
+          # k6-scripts depends on no secret either.
+          [ "$K6_SCRIPTS" = success ] || bad "k6-scripts is $K6_SCRIPTS"
 
           if [ "$IS_PR" = true ]; then
             [ "$CHANGES" = success ] || bad "changes is $CHANGES"

@@ -100,12 +100,13 @@ export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL="$IDENTITY-member@getloopscale.com"
 #   j18 status: the deep health, and the engine health through the proxy
 #   app-lifecycle: deploys a real app (fixtures/env-probe) to the project staging-validate
 #     of the validation tenant, then checks two secrets after a redeploy of the same
-#     image, a scale against the Rollout on its cell, the runtime log stream, the
+#     image, a promote to an environment with a secret value of its own, a scale against the Rollout on its cell, the runtime log stream, the
 #     ready-replicas metric, and an autoscaling range whose HPA reads CPU and memory.
 #     Its last step attaches a custom domain ($LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN) to the
 #     app: the domain is verified through DNS, serves the app over HTTPS with a
 #     certificate the edge obtains, is served by the loop-edge fleet on the core cluster
-#     as well, has that certificate recorded by the API, and stops serving once removed.
+#     as well, has that certificate recorded by the API, still serves after a promote to
+#     its environment and after a rollback to an older release, and stops serving once removed.
 #     It needs kubectl and the cell contexts (run_suite).
 #   sandbox: with the token of the validation identity alone, creates a code sandbox
 #     through loop-console's /v1/sandboxes, runs a plain `pip install pandas` in it and

@@ -9,8 +9,10 @@
 //  1. dropped_iterations threshold present in lib/thresholds.js `base`
 //     (count<, since dropped_iterations is a k6 Counter) — EC-2.
 //  2. testrun-l5-distributed.yaml exists, is valid YAML (EC-1), has the
-//     TestRun shape, a pinned image, Prometheus RW and a secretKeyRef; the
-//     k6:distributed:l5 task applies it.
+//     TestRun shape, a pinned image and Prometheus RW, holds no inline secret,
+//     and runs the k6 archive in k6-suite; the k6:distributed:l5 task builds
+//     that archive from l5-multicell.js and applies the manifest. The tenants
+//     are real signups, so the run reads no Secret (#527).
 //
 // Whether this gate is wired into quality:gates is not asserted here: a gate
 // cannot meaningfully check its own registration, and the wiring is owned by
@@ -87,8 +89,6 @@ var (
 		{"apiVersion k6.io/v1alpha1", "apiVersion: k6.io/v1alpha1"},
 		{"pinned grafana/k6:0.52.0", "image: grafana/k6:0.52.0"},
 		{"Prometheus remote-write", "K6_PROMETHEUS_RW_SERVER_URL"},
-		{"secretKeyRef (no inline secret)", "secretKeyRef"},
-		{"references l5-multicell.js", "file: scripts/l5-multicell.js"},
 	}
 )
 
@@ -148,6 +148,9 @@ func checkManifest(body string) []string {
 	if inlineSecretRe.MatchString(body) {
 		out = append(out, "L5 manifest contains inline secret-looking value")
 	}
+	if !strings.Contains(body, "name: k6-suite") || !strings.Contains(body, "file: archive.tar") {
+		out = append(out, "L5 manifest no longer runs the k6-suite archive (configMap k6-suite, file archive.tar)")
+	}
 	return out
 }
 
@@ -158,6 +161,9 @@ func checkTaskfile(body string) []string {
 	}
 	if !strings.Contains(body, "testrun-l5-distributed.yaml") {
 		out = append(out, "k6:distributed:l5 task does not apply the L5 manifest")
+	}
+	if !strings.Contains(body, "run-k6.sh scripts/l5-multicell.js") {
+		out = append(out, "k6:distributed:l5 task does not build the l5-multicell.js archive (K6_ARCHIVE_ONLY=1 run-k6.sh)")
 	}
 	return out
 }

@@ -31,6 +31,7 @@ func TestRollback_RefusesATargetOutsideTheEnvironment(t *testing.T) {
 			rs.activeByEnv["tn-1-proj-1-production"] = active
 			delivery := &fakeDeliveryActivator{}
 			orch := NewRollbackOrchestrator(RollbackOrchestratorDeps{
+				Renderer: &fakeReleaseRenderer{},
 				Releases: rs, EnvTargets: newFakeRollbackEnvTargetStore(), Locker: &fakeRollbackLocker{},
 				Delivery: delivery, Logger: slog.Default(),
 			})

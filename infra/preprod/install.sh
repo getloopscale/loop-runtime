@@ -15,8 +15,8 @@
 #
 # getloopscale/infra-live's preprod-clusters.yml runs it on the runner inside the VPC, since the
 # clusters' API is private, with the outputs of the stack as the variables sync.sh names. Needs
-# aws, kubectl, helm, helmfile, cosign, go, jq, openssl and python3, and AWS credentials that may
-# read and write the secrets under loop-runtime/preprod/.
+# aws, kubectl, helm, helmfile, cosign, go, jq, yq (mikefarah's v4), openssl and python3, and AWS
+# credentials that may read and write the secrets under loop-runtime/preprod/.
 #
 # `platform` is idempotent: run it again after a failure. Secrets and keys that exist are kept.
 set -euo pipefail
@@ -40,6 +40,17 @@ esac
 
 log() { printf 'preprod-install: %s\n' "$*" >&2; }
 scripts=infra/helmfile/scripts
+
+# Every tool, checked before any cluster is touched: a missing one used to show only at the step
+# that needed it, a whole install later (#645).
+missing=()
+for tool in aws kubectl helm helmfile cosign go jq yq openssl python3; do
+  command -v "$tool" >/dev/null || missing+=("$tool")
+done
+if ((${#missing[@]})); then
+  log "missing tools: ${missing[*]}"
+  exit 1
+fi
 
 KUBECONFIG="$(mktemp)" # mode 0600
 export KUBECONFIG

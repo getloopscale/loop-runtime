@@ -132,8 +132,9 @@ platformImages:
     # registration (getloopscale/loop-console#839).
     # Build c0ce60c requires STRIPE_MODE and refuses a key of the other mode at boot
     # (getloopscale/loop-console#847); staging sets stripeMode "test".
-    loopconsole: "develop-c0ce60c"
-    loopconsole-dashboard: "develop-c0ce60c"
+    # Builds 31794eb (loopconsole) and 920d385 (loopconsole-dashboard) are the newest of each.
+    loopconsole: "develop-31794eb"
+    loopconsole-dashboard: "develop-920d385"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
     # default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER, and it sets container
@@ -418,6 +419,12 @@ underlyingStorageClass: ""
 # (the argo-events EventBus passes "" through, which disables provisioning). EKS names
 # it gp2; staging only: the emulator's EKS clusters name it `standard`.
 defaultStorageClass: standard
+
+# Gitea's repositories on EBS, with a snapshot in every backup (#530).
+giteaVolume:
+  storageClass: gitea-encrypted
+  # Staging only: the emulator's EKS clusters have no add-ons.
+  driverFromChart: true
 
 cell0Id: cell-0
 cell1Id: cell-1

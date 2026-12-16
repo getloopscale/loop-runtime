@@ -51,6 +51,11 @@ export const base = {
   // Origin: Sloth SLO deploy-success-rate (infra/sloth/deploy-success.yaml), 99.5%.
   // The suite counts a deploy as a success when the app answers 200 at its URL.
   'loop_runtime_app_verified':      ['rate>=0.995'],
+  // A rate or a percentile with no sample passes, so a run whose uploads were all
+  // refused met every target in this file. A run proves nothing until one app is live.
+  // Origin: no recorded decision (guards).
+  'loop_runtime_app_live_total':    ['count>=1'],
+  'loop_runtime_upload_success':    ['rate>0.99'],
   // Origin: decision B5, and the Sloth SLO deploy-latency-5m
   // (infra/sloth/deploy-latency.yaml): 95% of deploys under 300 s.
   'loop_runtime_deploy_duration_ms': ['p(95)<300000'],

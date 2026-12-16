@@ -163,6 +163,16 @@ func deployEnvironmentSecrets(k8sDeps *K8sDeps, logger *slog.Logger) deploycontr
 	return confirmation
 }
 
+// promotionSecretResyncer is how a promote writes the target environment's
+// stored secrets to its cluster. It is nil under the same conditions as the
+// resync of a deploy.
+func promotionSecretResyncer(stores *StoreDeps, k8sDeps *K8sDeps, logger *slog.Logger) release.PromotionSecretResyncer {
+	if resyncer := newSecretResyncer(stores, k8sDeps, logger); resyncer != nil {
+		return resyncer
+	}
+	return nil
+}
+
 // promotionAppExposer is how a promote makes its apps reachable in the target
 // environment. Without a management cluster client there is nothing to ensure,
 // and the orchestrator takes nil.
@@ -194,6 +204,7 @@ func setupOrchestrator(
 	envEnsurer *environments.EnvironmentEnsurer,
 	deploySecrets deploycontracts.EnvironmentSecrets,
 	promotedApps release.PromotionAppExposer,
+	promotedSecrets release.PromotionSecretResyncer,
 	projectEnvironments projects.ProjectDeleteEnvironments,
 	projectRepositories projects.ProjectDeleteRepositories,
 ) *OrchestratorDeps {
@@ -222,8 +233,7 @@ func setupOrchestrator(
 	}
 
 	// One container delivery activator serves both build activation and
-	// rollback, so the two write through the same outbox and read manifests
-	// back with the same reader. It used to be built inside NewBuildOrchestrator
+	// rollback, so the two write through the same outbox. It used to be built inside NewBuildOrchestrator
 	// as a fallback, which hid a concrete sqlc store in the build package and
 	// left rollback on a separate inline copy of the same delivery steps.
 	delivery := release.NewContainerDeliveryActivator(release.ContainerDeliveryDeps{
@@ -233,7 +243,6 @@ func setupOrchestrator(
 		Sync:              workflows.SyncClient,
 		Locker:            stores.Locker,
 		GitOps:            workflows.GitOpsPusher,
-		GitReader:         workflows.GitOpsPusher,
 		ArgocdSyncTimeout: cfg.ArgocdSyncTimeout,
 		// Sprint 6 / T3.1: per-app attestation persistence (signature + SBOM).
 		// T1.3b: the sqlc-backed wrapper preserves the ALL-signed atomicity
@@ -346,8 +355,10 @@ func setupOrchestrator(
 				LeanResources:       cfg.LeanResources,
 			},
 		}
-		// The rolled back manifests carry the replica count of the older
-		// release; the saved config goes back over them (#116).
+		// A rollback renders the older release for the environment as it is
+		// now (#625). The saved config is delivered once more at the end, for a
+		// scale saved while the rollback ran (#116).
+		rollbackDeps.Renderer = releaseScaler
 		rollbackDeps.SavedScale = releaseScaler
 	}
 	rollbackOrch := release.NewRollbackOrchestrator(rollbackDeps)
@@ -361,7 +372,7 @@ func setupOrchestrator(
 	promotionOrch := release.NewPromotionOrchestrator(release.PromotionOrchestratorDeps{
 		Releases:   stores.ReleaseStore,
 		EnvTargets: stores.EnvTargetStore,
-		GitReader:  workflows.GitOpsPusher,
+		Renderer:   releaseScaler,
 		GitPusher:  workflows.GitOpsPusher,
 		Sync:       workflows.SyncClient,
 		Locker:     stores.Locker,
@@ -374,6 +385,8 @@ func setupOrchestrator(
 		// Tilt dev where LOOP_RUNTIME_PUBLIC_DOMAIN is unset). Mirrors the canonical
 		// pattern already applied to ReleaseConvergenceLoop + SyncCallbackActivator.
 		Apps:         promotedApps,
+		SecretResync: promotedSecrets,
+		Secrets:      deploySecrets,
 		PublicDomain: cfg.PublicDomain,
 		Logger:       logger,
 	})

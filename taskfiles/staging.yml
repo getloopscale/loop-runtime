@@ -450,6 +450,11 @@ tasks:
         # in that Valkey (loop-runtime#430).
         kubectl --context core -n loop-runtime-system create configmap loop-runtime-api-store-emulator-ca \
           --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
+        # Gitea's volume on EBS (#530): the snapshot controller before the driver's chart, and
+        # the class of the claim a deploy finds, which cannot change until the next rebuild.
+        bash infra/staging/gitea-volume.sh snapshot-controller core
+        LOOP_RUNTIME_GITEA_CLAIM_CLASS="$(bash infra/staging/gitea-volume.sh claim-class core)"
+        export LOOP_RUNTIME_GITEA_CLAIM_CLASS
         # The logs of the four clusters go to the build cluster's Loki through an internal
         # ALB whose DNSName exists only once the build sync that creates its Ingress is
         # done. What a previous deploy published is read first; a rebuild has none yet.
@@ -719,7 +724,7 @@ tasks:
         install -d -m 0755 /usr/local/lib/loop-runtime-staging
         install -m 0755 infra/staging/edge/apps-certificate.sh infra/staging/edge/apps-origins.sh /usr/local/lib/loop-runtime-staging/
         EDGE_APPS_DOMAIN={{.EDGE_APPS_DOMAIN}} EDGE_LEGO_DIR=/var/lib/loop-runtime-edge-certificate \
-          EDGE_DNS_TOKEN_FILE=/etc/loop-runtime-edge/hostinger-api-token EDGE_CERT_EMAIL=ops@getloopscale.com \
+          EDGE_DNS_TOKEN_FILE=/etc/loop-runtime-edge/cloudflare-dns-token EDGE_CERT_EMAIL=ops@getloopscale.com \
           /usr/local/lib/loop-runtime-staging/apps-certificate.sh
         # The workspace files bucket, the only one the S3 site serves (infra-live,
         # _envcommon/storage-s3.hcl). Its name carries the account id.
