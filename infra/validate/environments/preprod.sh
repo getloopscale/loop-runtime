@@ -20,9 +20,10 @@
 #   - loop-runtime/preprod/validate-dns-token, a Cloudflare token with Zone Read and DNS Edit on
 #     theokit.dev alone, the test zone;
 #   - in theokit.dev, preprod-validate CNAME cname.preprod.getloopscale.com, not proxied.
-# VALIDATE_BILLING=on adds the billing journey. It needs preprod's Stripe test webhook enabled and
-# no staging validation running, since the j13 of both environments uses one Stripe test account.
-# Off, the default, leaves it out, and the run says so.
+# VALIDATE_BILLING=only runs the billing journey and nothing else: no other journey, no screens.
+# It reads the secret stripe alone, and needs preprod's Stripe test webhook enabled and no staging
+# validation running, since the j13 of both environments uses one Stripe test account. Off, the
+# default, runs everything else and says that billing was left out.
 TEMP_DIR="${RUNNER_TEMP:-/var/tmp}"
 STATE_DIR="$TEMP_DIR/validate-state"
 SECRETS_DIR="${VALIDATE_SECRETS_DIR:-$TEMP_DIR/validate-secrets}"
@@ -35,15 +36,15 @@ LOG_PLACE="the validate log in the run's evidence"
 # "<journey>: <why preprod cannot run it>". Every other journey of validate.sh runs, one added
 # later included.
 LEFT_OUT=(
-  "s3-edge: tests the Caddy in front of the AWS emulator, which lets only presigned S3 requests through; on preprod the browser talks to Amazon S3, which s3-upload proves"
+  "s3-edge: tests the Caddy in front of the AWS emulator, which lets only presigned S3 requests through; on preprod the browser talks to Amazon S3, where s3-upload proves the presigned upload and download and the bucket's CORS rule"
   "db-entry: connects to a customer database at its public address, and preprod has no public database entry"
-  "db-restore: writes and reads rows at a customer database's public address, and preprod has no public database entry"
 )
 BILLING="${VALIDATE_BILLING:-off}"
+ONLY_JOURNEY=""
 case "$BILLING" in
-  on) SECRETS+=(stripe) ;;
-  off) LEFT_OUT+=("j13: billing was not run: preprod's Stripe test webhook stays off outside a billing run (VALIDATE_BILLING=on)") ;;
-  *) echo "VALIDATE_BILLING is $BILLING: it must be on or off" >&2; exit 2 ;;
+  only) ONLY_JOURNEY=j13 SECRETS=(stripe) LEFT_OUT=(); echo "only billing (j13) runs: no other journey and no screen" ;;
+  off) LEFT_OUT+=("j13: billing was not run: preprod's Stripe test webhook stays off outside a billing run (VALIDATE_BILLING=only)") ;;
+  *) echo "VALIDATE_BILLING is $BILLING: it must be only or off" >&2; exit 2 ;;
 esac
 
 # Two, as on staging, until a run on real AWS says how many first deploys the nodes take.
@@ -62,6 +63,9 @@ METRICS_STORE_FORWARD="core monitoring svc/metrics-store 9090"
 LOOP_RUNTIME_DOGFOOD_VOLUME_STATS=exported
 LOOP_RUNTIME_DOGFOOD_S3_HOST=s3.us-east-1.amazonaws.com
 LOOP_RUNTIME_DOGFOOD_S3_BUCKET="" LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="" # only s3-edge reads them
+# Preprod has no public database entry, so db-restore reaches the customer's database through the
+# pooler of its cluster.
+LOOP_RUNTIME_DOGFOOD_DB_ACCESS=pooler@core
 # The metadata service and the VPC's resolver; prepare adds the API of the sandboxes' cluster.
 LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS="169.254.169.254:80 10.50.0.2:53"
 
@@ -196,21 +200,49 @@ print(f"core's metrics store loads the {want.total()} alert rules of this commit
 PY
 )
 
-# prepare: what a run needs, checked before any journey starts and named all at once.
-prepare() {
-  local tool name cluster address reach rules missing=()
-  for tool in aws curl docker git go helm jq kubectl openssl python3 ssh; do
+# need_commands, read_secrets and nothing_missing add to, and report, the caller's `missing`.
+need_commands() {
+  local tool
+  for tool in "$@"; do
     command -v "$tool" >/dev/null || missing+=("the command $tool")
   done
-  python3 -I -c 'import yaml' 2>/dev/null || missing+=("PyYAML, which renders the alert rules")
   [[ -n "${KUBECONFIG:-}" ]] || missing+=("KUBECONFIG")
+}
+
+read_secrets() {
+  local name
+  mkdir -p "$SECRETS_DIR" && chmod 700 "$SECRETS_DIR" || return 1
+  for name in "${SECRETS[@]}"; do
+    [[ ! -s "$SECRETS_DIR/$name" ]] || continue
+    (umask 077; aws secretsmanager get-secret-value --secret-id "loop-runtime/preprod/$name" \
+      --query SecretString --output text >"$SECRETS_DIR/$name") || missing+=("the secret loop-runtime/preprod/$name")
+  done
+}
+
+nothing_missing() {
+  (( ${#missing[@]} > 0 )) || return 0
+  printf 'preprod cannot be validated without %s\n' "${missing[@]}" >&2
+  return 1
+}
+
+# prepare_billing: j13 signs up its own account, so it needs Stripe and the core cluster alone.
+prepare_billing() {
+  local missing=()
+  need_commands aws curl go jq kubectl python3
+  nothing_missing && read_secrets && nothing_missing || return 1
+  kubectl --context core --request-timeout=30s get namespaces >/dev/null || missing+=("the API of core")
+  stripe_webhook_enabled || missing+=("an enabled Stripe test webhook to preprod's console, which j13 needs")
+  nothing_missing
+}
+
+# prepare: what a run needs, checked before any journey starts and named all at once.
+prepare() {
+  [[ "$BILLING" == off ]] || { prepare_billing; return; }
+  local name cluster address reach rules missing=()
+  need_commands aws curl docker git go helm jq kubectl openssl python3 ssh
+  python3 -I -c 'import yaml' 2>/dev/null || missing+=("PyYAML, which renders the alert rules")
   if (( ${#missing[@]} == 0 )); then
-    mkdir -p "$SECRETS_DIR" && chmod 700 "$SECRETS_DIR" || return 1
-    for name in "${SECRETS[@]}"; do
-      [[ ! -s "$SECRETS_DIR/$name" ]] || continue
-      (umask 077; aws secretsmanager get-secret-value --secret-id "loop-runtime/preprod/$name" \
-        --query SecretString --output text >"$SECRETS_DIR/$name") || missing+=("the secret loop-runtime/preprod/$name")
-    done
+    read_secrets || return 1
     if [[ -s "$SECRETS_DIR/github-app" ]]; then
       reach=$(app_reach)
       [[ -z "$reach" ]] || missing+=("$reach")
@@ -223,15 +255,11 @@ prepare() {
     for name in cname.preprod.getloopscale.com "$LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN"; do
       python3 -I -c 'import socket, sys; socket.getaddrinfo(sys.argv[1], 443)' "$name" 2>/dev/null || missing+=("an address for $name")
     done
-    [[ "$BILLING" == off ]] || stripe_webhook_enabled || missing+=("an enabled Stripe test webhook to preprod's console, which j13 needs")
     address=$(kubectl --context cell-0 -n default get service kubernetes -o jsonpath='{.spec.clusterIP}') && [[ -n "$address" ]] ||
       missing+=("the address of cell-0's API")
     LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS+=" $address:443"
   fi
-  if (( ${#missing[@]} > 0 )); then
-    printf 'preprod cannot be validated without %s\n' "${missing[@]}" >&2
-    return 1
-  fi
+  nothing_missing || return 1
   sql_pod || { echo "the pod $SQL_POD, which reaches the database, did not start" >&2; return 1; }
 }
 

@@ -13,7 +13,8 @@ to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-- The journeys and the console screen pass run against preprod as well as staging: `infra/preprod/validate.sh <sha>` runs from a machine inside its VPC, and exits 0 only when both passed. `infra/validate/environments/` holds what differs between the two, and lists each journey preprod cannot run with the reason. The billing journey runs there only with `VALIDATE_BILLING=on`. No address falls back to staging any more. (#68)
+- Preprod's validation restores a customer database to a past moment, from a backup on Amazon S3, and checks that only the rows from before it are there. It connects through the pooler of the database's cluster, since preprod has no public database entry. (#613)
+- The journeys and the console screen pass run against preprod as well as staging: `infra/preprod/validate.sh <sha>` runs from a machine inside its VPC, and exits 0 only when both passed. `infra/validate/environments/` holds what differs between the two, and lists each journey preprod cannot run with the reason. The billing journey runs there by itself, with `VALIDATE_BILLING=only`. No address falls back to staging any more. (#68)
 
 - `LoopRuntimeServiceAuthNonceStoreDown` pages when loop-runtime-api refuses signed service requests because its shared nonce store does not answer. (#579)
 - `infra/preprod/install.sh` installs the platform on the preprod clusters in two phases: `openbao`, the vault alone and not initialised, and `platform`, which goes from the generated secrets to every Deployment ready and can run again after a failure. `platform` stops before it changes anything while OpenBao is not initialised and unsealed. (#68)
@@ -65,6 +66,7 @@ to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - Preprod installs the API and operator images staging tested. Their pins had stayed at builds from 12 and 15 December, so charts of today would have run an API without the shared nonce store and without the metrics the alerts read. The `preprod-images` check now fails when a newer build of an image exists, and it can be dispatched before a round. (#619)
+- loop-runtime-api no longer answers 503 to a validly signed request when the connection to its nonce store was closed. It sends the claim again on a new connection, and a replayed request is still refused. (#610)
 - The metrics store of preprod, production and the local topologies evaluates the alerts of the admission-policies chart, which only staging loaded: two critical ones about the policy-controller and the page for a Tenant in the wrong namespace were among the six left out. `PlatformDeleteGuardrailDenied` (critical) and `PlatformDeleteGuardrailTriggered` (now info, since routine teardowns set it off) were loaded nowhere and now are everywhere. `LoopRuntimeImageDigestWarnRatePresent` read a metric Kubernetes does not export and could never fire. (#600)
 - An upgrade of loop-runtime-api no longer fails with `failed to create patch` when the shared nonce store is on. `values-bootstrap.yaml` declared `LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_PASSWORD` a second time, from the Secret `loop-runtime-service-auth-redis`, which the API no longer reads. (#579)
 - The build timeline no longer shows a step twice when the API runs more than one replica or restarts during a build. Each replica watches the build cluster, and a step event is now written only if the build's stream does not hold it yet for that attempt of the step. (#580)

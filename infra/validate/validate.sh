@@ -35,6 +35,10 @@
 #   7. Posts the validate status, success or failure. Any exit before that, an error in a step
 #      included, posts failure: a run never leaves the status pending.
 #
+# A run that is stopped, by its time limit or by hand, keeps in its log what every journey group
+# and the screens had printed, with which groups ended, which were cut short and which never
+# started (keep_partial_output).
+#
 # The log of a run is $STATE_DIR/logs/<sha>.validate.log.
 #
 # Everything outside the host is reached through variables, so a test can stand in for
@@ -63,7 +67,7 @@ SCREENS_CMD="${VALIDATE_SCREENS_CMD:-run_screens}"
 # (it answers 404 on /health/deep).
 export LOOP_RUNTIME_DOGFOOD_CLOUD_URL LOOP_RUNTIME_DOGFOOD_APP_URL LOOP_RUNTIME_DOGFOOD_AUTH_URL \
   LOOP_RUNTIME_DOGFOOD_MCP_URL LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL LOOP_RUNTIME_DOGFOOD_METRICS_STORE_URL \
-  LOOP_RUNTIME_DOGFOOD_VOLUME_STATS LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS \
+  LOOP_RUNTIME_DOGFOOD_VOLUME_STATS LOOP_RUNTIME_DOGFOOD_DB_ACCESS LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS \
   LOOP_RUNTIME_DOGFOOD_S3_HOST LOOP_RUNTIME_DOGFOOD_S3_BUCKET LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN
 # The validation identity, $IDENTITY@getloopscale.com, and its Kratos session, for the
 # journeys that act as its browser.
@@ -126,7 +130,8 @@ export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL="$IDENTITY-member@getloopscale.com"
 #     presigned GET reaches the emulator and is refused 403; only the console's origin
 #     gets a CORS preflight answer.
 #   s3-upload: uploads a file straight to the S3 host with a presigned URL, as the Workspace
-#     screen does, commits it and reads it back.
+#     screen does, commits it and reads it back. The host must answer the CORS preflight a
+#     browser sends from the console's origin, and refuse one from another origin.
 #   lens-judge: with an API key minted on the console, sends a one-span trace to
 #     /v1/lens, asks the trace copilot one question and runs one experiment over a
 #     dataset of that trace, both answered by looptrace's model provider; the dataset
@@ -265,6 +270,8 @@ for entry in "${LEFT_OUT[@]}"; do
   done
   [[ -n "$found" ]] || { echo "LEFT_OUT names $label, which is no journey" >&2; exit 2; }
 done
+# Numbered from 0 again, as journey-groups.sh numbers them.
+JOURNEY_GROUPS=("${JOURNEY_GROUPS[@]}")
 # The identity whose team the fixture's GitHub installation is bound to: the group of the
 # `sample` journeys.
 FIXTURE_IDENTITY=sample
@@ -272,6 +279,12 @@ if [[ -n "${VALIDATE_JOURNEYS:-}" ]]; then
   # A run by hand that names its journeys runs them as one group, as the validation identity.
   JOURNEY_GROUPS=("validate: $JOURNEYS")
   FIXTURE_IDENTITY=validate
+fi
+# A run of one journey that prepares all it needs by itself (ONLY_JOURNEY of the environment): no
+# identity, plan or fixture is set up for it, and no screen is opened.
+if [[ -n "$ONLY_JOURNEY" ]]; then
+  JOURNEY_GROUPS=("validate: $ONLY_JOURNEY")
+  TOKEN_CMD=true PLAN_CMD=true BIND_CMD=true SCREENS_CMD=""
 fi
 # The identity the screen pass opens the console as: the validation identity, whose team
 # the Team screen searches and whose project app-lifecycle leaves its deploy history in.
@@ -340,17 +353,53 @@ status_of() {
     || { log "error: could not post $context $1 on $short"; return 1; }
 }
 
+# Where each group writes while it runs (infra/staging/journey-groups.sh), and the outputs of the
+# suite and of the screen pass until they are joined into the log.
+export JOURNEY_GROUPS_WORK_DIR="$STATE_DIR/validate/groups"
+suite_out="" screens_out=""
+
+# keep_partial_output: what the journeys and the screens had printed when the run was stopped, in
+# the log, with a summary of it. A stopped suite ends its current journey and cleans up after
+# itself, so it has up to 90 seconds to finish.
+keep_partial_output() {
+  [[ -n "$suite_out" ]] || return 0
+  local i filter ended="" cut="" never="" passed failed
+  for _ in $(seq 90); do
+    pgrep -f "^$STATE_DIR/validate/dogfood.test " >/dev/null || break
+    sleep 1
+  done
+  {
+    for i in "${!JOURNEY_GROUPS[@]}"; do
+      filter="${JOURNEY_GROUPS[i]}"
+      if [[ ! -e "$JOURNEY_GROUPS_WORK_DIR/$i.out" ]]; then never+="${never:+; }$filter"; continue; fi
+      if [[ -s "$JOURNEY_GROUPS_WORK_DIR/$i.result" ]]; then ended+="${ended:+; }$filter"; else cut+="${cut:+; }$filter"; fi
+      echo "=== journey group $((i + 1)): $filter"
+      cat "$JOURNEY_GROUPS_WORK_DIR/$i.out"
+    done
+    echo "=== screens"
+    cat "$screens_out"
+  } >>"$log_file"
+  passed=$(grep -chE '^• \[[0-9.]+ seconds\]' "$log_file" || true)
+  failed=$(grep -chE '^• \[(FAILED|PANICKED|TIMEDOUT|INTERRUPTED)\]' "$log_file" || true)
+  printf '%s\n' "the run of $short was stopped before its end: $passed specs had passed and $failed had failed" \
+    "journey groups that ended: ${ended:-none}" "journey groups cut short: ${cut:-none}" \
+    "journey groups never started: ${never:-none}" | tee -a "$log_file"
+  rm -f "$suite_out" "$screens_out"
+}
+
 reported=""
 on_exit() {
   local code=$?
+  keep_partial_output || log "error: the output of the stopped run could not be kept"
   if [[ -z "$reported" ]]; then
     status failure "validation of $short stopped (exit $code); see $LOG_PLACE" || true
   fi
   finish || { log "error: the run could not clean up after itself"; exit 1; }
 }
 trap on_exit EXIT
-# A run stopped from outside still reports and cleans up.
-trap 'exit 143' TERM
+# A run stopped from outside still reports and cleans up. timeout signals the script and then its
+# whole process group, and a second signal must not end the clean-up of the first.
+trap 'trap "" TERM; exit 143' TERM
 
 # identity_dir <name>: where the session and the token of a group's identity are kept. The
 # validation identity keeps the paths it always had.
@@ -669,11 +718,13 @@ fi
 # screens of the other pillars.
 rm -f "$SCREENS_READY_FILE" "$SCREENS_READY_FILE.ended"
 export -f group_ended
+rm -rf "$JOURNEY_GROUPS_WORK_DIR" && mkdir -p "$JOURNEY_GROUPS_WORK_DIR"
 suite_out=$(mktemp "$STATE_DIR/validate/suite.XXXXXX")
 screens_out=$(mktemp "$STATE_DIR/validate/screens.XXXXXX")
 (cd "$CHECKOUT" && $SUITE_CMD) >"$suite_out" 2>&1 &
 suite_pid=$!
 (
+  [[ -n "$SCREENS_CMD" ]] || exit 0
   while [[ ! -e "$SCREENS_READY_FILE" ]] && kill -0 "$suite_pid" 2>/dev/null; do
     sleep 2
   done
@@ -686,17 +737,21 @@ wait "$suite_pid" || suite_code=$?
 screens_code=0
 wait "$screens_pid" || screens_code=$?
 cat "$suite_out" "$screens_out" >>"$log_file"
-if (( screens_code == 0 )); then
+if [[ -z "$SCREENS_CMD" ]]; then
+  log "no screen was opened on $short: only $ONLY_JOURNEY ran"
+elif (( screens_code == 0 )); then
   status_of screens success "every console screen opened and ran its main action on $short" || true
 else
   failed=$(grep -cE '^\s+✘' "$screens_out" || true)
   status_of screens failure "the screen pass failed on $short ($failed screens); see $LOG_PLACE" || true
 fi
-rm -f "$suite_out" "$screens_out" "$SCREENS_READY_FILE" "$SCREENS_READY_FILE.ended"
+rm -rf "$suite_out" "$screens_out" "$JOURNEY_GROUPS_WORK_DIR"
+suite_out="" screens_out=""
+rm -f "$SCREENS_READY_FILE" "$SCREENS_READY_FILE.ended"
 
 if (( suite_code == 0 )); then
   reported=yes
-  status success "$ENVIRONMENT journeys passed on $short"
+  status success "$ENVIRONMENT ${ONLY_JOURNEY:-journeys} passed on $short"
   log "$short validated"
 else
   code=$suite_code
