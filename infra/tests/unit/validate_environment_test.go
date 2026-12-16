@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,6 +73,7 @@ func runValidate(t *testing.T, script string, args []string, extraEnv ...string)
   *get-secret-value*) echo a-secret-of-the-environment ;;
 esac`)
 	write("bin/kubectl", `echo "$*" >>"$RECORD/kubectl"
+[[ -z "$MISSING_CONTEXT" || "$*" != *"--context $MISSING_CONTEXT "* ]] || exit 1
 case "$*" in *api/v1/rules*) jq -c "${STORE_RULES:-.}" "$RULES" ;; *clusterIP*) echo 172.20.0.1 ;; *"apply -f -"*) cat >>"$RECORD/kubectl" ;; esac`)
 	writeAppSecret(t, filepath.Join(dir, "github-app.json"))
 	write("bin/curl", `out=/dev/stdout code=200 answer=
@@ -253,13 +255,43 @@ func TestPreprodRunsStagingsJourneysLessTheDeclaredOnes(t *testing.T) {
 	}
 }
 
-func TestAPreprodRunWithBillingRunsItsJourney(t *testing.T) {
-	run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "VALIDATE_BILLING=on")
-	if run.err != nil || !slices.Contains(run.journeys(), "j13") || strings.Contains(run.out, "billing was not run") {
-		t.Errorf("billing did not run: %v %v\n%s", run.err, run.journeys(), run.out)
+// Billing is a run of its own: its journey, and none of the steps, screens and secrets of the rest.
+func TestAPreprodBillingRunRunsOnlyItsJourney(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "steps")
+	run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "VALIDATE_BILLING=only", "MISSING_SECRET=preprod/validate-",
+		"VALIDATE_TOKEN_CMD=tee -a "+marker, "VALIDATE_PLAN_CMD=tee -a "+marker, "VALIDATE_BIND_CMD=tee -a "+marker, "VALIDATE_SCREENS_CMD=tee -a "+marker)
+	if run.err != nil || run.groups != "validate: j13\n" {
+		t.Errorf("want j13 alone: %v %q\n%s", run.err, run.groups, run.out)
 	}
-	if run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "VALIDATE_BILLING=yes"); run.err == nil || run.groups != "" {
-		t.Errorf("VALIDATE_BILLING=yes was accepted:\n%s", run.out)
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("a billing run seeded identities, set a plan, bound the fixture or opened the screens")
+	}
+	if strings.Contains(run.kubectl, "kind: Pod") || strings.Contains(run.kubectl, "cell-0") {
+		t.Errorf("a billing run needs no database client and no cell:\n%s", run.kubectl)
+	}
+	if !strings.Contains(run.out, "only billing (j13) runs") || strings.Contains(run.out, "left out on preprod") {
+		t.Errorf("the run does not say that it is billing alone:\n%s", run.out)
+	}
+	if !strings.Contains(run.evidence, "a line with ") {
+		t.Errorf("the run left no evidence:\n%s", run.evidence)
+	}
+}
+
+func TestAPreprodBillingRunFailsWithItsJourneyOrWithoutWhatItNeeds(t *testing.T) {
+	for _, env := range []string{"FAIL_SUITE=FAIL", "WEBHOOK=disabled", "MISSING_SECRET=preprod/stripe"} {
+		if run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "VALIDATE_BILLING=only", env); run.err == nil {
+			t.Errorf("a billing run with %s exited 0:\n%s", env, run.out)
+		}
+	}
+}
+
+func TestBillingRefusesAnyOtherValue(t *testing.T) {
+	for _, value := range []string{"on", "yes"} {
+		run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "VALIDATE_BILLING="+value)
+		var exit *exec.ExitError
+		if !errors.As(run.err, &exit) || exit.ExitCode() != 2 || run.groups != "" {
+			t.Errorf("VALIDATE_BILLING=%s was accepted: %v\n%s", value, run.err, run.out)
+		}
 	}
 }
 
@@ -309,11 +341,11 @@ func TestTheEnvironmentsSetTheSameVariablesAndTheSuiteGetsThem(t *testing.T) {
 }
 
 func TestAPreprodRunNamesWhatIsMissingBeforeAnyJourney(t *testing.T) {
-	run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "MISSING_SECRET=validate-dns-token", "VALIDATE_BILLING=on", "WEBHOOK=disabled")
+	run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "MISSING_SECRET=validate-dns-token", "MISSING_CONTEXT=cell-1")
 	if run.err == nil || run.groups != "" {
 		t.Fatalf("the run went on: %v\n%s", run.err, run.out)
 	}
-	for _, want := range []string{"the secret loop-runtime/preprod/validate-dns-token", "Stripe test webhook"} {
+	for _, want := range []string{"the secret loop-runtime/preprod/validate-dns-token", "the API of cell-1"} {
 		if !strings.Contains(run.out, want) {
 			t.Errorf("the refusal does not name %q:\n%s", want, run.out)
 		}

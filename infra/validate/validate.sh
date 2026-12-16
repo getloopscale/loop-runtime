@@ -274,6 +274,12 @@ if [[ -n "${VALIDATE_JOURNEYS:-}" ]]; then
   JOURNEY_GROUPS=("validate: $JOURNEYS")
   FIXTURE_IDENTITY=validate
 fi
+# A run of one journey that prepares all it needs by itself (ONLY_JOURNEY of the environment): no
+# identity, plan or fixture is set up for it, and no screen is opened.
+if [[ -n "$ONLY_JOURNEY" ]]; then
+  JOURNEY_GROUPS=("validate: $ONLY_JOURNEY")
+  TOKEN_CMD=true PLAN_CMD=true BIND_CMD=true SCREENS_CMD=""
+fi
 # The identity the screen pass opens the console as: the validation identity, whose team
 # the Team screen searches and whose project app-lifecycle leaves its deploy history in.
 SCREENS_IDENTITY=validate
@@ -675,6 +681,7 @@ screens_out=$(mktemp "$STATE_DIR/validate/screens.XXXXXX")
 (cd "$CHECKOUT" && $SUITE_CMD) >"$suite_out" 2>&1 &
 suite_pid=$!
 (
+  [[ -n "$SCREENS_CMD" ]] || exit 0
   while [[ ! -e "$SCREENS_READY_FILE" ]] && kill -0 "$suite_pid" 2>/dev/null; do
     sleep 2
   done
@@ -687,7 +694,9 @@ wait "$suite_pid" || suite_code=$?
 screens_code=0
 wait "$screens_pid" || screens_code=$?
 cat "$suite_out" "$screens_out" >>"$log_file"
-if (( screens_code == 0 )); then
+if [[ -z "$SCREENS_CMD" ]]; then
+  log "no screen was opened on $short: only $ONLY_JOURNEY ran"
+elif (( screens_code == 0 )); then
   status_of screens success "every console screen opened and ran its main action on $short" || true
 else
   failed=$(grep -cE '^\s+✘' "$screens_out" || true)
@@ -697,7 +706,7 @@ rm -f "$suite_out" "$screens_out" "$SCREENS_READY_FILE" "$SCREENS_READY_FILE.end
 
 if (( suite_code == 0 )); then
   reported=yes
-  status success "$ENVIRONMENT journeys passed on $short"
+  status success "$ENVIRONMENT ${ONLY_JOURNEY:-journeys} passed on $short"
   log "$short validated"
 else
   code=$suite_code
