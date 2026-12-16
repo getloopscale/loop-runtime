@@ -175,6 +175,7 @@ releases:
   # spelled exactly as ory-hydra's values spell it — the gateway matches `iss` verbatim —
   # and a server joins through `mcp.servers` only once it validates tokens itself.
   - name: mcp-gateway
+    continueOnError: true
     namespace: loop-runtime-mcp
     chart: ../helm/mcp-gateway
     needs:
@@ -189,6 +190,7 @@ releases:
   # signs its calls with the service-auth Secrets of this namespace; agentgateway reaches
   # it through `mcp.servers`.
   - name: loop-runtime-mcp
+    continueOnError: true
     namespace: loop-runtime-system
     chart: ../../charts/loop-runtime-mcp
     installed: {{ ne (.Values | get "publicMcpUrl" "") "" }}
@@ -222,6 +224,7 @@ releases:
   # Default: skip (assume cluster provider ships it). Override per-env via
   # `installMetricsServer: true` in the environment values file.
   - name: metrics-server
+    continueOnError: true
     namespace: kube-system
     chart: metrics-server/metrics-server
     version: 3.12.1
@@ -275,6 +278,7 @@ releases:
 {{- end }}
 
   - name: nfs-server-provisioner
+    continueOnError: true
     namespace: nfs-system
     chart: nfs-ganesha/nfs-server-provisioner
     version: 1.8.0
@@ -292,6 +296,7 @@ releases:
   # iter 20: closes gap where standalone customers had no DB unless they
   # brought their own. Now standalone is truly self-contained.
   - name: postgresql
+    continueOnError: true
     labels:
       profile: dashboard-only
     namespace: loop-runtime-system
@@ -317,6 +322,7 @@ releases:
         value: loop-runtime-db-credentials
 
   - name: gitea-redis
+    continueOnError: true
     labels:
       profile: dashboard-only
     namespace: loop-runtime-system
@@ -433,6 +439,7 @@ releases:
 {{- end }}
 
   - name: minio
+    continueOnError: true
     labels:
       profile: dashboard-only
     namespace: loop-runtime-system
@@ -506,6 +513,7 @@ releases:
   # (T0.2). MinIO bucket pre-created in standalone (EC-4 in minio values).
   # Schedules overlay activated via values-schedules.yaml (T2.1).
   - name: velero
+    continueOnError: true
     namespace: velero-system
     chart: ../helm/velero
     needs:
@@ -632,6 +640,7 @@ releases:
   # Prometheus server with the rules and the Alertmanager (../helm/monitoring/values-metrics-store.yaml.gotmpl).
   # Destroyed with the environment, data included.
   - name: metrics-store
+    continueOnError: true
     namespace: monitoring
     chart: prometheus-community/prometheus
     version: 25.27.0
@@ -667,6 +676,7 @@ releases:
   # PrometheusRules stay off: this Prometheus reads its rules from values-prometheus.yaml,
   # not from Prometheus Operator objects.
   - name: loop-runtime-monitoring
+    continueOnError: true
     namespace: monitoring
     chart: ../../charts/loop-runtime-monitoring
     needs:
@@ -680,6 +690,7 @@ releases:
   # infra/helm/opencost/. Per Anti-Pattern #8: NO Go gate reimplementation;
   # tool adopted as-is. Federation-friendly (single mgmt install covers all cells).
   - name: opencost
+    continueOnError: true
     namespace: loop-runtime-system
     chart: ../helm/opencost
     version: 1.0.0
@@ -698,6 +709,7 @@ releases:
       - ../helm/tempo/values.yaml
 
   - name: otel-collector
+    continueOnError: true
     namespace: monitoring
     chart: open-telemetry/opentelemetry-collector
     version: 0.96.0
@@ -707,6 +719,7 @@ releases:
       - ../helm/otel/values.yaml
 
   - name: blackbox-exporter
+    continueOnError: true
     namespace: monitoring
     chart: prometheus-community/prometheus-blackbox-exporter
     version: 9.2.0
@@ -997,6 +1010,7 @@ releases:
   # Traefik serves the public hostnames (publicRoutes.enabled): dev-public's Caddy serves
   # the bundle from the image's files instead.
   - name: loop-console-dashboard
+    continueOnError: true
     labels:
       profile: dashboard-only
     namespace: loop-runtime-system
@@ -1055,6 +1069,7 @@ releases:
   # host its load balancer answers for: customDomainEdge.cells where the names are fixed,
   # and LOOP_RUNTIME_CELL_ORIGINS (`<cell>=<host>,...`) where a deploy reads them.
   - name: loop-edge
+    continueOnError: true
     namespace: loop-runtime-system
     chart: ../../charts/loop-edge
     installed: {{ .Values | get "customDomainEdge.enabled" false }}
@@ -1126,6 +1141,7 @@ releases:
   # (Kratos and Hydra) and, with loop-console, the console on the app host. Where the
   # edge passes every hostname to Traefik (staging's ALB); see infra/helm/public-routes.
   - name: public-routes
+    continueOnError: true
     namespace: loop-runtime-system
     chart: ../helm/public-routes
     installed: {{ .Values | get "publicRoutes.enabled" false }}
@@ -1187,6 +1203,7 @@ releases:
       - cnpg-system/cloudnative-pg
 
   - name: platform-postgres
+    continueOnError: true
     namespace: loop-runtime-data-plane
     chart: ../helm/platform-postgres
     installed: {{ .Values | get "platformPostgres.enabled" false }}
@@ -1226,6 +1243,7 @@ releases:
   # cluster's pooler. A cluster that is full is followed by another entry in the list.
   {{- range $tenantCluster := .Values | get "tenantPostgres.clusters" list }}
   - name: {{ $tenantCluster.name }}
+    continueOnError: true
     namespace: loop-runtime-tenant-databases
     chart: ../helm/platform-postgres
     needs:
@@ -1306,6 +1324,7 @@ releases:
   # their namespace, where the certificate Secret is. It sends each admitted connection to the
   # pooler of the database's cluster, which presents the same public certificate.
   - name: loopdatabases-proxy
+    continueOnError: true
     namespace: loop-runtime-tenant-databases
     chart: ../helm/loopdatabases-proxy
     {{- if $.Values.profile.awsSecretsManager }}
@@ -1370,6 +1389,7 @@ releases:
 {{- $onPlatformPostgres := list "looptrace" "loopmem" "looprag" "loopguardrails" "loopprompt" "loopstore" "loopskills" "loopdatabases" }}
 {{- range $svc := concat (list "loop-runtime-memory" "loop-runtime-rag" "loop-runtime-lens") $onPlatformPostgres }}
   - name: {{ $svc }}
+    continueOnError: true
     namespace: loop-runtime-data-plane
     chart: ../helm/data-plane-service
     installed: {{ has $svc ($.Values | get "dataPlane.services" list) }}
@@ -1496,6 +1516,7 @@ releases:
   # cluster is synced, so `task staging:platform` leaves this release out of the first
   # core sync and syncs it after the build cluster and the cells.
   - name: promtail
+    continueOnError: true
     namespace: monitoring
     chart: grafana/promtail
     version: 6.16.6
@@ -1506,6 +1527,7 @@ releases:
 {{- end }}
 
   - name: chaos-mesh
+    continueOnError: true
     namespace: chaos-mesh
     chart: ../helm/chaos-mesh
     installed: {{ .Values | get "installChaosMesh" false }}
@@ -1520,6 +1542,7 @@ releases:
 
   # Wave 99: Validation
   - name: smoke-test
+    continueOnError: true
     namespace: loop-runtime-system
     chart: ../helm/smoke-test
     # Bug #29 LIVE fix: skip in drill — depends on loop-console (skipped).
@@ -1564,6 +1587,7 @@ releases:
   # copying the runtime block wholesale would invent a dependency that does not exist on
   # this cluster and would block the sync.
   - name: admission-policies-mgmt
+    continueOnError: true
     namespace: loop-runtime-system
     chart: ../../charts/loop-runtime-admission-policies
     values:

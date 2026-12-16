@@ -187,22 +187,18 @@ jobs:
 
       # The chart tests render every chart with helm (on the runner image) and the staging
       # Helmfile with helmfile; 17 had broken while no workflow ran them (#80).
-      - name: helmfile (pinned, SHA-256 verified)
+      # helmfile at the version infra/tools/tools.lock pins, the one staging and preprod sync
+      # with (#647, #659); 1.5.1 refused the releases' continueOnError.
+      - name: helmfile (from infra/tools/tools.lock, SHA-256 verified)
         if: matrix.shard == 'infra'
-        env:
-          HELMFILE_VERSION: 1.5.1
-          HELMFILE_SHA256: 4c0c92f711aaf95b953065a0a76c6adfd4f7fb9f8c7065db5c94d32a0caf288f
+        working-directory: loop-runtime
         run: |
           set -euo pipefail
-          dir="${RUNNER_TEMP}/helmfile"
-          archive="helmfile_${HELMFILE_VERSION}_linux_amd64.tar.gz"
-          mkdir -p "${dir}"
-          curl -fsSL --retry 3 -o "${dir}/${archive}" \
-            "https://github.com/helmfile/helmfile/releases/download/v${HELMFILE_VERSION}/${archive}"
-          echo "${HELMFILE_SHA256}  ${dir}/${archive}" | sha256sum -c -
-          tar -xzf "${dir}/${archive}" -C "${dir}" helmfile
-          sudo install -m 0755 "${dir}/helmfile" /usr/local/bin/helmfile
-          helmfile --version
+          lock="${RUNNER_TEMP}/helmfile.lock"
+          grep -P '^helmfile\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+          "${RUNNER_TEMP}/tools/helmfile" --version
           helm version --short
 
       # The chart tests run the cells' recording rules through promtool and skip without it.

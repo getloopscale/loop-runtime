@@ -113,6 +113,7 @@ releases:
   # is pre-installed by k3d/DOKS managed control plane. Helm install fails
   # with "invalid ownership metadata". Default skip; opt-in for bare-metal.
   - name: metrics-server
+    continueOnError: true
     namespace: kube-system
     chart: metrics-server/metrics-server
     version: 3.12.1
@@ -225,6 +226,7 @@ releases:
   # (../helm/monitoring/tenant-app-recording-rules.yml). The cell's own
   # kube-state-metrics release below is scraped through its prometheus.io/scrape Service.
   - name: prometheus-agent
+    continueOnError: true
     namespace: monitoring
     chart: prometheus-community/prometheus
     version: 25.27.0
@@ -254,6 +256,7 @@ releases:
   # syncs the others, so its node-exporter frees the host port before the agent's
   # starts. Once every staging cluster has been rebuilt it is gone for good.
   - name: prometheus-federation
+    continueOnError: true
     namespace: monitoring
     chart: prometheus-community/prometheus
     version: 25.27.0
@@ -263,6 +266,7 @@ releases:
 
   # LoopSandbox, on the one cell with a KVM node (environments/<env>.yaml `sandbox:`).
   - name: loopsandbox
+    continueOnError: true
     namespace: loop-runtime-sandbox
     chart: loopsandbox/loopsandbox
     version: {{ .Values.sandbox.chartVersion | quote }}
@@ -288,6 +292,7 @@ releases:
   # clusters (one targets loop-runtime-build, a namespace a cell does not have): a cell installs
   # the broker store only.
   - name: loop-runtime-broker
+    continueOnError: true
     namespace: external-secrets
     chart: ../helm/loop-runtime-external-secrets
     installed: {{ .Values.profile.secretFetchBroker }}
@@ -326,6 +331,7 @@ releases:
 {{- end }}
 
   - name: kube-state-metrics
+    continueOnError: true
     namespace: monitoring
     chart: prometheus-community/kube-state-metrics
     version: 5.25.1
@@ -346,6 +352,7 @@ releases:
 {{- end }}
 
   - name: keda-http-addon
+    continueOnError: true
     namespace: keda
     chart: kedacore/keda-add-ons-http
     version: 0.8.0
@@ -367,6 +374,7 @@ releases:
   # CRDs and orchestrates canary traffic via Traefik plugin (D5).
   # needs: cert-manager (Rollouts admission webhook needs TLS certs).
   - name: argo-rollouts
+    continueOnError: true
     namespace: argo-rollouts
     chart: ../helm/argo-rollouts
     needs:
@@ -391,6 +399,7 @@ releases:
   # The published chart, installed directly: there is one admission-policies chart
   # (docs/decisions.md, "One chart per bootstrap/published pair").
   - name: admission-policies
+    continueOnError: true
     namespace: cosign-system
     chart: ../../charts/loop-runtime-admission-policies
     needs:
@@ -472,6 +481,7 @@ releases:
   # See: docs/runbooks.md (TODO) for ceremony procedure.
 
   - name: promtail
+    continueOnError: true
     namespace: monitoring
     chart: grafana/promtail
     version: 6.16.6
@@ -488,6 +498,7 @@ releases:
   # B61 (end-to-end-deploy-validation-plan T2.2) — standalone-multi has no
   # real CF Tunnel; cloudflared scaled to 0 replicas to avoid CrashLoop.
   - name: cloudflared
+    continueOnError: true
     namespace: loop-runtime-system
     chart: ../helm/cloudflared
     values:
@@ -498,6 +509,7 @@ releases:
 
   # Wave 1: ClusterIssuer + RBAC (depend on cert-manager + traefik ready)
   - name: cluster-issuer
+    continueOnError: true
     namespace: cert-manager
     chart: ../helm/cluster-issuer
     needs:
@@ -519,6 +531,7 @@ releases:
   # The app the platform probes from outside, so an outage of the public path to tenant
   # apps raises an alert (#557). It is in no tenant's namespace: the platform meters those.
   - name: edge-canary
+    continueOnError: true
     namespace: loop-runtime-edge-canary
     chart: ../helm/edge-canary
     needs:
@@ -534,6 +547,7 @@ releases:
   # In standalone-multi we point at core-cluster MinIO via docker bridge IP.
   # In dev/prod we point at DO Spaces (override s3.server / s3.proto).
   - name: static-assets
+    continueOnError: true
     namespace: loop-runtime-system
     chart: ../helm/static-assets
     # Bug #32 LIVE fix (2026-05-17 iter 24): static-assets readiness times

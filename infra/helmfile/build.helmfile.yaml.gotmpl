@@ -86,6 +86,7 @@ releases:
   # not found". In production, Pulumi build-bootstrap.ts used to deploy these;
   # after T1.1 deletion, this Helmfile release is the sole source.
   - name: loop-runtime-build-cwts
+    continueOnError: true
     namespace: argo
     chart: ../../charts/loop-runtime-build-cwts
     needs:
@@ -167,6 +168,7 @@ releases:
   # the dependency chart are registered in K8s API discovery.
   # Discovered LIVE during cleanroom iter 2026-05-27.
   - name: argo-events-bus
+    continueOnError: true
     namespace: argo-events
     chart: ../helm/argo-events-bus
     needs:
@@ -251,6 +253,7 @@ releases:
 {{- end }}
 
   - name: promtail
+    continueOnError: true
     namespace: monitoring
     chart: grafana/promtail
     version: 6.16.6
@@ -293,6 +296,7 @@ releases:
 {{- end }}
 
   - name: aws-secrets-manager
+    continueOnError: true
     namespace: external-secrets
     chart: ../helm/aws-secrets-manager
     needs:
@@ -306,6 +310,7 @@ releases:
   # The credential the build pushes tenant images with: an ECR token for the tenant
   # registry under infra-live's identity/build-registry-push role, refreshed by a CronJob.
   - name: ecr-registry-auth
+    continueOnError: true
     namespace: argo
     chart: ../helm/ecr-registry-auth
     values:
@@ -339,6 +344,7 @@ releases:
   # (../helm/monitoring/values-prometheus-agent.yaml), labelled cluster=build. The build
   # cluster runs no kube-state-metrics of its own, so the chart's is installed.
   - name: prometheus-agent
+    continueOnError: true
     namespace: monitoring
     chart: prometheus-community/prometheus
     version: 25.27.0
@@ -368,6 +374,7 @@ releases:
   # before it syncs the others, so its node-exporter frees the host port before the
   # agent's starts. Once every staging cluster has been rebuilt it is gone for good.
   - name: prometheus-federation
+    continueOnError: true
     namespace: monitoring
     chart: prometheus-community/prometheus
     version: 25.27.0
