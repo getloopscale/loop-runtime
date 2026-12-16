@@ -13,7 +13,8 @@ to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-- The journeys and the console screen pass run against preprod as well as staging: `infra/preprod/validate.sh <sha>` runs from a machine inside its VPC, and exits 0 only when both passed. `infra/validate/environments/` holds what differs between the two, and lists each journey preprod cannot run with the reason. The billing journey runs there only with `VALIDATE_BILLING=on`. No address falls back to staging any more. (#68)
+- Preprod's validation restores a customer database to a past moment, from a backup on Amazon S3, and checks that only the rows from before it are there. It connects through the pooler of the database's cluster, since preprod has no public database entry. (#613)
+- The journeys and the console screen pass run against preprod as well as staging: `infra/preprod/validate.sh <sha>` runs from a machine inside its VPC, and exits 0 only when both passed. `infra/validate/environments/` holds what differs between the two, and lists each journey preprod cannot run with the reason. The billing journey runs there by itself, with `VALIDATE_BILLING=only`. No address falls back to staging any more. (#68)
 
 - `LoopRuntimeServiceAuthNonceStoreDown` pages when loop-runtime-api refuses signed service requests because its shared nonce store does not answer. (#579)
 - `infra/preprod/install.sh` installs the platform on the preprod clusters in two phases: `openbao`, the vault alone and not initialised, and `platform`, which goes from the generated secrets to every Deployment ready and can run again after a failure. `platform` stops before it changes anything while OpenBao is not initialised and unsealed. (#68)
@@ -112,6 +113,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- The API counts its per-address limit, and its record of refused logins, by the last `X-Forwarded-For` address that is not a trusted proxy. An environment has to list every proxy in front of the API in `config.loopRuntimeTrustedProxyCidrs`. The `loop-console` chart takes the same list as `config.trustedProxyCidrs`; staging and preprod fill both with the proxies Traefik trusts
 - A signed service request accepted by one API replica is refused by the others. The replicas share the used nonces in the platform's Valkey through the chart's new `serviceAuthNonceStore`; before, each one kept its own. While the store does not answer, signed requests get 503 `AUTH_SERVICE_UNAVAILABLE`. (#579)
 - Promtail no longer runs as root. It runs as uid and gid 10001 with `runAsNonRoot`, and reads the node's pod logs, which the kubelet writes as `root:root` with mode 0640, through group 0 as a supplementary group, holding no capability. A `positions-owner` init container gives `/run/promtail` to that uid with only `CHOWN` and exits, so the positions file kept from earlier runs is still read and logs are not shipped twice. (#531)
 

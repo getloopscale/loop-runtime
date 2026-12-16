@@ -45,12 +45,3 @@ func TestTheEdgeSendsTheViewersAddressInXRealIP(t *testing.T) {
 		}
 	}
 }
-
-// The API believes X-Forwarded-For only from a trusted peer. Its peers are Traefik and
-// loop-console, both pods of the core cluster.
-func TestTheStagingAPITrustsTheCorePodsAsProxies(t *testing.T) {
-	values := readRepoFile(t, "infra", "helmfile", "values", "staging", "loop-runtime-api.yaml.gotmpl")
-	if !regexp.MustCompile(`(?m)^\s+loopRuntimeTrustedProxyCidrs: "100\.64\.0\.0/16"$`).MatchString(values) {
-		t.Error("the staging API does not trust the core pod range 100.64.0.0/16 as proxies")
-	}
-}

@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -81,20 +80,11 @@ var _ = Describe("S3 edge upload", Label("live", "dogfood", "s3-upload"), Ordere
 		target := presigned("presign-upload",
 			fmt.Sprintf(`{"path":%q,"size":%d,"content_type":"text/plain"}`, path, len(content)))
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, strings.NewReader(content))
-		Expect(err).ToNot(HaveOccurred())
-		req.Header.Set("Content-Type", "text/plain")
-		// What Chrome adds to the console's upload, which goes to another site. The emulator
-		// refuses these headers, so without them this step passed while every browser got a
-		// 403 (#314).
-		req.Header.Set("Origin", env.AppBaseURL)
-		req.Header.Set("Sec-Fetch-Site", "cross-site")
-		req.Header.Set("Sec-Fetch-Mode", "cors")
-		resp, err := env.HTTPClient.Do(req)
-		Expect(err).ToNot(HaveOccurred())
-		_ = resp.Body.Close()
+		// A page the console did not serve may not send a file there, even with the URL in hand.
+		Expect(PreflightUpload(ctx, env.HTTPClient, target, "https://not-the-console.example")).To(MatchError(ErrPreflightRefused))
+
 		putDone = true
-		Expect(resp.StatusCode).To(Equal(200), "the presigned PUT answered %d", resp.StatusCode)
+		Expect(BrowserUpload(ctx, env.HTTPClient, target, env.AppBaseURL, "text/plain", content)).To(Succeed())
 
 		status, out, err := CurlJSON(ctx, env, "POST", storage("presign-commit"), jwt, []byte(fmt.Sprintf(`{"path":%q}`, path)))
 		Expect(err).ToNot(HaveOccurred())
