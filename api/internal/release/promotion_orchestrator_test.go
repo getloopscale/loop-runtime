@@ -128,16 +128,16 @@ func (f *fakePromotionEnvTargetStore) SetDesired(_ context.Context, _ db.DBTX, t
 	return nil
 }
 
-type fakePromotionGitReader struct {
-	manifests map[string][]byte
+// fakePromotionRenderer answers fixed manifests and keeps the release it was
+// asked to render.
+type fakePromotionRenderer struct {
+	err      error
+	rendered *db.Release
 }
 
-func (f *fakePromotionGitReader) GetManifestsAtCommit(_ context.Context, _, _, _, commitSHA string) ([]byte, error) {
-	m, ok := f.manifests[commitSHA]
-	if !ok {
-		return nil, fmt.Errorf("manifests not found for commit %s", commitSHA)
-	}
-	return m, nil
+func (f *fakePromotionRenderer) RenderRelease(_ context.Context, release *db.Release) (string, error) {
+	f.rendered = release
+	return "deployment-yaml", f.err
 }
 
 type fakePromotionGitPusher struct {
@@ -190,14 +190,13 @@ func TestPromote_HappyPath(t *testing.T) {
 	rs.activeByEnv["tn-1-proj-1-staging"] = sourceRelease
 
 	ets := newFakePromotionEnvTargetStore()
-	gitReader := &fakePromotionGitReader{manifests: map[string][]byte{"abc123": []byte("deployment-yaml")}}
 	gitPusher := &fakePromotionGitPusher{}
 	syncClient := &fakePromotionSyncClient{}
 
 	orch := NewPromotionOrchestrator(PromotionOrchestratorDeps{
 		Releases:   rs,
 		EnvTargets: ets,
-		GitReader:  gitReader,
+		Renderer:   &fakePromotionRenderer{},
 		GitPusher:  gitPusher,
 		Sync:       syncClient,
 		Locker:     &fakePromotionLocker{},
@@ -281,7 +280,7 @@ func TestPromote_SameEnvironment(t *testing.T) {
 	orch := NewPromotionOrchestrator(PromotionOrchestratorDeps{
 		Releases:   newFakePromotionReleaseStore(),
 		EnvTargets: newFakePromotionEnvTargetStore(),
-		GitReader:  &fakePromotionGitReader{},
+		Renderer:   &fakePromotionRenderer{},
 		GitPusher:  &fakePromotionGitPusher{},
 		Sync:       &fakePromotionSyncClient{},
 		Locker:     &fakePromotionLocker{},
@@ -313,7 +312,7 @@ func TestPromote_NoSourceRelease(t *testing.T) {
 	orch := NewPromotionOrchestrator(PromotionOrchestratorDeps{
 		Releases:   rs,
 		EnvTargets: newFakePromotionEnvTargetStore(),
-		GitReader:  &fakePromotionGitReader{},
+		Renderer:   &fakePromotionRenderer{},
 		GitPusher:  &fakePromotionGitPusher{},
 		Sync:       &fakePromotionSyncClient{},
 		Locker:     &fakePromotionLocker{},
@@ -337,40 +336,23 @@ func TestPromote_NoSourceRelease(t *testing.T) {
 	}
 }
 
-func TestPromote_NoGitCommit(t *testing.T) {
+// A release that was created and never delivered would keep every later deploy,
+// scale and domain of the environment waiting for it.
+func TestPromote_AFailedRenderLeavesNoRelease(t *testing.T) {
 	// Arrange
-	rs := newFakePromotionReleaseStore()
-	sourceRelease := &db.Release{
-		ID:          "rel-src-1",
-		TenantID:    "tn-1",
-		ProjectID:   "proj-1",
-		Environment: "staging",
-		Status:      string(statemachine.ReleaseActive),
-		GitCommit:   "", // no git commit
-	}
-	rs.activeByEnv["tn-1-proj-1-staging"] = sourceRelease
-
-	orch := NewPromotionOrchestrator(PromotionOrchestratorDeps{
-		Releases:   rs,
-		EnvTargets: newFakePromotionEnvTargetStore(),
-		GitReader:  &fakePromotionGitReader{},
-		GitPusher:  &fakePromotionGitPusher{},
-		Sync:       &fakePromotionSyncClient{},
-		Locker:     &fakePromotionLocker{},
-		Logger:     slog.Default(),
-	})
+	fixture, pusher := newPromoteTestFixture(), &fakePromotionGitPusher{}
+	fixture.orch.deps.Renderer = &fakePromotionRenderer{err: errors.New("no image digest for app api")}
+	fixture.orch.deps.GitPusher = pusher
 
 	// Act
-	_, err := orch.Promote(context.Background(), PromotionRequest{
-		TenantID:  "tn-1",
-		ProjectID: "proj-1",
-		FromEnv:   "staging",
-		ToEnv:     "production",
-	})
+	_, err := fixture.orch.Promote(context.Background(), fixture.req)
 
 	// Assert
-	if err == nil {
-		t.Fatal("expected error for no git commit")
+	if err == nil || !strings.Contains(err.Error(), "no image digest for app api") {
+		t.Errorf("err = %v, want the cause of the render failure", err)
+	}
+	if len(fixture.rs.created) != 0 || pusher.pushed {
+		t.Errorf("releases created = %d, pushed = %v; want neither", len(fixture.rs.created), pusher.pushed)
 	}
 }
 
@@ -390,13 +372,12 @@ func TestPromote_SyncFailure_DoesNotFail(t *testing.T) {
 	rs.releases["rel-src-1"] = sourceRelease
 	rs.activeByEnv["tn-1-proj-1-staging"] = sourceRelease
 
-	gitReader := &fakePromotionGitReader{manifests: map[string][]byte{"abc123": []byte("yaml")}}
 	syncClient := &fakePromotionSyncClient{syncErr: fmt.Errorf("sync unavailable")}
 
 	orch := NewPromotionOrchestrator(PromotionOrchestratorDeps{
 		Releases:   rs,
 		EnvTargets: newFakePromotionEnvTargetStore(),
-		GitReader:  gitReader,
+		Renderer:   &fakePromotionRenderer{},
 		GitPusher:  &fakePromotionGitPusher{},
 		Sync:       syncClient,
 		Locker:     &fakePromotionLocker{},
@@ -438,12 +419,10 @@ func TestPromote_NoBaseDomain_EmptyURL(t *testing.T) {
 	rs.releases["rel-src-1"] = sourceRelease
 	rs.activeByEnv["tn-1-proj-1-staging"] = sourceRelease
 
-	gitReader := &fakePromotionGitReader{manifests: map[string][]byte{"abc123": []byte("yaml")}}
-
 	orch := NewPromotionOrchestrator(PromotionOrchestratorDeps{
 		Releases:   rs,
 		EnvTargets: newFakePromotionEnvTargetStore(),
-		GitReader:  gitReader,
+		Renderer:   &fakePromotionRenderer{},
 		GitPusher:  &fakePromotionGitPusher{},
 		Sync:       &fakePromotionSyncClient{},
 		Locker:     &fakePromotionLocker{},
@@ -505,7 +484,7 @@ func newPromoteTestFixture() promoteTestFixture {
 	orch := NewPromotionOrchestrator(PromotionOrchestratorDeps{
 		Releases:   rs,
 		EnvTargets: newFakePromotionEnvTargetStore(),
-		GitReader:  &fakePromotionGitReader{manifests: map[string][]byte{"src-commit-t21": []byte("deployment-yaml")}},
+		Renderer:   &fakePromotionRenderer{},
 		GitPusher:  &fakePromotionGitPusher{},
 		Sync:       &fakePromotionSyncClient{},
 		Locker:     &fakePromotionLocker{},
@@ -651,7 +630,7 @@ func TestPromote_PublicDomain_PreferredOverBase(t *testing.T) {
 	rs.activeByEnv["tn-1-proj-1-preview"] = src
 	orch := NewPromotionOrchestrator(PromotionOrchestratorDeps{
 		Releases: rs, EnvTargets: newFakePromotionEnvTargetStore(),
-		GitReader: &fakePromotionGitReader{manifests: map[string][]byte{"abc": []byte("y")}},
+		Renderer:  &fakePromotionRenderer{},
 		GitPusher: &fakePromotionGitPusher{}, Sync: &fakePromotionSyncClient{},
 		Locker:       &fakePromotionLocker{},
 		BaseDomain:   "loop-runtime.local",        // internal cluster domain (#61 leaker)
@@ -694,7 +673,7 @@ func TestPromote_PublicDomainEmpty_FallsBackToBaseDomain(t *testing.T) {
 	rs.activeByEnv["tn-1-proj-1-preview"] = src
 	orch := NewPromotionOrchestrator(PromotionOrchestratorDeps{
 		Releases: rs, EnvTargets: newFakePromotionEnvTargetStore(),
-		GitReader: &fakePromotionGitReader{manifests: map[string][]byte{"abc": []byte("y")}},
+		Renderer:  &fakePromotionRenderer{},
 		GitPusher: &fakePromotionGitPusher{}, Sync: &fakePromotionSyncClient{},
 		Locker:       &fakePromotionLocker{},
 		BaseDomain:   "dev.getloopscale.com",
@@ -736,7 +715,7 @@ func TestPromote_URL_UsesCanonicalNamingFormula_RedTeam159(t *testing.T) {
 	rs.activeByEnv["tn-1ae1c0d930691e45-loopzerokit-example-preview"] = src
 	orch := NewPromotionOrchestrator(PromotionOrchestratorDeps{
 		Releases: rs, EnvTargets: newFakePromotionEnvTargetStore(),
-		GitReader: &fakePromotionGitReader{manifests: map[string][]byte{"abc": []byte("y")}},
+		Renderer:  &fakePromotionRenderer{},
 		GitPusher: &fakePromotionGitPusher{}, Sync: &fakePromotionSyncClient{},
 		Locker:       &fakePromotionLocker{},
 		PublicDomain: "prod-dev.getloopscale.app",
@@ -779,7 +758,7 @@ func TestPromote_URL_EmptyWhenNoEntryApp_RedTeam159(t *testing.T) {
 	rs.activeByEnv["tn-1-proj-1-preview"] = src
 	orch := NewPromotionOrchestrator(PromotionOrchestratorDeps{
 		Releases: rs, EnvTargets: newFakePromotionEnvTargetStore(),
-		GitReader: &fakePromotionGitReader{manifests: map[string][]byte{"def": []byte("y")}},
+		Renderer:  &fakePromotionRenderer{},
 		GitPusher: &fakePromotionGitPusher{}, Sync: &fakePromotionSyncClient{},
 		Locker:       &fakePromotionLocker{},
 		PublicDomain: "prod-dev.getloopscale.app",

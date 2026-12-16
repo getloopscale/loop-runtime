@@ -19,7 +19,8 @@
 //	step 5  the metrics endpoint answers the app's ready replicas
 //	step 7  a custom domain goes from added to serving the app over HTTPS, the
 //	        loop-edge fleet serves it too, the API records its certificate, and a
-//	        removed domain stops serving
+//	        removed domain stops serving. In between, a promote to the environment
+//	        that has the domain leaves the domain and the saved scale in place (#621)
 //	step 8  deleting the project stops its app in every cell and takes its
 //	        public URL down (#254)
 //
@@ -147,6 +148,28 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		return id
 	}
 
+	// promote promotes from one environment to another, waits until the release it
+	// created is the active one there, and returns the URL of that environment.
+	promote := func(step, from, to string) string {
+		GinkgoHelper()
+		releaseID, err := engine.Promote(ctx, target.Name, from, to)
+		must(step+": promote "+from+" to "+to, err)
+		By(step + ": release " + releaseID + " created")
+		var promotedURL string
+		must("", WaitFor(ctx, step+": release "+releaseID+" becomes the active one of "+to, releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			status, err := engine.Status(ctx, target.Name, to)
+			if err != nil {
+				return false, err.Error()
+			}
+			if status.ActiveRelease == nil || status.ActiveRelease.ID != releaseID {
+				return false, "not active yet, sync " + status.SyncStatus
+			}
+			promotedURL = status.URL
+			return promotedURL != "", "the active release has no URL"
+		}))
+		return promotedURL
+	}
+
 	BeforeAll(func() {
 		ctx, cancel = context.WithTimeout(context.Background(), journeyBudget)
 		DeferCleanup(func() { cancel() })
@@ -233,22 +256,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		must("step 2b: set the secret "+firstSecretName+" in "+PromotedEnvironment,
 			engine.SetSecret(ctx, target.Name, PromotedEnvironment, ProbeApp, firstSecretName, value))
 
-		releaseID, err := engine.Promote(ctx, target.Name, ProbeEnvironment, PromotedEnvironment)
-		must("step 2b: promote "+ProbeEnvironment+" to "+PromotedEnvironment, err)
-		By("step 2b: release " + releaseID + " created")
-
-		var promotedURL string
-		must("", WaitFor(ctx, "step 2b: release "+releaseID+" becomes the active one of "+PromotedEnvironment, releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
-			status, err := engine.Status(ctx, target.Name, PromotedEnvironment)
-			if err != nil {
-				return false, err.Error()
-			}
-			if status.ActiveRelease == nil || status.ActiveRelease.ID != releaseID {
-				return false, "not active yet, sync " + status.SyncStatus
-			}
-			promotedURL = status.URL
-			return promotedURL != "", "the active release has no URL"
-		}))
+		promotedURL := promote("step 2b", ProbeEnvironment, PromotedEnvironment)
 
 		must("", WaitFor(ctx, "step 2b: the promoted app reads "+firstSecretName+" with the target's value and no "+secondSecretName, releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
 			own, err := ProbeVariable(ctx, env.HTTPClient, promotedURL, firstSecretName)
@@ -504,6 +512,20 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			}
 			return read.TLS.ExpiresAt.After(time.Now()), "the recorded certificate expired at " + read.TLS.ExpiresAt.String()
 		}))
+
+		// The other environment has no domain and no saved scale. Step 6 left one
+		// replica saved here, and the build declares none, which means two.
+		promote("step 7", PromotedEnvironment, ProbeEnvironment)
+		for range 4 {
+			status, err := CallApp(ctx, visitor, "https://"+domain, "/health")
+			must("step 7: GET https://"+domain+"/health after a promote to its environment", err)
+			Expect(status).To(Equal(http.StatusOK), "step 7: "+domain+" still serves after a promote to its environment")
+			time.Sleep(pollInterval)
+		}
+		replicas, _, err := RolloutReplicas(ctx, HostKubectl, CellContexts(),
+			TenantNamespace(target.TenantID, target.Name, ProbeEnvironment), target.Name+"-"+ProbeApp)
+		must("step 7: read the Rollout after the promote", err)
+		Expect(replicas).To(Equal(1), "step 7: the scale saved in "+ProbeEnvironment+" survives a promote to it")
 
 		must("step 7: remove "+domain, engine.DeleteDomain(ctx, domain))
 		removed = true

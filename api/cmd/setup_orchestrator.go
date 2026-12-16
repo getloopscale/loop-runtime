@@ -372,7 +372,7 @@ func setupOrchestrator(
 	promotionOrch := release.NewPromotionOrchestrator(release.PromotionOrchestratorDeps{
 		Releases:   stores.ReleaseStore,
 		EnvTargets: stores.EnvTargetStore,
-		GitReader:  workflows.GitOpsPusher,
+		Renderer:   releaseScaler,
 		GitPusher:  workflows.GitOpsPusher,
 		Sync:       workflows.SyncClient,
 		Locker:     stores.Locker,
