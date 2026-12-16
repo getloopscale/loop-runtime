@@ -111,6 +111,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- The API counts its per-address limit, and its record of refused logins, by the last `X-Forwarded-For` address that is not a trusted proxy. An environment has to list every proxy in front of the API in `config.loopRuntimeTrustedProxyCidrs`. The `loop-console` chart takes the same list as `config.trustedProxyCidrs`; staging and preprod fill both with the proxies Traefik trusts
 - A signed service request accepted by one API replica is refused by the others. The replicas share the used nonces in the platform's Valkey through the chart's new `serviceAuthNonceStore`; before, each one kept its own. While the store does not answer, signed requests get 503 `AUTH_SERVICE_UNAVAILABLE`. (#579)
 - Promtail no longer runs as root. It runs as uid and gid 10001 with `runAsNonRoot`, and reads the node's pod logs, which the kubelet writes as `root:root` with mode 0640, through group 0 as a supplementary group, holding no capability. A `positions-owner` init container gives `/run/promtail` to that uid with only `CHOWN` and exits, so the positions file kept from earlier runs is still read and logs are not shipped twice. (#531)
 
