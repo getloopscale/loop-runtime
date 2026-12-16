@@ -49,10 +49,14 @@ import {
   submitBuild,
   pollBuildUntilDone,
   healthCheck,
-  appURL,
-  verifyAppLive,
+  seedTenants,
+  deleteTenants,
+  RUN_ID,
 } from './lib/loop-runtime-api.js';
-import { loadBundleBytes } from '../fixtures/bundle-builder.js';
+import { bundle } from '../fixtures/bundle-builder.js';
+
+// Real accounts the iterations rotate over, signed up in setup().
+const tenantCount = parseInt(__ENV.K6_TENANTS || '30', 10);
 
 // -----------------------------------------------------------------------
 // Custom Metrics
@@ -88,6 +92,8 @@ const chaosDeployDuration = new Trend('loop_runtime_chaos_deploy_duration_ms', t
 // -----------------------------------------------------------------------
 
 export const options = {
+  setupTimeout: `${Math.ceil(tenantCount / 10) + 5}m`,
+  teardownTimeout: '15m',
   scenarios: {
     chaos_load: {
       executor: 'ramping-arrival-rate',
@@ -122,7 +128,6 @@ export const options = {
 // Phase time boundaries (relative to test start).
 const BASELINE_END_MS = 5 * 60 * 1000;       // 5 min
 const CHAOS_END_MS = 20 * 60 * 1000;         // 20 min
-const RECOVERY_END_MS = 25 * 60 * 1000;      // 25 min
 
 // -----------------------------------------------------------------------
 // Setup
@@ -133,8 +138,7 @@ export function setup() {
     throw new Error('API health check failed — aborting chaos-load test');
   }
 
-  const bundle = loadBundleBytes();
-  return { bundle, startTime: Date.now() };
+  return { tenants: seedTenants(tenantCount, 'chaos'), startTime: Date.now() };
 }
 
 // -----------------------------------------------------------------------
@@ -159,12 +163,8 @@ export default function (data) {
     chaosPhaseGauge.add(2);
   }
 
-  // Rotate through 30 pre-seeded tenants.
-  const tenantIdx = iterID % 30;
-  const tenantID = `k6-chaos-tn-${tenantIdx}`;
-  const userID = `k6-chaos-user-${tenantIdx}`;
-  const email = `k6-chaos-${tenantIdx}@loop-runtime.test`;
-  const projectName = `k6-chaos-app-${tenantIdx}`;
+  const tenant = data.tenants[iterID % data.tenants.length];
+  const projectName = `k6-chaos-${RUN_ID}`;
 
   let commitSHA;
   let buildID;
@@ -172,7 +172,7 @@ export default function (data) {
 
   // Step 1: Ensure project exists.
   group('create project', function () {
-    const r = createProject(tenantID, projectName, userID, email);
+    const r = createProject(tenant, projectName);
     if (!r.ok && r.status !== 402) {
       classifyResponse(r.status);
       if (r.status >= 500 && r.status < 600) {
@@ -181,17 +181,15 @@ export default function (data) {
     }
   });
 
-  sleep(5); // Brief wait for reconcile (shorter than L1 — project likely exists).
-
   // Step 2: Upload source bundle.
   group('upload source', function () {
-    const r = uploadSource(tenantID, projectName, data.bundle, userID, email);
-    if (!r.ok) {
+    const r = uploadSource(tenant, projectName, bundle);
+    if (!r.sourceID) {
       classifyResponse(r.status);
       console.warn(`[${phase}] VU ${vuID}: upload failed (${r.status})`);
       return;
     }
-    commitSHA = r.commitSHA;
+    commitSHA = r.sourceID;
   });
 
   if (!commitSHA) {
@@ -201,20 +199,19 @@ export default function (data) {
 
   // Step 3: Submit build (with retry on transient failure).
   group('submit build', function () {
-    const idempKey = `k6-chaos-${iterID}-${Date.now()}`;
-    let r = submitBuild(tenantID, projectName, commitSHA, idempKey, userID, email);
+    let r = submitBuild(tenant, projectName, commitSHA);
 
-    if (!r.ok && isTransient(r.status)) {
+    if (!r.buildID && isTransient(r.status)) {
       // Retry once after backoff — validates retry logic works under chaos.
       classifyResponse(r.status);
       sleep(5);
-      r = submitBuild(tenantID, projectName, commitSHA, `${idempKey}-retry`, userID, email);
-      if (r.ok) {
+      r = submitBuild(tenant, projectName, commitSHA);
+      if (r.buildID) {
         retried = true;
       }
     }
 
-    if (!r.ok) {
+    if (!r.buildID) {
       classifyResponse(r.status);
       console.warn(`[${phase}] VU ${vuID}: build submit failed (${r.status})`);
       return;
@@ -232,7 +229,7 @@ export default function (data) {
   group('poll until done', function () {
     // Budget: 10 min during chaos (things are slower), 5 min baseline/recovery.
     const budget = phase === 'chaos' ? 10 * 60 * 1000 : 5 * 60 * 1000;
-    const r = pollBuildUntilDone(tenantID, buildID, userID, email, budget, 15 * 1000);
+    const r = pollBuildUntilDone(tenant, buildID, budget, 15 * 1000);
     buildOK = r.ok;
 
     if (r.ok) {
@@ -249,9 +246,13 @@ export default function (data) {
 // Teardown
 // -----------------------------------------------------------------------
 
-export function teardown() {
+export function teardown(data) {
   if (!healthCheck()) {
-    console.error('API unhealthy after chaos-load test — platform may not have recovered!');
+    console.error('API unhealthy after the chaos-load run: the platform may not have recovered');
+  }
+  const refused = deleteTenants(data.tenants);
+  if (refused > 0) {
+    throw new Error(`${refused} cleanup calls were refused; see the log above`);
   }
 }
 

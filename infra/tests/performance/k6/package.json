@@ -1,0 +1,15 @@
+{
+  "name": "loop-runtime-k6-suite",
+  "private": true,
+  "description": "Type check and lint of the k6 load test scripts. k6 runs the scripts; Node only checks them.",
+  "type": "module",
+  "scripts": {
+    "check": "tsc -p jsconfig.json && eslint ."
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@types/k6": "0.52.0",
+    "eslint": "9.39.5",
+    "typescript": "5.9.3"
+  }
+}

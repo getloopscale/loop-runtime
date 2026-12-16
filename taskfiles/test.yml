@@ -163,54 +163,64 @@ tasks:
   # ─────────────────────────────────────────────
 
   test:load:l1:
-    desc: k6 load test — 10 tenants smoke (L1, ~15 min)
+    desc: "k6 load test: 10 real tenants deploy once each (L1, about 15 min); TENANTS=2 for a short run"
     cmds:
-      - infra/tests/runner/run-k6.sh scripts/l1-10-tenants.js l1 10
+      - infra/tests/runner/run-k6.sh scripts/l1-10-tenants.js {{.TENANTS}}
 
   test:load:l2:
-    desc: k6 load test — 50 tenants sustained (L2, ~35 min)
+    desc: "k6 load test: the nominal load, 50 tenants pushing every 10 min (L2, about 35 min)"
     cmds:
-      - infra/tests/runner/run-k6.sh scripts/l2-50-tenants.js l2 50
+      - infra/tests/runner/run-k6.sh scripts/l2-50-tenants.js {{.TENANTS}}
 
   test:load:l3:
-    desc: k6 load test — 100 tenants sustained (L3, ~65 min)
+    desc: "k6 load test: 100 tenants sustained (L3, about 65 min)"
     cmds:
-      - infra/tests/runner/run-k6.sh scripts/l3-100-tenants.js l3 100
+      - infra/tests/runner/run-k6.sh scripts/l3-100-tenants.js {{.TENANTS}}
 
   test:load:stress:
-    desc: k6 stress test — ramp to break point (~15 min)
+    desc: "k6 stress test: ramp to the break point (about 15 min)"
     cmds:
-      - infra/tests/runner/run-k6.sh scripts/stress-break-point.js stress 50
+      - infra/tests/runner/run-k6.sh scripts/stress-break-point.js {{.TENANTS}}
 
   test:load:l4:
-    desc: k6 load test — 500 tenants capacity (L4, ~2h)
+    desc: "k6 load test: 500 tenants (L4, about 2h)"
     cmds:
-      - infra/tests/runner/run-k6.sh scripts/l4-500-tenants.js l4 500
+      - infra/tests/runner/run-k6.sh scripts/l4-500-tenants.js {{.TENANTS}}
 
   test:load:l5:
-    desc: k6 load test — 5000 tenants multi-cell (L5, ~4h)
+    desc: "k6 load test: 5000 tenants across cells (L5, about 4h)"
     cmds:
-      - infra/tests/runner/run-k6.sh scripts/l5-multicell.js l5 5000
+      - infra/tests/runner/run-k6.sh scripts/l5-multicell.js {{.TENANTS}}
 
   test:load:soak:
-    desc: k6 soak test — 6h sustained at L2 (detects leaks/FD exhaustion)
+    desc: "k6 soak test: 6h at L2 (leaks, file descriptors)"
     cmds:
-      - infra/tests/runner/run-k6.sh scripts/soak-6h.js soak 50
+      - infra/tests/runner/run-k6.sh scripts/soak-6h.js {{.TENANTS}}
 
   test:load:sse:
-    desc: k6 SSE stream test — deploy event streaming under load (~15 min)
+    desc: "k6 SSE test: deploy event streams under load (about 15 min)"
     cmds:
-      - infra/tests/runner/run-k6.sh scripts/sse-deploy-stream.js l1 10
+      - infra/tests/runner/run-k6.sh scripts/sse-deploy-stream.js {{.TENANTS}}
 
   test:load:chaos:
-    desc: k6 chaos+load combined — run with active Chaos Mesh experiments (~25 min)
+    desc: "k6 chaos plus load: run with Chaos Mesh experiments active (about 25 min)"
     cmds:
-      - infra/tests/runner/run-k6.sh scripts/chaos-load.js chaos 30
+      - infra/tests/runner/run-k6.sh scripts/chaos-load.js {{.TENANTS}}
 
   test:load:api:
-    desc: k6 API endpoints — pure HTTP latency test at 100 RPS (~5 min)
+    desc: "k6 API endpoints: HTTP latency at 100 requests a second (about 5 min)"
     cmds:
-      - infra/tests/runner/run-k6.sh scripts/api-endpoints.js api 1
+      - infra/tests/runner/run-k6.sh scripts/api-endpoints.js {{.TENANTS}}
+
+  test:load:sandbox:
+    desc: "k6 sandbox churn: sandboxes created, used and deleted (about 10 min)"
+    cmds:
+      - infra/tests/runner/run-k6.sh scripts/sandbox-churn.js {{.TENANTS}}
+
+  test:load:rag:
+    desc: "k6 RAG ingest: documents embedded until ready (about 10 min)"
+    cmds:
+      - infra/tests/runner/run-k6.sh scripts/rag-ingest.js {{.TENANTS}}
 
   test:load:all:
     desc: Run full load test suite sequentially (L1 → L2 → L3 → stress → API)
@@ -230,18 +240,21 @@ tasks:
   k6:distributed:l3:
     desc: Run distributed L3 test via k6 Operator (4 pods, ~65 min)
     cmds:
+      - K6_ARCHIVE_ONLY=1 infra/tests/runner/run-k6.sh scripts/l3-100-tenants.js
       - kubectl apply -f infra/tests/performance/k6/manifests/testrun-l3-distributed.yaml
       - 'echo "TestRun submitted. Monitor with: kubectl get testrun -n loop-runtime-system -w"'
 
   k6:distributed:l4:
     desc: Run distributed L4 test via k6 Operator (8 pods, ~2h)
     cmds:
+      - K6_ARCHIVE_ONLY=1 infra/tests/runner/run-k6.sh scripts/l4-500-tenants.js
       - kubectl apply -f infra/tests/performance/k6/manifests/testrun-l4-distributed.yaml
       - 'echo "TestRun submitted. Monitor with: kubectl get testrun -n loop-runtime-system -w"'
 
   k6:distributed:l5:
     desc: Run distributed L5 multi-cell test via k6 Operator (16 pods, ~4h) — 5,000 tenants
     cmds:
+      - K6_ARCHIVE_ONLY=1 infra/tests/runner/run-k6.sh scripts/l5-multicell.js
       - kubectl apply -f infra/tests/performance/k6/manifests/testrun-l5-distributed.yaml
       - 'echo "TestRun submitted. Monitor with: kubectl get testrun -n loop-runtime-system -w"'
 
@@ -249,6 +262,7 @@ tasks:
     desc: Apply weekly soak CronJob + alerts to cluster
     cmds:
       - kubectl apply -f infra/tests/performance/k6/manifests/rbac.yaml
+      - K6_ARCHIVE_ONLY=1 K6_SUITE_CONFIGMAP=k6-soak-suite infra/tests/runner/run-k6.sh scripts/soak-6h.js
       - kubectl apply -f infra/tests/performance/k6/manifests/soak-cronjob.yaml
       - kubectl apply -f infra/tests/performance/k6/manifests/soak-alerts.yaml
       - 'echo "Soak CronJob applied. Next run: Sunday 02:00 UTC"'
