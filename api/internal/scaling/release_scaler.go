@@ -13,6 +13,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
+	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
@@ -197,6 +198,11 @@ func (s *ReleaseScaler) renderRelease(ctx context.Context, release *db.Release) 
 	digests, err := releaseImageDigests(release, apps)
 	if err != nil {
 		return "", false, err
+	}
+	for _, app := range apps {
+		if digests[app.Name] == "" {
+			return "", false, loopruntimeerrors.NewReleaseImageNotRecorded(release.ID, app.Name)
+		}
 	}
 
 	manifestApps, err := deploycontracts.BuildManifestApps(ctx, deploycontracts.BuildManifestAppsInput{

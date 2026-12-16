@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/scaling"
+	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
 
@@ -57,6 +59,7 @@ type shopEnvironment struct {
 	orch     *RollbackOrchestrator
 	releases *fakeRollbackReleaseStore
 	pusher   *pushRecorder
+	secrets  *orderedSecrets
 }
 
 func newShopEnvironment(t *testing.T, scale savedReplicas, domains activeDomains, sync deploycontracts.SyncClient) *shopEnvironment {
@@ -81,10 +84,11 @@ func newShopEnvironment(t *testing.T, scale savedReplicas, domains activeDomains
 		Builds: shopBuilds{}, Configs: scale, Domains: domains,
 		Render: scaling.RenderSettings{RegistryURL: "registry.example.test", BaseDomain: "apps.example.test", ClusterIssuer: "issuer"},
 	}
-	return &shopEnvironment{releases: rs, pusher: pusher, orch: NewRollbackOrchestrator(RollbackOrchestratorDeps{
+	secrets := &orderedSecrets{log: &stepLog{}, err: errors.New("the secret store is down")}
+	return &shopEnvironment{releases: rs, pusher: pusher, secrets: secrets, orch: NewRollbackOrchestrator(RollbackOrchestratorDeps{
 		Releases: rs, EnvTargets: newFakeRollbackEnvTargetStore(), Locker: &fakeRollbackLocker{}, Logger: slog.Default(),
 		Delivery: NewContainerDeliveryActivator(ContainerDeliveryDeps{
-			Sync: sync, GitOps: pusher, Locker: &fakeLockerContainer{},
+			Sync: sync, GitOps: pusher, Locker: &fakeLockerContainer{}, Secrets: secrets,
 		}),
 		Renderer: renderer,
 	})}
@@ -158,13 +162,40 @@ func TestRollback_ARenderThatFailsChangesNothing(t *testing.T) {
 	_, err := env.orch.Rollback(context.Background(), shopRollback)
 	env.orch.Wait()
 
-	if err == nil {
-		t.Fatal("Rollback accepted a release with no image to run")
+	// The caller reads what to do about it, not an internal error.
+	var refusal *loopruntimeerrors.LoopRuntimeError
+	if !errors.As(err, &refusal) || refusal.Code != loopruntimeerrors.ErrReleaseImageNotRecorded.Code {
+		t.Fatalf("err = %v, want %s", err, loopruntimeerrors.ErrReleaseImageNotRecorded.Code)
+	}
+	for _, part := range []string{"rel-old", "web", "Deploy the version you want, or choose another release"} {
+		if !strings.Contains(refusal.Message, part) {
+			t.Errorf("message %q does not say %q", refusal.Message, part)
+		}
 	}
 	if len(env.pusher.pushes) != 0 {
 		t.Errorf("pushed %d times, want none", len(env.pusher.pushes))
 	}
 	if got := env.releases.status("rel-new"); got != string(statemachine.ReleaseActive) {
 		t.Errorf("running release is %s, want ACTIVE", got)
+	}
+}
+
+// A rollback is what brings an app back during an incident. Besides the
+// database it uses the GitOps repository and the sync, as it always did: the
+// secret store is down here, and no registry or build service is wired.
+func TestRollback_CompletesWithTheSecretStoreRegistryAndBuildsDown(t *testing.T) {
+	env := newShopEnvironment(t, savedReplicas{"production": 3}, activeDomains{"production": "www.customer.test"}, &fakeSyncContainer{})
+
+	_, err := env.orch.Rollback(context.Background(), shopRollback)
+	env.orch.Wait()
+
+	if err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if got := env.releases.status("rel-old"); got != string(statemachine.ReleaseActive) {
+		t.Errorf("target release is %s, want ACTIVE", got)
+	}
+	if env.secrets.called != 0 {
+		t.Errorf("the rollback asked the secret store %d time(s), want none", env.secrets.called)
 	}
 }
