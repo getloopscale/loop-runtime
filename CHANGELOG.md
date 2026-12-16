@@ -64,6 +64,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Preprod installs the API and operator images staging tested. Their pins had stayed at builds from 12 and 15 December, so charts of today would have run an API without the shared nonce store and without the metrics the alerts read. The `preprod-images` check now fails when a newer build of an image exists, and it can be dispatched before a round. (#619)
 - The metrics store of preprod, production and the local topologies evaluates the alerts of the admission-policies chart, which only staging loaded: two critical ones about the policy-controller and the page for a Tenant in the wrong namespace were among the six left out. `PlatformDeleteGuardrailDenied` (critical) and `PlatformDeleteGuardrailTriggered` (now info, since routine teardowns set it off) were loaded nowhere and now are everywhere. `LoopRuntimeImageDigestWarnRatePresent` read a metric Kubernetes does not export and could never fire. (#600)
 - An upgrade of loop-runtime-api no longer fails with `failed to create patch` when the shared nonce store is on. `values-bootstrap.yaml` declared `LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_PASSWORD` a second time, from the Secret `loop-runtime-service-auth-redis`, which the API no longer reads. (#579)
 - The build timeline no longer shows a step twice when the API runs more than one replica or restarts during a build. Each replica watches the build cluster, and a step event is now written only if the build's stream does not hold it yet for that attempt of the step. (#580)
