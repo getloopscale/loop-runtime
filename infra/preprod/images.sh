@@ -41,9 +41,10 @@ PY
 )"
 [[ -n "$pins" ]] || { log "$environment pins no image"; exit 1; }
 
-# newest_build <image> <pinned sha7>: the newest of develop's own commits (first parent) that has a
-# build of the image, or nothing when the search reaches the pinned commit first.
-history="$(git rev-list --first-parent HEAD)"
+# newest_build <image> <pinned sha7>: the newest commit that has a build of the image, or nothing
+# when the search reaches the pinned commit first. Only develop's own commits have builds, but the
+# search walks every ancestor: on a branch that merged develop, the first parents skip them.
+history="$(git rev-list HEAD)"
 newest_build() {
   local tags commit
   tags="$(oras repo tags "ghcr.io/getloopscale/$1")" || return 1
@@ -54,7 +55,7 @@ newest_build() {
       return 0
     fi
   done <<<"$history"
-  log "$1 is pinned to $2, which is not on develop"
+  log "$1 is pinned to $2, which is not in the history of this commit"
   return 1
 }
 
