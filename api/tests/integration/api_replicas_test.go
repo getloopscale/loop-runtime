@@ -27,7 +27,7 @@ import (
 
 const (
 	// replicaImage is the base of the API's own image (api/Dockerfile).
-	replicaImage       = "alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2"
+	replicaImage       = "mirror.gcr.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2"
 	replicaBootTimeout = 60 * time.Second
 )
 
