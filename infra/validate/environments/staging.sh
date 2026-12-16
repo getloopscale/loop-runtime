@@ -54,12 +54,12 @@ LOOP_RUNTIME_DOGFOOD_FIXTURE_REMOTE="${LOOP_RUNTIME_DOGFOOD_FIXTURE_REMOTE:-ssh:
 LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE="${LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE:-/etc/loop-runtime-staging/fixture-deploy-key}"
 LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR="${LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR:-1}"
 LOOP_RUNTIME_DOGFOOD_STRIPE_FILE="${LOOP_RUNTIME_DOGFOOD_STRIPE_FILE:-/etc/loop-runtime-staging/stripe.json}"
-# Two records of loopscale.test are fixed and were created by hand:
+# Two records of usetheo.dev are fixed and were created by hand:
 #   <domain>                    CNAME  the edge (cname.staging.getloopscale.com)
 #   _loopscale-verify.<domain>  CNAME  $LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD in the platform zone
 # The token has Zone Read and DNS Edit on the platform zone alone and works only from this
 # host's addresses.
-LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN="${LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN:-staging-validate.loopscale.test}"
+LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN="${LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN:-staging-validate.usetheo.dev}"
 LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE="${LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE:-getloopscale.com}"
 LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD="${LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD:-_loopscale-verify.staging-validate.staging}"
 LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE="${LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE:-/etc/loop-runtime-staging/cloudflare-dns-token}"

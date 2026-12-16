@@ -17,6 +17,8 @@ to [Semantic Versioning](https://semver.org/).
 - Migration 000078 adds `early_access_grants`, the hashed addresses allowed to create an account while loop-console's early access gate is on, and the chart's `config.earlyAccessGate` sets `EARLY_ACCESS_GATE`. The staging and prod overlays turn the gate on. (getloopscale/loop-console#844)
 
 ### Changed
+- The custom domain checks of staging and preprod use the test zone usetheo.dev: `staging-validate.usetheo.dev` and `preprod-validate.usetheo.dev`, the Domains screen of the screen pass and journey j11's default. Preprod verifies in usetheo.dev; staging still verifies through getloopscale.com.
+- Preprod pins this repository's images to 5df88fa, which has the promotion and rollback fixes (#620, #624, #627), and the console to loopconsole 31794eb and loopconsole-dashboard 920d385. Staging runs the same console builds.
 
 - Staging's certificates for the tenant apps and the database host are issued over DNS-01 through Cloudflare, where the getloopscale.app zone moved on 2026-12-13. The renewal timers read a Cloudflare token scoped to that zone from `/etc/loop-runtime-edge/cloudflare-dns-token` instead of the Hostinger API token. (#500)
 - Preprod's validation restores a customer database to a past moment, from a backup on Amazon S3, and checks that only the rows from before it are there. It connects through the pooler of the database's cluster, since preprod has no public database entry. (#613)

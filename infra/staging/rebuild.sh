@@ -60,6 +60,9 @@ if [[ -f "$STATE_DIR/state-values.json" ]]; then
   values="$STATE_DIR/state-values.json"
 fi
 rebuild_log="$LOGS/rebuild-$(date -u +%Y%m%dT%H%M%SZ).log"
+# Created private before anything writes to it: systemd runs this with umask 022,
+# and the log holds the output of the whole bring-up (#633).
+install -m 600 /dev/null "$rebuild_log"
 log "rebuilding staging at ${sha:0:7} (log: $rebuild_log)"
 (sleep "$LATE_AFTER" && $ALARM raise rebuild "The nightly rebuild at ${sha:0:7} is still running after $((LATE_AFTER / 60)) minutes." "$rebuild_log") &
 late=$!
