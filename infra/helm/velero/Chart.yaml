@@ -4,9 +4,8 @@
 # Pinned to vmware-tanzu/velero 7.2.1 (Velero 1.14.x).
 #
 # ADR D4: deployNodeAgent disabled — V1 backs up only K8s resources
-# (metadata), not PV data via restic/kopia. MinIO artifacts are reproducible
-# build outputs. Gitea's volume is the exception: where the environment has EBS,
-# its backup takes a CSI volume snapshot (#530).
+# (metadata), not PV data via restic/kopia. Gitea repos are small and
+# re-pushable; MinIO artifacts are reproducible build outputs.
 #
 # Deployed by Helmfile L2 in Wave -1 (stateful infra), needs:[cert-manager].
 

@@ -52,8 +52,7 @@ velero:
         defaultVolumesToFsBackup: false
 
     # 3) Gitea metadata — daily at 02:00 UTC, 14 days retention.
-    # The repositories are on the claim: an environment with EBS turns snapshotVolumes on
-    # (core.helmfile.yaml.gotmpl, giteaVolume), and elsewhere the backup holds no git object.
+    # PVC data is NOT backed up (D4 — repos are small + re-pushable).
     # Captures StatefulSet, Service, ConfigMap, Secret labelled app=gitea.
     loop-runtime-gitea-backup:
       disabled: false

@@ -1,6 +1,0 @@
-# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
-apiVersion: v2
-name: gitea-storage
-description: The encrypted EBS class of Gitea's volume, and the class Velero snapshots it with
-type: application
-version: 0.1.0

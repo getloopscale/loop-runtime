@@ -48,7 +48,7 @@ repositories:
 {{- with .Values | get "chartMirror" "" }}
   # The chart mirror (#302): every repository is the OCI copy infra/staging/chart-mirror.sh
   # keeps of the upstream one below, under the same name.
-  {{- range list "jetstack" "traefik" "argo" "gitea-charts" "minio" "prometheus-community" "grafana" "open-telemetry" "ory" "nfs-ganesha" "metrics-server" "bitnami" "chaos-mesh" "external-secrets" "opencost" "vmware-tanzu" "agentgateway" "eks" "cnpg" "aws-ebs-csi-driver" }}
+  {{- range list "jetstack" "traefik" "argo" "gitea-charts" "minio" "prometheus-community" "grafana" "open-telemetry" "ory" "nfs-ganesha" "metrics-server" "bitnami" "chaos-mesh" "external-secrets" "opencost" "vmware-tanzu" "agentgateway" "eks" "cnpg" }}
   - name: {{ . }}
     url: {{ $.Values.chartMirror }}
     oci: true
@@ -109,9 +109,6 @@ repositories:
   # PostgreSQL up (platformPostgres). The operator itself is ../helm/cloudnative-pg.
   - name: cnpg
     url: https://cloudnative-pg.github.io/charts
-  # The EBS CSI driver, where it is not an EKS add-on (giteaVolume.driverFromChart).
-  - name: aws-ebs-csi-driver
-    url: https://kubernetes-sigs.github.io/aws-ebs-csi-driver
 
 # ---------------------------------------------------------------------------
 # Pre-sync secret generation (called by the CLI orchestrator BEFORE this
@@ -330,48 +327,6 @@ releases:
     values:
       - ../helm/redis/values.yaml
 
-  # Gitea's repositories on an encrypted EBS volume that Velero snapshots (#530). An EKS
-  # cluster has the driver and the snapshot controller as add-ons (infra-live
-  # compute/eks-core); the emulator's takes the driver here, with the role of infra-live
-  # identity/core-ebs-csi, and the controller from taskfiles/staging.yml.
-  - name: aws-ebs-csi-driver
-    namespace: kube-system
-    chart: aws-ebs-csi-driver/aws-ebs-csi-driver
-    version: 2.70.0
-    installed: {{ .Values | get "giteaVolume.driverFromChart" false }}
-    values:
-      - controller:
-          replicaCount: 1
-          region: {{ .Values | get "aws.region" "us-east-1" }}
-          serviceAccount:
-            annotations:
-              eks.amazonaws.com/role-arn: {{ printf "arn:aws:iam::%s:role/%s-core-ebs-csi" (.Values | get "aws.accountId" "") (.Values | get "aws.namePrefix" "") | quote }}
-        sidecars:
-          snapshotter:
-            forceEnable: true
-        node:
-          # A node container has no instance metadata service.
-          metadataSources: kubernetes
-          affinity:
-            nodeAffinity:
-              requiredDuringSchedulingIgnoredDuringExecution:
-                nodeSelectorTerms:
-                  - matchExpressions:
-                      - key: node-role.kubernetes.io/control-plane
-                        operator: DoesNotExist
-
-  - name: gitea-storage
-    namespace: loop-runtime-system
-    chart: ../helm/gitea-storage
-    installed: {{ not (empty (.Values | get "giteaVolume" dict)) }}
-{{- if .Values | get "giteaVolume.driverFromChart" false }}
-    needs:
-      - kube-system/aws-ebs-csi-driver
-{{- end }}
-    values:
-      - storageClass: {{ .Values | get "giteaVolume.storageClass" "gitea-encrypted" }}
-        kmsKeyId: {{ .Values | get "giteaVolume.kmsKeyId" "" | quote }}
-
   - name: gitea
     labels:
       profile: dashboard-only
@@ -401,9 +356,6 @@ releases:
       # Its database on RDS, and the Secret with its database and Valkey credentials.
       - loop-runtime-system/database-bootstrap
 {{- end }}
-{{- if .Values | get "giteaVolume" dict }}
-      - loop-runtime-system/gitea-storage
-{{- end }}
     values:
       - ../helm/gitea/values.yaml
       # Layered values per env (Plan v1.2 T2.2 — auto-resolve eliminates inline drill conditional).
@@ -417,19 +369,6 @@ releases:
       # replicas die anyway).
 {{- if .Values.profile.highAvailability }}
       - ../helm/gitea/values-ha.yaml
-{{- end }}
-{{- with .Values | get "giteaVolume" dict }}
-      - persistence:
-          # A claim's class cannot change. An environment that has the claim names its class in
-          # LOOP_RUNTIME_GITEA_CLAIM_CLASS and keeps it until the cluster is rebuilt.
-          storageClass: {{ env "LOOP_RUNTIME_GITEA_CLAIM_CLASS" | default .storageClass }}
-          # What the Gitea backup selects (../helm/velero/values-schedules.yaml).
-          labels:
-            app: gitea
-        # One node attaches the disk: the old pod goes before the new one starts.
-        strategy:
-          type: Recreate
-          rollingUpdate: null
 {{- end }}
 
   - name: minio
@@ -517,16 +456,6 @@ releases:
     values:
       - ../helm/velero/values.yaml
       - ../helm/velero/values-schedules.yaml
-{{- if .Values | get "giteaVolume" dict }}
-      # The Gitea backup takes an EBS snapshot of the volume, through its CSI driver.
-      - velero:
-          configuration:
-            features: EnableCSI
-          schedules:
-            loop-runtime-gitea-backup:
-              template:
-                snapshotVolumes: true
-{{- end }}
 {{- if .Values.profile.awsSecretsManager }}
       # IRSA: the server's ServiceAccount carries the velero role infra-live creates
       # (`identity/core-velero`, trusting velero-system:velero), so no key Secret exists.
