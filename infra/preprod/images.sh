@@ -60,13 +60,14 @@ newest_build() {
 }
 
 # sources <image>: the paths a change of which makes .github/workflows/release-artifacts.yml build the
-# image again, as git pathspecs. A push also publishes images whose sources did not change.
+# image again, as git pathspecs. The filters are the FILTERS env of the plan's `set` step, which
+# .github/scripts/artifacts_plan.py reads.
 sources() {
   python3 - "$1" <<'PY'
 import sys, yaml
 workflow = yaml.safe_load(open(".github/workflows/release-artifacts.yml"))
 for step in workflow["jobs"]["plan"]["steps"]:
-    filters = step.get("with", {}).get("filters")
+    filters = (step.get("env") or {}).get("FILTERS")
     if filters:
         for path in yaml.safe_load(filters).get(sys.argv[1], []):
             print(":(glob)" + path)
