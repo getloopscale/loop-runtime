@@ -50,6 +50,10 @@ echo "$call" >> "$CALLS"
   *get-secret-value*) echo "${PLATFORM_SECRET_VALUE:-{\"service-auth-ed25519-public-key\":\"console-key\",\"service-auth-mcp-ed25519-public-key\":\"mcp-key\"\}}" ;;
 esac
 `)
+	// The tools only the stubbed scripts use: the install checks they exist before it starts.
+	for _, tool := range []string{"helm", "helmfile", "cosign", "go", "yq", "openssl", "python3"} {
+		write("bin/"+tool, "exit 0\n")
+	}
 	write("bin/kubectl", `case "$*" in
   "--context ${SILENT:-none} "*) exit 1 ;;
   *"apply -f -"*) cat >/dev/null ;;
