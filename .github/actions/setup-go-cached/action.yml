@@ -49,8 +49,6 @@ runs:
         go-version-file: ${{ inputs.repo-dir }}/${{ inputs.go-version-file }}
         cache: false
 
-    # The key changes when a dependency changes, not when our code does: Go's build cache is
-    # content addressed, so a stale entry costs only the packages that changed since.
     - name: Go cache key
       id: key
       shell: bash
@@ -59,12 +57,8 @@ runs:
         SCOPE: ${{ inputs.scope }}
       run: |
         set -euo pipefail
-        case "$SCOPE" in
-          build|race|ops|public|infra) ;;
-          *) echo "::error::unknown Go cache scope '$SCOPE' (build, race, ops, public or infra)"; exit 1 ;;
-        esac
-        sum=$(git ls-files -z -- go.work go.work.sum '*go.sum' | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-20)
-        echo "key=go-${RUNNER_OS}-${SCOPE}-${sum}" >> "$GITHUB_OUTPUT"
+        key=$(.github/scripts/go-cache-key.sh "$SCOPE")
+        echo "key=$key" >> "$GITHUB_OUTPUT"
 
     # The two paths must stay byte for byte equal to the save steps in ci.yml: the cache
     # version hash includes them, and a mismatch is a silent miss.
