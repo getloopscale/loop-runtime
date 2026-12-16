@@ -1,5 +1,8 @@
-{{- if and .Values.alerts.enabled .Values.vaps.protectPlatformDeletes }}
+{{- if .Values.alerts.enabled }}
 # Alerts for the D4 delete guardrail (plan d4-vap-delete-guardrail, T2.1).
+#
+# Not gated by vaps.protectPlatformDeletes: the metrics stores read the alerts from the
+# chart's defaults, where that policy is off, while its release on core turns it on.
 #
 # METRIC AND LABELS ARE MEASURED, NOT ASSUMED
 #
@@ -42,13 +45,15 @@ spec:
         # enforcement action. This is what makes the Warn window produce evidence.
         - alert: PlatformDeleteGuardrailTriggered
           expr: |
-            sum by (policy, enforcement_action) (
+            sum by (cluster, policy, enforcement_action) (
               increase(apiserver_validating_admission_policy_check_total{
                 policy="loop-runtime-protect-platform-deletes"}[10m])
             ) > 0
           for: 0m
           labels:
-            severity: warning
+            # Nobody is notified: the platform's own teardowns set it off, and whoever decides
+            # the flip reads it in the store.
+            severity: info
           annotations:
             summary: "A protected resource delete was intercepted ({{ `{{ $labels.enforcement_action }}` }})"
             description: >-
@@ -62,10 +67,21 @@ spec:
         # guardrail that, under BYOC, stands between a mistake and a customer's infrastructure.
         - alert: PlatformDeleteGuardrailDenied
           expr: |
-            sum by (policy) (
+            sum by (cluster, policy) (
               increase(apiserver_validating_admission_policy_check_total{
                 policy="loop-runtime-protect-platform-deletes",
                 enforcement_action="deny"}[5m])
+            ) > 0
+            or
+            # The series starts at 1 with the first denial, which increase() does not see.
+            sum by (cluster, policy) (
+              apiserver_validating_admission_policy_check_total{
+                policy="loop-runtime-protect-platform-deletes",
+                enforcement_action="deny"}
+              unless
+              apiserver_validating_admission_policy_check_total{
+                policy="loop-runtime-protect-platform-deletes",
+                enforcement_action="deny"} offset 5m
             ) > 0
           for: 0m
           labels:
