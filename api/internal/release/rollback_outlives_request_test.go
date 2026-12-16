@@ -115,6 +115,7 @@ func newRollbackFixture(t *testing.T) *rollbackFixture {
 	rs.previousByEnv[fixtureEnvKey] = target
 	f := &rollbackFixture{releases: rs, targets: newFakeRollbackEnvTargetStore(), delivery: newSlowSyncDelivery()}
 	f.orch = NewRollbackOrchestrator(RollbackOrchestratorDeps{
+		Renderer: &fakeReleaseRenderer{},
 		Releases: rs, EnvTargets: f.targets, Locker: &fakeRollbackLocker{},
 		Delivery: f.delivery, Logger: slog.Default(),
 	})

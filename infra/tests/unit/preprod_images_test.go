@@ -44,7 +44,14 @@ echo "Error: $2: not found" >&2
 exit 1
 `, 0o755)
 	// develop's own commits, the newest first. The pinned one is the third.
-	write("git", "#!/usr/bin/env bash\nprintf '%s\\n' "+newestCommit+" "+unbuiltCommit+" "+pinnedImageSHA+" "+olderCommit+"\n", 0o755)
+	// CHANGED is what changed since the pinned commit, as git diff --name-only lists it.
+	write("git", `#!/usr/bin/env bash
+if [[ "$1" == diff ]]; then
+  shift; while [[ "$1" != -- ]]; do shift; done; shift
+  for file in $CHANGED; do for spec in "$@"; do [[ "$file" == ${spec#:(glob)} ]] && echo "$file" && break; done; done
+  exit
+fi
+printf '%s\n' `+newestCommit+" "+unbuiltCommit+" "+pinnedImageSHA+" "+olderCommit+"\n", 0o755)
 	environment := "platformImages:\n  tags:\n"
 	for _, image := range pins {
 		environment += "    " + image + ": \"" + pinnedImageSHA + "\"\n"
@@ -71,6 +78,7 @@ func TestPreprodImagesThatArePublicMustExist(t *testing.T) {
 // deploy.sh moves staging to the newest build of every image of this repository, and the pins of
 // preprod move by hand: the API of preprod was eight merges behind the one staging had tested.
 func TestPreprodImagesOfThisRepositoryAreTheNewestBuilds(t *testing.T) {
+	t.Setenv("CHANGED", "api/server.go")
 	const pinned = "loopruntime-api:develop-0123456 loopruntime-api:develop-ccccccc"
 	if out, _, err := checkPreprodImages(t, pinned, "loopruntime-api"); err != nil {
 		t.Errorf("no commit after the pinned one has a build: %v\n%s", err, out)
@@ -78,6 +86,16 @@ func TestPreprodImagesOfThisRepositoryAreTheNewestBuilds(t *testing.T) {
 	out, _, err := checkPreprodImages(t, pinned+" loopruntime-api:develop-aaaaaaa", "loopruntime-api")
 	if err == nil || !strings.Contains(out, "loopruntime-api is pinned to 0123456") || !strings.Contains(out, newestCommit) {
 		t.Errorf("err = %v; want a failure that names the image and the commit to pin:\n%s", err, out)
+	}
+}
+
+// Every push to develop may publish an image again from the same sources, as the merge of a pins
+// change did. A build whose sources did not change since the pinned commit is no newer image.
+func TestPreprodImagesRebuiltFromTheSameSourcesAreNotNewer(t *testing.T) {
+	t.Setenv("CHANGED", "infra/helmfile/environments/preprod.yaml")
+	const builds = "loopruntime-api:develop-0123456 loopruntime-api:develop-aaaaaaa"
+	if out, _, err := checkPreprodImages(t, builds, "loopruntime-api"); err != nil {
+		t.Errorf("the newer build has the pinned sources: %v\n%s", err, out)
 	}
 }
 

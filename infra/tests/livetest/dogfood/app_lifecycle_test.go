@@ -381,6 +381,21 @@ func TestEngine_SubmitBuildSendsAnIdempotencyKey(t *testing.T) {
 	}
 }
 
+func TestEngine_PromoteNamesBothEnvironmentsAndReturnsTheNewRelease(t *testing.T) {
+	stub, env := newEngineStub(t)
+	key := "POST /engine/api/v1/projects/staging-validate/promote"
+	stub.answers[key] = stubAnswer{202, `{"promotion_id":"promo-1","new_release":"rel-2"}`}
+
+	release, err := NewEngine(env, "token-1").Promote(context.Background(), ProbeProject, ProbeEnvironment, PromotedEnvironment)
+
+	if err != nil || release != "rel-2" {
+		t.Fatalf("Promote = %q, %v; want rel-2", release, err)
+	}
+	if body := stub.bodies[key]; body["from"] != ProbeEnvironment || body["to"] != PromotedEnvironment {
+		t.Errorf("the request promotes from %v to %v", body["from"], body["to"])
+	}
+}
+
 func TestBuildOutcome_TellsRunningFromDoneFromFailed(t *testing.T) {
 	for status, want := range map[string]string{
 		"SUCCEEDED": "succeeded", "FAILED": "failed", "CANCELLED": "failed", "TIMED_OUT": "failed",
@@ -524,5 +539,26 @@ func TestHPAStatus_FailsWhenNoCellHasTheHPA(t *testing.T) {
 
 	if _, err := HPAStatus(context.Background(), kubectl, []string{"cell-0"}, "ns-1", "app"); err == nil {
 		t.Fatal("no error although no cell has the HPA")
+	}
+}
+
+// The API reads the environment of a status from env, and answers production
+// for any other parameter (#639).
+func TestEngine_StatusReadsTheEnvironmentItIsAskedFor(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		env := r.URL.Query().Get("env")
+		if env == "" {
+			env = "production"
+		}
+		_, _ = fmt.Fprintf(w, `{"url":"https://%s.example","sync_status":"synced","active_release":{"id":"rel-%s"}}`, env, env)
+	}))
+	defer srv.Close()
+
+	status, err := NewEngine(Env{CloudBaseURL: srv.URL, HTTPClient: srv.Client()}, "token-1").Status(context.Background(), ProbeProject, "promoted")
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if status.ActiveRelease == nil || status.ActiveRelease.ID != "rel-promoted" {
+		t.Errorf("the status of promoted answered %+v, the status of another environment", status.ActiveRelease)
 	}
 }

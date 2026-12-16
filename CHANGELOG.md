@@ -13,6 +13,14 @@ to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+
+- Migration 000078 adds `early_access_grants`, the hashed addresses allowed to create an account while loop-console's early access gate is on, and the chart's `config.earlyAccessGate` sets `EARLY_ACCESS_GATE`. The staging and prod overlays turn the gate on. (getloopscale/loop-console#844)
+
+### Changed
+- The custom domain checks of staging and preprod use the test zone usetheo.dev: `staging-validate.usetheo.dev` and `preprod-validate.usetheo.dev`, the Domains screen of the screen pass and journey j11's default. Preprod verifies in usetheo.dev; staging still verifies through getloopscale.com.
+- Preprod pins this repository's images to 5df88fa, which has the promotion and rollback fixes (#620, #624, #627), and the console to loopconsole 31794eb and loopconsole-dashboard 920d385. Staging runs the same console builds.
+
+- Staging's certificates for the tenant apps and the database host are issued over DNS-01 through Cloudflare, where the getloopscale.app zone moved on 2026-12-13. The renewal timers read a Cloudflare token scoped to that zone from `/etc/loop-runtime-edge/cloudflare-dns-token` instead of the Hostinger API token. (#500)
 - Preprod's validation restores a customer database to a past moment, from a backup on Amazon S3, and checks that only the rows from before it are there. It connects through the pooler of the database's cluster, since preprod has no public database entry. (#613)
 - The journeys and the console screen pass run against preprod as well as staging: `infra/preprod/validate.sh <sha>` runs from a machine inside its VPC, and exits 0 only when both passed. `infra/validate/environments/` holds what differs between the two, and lists each journey preprod cannot run with the reason. The billing journey runs there by itself, with `VALIDATE_BILLING=only`. No address falls back to staging any more. (#68)
 
@@ -66,7 +74,14 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A promoted release reads the secrets of the environment it was promoted to. It kept pointing at the Secrets of the environment it came from, so an app started without its secrets, or did not start when it declares them. A promote also writes the target's stored secrets to its cluster and waits for them before any pod starts, as a deploy does, and answers 503 without changing the target when they do not arrive. An app promoted before this keeps the old reference until it is promoted, deployed or scaled again. (#618)
+- A promote keeps the target environment's custom domains and saved scale. It used to copy the manifests of the source, so the target's domains lost their route and it got the source's domains, certificates and replica count. The manifests of a promoted release are now rendered for the target, as a deploy's are. (#621)
+- A rollback keeps the environment's custom domains and saved scale. It used to push the manifests recorded when the older release was deployed, so a domain added since then stopped serving, and stayed down when no scale was saved. The older release is now rendered for the environment as it is today: the image, port, health path and secret names come back, and the domains, the saved scale and the secrets' values stay. (#625)
+- A rollback to a release that did not record the image of one of its apps answers 409 `RELEASE_IMAGE_NOT_RECORDED` and changes nothing. It used to push the manifests recorded with that release. The message says to deploy the version wanted or choose another release. A promote from such a release answers the same. (#625)
+- A custom domain can be added to an environment whose running release came from a promote. The release did not record its image digest, which the domain needs. (#622)
+- The canary analysis of a promoted release measures the target environment's traffic. Its queries still named the environment the release came from. (#618)
 - Preprod installs the API and operator images staging tested. Their pins had stayed at builds from 12 and 15 December, so charts of today would have run an API without the shared nonce store and without the metrics the alerts read. The `preprod-images` check now fails when a newer build of an image exists, and it can be dispatched before a round. (#619)
+- The `preprod-images` check no longer reports an image as behind when develop published it again from the same sources, as it did on the merge of #631. It counts a build as newer only when a path `release-artifacts.yml` builds the image from changed since the pinned commit. (#619)
 - loop-runtime-api no longer answers 503 to a validly signed request when the connection to its nonce store was closed. It sends the claim again on a new connection, and a replayed request is still refused. (#610)
 - The metrics store of preprod, production and the local topologies evaluates the alerts of the admission-policies chart, which only staging loaded: two critical ones about the policy-controller and the page for a Tenant in the wrong namespace were among the six left out. `PlatformDeleteGuardrailDenied` (critical) and `PlatformDeleteGuardrailTriggered` (now info, since routine teardowns set it off) were loaded nowhere and now are everywhere. `LoopRuntimeImageDigestWarnRatePresent` read a metric Kubernetes does not export and could never fire. (#600)
 - An upgrade of loop-runtime-api no longer fails with `failed to create patch` when the shared nonce store is on. `values-bootstrap.yaml` declared `LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_PASSWORD` a second time, from the Secret `loop-runtime-service-auth-redis`, which the API no longer reads. (#579)
@@ -472,7 +487,7 @@ The first tagged release. It holds every change recorded since 2026-09-11.
 - The `data-plane-service` chart takes `postgres.external.caSecret` and then connects with `sslmode=verify-full` against that CA. Its pods no longer take service links, and the database role's Secret carries `cnpg.io/reload` so a rotated password is applied at once (#175).
 - The 402 that `POST /api/v1/secrets/bulk` answers when a plan allows no more secrets says what to do about it and carries `upgrade_url`, like the 402 of the other routes: `Plan limit reached: Starter allows 50 secrets per environment, and this change would bring production to 51. Upgrade your plan to continue.` It read `plan "starter" allows 50 secrets per environment; "production" would reach 51`.
 - `GET /api/v1/builds/{id}/sbom` gives each app a `download_path`, a path of this API, where it gave `download_url`, a presigned URL to the object store. The new `GET /api/v1/builds/{id}/sbom/{app}/download` streams the CycloneDX file as an attachment. A presigned URL carries the storage endpoint, which on staging no browser reaches (#104).
-- The deploy descriptor of a repository is `loopscale.yaml`. A push deploy and the repository connect read `loopscale.yaml`, then `loopzero.yaml`, then `theo.yaml`, and use the first one the repository root has, so a repository set up by an earlier CLI keeps deploying. A refusal names the file that was read. The connect answers `MISSING_DEPLOY_DESCRIPTOR` and `INVALID_DEPLOY_DESCRIPTOR` where it answered `MISSING_LOOPZERO_YAML` and `INVALID_LOOPZERO_YAML` (#89).
+- The deploy descriptor of a repository is `loopscale.yaml`. A push deploy and the repository connect read `loopscale.yaml`, then `loopzero.yaml`, then the descriptor name from before the rename, and use the first one the repository root has, so a repository set up by an earlier CLI keeps deploying. A refusal names the file that was read. The connect answers `MISSING_DEPLOY_DESCRIPTOR` and `INVALID_DEPLOY_DESCRIPTOR` where it answered `MISSING_LOOPZERO_YAML` and `INVALID_LOOPZERO_YAML` (#89).
 - The API reads the GitHub App's OAuth client from `GITHUB_APP_CLIENT_ID` and `GITHUB_APP_CLIENT_SECRET`, and the GitHub web root from `GITHUB_WEB_BASE_URL` (default `https://github.com`). Without the client id and secret the claim endpoint answers 503 `GITHUB_OAUTH_NOT_CONFIGURED` and no repository can be connected. On the AWS profile the `loopzero-api-github` ExternalSecret maps them from the `client-id` and `client-secret` keys of `aws.githubAppSecret`, so that secret needs both keys before the upgrade
 - A deploy of a commit that already has a signed image reuses that image instead of building it again (#71)
 - On dev-public, `/v1/memory/*`, `/v1/rag/*` and `/v1/lens/*` at app-dev.loopzero.example are authorised by the core cluster's loopzero-cloud — the same accounts the dashboard and `loopzero login` use — and served by the core cluster's data plane, instead of passing through an unversioned compose stack with its own user database; the edge also refuses `/internal/*` outright (#470)
@@ -695,7 +710,7 @@ The first tagged release. It holds every change recorded since 2026-09-11.
   correct. Names present in exactly one tree are unaffected (#B-002)
 
 ### Removed
-- A repository's deploy descriptor is no longer read from `theo.yaml`. Rename the file to `loopscale.yaml`.
+- A repository's deploy descriptor is no longer read from the file name used before the rename. Rename the file to `loopscale.yaml`.
 
 - `render` in `loopzero.yaml` is refused unless it is `server`, and static delivery is gone: every app is served by its container (#78)
 - `task images:push:platform:dev-public` and its pull-secret task: they pushed to and authenticated against a DigitalOcean registry that no longer exists (#435).

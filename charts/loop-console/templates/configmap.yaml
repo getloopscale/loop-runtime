@@ -62,3 +62,6 @@ data:
   {{- with .Values.config.consentAllowedResources }}
   CONSENT_ALLOWED_RESOURCES: {{ join "," . | quote }}
   {{- end }}
+  {{- with .Values.config.earlyAccessGate }}
+  EARLY_ACCESS_GATE: {{ . | quote }}
+  {{- end }}
