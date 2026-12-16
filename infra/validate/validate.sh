@@ -126,7 +126,8 @@ export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL="$IDENTITY-member@getloopscale.com"
 #     presigned GET reaches the emulator and is refused 403; only the console's origin
 #     gets a CORS preflight answer.
 #   s3-upload: uploads a file straight to the S3 host with a presigned URL, as the Workspace
-#     screen does, commits it and reads it back.
+#     screen does, commits it and reads it back. The host must answer the CORS preflight a
+#     browser sends from the console's origin, and refuse one from another origin.
 #   lens-judge: with an API key minted on the console, sends a one-span trace to
 #     /v1/lens, asks the trace copilot one question and runs one experiment over a
 #     dataset of that trace, both answered by looptrace's model provider; the dataset
