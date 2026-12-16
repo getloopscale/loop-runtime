@@ -21,6 +21,7 @@ type bucket struct {
 	methods string
 	headers string
 	stored  string
+	put     http.Header
 }
 
 func (b *bucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +39,7 @@ func (b *bucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, _ := io.ReadAll(r.Body)
-	b.stored = string(body)
+	b.stored, b.put = string(body), r.Header
 }
 
 func upload(t *testing.T, b *bucket, origin string) error {
@@ -55,6 +56,13 @@ func TestABrowserUploadsToABucketThatAllowsTheConsole(t *testing.T) {
 	}
 	if b.stored != "content" {
 		t.Errorf("the bucket stored %q", b.stored)
+	}
+	// What Chrome adds to the console's upload. The emulator refused these headers while the
+	// journey, which left them out, passed (#314).
+	for name, want := range map[string]string{"Origin": consoleOrigin, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"} {
+		if got := b.put.Get(name); got != want {
+			t.Errorf("the upload sends %s %q, want %q", name, got, want)
+		}
 	}
 }
 
