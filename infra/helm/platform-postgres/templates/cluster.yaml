@@ -278,6 +278,7 @@ spec:
   type: rw
   instances: {{ .Values.pooler.instances }}
   pgbouncer:
+    image: {{ required "platform-postgres: pooler.image is required" .Values.pooler.image | quote }}
     poolMode: {{ .Values.pooler.poolMode }}
     {{- with .Values.pooler.clientTLSSecret }}
     # The certificate PgBouncer presents to its clients, instead of the cluster's own: a
