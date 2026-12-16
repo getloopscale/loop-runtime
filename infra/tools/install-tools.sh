@@ -10,6 +10,11 @@
 # is checked against its sha256 before any tool is installed; a lock line that is not pinned
 # (no hash, no HTTPS, `latest`) is refused. Needs bash, curl, sha256sum and tar, and unzip
 # for the AWS CLI.
+#
+# <destination>/tools.lock.sha256 records the sha256 of the lock it installed. A destination
+# that already holds that lock's tools is left alone, without a download: the staging deploy
+# runs this on every commit. The same mark tells the preprod install that its machine image was
+# built from this lock.
 set -euo pipefail
 
 usage="usage: $0 <tools.lock> <destination> [linux/amd64|linux/arm64]"
@@ -57,6 +62,19 @@ while IFS= read -r line || [[ -n "$line" ]]; do
 done <"$lock"
 (( ${#names[@]} > 0 )) || die "$lock pins no tool for $platform"
 
+mark="$dest/tools.lock.sha256"
+lock_sum="$(sha256sum "$lock" | cut -d' ' -f1)"
+if [[ -f "$mark" && "$(cat "$mark")" == "$lock_sum" ]]; then
+  present=true
+  for name in "${names[@]}"; do
+    [[ -x "$dest/$name" ]] || present=false
+  done
+  if [[ "$present" == true ]]; then
+    printf 'install-tools: %s already holds the tools of this lock (%s)\n' "$dest" "$lock_sum" >&2
+    exit 0
+  fi
+fi
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -91,3 +109,4 @@ for i in "${!names[@]}"; do
   esac
   printf 'install-tools: %s %s\n' "$name" "${versions[$i]}" >&2
 done
+printf '%s\n' "$lock_sum" >"$mark"
