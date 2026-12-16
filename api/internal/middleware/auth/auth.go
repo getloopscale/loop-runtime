@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -137,6 +138,17 @@ func (a *Authenticator) MiddlewareWithTTL(validator TokenValidator, store Member
 						if sigPresent {
 							serviceAuthSignaturePresent.WithLabelValues("present").Inc()
 							res := a.verifyServiceAuthSignature(r, userID, tenantID)
+							if res.reason == rejectNonceStoreUnavailable {
+								// Fail closed: without the store a replay looks like a first use.
+								// 503 and not 401, so the caller keeps its user's session and
+								// signs a new request.
+								serviceAuthNonceStoreErrors.Inc()
+								slog.ErrorContext(r.Context(), "service-auth: signed request refused, the nonce store did not answer",
+									"error", res.err)
+								writeError(w, http.StatusServiceUnavailable, "AUTH_SERVICE_UNAVAILABLE",
+									"The platform cannot check signed requests right now. Sign the request again and retry.")
+								return
+							}
 							if !res.ok {
 								serviceAuthSignatureRejected.WithLabelValues(string(res.reason)).Inc()
 								a.emitFailure(r, AuthFailureServiceMismatch,

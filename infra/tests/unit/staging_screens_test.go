@@ -54,10 +54,10 @@ func readStagingPillars(t *testing.T) stagingPillars {
 	return p
 }
 
-// validateJourneys is the default label filter of infra/staging/validate.sh, split on ||.
+// validateJourneys is the default label filter of infra/validate/validate.sh, split on ||.
 func validateJourneys(t *testing.T) []string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/validate.sh"))
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/validate/validate.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestTheScreenPassRunsThePlaywrightImageOfItsPackage(t *testing.T) {
 	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(version) {
 		t.Fatalf("@playwright/test is %q, want an exact version", version)
 	}
-	script, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/validate.sh"))
+	script, err := os.ReadFile(filepath.Join(repoRoot(), "infra/validate/validate.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}

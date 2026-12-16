@@ -18,7 +18,7 @@
 # Progressive rollout (EC-5 of plan):
 #   - Phase 1 (NOW): validationActions=[Warn, Audit], failurePolicy=Ignore.
 #     Operator collects 7-day soak data via Prometheus
-#     (apiserver_admission_policy_check_failures_total filtered by
+#     (apiserver_validating_admission_policy_check_total filtered by
 #     policy="loop-runtime-require-image-digest").
 #   - Phase 2 (sponsor-flip, post-soak): validationActions=[Deny, Audit].
 #     Same policy spec, just the binding changes.

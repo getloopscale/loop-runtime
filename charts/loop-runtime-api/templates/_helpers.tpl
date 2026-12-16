@@ -51,4 +51,21 @@ value regardless of the ConfigMap or an envFrom Secret.
 {{- end }}
 {{- end }}
 {{- end }}
+{{- with .Values.serviceAuthNonceStore }}
+{{- if .host }}
+- name: LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_ADDR
+  value: {{ printf "%s:%v" .host .port | quote }}
+{{- if .passwordSecret.name }}
+- name: LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .passwordSecret.name }}
+      key: {{ .passwordSecret.key }}
+{{- end }}
+{{- if .caConfigMap.name }}
+- name: LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_CA_FILE
+  value: /etc/loop-runtime/service-auth-nonce-store-ca/{{ .caConfigMap.key }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end -}}

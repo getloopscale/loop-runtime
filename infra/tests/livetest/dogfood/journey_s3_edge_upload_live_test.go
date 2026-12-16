@@ -8,7 +8,7 @@
 // a presigned GET. journey_s3_edge_live_test.go proves what the edge refuses; this proves
 // the one shape it lets through works end to end, as the validate identity, with no key of
 // its own.
-// Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=s3-edge
+// Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=s3-upload
 // LIVE pre-conditions: loopstore runs with STORAGE_S3_PUBLIC_ENDPOINT set to
 // https://$LOOP_RUNTIME_DOGFOOD_S3_HOST, and LOOP_RUNTIME_DOGFOOD_JWT_PATH holds a session.
 
@@ -28,7 +28,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-var _ = Describe("S3 edge upload", Label("live", "dogfood", "s3-edge"), Ordered, func() {
+var _ = Describe("S3 edge upload", Label("live", "dogfood", "s3-upload"), Ordered, func() {
 	var (
 		ctx     context.Context
 		cancel  context.CancelFunc

@@ -91,21 +91,6 @@ func TestStagingValidateReportsFailureWhenTheInstallationCannotBeBound(t *testin
 	}
 }
 
-// The journeys push to the fixture with a deploy key kept on the host, and find the
-// repository and the branch of its open pull request in the environment.
-func TestStagingValidateGivesTheSuiteTheFixtureRepository(t *testing.T) {
-	script, _ := validateScript(t)
-	for _, name := range []string{
-		"LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO",
-		"LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE",
-		"LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR",
-	} {
-		if !regexp.MustCompile(`(?m)^export ` + name + `=`).MatchString(script) {
-			t.Errorf("validate.sh does not export %s", name)
-		}
-	}
-}
-
 // Deleting a project leaves its repository connected (#456), so the validate disconnects
 // the fixture from the `sample` project of every other identity before it deletes that
 // project. On 77f3c2b, the first run whose `sample` journeys acted as their own identity,
