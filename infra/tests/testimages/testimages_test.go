@@ -4,6 +4,7 @@
 package testimages
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,7 +14,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var pinnedByDigest = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+var (
+	pinnedByDigest = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+	// digestRef finds an image reference pinned by digest inside a step's script.
+	digestRef = regexp.MustCompile(`[A-Za-z0-9._:/-]+@sha256:[0-9a-f]{64}`)
+)
 
 // fromDockerHub reports whether a reference resolves to Docker Hub: no registry host in the
 // first path segment, or one of Docker Hub's own names.
@@ -63,7 +68,8 @@ func TestDockerHubReferencesAreRecognised(t *testing.T) {
 }
 
 // The service and job containers of the workflows are pulled by the runner before any step
-// runs, so no step can route them elsewhere: the reference itself has to.
+// runs, so no step can route them elsewhere: the reference itself has to. The same holds for
+// `uses: docker://` and for the images a step's script names by digest.
 func TestWorkflowContainerImagesComeFromAMirrorPinnedByDigest(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join("..", "..", "..", ".github", "workflows", "*.yml"))
 	if err != nil || len(files) == 0 {
@@ -80,6 +86,10 @@ func TestWorkflowContainerImagesComeFromAMirrorPinnedByDigest(t *testing.T) {
 				Services  map[string]struct {
 					Image string `yaml:"image"`
 				} `yaml:"services"`
+				Steps []struct {
+					Uses string `yaml:"uses"`
+					Run  string `yaml:"run"`
+				} `yaml:"steps"`
 			} `yaml:"jobs"`
 		}
 		if err := yaml.Unmarshal(data, &wf); err != nil {
@@ -89,6 +99,18 @@ func TestWorkflowContainerImagesComeFromAMirrorPinnedByDigest(t *testing.T) {
 		for job, j := range wf.Jobs {
 			for service, s := range j.Services {
 				checkImage(t, name+" jobs."+job+".services."+service, s.Image)
+			}
+			for i, step := range j.Steps {
+				where := fmt.Sprintf("%s jobs.%s.steps[%d]", name, job, i)
+				if ref, ok := strings.CutPrefix(step.Uses, "docker://"); ok {
+					checkImage(t, where+".uses", ref)
+				}
+				// A script may pull any image; the ones it pins are checked for their registry.
+				for _, ref := range digestRef.FindAllString(step.Run, -1) {
+					if fromDockerHub(ref) {
+						t.Errorf("%s.run: %q comes from Docker Hub, which rate limits anonymous pulls on shared CI runners; use mirror.gcr.io or another registry", where, ref)
+					}
+				}
 			}
 			switch c := j.Container.(type) {
 			case string:
