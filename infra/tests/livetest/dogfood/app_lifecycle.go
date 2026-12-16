@@ -424,6 +424,23 @@ func (e *Engine) Promote(ctx context.Context, project, from, to string) (string,
 	return answer.NewRelease, nil
 }
 
+// Rollback brings the previous release of an environment back and returns its
+// id. The answer comes before the cells run it: the release is the active one
+// once the rollback completed.
+func (e *Engine) Rollback(ctx context.Context, project, environment string) (string, error) {
+	var answer struct {
+		ReactivatedRelease string `json:"reactivated_release"`
+	}
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/rollback"
+	if err := e.json(ctx, http.MethodPost, path, idempotencyKey(), map[string]string{"environment": environment}, &answer); err != nil {
+		return "", err
+	}
+	if answer.ReactivatedRelease == "" {
+		return "", fmt.Errorf("POST %s answered no reactivated_release", path)
+	}
+	return answer.ReactivatedRelease, nil
+}
+
 // Scale sets the replica count of an app.
 func (e *Engine) Scale(ctx context.Context, project, environment, app string, replicas int) error {
 	path := "/api/v1/projects/" + url.PathEscape(project) + "/scale"

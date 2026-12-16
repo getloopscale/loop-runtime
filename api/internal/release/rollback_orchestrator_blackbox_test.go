@@ -114,6 +114,13 @@ func (f *fakeRollbackDelivery) RollbackConverged(context.Context, deploycontract
 	return true, nil
 }
 
+// stubRenderer answers fixed manifests for any release.
+type stubRenderer struct{}
+
+func (stubRenderer) RenderRelease(context.Context, *db.Release) (string, error) {
+	return "manifests", nil
+}
+
 // --- Tests ---
 
 func TestRollbackOrchestrator_DeliveryFailureReturnsErrorAndKeepsTheActiveRelease(t *testing.T) {
@@ -141,6 +148,7 @@ func TestRollbackOrchestrator_DeliveryFailureReturnsErrorAndKeepsTheActiveReleas
 	locker := &fakeDeleteLocker{} // reuse from project_deleter_test.go
 
 	orch := release.NewRollbackOrchestrator(release.RollbackOrchestratorDeps{
+		Renderer:   stubRenderer{},
 		Releases:   releaseStore,
 		EnvTargets: &fakeRollbackEnvTargetStore{},
 		Locker:     locker,
@@ -201,6 +209,7 @@ func TestRollbackOrchestrator_SyncSuccessCompletes(t *testing.T) {
 	locker := &fakeDeleteLocker{}
 
 	orch := release.NewRollbackOrchestrator(release.RollbackOrchestratorDeps{
+		Renderer:   stubRenderer{},
 		Releases:   releaseStore,
 		EnvTargets: &fakeRollbackEnvTargetStore{},
 		Locker:     locker,

@@ -74,10 +74,11 @@ func rollbackOverArgo(t *testing.T, sync *argocd.SyncClient) (*RollbackOrchestra
 	rs.previousByEnv["tn-1-shop-production"] = target
 	delivery := NewContainerDeliveryActivator(ContainerDeliveryDeps{
 		Sync: sync, GitOps: &fakeGitOpsContainer{commitSHA: "sha"},
-		GitReader: &fakeGitReaderContainer{manifests: []byte("m")}, Locker: &fakeLockerContainer{},
+		Locker:            &fakeLockerContainer{},
 		ArgocdSyncTimeout: time.Minute,
 	})
 	return NewRollbackOrchestrator(RollbackOrchestratorDeps{
+		Renderer: &fakeReleaseRenderer{},
 		Releases: rs, EnvTargets: newFakeRollbackEnvTargetStore(), Locker: &fakeRollbackLocker{},
 		Delivery: delivery, Logger: slog.Default(),
 		// The wait polls every ten seconds; an unconfirmed rollback is

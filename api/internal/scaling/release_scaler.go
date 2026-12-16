@@ -13,6 +13,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
+	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
@@ -147,28 +148,65 @@ func (s *ReleaseScaler) renderRunningRelease(ctx context.Context, tenantID, proj
 		return nil, false, err
 	}
 
+	rendered, anySaved, err := s.renderRelease(ctx, release)
+	if err != nil {
+		return nil, false, err
+	}
+	return &deploycontracts.GitOpsPushOpts{
+		TenantID:      tenantID,
+		ProjectID:     project,
+		Environment:   env,
+		Manifests:     rendered,
+		BuildID:       release.BuildID,
+		ReleaseID:     release.ID,
+		CorrelationID: release.CorrelationID,
+	}, anySaved, nil
+}
+
+// RenderRelease renders the manifests release runs with in its own environment:
+// the apps of its build and the images it delivered, with the scaling saved and
+// the custom domains active in that environment. The release does not have to be
+// stored yet, so a promote renders the one it is about to create.
+func (s *ReleaseScaler) RenderRelease(ctx context.Context, release *db.Release) (string, error) {
+	rendered, _, err := s.renderRelease(ctx, release)
+	return rendered, err
+}
+
+// renderRelease also reports whether any app of the release has a saved
+// scaling config.
+func (s *ReleaseScaler) renderRelease(ctx context.Context, release *db.Release) (string, bool, error) {
+	tenantID, project, env := release.TenantID, release.ProjectID, release.Environment
 	build, err := s.Builds.GetByID(ctx, release.BuildID)
 	if err != nil {
-		return nil, false, fmt.Errorf("scaling: read build %s: %w", release.BuildID, err)
+		return "", false, fmt.Errorf("scaling: read build %s: %w", release.BuildID, err)
 	}
 	if build == nil {
-		return nil, false, fmt.Errorf("scaling: build %s of release %s not found", release.BuildID, release.ID)
+		return "", false, fmt.Errorf("scaling: build %s of release %s not found", release.BuildID, release.ID)
 	}
 	apps, err := s.Builds.GetBuildApps(ctx, release.BuildID)
 	if err != nil {
-		return nil, false, fmt.Errorf("scaling: read apps of build %s: %w", release.BuildID, err)
+		return "", false, fmt.Errorf("scaling: read apps of build %s: %w", release.BuildID, err)
+	}
+	// Pushed, an empty list would take every app of the environment down.
+	if len(apps) == 0 {
+		return "", false, fmt.Errorf("scaling: build %s of release %s lists no apps", release.BuildID, release.ID)
 	}
 	stored, anySaved := StoredScaling{Configs: s.Configs}, false
 	for i := range apps {
 		var saved bool
 		if apps[i], saved, err = stored.ApplyToApp(ctx, tenantID, project, env, apps[i]); err != nil {
-			return nil, false, err
+			return "", false, err
 		}
 		anySaved = anySaved || saved
 	}
 	digests, err := releaseImageDigests(release, apps)
 	if err != nil {
-		return nil, false, err
+		return "", false, err
+	}
+	for _, app := range apps {
+		if digests[app.Name] == "" {
+			return "", false, loopruntimeerrors.NewReleaseImageNotRecorded(release.ID, app.Name)
+		}
 	}
 
 	manifestApps, err := deploycontracts.BuildManifestApps(ctx, deploycontracts.BuildManifestAppsInput{
@@ -182,7 +220,7 @@ func (s *ReleaseScaler) renderRunningRelease(ctx context.Context, tenantID, proj
 		DomainStore: s.Domains,
 	})
 	if err != nil {
-		return nil, false, fmt.Errorf("scaling: %w", err)
+		return "", false, fmt.Errorf("scaling: %w", err)
 	}
 	rendered, err := manifests.Render(manifests.RenderInput{
 		TenantID:            tenantID,
@@ -198,17 +236,9 @@ func (s *ReleaseScaler) renderRunningRelease(ctx context.Context, tenantID, proj
 		LeanResources:       s.Render.LeanResources,
 	})
 	if err != nil {
-		return nil, false, fmt.Errorf("scaling: render manifests of release %s: %w", release.ID, err)
+		return "", false, fmt.Errorf("scaling: render manifests of release %s: %w", release.ID, err)
 	}
-	return &deploycontracts.GitOpsPushOpts{
-		TenantID:      tenantID,
-		ProjectID:     project,
-		Environment:   env,
-		Manifests:     rendered,
-		BuildID:       release.BuildID,
-		ReleaseID:     release.ID,
-		CorrelationID: release.CorrelationID,
-	}, anySaved, nil
+	return rendered, anySaved, nil
 }
 
 // refuseDeployInFlight returns ErrDeployInFlight when a release other than the

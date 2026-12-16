@@ -48,6 +48,13 @@ const rollbackTenant = "tenant-test"
 // PostgreSQL, not the GitOps push or the sync, which have their own tests.
 type fakeRollbackDelivery struct{}
 
+// fakeRollbackRenderer answers fixed manifests for any release.
+type fakeRollbackRenderer struct{}
+
+func (fakeRollbackRenderer) RenderRelease(context.Context, *db.Release) (string, error) {
+	return "manifests", nil
+}
+
 func (fakeRollbackDelivery) Activate(context.Context, deploycontracts.ActivationBuild, deploycontracts.BuildCallbackRequest) error {
 	return nil
 }
@@ -176,6 +183,7 @@ func TestRollback_SupersedesPreviousActiveRelease(t *testing.T) {
 
 	// Create rollback orchestrator with fake external services
 	orch := release.NewRollbackOrchestrator(release.RollbackOrchestratorDeps{
+		Renderer:   fakeRollbackRenderer{},
 		Releases:   releaseStore,
 		EnvTargets: envTargetStore,
 		Locker:     locker,
@@ -301,6 +309,7 @@ func TestConcurrentRollbacks_ExactlyOneSucceeds(t *testing.T) {
 
 			// Each goroutine gets its own orchestrator (stateless, just holds deps)
 			orch := release.NewRollbackOrchestrator(release.RollbackOrchestratorDeps{
+				Renderer:   fakeRollbackRenderer{},
 				Releases:   releaseStore,
 				EnvTargets: envTargetStore,
 				Locker:     locker,
