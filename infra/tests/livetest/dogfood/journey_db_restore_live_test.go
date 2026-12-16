@@ -12,7 +12,8 @@
 // Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=db-restore
 // LIVE pre-conditions: loopdatabases runs with LOOPDATABASES_RESTORE_NAMESPACE, the platform
 // operator runs restores (databaseRestore.enabled), the tenant cluster has a completed
-// backup, and `task staging:edge` forwards the host's 5432 to Traefik's postgres entry point.
+// backup, and LOOP_RUNTIME_DOGFOOD_DB_ACCESS says how the suite reaches the database
+// (database_access.go).
 
 package dogfood
 
@@ -20,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"time"
 
@@ -55,7 +57,7 @@ var _ = Describe("Database restore", Label("live", "dogfood", "db-restore"), Ord
 			return nil, err
 		}
 		cfg.Password = password
-		return pgx.ConnectConfig(ctx, cfg)
+		return ConnectDatabase(ctx, os.Getenv(DatabaseAccessEnv), cfg)
 	}
 
 	describe := func(db map[string]any) {
