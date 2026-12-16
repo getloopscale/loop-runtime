@@ -43,7 +43,7 @@ const (
 	database  = "loop_runtime"
 	// The master user runs the migrations, and migration 000023 requires it to be named loop_runtime.
 	masterUser = "loop_runtime"
-	psqlImage  = "postgres:16.11-alpine"
+	psqlImage  = "mirror.gcr.io/library/postgres:16.11-alpine@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2"
 )
 
 // environment is what the emulator's harness exports in environment.sh, plus the image.

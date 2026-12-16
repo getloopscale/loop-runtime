@@ -248,13 +248,31 @@ jobs:
       # Without the `live` tag only the offline tests of the journeys run: they check the
       # probe app and the client the staging journeys use, so a broken fixture fails here
       # and not on the staging host.
+      # The Docker-based tests pull their images from mirrors by digest
+      # (infra/tests/testimages). Docker Hub is made unreachable here so a test that pulls
+      # from it fails on the PR that adds it, not on a later PR the day Docker Hub answers
+      # 429 (#650).
+      - name: Make Docker Hub unreachable for the tests
+        if: matrix.shard == 'infra'
+        run: |
+          set -euo pipefail
+          for host in docker.io index.docker.io registry-1.docker.io auth.docker.io \
+            registry.hub.docker.com production.cloudflare.docker.com; do
+            echo "0.0.0.0 ${host}" | sudo tee -a /etc/hosts >/dev/null
+          done
+          if timeout 60 docker pull -q docker.io/library/hello-world:latest >/dev/null 2>&1; then
+            echo "::error::docker.io still answers, so the tests would not prove they avoid it"
+            exit 1
+          fi
+          echo "docker.io is unreachable"
+
       - name: Test the charts, the infra unit tests and the journeys' offline tests
         if: matrix.shard == 'infra'
         working-directory: loop-runtime/infra/tests
         run: |
           set -euo pipefail
           export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
-          go test -count=1 ./charts/ ./unit/ ./livetest/dogfood/
+          go test -count=1 ./charts/ ./unit/ ./testimages/ ./livetest/dogfood/
 
       # Saved by the shard that owns the scope, after it compiled what it compiles. A run
       # that restored the exact key has nothing new to save.
@@ -335,7 +353,8 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16
+        # Docker Hub rate limits anonymous pulls on shared runners (#650).
+        image: mirror.gcr.io/library/postgres:16@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: loop_runtime_test
