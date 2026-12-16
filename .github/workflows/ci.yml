@@ -234,6 +234,17 @@ jobs:
           fi
           python3 -c 'import yaml'
 
+      # The chart tests render every third-party chart the helmfiles pin, downloaded from its
+      # upstream repository (third_party_charts_render_test.go). A version that is already
+      # here is not downloaded again.
+      - name: Cache the third-party charts
+        if: matrix.shard == 'infra'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/third-party-charts
+          key: third-party-charts-${{ hashFiles('loop-runtime/infra/helmfile/*.helmfile.yaml.gotmpl', 'loop-runtime/infra/helm/*/Chart.lock') }}
+          restore-keys: third-party-charts-
+
       # Without the `live` tag only the offline tests of the journeys run: they check the
       # probe app and the client the staging journeys use, so a broken fixture fails here
       # and not on the staging host.
@@ -242,6 +253,7 @@ jobs:
         working-directory: loop-runtime/infra/tests
         run: |
           set -euo pipefail
+          export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
           go test -count=1 ./charts/ ./unit/ ./livetest/dogfood/
 
       # Saved by the shard that owns the scope, after it compiled what it compiles. A run

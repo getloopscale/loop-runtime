@@ -188,7 +188,7 @@ func main() {
 	// (e.g., local dev without all clusters up); the watcher logs and
 	// disables itself. Cancelled with shutdownCtx on graceful stop.
 	if stores != nil {
-		startArgoStepWatcher(shutdownCtx, cfg, stores.EventStore, logger)
+		startArgoStepWatcher(shutdownCtx, cfg, stores.PgEventStore, logger)
 	}
 
 	// CHG-2026-04-30-DELETE-SINGLE-CELL: cellRouter is always DynamicRouter

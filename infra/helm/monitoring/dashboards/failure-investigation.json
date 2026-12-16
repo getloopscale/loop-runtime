@@ -667,7 +667,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "sum(rate(loop_runtime_deploys_total{status=\"succeeded\"}[5m]))",
+          "expr": "sum(rate(loop_runtime_deploys_total{status=\"success\"}[5m]))",
           "legendFormat": "Succeeded",
           "refId": "A"
         },

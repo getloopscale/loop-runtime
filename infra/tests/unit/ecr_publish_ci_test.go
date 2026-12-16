@@ -56,6 +56,7 @@ type workflowFile struct {
 		} `yaml:"workflow_call"`
 	} `yaml:"on"`
 	Jobs map[string]struct {
+		If          string            `yaml:"if"`
 		Permissions map[string]string `yaml:"permissions"`
 		With        map[string]any    `yaml:"with"`
 		Steps       []workflowStep    `yaml:"steps"`

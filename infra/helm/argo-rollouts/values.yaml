@@ -49,6 +49,12 @@ argo-rollouts:
     # the future (custom router implementations, third-party services).
     trafficRouterPlugins: []
 
+    # LoopRuntimeAppReplicaMismatch and LoopRuntimeAppDeployStuck read rollout_info: the
+    # web process of a tenant's app is a Rollout, which kube-state-metrics does not export.
+    podAnnotations:
+      prometheus.io/scrape: "true"
+      prometheus.io/port: "8090"
+
     # Hardened pod security (PSA restricted compliance).
     podSecurityContext:
       runAsNonRoot: true

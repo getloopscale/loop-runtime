@@ -1,0 +1,130 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/velero.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
+rule_files:
+  - rules/velero.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeVeleroBackupStale: a six-hourly backup last succeeded 13 hours ago.
+  - interval: 1m
+    input_series:
+      - series: 'velero_backup_last_successful_timestamp{job="velero",schedule="velero-loop-runtime-crds-backup"}'
+        values: '-46800x40'
+      - series: 'velero_backup_last_successful_timestamp{job="kubernetes-pods",schedule="velero-loop-runtime-crds-backup"}'
+        values: '-46800x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimeVeleroBackupStale
+        exp_alerts:
+          - exp_labels:
+              job: "velero"
+              schedule: "velero-loop-runtime-crds-backup"
+              severity: "critical"
+            exp_annotations:
+              description: "The last successful run of schedule velero-loop-runtime-crds-backup was 13h 20m 0s ago, longer than its schedule allows. Losing the cluster now loses that much."
+              runbook: "docs/runbooks.md"
+              summary: "Velero backup 'velero-loop-runtime-crds-backup' is stale"
+  # LoopRuntimeVeleroBackupStale: the daily backup missed two runs.
+  - interval: 1m
+    input_series:
+      - series: 'velero_backup_last_successful_timestamp{job="velero",schedule="velero-loop-runtime-gitea-backup"}'
+        values: '-176400x40'
+      - series: 'velero_backup_last_successful_timestamp{job="kubernetes-pods",schedule="velero-loop-runtime-gitea-backup"}'
+        values: '-176400x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimeVeleroBackupStale
+        exp_alerts:
+          - exp_labels:
+              job: "velero"
+              schedule: "velero-loop-runtime-gitea-backup"
+              severity: "critical"
+            exp_annotations:
+              description: "The last successful run of schedule velero-loop-runtime-gitea-backup was 2d 1h 20m 0s ago, longer than its schedule allows. Losing the cluster now loses that much."
+              runbook: "docs/runbooks.md"
+              summary: "Velero backup 'velero-loop-runtime-gitea-backup' is stale"
+  # LoopRuntimeVeleroBackupStale: the weekly backup missed its run.
+  - interval: 1m
+    input_series:
+      - series: 'velero_backup_last_successful_timestamp{job="velero",schedule="velero-loop-runtime-full-backup"}'
+        values: '-694800x40'
+      - series: 'velero_backup_last_successful_timestamp{job="kubernetes-pods",schedule="velero-loop-runtime-full-backup"}'
+        values: '-694800x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimeVeleroBackupStale
+        exp_alerts:
+          - exp_labels:
+              job: "velero"
+              schedule: "velero-loop-runtime-full-backup"
+              severity: "critical"
+            exp_annotations:
+              description: "The last successful run of schedule velero-loop-runtime-full-backup was 8d 1h 20m 0s ago, longer than its schedule allows. Losing the cluster now loses that much."
+              runbook: "docs/runbooks.md"
+              summary: "Velero backup 'velero-loop-runtime-full-backup' is stale"
+  # LoopRuntimeVeleroBackupStale stays silent: each schedule is inside its own interval.
+  - interval: 1m
+    input_series:
+      - series: 'velero_backup_last_successful_timestamp{job="velero",schedule="velero-loop-runtime-crds-backup"}'
+        values: '-25200x40'
+      - series: 'velero_backup_last_successful_timestamp{job="velero",schedule="velero-loop-runtime-gitea-backup"}'
+        values: '-90000x40'
+      - series: 'velero_backup_last_successful_timestamp{job="velero",schedule="velero-loop-runtime-full-backup"}'
+        values: '-604800x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimeVeleroBackupStale
+        exp_alerts: []
+  # LoopRuntimeVeleroBackupFailing: a backup failed.
+  - interval: 1m
+    input_series:
+      - series: 'velero_backup_failure_total{job="velero",schedule="velero-loop-runtime-crds-backup"}'
+        values: '0 0 1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeVeleroBackupFailing
+        exp_alerts:
+          - exp_labels:
+              job: "velero"
+              schedule: "velero-loop-runtime-crds-backup"
+              severity: "critical"
+            exp_annotations:
+              description: "Schedule velero-loop-runtime-crds-backup produced one or more failed backups in the last 6 hours."
+              runbook: "docs/runbooks.md"
+              summary: "Velero backup 'velero-loop-runtime-crds-backup' is failing"
+  # LoopRuntimeVeleroBackupFailing stays silent: no backup failed.
+  - interval: 1m
+    input_series:
+      - series: 'velero_backup_failure_total{job="velero",schedule="velero-loop-runtime-crds-backup"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeVeleroBackupFailing
+        exp_alerts: []
+  # LoopRuntimeVeleroServerDown: the Velero target is down.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="velero",instance="velero:8085"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeVeleroServerDown
+        exp_alerts:
+          - exp_labels:
+              instance: "velero:8085"
+              job: "velero"
+              severity: "critical"
+            exp_annotations:
+              description: "Velero deployment has been unreachable for >2 minutes. No backups will run while the server is down."
+              runbook: "docs/runbooks.md"
+              summary: "Velero server is down"
+  # LoopRuntimeVeleroServerDown stays silent: Velero is up.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="velero",instance="velero:8085"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeVeleroServerDown
+        exp_alerts: []

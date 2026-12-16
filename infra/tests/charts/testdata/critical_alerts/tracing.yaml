@@ -1,0 +1,96 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/tracing.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
+rule_files:
+  - rules/tracing.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeTempoDown: no Tempo pod is available.
+  - interval: 1m
+    input_series:
+      - series: 'kube_statefulset_status_replicas_ready{cluster="core",namespace="monitoring",statefulset="tempo"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeTempoDown
+        exp_alerts:
+          - exp_labels:
+              cluster: "core"
+              namespace: "monitoring"
+              severity: "critical"
+              statefulset: "tempo"
+            exp_annotations:
+              description: "Tempo trace backend unreachable for 2+ minutes. Traces are being lost."
+              runbook: "Check pod status: kubectl -n monitoring get pods -l app.kubernetes.io/name=tempo"
+              summary: "Grafana Tempo is down"
+  # LoopRuntimeTempoDown: the Tempo pod was deleted, so its series is gone.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="x"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeTempoDown
+        exp_alerts:
+          - exp_labels:
+              cluster: "core"
+              severity: "critical"
+              statefulset: "tempo"
+            exp_annotations:
+              description: "Tempo trace backend unreachable for 2+ minutes. Traces are being lost."
+              runbook: "Check pod status: kubectl -n monitoring get pods -l app.kubernetes.io/name=tempo"
+              summary: "Grafana Tempo is down"
+  # LoopRuntimeTempoDown stays silent: a Tempo pod is available.
+  - interval: 1m
+    input_series:
+      - series: 'kube_statefulset_status_replicas_ready{cluster="core",namespace="monitoring",statefulset="tempo"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeTempoDown
+        exp_alerts: []
+  # LoopRuntimeOTelCollectorDown: no collector pod is available.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="core",namespace="monitoring",deployment="otel-collector-opentelemetry-collector"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeOTelCollectorDown
+        exp_alerts:
+          - exp_labels:
+              cluster: "core"
+              deployment: "otel-collector-opentelemetry-collector"
+              namespace: "monitoring"
+              severity: "critical"
+            exp_annotations:
+              description: "OTel Collector unreachable for 2+ minutes. All traces and OTel metrics are being lost."
+              runbook: "Check pod: kubectl -n monitoring get pods -l app.kubernetes.io/name=opentelemetry-collector"
+              summary: "OTel Collector is down"
+  # LoopRuntimeOTelCollectorDown: the collector pod was deleted, so its series is gone.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="x"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeOTelCollectorDown
+        exp_alerts:
+          - exp_labels:
+              cluster: "core"
+              deployment: "otel-collector-opentelemetry-collector"
+              severity: "critical"
+            exp_annotations:
+              description: "OTel Collector unreachable for 2+ minutes. All traces and OTel metrics are being lost."
+              runbook: "Check pod: kubectl -n monitoring get pods -l app.kubernetes.io/name=opentelemetry-collector"
+              summary: "OTel Collector is down"
+  # LoopRuntimeOTelCollectorDown stays silent: a collector pod is available.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="core",namespace="monitoring",deployment="otel-collector-opentelemetry-collector"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeOTelCollectorDown
+        exp_alerts: []

@@ -143,6 +143,29 @@ extraScrapeConfigs: |
     scrape_interval: 30s
     scrape_timeout: 15s
   {{- end }}
+  {{- /*
+    OpenBao's health, at the address loop-runtime-api reaches it, in the environments that
+    run it: values/<env>/prometheus.yaml.gotmpl gives the URL under openbaoHealth.
+    VaultSealedOrDown (prometheusrule-vault-audit.yaml) reads it.
+  */}}
+  {{- with .Values.openbaoHealth }}
+  - job_name: openbao
+    metrics_path: /probe
+    params:
+      module: [openbao_health]
+    static_configs:
+      - targets:
+          - {{ .url }}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter-prometheus-blackbox-exporter.monitoring.svc:9115
+    scrape_interval: 15s
+    scrape_timeout: 10s
+  {{- end }}
   # Direct scrape of loop-runtime-api /metrics on port 9090 — emits loop_runtime_api_*
   # metrics consumed by chaos SLO queries (loop_runtime_api_leader_status,
   # loop_runtime_api_requests_total, etc., post-decomposition canonical names per

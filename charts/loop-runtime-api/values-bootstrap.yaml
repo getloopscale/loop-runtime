@@ -186,13 +186,6 @@ secrets:
       reason: >-
         The previous Ed25519 public key, present only during a rotation window. Absent
         outside one, by design.
-    - name: LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_PASSWORD
-      secretName: loop-runtime-service-auth-redis
-      key: password
-      optional: true
-      reason: >-
-        Password of the Redis replay-protection nonce store. Unused while the nonce store
-        address is empty (in-memory fallback, single replica).
 
 kubeconfig:
   clusterSecret:

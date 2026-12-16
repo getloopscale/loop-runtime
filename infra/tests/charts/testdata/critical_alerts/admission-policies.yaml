@@ -1,0 +1,143 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/admission-policies.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
+rule_files:
+  - rules/admission-policies.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimePolicyControllerWebhookLatencyCritical: every webhook call takes between 2 and 5 seconds.
+  - interval: 1m
+    input_series:
+      - series: 'policy_controller_request_latencies_bucket{cluster="cell-0",request_operation="CREATE",le="1000"}'
+        values: '0x20'
+      - series: 'policy_controller_request_latencies_bucket{cluster="cell-0",request_operation="CREATE",le="2000"}'
+        values: '0x20'
+      - series: 'policy_controller_request_latencies_bucket{cluster="cell-0",request_operation="CREATE",le="5000"}'
+        values: '0+60x20'
+      - series: 'policy_controller_request_latencies_bucket{cluster="cell-0",request_operation="CREATE",le="+Inf"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePolicyControllerWebhookLatencyCritical
+        exp_alerts:
+          - exp_labels:
+              cluster: "cell-0"
+              loop_runtime_component: "policy-controller"
+              severity: "critical"
+            exp_annotations:
+              description: "Sigstore policy-controller webhook p99 has been above 1s for 5 minutes \u2014 admission is severely degraded. New pods cannot start in tenant namespaces until latency recovers."
+              summary: "policy-controller webhook p99 latency > 1s"
+  # LoopRuntimePolicyControllerWebhookLatencyCritical stays silent: every call answers within a second.
+  - interval: 1m
+    input_series:
+      - series: 'policy_controller_request_latencies_bucket{cluster="cell-0",request_operation="CREATE",le="1000"}'
+        values: '0+60x20'
+      - series: 'policy_controller_request_latencies_bucket{cluster="cell-0",request_operation="CREATE",le="2000"}'
+        values: '0+60x20'
+      - series: 'policy_controller_request_latencies_bucket{cluster="cell-0",request_operation="CREATE",le="5000"}'
+        values: '0+60x20'
+      - series: 'policy_controller_request_latencies_bucket{cluster="cell-0",request_operation="CREATE",le="+Inf"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePolicyControllerWebhookLatencyCritical
+        exp_alerts: []
+  # LoopRuntimePolicyControllerDown: no webhook pod of a cell is available.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="cosign-system",deployment="policy-controller-webhook"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePolicyControllerDown
+        exp_alerts:
+          - exp_labels:
+              cluster: "cell-0"
+              loop_runtime_component: "policy-controller"
+              severity: "critical"
+            exp_annotations:
+              description: "No Sigstore policy-controller pod has been available for 5 minutes. In Audit mode (D4) admissions still succeed but lose verification visibility; in Deny mode admissions FAIL CLOSED for tenant namespaces."
+              summary: "policy-controller is unreachable"
+  # MisplacedTenantDetected: a Tenant CR sits in a tenant namespace.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_misplaced_tenant_total{namespace="loop-runtime-system"}'
+        values: '0x20'
+      - series: 'loop_runtime_misplaced_tenant_total{namespace="loop-runtime-tn-acme"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MisplacedTenantDetected
+        exp_alerts:
+          - exp_labels:
+              adr: "0018"
+              loop_runtime_invariant: "tenant-namespace-sot"
+              namespace: "loop-runtime-tn-acme"
+              severity: "page"
+            exp_annotations:
+              description: "1 Tenant CR(s) found in namespace `loop-runtime-tn-acme`.\nPer ADR-0018 v2, all Tenant + Environment CRs MUST live in `loop-runtime-system`.\nPossible causes: restored backup with stale CRs, admin bypass via direct\nkubectl apply, ValidatingAdmissionPolicy not active, or operator\nmisconfiguration.\nAction: run `task migrate:tenants -- --apply` to reconcile, OR investigate\nwho created the misplaced CR via audit log.\n"
+              summary: "Tenant CR detected outside canonical namespace `loop-runtime-system` (ADR-0018 invariant violated)"
+  # MisplacedTenantDetected stays silent: the scan reports only the canonical namespace.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_misplaced_tenant_total{namespace="loop-runtime-system"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MisplacedTenantDetected
+        exp_alerts: []
+  # LoopRuntimePolicyControllerDown stays silent: the webhook is up.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="cosign-system",deployment="policy-controller-webhook"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimePolicyControllerDown
+        exp_alerts: []
+  # PlatformDeleteGuardrailDenied: the first denial ever creates the series.
+  - interval: 1m
+    input_series:
+      - series: 'apiserver_validating_admission_policy_check_total{cluster="core",policy="loop-runtime-protect-platform-deletes",policy_binding="loop-runtime-protect-platform-deletes-binding",error_type="invalid_error",enforcement_action="deny"}'
+        values: '_x10 1x10'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: PlatformDeleteGuardrailDenied
+        exp_alerts:
+          - exp_labels:
+              cluster: "core"
+              policy: "loop-runtime-protect-platform-deletes"
+              severity: "critical"
+            exp_annotations:
+              description: "A delete against Application, AppProject, Tenant, Environment, ClusterCredential or one of their definitions was refused. Either a real mistake was just prevented, or a legitimate teardown path is missing from the exemption list and is now blocked."
+              runbook_url: "https://github.com/getloopscale/loop-runtime/blob/main/docs/runbooks.md"
+              summary: "Delete of a protected platform resource was denied"
+  # PlatformDeleteGuardrailDenied: a later denial raises the counter.
+  - interval: 1m
+    input_series:
+      - series: 'apiserver_validating_admission_policy_check_total{cluster="core",policy="loop-runtime-protect-platform-deletes",policy_binding="loop-runtime-protect-platform-deletes-binding",error_type="invalid_error",enforcement_action="deny"}'
+        values: '1x20 2x10'
+    alert_rule_test:
+      - eval_time: 22m
+        alertname: PlatformDeleteGuardrailDenied
+        exp_alerts:
+          - exp_labels:
+              cluster: "core"
+              policy: "loop-runtime-protect-platform-deletes"
+              severity: "critical"
+            exp_annotations:
+              description: "A delete against Application, AppProject, Tenant, Environment, ClusterCredential or one of their definitions was refused. Either a real mistake was just prevented, or a legitimate teardown path is missing from the exemption list and is now blocked."
+              runbook_url: "https://github.com/getloopscale/loop-runtime/blob/main/docs/runbooks.md"
+              summary: "Delete of a protected platform resource was denied"
+  # PlatformDeleteGuardrailDenied stays silent: the policy only warned, and the one denial is old.
+  - interval: 1m
+    input_series:
+      - series: 'apiserver_validating_admission_policy_check_total{cluster="core",policy="loop-runtime-protect-platform-deletes",policy_binding="loop-runtime-protect-platform-deletes-binding",error_type="invalid_error",enforcement_action="warn"}'
+        values: '0+1x30'
+      - series: 'apiserver_validating_admission_policy_check_total{cluster="core",policy="loop-runtime-protect-platform-deletes",policy_binding="loop-runtime-protect-platform-deletes-binding",error_type="invalid_error",enforcement_action="deny"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PlatformDeleteGuardrailDenied
+        exp_alerts: []

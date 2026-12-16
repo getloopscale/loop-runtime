@@ -11,6 +11,9 @@
 #   resend-api-key  Resend's API key, the SMTP password
 #   ntfy-url        https://ntfy.sh/<topic>?template=alertmanager&priority=high; the
 #                   topic is the secret, since anyone who knows it can read the pushes
+#   deadmans-switch-url  the ping address of the external dead man's switch, which
+#                   Watchdog (manifests/prometheusrule-watchdog.yaml) reaches every
+#                   minute; the switch notifies when the pings stop
 global:
   resolve_timeout: 5m
   smtp_smarthost: smtp.resend.com:587
@@ -25,10 +28,21 @@ route:
   group_interval: 5m
   repeat_interval: 4h
   routes:
+    - matchers: ['alertname="Watchdog"']
+      receiver: deadmans-switch
+      group_wait: 0s
+      group_interval: 1m
+      # Less than group_interval: an equal value skips every other ping.
+      repeat_interval: 30s
     - matchers: ['severity=~"critical|page"']
       receiver: email-and-phone
     - matchers: ['severity="info"']
       receiver: none
+# Staging's nightly rebuild (infra/staging/metrics-store/rules/staging-rebuild.yml). No
+# other environment has that alert, so there this rule holds nothing back.
+inhibit_rules:
+  - source_matchers: ['alertname="StagingRebuild"']
+    target_matchers: ['severity=~"warning|critical|page"']
 receivers:
   - name: none
   - name: email
@@ -42,3 +56,7 @@ receivers:
     webhook_configs:
       - url_file: /etc/alertmanager/secrets/ntfy-url
         send_resolved: true
+  - name: deadmans-switch
+    webhook_configs:
+      - url_file: /etc/alertmanager/secrets/deadmans-switch-url
+        send_resolved: false

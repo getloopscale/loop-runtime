@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "edge-canary chart values schema",
+  "type": "object",
+  "required": ["cell", "domain", "image", "replicas"],
+  "properties": {
+    "cell": { "type": "string", "pattern": "^cell-[0-9]+$" },
+    "domain": { "type": "string", "minLength": 1 },
+    "image": { "type": "string", "pattern": "@sha256:[0-9a-f]{64}$" },
+    "replicas": { "type": "integer", "minimum": 1 },
+    "resources": { "type": "object" }
+  }
+}

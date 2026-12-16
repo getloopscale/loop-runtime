@@ -23,7 +23,13 @@ const isExpected = (text, url, signedOut) => {
   const path = new URL(url).pathname
   return expected.some((e) => e.path === path && text.includes(`status of ${e.status}`) && (!e.signedOut || signedOut))
 }
-const base = (process.env.SCREENS_BASE_URL || 'https://app.staging.getloopscale.com').replace(/\/$/, '')
+// The environment is named by whoever runs the pass: no address has a default.
+const required = (name) => {
+  const value = process.env[name]
+  if (!value) throw new Error(`${name} is not set: infra/validate/validate.sh names the environment's addresses and identities`)
+  return value.replace(/\/$/, '')
+}
+const base = required('SCREENS_BASE_URL')
 const sessionFile = process.env.SCREENS_SESSION_FILE
 if (!sessionFile) throw new Error('SCREENS_SESSION_FILE is not set: the pass needs the Kratos session of the validation identity')
 const session = readFileSync(sessionFile, 'utf8').trim()
@@ -51,10 +57,13 @@ const vars = {
   // The same in capitals, for names such as secret keys that only take capitals.
   get RUN() { return this.run.toUpperCase() },
   password: randomBytes(18).toString('base64url'),
-  auth: (process.env.SCREENS_AUTH_URL || 'https://auth.staging.getloopscale.com').replace(/\/$/, ''),
+  auth: required('SCREENS_AUTH_URL'),
+  // The validation identity and the member identity of the Team and Members screens.
+  identity: required('SCREENS_IDENTITY_EMAIL'),
+  member_email: required('SCREENS_MEMBER_EMAIL'),
 }
 // The MCP server a client asks access to, as the resource of its authorization request.
-vars.mcp_resource = encodeURIComponent(process.env.SCREENS_MCP_URL || 'https://mcp.staging.getloopscale.com/mcp')
+vars.mcp_resource = encodeURIComponent(required('SCREENS_MCP_URL'))
 // The one span the Sessions and Agents screens show: its ids and a second that ended now.
 vars.trace = randomBytes(16).toString('hex')
 vars.span = randomBytes(8).toString('hex')

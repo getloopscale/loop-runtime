@@ -28,23 +28,22 @@ func NewResolver(trustedProxies []*net.IPNet) Resolver {
 	return Resolver{trustedProxies: trustedProxies}
 }
 
-// IP returns the client IP of r, or nil when the peer address cannot be
-// parsed. With a trusted peer and a parseable first X-Forwarded-For entry, that
-// entry is the client; otherwise the TCP peer is.
+// IP returns the client IP of r, or nil when the peer address cannot be parsed. Each proxy
+// writes its own peer at the end of X-Forwarded-For, so the list is read from the right,
+// past the trusted proxies: the first address that is none of them is the client. What
+// stands to its left is the client's own text. Without the header, or from a peer that is
+// not trusted, the TCP peer is the client.
 func (res Resolver) IP(r *http.Request) net.IP {
-	peer := parsePeerIP(r.RemoteAddr)
-	if peer == nil || !res.isTrusted(peer) {
-		return peer
+	client := parsePeerIP(r.RemoteAddr)
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(hops) - 1; i >= 0 && client != nil && res.isTrusted(client); i-- {
+		hop := parsePeerIP(strings.TrimSpace(hops[i]))
+		if hop == nil {
+			break
+		}
+		client = hop
 	}
-	xff := r.Header.Get("X-Forwarded-For")
-	if xff == "" {
-		return peer
-	}
-	first := strings.TrimSpace(strings.SplitN(xff, ",", 2)[0])
-	if forwarded := net.ParseIP(first); forwarded != nil {
-		return forwarded
-	}
-	return peer
+	return client
 }
 
 // BucketKey returns the key an IP is counted under: an IPv4 address verbatim,
@@ -87,7 +86,7 @@ func (res Resolver) isTrusted(ip net.IP) bool {
 	return false
 }
 
-// parsePeerIP extracts the IP from r.RemoteAddr ("ip:port", "[ipv6]:port",
+// parsePeerIP extracts the IP from r.RemoteAddr or a forwarded entry ("ip:port", "[ipv6]:port",
 // or a bare IP in tests).
 func parsePeerIP(remoteAddr string) net.IP {
 	if remoteAddr == "" {

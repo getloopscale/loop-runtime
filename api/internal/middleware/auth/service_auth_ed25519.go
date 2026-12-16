@@ -31,6 +31,14 @@ var serviceAuthSignatureRejected = promauto.NewCounterVec(prometheus.CounterOpts
 	Help: "Service-auth signed-request rejections by reason: invalid_signature, replay_window, replay_nonce, no_trusted_keys, malformed_input, unknown_signer, unreadable_body, signature_v1_refused.",
 }, []string{"reason"})
 
+// serviceAuthNonceStoreErrors counts the signed requests refused because the shared nonce
+// store could not say whether their nonce was used (#579). It is apart from the
+// rejections above: the request is valid and the platform is what failed.
+var serviceAuthNonceStoreErrors = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "loop_runtime_service_auth_nonce_store_errors_total",
+	Help: "Signed service-auth requests refused with 503 because the shared nonce store did not answer.",
+})
+
 // serviceAuthSignatureVersion counts signed service requests by the payload version
 // they carry and the service they name, before verification, so the cutover from v1 to
 // v2 (#400) and from the shared key to per-service keys (#399) can be measured the way
@@ -59,7 +67,30 @@ const (
 	rejectUnreadableBody signatureRejectReason = "unreadable_body"
 	// rejectV1Refused: a v1 signature while RequireSignatureV2 is set.
 	rejectV1Refused signatureRejectReason = "signature_v1_refused"
+	// rejectNonceStoreUnavailable: the signature is valid, and the nonce store could not
+	// say whether the nonce was used before.
+	rejectNonceStoreUnavailable signatureRejectReason = "nonce_store_unavailable"
 )
+
+// Every reason starts at zero: Prometheus does not count the first increment of a series
+// it has never seen, so the first rejections would not reach the critical alerts on them.
+func init() {
+	for _, reason := range []signatureRejectReason{
+		rejectInvalidSig,
+		rejectStaleTimestamp,
+		rejectReplayNonce,
+		rejectNoTrustedKeys,
+		rejectMalformedInput,
+		rejectUnknownSigner,
+		rejectUnreadableBody,
+		rejectV1Refused,
+	} {
+		serviceAuthSignatureRejected.WithLabelValues(string(reason))
+	}
+	for _, outcome := range []string{"present", "absent"} {
+		serviceAuthSignaturePresent.WithLabelValues(outcome)
+	}
+}
 
 // legacySigner is the service a v1 signature is attributed to. v1 carries no signer, and
 // before per-service keys (#399) the only v1 key was loop-console's, so v1 verifies
@@ -73,6 +104,8 @@ type signatureResult struct {
 	version int
 	// signer is the service whose key verified the signature.
 	signer string
+	// err is why the nonce store did not answer, with rejectNonceStoreUnavailable.
+	err error
 }
 
 // verifyServiceAuthSignature checks the signature headers of a service request. A request
@@ -152,8 +185,10 @@ func (a *Authenticator) verifyServiceAuthSignature(r *http.Request, userID, tena
 	// Claim the nonce only after the signature is proven valid.
 	// Per-user scope means a flood of forged-sig requests cannot
 	// exhaust another user's nonce namespace.
-	if err := a.cfg.NonceStore.Claim(r.Context(), userID, nonce); err != nil {
+	if err := a.cfg.NonceStore.Claim(r.Context(), userID, nonce); errors.Is(err, serviceauth.ErrNonceReused) {
 		return fail(rejectReplayNonce)
+	} else if err != nil {
+		return signatureResult{reason: rejectNonceStoreUnavailable, version: version, err: err}
 	}
 	return signatureResult{ok: true, version: version, signer: signer}
 }

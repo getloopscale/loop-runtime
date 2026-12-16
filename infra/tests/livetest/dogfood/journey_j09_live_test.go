@@ -6,7 +6,7 @@
 // J-09 Project Connect: `sample` connected to the fixture repository through the staging
 // GitHub App, and a push to its branch deployed (sample_project.go).
 //
-// The App's installation is bound to the validation tenant by infra/staging/validate.sh,
+// The App's installation is bound to the validation tenant by infra/validate/validate.sh,
 // which writes the row the claim writes: the claim needs a GitHub user authorizing the
 // App in a browser, and is checked by hand.
 

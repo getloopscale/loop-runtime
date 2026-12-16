@@ -39,19 +39,19 @@ spec:
 
         - alert: LoopRuntimeSBOMGenerationStalled
           expr: |
-            sum(rate(loop_runtime_sbom_generated_total[10m])) == 0
-            and on() sum(rate(loop_runtime_release_activated_total[10m])) > 0
+            sum(rate(loop_runtime_release_signed_total[30m])) > 0
+            unless
+            sum(rate(loop_runtime_sbom_generated_total[30m])) > 0
           for: 5m
           labels:
             severity: warning
             loop_runtime_component: supply-chain
           annotations:
-            summary: "Releases activating without SBOM generation"
+            summary: "Releases are created without an SBOM"
             runbook: "docs/runbooks.md"
             description: |
-              Active releases are happening but loop_runtime_sbom_generated_total
-              has not incremented — syft step is silently broken in the
-              build pipeline. Provenance for these releases is missing.
+              Releases were created in the last 30 minutes and none of them has an
+              SBOM: the syft step of the build fails without failing the build.
 
         - alert: LoopRuntimeAttestationSaveFailing
           expr: |
@@ -110,28 +110,6 @@ spec:
               over 5m — investigate runtime client RBAC or cell-0-cluster
               connectivity.
 
-    # === T5.3 — Workqueue terminal-write fail (closes find_workqueue_silent_db_errors HIGH) ===
-    - name: loop-runtime.workqueue
-      rules:
-        - alert: LoopRuntimeWorkqueueTerminalWriteFailed
-          expr: |
-            sum by (terminal) (rate(loop_runtime_workqueue_terminal_write_fail_total[5m])) > 0
-          for: 2m
-          labels:
-            severity: warning
-            loop_runtime_component: workqueue
-          annotations:
-            summary: "Workqueue terminal-state DB write failed (duplicate side-effects risk)"
-            runbook: "docs/runbooks.md"
-            description: |
-              loop_runtime_workqueue_terminal_write_fail_total{{`{{ $labels.terminal }}`}}
-              > 0 — Complete or Fail call returned DB error. If terminal=complete:
-              successful handler followed by FAILED Complete write means the
-              item will be re-dequeued and the handler will run again,
-              producing duplicate side-effects (e.g., duplicate Argo
-              Workflow submissions). If terminal=fail: orphan workqueue
-              rows accumulate.
-
     # === T1.5 — CellPinner CR-patch divergence (closes find_arch_005 MEDIUM) ===
     - name: loop-runtime.cell-pinner
       rules:
@@ -171,18 +149,3 @@ spec:
               proceed (likely finalizer holding, or hard cleanup pending
               admin force).
 
-        - alert: LoopRuntimeMisplacedTenant
-          expr: |
-            sum(rate(loop_runtime_misplaced_tenant_total[10m])) > 0
-          for: 5m
-          labels:
-            severity: warning
-            loop_runtime_component: cell-router
-          annotations:
-            summary: "Tenant resources observed on wrong cell — ADR-0018 violation"
-            runbook: "docs/runbooks.md"
-            description: |
-              loop_runtime_misplaced_tenant_total > 0 means at least one tenant's
-              workload is running on a cluster whose cellID does NOT match
-              tenants.cell_id. This is a multi-cell isolation breach. Run
-              `loop-runtime admin tenants pin` to reconcile or escalate.

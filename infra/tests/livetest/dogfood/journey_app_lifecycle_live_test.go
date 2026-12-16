@@ -5,7 +5,7 @@
 
 // The app lifecycle journey: a real app, deployed and operated through the
 // public API the way a user does it, against the environment the suite is
-// pointed at (staging, from infra/staging/validate.sh).
+// pointed at (staging, from infra/validate/validate.sh).
 //
 // It fails when any of these stops working:
 //
@@ -50,7 +50,7 @@ import (
 )
 
 const (
-	// journeyBudget bounds the whole journey. infra/staging/validate.sh gives
+	// journeyBudget bounds the whole journey. infra/validate/validate.sh gives
 	// the suite a longer go test timeout, so a journey that runs out of time
 	// fails here, naming its step.
 	journeyBudget = 25 * time.Minute
@@ -335,7 +335,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 
 	It("step 7: serves the app on a custom domain over HTTPS and stops when it is removed", func() {
 		setup, ok := CustomDomainFromEnv()
-		Expect(ok).To(BeTrue(), "step 7: "+CustomDomainEnv+" names no domain; infra/staging/validate.sh sets it")
+		Expect(ok).To(BeTrue(), "step 7: "+CustomDomainEnv+" names no domain; infra/validate/validate.sh sets it")
 		Expect(target.Name).ToNot(BeEmpty(), "step 7 needs the project of step 1")
 		domain := setup.Domain
 		// Certificates are checked against the system's authorities: a certificate the
@@ -435,7 +435,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		// The fleet that serves custom domains in production runs here too, behind no public
 		// address. It has to know the host and reach its cell like the public edge does.
 		fleetContext := os.Getenv(EdgeFleetContextEnv)
-		Expect(fleetContext).ToNot(BeEmpty(), "step 7: "+EdgeFleetContextEnv+" names no cluster; infra/staging/validate.sh sets it")
+		Expect(fleetContext).ToNot(BeEmpty(), "step 7: "+EdgeFleetContextEnv+" names no cluster; infra/validate/validate.sh sets it")
 		must("", WaitFor(ctx, "step 7: the loop-edge fleet on "+fleetContext+" serves https://"+domain+"/health", domainServeTimeout, pollInterval, func(ctx context.Context) (bool, string) {
 			status, err := RequestThroughFleet(ctx, fleetContext, domain, "/health")
 			if err != nil {

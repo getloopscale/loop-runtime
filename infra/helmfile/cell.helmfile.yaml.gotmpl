@@ -79,6 +79,13 @@ repositories:
   # The AWS Load Balancer Controller (profile.awsLoadBalancerController).
   - name: eks
     url: https://aws.github.io/eks-charts
+{{- if .Values | getOrNil "sandbox" }}
+  # LoopSandbox's chart, which loop-sandbox's supply-chain workflow publishes. The package is
+  # private: whoever syncs logs in first (helm registry login ghcr.io).
+  - name: loopsandbox
+    url: ghcr.io/getloopscale/charts
+    oci: true
+{{- end }}
 
 # Pre-sync setup (called by the CLI orchestrator BEFORE this helmfile runs):
 #   bash infra/helmfile/scripts/generate-runtime-secrets.sh <env> <cluster-id>
@@ -118,6 +125,10 @@ releases:
     namespace: traefik
     chart: traefik/traefik
     version: 28.3.0
+    labels:
+      # Read by ../helm/traefik/values-alb.yaml.gotmpl: a cell's edge is the origin the
+      # public app edge (CloudFront) forwards tenant traffic to.
+      edge: origin
     needs:
       - cert-manager/cert-manager
 {{- if .Values.profile.awsLoadBalancerController }}
@@ -166,6 +177,11 @@ releases:
       - external-secrets/external-secrets
     values:
       - region: {{ .Values.aws.region | quote }}
+{{- if eq $cell (.Values | get "sandbox.cell" "") }}
+        platformSecret: {{ .Values.aws.platformSecret | quote }}
+        sandboxSecrets:
+          namespace: loop-runtime-sandbox
+{{- end }}
 {{- end }}
 {{- if .Values.profile.awsLoadBalancerController }}
 
@@ -242,6 +258,20 @@ releases:
     chart: prometheus-community/prometheus
     version: 25.27.0
     installed: false
+
+{{- if eq (requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$") (.Values | get "sandbox.cell" "none") }}
+
+  # LoopSandbox, on the one cell with a KVM node (environments/<env>.yaml `sandbox:`).
+  - name: loopsandbox
+    namespace: loop-runtime-sandbox
+    chart: loopsandbox/loopsandbox
+    version: {{ .Values.sandbox.chartVersion | quote }}
+    needs:
+      - external-secrets/aws-secrets-manager
+      - kube-system/aws-load-balancer-controller
+    values:
+      - values/{{ .Environment.Name }}/loopsandbox.yaml.gotmpl
+{{- end }}
 
   # The ESO secret-fetch broker: a webhook ClusterSecretStore through which ExternalSecrets
   # in tenant namespaces ask loop-runtime-api for a tenant secret, sending the bearer token the
@@ -484,6 +514,19 @@ releases:
     chart: ../helm/network-policies
     values:
       - ../helm/network-policies/values.yaml
+
+{{- if .Values | get "edgeCanary" false }}
+  # The app the platform probes from outside, so an outage of the public path to tenant
+  # apps raises an alert (#557). It is in no tenant's namespace: the platform meters those.
+  - name: edge-canary
+    namespace: loop-runtime-edge-canary
+    chart: ../helm/edge-canary
+    needs:
+      - traefik/traefik
+    values:
+      - cell: {{ requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" | required "LOOP_RUNTIME_CELL_CONTEXT must end in cell-<N> to name the edge canary" | quote }}
+        domain: {{ .Values.domain | quote }}
+{{- end }}
 
   # B82 (end-to-end-deploy-validation-plan iter 12) — Service `static-assets`
   # in loop-runtime-system is the in-cluster S3 gateway used by static-frontend

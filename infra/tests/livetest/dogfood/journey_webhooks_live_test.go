@@ -24,7 +24,7 @@
 //
 // Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=webhooks
 //
-// LIVE pre-conditions: infra/staging/validate.sh points LOOP_RUNTIME_DOGFOOD_SESSION_PATH at
+// LIVE pre-conditions: infra/validate/validate.sh points LOOP_RUNTIME_DOGFOOD_SESSION_PATH at
 // the validation identity's Kratos session (an owner of its team, which the webhook routes
 // require) and LOOP_RUNTIME_DOGFOOD_JWT_PATH at its engine token.
 package dogfood

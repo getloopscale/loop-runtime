@@ -112,7 +112,7 @@ func TestStagingValidateSelectsTheS3EdgeJourney(t *testing.T) {
 	script, _ := validateScript(t)
 	journeys := regexp.MustCompile(`(?m)^JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(script)
 	if journeys == nil {
-		t.Fatal("infra/staging/validate.sh declares no default JOURNEYS")
+		t.Fatal("infra/validate/validate.sh declares no default JOURNEYS")
 	}
 	selected := false
 	for _, label := range strings.Split(journeys[1], "||") {
@@ -201,14 +201,13 @@ func TestTheS3SiteDropsTheHeadersThatMarkACrossSiteBrowserRequest(t *testing.T) 
 	}
 }
 
-// The deploy gate passed while every browser upload failed, because its PUT carried none of
-// the headers a browser adds (#314). The upload journey has to send them.
-func TestTheS3UploadJourneySendsWhatABrowserSends(t *testing.T) {
+// The deploy gate passed while every browser upload failed, because its requests carried none of
+// the headers a browser adds (#314). The upload's are tested where it is sent
+// (livetest/dogfood/browser_upload_test.go); these are the download's.
+func TestTheS3UploadJourneyDownloadsAsABrowserDoes(t *testing.T) {
 	journey := readRepoFile(t, "infra", "tests", "livetest", "dogfood", "journey_s3_edge_upload_live_test.go")
 	for _, want := range []string{
-		`req.Header.Set("Origin", env.AppBaseURL)`,
 		`req.Header.Set("Sec-Fetch-Site", "cross-site")`,
-		`req.Header.Set("Sec-Fetch-Mode", "cors")`,
 		`req.Header.Set("Sec-Fetch-Mode", "navigate")`,
 	} {
 		if !strings.Contains(journey, want) {

@@ -1,0 +1,55 @@
+# Cases for `promtool test rules`, run by TestRewrittenWarningsFireUnderPromtool. Each alert
+# here could not fire before #556; each has a case that makes it fire and one that keeps it
+# silent.
+rule_files:
+  - rules/admission-policies.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimePolicyControllerVerificationFailureRateHigh: one pod in ten is refused.
+  - interval: 1m
+    input_series:
+      - series: 'policy_controller_request_count{cluster="cell-0",admission_allowed="true"}'
+        values: '0+54x30'
+      - series: 'policy_controller_request_count{cluster="cell-0",admission_allowed="false"}'
+        values: '0+6x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimePolicyControllerVerificationFailureRateHigh
+        exp_alerts:
+          - exp_labels:
+              cluster: "cell-0"
+              loop_runtime_component: "policy-controller"
+              severity: "warning"
+            exp_annotations:
+              description: "More than 5% of admission requests on cell-0 were refused in the last 5 minutes. Possible regression in the build pipeline (un-signed images) or rotated key drift."
+              summary: "policy-controller refuses more than 5% of its requests"
+  # LoopRuntimePolicyControllerVerificationFailureRateHigh: stays silent: every pod is admitted.
+  - interval: 1m
+    input_series:
+      - series: 'policy_controller_request_count{cluster="cell-0",admission_allowed="true"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimePolicyControllerVerificationFailureRateHigh
+        exp_alerts: []
+  # LoopRuntimeImageDigestWarnRatePresent: the policy warned about pods that name a tag.
+  - interval: 1m
+    input_series:
+      - series: 'apiserver_validating_admission_policy_check_total{cluster="core",policy="loop-runtime-require-image-digest",enforcement_action="warn"}'
+        values: '1x10 4x10'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoopRuntimeImageDigestWarnRatePresent
+        exp_alerts:
+          - exp_labels:
+              cluster: "core"
+              loop_runtime_component: "admission-vap"
+              loop_runtime_gate: "T2.3"
+              severity: "info"
+            exp_annotations:
+              description: "3 pod admission(s) used :tag instead of @sha256:<digest> in the last 15m. Investigate before sponsor flips requireImageDigestEnforce=true (would Deny these admissions)."
+              runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#image-digest-admission-warnings"
+              summary: "image-digest VAP saw warn-mode violations"
+      - eval_time: 5m
+        alertname: LoopRuntimeImageDigestWarnRatePresent
+        exp_alerts: []
