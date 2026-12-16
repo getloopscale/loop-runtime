@@ -51,6 +51,10 @@ config:
   # console alone.
   storageUpstreamUrl: "http://loopstore.loop-runtime-data-plane.svc.cluster.local:8080"
   # The platform MCP server (#390): the resource MCP clients ask for at consent.
+  # Early access in waves (owner decision of 2026-12-13): only an address an operator granted
+  # with `cloud-api grant-early-access <wave>` creates an account; members of a team are never
+  # asked.
+  earlyAccessGate: "true"
   consentAllowedResources:
     - {{ printf "%s/mcp" (required "publicMcpUrl is not set" .Values.publicMcpUrl | trimSuffix "/") | quote }}
 

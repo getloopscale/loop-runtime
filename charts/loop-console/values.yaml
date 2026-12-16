@@ -123,6 +123,10 @@ config:
   # server's URL (CONSENT_ALLOWED_RESOURCES, getloopscale/loop-console#802). A third-party
   # client is rejected unless it names one of them. Empty grants none.
   consentAllowedResources: []
+  # Early access in waves (EARLY_ACCESS_GATE, owner decision of 2026-12-13): "true" lets a
+  # user with no team create one only when their address is in early_access_grants, which an
+  # operator fills with `cloud-api grant-early-access <wave>`. Empty leaves signup open.
+  earlyAccessGate: ""
 
 # Secrets this chart does not create, provisioned by ESO, a bootstrap task or an
 # operator. Rendered after the chart's own envFrom sources and existingSecret.

@@ -18,8 +18,8 @@
 #     and on no other repository;
 #   - loop-runtime/preprod/validate-fixture-key, a deploy key that writes to that repository;
 #   - loop-runtime/preprod/validate-dns-token, a Cloudflare token with Zone Read and DNS Edit on
-#     theokit.dev alone, the test zone;
-#   - in theokit.dev, preprod-validate CNAME cname.preprod.getloopscale.com, not proxied.
+#     loopscale.test alone, the test zone;
+#   - in loopscale.test, preprod-validate CNAME cname.preprod.getloopscale.com, not proxied.
 # VALIDATE_BILLING=only runs the billing journey and nothing else: no other journey, no screens.
 # It reads the secret stripe alone, and needs preprod's Stripe test webhook enabled and no staging
 # validation running, since the j13 of both environments uses one Stripe test account. Off, the
@@ -75,8 +75,8 @@ LOOP_RUNTIME_DOGFOOD_FIXTURE_REMOTE=ssh://git@ssh.github.com:443 # the machine h
 LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE="$SECRETS_DIR/validate-fixture-key"
 LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR=1
 LOOP_RUNTIME_DOGFOOD_STRIPE_FILE="$SECRETS_DIR/stripe"
-LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN=preprod-validate.theokit.dev
-LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE=theokit.dev
+LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN=preprod-validate.loopscale.test
+LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE=loopscale.test
 LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD=_loopscale-verify.preprod-validate
 LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE="$SECRETS_DIR/validate-dns-token"
 LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT=core
