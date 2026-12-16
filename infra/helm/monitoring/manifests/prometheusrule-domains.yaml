@@ -74,7 +74,9 @@ spec:
             runbook: "Check cert-manager logs and the Certificate CR status. For HTTP-01: verify CNAME resolves through CF Tunnel. For DNS-01: verify Cloudflare API token. Run: kubectl describe certificate {{ $labels.name }} -n {{ $labels.namespace }}"
 
         - alert: LoopRuntimeCertificateExpiryUrgent
-          expr: (certmanager_certificate_expiration_timestamp_seconds - time()) < 7 * 24 * 3600
+          # cert-manager exports 0 until the first issuance. A certificate that never came out is
+          # LoopRuntimeCertificateIssuanceFailed's, which does not call the phone.
+          expr: ((certmanager_certificate_expiration_timestamp_seconds > 0) - time()) < 7 * 24 * 3600
           for: 1h
           labels:
             severity: critical

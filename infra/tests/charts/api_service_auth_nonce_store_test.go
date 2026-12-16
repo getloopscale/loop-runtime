@@ -7,7 +7,6 @@ package charts
 // so a request used on one replica is refused by the others (loop-runtime#579).
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 )
@@ -24,17 +23,18 @@ func TestPreprodAPIRemembersNoncesInThePlatformValkey(t *testing.T) {
 	}
 }
 
-// Staging's nonces stay in the API's memory (#610), which protects only while it runs one replica.
-func TestStagingAPIRemembersNoncesAloneWithOneReplica(t *testing.T) {
+func TestStagingAPIRemembersNoncesInThePlatformValkey(t *testing.T) {
 	rendered := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "staging", "loop-runtime-api", "charts/loop-runtime-api", stagingOutputs...)
-	for _, unwanted := range []string{"name: LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS", "service-auth-nonce-store-ca"} {
-		if strings.Contains(rendered, unwanted) {
-			t.Errorf("the staging API holds %q", unwanted)
+	for _, want := range []string{
+		"name: LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_ADDR\n              value: \"172.29.0.1:6379\"",
+		"name: LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_CA_FILE\n              value: /etc/loop-runtime/service-auth-nonce-store-ca/ca.pem",
+		"mountPath: /etc/loop-runtime/service-auth-nonce-store-ca\n",
+		// The emulator's Valkey presents a certificate of the emulator's authority.
+		"- name: service-auth-nonce-store-ca\n          configMap:\n            name: loop-runtime-api-store-emulator-ca",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("the staging API lacks %q", want)
 		}
-	}
-	spec, _ := renderedObject(t, rendered, "Deployment", "loop-runtime-api")["spec"].(map[string]any)
-	if fmt.Sprint(spec["replicas"]) != "1" {
-		t.Errorf("the staging API runs %v replicas, want 1 while each remembers nonces alone", spec["replicas"])
 	}
 }
 

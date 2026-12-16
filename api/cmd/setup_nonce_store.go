@@ -20,7 +20,14 @@ const (
 	// nonceStoreBootstrapTimeout bounds the PING at boot. A healthy store answers in
 	// milliseconds; one that does not answer in time fails the boot.
 	nonceStoreBootstrapTimeout = 2 * time.Second
-	// nonceStoreRequestTimeout bounds one claim, which every signed request waits for.
+	// nonceStoreRetries is how many times a claim is sent again after its connection fails.
+	nonceStoreRetries = 3
+	// nonceStoreIdleConns is how many idle connections the pool keeps.
+	nonceStoreIdleConns = 2
+	// sharedStoreMaxIdleTime retires an idle connection before the other side closes it: the
+	// listener of staging's emulator does so at 5 minutes (#610).
+	sharedStoreMaxIdleTime = 4 * time.Minute
+	// nonceStoreRequestTimeout bounds one try of a claim, which every signed request waits for.
 	nonceStoreRequestTimeout = 500 * time.Millisecond
 	// nonceTTL is how long a used nonce is remembered, the signature's replay window.
 	nonceTTL = 5 * time.Minute
@@ -60,12 +67,17 @@ func setupServiceAuthNonceStore(logger *slog.Logger) (serviceauth.NonceStore, er
 		Addr:      addr,
 		Password:  os.Getenv("LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_PASSWORD"),
 		TLSConfig: tlsConfig,
-		// No second try: if the store took the nonce and only its answer was lost, a retry
-		// would find the nonce used and call the caller's first use a replay.
-		MaxRetries:   -1,
-		DialTimeout:  nonceStoreRequestTimeout,
-		ReadTimeout:  nonceStoreRequestTimeout,
-		WriteTimeout: nonceStoreRequestTimeout,
+		// A closed TLS connection is noticed only when it is used, and a failover closes them
+		// all. The pool keeps fewer idle connections than there are retries, so a claim runs
+		// out of closed ones and dials. Sending it again is safe: the store records which call
+		// made it (contracts, RedisNonceStore.Claim).
+		MaxRetries:      nonceStoreRetries,
+		MaxIdleConns:    nonceStoreIdleConns,
+		DialerRetries:   1,
+		ConnMaxIdleTime: sharedStoreMaxIdleTime,
+		DialTimeout:     nonceStoreRequestTimeout,
+		ReadTimeout:     nonceStoreRequestTimeout,
+		WriteTimeout:    nonceStoreRequestTimeout,
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), nonceStoreBootstrapTimeout)

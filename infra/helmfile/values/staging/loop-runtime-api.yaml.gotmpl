@@ -30,12 +30,6 @@ ingressRoute:
   # The value is named after Cloudflare, the first edge that worked this way.
   certIssuer: CFManaged
 
-# Off: the nonces of signed requests stay in the memory of the one API replica, because a
-# Valkey connection closed while idle refuses a valid request (#610). Remove this block, which
-# restores the store core.helmfile names, when #610 is fixed, and before a second replica.
-serviceAuthNonceStore:
-  host: ""
-
 config:
   loopRuntimeEnv: "production"
   # The API's peers are Traefik and loop-console, pods of the core cluster. It believes the
