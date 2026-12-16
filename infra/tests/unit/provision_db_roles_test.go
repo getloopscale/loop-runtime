@@ -97,6 +97,23 @@ const rolesExpectedPosture = "loop_console true false false false false\n" +
 // A managed database's master user is not a superuser, and Postgres refuses to let anyone but
 // a superuser even name the SUPERUSER attribute in ALTER ROLE. preprod's RDS refused the SQL
 // this way and the platform install stopped (getloopscale/loop-runtime#642).
+// The stand-in owner is RDS's master user: LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE and a
+// member of rds_superuser. Like it, it may not name SUPERUSER in ALTER ROLE (#656).
+func TestProvisionDBRolesOwnerIsTheRDSMasterRole(t *testing.T) {
+	pg := startRolesPostgres(t)
+
+	const posture = `SELECT o.rolcanlogin || ' ' || o.rolsuper || ' ' || o.rolinherit || ' ' || o.rolcreatedb || ' ' || o.rolcreaterole || ' ' ||
+EXISTS (SELECT 1 FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid WHERE g.rolname = 'rds_superuser' AND m.member = o.oid)
+FROM pg_roles o WHERE o.rolname = 'owner'`
+	if got := strings.TrimSpace(pg.mustPsql("postgres", "postgres", "-c", posture)); got != "true false true true true true" {
+		t.Fatalf("owner (login, super, inherit, createdb, createrole, member of rds_superuser) = %q, want %q", got, "true false true true true true")
+	}
+	pg.mustPsql("postgres", "postgres", "-c", "CREATE ROLE plain LOGIN")
+	if out, err := pg.psql("owner", "app", "-c", "ALTER ROLE plain NOSUPERUSER"); err == nil {
+		t.Fatalf("the owner named SUPERUSER in ALTER ROLE, which RDS refuses:\n%s", out)
+	}
+}
+
 func TestProvisionDBRolesRunsAsANonSuperuserOwner(t *testing.T) {
 	pg := startRolesPostgres(t)
 
