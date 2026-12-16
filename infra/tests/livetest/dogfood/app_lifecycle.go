@@ -43,6 +43,9 @@ const (
 	ProbeApp = "app"
 	// ProbeEnvironment is where the journey deploys.
 	ProbeEnvironment = "production"
+	// PromotedEnvironment is where the journey promotes what it deployed. It
+	// does not exist until the promote creates it.
+	PromotedEnvironment = "promoted"
 	// ProbePort is the port the probe app listens on.
 	ProbePort = 3000
 
@@ -402,6 +405,22 @@ func (e *Engine) SetSecret(ctx context.Context, project, environment, app, name,
 	path := "/api/v1/secrets?project=" + url.QueryEscape(project)
 	body := map[string]string{"name": name, "value": value, "environment": environment, "app": app}
 	return e.json(ctx, http.MethodPost, path, idempotencyKey(), body, nil)
+}
+
+// Promote promotes the active release of an environment to another one and
+// returns the id of the release it created there.
+func (e *Engine) Promote(ctx context.Context, project, from, to string) (string, error) {
+	var answer struct {
+		NewRelease string `json:"new_release"`
+	}
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/promote"
+	if err := e.json(ctx, http.MethodPost, path, idempotencyKey(), map[string]string{"from": from, "to": to}, &answer); err != nil {
+		return "", err
+	}
+	if answer.NewRelease == "" {
+		return "", fmt.Errorf("POST %s answered no new_release", path)
+	}
+	return answer.NewRelease, nil
 }
 
 // Scale sets the replica count of an app.
