@@ -39,22 +39,16 @@ vars:
   EMULATOR_SHA256: 531275395e633e573e8317aeee9ee2dd8ffd16752ebd0cb0971d4862cdf55dd0
   PROVISIONER_SHA256: f2ed99cf9fb58eb0a3bd1a0c8c6b5a075b8dbbdc1da63297d386c80c18d02563
   EMULATOR_DIR: /opt/aws-emulator/{{.EMULATOR_VERSION}}
-  # Tool versions. kind and helm are the ones the emulator's own CI runs its harness with.
+  # Tool versions of the host alone. kubectl, helm, helmfile, cosign, yq, jq and the AWS CLI
+  # come from infra/tools/tools.lock, the preprod runner's as well (#647). kind is the one the
+  # emulator's own CI runs its harness with.
   KIND_VERSION: v0.31.0
-  KUBECTL_VERSION: v1.35.0
-  HELM_VERSION: v3.22.1
-  HELMFILE_VERSION: v1.8.4
   # The versions infra-live's CI plans and applies with.
   TERRAFORM_VERSION: 1.14.6
   TERRAGRUNT_VERSION: v1.0.8
   # Caddy is the public edge, in place of CloudFront and ACM.
   CADDY_VERSION: v2.10.0
   LEGO_VERSION: v5.6.0
-  # infra/staging/deploy.sh reads the image pins of the staging environment with it.
-  YQ_VERSION: v4.54.1
-  # seed-aws-cosign-key.sh generates the build's signing key pair with it; the version the
-  # loop-runtime-cosign-signer image signs with.
-  COSIGN_VERSION: v2.6.5
   # The emulator listens on the gateway of its own Docker network; each VPC Terraform
   # creates gets a Docker network with the VPC's CIDR, which falls in 10.0.0.0/8.
   EMULATOR_SUBNET: 172.29.0.0/16
@@ -105,7 +99,7 @@ tasks:
     internal: true
     cmds:
       - apt-get update -qq
-      - DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git jq curl openssl unzip ca-certificates tcpdump postgresql-client python3 >/dev/null
+      - DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl openssl unzip ca-certificates tcpdump postgresql-client python3 >/dev/null
       - docker version --format '{{"{{"}}.Server.Version{{"}}"}}'
 
   host:tools:
@@ -118,23 +112,6 @@ tasks:
         if [ "$(kind version -q 2>/dev/null || true)" != "{{.KIND_VERSION}}" ]; then
           curl -fsSLo "$tmp/kind" "https://github.com/kubernetes-sigs/kind/releases/download/{{.KIND_VERSION}}/kind-linux-amd64"
           install_binary "$tmp/kind" kind
-        fi
-        if ! kubectl version --client 2>/dev/null | grep -q "{{.KUBECTL_VERSION}}"; then
-          curl -fsSLo "$tmp/kubectl" "https://dl.k8s.io/release/{{.KUBECTL_VERSION}}/bin/linux/amd64/kubectl"
-          curl -fsSLo "$tmp/kubectl.sha256" "https://dl.k8s.io/release/{{.KUBECTL_VERSION}}/bin/linux/amd64/kubectl.sha256"
-          echo "$(cat "$tmp/kubectl.sha256")  $tmp/kubectl" | sha256sum --check --quiet
-          install_binary "$tmp/kubectl" kubectl
-        fi
-        if ! helm version --short 2>/dev/null | grep -q "^{{.HELM_VERSION}}"; then
-          curl -fsSLo "$tmp/helm.tgz" "https://get.helm.sh/helm-{{.HELM_VERSION}}-linux-amd64.tar.gz"
-          curl -fsSLo "$tmp/helm.tgz.sha256sum" "https://get.helm.sh/helm-{{.HELM_VERSION}}-linux-amd64.tar.gz.sha256sum"
-          (cd "$tmp" && sed "s#helm-{{.HELM_VERSION}}-linux-amd64.tar.gz#helm.tgz#" helm.tgz.sha256sum | sha256sum --check --quiet)
-          tar -xzf "$tmp/helm.tgz" -C "$tmp" && install_binary "$tmp/linux-amd64/helm" helm
-        fi
-        if ! helmfile version 2>/dev/null | grep -q "{{.HELMFILE_VERSION}}"; then
-          version={{.HELMFILE_VERSION}}
-          curl -fsSLo "$tmp/helmfile.tgz" "https://github.com/helmfile/helmfile/releases/download/$version/helmfile_${version#v}_linux_amd64.tar.gz"
-          tar -xzf "$tmp/helmfile.tgz" -C "$tmp" helmfile && install_binary "$tmp/helmfile" helmfile
         fi
         if ! caddy version 2>/dev/null | grep -q "^{{.CADDY_VERSION}}"; then
           version={{.CADDY_VERSION}}
@@ -166,31 +143,15 @@ tasks:
           echo "$(awk '$2 == "terragrunt_linux_amd64" {print $1}' "$tmp/terragrunt.sums")  $tmp/terragrunt" | sha256sum --check --quiet
           install_binary "$tmp/terragrunt" terragrunt
         fi
-        if ! yq --version 2>/dev/null | grep -q "version {{.YQ_VERSION}}$"; then
-          base=https://github.com/mikefarah/yq/releases/download/{{.YQ_VERSION}}
-          curl -fsSLo "$tmp/yq" "$base/yq_linux_amd64"
-          curl -fsSLo "$tmp/yq.sums" "$base/checksums"
-          curl -fsSLo "$tmp/yq.order" "$base/checksums_hashes_order"
-          # checksums has one line per file: the name, then one hash per line of the order file.
-          column=$(( $(grep -nx 'SHA-256' "$tmp/yq.order" | cut -d: -f1) + 1 ))
-          echo "$(awk -v c="$column" '$1 == "yq_linux_amd64" {print $c}' "$tmp/yq.sums")  $tmp/yq" | sha256sum --check --quiet
-          install_binary "$tmp/yq" yq
-        fi
-        if ! cosign version 2>/dev/null | grep -q "GitVersion: *{{.COSIGN_VERSION}}$"; then
-          base=https://github.com/sigstore/cosign/releases/download/{{.COSIGN_VERSION}}
-          curl -fsSLo "$tmp/cosign" "$base/cosign-linux-amd64"
-          curl -fsSLo "$tmp/cosign.sums" "$base/cosign_checksums.txt"
-          echo "$(awk '$2 == "cosign-linux-amd64" {print $1}' "$tmp/cosign.sums")  $tmp/cosign" | sha256sum --check --quiet
-          install_binary "$tmp/cosign" cosign
-        fi
-        if ! command -v aws >/dev/null; then
-          curl -fsSLo "$tmp/awscli.zip" https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
-          unzip -q "$tmp/awscli.zip" -d "$tmp" && "$tmp/aws/install"
-        fi
+        # The tools preprod installs with, from the same lock and installer (#647).
+        bash infra/tools/install-tools.sh infra/tools/tools.lock /usr/local/bin
       - kind version
       - kubectl version --client
       - helm version --short
       - helmfile version
+      - cosign version
+      - yq --version
+      - jq --version
       - aws --version
       - terraform version
       - terragrunt --version
