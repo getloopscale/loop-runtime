@@ -60,6 +60,9 @@ status() {
 logs="$STATE_DIR/logs"
 mkdir -p "$logs"
 drill_log="$logs/restore-drill-$(date -u +%Y%m%dT%H%M%SZ).log"
+# Created private before anything writes to it: systemd runs this with umask 022,
+# and the log holds the output of the drill (#633).
+install -m 600 /dev/null "$drill_log"
 
 if [[ -z "$DRILL_CMD" ]]; then
   root="$(cd "$(dirname "$0")/../.." && pwd)"
