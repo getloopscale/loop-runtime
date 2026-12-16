@@ -1,9 +1,12 @@
 # preprod-images: a pull request that changes the images infra/helmfile/environments/preprod.yaml
-# pins checks that each public one exists. The private ones are named in the run's summary and left
-# out (infra/preprod/images.sh says why). getloopscale/infra-live's workflow of the same name
-# checks those, and copies all of them to Amazon ECR.
+# pins checks that each public one exists and that this repository's own are the newest builds.
+# Dispatch it on develop before a round, since a build may have come after the last pin. The
+# private ones are named in the run's summary and left out (infra/preprod/images.sh says why).
+# getloopscale/infra-live's workflow of the same name checks those, and copies all of them to
+# Amazon ECR.
 name: preprod-images
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "infra/helmfile/environments/preprod.yaml"
@@ -22,13 +25,15 @@ env:
 
 jobs:
   check:
-    name: "the pinned public images exist"
+    name: "the pinned public images exist and are the newest"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+          fetch-depth: 0 # the search for newer builds walks develop's commits
+          filter: blob:none
       - name: oras (pinned, SHA-256 verified)
         run: |
           set -euo pipefail
