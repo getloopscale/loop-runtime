@@ -59,6 +59,21 @@ newest_build() {
   return 1
 }
 
+# sources <image>: the paths a change of which makes .github/workflows/release-artifacts.yml build the
+# image again, as git pathspecs. A push also publishes images whose sources did not change.
+sources() {
+  python3 - "$1" <<'PY'
+import sys, yaml
+workflow = yaml.safe_load(open(".github/workflows/release-artifacts.yml"))
+for step in workflow["jobs"]["plan"]["steps"]:
+    filters = step.get("with", {}).get("filters")
+    if filters:
+        for path in yaml.safe_load(filters).get(sys.argv[1], []):
+            print(":(glob)" + path)
+        break
+PY
+}
+
 found=0 missing=0 behind=0 unchecked=()
 while read -r image tag; do
   if failure="$(oras resolve "ghcr.io/getloopscale/$image:$tag" 2>&1 >/dev/null)"; then
@@ -66,6 +81,9 @@ while read -r image tag; do
     [[ "$image" == loopruntime-* || "$image" == loopedge ]] || continue
     newest="$(newest_build "$image" "${tag#develop-}")" || { behind=$((behind + 1)); continue; }
     [[ -z "$newest" ]] || {
+      paths="$(sources "$image")" && [[ -n "$paths" ]] || { log "release-artifacts.yml names no sources of $image"; behind=$((behind + 1)); continue; }
+      mapfile -t paths <<<"$paths"
+      [[ -n "$(git diff --name-only "${tag#develop-}" "$newest" -- "${paths[@]}")" ]] || continue
       log "$image is pinned to ${tag#develop-} and has a newer build: pin $newest"
       behind=$((behind + 1))
     }
