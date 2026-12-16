@@ -66,8 +66,6 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- A promoted release reads the secrets of the environment it was promoted to. It kept pointing at the Secrets of the environment it came from, so an app started without its secrets, or did not start when it declares them. A promote also writes the target's stored secrets to its cluster and waits for them before any pod starts, as a deploy does, and answers 503 without changing the target when they do not arrive. An app promoted before this keeps the old reference until it is promoted, deployed or scaled again. (#618)
-- The canary analysis of a promoted release measures the target environment's traffic. Its queries still named the environment the release came from. (#618)
 - Preprod installs the API and operator images staging tested. Their pins had stayed at builds from 12 and 15 December, so charts of today would have run an API without the shared nonce store and without the metrics the alerts read. The `preprod-images` check now fails when a newer build of an image exists, and it can be dispatched before a round. (#619)
 - The `preprod-images` check no longer reports an image as behind when develop published it again from the same sources, as it did on the merge of #631. It counts a build as newer only when a path `release-artifacts.yml` builds the image from changed since the pinned commit. (#619)
 - loop-runtime-api no longer answers 503 to a validly signed request when the connection to its nonce store was closed. It sends the claim again on a new connection, and a replayed request is still refused. (#610)

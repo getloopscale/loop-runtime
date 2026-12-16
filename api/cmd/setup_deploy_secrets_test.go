@@ -38,16 +38,3 @@ func TestDeployDoesNotWaitForSecretsWithoutTheSecretSyncer(t *testing.T) {
 		}
 	}
 }
-
-// A promote writes the target's stored secrets through the same syncer (#618),
-// and a boot without one gets a nil interface.
-func TestPromoteWritesSecretsThroughTheSecretSyncer(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-
-	if got := promotionSecretResyncer(&StoreDeps{}, &K8sDeps{SecretK8sSync: &secretsync.SecretK8sManager{}}, logger); got == nil {
-		t.Error("no resyncer for the promote although the secret syncer is wired")
-	}
-	if got := promotionSecretResyncer(&StoreDeps{}, &K8sDeps{}, logger); got != nil {
-		t.Errorf("got %T without a secret syncer, want nil", got)
-	}
-}

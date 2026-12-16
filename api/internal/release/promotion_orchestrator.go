@@ -6,10 +6,8 @@ package release
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
@@ -76,23 +74,11 @@ type PromotionAppExposer interface {
 	ExposeApp(ctx context.Context, in AppExposure) error
 }
 
-// PromotionSecretResyncer writes the secrets stored for an environment to its
-// cluster. The deploy path uses the same one (buildshttp.SecretResyncer).
-type PromotionSecretResyncer interface {
-	ResyncEnv(ctx context.Context, tenantID, projectID, env string) error
-}
-
 // PromotionOrchestratorDeps contains all dependencies for the promotion orchestrator.
 type PromotionOrchestratorDeps struct {
 	// Apps exposes the promoted apps in the target environment. Nil skips it,
 	// for installs without a management cluster client.
-	Apps PromotionAppExposer
-	// SecretResync writes the target's stored secrets to its cluster, and
-	// Secrets confirms they arrived, before the manifests are pushed. Nil skips
-	// the step, for installs without a secret syncer.
-	SecretResync PromotionSecretResyncer
-	Secrets      deploycontracts.EnvironmentSecrets
-
+	Apps       PromotionAppExposer
 	Releases   PromotionReleaseStore
 	EnvTargets PromotionEnvTargetStore
 	GitReader  PromotionGitOpsReader
@@ -182,10 +168,6 @@ func (o *PromotionOrchestrator) Promote(ctx context.Context, req PromotionReques
 	manifests, err := o.deps.GitReader.GetManifestsAtCommit(ctx, req.TenantID, req.ProjectID, req.FromEnv, sourceRelease.GitCommit)
 	if err != nil {
 		return nil, fmt.Errorf("promote: fetch manifests from %s: %w", req.FromEnv, err)
-	}
-
-	if err := o.deliverTargetSecrets(ctx, logger, req); err != nil {
-		return nil, err
 	}
 
 	promotionID := "promo-" + id.GenerateReleaseID()
@@ -389,40 +371,6 @@ func (o *PromotionOrchestrator) Promote(ctx context.Context, req PromotionReques
 	}, nil
 }
 
-// deliverTargetSecrets puts the target environment's secrets in its cluster
-// before any pod of the promoted release starts, as a deploy does. A secret set
-// before the environment existed is only stored until then, and a pod reads its
-// secrets once, when it starts (#618).
-//
-// A secret that cannot be written is logged, as in a deploy. One the secret
-// store does not deliver in time stops the promote before a release exists.
-func (o *PromotionOrchestrator) deliverTargetSecrets(ctx context.Context, logger *slog.Logger, req PromotionRequest) error {
-	if o.deps.SecretResync != nil {
-		if err := o.deps.SecretResync.ResyncEnv(ctx, req.TenantID, req.ProjectID, req.ToEnv); err != nil {
-			logger.Warn("promote: some secrets of the target environment were not written to its cluster", "error", err)
-		}
-	}
-	if o.deps.Secrets == nil {
-		return nil
-	}
-	err := o.deps.Secrets.AwaitDelivered(ctx, req.TenantID, req.ProjectID, req.ToEnv)
-	var undelivered *deploycontracts.SecretsNotDeliveredError
-	if errors.As(err, &undelivered) {
-		logger.Error("promote stopped: the target environment's secrets did not reach the cluster",
-			"secret_store", undelivered.Store, "external_secret", undelivered.ExternalSecret, "error", err)
-		return &loopruntimeerrors.LoopRuntimeError{
-			Code: loopruntimeerrors.ErrSecretsBackendUnavailable.Code,
-			Message: fmt.Sprintf("The secrets of %s did not reach its cluster in time, so nothing was promoted and what runs there did not change. Promote again.",
-				req.ToEnv),
-			Cause: err,
-		}
-	}
-	if err != nil {
-		return fmt.Errorf("promote: confirm the secrets of %s: %w", req.ToEnv, err)
-	}
-	return nil
-}
-
 // rewriteManifestsForEnv transforms the env-specific fields embedded in
 // rendered manifests so they target `toEnv` instead of `fromEnv`. The renderer
 // (api/internal/manifests) bakes the environment into:
@@ -431,14 +379,8 @@ func (o *PromotionOrchestrator) deliverTargetSecrets(ctx context.Context, logger
 //   - hostnames in IngressRoute spec.routes[].match (`Host(...)`) and
 //     Certificate spec.dnsNames (`{tenant}-{project}-{app}-{env}.{baseDomain}`)
 //   - the `runtime.getloopscale.com/environment` label on every Deployment/Service/IngressRoute.
-//   - the user Secrets a pod references (rewriteUserSecretRefs)
-//   - the Prometheus queries of a canary analysis (rewriteCanaryQueries)
 //
-// TestPromotedManifestsAreTheOnesRenderedForTheTarget compares the result with
-// a render for toEnv, so a field the renderer starts deriving from the
-// environment fails there until this function follows it.
-//
-// We parse each YAML document, walk it recursively, and apply these rules:
+// We parse each YAML document, walk it recursively, and apply two rules:
 //  1. any string equal to the canonical OR legacy namespace for fromEnv
 //     becomes the corresponding canonical namespace for toEnv;
 //  2. any string ending in "-{fromEnv}.{baseDomain}" has the env suffix
@@ -508,8 +450,6 @@ func rewriteManifestsForEnv(manifests, tenantID, projectID, fromEnv, toEnv, base
 		}
 		rewriteEnvFields(node, oldNamespaces, newNamespace, oldHostSuffix, newHostSuffix, fromEnv, toEnv, false)
 		rewriteHostInMatch(node, oldHostSuffix, newHostSuffix)
-		rewriteUserSecretRefs(node, tenantID, projectID, fromEnv, toEnv)
-		rewriteCanaryQueries(node, oldNamespaceCanonical, newNamespace)
 		out, err := sigsyaml.Marshal(node)
 		if err != nil {
 			return "", fmt.Errorf("marshal rewritten doc: %w", err)
@@ -533,16 +473,10 @@ func splitYAMLDocs(manifests string) []string {
 //     canonical "loop-runtime-{t}-{p}-{e}" + legacy "loop-runtime-{t}-{e}");
 //   - hostname strings (-{fromEnv}.{baseDomain} suffix);
 //   - values nested under "runtime.getloopscale.com/environment" key (set inEnvLabel=true when descending).
-//
-// The value of a container's environment variable is the app's own and stays,
-// whatever it says.
 func rewriteEnvFields(node interface{}, oldNs []string, newNs, oldHostSuffix, newHostSuffix, fromEnv, toEnv string, inEnvLabel bool) {
 	switch v := node.(type) {
 	case map[string]interface{}:
 		for k, child := range v {
-			if k == "env" {
-				continue
-			}
 			childInLabel := inEnvLabel || k == "runtime.getloopscale.com/environment"
 			if s, ok := child.(string); ok {
 				v[k] = rewriteString(s, oldNs, newNs, oldHostSuffix, newHostSuffix, fromEnv, toEnv, childInLabel)
@@ -602,88 +536,6 @@ func rewriteHostInMatch(node interface{}, oldHostSuffix, newHostSuffix string) {
 			rewriteHostInMatch(child, oldHostSuffix, newHostSuffix)
 		}
 	}
-}
-
-// rewriteUserSecretRefs points the pod of a workload at the Secrets secret sync
-// writes for toEnv. A pod that kept the fromEnv names would find no such Secret
-// in its namespace: it starts without its secrets when the reference is
-// optional, and never starts when it is not (#618).
-//
-// The names come from naming.UserSecretName, for the environment and for each
-// app of the pod (the renderer names the container after its app), and are
-// replaced only where a pod names a Secret. Any other Secret, and any text that
-// merely contains such a name, stays.
-func rewriteUserSecretRefs(workload map[string]interface{}, tenantID, projectID, fromEnv, toEnv string) {
-	podSpec := child(child(child(workload, "spec"), "template"), "spec")
-	if podSpec == nil {
-		return
-	}
-	containers := slices.Concat(items(podSpec, "containers"), items(podSpec, "initContainers"))
-
-	names := map[string]string{
-		naming.UserSecretName(tenantID, projectID, fromEnv, ""): naming.UserSecretName(tenantID, projectID, toEnv, ""),
-	}
-	for _, container := range containers {
-		if app, ok := container["name"].(string); ok {
-			names[naming.UserSecretName(tenantID, projectID, fromEnv, app)] = naming.UserSecretName(tenantID, projectID, toEnv, app)
-		}
-	}
-	rename := func(ref map[string]interface{}, key string) {
-		if name, ok := ref[key].(string); ok && names[name] != "" {
-			ref[key] = names[name]
-		}
-	}
-
-	for _, container := range containers {
-		for _, source := range items(container, "envFrom") {
-			rename(child(source, "secretRef"), "name")
-		}
-		for _, variable := range items(container, "env") {
-			rename(child(child(variable, "valueFrom"), "secretKeyRef"), "name")
-		}
-	}
-	for _, volume := range items(podSpec, "volumes") {
-		rename(child(volume, "secret"), "secretName")
-		for _, source := range items(child(volume, "projected"), "sources") {
-			rename(child(source, "secret"), "name")
-		}
-	}
-	for _, pullSecret := range items(podSpec, "imagePullSecrets") {
-		rename(pullSecret, "name")
-	}
-}
-
-// rewriteCanaryQueries points the canary analysis at the services of toEnv.
-// Traefik names a service after its namespace, so a query left on fromEnv would
-// judge the promoted canary by the traffic of the environment it came from.
-func rewriteCanaryQueries(template map[string]interface{}, oldNamespace, newNamespace string) {
-	if template["kind"] != "AnalysisTemplate" {
-		return
-	}
-	for _, metric := range items(child(template, "spec"), "metrics") {
-		prometheus := child(child(metric, "provider"), "prometheus")
-		if query, ok := prometheus["query"].(string); ok {
-			prometheus["query"] = strings.ReplaceAll(query, `"`+oldNamespace+"-", `"`+newNamespace+"-")
-		}
-	}
-}
-
-// child returns the object at key, or nil when there is none.
-func child(node map[string]interface{}, key string) map[string]interface{} {
-	object, _ := node[key].(map[string]interface{})
-	return object
-}
-
-// items returns the objects of the list at key.
-func items(node map[string]interface{}, key string) []map[string]interface{} {
-	list, _ := node[key].([]interface{})
-	objects := make([]map[string]interface{}, 0, len(list))
-	for _, element := range list {
-		if object, ok := element.(map[string]interface{}); ok {
-			objects = append(objects, object)
-		}
-	}
-	return objects
 }
 
 // exposeApps makes every app of the promoted release reachable in the target

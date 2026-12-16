@@ -163,16 +163,6 @@ func deployEnvironmentSecrets(k8sDeps *K8sDeps, logger *slog.Logger) deploycontr
 	return confirmation
 }
 
-// promotionSecretResyncer is how a promote writes the target environment's
-// stored secrets to its cluster. It is nil under the same conditions as the
-// resync of a deploy.
-func promotionSecretResyncer(stores *StoreDeps, k8sDeps *K8sDeps, logger *slog.Logger) release.PromotionSecretResyncer {
-	if resyncer := newSecretResyncer(stores, k8sDeps, logger); resyncer != nil {
-		return resyncer
-	}
-	return nil
-}
-
 // promotionAppExposer is how a promote makes its apps reachable in the target
 // environment. Without a management cluster client there is nothing to ensure,
 // and the orchestrator takes nil.
@@ -204,7 +194,6 @@ func setupOrchestrator(
 	envEnsurer *environments.EnvironmentEnsurer,
 	deploySecrets deploycontracts.EnvironmentSecrets,
 	promotedApps release.PromotionAppExposer,
-	promotedSecrets release.PromotionSecretResyncer,
 	projectEnvironments projects.ProjectDeleteEnvironments,
 	projectRepositories projects.ProjectDeleteRepositories,
 ) *OrchestratorDeps {
@@ -385,8 +374,6 @@ func setupOrchestrator(
 		// Tilt dev where LOOP_RUNTIME_PUBLIC_DOMAIN is unset). Mirrors the canonical
 		// pattern already applied to ReleaseConvergenceLoop + SyncCallbackActivator.
 		Apps:         promotedApps,
-		SecretResync: promotedSecrets,
-		Secrets:      deploySecrets,
 		PublicDomain: cfg.PublicDomain,
 		Logger:       logger,
 	})

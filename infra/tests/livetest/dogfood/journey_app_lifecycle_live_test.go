@@ -12,8 +12,6 @@
 //	step 1  a source upload builds, releases and serves on its public URL
 //	step 2  two secrets of one app both reach it after a redeploy of the
 //	        same image
-//	step 2b a promoted release reads the secrets of the environment it was
-//	        promoted to, and none of the one it came from (#618)
 //	step 3  a scale through the API changes the running Rollout
 //	step 4  a line the app logs arrives on the runtime log stream
 //	step 5  the metrics endpoint answers the app's ready replicas
@@ -222,51 +220,6 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 				return true, ""
 			}))
 		}
-	})
-
-	It("step 2b: a promoted app reads the target environment's secrets and not the source's", func() {
-		Expect(buildID).ToNot(BeEmpty(), "step 2b needs the build of step 1")
-		// Only the first secret exists in the target, with a value of its own, set
-		// before the promote creates the environment.
-		value, err := NewSecretValue()
-		must("step 2b: generate the value of "+firstSecretName, err)
-		must("step 2b: set the secret "+firstSecretName+" in "+PromotedEnvironment,
-			engine.SetSecret(ctx, target.Name, PromotedEnvironment, ProbeApp, firstSecretName, value))
-
-		releaseID, err := engine.Promote(ctx, target.Name, ProbeEnvironment, PromotedEnvironment)
-		must("step 2b: promote "+ProbeEnvironment+" to "+PromotedEnvironment, err)
-		By("step 2b: release " + releaseID + " created")
-
-		var promotedURL string
-		must("", WaitFor(ctx, "step 2b: release "+releaseID+" becomes the active one of "+PromotedEnvironment, releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
-			status, err := engine.Status(ctx, target.Name, PromotedEnvironment)
-			if err != nil {
-				return false, err.Error()
-			}
-			if status.ActiveRelease == nil || status.ActiveRelease.ID != releaseID {
-				return false, "not active yet, sync " + status.SyncStatus
-			}
-			promotedURL = status.URL
-			return promotedURL != "", "the active release has no URL"
-		}))
-
-		must("", WaitFor(ctx, "step 2b: the promoted app reads "+firstSecretName+" with the target's value and no "+secondSecretName, releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
-			own, err := ProbeVariable(ctx, env.HTTPClient, promotedURL, firstSecretName)
-			if err != nil {
-				return false, err.Error()
-			}
-			if !own.Present || own.SHA256 == nil {
-				return false, firstSecretName + " is not set in the promoted app"
-			}
-			if *own.SHA256 != SecretDigest(value) {
-				return false, firstSecretName + " has another value than the target's"
-			}
-			foreign, err := ProbeVariable(ctx, env.HTTPClient, promotedURL, secondSecretName)
-			if err != nil {
-				return false, err.Error()
-			}
-			return !foreign.Present, secondSecretName + " of " + ProbeEnvironment + " reached the promoted app"
-		}))
 	})
 
 	It("step 3: scales the running Rollout through the API", func() {
