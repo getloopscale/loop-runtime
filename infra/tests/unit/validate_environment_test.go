@@ -418,6 +418,45 @@ func TestAPreprodRunLeavesEvidenceWithoutSecretsAndNoDatabaseClient(t *testing.T
 	}
 }
 
+// A run stopped by its time limit keeps what had already passed: each group's output used to reach
+// the log only once every group had ended.
+func TestAPreprodRunStoppedHalfwayKeepsWhatItHad(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("#!/usr/bin/env bash\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	// The first group ends. The second passes one spec and then stops the whole run, as timeout
+	// does: it signals every process of the run's group.
+	group := write("group", `case "$1" in
+  sample:*) echo "Sample [live, dogfood, j06]"; echo "• [1.000 seconds]" ;;
+  pair:*)
+    for _ in $(seq 100); do [[ ! -s "$JOURNEY_GROUPS_WORK_DIR/0.result" ]] || break; sleep 0.1; done
+    echo "Pair with a-secret-of-the-environment"; echo "• [2.000 seconds]"
+    kill -TERM -- "-$(ps -o pgid= $$ | tr -d ' ')"; sleep 60 ;;
+  validate:*) sleep 60 ;;
+esac`)
+	suite := write("suite", `export JOURNEY_GROUPS_MAX_PARALLEL=2
+bash `+filepath.Join(repoRoot(), "infra/staging/journey-groups.sh")+" "+group+` "${JOURNEY_GROUPS[@]}"`)
+	screens := write("screens", `echo "  ✓  1 Overview"; sleep 60`)
+	run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "VALIDATE_SUITE_CMD=source "+suite, "VALIDATE_SCREENS_CMD="+screens)
+	if run.err == nil {
+		t.Fatalf("a stopped run exited 0:\n%s", run.out)
+	}
+	for _, want := range []string{"Sample [live, dogfood, j06]", "Pair with [redacted]", "stopped before its end: 2 specs had passed and 0 had failed",
+		"groups that ended: sample", "cut short: pair", "never started: validate"} {
+		if !strings.Contains(run.evidence, want) {
+			t.Errorf("the evidence lacks %q:\n%s", want, run.evidence)
+		}
+	}
+	if strings.Contains(run.evidence, "a-secret-of-the-environment") {
+		t.Errorf("the evidence of a stopped run is not redacted:\n%s", run.evidence)
+	}
+}
+
 // The screen pass has no address of its own to fall back to.
 func TestTheScreenPassNamesNoEnvironment(t *testing.T) {
 	for _, name := range []string{"screens.spec.mjs", "pillars.json"} {
