@@ -273,6 +273,39 @@ func forwardedPort(line string) (string, bool) {
 	return m[1], true
 }
 
+// forwardService forwards a free local port to port of service, in the cluster behind
+// kubeContext, until ctx ends, and returns the local address.
+func forwardService(ctx context.Context, kubeContext, namespace, service string, port int) (string, error) {
+	forwardCtx, stop := context.WithCancel(ctx)
+	forward := exec.CommandContext(forwardCtx, "kubectl", "--context", kubeContext, "-n", namespace,
+		"port-forward", service, fmt.Sprintf(":%d", port))
+	stdout, err := forward.StdoutPipe()
+	if err != nil {
+		stop()
+		return "", fmt.Errorf("port-forward to %s: %w", service, err)
+	}
+	var stderr bytes.Buffer
+	forward.Stderr = &stderr
+	if err := forward.Start(); err != nil {
+		stop()
+		return "", fmt.Errorf("port-forward to %s: %w", service, err)
+	}
+	lines := bufio.NewScanner(stdout)
+	for lines.Scan() {
+		if local, ok := forwardedPort(lines.Text()); ok {
+			go func() {
+				defer stop()
+				_, _ = io.Copy(io.Discard, stdout)
+				_ = forward.Wait()
+			}()
+			return net.JoinHostPort("127.0.0.1", local), nil
+		}
+	}
+	stop()
+	_ = forward.Wait()
+	return "", fmt.Errorf("port-forward to %s on %s printed no local port: %s", service, kubeContext, truncate(stderr.String(), 300))
+}
+
 // RequestThroughFleet requests https://<domain><path> from the loop-edge Service of the
 // cluster behind kubeContext, through a port-forward, and returns the status.
 //
@@ -282,32 +315,9 @@ func forwardedPort(line string) (string, bool) {
 func RequestThroughFleet(ctx context.Context, kubeContext, domain, path string) (int, error) {
 	forwardCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	forward := exec.CommandContext(forwardCtx, "kubectl", "--context", kubeContext, "-n", edgeFleetNamespace,
-		"port-forward", edgeFleetService, ":443")
-	stdout, err := forward.StdoutPipe()
+	address, err := forwardService(forwardCtx, kubeContext, edgeFleetNamespace, edgeFleetService, 443)
 	if err != nil {
-		return 0, fmt.Errorf("port-forward to %s: %w", edgeFleetService, err)
-	}
-	var stderr bytes.Buffer
-	forward.Stderr = &stderr
-	if err := forward.Start(); err != nil {
-		return 0, fmt.Errorf("port-forward to %s: %w", edgeFleetService, err)
-	}
-	defer func() {
-		stop()
-		_ = forward.Wait()
-	}()
-
-	port := ""
-	lines := bufio.NewScanner(stdout)
-	for lines.Scan() {
-		if found, ok := forwardedPort(lines.Text()); ok {
-			port = found
-			break
-		}
-	}
-	if port == "" {
-		return 0, fmt.Errorf("port-forward to %s on %s printed no local port: %s", edgeFleetService, kubeContext, truncate(stderr.String(), 300))
+		return 0, err
 	}
 
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
@@ -315,7 +325,7 @@ func RequestThroughFleet(ctx context.Context, kubeContext, domain, path string) 
 		Timeout: 30 * time.Second,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return dialer.DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port))
+				return dialer.DialContext(ctx, network, address)
 			},
 			TLSClientConfig: &tls.Config{ServerName: domain, InsecureSkipVerify: true}, // #nosec G402 -- see the function's comment
 		},

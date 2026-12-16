@@ -35,9 +35,8 @@ LOG_PLACE="the validate log in the run's evidence"
 # "<journey>: <why preprod cannot run it>". Every other journey of validate.sh runs, one added
 # later included.
 LEFT_OUT=(
-  "s3-edge: tests the Caddy in front of the AWS emulator, which lets only presigned S3 requests through; on preprod the browser talks to Amazon S3, which s3-upload proves"
+  "s3-edge: tests the Caddy in front of the AWS emulator, which lets only presigned S3 requests through; on preprod the browser talks to Amazon S3, where s3-upload proves the presigned upload and download but not the bucket's CORS answer (getloopscale/infra-live#100)"
   "db-entry: connects to a customer database at its public address, and preprod has no public database entry"
-  "db-restore: writes and reads rows at a customer database's public address, and preprod has no public database entry"
 )
 BILLING="${VALIDATE_BILLING:-off}"
 case "$BILLING" in
@@ -62,6 +61,9 @@ METRICS_STORE_FORWARD="core monitoring svc/metrics-store 9090"
 LOOP_RUNTIME_DOGFOOD_VOLUME_STATS=exported
 LOOP_RUNTIME_DOGFOOD_S3_HOST=s3.us-east-1.amazonaws.com
 LOOP_RUNTIME_DOGFOOD_S3_BUCKET="" LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="" # only s3-edge reads them
+# Preprod has no public database entry, so db-restore reaches the customer's database through the
+# pooler of its cluster.
+LOOP_RUNTIME_DOGFOOD_DB_ACCESS=pooler@core
 # The metadata service and the VPC's resolver; prepare adds the API of the sandboxes' cluster.
 LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS="169.254.169.254:80 10.50.0.2:53"
 
