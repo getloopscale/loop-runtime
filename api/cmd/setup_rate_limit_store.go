@@ -56,6 +56,8 @@ func setupRateLimitCounters(logger *slog.Logger) (slidingwindow.Factory, error) 
 		DialTimeout:  time.Second,
 		ReadTimeout:  slidingwindow.DefaultStoreTimeout,
 		WriteTimeout: slidingwindow.DefaultStoreTimeout,
+		// The listener of staging's emulator closes a connection idle for 5 minutes (#610).
+		ConnMaxIdleTime: sharedStoreMaxIdleTime,
 	}
 	switch v := strings.TrimSpace(os.Getenv("LOOP_RUNTIME_RATE_LIMIT_STORE_TLS")); v {
 	case "", "true":

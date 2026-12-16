@@ -10,11 +10,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"gopkg.in/yaml.v3"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 // Critical alerts read metrics that their component exported and no Prometheus scraped
@@ -164,5 +166,55 @@ func TestTempoCompletesItsBlocksWithinItsMemoryLimit(t *testing.T) {
 	args, _ := dig(sets[0], "spec", "template", "spec", "containers", 0, "args").([]any)
 	if !slices.Contains(args, any("-mem-ballast-size-mbs=0")) {
 		t.Errorf("Tempo's args = %v, want no memory ballast", args)
+	}
+}
+
+// Compacting blocks is Tempo's peak. At four times staging's traces it reached 681 MiB with
+// these settings, and Tempo was killed with the 512 MiB it had before (#594). Go can pass its
+// own limit, so the container's leaves room above it.
+func TestTempoHasMemoryToCompactItsBlocks(t *testing.T) {
+	const (
+		compactionAtFourTimesStaging = 681 << 20
+		compactionOnStaging          = 450 << 20
+	)
+	for env, outputs := range map[string][]string{"staging": stagingOutputs, "preprod": preprodOutputs} {
+		t.Run(env, func(t *testing.T) {
+			rendered := renderThirdPartyRelease(t, "core.helmfile.yaml.gotmpl", env, "tempo", outputs...)
+			sets := renderedObjectsOfKind(t, rendered, "StatefulSet")
+			if len(sets) != 1 {
+				t.Fatalf("the chart renders %d StatefulSets, want one", len(sets))
+			}
+			container := dig(sets[0], "spec", "template", "spec", "containers", 0)
+			memory := func(kind string) int64 {
+				q, err := resource.ParseQuantity(fmt.Sprint(dig(container, "resources", kind, "memory")))
+				if err != nil {
+					t.Fatalf("Tempo's memory in %s: %v", kind, err)
+				}
+				return q.Value()
+			}
+			limit, request := memory("limits"), memory("requests")
+
+			var goLimit int64
+			vars, _ := dig(container, "env").([]any)
+			for _, v := range vars {
+				if dig(v, "name") == "GOMEMLIMIT" {
+					mib, found := strings.CutSuffix(fmt.Sprint(dig(v, "value")), "MiB")
+					n, err := strconv.ParseInt(mib, 10, 64)
+					if !found || err != nil {
+						t.Fatalf("GOMEMLIMIT = %v, want whole MiB", dig(v, "value"))
+					}
+					goLimit = n << 20
+				}
+			}
+			if goLimit < compactionAtFourTimesStaging {
+				t.Errorf("GOMEMLIMIT is %d MiB, want at least the %d MiB a compaction took", goLimit>>20, compactionAtFourTimesStaging>>20)
+			}
+			if spare := limit - goLimit; spare < limit/8 {
+				t.Errorf("the memory limit leaves %d MiB above GOMEMLIMIT, want an eighth of its %d MiB", spare>>20, limit>>20)
+			}
+			if request < compactionOnStaging {
+				t.Errorf("Tempo reserves %d MiB and reaches %d MiB on staging", request>>20, compactionOnStaging>>20)
+			}
+		})
 	}
 }
