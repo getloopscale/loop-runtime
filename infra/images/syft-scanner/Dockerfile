@@ -24,6 +24,10 @@ RUN apk add --no-cache git \
     && test "$(git -C /src/syft rev-parse HEAD)" = "${SYFT_COMMIT}"
 
 WORKDIR /src/syft
+# golang.org/x/net raised to the first release that fixes CVE-2026-97044 and CVE-2026-97047,
+# which trivy reports for this tag (#655); Go raises golang.org/x/crypto to what it requires.
+ARG SYFT_DEP_FIXES="golang.org/x/net@v0.64.0"
+RUN go get ${SYFT_DEP_FIXES} && go mod tidy
 # No -X version injection (the ldflag-symbols gate only accepts symbols of this
 # repository); the release and commit are carried by the OCI labels below.
 RUN CGO_ENABLED=0 GOFLAGS=-mod=readonly go build -trimpath \
