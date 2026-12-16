@@ -51,7 +51,7 @@ func TestFindRepoRoot_AcceptsGitAsFileAndAsDirectory(t *testing.T) {
 				t.Fatalf("write .git file: %v", err)
 			}
 		}
-		if err := os.WriteFile(filepath.Join(root, "go.work"), []byte("go 1.26.11\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(root, "go.work"), []byte("go 1.26.12\n"), 0o644); err != nil {
 			t.Fatalf("write go.work: %v", err)
 		}
 		nested = filepath.Join(root, "api", "internal", "metrics")

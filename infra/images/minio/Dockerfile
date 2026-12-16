@@ -13,7 +13,7 @@
 # The layout matches upstream's Dockerfile.release at the same commit — the chart
 # calls /usr/bin/docker-entrypoint.sh and expects `minio` on PATH — with the
 # download-and-minisign step replaced by a build from a verified source commit.
-FROM mirror.gcr.io/library/golang:1.26.11-alpine3.23@sha256:23f198931d4bd83b4f5a613bd75656257ae8bf832dcbc2db80e1050b5219ca2a AS minio-build
+FROM mirror.gcr.io/library/golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS minio-build
 
 # Tag RELEASE.2025-10-15T17-29-55Z of github.com/minio/minio — the last release
 # before the repository was archived, and the first that carries the server's own
@@ -24,7 +24,8 @@ ARG MINIO_TAG=RELEASE.2025-10-15T17-29-55Z
 ARG MINIO_COMMIT=9e49d5e7a648f00e26f2246f4dc28e6b07f8c84a
 # The source is archived, so no upstream release will raise these. Each module is
 # raised to the first release that fixes the findings trivy reports for this tag
-# (measured 2026-09-29, #441; go-openapi/swag on 2026-12-12, #487). Exact versions
+# (measured 2026-09-29, #441; go-openapi/swag on 2026-12-12, #487; x/net and x/crypto on
+# 2026-12-16, #655). Exact versions
 # keep the build reproducible; x/net and x/text are raised by what these require
 # (grpc needs x/net >= 0.58). A pin is never below what another pin requires (grpc
 # v1.83.2 needs otel >= v1.44.0).
@@ -39,8 +40,8 @@ github.com/prometheus/prometheus@v0.311.3 \
 github.com/rabbitmq/amqp091-go@v1.13.0 \
 go.opentelemetry.io/otel/sdk@v1.44.0 \
 go.opentelemetry.io/otel@v1.44.0 \
-golang.org/x/crypto@v0.58.0 \
-golang.org/x/net@v0.62.0 \
+golang.org/x/crypto@v0.60.0 \
+golang.org/x/net@v0.64.0 \
 google.golang.org/grpc@v1.83.2"
 
 RUN apk add --no-cache git \
