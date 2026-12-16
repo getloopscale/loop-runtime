@@ -123,22 +123,23 @@ loadBalancers:
 
 # Platform images, from the account's long-lived ECR repositories (infra-live
 # dev/registry/ecr, which preprod pulls from and never owns). ECR tags are immutable and
-# are full commit SHAs. Pinned to the commits staging runs; a new pin reaches ECR when someone
+# are full commit SHAs. Pinned to the commits staging runs, which infra/preprod/images.sh and
+# infra/tests/unit check; a new pin reaches ECR when someone
 # dispatches getloopscale/infra-live's preprod-images.yml, action copy, with this repository's commit.
 platformImages:
   registry: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"
   tags:
-    loopruntime-api: "aef166d87c6ccd68d928fcf10928549ba171cc7c"
-    loopruntime-tenant-operator: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
-    loopruntime-app-operator: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
-    loopruntime-preview-operator: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
-    loopruntime-platform-operator: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
+    loopruntime-api: "cc8767064e1cbf5fe9e9533eeef58ef0fb70b6e8"
+    loopruntime-tenant-operator: "cc8767064e1cbf5fe9e9533eeef58ef0fb70b6e8"
+    loopruntime-app-operator: "cc8767064e1cbf5fe9e9533eeef58ef0fb70b6e8"
+    loopruntime-preview-operator: "cc8767064e1cbf5fe9e9533eeef58ef0fb70b6e8"
+    loopruntime-platform-operator: "cc8767064e1cbf5fe9e9533eeef58ef0fb70b6e8"
     loopruntime-minio: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
     loopruntime-clone-runner: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
     loopruntime-syft-scanner: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
     loopruntime-cosign-signer: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
-    loopruntime-ops: "aef166d87c6ccd68d928fcf10928549ba171cc7c"
-    loopruntime-registry-token-minter: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
+    loopruntime-ops: "cc8767064e1cbf5fe9e9533eeef58ef0fb70b6e8"
+    loopruntime-registry-token-minter: "cc8767064e1cbf5fe9e9533eeef58ef0fb70b6e8"
     loopedge: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
     loopconsole: "c0ce60c679674b993abc5eeca004895c188621f4"
     loopconsole-dashboard: "c0ce60c679674b993abc5eeca004895c188621f4"
@@ -150,7 +151,8 @@ platformImages:
     loopstore: "6250a3c9efab30523c2117ec87359e79a59a7154"
     loopskills: "20ffc68f938797a65c5110522d2ad554f85d617a"
     loopdatabases: "1ac82838dcd71327c0b72851db694dd53589833c"
-    # loopsandbox-firecracker, the files its microVMs boot from, has the same tag.
+    # loopsandbox-firecracker, the files its microVMs boot from, has the same tag. This commit is
+    # ahead of staging's, which runs the container driver: no build before it has that second image.
     loopsandbox: "1c0f9d3d4f5dbceaaf1a9f09cfe08c3356f5e0d8"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one

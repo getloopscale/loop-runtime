@@ -9,11 +9,16 @@
 # commit. Only the public ones: it reads GHCR as anyone can, and names the private ones it did not
 # check.
 #
+# The images this repository builds must also be the newest builds, since staging's deploy.sh moves
+# to those by itself and preprod's pins move by hand. "Newest" is up to the commit checked out, so
+# run it on develop right before a round. infra/tests/unit compares the pins of the images other
+# repositories build with staging's.
+#
 # The private ones are checked, and all of them are copied to the ECR the clusters pull from, by
 # getloopscale/infra-live's preprod-images.yml. Never let this repository read those packages: it
 # is public, and the token of a fork's pull request would read them too.
 #
-# Needs oras (.github/workflows/preprod-images.yml).
+# Needs oras and develop's whole history (.github/workflows/preprod-images.yml).
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -36,10 +41,34 @@ PY
 )"
 [[ -n "$pins" ]] || { log "$environment pins no image"; exit 1; }
 
-found=0 missing=0 unchecked=()
+# newest_build <image> <pinned sha7>: the newest commit that has a build of the image, or nothing
+# when the search reaches the pinned commit first. Only develop's own commits have builds, but the
+# search walks every ancestor: on a branch that merged develop, the first parents skip them.
+history="$(git rev-list HEAD)"
+newest_build() {
+  local tags commit
+  tags="$(oras repo tags "ghcr.io/getloopscale/$1")" || return 1
+  while read -r commit; do
+    [[ "$commit" != "$2"* ]] || return 0
+    if grep -qxF "develop-${commit:0:7}" <<<"$tags"; then
+      echo "$commit"
+      return 0
+    fi
+  done <<<"$history"
+  log "$1 is pinned to $2, which is not in the history of this commit"
+  return 1
+}
+
+found=0 missing=0 behind=0 unchecked=()
 while read -r image tag; do
   if failure="$(oras resolve "ghcr.io/getloopscale/$image:$tag" 2>&1 >/dev/null)"; then
     found=$((found + 1))
+    [[ "$image" == loopruntime-* || "$image" == loopedge ]] || continue
+    newest="$(newest_build "$image" "${tag#develop-}")" || { behind=$((behind + 1)); continue; }
+    [[ -z "$newest" ]] || {
+      log "$image is pinned to ${tag#develop-} and has a newer build: pin $newest"
+      behind=$((behind + 1))
+    }
   elif [[ "$private" == *" $image "* ]]; then
     unchecked+=("$image:$tag")
   else
@@ -60,4 +89,5 @@ if (( ${#unchecked[@]} > 0 )); then
   echo "::warning title=Private images not checked::${#unchecked[@]} private images were not checked: ${unchecked[*]}. Check them with preprod-images.yml of getloopscale/infra-live"
 fi
 (( missing == 0 )) || { log "$missing pinned images cannot be read"; exit 1; }
+(( behind == 0 )) || { log "$behind pinned images are not the newest build"; exit 1; }
 log "$found public images are in GHCR"
