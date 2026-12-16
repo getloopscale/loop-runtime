@@ -98,13 +98,13 @@ type DeliveryActivator interface {
 //
 // It replaced `*db.Release` on 2026-09-04 (B-079). Container rollback touches
 // exactly two of the release row's 18 fields (reflect, 2026-09-04), and both are load-bearing: an
-// empty GitCommit is the guard that refuses a rollback with no manifests to
-// fetch, and ID attributes the pushed manifests to the release they came from.
+// empty GitCommit is the guard that refuses a rollback to a release that was
+// never delivered, and ID attributes the pushed manifests to the release they came from.
 type RollbackTarget struct {
 	// ID of the release whose manifests are being re-delivered.
 	ID string
-	// GitCommit is the GitOps commit the manifests are read back from. Empty
-	// means the release never reached the mirror and cannot be rolled back to.
+	// GitCommit is the GitOps commit the release was delivered at. Empty means
+	// the release never reached the mirror and cannot be rolled back to.
 	GitCommit string
 	// Apps names the workloads of the release's apps, as ArgoCD lists them
 	// (`<project>-<app>`). The sync of a rollback is confirmed by the health
@@ -123,6 +123,8 @@ type RollbackDeliveryRequest struct {
 	ProjectName   string
 	Environment   string
 	TargetRelease *RollbackTarget // the release to reactivate
+	// Manifests are the release's, rendered for the environment as it is now.
+	Manifests     string
 	CorrelationID string
 }
 

@@ -102,7 +102,7 @@ export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL="$IDENTITY-member@getloopscale.com"
 #     app: the domain is verified through DNS, serves the app over HTTPS with a
 #     certificate the edge obtains, is served by the loop-edge fleet on the core cluster
 #     as well, has that certificate recorded by the API, still serves after a promote to
-#     its environment, and stops serving once removed.
+#     its environment and after a rollback to an older release, and stops serving once removed.
 #     It needs kubectl and the cell contexts (run_suite).
 #   sandbox: with the token of the validation identity alone, creates a code sandbox
 #     through loop-console's /v1/sandboxes, runs a plain `pip install pandas` in it and

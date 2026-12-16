@@ -45,11 +45,11 @@ type PromotionGitOpsPusher interface {
 	Push(ctx context.Context, opts deploycontracts.GitOpsPushOpts) (string, error)
 }
 
-// PromotionRenderer renders the manifests of a release for the environment the
+// ReleaseRenderer renders the manifests of a release for the environment the
 // release names, from what that environment has: its secrets' names, hosts,
 // custom domains and saved scaling. A saved scale is delivered through the same
 // renderer (scaling.ReleaseScaler).
-type PromotionRenderer interface {
+type ReleaseRenderer interface {
 	RenderRelease(ctx context.Context, release *db.Release) (string, error)
 }
 
@@ -94,7 +94,7 @@ type PromotionOrchestratorDeps struct {
 
 	Releases   PromotionReleaseStore
 	EnvTargets PromotionEnvTargetStore
-	Renderer   PromotionRenderer
+	Renderer   ReleaseRenderer
 	GitPusher  PromotionGitOpsPusher
 	Sync       PromotionSyncClient
 	Locker     deploycontracts.EnvironmentLocker
