@@ -15,6 +15,7 @@ EMULATOR_DIR="${VALIDATE_EMULATOR_DIR:-/var/lib/aws-emulator/.aws/emulator/9597}
 
 # Every journey runs on staging.
 LEFT_OUT=()
+ONLY_JOURNEY=""
 
 # The staging host runs out of memory when every group starts its first deploy at once: on
 # e7ac663 the load reached 66 on 8 cores a minute after seven groups started, and on b3a890a
@@ -42,6 +43,8 @@ LOOP_RUNTIME_DOGFOOD_VOLUME_STATS=absent
 LOOP_RUNTIME_DOGFOOD_S3_HOST="${LOOP_RUNTIME_DOGFOOD_S3_HOST:-s3.staging.getloopscale.app}"
 LOOP_RUNTIME_DOGFOOD_S3_BUCKET="${LOOP_RUNTIME_DOGFOOD_S3_BUCKET:-loop-runtime-staging-workspace-files-000000000000}"
 LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN:-https://app.staging.getloopscale.com}"
+# Customer databases are reached as a customer does, at the address the console hands out.
+LOOP_RUNTIME_DOGFOOD_DB_ACCESS=public
 # The metadata service, then the host, the emulator, the Docker bridge and a cluster's API.
 LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS="${LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS:-169.254.169.254:80 10.40.0.1:8090 10.40.0.1:22 172.29.0.1:9597 172.17.0.1:22 172.18.0.1:6443}"
 

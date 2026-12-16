@@ -61,6 +61,10 @@ var unseenOnStaging = map[string]alertsignals.Unseen{
 		Reason:   "kube-state-metrics exports a reason only while a container waits for it",
 		Evidence: `kube_pod_container_status_restarts_total`,
 	},
+	`kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}`: {
+		Reason:   "kube-state-metrics exports it only while a container's last end was a kill over its memory limit",
+		Evidence: `kube_pod_container_status_restarts_total`,
+	},
 	`velero_backup_last_successful_timestamp{job="velero",schedule="velero-loop-runtime-gitea-backup"}`: {
 		Reason:   "the backup runs at 02:00 and the 06:00 rebuild starts Velero from nothing, so from noon on the last 6 hours hold no sample",
 		Evidence: `velero_backup_last_successful_timestamp{job="velero",schedule="velero-loop-runtime-crds-backup"}`,
@@ -92,6 +96,10 @@ var unseenOnStaging = map[string]alertsignals.Unseen{
 	`argo_workflows_k8s_request_total{status_code="403"}`: {
 		Reason:   "the series starts at the first request the API server refuses",
 		Evidence: `argo_workflows_k8s_request_total{status_code="200"}`,
+	},
+	`apiserver_validating_admission_policy_check_total{policy="loop-runtime-protect-platform-deletes",enforcement_action="deny"}`: {
+		Reason:   "the delete guardrail warns on staging, and the series starts at the first delete it denies",
+		Evidence: `apiserver_cel_compilation_duration_seconds_count{cluster="core"}`,
 	},
 	`policy_controller_request_count{admission_allowed="false"}`: {
 		Reason:   "the series starts at the first pod the webhook refuses",
