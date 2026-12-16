@@ -244,3 +244,40 @@ func TestInstallToolsSkipsADestinationThatHoldsTheLock(t *testing.T) {
 		t.Errorf("a changed lock did not install again:\n%s", out)
 	}
 }
+
+// Staging and preprod install the same tools: nothing outside infra/tools downloads one of the
+// lock's tools by itself, and the staging host installs them with the lock's installer.
+func TestStagingAndPreprodTakeTheirToolsFromTheLock(t *testing.T) {
+	root := repoRoot()
+	ownDownload := regexp.MustCompile(`dl\.k8s\.io|get\.helm\.sh|helmfile/releases/download|sigstore/cosign/releases/download|mikefarah/yq/releases/download|jqlang/jq/releases|awscli\.amazonaws\.com`)
+	for _, dir := range []string{"taskfiles", "infra", "scripts", "tools"} {
+		_ = filepath.WalkDir(filepath.Join(root, dir), func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			rel, _ := filepath.Rel(root, path)
+			if rel == filepath.Join("infra", "tools", "tools.lock") || strings.HasPrefix(rel, filepath.Join("infra", "tests")+string(filepath.Separator)) {
+				return nil
+			}
+			switch filepath.Ext(path) {
+			case ".sh", ".yml", ".yaml", ".gotmpl", "":
+			default:
+				if !strings.HasPrefix(filepath.Base(path), "Dockerfile") {
+					return nil
+				}
+			}
+			data, err := os.ReadFile(path)
+			if err == nil && ownDownload.Match(data) {
+				t.Errorf("%s downloads a tool of infra/tools/tools.lock by itself: %q", rel, ownDownload.Find(data))
+			}
+			return nil
+		})
+	}
+	staging, err := os.ReadFile(filepath.Join(root, "taskfiles", "staging.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(staging), "infra/tools/install-tools.sh infra/tools/tools.lock /usr/local/bin") {
+		t.Error("staging:host:tools does not install the lock's tools with infra/tools/install-tools.sh")
+	}
+}
