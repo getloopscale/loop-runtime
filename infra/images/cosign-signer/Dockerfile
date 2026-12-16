@@ -15,7 +15,7 @@
 #
 # SEC-006: nothing is downloaded at runtime.
 # Security: runs as non-root user 1000, no privilege escalation.
-FROM mirror.gcr.io/library/golang:1.26.11-alpine3.23@sha256:23f198931d4bd83b4f5a613bd75656257ae8bf832dcbc2db80e1050b5219ca2a AS cosign-build
+FROM mirror.gcr.io/library/golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS cosign-build
 
 # Tag v2.6.5 of github.com/sigstore/cosign. A tag can be moved; the commit cannot, so
 # the build refuses any checkout that is not this commit.
