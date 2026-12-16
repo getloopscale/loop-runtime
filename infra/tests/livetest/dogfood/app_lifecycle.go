@@ -392,10 +392,11 @@ type ProjectStatus struct {
 	} `json:"active_release"`
 }
 
-// Status reads a project's status in an environment.
+// Status reads a project's status in an environment. The API reads it from env
+// and answers production for any other parameter (#639).
 func (e *Engine) Status(ctx context.Context, project, environment string) (ProjectStatus, error) {
 	var status ProjectStatus
-	path := "/api/v1/projects/" + url.PathEscape(project) + "/status?environment=" + url.QueryEscape(environment)
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/status?env=" + url.QueryEscape(environment)
 	err := e.json(ctx, http.MethodGet, path, nil, nil, &status)
 	return status, err
 }
