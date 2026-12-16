@@ -458,6 +458,22 @@ SQL
   done < <(identities)
 }
 
+# github_app_auth <dir>: writes <dir>/auth-header, the header of a call made as the environment's
+# GitHub App: a JWT signed with the key in $GITHUB_APP_FILE. <dir> holds the key too, so it is the
+# caller's 0700 temporary directory, which the caller removes.
+github_app_auth() {
+  local dir="$1" app_id now header payload jwt
+  [[ -r "$GITHUB_APP_FILE" ]] || { echo "no GitHub App keys at $GITHUB_APP_FILE" >&2; return 1; }
+  app_id=$(jq -er '."app-id"' "$GITHUB_APP_FILE") || return 1
+  jq -er '."private-key"' "$GITHUB_APP_FILE" >"$dir/key.pem" || return 1
+  b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+  now=$(date +%s)
+  header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+  payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$app_id" | b64url)
+  jwt="$header.$payload.$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$dir/key.pem" | b64url)" || return 1
+  printf 'Authorization: Bearer %s\n' "$jwt" >"$dir/auth-header"
+}
+
 # bind_fixture_installation: binds the environment's App's installation on the fixture
 # repository to the tenant of FIXTURE_IDENTITY, so the journeys can connect the fixture to
 # `sample`. In the product a member binds it by authorizing the App on GitHub
@@ -465,29 +481,19 @@ SQL
 # which needs a person at a browser; this step writes the row that claim writes, with
 # that identity's user as the one who confirmed it. The claim itself is checked by hand.
 #
-# The installation is read from GitHub with a JWT of the App, signed with the key in
-# $GITHUB_APP_FILE. Neither the key nor the JWT is written anywhere but a 0700 temporary
-# directory, which the step removes.
+# The installation is read from GitHub as the App (github_app_auth).
 bind_fixture_installation() {
   kube_env
-  local tenant user app_id jwt now header payload installation account kind row tmp code
+  local tenant user installation account kind row tmp
   tenant=$(jq -Rr 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .tenant_id // empty' \
     "$(identity_dir "$FIXTURE_IDENTITY")/jwt") || return 1
   user=$(jq -Rr 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .user_id // .sub // empty' \
     "$(identity_dir "$FIXTURE_IDENTITY")/jwt") || return 1
   [[ -n "$tenant" && -n "$user" ]] || { echo "the token of $FIXTURE_IDENTITY names no tenant or no user" >&2; return 1; }
-  [[ -r "$GITHUB_APP_FILE" ]] || { echo "no GitHub App keys at $GITHUB_APP_FILE" >&2; return 1; }
-  app_id=$(jq -er '."app-id"' "$GITHUB_APP_FILE") || return 1
   tmp=$(mktemp -d) && chmod 700 "$tmp" || return 1
   # shellcheck disable=SC2064 # the directory of this run, in the subshell that runs the step
   trap "rm -rf '$tmp'" EXIT
-  jq -er '."private-key"' "$GITHUB_APP_FILE" >"$tmp/key.pem" || return 1
-  b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
-  now=$(date +%s)
-  header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
-  payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$app_id" | b64url)
-  jwt="$header.$payload.$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$tmp/key.pem" | b64url)" || return 1
-  printf 'Authorization: Bearer %s\n' "$jwt" >"$tmp/auth-header"
+  github_app_auth "$tmp" || return 1
   curl -fsS --max-time 30 -H @"$tmp/auth-header" -H "Accept: application/vnd.github+json" \
     "$GITHUB_API/repos/$LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO/installation" >"$tmp/installation.json" \
     || { echo "the App is not installed on $LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO" >&2; return 1; }
