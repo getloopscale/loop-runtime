@@ -4,6 +4,13 @@
 # added every upstream repository. infra/staging/chart-mirror.sh skips the charts already
 # there, so a run with nothing new only reads. The run's own token writes the packages
 # (#475); the staging host reads them with its ghcr-pull credential.
+#
+# The preprod job fills pre-prod's mirror in the account's own ECR (#644), checking every
+# package against infra/helmfile/environments/preprod.charts.lock. It assumes the
+# loopscale-chart-mirror role by OIDC, whose trust takes only a push to develop of this
+# repository; the account, region and mirror come from infra/helmfile/environments/preprod.yaml.
+# It waits for the repository variable PREPROD_CHART_MIRROR_ROLE_READY=true, which is set once
+# infra-live has created the role.
 name: chart-mirror
 on:
   # develop only: staging deploys develop, and a push to workspace mirrored charts that
@@ -13,6 +20,7 @@ on:
     paths:
       - "infra/helmfile/**"
       - "infra/staging/chart-mirror.sh"
+      - "infra/tools/**"
       - ".github/workflows/chart-mirror.yml"
   workflow_dispatch: {}
 permissions:
@@ -64,3 +72,63 @@ jobs:
           CHART_MIRROR_USERNAME: ${{ github.actor }}
           CHART_MIRROR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash infra/staging/chart-mirror.sh push
+
+  preprod:
+    name: "copy the pre-prod charts to its ECR mirror"
+    if: vars.PREPROD_CHART_MIRROR_ROLE_READY == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      # loopsandbox's chart lives on GHCR, in this organization's private namespace.
+      packages: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+        with:
+          persist-credentials: false
+
+      - name: Tools from infra/tools/tools.lock
+        run: |
+          set -euo pipefail
+          bash infra/tools/install-tools.sh infra/tools/tools.lock "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+          # PyYAML reads the rendered helmfiles; install it when the runner image lacks it.
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml
+          fi
+
+      - name: The mirror, its account and region, from the environment
+        id: target
+        run: |
+          set -euo pipefail
+          env_file=infra/helmfile/environments/preprod.yaml
+          account=$(yq -r '.aws.accountId' "$env_file")
+          region=$(yq -r '.aws.region' "$env_file")
+          {
+            echo "role=arn:aws:iam::${account}:role/loopscale-chart-mirror"
+            echo "region=${region}"
+          } >>"${GITHUB_OUTPUT}"
+
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ steps.target.outputs.role }}
+          aws-region: ${{ steps.target.outputs.region }}
+
+      - name: Read loopsandbox's chart on GHCR
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | helm registry login ghcr.io -u "$GHCR_USER" --password-stdin
+
+      - name: Copy the charts that are missing
+        env:
+          CHART_MIRROR_ENV: preprod
+          CHART_MIRROR_USERNAME: AWS
+          AWS_REGION_OF_MIRROR: ${{ steps.target.outputs.region }}
+        run: |
+          set -euo pipefail
+          CHART_MIRROR_TOKEN=$(aws ecr get-login-password --region "$AWS_REGION_OF_MIRROR")
+          echo "::add-mask::${CHART_MIRROR_TOKEN}"
+          export CHART_MIRROR_TOKEN
+          bash infra/staging/chart-mirror.sh push
