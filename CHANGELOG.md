@@ -13,6 +13,7 @@ to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Preprod's validation restores a customer database to a past moment, from a backup on Amazon S3, and checks that only the rows from before it are there. It connects through the pooler of the database's cluster, since preprod has no public database entry. (#613)
 - The journeys and the console screen pass run against preprod as well as staging: `infra/preprod/validate.sh <sha>` runs from a machine inside its VPC, and exits 0 only when both passed. `infra/validate/environments/` holds what differs between the two, and lists each journey preprod cannot run with the reason. The billing journey runs there only with `VALIDATE_BILLING=on`. No address falls back to staging any more. (#68)
 
 - `LoopRuntimeServiceAuthNonceStoreDown` pages when loop-runtime-api refuses signed service requests because its shared nonce store does not answer. (#579)

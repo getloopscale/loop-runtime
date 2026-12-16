@@ -242,8 +242,11 @@ func TestPreprodRunsStagingsJourneysLessTheDeclaredOnes(t *testing.T) {
 	if !slices.Equal(got, staging.journeys()) {
 		t.Errorf("preprod runs or declares %v\nstaging runs %v", got, staging.journeys())
 	}
-	if len(leftOut) != 4 {
-		t.Errorf("preprod leaves out %d journeys, want 4: s3-edge, db-entry, db-restore and j13", len(leftOut))
+	if len(leftOut) != 3 {
+		t.Errorf("preprod leaves out %d journeys, want 3: s3-edge, db-entry and j13", len(leftOut))
+	}
+	if !slices.Contains(preprod.journeys(), "db-restore") || !strings.Contains(preprod.env, "LOOP_RUNTIME_DOGFOOD_DB_ACCESS=pooler@core\n") {
+		t.Errorf("preprod restores no customer database, or not through its pooler:\n%s", preprod.env)
 	}
 	if !strings.Contains(preprod.out, "billing was not run") {
 		t.Errorf("a run without billing does not say so where the job shows it:\n%s", preprod.out)
