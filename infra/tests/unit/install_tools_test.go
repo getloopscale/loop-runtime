@@ -205,3 +205,42 @@ func TestToolsLockPinsEveryToolForBothPlatforms(t *testing.T) {
 		}
 	}
 }
+
+// The staging deploy installs on every commit: a destination that holds the lock's tools, as
+// its mark says, is left alone without a download, and a changed lock installs again.
+func TestInstallToolsSkipsADestinationThatHoldsTheLock(t *testing.T) {
+	tool := []byte("#!/bin/sh\necho tool\n")
+	served := map[string][]byte{"/tool": tool}
+	base, env := toolsServer(t, served)
+	dir := t.TempDir()
+	lock, dest := filepath.Join(dir, "tools.lock"), filepath.Join(dir, "bin")
+	write := func(version string) {
+		line := "tool\t" + version + "\tlinux/amd64\t" + sha256Hex(tool) + "\t" + base + "/tool\t-\n"
+		if err := os.WriteFile(lock, []byte(line), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func() (string, error) {
+		cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "install-tools.sh"), lock, dest, "linux/amd64")
+		cmd.Env = append(os.Environ(), env...)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	write("1.0.0")
+	if out, err := run(); err != nil {
+		t.Fatalf("first install: %v\n%s", err, out)
+	}
+	lockData, _ := os.ReadFile(lock)
+	if mark, _ := os.ReadFile(filepath.Join(dest, "tools.lock.sha256")); strings.TrimSpace(string(mark)) != sha256Hex(lockData) {
+		t.Errorf("mark = %q, want the lock's sha256 %s", mark, sha256Hex(lockData))
+	}
+	delete(served, "/tool")
+	if out, err := run(); err != nil {
+		t.Errorf("a destination that holds the lock downloaded again: %v\n%s", err, out)
+	}
+	write("1.0.1")
+	if out, err := run(); err == nil {
+		t.Errorf("a changed lock did not install again:\n%s", out)
+	}
+}
