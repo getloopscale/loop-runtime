@@ -22,7 +22,8 @@ FROM mirror.gcr.io/library/golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5
 ARG COSIGN_TAG=v2.6.5
 ARG COSIGN_COMMIT=3e82f50a2839855693aacf7b3d0e7e2f30774cb4
 # Each module raised to the first release that fixes the findings trivy reports for
-# this tag (measured 2026-09-29; go-openapi/swag on 2026-12-12, #487). Exact
+# this tag (measured 2026-09-29; go-openapi/swag on 2026-12-12, #487; x/net, x/crypto and
+# x/mod on 2026-12-16, #655). Exact
 # versions keep the build reproducible; x/net and x/text are raised by what these
 # require (grpc needs x/net >= 0.58), so pinning them lower is refused by Go. A pin
 # is never below what another pin requires (grpc v1.83.2 needs otel >= v1.44.0,
@@ -37,9 +38,9 @@ github.com/sigstore/fulcio@v1.8.6 \
 github.com/sigstore/rekor@v1.5.2 \
 go.opentelemetry.io/otel/sdk@v1.44.0 \
 go.opentelemetry.io/otel@v1.44.0 \
-golang.org/x/crypto@v0.58.0 \
-golang.org/x/mod@v0.41.0 \
-golang.org/x/net@v0.62.0 \
+golang.org/x/crypto@v0.60.0 \
+golang.org/x/mod@v0.42.0 \
+golang.org/x/net@v0.64.0 \
 google.golang.org/grpc@v1.83.2"
 
 RUN apk add --no-cache git \
