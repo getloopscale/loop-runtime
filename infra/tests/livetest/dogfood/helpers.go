@@ -34,7 +34,7 @@ type Env struct {
 }
 
 // The variables that point the suite at another environment than dev-public, such as
-// staging (infra/staging/validate.sh). Each one left unset keeps the dev-public value.
+// staging (infra/validate/validate.sh). Each one left unset keeps the dev-public value.
 const (
 	CloudURLEnv      = "LOOP_RUNTIME_DOGFOOD_CLOUD_URL"
 	AppURLEnv        = "LOOP_RUNTIME_DOGFOOD_APP_URL"

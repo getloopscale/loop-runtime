@@ -1,0 +1,170 @@
+# Cases for `promtool test rules`, run by TestRewrittenWarningsFireUnderPromtool. Each alert
+# here could not fire before #556; each has a case that makes it fire and one that keeps it
+# silent. The crash loop and image pull cases are here for their severity: like the other two
+# alerts on a customer's own app, they are `info`, which Alertmanager sends to nobody.
+rule_files:
+  - rules/warning.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeAppReplicaMismatch: an app's rollout has one pod of two.
+  - interval: 1m
+    input_series:
+      - series: 'kube_namespace_labels{cluster="cell-0",namespace="tn-a",label_runtime_getloopscale_com_managed_by="environment-controller"}'
+        values: '1x20'
+      - series: 'rollout_info_replicas_desired{cluster="cell-0",namespace="tn-a",name="web"}'
+        values: '2x20'
+      - series: 'rollout_info_replicas_available{cluster="cell-0",namespace="tn-a",name="web"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeAppReplicaMismatch
+        exp_alerts:
+          - exp_labels:
+              cluster: "cell-0"
+              deployment: "web"
+              name: "web"
+              namespace: "tn-a"
+              severity: "info"
+            exp_annotations:
+              description: "Desired replicas != ready replicas for 5+ minutes. App may be partially down."
+              runbook: "Check pod status. Common causes: resource pressure, crash loop, image issues."
+              summary: "Deployment web in tn-a has unavailable replicas"
+  # LoopRuntimeAppReplicaMismatch: a worker's Deployment has no pod.
+  - interval: 1m
+    input_series:
+      - series: 'kube_namespace_labels{cluster="cell-0",namespace="tn-a",label_runtime_getloopscale_com_managed_by="environment-controller"}'
+        values: '1x20'
+      - series: 'kube_deployment_spec_replicas{cluster="cell-0",namespace="tn-a",deployment="worker"}'
+        values: '1x20'
+      - series: 'kube_deployment_status_replicas_ready{cluster="cell-0",namespace="tn-a",deployment="worker"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeAppReplicaMismatch
+        exp_alerts:
+          - exp_labels:
+              cluster: "cell-0"
+              deployment: "worker"
+              namespace: "tn-a"
+              severity: "info"
+            exp_annotations:
+              description: "Desired replicas != ready replicas for 5+ minutes. App may be partially down."
+              runbook: "Check pod status. Common causes: resource pressure, crash loop, image issues."
+              summary: "Deployment worker in tn-a has unavailable replicas"
+  # LoopRuntimeAppReplicaMismatch: stays silent: every pod is available.
+  - interval: 1m
+    input_series:
+      - series: 'kube_namespace_labels{cluster="cell-0",namespace="tn-a",label_runtime_getloopscale_com_managed_by="environment-controller"}'
+        values: '1x20'
+      - series: 'rollout_info_replicas_desired{cluster="cell-0",namespace="tn-a",name="web"}'
+        values: '2x20'
+      - series: 'rollout_info_replicas_available{cluster="cell-0",namespace="tn-a",name="web"}'
+        values: '2x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeAppReplicaMismatch
+        exp_alerts: []
+  # LoopRuntimeAppDeployStuck: the rollout of an app passed its deadline.
+  - interval: 1m
+    input_series:
+      - series: 'kube_namespace_labels{cluster="cell-0",namespace="tn-a",label_runtime_getloopscale_com_managed_by="environment-controller"}'
+        values: '1x20'
+      - series: 'rollout_info{cluster="cell-0",namespace="tn-a",name="web",phase="Timeout"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeAppDeployStuck
+        exp_alerts:
+          - exp_labels:
+              cluster: "cell-0"
+              deployment: "web"
+              name: "web"
+              namespace: "tn-a"
+              severity: "info"
+            exp_annotations:
+              description: "The new version of the app did not come up: it passed its progress deadline or its rollout was aborted."
+              runbook: "Check pod events and logs. Likely causes: image crash, failing health check, insufficient resources. Use `loopscale rollback` to revert."
+              summary: "Deployment web in tn-a failed to progress"
+  # LoopRuntimeAppDeployStuck: stays silent: the rollout completed.
+  - interval: 1m
+    input_series:
+      - series: 'kube_namespace_labels{cluster="cell-0",namespace="tn-a",label_runtime_getloopscale_com_managed_by="environment-controller"}'
+        values: '1x20'
+      - series: 'rollout_info{cluster="cell-0",namespace="tn-a",name="web",phase="Completed"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeAppDeployStuck
+        exp_alerts: []
+  # LoopRuntimeAppCrashLoop: an app's pod keeps crashing.
+  - interval: 1m
+    input_series:
+      - series: 'kube_namespace_labels{cluster="cell-0",namespace="tn-a",label_runtime_getloopscale_com_managed_by="environment-controller"}'
+        values: '1x20'
+      - series: 'kube_pod_container_status_waiting_reason{cluster="cell-0",namespace="tn-a",pod="web-1",container="web",reason="CrashLoopBackOff"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeAppCrashLoop
+        exp_alerts:
+          - exp_labels:
+              cluster: "cell-0"
+              namespace: "tn-a"
+              pod: "web-1"
+              severity: "info"
+            exp_annotations:
+              description: "Pod has been crash-looping for 5+ minutes. Resources consumed without serving traffic."
+              runbook: "Check app logs via `loopscale logs`. If image is broken, rollback via `loopscale rollback`."
+              summary: "App pod web-1 in tn-a stuck in CrashLoopBackOff"
+  # LoopRuntimeAppImagePullFailed: an app's image cannot be pulled.
+  - interval: 1m
+    input_series:
+      - series: 'kube_namespace_labels{cluster="cell-0",namespace="tn-a",label_runtime_getloopscale_com_managed_by="environment-controller"}'
+        values: '1x20'
+      - series: 'kube_pod_container_status_waiting_reason{cluster="cell-0",namespace="tn-a",pod="web-1",container="web",reason="ErrImagePull"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeAppImagePullFailed
+        exp_alerts:
+          - exp_labels:
+              cluster: "cell-0"
+              namespace: "tn-a"
+              pod: "web-1"
+              severity: "info"
+            exp_annotations:
+              description: "Image pull failing for 5+ minutes. Possible causes: wrong image tag, registry auth, network."
+              runbook: "Verify image exists in registry. Check registry credentials. Redeploy with correct image."
+              summary: "App pod web-1 in tn-a cannot pull image"
+  # LoopRuntimeArgoCDSyncSlow: reconciliations take between 8 and 16 seconds.
+  - interval: 1m
+    input_series:
+      - series: 'argocd_app_reconcile_bucket{le="8"}'
+        values: '0x20'
+      - series: 'argocd_app_reconcile_bucket{le="16"}'
+        values: '0+60x20'
+      - series: 'argocd_app_reconcile_bucket{le="+Inf"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoopRuntimeArgoCDSyncSlow
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "ArgoCD application reconciliation is taking longer than 10 seconds (p95)."
+              runbook: "Check ArgoCD controller resources and application count. May indicate capacity issues."
+              summary: "ArgoCD reconciliation p95 exceeds 10s"
+  # LoopRuntimeArgoCDSyncSlow: stays silent: they take under a second.
+  - interval: 1m
+    input_series:
+      - series: 'argocd_app_reconcile_bucket{le="1"}'
+        values: '0+60x20'
+      - series: 'argocd_app_reconcile_bucket{le="16"}'
+        values: '0+60x20'
+      - series: 'argocd_app_reconcile_bucket{le="+Inf"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoopRuntimeArgoCDSyncSlow
+        exp_alerts: []

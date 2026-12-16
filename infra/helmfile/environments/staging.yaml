@@ -431,6 +431,9 @@ cells:
   - id: cell-0
   - id: cell-1
 dynamicRouter: true
+# One web server per cell, which the metrics store's host probes through the public edge
+# (infra/helm/edge-canary, infra/staging/metrics-store/prometheus.yml).
+edgeCanary: true
 
 # storage/s3: source bundles are staged in the builds bucket.
 sourceBucket: loop-runtime-staging-builds-000000000000

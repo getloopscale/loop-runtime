@@ -206,6 +206,10 @@ releases:
         publicUrl: {{ .Values.publicMcpUrl | trimSuffix "/" | quote }}
         # The LoopSandbox API the console's sandbox gateway uses (staging:platform exports it).
         sandboxUrl: {{ env "LOOP_RUNTIME_SANDBOX_API_URL" | quote }}
+{{- with .Values | get "sandbox.host" "" }}
+      # This environment installs LoopSandbox itself (cell.helmfile), at this host.
+      - sandboxUrl: {{ printf "https://%s" . | quote }}
+{{- end }}
 {{- else }}
       - {}
 {{- end }}
@@ -812,6 +816,19 @@ releases:
 {{- if $.Values | get "emulator.endpoint" "" }}
           # Staging only: the emulator's Valkey presents a certificate of its own authority,
           # which `task staging:platform` writes into this ConfigMap before the core sync.
+          caConfigMap:
+            name: loop-runtime-api-store-emulator-ca
+            key: ca.pem
+{{- end }}
+      # And the nonces of signed service requests, so each one is good for one use on all of
+      # them (#579).
+      - serviceAuthNonceStore:
+          host: {{ . | quote }}
+          port: {{ env "LOOP_RUNTIME_CACHE_PORT" | default "6379" }}
+          passwordSecret:
+            name: loop-runtime-api-store
+            key: token
+{{- if $.Values | get "emulator.endpoint" "" }}
           caConfigMap:
             name: loop-runtime-api-store-emulator-ca
             key: ca.pem

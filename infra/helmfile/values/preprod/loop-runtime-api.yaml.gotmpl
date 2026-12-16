@@ -14,6 +14,12 @@ image:
 
 imagePullSecrets: []
 
+# No CPU limit: the chart's 500m pauses the API in the middle of a burst while the node is
+# idle, and a load round would measure that (#577). null removes the chart's default.
+resources:
+  limits:
+    cpu: null
+
 serviceAccount:
   annotations:
     eks.amazonaws.com/role-arn: {{ printf "arn:aws:iam::%s:role/%s-core-loop-runtime-api" .Values.aws.accountId .Values.aws.namePrefix | quote }}
@@ -31,10 +37,10 @@ ingressRoute:
 
 config:
   loopRuntimeEnv: "production"
-  # The API's peers are Traefik and loop-console, pods of the core cluster. The VPC CNI gives
-  # pods addresses of the VPC (infra-live networking/vpc), so that is the range it believes
-  # X-Forwarded-For from (#416).
-  loopRuntimeTrustedProxyCidrs: {{ .Values.vpcCidr | quote }}
+  # The proxies between a client and the API, the list Traefik trusts. The API counts its
+  # pre-auth limit by the last X-Forwarded-For address that is none of them (#416). The VPC CNI
+  # gives pods addresses of the VPC, so the one range covers nodes, Traefik and loop-console.
+  loopRuntimeTrustedProxyCidrs: {{ .Values.traefik.forwardedHeadersTrustedIPs | join "," | quote }}
   # The public half of the key loop-console signs its forwarded calls with
   # (service-auth-ed25519-public-key of the platform secret).
   loopRuntimeServiceAuthEd25519PublicCurrent: {{ requiredEnv "LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY" | quote }}

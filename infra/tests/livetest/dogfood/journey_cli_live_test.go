@@ -5,7 +5,7 @@
 
 // The CLI journey: the `loopscale` package as published on npm, installed
 // into an empty directory and driven the way a user drives it, against the
-// environment the suite is pointed at (staging, from infra/staging/validate.sh).
+// environment the suite is pointed at (staging, from infra/validate/validate.sh).
 //
 // It fails when any of these stops working:
 //

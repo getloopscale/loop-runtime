@@ -50,7 +50,8 @@ func newEdgeRoute(cfg config.Config, crossTenant *db.PgxAdapter, shutdownCtx con
 		return nil
 	}
 	cells := placement.NewRoundRobinEngine(nil, &store.PostgresCellStore{DB: crossTenant}, cfg.MaxTenantsPerCell)
-	routes := placement.EdgeRouteSources{source, customDomainRoutes{hosts: &store.PostgresDomainStore{DB: crossTenant}}}
+	routes := placement.EdgeRouteSources{source, customDomainRoutes{hosts: &store.PostgresDomainStore{DB: crossTenant}},
+		placement.CanaryRoutes{Cells: cfg.EdgeCanaryCellIDs(), InternalDomain: cfg.BaseDomain}}
 	handler, router := edgeRouteHandler(cfg, routes, cells, publisher, logger)
 	if router == nil {
 		return nil

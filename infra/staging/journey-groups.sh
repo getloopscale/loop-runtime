@@ -3,7 +3,7 @@
 # Copyright 2025-2026 The LoopRuntime Authors
 #
 # journey-groups.sh <command> <filter>...: runs `<command> <filter>` once for each filter,
-# all of them at the same time, and exits 1 when any of them failed. infra/staging/validate.sh
+# all of them at the same time, and exits 1 when any of them failed. infra/validate/validate.sh
 # runs the staging journeys this way, one Ginkgo label filter per group: run one after
 # another they took 23 minutes, most of it waiting on builds and rollouts.
 #
@@ -14,6 +14,10 @@
 # JOURNEY_GROUPS_MAX_PARALLEL caps how many groups run at a time (default: all of them). The
 # groups start in the order given, the next one as soon as a running one ends, so the
 # longest groups go first.
+#
+# JOURNEY_GROUPS_WORK_DIR, an empty directory, receives <n>.out while group n runs and
+# <n>.result once it ended, so a caller that is stopped still has what each group had printed.
+# Without it they go to a temporary directory.
 set -uo pipefail
 
 [[ $# -ge 2 ]] || { echo "usage: journey-groups.sh <command> <filter>..." >&2; exit 2; }
@@ -22,8 +26,11 @@ shift
 max_parallel=${JOURNEY_GROUPS_MAX_PARALLEL:-$#}
 [[ "$max_parallel" =~ ^[1-9][0-9]*$ ]] || { echo "journey-groups.sh: JOURNEY_GROUPS_MAX_PARALLEL is not a positive number: $max_parallel" >&2; exit 2; }
 
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+work=${JOURNEY_GROUPS_WORK_DIR:-}
+if [[ -z "$work" ]]; then
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+fi
 declare -a pids=() filters=("$@")
 
 for i in "${!filters[@]}"; do

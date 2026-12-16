@@ -1,4 +1,4 @@
-# The metrics store of staging. It scrapes only itself: the Prometheus agent of every
+# The metrics store of staging. It scrapes itself and probes the edge canaries: the Prometheus agent of every
 # cluster (infra/helm/monitoring/values-prometheus-agent.yaml) writes to it with
 # remote_write, each series labelled with its cluster.
 #
@@ -23,3 +23,22 @@ scrape_configs:
     static_configs:
       - targets:
           - 127.0.0.1:9093
+  # The public address of each cell's edge canary (infra/helm/edge-canary), asked for by the
+  # blackbox exporter beside this Prometheus. One target per cell of environments/staging.yaml.
+  - job_name: edge-canary
+    metrics_path: /probe
+    params:
+      module: [edge_canary]
+    scrape_interval: 30s
+    scrape_timeout: 15s
+    static_configs:
+      - targets:
+          - https://edge-canary-cell-0.apps.staging.getloopscale.app
+          - https://edge-canary-cell-1.apps.staging.getloopscale.app
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 127.0.0.1:9115

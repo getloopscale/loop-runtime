@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
-// The screen pass of the staging validate (infra/staging/validate.sh, run_screens). It runs
+// The screen pass of a validation (infra/validate/validate.sh, run_screens). It runs
 // in the Playwright image whose version matches package.json, against the public console.
 import { defineConfig } from '@playwright/test'
 

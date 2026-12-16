@@ -32,27 +32,26 @@ spec:
             runbook: "Domains pending > 7 days are auto-cleaned by DomainHealthChecker. No action needed unless tenant reports issues."
 
         - alert: LoopRuntimeDomainProvisioningStuck
-          expr: loop_runtime_custom_domains_total{status="provisioning"} > 0
-          for: 1h
+          expr: sum(increase(loop_runtime_domain_provisioning_timeouts_total[1h])) > 0
           labels:
             severity: warning
           annotations:
             summary: "Custom domain stuck in provisioning"
-            description: "Tenant {{ $labels.tenant }} has {{ $value }} domain(s) in provisioning state for over 1 hour."
+            description: "A custom domain spent an hour in provisioning and was marked failed. The API log line 'domain provisioning timed out' names it."
             runbook: "Check DomainProvisioner logs. Verify ArgoCD sync is working. Check cert-manager for pending Certificate CRs. If HTTP-01 challenge fails, verify CNAME resolves through CF Tunnel."
 
         - alert: LoopRuntimeDomainCNAMELost
-          expr: increase(loop_runtime_domain_cname_check_failures_total[24h]) > 0
-          for: 24h
+          expr: sum(increase(loop_runtime_domain_cname_check_failures_total[24h])) > 0
           labels:
             severity: warning
           annotations:
             summary: "Custom domain CNAME check failing"
-            description: "Tenant {{ $labels.tenant }} has domain(s) with CNAME check failures in the last 24 hours."
+            description: "A custom domain no longer points to the platform. The API log line 'CNAME check failed' names the domain and the tenant."
             runbook: "DomainHealthChecker weekly CNAME re-verification failed. After 14 days (2 consecutive failures), the domain degrades to failed and IngressRoute is removed. Contact tenant if pattern persists."
 
+        # auto_verify fails while a customer has not created the DNS record yet.
         - alert: LoopRuntimeDomainHealthCheckerDown
-          expr: increase(loop_runtime_domain_health_checker_errors_total[30m]) > 5
+          expr: sum by (check) (increase(loop_runtime_domain_health_checker_errors_total{check!="auto_verify"}[30m])) > 5
           for: 15m
           labels:
             severity: warning
@@ -75,7 +74,9 @@ spec:
             runbook: "Check cert-manager logs and the Certificate CR status. For HTTP-01: verify CNAME resolves through CF Tunnel. For DNS-01: verify Cloudflare API token. Run: kubectl describe certificate {{ $labels.name }} -n {{ $labels.namespace }}"
 
         - alert: LoopRuntimeCertificateExpiryUrgent
-          expr: (certmanager_certificate_expiration_timestamp_seconds - time()) < 7 * 24 * 3600
+          # cert-manager exports 0 until the first issuance. A certificate that never came out is
+          # LoopRuntimeCertificateIssuanceFailed's, which does not call the phone.
+          expr: ((certmanager_certificate_expiration_timestamp_seconds > 0) - time()) < 7 * 24 * 3600
           for: 1h
           labels:
             severity: critical

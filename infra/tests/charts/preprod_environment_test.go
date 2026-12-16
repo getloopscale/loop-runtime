@@ -279,3 +279,26 @@ func TestPreprodNamedLoadBalancersCarryTheEdgeTag(t *testing.T) {
 		}
 	})
 }
+
+// With a CPU limit the API is paused in the middle of a burst while its node is idle (#577),
+// and a load round would measure the limit. The request still places it, and the memory limit
+// still bounds it.
+func TestPreprodAPIHasNoCPULimit(t *testing.T) {
+	rendered := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "preprod", "loop-runtime-api", "charts/loop-runtime-api", preprodOutputs...)
+	deployments := renderedObjectsOfKind(t, rendered, "Deployment")
+	if len(deployments) != 1 {
+		t.Fatalf("%d Deployments, want 1", len(deployments))
+	}
+	containers, _ := dig(deployments[0], "spec", "template", "spec", "containers").([]any)
+	if len(containers) == 0 {
+		t.Fatal("the Deployment has no container")
+	}
+	for _, c := range containers {
+		if got := dig(c, "resources", "limits", "cpu"); got != nil {
+			t.Errorf("container %v has CPU limit %v, want none", dig(c, "name"), got)
+		}
+		if dig(c, "resources", "requests", "cpu") == nil || dig(c, "resources", "limits", "memory") == nil {
+			t.Errorf("container %v must keep its CPU request and its memory limit: %v", dig(c, "name"), dig(c, "resources"))
+		}
+	}
+}
