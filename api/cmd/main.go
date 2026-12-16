@@ -176,7 +176,7 @@ func main() {
 			os.Exit(1)
 		}
 		orchDeps = setupOrchestrator(dbAdapter, stores, workflows, cfg, httpTransport, logger, projectCap, envEnsurer,
-			deployEnvironmentSecrets(k8sDeps, logger), promotionAppExposer(k8sDeps), projectDeleteEnvironments(k8sDeps),
+			deployEnvironmentSecrets(k8sDeps, logger), promotionAppExposer(k8sDeps), promotionSecretResyncer(stores, k8sDeps, logger), projectDeleteEnvironments(k8sDeps),
 			newRepositoryStore(bgAdapter))
 		buildQuota := newPushBuildQuota(dbDeps.PlanLimiter, store.NewPostgresPlanUsageStore(dbAdapter.Pool).BuildsThisMonth, cfg.BillingUpgradeURL)
 		ghDeps = setupGitHub(dbAdapter, bgAdapter, stores, orchDeps.Orchestrator, k8sDeps, cfg, buildQuota, shutdownCtx, logger)
@@ -401,13 +401,18 @@ func logDatabaseSetupFailure(err error, logger *slog.Logger) {
 // needs a value-returning secret store and the workload secret syncer used by
 // POST /api/v1/secrets.
 func withSecretResyncer(h *buildshttp.BuildHandler, stores *StoreDeps, k8sDeps *K8sDeps, logger *slog.Logger) *buildshttp.BuildHandler {
-	if h == nil || stores == nil || k8sDeps == nil || k8sDeps.SecretK8sSync == nil {
+	resyncer := newSecretResyncer(stores, k8sDeps, logger)
+	if h == nil || resyncer == nil {
 		return h
 	}
 	logger.Info("secret resyncer wired: deploy repopulates ExternalSecrets after the env ensurer")
-	return h.WithSecretResyncer(&secrets.SecretResyncer{
-		Store:  stores.PgSecretStore,
-		K8s:    k8sDeps.SecretK8sSync,
-		Logger: logger,
-	})
+	return h.WithSecretResyncer(resyncer)
+}
+
+// newSecretResyncer returns nil without a secret store or a workload syncer.
+func newSecretResyncer(stores *StoreDeps, k8sDeps *K8sDeps, logger *slog.Logger) *secrets.SecretResyncer {
+	if stores == nil || k8sDeps == nil || k8sDeps.SecretK8sSync == nil {
+		return nil
+	}
+	return &secrets.SecretResyncer{Store: stores.PgSecretStore, K8s: k8sDeps.SecretK8sSync, Logger: logger}
 }

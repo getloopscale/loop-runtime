@@ -381,6 +381,21 @@ func TestEngine_SubmitBuildSendsAnIdempotencyKey(t *testing.T) {
 	}
 }
 
+func TestEngine_PromoteNamesBothEnvironmentsAndReturnsTheNewRelease(t *testing.T) {
+	stub, env := newEngineStub(t)
+	key := "POST /engine/api/v1/projects/staging-validate/promote"
+	stub.answers[key] = stubAnswer{202, `{"promotion_id":"promo-1","new_release":"rel-2"}`}
+
+	release, err := NewEngine(env, "token-1").Promote(context.Background(), ProbeProject, ProbeEnvironment, PromotedEnvironment)
+
+	if err != nil || release != "rel-2" {
+		t.Fatalf("Promote = %q, %v; want rel-2", release, err)
+	}
+	if body := stub.bodies[key]; body["from"] != ProbeEnvironment || body["to"] != PromotedEnvironment {
+		t.Errorf("the request promotes from %v to %v", body["from"], body["to"])
+	}
+}
+
 func TestBuildOutcome_TellsRunningFromDoneFromFailed(t *testing.T) {
 	for status, want := range map[string]string{
 		"SUCCEEDED": "succeeded", "FAILED": "failed", "CANCELLED": "failed", "TIMED_OUT": "failed",
