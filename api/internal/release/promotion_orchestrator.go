@@ -6,14 +6,12 @@ package release
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
-
-	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
@@ -47,9 +45,12 @@ type PromotionGitOpsPusher interface {
 	Push(ctx context.Context, opts deploycontracts.GitOpsPushOpts) (string, error)
 }
 
-// PromotionGitOpsReader abstracts manifest retrieval from git (DIP).
-type PromotionGitOpsReader interface {
-	GetManifestsAtCommit(ctx context.Context, tenantID, projectID, env, commitSHA string) ([]byte, error)
+// ReleaseRenderer renders the manifests of a release for the environment the
+// release names, from what that environment has: its secrets' names, hosts,
+// custom domains and saved scaling. A saved scale is delivered through the same
+// renderer (scaling.ReleaseScaler).
+type ReleaseRenderer interface {
+	RenderRelease(ctx context.Context, release *db.Release) (string, error)
 }
 
 // PromotionSyncClient abstracts ArgoCD sync operations (DIP).
@@ -74,14 +75,26 @@ type PromotionAppExposer interface {
 	ExposeApp(ctx context.Context, in AppExposure) error
 }
 
+// PromotionSecretResyncer writes the secrets stored for an environment to its
+// cluster. The deploy path uses the same one (buildshttp.SecretResyncer).
+type PromotionSecretResyncer interface {
+	ResyncEnv(ctx context.Context, tenantID, projectID, env string) error
+}
+
 // PromotionOrchestratorDeps contains all dependencies for the promotion orchestrator.
 type PromotionOrchestratorDeps struct {
 	// Apps exposes the promoted apps in the target environment. Nil skips it,
 	// for installs without a management cluster client.
-	Apps       PromotionAppExposer
+	Apps PromotionAppExposer
+	// SecretResync writes the target's stored secrets to its cluster, and
+	// Secrets confirms they arrived, before the manifests are pushed. Nil skips
+	// the step, for installs without a secret syncer.
+	SecretResync PromotionSecretResyncer
+	Secrets      deploycontracts.EnvironmentSecrets
+
 	Releases   PromotionReleaseStore
 	EnvTargets PromotionEnvTargetStore
-	GitReader  PromotionGitOpsReader
+	Renderer   ReleaseRenderer
 	GitPusher  PromotionGitOpsPusher
 	Sync       PromotionSyncClient
 	Locker     deploycontracts.EnvironmentLocker
@@ -133,7 +146,7 @@ func NewPromotionOrchestrator(deps PromotionOrchestratorDeps) *PromotionOrchestr
 // 1. Validate from != to
 // 2. Validate source environment has an ACTIVE release
 // 3. Lock target environment
-// 4. Fetch manifests from source release
+// 4. Render the source's build for the target environment
 // 5. Push manifests to target environment path in gitops
 // 6. Create new release in target environment with PENDING status
 // 7. Trigger ArgoCD sync (release activation happens via sync callback)
@@ -160,18 +173,13 @@ func (o *PromotionOrchestrator) Promote(ctx context.Context, req PromotionReques
 		return nil, loopruntimeerrors.ErrNoActiveRelease
 	}
 
-	if sourceRelease.GitCommit == "" {
-		return nil, fmt.Errorf("promote: source release %s has no git commit", sourceRelease.ID)
-	}
-
-	// Fetch manifests from source release (outside lock — read-only on git)
-	manifests, err := o.deps.GitReader.GetManifestsAtCommit(ctx, req.TenantID, req.ProjectID, req.FromEnv, sourceRelease.GitCommit)
-	if err != nil {
-		return nil, fmt.Errorf("promote: fetch manifests from %s: %w", req.FromEnv, err)
+	if err := o.deliverTargetSecrets(ctx, logger, req); err != nil {
+		return nil, err
 	}
 
 	promotionID := "promo-" + id.GenerateReleaseID()
 	var newRelease *db.Release
+	var manifests string
 
 	// Lock target environment and create the new release
 	err = o.deps.Locker.WithLock(ctx, req.TenantID, req.ProjectID, req.ToEnv, func(tx db.DBTX) error {
@@ -204,6 +212,23 @@ func (o *PromotionOrchestrator) Promote(ctx context.Context, req PromotionReques
 			CreatedBy:     req.UserID,
 			Apps:          sourceRelease.Apps,
 			Artifacts:     sourceRelease.Artifacts,
+			// What is recorded about the image follows the image. A custom domain
+			// is provisioned from ImageDigest (#622).
+			ImageDigest:              sourceRelease.ImageDigest,
+			ImageSignature:           sourceRelease.ImageSignature,
+			ImageSignedAt:            sourceRelease.ImageSignedAt,
+			ImageAttestationRekorURL: sourceRelease.ImageAttestationRekorURL,
+		}
+
+		// Rendered for the target, never copied from the source: whatever
+		// belongs to an environment has to come from that environment (#618,
+		// #621). It happens under the lock that creates the release, because
+		// from then on the domain provisioner and a scale wait for the release
+		// in flight, so neither can change what was read here before the push.
+		// A render that fails leaves no release behind.
+		var renderErr error
+		if manifests, renderErr = o.deps.Renderer.RenderRelease(ctx, newRelease); renderErr != nil {
+			return fmt.Errorf("promote: render manifests for %s: %w", req.ToEnv, renderErr)
 		}
 
 		if err := o.deps.Releases.Create(ctx, tx, newRelease); err != nil {
@@ -221,22 +246,12 @@ func (o *PromotionOrchestrator) Promote(ctx context.Context, req PromotionReques
 		return nil, err
 	}
 
-	// Rewrite environment-bound fields (namespace, hostnames, env labels) so
-	// the manifests target ToEnv instead of FromEnv. Without this, ArgoCD
-	// would create resources in the FromEnv namespace and the ToEnv App
-	// would adopt-or-shadow the FromEnv workload — breaking traffic isolation
-	// and producing wrong-host IngressRoutes.
-	rewritten, rewriteErr := rewriteManifestsForEnv(string(manifests), req.TenantID, req.ProjectID, req.FromEnv, req.ToEnv, o.deps.BaseDomain)
-	if rewriteErr != nil {
-		return nil, fmt.Errorf("promote: rewrite manifests for %s: %w", req.ToEnv, rewriteErr)
-	}
-
 	// Push manifests to target environment path in gitops
 	commitSHA, err := o.deps.GitPusher.Push(ctx, deploycontracts.GitOpsPushOpts{
 		TenantID:      req.TenantID,
 		ProjectID:     req.ProjectID,
 		Environment:   req.ToEnv,
-		Manifests:     rewritten,
+		Manifests:     manifests,
 		BuildID:       sourceRelease.BuildID,
 		ReleaseID:     newRelease.ID,
 		CorrelationID: req.CorrelationID,
@@ -371,171 +386,38 @@ func (o *PromotionOrchestrator) Promote(ctx context.Context, req PromotionReques
 	}, nil
 }
 
-// rewriteManifestsForEnv transforms the env-specific fields embedded in
-// rendered manifests so they target `toEnv` instead of `fromEnv`. The renderer
-// (api/internal/manifests) bakes the environment into:
-//   - metadata.namespace (canonical `loop-runtime-{tenant}-{project}-{env}` since the
-//     2026-06-07 multi-project refactor; legacy fixtures use `loop-runtime-{tenant}-{env}`)
-//   - hostnames in IngressRoute spec.routes[].match (`Host(...)`) and
-//     Certificate spec.dnsNames (`{tenant}-{project}-{app}-{env}.{baseDomain}`)
-//   - the `runtime.getloopscale.com/environment` label on every Deployment/Service/IngressRoute.
+// deliverTargetSecrets puts the target environment's secrets in its cluster
+// before any pod of the promoted release starts, as a deploy does. A secret set
+// before the environment existed is only stored until then, and a pod reads its
+// secrets once, when it starts (#618).
 //
-// We parse each YAML document, walk it recursively, and apply two rules:
-//  1. any string equal to the canonical OR legacy namespace for fromEnv
-//     becomes the corresponding canonical namespace for toEnv;
-//  2. any string ending in "-{fromEnv}.{baseDomain}" has the env suffix
-//     swapped to toEnv (only when baseDomain is non-empty);
-//  3. any string equal to fromEnv when nested under a key named
-//     "runtime.getloopscale.com/environment" becomes toEnv.
-//
-// Match() route lines in IngressRoute use the full hostname, which rule 2
-// covers. We deliberately do NOT do free-form regex over the YAML text so
-// we don't accidentally rewrite an unrelated field that happens to contain
-// the fromEnv substring.
-//
-// Sponsor LIVE-caught 2026-06-18 (Staff-level Phase 2 troubleshooting):
-// before this commit the rewriter only knew the legacy namespace format
-// (no project segment). After the 2026-06-07 multi-project refactor the
-// renderer started emitting `loop-runtime-{tenant}-{project}-{env}` but the
-// rewriter's exact-match string comparison was never updated to match.
-// Result: rewrite was silently a no-op on real renderer output; manifests
-// shipped to gitops with the FromEnv namespace verbatim; resources
-// deployed into the preview namespace instead of production; ArgoCD
-// reported "Synced + Healthy" because the manifest told it to do exactly
-// what it did. Bug latent until first multi-project tenant promote in
-// production. Fix is to use the canonical naming helper for the target
-// namespace; the legacy format is still recognized as a fromEnv match
-// so callers with pre-refactor fixtures keep working.
-func rewriteManifestsForEnv(manifests, tenantID, projectID, fromEnv, toEnv, baseDomain string) (string, error) {
-	if fromEnv == "" || toEnv == "" || fromEnv == toEnv {
-		return manifests, nil
+// A secret that cannot be written is logged, as in a deploy. One the secret
+// store does not deliver in time stops the promote before a release exists.
+func (o *PromotionOrchestrator) deliverTargetSecrets(ctx context.Context, logger *slog.Logger, req PromotionRequest) error {
+	if o.deps.SecretResync != nil {
+		if err := o.deps.SecretResync.ResyncEnv(ctx, req.TenantID, req.ProjectID, req.ToEnv); err != nil {
+			logger.Warn("promote: some secrets of the target environment were not written to its cluster", "error", err)
+		}
 	}
-	docs := splitYAMLDocs(manifests)
-	rewritten := make([]string, 0, len(docs))
-	// The namespace is the (tenant, project, env) triple. The two-segment fallback for an
-	// empty projectID was deleted: zero namespaces in that shape exist in any cluster
-	// (measured 2026-08-08), the promote route always fills ProjectID from the path param,
-	// and the price of the fallback was rewriting manifests to a namespace that does not
-	// exist — sending the deploy into the void with no error.
-	newNamespace, err := naming.Namespace(tenantID, projectID, toEnv)
+	if o.deps.Secrets == nil {
+		return nil
+	}
+	err := o.deps.Secrets.AwaitDelivered(ctx, req.TenantID, req.ProjectID, req.ToEnv)
+	var undelivered *deploycontracts.SecretsNotDeliveredError
+	if errors.As(err, &undelivered) {
+		logger.Error("promote stopped: the target environment's secrets did not reach the cluster",
+			"secret_store", undelivered.Store, "external_secret", undelivered.ExternalSecret, "error", err)
+		return &loopruntimeerrors.LoopRuntimeError{
+			Code: loopruntimeerrors.ErrSecretsBackendUnavailable.Code,
+			Message: fmt.Sprintf("The secrets of %s did not reach its cluster in time, so nothing was promoted and what runs there did not change. Promote again.",
+				req.ToEnv),
+			Cause: err,
+		}
+	}
 	if err != nil {
-		return "", fmt.Errorf("promote: target namespace for %s/%s: %w", projectID, toEnv, err)
+		return fmt.Errorf("promote: confirm the secrets of %s: %w", req.ToEnv, err)
 	}
-	oldNamespaceCanonical, err := naming.Namespace(tenantID, projectID, fromEnv)
-	if err != nil {
-		return "", fmt.Errorf("promote: source namespace for %s/%s: %w", projectID, fromEnv, err)
-	}
-	oldNamespaces := []string{}
-	if oldNamespaceCanonical != "" {
-		oldNamespaces = append(oldNamespaces, oldNamespaceCanonical)
-	}
-	oldHostSuffix := ""
-	newHostSuffix := ""
-	if baseDomain != "" {
-		oldHostSuffix = "-" + fromEnv + "." + baseDomain
-		newHostSuffix = "-" + toEnv + "." + baseDomain
-	}
-
-	for _, doc := range docs {
-		trimmed := strings.TrimSpace(doc)
-		if trimmed == "" || trimmed == "---" {
-			continue
-		}
-		var node map[string]interface{}
-		if err := sigsyaml.Unmarshal([]byte(doc), &node); err != nil || node == nil {
-			// Doc isn't a YAML map (scalar/list/comment/empty) — leave verbatim.
-			// We only rewrite K8s objects, which are always top-level maps.
-			rewritten = append(rewritten, trimmed)
-			continue
-		}
-		rewriteEnvFields(node, oldNamespaces, newNamespace, oldHostSuffix, newHostSuffix, fromEnv, toEnv, false)
-		rewriteHostInMatch(node, oldHostSuffix, newHostSuffix)
-		out, err := sigsyaml.Marshal(node)
-		if err != nil {
-			return "", fmt.Errorf("marshal rewritten doc: %w", err)
-		}
-		rewritten = append(rewritten, strings.TrimSpace(string(out)))
-	}
-	return strings.Join(rewritten, "\n---\n"), nil
-}
-
-func splitYAMLDocs(manifests string) []string {
-	parts := strings.Split(manifests, "\n---\n")
-	if len(parts) == 1 {
-		// Some renderings use leading "---"; handle leading separator too.
-		parts = strings.Split(manifests, "---\n")
-	}
-	return parts
-}
-
-// rewriteEnvFields walks the YAML node and rewrites:
-//   - exact namespace strings (matching ANY of the oldNs candidates —
-//     canonical "loop-runtime-{t}-{p}-{e}" + legacy "loop-runtime-{t}-{e}");
-//   - hostname strings (-{fromEnv}.{baseDomain} suffix);
-//   - values nested under "runtime.getloopscale.com/environment" key (set inEnvLabel=true when descending).
-func rewriteEnvFields(node interface{}, oldNs []string, newNs, oldHostSuffix, newHostSuffix, fromEnv, toEnv string, inEnvLabel bool) {
-	switch v := node.(type) {
-	case map[string]interface{}:
-		for k, child := range v {
-			childInLabel := inEnvLabel || k == "runtime.getloopscale.com/environment"
-			if s, ok := child.(string); ok {
-				v[k] = rewriteString(s, oldNs, newNs, oldHostSuffix, newHostSuffix, fromEnv, toEnv, childInLabel)
-				continue
-			}
-			rewriteEnvFields(child, oldNs, newNs, oldHostSuffix, newHostSuffix, fromEnv, toEnv, childInLabel)
-		}
-	case []interface{}:
-		for i, child := range v {
-			if s, ok := child.(string); ok {
-				v[i] = rewriteString(s, oldNs, newNs, oldHostSuffix, newHostSuffix, fromEnv, toEnv, inEnvLabel)
-				continue
-			}
-			rewriteEnvFields(child, oldNs, newNs, oldHostSuffix, newHostSuffix, fromEnv, toEnv, inEnvLabel)
-		}
-	}
-}
-
-func rewriteString(s string, oldNs []string, newNs, oldHostSuffix, newHostSuffix, fromEnv, toEnv string, inEnvLabel bool) string {
-	for _, candidate := range oldNs {
-		if s == candidate {
-			return newNs
-		}
-	}
-	if oldHostSuffix != "" && strings.HasSuffix(s, oldHostSuffix) {
-		return strings.TrimSuffix(s, oldHostSuffix) + newHostSuffix
-	}
-	if inEnvLabel && s == fromEnv {
-		return toEnv
-	}
-	return s
-}
-
-// rewriteHostInMatch handles the IngressRoute Match expression where the
-// hostname is embedded in a Traefik rule string like:
-//
-//	Host(`tn-foo-app-staging.loop-runtime.local`)
-//
-// rewriteString cannot match this directly because the hostname is wrapped.
-// We do a substring replace ONLY on -{fromEnv}.{baseDomain} suffix occurrences
-// inside Match strings to keep the blast radius minimal.
-func rewriteHostInMatch(node interface{}, oldHostSuffix, newHostSuffix string) {
-	if oldHostSuffix == "" || oldHostSuffix == newHostSuffix {
-		return
-	}
-	switch v := node.(type) {
-	case map[string]interface{}:
-		for k, child := range v {
-			if s, ok := child.(string); ok && k == "match" {
-				v[k] = strings.ReplaceAll(s, oldHostSuffix, newHostSuffix)
-				continue
-			}
-			rewriteHostInMatch(child, oldHostSuffix, newHostSuffix)
-		}
-	case []interface{}:
-		for _, child := range v {
-			rewriteHostInMatch(child, oldHostSuffix, newHostSuffix)
-		}
-	}
+	return nil
 }
 
 // exposeApps makes every app of the promoted release reachable in the target

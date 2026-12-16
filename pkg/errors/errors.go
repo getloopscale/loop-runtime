@@ -244,6 +244,13 @@ var (
 		Message: "No previous release found to rollback to. Deploy at least twice before rolling back.",
 	}
 
+	// ErrReleaseImageNotRecorded is returned when a release cannot run again
+	// because it did not record the image digest of one of its apps.
+	ErrReleaseImageNotRecorded = &LoopRuntimeError{
+		Code:    "RELEASE_IMAGE_NOT_RECORDED",
+		Message: "This release did not record which image it runs, so it cannot be started again and nothing was changed. Deploy the version you want, or choose another release.",
+	}
+
 	// ErrBuildAlreadyCompleted is returned when attempting to cancel a build
 	// that is already in a terminal state (SUCCEEDED, FAILED, or CANCELLED).
 	ErrBuildAlreadyCompleted = &LoopRuntimeError{
@@ -499,6 +506,16 @@ func NewReleaseNotFound(releaseID string) *LoopRuntimeError {
 	return &LoopRuntimeError{
 		Code:    "RELEASE_NOT_FOUND",
 		Message: fmt.Sprintf("release '%s' not found", releaseID),
+	}
+}
+
+// NewReleaseImageNotRecorded creates a RELEASE_IMAGE_NOT_RECORDED error naming
+// the release and the app whose image is unknown.
+func NewReleaseImageNotRecorded(releaseID, app string) *LoopRuntimeError {
+	return &LoopRuntimeError{
+		Code: ErrReleaseImageNotRecorded.Code,
+		Message: fmt.Sprintf("Release '%s' did not record which image its app '%s' runs, so it cannot be started again and nothing was changed. "+
+			"Deploy the version you want, or choose another release.", releaseID, app),
 	}
 }
 

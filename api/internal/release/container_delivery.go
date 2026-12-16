@@ -22,11 +22,6 @@ import (
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
 
-// GitManifestReader abstracts reading manifests from git history (DIP for rollback).
-type GitManifestReader interface {
-	GetManifestsAtCommit(ctx context.Context, tenantID, projectID, env, commitSHA string) ([]byte, error)
-}
-
 // ContainerDeliveryActivator implements DeliveryActivator for container-based
 // deployments (Kubernetes pods via Gitea + ArgoCD).
 //
@@ -42,7 +37,6 @@ type ContainerDeliveryActivator struct {
 	sync              deploycontracts.SyncClient
 	locker            deploycontracts.EnvironmentLocker
 	gitops            deploycontracts.GitOpsPusher
-	gitReader         GitManifestReader
 	argocdSyncTimeout time.Duration
 	// Sprint 6 / T3.1: optional per-app attestation store. When set,
 	// phaseACreateRelease persists per-app signature + SBOM metadata to
@@ -67,7 +61,6 @@ type ContainerDeliveryDeps struct {
 	Sync              deploycontracts.SyncClient
 	Locker            deploycontracts.EnvironmentLocker
 	GitOps            deploycontracts.GitOpsPusher
-	GitReader         GitManifestReader
 	ArgocdSyncTimeout time.Duration
 	// Sprint 6 / T3.1: per-app attestation store. May be nil during
 	// migration windows; phaseACreateRelease will skip per-app persistence
@@ -95,7 +88,6 @@ func NewContainerDeliveryActivator(deps ContainerDeliveryDeps) *ContainerDeliver
 		sync:                deps.Sync,
 		locker:              deps.Locker,
 		gitops:              deps.GitOps,
-		gitReader:           deps.GitReader,
 		argocdSyncTimeout:   syncTimeout,
 		appAttestationStore: deps.AppAttestationStore,
 		deployEventStore:    deps.DeployEventStore,
@@ -180,27 +172,23 @@ func (c *ContainerDeliveryActivator) Activate(ctx context.Context, build deployc
 	return nil
 }
 
-// Rollback delivers a previous release's manifests to the runtime.
-// Fetches old manifests from Gitea git history, pushes them, and triggers ArgoCD sync.
+// Rollback delivers a previous release's manifests to the runtime: it pushes
+// the ones the request carries and triggers the ArgoCD sync.
 // It does not wait for the sync: AwaitRollback does.
 // State machine transitions are handled by the RollbackOrchestrator, not here.
 func (c *ContainerDeliveryActivator) Rollback(ctx context.Context, req deploycontracts.RollbackDeliveryRequest) error {
 	if req.TargetRelease.GitCommit == "" {
 		return fmt.Errorf("container rollback: target release has no git commit")
 	}
-
-	// Fetch old manifests from git
-	manifests, err := c.gitReader.GetManifestsAtCommit(ctx, req.TenantID, req.ProjectID, req.Environment, req.TargetRelease.GitCommit)
-	if err != nil {
-		return fmt.Errorf("container rollback: fetch manifests: %w", err)
+	if req.Manifests == "" {
+		return fmt.Errorf("container rollback: no manifests to deliver for release %s", req.TargetRelease.ID)
 	}
 
-	// Push old manifests to gitops repo
-	_, err = c.gitops.Push(ctx, deploycontracts.GitOpsPushOpts{
+	_, err := c.gitops.Push(ctx, deploycontracts.GitOpsPushOpts{
 		TenantID:      req.TenantID,
 		ProjectID:     req.ProjectID,
 		Environment:   req.Environment,
-		Manifests:     string(manifests),
+		Manifests:     req.Manifests,
 		ReleaseID:     req.TargetRelease.ID,
 		CorrelationID: req.CorrelationID,
 	})

@@ -152,6 +152,7 @@ func TestRollback_HappyPath(t *testing.T) {
 	delivery := &fakeDeliveryActivator{}
 
 	orch := NewRollbackOrchestrator(RollbackOrchestratorDeps{
+		Renderer:   &fakeReleaseRenderer{},
 		Releases:   rs,
 		EnvTargets: ets,
 		Locker:     &fakeRollbackLocker{},
@@ -207,6 +208,7 @@ func TestRollback_NoActiveRelease(t *testing.T) {
 	// No active release set
 
 	orch := NewRollbackOrchestrator(RollbackOrchestratorDeps{
+		Renderer:   &fakeReleaseRenderer{},
 		Releases:   rs,
 		EnvTargets: newFakeRollbackEnvTargetStore(),
 		Locker:     &fakeRollbackLocker{},
@@ -240,6 +242,7 @@ func TestRollback_NoPreviousRelease(t *testing.T) {
 	// No previous release set
 
 	orch := NewRollbackOrchestrator(RollbackOrchestratorDeps{
+		Renderer:   &fakeReleaseRenderer{},
 		Releases:   rs,
 		EnvTargets: newFakeRollbackEnvTargetStore(),
 		Locker:     &fakeRollbackLocker{},
@@ -281,6 +284,7 @@ func TestRollback_WithDeliveryActivator(t *testing.T) {
 	delivery := &fakeDeliveryActivator{}
 
 	orch := NewRollbackOrchestrator(RollbackOrchestratorDeps{
+		Renderer:   &fakeReleaseRenderer{},
 		Releases:   rs,
 		EnvTargets: newFakeRollbackEnvTargetStore(),
 		Locker:     &fakeRollbackLocker{},
@@ -350,6 +354,7 @@ func TestRollback_SpecificReleaseID(t *testing.T) {
 	delivery := &fakeDeliveryActivator{}
 
 	orch := NewRollbackOrchestrator(RollbackOrchestratorDeps{
+		Renderer:   &fakeReleaseRenderer{},
 		Releases:   rs,
 		EnvTargets: newFakeRollbackEnvTargetStore(),
 		Locker:     &fakeRollbackLocker{},
@@ -384,6 +389,7 @@ func TestRollback_SpecificReleaseNotFound(t *testing.T) {
 	// rel-99 does NOT exist
 
 	orch := NewRollbackOrchestrator(RollbackOrchestratorDeps{
+		Renderer:   &fakeReleaseRenderer{},
 		Releases:   rs,
 		EnvTargets: newFakeRollbackEnvTargetStore(),
 		Locker:     &fakeRollbackLocker{},
@@ -425,6 +431,7 @@ func TestRollback_URLGeneration(t *testing.T) {
 	rs.previousByEnv["tn-1-proj-1-staging"] = targetRelease
 
 	orch := NewRollbackOrchestrator(RollbackOrchestratorDeps{
+		Renderer:   &fakeReleaseRenderer{},
 		Releases:   rs,
 		EnvTargets: newFakeRollbackEnvTargetStore(),
 		Locker:     &fakeRollbackLocker{},
@@ -469,6 +476,7 @@ func TestRollback_NoBaseDomain_EmptyURL(t *testing.T) {
 	rs.previousByEnv["tn-1-proj-1-production"] = targetRelease
 
 	orch := NewRollbackOrchestrator(RollbackOrchestratorDeps{
+		Renderer:   &fakeReleaseRenderer{},
 		Releases:   rs,
 		EnvTargets: newFakeRollbackEnvTargetStore(),
 		Locker:     &fakeRollbackLocker{},
@@ -509,6 +517,7 @@ func TestRollback_FlipsReleaseStateOnlyAfterDeliveryReturns(t *testing.T) {
 	var eventDuringDelivery string
 	delivery := &fakeDeliveryActivator{onRollback: func() { eventDuringDelivery = rs.lastStatus["rel-active"] }}
 	orch := NewRollbackOrchestrator(RollbackOrchestratorDeps{
+		Renderer: &fakeReleaseRenderer{},
 		Releases: rs, EnvTargets: newFakeRollbackEnvTargetStore(), Locker: &fakeRollbackLocker{},
 		Delivery: delivery, Logger: slog.Default(),
 	})
@@ -536,6 +545,7 @@ func TestRollback_WithoutDeliveryRefusesBeforeChangingState(t *testing.T) {
 	rs.releases["rel-active"] = activeRelease
 	rs.activeByEnv["tn-1-proj-1-production"] = activeRelease
 	orch := NewRollbackOrchestrator(RollbackOrchestratorDeps{
+		Renderer: &fakeReleaseRenderer{},
 		Releases: rs, EnvTargets: newFakeRollbackEnvTargetStore(), Locker: &fakeRollbackLocker{},
 		Logger: slog.Default(),
 	})
@@ -573,6 +583,7 @@ func TestRollback_CurrentReleaseVanishesBeforeFinalize_LeavesTheTargetAlone(t *t
 	}}
 	ets := newFakeRollbackEnvTargetStore()
 	orch := NewRollbackOrchestrator(RollbackOrchestratorDeps{
+		Renderer: &fakeReleaseRenderer{},
 		Releases: rs, EnvTargets: ets,
 		Locker: &fakeRollbackLocker{}, Delivery: delivery, Logger: slog.Default(),
 	})
@@ -605,6 +616,7 @@ func TestRollback_URLPrefersThePublicDomain(t *testing.T) {
 	rs.activeByEnv["tn-1-proj-1-production"] = activeRelease
 	rs.previousByEnv["tn-1-proj-1-production"] = targetRelease
 	orch := NewRollbackOrchestrator(RollbackOrchestratorDeps{
+		Renderer: &fakeReleaseRenderer{},
 		Releases: rs, EnvTargets: newFakeRollbackEnvTargetStore(), Locker: &fakeRollbackLocker{},
 		Delivery: &fakeDeliveryActivator{}, PublicDomain: "apps.example.com", Logger: slog.Default(),
 	})

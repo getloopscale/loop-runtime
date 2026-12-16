@@ -43,6 +43,9 @@ const (
 	ProbeApp = "app"
 	// ProbeEnvironment is where the journey deploys.
 	ProbeEnvironment = "production"
+	// PromotedEnvironment is where the journey promotes what it deployed. It
+	// does not exist until the promote creates it.
+	PromotedEnvironment = "promoted"
 	// ProbePort is the port the probe app listens on.
 	ProbePort = 3000
 
@@ -389,10 +392,11 @@ type ProjectStatus struct {
 	} `json:"active_release"`
 }
 
-// Status reads a project's status in an environment.
+// Status reads a project's status in an environment. The API reads it from env
+// and answers production for any other parameter (#639).
 func (e *Engine) Status(ctx context.Context, project, environment string) (ProjectStatus, error) {
 	var status ProjectStatus
-	path := "/api/v1/projects/" + url.PathEscape(project) + "/status?environment=" + url.QueryEscape(environment)
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/status?env=" + url.QueryEscape(environment)
 	err := e.json(ctx, http.MethodGet, path, nil, nil, &status)
 	return status, err
 }
@@ -402,6 +406,39 @@ func (e *Engine) SetSecret(ctx context.Context, project, environment, app, name,
 	path := "/api/v1/secrets?project=" + url.QueryEscape(project)
 	body := map[string]string{"name": name, "value": value, "environment": environment, "app": app}
 	return e.json(ctx, http.MethodPost, path, idempotencyKey(), body, nil)
+}
+
+// Promote promotes the active release of an environment to another one and
+// returns the id of the release it created there.
+func (e *Engine) Promote(ctx context.Context, project, from, to string) (string, error) {
+	var answer struct {
+		NewRelease string `json:"new_release"`
+	}
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/promote"
+	if err := e.json(ctx, http.MethodPost, path, idempotencyKey(), map[string]string{"from": from, "to": to}, &answer); err != nil {
+		return "", err
+	}
+	if answer.NewRelease == "" {
+		return "", fmt.Errorf("POST %s answered no new_release", path)
+	}
+	return answer.NewRelease, nil
+}
+
+// Rollback brings the previous release of an environment back and returns its
+// id. The answer comes before the cells run it: the release is the active one
+// once the rollback completed.
+func (e *Engine) Rollback(ctx context.Context, project, environment string) (string, error) {
+	var answer struct {
+		ReactivatedRelease string `json:"reactivated_release"`
+	}
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/rollback"
+	if err := e.json(ctx, http.MethodPost, path, idempotencyKey(), map[string]string{"environment": environment}, &answer); err != nil {
+		return "", err
+	}
+	if answer.ReactivatedRelease == "" {
+		return "", fmt.Errorf("POST %s answered no reactivated_release", path)
+	}
+	return answer.ReactivatedRelease, nil
 }
 
 // Scale sets the replica count of an app.

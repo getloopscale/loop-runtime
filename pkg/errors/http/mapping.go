@@ -71,6 +71,7 @@ func defaultStatusByCode() map[string]int {
 		"DEPLOY_IN_PROGRESS":         http.StatusConflict, // 409
 		"BUILD_ALREADY_COMPLETED":    http.StatusConflict, // 409
 		"PROJECT_EXISTS":             http.StatusConflict, // 409
+		"RELEASE_IMAGE_NOT_RECORDED": http.StatusConflict, // 409
 		"SYNC_OPERATION_IN_PROGRESS": http.StatusConflict, // 409
 		"CONCURRENT_ACTIVATION":      http.StatusConflict, // 409 — partial unique index idx_releases_active_unique (migration 000022)
 
