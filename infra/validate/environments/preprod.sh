@@ -35,7 +35,7 @@ LOG_PLACE="the validate log in the run's evidence"
 # "<journey>: <why preprod cannot run it>". Every other journey of validate.sh runs, one added
 # later included.
 LEFT_OUT=(
-  "s3-edge: tests the Caddy in front of the AWS emulator, which lets only presigned S3 requests through; on preprod the browser talks to Amazon S3, where s3-upload proves the presigned upload and download but not the bucket's CORS answer (getloopscale/infra-live#100)"
+  "s3-edge: tests the Caddy in front of the AWS emulator, which lets only presigned S3 requests through; on preprod the browser talks to Amazon S3, where s3-upload proves the presigned upload and download and the bucket's CORS rule"
   "db-entry: connects to a customer database at its public address, and preprod has no public database entry"
 )
 BILLING="${VALIDATE_BILLING:-off}"
