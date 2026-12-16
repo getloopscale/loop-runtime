@@ -78,7 +78,7 @@ tasks:
       # and the suite still reports `ok (cached)`. Same for dropping a module from
       # go.work. Without the flag these guards report on a tree they never read.
       # Cost measured on this target: 1.31s -> 2.31s. B-169/B-170.
-      - cd infra/tests && go test -count=1 ./unit/... ./helm/... ./scripts/... ./config/... ./performance/... -short
+      - cd infra/tests && go test -count=1 ./unit/... ./helm/... ./scripts/... ./config/... ./performance/... ./testimages/... -short
       # cmd/loop-runtime-ops is where the 123 quality gates live. The tests proving that
       # a gate fails what it must fail ran through no path at all —
       # `quality:hermetic` did `go build`, not `go test`. B-088.

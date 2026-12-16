@@ -5,9 +5,14 @@ package testimages
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -121,5 +126,61 @@ func TestWorkflowContainerImagesComeFromAMirrorPinnedByDigest(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Tests in other modules, such as api/tests/integration, cannot import this package; their
+// image constants (a name ending in Image) are held to the same rule.
+func TestImageConstantsOfEveryTestComeFromAMirrorPinnedByDigest(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+	found := 0
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", ".claude", "node_modules", "vendor":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			spec, ok := n.(*ast.ValueSpec)
+			if !ok {
+				return true
+			}
+			for i, name := range spec.Names {
+				if !strings.HasSuffix(strings.ToLower(name.Name), "image") || i >= len(spec.Values) {
+					continue
+				}
+				lit, ok := spec.Values[i].(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					continue
+				}
+				ref, err := strconv.Unquote(lit.Value)
+				if err != nil || !strings.ContainsAny(ref, ":@") {
+					continue
+				}
+				found++
+				rel, _ := filepath.Rel(root, path)
+				checkImage(t, rel+" "+name.Name, ref)
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found == 0 {
+		t.Fatal("found no image constant in any test: the walk does not reach the tests")
 	}
 }
