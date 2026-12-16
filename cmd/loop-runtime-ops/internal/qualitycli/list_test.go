@@ -299,7 +299,7 @@ tasks:
   diff:
     cmds:
       - /tmp/loop-runtime-ops quality advisory-lock-scope
-      - /tmp/loop-runtime-ops quality no-new-bash
+      - /tmp/loop-runtime-ops quality dangling-script-refs
 `)
 	got, err := taskGateTasks(tf)
 	if err != nil {
@@ -312,8 +312,8 @@ tasks:
 	if strings.Join(got["script-count"], ",") != "gates" {
 		t.Errorf("script-count attributed to %v, want [gates]", got["script-count"])
 	}
-	if strings.Join(got["no-new-bash"], ",") != "diff" {
-		t.Errorf("no-new-bash attributed to %v, want [diff]", got["no-new-bash"])
+	if strings.Join(got["dangling-script-refs"], ",") != "diff" {
+		t.Errorf("dangling-script-refs attributed to %v, want [diff]", got["dangling-script-refs"])
 	}
 }
 

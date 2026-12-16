@@ -1,68 +1,27 @@
-# staging: the core Prometheus federates the Prometheus of each remote cluster (build and
-# the cells, ../../../helm/monitoring/values-prometheus-federation.yaml) through that
-# cluster's internal ALB, and renders no k3d job (../../../helm/monitoring/values-prometheus.yaml).
+# staging: the core Prometheus is an agent that writes to the metrics store
+# (environments/staging.yaml `metricsStore:`, infra/staging/metrics-store), like the
+# Prometheus of the build cluster and of each cell. Nothing federates, and the store
+# evaluates the alerting rules this file used to load.
 #
-# LOOP_RUNTIME_METRICS_ALB_DNS_NAMES is `<cluster>=<DNSName>,...`, the DNSName of each remote
-# cluster's prometheus-federation Ingress, which `task staging:platform` reads once the
-# cells are synced (infra/staging/monitoring-addresses.sh). The first core sync of a
-# rebuild runs before those ALBs exist, without it, and federates nothing yet; once it is
-# set it must name every remote cluster.
-#
-# On the emulator (`emulator.endpoint`) an ALB is reached at the emulator's endpoint with
-# its DNSName in the path; on AWS the DNSName resolves in the VPC.
-{{- $names := env "LOOP_RUNTIME_METRICS_ALB_DNS_NAMES" }}
-{{- $byCluster := dict }}
-{{- range $pair := without (splitList "," $names) "" }}
-{{- $parts := splitList "=" $pair }}
-{{- if or (ne (len $parts) 2) (not (regexMatch "^[a-z0-9-]+$" (index $parts 0))) (not (regexMatch "^[A-Za-z0-9.-]+(:[0-9]+)?$" (index $parts 1))) }}
-{{- fail (printf "LOOP_RUNTIME_METRICS_ALB_DNS_NAMES: %q is not <cluster>=<DNSName>" $pair) }}
-{{- end }}
-{{- $_ := set $byCluster (index $parts 0) (index $parts 1) }}
-{{- end }}
-{{- $clusters := list "build" }}
-{{- range .Values.cells }}
-{{- $clusters = append $clusters .id }}
-{{- end }}
-{{- $endpoint := .Values | get "emulator.endpoint" "" }}
-federation:
-  clusters:
-{{- if $names }}
-{{- range $cluster := $clusters }}
-{{- $alb := index $byCluster $cluster | required (printf "LOOP_RUNTIME_METRICS_ALB_DNS_NAMES names no ALB for the %s cluster" $cluster) }}
-    - name: {{ $cluster }}
-{{- if $endpoint }}
-      scheme: {{ (urlParse $endpoint).scheme }}
-      address: {{ (urlParse $endpoint).host }}
-      metricsPath: {{ printf "/_aws/elasticloadbalancing/%s/federate" $alb }}
-{{- else }}
-      scheme: http
-      address: {{ printf "%s:80" $alb }}
-      metricsPath: /federate
-{{- end }}
-{{- end }}
-{{- else }} []
-{{- end }}
-{{- $alertGroups := list }}
+# The cells are EKS clusters, not k3d ones (../../../helm/monitoring/values-prometheus.yaml).
+k3dCellTarget: false
 {{- if .Values | get "platformPostgres.enabled" false }}
 # The platform's PostgreSQL: the namespace values-prometheus.yaml scrapes its instances in.
-# Its alert rules are read from the one file that defines them.
 platformPostgres:
   namespace: loop-runtime-data-plane
-{{- $alertGroups = concat $alertGroups (readFile "../../../helm/monitoring/manifests/prometheusrule-platform-postgres.yaml" | fromYaml | get "spec.groups") }}
 {{- end }}
 {{- if has "loopmem" (.Values | get "dataPlane.services" list) }}
 # The data-plane services the blackbox exporter asks for their readiness (the
 # data-plane-health job of values-prometheus.yaml), at the Service each release renders
-# (../../../helm/data-plane-service), and their alert rules.
+# (../../../helm/data-plane-service).
 dataPlaneHealth:
   targets:
     - service: loopmem
       url: http://loopmem.loop-runtime-data-plane.svc:8080/v1/health/ready
-{{- $alertGroups = concat $alertGroups (readFile "../../../helm/monitoring/manifests/prometheusrule-data-plane.yaml" | fromYaml | get "spec.groups") }}
 {{- end }}
-{{- if $alertGroups }}
-serverFiles:
-  alerting_rules.yml:
-    groups:
-{{ $alertGroups | toYaml | indent 6 }}
+{{- if .Values | get "openbaoEnabled" false }}
+# OpenBao on the secrets cluster, at the address values/staging/loop-runtime-api.yaml.gotmpl
+# gives the API. A standby answers 200 too: the NodePort may reach any voter.
+openbaoHealth:
+  url: https://openbao.secrets-system.svc.cluster.local:8200/v1/sys/health?standbyok=true
 {{- end }}

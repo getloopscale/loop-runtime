@@ -68,12 +68,40 @@ func (s *PostgresEventStore) Append(ctx context.Context, buildID string, eventTy
 }
 
 // AppendOnce inserts an event unless the stream already holds one of that type,
-// and reports whether it wrote. The check and the insert are one decision: the
+// and reports whether it wrote.
+func (s *PostgresEventStore) AppendOnce(ctx context.Context, buildID string, eventType string, data json.RawMessage) (int64, bool, error) {
+	return s.appendUnless(ctx, buildID, eventType, data, `
+		INSERT INTO sse_events (build_id, event_type, data)
+		SELECT $1, $2, $3
+		WHERE NOT EXISTS (SELECT 1 FROM sse_events WHERE build_id = $1 AND event_type = $2)
+		RETURNING id
+	`)
+}
+
+// AppendStepOnce inserts a build step event unless the stream already holds one
+// of that type for the same attempt of the step, and reports whether it wrote.
+// An attempt is a step_name and its started_at: a step Argo retries starts again
+// later, so its second attempt is told too.
+func (s *PostgresEventStore) AppendStepOnce(ctx context.Context, buildID string, eventType string, data json.RawMessage) (int64, bool, error) {
+	return s.appendUnless(ctx, buildID, eventType, data, `
+		INSERT INTO sse_events (build_id, event_type, data)
+		SELECT $1, $2, $3::jsonb
+		WHERE NOT EXISTS (
+			SELECT 1 FROM sse_events
+			WHERE build_id = $1 AND event_type = $2
+			  AND data->>'step_name' = $3::jsonb->>'step_name'
+			  AND data->>'started_at' = $3::jsonb->>'started_at')
+		RETURNING id
+	`)
+}
+
+// appendUnless runs a conditional insert that returns the new id, or no row when
+// the event is already there. The check and the insert are one decision: the
 // transaction takes an advisory lock on (stream, type) first, so two writers
 // that reach the same event at the same moment leave one row.
 //
 // It needs the pgx pool to open that transaction, as PinTenantToCell does.
-func (s *PostgresEventStore) AppendOnce(ctx context.Context, buildID string, eventType string, data json.RawMessage) (int64, bool, error) {
+func (s *PostgresEventStore) appendUnless(ctx context.Context, buildID, eventType string, data json.RawMessage, insert string) (int64, bool, error) {
 	adapter, ok := s.queryDB.(*db.PgxAdapter)
 	if !ok || adapter.Pool == nil {
 		return 0, false, fmt.Errorf("event store: append once needs a pgx pool to hold the lock, got %T", s.queryDB)
@@ -88,12 +116,7 @@ func (s *PostgresEventStore) AppendOnce(ctx context.Context, buildID string, eve
 		return 0, false, fmt.Errorf("event store: lock append once: %w", err)
 	}
 	var id int64
-	err = tx.QueryRow(ctx, `
-		INSERT INTO sse_events (build_id, event_type, data)
-		SELECT $1, $2, $3
-		WHERE NOT EXISTS (SELECT 1 FROM sse_events WHERE build_id = $1 AND event_type = $2)
-		RETURNING id
-	`, buildID, eventType, data).Scan(&id)
+	err = tx.QueryRow(ctx, insert, buildID, eventType, data).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}

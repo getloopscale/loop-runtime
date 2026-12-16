@@ -1,0 +1,118 @@
+# grafana values used by mgmt helmfile.
+adminPassword: "" # blank → grafana auto-generates
+# Grafana's own login is the only way in: no anonymous viewer, and nobody signs up.
+grafana.ini:
+  auth.anonymous:
+    enabled: false
+  users:
+    allow_sign_up: false
+{{- with .Values | get "grafana.publicHost" "" }}
+  # Served in the browser at its own host (public-routes): links and redirects use it, and
+  # the session cookie travels over HTTPS only.
+  server:
+    domain: {{ . | quote }}
+    root_url: {{ printf "https://%s/" . | quote }}
+  security:
+    cookie_secure: true
+    cookie_samesite: lax
+# The admin login is grafana-admin-user and grafana-admin-password of the platform secret,
+# not one the chart makes up at every install, and the admin's email, which Grafana also
+# takes as a login, is grafana-admin-email rather than admin@localhost. Grafana creates
+# its admin with them when it creates its database. The repository names the keys, never
+# the values.
+admin:
+  existingSecret: grafana-admin
+  userKey: admin-user
+  passwordKey: admin-password
+envValueFrom:
+  GF_SECURITY_ADMIN_EMAIL:
+    secretKeyRef:
+      name: grafana-admin
+      key: admin-email
+# The chart passes extraObjects through tpl, so this ExternalSecret carries no template:
+# each value is copied as it is.
+extraObjects:
+  - apiVersion: external-secrets.io/v1
+    kind: ExternalSecret
+    metadata:
+      name: grafana-admin
+      namespace: monitoring
+    spec:
+      refreshInterval: 1h
+      secretStoreRef:
+        kind: ClusterSecretStore
+        name: aws-secrets-manager
+      target:
+        name: grafana-admin
+        creationPolicy: Owner
+      data:
+        - secretKey: admin-user
+          remoteRef:
+            key: {{ $.Values.aws.platformSecret | quote }}
+            property: grafana-admin-user
+        - secretKey: admin-email
+          remoteRef:
+            key: {{ $.Values.aws.platformSecret | quote }}
+            property: grafana-admin-email
+        - secretKey: admin-password
+          remoteRef:
+            key: {{ $.Values.aws.platformSecret | quote }}
+            property: grafana-admin-password
+{{- end }}
+persistence:
+  enabled: true
+  size: 10Gi
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 1Gi
+service:
+  type: ClusterIP
+  port: 3000
+# The dashboards (infra/helm/monitoring/dashboards) name their datasources by these uids.
+# Prometheus is the environment's metrics store, through the Service monitoring/metrics-store:
+# the core prometheus release renders it for a store outside the clusters
+# (environments/<env>.yaml `metricsStore:`), and the metrics-store release is the store
+# everywhere else.
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        uid: prometheus
+{{- with .Values | getOrNil "metricsStore" }}
+        url: http://metrics-store.monitoring.svc.cluster.local:{{ .port }}
+{{- else }}
+        url: http://metrics-store.monitoring.svc.cluster.local:9090
+{{- end }}
+        access: proxy
+        isDefault: true
+      - name: Loki
+        type: loki
+        uid: loki
+        url: http://loki.monitoring.svc.cluster.local:3100
+        access: proxy
+      - name: Tempo
+        type: tempo
+        uid: tempo
+        url: http://tempo.monitoring.svc.cluster.local:3100
+        access: proxy
+# Loads every ConfigMap in this namespace labelled grafana_dashboard=1: the core helmfile's
+# loop-runtime-monitoring release renders one per infra/helm/monitoring/dashboards file.
+sidecar:
+  dashboards:
+    enabled: true
+    label: grafana_dashboard
+    labelValue: "1"
+    folder: /var/lib/grafana/dashboards/sidecar
+    provider:
+      name: sidecar
+      orgId: 1
+      folder: LoopRuntime
+      type: file
+      disableDeletion: false
+      allowUiUpdates: true

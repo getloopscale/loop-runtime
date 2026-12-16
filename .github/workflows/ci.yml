@@ -223,6 +223,28 @@ jobs:
           sudo install -m 0755 "${dir}/promtool" /usr/local/bin/promtool
           promtool --version
 
+      # The chart tests render the metrics store's rule files with PyYAML
+      # (infra/staging/metrics-store/render_rules.py); install it when the runner image lacks it.
+      - name: PyYAML
+        if: matrix.shard == 'infra'
+        run: |
+          set -euo pipefail
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml
+          fi
+          python3 -c 'import yaml'
+
+      # The chart tests render every third-party chart the helmfiles pin, downloaded from its
+      # upstream repository (third_party_charts_render_test.go). A version that is already
+      # here is not downloaded again.
+      - name: Cache the third-party charts
+        if: matrix.shard == 'infra'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/third-party-charts
+          key: third-party-charts-${{ hashFiles('loop-runtime/infra/helmfile/*.helmfile.yaml.gotmpl', 'loop-runtime/infra/helm/*/Chart.lock') }}
+          restore-keys: third-party-charts-
+
       # Without the `live` tag only the offline tests of the journeys run: they check the
       # probe app and the client the staging journeys use, so a broken fixture fails here
       # and not on the staging host.
@@ -231,6 +253,7 @@ jobs:
         working-directory: loop-runtime/infra/tests
         run: |
           set -euo pipefail
+          export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
           go test -count=1 ./charts/ ./unit/ ./livetest/dogfood/
 
       # Saved by the shard that owns the scope, after it compiled what it compiles. A run
@@ -513,9 +536,6 @@ jobs:
             exit 1
           fi
           (cd cmd/loop-runtime-ops && go build -o /tmp/loop-runtime-ops .)
-          # `no-new-bash` is not here: its allowlist lives under `.claude/`, which is not
-          # versioned, so it would be red on every pull request for a reason unrelated
-          # to the change.
           /tmp/loop-runtime-ops quality dangling-script-refs --base-ref "$BASE_REF" --head-ref HEAD
           /tmp/loop-runtime-ops quality dangling-data-refs --base-ref "$BASE_REF" --head-ref HEAD
 

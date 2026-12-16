@@ -128,18 +128,19 @@
       "id": 3,
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_api_request_duration_seconds_bucket{tenant=\"$beta_tenant\"}[5m])) by (le)) * 1000",
+          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_api_request_duration_seconds_bucket{tenant=\"$beta_tenant\"}[5m])) by (le)) * 1000 >= 0",
           "legendFormat": "p95",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.50, sum(rate(loop_runtime_api_request_duration_seconds_bucket{tenant=\"$beta_tenant\"}[5m])) by (le)) * 1000",
+          "expr": "histogram_quantile(0.50, sum(rate(loop_runtime_api_request_duration_seconds_bucket{tenant=\"$beta_tenant\"}[5m])) by (le)) * 1000 >= 0",
           "legendFormat": "p50",
           "refId": "B"
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "noValue": "No API requests in window",
           "color": { "mode": "palette-classic" },
           "custom": {
             "axisLabel": "ms",

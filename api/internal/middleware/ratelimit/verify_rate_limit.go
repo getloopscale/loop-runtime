@@ -33,7 +33,14 @@ type VerifyRateLimiter struct {
 // NewVerifyRateLimiter creates a VerifyRateLimiter with the given config.
 // Canonical config per the J11D7 LOCKED ADR: rate=1, window=30*time.Second.
 func NewVerifyRateLimiter(rate int, window time.Duration) *VerifyRateLimiter {
-	return &VerifyRateLimiter{rl: NewRateLimiter(rate, window)}
+	return NewSharedVerifyRateLimiter(rate, window, nil)
+}
+
+// NewSharedVerifyRateLimiter is NewVerifyRateLimiter with its count built by
+// counters, so the replicas can share it (#430). nil keeps it in this process.
+func NewSharedVerifyRateLimiter(rate int, window time.Duration, counters slidingwindow.Factory) *VerifyRateLimiter {
+	b := Budget{Limit: rate, Window: window}
+	return &VerifyRateLimiter{rl: newIdentityRateLimiter(IdentityRateLimitConfig{Read: b, Write: b, Counters: counters}, "domain-verify")}
 }
 
 // Middleware returns chi-compatible HTTP middleware. Key = "tenant:domain".

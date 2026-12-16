@@ -1,0 +1,61 @@
+# Cases for `promtool test rules`, run by TestRewrittenWarningsFireUnderPromtool.
+rule_files:
+  - rules/capacity.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimePlatformContainerOOMKilled: Tempo is killed over its memory limit every half hour and
+  # is ready again seconds later, so no alert on its ready replicas fires.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{cluster="core",namespace="monitoring",pod="tempo-0",container="tempo"}'
+        values: '0x29 1x29 2x60'
+      - series: 'kube_pod_container_status_last_terminated_reason{cluster="core",namespace="monitoring",pod="tempo-0",container="tempo",reason="OOMKilled"}'
+        values: '_x29 1x89'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: LoopRuntimePlatformContainerOOMKilled
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoopRuntimePlatformContainerOOMKilled
+        exp_alerts:
+          - exp_labels:
+              cluster: "core"
+              namespace: "monitoring"
+              pod: "tempo-0"
+              container: "tempo"
+              severity: "warning"
+              component: "capacity"
+            exp_annotations:
+              summary: "Container tempo of monitoring/tempo-0 keeps running out of memory"
+              description: "It restarted at least twice in 2 hours on core, the last time killed over its memory limit. Work it held in memory is lost each time."
+              runbook: "Compare its memory with its limit before raising the limit: kubectl -n monitoring describe pod tempo-0"
+  # LoopRuntimePlatformContainerOOMKilled stays silent: one kill in 2 hours. The range
+  # is no multiple of the scrape interval, so increase() extrapolates it to a little over 1.
+  - interval: 7m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{cluster="core",namespace="monitoring",pod="tempo-0",container="tempo"}'
+        values: '5x29 6x20'
+      - series: 'kube_pod_container_status_last_terminated_reason{cluster="core",namespace="monitoring",pod="tempo-0",container="tempo",reason="OOMKilled"}'
+        values: '1x50'
+    alert_rule_test:
+      - eval_time: 231m
+        alertname: LoopRuntimePlatformContainerOOMKilled
+        exp_alerts: []
+  # LoopRuntimePlatformContainerOOMKilled stays silent: restarts for another reason, and a
+  # customer's app that runs out of memory.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{cluster="core",namespace="monitoring",pod="loki-0",container="loki"}'
+        values: '0x29 1x29 2x60'
+      - series: 'kube_pod_container_status_last_terminated_reason{cluster="core",namespace="monitoring",pod="loki-0",container="loki",reason="Error"}'
+        values: '_x29 1x89'
+      - series: 'kube_pod_container_status_restarts_total{cluster="cell-0",namespace="loop-runtime-tn-acme-shop-production",pod="web-1",container="web"}'
+        values: '0x29 1x29 2x60'
+      - series: 'kube_pod_container_status_last_terminated_reason{cluster="cell-0",namespace="loop-runtime-tn-acme-shop-production",pod="web-1",container="web",reason="OOMKilled"}'
+        values: '_x29 1x89'
+      - series: 'kube_namespace_labels{cluster="cell-0",namespace="loop-runtime-tn-acme-shop-production",label_runtime_getloopscale_com_managed_by="environment-controller"}'
+        values: '1x119'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: LoopRuntimePlatformContainerOOMKilled
+        exp_alerts: []

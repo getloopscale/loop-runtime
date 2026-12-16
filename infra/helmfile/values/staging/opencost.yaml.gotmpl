@@ -1,1 +1,7 @@
-{}
+# staging: OpenCost reads the metrics store, where the Prometheus agent of every cluster
+# writes (environments/staging.yaml `metricsStore:`), through monitoring/metrics-store.
+opencost:
+  opencost:
+    prometheus:
+      external:
+        url: {{ printf "http://metrics-store.monitoring.svc.cluster.local:%v" .Values.metricsStore.port | quote }}

@@ -56,6 +56,15 @@ export const deployDuration = new Trend('loop_runtime_deploy_duration_ms', true)
 export const appVerified = new Rate('loop_runtime_app_verified');
 export const appVerifyDuration = new Trend('loop_runtime_app_verify_duration_ms', true);
 
+// Every response from the API feeds this rate: 1 for a 5xx, 0 otherwise. It is
+// the k6 side of the Sloth SLO api-availability (see thresholds.js).
+export const apiServerError = new Rate('loop_runtime_api_server_error');
+
+function recordAPI(res) {
+  apiServerError.add(res.status >= 500 ? 1 : 0);
+  return res;
+}
+
 export const admissionReject = new Counter('loop_runtime_admission_reject_total');
 export const planLimitReject = new Counter('loop_runtime_plan_limit_reject_total');
 export const lockConflict = new Counter('loop_runtime_lock_conflict_total');
@@ -80,10 +89,10 @@ function authHeaders(tenantID, userID, email) {
 
 export function createProject(tenantID, projectName, userID, email) {
   const body = JSON.stringify({ name: projectName });
-  const res = http.post(`${API_URL}/api/v1/projects`, body, {
+  const res = recordAPI(http.post(`${API_URL}/api/v1/projects`, body, {
     headers: authHeaders(tenantID, userID, email),
     tags: { endpoint: 'create_project' },
-  });
+  }));
 
   const ok = res.status === 201 || res.status === 200;
   projectCreated.add(ok ? 1 : 0);
@@ -125,10 +134,10 @@ apps:
   delete headers['Content-Type']; // let k6 set the multipart boundary
 
   const start = Date.now();
-  const res = http.post(`${API_URL}/api/v1/source/upload`, body, {
+  const res = recordAPI(http.post(`${API_URL}/api/v1/source/upload`, body, {
     headers,
     tags: { endpoint: 'source_upload' },
-  });
+  }));
   uploadDuration.add(Date.now() - start);
 
   const parsed = safeJSON(res.body);
@@ -160,10 +169,10 @@ export function submitBuild(tenantID, projectName, commitSHA, idempotencyKey, us
   headers['Idempotency-Key'] = idempotencyKey;
 
   const start = Date.now();
-  const res = http.post(`${API_URL}/api/v1/builds`, body, {
+  const res = recordAPI(http.post(`${API_URL}/api/v1/builds`, body, {
     headers,
     tags: { endpoint: 'submit_build' },
-  });
+  }));
   buildSubmitDuration.add(Date.now() - start);
 
   const parsed = safeJSON(res.body);
@@ -191,10 +200,10 @@ export function submitBuild(tenantID, projectName, commitSHA, idempotencyKey, us
 /* ------------------------------------------------------------------ */
 
 export function getBuildStatus(tenantID, buildID, userID, email) {
-  const res = http.get(`${API_URL}/api/v1/builds/${buildID}`, {
+  const res = recordAPI(http.get(`${API_URL}/api/v1/builds/${buildID}`, {
     headers: authHeaders(tenantID, userID, email),
     tags: { endpoint: 'get_build' },
-  });
+  }));
 
   const parsed = safeJSON(res.body);
   return {
@@ -298,9 +307,9 @@ export function verifyAppLive(url, timeoutMs) {
 /* ------------------------------------------------------------------ */
 
 export function healthCheck() {
-  const res = http.get(`${API_URL}/api/v1/health`, {
+  const res = recordAPI(http.get(`${API_URL}/api/v1/health`, {
     tags: { endpoint: 'health' },
-  });
+  }));
   return check(res, { 'health 200': (r) => r.status === 200 });
 }
 

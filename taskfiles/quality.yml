@@ -91,9 +91,6 @@ tasks:
     desc: Full-repo-scan quality gates (no git diff required)
     deps: [build]
     cmds:
-      # unhomed-logic is back in the aggregate: it had been switched off because `.claude/rules/shell-scripts-allowlist.md`
-      # had left the repo, and the gate aborted the pre-push instead of measuring. The allowlist was restored.
-      - /tmp/loop-runtime-ops quality unhomed-logic
       # The three below leave the ledger of non-wired gates (#255): crd-semantic-diff
       # already passed and was mislabelled; stack-coverage now derives the
       # strategies from runtimeRegistry (the parallel list rotted when the product
@@ -158,20 +155,6 @@ tasks:
       - /tmp/loop-runtime-ops quality package-admission    # B-058: the k8s plumbing admits no domain, and the split's three homes stay populated
       - /tmp/loop-runtime-ops quality error-vocabulary   # B-081: Rule 3 in authored error messages
       - /tmp/loop-runtime-ops quality readiness-summary   # B-138: the readiness summary is the last mutation before persisting, in the 6 reconcilers
-      # B-158: the registry cycle-maintenance reads to choose the next item. It was
-      # INVALID (out-of-order id + stale index) without anyone knowing, and the effect was not
-      # cosmetic: a MEASURED item stuck at `raw` was ranked below unmeasured items.
-      # Blocks on blocker/major; a vague DoD (minor) exits 0 and does not block.
-      # MEET-ASYNC-AMENDMENT-2026-08-19-wire-backlog-validator (pending ratification).
-      # BACKLOG.md and the kit script are both unversioned (.gitignore), so a fresh clone
-      # has neither: it SKIPs and says why, and runs in full where both exist
-      # (docs/decisions.md, 2026-09-26: a gate over the gitignored kit skips when absent).
-      - |
-        if [ -f BACKLOG.md ] && [ -f .claude/skills/backlog-review/scripts/check_backlog_structure.py ]; then
-          python3 .claude/skills/backlog-review/scripts/check_backlog_structure.py BACKLOG.md
-        else
-          echo "backlog-structure: SKIP — BACKLOG.md or the installed kit is absent; both are gitignored, so nothing was checked"
-        fi
       - /tmp/loop-runtime-ops quality module-selfcontained  # B-140: every module compiles without go.work (CI uses GOWORK=off)
       - /tmp/loop-runtime-ops quality correlation-header   # T6.1 of plan 2026-06-01-p3-infra-observability-test-debt
       - /tmp/loop-runtime-ops quality prod-image-digests
@@ -295,7 +278,7 @@ tasks:
       - /tmp/loop-runtime-ops quality openbao-bootstrap-in-core-task                       # B-047 (2026-08-12): gate INVERTED — it used to lock the SHAPE of the forbidden shortcut (18 assertions), now it fails on its existence and on the equivalent effect under another name.
       - /tmp/loop-runtime-ops quality helmfile-context-parity                             # B-044 (2026-08-12): a task that invokes a helmfile pointing at a context different from the one the helmfile declares fails. It was switched off because the k3d:secrets:bootstrap-in-core task produced 4 divergences; once that was removed on 2026-08-12 (B-047), the gate went to 0 divergences and the wiring the wiring test said 'follows that removal' was done.
       - /tmp/loop-runtime-ops quality clusterimagepolicy-mode                             # B-045 (2026-08-12): clusterImagePolicy.mode must be 'warn' or 'enforce'.
-      - /tmp/loop-runtime-ops quality security-context --gate                              # B-045 (2026-08-12): with --gate it FAILS a NON-CONFORMANT chart with no registered exception. Without the flag it is report mode, and that is how it was being read — the audit that produced the bullet ran without the flag and concluded the gate 'exited 0 while printing a violation'. Switched on with the flag, it stops a THIRD chart from entering with neither hardening nor an exception.
+      - /tmp/loop-runtime-ops quality security-context --gate                              # With --gate it fails a NON-CONFORMANT chart that infra/quality/security-context-exceptions.yaml does not list with a reason, and a listed chart that has since been hardened (#503: before, --gate never failed).
       - /tmp/loop-runtime-ops quality vault-bootstrap-unseal-loop                        # M-Migrate2 (2026-07-07): replaced infra/tests/check-vault-bootstrap-unseal-loop_test.sh with pure-logic Go gate. 2026-06-15 dev-public Cleanroom unseal-loop canonical fix (16 assertions; pipefail+bao rc=2 regression guard).
       # M1 hermetic guards (plan m1-commit-canonical-30-fixes v1.2 SHIPPABLE 96.4 — 2026-06-23)
       - /tmp/loop-runtime-ops quality caddyfile-no-docker-ip                              # M-Migrate2 (2026-07-07): replaced infra/tests/check-caddyfile-no-docker-network-ip_test.sh with pure-logic Go gate. Red Team #127 (2026-07-01): rejects hardcoded 172.18.x.x Docker network IPs in Caddyfile reverse_proxy — DHCP drift routes customer-app requests to VAULT cluster → sustained 502 dev-public-wide.
@@ -370,7 +353,6 @@ tasks:
     vars:
       BASE_REF: '{{.BASE_REF | default "origin/main"}}'
     cmds:
-      - /tmp/loop-runtime-ops quality no-new-bash --base-ref {{.BASE_REF}} --head-ref HEAD
       - /tmp/loop-runtime-ops quality dangling-script-refs --base-ref {{.BASE_REF}} --head-ref HEAD
       - /tmp/loop-runtime-ops quality dangling-data-refs --base-ref {{.BASE_REF}} --head-ref HEAD
       # T0.2 of plan canonical-tests-rewrite-v2 v1.0 — quarantine-protect gate

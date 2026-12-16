@@ -24,6 +24,10 @@
 #               data-plane-admin-keys`), one Secret per service in loop-runtime-system,
 #               minted with the service's bootstrap token the first time. A key that still
 #               authenticates is kept. The seed then rolls loop-console onto the keys.
+#               Then `loop-runtime-ops seed loopprompt-span-export` stores looptrace's
+#               address and an observability:mint-write key in
+#               loop-runtime-data-plane/loopprompt-span-export and rolls loopprompt onto them,
+#               so each tenant's prompt spans land in the tenant's own workspace.
 #
 # Contexts (one kubeconfig, one context per cluster):
 #   CORE_CONTEXT    the core cluster (default: core)
@@ -170,6 +174,9 @@ case "$PHASE" in
   pre-core) pre_core ;;
   post-core) post_core ;;
   broker-tokens) broker_tokens ;;
-  data-plane-keys) loop_runtime_ops seed data-plane-admin-keys ;;
+  data-plane-keys)
+    loop_runtime_ops seed data-plane-admin-keys
+    loop_runtime_ops seed loopprompt-span-export
+    ;;
   *) log "unknown phase: $PHASE (pre-core|post-core|broker-tokens|data-plane-keys)"; exit 1 ;;
 esac

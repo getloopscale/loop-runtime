@@ -80,3 +80,19 @@ func TestStagingPlatformWritesTheStoreAuthorityForTheDatabaseProxy(t *testing.T)
 		t.Fatalf("taskfiles/staging.yml must write loopdatabases-proxy-emulator-ca in loop-runtime-tenant-databases before the core sync (configmap at %d, sync at %d)", ca, sync)
 	}
 }
+
+// loop-runtime-api reads the same authority from a ConfigMap in its own namespace to share its
+// rate limit counts in Valkey (loop-runtime#430). The core sync installs the API, and a pod
+// whose ConfigMap does not exist yet never starts.
+func TestStagingPlatformWritesTheStoreAuthorityForTheAPI(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "taskfiles", "staging.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	ca := strings.Index(text, "-n loop-runtime-system create configmap loop-runtime-api-store-emulator-ca")
+	sync := strings.Index(text, "helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl")
+	if ca < 0 || sync < 0 || ca > sync {
+		t.Fatalf("taskfiles/staging.yml must write loop-runtime-api-store-emulator-ca in loop-runtime-system before the core sync (configmap at %d, sync at %d)", ca, sync)
+	}
+}

@@ -13,7 +13,6 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/events"
 	cloudmetrics "github.com/getloopscale/loop-runtime/api/internal/metrics"
-	"github.com/getloopscale/loop-runtime/api/internal/sse"
 )
 
 // ArgoNodePhase enumerates the Argo Workflow node phases we react to.
@@ -66,13 +65,21 @@ type TerminalBuildIDStore interface {
 	TerminalIDs(ctx context.Context) (map[string]struct{}, error)
 }
 
+// StepEventStore writes a step event unless the build's stream already holds it, and
+// reports whether it wrote. Every API replica runs a watcher and a restarted one sees
+// the running steps again, so the store decides what is new, not the watcher's memory
+// (#580).
+type StepEventStore interface {
+	AppendStepOnce(ctx context.Context, buildID string, eventType string, data json.RawMessage) (int64, bool, error)
+}
+
 // ArgoStepWatcher consumes ArgoNodeEvent values from a WorkflowNodeSource
-// and emits SSE events to the EventStore + a Prometheus counter. The
+// and emits SSE events to the StepEventStore + a Prometheus counter. The
 // watcher is the canonical fan-out point for sub-step visibility in the
 // dashboard (Plan J-17 T1.1).
 type ArgoStepWatcher struct {
 	source      WorkflowNodeSource
-	store       sse.EventStore
+	store       StepEventStore
 	terminalIDs TerminalBuildIDStore
 	logger      *slog.Logger
 	now         func() time.Time
@@ -87,7 +94,7 @@ type ArgoStepWatcher struct {
 }
 
 // NewArgoStepWatcher constructs a watcher. logger is required; nil panics.
-func NewArgoStepWatcher(source WorkflowNodeSource, store sse.EventStore, terminalIDs TerminalBuildIDStore, logger *slog.Logger) *ArgoStepWatcher {
+func NewArgoStepWatcher(source WorkflowNodeSource, store StepEventStore, terminalIDs TerminalBuildIDStore, logger *slog.Logger) *ArgoStepWatcher {
 	if logger == nil {
 		panic("argo_step_watcher: logger is required")
 	}
@@ -375,10 +382,14 @@ func (w *ArgoStepWatcher) appendAndCount(ctx context.Context, buildID, eventType
 			"build_id", buildID, "event_type", eventType, "error", err)
 		return
 	}
-	if _, err := w.store.Append(ctx, buildID, eventType, body); err != nil {
+	_, written, err := w.store.AppendStepOnce(ctx, buildID, eventType, body)
+	if err != nil {
 		w.logger.Error("argo step watcher: event store append failed",
 			"build_id", buildID, "event_type", eventType, "error", err)
 		return
+	}
+	if !written {
+		return // another replica, or this one before a restart, told it and counted it
 	}
 	cloudmetrics.DeploymentsStepEventsTotal.WithLabelValues(stepLabel, status).Inc()
 }

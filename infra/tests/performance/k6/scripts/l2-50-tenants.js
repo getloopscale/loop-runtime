@@ -12,10 +12,11 @@
 //     time REGARDLESS of how long they take. This is the only way to
 //     measure what the platform does at sustained N tenant/min.
 //
-// Target: 50 tenants deployed over 30 minutes = 1.66 tenant/min = 100/hour.
-// This is the roadmap 04 L2 budget line (50 tenants cell capacity).
+// Target: the nominal load of thresholds.js (decision B5): 50 tenants, each
+// pushing every 10 minutes, so 5 pushes a minute held for 25 minutes. Each
+// iteration is one push by tenant (iteration mod 50).
 //
-// Thresholds: 100% build success, p99 deploy < 10min, PG pool < 80%.
+// Thresholds: the base targets of thresholds.js.
 
 import { group, sleep } from 'k6';
 import exec from 'k6/execution';
@@ -29,22 +30,25 @@ import {
   verifyAppLive,
   appURL,
 } from './lib/loop-runtime-api.js';
-import { thresholdsFor } from './lib/thresholds.js';
+import { thresholdsFor, nominalLoad } from './lib/thresholds.js';
 import { loadBundleBytes } from '../fixtures/bundle-builder.js';
+
+const pushesPerMinute = nominalLoad.tenants / nominalLoad.pushIntervalMinutes;
 
 export const options = {
   scenarios: {
     l2_sustained: {
       executor: 'ramping-arrival-rate',
-      // Target: ~50 deploys over 30 min = ~1.66 req/min ≈ 100/hour
       startRate: 1,
       timeUnit: '1m',
-      preAllocatedVUs: 20,     // start pool
-      maxVUs: 80,              // cap so runaway does not overload k6
+      // An iteration lives about 6 minutes (build, deploy, verify), so the
+      // steady state holds about 30 in flight; 80 leaves room for a slow phase.
+      preAllocatedVUs: 30,
+      maxVUs: 80,
       stages: [
-        { target: 2,  duration: '5m'  }, // ramp up to 2/min
-        { target: 2,  duration: '25m' }, // sustained
-        { target: 0,  duration: '2m'  }, // drain
+        { target: pushesPerMinute, duration: '5m'  }, // ramp up
+        { target: pushesPerMinute, duration: '25m' }, // nominal load
+        { target: 0,               duration: '2m'  }, // drain
       ],
       gracefulStop: '30m', // let in-flight builds finish
     },
@@ -61,13 +65,14 @@ export function setup() {
 }
 
 export default function (data) {
-  // Use a monotonically increasing tenant ID so each iteration uses
-  // a different tenant. Shared across VUs via the iteration counter.
+  // The nominal load is a fixed set of tenants pushing again and again, so
+  // iterations cycle over them.
   const iterID = exec.scenario.iterationInTest;
-  const tenantID = `k6-l2-tn-${iterID}`;
-  const userID = `k6-l2-user-${iterID}`;
-  const email = `k6-l2-${iterID}@loop-runtime.test`;
-  const projectName = `k6-l2-app-${iterID}`;
+  const tenantN = iterID % nominalLoad.tenants;
+  const tenantID = `k6-l2-tn-${tenantN}`;
+  const userID = `k6-l2-user-${tenantN}`;
+  const email = `k6-l2-${tenantN}@loop-runtime.test`;
+  const projectName = `k6-l2-app-${tenantN}`;
 
   let commitSHA, buildID;
 

@@ -176,7 +176,7 @@ func main() {
 			os.Exit(1)
 		}
 		orchDeps = setupOrchestrator(dbAdapter, stores, workflows, cfg, httpTransport, logger, projectCap, envEnsurer,
-			deployEnvironmentSecrets(k8sDeps, logger), promotionAppExposer(k8sDeps), projectDeleteEnvironments(k8sDeps),
+			deployEnvironmentSecrets(k8sDeps, logger), promotionAppExposer(k8sDeps), promotionSecretResyncer(stores, k8sDeps, logger), projectDeleteEnvironments(k8sDeps),
 			newRepositoryStore(bgAdapter))
 		buildQuota := newPushBuildQuota(dbDeps.PlanLimiter, store.NewPostgresPlanUsageStore(dbAdapter.Pool).BuildsThisMonth, cfg.BillingUpgradeURL)
 		ghDeps = setupGitHub(dbAdapter, bgAdapter, stores, orchDeps.Orchestrator, k8sDeps, cfg, buildQuota, shutdownCtx, logger)
@@ -188,7 +188,7 @@ func main() {
 	// (e.g., local dev without all clusters up); the watcher logs and
 	// disables itself. Cancelled with shutdownCtx on graceful stop.
 	if stores != nil {
-		startArgoStepWatcher(shutdownCtx, cfg, stores.EventStore, logger)
+		startArgoStepWatcher(shutdownCtx, cfg, stores.PgEventStore, logger)
 	}
 
 	// CHG-2026-04-30-DELETE-SINGLE-CELL: cellRouter is always DynamicRouter
@@ -238,9 +238,19 @@ func main() {
 	// tabs, made 161 API reads in a rolling minute, and the journeys at most 15
 	// mutations. Each budget is at least 5 times that (1,000 reads is 6.2x, 120
 	// writes is 8x) and still bounds a runaway client.
+	//
+	// The replicas share the counts through the platform's Valkey when
+	// LOOP_RUNTIME_RATE_LIMIT_STORE_ADDR names it (#430); otherwise each
+	// replica admits the whole budget on its own.
+	rateLimitCounters, err := setupRateLimitCounters(logger)
+	if err != nil {
+		logger.Error("rate limit store misconfigured", "error", err)
+		os.Exit(1)
+	}
 	rateLimiter := ratelimit.NewIdentityRateLimiter(ratelimit.IdentityRateLimitConfig{
-		Read:  ratelimit.Budget{Limit: 1000, Window: time.Minute},
-		Write: ratelimit.Budget{Limit: 120, Window: time.Minute},
+		Read:     ratelimit.Budget{Limit: 1000, Window: time.Minute},
+		Write:    ratelimit.Budget{Limit: 120, Window: time.Minute},
+		Counters: rateLimitCounters,
 	})
 
 	// T2.4 of deep-review-remediation-plan + ADR D4 — pre-auth IP rate limit.
@@ -252,6 +262,7 @@ func main() {
 		Limit:             120,
 		Window:            1 * time.Minute,
 		TrustedProxyCIDRs: trustedProxyCIDRs,
+		Counters:          rateLimitCounters,
 	})
 
 	srvCfg := buildServerConfig(serverWiring{
@@ -273,7 +284,7 @@ func main() {
 	// (1 reverify per 30 seconds). Composition over duplication: VerifyRateLimiter
 	// wraps RateLimiter internally — see plan m3-verify-rate-limit-middleware
 	// ADR D1.
-	verifyRateLimiter := ratelimit.NewVerifyRateLimiter(1, 30*time.Second)
+	verifyRateLimiter := ratelimit.NewSharedVerifyRateLimiter(1, 30*time.Second, rateLimitCounters)
 	srvCfg.Guards.VerifyRateLimiter = verifyRateLimiter
 
 	srvCfg.Secrets.FetchHandler = newSecretFetchBroker(cfg, transit, dbAdapter, bgAdapter, stores, logger)
@@ -390,13 +401,18 @@ func logDatabaseSetupFailure(err error, logger *slog.Logger) {
 // needs a value-returning secret store and the workload secret syncer used by
 // POST /api/v1/secrets.
 func withSecretResyncer(h *buildshttp.BuildHandler, stores *StoreDeps, k8sDeps *K8sDeps, logger *slog.Logger) *buildshttp.BuildHandler {
-	if h == nil || stores == nil || k8sDeps == nil || k8sDeps.SecretK8sSync == nil {
+	resyncer := newSecretResyncer(stores, k8sDeps, logger)
+	if h == nil || resyncer == nil {
 		return h
 	}
 	logger.Info("secret resyncer wired: deploy repopulates ExternalSecrets after the env ensurer")
-	return h.WithSecretResyncer(&secrets.SecretResyncer{
-		Store:  stores.PgSecretStore,
-		K8s:    k8sDeps.SecretK8sSync,
-		Logger: logger,
-	})
+	return h.WithSecretResyncer(resyncer)
+}
+
+// newSecretResyncer returns nil without a secret store or a workload syncer.
+func newSecretResyncer(stores *StoreDeps, k8sDeps *K8sDeps, logger *slog.Logger) *secrets.SecretResyncer {
+	if stores == nil || k8sDeps == nil || k8sDeps.SecretK8sSync == nil {
+		return nil
+	}
+	return &secrets.SecretResyncer{Store: stores.PgSecretStore, K8s: k8sDeps.SecretK8sSync, Logger: logger}
 }

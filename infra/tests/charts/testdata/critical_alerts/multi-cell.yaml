@@ -1,0 +1,92 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/multi-cell.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
+rule_files:
+  - rules/multi-cell.yml
+evaluation_interval: 1m
+tests:
+  # ClusterCredentialDisconnected: cell-1's credential is disconnected and cell-0's is not.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_cluster_credential_status{cell="cell-0"}'
+        values: '1x20'
+      - series: 'loop_runtime_cluster_credential_status{cell="cell-1"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ClusterCredentialDisconnected
+        exp_alerts:
+          - exp_labels:
+              cell: "cell-1"
+              loop_runtime_component: "cluster-credential"
+              severity: "critical"
+            exp_annotations:
+              description: "ClusterCredential CR reports status.connected=false for cell\ncell-1. New tenant pinning to this cell will be\nrejected; existing tenants may degrade depending on action\ntypes. Verify backing cluster API server is reachable and\nkubeconfig credentials valid.\n"
+              runbook: "docs/runbooks.md \u2014 halt criteria per stage, and what to do when one is met (added 2026-09-07: mapped to the runbook that covers this domain, not written from scratch)"
+              summary: "ClusterCredential for cell cell-1 disconnected"
+  # ClusterCredentialDisconnected stays silent: both credentials are connected.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_cluster_credential_status{cell="cell-0"}'
+        values: '1x20'
+      - series: 'loop_runtime_cluster_credential_status{cell="cell-1"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ClusterCredentialDisconnected
+        exp_alerts: []
+  # CellCapacityCritical: cell-0 runs 1501 tenant pods, given here as one series.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_info{cluster="cell-0",namespace="loop-runtime-tn-acme-production"}'
+        values: '1501x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: CellCapacityCritical
+        exp_alerts:
+          - exp_labels:
+              cluster: "cell-0"
+              loop_runtime_component: "cell-router"
+              severity: "critical"
+            exp_annotations:
+              description: "Cell cell-0 has 1501 pods (critical\nthreshold 1500). New tenant pinning to this cell MUST stop\nimmediately. Set cells.status='draining' and provision a\nnew cell.\n"
+              runbook: "docs/runbooks.md \u2014 halt criteria per stage, and what to do when one is met (added 2026-09-07: mapped to the runbook that covers this domain, not written from scratch)"
+              summary: "Cell cell-0 at critical pod capacity"
+  # CellCapacityCritical stays silent: the platform's own pods do not count.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_info{cluster="cell-0",namespace="loop-runtime-tn-acme-production"}'
+        values: '1400x10'
+      - series: 'kube_pod_info{cluster="cell-0",namespace="kube-system"}'
+        values: '200x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: CellCapacityCritical
+        exp_alerts: []
+  # CellDiscoveryEmpty: cell discovery finds no cell.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_cell_discovery_count{instance="api-0"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CellDiscoveryEmpty
+        exp_alerts:
+          - exp_labels:
+              instance: "api-0"
+              loop_runtime_component: "cell-router"
+              severity: "critical"
+            exp_annotations:
+              description: "loop_runtime_cell_discovery_count == 0 for 2m. Either no\nClusterCredential CRs exist with status.connected=true, or\nthe K8sCellStore lost connectivity to the K8s API. NO\ntenant deploys can route until at least one cell is\ndiscovered. The router has stale-data protection \u2014 if it\npreviously had cells, it should refuse to clear them\n(check api logs for \"refusing to clear N known cells\").\n"
+              runbook: "docs/runbooks.md \u2014 halt criteria per stage, and what to do when one is met (added 2026-09-07: mapped to the runbook that covers this domain, not written from scratch)"
+              summary: "Cell router discovered zero cells"
+  # CellDiscoveryEmpty stays silent: two cells are discovered.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_cell_discovery_count{instance="api-0"}'
+        values: '2x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CellDiscoveryEmpty
+        exp_alerts: []

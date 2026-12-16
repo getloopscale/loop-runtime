@@ -47,7 +47,26 @@ spec:
       initContainers:
         - name: wait-for-postgres
           image: {{ $.Values.postgres.image }}
+          {{- if $.Values.postgres.external.host }}
+          # An external server answers before its operator has created this service's
+          # database: pg_isready passed about a minute early on every staging rebuild and
+          # the service failed with 3D000 (#418). Wait until the user opens the database.
+          command:
+            - sh
+            - -c
+            - until psql -h {{ include "dps.postgresHost" $ }} -p {{ include "dps.postgresPort" $ }} -U {{ $.Values.postgres.user }} -d {{ $.Values.postgres.database }} -tAc 'SELECT 1' >/dev/null; do sleep 2; done
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef: { name: {{ $.Values.existingSecret }}, key: postgres-password }
+            - { name: PGCONNECT_TIMEOUT, value: "5" }
+            {{- if $.Values.postgres.external.caSecret }}
+            - { name: PGSSLMODE, value: verify-full }
+            - { name: PGSSLROOTCERT, value: /etc/postgres-ca/ca.crt }
+            {{- end }}
+          {{- else }}
           command: ["sh", "-c", "until pg_isready -h {{ include "dps.postgresHost" $ }} -p {{ include "dps.postgresPort" $ }} -U {{ $.Values.postgres.user }}; do sleep 2; done"]
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -55,6 +74,37 @@ spec:
           resources:
             requests: { cpu: 10m, memory: 16Mi }
             limits: { memory: 64Mi }
+          {{- if $.Values.postgres.external.host }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            {{- include "dps.postgresCAMount" $ | nindent 12 }}
+          {{- end }}
+        {{- with $.Values.postgres.waitForURIs }}
+        # The other databases the service opens on boot, each by the variable that holds its
+        # URI: a login proves that the database and the role exist and that the role may connect.
+        - name: wait-for-other-databases
+          image: {{ $.Values.postgres.image }}
+          command:
+            - sh
+            - -c
+            - |
+              {{- range . }}
+              until psql "${{ . }}" -tAc 'SELECT 1' >/dev/null; do sleep 2; done
+              {{- end }}
+          env:
+            - { name: PGCONNECT_TIMEOUT, value: "5" }
+            {{- include "dps.env" (dict "root" $ "process" "app") | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            {{- include "dps.postgresCAMount" $ | nindent 12 }}
+        {{- end }}
         {{- if not $.Values.postgres.external.host }}
         {{- with $.Values.postgres.roles }}
         # Each declared role is created without superuser or BYPASSRLS, or brought back

@@ -1,0 +1,20 @@
+# preprod: the core Prometheus is a server, with no metrics store (environments/preprod.yaml
+# declares no `metricsStore:`). Until the build cluster and the cells write their series to
+# it (#524), it holds core's alone.
+#
+# The cells are EKS clusters, not k3d ones (../../../helm/monitoring/values-prometheus.yaml).
+k3dCellTarget: false
+{{- if .Values | get "platformPostgres.enabled" false }}
+# The platform's PostgreSQL: the namespace values-prometheus.yaml scrapes its instances in.
+platformPostgres:
+  namespace: loop-runtime-data-plane
+{{- end }}
+{{- if has "loopmem" (.Values | get "dataPlane.services" list) }}
+# The data-plane services the blackbox exporter asks for their readiness (the
+# data-plane-health job of values-prometheus.yaml), at the Service each release renders
+# (../../../helm/data-plane-service).
+dataPlaneHealth:
+  targets:
+    - service: loopmem
+      url: http://loopmem.loop-runtime-data-plane.svc:8080/v1/health/ready
+{{- end }}

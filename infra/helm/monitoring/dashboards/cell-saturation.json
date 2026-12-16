@@ -308,7 +308,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(loop_runtime_api_request_duration_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(loop_runtime_api_request_duration_seconds_bucket[5m]))) >= 0",
           "legendFormat": "p99"
         },
         {
@@ -316,7 +316,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(loop_runtime_api_request_duration_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(loop_runtime_api_request_duration_seconds_bucket[5m]))) >= 0",
           "legendFormat": "p50"
         }
       ],
@@ -339,7 +339,8 @@
                 "value": 1
               }
             ]
-          }
+          },
+          "noValue": "No API requests in window"
         }
       },
       "options": {
@@ -368,7 +369,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(loop_runtime_gitops_operation_duration_seconds_bucket{operation=\"push\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(loop_runtime_gitops_operation_duration_seconds_bucket{operation=\"push\"}[5m]))) >= 0",
           "legendFormat": "p99"
         }
       ],
@@ -391,7 +392,8 @@
                 "value": 2
               }
             ]
-          }
+          },
+          "noValue": "No GitOps operations in window"
         }
       },
       "options": {

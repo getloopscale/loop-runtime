@@ -261,6 +261,16 @@
           "pattern": "^$|^https?://[^\\s]+$",
           "description": "Exact JWT issuer, compared byte for byte (JWT_ISSUER). Rendered only when set."
         },
+        "trustedProxyCidrs": {
+          "type": "string",
+          "pattern": "^$|^[0-9a-fA-F.:]+/[0-9]{1,3}(,[0-9a-fA-F.:]+/[0-9]{1,3})*$",
+          "description": "Comma-separated CIDRs of the proxies in front of the console (TRUSTED_PROXY_CIDRS). Rendered only when set."
+        },
+        "stripeMode": {
+          "type": "string",
+          "enum": ["", "test", "live"],
+          "description": "Mode of the Stripe key (STRIPE_MODE): test refuses sk_live_ and rk_live_ keys at boot, live refuses test keys. Rendered only when set."
+        },
         "billingReturnUrl": {
           "type": "string",
           "pattern": "^$|^https?://[^\\s]+$",

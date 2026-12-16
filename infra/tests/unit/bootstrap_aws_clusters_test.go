@@ -162,10 +162,13 @@ func TestBrokerTokensAreSeededThroughContextsNamedAfterTheCells(t *testing.T) {
 }
 
 // The data-plane-keys phase gives loop-console the address and platform-admin key of every
-// data-plane service it fronts (`loop-runtime-ops seed data-plane-admin-keys`), on the core
+// data-plane service it fronts (`loop-runtime-ops seed data-plane-admin-keys`), then gives
+// loopprompt its looptrace span export key (`seed loopprompt-span-export`), on the core
 // cluster, where the services and loop-console run.
 func TestDataPlaneKeysPhaseSeedsTheConsoleKeysOnTheCoreCluster(t *testing.T) {
-	if got := opsPhaseRun(t, "data-plane-keys"); got != "loop-runtime-ops prefix=unset core=core seed data-plane-admin-keys" {
-		t.Errorf("data-plane-keys ran %q, want `seed data-plane-admin-keys` with CORE_CONTEXT=core", got)
+	want := "loop-runtime-ops prefix=unset core=core seed data-plane-admin-keys\n" +
+		"loop-runtime-ops prefix=unset core=core seed loopprompt-span-export"
+	if got := opsPhaseRun(t, "data-plane-keys"); got != want {
+		t.Errorf("data-plane-keys ran %q, want %q", got, want)
 	}
 }

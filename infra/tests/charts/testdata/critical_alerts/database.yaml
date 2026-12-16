@@ -1,0 +1,33 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/database.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
+rule_files:
+  - rules/database.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeDBPoolExhaustion: 25 of 25 connections in use.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_postgres_connections_active{instance="api-0"}'
+        values: '25x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeDBPoolExhaustion
+        exp_alerts:
+          - exp_labels:
+              instance: "api-0"
+              severity: "critical"
+            exp_annotations:
+              description: "100% of the 25-connection pool is in use. New requests will fail with connection timeout."
+              runbook: "Immediate action: check for leaked connections (pg_stat_activity idle in transaction). Kill long-running idle transactions if safe. Scale down non-critical API consumers. If pool is legitimately full, increase max_connections and pool size."
+              summary: "PostgreSQL connection pool at 95%+ \u2014 exhaustion imminent"
+  # LoopRuntimeDBPoolExhaustion stays silent: 10 of 25 connections in use.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_postgres_connections_active{instance="api-0"}'
+        values: '10x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeDBPoolExhaustion
+        exp_alerts: []

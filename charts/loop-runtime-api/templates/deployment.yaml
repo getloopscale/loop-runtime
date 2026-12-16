@@ -124,6 +124,16 @@ spec:
               mountPath: /var/run/secrets/vault.runtime.getloopscale.com
               readOnly: true
             {{- end }}
+            {{- if and .Values.rateLimitStore.host .Values.rateLimitStore.caConfigMap.name }}
+            - name: rate-limit-store-ca
+              mountPath: /etc/loop-runtime/rate-limit-store-ca
+              readOnly: true
+            {{- end }}
+            {{- if and .Values.serviceAuthNonceStore.host .Values.serviceAuthNonceStore.caConfigMap.name }}
+            - name: service-auth-nonce-store-ca
+              mountPath: /etc/loop-runtime/service-auth-nonce-store-ca
+              readOnly: true
+            {{- end }}
       volumes:
         {{- include "loop-runtime-common.tmpVolume" . | nindent 8 }}
         {{- with .Values.kubeconfig.clusterSecret.name }}
@@ -161,4 +171,14 @@ spec:
                   path: token
                   audience: {{ .Values.vault.audience | default "vault.runtime.getloopscale.com" }}
                   expirationSeconds: {{ .Values.vault.tokenExpirationSeconds | default 3600 }}
+        {{- end }}
+        {{- if and .Values.rateLimitStore.host .Values.rateLimitStore.caConfigMap.name }}
+        - name: rate-limit-store-ca
+          configMap:
+            name: {{ .Values.rateLimitStore.caConfigMap.name }}
+        {{- end }}
+        {{- if and .Values.serviceAuthNonceStore.host .Values.serviceAuthNonceStore.caConfigMap.name }}
+        - name: service-auth-nonce-store-ca
+          configMap:
+            name: {{ .Values.serviceAuthNonceStore.caConfigMap.name }}
         {{- end }}

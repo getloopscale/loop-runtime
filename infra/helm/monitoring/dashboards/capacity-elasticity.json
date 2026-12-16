@@ -247,12 +247,13 @@
                 "value": 2
               }
             ]
-          }
+          },
+          "noValue": "No GitOps operations in window"
         }
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(loop_runtime_gitops_operation_duration_seconds_bucket[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(loop_runtime_gitops_operation_duration_seconds_bucket[5m]))) >= 0",
           "legendFormat": "gitops p95 (includes gitea)"
         }
       ]
@@ -339,7 +340,7 @@
       },
       "targets": [
         {
-          "expr": "ALERTS{alertname=~\"GiteaAuthLatencyHigh|ArgoWorkflowQuotaExceeded|HPAAtMaxReplicas|PVCPendingSustained|TenantReconcileBacklog|BuildFailureRateHigh|LoopRuntimePodCrashLooping|LoopRuntimeHighAPILatency\"}",
+          "expr": "ALERTS{alertname=~\"ArgoWorkflowQuotaExceeded|HPAAtMaxReplicas|PVCPendingSustained|TenantReconcileBacklog|BuildFailureRateHigh|LoopRuntimePodCrashLooping|LoopRuntimeHighAPILatency\"}",
           "format": "table"
         }
       ]

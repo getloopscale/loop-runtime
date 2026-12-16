@@ -79,6 +79,13 @@ repositories:
   # The AWS Load Balancer Controller (profile.awsLoadBalancerController).
   - name: eks
     url: https://aws.github.io/eks-charts
+{{- if .Values | getOrNil "sandbox" }}
+  # LoopSandbox's chart, which loop-sandbox's supply-chain workflow publishes. The package is
+  # private: whoever syncs logs in first (helm registry login ghcr.io).
+  - name: loopsandbox
+    url: ghcr.io/getloopscale/charts
+    oci: true
+{{- end }}
 
 # Pre-sync setup (called by the CLI orchestrator BEFORE this helmfile runs):
 #   bash infra/helmfile/scripts/generate-runtime-secrets.sh <env> <cluster-id>
@@ -118,6 +125,10 @@ releases:
     namespace: traefik
     chart: traefik/traefik
     version: 28.3.0
+    labels:
+      # Read by ../helm/traefik/values-alb.yaml.gotmpl: a cell's edge is the origin the
+      # public app edge (CloudFront) forwards tenant traffic to.
+      edge: origin
     needs:
       - cert-manager/cert-manager
 {{- if .Values.profile.awsLoadBalancerController }}
@@ -166,6 +177,11 @@ releases:
       - external-secrets/external-secrets
     values:
       - region: {{ .Values.aws.region | quote }}
+{{- if eq $cell (.Values | get "sandbox.cell" "") }}
+        platformSecret: {{ .Values.aws.platformSecret | quote }}
+        sandboxSecrets:
+          namespace: loop-runtime-sandbox
+{{- end }}
 {{- end }}
 {{- if .Values.profile.awsLoadBalancerController }}
 
@@ -182,24 +198,79 @@ releases:
         serviceAccount:
           annotations:
             eks.amazonaws.com/role-arn: {{ printf "%s-lb-controller" $rolePrefix | quote }}
+{{- end }}
+{{- end }}
+{{- /*
+  Where this cluster's agent writes: the store the environment names outside the clusters
+  (`metricsStore:`, staging), or else the store release on core (core.helmfile
+  metrics-store), through its internal ALB on AWS (LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME,
+  which infra/staging/monitoring-addresses.sh reads after the core sync) or at the address
+  the environment names in `metricsStoreWriteUrl`.
+*/}}
+{{- $metricsWriteUrl := "" }}
+{{- with .Values | getOrNil "metricsStore" }}
+{{- $metricsWriteUrl = printf "http://%s:%v/api/v1/write" .address .port }}
+{{- else }}
+{{- if .Values.profile.awsLoadBalancerController }}
+{{- $metricsWriteUrl = printf "http://%s/api/v1/write" (env "LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME" | required "LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME is not set: the DNSName of core's metrics store ALB (Ingress monitoring/metrics-store-internal), which this cluster's Prometheus agent writes to") }}
+{{- else }}
+{{- $metricsWriteUrl = .Values | get "metricsStoreWriteUrl" "" | required "metricsStoreWriteUrl is not set in environments/<env>.yaml: the remote_write address of core's metrics store, which this cluster's Prometheus agent writes to" }}
+{{- end }}
+{{- end }}
 
-  # This cell's metrics for the core Prometheus, which federates them through the
-  # internal ALB of ../helm/monitoring/values-prometheus-federation.yaml. The cell's own
+  # This cell's metrics, written to the environment's metrics store by a Prometheus in
+  # agent mode
+  # (../helm/monitoring/values-prometheus-agent.yaml), labelled with the cell's id. The
+  # store records the per-app series loop-runtime-api reads
+  # (../helm/monitoring/tenant-app-recording-rules.yml). The cell's own
   # kube-state-metrics release below is scraped through its prometheus.io/scrape Service.
+  - name: prometheus-agent
+    namespace: monitoring
+    chart: prometheus-community/prometheus
+    version: 25.27.0
+    values:
+      - ../helm/monitoring/values-prometheus-agent.yaml
+      - ../helm/monitoring/values-prometheus-scrape-jobs.yaml
+      - kube-state-metrics:
+          enabled: false
+        prometheus-pushgateway:
+          enabled: false
+        prometheus-node-exporter:
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+        server:
+          global:
+            external_labels:
+              cluster: {{ requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" | required "LOOP_RUNTIME_CELL_CONTEXT must end in cell-<N> to label the cell's series" | quote }}
+          remoteWrite:
+            - url: {{ $metricsWriteUrl | quote }}
+
+  # The federation Prometheus this cell ran before the metrics store, which core scraped
+  # through an internal ALB. Helmfile deletes a release marked not installed before it
+  # syncs the others, so its node-exporter frees the host port before the agent's
+  # starts. Once every staging cluster has been rebuilt it is gone for good.
   - name: prometheus-federation
     namespace: monitoring
     chart: prometheus-community/prometheus
     version: 25.27.0
+    installed: false
+
+{{- if eq (requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$") (.Values | get "sandbox.cell" "none") }}
+
+  # LoopSandbox, on the one cell with a KVM node (environments/<env>.yaml `sandbox:`).
+  - name: loopsandbox
+    namespace: loop-runtime-sandbox
+    chart: loopsandbox/loopsandbox
+    version: {{ .Values.sandbox.chartVersion | quote }}
     needs:
+      - external-secrets/aws-secrets-manager
       - kube-system/aws-load-balancer-controller
     values:
-      - ../helm/monitoring/values-prometheus-federation.yaml
-      # Ready replicas and request rate per tenant app, which core federates and
-      # loop-runtime-api reads for the project Status tab.
-      - ../helm/monitoring/values-tenant-app-recording-rules.yaml
-      - kube-state-metrics:
-          enabled: false
-{{- end }}
+      - values/{{ .Environment.Name }}/loopsandbox.yaml.gotmpl
 {{- end }}
 
   # The ESO secret-fetch broker: a webhook ClusterSecretStore through which ExternalSecrets
@@ -443,6 +514,19 @@ releases:
     chart: ../helm/network-policies
     values:
       - ../helm/network-policies/values.yaml
+
+{{- if .Values | get "edgeCanary" false }}
+  # The app the platform probes from outside, so an outage of the public path to tenant
+  # apps raises an alert (#557). It is in no tenant's namespace: the platform meters those.
+  - name: edge-canary
+    namespace: loop-runtime-edge-canary
+    chart: ../helm/edge-canary
+    needs:
+      - traefik/traefik
+    values:
+      - cell: {{ requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" | required "LOOP_RUNTIME_CELL_CONTEXT must end in cell-<N> to name the edge canary" | quote }}
+        domain: {{ .Values.domain | quote }}
+{{- end }}
 
   # B82 (end-to-end-deploy-validation-plan iter 12) — Service `static-assets`
   # in loop-runtime-system is the in-cluster S3 gateway used by static-frontend

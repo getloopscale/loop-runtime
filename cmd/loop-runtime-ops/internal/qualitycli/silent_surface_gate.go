@@ -27,12 +27,11 @@ func init() {
 // Converting all fifty in one commit was refused: router.go is the single
 // surface where the route set is read (Unbreakable Rule 5), so an error in any
 // one edit would be indistinguishable from the other forty-nine. This gate does
-// what unhomed-logic does instead — counts the debt and forbids it from growing.
+// what script-count does instead: it counts the debt and forbids it from growing.
 //
 // Decision: MEET-ASYNC-AMENDMENT-2026-08-16-observable-silent-surfaces
 func setupSilentSurface(fs *flag.FlagSet) Check {
-	// --report lists the debt instead of gating it. Same affordance
-	// `unhomed-logic` carries, and for the same reason: a monotonic baseline is
+	// --report lists the debt instead of gating it. A monotonic baseline is
 	// only actionable if somebody can see WHICH items compose it. Without it the
 	// only way to read the list is to make the gate fail.
 	report := fs.Bool("report", false, "list the mute surfaces (no gate)")

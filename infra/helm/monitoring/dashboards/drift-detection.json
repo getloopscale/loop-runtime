@@ -302,7 +302,8 @@
             ]
           },
           "unit": "s",
-          "mappings": []
+          "mappings": [],
+          "noValue": "No GitOps operations in window"
         }
       },
       "gridPos": {
@@ -330,7 +331,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_gitops_operation_duration_seconds_bucket{tenant=~\"$tenant\", env=~\"$env\"}[1h])) by (le)) or vector(0)",
+          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_gitops_operation_duration_seconds_bucket{tenant=~\"$tenant\", env=~\"$env\"}[1h])) by (le)) >= 0",
           "legendFormat": "p95",
           "refId": "A"
         }
@@ -614,7 +615,8 @@
             }
           },
           "unit": "s",
-          "mappings": []
+          "mappings": [],
+          "noValue": "No Argo CD reconciles in window"
         }
       },
       "gridPos": {
@@ -637,7 +639,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum(rate(argocd_app_reconcile_duration_seconds_bucket[5m])) by (le)) or vector(0)",
+          "expr": "histogram_quantile(0.95, sum(rate(argocd_app_reconcile_duration_seconds_bucket[5m])) by (le)) >= 0",
           "legendFormat": "p95",
           "refId": "A"
         }

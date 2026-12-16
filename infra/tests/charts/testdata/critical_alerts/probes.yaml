@@ -1,0 +1,100 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/probes.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
+rule_files:
+  - rules/probes.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeAPIProbeFailure: the API probe fails.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="loop-runtime-api-health",instance="https://api/health"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeAPIProbeFailure
+        exp_alerts:
+          - exp_labels:
+              instance: "https://api/health"
+              job: "loop-runtime-api-health"
+              severity: "critical"
+            exp_annotations:
+              description: "Blackbox probe to https://api/health has been failing for 2+ minutes."
+              runbook: "Check target service health. Verify network policies allow probe traffic. Check blackbox-exporter logs."
+              summary: "API probe failed for https://api/health"
+  # LoopRuntimeAPIProbeFailure stays silent: the probe succeeds.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="loop-runtime-api-health",instance="https://api/health"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeAPIProbeFailure
+        exp_alerts: []
+  # LoopRuntimeTenantURLUnreachable: one cell's canary stops answering.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="edge-canary",instance="https://edge-canary-cell-0.example"}'
+        values: '1x20'
+      - series: 'up{job="edge-canary",instance="https://edge-canary-cell-0.example"}'
+        values: '1x20'
+      - series: 'probe_success{job="edge-canary",instance="https://edge-canary-cell-1.example"}'
+        values: '1 1 0x18'
+      - series: 'up{job="edge-canary",instance="https://edge-canary-cell-1.example"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeTenantURLUnreachable
+        exp_alerts:
+          - exp_labels:
+              instance: "https://edge-canary-cell-1.example"
+              job: "edge-canary"
+              severity: "critical"
+            exp_annotations:
+              description: "The edge canary at https://edge-canary-cell-1.example has failed for 3 minutes when asked for from outside. Customers' apps on the same cell are reached the same way."
+              runbook: "Open the URL from your own machine. If only one cell fails, check its Traefik and the edge-canary namespace on it. If every cell fails, check public DNS, the certificate and the edge. A 404 from the edge means loop-runtime-api stopped publishing the host to cell routes."
+              summary: "Tenant apps may be unreachable: https://edge-canary-cell-1.example does not answer"
+  # LoopRuntimeTenantURLUnreachable fires when the prober is down.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="edge-canary",instance="https://edge-canary-cell-1.example"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeTenantURLUnreachable
+        exp_alerts:
+          - exp_labels:
+              instance: "https://edge-canary-cell-1.example"
+              job: "edge-canary"
+              severity: "critical"
+            exp_annotations:
+              description: "The edge canary at https://edge-canary-cell-1.example has failed for 3 minutes when asked for from outside. Customers' apps on the same cell are reached the same way."
+              runbook: "Open the URL from your own machine. If only one cell fails, check its Traefik and the edge-canary namespace on it. If every cell fails, check public DNS, the certificate and the edge. A 404 from the edge means loop-runtime-api stopped publishing the host to cell routes."
+              summary: "Tenant apps may be unreachable: https://edge-canary-cell-1.example does not answer"
+  # LoopRuntimeTenantURLUnreachable stays silent: every canary answers.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="edge-canary",instance="https://edge-canary-cell-0.example"}'
+        values: '1x20'
+      - series: 'up{job="edge-canary",instance="https://edge-canary-cell-0.example"}'
+        values: '1x20'
+      - series: 'probe_success{job="edge-canary",instance="https://edge-canary-cell-1.example"}'
+        values: '1x20'
+      - series: 'up{job="edge-canary",instance="https://edge-canary-cell-1.example"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeTenantURLUnreachable
+        exp_alerts: []
+  # LoopRuntimeTenantURLUnreachable stays silent: two failed minutes, then an answer.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="edge-canary",instance="https://edge-canary-cell-1.example"}'
+        values: '1 1 0 0 1x16'
+      - series: 'up{job="edge-canary",instance="https://edge-canary-cell-1.example"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoopRuntimeTenantURLUnreachable
+        exp_alerts: []

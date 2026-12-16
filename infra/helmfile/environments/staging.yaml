@@ -130,23 +130,29 @@ platformImages:
     # Build f6ac5dc adds the bundle delete to Distribution (getloopscale/loop-skills#215).
     # Build 8f7aa4c answers /oauth2/register/<id> and refuses a client's update of its own
     # registration (getloopscale/loop-console#839).
-    loopconsole: "develop-8f7aa4c"
-    loopconsole-dashboard: "develop-8f7aa4c"
+    # Build c0ce60c requires STRIPE_MODE and refuses a key of the other mode at boot
+    # (getloopscale/loop-console#847); staging sets stripeMode "test".
+    loopconsole: "develop-c0ce60c"
+    loopconsole-dashboard: "develop-c0ce60c"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
-    # infra/staging/sandbox.sh runs it on the host's Docker. Build c1f4d1d of develop answers
-    # 404, not 500, to a logs read that races the sandbox's deletion, whether another API
-    # replica or the reconciler runs it (getloopscale/loop-sandbox#52, #57, #60).
-    loopsandbox: "sha-c1f4d1d"
+    # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
+    # default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER, and it sets container
+    # (getloopscale/loop-sandbox#62). Build f02bb33 is release 0.5.0, which answers
+    # image_pull_failed when an image pull fails (getloopscale/loop-sandbox#71).
+    loopsandbox: "sha-f02bb33"
     # The data-plane services, each published by its own repository: loop-trace public on
     # GHCR, loop-rag private there (pulled with aws.imagePullSecret).
-    # loop-trace develop 5f77cf0, the newest build on GHCR (#475).
-    looptrace: "develop-5f77cf0"
+    # loop-trace develop 9f9cc5e adds the observability:mint-write scope, which loopprompt's
+    # span export key holds (getloopscale/loop-prompt#67).
+    looptrace: "develop-9f9cc5e"
     # loop-mem develop 657089b on GHCR: reflect sends a user message (getloopscale/loop-mem#368),
     # a provider-rejected key answers 503 (#367) and the base image clears CVE-2026-136270 (#370).
     loopmem: "develop-657089b"
-    # loop-rag develop 05540a1 bounds the email checks, connector parsers and request bodies
-    # (getloopscale/loop-rag#321) and escapes office table cells (getloopscale/loop-rag#322).
-    looprag: "develop-05540a1"
+    # loop-rag develop 775e089 logs the worker's analytics sink failures
+    # (getloopscale/loop-rag#203). It keeps the bounded email checks, connector parsers and
+    # request bodies (getloopscale/loop-rag#321) and the escaped office table cells
+    # (getloopscale/loop-rag#322).
+    looprag: "develop-775e089"
     # loop-guardrails develop 543608a matches the PII email pattern in linear time
     # (getloopscale/loop-guardrails#106), runs tenant patterns on RE2
     # (getloopscale/loop-guardrails#107), names the content cap when it refuses
@@ -156,10 +162,11 @@ platformImages:
     # serializes validator creates per workspace, so two concurrent creates cannot both pass
     # the count limit or the pattern cap (getloopscale/loop-guardrails#114).
     loopguardrails: "develop-ee44222"
-    # loop-prompt develop b95139a clears the libc6 CVE (getloopscale/loop-prompt#148). It is
-    # on GHCR only, private there, and pulled with the ghcr-pull Secret:
-    # sha256:3eef757e5d7ba896003ba4f307ca406b0e028aaf6d794e2c4e1c501d1a238069.
-    loopprompt: "develop-b95139a"
+    # loop-prompt develop bafcc9d exports each workspace's spans under a key of that workspace
+    # (getloopscale/loop-prompt#67). develop fde512e writes the rollback and reference refusal
+    # messages in English (getloopscale/loop-prompt#155). It is on GHCR only, private there,
+    # and pulled with the ghcr-pull Secret.
+    loopprompt: "develop-fde512e"
     # getloopscale/loop-store, on GHCR.
     loopstore: "develop-6250a3c"
     # getloopscale/loop-skills develop 20ffc68, public on GHCR: DELETE /v1/bundles/{id}
@@ -412,12 +419,21 @@ underlyingStorageClass: ""
 # it gp2; staging only: the emulator's EKS clusters name it `standard`.
 defaultStorageClass: standard
 
+# Gitea's repositories on EBS, with a snapshot in every backup (#530).
+giteaVolume:
+  storageClass: gitea-encrypted
+  # Staging only: the emulator's EKS clusters have no add-ons.
+  driverFromChart: true
+
 cell0Id: cell-0
 cell1Id: cell-1
 cells:
   - id: cell-0
   - id: cell-1
 dynamicRouter: true
+# One web server per cell, which the metrics store's host probes through the public edge
+# (infra/helm/edge-canary, infra/staging/metrics-store/prometheus.yml).
+edgeCanary: true
 
 # storage/s3: source bundles are staged in the builds bucket.
 sourceBucket: loop-runtime-staging-builds-000000000000
@@ -437,6 +453,14 @@ publicAuthUrl: "https://auth.staging.getloopscale.com"
 publicCloudUrl: "https://cloud.staging.getloopscale.com"
 # The platform MCP server's own host (#390, #392): public-routes sends it to agentgateway.
 publicMcpUrl: "https://mcp.staging.getloopscale.com"
+# Grafana in the browser, at its own host (public-routes), behind its own login: anonymous
+# access and sign-up are off, and the admin login, email and password are
+# grafana-admin-user, grafana-admin-email and grafana-admin-password of the platform
+# secret (values-grafana.yaml.gotmpl). Prometheus has no host: Grafana reads the metrics
+# store from inside the core cluster. taskfiles/staging.yml EDGE_HOSTS lists the same
+# hostname for the edge.
+grafana:
+  publicHost: grafana.staging.getloopscale.com
 # The servers agentgateway fronts (infra/helm/mcp-gateway). The platform MCP server (#390)
 # answers at the root of the MCP host.
 mcp:
@@ -488,6 +512,20 @@ dashboardRoute:
 emulator:
   endpoint: "https://172.29.0.1:9597"
 
+# Staging only: the series of the four clusters live in a Prometheus on a host of their
+# own (infra/staging/metrics-store), so that storing and querying them takes nothing from
+# the one host the clusters share. Each cluster's Prometheus runs in agent mode and writes
+# to it (../helm/monitoring/values-prometheus-agent.yaml); nothing federates. The address
+# is the store's end of a WireGuard tunnel from the staging host: pods reach it through
+# their node, a container on the host's Docker network, which the host routes into the
+# tunnel. Every consumer on core queries it through the selectorless Service
+# monitoring/metrics-store, which the core prometheus release renders. An environment
+# without `metricsStore:` runs its store on core instead (core.helmfile release
+# metrics-store), and the agents write there.
+metricsStore:
+  address: "10.77.0.1"
+  port: 9090
+
 # loop-edge, the fleet that serves tenants' custom domains in production, on the core
 # cluster. Staging only: the host's Caddy (infra/staging/edge) holds ports 80 and 443 of
 # the one public address, so the fleet has no load balancer and no ACME authority can
@@ -515,7 +553,7 @@ profile:
   localObjectStore: false       # in-cluster MinIO is the object store: deterministic dev root password, Velero waits for it
   inClusterObjectStore: false   # the in-cluster MinIO release is the object store (false: the buckets are managed S3)
   awsSecretsManager: true       # secrets come from AWS Secrets Manager through External Secrets with IRSA; also bootstraps the managed database
-  awsLoadBalancerController: true  # install the AWS Load Balancer Controller and publish the edge through an ALB; the build Loki and each remote cluster's federation Prometheus through internal ALBs
+  awsLoadBalancerController: true  # install the AWS Load Balancer Controller and publish the edge through an ALB; the build Loki through an internal ALB
   localRegistry: false          # cells admit images from the local k3d registry (k3d-loop-runtime-registry:5000)
   secretFetchBroker: true       # install the ESO secret-fetch broker (loop-runtime-broker) on the cells; its chart allows a plaintext bearer only in dev-public. Here the cells reach core's internal secret-fetch ALB through the emulator (LOOP_RUNTIME_CORE_API_ALB_DNS_NAME)
 
@@ -528,6 +566,13 @@ openbao:
   replicas: 1
   nodePort: 30200
   clientCidr: "10.40.0.0/16"
+  # The audit volume shares the host's one disk: 16 rotated files of 64 MiB.
+  auditStorage:
+    size: 2Gi
+    filesKept: 16
+# An hourly Raft snapshot of OpenBao to the openbao-backups bucket (#529). The nightly
+# restore drill restores the newest one into a scratch server and reads a marker back.
+snapshotAgentEnabled: true
 
 # The peers Traefik takes X-Forwarded-For and X-Real-IP from (helm/traefik/values-alb): the
 # VPC, where the emulator's ALB reaches a node's NodePort, and the pod range, whose node

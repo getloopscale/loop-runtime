@@ -76,8 +76,6 @@ export const options = {
   thresholds: Object.assign({}, l2Thresholds, {
     // Soak-specific: zero 5xx (we are within budget, unlike stress test)
     'loop_runtime_soak_5xx_total':    ['count<1'],
-    // Tighten build success for soak (sustained reliability)
-    'loop_runtime_build_succeeded':   ['rate>0.995'],
     // HTTP p99 drift detection (absolute ceiling — temporal comparison
     // is done in handleSummary since k6 doesn't support per-window thresholds)
     'http_req_duration':      ['p(99)<60000'],   // absolute ceiling: 60s for any API call

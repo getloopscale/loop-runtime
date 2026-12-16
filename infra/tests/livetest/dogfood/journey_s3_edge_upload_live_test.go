@@ -8,7 +8,7 @@
 // a presigned GET. journey_s3_edge_live_test.go proves what the edge refuses; this proves
 // the one shape it lets through works end to end, as the validate identity, with no key of
 // its own.
-// Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=s3-edge
+// Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=s3-upload
 // LIVE pre-conditions: loopstore runs with STORAGE_S3_PUBLIC_ENDPOINT set to
 // https://$LOOP_RUNTIME_DOGFOOD_S3_HOST, and LOOP_RUNTIME_DOGFOOD_JWT_PATH holds a session.
 
@@ -21,14 +21,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
-var _ = Describe("S3 edge upload", Label("live", "dogfood", "s3-edge"), Ordered, func() {
+var _ = Describe("S3 edge upload", Label("live", "dogfood", "s3-upload"), Ordered, func() {
 	var (
 		ctx     context.Context
 		cancel  context.CancelFunc
@@ -81,20 +80,11 @@ var _ = Describe("S3 edge upload", Label("live", "dogfood", "s3-edge"), Ordered,
 		target := presigned("presign-upload",
 			fmt.Sprintf(`{"path":%q,"size":%d,"content_type":"text/plain"}`, path, len(content)))
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, strings.NewReader(content))
-		Expect(err).ToNot(HaveOccurred())
-		req.Header.Set("Content-Type", "text/plain")
-		// What Chrome adds to the console's upload, which goes to another site. The emulator
-		// refuses these headers, so without them this step passed while every browser got a
-		// 403 (#314).
-		req.Header.Set("Origin", env.AppBaseURL)
-		req.Header.Set("Sec-Fetch-Site", "cross-site")
-		req.Header.Set("Sec-Fetch-Mode", "cors")
-		resp, err := env.HTTPClient.Do(req)
-		Expect(err).ToNot(HaveOccurred())
-		_ = resp.Body.Close()
+		// A page the console did not serve may not send a file there, even with the URL in hand.
+		Expect(PreflightUpload(ctx, env.HTTPClient, target, "https://not-the-console.example")).To(MatchError(ErrPreflightRefused))
+
 		putDone = true
-		Expect(resp.StatusCode).To(Equal(200), "the presigned PUT answered %d", resp.StatusCode)
+		Expect(BrowserUpload(ctx, env.HTTPClient, target, env.AppBaseURL, "text/plain", content)).To(Succeed())
 
 		status, out, err := CurlJSON(ctx, env, "POST", storage("presign-commit"), jwt, []byte(fmt.Sprintf(`{"path":%q}`, path)))
 		Expect(err).ToNot(HaveOccurred())

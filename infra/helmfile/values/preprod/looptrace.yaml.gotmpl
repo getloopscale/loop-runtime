@@ -1,0 +1,67 @@
+# preprod overlay for infra/helm/data-plane-service: looptrace, the trace store behind the
+# console's observability screens.
+#
+# Reached from inside the cluster only: the console reads it at its Service address and
+# nothing publishes it at the edge. Its database is `looptrace` on the platform's
+# CloudNativePG cluster (platformPostgres in environments/preprod.yaml), and both of its
+# Secrets come from the platform secret in Secrets Manager.
+image:
+  repository: {{ required "platformImages.registry is not set" .Values.platformImages.registry }}looptrace
+  tag: {{ required "platformImages.tags.looptrace is not set" (index .Values.platformImages.tags "looptrace") | quote }}
+
+port: 4318
+healthPath: /v1/healthz
+runAsUser: 1000
+
+# At rest each service used 1m to 2m of CPU against its 50m request (measured on staging
+# 2026-11-30, one reading), so the target is far from an idle pod. Two replicas at most, as
+# on staging, until the load tests size them.
+autoscaling:
+  enabled: true
+  minReplicas: 1
+  maxReplicas: 2
+  targetCPUUtilizationPercentage: 70
+
+existingSecret: looptrace
+env:
+  LOOPTRACE_PORT: "4318"
+  NODE_ENV: production
+  LOOPTRACE_REQUIRE_CREDENTIAL: "true"
+  DISABLE_ERROR_REPORTING: "1"
+  # The provider behind the trace copilot (Ask), experiment runs and LLM-judge evaluators.
+  # Unset, looptrace answers 503 COPILOT_DISABLED and RUN_DISABLED. gpt-4o-mini is cheap
+  # and strong enough to judge and to answer about one trace.
+  LOOPTRACE_JUDGE_BASE_URL: "https://api.openai.com/v1"
+  LOOPTRACE_JUDGE_MODEL: "gpt-4o-mini"
+  # Traces older than 30 days are pruned every six hours, as looptrace_worker (below). With
+  # retention on, looptrace refuses to start when the worker cannot see every workspace.
+  LOOPTRACE_RETENTION_DAYS: "30"
+secretEnv:
+  - { name: LOOPTRACE_PLATFORM_ADMIN_BOOTSTRAP, key: admin-bootstrap-token }
+  - { name: LOOPTRACE_JUDGE_API_KEY, key: openai-api-key }
+
+externalSecret:
+  store: aws-secrets-manager
+  remoteKey: {{ required "aws.platformSecret is not set" .Values.aws.platformSecret | quote }}
+  keys:
+    postgres-password: looptrace-db-password
+    worker-role-password: looptrace-worker-db-password
+    admin-bootstrap-token: looptrace-admin-bootstrap-token
+    # The key loopmem embeds with, from the same property: no secret of its own.
+    openai-api-key: data-plane-openai-api-key
+  postgresRoleSecret: looptrace-postgres-role
+
+postgres:
+  # The init container that waits for the database; the service's database is external.
+  image: mirror.gcr.io/library/postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+  database: looptrace
+  user: looptrace
+  uriEnv: LOOPTRACE_PG_URI
+  # Retention's connection (loop-trace#18): the owner is confined by row level security.
+  roles:
+    - { name: looptrace_worker, uriEnv: LOOPTRACE_WORKER_PG_URI, passwordKey: worker-role-password, roleSecret: looptrace-worker-postgres-role }
+  external:
+    host: platform-postgres-rw.loop-runtime-data-plane.svc.cluster.local
+    port: 5432
+    # The cluster refuses plaintext; this is the CA its certificate is signed by.
+    caSecret: platform-postgres-ca

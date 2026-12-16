@@ -42,7 +42,7 @@ checks:
   priorityClassNotSet: ignore     # Set selectively per chart
 
 # Exemptions: charts/components that legitimately need elevated privilege.
-# Per Plan ADR D7 + ADR-of-exception files in infra/helm/<chart>/.
+# The security-context gate keeps its own list in infra/quality/security-context-exceptions.yaml.
 # Polaris uses controllerNames; these are wildcards.
 exemptions:
   - controllerNames:

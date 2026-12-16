@@ -5,13 +5,15 @@
 
 // The app lifecycle journey: a real app, deployed and operated through the
 // public API the way a user does it, against the environment the suite is
-// pointed at (staging, from infra/staging/validate.sh).
+// pointed at (staging, from infra/validate/validate.sh).
 //
 // It fails when any of these stops working:
 //
 //	step 1  a source upload builds, releases and serves on its public URL
 //	step 2  two secrets of one app both reach it after a redeploy of the
 //	        same image
+//	step 2b a promoted release reads the secrets of the environment it was
+//	        promoted to, and none of the one it came from (#618)
 //	step 3  a scale through the API changes the running Rollout
 //	step 4  a line the app logs arrives on the runtime log stream
 //	step 5  the metrics endpoint answers the app's ready replicas
@@ -50,7 +52,7 @@ import (
 )
 
 const (
-	// journeyBudget bounds the whole journey. infra/staging/validate.sh gives
+	// journeyBudget bounds the whole journey. infra/validate/validate.sh gives
 	// the suite a longer go test timeout, so a journey that runs out of time
 	// fails here, naming its step.
 	journeyBudget = 25 * time.Minute
@@ -222,6 +224,51 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		}
 	})
 
+	It("step 2b: a promoted app reads the target environment's secrets and not the source's", func() {
+		Expect(buildID).ToNot(BeEmpty(), "step 2b needs the build of step 1")
+		// Only the first secret exists in the target, with a value of its own, set
+		// before the promote creates the environment.
+		value, err := NewSecretValue()
+		must("step 2b: generate the value of "+firstSecretName, err)
+		must("step 2b: set the secret "+firstSecretName+" in "+PromotedEnvironment,
+			engine.SetSecret(ctx, target.Name, PromotedEnvironment, ProbeApp, firstSecretName, value))
+
+		releaseID, err := engine.Promote(ctx, target.Name, ProbeEnvironment, PromotedEnvironment)
+		must("step 2b: promote "+ProbeEnvironment+" to "+PromotedEnvironment, err)
+		By("step 2b: release " + releaseID + " created")
+
+		var promotedURL string
+		must("", WaitFor(ctx, "step 2b: release "+releaseID+" becomes the active one of "+PromotedEnvironment, releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			status, err := engine.Status(ctx, target.Name, PromotedEnvironment)
+			if err != nil {
+				return false, err.Error()
+			}
+			if status.ActiveRelease == nil || status.ActiveRelease.ID != releaseID {
+				return false, "not active yet, sync " + status.SyncStatus
+			}
+			promotedURL = status.URL
+			return promotedURL != "", "the active release has no URL"
+		}))
+
+		must("", WaitFor(ctx, "step 2b: the promoted app reads "+firstSecretName+" with the target's value and no "+secondSecretName, releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			own, err := ProbeVariable(ctx, env.HTTPClient, promotedURL, firstSecretName)
+			if err != nil {
+				return false, err.Error()
+			}
+			if !own.Present || own.SHA256 == nil {
+				return false, firstSecretName + " is not set in the promoted app"
+			}
+			if *own.SHA256 != SecretDigest(value) {
+				return false, firstSecretName + " has another value than the target's"
+			}
+			foreign, err := ProbeVariable(ctx, env.HTTPClient, promotedURL, secondSecretName)
+			if err != nil {
+				return false, err.Error()
+			}
+			return !foreign.Present, secondSecretName + " of " + ProbeEnvironment + " reached the promoted app"
+		}))
+	})
+
 	It("step 3: scales the running Rollout through the API", func() {
 		Expect(target.TenantID).ToNot(BeEmpty(), "step 3 needs the project of step 1")
 		namespace := TenantNamespace(target.TenantID, target.Name, ProbeEnvironment)
@@ -335,7 +382,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 
 	It("step 7: serves the app on a custom domain over HTTPS and stops when it is removed", func() {
 		setup, ok := CustomDomainFromEnv()
-		Expect(ok).To(BeTrue(), "step 7: "+CustomDomainEnv+" names no domain; infra/staging/validate.sh sets it")
+		Expect(ok).To(BeTrue(), "step 7: "+CustomDomainEnv+" names no domain; infra/validate/validate.sh sets it")
 		Expect(target.Name).ToNot(BeEmpty(), "step 7 needs the project of step 1")
 		domain := setup.Domain
 		// Certificates are checked against the system's authorities: a certificate the
@@ -435,7 +482,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		// The fleet that serves custom domains in production runs here too, behind no public
 		// address. It has to know the host and reach its cell like the public edge does.
 		fleetContext := os.Getenv(EdgeFleetContextEnv)
-		Expect(fleetContext).ToNot(BeEmpty(), "step 7: "+EdgeFleetContextEnv+" names no cluster; infra/staging/validate.sh sets it")
+		Expect(fleetContext).ToNot(BeEmpty(), "step 7: "+EdgeFleetContextEnv+" names no cluster; infra/validate/validate.sh sets it")
 		must("", WaitFor(ctx, "step 7: the loop-edge fleet on "+fleetContext+" serves https://"+domain+"/health", domainServeTimeout, pollInterval, func(ctx context.Context) (bool, string) {
 			status, err := RequestThroughFleet(ctx, fleetContext, domain, "/health")
 			if err != nil {

@@ -1,0 +1,45 @@
+# preprod-images: a pull request that changes the images infra/helmfile/environments/preprod.yaml
+# pins checks that each public one exists and that this repository's own are the newest builds.
+# Dispatch it on develop before a round, since a build may have come after the last pin. The
+# private ones are named in the run's summary and left out (infra/preprod/images.sh says why).
+# getloopscale/infra-live's workflow of the same name checks those, and copies all of them to
+# Amazon ECR.
+name: preprod-images
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "infra/helmfile/environments/preprod.yaml"
+      - "infra/preprod/images.sh"
+      - ".github/workflows/preprod-images.yml"
+permissions:
+  contents: read
+
+concurrency:
+  group: preprod-images-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ORAS_VERSION: 1.4.0
+  ORAS_SHA256: d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1
+
+jobs:
+  check:
+    name: "the pinned public images exist and are the newest"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the search for newer builds walks develop's commits
+          filter: blob:none
+      - name: oras (pinned, SHA-256 verified)
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/oras.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/oras_${ORAS_VERSION}_linux_amd64.tar.gz"
+          echo "${ORAS_SHA256}  ${archive}" | sha256sum -c -
+          sudo tar -xzf "$archive" -C /usr/local/bin oras
+      - name: Check, as anyone can read them
+        run: bash infra/preprod/images.sh
