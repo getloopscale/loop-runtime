@@ -541,3 +541,24 @@ func TestHPAStatus_FailsWhenNoCellHasTheHPA(t *testing.T) {
 		t.Fatal("no error although no cell has the HPA")
 	}
 }
+
+// The API reads the environment of a status from env, and answers production
+// for any other parameter (#639).
+func TestEngine_StatusReadsTheEnvironmentItIsAskedFor(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		env := r.URL.Query().Get("env")
+		if env == "" {
+			env = "production"
+		}
+		_, _ = fmt.Fprintf(w, `{"url":"https://%s.example","sync_status":"synced","active_release":{"id":"rel-%s"}}`, env, env)
+	}))
+	defer srv.Close()
+
+	status, err := NewEngine(Env{CloudBaseURL: srv.URL, HTTPClient: srv.Client()}, "token-1").Status(context.Background(), ProbeProject, "promoted")
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if status.ActiveRelease == nil || status.ActiveRelease.ID != "rel-promoted" {
+		t.Errorf("the status of promoted answered %+v, the status of another environment", status.ActiveRelease)
+	}
+}
