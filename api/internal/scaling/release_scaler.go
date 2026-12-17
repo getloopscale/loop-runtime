@@ -89,6 +89,8 @@ type ReleaseScaler struct {
 	GitOps   deploycontracts.GitOpsPusher
 	Sync     SyncTrigger
 	Render   RenderSettings
+	// Plans answers the tenant's plan, which sets its pods' priority class.
+	Plans manifests.PlanSource
 
 	// Queue takes the sync a running ArgoCD operation holds back past
 	// OperationWait. Nil fails the delivery instead.

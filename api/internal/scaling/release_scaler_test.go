@@ -117,6 +117,7 @@ func runningShop(row *store.ScalingConfig) (*ReleaseScaler, *recordingGitOps, *r
 		Locker: inlineLocker{},
 		GitOps: gitops,
 		Sync:   sync,
+		Plans:  fixedPlan("starter"),
 		// The wait for a running operation, short enough for a test.
 		OperationWait: 200 * time.Millisecond,
 		RetryInterval: time.Millisecond,

@@ -217,6 +217,7 @@ type fakeCompletionHandlerRL struct {
 	mu                    sync.Mutex
 	onBuildCompletedErr   error
 	onBuildCompletedCalls int
+	completedResult       deploycontracts.BuildCallbackRequest
 	retryErr              error
 	retryCalls            int
 	retryResult           deploycontracts.BuildCallbackRequest
@@ -226,10 +227,11 @@ type fakeCompletionHandlerRL struct {
 	findReleaseScope string
 }
 
-func (f *fakeCompletionHandlerRL) OnBuildCompleted(_ context.Context, _ string, _ deploycontracts.BuildCallbackRequest) error {
+func (f *fakeCompletionHandlerRL) OnBuildCompleted(_ context.Context, _ string, result deploycontracts.BuildCallbackRequest) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.onBuildCompletedCalls++
+	f.completedResult = result
 	return f.onBuildCompletedErr
 }
 

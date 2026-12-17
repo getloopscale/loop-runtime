@@ -207,6 +207,8 @@ type DomainProvisionerConfig struct {
 	// the provisioner builds (Config.ProgressiveDelivery / Config.LeanResources).
 	ProgressiveDelivery bool
 	LeanResources       bool
+	// Plans answers the tenant's plan, which sets its pods' priority class.
+	Plans manifests.PlanSource
 }
 
 // DefaultDomainProvisionerConfig returns sensible defaults.
