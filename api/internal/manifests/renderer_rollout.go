@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"sort"
 
+	apiv1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
@@ -43,7 +44,7 @@ func buildRollout(ri renderScope, app AppManifestInput, port int) k8sRollout {
 	}
 
 	container := buildAppContainer(ri, app, port)
-	podSpec := buildAppPodSpec(container)
+	podSpec := buildAppPodSpec(ri, container)
 
 	// #61 — how long the OLD ReplicaSet survives promotion.
 	//
@@ -462,7 +463,13 @@ func buildAppContainer(ri renderScope, app AppManifestInput, port int) k8sContai
 
 // buildAppPodSpec constructs the pod spec wrapping a container.
 // Shared between buildDeployment (legacy) and buildRollout (progressive).
-func buildAppPodSpec(container k8sContainer) k8sPodSpec {
+//
+// The pod runs at the PriorityClass of the tenant's plan (getloopscale/loop-runtime#682), so
+// under node pressure the scheduler keeps a paid app before a free one. Every cell holds
+// every class (infra/helm/tenant-priority-classes). The class is part of the pod template:
+// every caller renders with the plan from ResolvePlan, or the next render would move the app
+// to another class and restart it.
+func buildAppPodSpec(ri renderScope, container k8sContainer) k8sPodSpec {
 	falseVal := false
 	trueVal := true
 
@@ -497,6 +504,7 @@ func buildAppPodSpec(container k8sContainer) k8sPodSpec {
 	return k8sPodSpec{
 		ServiceAccountName:           "loop-runtime-app",
 		AutomountServiceAccountToken: &falseVal,
+		PriorityClassName:            apiv1.PlanTier(ri.Plan).PriorityClass().Name,
 		SecurityContext: &k8sPodSecurityContext{
 			RunAsNonRoot:   &trueVal,
 			RunAsUser:      int64Ptr(1000),

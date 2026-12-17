@@ -18,7 +18,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
-	"github.com/getloopscale/loop-runtime/operators/internal/constants"
 )
 
 // cellRoutes resolves each cellID to its own client, as the production factory
@@ -63,7 +62,7 @@ func pinnedTenant(cellID string) *loopruntimev1.Tenant {
 // on the default one, and writes none.
 func TestReconcilePriorityClass_ChecksTheTenantCell(t *testing.T) {
 	s := cellScheme(t)
-	class := &schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: constants.PriorityClassStarter}, Value: 100}
+	class := &schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: loopruntimev1.PlanStarter.PriorityClass().Name}, Value: 100}
 	cell0 := fake.NewClientBuilder().WithScheme(s).Build()
 	cell1 := fake.NewClientBuilder().WithScheme(s).WithObjects(class).Build()
 	r := &TenantReconciler{RuntimeFactory: cellRoutes{"": cell0, "cell-1": cell1}}
@@ -71,7 +70,7 @@ func TestReconcilePriorityClass_ChecksTheTenantCell(t *testing.T) {
 	if err := r.reconcilePriorityClass(context.Background(), pinnedTenant("cell-1")); err != nil {
 		t.Fatalf("reconcilePriorityClass on a cell that holds the class: %v", err)
 	}
-	if err := cell0.Get(context.Background(), client.ObjectKey{Name: constants.PriorityClassStarter}, &schedulingv1.PriorityClass{}); !apierrors.IsNotFound(err) {
+	if err := cell0.Get(context.Background(), client.ObjectKey{Name: loopruntimev1.PlanStarter.PriorityClass().Name}, &schedulingv1.PriorityClass{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("PriorityClass must not be written to the default cell, Get err = %v", err)
 	}
 }
@@ -87,7 +86,7 @@ func TestReconcilePriorityClass_FailsOnACellWithoutTheClass(t *testing.T) {
 	if err == nil {
 		t.Fatal("reconcilePriorityClass succeeded on a cell without the class")
 	}
-	if !strings.Contains(err.Error(), constants.PriorityClassStarter) {
+	if !strings.Contains(err.Error(), loopruntimev1.PlanStarter.PriorityClass().Name) {
 		t.Errorf("error %q does not name the missing class", err)
 	}
 	var classes schedulingv1.PriorityClassList

@@ -8,57 +8,46 @@ import (
 	"fmt"
 
 	schedulingv1 "k8s.io/api/scheduling/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/conditions"
-	"github.com/getloopscale/loop-runtime/operators/internal/constants"
 	"github.com/getloopscale/loop-runtime/operators/internal/planentitlements"
 )
 
-// reconcilePriorityClass ensures the PriorityClass for the tenant's plan exists.
-// PriorityClasses are cluster-scoped and shared across tenants of the same plan,
-// so they must NOT be deleted when a tenant is deleted.
+// reconcilePriorityClass checks that the runtime cluster of the tenant's cell holds the
+// PriorityClass of the tenant's plan, the class the api renders its app pods with
+// (getloopscale/loop-runtime#682).
 //
-// ARCH-010: PriorityClasses are created on the runtime cluster of the tenant's cell
-// only, not the build cluster.
-// Build cluster priority is intentionally flat — all builds are equal regardless of plan tier.
-// Rationale: build pods are short-lived and managed by Argo Workflows with its own queue
-// and parallelism controls. Plan-based priority would create starvation for starter tenants
-// during peak build times, which is worse than FIFO ordering.
+// The operator writes no class. Every cell holds every tenant class from its own helmfile
+// (infra/helm/tenant-priority-classes), whatever the plans of its tenants: created here, a
+// cell held only the classes of the tenants reconciled on it, and a pod naming a class the
+// cell lacks is refused at admission. A missing class fails this step, so the tenant's
+// environments are not placed on a cell that would refuse their pods.
+//
+// ARCH-010: build pods carry no plan priority. They are short-lived and Argo Workflows
+// queues them; plan-based priority would starve starter tenants at peak build times.
 func (r *TenantReconciler) reconcilePriorityClass(ctx context.Context, tenant *loopruntimev1.Tenant) error {
-	entitled := planentitlements.For(tenant.Spec.Plan)
-	pcName, pcValue, preemptionPolicy := entitled.PriorityClassName, entitled.PriorityValue, entitled.Preemption
+	name := planentitlements.For(tenant.Spec.Plan).Priority.Name
 
 	runtimeClient, err := r.runtimeClient(ctx, tenant)
 	if err != nil {
 		return err
 	}
-
-	pc := &schedulingv1.PriorityClass{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: pcName,
-		},
+	var pc schedulingv1.PriorityClass
+	err = runtimeClient.Get(ctx, client.ObjectKey{Name: name}, &pc)
+	if apierrors.IsNotFound(err) {
+		return fmt.Errorf("priorityclass %s is missing on the runtime cluster of cell %q: the cell's tenant-priority-classes release installs it", name, tenant.Spec.CellID)
 	}
-	result, err := controllerutil.CreateOrUpdate(ctx, runtimeClient, pc, func() error {
-		pc.Value = pcValue
-		pc.PreemptionPolicy = &preemptionPolicy
-		pc.GlobalDefault = false
-		pc.Description = fmt.Sprintf("PriorityClass for LoopRuntime %s plan tenants", string(tenant.Spec.Plan))
-		if pc.Labels == nil {
-			pc.Labels = make(map[string]string)
-		}
-		pc.Labels[constants.LabelManagedBy] = constants.ManagedByTenantController
-		return nil
-	})
 	if err != nil {
-		return fmt.Errorf("priorityclass %s: %w", pcName, err)
+		return fmt.Errorf("priorityclass %s: %w", name, err)
 	}
 
-	log.FromContext(ctx).Info("priorityclass reconciled", "name", pcName, "result", result)
+	log.FromContext(ctx).V(1).Info("priorityclass present", "name", name)
 	conditions.SetCondition(&tenant.Status.Conditions, conditions.TypePriorityClassReady,
-		metav1.ConditionTrue, "PriorityClassReady", "priority class provisioned", tenant.Generation)
+		metav1.ConditionTrue, "PriorityClassReady", "the tenant's cell holds its priority class", tenant.Generation)
 	return nil
 }

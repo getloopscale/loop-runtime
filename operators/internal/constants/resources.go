@@ -124,20 +124,6 @@ const (
 	MaxConsecutiveProbeFailures = 5
 )
 
-// --- PriorityClass Configuration ---
-// Plan-based scheduling priority for tenant workloads.
-// Higher values = higher priority. Only Enterprise can preempt others.
-
-const (
-	PriorityClassStarter    = "loop-runtime-tenant-starter"
-	PriorityClassGrowth     = "loop-runtime-tenant-growth"
-	PriorityClassEnterprise = "loop-runtime-tenant-enterprise"
-
-	PriorityValueStarter    int32 = 100
-	PriorityValueGrowth     int32 = 500
-	PriorityValueEnterprise int32 = 1000
-)
-
 // --- Default Service URLs ---
 // In-cluster service URLs used as defaults when environment variables are not set.
 

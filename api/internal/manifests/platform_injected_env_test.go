@@ -23,7 +23,7 @@ import (
 func TestPlatformInjectsOnlyPortIntoTheWorkloadContainer(t *testing.T) {
 	// Arrange: an app that declares no env of its own, so every variable left
 	// in the container came from the platform.
-	ri := RenderInput{TenantID: "tn-x", ProjectID: "proj", Environment: "production"}
+	ri := RenderInput{Plan: "starter", TenantID: "tn-x", ProjectID: "proj", Environment: "production"}
 	app := AppManifestInput{Name: "api", Port: 8080, Secrets: []string{"DB_URL"}}
 
 	// Act

@@ -89,7 +89,8 @@ type ReleaseScaler struct {
 	GitOps   deploycontracts.GitOpsPusher
 	Sync     SyncTrigger
 	Render   RenderSettings
-	// Plans answers the tenant's plan, which sets its pods' priority class.
+	// Plans answers the tenant's plan, which picks its pods' PriorityClass and
+	// canary steps. Required: a render without it fails (#682).
 	Plans manifests.PlanSource
 
 	// Queue takes the sync a running ArgoCD operation holds back past
@@ -314,6 +315,12 @@ func (s *ReleaseScaler) renderRelease(ctx context.Context, release *db.Release) 
 	if err != nil {
 		return "", false, fmt.Errorf("scaling: %w", err)
 	}
+	// The plan the deploy rendered with, from the same source: the pod template,
+	// PriorityClass included, stays the deployed one and no pod restarts (#682).
+	plan, err := manifests.ResolvePlan(ctx, s.Plans, tenantID)
+	if err != nil {
+		return "", false, fmt.Errorf("scaling: %w", err)
+	}
 	rendered, err := manifests.Render(manifests.RenderInput{
 		TenantID:            tenantID,
 		ProjectID:           project,
@@ -326,6 +333,7 @@ func (s *ReleaseScaler) renderRelease(ctx context.Context, release *db.Release) 
 		PrometheusAddress:   s.Render.PrometheusAddress,
 		ProgressiveDelivery: s.Render.ProgressiveDelivery,
 		LeanResources:       s.Render.LeanResources,
+		Plan:                plan,
 	})
 	if err != nil {
 		return "", false, fmt.Errorf("scaling: render manifests of release %s: %w", release.ID, err)

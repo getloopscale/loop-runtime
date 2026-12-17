@@ -359,7 +359,7 @@ func (f *reconcileLoopFakes) buildLoop(cfg BuildReconcileLoopConfig) *BuildRecon
 		cfg.ClusterIssuer = "test-issuer" // B14
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-	return NewBuildReconcileLoop(
+	loop := NewBuildReconcileLoop(
 		f.buildStore,
 		f.workflow,
 		f.orch,
@@ -370,6 +370,9 @@ func (f *reconcileLoopFakes) buildLoop(cfg BuildReconcileLoopConfig) *BuildRecon
 		logger,
 		cfg,
 	)
+	// A tenant with no subscription, as production answers one: starter.
+	loop.WithPlanLookup(&fakePlanLookup{})
+	return loop
 }
 
 func defaultBuild(id, status string) *db.Build {
