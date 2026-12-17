@@ -91,6 +91,7 @@ to [Semantic Versioning](https://semver.org/).
 - The `dogfood-gate:open` and `dogfood-gate:close` tasks and the Dogfood SLO Gate dashboard, which served the removed rollback gate alert. (#552)
 
 ### Fixed
+- A pull request the PR bot left open no longer lingers once develop has its change: `infra/tools/bot-pr.sh` closes it with a comment and deletes its branch when a later run finds nothing to change, for the image pins and the chart digests alike (#670).
 - The loopedge image builds with Go 1.27.5 and golang.org/x/net v0.64.0, which fix seven HIGH vulnerabilities the preprod preflight found (#670).
 - Tenant apps reach the platform's database entry. The tenant and preview operators take `TENANT_DATABASE_EGRESS_CIDRS` (chart value `config.tenantDatabaseEgressCidrs`), the entry's public addresses, and open TCP 5432 to those alone; they refuse to start on a private, shared or catch-all range. Staging sets the address of `db.staging.getloopscale.app`. (#666)
 - Preprod network check: reads each probe's verdict from the pod's exit code instead of an attach. A pod that ended before kubectl attached printed its verdict twice, and an open path was reported as `openopen` and counted as a failure (#648).
