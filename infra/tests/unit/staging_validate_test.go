@@ -365,6 +365,31 @@ func TestStagingValidateGivesTheSuiteTheCells(t *testing.T) {
 	}
 }
 
+// The policy probes journey reads every cluster, so the suite needs their contexts, and each
+// environment names all five clusters.
+func TestValidateGivesTheSuiteEveryCluster(t *testing.T) {
+	_, body := validateScript(t)
+	if !regexp.MustCompile(`LOOP_RUNTIME_DOGFOOD_CLUSTER_CONTEXTS="\$CLUSTER_CONTEXTS"`).MatchString(body) {
+		t.Errorf("run_suite does not name every cluster in LOOP_RUNTIME_DOGFOOD_CLUSTER_CONTEXTS:\n%s", body)
+	}
+	for _, environment := range []string{"staging", "preprod"} {
+		raw, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "validate", "environments", environment+".sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := regexp.MustCompile(`(?m)^CLUSTER_CONTEXTS="(?:\$\{VALIDATE_CLUSTER_CONTEXTS:-)?([^"}]*)\}?"$`).FindSubmatch(raw)
+		if line == nil {
+			t.Errorf("%s.sh sets no CLUSTER_CONTEXTS", environment)
+			continue
+		}
+		for _, cluster := range []string{"core", "build", "cell-0", "cell-1", "secrets"} {
+			if !regexp.MustCompile(`(^|\s)` + cluster + `(\s|$)`).Match(line[1]) {
+				t.Errorf("%s.sh: CLUSTER_CONTEXTS %q leaves out %s", environment, line[1], cluster)
+			}
+		}
+	}
+}
+
 // A build and two rollouts through canary steps take minutes. The suite's go test
 // timeout has to hold the journey, and the deploy unit has to hold the suite.
 func TestStagingValidateLeavesTimeForTheAppLifecycleJourney(t *testing.T) {
