@@ -3,19 +3,24 @@
 #
 # chart-mirror.sh
 #
-# The staging helmfiles read every third-party chart from an OCI mirror on GHCR
-# (`chartMirror` in infra/helmfile/environments/staging.yaml): one GitHub Pages
-# address that stopped answering from the host failed whole rebuilds (#302).
+# An environment's helmfiles read every third-party chart from an OCI mirror (`chartMirror`
+# in infra/helmfile/environments/<env>.yaml): one GitHub Pages address that stopped answering
+# from the staging host failed whole rebuilds (#302), and slow answers from github.com failed
+# pre-prod install rounds (#644). CHART_MIRROR_ENV names the environment, staging by default;
+# staging's mirror is on GHCR, pre-prod's in the account's own ECR.
 #
-#   chart-mirror.sh push    copies every remote chart and version the staging helmfiles
+#   chart-mirror.sh push    copies every remote chart and version the environment's helmfiles
 #                           install from its upstream repository to the mirror, skipping
 #                           the ones already there. Runs in CI (chart-mirror.yml) with
 #                           CHART_MIRROR_USERNAME and CHART_MIRROR_TOKEN, which may push
 #                           packages. CHART_MIRROR names the mirror to fill; without it,
-#                           the one staging reads.
-#   chart-mirror.sh login   logs helm in to the mirror with the GHCR read credential the
-#                           host keeps (GHCR_PULL_FILE, {"username", "password"}), so the
-#                           helmfile syncs can pull. Runs on the staging host.
+#                           the environment's. Outside staging every package must match the
+#                           sha256 infra/helmfile/environments/<env>.charts.lock records.
+#   chart-mirror.sh lock    writes that lock from the upstream packages, for review in git.
+#   chart-mirror.sh login   logs helm in to the environment's mirror: on GHCR with the read
+#                           credential the staging host keeps (GHCR_PULL_FILE, {"username",
+#                           "password"}), on ECR with `aws ecr get-login-password`.
+#   chart-mirror.sh list    prints the upstream charts.
 #
 # The credential goes to helm on stdin, never on a command line. Run from the repository
 # root.
@@ -25,20 +30,42 @@ log() { printf 'chart-mirror: %s\n' "$*" >&2; }
 fail() { log "error: $*"; exit 1; }
 
 HELMFILES=(core build cell secrets)
-STAGING_VALUES=infra/helmfile/environments/staging.yaml
+ENV="${CHART_MIRROR_ENV:-staging}"
+ENV_VALUES="infra/helmfile/environments/$ENV.yaml"
+LOCK="${CHART_MIRROR_LOCK:-infra/helmfile/environments/$ENV.charts.lock}"
+[ -f "$ENV_VALUES" ] || fail "no environment $ENV: $ENV_VALUES does not exist"
 
 mirror() {
   local m
-  m=$(sed -n 's/^chartMirror:[[:space:]]*//p' "$STAGING_VALUES" | tr -d '"' | head -1)
-  [ -n "$m" ] || fail "$STAGING_VALUES sets no chartMirror"
+  m=$(sed -n 's/^chartMirror:[[:space:]]*//p' "$ENV_VALUES" | tr -d '"' | head -1)
+  [ -n "$m" ] || fail "$ENV_VALUES sets no chartMirror"
   printf '%s\n' "$m"
 }
 
+# pull_upstream <url> <oci> <chart> <version> <dir>: the upstream package, into <dir>.
+pull_upstream() {
+  if [ "$2" = true ]; then
+    helm pull "oci://$1/$3" --version "$4" --destination "$5" >/dev/null
+  else
+    helm pull "$3" --repo "$1" --version "$4" --destination "$5" >/dev/null
+  fi
+}
+
 # The helmfiles read these with requiredEnv; listing them renders nothing that uses them.
-export LOOP_RUNTIME_DB_PASSWORD="${LOOP_RUNTIME_DB_PASSWORD:-unused}"
 export LOOP_RUNTIME_CELL_CONTEXT="${LOOP_RUNTIME_CELL_CONTEXT:-cell-0}"
 export LOOP_RUNTIME_CORE_API_ALB_DNS_NAME="${LOOP_RUNTIME_CORE_API_ALB_DNS_NAME:-core.example}"
-export OPENBAO_AWS_KMS_KEY_ID="${OPENBAO_AWS_KMS_KEY_ID:-unused}"
+export LOOP_RUNTIME_CELL_ORIGINS="${LOOP_RUNTIME_CELL_ORIGINS:-cell-0=origin.example}"
+export LOOP_RUNTIME_DB_PORT="${LOOP_RUNTIME_DB_PORT:-5432}" LOOP_RUNTIME_CACHE_PORT="${LOOP_RUNTIME_CACHE_PORT:-6379}"
+for name in LOOP_RUNTIME_DB_PASSWORD OPENBAO_AWS_KMS_KEY_ID LOOP_RUNTIME_DB_HOST \
+  LOOP_RUNTIME_DB_NAME LOOP_RUNTIME_DB_MASTER_SECRET LOOP_RUNTIME_CACHE_HOST \
+  LOOP_RUNTIME_CACHE_AUTH_SECRET LOOP_RUNTIME_VPC_ID LOOP_RUNTIME_EDGE_KVS_ARN \
+  LOOP_RUNTIME_CONSOLE_CERTIFICATE_ARN LOOP_RUNTIME_ORIGIN_CERTIFICATE_ARN \
+  LOOP_RUNTIME_CORE_API_INTERNAL_CERTIFICATE_ARN LOOP_RUNTIME_CORE_API_INTERNAL_URL \
+  LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY \
+  LOOP_RUNTIME_GITHUB_APP_SLUG LOOP_RUNTIME_GITHUB_APP_CLIENT_ID LOOP_RUNTIME_LOKI_ALB_DNS_NAME \
+  LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME; do
+  [ -n "${!name:-}" ] || export "$name=unused"
+done
 
 # upstream_charts prints "<repository url> <oci true|false> <chart> <version>" for every
 # release of a staging helmfile whose chart comes from a repository, read with the mirror
@@ -49,9 +76,10 @@ upstream_charts() {
     file="infra/helmfile/$h.helmfile.yaml.gotmpl"
     # A selector that matches nothing renders the repositories without pulling a chart;
     # helmfile exits 3 for the empty selection.
-    repos=$(helmfile -f "$file" -e staging --state-values-set chartMirror= \
+    repos=$(helmfile -f "$file" -e "$ENV" --state-values-set chartMirror= \
       --selector name=no-release-has-this-name build --skip-deps 2>/dev/null || true)
-    releases=$(helmfile -f "$file" -e staging --state-values-set chartMirror= list --output json --skip-charts)
+    releases=$(helmfile -f "$file" -e "$ENV" --state-values-set chartMirror= list --output json --skip-charts) ||
+      fail "listing the releases of $file for $ENV"
     python3 -c '
 import json, sys, yaml
 repos = {}
@@ -73,11 +101,19 @@ for rel in json.loads(sys.argv[2]):
   done | sort -u
 }
 
+# locked_sha256 <chart> <version>: the sha256 the lock records for the package, if any.
+locked_sha256() {
+  awk -v c="$1" -v v="$2" '$1 == c && $2 == v { print $3 }' "$LOCK" 2>/dev/null
+}
+
 push() {
-  local target user dir url oci chart version
+  local target user dir url oci chart version want got
   target="${CHART_MIRROR:-$(mirror)}"
   user="${CHART_MIRROR_USERNAME:?CHART_MIRROR_USERNAME is required to push to the mirror}"
   : "${CHART_MIRROR_TOKEN:?CHART_MIRROR_TOKEN is required to push to the mirror}"
+  if [ "$ENV" != staging ] && [ ! -f "$LOCK" ]; then
+    fail "$LOCK is missing: outside staging every package is checked against it (chart-mirror.sh lock)"
+  fi
   printf '%s' "$CHART_MIRROR_TOKEN" | helm registry login "${target%%/*}" -u "$user" --password-stdin >/dev/null
   dir=$(mktemp -d)
   # The trap runs after push returns, when the local is gone: it gets the path, not the name.
@@ -85,15 +121,20 @@ push() {
   trap "rm -rf '$dir'" EXIT
   local copied=0 present=0
   while read -r url oci chart version; do
+    want=""
+    if [ "$ENV" != staging ]; then
+      want=$(locked_sha256 "$chart" "$version")
+      [ -n "$want" ] || fail "$chart $version is not in $LOCK: run chart-mirror.sh lock and review the change"
+    fi
     if helm show chart "oci://$target/$chart" --version "$version" >/dev/null 2>&1; then
       present=$((present + 1))
       continue
     fi
     rm -rf "${dir:?}/chart" && mkdir "$dir/chart"
-    if [ "$oci" = true ]; then
-      helm pull "oci://$url/$chart" --version "$version" --destination "$dir/chart" >/dev/null
-    else
-      helm pull "$chart" --repo "$url" --version "$version" --destination "$dir/chart" >/dev/null
+    pull_upstream "$url" "$oci" "$chart" "$version" "$dir/chart"
+    if [ -n "$want" ]; then
+      got=$(sha256sum "$dir"/chart/*.tgz | awk '{ print $1 }')
+      [ "$got" = "$want" ] || fail "$chart $version from $url has sha256 $got, but $LOCK records $want; nothing of it was pushed"
     fi
     helm push "$dir"/chart/*.tgz "oci://$target" >/dev/null
     log "copied $chart $version from $url"
@@ -102,18 +143,48 @@ push() {
   log "$copied copied, $present already in $target"
 }
 
+# lock writes the sha256 of every upstream package to $LOCK, one "<chart> <version> <sha256>"
+# per line. A change of the file is a change of what the environment installs: review it.
+lock() {
+  local dir url oci chart version tmp
+  dir=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "rm -rf '$dir'" EXIT
+  tmp="$dir/lock"
+  {
+    printf '# The sha256 of every third-party chart package the %s helmfiles install, which\n' "$ENV"
+    printf '# infra/staging/chart-mirror.sh push checks before it copies one to the mirror.\n'
+    printf '# Written by CHART_MIRROR_ENV=%s infra/staging/chart-mirror.sh lock.\n' "$ENV"
+  } >"$tmp"
+  while read -r url oci chart version; do
+    rm -rf "${dir:?}/chart" && mkdir "$dir/chart"
+    pull_upstream "$url" "$oci" "$chart" "$version" "$dir/chart"
+    printf '%s %s %s\n' "$chart" "$version" "$(sha256sum "$dir"/chart/*.tgz | awk '{ print $1 }')" >>"$tmp"
+  done < <(upstream_charts)
+  mv "$tmp" "$LOCK"
+  log "wrote $LOCK"
+}
+
 login() {
-  local file="${GHCR_PULL_FILE:-/etc/loop-runtime-staging/ghcr-pull.json}" target user
-  [ -r "$file" ] || fail "$file is missing: taskfiles/staging.yml documents it"
+  local target host region user file
   target=$(mirror)
-  user=$(jq -r '.username' "$file")
-  jq -j '.password' "$file" | helm registry login "${target%%/*}" -u "$user" --password-stdin >/dev/null
+  host="${target%%/*}"
+  if [[ "$host" =~ ^[0-9]+\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.com$ ]]; then
+    region="${BASH_REMATCH[1]}"
+    aws ecr get-login-password --region "$region" | helm registry login "$host" -u AWS --password-stdin >/dev/null
+  else
+    file="${GHCR_PULL_FILE:-/etc/loop-runtime-staging/ghcr-pull.json}"
+    [ -r "$file" ] || fail "$file is missing: taskfiles/staging.yml documents it"
+    user=$(jq -r '.username' "$file")
+    jq -j '.password' "$file" | helm registry login "$host" -u "$user" --password-stdin >/dev/null
+  fi
   log "helm reads charts from $target"
 }
 
 case "${1:-}" in
   push) push ;;
   login) login ;;
+  lock) lock ;;
   list) upstream_charts ;;
-  *) fail "usage: chart-mirror.sh push|login|list" ;;
+  *) fail "usage: chart-mirror.sh push|lock|login|list" ;;
 esac

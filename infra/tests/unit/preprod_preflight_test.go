@@ -75,6 +75,13 @@ func preprodPreflight(t *testing.T, phase string, env ...string) (calls []string
 		t.Fatal(readErr)
 	}
 	write("infra/preprod/preflight.sh", string(script), 0o755)
+	for _, file := range []string{"infra/staging/chart-mirror.sh", "infra/helmfile/environments/preprod.yaml"} {
+		body, err := os.ReadFile(filepath.Join(repoRoot(), file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(file, string(body), 0o755)
+	}
 	write("infra/helm/velero/Chart.yaml", preflightLocalChart, 0o644)
 	for _, file := range []string{"core", "build", "cell", "secrets"} {
 		write("infra/helmfile/"+file+".helmfile.yaml.gotmpl", "", 0o644)
@@ -84,6 +91,7 @@ func preprodPreflight(t *testing.T, phase string, env ...string) (calls []string
 		write("bin/"+name, "#!/usr/bin/env bash\necho \""+name+" $*\" >> \"$CALLS\"\n"+body, 0o755)
 	}
 	stub("aws", `case "$*" in
+  "ecr get-login-password"*) [[ -z "${NO_ECR_LOGIN:-}" ]] || { echo "AccessDeniedException: ecr:GetAuthorizationToken" >&2; exit 254; }; echo ecr-token ;;
   "sts get-caller-identity"*) [[ -z "${BAD_CREDENTIALS:-}" ]] || { echo "Unable to locate credentials" >&2; exit 253; }; echo arn:aws:sts::1:assumed-role/preprod-apply/run ;;
 esac
 `)
@@ -91,7 +99,8 @@ esac
 `)
 	stub("curl", `[[ -z "${CRD_DOWN:-}" || "$*" != *"$CRD_DOWN"* ]]
 `)
-	stub("helm", `if [[ -n "${DOWN_REPO:-}" && "$*" == *"$DOWN_REPO"* ]]; then
+	stub("helm", `[[ "$1 $2" == "registry login" ]] && { cat >/dev/null; exit 0; }
+if [[ -n "${DOWN_REPO:-}" && "$*" == *"$DOWN_REPO"* ]]; then
   echo "Error: looks like \"$DOWN_REPO\" is not a valid chart repository or cannot be reached" >&2
   exit 1
 fi
@@ -189,5 +198,30 @@ func TestPreprodPreflightOfOpenBaoAsksOnlyTheSecretsCluster(t *testing.T) {
 		if strings.HasPrefix(call, "kubectl --context ") && !strings.HasPrefix(call, "kubectl --context secrets ") {
 			t.Errorf("asked another cluster: %q", call)
 		}
+	}
+}
+
+// Pre-prod's charts come from the ECR mirror (#644), which needs a login: the preflight logs
+// helm in before its first download, and names a login that fails.
+func TestPreprodPreflightLogsInToTheChartMirrorBeforeItDownloads(t *testing.T) {
+	calls, out, err := preprodPreflight(t, "platform")
+	if err != nil {
+		t.Fatalf("preflight.sh: %v\n%s", err, out)
+	}
+	login, firstPull := -1, -1
+	for i, call := range calls {
+		if strings.HasPrefix(call, "helm registry login 697741969364.dkr.ecr.us-east-1.amazonaws.com -u AWS --password-stdin") && login < 0 {
+			login = i
+		}
+		if strings.HasPrefix(call, "helm pull ") && firstPull < 0 {
+			firstPull = i
+		}
+	}
+	if login < 0 || firstPull < 0 || login > firstPull {
+		t.Errorf("helm must log in to the ECR mirror before the first download (login at %d, first pull at %d):\n  %s", login, firstPull, strings.Join(calls, "\n  "))
+	}
+	_, out, err = preprodPreflight(t, "platform", "NO_ECR_LOGIN=1")
+	if err == nil || !strings.Contains(out, "chart mirror") {
+		t.Errorf("a failed mirror login must fail the preflight and name the mirror, got err %v:\n%s", err, out)
 	}
 }
