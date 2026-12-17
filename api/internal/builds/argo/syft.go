@@ -172,8 +172,10 @@ echo "SBOM generated and uploaded successfully"
 		// 512Mi request gives headroom without bloating cluster scheduling.
 		// Future v1.1: tune per-app via loopzero.yaml resource hints.
 		Resources: &forge.ResourceRequirements{
-			Requests: forge.ResourceList{CPU: "100m", Memory: "512Mi"},
-			Limits:   forge.ResourceList{CPU: "500m", Memory: "2Gi"},
+			// Syft unpacks the image it scans under /tmp: the image BuildKit
+			// produced, so the same disk bound.
+			Requests: forge.ResourceList{CPU: "100m", Memory: "512Mi", EphemeralStorage: BuildKitEphemeralStorageRequest},
+			Limits:   forge.ResourceList{CPU: "500m", Memory: "2Gi", EphemeralStorage: BuildKitEphemeralStorageLimit},
 		},
 		SecurityContext: &model.SecurityContext{
 			RunAsUser:    forge.Ptr(rootlessUID),

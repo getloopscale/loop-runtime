@@ -18,6 +18,10 @@
 //                     an app reach (getloopscale/loop-runtime#665). "ETIMEDOUT" is a
 //                     connection the network dropped; "ECONNREFUSED" is one a host
 //                     answered and refused.
+//   POST /fill?mb=<n> answers 202 with {"pod": <hostname>} and then writes n MiB to
+//                     /tmp, one MiB at a time, to show the platform bounds an app's
+//                     disk (getloopscale/loop-runtime#671): past the bound the kubelet
+//                     evicts the pod
 //
 // The value of a variable never leaves the process: the caller compares the
 // SHA-256 with the one of the value it set. Only names that start with PROBE_
@@ -33,6 +37,8 @@ const http = require("node:http");
 const crypto = require("node:crypto");
 const net = require("node:net");
 const tls = require("node:tls");
+const fs = require("node:fs");
+const os = require("node:os");
 
 const port = Number(process.env.PORT) || 3000;
 const probeName = /^PROBE_[A-Z0-9_]{1,64}$/;
@@ -97,12 +103,45 @@ function dial(res, url) {
   socket.on("error", (err) => finish(false, err.code || err.message));
 }
 
+// fill writes mb MiB of zeros to /tmp/fill after it answered, so the caller learns which
+// pod took the request before the kubelet stops it.
+function fill(res, url) {
+  const mb = Number(url.searchParams.get("mb"));
+  if (!Number.isInteger(mb) || mb < 1 || mb > 4096) {
+    return send(res, 400, { error: "mb must be a whole number from 1 to 4096" });
+  }
+  send(res, 202, { pod: os.hostname(), mb });
+  const chunk = Buffer.alloc(1024 * 1024);
+  let written = 0;
+  const fd = fs.openSync("/tmp/fill", "w");
+  const next = () => {
+    if (written >= mb) {
+      fs.closeSync(fd);
+      console.log(JSON.stringify({ msg: "fill done", mb: written }));
+      return;
+    }
+    fs.write(fd, chunk, (err) => {
+      if (err) {
+        console.log(JSON.stringify({ msg: "fill stopped", mb: written, error: err.code || err.message }));
+        fs.closeSync(fd);
+        return;
+      }
+      written += 1;
+      setImmediate(next);
+    });
+  };
+  next();
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://env-probe");
   console.log(JSON.stringify({ msg: "request", method: req.method, path: url.pathname, marker: url.searchParams.get("marker") }));
 
   if (req.method === "POST" && url.pathname === "/hook") {
     return receiveHook(req, res, url);
+  }
+  if (req.method === "POST" && url.pathname === "/fill") {
+    return fill(res, url);
   }
   if (req.method !== "GET") {
     return send(res, 405, { error: "method not allowed" });
