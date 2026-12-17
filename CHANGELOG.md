@@ -90,6 +90,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
+- The build cluster no longer installs the CI proof of concept of 2026-05: the `argo-ci-namespace`, `argo-events` and `argo-events-bus` releases and their charts are gone. Nothing ever used them: no Sensor, EventSource or WorkflowTemplate existed, and nothing submitted to `argo-ci`. Once preprod enforces NetworkPolicy, the `argo-ci` policy would have cut a workflow off the private API server, and its Gitea rule pointed at a cluster where Gitea does not run. The unused `defaultStorageClass` value and the `argo-events` log scrape went with them (#712).
 - Warning alerts with no signal behind them: `GiteaAuthLatencyHigh`, `LoopRuntimeDBSlowQueries`, `LoopRuntimeMinIODown`, `LoopRuntimeOTelSpanDropRate`, `LoopRuntimeWorkqueueTerminalWriteFailed`, `AdmissionDeniedRateHigh_OutsideChaos` and `ChaosWindowStuckOpen`, and `LoopRuntimeMisplacedTenant`, which duplicated `MisplacedTenantDetected`. The info alert `LoopRuntimePolicyControllerVerificationFailuresPresent` goes too: it read the metric policy-controller does not have. (#556)
 - The `tenant` label of `loop_runtime_domain_cname_check_failures_total`. The API log names the domain and the tenant of each failed check. (#556)
 - Seven critical alerts that could never fire. (#552)
@@ -164,6 +165,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- Tenant and preview namespaces keep the NetworkPolicies the platform writes there exactly as it wrote them; the operator labels them with their owning controller, and the cells admission policy guards them.
 - The API refuses to start outside local mode without an Argo callback secret of its own, and `LOOP_RUNTIME_ENV` must be set: a process that names no mode no longer runs as development. (#668)
 - Outside local profiles, Helm releases read secrets from Kubernetes Secrets only, never from the sync's environment or the development values, and Argo CD's notifier reads its callback secret from `argocd-notifications-secret`, which External Secrets writes where Secrets Manager is on. Every environment declares `profile.localSecrets`. (#668)
 - Every helmfile keeps five revisions of each release (`helmDefaults.historyMax`) instead of Helm's default of ten. (#668)
