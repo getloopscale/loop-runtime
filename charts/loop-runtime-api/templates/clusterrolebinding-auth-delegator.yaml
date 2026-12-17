@@ -1,6 +1,6 @@
-{{- if .Values.config.planLimitsReaders }}
+{{- if or .Values.config.planLimitsReaders .Values.config.platformEventSources }}
 # The API checks the projected token a platform service presents to
-# /internal/v1/tenants/{tenantID}/plan-limits with a TokenReview, which
+# /internal/v1/tenants/{tenantID}/plan-limits and /internal/v1/events with a TokenReview, which
 # system:auth-delegator allows (and SubjectAccessReviews, which the API does not use).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
