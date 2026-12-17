@@ -11,6 +11,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/audit"
 	"github.com/getloopscale/loop-runtime/api/internal/builds"
+	"github.com/getloopscale/loop-runtime/api/internal/builds/imagecheck"
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
@@ -28,6 +29,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/release"
 	"github.com/getloopscale/loop-runtime/api/internal/scaling"
 	"github.com/getloopscale/loop-runtime/api/internal/sse"
+	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 )
 
 // Loop is one named background loop; Start blocks until ctx is done.
@@ -71,6 +73,12 @@ type Deps struct {
 	// feeds the dashboard's project badge. Optional: nil (the default, and
 	// what LOOP_RUNTIME_DATA_PLANE_POLLER_ENABLED=false wires) runs no poller.
 	ReadinessSource environments.ReplicasReadySource
+
+	// ImageSizeCap holds each image a build pushed to the size cap of the
+	// tenant's plan before the release (#681). Required when the tenant
+	// registry is ECR: NewImageSizeCap builds it, and Build refuses to run
+	// the build loop without it.
+	ImageSizeCap builds.ImageSizeCap
 
 	// CellID scopes the build/release loops to one cell (the controller's
 	// LOOP_RUNTIME_CELL_ID). Empty means every cell, and no per-cell concurrency cap.
@@ -137,6 +145,13 @@ func newReconcileLoop(cfg config.Config, d Deps, logger *slog.Logger) *builds.Bu
 	// The plan picks the canary steps and the pods' PriorityClass (#682). On the
 	// background pool: plan lookups carry no tenant scope.
 	loop.WithPlanLookup(store.NewPlanLimitsStore(d.WorkerPool))
+	if cfg.TenantRegistryECR && d.ImageSizeCap == nil {
+		// A build loop without the cap would release images of any size.
+		panic("backgroundloops: the tenant registry is ECR and Deps.ImageSizeCap is nil: build it with NewImageSizeCap")
+	}
+	if d.ImageSizeCap != nil {
+		loop.WithImageSizeCap(d.ImageSizeCap)
+	}
 	return loop
 }
 
@@ -253,6 +268,28 @@ func NewReadinessSource(cfg config.Config) (environments.ReplicasReadySource, er
 		return nil, fmt.Errorf("data-plane readiness poller: %w", err)
 	}
 	return source, nil
+}
+
+// NewImageSizeCap builds the image size cap of the build loop (#681) on the
+// tenant registry and the plan limits, or returns nil when the tenant registry
+// is not ECR (LOOP_RUNTIME_TENANT_REGISTRY_ECR). The API's role needs
+// ecr:DescribeImages, ecr:BatchGetImage and ecr:BatchDeleteImage on the tenant
+// repositories. Both binaries call it and refuse to start on its error.
+func NewImageSizeCap(ctx context.Context, cfg config.Config, workerPool *db.PgxAdapter, logger *slog.Logger) (builds.ImageSizeCap, error) {
+	if !cfg.TenantRegistryECR {
+		return nil, nil
+	}
+	registry, err := imagecheck.NewECRFromEnvironment(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("image size cap: %w", err)
+	}
+	return &imagecheck.SizeCap{
+		Registry: registry,
+		// On the background pool: plan lookups carry no tenant scope.
+		Limits:      enforcement.NewPlanLimiter(store.NewPlanLimitsStore(workerPool), logger),
+		RegistryURL: cfg.RegistryURL,
+		UpgradeURL:  cfg.BillingUpgradeURL,
+	}, nil
 }
 
 // CNAMETarget is the hostname custom domains must CNAME to.

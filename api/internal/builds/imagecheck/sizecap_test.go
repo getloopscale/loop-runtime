@@ -74,8 +74,8 @@ func TestSizeCapRoundsAPartialMiBUp(t *testing.T) {
 	}
 }
 
-// Over the cap, the refusal gives the image's size, the cap and the plan, and says what to
-// do; the image the build pushed is deleted, index, image and attestation.
+// Over the cap, the refusal gives the image's size, the cap and the plan by its product
+// name (starter is Hobby), and says what to do; the image the build pushed is deleted, index, image and attestation.
 func TestSizeCapRefusesAndDeletesAnImageOverTheCap(t *testing.T) {
 	registry := pushedImage(t, 1126<<20)
 	limits := &planCaps{plan: "starter", caps: map[string]int{ImageSizeMetric: 1024}}
@@ -86,7 +86,7 @@ func TestSizeCapRefusesAndDeletesAnImageOverTheCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Check error = %v", err)
 	}
-	for _, want := range []string{`"api"`, "1.10 GiB", "1.00 GiB", "Starter", "https://app.example.test/billing"} {
+	for _, want := range []string{`"api"`, "1.10 GiB", "1.00 GiB", "Hobby", "https://app.example.test/billing"} {
 		if !strings.Contains(refusal, want) {
 			t.Errorf("refusal %q does not name %s", refusal, want)
 		}

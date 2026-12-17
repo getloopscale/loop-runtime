@@ -6,6 +6,7 @@ package builds
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -129,7 +130,11 @@ type BuildReconcileLoop struct {
 	// without it every build completion fails instead of deploying at the
 	// wrong priority (#682).
 	planLookup TenantPlanLookup
-	eventStore interface {
+	// imageSizeCap holds each image the build pushed to the plan's size cap
+	// before the release (#681). Nil when the tenant registry is not ECR
+	// (local development); production wires it with the ECR registry.
+	imageSizeCap ImageSizeCap
+	eventStore   interface {
 		Append(ctx context.Context, buildID string, eventType string, data json.RawMessage) (int64, error)
 	}
 	logger *slog.Logger
@@ -240,8 +245,44 @@ type ImageSizeCap interface {
 	Check(ctx context.Context, tenantID, projectID, app, digest string) (refusal string, err error)
 }
 
-// WithImageSizeCap attaches the cap.
+// WithImageSizeCap attaches the cap. backgroundloops wires imagecheck.SizeCap
+// when the tenant registry is ECR.
 func (r *BuildReconcileLoop) WithImageSizeCap(sizeCap ImageSizeCap) {
+	r.imageSizeCap = sizeCap
+}
+
+// imageSizeRefusal checks every image this build pushed against the plan's
+// size cap. It returns the reason to fail the build with, or "" when every
+// image is within the cap. A reused image is not checked: a release already
+// runs it, and it was held to the cap when it was built.
+func (r *BuildReconcileLoop) imageSizeRefusal(ctx context.Context, build *db.Build, apps []deploycontracts.AppRelease) string {
+	if r.imageSizeCap == nil {
+		return ""
+	}
+	for _, app := range apps {
+		if app.ImageReused {
+			continue
+		}
+		if app.ImageDigestSHA256 == "" {
+			r.logger.Error("reconcile loop: a built image has no digest to measure",
+				"build_id", build.ID, "app", app.Name)
+			return fmt.Sprintf("The size of the image of app %q could not be checked: the build reported no image digest. Retry the build.", app.Name)
+		}
+		refusal, err := r.imageSizeCap.Check(ctx, build.TenantID, build.ProjectID, app.Name, app.ImageDigestSHA256)
+		if refusal != "" {
+			if err != nil {
+				r.logger.Error("reconcile loop: an image over the size cap was not deleted",
+					"build_id", build.ID, "app", app.Name, "digest", app.ImageDigestSHA256, "error", err)
+			}
+			return refusal
+		}
+		if err != nil {
+			r.logger.Error("reconcile loop: image size check failed",
+				"build_id", build.ID, "app", app.Name, "digest", app.ImageDigestSHA256, "error", err)
+			return fmt.Sprintf("The size of the image of app %q could not be checked against the plan's limit. Retry the build.", app.Name)
+		}
+	}
+	return ""
 }
 
 // WithPlanLookup attaches the TenantPlanLookup the render paths read the
