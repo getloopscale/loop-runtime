@@ -201,7 +201,14 @@ func pinnedChart(t *testing.T, helmfile, env string, r listedRelease, extraEnv [
 	if !ok {
 		t.Fatalf("%s has no repository %s", helmfile, name)
 	}
-	return remoteChart{url: repo.URL, name: chart, version: r.Version, oci: repo.OCI}
+	return remoteChart{url: repo.URL, name: chart, version: chartVersion(r.Version), oci: repo.OCI}
+}
+
+// chartVersion drops the digest a preprod release appends to its version. The digest names
+// the package in preprod's mirror; the upstream repository knows the chart by version only.
+func chartVersion(version string) string {
+	v, _, _ := strings.Cut(version, "@")
+	return v
 }
 
 // wrapperWithDependencies copies a chart of ours and adds the charts it depends on, so the
