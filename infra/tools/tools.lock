@@ -8,9 +8,9 @@
 # CLI's installer. infra/tools/install-tools.sh installs them, and refuses a download whose
 # sha256 differs. Each hash was checked on 2026-12-16 against the project's published
 # checksums (kubectl .sha256, helm .sha256sum, helmfile checksums.txt, cosign_checksums.txt,
-# yq checksums, jq sha256sum.txt, oras_<version>_checksums.txt) and, for the AWS CLI, which
-# publishes none, computed from archives whose PGP signature verified with the AWS CLI Team key
-# FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C.
+# yq checksums, jq sha256sum.txt, oras and trivy <name>_<version>_checksums.txt) and, for the
+# AWS CLI, which publishes none, computed from archives whose PGP signature verified with the
+# AWS CLI Team key FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C.
 kubectl	v1.37.4	linux/amd64	dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8	https://dl.k8s.io/release/v1.37.4/bin/linux/amd64/kubectl	-
 kubectl	v1.37.4	linux/arm64	266da77a984d697e61062c7e37ddfee81b95804913ea7e564a9188a04784d871	https://dl.k8s.io/release/v1.37.4/bin/linux/arm64/kubectl	-
 helm	v3.22.1	linux/amd64	896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea	https://get.helm.sh/helm-v3.22.1-linux-amd64.tar.gz	tar.gz:linux-amd64/helm
@@ -27,3 +27,5 @@ aws	2.44.2	linux/amd64	42d4fca8d3bbab5de734bab00318ddda03d61a7f7dac6dfda7b683b70
 aws	2.44.2	linux/arm64	cdd0573ef9b806a0509739f8bf4a500c6b754bfcebe72e3fe96c504e4634d56e	https://awscli.amazonaws.com/awscli-exe-linux-aarch64-2.44.2.zip	zip:awscli
 oras	1.4.0	linux/amd64	d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1	https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz	tar.gz:oras
 oras	1.4.0	linux/arm64	0791fc200831563e498638d30e8ee8aac20ad1da2610760120fe3f770e12a8a4	https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_arm64.tar.gz	tar.gz:oras
+trivy	0.70.0	linux/amd64	8b4376d5d6befe5c24d503f10ff136d9e0c49f9127a4279fd110b727929a5aa9	https://github.com/aquasecurity/trivy/releases/download/v0.70.0/trivy_0.70.0_Linux-64bit.tar.gz	tar.gz:trivy
+trivy	0.70.0	linux/arm64	2f6bb988b553a1bbac6bdd1ce890f5e412439564e17522b88a4541b4f364fc8d	https://github.com/aquasecurity/trivy/releases/download/v0.70.0/trivy_0.70.0_Linux-ARM64.tar.gz	tar.gz:trivy

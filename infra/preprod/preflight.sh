@@ -6,7 +6,8 @@
 #
 # What install.sh needs from outside, checked before it changes anything: the AWS credentials,
 # the API of every cluster of the phase, the Prometheus Operator CRDs it applies, and every
-# chart the phase's helmfiles install, downloaded from its repository. A chart repository that
+# chart the phase's helmfiles install, downloaded from its repository, and, for the platform
+# phase, every image preprod pins, scanned by Trivy. A chart repository that
 # did not answer used to show only inside a sync, minutes into an install that had already
 # changed the clusters (#644). Every failure is named, all at once, and nothing is written
 # anywhere but a temporary directory and the kubeconfig install.sh hands in.
@@ -151,6 +152,37 @@ for reason in "$charts"/*.failed; do
   [[ -e "$reason" ]] && fail "$(cat "$reason")"
 done
 log "$count charts checked"
+
+# The last barrier before AWS: an image preprod pins that has a CRITICAL or HIGH vulnerability
+# with a fix is refused, with the policy of the publish gate (the trivy-scan step of
+# .github/workflows/build-publish.yml). Pins once ran builds from before a CVE fix (#670). Trivy
+# reads ECR with the AWS credentials checked above.
+if [[ "$phase" == platform ]]; then
+  environment="infra/helmfile/environments/preprod.yaml"
+  registry="$(yq -r '.platformImages.registry' "$environment")"
+  log "images: CRITICAL and HIGH vulnerabilities with a fix"
+  if ! out="$(with_retry trivy image --download-db-only --quiet 2>&1)"; then
+    fail "the Trivy vulnerability database cannot be downloaded: $(tail -n 1 <<<"$out")"
+  else
+    ignore=()
+    [[ ! -f .trivyignore ]] || ignore=(--ignorefile .trivyignore)
+    scanned=0
+    while read -r image tag; do
+      ref="$registry$image:$tag"
+      scanned=$((scanned + 1))
+      status=0
+      out="$(trivy image --skip-db-update --quiet --scanners vuln --severity CRITICAL,HIGH \
+        --ignore-unfixed --exit-code 4 --format table "${ignore[@]}" "$ref" 2>&1)" || status=$?
+      case "$status" in
+        0) ;;
+        4) fail "image $ref has CRITICAL or HIGH vulnerabilities with a fix: pin a newer build
+$out" ;;
+        *) fail "image $ref cannot be scanned: $(tail -n 1 <<<"$out")" ;;
+      esac
+    done < <(yq -r '.platformImages.tags | to_entries[] | .key + " " + .value' "$environment")
+    log "$scanned images scanned"
+  fi
+fi
 
 if (( ${#failures[@]} > 0 )); then
   log "${#failures[@]} problem(s), nothing was changed:"
