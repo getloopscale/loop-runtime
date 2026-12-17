@@ -403,6 +403,7 @@ profile:
   localObjectStore: false
   inClusterObjectStore: false
   awsSecretsManager: true
+  localSecrets: false           # true: secrets are read from the sync's environment or are the published development values, and land in the release values Helm stores. Only for clusters thrown away after use; false reads every secret from a Kubernetes Secret
   awsLoadBalancerController: true
   localRegistry: false
   secretFetchBroker: true

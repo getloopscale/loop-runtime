@@ -2,7 +2,8 @@
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package config centralizes all environment-based configuration for the LoopRuntime API.
-// Every value has a sensible default for local k3d development.
+// Every value has a sensible default for local k3d development (LOOP_RUNTIME_ENV=development,
+// which must be set explicitly).
 // In production (LOOP_RUNTIME_ENV=production), security-sensitive values MUST be set explicitly.
 package config
 
@@ -39,7 +40,7 @@ const (
 	devDefaultMinIOAccessKey = "loop-runtime-admin"
 	//nolint:gosec // G101: dev default, refused in production by validateProductionCredentials
 	devDefaultMinIOSecretKey = "loop-runtime-dev-password"
-	//nolint:gosec // G101: dev default, refused in production by validateProductionCredentials
+	//nolint:gosec // G101: dev default, refused outside development by validateArgoCallbackSecret
 	devDefaultArgoCallbackSecret = "loop-runtime-dev-callback-secret"
 	//nolint:gosec // G101: dev default, refused in production by validateProductionCredentials
 	devDefaultBootstrapSecret = "loop-runtime-dev-bootstrap-secret"
@@ -472,7 +473,9 @@ func Load() Config {
 		// Server
 		Port:        envOr("PORT", "3001"),
 		MetricsPort: envOr("METRICS_PORT", "9090"),
-		Env:         envOr("LOOP_RUNTIME_ENV", "development"),
+		// No default: a process that names no mode is not local development, and
+		// validateEnv refuses to start it.
+		Env:         os.Getenv("LOOP_RUNTIME_ENV"),
 
 		TracingEnabled:             envBool("LOOP_RUNTIME_TRACING_ENABLED", true),
 		OTelEndpoint:               os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
@@ -564,7 +567,7 @@ func Load() Config {
 		ArgocdToken:         os.Getenv("ARGOCD_TOKEN"),
 		MinIOAccessKey:      envOr("MINIO_ACCESS_KEY", objectStoreDefault(awsRole, devDefaultMinIOAccessKey)),
 		MinIOSecretKey:      envOr("MINIO_SECRET_KEY", objectStoreDefault(awsRole, devDefaultMinIOSecretKey)),
-		ArgoCallbackSecret:  envOr("LOOP_RUNTIME_ARGO_CALLBACK_SECRET", devDefaultArgoCallbackSecret),
+		ArgoCallbackSecret:  os.Getenv("LOOP_RUNTIME_ARGO_CALLBACK_SECRET"),
 		BootstrapSecret:     envOr("LOOP_RUNTIME_BOOTSTRAP_SECRET", devDefaultBootstrapSecret),
 		SecretEncryptionKey: os.Getenv("LOOP_RUNTIME_SECRET_ENCRYPTION_KEY"), // SEC-001: empty = no encryption (dev only)
 
@@ -680,6 +683,11 @@ func Load() Config {
 	if cfg.RegistryURL == "" && cfg.Env == "development" {
 		cfg.RegistryURL = "k3d-loop-runtime-registry:5000"
 	}
+	// The development callback secret is public, so only explicit local development
+	// falls back to it. Anywhere else an unset secret stays empty and Validate refuses it.
+	if cfg.ArgoCallbackSecret == "" && cfg.Env == "development" {
+		cfg.ArgoCallbackSecret = devDefaultArgoCallbackSecret
+	}
 	cfg.loadErrors = l.errs
 	return cfg
 }
@@ -759,6 +767,9 @@ func (c Config) Validate() error {
 	if err := c.validateTLSPosture(); err != nil {
 		return err
 	}
+	if err := c.validateArgoCallbackSecret(); err != nil {
+		return err
+	}
 	if err := c.validateProductionCredentials(); err != nil {
 		return err
 	}
@@ -806,6 +817,9 @@ func (c Config) validateDataPlanePoller() error {
 // sec-008). MUST run first — all downstream IsProduction() checks
 // trust c.Env after this gate.
 func (c Config) validateEnv() error {
+	if c.Env == "" {
+		return fmt.Errorf("LOOP_RUNTIME_ENV is not set; set it to development, staging or production (only development allows the public development defaults)")
+	}
 	if !isValidEnv(c.Env) {
 		return fmt.Errorf("LOOP_RUNTIME_ENV=%q invalid; allowed: development, staging, production", c.Env)
 	}
@@ -875,13 +889,29 @@ func (c Config) validateTimeouts() error {
 	return nil
 }
 
-// validateSecretEncryptionKey enforces SEC-001 — encryption key is
-// mandatory in production. Also warns when dev callback secret is in
-// use outside production.
-func (c Config) validateSecretEncryptionKey() error {
-	if c.ArgoCallbackSecret == "loop-runtime-dev-callback-secret" && !c.IsProduction() {
-		slog.Warn("using default callback secret — only acceptable for local development")
+// validateArgoCallbackSecret refuses to start outside local development without a
+// callback secret of the environment's own. The Argo CD callback endpoint trusts
+// whoever presents this secret, and the development value is published in the
+// repository.
+func (c Config) validateArgoCallbackSecret() error {
+	if c.Env == "development" {
+		if c.ArgoCallbackSecret == devDefaultArgoCallbackSecret {
+			slog.Warn("using the development Argo callback secret, which is only acceptable for local development")
+		}
+		return nil
 	}
+	if c.ArgoCallbackSecret == "" {
+		return fmt.Errorf("LOOP_RUNTIME_ARGO_CALLBACK_SECRET is required when LOOP_RUNTIME_ENV=%s; only development may run without one", c.Env)
+	}
+	if c.ArgoCallbackSecret == devDefaultArgoCallbackSecret {
+		return fmt.Errorf("LOOP_RUNTIME_ARGO_CALLBACK_SECRET is the public development value, which is refused when LOOP_RUNTIME_ENV=%s; set a secret of this environment's own", c.Env)
+	}
+	return nil
+}
+
+// validateSecretEncryptionKey enforces SEC-001: the encryption key is
+// mandatory in production.
+func (c Config) validateSecretEncryptionKey() error {
 	if c.SecretEncryptionKey == "" {
 		if c.IsProduction() {
 			return fmt.Errorf("LOOP_RUNTIME_SECRET_ENCRYPTION_KEY is required in production — secrets must be encrypted at rest")
@@ -925,9 +955,6 @@ func (c Config) validateProductionCredentials() error {
 	}
 	if c.BootstrapSecret == devDefaultBootstrapSecret {
 		return fmt.Errorf("LOOP_RUNTIME_BOOTSTRAP_SECRET using default dev value in production — override via LOOP_RUNTIME_BOOTSTRAP_SECRET env var")
-	}
-	if c.ArgoCallbackSecret == devDefaultArgoCallbackSecret {
-		return fmt.Errorf("LOOP_RUNTIME_ARGO_CALLBACK_SECRET using default dev value in production — override via LOOP_RUNTIME_ARGO_CALLBACK_SECRET env var")
 	}
 	return nil
 }

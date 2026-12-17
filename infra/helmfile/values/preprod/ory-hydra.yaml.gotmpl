@@ -1,13 +1,11 @@
-# preprod overlay for ory-hydra: DSN and secrets from the ory-hydra-credentials Secret
-# aws-secrets-manager writes (database `hydra` on RDS, keys from the platform secret).
+# preprod overlay for ory-hydra. Its DSN and secrets come from the ory-hydra-credentials
+# Secret (the base values read it outside local profiles), which aws-secrets-manager writes
+# (database `hydra` on RDS, keys from the platform secret).
 #
 # The issuer is the public one, https://auth.preprod.getloopscale.com/ (publicAuthUrl in
 # environments/preprod.yaml; the base values derive urls.self from it). The public-routes
 # release serves it through Traefik, and the core ALB terminates TLS in front of it.
 # loop-runtime-api validates tokens against that issuer and fetches the keys in-cluster.
-secret:
-  enabled: false
-  nameOverride: ory-hydra-credentials
 hydra:
   # Production mode: an HTTPS issuer, and Secure cookies whatever serve.cookies.secure says.
   dev: false

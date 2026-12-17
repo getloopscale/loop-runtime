@@ -26,7 +26,7 @@ func TestConfig_Load_DefaultValues(t *testing.T) {
 		t.Errorf("expected default metrics port '9090', got %q", cfg.MetricsPort)
 	}
 	if cfg.Env != "development" {
-		t.Errorf("expected default env 'development', got %q", cfg.Env)
+		t.Errorf("expected the env TestMain sets, 'development', got %q", cfg.Env)
 	}
 }
 

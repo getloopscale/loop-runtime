@@ -21,6 +21,10 @@ bases:
 
 ---
 helmDefaults:
+  # Helm keeps each retained revision of a release, values and manifest included, in a
+  # Secret of the release's namespace. Five is enough to roll back a bad sync and keeps
+  # less configuration history than Helm's default of 10.
+  historyMax: 5
   # This plane's cluster, declared where the plane lives.
   #
   # Without this line, a `helmfile sync` WITHOUT --kube-context inherits nothing
@@ -573,6 +577,11 @@ releases:
       - traefik/traefik
     values:
       - ../helm/argocd/values.yaml
+{{- if .Values.profile.localSecrets }}
+      # The public development callback secret; elsewhere argocd-notifications-secret is
+      # written outside the release.
+      - ../helm/argocd/values-local-secrets.yaml
+{{- end }}
 
   - name: prometheus
     namespace: monitoring
@@ -735,6 +744,9 @@ releases:
 {{- end }}
     values:
       - ../helm/ory-kratos/values.yaml.gotmpl
+{{- if .Values.profile.localSecrets }}
+      - ../helm/ory-kratos/values-local-secrets.yaml
+{{- end }}
       # Layered values per env (T2.2). Drill env DSN override → managed PG.
       - values/{{ .Environment.Name }}/ory-kratos.yaml.gotmpl
 
@@ -748,6 +760,9 @@ releases:
       - loop-runtime-auth/ory-kratos
     values:
       - ../helm/ory-hydra/values.yaml.gotmpl
+{{- if .Values.profile.localSecrets }}
+      - ../helm/ory-hydra/values-local-secrets.yaml
+{{- end }}
       # Layered values per env (T2.2). Drill env DSN override → managed PG.
       - values/{{ .Environment.Name }}/ory-hydra.yaml.gotmpl
 
@@ -1438,6 +1453,9 @@ releases:
     takeOwnership: true
     needs:
       - external-secrets/external-secrets
+      # argocd-notifications-secret is written into argocd's namespace, which that release
+      # creates, and replaces the Secret its chart wrote before (notifications.secret.create).
+      - argocd/argocd
     values:
       - region: {{ .Values.aws.region | quote }}
         coreSecrets: true

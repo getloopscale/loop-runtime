@@ -135,6 +135,9 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- The API refuses to start outside local mode without an Argo callback secret of its own, and `LOOP_RUNTIME_ENV` must be set: a process that names no mode no longer runs as development. (#668)
+- Outside local profiles, Helm releases read secrets from Kubernetes Secrets only, never from the sync's environment or the development values, and Argo CD's notifier reads its callback secret from `argocd-notifications-secret`, which External Secrets writes where Secrets Manager is on. Every environment declares `profile.localSecrets`. (#668)
+- Every helmfile keeps five revisions of each release (`helmDefaults.historyMax`) instead of Helm's default of ten. (#668)
 - Bump PgBouncer to 1.26.2 for CVE-2026-145683 (#661).
 - The images are built with Go 1.26.12, and the API and the operators use OpenTelemetry 1.47.0, `golang.org/x/net` 0.64.0 and, in the API, chi 5.5.0, for the security fixes in those releases. (#632)
 - The API counts its per-address limit, and its record of refused logins, by the last `X-Forwarded-For` address that is not a trusted proxy. An environment has to list every proxy in front of the API in `config.loopRuntimeTrustedProxyCidrs`. The `loop-console` chart takes the same list as `config.trustedProxyCidrs`; staging and preprod fill both with the proxies Traefik trusts
