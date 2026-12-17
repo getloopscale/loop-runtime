@@ -821,7 +821,10 @@ tasks:
   down:
     desc: Stop the emulator and remove the clusters, networks and containers it ran
     cmds:
-      # The sandbox service first: its API is published on the gateway of a VPC network
+      # Velero first, while the emulator still serves the S3 its backups are written to: the
+      # rebuild starts the minute the 6-hourly schedules fire (#707).
+      - bash infra/staging/velero-drain.sh
+      # Then the sandbox service: its API is published on the gateway of a VPC network
       # removed below, and its sandboxes are containers nothing else would remove.
       - bash infra/staging/sandbox.sh down
       - systemctl stop aws-emulator-eks.service aws-emulator.service

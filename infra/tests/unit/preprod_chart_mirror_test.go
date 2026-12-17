@@ -41,6 +41,7 @@ if [ "$1" = pull ]; then
 fi
 exit 0
 `)
+	writeStub(t, bin, "oras", `echo "oras $*" >>"`+calls+`"; [ "$1" != login ] || cat >/dev/null`)
 	writeStub(t, bin, "aws", `echo "aws $*" >>"`+calls+`"; echo ecr-token`)
 	return bin, calls
 }

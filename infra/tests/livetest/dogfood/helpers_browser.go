@@ -39,6 +39,56 @@ func LoadSession() (string, error) {
 	return session, nil
 }
 
+// The staging console account people sign in with, admin@getloopscale.com, and the file
+// on the host that holds its password. infra/validate/validate.sh seeds the account from
+// that file on every run, because the nightly rebuild empties Kratos (#706).
+const (
+	ConsoleAdminEmailEnv        = "LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL"
+	ConsoleAdminPasswordFileEnv = "LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE" //nolint:gosec // G101: the name of a variable that holds a path, not a credential
+)
+
+// LoadConsoleAdmin returns the console account's address and its password: the content
+// of its password file less one final line break. Errors name the file, never its content.
+func LoadConsoleAdmin() (email, password string, err error) {
+	email, path := os.Getenv(ConsoleAdminEmailEnv), os.Getenv(ConsoleAdminPasswordFileEnv)
+	if email == "" || path == "" {
+		return "", "", fmt.Errorf("%s and %s must both be set: the journey signs in as the console account", ConsoleAdminEmailEnv, ConsoleAdminPasswordFileEnv)
+	}
+	raw, err := os.ReadFile(path) //nolint:gosec // G304: the path comes from the operator's environment
+	if err != nil {
+		return "", "", fmt.Errorf("read the console account's password file: %w", err)
+	}
+	password = strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
+	if password == "" {
+		return "", "", fmt.Errorf("the console account's password file %s is empty", path)
+	}
+	return email, password, nil
+}
+
+// SignIn signs in through the Kratos browser login flow with the password method, as
+// the console's sign-in form does, and returns the browser that holds the session.
+func SignIn(ctx context.Context, env Env, email, password string) (*Browser, Response, error) {
+	browser, err := NewBrowser(env, "")
+	if err != nil {
+		return nil, Response{}, err
+	}
+	started, err := browser.Do(ctx, http.MethodGet, env.AuthBaseURL+"/self-service/login/browser", "application/json", nil, false)
+	if err != nil {
+		return nil, Response{}, err
+	}
+	if started.Status != http.StatusOK {
+		return nil, started, fmt.Errorf("the login flow answered HTTP %d", started.Status)
+	}
+	flow := started.JSON()
+	answer, err := browser.Do(ctx, http.MethodPost, FlowAction(flow), "application/json", map[string]any{
+		"method":     "password",
+		"identifier": email,
+		"password":   password,
+		"csrf_token": FlowField(flow, "csrf_token"),
+	}, false)
+	return browser, answer, err
+}
+
 // Browser is an HTTP client that behaves as a browser does in the auth flows:
 // it keeps cookies and hands back each redirect, one hop at a time. With a
 // session it is signed in as the validation identity.

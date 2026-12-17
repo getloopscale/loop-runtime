@@ -38,6 +38,7 @@ LOG_PLACE="the validate log in the run's evidence"
 LEFT_OUT=(
   "s3-edge: tests the Caddy in front of the AWS emulator, which lets only presigned S3 requests through; on preprod the browser talks to Amazon S3, where s3-upload proves the presigned upload and download and the bucket's CORS rule"
   "db-entry: connects to a customer database at its public address, and preprod has no public database entry"
+  "console-admin: signs in as the staging console account, whose password exists only on the staging host; preprod has no console account of its own"
 )
 BILLING="${VALIDATE_BILLING:-off}"
 ONLY_JOURNEY=""
@@ -52,6 +53,8 @@ JOURNEY_GROUPS_MAX_PARALLEL=2
 SCREENS_MAX_HOST_LOAD="" # the machine runs no part of the platform
 
 IDENTITY=preprod-validate
+# No console account: see console-admin in LEFT_OUT.
+LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL="" LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE=""
 LOOP_RUNTIME_DOGFOOD_CLOUD_URL=https://cloud.preprod.getloopscale.com
 LOOP_RUNTIME_DOGFOOD_APP_URL=https://app.preprod.getloopscale.com
 LOOP_RUNTIME_DOGFOOD_AUTH_URL=https://auth.preprod.getloopscale.com
@@ -81,6 +84,8 @@ LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD=_loopscale-verify.preprod-validate
 LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE="$SECRETS_DIR/validate-dns-token"
 LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT=core
 CELL_CONTEXTS="cell-0 cell-1"
+# Every cluster, for the policy probes journey.
+CLUSTER_CONTEXTS="core build cell-0 cell-1 secrets"
 # No public database entry in preprod (see db-entry in LEFT_OUT), so the app lifecycle journey
 # has no database address to reach.
 LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY=
@@ -250,7 +255,7 @@ prepare() {
       reach=$(app_reach)
       [[ -z "$reach" ]] || missing+=("$reach")
     fi
-    for cluster in core $CELL_CONTEXTS; do
+    for cluster in $CLUSTER_CONTEXTS; do
       kubectl --context "$cluster" --request-timeout=30s get namespaces >/dev/null || missing+=("the API of $cluster")
     done
     if rules=$(alert_rules); then echo "$rules"; else missing+=("$rules"); fi
