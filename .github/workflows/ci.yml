@@ -53,7 +53,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Which areas a pull request touched. Only the integration suite reads it.
+  # Which areas a pull request touched. The integration suite and the preprod pin check read it.
   changes:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -63,6 +63,7 @@ jobs:
       pull-requests: read
     outputs:
       integration: ${{ steps.filter.outputs.integration }}
+      preprod_pins: ${{ steps.filter.outputs.preprod_pins }}
     steps:
       - id: filter
         uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3 (SHA-pin; issue #233)
@@ -75,6 +76,21 @@ jobs:
               - 'go.work.sum'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
+            preprod_pins:
+              - 'infra/helmfile/environments/preprod.yaml'
+              - 'infra/preprod/images.sh'
+              - '.github/workflows/preprod-images.yml'
+
+  # A pull request that changes preprod's image pins: each public image exists and this
+  # repository's are the newest builds. Only there: a build published after the pins must not
+  # block a pull request that does not touch them. release-artifacts.yml's preprod-pins job opens
+  # the pull request that moves them after every publish.
+  preprod-pins:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.preprod_pins == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/preprod-images.yml
 
   # The Go work that needs the private contracts module, one shard per runner.
   #
@@ -581,7 +597,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts]
+    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, preprod-pins]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -598,6 +614,8 @@ jobs:
           TENANT: ${{ needs.tenant-isolation.result }}
           PUBLIC: ${{ needs.public-checks.result }}
           K6_SCRIPTS: ${{ needs.k6-scripts.result }}
+          PINS_CHANGED: ${{ needs.changes.outputs.preprod_pins }}
+          PREPROD_PINS: ${{ needs.preprod-pins.result }}
         run: |
           set -euo pipefail
           fail=0
@@ -610,6 +628,13 @@ jobs:
 
           if [ "$IS_PR" = true ]; then
             [ "$CHANGES" = success ] || bad "changes is $CHANGES"
+          fi
+
+          # Required only where the pull request changes preprod's pins, and skipped elsewhere.
+          if [ "$IS_PR" = true ] && [ "$PINS_CHANGED" = true ]; then
+            [ "$PREPROD_PINS" = success ] || bad "preprod-pins is $PREPROD_PINS on a pull request that changes the pins"
+          elif [ "$PREPROD_PINS" != skipped ]; then
+            bad "preprod-pins is $PREPROD_PINS where the pins did not change"
           fi
 
           if [ "$GO" != success ]; then

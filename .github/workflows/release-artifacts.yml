@@ -268,3 +268,52 @@ jobs:
               sleep $((attempt * 10))
             done
           done
+  # Preprod's pins of this repository's images move by pull request after every publish, so they
+  # never age unnoticed (an install once ran images from before a CVE fix). infra/preprod/pins-pr.sh
+  # keeps one pull request open, on the branch preprod-image-pins, and ci.yml checks it. The token
+  # is the GitHub App's: a pull request opened with GITHUB_TOKEN starts no workflow, and a personal
+  # token is never used. continue-on-error: staging deploys only after a green run of this
+  # workflow, and a failure here must not hold it back. Skipped until the App's client id is set.
+  preprod-pins:
+    needs: [plan, images]
+    if: ${{ github.ref == 'refs/heads/develop' && needs.images.result == 'success' && vars.AGENTS_APP_CLIENT_ID != '' }}
+    continue-on-error: true
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Mint the pins token (GitHub App)
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.AGENTS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENTS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # images.sh walks develop's commits for the newest build
+          filter: blob:none
+      - name: oras (from infra/tools/tools.lock, SHA-256 verified)
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/oras.lock"
+          grep -P '^oras\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+      - name: Move the pins behind and open or update the pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          user_id="$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/users/${APP_SLUG}%5Bbot%5D" | jq -r .id)"
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${user_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${REPOSITORY}.git"
+          bash infra/preprod/pins-pr.sh
