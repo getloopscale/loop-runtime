@@ -89,6 +89,7 @@ to [Semantic Versioning](https://semver.org/).
 - The `dogfood-gate:open` and `dogfood-gate:close` tasks and the Dogfood SLO Gate dashboard, which served the removed rollback gate alert. (#552)
 
 ### Fixed
+- `loop-runtime-ops drill gitea-restore` dumps Gitea's database with the newest `postgres:16-alpine`, pulled on each run, and refuses to dump with a pg_dump older than the database server, naming both versions. It dumped with pg_dump 16.10, which writes the `pg_attver` column option of a PostgreSQL 16.16 server into the dump, and the restore refused it, so the nightly drill failed (#699)
 - The loopedge image builds with Go 1.27.5 and golang.org/x/net v0.64.0, which fix seven HIGH vulnerabilities the preprod preflight found (#670).
 - Tenant apps reach the platform's database entry. The tenant and preview operators take `TENANT_DATABASE_EGRESS_CIDRS` (chart value `config.tenantDatabaseEgressCidrs`), the entry's public addresses, and open TCP 5432 to those alone; they refuse to start on a private, shared or catch-all range. Staging sets the address of `db.staging.getloopscale.app`. (#666)
 - Preprod network check: reads each probe's verdict from the pod's exit code instead of an attach. A pod that ended before kubectl attached printed its verdict twice, and an open path was reported as `openopen` and counted as a failure (#648).
