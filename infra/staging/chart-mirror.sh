@@ -137,6 +137,30 @@ locked_sha256() {
   awk -v c="$1" -v v="$2" '$1 == c && $2 == v { print $3 }' "$LOCK" 2>/dev/null
 }
 
+# locked_source_digest <chart> <version>: for a chart from an OCI registry, the manifest digest
+# the lock records at the source, if any (#696).
+locked_source_digest() {
+  awk -v c="$1" -v v="$2" '$1 == c && $2 == v { print $4 }' "$LOCK" 2>/dev/null
+}
+
+# copy_by_digest <url> <chart> <version> <source digest> <sha256> <target> <dir>: copies the
+# source manifest and its blobs to the mirror as they are, so the mirror's digest is the
+# source's and the source's signature still names it. helm push would build a new manifest
+# with the time of the push in it (#696).
+copy_by_digest() {
+  local url=$1 chart=$2 version=$3 src=$4 want=$5 target=$6 dir=$7 held got
+  if held=$(oras resolve "$target/$chart:$version" 2>/dev/null); then
+    [ "$held" = "$src" ] || fail "$target holds $chart $version as $held, but its source is $src: it was repackaged before the copy by digest, and the tag is immutable. Remove the tag from the mirror and run again"
+    return 1
+  fi
+  helm pull "oci://$url/$chart:$version@$src" --destination "$dir" >/dev/null
+  got=$(sha256sum "$dir"/*.tgz | awk '{ print $1 }')
+  [ "$got" = "$want" ] || fail "$chart $version from $url@$src has sha256 $got, but $LOCK records $want; nothing of it was copied"
+  oras cp "$url/$chart@$src" "$target/$chart:$version" >/dev/null
+  held=$(oras resolve "$target/$chart:$version") || fail "$chart $version is not in $target after the copy"
+  [ "$held" = "$src" ] || fail "$target holds $chart $version as $held after the copy, but its source is $src"
+}
+
 push() {
   local target user dir url oci chart version want got
   target="${CHART_MIRROR:-$(mirror)}"
@@ -146,11 +170,14 @@ push() {
     fail "$LOCK is missing: outside staging every package is checked against it (chart-mirror.sh lock)"
   fi
   printf '%s' "$CHART_MIRROR_TOKEN" | helm registry login "${target%%/*}" -u "$user" --password-stdin >/dev/null
+  if [ "$ENV" != staging ]; then
+    printf '%s' "$CHART_MIRROR_TOKEN" | oras login "${target%%/*}" -u "$user" --password-stdin >/dev/null
+  fi
   dir=$(mktemp -d)
   # The trap runs after push returns, when the local is gone: it gets the path, not the name.
   # shellcheck disable=SC2064
   trap "rm -rf '$dir'" EXIT
-  local copied=0 present=0 charts
+  local copied=0 present=0 charts src
   # Read before the loop: a failure inside a process substitution would not stop the push.
   charts=$(mirrored_charts) || exit 1
   # Every package is checked against the lock before the first one is pushed.
@@ -167,6 +194,18 @@ push() {
     if [ "$ENV" != staging ]; then
       want=$(locked_sha256 "$chart" "$version")
       [ -n "$want" ] || fail "$chart $version is not in $LOCK: run chart-mirror.sh lock and review the change"
+    fi
+    src=""
+    [ "$ENV" = staging ] || [ "$oci" != true ] || src=$(locked_source_digest "$chart" "$version")
+    if [ -n "$src" ]; then
+      rm -rf "${dir:?}/chart" && mkdir "$dir/chart"
+      if copy_by_digest "$url" "$chart" "$version" "$src" "$want" "$target" "$dir/chart"; then
+        log "copied $chart $version from $url@$src"
+        copied=$((copied + 1))
+      else
+        present=$((present + 1))
+      fi
+      continue
     fi
     if helm show chart "oci://$target/$chart" --version "$version" >/dev/null 2>&1; then
       present=$((present + 1))
@@ -186,7 +225,7 @@ push() {
 }
 
 # lock writes the sha256 of every upstream package to $LOCK, one "<chart> <version> <sha256>"
-# per line. A change of the file is a change of what the environment installs: review it.
+# per line, followed, for a chart from an OCI registry, by its source manifest digest. A change of the file is a change of what the environment installs: review it.
 lock() {
   local dir url oci chart version tmp
   dir=$(mktemp -d)
@@ -198,10 +237,17 @@ lock() {
     printf '# infra/staging/chart-mirror.sh push checks before it copies one to the mirror.\n'
     printf '# Written by CHART_MIRROR_ENV=%s infra/staging/chart-mirror.sh lock.\n' "$ENV"
   } >"$tmp"
+  local src
   while read -r url oci chart version; do
     rm -rf "${dir:?}/chart" && mkdir "$dir/chart"
-    pull_upstream "$url" "$oci" "$chart" "$version" "$dir/chart"
-    printf '%s %s %s\n' "$chart" "$version" "$(sha256sum "$dir"/chart/*.tgz | awk '{ print $1 }')" >>"$tmp"
+    src=""
+    if [ "$oci" = true ] && [ "$ENV" != staging ]; then
+      src=$(oras resolve "$url/$chart:$version") || fail "$chart $version cannot be resolved at $url"
+      helm pull "oci://$url/$chart:$version@$src" --destination "$dir/chart" >/dev/null
+    else
+      pull_upstream "$url" "$oci" "$chart" "$version" "$dir/chart"
+    fi
+    printf '%s %s %s%s\n' "$chart" "$version" "$(sha256sum "$dir"/chart/*.tgz | awk '{ print $1 }')" "${src:+ $src}" >>"$tmp"
   done < <(upstream_charts)
   mv "$tmp" "$LOCK"
   log "wrote $LOCK"
@@ -228,7 +274,8 @@ digests() {
     printf 'chartDigests:\n'
   } >"$tmp"
   local previous=""
-  while read -r chart version want; do
+  local src held
+  while read -r chart version want src; do
     rm -rf "${dir:?}/chart" && mkdir "$dir/chart"
     out=$(helm pull "oci://$target/$chart" --version "$version" --destination "$dir/chart" 2>&1) ||
       fail "$chart $version cannot be pulled from $target: $out"
@@ -236,6 +283,12 @@ digests() {
     [ "$got" = "$want" ] || fail "$chart $version in $target has sha256 $got, but $LOCK records $want"
     digest=$(sed -n 's/^Digest: \(sha256:[0-9a-f]\{64\}\)$/\1/p' <<<"$out")
     [ -n "$digest" ] || fail "helm printed no digest for $chart $version: $out"
+    if [ -n "$src" ]; then
+      # A chart copied by digest is pinned by its source digest, which the mirror must hold.
+      held=$(oras resolve "$target/$chart:$version") || fail "$chart $version cannot be resolved in $target"
+      [ "$held" = "$src" ] || fail "$target holds $chart $version as $held, but $LOCK records its source as $src"
+      digest=$src
+    fi
     [ "$chart" = "$previous" ] || printf '  %s:\n' "$chart" >>"$tmp"
     printf '    "%s": "@%s"\n' "$version" "$digest" >>"$tmp"
     previous=$chart
