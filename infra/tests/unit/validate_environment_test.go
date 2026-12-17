@@ -244,8 +244,14 @@ func TestPreprodRunsStagingsJourneysLessTheDeclaredOnes(t *testing.T) {
 	if !slices.Equal(got, staging.journeys()) {
 		t.Errorf("preprod runs or declares %v\nstaging runs %v", got, staging.journeys())
 	}
-	if len(leftOut) != 3 {
-		t.Errorf("preprod leaves out %d journeys, want 3: s3-edge, db-entry and j13", len(leftOut))
+	if len(leftOut) != 2 {
+		t.Errorf("preprod leaves out %d journeys, want 2: s3-edge and j13", len(leftOut))
+	}
+	// Customers and the cells' apps reach their databases through the proxy's load balancers
+	// (getloopscale/loop-runtime#732), at names under db.preprod.getloopscale.app.
+	if !slices.Contains(preprod.journeys(), "db-entry") ||
+		!regexp.MustCompile(`(?m)^LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY=[a-z0-9-]+\.db\.preprod\.getloopscale\.app:5432$`).MatchString(preprod.env) {
+		t.Errorf("preprod runs no db-entry, or its apps reach no database entry:\n%s", preprod.env)
 	}
 	if !slices.Contains(preprod.journeys(), "db-restore") || !strings.Contains(preprod.env, "LOOP_RUNTIME_DOGFOOD_DB_ACCESS=pooler@core\n") {
 		t.Errorf("preprod restores no customer database, or not through its pooler:\n%s", preprod.env)
@@ -467,5 +473,26 @@ func TestTheScreenPassNamesNoEnvironment(t *testing.T) {
 		if found := regexp.MustCompile(`[a-z-]+\.(staging|preprod)\.getloopscale|staging-validate[a-z-]*@`).FindString(string(data)); found != "" {
 			t.Errorf("%s names %s: the environment's addresses come from validate.sh", name, found)
 		}
+	}
+}
+
+// The database entry journey tries one tenant's credential on another tenant's database, so
+// the run seeds a second identity with a team of its own and hands its session to the suite.
+func TestValidateSeedsAPeerTenantForTheDatabaseEntry(t *testing.T) {
+	run := stagingRun(t)
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	for _, want := range []string{"LOOP_RUNTIME_DOGFOOD_PEER_SESSION_PATH=", "LOOP_RUNTIME_DOGFOOD_PEER_EMAIL="} {
+		if !strings.Contains(run.env, want) {
+			t.Errorf("the suite runs without %s:\n%s", want, run.env)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/validate/validate.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `seed_identity "$LOOP_RUNTIME_DOGFOOD_PEER_EMAIL" "$PEER_SESSION"`) {
+		t.Error("seed_token does not seed the peer identity")
 	}
 }
