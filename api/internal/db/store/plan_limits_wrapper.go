@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/planlimits"
 	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 )
 
@@ -35,7 +36,10 @@ func NewPlanLimitsStore(crossTenant db.DBTX) *PlanLimitsStore {
 	return &PlanLimitsStore{DB: crossTenant}
 }
 
-var _ enforcement.LimitsStore = (*PlanLimitsStore)(nil)
+var (
+	_ enforcement.LimitsStore = (*PlanLimitsStore)(nil)
+	_ planlimits.Store        = (*PlanLimitsStore)(nil)
+)
 
 // GetTenantPlan returns the plan a tenant is on: the plan of its Account's
 // active subscription, or ("", nil) when there is none: the onboarding
@@ -103,4 +107,14 @@ func (s *PlanLimitsStore) GetLimits(ctx context.Context, plan, metric string) (i
 		softVal = int(*soft)
 	}
 	return hardVal, softVal, nil
+}
+
+// TenantExists says whether a tenant row exists.
+func (s *PlanLimitsStore) TenantExists(ctx context.Context, tenantID string) (bool, error) {
+	return false, fmt.Errorf("plan limits store: TenantExists not implemented")
+}
+
+// ListLimits returns every limit of a plan, by metric.
+func (s *PlanLimitsStore) ListLimits(ctx context.Context, plan string) (map[string]planlimits.Limit, error) {
+	return nil, fmt.Errorf("plan limits store: ListLimits not implemented")
 }

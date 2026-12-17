@@ -115,7 +115,10 @@ type Config struct {
 	CellPlacement    bootstrap.CellPlacementEngine // ADR-0008: Cell assignment for new tenants
 	// EdgeRoute serves /internal/edge/route (host -> cell for the edge). Nil when no
 	// edge token is configured or the route index could not be built.
-	EdgeRoute      http.Handler
+	EdgeRoute http.Handler
+	// PlanLimits serves /internal/v1/tenants/{tenantID}/plan-limits behind the workload
+	// authenticator (workloadauth.Require). Nil when no service account may read it.
+	PlanLimits     http.Handler
 	CellDiscovery  healthhttp.CellDiscoveryChecker // MEET-053 A-04: optional — nil for StaticRouter
 	ShutdownCtx    context.Context
 	ShutdownCancel context.CancelFunc
