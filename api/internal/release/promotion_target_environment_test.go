@@ -73,6 +73,7 @@ func promoteWith(t *testing.T, scale savedReplicas, domains activeDomains) (push
 	fixture.orch.deps.GitPusher = pusher
 	fixture.orch.deps.Renderer = &scaling.ReleaseScaler{
 		Builds: promotedBuild{}, Configs: scale, Domains: domains,
+		Plans: starterTenant{},
 		Render: scaling.RenderSettings{
 			RegistryURL: "registry.example.test", BaseDomain: "apps.example.test", ClusterIssuer: "issuer",
 			PrometheusAddress: "http://prometheus:9090", ProgressiveDelivery: true,
@@ -96,6 +97,7 @@ func TestPromote_DeliversWhatADeployToTheTargetWould(t *testing.T) {
 
 	// Assert
 	want, err := manifests.Render(manifests.RenderInput{
+		Plan:     "starter",
 		TenantID: "tn-t21", ProjectID: "proj-t21", Environment: "production", BuildID: "build-t21", ReleaseID: created.ID,
 		BaseDomain: "apps.example.test", ClusterIssuerName: "issuer", PrometheusAddress: "http://prometheus:9090", ProgressiveDelivery: true,
 		Apps: []manifests.AppManifestInput{

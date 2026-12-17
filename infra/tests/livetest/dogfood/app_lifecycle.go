@@ -14,7 +14,6 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -31,6 +30,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	apiv1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 )
 
 // The building blocks of the app lifecycle journey
@@ -458,31 +459,23 @@ func (e *Engine) Rollback(ctx context.Context, project, environment string) (str
 
 // Scale sets the replica count of an app.
 func (e *Engine) Scale(ctx context.Context, project, environment, app string, replicas int) error {
-	path := "/api/v1/projects/" + url.PathEscape(project) + "/scale"
-	body := map[string]any{"environment": environment, "app": app, "replicas": replicas}
-	return e.json(ctx, http.MethodPost, path, idempotencyKey(), body, nil)
+	_, err := e.ScaleAnswer(ctx, project, environment, app, replicas)
+	return err
 }
 
-// ScaleApplied is Scale, sent again while the API answers 503: the scale was saved but the
-// app's Argo CD Application is still syncing an earlier change, and the API asks for the
-// request again. Any other refusal, or timeout without an applied answer, is an error.
-func (e *Engine) ScaleApplied(ctx context.Context, project, environment, app string, replicas int, timeout, interval time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	for {
-		err := e.Scale(ctx, project, environment, app, replicas)
-		var refusal *EngineRefusal
-		if err == nil || !errors.As(err, &refusal) || refusal.Status != http.StatusServiceUnavailable {
-			return err
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("scale %s/%s to %d not applied within %s: %w", project, app, replicas, timeout, err)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("scale %s/%s to %d: %w (last answer: %v)", project, app, replicas, ctx.Err(), err)
-		case <-time.After(interval):
-		}
+// ScaleAnswer is Scale, and returns the status the API answered: "applied",
+// "no_change", "saved", or "queued" when another Argo CD operation of the
+// environment held the sync back and the API queued it (#686).
+func (e *Engine) ScaleAnswer(ctx context.Context, project, environment, app string, replicas int) (string, error) {
+	var answer struct {
+		Status string `json:"status"`
 	}
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/scale"
+	body := map[string]any{"environment": environment, "app": app, "replicas": replicas}
+	if err := e.json(ctx, http.MethodPost, path, idempotencyKey(), body, &answer); err != nil {
+		return "", err
+	}
+	return answer.Status, nil
 }
 
 // Autoscale saves an autoscaling range for an app, with CPU and memory
@@ -876,6 +869,8 @@ type PodState struct {
 	Message  string
 	Node     string
 	Restarts int
+	// PriorityClass is the pod's spec.priorityClassName.
+	PriorityClass string
 }
 
 // AppPods lists the pods of an app (label app=<name>) in a namespace of one cell.
@@ -890,7 +885,8 @@ func AppPods(ctx context.Context, kubectl Kubectl, cell, namespace, app string) 
 				Name string `json:"name"`
 			} `json:"metadata"`
 			Spec struct {
-				NodeName string `json:"nodeName"`
+				NodeName          string `json:"nodeName"`
+				PriorityClassName string `json:"priorityClassName"`
 			} `json:"spec"`
 			Status struct {
 				Phase             string `json:"phase"`
@@ -910,6 +906,7 @@ func AppPods(ctx context.Context, kubectl Kubectl, cell, namespace, app string) 
 		pod := PodState{
 			Name: item.Metadata.Name, Phase: item.Status.Phase, Reason: item.Status.Reason,
 			Message: item.Status.Message, Node: item.Spec.NodeName,
+			PriorityClass: item.Spec.PriorityClassName,
 		}
 		for _, c := range item.Status.ContainerStatuses {
 			pod.Restarts += c.RestartCount
@@ -917,6 +914,21 @@ func AppPods(ctx context.Context, kubectl Kubectl, cell, namespace, app string) 
 		pods = append(pods, pod)
 	}
 	return pods, nil
+}
+
+// TenantPriorityClass returns the PriorityClass a tenant's app pods run at: the class of the
+// plan on its Tenant CR, in the core cluster (getloopscale/loop-runtime#682).
+func TenantPriorityClass(ctx context.Context, kubectl Kubectl, coreContext, tenantID string) (string, error) {
+	out, err := kubectl(ctx, "--context", coreContext, "-n", "loop-runtime-system", "get",
+		"tenants.runtime.getloopscale.com", tenantID, "-o", "jsonpath={.spec.plan}")
+	if err != nil {
+		return "", err
+	}
+	plan := strings.TrimSpace(out)
+	if plan == "" {
+		return "", fmt.Errorf("the Tenant CR %s has no plan", tenantID)
+	}
+	return apiv1.PlanTier(plan).PriorityClass().Name, nil
 }
 
 // EvictedForDisk reports a pod the kubelet evicted because it used more disk than declared:

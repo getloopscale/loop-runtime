@@ -493,6 +493,16 @@ type Rollback struct {
 	FinishedAt    pgtype.Timestamptz `json:"finished_at"`
 }
 
+type ScaleSyncQueue struct {
+	TenantID      string             `json:"tenant_id"`
+	ProjectID     string             `json:"project_id"`
+	Environment   string             `json:"environment"`
+	RequestedAt   pgtype.Timestamptz `json:"requested_at"`
+	Attempts      int32              `json:"attempts"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	LastError     string             `json:"last_error"`
+}
+
 type SchemaMigration struct {
 	Version int64 `json:"version"`
 	Dirty   bool  `json:"dirty"`

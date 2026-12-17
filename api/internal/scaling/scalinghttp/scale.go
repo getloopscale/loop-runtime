@@ -100,9 +100,9 @@ type ScaleAppLookup interface {
 }
 
 // ScaleDeliverer carries the stored scaling config of an environment to its
-// running workloads. It reports false when nothing runs there yet.
+// running workloads, and reports what became of it.
 type ScaleDeliverer interface {
-	Deliver(ctx context.Context, tenantID, projectName, env string) (delivered bool, err error)
+	Deliver(ctx context.Context, tenantID, projectName, env string) (scaling.Delivery, error)
 }
 
 // ScaleHandler provides the HTTP handler for scaling operations.
@@ -624,7 +624,11 @@ func buildAutoscaling(req *scaleRequest) *scaleAutoscaling {
 //   - "no_change": the stored config already matched, and it was delivered
 //     again, which repairs an earlier delivery that failed;
 //   - "saved": nothing runs in the environment yet (or this API has nothing to
-//     deliver with), so the next deploy is what reads the config.
+//     deliver with), so the next deploy is what reads the config;
+//   - "queued", with 202: the manifests are pushed, and another operation of
+//     the environment's ArgoCD Application held the sync back past the API's
+//     wait. The queue syncs them once that operation ends; nothing has to be
+//     sent again (#686).
 //
 // A delivery that fails is an error, never "applied": the config stays stored
 // and the same request can be sent again.
@@ -639,14 +643,18 @@ func (h *ScaleHandler) applyAndLog(w http.ResponseWriter, r *http.Request, d *sc
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return
 	}
-	delivered, derr := h.deliver(r.Context(), d)
+	delivery, derr := h.deliver(r.Context(), d)
 	if derr != nil {
 		httpio.WriteLoopRuntimeError(w, derr)
 		return
 	}
+	code := http.StatusOK
 	switch {
-	case !delivered:
+	case delivery == scaling.DeliveryNone:
 		d.resp.Status = "saved"
+	case delivery == scaling.DeliveryQueued:
+		d.resp.Status = "queued"
+		code = http.StatusAccepted
 	case changed:
 		d.resp.Status = "applied"
 	default:
@@ -662,30 +670,30 @@ func (h *ScaleHandler) applyAndLog(w http.ResponseWriter, r *http.Request, d *sc
 		"scale_to_zero", d.scaleToZero,
 		"monthly_cost_usd", d.resp.MonthlyCostUSD,
 		"changed", changed,
-		"delivered", delivered,
+		"delivery", d.resp.Status,
 	)
-	httpio.WriteJSON(w, http.StatusOK, d.resp)
+	httpio.WriteJSON(w, code, d.resp)
 }
 
 // deliver carries the stored config to the running workloads and reports
 // whether there were any. It returns the error to answer with when the config
 // was stored and could not be delivered.
-func (h *ScaleHandler) deliver(ctx context.Context, d *scaleDecision) (bool, *loopruntimeerrors.LoopRuntimeError) {
+func (h *ScaleHandler) deliver(ctx context.Context, d *scaleDecision) (scaling.Delivery, *loopruntimeerrors.LoopRuntimeError) {
 	if h.deliverer == nil {
-		return false, nil
+		return scaling.DeliveryNone, nil
 	}
-	delivered, err := h.deliverer.Deliver(ctx, d.cfg.TenantID, d.cfg.ProjectID, d.cfg.Environment)
+	delivery, err := h.deliverer.Deliver(ctx, d.cfg.TenantID, d.cfg.ProjectID, d.cfg.Environment)
 	if err == nil {
-		return delivered, nil
+		return delivery, nil
 	}
 	slog.Error("scale: config stored but not delivered to the running app",
 		"tenant_id", d.cfg.TenantID, "project", d.cfg.ProjectID, "environment", d.cfg.Environment,
 		"app", d.cfg.AppName, "error", err)
 	if errors.Is(err, scaling.ErrDeployInFlight) {
-		return false, loopruntimeerrors.NewLoopRuntimeError(loopruntimeerrors.ErrDeployInProgress.Code,
+		return scaling.DeliveryNone, loopruntimeerrors.NewLoopRuntimeError(loopruntimeerrors.ErrDeployInProgress.Code,
 			"the scale was saved, but a deploy of this environment is in progress, so it was not applied; send the request again when the deploy finishes")
 	}
-	return false, loopruntimeerrors.NewLoopRuntimeError(loopruntimeerrors.ErrPlatformDegraded.Code,
+	return scaling.DeliveryNone, loopruntimeerrors.NewLoopRuntimeError(loopruntimeerrors.ErrPlatformDegraded.Code,
 		"the scale was saved but could not be applied to the running app; send the request again")
 }
 

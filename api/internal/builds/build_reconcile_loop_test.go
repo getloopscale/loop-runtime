@@ -217,6 +217,7 @@ type fakeCompletionHandlerRL struct {
 	mu                    sync.Mutex
 	onBuildCompletedErr   error
 	onBuildCompletedCalls int
+	completedResult       deploycontracts.BuildCallbackRequest
 	retryErr              error
 	retryCalls            int
 	retryResult           deploycontracts.BuildCallbackRequest
@@ -226,10 +227,11 @@ type fakeCompletionHandlerRL struct {
 	findReleaseScope string
 }
 
-func (f *fakeCompletionHandlerRL) OnBuildCompleted(_ context.Context, _ string, _ deploycontracts.BuildCallbackRequest) error {
+func (f *fakeCompletionHandlerRL) OnBuildCompleted(_ context.Context, _ string, result deploycontracts.BuildCallbackRequest) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.onBuildCompletedCalls++
+	f.completedResult = result
 	return f.onBuildCompletedErr
 }
 
@@ -357,7 +359,7 @@ func (f *reconcileLoopFakes) buildLoop(cfg BuildReconcileLoopConfig) *BuildRecon
 		cfg.ClusterIssuer = "test-issuer" // B14
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-	return NewBuildReconcileLoop(
+	loop := NewBuildReconcileLoop(
 		f.buildStore,
 		f.workflow,
 		f.orch,
@@ -368,6 +370,9 @@ func (f *reconcileLoopFakes) buildLoop(cfg BuildReconcileLoopConfig) *BuildRecon
 		logger,
 		cfg,
 	)
+	// A tenant with no subscription, as production answers one: starter.
+	loop.WithPlanLookup(&fakePlanLookup{})
+	return loop
 }
 
 func defaultBuild(id, status string) *db.Build {

@@ -654,9 +654,30 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		Expect(target.TenantID).ToNot(BeEmpty(), "step 7b needs the project of step 1")
 		namespace := TenantNamespace(target.TenantID, target.Name, ProbeEnvironment)
 		app := target.Name + "-" + ProbeApp
-		// Step 7 has just removed a custom domain, and the Application may still be syncing it:
-		// the API then answers 503 and asks for the request again.
-		must("step 7b: scale to 2", engine.ScaleApplied(ctx, target.Name, ProbeEnvironment, ProbeApp, 2, scaleTimeout, pollInterval))
+		// The app runs at the priority of its tenant's plan, whichever path rendered it last:
+		// the deploy, the domain of step 7 or the scale below (getloopscale/loop-runtime#682).
+		// Each renders the pod template the same way, so the scale starts a pod and restarts none.
+		wantClass, err := TenantPriorityClass(ctx, HostKubectl, "core", target.TenantID)
+		must("step 7b: read the tenant's plan", err)
+		_, cellBefore, err := RolloutReplicas(ctx, HostKubectl, CellContexts(), namespace, app)
+		must("step 7b: find the cell of "+app, err)
+		running, err := AppPods(ctx, HostKubectl, cellBefore, namespace, app)
+		must("step 7b: read the pods before the scale", err)
+		var kept []PodState
+		for _, p := range running {
+			if p.Phase == "Running" {
+				kept = append(kept, p)
+			}
+		}
+		Expect(kept).ToNot(BeEmpty(), "step 7b: no pod of %s runs before the scale", app)
+
+		// Step 7 has just removed a custom domain, and the Application may still be syncing it.
+		// One request is enough: the API syncs once that operation ends, within the request or
+		// from its queue (getloopscale/loop-runtime#686), and the pods below prove it applied.
+		scaled, err := engine.ScaleAnswer(ctx, target.Name, ProbeEnvironment, ProbeApp, 2)
+		must("step 7b: scale to 2", err)
+		By("step 7b: the scale answered " + scaled)
+		Expect(scaled).To(BeElementOf("applied", "no_change", "queued"), "step 7b: a running app must take the scale")
 		var cell string
 		var before []PodState
 		must("", WaitFor(ctx, "step 7b: two pods of "+app+" running", scaleTimeout, pollInterval, func(ctx context.Context) (bool, string) {
@@ -678,6 +699,13 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			return len(before) == 2, fmt.Sprintf("%d running", len(before))
 		}))
 		By(fmt.Sprintf("step 7b: pods %s on %s and %s on %s", before[0].Name, before[0].Node, before[1].Name, before[1].Node))
+		for _, p := range before {
+			Expect(p.PriorityClass).To(Equal(wantClass), "step 7b: pod %s runs at %q, not at the class of its tenant's plan", p.Name, p.PriorityClass)
+		}
+		for _, k := range kept {
+			Expect(before).To(ContainElement(HaveField("Name", k.Name)),
+				"step 7b: the scale replaced pod %s: the scale rendered another pod template and restarted the app", k.Name)
+		}
 
 		// Past the 512Mi /tmp bound (api/internal/manifests AppTmpSizeLimit).
 		filled, err := ProbeFill(ctx, env.HTTPClient, appURL, 700)

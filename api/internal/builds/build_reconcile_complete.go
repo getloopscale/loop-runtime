@@ -100,6 +100,12 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	// Plan v1.2 T3.1 — Render now returns (string, error). Empty ClusterIssuerName
 	// (config wiring bug) used to panic the reconcile loop; now we fail the build
 	// gracefully so the platform can recover.
+	plan, err := r.resolvePlan(ctx, build.TenantID)
+	if err != nil {
+		r.logger.Error("reconcile loop: tenant plan lookup failed", "build_id", build.ID, "error", err)
+		r.failBuild(ctx, build, "Failed to read the tenant's plan")
+		return
+	}
 	renderedManifests, renderErr := manifests.Render(manifests.RenderInput{
 		TenantID:          build.TenantID,
 		ProjectID:         build.ProjectID,
@@ -109,11 +115,10 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 		BaseDomain:        r.cfg.BaseDomain,
 		ClusterIssuerName: r.cfg.ClusterIssuer, // B14
 		Apps:              manifestApps,
-		// argo-rollouts-progressive-delivery-plan T1.2 — Progressive delivery wiring.
-		// Plan defaults to "starter" inside the renderer when empty (V1: tenant
-		// plan lookup is YAGNI — fixed conservative steps work for all tiers
-		// until real plan-aware behavior is needed). PrometheusAddress,
-		// ProgressiveDelivery and LeanResources come from Config.
+		// The tenant's plan picks the canary steps and the pods' PriorityClass,
+		// the same plan every later render of this release reads (#682).
+		// PrometheusAddress, ProgressiveDelivery and LeanResources come from Config.
+		Plan:                plan,
 		PrometheusAddress:   r.cfg.PrometheusAddress,
 		ProgressiveDelivery: r.cfg.ProgressiveDelivery,
 		LeanResources:       r.cfg.LeanResources,

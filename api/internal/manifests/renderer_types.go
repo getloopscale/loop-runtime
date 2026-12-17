@@ -59,6 +59,7 @@ type k8sPodMeta struct {
 type k8sPodSpec struct {
 	ServiceAccountName            string                 `json:"serviceAccountName,omitempty"`
 	AutomountServiceAccountToken  *bool                  `json:"automountServiceAccountToken,omitempty"`
+	PriorityClassName             string                 `json:"priorityClassName,omitempty"`
 	SecurityContext               *k8sPodSecurityContext `json:"securityContext,omitempty"`
 	Volumes                       []k8sVolume            `json:"volumes,omitempty"`
 	Containers                    []k8sContainer         `json:"containers"`

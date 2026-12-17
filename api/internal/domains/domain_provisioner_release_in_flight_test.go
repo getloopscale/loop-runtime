@@ -156,6 +156,7 @@ func TestDomainProvisioner_PushesWhileItHoldsTheEnvironmentLock(t *testing.T) {
 			gitops := &pushUnderLock{lock: lock}
 			provisioner := NewDomainProvisioner(store, releases, builds, gitops, lock, slog.Default(),
 				DomainProvisionerConfig{
+					Plans:    fixedPlan("starter"),
 					Interval: time.Second, BaseDomain: "dev.getloopscale.com",
 					RegistryURL: "registry.example.com", ClusterIssuer: "test-issuer",
 				})

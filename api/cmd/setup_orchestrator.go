@@ -346,6 +346,13 @@ func setupOrchestrator(
 			Locker:   stores.Locker,
 			GitOps:   workflows.GitOpsPusher,
 			Sync:     workflows.SyncClient,
+			// A sync another ArgoCD operation holds back waits here for the
+			// scale-sync loop (#686). Inserted under the caller's tenant.
+			Queue: &store.PostgresScaleSyncQueue{DB: dbAdapter},
+			// The tenant's plan, read the way the deploy and the domain provisioner
+			// read it, so a scale renders the deployed PriorityClass (#682). On the
+			// cross-tenant pool: an Account's plan may sit on a sibling tenant.
+			Plans: store.NewPlanLimitsStore(projectCap.crossTenant),
 			Render: scaling.RenderSettings{
 				RegistryURL:         cfg.RegistryURL,
 				BaseDomain:          cfg.BaseDomain,

@@ -113,6 +113,17 @@ releases:
       - name: installCRDs
         value: "true"
 
+  # The PriorityClasses tenant app pods run at, one per plan (#682). Every cell holds all of
+  # them whatever the plans of its tenants: the api renders each app pod with the class of its
+  # tenant's plan, and a pod naming a class the cell lacks is refused at admission. The tenant
+  # operator only checks them. takeOwnership adopts the classes it created on cells before
+  # this release existed, which carry the same value and preemption.
+  - name: tenant-priority-classes
+    continueOnError: true
+    namespace: kube-system
+    chart: ../helm/tenant-priority-classes
+    takeOwnership: true
+
   # B62 (end-to-end-deploy-validation-plan T2.3) — same as B26: metrics-server
   # is pre-installed by k3d/DOKS managed control plane. Helm install fails
   # with "invalid ownership metadata". Default skip; opt-in for bare-metal.

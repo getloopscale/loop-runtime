@@ -8,17 +8,14 @@
 package planentitlements
 
 import (
-	corev1 "k8s.io/api/core/v1"
-
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
-	"github.com/getloopscale/loop-runtime/operators/internal/constants"
 )
 
 // Entitlements is what one plan tier grants.
 type Entitlements struct {
-	PriorityClassName string
-	PriorityValue     int32
-	Preemption        corev1.PreemptionPolicy
+	// Priority is the PriorityClass the tenant's app pods run at. The table lives in
+	// operators/api (PlanTier.PriorityClass), which the api's renderer reads too.
+	Priority loopruntimev1.TenantPriorityClass
 	// ManagesSecrets lets the environment deployer manage Secrets.
 	ManagesSecrets bool
 	// ManagesNetworking lets the environment deployer manage Ingresses and
@@ -28,22 +25,15 @@ type Entitlements struct {
 
 var (
 	starter = Entitlements{
-		PriorityClassName: constants.PriorityClassStarter,
-		PriorityValue:     constants.PriorityValueStarter,
-		Preemption:        corev1.PreemptNever,
+		Priority: loopruntimev1.PlanStarter.PriorityClass(),
 	}
-	// paid is the mid tier. Its PriorityClass keeps the "growth" name that
-	// clusters already carry from before pro and team existed.
+	// paid is the mid tier.
 	paid = Entitlements{
-		PriorityClassName: constants.PriorityClassGrowth,
-		PriorityValue:     constants.PriorityValueGrowth,
-		Preemption:        corev1.PreemptLowerPriority,
-		ManagesSecrets:    true,
+		Priority:       loopruntimev1.PlanPro.PriorityClass(),
+		ManagesSecrets: true,
 	}
 	enterprise = Entitlements{
-		PriorityClassName: constants.PriorityClassEnterprise,
-		PriorityValue:     constants.PriorityValueEnterprise,
-		Preemption:        corev1.PreemptLowerPriority,
+		Priority:          loopruntimev1.PlanEnterprise.PriorityClass(),
 		ManagesSecrets:    true,
 		ManagesNetworking: true,
 	}

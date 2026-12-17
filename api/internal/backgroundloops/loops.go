@@ -98,6 +98,13 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 	if d.CellLister != nil {
 		loops = append(loops, Loop{"orphan-detector", placement.NewOrphanDetector(d.CellLister, d.CellStore, logger, 60*time.Second).Start})
 	}
+	// The scales that waited for a running ArgoCD operation (#686). Without a
+	// sync client nothing could have queued one.
+	if d.Sync != nil {
+		loops = append(loops, Loop{"scale-sync", (&scaling.ScaleSyncLoop{
+			Queue: &store.PostgresScaleSyncQueue{DB: d.WorkerPool}, Sync: d.Sync, Logger: logger,
+		}).Start})
+	}
 	if d.ReadinessSource != nil {
 		loops = append(loops, Loop{"data-plane-readiness-poller",
 			environments.NewReadinessPoller(d.ReadinessSource, d.EnvTargetStore, cfg.DataPlanePollerInterval, logger).Start})
@@ -127,6 +134,9 @@ func newReconcileLoop(cfg config.Config, d Deps, logger *slog.Logger) *builds.Bu
 	}
 	// J-16: deploy.failed outbox emit on the reconcile-retry FAILED path.
 	loop.WithDeployEventStore(store.NewDeployEventStoreSqlc())
+	// The plan picks the canary steps and the pods' PriorityClass (#682). On the
+	// background pool: plan lookups carry no tenant scope.
+	loop.WithPlanLookup(store.NewPlanLimitsStore(d.WorkerPool))
 	return loop
 }
 
@@ -200,6 +210,8 @@ func newDomainProvisioner(cfg config.Config, d Deps, logger *slog.Logger) *domai
 			PrometheusAddress:   cfg.PrometheusAddress,
 			ProgressiveDelivery: cfg.ProgressiveDelivery,
 			LeanResources:       cfg.LeanResources,
+			// The plan the deploy rendered with, from the same store (#682).
+			Plans: store.NewPlanLimitsStore(d.WorkerPool),
 		})
 	// The provisioner renders the running release again to add or remove a
 	// host, and must write the saved scale, not the build's. On the background
