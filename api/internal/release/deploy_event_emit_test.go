@@ -63,8 +63,8 @@ func TestActivationKernel_EmitsDeploySucceededOutbox(t *testing.T) {
 	if capture.ev.EventType != "deploy.succeeded" {
 		t.Errorf("EventType = %q, want deploy.succeeded", capture.ev.EventType)
 	}
-	if capture.ev.TenantID != "tn-1" || capture.ev.ProjectID != "my-proj" {
-		t.Errorf("event scoping wrong: tenant=%q project=%q", capture.ev.TenantID, capture.ev.ProjectID)
+	if capture.ev.TenantID != "tn-1" || capture.ev.Payload["project"] != "my-proj" {
+		t.Errorf("event scoping wrong: tenant=%q project=%v", capture.ev.TenantID, capture.ev.Payload["project"])
 	}
 	if capture.ev.CorrelationID != "corr-xyz" {
 		t.Errorf("CorrelationID = %q, want corr-xyz (forwarded)", capture.ev.CorrelationID)

@@ -38,6 +38,7 @@ func TestControlSurfaces_DisabledOnesAreObservableWithAReason(t *testing.T) {
 		surfaces.ReleaseInspect: {http.MethodGet, "/api/v1/admin/releases/r-1/inspect"},
 		surfaces.EdgeRoute:      {http.MethodGet, "/internal/edge/route"},
 		surfaces.PlanLimits:     {http.MethodGet, "/internal/v1/tenants/tn-x/plan-limits"},
+		surfaces.PlatformEvents: {http.MethodPost, "/internal/v1/events"},
 	}
 
 	reg := surfaces.NewRegistry()
@@ -53,7 +54,7 @@ func TestControlSurfaces_DisabledOnesAreObservableWithAReason(t *testing.T) {
 	expected := []string{
 		surfaces.Bootstrap, surfaces.ArgoCallback, surfaces.SecretFetch,
 		surfaces.AdminEvict, surfaces.AdminPin, surfaces.ReleaseInspect,
-		surfaces.EdgeRoute, surfaces.PlanLimits, surfaces.AuthProtected,
+		surfaces.EdgeRoute, surfaces.PlanLimits, surfaces.PlatformEvents, surfaces.AuthProtected,
 	}
 
 	if _, recorded := recordedByName(reg)[surfaces.ActiveTeam]; recorded {
@@ -109,6 +110,24 @@ func TestPlanLimitsSurface_EnabledWhenTheHandlerExists(t *testing.T) {
 	}
 	if s, ok := recordedByName(reg)[surfaces.PlanLimits]; !ok || !s.Enabled {
 		t.Errorf("surface %q = %+v, want recorded and enabled", surfaces.PlanLimits, s)
+	}
+}
+
+// The platform events route is registered when its handler, already behind the workload
+// authenticator, exists.
+func TestPlatformEventsSurface_EnabledWhenTheHandlerExists(t *testing.T) {
+	reg := surfaces.NewRegistry()
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	})
+	router := server.NewRouter(server.Config{Surfaces: reg, PlatformEvents: handler})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/internal/v1/events", nil))
+	if rec.Code != http.StatusTeapot {
+		t.Errorf("POST the platform events route = %d with the handler present, want the handler's 418", rec.Code)
+	}
+	if s, ok := recordedByName(reg)[surfaces.PlatformEvents]; !ok || !s.Enabled {
+		t.Errorf("surface %q = %+v, want recorded and enabled", surfaces.PlatformEvents, s)
 	}
 }
 

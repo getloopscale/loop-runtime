@@ -389,6 +389,9 @@ type Config struct {
 	// plan and limits from /internal/v1/tenants/{tenantID}/plan-limits. Empty disables the
 	// route.
 	PlanLimitsReaders []string
+	// PlatformEventSourcesJSON is LOOP_RUNTIME_PLATFORM_EVENT_SOURCES, read by
+	// PlatformEventSources.
+	PlatformEventSourcesJSON string
 	// EdgeKVSARN is the CloudFront KeyValueStore the edge's CloudFront Function reads
 	// the host to cell routes from (LOOP_RUNTIME_EDGE_KVS_ARN); empty publishes none there.
 	EdgeKVSARN string
@@ -481,7 +484,7 @@ func Load() Config {
 		MetricsPort: envOr("METRICS_PORT", "9090"),
 		// No default: a process that names no mode is not local development, and
 		// validateEnv refuses to start it.
-		Env:         os.Getenv("LOOP_RUNTIME_ENV"),
+		Env: os.Getenv("LOOP_RUNTIME_ENV"),
 
 		TracingEnabled:             envBool("LOOP_RUNTIME_TRACING_ENABLED", true),
 		OTelEndpoint:               os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),

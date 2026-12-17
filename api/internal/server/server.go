@@ -118,7 +118,10 @@ type Config struct {
 	EdgeRoute http.Handler
 	// PlanLimits serves /internal/v1/tenants/{tenantID}/plan-limits behind the workload
 	// authenticator (workloadauth.Require). Nil when no service account may read it.
-	PlanLimits     http.Handler
+	PlanLimits http.Handler
+	// PlatformEvents serves POST /internal/v1/events behind the workload authenticator. Nil
+	// when no service account may post events.
+	PlatformEvents http.Handler
 	CellDiscovery  healthhttp.CellDiscoveryChecker // MEET-053 A-04: optional — nil for StaticRouter
 	ShutdownCtx    context.Context
 	ShutdownCancel context.CancelFunc
