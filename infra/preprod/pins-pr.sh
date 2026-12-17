@@ -11,8 +11,8 @@
 # later publish replaces the branch, and the open pull request follows it, so there is never more
 # than one.
 #
-# Needs: git with a committer identity, gh with a token that may push and open pull requests (the
-# GitHub App's, never a personal token) and what images.sh needs.
+# infra/tools/bot-pr.sh commits, pushes and opens the pull request; it needs what that script
+# needs, and images.sh what images.sh needs.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -32,27 +32,15 @@ cat "$report" >&2
 (( status == 0 )) || exit "$status"
 moved="$(grep ': pinned ' "$report" || true)"
 
-if git diff --quiet -- "$environment"; then
+if [[ -z "$moved" ]]; then
   log "no pin is behind"
   exit 0
 fi
 
-git switch -C "$branch"
-git commit -q -m "chore(preprod): pin the newest builds of this repository's images" \
-  -m "Moved by infra/preprod/pins-pr.sh after develop published:" -m "${moved//preprod-images: /}" \
-  -- "$environment"
-git push --force origin "HEAD:refs/heads/$branch"
-
-open="$(gh pr list --head "$branch" --base develop --state open --json number --jq '.[0].number // empty')"
-if [[ -n "$open" ]]; then
-  log "updated #$open"
-  exit 0
-fi
-
+title="chore(preprod): pin the newest builds of this repository's images"
 body="$(printf '%s\n\n%s\n\n%s\n%s\n' \
-  "infra/preprod/pins-pr.sh moved these pins of infra/helmfile/environments/preprod.yaml to the newest builds develop published:" \
+  "infra/preprod/pins-pr.sh moved these pins of $environment to the newest builds develop published:" \
   "${moved//preprod-images: /}" \
   "The CI gate runs images.sh on this change. Before the next preprod round, copy the new images to ECR with getloopscale/infra-live's preprod-images.yml, action copy." \
   "A later publish rebuilds this branch from develop and this pull request follows it.")"
-gh pr create --base develop --head "$branch" \
-  --title "chore(preprod): pin the newest builds of this repository's images" --body "$body"
+bash infra/tools/bot-pr.sh "$branch" "$title" "$body" "$environment"
