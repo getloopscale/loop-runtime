@@ -9,7 +9,6 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -149,13 +148,31 @@ func ProbeStream(ctx context.Context, client *http.Client, appURL string, events
 
 // BodyLimit is what the journey reads of an app's body-limit Middleware on its cell.
 type BodyLimit struct {
-	MaxRequestBodyBytes   int64
-	DisableResponseBuffer bool
-	DisableRequestBuffer  bool
+	MaxRequestBodyBytes   int64 `json:"maxRequestBodyBytes"`
+	DisableResponseBuffer bool  `json:"disableResponseBuffer"`
+	DisableRequestBuffer  bool  `json:"disableRequestBuffer"`
 }
 
 // AppBodyLimit reads the Middleware <app>-body-limit in namespace from the first cell that has
 // it, as the cell stored it: a field the cell's CRD does not know is not there.
-func AppBodyLimit(_ context.Context, _ Kubectl, _ []string, _, _ string) (BodyLimit, string, error) {
-	return BodyLimit{}, "", errors.New("not implemented")
+func AppBodyLimit(ctx context.Context, kubectl Kubectl, cells []string, namespace, app string) (BodyLimit, string, error) {
+	name := app + "-body-limit"
+	var misses []string
+	for _, cell := range cells {
+		out, err := kubectl(ctx, "--context", cell, "-n", namespace, "get", "middlewares.traefik.io", name, "-o", "json")
+		if err != nil {
+			misses = append(misses, cell+": "+truncate(err.Error(), 200))
+			continue
+		}
+		var mw struct {
+			Spec struct {
+				Buffering BodyLimit `json:"buffering"`
+			} `json:"spec"`
+		}
+		if err := json.Unmarshal([]byte(out), &mw); err != nil {
+			return BodyLimit{}, cell, fmt.Errorf("Middleware %s in %s on %s: %w", name, namespace, cell, err)
+		}
+		return mw.Spec.Buffering, cell, nil
+	}
+	return BodyLimit{}, "", fmt.Errorf("no cell has Middleware %s in %s: %s", name, namespace, strings.Join(misses, "; "))
 }

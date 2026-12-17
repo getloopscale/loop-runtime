@@ -111,6 +111,9 @@ require_platform() {
 
 stage_core() {
   unset LOOP_RUNTIME_CELL_CONTEXT
+  # The cells' Traefik CRDs before the API that renders body caps with disableResponseBuffer,
+  # which an older CRD drops without an error (#678).
+  bash infra/staging/traefik-crds.sh "${cells[@]}"
   sync core --selector 'name!=promtail,name!=loop-edge'
   address metrics-store
   output LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME
