@@ -23,7 +23,9 @@
 #                           against the lock, and writes the OCI manifest digest of each to
 #                           infra/helmfile/environments/<env>.charts.digests.yaml
 #                           (CHART_MIRROR_DIGESTS), which the helmfiles pin the charts by
-#                           (#664). Needs a login to the mirror (login, or push before it).
+#                           (#664). Needs helm logged in to the mirror (login, or push
+#                           before it); for a chart copied by digest it logs oras in to the
+#                           ECR mirror itself, with the caller's AWS identity.
 #   chart-mirror.sh login   logs helm in to the environment's mirror: on GHCR with the read
 #                           credential the staging host keeps (GHCR_PULL_FILE, {"username",
 #                           "password"}), on ECR with `aws ecr get-login-password`.
@@ -273,6 +275,11 @@ digests() {
 ' "$(basename "$LOCK")"
     printf 'chartDigests:\n'
   } >"$tmp"
+  # A chart copied by digest is resolved in the mirror with oras (#696), which login leaves
+  # out: its callers read charts with helm alone.
+  if grep -v '^#' "$LOCK" | awk 'NF >= 4 { found = 1 } END { exit !found }'; then
+    oras_login_ecr "$target"
+  fi
   local previous=""
   local src held
   while read -r chart version want src; do
@@ -297,17 +304,21 @@ digests() {
   log "wrote $DIGESTS"
 }
 
+# oras_login_ecr <mirror>: logs oras in to an ECR mirror with the caller's own AWS identity.
+oras_login_ecr() {
+  local host="${1%%/*}"
+  [[ "$host" =~ ^[0-9]+\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.com$ ]] ||
+    fail "$host is not an ECR registry: only an ECR mirror holds charts copied by digest"
+  aws ecr get-login-password --region "${BASH_REMATCH[1]}" | oras login "$host" -u AWS --password-stdin >/dev/null
+}
+
 login() {
   local target host region user file
   target=$(mirror)
   host="${target%%/*}"
   if [[ "$host" =~ ^[0-9]+\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.com$ ]]; then
     region="${BASH_REMATCH[1]}"
-    local password
-    password=$(aws ecr get-login-password --region "$region")
-    printf '%s' "$password" | helm registry login "$host" -u AWS --password-stdin >/dev/null
-    # digests resolves the charts copied by digest with oras (#696).
-    printf '%s' "$password" | oras login "$host" -u AWS --password-stdin >/dev/null
+    aws ecr get-login-password --region "$region" | helm registry login "$host" -u AWS --password-stdin >/dev/null
   else
     file="${GHCR_PULL_FILE:-/etc/loop-runtime-staging/ghcr-pull.json}"
     [ -r "$file" ] || fail "$file is missing: taskfiles/staging.yml documents it"
