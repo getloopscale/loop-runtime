@@ -5,7 +5,6 @@ package charts
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -58,9 +57,10 @@ case "$1" in
 esac
 exit 0
 `, 0o755)
-	cmd := exec.Command("helmfile", "--helm-binary", filepath.Join(dir, "bin", "helm"), "-f", filepath.Join(dir, "helmfile.yaml"), "sync", "--skip-deps")
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
+	// Through the gate's one helmfile helper, which adds --skip-deps: the stub helm answers
+	// every call, so nothing reaches the network.
+	stdout, stderr, err := helmfileRunResult(t, nil, "--helm-binary", filepath.Join(dir, "bin", "helm"), "-f", filepath.Join(dir, "helmfile.yaml"), "sync")
+	out := stdout + stderr
 	if err == nil {
 		t.Fatalf("a sync whose leaf release failed exited 0:\n%s", out)
 	}
