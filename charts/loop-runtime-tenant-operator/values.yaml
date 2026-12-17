@@ -28,6 +28,9 @@ config:
   giteaOrg: "loop-runtime"
   giteaUrl: ""
   ingressNamespace: "traefik"
+  # Public addresses of the platform's database entry, comma separated CIDRs. Tenant apps
+  # may open TCP 5432 to these and no other address; empty opens no database port.
+  tenantDatabaseEgressCidrs: ""
   minioEndpoint: ""
   registryCidrs: ""
   loopRuntimeTenantMaxConcurrent: "5"

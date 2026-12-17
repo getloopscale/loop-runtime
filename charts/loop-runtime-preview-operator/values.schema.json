@@ -178,6 +178,10 @@
         "ingressNamespace": {
           "type": "string"
         },
+        "tenantDatabaseEgressCidrs": {
+          "type": "string",
+          "pattern": "^$|^[0-9a-fA-F.:/]+(,[0-9a-fA-F.:/]+)*$"
+        },
         "loopRuntimePprofAddr": {
           "type": "string"
         },
