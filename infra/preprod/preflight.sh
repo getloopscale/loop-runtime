@@ -65,6 +65,13 @@ for url in ${MONITORING_CRDS:-}; do
     fail "CRD $url cannot be downloaded"
 done
 
+# The helmfiles of preprod read every chart from the ECR mirror (#644); the syncs reuse this
+# login.
+log "chart mirror"
+if ! out="$(CHART_MIRROR_ENV=preprod bash infra/staging/chart-mirror.sh login 2>&1)"; then
+  fail "helm cannot log in to the chart mirror: $out"
+fi
+
 export LOOP_RUNTIME_CORE_CONTEXT=core LOOP_RUNTIME_BUILD_CONTEXT=build
 for name in LOOP_RUNTIME_LOKI_ALB_DNS_NAME LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME \
   LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY; do

@@ -69,7 +69,12 @@ clusterRole: preprod
 
 installMetricsServer: true
 clusterTopology: multi-cluster
-# No chartMirror: the runner that syncs reads the upstream chart repositories.
+# Every third-party chart comes from the OCI mirror in the account's own ECR (#644): slow
+# answers from github.com failed install rounds. infra/staging/chart-mirror.sh fills it from
+# the upstream repositories (chart-mirror.yml, on develop) and checks each package against
+# preprod.charts.lock; its repositories are loopscale-charts/<chart>, with immutable tags.
+# Always <aws.accountId>.dkr.ecr.<aws.region>.amazonaws.com/loopscale-charts.
+chartMirror: 697741969364.dkr.ecr.us-east-1.amazonaws.com/loopscale-charts
 
 replicas:
   api: 1
