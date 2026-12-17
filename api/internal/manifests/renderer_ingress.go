@@ -37,23 +37,29 @@ func buildService(ri renderScope, app AppManifestInput, port int) k8sService {
 	}
 }
 
-// AppRateLimitMiddleware and AppMiddlewareNamespace name the Traefik middleware every app
-// route references: the cells' shared rate limit (infra/helm/traefik/middlewares.yaml, 100
-// requests a second and a burst of 200 per client, keyed as #393 describes; #677). Each
-// Traefik pod keeps its own counters in memory, so a cell with two pods admits up to twice
-// that.
+// AppRateLimitMiddleware, AppBodyLimitMiddleware and AppMiddlewareNamespace name the Traefik
+// middlewares every app route references, both in infra/helm/traefik/middlewares.yaml:
+//   - the cells' shared rate limit, 100 requests a second and a burst of 200 per client,
+//     keyed as #393 describes (#677). Each Traefik pod keeps its own counters in memory, so a
+//     cell with two pods admits up to twice that;
+//   - the body cap, 500 MB, with the response streamed (#678).
 //
-// It is the only middleware an app route gets. A middleware that sets headers would replace
-// the per-request CSP nonce apps send (#59), and the cells' body-limit buffers the whole
-// response, which would hold a streamed answer until it ends (#678).
+// The rate limit goes first, so a flood is refused before a body is buffered. No other
+// middleware: one that sets headers would replace the per-request CSP nonce apps send (#59),
+// and the cells' body-limit buffers the whole response, which would hold a streamed answer
+// until it ends.
 const (
 	AppRateLimitMiddleware = "rate-limit"
+	AppBodyLimitMiddleware = "app-body-limit"
 	AppMiddlewareNamespace = "traefik"
 )
 
 // appRouteMiddlewares is what every app route references.
 func appRouteMiddlewares() []traefikRouteMiddleware {
-	return []traefikRouteMiddleware{{Name: AppRateLimitMiddleware, Namespace: AppMiddlewareNamespace}}
+	return []traefikRouteMiddleware{
+		{Name: AppRateLimitMiddleware, Namespace: AppMiddlewareNamespace},
+		{Name: AppBodyLimitMiddleware, Namespace: AppMiddlewareNamespace},
+	}
 }
 
 // buildIngressResources generates a Certificate CR and IngressRoute for TLS.

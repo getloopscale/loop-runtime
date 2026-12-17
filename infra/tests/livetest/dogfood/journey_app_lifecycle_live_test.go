@@ -332,7 +332,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		By(fmt.Sprintf("step 1d: first event after %s, last after %s", timing.First, timing.Last))
 		Expect(timing.Events).To(Equal(3))
 		Expect(timing.First).To(BeNumerically("<", 2*time.Second), "the first event waited for the stream to end: the response is buffered")
-		Expect(timing.Last - timing.First).To(BeNumerically(">=", 3*time.Second), "the events arrived together")
+		Expect(timing.Last-timing.First).To(BeNumerically(">=", 3*time.Second), "the events arrived together")
 	})
 
 	It("step 2: delivers two secrets of one app after a redeploy of the same image", func() {

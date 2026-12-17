@@ -13,10 +13,10 @@
 # the header would diverge from the body's `<script nonce="...">`, and the browser
 # would block every inline script IN SILENCE. No server error, no log.
 #
-# What tenant app routes reference: `traefik/rate-limit` only, from
-# api/internal/manifests/renderer_ingress.go (#677). Not `body-limit`: its buffering also
-# holds the response, so a streamed answer would reach the client only when it ends
-# (#678). The public routes chart references both (infra/helm/public-routes).
+# What tenant app routes reference, from api/internal/manifests/renderer_ingress.go:
+# `traefik/rate-limit` (#677), then `traefik/app-body-limit` (#678), whose buffering holds the
+# request and streams the response. Not `body-limit`, which holds the response too. The public
+# routes chart references rate-limit and body-limit (infra/helm/public-routes).
 #
 # The invariant is locked by `loop-runtime-ops quality tenant-csp-passthrough`.
 ---
@@ -46,6 +46,23 @@ spec:
     # The coupling is asserted by infra/tests/charts/edge_body_limit_test.go.
     maxRequestBodyBytes: 524288000  # 500 MB
     maxResponseBodyBytes: 0  # unlimited response
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  # The body cap of tenant app routes (#678). The request is buffered, so a body over the cap
+  # gets 413 from Traefik, on its Content-Length before any byte is read when it has one; the
+  # response is not, so Server-Sent Events and token streams reach the client as they are
+  # written. disableResponseBuffer needs Traefik v3.8.0 and its Middleware CRD
+  # (infra/helm/traefik-crds); with an older CRD the field is dropped and the response is held.
+  name: app-body-limit
+  namespace: traefik
+spec:
+  buffering:
+    # MUST NOT drop below SOURCE_MAX_BUNDLE_SIZE (api/internal/config/config.go), the largest
+    # body the platform itself accepts (infra/tests/charts/app_body_limit_test.go).
+    maxRequestBodyBytes: 524288000  # 500 MB
+    disableResponseBuffer: true
 ---
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
