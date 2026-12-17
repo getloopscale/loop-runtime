@@ -56,3 +56,5 @@ environments:
     # staging's emulator.
     values:
       - environments/preprod.yaml
+      # The digest of every chart in its mirror, written by chart-mirror.sh digests (#664).
+      - environments/preprod.charts.digests.yaml

@@ -17,6 +17,11 @@
 #                           the environment's. Outside staging every package must match the
 #                           sha256 infra/helmfile/environments/<env>.charts.lock records.
 #   chart-mirror.sh lock    writes that lock from the upstream packages, for review in git.
+#   chart-mirror.sh digests pulls every locked chart back from the mirror, checks its sha256
+#                           against the lock, and writes the OCI manifest digest of each to
+#                           infra/helmfile/environments/<env>.charts.digests.yaml
+#                           (CHART_MIRROR_DIGESTS), which the helmfiles pin the charts by
+#                           (#664). Needs a login to the mirror (login, or push before it).
 #   chart-mirror.sh login   logs helm in to the environment's mirror: on GHCR with the read
 #                           credential the staging host keeps (GHCR_PULL_FILE, {"username",
 #                           "password"}), on ECR with `aws ecr get-login-password`.
@@ -33,6 +38,7 @@ HELMFILES=(core build cell secrets)
 ENV="${CHART_MIRROR_ENV:-staging}"
 ENV_VALUES="infra/helmfile/environments/$ENV.yaml"
 LOCK="${CHART_MIRROR_LOCK:-infra/helmfile/environments/$ENV.charts.lock}"
+DIGESTS="${CHART_MIRROR_DIGESTS:-infra/helmfile/environments/$ENV.charts.digests.yaml}"
 [ -f "$ENV_VALUES" ] || fail "no environment $ENV: $ENV_VALUES does not exist"
 
 mirror() {
@@ -87,7 +93,7 @@ for doc in yaml.safe_load_all(sys.argv[1]):
     for r in (doc or {}).get("repositories") or []:
         repos[r["name"]] = (r["url"], bool(r.get("oci")))
 for rel in json.loads(sys.argv[2]):
-    chart, version = rel.get("chart", ""), rel.get("version", "")
+    chart, version = rel.get("chart", ""), rel.get("version", "").split("@")[0]
     if "/" not in chart or chart.startswith((".", "/")):
         continue
     name, _, base = chart.partition("/")
@@ -165,6 +171,43 @@ lock() {
   log "wrote $LOCK"
 }
 
+# digests writes $DIGESTS: under chartDigests.<chart>.<version>, "@sha256:<manifest digest>" of
+# the package in the mirror, the suffix the helmfiles append to the release's version. Nothing is
+# written unless every package matches the lock.
+digests() {
+  local target dir chart version want got digest tmp out
+  target=$(mirror)
+  [ -f "$LOCK" ] || fail "$LOCK is missing"
+  dir=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "rm -rf '$dir'" EXIT
+  tmp="$dir/digests"
+  {
+    printf '# The OCI manifest digest of every chart in the %s mirror, which the helmfiles pin
+' "$ENV"
+    printf '# each release by (#664). Written by CHART_MIRROR_ENV=%s infra/staging/chart-mirror.sh
+' "$ENV"
+    printf '# digests after every package was checked against %s.
+' "$(basename "$LOCK")"
+    printf 'chartDigests:\n'
+  } >"$tmp"
+  local previous=""
+  while read -r chart version want; do
+    rm -rf "${dir:?}/chart" && mkdir "$dir/chart"
+    out=$(helm pull "oci://$target/$chart" --version "$version" --destination "$dir/chart" 2>&1) ||
+      fail "$chart $version cannot be pulled from $target: $out"
+    got=$(sha256sum "$dir"/chart/*.tgz | awk '{ print $1 }')
+    [ "$got" = "$want" ] || fail "$chart $version in $target has sha256 $got, but $LOCK records $want"
+    digest=$(sed -n 's/^Digest: \(sha256:[0-9a-f]\{64\}\)$/\1/p' <<<"$out")
+    [ -n "$digest" ] || fail "helm printed no digest for $chart $version: $out"
+    [ "$chart" = "$previous" ] || printf '  %s:\n' "$chart" >>"$tmp"
+    printf '    "%s": "@%s"\n' "$version" "$digest" >>"$tmp"
+    previous=$chart
+  done < <(grep -v '^#' "$LOCK" | sort -k1,1 -k2,2)
+  mv "$tmp" "$DIGESTS"
+  log "wrote $DIGESTS"
+}
+
 login() {
   local target host region user file
   target=$(mirror)
@@ -185,6 +228,7 @@ case "${1:-}" in
   push) push ;;
   login) login ;;
   lock) lock ;;
+  digests) digests ;;
   list) upstream_charts ;;
-  *) fail "usage: chart-mirror.sh push|lock|login|list" ;;
+  *) fail "usage: chart-mirror.sh push|lock|digests|login|list" ;;
 esac

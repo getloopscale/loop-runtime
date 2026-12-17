@@ -143,7 +143,7 @@ releases:
       profile: dashboard-only
     namespace: cert-manager
     chart: jetstack/cert-manager
-    version: v1.14.5
+    version: v1.14.5{{ dig "chartDigests" "cert-manager" "v1.14.5" "" $.Values }}
     values:
       - ../helm/cert-manager/values.yaml
     set:
@@ -161,12 +161,12 @@ releases:
   - name: agentgateway-crds
     namespace: agentgateway-system
     chart: agentgateway/agentgateway-crds
-    version: v1.5.0
+    version: v1.5.0{{ dig "chartDigests" "agentgateway-crds" "v1.5.0" "" $.Values }}
 
   - name: agentgateway
     namespace: agentgateway-system
     chart: agentgateway/agentgateway
-    version: v1.5.0
+    version: v1.5.0{{ dig "chartDigests" "agentgateway" "v1.5.0" "" $.Values }}
     needs:
       - kube-system/gateway-api-crds
       - agentgateway-system/agentgateway-crds
@@ -227,7 +227,7 @@ releases:
     continueOnError: true
     namespace: kube-system
     chart: metrics-server/metrics-server
-    version: 3.12.1
+    version: 3.12.1{{ dig "chartDigests" "metrics-server" "3.12.1" "" $.Values }}
     installed: {{ .Values | get "installMetricsServer" false }}
     values:
       - ../helm/monitoring/values-metrics-server.yaml
@@ -259,7 +259,7 @@ releases:
       edge: console
     namespace: traefik
     chart: traefik/traefik
-    version: 28.3.0
+    version: 28.3.0{{ dig "chartDigests" "traefik" "28.3.0" "" $.Values }}
     needs:
       - cert-manager/cert-manager
 {{- if .Values.profile.awsLoadBalancerController }}
@@ -281,7 +281,7 @@ releases:
     continueOnError: true
     namespace: nfs-system
     chart: nfs-ganesha/nfs-server-provisioner
-    version: 1.8.0
+    version: 1.8.0{{ dig "chartDigests" "nfs-server-provisioner" "1.8.0" "" $.Values }}
     values:
       - ../helm/nfs-server-provisioner/values.yaml
       # B20: per-environment underlying storage class. dev/prod use
@@ -306,7 +306,7 @@ releases:
     # kept). Bumped to 18.6.2 (latest stable). Production DO uses managed
     # Postgres 16 — version skew is acceptable because LoopRuntime schema is
     # forward-compatible (forward-only migrations, see CLAUDE.md Rule).
-    version: 18.6.2
+    version: 18.6.2{{ dig "chartDigests" "postgresql" "18.6.2" "" $.Values }}
     installed: {{ .Values.inClusterPostgres | default false }}
     values:
       - ../helm/postgresql/values.yaml
@@ -327,7 +327,7 @@ releases:
       profile: dashboard-only
     namespace: loop-runtime-system
     chart: bitnami/redis
-    version: 19.6.4
+    version: 19.6.4{{ dig "chartDigests" "redis" "19.6.4" "" $.Values }}
     # Bug #15 LIVE FIX: drill uses DO Managed Valkey (prod ADR-0016 D-6
     # parity, CTO Golden Rule #0). In-cluster bitnami redis remains for
     # standalone/local k3d (no DO managed access). Drill bootstrap exports
@@ -343,7 +343,7 @@ releases:
   - name: aws-ebs-csi-driver
     namespace: kube-system
     chart: aws-ebs-csi-driver/aws-ebs-csi-driver
-    version: 2.70.0
+    version: 2.70.0{{ dig "chartDigests" "aws-ebs-csi-driver" "2.70.0" "" $.Values }}
     installed: {{ .Values | get "giteaVolume.driverFromChart" false }}
     values:
       - controller:
@@ -383,7 +383,7 @@ releases:
       profile: dashboard-only
     namespace: {{ $giteaNamespace }}
     chart: gitea-charts/gitea
-    version: 10.6.0
+    version: 10.6.0{{ dig "chartDigests" "gitea" "10.6.0" "" $.Values }}
     needs:
 {{- if .Values.profile.highAvailability }}
       # B28: NFS RWX storage only required for HA gitea (Cloud profiles with
@@ -444,7 +444,7 @@ releases:
       profile: dashboard-only
     namespace: loop-runtime-system
     chart: minio/minio
-    version: 5.4.0
+    version: 5.4.0{{ dig "chartDigests" "minio" "5.4.0" "" $.Values }}
     # An environment whose buckets are managed S3 runs no MinIO.
     installed: {{ .Values.profile.inClusterObjectStore }}
     values:
@@ -574,7 +574,7 @@ releases:
       profile: dashboard-only
     namespace: argocd
     chart: argo/argo-cd
-    version: 7.3.11
+    version: 7.3.11{{ dig "chartDigests" "argo-cd" "7.3.11" "" $.Values }}
     needs:
       - cert-manager/cert-manager
       # iter 16 audit: explicit needs:traefik because ArgoCD UI uses IngressRoute.
@@ -585,7 +585,7 @@ releases:
   - name: prometheus
     namespace: monitoring
     chart: prometheus-community/prometheus
-    version: 25.27.0
+    version: 25.27.0{{ dig "chartDigests" "prometheus" "25.27.0" "" $.Values }}
     values:
       - ../helm/monitoring/values-prometheus.yaml
       - ../helm/monitoring/values-prometheus-scrape-jobs.yaml
@@ -643,7 +643,7 @@ releases:
     continueOnError: true
     namespace: monitoring
     chart: prometheus-community/prometheus
-    version: 25.27.0
+    version: 25.27.0{{ dig "chartDigests" "prometheus" "25.27.0" "" $.Values }}
     needs:
 {{- if .Values.profile.awsLoadBalancerController }}
       # The controller's webhook validates the metrics-store-internal Ingress.
@@ -661,7 +661,7 @@ releases:
   - name: grafana
     namespace: monitoring
     chart: grafana/grafana
-    version: 8.5.2
+    version: 8.5.2{{ dig "chartDigests" "grafana" "8.5.2" "" $.Values }}
     needs:
       - monitoring/prometheus
 {{- if .Values | get "grafana.publicHost" "" }}
@@ -704,7 +704,7 @@ releases:
   - name: tempo
     namespace: monitoring
     chart: grafana/tempo
-    version: 1.14.0
+    version: 1.14.0{{ dig "chartDigests" "tempo" "1.14.0" "" $.Values }}
     values:
       - ../helm/tempo/values.yaml
 
@@ -712,7 +712,7 @@ releases:
     continueOnError: true
     namespace: monitoring
     chart: open-telemetry/opentelemetry-collector
-    version: 0.96.0
+    version: 0.96.0{{ dig "chartDigests" "opentelemetry-collector" "0.96.0" "" $.Values }}
     needs:
       - monitoring/tempo
     values:
@@ -722,7 +722,7 @@ releases:
     continueOnError: true
     namespace: monitoring
     chart: prometheus-community/prometheus-blackbox-exporter
-    version: 9.2.0
+    version: 9.2.0{{ dig "chartDigests" "prometheus-blackbox-exporter" "9.2.0" "" $.Values }}
     values:
       - ../helm/blackbox-exporter/values.yaml
 
@@ -737,7 +737,7 @@ releases:
       profile: dashboard-only
     namespace: loop-runtime-auth
     chart: ory/kratos
-    version: 0.61.0
+    version: 0.61.0{{ dig "chartDigests" "kratos" "0.61.0" "" $.Values }}
 {{- if .Values.inClusterPostgres }}
     needs:
       - loop-runtime-system/postgresql
@@ -756,7 +756,7 @@ releases:
       profile: dashboard-only
     namespace: loop-runtime-auth
     chart: ory/hydra
-    version: 0.61.0
+    version: 0.61.0{{ dig "chartDigests" "hydra" "0.61.0" "" $.Values }}
     needs:
       - loop-runtime-auth/ory-kratos
     values:
@@ -1196,7 +1196,7 @@ releases:
   - name: plugin-barman-cloud
     namespace: cnpg-system
     chart: cnpg/plugin-barman-cloud
-    version: 0.9.0
+    version: 0.9.0{{ dig "chartDigests" "plugin-barman-cloud" "0.9.0" "" $.Values }}
     installed: {{ .Values | get "platformPostgres.enabled" false }}
     needs:
       - cert-manager/cert-manager
@@ -1426,7 +1426,7 @@ releases:
   - name: external-secrets
     namespace: external-secrets
     chart: external-secrets/external-secrets
-    version: 0.18.2
+    version: 0.18.2{{ dig "chartDigests" "external-secrets" "0.18.2" "" $.Values }}
     values:
       - ../helm/external-secrets/values.yaml
 {{- if .Values.profile.awsSecretsManager }}
@@ -1501,7 +1501,7 @@ releases:
   - name: aws-load-balancer-controller
     namespace: kube-system
     chart: eks/aws-load-balancer-controller
-    version: 3.6.3
+    version: 3.6.3{{ dig "chartDigests" "aws-load-balancer-controller" "3.6.3" "" $.Values }}
     needs:
       - cert-manager/cert-manager
     values:
@@ -1519,7 +1519,7 @@ releases:
     continueOnError: true
     namespace: monitoring
     chart: grafana/promtail
-    version: 6.16.6
+    version: 6.16.6{{ dig "chartDigests" "promtail" "6.16.6" "" $.Values }}
     labels:
       cluster: core
     values:
