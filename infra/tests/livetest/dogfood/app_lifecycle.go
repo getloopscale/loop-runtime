@@ -18,6 +18,7 @@ import (
 	"io"
 	"io/fs"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/textproto"
 	"net/url"
@@ -656,4 +657,96 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n] + "..."
+}
+
+// DatabaseEntryEnv names the platform's database entry as host:port, the address a
+// customer's app opens its database connections to. Empty where the environment has no
+// public database entry.
+const DatabaseEntryEnv = "LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY"
+
+// DialAnswer is what the probe app's /dial route says about one connection it tried.
+type DialAnswer struct {
+	Connected bool    `json:"connected"`
+	Error     *string `json:"error"`
+	MS        int     `json:"ms"`
+}
+
+// TimedOut reports a connection the network dropped, the way a NetworkPolicy refuses one,
+// as opposed to one a host answered and refused.
+func (a DialAnswer) TimedOut() bool {
+	return !a.Connected && a.Error != nil && *a.Error == "ETIMEDOUT"
+}
+
+func (a DialAnswer) String() string {
+	if a.Connected {
+		return fmt.Sprintf("connected in %d ms", a.MS)
+	}
+	reason := "no error code"
+	if a.Error != nil {
+		reason = *a.Error
+	}
+	return fmt.Sprintf("not connected (%s) after %d ms", reason, a.MS)
+}
+
+// ProbeDial asks the probe app to open a connection to host:port from inside its pod, with
+// a TLS handshake when useTLS is set, and returns what it saw.
+func ProbeDial(ctx context.Context, client *http.Client, appURL, host string, port int, useTLS bool) (DialAnswer, error) {
+	var answer DialAnswer
+	query := url.Values{"host": {host}, "port": {strconv.Itoa(port)}}
+	if useTLS {
+		query.Set("tls", "1")
+	}
+	status, raw, err := getApp(ctx, client, strings.TrimRight(appURL, "/")+"/dial?"+query.Encode())
+	if err != nil {
+		return answer, err
+	}
+	if status != http.StatusOK {
+		return answer, fmt.Errorf("GET /dial for %s:%d on the app answered HTTP %d", host, port, status)
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return answer, fmt.Errorf("GET /dial for %s:%d on the app: the answer is not JSON: %w", host, port, err)
+	}
+	return answer, nil
+}
+
+// SplitHostPort reads a host:port value, such as DatabaseEntryEnv's.
+func SplitHostPort(value string) (string, int, error) {
+	host, rawPort, err := net.SplitHostPort(value)
+	if err != nil {
+		return "", 0, err
+	}
+	port, err := strconv.Atoi(rawPort)
+	if err != nil || port < 1 || port > 65535 {
+		return "", 0, fmt.Errorf("%q has no valid port", value)
+	}
+	return host, port, nil
+}
+
+// ClusterNodeAddress returns the internal address of the first node of a cluster: an
+// address in the VPC that no tenant app may reach.
+func ClusterNodeAddress(ctx context.Context, kubectl Kubectl, kubeContext string) (string, error) {
+	out, err := kubectl(ctx, "--context", kubeContext, "get", "nodes", "-o",
+		`jsonpath={.items[0].status.addresses[?(@.type=="InternalIP")].address}`)
+	if err != nil {
+		return "", err
+	}
+	address := strings.TrimSpace(out)
+	if net.ParseIP(address) == nil {
+		return "", fmt.Errorf("the first node of %s has no internal address: %q", kubeContext, address)
+	}
+	return address, nil
+}
+
+// ServiceNodePort returns the node port a Service publishes for one of its ports.
+func ServiceNodePort(ctx context.Context, kubectl Kubectl, kubeContext, namespace, service string, port int) (int, error) {
+	out, err := kubectl(ctx, "--context", kubeContext, "-n", namespace, "get", "service", service, "-o",
+		fmt.Sprintf("jsonpath={.spec.ports[?(@.port==%d)].nodePort}", port))
+	if err != nil {
+		return 0, err
+	}
+	nodePort, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil || nodePort == 0 {
+		return 0, fmt.Errorf("service %s/%s on %s publishes no node port for %d: %q", namespace, service, kubeContext, port, out)
+	}
+	return nodePort, nil
 }
