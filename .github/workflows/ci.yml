@@ -235,6 +235,33 @@ jobs:
           sudo install -m 0755 "${dir}/promtool" /usr/local/bin/promtool
           promtool --version
 
+      # The charts' helm-unittest suites (charts/*/tests). They ran in no workflow, and three
+      # had gone stale against their charts before this step existed.
+      - name: helm-unittest suites of the charts (pinned, SHA-256 verified)
+        if: matrix.shard == 'infra'
+        working-directory: loop-runtime
+        env:
+          HELM_UNITTEST_VERSION: 1.3.0
+          HELM_UNITTEST_SHA256: 086174ce86e866266a70d1144764a8eac7dc04b9825141df09df0900773b040a
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/helm-unittest"
+          archive="helm-unittest-linux-amd64-${HELM_UNITTEST_VERSION}.tgz"
+          mkdir -p "${dir}"
+          curl -fsSL --retry 3 -o "${dir}/${archive}" \
+            "https://github.com/helm-unittest/helm-unittest/releases/download/v${HELM_UNITTEST_VERSION}/${archive}"
+          echo "${HELM_UNITTEST_SHA256}  ${dir}/${archive}" | sha256sum -c -
+          tar -xzf "${dir}/${archive}" -C "${dir}" untt-linux-amd64
+          mapfile -t charts < <(find charts -mindepth 2 -maxdepth 2 -type d -name tests -printf '%h\n' | sort)
+          if [ "${#charts[@]}" -eq 0 ]; then
+            echo "::error::no chart under charts/ has a tests/ directory; the step would prove nothing"
+            exit 1
+          fi
+          for chart in "${charts[@]}"; do
+            helm dependency build "${chart}" >/dev/null
+          done
+          "${dir}/untt-linux-amd64" "${charts[@]}"
+
       # The chart tests render the metrics store's rule files with PyYAML
       # (infra/staging/metrics-store/render_rules.py); install it when the runner image lacks it.
       - name: PyYAML
