@@ -37,7 +37,10 @@ type validateRun struct {
 	// staging run; dir is the run's directory.
 	seeds      string
 	stagingLog string
-	dir        string
+	// order is what seed_token did, one line each, in order: "grant <hash of an address>"
+	// for each address the console was asked to grant, "seed <address>" for each seed.
+	order string
+	dir   string
 }
 
 // journeys are the labels the run's groups select.
@@ -79,7 +82,8 @@ func runValidate(t *testing.T, script string, args []string, extraEnv ...string)
 esac`)
 	write("bin/kubectl", `echo "$*" >>"$RECORD/kubectl"
 [[ -z "$MISSING_CONTEXT" || "$*" != *"--context $MISSING_CONTEXT "* ]] || exit 1
-case "$*" in *api/v1/rules*) jq -c "${STORE_RULES:-.}" "$RULES" ;; *clusterIP*) echo 172.20.0.1 ;; *"apply -f -"*) cat >>"$RECORD/kubectl" ;; esac`)
+case "$*" in *api/v1/rules*) jq -c "${STORE_RULES:-.}" "$RULES" ;; *clusterIP*) echo 172.20.0.1 ;; *"apply -f -"*) cat >>"$RECORD/kubectl" ;;
+  *"grant-early-access"*) sed 's/^/grant /' >>"$RECORD/order" ;; esac`)
 	writeAppSecret(t, filepath.Join(dir, "github-app.json"))
 	write("bin/curl", `out=/dev/stdout code=200 answer=
 while (( $# )); do case "$1" in -o) out=$2; shift ;; -D) headers=$2; shift ;; -w) status=yes; shift ;; https://*) url=$1 ;; esac; shift; done
@@ -111,6 +115,7 @@ while (( $# )); do [[ "$1" == -o ]] && out=$2; shift; done
 cat >"$out" <<'SEED'
 #!/usr/bin/env bash
 printf '%s file=%s password=%s args=%s\n' "$EMAIL" "$SEED_PASSWORD_FILE" "${SEED_PASSWORD:+set}" "$*" >>"$RECORD/seeds"
+echo "seed $EMAIL" >>"$RECORD/order"
 echo a-session >"$SESSION_FILE"
 SEED
 chmod +x "$out"`)
@@ -141,7 +146,7 @@ true`)
 		t.Errorf("the run left its secrets behind: %v", left)
 	}
 	return validateRun{out: string(out), err: err, groups: read("groups"), env: read("env"), kubectl: read("kubectl"),
-		evidence: read("validate-evidence/" + validatedSHA + ".validate.log"), seeds: read("seeds"),
+		evidence: read("validate-evidence/" + validatedSHA + ".validate.log"), seeds: read("seeds"), order: read("order"),
 		stagingLog: read("state/logs/" + validatedSHA + ".validate.log"), dir: dir}
 }
 
@@ -508,10 +513,7 @@ func TestStagingSeedsTheConsoleAccountFromThePasswordFile(t *testing.T) {
 	if err := os.WriteFile(password, []byte("pw-that-must-stay-in-the-file\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	checkout := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(checkout, "cmd/loop-runtime-ops"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	checkout := seedCheckout(t)
 
 	run := runValidate(t, "infra/staging/validate.sh", []string{validatedSHA}, "DEPLOY_GITHUB_API="+h.server.URL,
 		"DEPLOY_STATUS_TOKEN_FILE="+token, "VALIDATE_TOKEN_CMD=seed_token", "VALIDATE_CHECKOUT="+checkout,
@@ -539,6 +541,27 @@ func TestStagingSeedsTheConsoleAccountFromThePasswordFile(t *testing.T) {
 	}
 }
 
+// seedCheckout is the checkout seed_token runs from: the directory it builds the seed in, and
+// the grant script of this commit.
+func seedCheckout(t *testing.T) string {
+	t.Helper()
+	checkout := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(checkout, "cmd/loop-runtime-ops"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	grant, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/grant-early-access.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(checkout, "infra/staging"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "infra/staging/grant-early-access.sh"), grant, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return checkout
+}
+
 // seedTokenRun runs a staging validation with the real seed_token and its stand-ins, and
 // the console account's password file.
 func seedTokenRun(t *testing.T, extraEnv ...string) validateRun {
@@ -552,10 +575,7 @@ func seedTokenRun(t *testing.T, extraEnv ...string) validateRun {
 	if err := os.WriteFile(password, []byte("pw\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	checkout := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(checkout, "cmd/loop-runtime-ops"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	checkout := seedCheckout(t)
 	return runValidate(t, "infra/staging/validate.sh", []string{validatedSHA}, append([]string{"DEPLOY_GITHUB_API=" + h.server.URL,
 		"DEPLOY_STATUS_TOKEN_FILE=" + token, "VALIDATE_TOKEN_CMD=seed_token", "VALIDATE_CHECKOUT=" + checkout,
 		"LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE=" + password}, extraEnv...)...)
@@ -587,6 +607,27 @@ func TestStagingSeedFailsWhenTheSessionExchangeStaysRateLimited(t *testing.T) {
 	}
 	if !strings.Contains(run.out+run.stagingLog, "answered HTTP 429 after 5 attempts") {
 		t.Errorf("the failure does not name the status and the attempts:\n%s", run.out+run.stagingLog)
+	}
+}
+
+// The console admits an account only for an address on its early access list
+// (getloopscale/loop-console#844), and the 06:00 rebuild empties that list with the rest. The
+// console account is granted on every run, before it is seeded and so before the
+// console-admin journey signs in as it (#706).
+func TestStagingGrantsTheConsoleAccountBeforeSeedingIt(t *testing.T) {
+	run := seedTokenRun(t)
+
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	lines := strings.Split(strings.TrimSpace(run.order), "\n")
+	grant := slices.Index(lines, "grant "+earlyAccessHash("admin@getloopscale.com"))
+	seed := slices.Index(lines, "seed admin@getloopscale.com")
+	if grant < 0 || seed < 0 || grant > seed {
+		t.Errorf("admin@getloopscale.com is not granted early access before its seed (grant at %d, seed at %d):\n%s", grant, seed, run.order)
+	}
+	if strings.Contains(run.kubectl, "admin@getloopscale.com") {
+		t.Errorf("the address reached kubectl in the clear:\n%s", run.kubectl)
 	}
 }
 
