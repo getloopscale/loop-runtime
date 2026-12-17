@@ -242,7 +242,7 @@ func (r *BuildReconcileLoop) WithCellLister(lister deploycontracts.CellLister) {
 // already deleted from the registry, or "" for one under it; an error means the
 // image could not be measured or the cap could not be read.
 type ImageSizeCap interface {
-	Check(ctx context.Context, tenantID, projectID, app, digest string) (refusal string, err error)
+	Check(ctx context.Context, tenantID, projectID, app, digest string, reused bool) (refusal string, err error)
 }
 
 // WithImageSizeCap attaches the cap. backgroundloops wires imagecheck.SizeCap
@@ -268,7 +268,7 @@ func (r *BuildReconcileLoop) imageSizeRefusal(ctx context.Context, build *db.Bui
 				"build_id", build.ID, "app", app.Name)
 			return fmt.Sprintf("The size of the image of app %q could not be checked: the build reported no image digest. Retry the build.", app.Name)
 		}
-		refusal, err := r.imageSizeCap.Check(ctx, build.TenantID, build.ProjectID, app.Name, app.ImageDigestSHA256)
+		refusal, err := r.imageSizeCap.Check(ctx, build.TenantID, build.ProjectID, app.Name, app.ImageDigestSHA256, false)
 		if refusal != "" {
 			if err != nil {
 				r.logger.Error("reconcile loop: an image over the size cap was not deleted",

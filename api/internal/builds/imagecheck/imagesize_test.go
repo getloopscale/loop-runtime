@@ -33,6 +33,7 @@ type storedImage struct {
 type registryDouble struct {
 	repo    string
 	images  map[string]storedImage
+	tags    map[string]string // tag -> digest, such as cosign's sha256-<hex>.sig
 	err     error
 	deleted []string
 }
@@ -93,10 +94,12 @@ func (r *registryDouble) BatchDeleteImage(_ context.Context, in *ecr.BatchDelete
 	var out ecr.BatchDeleteImageOutput
 	for _, id := range in.ImageIds {
 		digest := aws.ToString(id.ImageDigest)
+		if tag := aws.ToString(id.ImageTag); tag != "" {
+			digest = r.tags[tag]
+			delete(r.tags, tag)
+		}
 		failure := func(code ecrtypes.ImageFailureCode) {
-			out.Failures = append(out.Failures, ecrtypes.ImageFailure{
-				ImageId: &ecrtypes.ImageIdentifier{ImageDigest: aws.String(digest)}, FailureCode: code,
-			})
+			out.Failures = append(out.Failures, ecrtypes.ImageFailure{ImageId: &id, FailureCode: code})
 		}
 		if _, ok := r.images[digest]; !ok || aws.ToString(in.RepositoryName) != r.repo {
 			failure(ecrtypes.ImageFailureCodeImageNotFound)
@@ -107,8 +110,13 @@ func (r *registryDouble) BatchDeleteImage(_ context.Context, in *ecr.BatchDelete
 			continue
 		}
 		delete(r.images, digest)
+		for tag, tagged := range r.tags {
+			if tagged == digest {
+				delete(r.tags, tag)
+			}
+		}
 		r.deleted = append(r.deleted, digest)
-		out.ImageIds = append(out.ImageIds, ecrtypes.ImageIdentifier{ImageDigest: aws.String(digest)})
+		out.ImageIds = append(out.ImageIds, id)
 	}
 	return &out, nil
 }

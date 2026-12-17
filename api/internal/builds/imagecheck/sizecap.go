@@ -40,7 +40,7 @@ type SizeCap struct {
 // delete fails the refusal still stands and the delete error comes with it. An image that
 // cannot be measured, or a cap that cannot be read, is an error with no refusal, and
 // nothing is deleted.
-func (c *SizeCap) Check(ctx context.Context, tenantID, projectID, app, digest string) (string, error) {
+func (c *SizeCap) Check(ctx context.Context, tenantID, projectID, app, digest string, reused bool) (string, error) {
 	repository := repositoryName(c.RegistryURL, tenantID, projectID, app)
 	size, err := c.Registry.ImageSize(ctx, repository, digest)
 	if err != nil {

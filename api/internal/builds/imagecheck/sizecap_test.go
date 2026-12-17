@@ -34,13 +34,17 @@ func (p *planCaps) CheckValue(_ context.Context, _ string, metric string, reques
 
 const capRegistryURL = "123456789012.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-tenants"
 
+// pushedImage is what a build leaves in the tenant repository: BuildKit's index with the
+// image and its provenance attestation, and the cosign signature (cosign v2 pushes it
+// under the tag sha256-<hex>.sig of the signed digest).
 func pushedImage(t *testing.T, imageBytes int64) *registryDouble {
 	t.Helper()
 	return &registryDouble{repo: sizeRepo, images: map[string]storedImage{
 		"sha256:index":       {mediaType: ociIndex, body: buildkitIndex(t, "sha256:image", "sha256:attestation")},
 		"sha256:image":       {mediaType: ociManifest, size: aws.Int64(imageBytes)},
 		"sha256:attestation": {mediaType: ociManifest, size: aws.Int64(4096)},
-	}}
+		"sha256:signature":   {mediaType: ociManifest, size: aws.Int64(512)},
+	}, tags: map[string]string{"sha256-index.sig": "sha256:signature"}}
 }
 
 func TestSizeCapLetsAnImageUnderTheCapThrough(t *testing.T) {
@@ -48,7 +52,7 @@ func TestSizeCapLetsAnImageUnderTheCapThrough(t *testing.T) {
 	limits := &planCaps{plan: "starter", caps: map[string]int{ImageSizeMetric: 1024}}
 	sizeCap := &SizeCap{Registry: ECR{API: registry}, Limits: limits, RegistryURL: capRegistryURL}
 
-	refusal, err := sizeCap.Check(context.Background(), "tn-1", "shop", "api", "sha256:index")
+	refusal, err := sizeCap.Check(context.Background(), "tn-1", "shop", "api", "sha256:index", false)
 
 	if err != nil || refusal != "" {
 		t.Fatalf("Check = %q, %v; want the image let through", refusal, err)
@@ -67,7 +71,7 @@ func TestSizeCapRoundsAPartialMiBUp(t *testing.T) {
 	limits := &planCaps{plan: "starter", caps: map[string]int{ImageSizeMetric: 1024}}
 	sizeCap := &SizeCap{Registry: ECR{API: registry}, Limits: limits, RegistryURL: capRegistryURL}
 
-	refusal, err := sizeCap.Check(context.Background(), "tn-1", "shop", "api", "sha256:index")
+	refusal, err := sizeCap.Check(context.Background(), "tn-1", "shop", "api", "sha256:index", false)
 
 	if err != nil || refusal == "" {
 		t.Fatalf("Check = %q, %v; want a refusal one byte over the cap", refusal, err)
@@ -79,9 +83,11 @@ func TestSizeCapRoundsAPartialMiBUp(t *testing.T) {
 func TestSizeCapRefusesAndDeletesAnImageOverTheCap(t *testing.T) {
 	registry := pushedImage(t, 1126<<20)
 	limits := &planCaps{plan: "starter", caps: map[string]int{ImageSizeMetric: 1024}}
+	registry.images["sha256:sbom"] = storedImage{mediaType: ociManifest, size: aws.Int64(512)}
+	registry.tags["sha256-index.att"] = "sha256:sbom"
 	sizeCap := &SizeCap{Registry: ECR{API: registry}, Limits: limits, RegistryURL: capRegistryURL, UpgradeURL: "https://app.example.test/billing"}
 
-	refusal, err := sizeCap.Check(context.Background(), "tn-1", "shop", "api", "sha256:index")
+	refusal, err := sizeCap.Check(context.Background(), "tn-1", "shop", "api", "sha256:index", false)
 
 	if err != nil {
 		t.Fatalf("Check error = %v", err)
@@ -91,8 +97,8 @@ func TestSizeCapRefusesAndDeletesAnImageOverTheCap(t *testing.T) {
 			t.Errorf("refusal %q does not name %s", refusal, want)
 		}
 	}
-	if len(registry.images) != 0 {
-		t.Errorf("the registry still holds %v; the oversized push must be deleted", registry.images)
+	if len(registry.images) != 0 || len(registry.tags) != 0 {
+		t.Errorf("the registry still holds %v (tags %v); a refused image leaves nothing behind, its signature and attestation included", registry.images, registry.tags)
 	}
 }
 
@@ -103,7 +109,7 @@ func TestSizeCapFailsWhenThePlanCannotBeRead(t *testing.T) {
 	limits := &planCaps{err: errors.New("plan limits cannot be verified right now")}
 	sizeCap := &SizeCap{Registry: ECR{API: registry}, Limits: limits, RegistryURL: capRegistryURL}
 
-	refusal, err := sizeCap.Check(context.Background(), "tn-1", "shop", "api", "sha256:index")
+	refusal, err := sizeCap.Check(context.Background(), "tn-1", "shop", "api", "sha256:index", false)
 
 	if err == nil || refusal != "" {
 		t.Fatalf("Check = %q, %v; want an error and no refusal", refusal, err)
@@ -120,7 +126,7 @@ func TestSizeCapFailsWhenTheImageCannotBeMeasured(t *testing.T) {
 	limits := &planCaps{plan: "pro", caps: map[string]int{ImageSizeMetric: 4096}}
 	sizeCap := &SizeCap{Registry: ECR{API: registry}, Limits: limits, RegistryURL: capRegistryURL}
 
-	if refusal, err := sizeCap.Check(context.Background(), "tn-1", "shop", "api", "sha256:index"); err == nil || refusal != "" {
+	if refusal, err := sizeCap.Check(context.Background(), "tn-1", "shop", "api", "sha256:index", false); err == nil || refusal != "" {
 		t.Fatalf("Check = %q, %v; want an error", refusal, err)
 	}
 	if len(limits.asked) != 0 {
@@ -134,9 +140,46 @@ func TestSizeCapRefusesEvenWhenTheDeleteFails(t *testing.T) {
 	limits := &planCaps{plan: "starter", caps: map[string]int{ImageSizeMetric: 1024}}
 	sizeCap := &SizeCap{Registry: ECR{API: &deleteFails{registry}}, Limits: limits, RegistryURL: capRegistryURL}
 
-	refusal, err := sizeCap.Check(context.Background(), "tn-1", "shop", "api", "sha256:index")
+	refusal, err := sizeCap.Check(context.Background(), "tn-1", "shop", "api", "sha256:index", false)
 
 	if refusal == "" || err == nil {
 		t.Fatalf("Check = %q, %v; want the refusal and the delete error", refusal, err)
+	}
+}
+
+// A refused image without an SBOM attestation (attest off) is still deleted whole.
+func TestSizeCapDeletesARefusedImageWithoutAnAttestation(t *testing.T) {
+	registry := pushedImage(t, 2<<30)
+	limits := &planCaps{plan: "starter", caps: map[string]int{ImageSizeMetric: 1024}}
+	sizeCap := &SizeCap{Registry: ECR{API: registry}, Limits: limits, RegistryURL: capRegistryURL}
+
+	refusal, err := sizeCap.Check(context.Background(), "tn-1", "shop", "api", "sha256:index", false)
+
+	if err != nil || refusal == "" {
+		t.Fatalf("Check = %q, %v; want a refusal and no error", refusal, err)
+	}
+	if len(registry.images) != 0 || len(registry.tags) != 0 {
+		t.Errorf("the registry still holds %v (tags %v)", registry.images, registry.tags)
+	}
+}
+
+// A reused image is held to the cap too: a tenant that moved to a smaller plan cannot
+// release an image over the new cap by building the same commit again. A release may
+// already run it, so it is refused and not deleted.
+func TestSizeCapRefusesAReusedImageOverTheCapWithoutDeletingIt(t *testing.T) {
+	registry := pushedImage(t, 2<<30)
+	limits := &planCaps{plan: "starter", caps: map[string]int{ImageSizeMetric: 1024}}
+	sizeCap := &SizeCap{Registry: ECR{API: registry}, Limits: limits, RegistryURL: capRegistryURL}
+
+	refusal, err := sizeCap.Check(context.Background(), "tn-1", "shop", "api", "sha256:index", true)
+
+	if err != nil || refusal == "" {
+		t.Fatalf("Check = %q, %v; want a refusal", refusal, err)
+	}
+	if !strings.Contains(refusal, "earlier build") {
+		t.Errorf("refusal %q does not say the image is reused from an earlier build", refusal)
+	}
+	if len(registry.deleted) != 0 {
+		t.Errorf("deleted %v; a reused image may run in a release", registry.deleted)
 	}
 }

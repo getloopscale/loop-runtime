@@ -21,12 +21,17 @@ type fakeImageSizeCap struct {
 	refuse map[string]string
 	err    error
 	asked  []string
+	reused map[string]bool
 }
 
-func (f *fakeImageSizeCap) Check(_ context.Context, _, _, app, digest string) (string, error) {
+func (f *fakeImageSizeCap) Check(_ context.Context, _, _, app, digest string, reused bool) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.asked = append(f.asked, app+"@"+digest)
+	if f.reused == nil {
+		f.reused = map[string]bool{}
+	}
+	f.reused[app] = reused
 	return f.refuse[app], f.err
 }
 
@@ -104,21 +109,24 @@ func TestOnWorkflowSucceeded_AnImageThatCannotBeMeasuredFailsTheBuild(t *testing
 	}
 }
 
-// A reused image is the one a release already runs: it was held to the cap when it was
-// built, and deleting it would break that release, so it is not checked again.
-func TestOnWorkflowSucceeded_AReusedImageIsNotChecked(t *testing.T) {
+// A reused image is checked too, marked as reused so the cap does not delete it: a tenant
+// that moved to a smaller plan cannot release an image over the new cap by reusing it.
+func TestOnWorkflowSucceeded_AReusedImageIsCheckedAsReused(t *testing.T) {
 	reused := db.ReusedImage{Digest: "sha256:" + strings.Repeat("c", 64), Signature: "registry.test/sig@sha256:cccc", SignedAt: time.Now()}
 	fakes, b := imageSizeBuild(t, "bld-size-reuse",
 		db.BuildAppSpec{Name: "api", Type: "server", Port: 3000, ReusedImage: &reused},
 		db.BuildAppSpec{Name: "web", Type: "server", Port: 3001})
-	sizeCap := &fakeImageSizeCap{}
+	sizeCap := &fakeImageSizeCap{refuse: map[string]string{"api": "over the cap"}}
 	loop := fakes.buildLoop(BuildReconcileLoopConfig{})
 	loop.WithImageSizeCap(sizeCap)
 
 	loop.onWorkflowSucceeded(context.Background(), b, succeededStatusWithDigests("web"))
 
-	if len(sizeCap.asked) != 1 || !strings.HasPrefix(sizeCap.asked[0], "web@") {
-		t.Errorf("the cap was asked %v, want only the web image the build pushed", sizeCap.asked)
+	if got := sizeCap.reused; !got["api"] || got["web"] {
+		t.Errorf("checked as reused = %v, want api reused and web built", got)
+	}
+	if got := fakes.buildStore.builds[b.ID]; got.Status != string(statemachine.BuildFailed) || !strings.Contains(got.ErrorMessage, "over the cap") {
+		t.Errorf("build = %s %q, want FAILED with the cap's refusal", got.Status, got.ErrorMessage)
 	}
 }
 
