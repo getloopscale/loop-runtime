@@ -168,3 +168,39 @@ func TestChartMirrorLockRecordsTheSourceDigestOfAnOCIChart(t *testing.T) {
 		t.Errorf("the lock lacks %q:\n%s", want, data)
 	}
 }
+
+// login runs wherever helm reads from the mirror: the preprod install and its preflight, which
+// need helm alone. Only digests reads the mirror with oras, so login leaves oras out.
+func TestChartMirrorLoginLogsInHelmAlone(t *testing.T) {
+	bin, calls := ociChartMirrorHarness(t, "", "")
+	out, err := runChartMirror(t, bin, []string{"CHART_MIRROR_ENV=preprod", "GHCR_PULL_FILE=/nonexistent"}, "login")
+	if err != nil {
+		t.Fatalf("chart-mirror.sh login: %v\n%s", err, out)
+	}
+	if data, _ := os.ReadFile(calls); strings.Contains(string(data), "oras ") {
+		t.Errorf("login ran oras, which its callers may not have:\n%s", data)
+	}
+}
+
+// digests resolves a chart copied by digest in the ECR mirror with oras, so it logs oras in to
+// the mirror with the runner's own AWS identity before the first resolve, with or without a
+// push before it.
+func TestChartMirrorDigestsLogsOrasInToTheECRMirrorBeforeItResolves(t *testing.T) {
+	bin, calls := ociChartMirrorHarness(t, "the reviewed package", ociSourceDigest)
+	lock := writeChartLock(t, "loopsandbox "+ociChartVersion+" "+sha256Hex([]byte("the reviewed package"))+" sha256:"+ociSourceDigest)
+	digests := filepath.Join(t.TempDir(), "preprod.charts.digests.yaml")
+	out, err := runChartMirror(t, bin, []string{"CHART_MIRROR_ENV=preprod", "CHART_MIRROR_LOCK=" + lock, "CHART_MIRROR_DIGESTS=" + digests}, "digests")
+	if err != nil {
+		t.Fatalf("chart-mirror.sh digests: %v\n%s", err, out)
+	}
+	data, _ := os.ReadFile(calls)
+	text := string(data)
+	login := strings.Index(text, "oras login 697741969364.dkr.ecr.us-east-1.amazonaws.com -u AWS --password-stdin")
+	resolve := strings.Index(text, "oras resolve")
+	if login < 0 || resolve < 0 || login > resolve {
+		t.Errorf("oras must log in to the ECR mirror before its first resolve (login at %d, resolve at %d):\n%s", login, resolve, text)
+	}
+	if !strings.Contains(text, "aws ecr get-login-password --region us-east-1") {
+		t.Errorf("the login does not use the runner's AWS identity:\n%s", text)
+	}
+}
