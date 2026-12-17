@@ -249,6 +249,10 @@ tenantPostgres:
     # one's nodes in the public subnets, and the internal one's reserved ranges. Their target
     # groups do not keep the client's address, so the pods always see these.
     trustedPeers: ["10.50.0.0/20", "10.50.16.0/20", "10.50.143.240/28", "10.50.159.240/28"]
+    # Where apps on the cells reach the entry: the internal balancer's reserved ranges, opened
+    # on TCP 5432 alone in every tenant namespace (TENANT_DATABASE_INTERNAL_CIDRS). No public
+    # address: on the cells the names resolve to the internal balancer.
+    appInternalCidrs: ["10.50.143.240/28", "10.50.159.240/28"]
     # Let's Encrypt, by DNS-01 on Cloudflare with the token infra-live's
     # scripts/preprod-secrets.sh stores.
     certificate:

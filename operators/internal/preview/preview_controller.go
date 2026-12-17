@@ -694,7 +694,7 @@ func SetupPreviewController(mgr ctrl.Manager, factory cellrouting.RuntimeClientF
 		return fmt.Errorf("preview controller: a runtime client factory is required")
 	}
 	ingressNS := os.Getenv("INGRESS_NAMESPACE")
-	egress, err := tenantpolicy.ParseEgressPolicy(os.Getenv("TENANT_DATABASE_EGRESS_CIDRS"))
+	egress, err := tenantpolicy.ParseEgressPolicy(os.Getenv("TENANT_DATABASE_EGRESS_CIDRS"), os.Getenv("TENANT_DATABASE_INTERNAL_CIDRS"))
 	if err != nil {
 		return fmt.Errorf("preview controller: %w", err)
 	}
