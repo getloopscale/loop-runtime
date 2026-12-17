@@ -82,14 +82,22 @@ esac`)
 case "$*" in *api/v1/rules*) jq -c "${STORE_RULES:-.}" "$RULES" ;; *clusterIP*) echo 172.20.0.1 ;; *"apply -f -"*) cat >>"$RECORD/kubectl" ;; esac`)
 	writeAppSecret(t, filepath.Join(dir, "github-app.json"))
 	write("bin/curl", `out=/dev/stdout code=200 answer=
-while (( $# )); do case "$1" in -o) out=$2; shift ;; -w) status=yes; shift ;; https://*) url=$1 ;; esac; shift; done
+while (( $# )); do case "$1" in -o) out=$2; shift ;; -D) headers=$2; shift ;; -w) status=yes; shift ;; https://*) url=$1 ;; esac; shift; done
 case "$url" in
   */repos/getloopscale/preprod-fixture-app/installation)
     answer='{"id":7,"account":{"login":"getloopscale"}}'; [[ -z "$APP_NOT_INSTALLED" ]] || { code=404 answer='{}'; } ;;
   */access_tokens) code=201 answer='{"token":"ghs_stand_in"}' ;;
   */installation/repositories*) answer=${APP_REACHES:-'{"total_count":1,"repositories":[{"full_name":"getloopscale/preprod-fixture-app"}]}'} ;;
   */installation/token) exit 0 ;;
-  */v1/auth/session/token) answer='{"access_token":"a.eyJ0ZW5hbnRfaWQiOiJ0bi14In0.c"}' ;;
+  */v1/auth/session/token)
+    # The first EXCHANGE_429 exchanges are refused by the console's rate limit.
+    n=$(( $(cat "$RECORD/exchanges" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$RECORD/exchanges"
+    if (( n <= ${EXCHANGE_429:-0} )); then
+      code=429 answer='{"error":"too many requests"}'
+      [[ -z "$headers" ]] || printf 'HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\n\r\n' >"$headers"
+    else
+      answer='{"access_token":"a.eyJ0ZW5hbnRfaWQiOiJ0bi14In0.c"}'
+    fi ;;
 esac
 [[ -z "$answer$status" ]] || { echo "$answer" >"$out"; echo "$code"; exit 0; }
 echo '{"data":[{"status":"'"${WEBHOOK:-enabled}"'","url":"https://app.preprod.getloopscale.com/v1/webhooks/stripe"}]}'`)
@@ -528,6 +536,57 @@ func TestStagingSeedsTheConsoleAccountFromThePasswordFile(t *testing.T) {
 		if strings.Contains(text, "pw-that-must-stay-in-the-file") {
 			t.Errorf("the password is in the %s", name)
 		}
+	}
+}
+
+// seedTokenRun runs a staging validation with the real seed_token and its stand-ins, and
+// the console account's password file.
+func seedTokenRun(t *testing.T, extraEnv ...string) validateRun {
+	t.Helper()
+	h := newValidateHarness(t)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("status-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	password := filepath.Join(t.TempDir(), "staging-admin-password")
+	if err := os.WriteFile(password, []byte("pw\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkout := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(checkout, "cmd/loop-runtime-ops"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return runValidate(t, "infra/staging/validate.sh", []string{validatedSHA}, append([]string{"DEPLOY_GITHUB_API=" + h.server.URL,
+		"DEPLOY_STATUS_TOKEN_FILE=" + token, "VALIDATE_TOKEN_CMD=seed_token", "VALIDATE_CHECKOUT=" + checkout,
+		"LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE=" + password}, extraEnv...)...)
+}
+
+// loop-console exchanges at most 10 sessions a minute per client address, and the seed
+// exchanges one per identity: nine with the console account. A 429 on a slow minute turned
+// the validation red; the exchange waits the time the answer names and asks again.
+func TestStagingSeedWaitsOutARateLimitedSessionExchange(t *testing.T) {
+	run := seedTokenRun(t, "EXCHANGE_429=2")
+
+	if run.err != nil {
+		t.Fatalf("two 429 answers failed the run: %v\n%s", run.err, run.out)
+	}
+	if !strings.Contains(run.out+run.stagingLog, "answered HTTP 429; trying again in 1s") {
+		t.Errorf("the run does not say it waited the Retry-After of the answer:\n%s", run.out+run.stagingLog)
+	}
+	if _, err := os.Stat(filepath.Join(run.dir, "state/validate/console-admin/jwt")); err != nil {
+		t.Errorf("the console account got no token after the wait: %v", err)
+	}
+}
+
+// A rate limit that does not lift fails the seed after a bounded number of tries, and says so.
+func TestStagingSeedFailsWhenTheSessionExchangeStaysRateLimited(t *testing.T) {
+	run := seedTokenRun(t, "EXCHANGE_429=1000")
+
+	if run.err == nil {
+		t.Fatalf("a rate limit that never lifted passed:\n%s", run.out)
+	}
+	if !strings.Contains(run.out+run.stagingLog, "answered HTTP 429 after 5 attempts") {
+		t.Errorf("the failure does not name the status and the attempts:\n%s", run.out+run.stagingLog)
 	}
 }
 
