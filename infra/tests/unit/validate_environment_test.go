@@ -655,6 +655,29 @@ func TestStagingNamesTheConsoleAccountToTheSuite(t *testing.T) {
 	}
 }
 
+// The app lifecycle journey checks that a tenant app cannot reach the database pooler inside
+// the network. Where the pooler sits differs: staging's Traefik publishes it on a node port of
+// core, and preprod's pods have VPC addresses and no such node port. Each environment names its
+// own, so the journey never guesses.
+func TestEachEnvironmentNamesWhereTheTenantAppMustNotReachThePooler(t *testing.T) {
+	staging, preprod := stagingRun(t), runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA})
+	for _, c := range []struct {
+		name string
+		run  validateRun
+		want string
+	}{
+		{"staging", staging, "LOOP_RUNTIME_DOGFOOD_POOLER_TARGET=traefik-node-port\n"},
+		{"preprod", preprod, "LOOP_RUNTIME_DOGFOOD_POOLER_TARGET=pooler-pod\n"},
+	} {
+		if c.run.err != nil {
+			t.Fatalf("%s: %v\n%s", c.name, c.run.err, c.run.out)
+		}
+		if !strings.Contains(c.run.env, c.want) {
+			t.Errorf("the suite runs on %s without %s:\n%s", c.name, strings.TrimSpace(c.want), c.run.env)
+		}
+	}
+}
+
 // The database entry journey tries one tenant's credential on another tenant's database, so
 // the run seeds a second identity with a team of its own and hands its session to the suite.
 func TestValidateSeedsAPeerTenantForTheDatabaseEntry(t *testing.T) {

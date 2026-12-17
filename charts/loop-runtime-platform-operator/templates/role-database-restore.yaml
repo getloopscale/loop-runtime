@@ -4,6 +4,8 @@
 #   - databaserestores: read, and write their status
 #   - jobs: create the Job that runs one restore, and watch it
 #   - pods: read the Job's pod, whose termination message is the restore's result
+# PostgresParameterGrants, in the same namespace (postgresparametergrant_controller.go), run
+# their checks as Jobs the same way, and delete the old ones past a short history.
 # No pods/exec and no Cluster here: the Job's own service account holds those.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -19,9 +21,15 @@ rules:
   - apiGroups: ["runtime.getloopscale.com"]
     resources: ["databaserestores/status"]
     verbs: ["get", "update", "patch"]
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["postgresparametergrants"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["postgresparametergrants/status"]
+    verbs: ["get", "update", "patch"]
   - apiGroups: ["batch"]
     resources: ["jobs"]
-    verbs: ["get", "list", "watch", "create"]
+    verbs: ["get", "list", "watch", "create", "delete"]
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]

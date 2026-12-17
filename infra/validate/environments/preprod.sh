@@ -89,6 +89,10 @@ CELL_CONTEXTS="cell-0 cell-1"
 LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY=validate.db.preprod.getloopscale.app:5432
 # Every cluster, for the policy probes journey.
 CLUSTER_CONTEXTS="core build cell-0 cell-1 secrets"
+# Where the app lifecycle journey checks an app cannot reach the tenant pooler: Traefik
+# publishes no database port here, and the pooler's pods have VPC addresses a cell could route
+# to, so the journey dials one of them.
+LOOP_RUNTIME_DOGFOOD_POOLER_TARGET=pooler-pod
 
 # The caller's KUBECONFIG and AWS credentials are the ones to use.
 kube_env() { :; }

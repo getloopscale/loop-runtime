@@ -78,6 +78,8 @@ func TestCacheScoping_PlatformOperatorScopesPlatformCRDs(t *testing.T) {
 		// DatabaseRestores and their Jobs live in the tenant database namespace only (#271).
 		"&loopruntimev1.DatabaseRestore{}:      {Namespaces: restoreNamespaces}",
 		"&batchv1.Job{}:                        {Namespaces: restoreNamespaces}",
+		// So do PostgresParameterGrants, whose Jobs run there too.
+		"&loopruntimev1.PostgresParameterGrant{}: {Namespaces: restoreNamespaces}",
 	} {
 		if !strings.Contains(text, whitespaceRun.ReplaceAllString(must, " ")) {
 			t.Errorf("platform-operator main.go missing C16/I-1 cache scoping clause: %s", must)

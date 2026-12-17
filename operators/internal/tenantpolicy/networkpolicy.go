@@ -35,19 +35,31 @@ import (
 // "preview networkpolicy") so each call site preserves its existing
 // error-wrap message format used by audit/log scans.
 //
+// managedBy is the value of constants.LabelManagedBy each policy carries: the controller
+// that owns the namespace. The cells' admission policy keeps a NetworkPolicy with that label
+// from being changed or deleted by anyone but the platform.
+//
 // egress says what the namespace may reach beyond DNS, its own pods and the internet
 // over HTTP and HTTPS (EgressPolicy).
-func ApplyTenantNetworkPolicies(ctx context.Context, c client.Client, nsName, ingressNamespace, errCtx string, egress EgressPolicy) error {
-	if err := applyDenyAllNetworkPolicy(ctx, c, nsName, errCtx); err != nil {
+func ApplyTenantNetworkPolicies(ctx context.Context, c client.Client, nsName, ingressNamespace, errCtx, managedBy string, egress EgressPolicy) error {
+	if err := applyDenyAllNetworkPolicy(ctx, c, nsName, errCtx, managedBy); err != nil {
 		return err
 	}
-	if err := applyAllowIngressNetworkPolicy(ctx, c, nsName, ingressNamespace, errCtx); err != nil {
+	if err := applyAllowIngressNetworkPolicy(ctx, c, nsName, ingressNamespace, errCtx, managedBy); err != nil {
 		return err
 	}
-	return applyAllowEgressNetworkPolicy(ctx, c, nsName, errCtx, egress)
+	return applyAllowEgressNetworkPolicy(ctx, c, nsName, errCtx, managedBy, egress)
 }
 
-func applyDenyAllNetworkPolicy(ctx context.Context, c client.Client, nsName, errCtx string) error {
+// labelManagedBy sets the owner label on a policy, keeping its other labels.
+func labelManagedBy(np *networkingv1.NetworkPolicy, managedBy string) {
+	if np.Labels == nil {
+		np.Labels = map[string]string{}
+	}
+	np.Labels[constants.LabelManagedBy] = managedBy
+}
+
+func applyDenyAllNetworkPolicy(ctx context.Context, c client.Client, nsName, errCtx, managedBy string) error {
 	np := &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      constants.NetworkPolicyDenyAll,
@@ -55,6 +67,7 @@ func applyDenyAllNetworkPolicy(ctx context.Context, c client.Client, nsName, err
 		},
 	}
 	_, err := controllerutil.CreateOrUpdate(ctx, c, np, func() error {
+		labelManagedBy(np, managedBy)
 		np.Spec = networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{},
 			PolicyTypes: []networkingv1.PolicyType{
@@ -70,7 +83,7 @@ func applyDenyAllNetworkPolicy(ctx context.Context, c client.Client, nsName, err
 	return nil
 }
 
-func applyAllowIngressNetworkPolicy(ctx context.Context, c client.Client, nsName, ingressNamespace, errCtx string) error {
+func applyAllowIngressNetworkPolicy(ctx context.Context, c client.Client, nsName, ingressNamespace, errCtx, managedBy string) error {
 	np := &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      constants.NetworkPolicyAllowIngress,
@@ -78,6 +91,7 @@ func applyAllowIngressNetworkPolicy(ctx context.Context, c client.Client, nsName
 		},
 	}
 	_, err := controllerutil.CreateOrUpdate(ctx, c, np, func() error {
+		labelManagedBy(np, managedBy)
 		np.Spec = networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{},
 			PolicyTypes: []networkingv1.PolicyType{
@@ -199,7 +213,7 @@ var internetExcept = map[bool][]string{
 	false: {"fc00::/7", "fe80::/10"},
 }
 
-func applyAllowEgressNetworkPolicy(ctx context.Context, c client.Client, nsName, errCtx string, egress EgressPolicy) error {
+func applyAllowEgressNetworkPolicy(ctx context.Context, c client.Client, nsName, errCtx, managedBy string, egress EgressPolicy) error {
 	dnsPort := intstr.FromInt32(constants.PortDNS)
 	httpPort := intstr.FromInt32(constants.PortHTTP)
 	httpsPort := intstr.FromInt32(constants.PortHTTPS)
@@ -254,6 +268,7 @@ func applyAllowEgressNetworkPolicy(ctx context.Context, c client.Client, nsName,
 		},
 	}
 	_, err := controllerutil.CreateOrUpdate(ctx, c, np, func() error {
+		labelManagedBy(np, managedBy)
 		np.Spec = networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},

@@ -315,6 +315,11 @@ tenantPostgres:
         requesters:
           - namespace: loop-runtime-data-plane
             serviceAccount: loopdatabases
+      # loopdatabases says why a database over its size cap is read only in
+      # loopscale.read_only_reason, which its provisioner may SET only with this grant.
+      parameterGrants:
+        - parameter: loopscale.read_only_reason
+          role: loopdatabases_provisioner
 
 dataPlane:
   services:
@@ -359,10 +364,6 @@ inClusterPostgres: false
 
 # The cluster's default StorageClass for the charts that take one.
 underlyingStorageClass: ""
-
-# The default StorageClass the EBS CSI add-on creates (infra-live compute/eks), for the
-# charts that must name a class.
-defaultStorageClass: ebs-csi-default-sc
 
 # Gitea's repositories on EBS, with a snapshot in every backup (#530). The key is infra-live
 # security/kms-gitea-volume, which core's EBS CSI add-on may encrypt with.
