@@ -303,7 +303,11 @@ login() {
   host="${target%%/*}"
   if [[ "$host" =~ ^[0-9]+\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.com$ ]]; then
     region="${BASH_REMATCH[1]}"
-    aws ecr get-login-password --region "$region" | helm registry login "$host" -u AWS --password-stdin >/dev/null
+    local password
+    password=$(aws ecr get-login-password --region "$region")
+    printf '%s' "$password" | helm registry login "$host" -u AWS --password-stdin >/dev/null
+    # digests resolves the charts copied by digest with oras (#696).
+    printf '%s' "$password" | oras login "$host" -u AWS --password-stdin >/dev/null
   else
     file="${GHCR_PULL_FILE:-/etc/loop-runtime-staging/ghcr-pull.json}"
     [ -r "$file" ] || fail "$file is missing: taskfiles/staging.yml documents it"
