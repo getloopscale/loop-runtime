@@ -40,10 +40,9 @@ vars:
   PROVISIONER_SHA256: 1f8040fee104286192ea55a81061fa2226a0dbf7de5250b0155e86d666c711e2
   EMULATOR_DIR: /opt/aws-emulator/{{.EMULATOR_VERSION}}
   # Tool versions of the host alone. kubectl, helm, helmfile, cosign, yq, jq and the AWS CLI
-  # come from infra/tools/tools.lock, the preprod runner's as well (#647). kind is the release
-  # the pinned emulator's EKS provisioner is built with (fork/eks-provisioner/go.mod), so the
-  # host's CLI reads the clusters the provisioner makes (#694).
-  KIND_VERSION: v0.33.0
+  # come from infra/tools/tools.lock, the preprod runner's as well (#647). kind is the one the
+  # emulator's own CI runs its harness with.
+  KIND_VERSION: v0.31.0
   # The Kubernetes minor the staging clusters run; infra/staging/cluster-version-check.sh fails
   # the deploy when they run another one.
   STAGING_KUBERNETES_VERSION: "1.34"
