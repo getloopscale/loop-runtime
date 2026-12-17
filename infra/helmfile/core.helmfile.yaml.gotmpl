@@ -1332,6 +1332,9 @@ releases:
         databaseRestore:
           enabled: {{ and (ne $tenantBackupPurpose "") ($tenantCluster | get "databaseRestore.enabled" false) }}
           requesters: {{ $tenantCluster | get "databaseRestore.requesters" list | toJson }}
+        # Parameter privileges the cluster keeps, checked by the platform operator under the
+        # restore account above (PostgresParameterGrant).
+        parameterGrants: {{ $tenantCluster | get "parameterGrants" list | toJson }}
         {{- if $.Values.profile.awsSecretsManager }}
         roleSecrets:
           store: aws-secrets-manager

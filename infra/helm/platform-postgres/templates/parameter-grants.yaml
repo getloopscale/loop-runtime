@@ -1,0 +1,24 @@
+{{- if .Values.parameterGrants }}
+{{- if not .Values.databaseRestore.enabled }}
+{{- fail "parameterGrants needs databaseRestore.enabled: the checks run as <release>-database-restore, the account that may exec into the database pods" }}
+{{- end }}
+{{- range .Values.parameterGrants }}
+{{- $parameter := required "parameterGrants[].parameter is required" .parameter }}
+{{- $role := required "parameterGrants[].role is required" .role }}
+---
+# The platform operator keeps {{ $role }} allowed to SET {{ $parameter }} on this cluster
+# (operators/internal/platform postgresparametergrant_controller.go).
+apiVersion: runtime.getloopscale.com/v1
+kind: PostgresParameterGrant
+metadata:
+  name: {{ printf "%s-%s-%s" $.Release.Name ($parameter | replace "." "-" | replace "_" "-") ($role | replace "_" "-") | trunc 63 | trimSuffix "-" }}
+  labels:
+    app.kubernetes.io/name: {{ $.Release.Name }}
+    app.kubernetes.io/part-of: loop-runtime-data-plane
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+spec:
+  cluster: {{ $.Release.Name }}
+  parameter: {{ $parameter }}
+  role: {{ $role }}
+{{- end }}
+{{- end }}
