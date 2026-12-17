@@ -5,7 +5,6 @@ package integration
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"testing"
 
@@ -47,7 +46,7 @@ func TestPlatformEventStoreRecordsAnEventOncePerSourceAndKey(t *testing.T) {
 		IdempotencyKey: "db-abc:read_only:1",
 		EventType:      "database.read_only",
 		TenantID:       tn1,
-		Payload:        json.RawMessage(`{"event":"database.read_only","database":"db-abc"}`),
+		Payload:        []byte(`{"event":"database.read_only","database":"db-abc"}`),
 	}
 
 	created, err := events.Append(ctx, ev)
@@ -65,6 +64,7 @@ func TestPlatformEventStoreRecordsAnEventOncePerSourceAndKey(t *testing.T) {
 	}
 	missing := ev
 	missing.TenantID = "tn-platform-events-missing"
+	missing.IdempotencyKey = "db-gone:read_only:1" // a recorded key would be a duplicate before the tenant is checked
 	if _, err = events.Append(ctx, missing); !errors.Is(err, store.ErrUnknownTenant) {
 		t.Fatalf("append for a tenant that does not exist = %v; want store.ErrUnknownTenant", err)
 	}
@@ -94,7 +94,7 @@ func TestTheConsoleDrainsThePlatformOutbox(t *testing.T) {
 	if _, err := store.NewPlatformEventStore(&db.PgxAdapter{Pool: workerPool(t)}).Append(ctx, store.PlatformEvent{
 		Source: "system:serviceaccount:loop-runtime-data-plane:loopdatabases", IdempotencyKey: "drain-1",
 		EventType: "database.size_warning", TenantID: tn1, CorrelationID: "corr-drain",
-		Payload: json.RawMessage(`{"event":"database.size_warning"}`),
+		Payload: []byte(`{"event":"database.size_warning"}`),
 	}); err != nil {
 		t.Fatal(err)
 	}

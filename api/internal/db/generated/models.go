@@ -164,19 +164,6 @@ type CustomDomain struct {
 	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
 }
 
-type DeployEvent struct {
-	ID            int64              `json:"id"`
-	TransitionID  string             `json:"transition_id"`
-	EventType     string             `json:"event_type"`
-	TenantID      string             `json:"tenant_id"`
-	ProjectID     string             `json:"project_id"`
-	DeployID      string             `json:"deploy_id"`
-	CorrelationID *string            `json:"correlation_id"`
-	Payload       []byte             `json:"payload"`
-	OccurredAt    pgtype.Timestamptz `json:"occurred_at"`
-	DrainedAt     pgtype.Timestamptz `json:"drained_at"`
-}
-
 type EnvironmentTarget struct {
 	TenantID               string             `json:"tenant_id"`
 	ProjectID              string             `json:"project_id"`
@@ -381,6 +368,18 @@ type PlanLimit struct {
 	Metric    string `json:"metric"`
 	HardLimit *int32 `json:"hard_limit"`
 	SoftLimit *int32 `json:"soft_limit"`
+}
+
+type PlatformEvent struct {
+	ID             int64              `json:"id"`
+	IdempotencyKey string             `json:"idempotency_key"`
+	EventType      string             `json:"event_type"`
+	TenantID       string             `json:"tenant_id"`
+	CorrelationID  *string            `json:"correlation_id"`
+	Payload        []byte             `json:"payload"`
+	OccurredAt     pgtype.Timestamptz `json:"occurred_at"`
+	DrainedAt      pgtype.Timestamptz `json:"drained_at"`
+	Source         string             `json:"source"`
 }
 
 type PreviewEnvironment struct {

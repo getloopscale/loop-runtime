@@ -5,37 +5,73 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
 )
 
 // DeployEventSource is the source of the API's own deploy events in platform_events.
-const DeployEventSource = ""
+const DeployEventSource = "loop-runtime-api"
 
 // ErrUnknownTenant is an event for a tenant that does not exist.
 var ErrUnknownTenant = errors.New("platform event: unknown tenant")
 
-// PlatformEvent is one row of the platform outbox.
+// PlatformEvent is one event a platform service posts for a tenant (migration 000083). The
+// console delivers Payload as the webhook body, so it carries customer-safe fields only.
 type PlatformEvent struct {
-	Source         string
+	// Source is the service account that posted it.
+	Source string
+	// IdempotencyKey names the episode: the same source and key again is the same event.
 	IdempotencyKey string
 	EventType      string
 	TenantID       string
-	CorrelationID  string
-	Payload        json.RawMessage
+	// CorrelationID is "" for none.
+	CorrelationID string
+	Payload       []byte
 }
 
-// PlatformEventStore appends events across tenants.
-type PlatformEventStore struct{ DB db.DBTX }
+// PlatformEventStore appends the events services post, on the cross-tenant pool: the route
+// is not scoped to one tenant, and the worker role may write the outbox for any.
+type PlatformEventStore struct {
+	DB db.DBTX
+	q  *generated.Queries
+}
 
 // NewPlatformEventStore builds the store over the cross-tenant pool.
 func NewPlatformEventStore(crossTenant db.DBTX) *PlatformEventStore {
-	return &PlatformEventStore{DB: crossTenant}
+	return &PlatformEventStore{DB: crossTenant, q: generated.New()}
 }
 
-// Append is not implemented yet.
-func (s *PlatformEventStore) Append(context.Context, PlatformEvent) (bool, error) {
-	return false, errors.New("not implemented")
+// Append records ev and answers whether it is new. An event already recorded for the same
+// source and key is not new, and not an error; a tenant that does not exist is
+// ErrUnknownTenant.
+func (s *PlatformEventStore) Append(ctx context.Context, ev PlatformEvent) (bool, error) {
+	var corr *string
+	if ev.CorrelationID != "" {
+		corr = &ev.CorrelationID
+	}
+	_, err := s.q.InsertPlatformEvent(ctx, db.Generated(s.DB), generated.InsertPlatformEventParams{
+		Source:         ev.Source,
+		IdempotencyKey: ev.IdempotencyKey,
+		EventType:      ev.EventType,
+		TenantID:       ev.TenantID,
+		CorrelationID:  corr,
+		Payload:        ev.Payload,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" && pgErr.ConstraintName == "platform_events_tenant_id_fkey" {
+		return false, fmt.Errorf("%w: %s", ErrUnknownTenant, ev.TenantID)
+	}
+	if err != nil {
+		return false, fmt.Errorf("platform event: append %s for %s: %w", ev.EventType, ev.TenantID, err)
+	}
+	return true, nil
 }

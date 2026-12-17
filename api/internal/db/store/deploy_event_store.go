@@ -6,14 +6,17 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
 )
 
-// DeployEventStore is the write side of the deploy_events transactional outbox
-// (migration 000051). The release-activation kernel calls AppendDeployEvent on
+// DeployEventStore writes the API's deploy events to the platform_events transactional
+// outbox (migration 000083, which made it out of deploy_events, 000051). The release-activation kernel calls AppendDeployEvent on
 // the SAME tx as the state transition, so the event is captured atomically with
 // the deploy — no lost/duplicate events on crash (Option C, MEET-2026-07-03-005).
 //
@@ -34,8 +37,6 @@ type DeployEvent struct {
 	TransitionID  string
 	EventType     string         // "deploy.succeeded" | "deploy.failed"
 	TenantID      string         // outbox column — used by the cloud fan-out to match webhooks
-	ProjectID     string         // project NAME (per the project-name-not-UUID convention)
-	DeployID      string         // release id (succeeded) or build id (failed)
 	CorrelationID string         // "" = none (maps to NULL)
 	Payload       map[string]any // customer-safe fields only (Rule 3)
 }
@@ -78,13 +79,18 @@ func (s *DeployEventStoreSqlc) AppendDeployEvent(ctx context.Context, tx db.DBTX
 		c := ev.CorrelationID
 		corr = &c
 	}
-	return s.q.InsertDeployEvent(ctx, s.gen(tx), generated.InsertDeployEventParams{
-		TransitionID:  ev.TransitionID,
-		EventType:     ev.EventType,
-		TenantID:      ev.TenantID,
-		ProjectID:     ev.ProjectID,
-		DeployID:      ev.DeployID,
-		CorrelationID: corr,
-		Payload:       payloadJSON,
+	_, err = s.q.InsertPlatformEvent(ctx, s.gen(tx), generated.InsertPlatformEventParams{
+		Source:         DeployEventSource,
+		IdempotencyKey: ev.TransitionID,
+		EventType:      ev.EventType,
+		TenantID:       ev.TenantID,
+		CorrelationID:  corr,
+		Payload:        payloadJSON,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		// One event per entry into ACTIVE or per failed build: a second append for the same
+		// transition is a bug upstream, and the activation must not commit around it.
+		return fmt.Errorf("deploy_event_store: transition %s is already in the outbox", ev.TransitionID)
+	}
+	return err
 }

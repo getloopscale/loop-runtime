@@ -31,18 +31,26 @@ func newPlanLimits(cfg config.Config, crossTenant *db.PgxAdapter, logger *slog.L
 		logger.Warn("plan limits route off: no cross-tenant database pool", "component", "plan-limits")
 		return nil
 	}
-	restCfg, err := k8s.RestConfig("", "")
+	reviewer, err := clusterTokenReviewer()
 	if err != nil {
 		logger.Error("plan limits route off: cannot reach the cluster for token reviews", "component", "plan-limits", "error", err)
 		return nil
 	}
+	return planLimitsRoute(cfg, store.NewPlanLimitsStore(crossTenant), reviewer, logger)
+}
+
+// clusterTokenReviewer reviews tokens with the TokenReview API of the cluster the API runs
+// in, which is where the platform services that call its internal routes run.
+func clusterTokenReviewer() (workloadauth.TokenReviewer, error) {
+	restCfg, err := k8s.RestConfig("", "")
+	if err != nil {
+		return workloadauth.TokenReviewer{}, err
+	}
 	clients, err := kubernetes.NewForConfig(restCfg)
 	if err != nil {
-		logger.Error("plan limits route off: cannot build the cluster client", "component", "plan-limits", "error", err)
-		return nil
+		return workloadauth.TokenReviewer{}, err
 	}
-	reviewer := workloadauth.TokenReviewer{Reviews: clients.AuthenticationV1().TokenReviews()}
-	return planLimitsRoute(cfg, store.NewPlanLimitsStore(crossTenant), reviewer, logger)
+	return workloadauth.TokenReviewer{Reviews: clients.AuthenticationV1().TokenReviews()}, nil
 }
 
 // planLimitsRoute puts the handler behind the workload authenticator, or answers nil when no

@@ -290,6 +290,7 @@ func main() {
 	srvCfg.Secrets.FetchHandler = newSecretFetchBroker(cfg, transit, dbAdapter, bgAdapter, stores, logger)
 	srvCfg.EdgeRoute = newEdgeRoute(cfg, bgAdapter, shutdownCtx, &bgWg, logger)
 	srvCfg.PlanLimits = newPlanLimits(cfg, bgAdapter, logger)
+	srvCfg.PlatformEvents = newPlatformEvents(cfg, bgAdapter, logger)
 	srvCfg.Artifacts = setupArtifacts(cfg, newArtifactDeps(dbAdapter, bgAdapter, stores), logger)
 	// T4.1 of plan 2026-06-09-m2-operator-canonical-fix v1.4: ADR D4 —
 	// every project gets a `production` env auto-created on POST
