@@ -63,9 +63,9 @@ METRICS_STORE_FORWARD="core monitoring svc/metrics-store 9090"
 LOOP_RUNTIME_DOGFOOD_VOLUME_STATS=exported
 LOOP_RUNTIME_DOGFOOD_S3_HOST=s3.us-east-1.amazonaws.com
 LOOP_RUNTIME_DOGFOOD_S3_BUCKET="" LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="" # only s3-edge reads them
-# Preprod has no public database entry, so db-restore reaches the customer's database through the
-# pooler of its cluster.
-LOOP_RUNTIME_DOGFOOD_DB_ACCESS=pooler@core
+# Customer databases are reached as a customer does, at the address the console hands out: the
+# pooler presents the entry's public certificate, which a port-forward to it would not match.
+LOOP_RUNTIME_DOGFOOD_DB_ACCESS=public
 # The metadata service and the VPC's resolver; prepare adds the API of the sandboxes' cluster.
 LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS="169.254.169.254:80 10.50.0.2:53"
 
