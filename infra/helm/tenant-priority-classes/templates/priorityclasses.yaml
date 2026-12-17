@@ -1,0 +1,24 @@
+{{- /*
+The table is operators/api/v1 TenantPriorityClasses, the one the api renders from and the
+tenant operator checks; infra/tests/charts/tenant_priority_classes_test.go fails when the
+two differ. Value and preemptionPolicy are immutable on a PriorityClass: a change to
+either is a new class name, with the api moved to it before the old one is removed.
+*/}}
+{{- range $class := list
+  (dict "name" "loop-runtime-tenant-starter" "value" 100 "preemption" "Never" "plans" "the starter plan")
+  (dict "name" "loop-runtime-tenant-growth" "value" 500 "preemption" "PreemptLowerPriority" "plans" "the pro and team plans")
+  (dict "name" "loop-runtime-tenant-enterprise" "value" 1000 "preemption" "PreemptLowerPriority" "plans" "the enterprise plan")
+}}
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ $class.name }}
+  labels:
+    app.kubernetes.io/managed-by: {{ $.Release.Service | quote }}
+    runtime.getloopscale.com/component: tenant-priority-classes
+value: {{ $class.value }}
+preemptionPolicy: {{ $class.preemption }}
+globalDefault: false
+description: {{ printf "Tenant app pods of %s" $class.plans | quote }}
+{{- end }}

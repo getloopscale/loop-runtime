@@ -44,7 +44,7 @@ func buildDeployment(ri renderScope, app AppManifestInput, port int) k8sDeployme
 
 	// The container, pod spec and replica decision are the ones the Rollout
 	// uses: this is the incident-rollback path, and it must ship the same pod.
-	podSpec := buildAppPodSpec(buildAppContainer(ri, app, port))
+	podSpec := buildAppPodSpec(ri, buildAppContainer(ri, app, port))
 
 	return k8sDeployment{
 		APIVersion: "apps/v1",

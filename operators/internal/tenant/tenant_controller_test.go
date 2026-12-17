@@ -16,6 +16,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	schedulingv1 "k8s.io/api/scheduling/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -346,18 +347,18 @@ func expectDeployerRoleHasResource(nsName, resource string) {
 	}, timeout, interval).Should(Succeed())
 }
 
-// expectPriorityClass waits for a PriorityClass by name and asserts its
-// value + PreemptionPolicy match the per-plan canonical configuration plus
-// the standard "runtime.getloopscale.com/managed-by=tenant-controller" label. Phase 3
-// helper: eliminates 3 inline near-clones (starter=100/Never,
-// growth=500/PreemptLowerPriority, enterprise=1000/PreemptLowerPriority).
+// expectPriorityClass asserts the class a tenant's plan names is on the runtime cluster
+// with the per-plan value and PreemptionPolicy, and that the operator left it as the
+// cell's chart installed it: the tenant controller checks the class and writes none
+// (getloopscale/loop-runtime#682). operatortest.StartEnvtest installs the classes the
+// way each cell's tenant-priority-classes release does.
 func expectPriorityClass(name string, value int32, policy corev1.PreemptionPolicy) {
 	Eventually(func(g Gomega) {
 		var pc schedulingv1.PriorityClass
 		g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name}, &pc)).To(Succeed())
 		g.Expect(pc.Value).To(Equal(value))
 		g.Expect(*pc.PreemptionPolicy).To(Equal(policy))
-		g.Expect(pc.Labels).To(HaveKeyWithValue("runtime.getloopscale.com/managed-by", "tenant-controller"))
+		g.Expect(pc.Labels).ToNot(HaveKey("runtime.getloopscale.com/managed-by"))
 	}, timeout, interval).Should(Succeed())
 }
 
@@ -992,7 +993,7 @@ var _ = Describe("TenantController — PriorityClass", Ordered, func() {
 			createTenantAndWaitActive(tenantName, loopruntimev1.PlanStarter, []string{"production"})
 		})
 
-		It("should create PriorityClass with value 100 and PreemptionPolicy Never", func() {
+		It("should find the starter PriorityClass, value 100 and PreemptionPolicy Never", func() {
 			expectPriorityClass("loop-runtime-tenant-starter", 100, corev1.PreemptNever)
 		})
 
@@ -1037,7 +1038,7 @@ var _ = Describe("TenantController — PriorityClass", Ordered, func() {
 			createTenantAndWaitActive(tenantName, loopruntimev1.PlanGrowth, []string{"production"})
 		})
 
-		It("should create PriorityClass with value 500 and PreemptLowerPriority", func() {
+		It("should find the growth PriorityClass, value 500 and PreemptLowerPriority", func() {
 			expectPriorityClass("loop-runtime-tenant-growth", 500, corev1.PreemptLowerPriority)
 		})
 
@@ -1055,7 +1056,7 @@ var _ = Describe("TenantController — PriorityClass", Ordered, func() {
 			createTenantAndWaitActive(tenantName, loopruntimev1.PlanPro, []string{"production"})
 		})
 
-		It("should create the paid mid-tier PriorityClass", func() {
+		It("should find the paid mid-tier PriorityClass", func() {
 			expectPriorityClass("loop-runtime-tenant-growth", 500, corev1.PreemptLowerPriority)
 		})
 
@@ -1072,7 +1073,7 @@ var _ = Describe("TenantController — PriorityClass", Ordered, func() {
 			createTenantAndWaitActive(tenantName, loopruntimev1.PlanEnterprise, []string{"production"})
 		})
 
-		It("should create PriorityClass with value 1000 and PreemptLowerPriority", func() {
+		It("should find the enterprise PriorityClass, value 1000 and PreemptLowerPriority", func() {
 			expectPriorityClass("loop-runtime-tenant-enterprise", 1000, corev1.PreemptLowerPriority)
 		})
 
@@ -1082,14 +1083,14 @@ var _ = Describe("TenantController — PriorityClass", Ordered, func() {
 		})
 	})
 
-	Context("plan upgrade creates new PriorityClass", func() {
+	Context("plan upgrade keeps the tenant ready", func() {
 		const tenantName = "pc-upgrade"
 
 		BeforeAll(func() {
 			createTenantAndWaitActive(tenantName, loopruntimev1.PlanStarter, []string{"production"})
 		})
 
-		It("should create growth PriorityClass after plan upgrade from starter to growth", func() {
+		It("should report PriorityClassReady after a plan upgrade from starter to growth", func() {
 			// Upgrade plan
 			var t loopruntimev1.Tenant
 			Expect(k8sClient.Get(ctx, types.NamespacedName{
@@ -1099,12 +1100,12 @@ var _ = Describe("TenantController — PriorityClass", Ordered, func() {
 				t.Spec.Plan = loopruntimev1.PlanGrowth
 			})).To(Succeed())
 
-			// New PriorityClass should be created
+			// The cell already holds every class, so the upgraded tenant stays ready.
 			Eventually(func(g Gomega) {
-				var pc schedulingv1.PriorityClass
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "loop-runtime-tenant-growth"}, &pc)).To(Succeed())
-				g.Expect(pc.Value).To(Equal(int32(500)))
-				g.Expect(*pc.PreemptionPolicy).To(Equal(corev1.PreemptLowerPriority))
+				var upgraded loopruntimev1.Tenant
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: tenantName, Namespace: "default"}, &upgraded)).To(Succeed())
+				g.Expect(upgraded.Status.ObservedGeneration).To(Equal(upgraded.Generation))
+				g.Expect(meta.IsStatusConditionTrue(upgraded.Status.Conditions, conditions.TypePriorityClassReady)).To(BeTrue())
 			}, timeout, interval).Should(Succeed())
 		})
 

@@ -1,0 +1,10 @@
+apiVersion: v2
+name: tenant-priority-classes
+description: |
+  The PriorityClasses tenant app pods run at, one per plan tier, on every cell
+  (getloopscale/loop-runtime#682). The api renders each app pod with the class of its
+  tenant's plan, and a pod naming a class the cell lacks is refused at admission, so
+  every cell holds all of them whatever the plans of its tenants.
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

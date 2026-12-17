@@ -12,6 +12,7 @@ import (
 
 func rolloutBaseInput() RenderInput {
 	return RenderInput{
+		Plan: "starter",
 		TenantID:            "acme",
 		ProjectID:           "webapp",
 		Environment:         "production",
