@@ -253,8 +253,10 @@ func TestPreprodRunsStagingsJourneysLessTheDeclaredOnes(t *testing.T) {
 		!regexp.MustCompile(`(?m)^LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY=[a-z0-9-]+\.db\.preprod\.getloopscale\.app:5432$`).MatchString(preprod.env) {
 		t.Errorf("preprod runs no db-entry, or its apps reach no database entry:\n%s", preprod.env)
 	}
-	if !slices.Contains(preprod.journeys(), "db-restore") || !strings.Contains(preprod.env, "LOOP_RUNTIME_DOGFOOD_DB_ACCESS=pooler@core\n") {
-		t.Errorf("preprod restores no customer database, or not through its pooler:\n%s", preprod.env)
+	// The pooler presents the entry's public certificate, so db-restore reaches the database
+	// at the address the console hands out, as on staging.
+	if !slices.Contains(preprod.journeys(), "db-restore") || !strings.Contains(preprod.env, "LOOP_RUNTIME_DOGFOOD_DB_ACCESS=public\n") {
+		t.Errorf("preprod restores no customer database, or not through the database entry:\n%s", preprod.env)
 	}
 	if !strings.Contains(preprod.out, "billing was not run") {
 		t.Errorf("a run without billing does not say so where the job shows it:\n%s", preprod.out)
