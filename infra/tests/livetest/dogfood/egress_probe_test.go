@@ -110,3 +110,55 @@ func TestServiceNodePort_ReadsThePublishedPort(t *testing.T) {
 		t.Error("a Service without the port was taken as one")
 	}
 }
+
+func TestPoolerAddress_IsTheTraefikNodePortOnACoreNode(t *testing.T) {
+	kubectl := func(_ context.Context, a ...string) (string, error) {
+		switch args := strings.Join(a, " "); {
+		case strings.HasPrefix(args, "--context core get nodes"):
+			return "10.40.128.4", nil
+		case strings.HasPrefix(args, "--context core -n traefik get service traefik"):
+			return "30543", nil
+		default:
+			t.Errorf("kubectl ran with %q", args)
+			return "", nil
+		}
+	}
+	host, port, err := PoolerAddress(context.Background(), kubectl, "core", "traefik-node-port")
+	if err != nil || host != "10.40.128.4" || port != 30543 {
+		t.Fatalf("PoolerAddress = %q, %d, %v", host, port, err)
+	}
+}
+
+func TestPoolerAddress_IsAPoolerPodsAddress(t *testing.T) {
+	var args string
+	kubectl := func(_ context.Context, a ...string) (string, error) {
+		args = strings.Join(a, " ")
+		return "5432 10.50.130.17 10.50.150.9", nil
+	}
+	host, port, err := PoolerAddress(context.Background(), kubectl, "core", "pooler-pod")
+	if err != nil || host != "10.50.130.17" || port != 5432 {
+		t.Fatalf("PoolerAddress = %q, %d, %v", host, port, err)
+	}
+	if !strings.HasPrefix(args, "--context core -n loop-runtime-tenant-databases get endpointslices -l kubernetes.io/service-name=tenant-postgres-1-pooler") {
+		t.Errorf("kubectl ran with %q", args)
+	}
+	for _, answer := range []string{"", "5432", "5432 not-an-address", "x 10.50.130.17"} {
+		kubectl := func(context.Context, ...string) (string, error) { return answer, nil }
+		if _, _, err := PoolerAddress(context.Background(), kubectl, "core", "pooler-pod"); err == nil {
+			t.Errorf("the answer %q was taken as a pooler pod's address", answer)
+		}
+	}
+}
+
+func TestPoolerAddress_RefusesAnUnknownTarget(t *testing.T) {
+	kubectl := func(_ context.Context, a ...string) (string, error) {
+		t.Errorf("kubectl ran with %v", a)
+		return "", nil
+	}
+	for _, target := range []string{"", "node-port", "pooler@core"} {
+		_, _, err := PoolerAddress(context.Background(), kubectl, "core", target)
+		if err == nil || !strings.Contains(err.Error(), PoolerTargetEnv) {
+			t.Errorf("PoolerAddress(%q) error = %v, want one naming %s", target, err, PoolerTargetEnv)
+		}
+	}
+}
