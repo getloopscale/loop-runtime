@@ -18,8 +18,19 @@
 # getloopscale/infra-live's preprod-images.yml. Never let this repository read those packages: it
 # is public, and the token of a fork's pull request would read them too.
 #
+# With --update it moves each of those pins that is behind to the newest build, in place, and
+# fails only on an image it cannot read. .github/workflows/preprod-image-pins.yml runs it after
+# every publish on develop and opens the pull request with the change.
+#
 # Needs oras and develop's whole history (.github/workflows/preprod-images.yml).
 set -euo pipefail
+
+update=0
+case "${1:-}" in
+  "") ;;
+  --update) update=1 ;;
+  *) printf 'usage: %s [--update]\n' "$0" >&2; exit 2 ;;
+esac
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 environment="${PREPROD_ENVIRONMENT_FILE:-infra/helmfile/environments/preprod.yaml}"
@@ -75,7 +86,22 @@ for step in workflow["jobs"]["plan"]["steps"]:
 PY
 }
 
-found=0 missing=0 behind=0 unchecked=()
+# pin <image> <commit>: rewrites the image's line under platformImages.tags, keeping the rest of
+# the file byte for byte.
+pin() {
+  python3 - "$environment" "$1" "$2" <<'PY'
+import re, sys
+path, image, commit = sys.argv[1:]
+text = open(path).read()
+pattern = re.compile(r'^(\s+' + re.escape(image) + r':\s*)"[0-9a-f]{40}"', re.M)
+text, count = pattern.subn(lambda m: m.group(1) + '"' + commit + '"', text)
+if count != 1:
+    sys.exit(f"{path} pins {image} {count} times; expected once")
+open(path, "w").write(text)
+PY
+}
+
+found=0 missing=0 behind=0 updated=0 unchecked=()
 while read -r image tag; do
   if failure="$(oras resolve "ghcr.io/getloopscale/$image:$tag" 2>&1 >/dev/null)"; then
     found=$((found + 1))
@@ -85,6 +111,12 @@ while read -r image tag; do
       paths="$(sources "$image")" && [[ -n "$paths" ]] || { log "release-artifacts.yml names no sources of $image"; behind=$((behind + 1)); continue; }
       mapfile -t paths <<<"$paths"
       [[ -n "$(git diff --name-only "${tag#develop-}" "$newest" -- "${paths[@]}")" ]] || continue
+      if (( update )); then
+        pin "$image" "$newest"
+        log "$image: pinned $newest in place of ${tag#develop-}"
+        updated=$((updated + 1))
+        continue
+      fi
       log "$image is pinned to ${tag#develop-} and has a newer build: pin $newest"
       behind=$((behind + 1))
     }
@@ -110,3 +142,4 @@ fi
 (( missing == 0 )) || { log "$missing pinned images cannot be read"; exit 1; }
 (( behind == 0 )) || { log "$behind pinned images are not the newest build"; exit 1; }
 log "$found public images are in GHCR"
+(( update == 0 )) || log "$updated pins moved to the newest build"
