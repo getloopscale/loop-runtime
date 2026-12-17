@@ -98,6 +98,11 @@ spec:
           status:
             description: PostgresParameterGrantStatus is what the last check found.
             properties:
+              checkedJobName:
+                description: |-
+                  CheckedJobName is the Job whose result the status shows. A JobName that differs is a
+                  check still running, or one whose result the operator has not read yet.
+                type: string
               conditions:
                 description: 'Conditions holds Ready: True when the role holds the
                   privilege.'

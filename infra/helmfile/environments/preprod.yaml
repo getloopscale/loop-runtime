@@ -269,6 +269,11 @@ tenantPostgres:
         requesters:
           - namespace: loop-runtime-data-plane
             serviceAccount: loopdatabases
+      # loopdatabases says why a database over its size cap is read only in
+      # loopscale.read_only_reason, which its provisioner may SET only with this grant.
+      parameterGrants:
+        - parameter: loopscale.read_only_reason
+          role: loopdatabases_provisioner
 
 dataPlane:
   services:

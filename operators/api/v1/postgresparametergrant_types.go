@@ -93,6 +93,10 @@ type PostgresParameterGrantStatus struct {
 	// JobName is the newest Job that checked the grant, running or finished.
 	// +optional
 	JobName string `json:"jobName,omitempty"`
+	// CheckedJobName is the Job whose result the status shows. A JobName that differs is a
+	// check still running, or one whose result the operator has not read yet.
+	// +optional
+	CheckedJobName string `json:"checkedJobName,omitempty"`
 	// LastCheckedAt is when the operator read the result of the last check.
 	// +optional
 	LastCheckedAt *metav1.Time `json:"lastCheckedAt,omitempty"`

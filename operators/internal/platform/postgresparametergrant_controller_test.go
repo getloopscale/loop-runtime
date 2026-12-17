@@ -279,6 +279,8 @@ func TestParameterGrantChecksAChangedSpecAtOnce(t *testing.T) {
 
 	g := h.grant()
 	g.Spec.Role = "another_role"
+	// The API server bumps the generation on a spec change; the fake client does not.
+	g.Generation++
 	if err := h.c.Update(context.Background(), &g); err != nil {
 		t.Fatal(err)
 	}
