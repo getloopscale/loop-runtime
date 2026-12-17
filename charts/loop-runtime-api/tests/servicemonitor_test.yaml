@@ -1,15 +1,16 @@
 # helm-unittest: ServiceMonitor conditional rendering for loop-runtime-api.
-# INF-G08 + Plan T2.2: ServiceMonitor only renders when metrics.serviceMonitor.enabled=true.
+# INF-G08 + Plan T2.2: ServiceMonitor only renders when metrics.serviceMonitor.enabled=true,
+# which values.yaml sets by default since 2026-09-07 (system-design audit SD-01.13).
 
 suite: servicemonitor conditional
 templates:
   - servicemonitor.yaml
 
 tests:
-  - it: does NOT render ServiceMonitor by default (metrics not configured)
+  - it: renders ServiceMonitor by default, so the API is scraped without extra values
     asserts:
       - hasDocuments:
-          count: 0
+          count: 1
 
   - it: does NOT render ServiceMonitor when explicitly disabled
     set:
