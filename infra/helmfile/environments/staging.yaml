@@ -179,7 +179,7 @@ platformImages:
     # getloopscale/loop-databases develop 1ac8283 on GHCR, private there and pulled with the
     # ghcr-pull Secret: sha256:4ad4358ee5aac1396f70ea69f0713b349fe4c371294934367e0b5b5e0b97d7b3.
     # Its proxy caps the sessions of each customer database (getloopscale/loop-databases#354).
-    loopdatabases: "develop-ecbf196"
+    loopdatabases: "develop-ef903f5"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
