@@ -16,6 +16,8 @@
 #                           packages. CHART_MIRROR names the mirror to fill; without it,
 #                           the environment's. Outside staging every package must match the
 #                           sha256 infra/helmfile/environments/<env>.charts.lock records.
+#                           A version the lock records ahead of the helmfiles is copied
+#                           too, so its digest is in git before a release moves to it.
 #   chart-mirror.sh lock    writes that lock from the upstream packages, for review in git.
 #   chart-mirror.sh digests pulls every locked chart back from the mirror, checks its sha256
 #                           against the lock, and writes the OCI manifest digest of each to
@@ -107,6 +109,29 @@ for rel in json.loads(sys.argv[2]):
   done | sort -u
 }
 
+# mirrored_charts prints the lines of upstream_charts and, outside staging, one more for every
+# version the lock records that no release installs yet, with the repository of that chart's
+# installed version, or "-" when no helmfile installs the chart. A version enters the lock first: the mirror then holds it, and its digest
+# reaches git, before a release moves to it.
+mirrored_charts() {
+  local installed
+  installed=$(upstream_charts)
+  [ -z "$installed" ] || printf '%s\n' "$installed"
+  [ "$ENV" != staging ] || return 0
+  python3 -c '
+import sys
+installed = [l.split() for l in sys.argv[1].splitlines() if l.strip()]
+repos = {c: (u, o) for u, o, c, v in installed}
+have = {(c, v) for u, o, c, v in installed}
+for line in open(sys.argv[2]):
+    f = line.split()
+    if not f or f[0].startswith("#") or (f[0], f[1]) in have:
+        continue
+    url, oci = repos.get(f[0], ("-", "-"))
+    print(url, oci, f[0], f[1])
+' "$installed" "$LOCK"
+}
+
 # locked_sha256 <chart> <version>: the sha256 the lock records for the package, if any.
 locked_sha256() {
   awk -v c="$1" -v v="$2" '$1 == c && $2 == v { print $3 }' "$LOCK" 2>/dev/null
@@ -125,8 +150,19 @@ push() {
   # The trap runs after push returns, when the local is gone: it gets the path, not the name.
   # shellcheck disable=SC2064
   trap "rm -rf '$dir'" EXIT
-  local copied=0 present=0
+  local copied=0 present=0 charts
+  # Read before the loop: a failure inside a process substitution would not stop the push.
+  charts=$(mirrored_charts) || exit 1
+  # Every package is checked against the lock before the first one is pushed.
+  if [ "$ENV" != staging ]; then
+    while read -r url oci chart version; do
+      [ -n "$chart" ] || continue
+      [ -n "$(locked_sha256 "$chart" "$version")" ] || fail "$chart $version is not in $LOCK: run chart-mirror.sh lock and review the change"
+      [ "$url" != - ] || fail "$chart $version is in $LOCK, but no helmfile installs $chart: its repository is unknown"
+    done <<<"$charts"
+  fi
   while read -r url oci chart version; do
+    [ -n "$chart" ] || continue
     want=""
     if [ "$ENV" != staging ]; then
       want=$(locked_sha256 "$chart" "$version")
@@ -145,7 +181,7 @@ push() {
     helm push "$dir"/chart/*.tgz "oci://$target" >/dev/null
     log "copied $chart $version from $url"
     copied=$((copied + 1))
-  done < <(upstream_charts)
+  done <<<"$charts"
   log "$copied copied, $present already in $target"
 }
 
