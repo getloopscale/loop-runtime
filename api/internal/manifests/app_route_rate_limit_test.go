@@ -4,6 +4,7 @@
 package manifests
 
 import (
+	"slices"
 	"testing"
 
 	sigsyaml "sigs.k8s.io/yaml"
@@ -32,9 +33,10 @@ func routesOf(t *testing.T, input RenderInput) []traefikIngressRoute {
 
 // Every public route of an app, its platform host and each custom domain, counts requests
 // per client with the cell's shared rate-limit middleware (getloopscale/loop-runtime#677),
-// and with nothing else: no middleware that sets headers (the per-request CSP nonce of #59)
-// and no buffering one, which would hold a streamed response until it ends.
-func TestAppRoutesAreRateLimitedPerClient(t *testing.T) {
+// then caps the request body with app-body-limit (#678), whose buffering streams the
+// response. Nothing else: no middleware that sets headers (the per-request CSP nonce of #59).
+// The rate limit comes first, so a flood is refused before any body is buffered.
+func TestAppRoutesAreRateLimitedAndBodyLimited(t *testing.T) {
 	input := baseInput()
 	input.Apps = []AppManifestInput{{
 		Name:     "api",
@@ -51,16 +53,15 @@ func TestAppRoutesAreRateLimitedPerClient(t *testing.T) {
 	if len(routes) != 3 {
 		t.Fatalf("rendered %d IngressRoutes, want 3 (platform host and two custom domains)", len(routes))
 	}
-	want := traefikRouteMiddleware{Name: AppRateLimitMiddleware, Namespace: AppMiddlewareNamespace}
+	want := []traefikRouteMiddleware{
+		{Name: "rate-limit", Namespace: "traefik"},
+		{Name: "app-body-limit", Namespace: "traefik"},
+	}
 	for _, route := range routes {
 		for _, r := range route.Spec.Routes {
-			if len(r.Middlewares) != 1 || r.Middlewares[0] != want {
-				t.Errorf("route %s (%s) has middlewares %+v, want only %+v", route.Metadata.Name, r.Match, r.Middlewares, want)
+			if !slices.Equal(r.Middlewares, want) {
+				t.Errorf("route %s (%s) has middlewares %+v, want %+v", route.Metadata.Name, r.Match, r.Middlewares, want)
 			}
 		}
-	}
-	if AppRateLimitMiddleware != "rate-limit" || AppMiddlewareNamespace != "traefik" {
-		t.Errorf("the routes reference %s/%s; the cells install traefik/rate-limit (infra/helm/traefik/middlewares.yaml)",
-			AppMiddlewareNamespace, AppRateLimitMiddleware)
 	}
 }

@@ -10,6 +10,8 @@
 // It fails when any of these stops working:
 //
 //	step 1  a source upload builds, releases and serves on its public URL
+//	step 1d a body over the edge's cap gets 413, one under it reaches the app,
+//	        and a streamed response arrives as it is written (#678)
 //	step 2  two secrets of one app both reach it after a redeploy of the
 //	        same image
 //	step 2b a promoted release reads the secrets of the environment it was
@@ -308,6 +310,29 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			}
 			return status == http.StatusOK, fmt.Sprintf("HTTP %d", status)
 		}))
+	})
+
+	It("step 1d: the app's public route refuses a body over the cap with 413 and streams a response as it is written", func() {
+		Expect(buildID).ToNot(BeEmpty(), "step 1d needs the app of step 1")
+		// traefik/app-body-limit caps the body at 500 MB, the API's source upload limit
+		// (infra/helm/traefik/middlewares.yaml, #678). The probe announces 600 MiB and sends
+		// a little, so the edge's refusal on the length is what comes back.
+		status, err := ProbeOversizedBody(ctx, appURL, "/size", 600<<20, nil)
+		must("step 1d: POST "+appURL+"/size announcing 600 MiB", err)
+		Expect(status).To(Equal(http.StatusRequestEntityTooLarge), "a body over the cap reached past the edge (HTTP %d)", status)
+
+		got, err := ProbeBodySize(ctx, env.HTTPClient, appURL, 1<<20)
+		must("step 1d: POST "+appURL+"/size with 1 MiB", err)
+		Expect(got).To(Equal(1<<20), "a body under the cap must reach the app whole")
+
+		// Three events two seconds apart: a response held until it ends delivers the first
+		// after four seconds, together with the last.
+		timing, err := ProbeStream(ctx, env.HTTPClient, appURL, 3, 2*time.Second)
+		must("step 1d: GET "+appURL+"/stream", err)
+		By(fmt.Sprintf("step 1d: first event after %s, last after %s", timing.First, timing.Last))
+		Expect(timing.Events).To(Equal(3))
+		Expect(timing.First).To(BeNumerically("<", 2*time.Second), "the first event waited for the stream to end: the response is buffered")
+		Expect(timing.Last - timing.First).To(BeNumerically(">=", 3*time.Second), "the events arrived together")
 	})
 
 	It("step 2: delivers two secrets of one app after a redeploy of the same image", func() {
