@@ -66,7 +66,8 @@ func TestDomainProvisionerRendersWithTheConfiguredDeliverySwitches(t *testing.T)
 			if got := strings.Contains(gitops.lastManifests, "kind: Rollout"); got != tc.progressive {
 				t.Errorf("pushed a Rollout = %v, want %v (ProgressiveDelivery=%v)", got, tc.progressive, tc.progressive)
 			}
-			if got := strings.Contains(gitops.lastManifests, "64Mi"); got != tc.lean {
+			// The memory request, not any 64Mi: the ephemeral storage request is 64Mi too (#671).
+			if got := strings.Contains(gitops.lastManifests, "memory: 64Mi"); got != tc.lean {
 				t.Errorf("pushed lean 64Mi memory request = %v, want %v (LeanResources=%v)", got, tc.lean, tc.lean)
 			}
 		})
