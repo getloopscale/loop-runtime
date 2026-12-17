@@ -18,16 +18,16 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/scaling"
 )
 
-// fakeScaleDeliverer answers Deliver with delivered and err, and counts calls.
+// fakeScaleDeliverer answers Deliver with delivery and err, and counts calls.
 type fakeScaleDeliverer struct {
-	delivered bool
-	err       error
-	calls     []string
+	delivery scaling.Delivery
+	err      error
+	calls    []string
 }
 
-func (f *fakeScaleDeliverer) Deliver(_ context.Context, tenantID, project, env string) (bool, error) {
+func (f *fakeScaleDeliverer) Deliver(_ context.Context, tenantID, project, env string) (scaling.Delivery, error) {
 	f.calls = append(f.calls, tenantID+"/"+project+"/"+env)
-	return f.delivered, f.err
+	return f.delivery, f.err
 }
 
 // scaleWith posts a fixed scale of app "api" in project "my-api" to a handler
@@ -60,7 +60,7 @@ func scaleWith(t *testing.T, changed bool, d ScaleDeliverer) (*httptest.Response
 // Rollout kept its replica count. "applied" now means the config was delivered
 // to the running workloads.
 func TestScaleAnswersAppliedWhenTheConfigWasDelivered(t *testing.T) {
-	d := &fakeScaleDeliverer{delivered: true}
+	d := &fakeScaleDeliverer{delivery: scaling.DeliveryApplied}
 
 	w, resp := scaleWith(t, true, d)
 
@@ -73,7 +73,7 @@ func TestScaleAnswersAppliedWhenTheConfigWasDelivered(t *testing.T) {
 }
 
 func TestScaleAnswersSavedWhenNothingIsRunning(t *testing.T) {
-	w, resp := scaleWith(t, true, &fakeScaleDeliverer{delivered: false})
+	w, resp := scaleWith(t, true, &fakeScaleDeliverer{delivery: scaling.DeliveryNone})
 
 	if w.Code != http.StatusOK || resp.Status != "saved" {
 		t.Fatalf("got %d status=%q, want 200 saved: no workload received the config; body=%s", w.Code, resp.Status, w.Body.String())
@@ -91,7 +91,7 @@ func TestScaleAnswersSavedWhenNoDelivererIsWired(t *testing.T) {
 // The stored config can already equal the request while the cluster does not,
 // after a delivery that failed: sending the request again must deliver.
 func TestScaleDeliversAgainWhenTheStoredConfigIsUnchanged(t *testing.T) {
-	d := &fakeScaleDeliverer{delivered: true}
+	d := &fakeScaleDeliverer{delivery: scaling.DeliveryApplied}
 
 	w, resp := scaleWith(t, false, d)
 
@@ -125,5 +125,16 @@ func TestScaleAnswersConflictWhileADeployIsInFlight(t *testing.T) {
 
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "DEPLOY_IN_PROGRESS") {
 		t.Fatalf("got %d, want 409 DEPLOY_IN_PROGRESS; body=%s", w.Code, w.Body.String())
+	}
+}
+
+// A scale saved while another ArgoCD operation of the environment runs past the
+// API's wait is queued: the manifests are pushed and the queue syncs them once
+// that operation ends, so the client sends nothing again (#686).
+func TestScaleAnswersQueuedWhenTheSyncWaitsForARunningOperation(t *testing.T) {
+	w, resp := scaleWith(t, true, &fakeScaleDeliverer{delivery: scaling.DeliveryQueued})
+
+	if w.Code != http.StatusAccepted || resp.Status != "queued" {
+		t.Fatalf("got %d status=%q, want 202 queued; body=%s", w.Code, resp.Status, w.Body.String())
 	}
 }

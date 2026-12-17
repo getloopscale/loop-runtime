@@ -172,7 +172,7 @@ platformImages:
     loopstore: "develop-6250a3c"
     # getloopscale/loop-skills develop 20ffc68, public on GHCR: DELETE /v1/bundles/{id}
     # removes a bundle with its items and tokens (getloopscale/loop-skills#215).
-    loopskills: "develop-20ffc68"
+    loopskills: "develop-f5ca693"
     # getloopscale/loop-databases develop 1ac8283 on GHCR, private there and pulled with the
     # ghcr-pull Secret: sha256:4ad4358ee5aac1396f70ea69f0713b349fe4c371294934367e0b5b5e0b97d7b3.
     # Its proxy caps the sessions of each customer database (getloopscale/loop-databases#354).

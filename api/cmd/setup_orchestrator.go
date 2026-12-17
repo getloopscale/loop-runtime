@@ -346,6 +346,9 @@ func setupOrchestrator(
 			Locker:   stores.Locker,
 			GitOps:   workflows.GitOpsPusher,
 			Sync:     workflows.SyncClient,
+			// A sync another ArgoCD operation holds back waits here for the
+			// scale-sync loop (#686). Inserted under the caller's tenant.
+			Queue: &store.PostgresScaleSyncQueue{DB: dbAdapter},
 			Render: scaling.RenderSettings{
 				RegistryURL:         cfg.RegistryURL,
 				BaseDomain:          cfg.BaseDomain,

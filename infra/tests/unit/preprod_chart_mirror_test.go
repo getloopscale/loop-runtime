@@ -158,6 +158,39 @@ func TestChartMirrorPushCopiesAPackageTheLockRecords(t *testing.T) {
 	}
 }
 
+// A chart version enters the lock before the helmfiles move to it, so the mirror holds it and
+// its digest is in git by the time a release pins it. push copies it from the repository of
+// the chart's current version.
+func TestChartMirrorPushCopiesAVersionTheLockStagesAheadOfTheHelmfiles(t *testing.T) {
+	bin, calls := chartMirrorHarness(t, "the reviewed package")
+	sum := sha256Hex([]byte("the reviewed package"))
+	lock := writeChartLock(t, "cert-manager v1.15.3 "+sum+"\ncert-manager v1.16.0 "+sum)
+	out, err := runChartMirror(t, bin, append(preprodPushEnv, "CHART_MIRROR_LOCK="+lock), "push")
+	if err != nil {
+		t.Fatalf("chart-mirror.sh push: %v\n%s", err, out)
+	}
+	data, _ := os.ReadFile(calls)
+	if !strings.Contains(string(data), "helm pull cert-manager --repo https://charts.jetstack.io --version v1.16.0") {
+		t.Errorf("the staged version was not pulled from the chart's repository:\n%s", data)
+	}
+	if n := strings.Count(string(data), "helm push"); n != 2 {
+		t.Errorf("%d pushes, want one for each locked version:\n%s", n, data)
+	}
+}
+
+func TestChartMirrorPushRefusesALockedChartNoHelmfileInstalls(t *testing.T) {
+	bin, calls := chartMirrorHarness(t, "the reviewed package")
+	sum := sha256Hex([]byte("the reviewed package"))
+	lock := writeChartLock(t, "cert-manager v1.15.3 "+sum+"\ntraefik 28.3.0 "+sum)
+	out, err := runChartMirror(t, bin, append(preprodPushEnv, "CHART_MIRROR_LOCK="+lock), "push")
+	if err == nil || !strings.Contains(out, "traefik 28.3.0") {
+		t.Fatalf("a locked chart without a repository must fail and be named, got err %v:\n%s", err, out)
+	}
+	if data, _ := os.ReadFile(calls); strings.Contains(string(data), "helm push") {
+		t.Errorf("a package was pushed:\n%s", data)
+	}
+}
+
 // The pre-prod runner logs helm in to the ECR mirror with the token of its own AWS identity.
 func TestChartMirrorLoginUsesECRForAnECRMirror(t *testing.T) {
 	bin, calls := chartMirrorHarness(t, "")

@@ -98,6 +98,13 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 	if d.CellLister != nil {
 		loops = append(loops, Loop{"orphan-detector", placement.NewOrphanDetector(d.CellLister, d.CellStore, logger, 60*time.Second).Start})
 	}
+	// The scales that waited for a running ArgoCD operation (#686). Without a
+	// sync client nothing could have queued one.
+	if d.Sync != nil {
+		loops = append(loops, Loop{"scale-sync", (&scaling.ScaleSyncLoop{
+			Queue: &store.PostgresScaleSyncQueue{DB: d.WorkerPool}, Sync: d.Sync, Logger: logger,
+		}).Start})
+	}
 	if d.ReadinessSource != nil {
 		loops = append(loops, Loop{"data-plane-readiness-poller",
 			environments.NewReadinessPoller(d.ReadinessSource, d.EnvTargetStore, cfg.DataPlanePollerInterval, logger).Start})
