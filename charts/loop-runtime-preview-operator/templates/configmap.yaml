@@ -6,6 +6,7 @@ metadata:
     {{- include "loop-runtime-common.labels" . | nindent 4 }}
 data:
   INGRESS_NAMESPACE: {{ .Values.config.ingressNamespace | quote }}
+  TENANT_DATABASE_EGRESS_CIDRS: {{ .Values.config.tenantDatabaseEgressCidrs | quote }}
   LOOP_RUNTIME_PPROF_ADDR: {{ .Values.config.loopRuntimePprofAddr | quote }}
   LOOP_RUNTIME_PPROF_ENABLED: {{ .Values.config.loopRuntimePprofEnabled | quote }}
   OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.config.otelExporterOtlpEndpoint | quote }}

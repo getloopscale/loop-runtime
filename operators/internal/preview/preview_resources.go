@@ -49,7 +49,7 @@ const (
 // drift-baseline.md port #3: r.ingressNS() resolves the Traefik namespace
 // (configurable via INGRESS_NAMESPACE env, defaults to constants.NamespaceIngress).
 func (r *PreviewReconciler) reconcilePreviewNetworkPolicies(ctx context.Context, rtClient client.Client, nsName string) error {
-	return tenantpolicy.ApplyTenantNetworkPolicies(ctx, rtClient, nsName, r.ingressNS(), "preview networkpolicy")
+	return tenantpolicy.ApplyTenantNetworkPolicies(ctx, rtClient, nsName, r.ingressNS(), "preview networkpolicy", r.Egress)
 }
 
 // reconcilePreviewServiceAccount ensures the `loop-runtime-app` ServiceAccount

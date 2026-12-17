@@ -29,6 +29,7 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/conditions"
 	"github.com/getloopscale/loop-runtime/operators/internal/constants"
 	"github.com/getloopscale/loop-runtime/operators/internal/reconcileloop"
+	"github.com/getloopscale/loop-runtime/operators/internal/tenantpolicy"
 	"github.com/getloopscale/loop-runtime/pkg/correlation"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
@@ -73,6 +74,8 @@ type PreviewReconciler struct {
 	// empty string falls back to constants.NamespaceIngress (`traefik`).
 	// drift-baseline.md port #3.
 	IngressNamespace string
+	// Egress is what preview namespaces may reach, as EnvironmentReconciler.Egress.
+	Egress tenantpolicy.EgressPolicy
 }
 
 // previewCell returns the cell a preview's runtime objects live in: its own
@@ -691,6 +694,10 @@ func SetupPreviewController(mgr ctrl.Manager, factory cellrouting.RuntimeClientF
 		return fmt.Errorf("preview controller: a runtime client factory is required")
 	}
 	ingressNS := os.Getenv("INGRESS_NAMESPACE")
+	egress, err := tenantpolicy.ParseEgressPolicy(os.Getenv("TENANT_DATABASE_EGRESS_CIDRS"))
+	if err != nil {
+		return fmt.Errorf("preview controller: %w", err)
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&loopruntimev1.PreviewEnvironment{}, reconcileloop.ForOption()).
 		Named("preview").
@@ -699,6 +706,7 @@ func SetupPreviewController(mgr ctrl.Manager, factory cellrouting.RuntimeClientF
 			RuntimeFactory:   factory,
 			Scheme:           mgr.GetScheme(),
 			IngressNamespace: ingressNS,
+			Egress:           egress,
 		})
 }
 

@@ -223,6 +223,53 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		}))
 	})
 
+	// The tenant egress policy (getloopscale/loop-runtime#665 and #666), seen from inside the
+	// app's own pod: HTTPS to the internet and the platform's database entry open; mail
+	// ports, the instance metadata address and the VPC (a core node, where the database
+	// pooler is published to Traefik) dropped. A dropped connection times out, which is
+	// what a NetworkPolicy does; a refused one means a host answered, so the policy let
+	// it through.
+	It("step 1b: the app reaches the internet over HTTPS and nothing private", func() {
+		Expect(buildID).ToNot(BeEmpty(), "step 1b needs the app of step 1")
+		dial := func(host string, port int, useTLS bool) DialAnswer {
+			GinkgoHelper()
+			answer, err := ProbeDial(ctx, env.HTTPClient, appURL, host, port, useTLS)
+			must(fmt.Sprintf("step 1b: ask the app to dial %s:%d", host, port), err)
+			By(fmt.Sprintf("step 1b: %s:%d from the app: %s", host, port, answer))
+			return answer
+		}
+
+		Expect(dial("example.com", 443, true).Connected).To(BeTrue(),
+			"an app must complete a TLS handshake with a public host on 443")
+
+		if entry := os.Getenv(DatabaseEntryEnv); entry != "" {
+			host, port, err := SplitHostPort(entry)
+			must("step 1b: read "+DatabaseEntryEnv, err)
+			Expect(dial(host, port, false).Connected).To(BeTrue(),
+				"an app must reach the platform's database entry "+entry)
+		}
+
+		coreNode, err := ClusterNodeAddress(ctx, HostKubectl, os.Getenv(EdgeFleetContextEnv))
+		must("step 1b: the address of a core node", err)
+		poolerPort, err := ServiceNodePort(ctx, HostKubectl, os.Getenv(EdgeFleetContextEnv), "traefik", "traefik", 5432)
+		must("step 1b: the node port Traefik publishes the database pooler on", err)
+
+		for _, blocked := range []struct {
+			host string
+			port int
+			what string
+		}{
+			{"smtp.gmail.com", 25, "mail on port 25"},
+			{"smtp.gmail.com", 587, "mail submission on port 587"},
+			{"169.254.169.254", 80, "the instance metadata address"},
+			{coreNode, poolerPort, "the database pooler through a core node, inside the VPC"},
+		} {
+			answer := dial(blocked.host, blocked.port, false)
+			Expect(answer.TimedOut()).To(BeTrue(), "the tenant egress policy must drop %s (%s:%d); the app saw: %s",
+				blocked.what, blocked.host, blocked.port, answer)
+		}
+	})
+
 	It("step 2: delivers two secrets of one app after a redeploy of the same image", func() {
 		Expect(buildID).ToNot(BeEmpty(), "step 2 needs the build of step 1")
 		digests := map[string]string{}
