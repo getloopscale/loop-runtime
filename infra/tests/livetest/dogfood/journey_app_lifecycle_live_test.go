@@ -270,6 +270,30 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		}
 	})
 
+	// The app's public route counts requests per client (getloopscale/loop-runtime#677): the
+	// cell's rate-limit middleware admits a burst of 200 and 100 a second after it, so 1000
+	// requests sent at once get some 429s from Traefik, and the bucket refills seconds
+	// later. The app never answers 429 itself.
+	It("step 1c: the app's public route refuses a client past its rate limit, then serves it again", func() {
+		Expect(buildID).ToNot(BeEmpty(), "step 1c needs the app of step 1")
+		statuses, err := BurstApp(ctx, env.HTTPClient, appURL, "/health", 1000, 64)
+		must("step 1c: send 1000 requests to "+appURL+"/health at once", err)
+		By(fmt.Sprintf("step 1c: statuses of 1000 requests at once: %v", statuses))
+		Expect(statuses[http.StatusTooManyRequests]).To(BeNumerically(">", 0),
+			"the route admitted 1000 requests at once from one client; the rate limit is not on it")
+		Expect(statuses[http.StatusOK]).To(BeNumerically(">=", 200), "the route must admit at least its burst of 200")
+		Expect(statuses[http.StatusOK]+statuses[http.StatusTooManyRequests]).To(Equal(1000),
+			"every request must be answered or refused for the rate: %v", statuses)
+
+		must("", WaitFor(ctx, "step 1c: GET "+appURL+"/health answers 200 again", 30*time.Second, 2*time.Second, func(ctx context.Context) (bool, string) {
+			status, err := CallApp(ctx, env.HTTPClient, appURL, "/health")
+			if err != nil {
+				return false, err.Error()
+			}
+			return status == http.StatusOK, fmt.Sprintf("HTTP %d", status)
+		}))
+	})
+
 	It("step 2: delivers two secrets of one app after a redeploy of the same image", func() {
 		Expect(buildID).ToNot(BeEmpty(), "step 2 needs the build of step 1")
 		digests := map[string]string{}
