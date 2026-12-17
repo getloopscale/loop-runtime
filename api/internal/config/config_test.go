@@ -16,6 +16,8 @@ import (
 // explicitly to override.
 func TestMain(m *testing.M) {
 	_ = os.Setenv("LOOP_RUNTIME_CLUSTER_ISSUER", "test-cluster-issuer")
+	// Load has no default mode; the tests that need another one set it themselves.
+	_ = os.Setenv("LOOP_RUNTIME_ENV", "development")
 	os.Exit(m.Run())
 }
 
@@ -396,7 +398,7 @@ func TestValidate_AcceptsCanonicalDevelopment(t *testing.T) {
 }
 
 func TestValidate_AcceptsCanonicalStaging(t *testing.T) {
-	cfg := Config{Env: "staging", ClusterIssuer: "test-issuer", RegistryURL: "registry.example.com/loop-runtime-tenants"}
+	cfg := Config{Env: "staging", ClusterIssuer: "test-issuer", RegistryURL: "registry.example.com/loop-runtime-tenants", ArgoCallbackSecret: "staging-callback-secret"}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("expected nil for canonical staging, got %v", err)
 	}

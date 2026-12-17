@@ -287,11 +287,17 @@ notifications:
       headers:
       - name: Content-Type
         value: application/json
-      # MEET-2026-04-04-029 P0: Must match LOOP_RUNTIME_ARGO_CALLBACK_SECRET.
-      # Production: overridden by Pulumi with RandomPassword-generated secret.
-      # Dev: uses this default. NEVER use this value in production.
+      # MEET-2026-04-04-029 P0: Must match LOOP_RUNTIME_ARGO_CALLBACK_SECRET. The
+      # notifications controller replaces the reference with that key of
+      # argocd-notifications-secret, so the secret never sits in these values.
       - name: Authorization
-        value: "Bearer cb-loop-runtime-dev-local-only"
+        value: "Bearer $loop-runtime-api-callback-secret"
+  # argocd-notifications-secret holds loop-runtime-api-callback-secret. Local profiles let the
+  # chart write it from values-local-secrets.yaml; everywhere else it is a Secret of its own
+  # (written by aws-secrets-manager where profile.awsSecretsManager is on), not one the
+  # release creates from values.
+  secret:
+    create: false
   # Template: sends sync status as JSON payload
   templates:
     template.sync-completed: |

@@ -12,6 +12,10 @@ bases:
 
 ---
 helmDefaults:
+  # Helm keeps each retained revision of a release, values and manifest included, in a
+  # Secret of the release's namespace. Five is enough to roll back a bad sync and keeps
+  # less configuration history than Helm's default of 10.
+  historyMax: 5
   # This plane's cluster, declared where the plane lives.
   #
   # Without this line, a `helmfile sync` WITHOUT --kube-context inherits nothing

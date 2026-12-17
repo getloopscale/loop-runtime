@@ -81,6 +81,9 @@ LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD=_loopscale-verify.preprod-validate
 LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE="$SECRETS_DIR/validate-dns-token"
 LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT=core
 CELL_CONTEXTS="cell-0 cell-1"
+# No public database entry in preprod (see db-entry in LEFT_OUT), so the app lifecycle journey
+# has no database address to reach.
+LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY=
 
 # The caller's KUBECONFIG and AWS credentials are the ones to use.
 kube_env() { :; }

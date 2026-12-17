@@ -43,6 +43,7 @@ networkPolicy:
 config:
   argocdNamespace: argocd
   ingressNamespace: traefik
+  tenantDatabaseEgressCidrs: {{ .Values.tenantPostgres.proxy.appEgressCidrs | join "," | quote }}
 
 # Written by the bootstrap (`loop-runtime-ops seed gitea-token`), as on every environment.
 secrets:

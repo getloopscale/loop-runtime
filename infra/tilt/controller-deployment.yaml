@@ -81,6 +81,9 @@ spec:
               value: "postgres://loop_runtime:loop-runtime-dev-password@postgresql.loop-runtime-system.svc.cluster.local:5432/loop_runtime?sslmode=disable"
             - name: LOG_LEVEL
               value: "debug"
+            # The binary has no default mode: local development is named explicitly.
+            - name: LOOP_RUNTIME_ENV
+              value: "development"
             # MinIO for source operations
             - name: MINIO_ENDPOINT
               value: "http://minio.loop-runtime-system.svc.cluster.local:9000"
