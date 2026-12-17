@@ -93,6 +93,7 @@ to [Semantic Versioning](https://semver.org/).
 - The `dogfood-gate:open` and `dogfood-gate:close` tasks and the Dogfood SLO Gate dashboard, which served the removed rollback gate alert. (#552)
 
 ### Fixed
+- `loop-runtime-ops drill gitea-restore` dumps Gitea's database with `postgres:16.16-alpine`, pinned by digest, and refuses to dump with a pg_dump older than the database server, naming both versions. It dumped with pg_dump 16.10, which writes the `pg_attver` column option of a PostgreSQL 16.16 server into the dump, and the restore refused it, so the nightly drill failed. `drill-postgres-pin.yml` opens a pull request each week that moves the pin to the newest published minor (#699)
 - A scale sent while another Argo CD operation of the environment runs is applied once that operation ends, without sending it again. The API waits for the operation for up to 15 seconds; past that it answers 202 with status `queued` and a background loop syncs the environment when the operation ends. A 503 now means the scale could not be delivered at all (#686).
 - The loopedge image builds with Go 1.27.5 and golang.org/x/net v0.64.0, which fix seven HIGH vulnerabilities the preprod preflight found (#670).
 - Tenant apps reach the platform's database entry. The tenant and preview operators take `TENANT_DATABASE_EGRESS_CIDRS` (chart value `config.tenantDatabaseEgressCidrs`), the entry's public addresses, and open TCP 5432 to those alone; they refuse to start on a private, shared or catch-all range. Staging sets the address of `db.staging.getloopscale.app`. (#666)
