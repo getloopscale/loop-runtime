@@ -3,12 +3,19 @@
 # Prevents unbounded resource consumption in multi-tenant cluster.
 # Covers: containers, initContainers (F2-C1). Ephemeral containers excluded (debug use).
 # MEET-2026-03-30-021 Phase 2.
+#
+# The operator's LimitRange fills in missing limits before this policy runs, so it refuses a
+# pod only where that LimitRange is missing or was changed. Fail, not Ignore: an API server
+# that cannot evaluate the policy refuses the pod rather than admit one nothing bounds
+# (getloopscale/loop-runtime#674). Every field below is read behind has() or `in`, so no
+# valid pod can make the evaluation fail. Ephemeral storage is required beside CPU and
+# memory: without it the kubelet never bounds a container's disk (#671).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: loop-runtime-require-resource-limits
 spec:
-  failurePolicy: Ignore
+  failurePolicy: Fail
   matchConstraints:
     resourceRules:
       - apiGroups: [""]
@@ -22,14 +29,16 @@ spec:
     - expression: >-
         object.spec.containers.all(c,
           has(c.resources) && has(c.resources.limits) &&
-          has(c.resources.limits.memory) && has(c.resources.limits.cpu))
-      message: "All containers must have CPU and memory limits defined."
+          has(c.resources.limits.memory) && has(c.resources.limits.cpu) &&
+          'ephemeral-storage' in c.resources.limits)
+      message: "All containers must have CPU, memory and ephemeral-storage limits defined."
     - expression: >-
         !has(object.spec.initContainers) ||
         object.spec.initContainers.all(c,
           has(c.resources) && has(c.resources.limits) &&
-          has(c.resources.limits.memory) && has(c.resources.limits.cpu))
-      message: "All init containers must have CPU and memory limits defined."
+          has(c.resources.limits.memory) && has(c.resources.limits.cpu) &&
+          'ephemeral-storage' in c.resources.limits)
+      message: "All init containers must have CPU, memory and ephemeral-storage limits defined."
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
