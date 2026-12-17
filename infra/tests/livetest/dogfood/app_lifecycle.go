@@ -29,6 +29,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -580,6 +581,46 @@ func ProbeVariable(ctx context.Context, client *http.Client, appURL, name string
 func CallApp(ctx context.Context, client *http.Client, appURL, pathAndQuery string) (int, error) {
 	status, _, err := getApp(ctx, client, strings.TrimRight(appURL, "/")+pathAndQuery)
 	return status, err
+}
+
+// BurstApp sends n GETs of pathAndQuery to the app from workers goroutines at once and
+// counts the statuses. A transport error ends it: a refusal for the rate is a status, not a
+// failed connection.
+func BurstApp(ctx context.Context, client *http.Client, appURL, pathAndQuery string, n, workers int) (map[int]int, error) {
+	target := strings.TrimRight(appURL, "/") + pathAndQuery
+	jobs := make(chan struct{}, n)
+	for range n {
+		jobs <- struct{}{}
+	}
+	close(jobs)
+	var (
+		mu       sync.Mutex
+		statuses = map[int]int{}
+		firstErr error
+		wg       sync.WaitGroup
+	)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range jobs {
+				status, _, err := getApp(ctx, client, target)
+				mu.Lock()
+				if err != nil && firstErr == nil {
+					firstErr = err
+				}
+				if err == nil {
+					statuses[status]++
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return statuses, fmt.Errorf("burst to %s: %w", target, firstErr)
+	}
+	return statuses, nil
 }
 
 func getApp(ctx context.Context, client *http.Client, target string) (int, []byte, error) {
