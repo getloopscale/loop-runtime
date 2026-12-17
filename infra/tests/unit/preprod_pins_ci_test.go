@@ -18,20 +18,26 @@ import (
 // the one required check, requires it on a pull request that changes the pins and on nothing else.
 
 type ciJob struct {
-	Name    string            `yaml:"name"`
-	Needs   any               `yaml:"needs"`
-	If      string            `yaml:"if"`
-	Uses    string            `yaml:"uses"`
-	Outputs map[string]string `yaml:"outputs"`
-	Steps   []struct {
-		Name string            `yaml:"name"`
-		Uses string            `yaml:"uses"`
-		Run  string            `yaml:"run"`
-		Env  map[string]string `yaml:"env"`
-		With map[string]any    `yaml:"with"`
-	} `yaml:"steps"`
-	Secrets         any `yaml:"secrets"`
-	ContinueOnError any `yaml:"continue-on-error"`
+	Name  string `yaml:"name"`
+	Needs any    `yaml:"needs"`
+	If    string `yaml:"if"`
+	// Environment is a name or a map with one.
+	Environment     any               `yaml:"environment"`
+	Uses            string            `yaml:"uses"`
+	Outputs         map[string]string `yaml:"outputs"`
+	Steps           []ciStep          `yaml:"steps"`
+	Secrets         any               `yaml:"secrets"`
+	ContinueOnError any               `yaml:"continue-on-error"`
+}
+
+type ciStep struct {
+	ID   string            `yaml:"id"`
+	If   string            `yaml:"if"`
+	Name string            `yaml:"name"`
+	Uses string            `yaml:"uses"`
+	Run  string            `yaml:"run"`
+	Env  map[string]string `yaml:"env"`
+	With map[string]any    `yaml:"with"`
 }
 
 func ciJobs(t *testing.T, workflow string) map[string]ciJob {

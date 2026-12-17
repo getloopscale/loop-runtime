@@ -4,10 +4,12 @@
 package unit
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -233,30 +235,51 @@ func TestChartMirrorWorkflowFillsThePreprodECRMirrorThroughOIDC(t *testing.T) {
 // After the push, the preprod job records the mirror's digests and opens, with the GitHub App's
 // token, the pull request that brings them to git (#664).
 func TestChartMirrorWorkflowOpensThePreprodDigestsPullRequest(t *testing.T) {
-	job, ok := ciJobs(t, "chart-mirror.yml")["preprod"]
+	jobs := ciJobs(t, "chart-mirror.yml")
+	mirror, ok := jobs["preprod"]
 	if !ok {
 		t.Fatal("chart-mirror.yml has no preprod job")
 	}
-	push, digests, token, pr := -1, -1, -1, -1
-	for i, step := range job.Steps {
+	push, digests, upload := -1, -1, -1
+	for i, step := range mirror.Steps {
 		switch {
 		case strings.Contains(step.Run, "chart-mirror.sh push"):
 			push = i
 		case strings.Contains(step.Run, "chart-mirror.sh digests"):
 			digests = i
-		case strings.HasPrefix(step.Uses, "actions/create-github-app-token@"):
-			token = i
+		case strings.HasPrefix(step.Uses, "actions/upload-artifact@"):
+			upload = i
+			if !strings.Contains(fmt.Sprint(step.With["path"]), "preprod.charts.digests.yaml") {
+				t.Errorf("the preprod job uploads %v, want the digests file", step.With["path"])
+			}
+		}
+		if strings.HasPrefix(step.Uses, "actions/create-github-app-token@") || strings.Contains(step.Run, "bot-pr.sh") {
+			t.Errorf("the preprod job holds the mirror's AWS role and must not open pull requests: step %q", step.Name)
+		}
+	}
+	if push < 0 || digests <= push || upload <= digests {
+		t.Errorf("want push, then digests, then the upload; got push %d, digests %d, upload %d", push, digests, upload)
+	}
+	pr, ok := jobs["preprod-digests-pr"]
+	if !ok {
+		t.Fatal("chart-mirror.yml has no preprod-digests-pr job")
+	}
+	if !slices.Contains(toStrings(pr.Needs), "preprod") {
+		t.Errorf("preprod-digests-pr needs %v, want preprod", pr.Needs)
+	}
+	download, opens := -1, -1
+	for i, step := range pr.Steps {
+		switch {
+		case strings.HasPrefix(step.Uses, "actions/download-artifact@"):
+			download = i
 		case strings.Contains(step.Run, "infra/tools/bot-pr.sh"):
-			pr = i
+			opens = i
 			if !strings.Contains(step.Run, "preprod.charts.digests.yaml") {
 				t.Errorf("the pull request step does not name the digests file: %s", step.Run)
 			}
-			if !strings.Contains(step.Env["GH_TOKEN"], "steps.") {
-				t.Errorf("the pull request must be opened with the App's token, not %q", step.Env["GH_TOKEN"])
-			}
 		}
 	}
-	if push < 0 || digests <= push || token < 0 || pr <= digests || pr <= token {
-		t.Errorf("want push, then digests, then the App token and the pull request; got push %d, digests %d, token %d, pull request %d", push, digests, token, pr)
+	if download < 0 || opens <= download {
+		t.Errorf("want the download, then the pull request; got download %d, pull request %d", download, opens)
 	}
 }
