@@ -38,7 +38,7 @@ func preprodInstall(t *testing.T, phase string, env ...string) (calls []string, 
 	} {
 		write(path, `call="$(basename "$0")${*:+ $*}"
 echo "$call" >> "$CALLS"
-[[ "$call" != "sync.sh platform" ]] || echo "keys ${LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY:-} ${LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY:-}" >> "$CALLS"
+[[ "$call" != "sync.sh core" ]] || echo "keys ${LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY:-} ${LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY:-}" >> "$CALLS"
 [[ "$call" != platform-issued-keys.sh* ]] || echo "issued $(stat -c %a "$PLATFORM_ISSUED_KEYS_FILE") $(cat "$PLATFORM_ISSUED_KEYS_FILE")" >> "$CALLS"
 [[ "$call" != "${FAILS:-}" ]]
 `)
@@ -89,7 +89,8 @@ func TestPreprodInstallRunsEachStepAfterWhatItReads(t *testing.T) {
 		"crds core", "crds build", "crds cell-0", "crds cell-1", "crds secrets",
 		"sync.sh secrets",
 		"openbao-ready.sh",
-		"sync.sh platform", "keys console-key mcp-key",
+		"sync.sh core", "keys console-key mcp-key",
+		"sync.sh build", "sync.sh cell-0", "sync.sh cell-1", "sync.sh middlewares",
 		"bootstrap-aws-clusters.sh post-core",
 		"api ready?",
 		"bootstrap-aws-clusters.sh broker-tokens",
@@ -148,5 +149,48 @@ func TestPreprodInstallStopsAtTheFirstFailure(t *testing.T) {
 				t.Errorf("the output does not say %q:\n%s", tc.says, out)
 			}
 		})
+	}
+}
+
+// install.sh platform --stage <name> runs one stage alone, so a pipeline can give each stage a
+// job of its own and retry only the one that failed (B8). Without --stage it runs them all.
+func TestPreprodInstallRunsOneStageAlone(t *testing.T) {
+	for stage, want := range map[string][]string{
+		"secrets": {
+			"preflight.sh platform", "openbao-ready.sh",
+			"seed-aws-platform-secret.sh loop-runtime/preprod/platform",
+			"platform-issued-keys.sh loop-runtime/preprod/platform", "issued 600 issued-keys",
+			"seed-aws-cosign-key.sh loop-runtime/preprod/cosign-signing-key",
+			"bootstrap-aws-clusters.sh pre-core",
+			"crds core", "crds build", "crds cell-0", "crds cell-1", "crds secrets",
+			"sync.sh secrets", "openbao-ready.sh",
+		},
+		"core":   {"preflight.sh platform", "sync.sh core", "keys console-key mcp-key"},
+		"build":  {"preflight.sh platform", "sync.sh build"},
+		"cell-0": {"preflight.sh platform", "sync.sh cell-0"},
+		"cell-1": {"preflight.sh platform", "sync.sh cell-1"},
+		"middlewares": {
+			"preflight.sh platform", "sync.sh middlewares", "bootstrap-aws-clusters.sh post-core", "api ready?",
+			"bootstrap-aws-clusters.sh broker-tokens", "bootstrap-aws-clusters.sh data-plane-keys",
+		},
+		"verify": {"preflight.sh platform", "rollout-check.sh core build cell-0 cell-1 secrets"},
+	} {
+		calls, out, err := preprodInstall(t, "platform --stage "+stage)
+		if err != nil {
+			t.Errorf("install.sh platform --stage %s: %v\n%s", stage, err, out)
+			continue
+		}
+		if !slices.Equal(calls, want) {
+			t.Errorf("--stage %s steps:\n  %s\nwant:\n  %s", stage, strings.Join(calls, "\n  "), strings.Join(want, "\n  "))
+		}
+	}
+}
+
+func TestPreprodInstallRefusesAnUnknownStage(t *testing.T) {
+	for _, args := range []string{"platform --stage everything", "platform --stage", "openbao --stage core"} {
+		calls, out, err := preprodInstall(t, args)
+		if err == nil || len(calls) > 0 && calls[0] != "" {
+			t.Errorf("install.sh %s: err = %v, steps = %q; want a refusal before any step\n%s", args, err, calls, out)
+		}
 	}
 }

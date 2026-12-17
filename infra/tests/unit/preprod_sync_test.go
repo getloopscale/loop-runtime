@@ -17,6 +17,12 @@ import (
 // OpenBao AppRole. approle is what core's loop-runtime-openbao-approle holds.
 func preprodSync(t *testing.T, phase, approle string, unset ...string) (calls []string, output string, err error) {
 	t.Helper()
+	return preprodSyncWith(t, phase, approle, nil, unset...)
+}
+
+// preprodSyncWith is preprodSync with more variables in the environment of the run.
+func preprodSyncWith(t *testing.T, phase, approle string, env []string, unset ...string) (calls []string, output string, err error) {
+	t.Helper()
 	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "calls")
 	write := func(name, body string) {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/usr/bin/env bash\n"+body), 0o755); err != nil {
@@ -62,6 +68,7 @@ esac
 			cmd.Env = append(cmd.Env, name+"=set")
 		}
 	}
+	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()
 	if b, readErr := os.ReadFile(log); readErr == nil {
 		calls = strings.Split(strings.TrimSpace(string(b)), "\n")
@@ -119,5 +126,51 @@ func TestPreprodSyncRefusesBeforeTouchingACluster(t *testing.T) {
 				t.Errorf("the refusal does not name %s:\n%s", tc.says, out)
 			}
 		})
+	}
+}
+
+// Each stage of the platform sync runs alone, so a job per stage can retry only its own (B8):
+// it reads the load balancer names from the environment, finds them in the clusters when they
+// are not there, and writes the ones it creates to $INSTALL_OUTPUTS_FILE as KEY=value.
+func TestPreprodSyncStagesRunAloneAndHandTheirLoadBalancersOn(t *testing.T) {
+	outputs := filepath.Join(t.TempDir(), "outputs")
+	for _, tc := range []struct {
+		stage string
+		env   []string
+		want  []string
+	}{
+		{"core", nil, []string{"core||name!=promtail,name!=loop-edge|metrics= loki="}},
+		{"build", nil, []string{"build|||metrics=store.example.com loki="}},
+		{"cell-1", []string{"LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME=given-store", "LOOP_RUNTIME_LOKI_ALB_DNS_NAME=given-loki"},
+			[]string{"cell|cell-1||metrics=given-store loki=given-loki"}},
+		{"cell-0", nil, []string{"cell|cell-0||metrics=store.example.com loki=loki.example.com"}},
+		{"middlewares", nil, []string{
+			"core||name=promtail name=loop-runtime-api name=loop-edge|metrics=store.example.com loki=loki.example.com",
+			"secrets||name=openbao-snapshot-agent name=promtail name=prometheus-agent|metrics=store.example.com loki=loki.example.com",
+		}},
+	} {
+		calls, out, err := preprodSyncWith(t, tc.stage, "role secret", append([]string{"INSTALL_OUTPUTS_FILE=" + outputs}, tc.env...))
+		if err != nil {
+			t.Fatalf("sync.sh %s: %v\n%s", tc.stage, err, out)
+		}
+		if !slices.Equal(calls, tc.want) {
+			t.Errorf("sync.sh %s:\n  %s\nwant:\n  %s", tc.stage, strings.Join(calls, "\n  "), strings.Join(tc.want, "\n  "))
+		}
+	}
+	data, err := os.ReadFile(outputs)
+	if err != nil {
+		t.Fatalf("no outputs were written: %v", err)
+	}
+	want := "LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME=store.example.com\nLOOP_RUNTIME_LOKI_ALB_DNS_NAME=loki.example.com\n"
+	if string(data) != want {
+		t.Errorf("outputs = %q, want %q", data, want)
+	}
+}
+
+// A stage of the platform refuses, as the whole platform does, while OpenBao's AppRole is not there.
+func TestPreprodSyncStageRefusesWithoutTheAppRole(t *testing.T) {
+	calls, out, err := preprodSync(t, "cell-0", "role")
+	if err == nil || len(calls) != 0 || !strings.Contains(out, "loop-runtime-openbao-approle") {
+		t.Errorf("err = %v, syncs = %v; want a refusal naming the AppRole:\n%s", err, calls, out)
 	}
 }
