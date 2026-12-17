@@ -25,9 +25,13 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-const limitsPolicyName = "loop-runtime-require-resource-limits"
+const (
+	limitsPolicyName   = "loop-runtime-require-resource-limits"
+	registryPolicyName = "loop-runtime-restrict-image-registries"
+)
 
-// unboundedPod is a pod with CPU and memory limits and no ephemeral storage limit.
+// unboundedPod is a pod with CPU and memory limits and no ephemeral storage limit. %s is
+// its image, named so that the cell's registry policy admits it: a dry run pulls nothing.
 const unboundedPod = `apiVersion: v1
 kind: Pod
 metadata:
@@ -36,7 +40,7 @@ spec:
   securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
   containers:
   - name: app
-    image: registry.k8s.io/pause:3.10
+    image: %s
     securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
     resources: {limits: {cpu: 100m, memory: 64Mi}}
 `
@@ -75,7 +79,13 @@ var _ = Describe("Admission limits", Label("live", "dogfood", "admission-limits"
 				"runtime.getloopscale.com/managed-by=environment-controller")
 			Expect(err).ToNot(HaveOccurred(), "%s: label %s as a tenant namespace", cell, namespace)
 
-			out, err := dryRunCreate(ctx, cell, namespace, unboundedPod)
+			// The other policies of the cell must have nothing to refuse, or the refusal
+			// names them instead (seen on staging: the registry policy answered first).
+			registryRule, err := HostKubectl(ctx, "--context", cell, "get", "validatingadmissionpolicy", registryPolicyName,
+				"-o", "jsonpath={.spec.validations[0].expression}", "--ignore-not-found")
+			Expect(err).ToNot(HaveOccurred(), "%s: read %s", cell, registryPolicyName)
+			image := AllowedImagePrefix(registryRule) + "admission-limits/pause:3.10"
+			out, err := dryRunCreate(ctx, cell, namespace, fmt.Sprintf(unboundedPod, image))
 			By(fmt.Sprintf("%s: dry run of a pod without an ephemeral storage limit: %s", cell, truncate(out, 300)))
 			Expect(err).To(HaveOccurred(), "%s: a pod without an ephemeral storage limit was admitted", cell)
 			Expect(out).To(ContainSubstring(limitsPolicyName), "%s: the refusal must name the policy", cell)

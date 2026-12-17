@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -593,6 +594,19 @@ func getApp(ctx context.Context, client *http.Client, target string) (int, []byt
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return resp.StatusCode, raw, err
+}
+
+// allowedImagePrefix finds the prefix in a registry policy's CEL rule,
+// `c.image.startsWith("<prefix>")`, with either quote.
+var allowedImagePrefix = regexp.MustCompile(`image\.startsWith\(["']([^"']+)["']\)`)
+
+// AllowedImagePrefix returns the image prefix a cell's registry policy admits, from the
+// policy's CEL expression; "" when the expression names none.
+func AllowedImagePrefix(expression string) string {
+	if m := allowedImagePrefix.FindStringSubmatch(expression); m != nil {
+		return m[1]
+	}
+	return ""
 }
 
 // Kubectl runs kubectl with args and returns its standard output.
