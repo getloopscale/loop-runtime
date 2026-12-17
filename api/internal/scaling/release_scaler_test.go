@@ -16,6 +16,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
+	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
@@ -69,9 +70,18 @@ func (g *recordingGitOps) Remove(context.Context, deploycontracts.GitOpsRemoveOp
 type recordingSync struct {
 	apps []string
 	err  error
+	// refusals are answered, in order, before err and before a sync starts.
+	refusals []error
+	calls    int
 }
 
 func (s *recordingSync) TriggerSync(_ context.Context, appName string) error {
+	s.calls++
+	if len(s.refusals) > 0 {
+		refusal := s.refusals[0]
+		s.refusals = s.refusals[1:]
+		return refusal
+	}
 	if s.err != nil {
 		return s.err
 	}
@@ -303,6 +313,30 @@ func TestScalerFailsWhenTheSyncIsRefused(t *testing.T) {
 	// Assert
 	if err == nil || delivered {
 		t.Fatalf("Deliver = %v, %v; want false and the sync error: ArgoCD does not sync on its own", delivered, err)
+	}
+}
+
+// ArgoCD refuses a sync while another operation of the same Application runs,
+// as when the scale lands right after a custom domain change (#686). The saved
+// scale must reach the app once that operation ends, without the client sending
+// the request again.
+func TestScalerAppliesTheScaleOnceTheRunningSyncEnds(t *testing.T) {
+	// Arrange
+	scaler, gitops, sync := runningShop(&store.ScalingConfig{MinReplicas: 3, MaxReplicas: 3})
+	sync.refusals = []error{loopruntimeerrors.ErrSyncOperationInProgress}
+
+	// Act
+	delivered, err := scaler.Deliver(context.Background(), "tn-1", "shop", "production")
+
+	// Assert
+	if err != nil || !delivered {
+		t.Fatalf("Deliver = %v, %v; want true, nil: the running operation ended, so the scale applies", delivered, err)
+	}
+	if len(gitops.pushes) != 1 {
+		t.Errorf("manifests pushed %d times, want 1", len(gitops.pushes))
+	}
+	if len(sync.apps) != 1 || sync.apps[0] != "tn-1-shop-production" {
+		t.Errorf("synced %v after the running operation, want [tn-1-shop-production]", sync.apps)
 	}
 }
 
