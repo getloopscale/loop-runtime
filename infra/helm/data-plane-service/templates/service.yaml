@@ -4,6 +4,12 @@ metadata:
   name: {{ .Release.Name }}
   labels:
     {{- include "dps.labels" . | nindent 4 }}
+  {{- with .Values.metrics.path }}
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/path: {{ . | quote }}
+    prometheus.io/port: {{ $.Values.port | quote }}
+  {{- end }}
 spec:
   type: {{ ternary "NodePort" "ClusterIP" (not (empty .Values.nodePort)) }}
   selector:

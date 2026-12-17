@@ -16,6 +16,9 @@ EMULATOR_DIR="${VALIDATE_EMULATOR_DIR:-/var/lib/aws-emulator/.aws/emulator/9597}
 # Every journey runs on staging.
 LEFT_OUT=()
 ONLY_JOURNEY=""
+# Raises and clears the nightly run's alarm, on the channel of the restore drill's
+# (infra/staging/alarm.sh).
+ALARM="${VALIDATE_ALARM_CMD:-/usr/local/lib/loop-runtime-staging/alarm.sh}"
 
 # The staging host runs out of memory when every group starts its first deploy at once: on
 # e7ac663 the load reached 66 on 8 cores a minute after seven groups started, and on b3a890a

@@ -375,3 +375,52 @@ func keysOf(m map[string]map[string]any) []string {
 	}
 	return keys
 }
+
+// The size cap (getloopscale/loop-databases#18): loopdatabases reads each tenant's plan limits
+// from loop-runtime-api and posts its size events there, as the service account the API
+// allows for both, with a token for the API's audience. The billing page is where the reasons
+// send a customer, and the core Prometheus scrapes its counters.
+func TestLoopdatabasesCapsDatabaseSizeThroughThePlatformAPI(t *testing.T) {
+	for env, outputs := range map[string][]string{"staging": stagingOutputs, "preprod": preprodOutputs} {
+		t.Run(env, func(t *testing.T) {
+			doc := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", env, "loopdatabases", "infra/helm/data-plane-service", outputs...)
+			deployment := renderedObject(t, doc, "Deployment", "loopdatabases")
+			if deployment == nil {
+				t.Fatal("the loopdatabases release renders no Deployment")
+			}
+			pod := dig(deployment, "spec", "template", "spec")
+			if got := dig(pod, "serviceAccountName"); got != "loopdatabases" {
+				t.Errorf("serviceAccountName = %v, want loopdatabases: loop-runtime-api allows system:serviceaccount:loop-runtime-data-plane:loopdatabases", got)
+			}
+			container := asSlice(dig(pod, "containers"))[0]
+			values := map[string]string{}
+			for _, e := range asSlice(dig(container, "env")) {
+				v, _ := dig(e, "value").(string)
+				values[dig(e, "name").(string)] = v
+			}
+			want := map[string]string{
+				"LOOPDATABASES_PLATFORM_API_URL":        "http://loop-runtime-api.loop-runtime-system.svc.cluster.local:3001",
+				"LOOPDATABASES_PLATFORM_API_TOKEN_PATH": "/var/run/secrets/loopscale/platform-api/token",
+				"LOOPDATABASES_UPGRADE_URL":             "https://app." + env + ".getloopscale.com/billing",
+			}
+			for k, v := range want {
+				if values[k] != v {
+					t.Errorf("%s = %q, want %q", k, values[k], v)
+				}
+			}
+			var audience any
+			for _, v := range asSlice(dig(pod, "volumes")) {
+				if dig(v, "name") == "token-platform-api" {
+					audience = dig(asSlice(dig(v, "projected", "sources"))[0], "serviceAccountToken", "audience")
+				}
+			}
+			if audience != "loop-runtime-api" {
+				t.Errorf("the projected token is for %v, want loop-runtime-api", audience)
+			}
+			service := renderedObject(t, doc, "Service", "loopdatabases")
+			if got := dig(service, "metadata", "annotations", "prometheus.io/path"); got != "/metrics" {
+				t.Errorf("the Service asks to be scraped at %v, want /metrics", got)
+			}
+		})
+	}
+}

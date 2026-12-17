@@ -153,7 +153,7 @@ platformImages:
     loopruntime-ops: "0c0c597359317388dbef213a65bf93132d785580"
     loopruntime-registry-token-minter: "703a1e9c6e948ffcb3c2db229e87ff022b6fa3b2"
     loopedge: "05c1996a1656883273804c0aa658cbcecbfbc825"
-    loopconsole: "04ce762f1827873e5a9e422cd835249a3b706eae"
+    loopconsole: "fd57357f84f8b4669e59b9f47a890fab238229f5"
     loopconsole-dashboard: "04ce762f1827873e5a9e422cd835249a3b706eae"
     looptrace: "9f9cc5e3db7b7d2f73c5dd558f47707d341133e9"
     loopmem: "657089bcc7c75f34b24a61cb6298e401032b4d70"
@@ -162,7 +162,7 @@ platformImages:
     loopprompt: "fde512ecea3edc61b6de5c72c8ab0a6d9acf9aae"
     loopstore: "6250a3c9efab30523c2117ec87359e79a59a7154"
     loopskills: "f5ca6938bcf14bce198aa304590b5eb4d06f3118"
-    loopdatabases: "ecbf19642126db943f76a90196c0cfcce73232dd"
+    loopdatabases: "ef903f5502f161d33e0dead1eafa37457e620540"
     # loopsandbox-firecracker, the files its microVMs boot from, has the same tag. This commit is
     # ahead of staging's, which runs the container driver: no build before it has that second image.
     loopsandbox: "88e395dfb16cb484693da1f3fba0084f2dd6b32b"

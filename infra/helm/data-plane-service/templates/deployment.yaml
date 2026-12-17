@@ -1,3 +1,6 @@
+{{- if and .Values.serviceAccount.projectedTokens (not .Values.serviceAccount.create) }}
+{{- fail "serviceAccount.projectedTokens needs serviceAccount.create: a token of the namespace's default account says nothing about which service holds it" }}
+{{- end }}
 {{- $image := printf "%s:%s" (required "image.repository is required" .Values.image.repository) (required "image.tag is required" .Values.image.tag) }}
 {{- $processes := list (dict "name" "" "command" list) }}
 {{- range .Values.workers }}{{ $processes = append $processes . }}{{ end }}
@@ -246,8 +249,20 @@ spec:
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
             {{- include "dps.postgresCAMount" $ | nindent 12 }}
+            {{- range $.Values.serviceAccount.projectedTokens }}
+            - { name: token-{{ .name }}, mountPath: {{ required "serviceAccount.projectedTokens[].mountPath is required" .mountPath }}, readOnly: true }
+            {{- end }}
       volumes:
         - { name: tmp, emptyDir: {} }
+        {{- range $.Values.serviceAccount.projectedTokens }}
+        - name: token-{{ required "serviceAccount.projectedTokens[].name is required" .name }}
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ required "serviceAccount.projectedTokens[].audience is required" .audience | quote }}
+                  expirationSeconds: {{ .expirationSeconds | default 3600 }}
+                  path: token
+        {{- end }}
         {{- with $.Values.postgres.external.caSecret }}
         - name: postgres-ca
           secret:

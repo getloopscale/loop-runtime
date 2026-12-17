@@ -134,7 +134,9 @@ platformImages:
     # (getloopscale/loop-console#847); staging sets stripeMode "test".
     # Build 04ce762 moves golang.org/x/net to v0.64.0 and pins the dashboard's base images by
     # digest (getloopscale/loop-console#862).
-    loopconsole: "develop-04ce762"
+    # Build fd57357 (backend only) drains platform_events, which migration 000083 creates, in
+    # place of deploy_events (getloopscale/loop-console#865). The dashboard stays on 04ce762.
+    loopconsole: "develop-fd57357"
     loopconsole-dashboard: "develop-04ce762"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
@@ -177,7 +179,7 @@ platformImages:
     # getloopscale/loop-databases develop 1ac8283 on GHCR, private there and pulled with the
     # ghcr-pull Secret: sha256:4ad4358ee5aac1396f70ea69f0713b349fe4c371294934367e0b5b5e0b97d7b3.
     # Its proxy caps the sessions of each customer database (getloopscale/loop-databases#354).
-    loopdatabases: "develop-ecbf196"
+    loopdatabases: "develop-ef903f5"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's

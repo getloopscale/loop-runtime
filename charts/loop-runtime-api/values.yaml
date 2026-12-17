@@ -92,6 +92,17 @@ config:
   # still exists before reusing it, and builds the app again when it expired (#73). The
   # API's role needs ecr:DescribeImages on the tenant repositories.
   tenantRegistryEcr: false
+  # The service accounts, as system:serviceaccount:<namespace>:<name> separated by commas,
+  # that may read a tenant's plan and limits from /internal/v1/tenants/{tenantID}/plan-limits
+  # with a projected token for the audience loop-runtime-api. Set, the API's service account
+  # is bound to system:auth-delegator to check those tokens. Empty turns the route off.
+  planLimitsReaders: ""
+  # The service accounts that may post events to /internal/v1/events, each with the event
+  # types it may post, e.g. {system:serviceaccount:<namespace>:<name>: [database.read_only]}.
+  # The console delivers them to the tenant's webhooks. Set, the API's service account is
+  # bound to system:auth-delegator to check the callers' projected tokens. Empty turns the
+  # route off.
+  platformEventSources: {}
   loopRuntimeClusterIssuer: "letsencrypt-prod"
   loopRuntimePrometheusAddress: ""
   lokiUrl: "http://loki.monitoring:3100"

@@ -304,8 +304,6 @@ func (k ActivationKernel) stageDeploySucceeded(ctx context.Context, tx db.DBTX, 
 		TransitionID:  "dpx-" + uuid.NewString(),
 		EventType:     "deploy.succeeded",
 		TenantID:      release.TenantID,
-		ProjectID:     release.ProjectID,
-		DeployID:      deployID,
 		CorrelationID: release.CorrelationID,
 		Payload: map[string]any{
 			"event":       "deploy.succeeded",

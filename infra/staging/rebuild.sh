@@ -12,8 +12,10 @@
 # the "rebuild" alarm (infra/staging/alarm.sh); a good one clears it.
 #
 # A good rebuild is followed by the restore drill of the platform's PostgreSQL
-# (infra/staging/restore-drill.sh of the rebuilt checkout), which reports its own status
-# and alarm. A failed drill fails this run, after everything above has been done.
+# (infra/staging/restore-drill.sh of the rebuilt checkout), then by the nightly journeys, the
+# ones too heavy for every deploy (infra/staging/validate.sh with VALIDATE_NIGHTLY). Each
+# reports its own status and alarm, and the journeys run whatever the drill did. A failure of
+# either fails this run, after everything above has been done.
 #
 #   rebuild.sh           rebuilds
 #   rebuild.sh stopped   the unit's ExecStopPost: raises the alarm when systemd killed the
@@ -27,6 +29,9 @@ UP_CMD="${REBUILD_UP_CMD:-task staging:up}"
 ALARM="${REBUILD_ALARM_CMD:-/usr/local/lib/loop-runtime-staging/alarm.sh}"
 # The restore drill, given the rebuilt commit. Empty: the checkout's restore-drill.sh.
 RESTORE_DRILL_CMD="${REBUILD_RESTORE_DRILL_CMD:-}"
+# The nightly journeys, given the rebuilt commit, run with VALIDATE_NIGHTLY=1. Empty: the
+# checkout's validate.sh.
+NIGHTLY_CMD="${REBUILD_NIGHTLY_CMD:-}"
 
 # Seconds after which a rebuild that still runs raises the alarm. It is not stopped. The
 # rebuilds of 2026-12-12 to 2026-12-14 took 26 to 28 minutes.
@@ -82,12 +87,27 @@ else
   exit "$code"
 fi
 
-if [[ -z "$RESTORE_DRILL_CMD" ]]; then
-  if [[ ! -f "$CHECKOUT/infra/staging/restore-drill.sh" ]]; then
-    log "${sha:0:7} has no infra/staging/restore-drill.sh; no restore drill"
-    exit 0
-  fi
+# Each raises its own alarm; the first failure's exit code is this run's.
+code=0
+if [[ -z "$RESTORE_DRILL_CMD" && -f "$CHECKOUT/infra/staging/restore-drill.sh" ]]; then
   RESTORE_DRILL_CMD="bash $CHECKOUT/infra/staging/restore-drill.sh"
 fi
-# The drill raises its own alarm.
-$RESTORE_DRILL_CMD "$sha" || { code=$?; touch "$REPORTED"; exit "$code"; }
+if [[ -n "$RESTORE_DRILL_CMD" ]]; then
+  $RESTORE_DRILL_CMD "$sha" || code=$?
+else
+  log "${sha:0:7} has no infra/staging/restore-drill.sh; no restore drill"
+fi
+if [[ -z "$NIGHTLY_CMD" && -f "$CHECKOUT/infra/staging/validate.sh" ]]; then
+  NIGHTLY_CMD="bash $CHECKOUT/infra/staging/validate.sh"
+fi
+if [[ -n "$NIGHTLY_CMD" ]]; then
+  nightly=0
+  VALIDATE_NIGHTLY=1 $NIGHTLY_CMD "$sha" || nightly=$?
+  (( code != 0 )) || code=$nightly
+else
+  log "${sha:0:7} has no infra/staging/validate.sh; no nightly journeys"
+fi
+if (( code != 0 )); then
+  touch "$REPORTED"
+  exit "$code"
+fi

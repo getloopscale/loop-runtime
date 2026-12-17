@@ -42,6 +42,8 @@ LEFT_OUT=(
 )
 BILLING="${VALIDATE_BILLING:-off}"
 ONLY_JOURNEY=""
+# No nightly run on preprod yet, so no alarm for it.
+ALARM="${VALIDATE_ALARM_CMD:-}"
 case "$BILLING" in
   only) ONLY_JOURNEY=j13 SECRETS=(stripe) LEFT_OUT=(); echo "only billing (j13) runs: no other journey and no screen" ;;
   off) LEFT_OUT+=("j13: billing was not run: preprod's Stripe test webhook stays off outside a billing run (VALIDATE_BILLING=only)") ;;

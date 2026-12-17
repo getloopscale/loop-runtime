@@ -4,8 +4,9 @@
 //go:build live
 
 // Webhooks: a user registers a webhook under the console's Settings, a deploy of their
-// project sends it a deploy.succeeded delivery signed with the webhook's secret, and once the
-// webhook is deleted the next deploy sends nothing.
+// project sends it a deploy.succeeded delivery signed with the webhook's secret, an event
+// loopdatabases posts for the team (database.size_warning) reaches it the same way, and once
+// the webhook is deleted the next deploy sends nothing.
 //
 // The receiver is the probe app itself (fixtures/env-probe, POST /hook), deployed to the
 // journey's own project and reached on its public URL, as a customer's receiver is. The
@@ -16,7 +17,8 @@
 //
 // The chain under test (loop-console and loop-runtime):
 //
-//	loop-runtime   release activation stages deploy.succeeded in deploy_events (the outbox)
+//	loop-runtime   release activation stages deploy.succeeded in platform_events (the outbox),
+//	               and POST /internal/v1/events records loopdatabases' event there
 //	loop-console   deploy_event_enqueuer fans it out to the tenant's webhooks subscribed to
 //	               the event, workspace_webhook_worker posts it with X-LoopScale-Event,
 //	               Idempotency-Key and X-LoopScale-Signature: t=<unix>,v1=<HMAC-SHA256 of
@@ -30,11 +32,14 @@
 package dogfood
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -194,7 +199,7 @@ var _ = Describe("Webhooks", Label("live", "dogfood", "webhooks"), Ordered, func
 		Expect(appURL).ToNot(BeEmpty(), "spec 2 needs the app of spec 1")
 		receiver := strings.TrimRight(appURL, "/") + "/hook?marker=" + marker
 		res := settings(http.MethodPost, "", map[string]any{
-			"url": receiver, "label": "staging-validate webhooks", "events": []string{"deploy.succeeded", "deploy.failed"},
+			"url": receiver, "label": "staging-validate webhooks", "events": []string{"deploy.succeeded", "deploy.failed", "database.size_warning"},
 		})
 		Expect(res.Status).To(Equal(http.StatusOK), "POST /v1/settings/webhooks: %s", truncate(string(res.Body), 300))
 		answer := res.JSON()
@@ -267,6 +272,100 @@ var _ = Describe("Webhooks", Label("live", "dogfood", "webhooks"), Ordered, func
 		Expect(payload).To(HaveKeyWithValue("environment", ProbeEnvironment))
 		Expect(payload).To(HaveKeyWithValue("status", "success"))
 		Expect(payload["deploy_id"]).To(HavePrefix("d-"))
+	})
+
+	// A platform service's event goes through the same outbox and the same delivery
+	// (getloopscale/loop-databases#18). The journey posts it as loopdatabases, with that
+	// account's projected token, to the API's internal route.
+	It("spec 3b: an event loopdatabases posts for the team reaches the receiver once, signed", func() {
+		Expect(delivered.ID).ToNot(BeEmpty(), "spec 3b needs the webhook of spec 3")
+		base := strings.TrimRight(os.Getenv(APIInternalURLEnv), "/")
+		Expect(base).ToNot(BeEmpty(), "set %s: validate.sh port-forwards the API's service", APIInternalURLEnv)
+		out, err := HostKubectl(ctx, "--context", "core", "-n", planLimitsNamespace, "create", "token", "loopdatabases",
+			"--audience", "loop-runtime-api", "--duration", "10m")
+		Expect(err).ToNot(HaveOccurred(), "a token for loopdatabases")
+		token := strings.TrimSpace(out)
+		key := "staging-validate:" + marker
+		event := map[string]any{
+			"idempotency_key": key,
+			"event_type":      "database.size_warning",
+			"tenant_id":       target.TenantID,
+			"payload": map[string]any{
+				"event": "database.size_warning", "database": "staging-validate", "used_percent": 80, "marker": marker,
+			},
+		}
+		post := func() (int, string) {
+			GinkgoHelper()
+			body, err := json.Marshal(event)
+			Expect(err).ToNot(HaveOccurred())
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/internal/v1/events", bytes.NewReader(body))
+			Expect(err).ToNot(HaveOccurred())
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", "application/json")
+			res, err := http.DefaultClient.Do(req)
+			Expect(err).ToNot(HaveOccurred(), "POST /internal/v1/events")
+			defer res.Body.Close()
+			answer, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+			return res.StatusCode, string(answer)
+		}
+		status, answer := post()
+		Expect(status).To(Equal(http.StatusCreated), "the first post of %s: %s", key, answer)
+		status, answer = post()
+		Expect(status).To(Equal(http.StatusOK), "the same event again: %s", answer)
+		Expect(answer).To(ContainSubstring(`"created":false`))
+
+		var (
+			warning webhookDelivery
+			copies  int
+		)
+		Expect(WaitFor(ctx, "spec 3b: the console records a database.size_warning delivery the receiver answered 200", deliveryTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			list, err := deliveries(ctx)
+			if err != nil {
+				return false, err.Error()
+			}
+			var found []webhookDelivery
+			for _, d := range list {
+				if d.EventType == "database.size_warning" {
+					found = append(found, d)
+				}
+			}
+			if len(found) == 0 {
+				return false, "no database.size_warning delivery yet"
+			}
+			copies, warning = len(found), found[0]
+			if warning.Status == "delivered" && warning.LastResponseStatus != nil && *warning.LastResponseStatus == http.StatusOK {
+				return true, ""
+			}
+			return false, "delivery " + warning.ID + " is " + warning.Status
+		})).To(Succeed())
+		Expect(copies).To(Equal(1), "the event posted twice with one key was delivered %d times", copies)
+
+		var received ReceivedWebhook
+		Expect(WaitFor(ctx, "spec 3b: the receiver logged delivery "+warning.ID, 2*time.Minute, pollInterval, func(ctx context.Context) (bool, string) {
+			read, stop := context.WithTimeout(ctx, 20*time.Second)
+			defer stop()
+			lines, err := engine.LogLines(read, target.Name, ProbeEnvironment, "15m", func(line string) bool {
+				r, ok := ParseReceivedWebhook(line)
+				return ok && r.Marker == marker && r.IdempotencyKey == "delivery-"+warning.ID
+			})
+			if err != nil {
+				return false, err.Error()
+			}
+			if len(lines) == 0 {
+				return false, "no webhook line with the marker and the delivery's idempotency key"
+			}
+			received, _ = ParseReceivedWebhook(lines[0])
+			return true, ""
+		})).To(Succeed())
+		body, err := received.Body()
+		Expect(err).ToNot(HaveOccurred())
+		Expect(received.Event).To(Equal("database.size_warning"))
+		Expect(VerifyWebhookSignature(secret, received.Signature, body, time.Now(), signatureTolerance)).To(Succeed(),
+			"the delivery's %s does not verify with the webhook's secret", WebhookSignatureHeader)
+		var payload map[string]any
+		Expect(json.Unmarshal(body, &payload)).To(Succeed(), "the delivery's body is not JSON: %s", truncate(string(body), 300))
+		Expect(payload).To(HaveKeyWithValue("event", "database.size_warning"))
+		Expect(payload).To(HaveKeyWithValue("marker", marker))
 	})
 
 	It("spec 4: deleting the webhook removes it, and the next deploy sends nothing", func() {

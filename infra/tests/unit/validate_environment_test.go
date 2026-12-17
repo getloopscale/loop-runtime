@@ -206,14 +206,15 @@ func lookPath(t *testing.T, name string) string {
 }
 
 // stagingRun runs the staging validation against a GitHub of the test.
-func stagingRun(t *testing.T) validateRun {
+func stagingRun(t *testing.T, extraEnv ...string) validateRun {
 	t.Helper()
 	h := newValidateHarness(t)
 	token := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(token, []byte("status-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return runValidate(t, "infra/staging/validate.sh", []string{validatedSHA}, "DEPLOY_GITHUB_API="+h.server.URL, "DEPLOY_STATUS_TOKEN_FILE="+token)
+	return runValidate(t, "infra/staging/validate.sh", []string{validatedSHA},
+		append([]string{"DEPLOY_GITHUB_API=" + h.server.URL, "DEPLOY_STATUS_TOKEN_FILE=" + token}, extraEnv...)...)
 }
 
 // Nothing falls back to staging: the environment is an argument, and an unknown one is refused.
@@ -226,11 +227,16 @@ func TestValidateRefusesARunThatNamesNoEnvironment(t *testing.T) {
 	}
 }
 
-// Staging runs every journey of the suite but those no environment has the means for.
+// Staging runs every journey of the suite but those no environment has the means for: after
+// each deploy, or in the nightly run for the ones too heavy for every deploy.
 func TestStagingLeavesNoJourneyOut(t *testing.T) {
-	run := stagingRun(t)
+	run := stagingRun(t, "VALIDATE_ALARM_CMD=true")
 	if run.err != nil {
 		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	nightly := stagingRun(t, "VALIDATE_NIGHTLY=1", "VALIDATE_ALARM_CMD=true")
+	if nightly.err != nil {
+		t.Fatalf("the nightly run: %v\n%s", nightly.err, nightly.out)
 	}
 	nowhere := []string{"dp-lens", "dp-memory", "dp-rag", "j26"}
 	var want []string
@@ -250,7 +256,9 @@ func TestStagingLeavesNoJourneyOut(t *testing.T) {
 		}
 	}
 	slices.Sort(want)
-	if got := run.journeys(); !slices.Equal(got, want) {
+	got := append(run.journeys(), nightly.journeys()...)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
 		t.Errorf("staging runs %v\nwant %v", got, want)
 	}
 }

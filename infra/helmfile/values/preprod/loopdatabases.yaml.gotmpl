@@ -26,6 +26,17 @@ autoscaling:
 serviceAccount:
   create: true
   kubernetesAPI: true
+  projectedTokens:
+    - name: platform-api
+      audience: loop-runtime-api
+      mountPath: /var/run/secrets/loopscale/platform-api
+
+# The size cap of customer databases (getloopscale/loop-databases#18). loopdatabases reads each
+# tenant's plan limits from loop-runtime-api and posts its size events there, as this release's
+# service account, which the API allows for both (planLimitsReaders and platformEventSources in
+# loop-runtime-api.yaml.gotmpl), with a token for the API's audience the kubelet rotates.
+metrics:
+  path: /metrics
 
 existingSecret: loopdatabases
 secretEnv:
@@ -45,6 +56,11 @@ env:
   # Restores of customer databases are asked for as DatabaseRestore objects in the namespace of
   # the tenant clusters (#271).
   LOOPDATABASES_RESTORE_NAMESPACE: loop-runtime-tenant-databases
+  # The size cap (#18, above): the API inside the cluster, the token the kubelet projects, and
+  # the console's billing page, where a database over its cap sends the customer.
+  LOOPDATABASES_PLATFORM_API_URL: http://loop-runtime-api.loop-runtime-system.svc.cluster.local:3001
+  LOOPDATABASES_PLATFORM_API_TOKEN_PATH: /var/run/secrets/loopscale/platform-api/token
+  LOOPDATABASES_UPGRADE_URL: {{ printf "%s/billing" (required "uiBaseUrl is not set" .Values.uiBaseUrl | trimSuffix "/") | quote }}
   # publicHost is where customers would connect. Preprod has no public entry for the tenant
   # clusters yet (tenantPostgres in environments/preprod.yaml), so the name answers nothing.
   LOOPDATABASES_CLUSTERS: '[{"name":"tenant-postgres-1","template":"tenant_template","capacity":100,"publicHost":"db.preprod.getloopscale.app","publicPort":5432}]'

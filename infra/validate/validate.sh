@@ -219,6 +219,16 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     restricts on ingress and that the kubelet probes over the network is Ready, and none
 #     restarts in 90 seconds. A policy that drops the kubelet's probes once a cluster enforces
 #     NetworkPolicy fails here (getloopscale/infra-modules#66). About two minutes.
+#   plan-limits: asks the core cluster for short-lived tokens of service accounts of the data
+#     plane namespace and calls the API's plan limits route through a port-forward:
+#     loopdatabases' token for loop-runtime-api reads the validation team's plan and a finite
+#     database_size_mb; its token for the cluster's own audience gets 401, the namespace's
+#     default account 403, no token 401 (getloopscale/loop-databases#18).
+#   size-cap-wiring: the size cap of customer databases has what it needs: the
+#     PostgresParameterGrant of loopscale.read_only_reason is Ready, loopdatabases' sweep
+#     counter is in the metrics store, and no plan limits call or size notice failed in the
+#     last five minutes. The cap itself is db-size-cap, in the nightly run below. Up to 8 minutes
+#     right after a deploy, a few seconds otherwise.
 #   alert-signals: renders the repository's alert rules and asks the metrics store for every
 #     series a critical alert reads, in the last 6 hours. An alert whose series nothing
 #     exports can never fire, and fails the run here (#552). A second, or up to 5 minutes
@@ -242,7 +252,7 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     no deployed environment has (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || alert-signals || admission-limits || policy-probes || networkpolicy-guard}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || alert-signals || admission-limits || policy-probes || networkpolicy-guard || plan-limits || size-cap-wiring}"
 # JOURNEYS split into groups that run side by side (infra/staging/journey-groups.sh), one
 # per line as "<identity>: <label filter>"; the journeys of a group run one after another,
 # as the whole suite used to. One after another the journeys took 23 minutes, most of it
@@ -273,7 +283,7 @@ JOURNEY_GROUPS=(
 "sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25"
 "pair: gitops-pair"
 "validate: app-lifecycle || j10 || j11 || j14"
-"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || policy-probes || networkpolicy-guard"
+"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || policy-probes || networkpolicy-guard || plan-limits || size-cap-wiring"
 "webhooks: webhooks"
 "cli: cli"
 "mcp: mcp-platform"
@@ -308,6 +318,23 @@ fi
 if [[ -n "$ONLY_JOURNEY" ]]; then
   JOURNEY_GROUPS=("validate: $ONLY_JOURNEY")
   TOKEN_CMD=true PLAN_CMD=true BIND_CMD=true SCREENS_CMD=""
+fi
+# The nightly run (VALIDATE_NIGHTLY, infra/staging/rebuild.sh after the restore drill): the
+# journeys too heavy for every deploy, as an identity of their own on NIGHTLY_PLAN, with no
+# fixture and no screen. It reports <environment>/nightly, keeps <sha>.nightly.log and raises
+# or clears the nightly alarm (ALARM of the environment), so the deploy's run, its status and
+# its log are left alone. A failure is seen at the latest a day after the commit that caused it
+# reached the rebuild.
+#   db-size-cap: fills a customer database on Starter past 80%, the cap and 110% of it, and
+#     checks the read only and locked states and the three webhooks (getloopscale/loop-databases#18).
+#     About 0.7 GB written, 10 to 15 minutes.
+NIGHTLY_JOURNEYS="db-size-cap"
+NIGHTLY_PLAN=starter
+NIGHTLY="${VALIDATE_NIGHTLY:-}"
+RUN_NAME=validate
+if [[ -n "$NIGHTLY" ]]; then
+  JOURNEY_GROUPS=("nightly: $NIGHTLY_JOURNEYS")
+  PLAN=$NIGHTLY_PLAN BIND_CMD=true SCREENS_CMD="" RUN_NAME=nightly
 fi
 # The identity the screen pass opens the console as: the validation identity, whose team
 # the Team screen searches and whose project app-lifecycle leaves its deploy history in.
@@ -348,7 +375,7 @@ sha="${2:-}"
 short=${sha:0:7}
 LOGS="$STATE_DIR/logs"
 mkdir -p "$LOGS"
-log_file="$LOGS/$sha.validate.log"
+log_file="$LOGS/$sha.$RUN_NAME.log"
 
 log() { printf '%s %s-validate: %s\n' "$(date -u +%FT%TZ)" "$ENVIRONMENT" "$*" >&2; }
 fail() { log "error: $*"; exit 1; }
@@ -363,7 +390,7 @@ github_token() {
 }
 
 # status <state> <description>: the validate status of the commit.
-status() { status_of validate "$@"; }
+status() { status_of "$RUN_NAME" "$@"; }
 
 # status_of <validate|screens> <state> <description>: a commit status of the commit, or a line
 # of the log in an environment that reports with its exit code.
@@ -420,6 +447,14 @@ on_exit() {
   if [[ -z "$reported" ]]; then
     status failure "validation of $short stopped (exit $code); see $LOG_PLACE" || true
   fi
+  if [[ -n "$NIGHTLY" && -n "$ALARM" ]]; then
+    if (( code == 0 )); then
+      $ALARM clear nightly "the nightly journeys at $short passed." || log "error: could not clear the nightly alarm"
+    else
+      $ALARM raise nightly "The nightly journeys ($NIGHTLY_JOURNEYS) at $short failed (exit $code). See $LOG_PLACE, $sha.nightly.log." "$log_file" \
+        || log "error: could not raise the nightly alarm"
+    fi
+  fi
   finish || { log "error: the run could not clean up after itself"; exit 1; }
 }
 trap on_exit EXIT
@@ -438,8 +473,13 @@ identity_dir() {
 }
 
 # identities: the identities of JOURNEY_GROUPS and of the screen pass, one per line, the
-# validation identity first.
+# validation identity first. The nightly run has its group's identity alone, so its plan
+# changes no other team.
 identities() {
+  if [[ -n "$NIGHTLY" ]]; then
+    printf '%s\n' "${JOURNEY_GROUPS[@]}" | sed 's/:.*//'
+    return
+  fi
   {
     echo validate
     printf '%s\n' "${JOURNEY_GROUPS[@]}" | sed 's/:.*//'
@@ -686,7 +726,7 @@ release_the_fixture() {
 # port-forward that lasts as long as the suite.
 run_suite() {
   kube_env
-  local port kratos_pid
+  local port kratos_pid store_pid=""
   port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') || return 1
   kubectl --context core -n loop-runtime-auth port-forward svc/ory-kratos-admin "$port:80" >/dev/null 2>&1 &
   kratos_pid=$!
@@ -701,11 +741,25 @@ run_suite() {
     read -r context namespace service remote <<<"$METRICS_STORE_FORWARD"
     store=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') || return 1
     kubectl --context "$context" -n "$namespace" port-forward "$service" "$store:$remote" >/dev/null 2>&1 &
+    store_pid=$!
     # shellcheck disable=SC2064 # the port-forwards, in the subshell that runs the step
-    trap "kill $kratos_pid $! 2>/dev/null || true" EXIT
+    trap "kill $kratos_pid $store_pid 2>/dev/null || true" EXIT
     export LOOP_RUNTIME_DOGFOOD_METRICS_STORE_URL="http://127.0.0.1:$store"
   fi
   export LOOP_RUNTIME_DOGFOOD_KRATOS_ADMIN_URL="http://127.0.0.1:$port"
+  # The API's service on core, where the platform services that call its internal routes run
+  # (plan-limits).
+  local api_port api_pid
+  api_port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') || return 1
+  kubectl --context core -n loop-runtime-system port-forward svc/loop-runtime-api "$api_port:3001" >/dev/null 2>&1 &
+  api_pid=$!
+  # shellcheck disable=SC2064 # the port-forwards, in the subshell that runs the step
+  trap "kill $kratos_pid $api_pid ${store_pid:-} 2>/dev/null || true" EXIT
+  for _ in $(seq 30); do
+    curl -fsS -o /dev/null "http://127.0.0.1:$api_port/api/v1/health" 2>/dev/null && break
+    sleep 1
+  done
+  export LOOP_RUNTIME_DOGFOOD_API_INTERNAL_URL="http://127.0.0.1:$api_port"
   export LOOP_RUNTIME_DOGFOOD_CELL_CONTEXTS="$CELL_CONTEXTS"
   export LOOP_RUNTIME_DOGFOOD_CLUSTER_CONTEXTS="$CLUSTER_CONTEXTS"
   # The journeys that sign up grant their addresses on this cluster first (GrantEarlyAccess).
@@ -832,7 +886,7 @@ screens_code=0
 wait "$screens_pid" || screens_code=$?
 cat "$suite_out" "$screens_out" >>"$log_file"
 if [[ -z "$SCREENS_CMD" ]]; then
-  log "no screen was opened on $short: only $ONLY_JOURNEY ran"
+  log "no screen was opened on $short: only ${ONLY_JOURNEY:-$NIGHTLY_JOURNEYS} ran"
 elif (( screens_code == 0 )); then
   status_of screens success "every console screen opened and ran its main action on $short" || true
 else
