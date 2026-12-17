@@ -208,3 +208,29 @@ func TestPreprodImagesAreCheckedWithoutAToken(t *testing.T) {
 		}
 	}
 }
+
+// On a pull request, a pin is held to being the newest build only when the pull request moves it.
+// A pull request that changed one line of preprod.yaml went red each time develop published new
+// builds of images it never touched (#739). PREPROD_PINS_BASE_FILE is preprod.yaml as the base
+// branch has it.
+func TestPreprodImagesHoldAPullRequestToThePinsItMoves(t *testing.T) {
+	t.Setenv("CHANGED", "api/server.go")
+	const builds = "loopruntime-api:develop-0123456 loopruntime-api:develop-aaaaaaa"
+	base := filepath.Join(t.TempDir(), "base-preprod.yaml")
+
+	if err := os.WriteFile(base, []byte("platformImages:\n  tags:\n    loopruntime-api: \""+pinnedImageSHA+"\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PREPROD_PINS_BASE_FILE", base)
+	if out, _, err := checkPreprodImages(t, builds, "loopruntime-api"); err != nil {
+		t.Errorf("the pull request did not move the api pin, so a newer build of it is not its concern: %v\n%s", err, out)
+	}
+
+	if err := os.WriteFile(base, []byte("platformImages:\n  tags:\n    loopruntime-api: \""+olderCommit+"\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := checkPreprodImages(t, builds, "loopruntime-api")
+	if err == nil || !strings.Contains(out, "loopruntime-api is pinned to 0123456") {
+		t.Errorf("err = %v; the pull request moved the api pin to a build that is not the newest, and must fail:\n%s", err, out)
+	}
+}
