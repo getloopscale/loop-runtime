@@ -5,6 +5,8 @@ suite: securityContext rendering
 templates:
   - deployment.yaml
   - configmap.yaml
+  # The deployment's checksum annotations render the Secret too.
+  - secret.yaml
 
 tests:
   - it: renders pod-level securityContext.runAsNonRoot=true

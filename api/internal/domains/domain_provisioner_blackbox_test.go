@@ -175,7 +175,7 @@ func newTestProvisioner(
 	return domains.NewDomainProvisioner(
 		store, releaseStore, buildStore, gitops, locker,
 		logging.NewLogger("test"),
-		domains.DomainProvisionerConfig{
+		domains.DomainProvisionerConfig{Plans: starterPlan{},
 			Interval:    1 * time.Second,
 			BaseDomain:  "dev.getloopscale.com",
 			RegistryURL: "registry.example.com",

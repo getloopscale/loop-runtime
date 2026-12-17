@@ -50,6 +50,7 @@ func TestDomainProvisioner_NSActive_ProvisionsDomain(t *testing.T) {
 		store, releaseStore, buildStore, gitops, &fakeLockerProvisioner{},
 		slog.Default(),
 		DomainProvisionerConfig{
+			Plans:       fixedPlan("starter"),
 			Interval:    time.Second,
 			BaseDomain:  "dev.getloopscale.com",
 			RegistryURL: "registry.example.com", ClusterIssuer: "test-issuer"},
@@ -97,7 +98,7 @@ func TestDomainProvisioner_NSActive_NoRelease_Skips(t *testing.T) {
 	provisioner := NewDomainProvisioner(
 		store, releaseStore, &fakeDomainBuildReader{}, gitops, &fakeLockerProvisioner{},
 		slog.Default(),
-		DomainProvisionerConfig{Interval: time.Second, ClusterIssuer: "test-issuer"},
+		DomainProvisionerConfig{Plans: fixedPlan("starter"), Interval: time.Second, ClusterIssuer: "test-issuer"},
 	)
 	provisioner.WithCFZone(cfZone)
 
@@ -131,7 +132,7 @@ func TestDomainProvisioner_PendingNS_StillPending_TriggersActivationCheck(t *tes
 		store, &fakeDomainReleaseReader{}, &fakeDomainBuildReader{},
 		&fakeGitOpsProvisioner{}, &fakeLockerProvisioner{},
 		slog.Default(),
-		DomainProvisionerConfig{Interval: time.Second, ClusterIssuer: "test-issuer"},
+		DomainProvisionerConfig{Plans: fixedPlan("starter"), Interval: time.Second, ClusterIssuer: "test-issuer"},
 	)
 	provisioner.WithCFZone(cfZone)
 
@@ -161,7 +162,7 @@ func TestDomainProvisioner_PendingNS_NilZoneID_Skips(t *testing.T) {
 		store, &fakeDomainReleaseReader{}, &fakeDomainBuildReader{},
 		&fakeGitOpsProvisioner{}, &fakeLockerProvisioner{},
 		slog.Default(),
-		DomainProvisionerConfig{Interval: time.Second, ClusterIssuer: "test-issuer"},
+		DomainProvisionerConfig{Plans: fixedPlan("starter"), Interval: time.Second, ClusterIssuer: "test-issuer"},
 	)
 	provisioner.WithCFZone(cfZone)
 
@@ -203,7 +204,7 @@ func TestDomainProvisioner_RemoveCFManaged_WithRelease_DeletesZone(t *testing.T)
 	provisioner := NewDomainProvisioner(
 		store, releaseStore, buildStore, gitops, &fakeLockerProvisioner{},
 		slog.Default(),
-		DomainProvisionerConfig{Interval: time.Second, BaseDomain: "dev.getloopscale.com", RegistryURL: "reg.io", ClusterIssuer: "test-issuer"},
+		DomainProvisionerConfig{Plans: fixedPlan("starter"), Interval: time.Second, BaseDomain: "dev.getloopscale.com", RegistryURL: "reg.io", ClusterIssuer: "test-issuer"},
 	)
 	provisioner.WithCFZone(cfZone)
 
