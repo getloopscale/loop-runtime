@@ -833,6 +833,54 @@ func ServiceNodePort(ctx context.Context, kubectl Kubectl, kubeContext, namespac
 	return nodePort, nil
 }
 
+// PoolerTargetEnv says where the tenant database pooler sits inside the network, the address
+// the app lifecycle journey checks a tenant app cannot reach. "traefik-node-port" is the node
+// port Traefik publishes the pooler on, at a node of the cluster (staging). "pooler-pod" is the
+// address of a pooler pod, which on the VPC CNI is an address in the VPC (preprod, where
+// Traefik publishes no database port).
+const PoolerTargetEnv = "LOOP_RUNTIME_DOGFOOD_POOLER_TARGET"
+
+// tenantPoolerName is the Service of the tenant pooler, and its EndpointSlices' label value.
+const tenantPoolerName = "tenant-postgres-1-pooler"
+
+// PoolerAddress returns the host and port where target (the value of PoolerTargetEnv) finds
+// the tenant pooler on kubeContext.
+func PoolerAddress(ctx context.Context, kubectl Kubectl, kubeContext, target string) (string, int, error) {
+	switch target {
+	case "traefik-node-port":
+		node, err := ClusterNodeAddress(ctx, kubectl, kubeContext)
+		if err != nil {
+			return "", 0, err
+		}
+		port, err := ServiceNodePort(ctx, kubectl, kubeContext, "traefik", "traefik", 5432)
+		if err != nil {
+			return "", 0, err
+		}
+		return node, port, nil
+	case "pooler-pod":
+		out, err := kubectl(ctx, "--context", kubeContext, "-n", tenantDatabasesNamespace, "get", "endpointslices",
+			"-l", "kubernetes.io/service-name="+tenantPoolerName, "-o",
+			`jsonpath={.items[0].ports[0].port}{range .items[*].endpoints[*]} {.addresses[0]}{end}`)
+		if err != nil {
+			return "", 0, err
+		}
+		fields := strings.Fields(out)
+		if len(fields) < 2 {
+			return "", 0, fmt.Errorf("the pooler %s/%s on %s has no pod address: %q", tenantDatabasesNamespace, tenantPoolerName, kubeContext, out)
+		}
+		port, err := strconv.Atoi(fields[0])
+		if err != nil || port < 1 || port > 65535 {
+			return "", 0, fmt.Errorf("the pooler %s/%s on %s has no valid port: %q", tenantDatabasesNamespace, tenantPoolerName, kubeContext, out)
+		}
+		if net.ParseIP(fields[1]) == nil {
+			return "", 0, fmt.Errorf("the pooler %s/%s on %s has no valid pod address: %q", tenantDatabasesNamespace, tenantPoolerName, kubeContext, out)
+		}
+		return fields[1], port, nil
+	default:
+		return "", 0, fmt.Errorf("%s is %q: it must be traefik-node-port or pooler-pod", PoolerTargetEnv, target)
+	}
+}
+
 // ProbeFill asks the probe app to write mb MiB to its /tmp and returns the pod that took
 // the request. The app answers before it writes.
 func ProbeFill(ctx context.Context, client *http.Client, appURL string, mb int) (string, error) {

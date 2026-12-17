@@ -75,6 +75,9 @@ CLUSTER_CONTEXTS="${VALIDATE_CLUSTER_CONTEXTS:-core build cell-0 cell-1 secrets}
 # The database entry customers' apps connect to (tenantPostgres.proxy.publicHost in
 # infra/helmfile/environments/staging.yaml): the app lifecycle journey checks an app reaches it.
 LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY="${LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY:-db.staging.getloopscale.app:5432}"
+# Where the app lifecycle journey checks an app cannot reach the tenant pooler: Traefik
+# publishes it on a node port of EDGE_FLEET_CONTEXT, an address in the host's network.
+LOOP_RUNTIME_DOGFOOD_POOLER_TARGET=traefik-node-port
 
 # The host has every file already, and keeps its logs.
 prepare() { :; }
