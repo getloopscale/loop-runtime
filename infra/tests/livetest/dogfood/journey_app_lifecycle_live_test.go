@@ -614,7 +614,9 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		Expect(target.TenantID).ToNot(BeEmpty(), "step 7b needs the project of step 1")
 		namespace := TenantNamespace(target.TenantID, target.Name, ProbeEnvironment)
 		app := target.Name + "-" + ProbeApp
-		must("step 7b: scale to 2", engine.Scale(ctx, target.Name, ProbeEnvironment, ProbeApp, 2))
+		// Step 7 has just removed a custom domain, and the Application may still be syncing it:
+		// the API then answers 503 and asks for the request again.
+		must("step 7b: scale to 2", engine.ScaleApplied(ctx, target.Name, ProbeEnvironment, ProbeApp, 2, scaleTimeout, pollInterval))
 		var cell string
 		var before []PodState
 		must("", WaitFor(ctx, "step 7b: two pods of "+app+" running", scaleTimeout, pollInterval, func(ctx context.Context) (bool, string) {
