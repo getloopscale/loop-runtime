@@ -15,6 +15,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 )
 
 // BuildCompletionHandler abstracts the methods that BuildReconcileLoop calls on
@@ -110,14 +111,9 @@ type ApplicationCRInput struct {
 	ServicePort int32
 }
 
-// TenantPlanLookup resolves a tenant's subscription plan. Returns the
-// plan string ("starter", "pro", "team", "enterprise") or empty string +
-// nil error when no subscription row exists (caller treats as starter).
-//
-// T6.2 of deep-review-remediation-plan (closes find_code_006 / CODE-006 MEDIUM):
-// previously RenderInput.Plan was never populated by the retry path,
-// causing every Pro/Team/Enterprise tenant to silently receive Starter
-// canary steps (50/100 setWeight, no AnalysisRun).
+// TenantPlanLookup resolves a tenant's subscription plan: the plan string or
+// "" with a nil error when there is no subscription. manifests.ResolvePlan
+// reads it, the one place every render path gets its plan from (#682).
 type TenantPlanLookup interface {
 	GetTenantPlan(ctx context.Context, tenantID string) (string, error)
 }
@@ -129,8 +125,9 @@ type BuildReconcileLoop struct {
 	locker      deploycontracts.EnvironmentLocker
 	domainStore deploycontracts.CustomDomainQuerier // MEET-034: custom domains in manifests
 	appCRMgr    ApplicationCREnsurer
-	// T6.2: optional plan lookup. Nil-safe — falls back to empty string
-	// which RenderInput defaults to "starter" (most conservative canary).
+	// planLookup answers the tenant's plan both render paths use. Required:
+	// without it every build completion fails instead of deploying at the
+	// wrong priority (#682).
 	planLookup TenantPlanLookup
 	eventStore interface {
 		Append(ctx context.Context, buildID string, eventType string, data json.RawMessage) (int64, error)
@@ -235,30 +232,23 @@ func (r *BuildReconcileLoop) WithCellLister(lister deploycontracts.CellLister) {
 	r.cellLister = lister
 }
 
-// WithPlanLookup attaches an optional TenantPlanLookup. T6.2 of
-// deep-review-remediation-plan (closes find_code_006). When wired,
-// retry-path RenderInput.Plan is populated from the tenant's subscription
-// row so Pro/Team/Enterprise canary steps are honored. When nil, plan
-// stays empty and RenderInput defaults to "starter".
+// WithPlanLookup attaches the TenantPlanLookup the render paths read the
+// tenant's plan from. Production wires store.PlanLimitsStore on the
+// background pool (backgroundloops). The plan picks the canary steps and the
+// pods' PriorityClass (#682).
 func (r *BuildReconcileLoop) WithPlanLookup(lookup TenantPlanLookup) {
 	r.planLookup = lookup
 }
 
-// resolvePlan looks up the tenant plan if planLookup is wired, otherwise
-// returns "" (RenderInput defaults to starter). Errors are logged but
-// don't fail the build — degraded mode (use starter steps) is correct
-// fallback for an unrecoverable plan lookup.
-func (r *BuildReconcileLoop) resolvePlan(ctx context.Context, tenantID string) string {
-	if r.planLookup == nil {
-		return ""
+// resolvePlan is manifests.ResolvePlan over the loop's lookup. A failed
+// lookup is an error: the build fails rather than deploy the app at the
+// starter priority, which the next render with the plan would change.
+func (r *BuildReconcileLoop) resolvePlan(ctx context.Context, tenantID string) (string, error) {
+	var plans manifests.PlanSource
+	if r.planLookup != nil {
+		plans = r.planLookup
 	}
-	plan, err := r.planLookup.GetTenantPlan(ctx, tenantID)
-	if err != nil {
-		r.logger.Warn("reconcile loop: plan lookup failed — falling back to starter canary steps",
-			"tenant_id", tenantID, "error", err)
-		return ""
-	}
-	return plan
+	return manifests.ResolvePlan(ctx, plans, tenantID)
 }
 
 // Start runs the reconcile loop until the context is cancelled.

@@ -183,8 +183,9 @@ type RenderInput struct {
 	// argo-rollouts-progressive-delivery-plan T1.2 — Progressive delivery fields.
 	//
 	// Plan is the tenant subscription plan ("starter", "pro", "team",
-	// "enterprise") used to select canary strategy steps (D2). Empty
-	// defaults to "starter" (most conservative).
+	// "enterprise"). It selects the canary strategy steps (D2) and the
+	// PriorityClass of the app pods (#682). Required: callers get it from
+	// ResolvePlan, the one source every render path reads.
 	Plan string
 
 	// PrometheusAddress is the Prometheus URL the AnalysisTemplate queries
@@ -218,6 +219,9 @@ type RenderInput struct {
 func RenderDocs(input RenderInput) ([]K8sDoc, error) {
 	if input.ClusterIssuerName == "" {
 		return nil, fmt.Errorf("manifests.Render: ClusterIssuerName is required (B14 — wire from Config.ClusterIssuer)")
+	}
+	if input.Plan == "" {
+		return nil, fmt.Errorf("manifests.Render: Plan is required: resolve it with ResolvePlan, so every render of a release names the same PriorityClass (#682)")
 	}
 	scope, err := newRenderScope(input)
 	if err != nil {

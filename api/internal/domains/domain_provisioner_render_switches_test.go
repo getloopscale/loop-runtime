@@ -50,6 +50,7 @@ func TestDomainProvisionerRendersWithTheConfiguredDeliverySwitches(t *testing.T)
 			provisioner := NewDomainProvisioner(store, releaseStore, buildStore, gitops, &fakeLockerProvisioner{},
 				slog.Default(),
 				DomainProvisionerConfig{
+					Plans:               fixedPlan("starter"),
 					Interval:            time.Second,
 					BaseDomain:          "dev.getloopscale.com",
 					RegistryURL:         "registry.example.com",

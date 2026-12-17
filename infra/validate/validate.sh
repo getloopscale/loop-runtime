@@ -481,6 +481,13 @@ seed_token() {
     chmod 600 "$1/jwt"
     [[ -s "$1/jwt" ]] || { echo "the session exchange returned no access_token" >&2; return 1; }
   }
+  # The console admits a new account only for a granted address (getloopscale/loop-console#844),
+  # and after the 06:00 rebuild no identity has a team: grant them all before the first seed.
+  local granted=("$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL")
+  while read -r name; do
+    if [[ "$name" == validate ]]; then granted+=("$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL"); else granted+=("$IDENTITY-$name@getloopscale.com"); fi
+  done < <(identities)
+  bash infra/staging/grant-early-access.sh core "${granted[@]}" >/dev/null || { echo "the identities were not granted early access" >&2; return 1; }
   mkdir -p "$(dirname "$MEMBER_SESSION")" && chmod 700 "$(dirname "$MEMBER_SESSION")" || return 1
   seed_identity "$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL" "$MEMBER_SESSION" || return 1
   while read -r name; do
@@ -637,6 +644,8 @@ run_suite() {
   export LOOP_RUNTIME_DOGFOOD_KRATOS_ADMIN_URL="http://127.0.0.1:$port"
   export LOOP_RUNTIME_DOGFOOD_CELL_CONTEXTS="$CELL_CONTEXTS"
   export LOOP_RUNTIME_DOGFOOD_CLUSTER_CONTEXTS="$CLUSTER_CONTEXTS"
+  # The journeys that sign up grant their addresses on this cluster first (GrantEarlyAccess).
+  export LOOP_RUNTIME_DOGFOOD_CORE_CONTEXT=core
   export DOGFOOD_SUITE="$STATE_DIR/validate/dogfood.test"
   (cd infra/tests && GOWORK=off go test -c -tags=live -o "$DOGFOOD_SUITE" ./livetest/dogfood/) || return 1
   export -f run_group identity_dir
@@ -687,7 +696,15 @@ run_screens() {
     awk -v l="$load" -v max="$SCREENS_MAX_HOST_LOAD" 'BEGIN { exit !(l < max) }' || { echo "host load $load stayed at $SCREENS_MAX_HOST_LOAD or above; the screen pass did not run" >&2; return 1; }
   fi
   mkdir -p "$work" && chmod 700 "$work"
+  # The Registration screen signs up delivered+screens-<run>@resend.dev; the console admits
+  # that account only once its address is granted (getloopscale/loop-console#844).
+  local run
+  run=$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  kube_env
+  bash "$CHECKOUT/infra/staging/grant-early-access.sh" core "delivered+screens-$run@resend.dev" >/dev/null ||
+    { echo "the screen pass's registration address was not granted early access" >&2; return 1; }
   docker run --rm --init --ipc=host --network host \
+    -e SCREENS_RUN="$run" \
     -v "$dir:/screens:ro" -v "$work:/work" -v "$LOOP_RUNTIME_DOGFOOD_SESSION_PATH:/session:ro" \
     -e SCREENS_SESSION_FILE=/session -e SCREENS_BASE_URL="$LOOP_RUNTIME_DOGFOOD_APP_URL" \
     -e SCREENS_AUTH_URL="$LOOP_RUNTIME_DOGFOOD_AUTH_URL" -e SCREENS_MCP_URL="$LOOP_RUNTIME_DOGFOOD_MCP_URL" \

@@ -11,6 +11,10 @@ import (
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -287,6 +291,9 @@ func newEnvtestHandle(ctx context.Context, cancel context.CancelFunc, testEnv *e
 	if err != nil {
 		return nil, err
 	}
+	if err := installTenantPriorityClasses(ctx, runtimeClient); err != nil {
+		return nil, err
+	}
 
 	mgr, err := ctrl.NewManager(restCfg, ctrl.Options{
 		Scheme:  scheme,
@@ -401,3 +408,21 @@ const DefaultTimeout = 60 * time.Second
 
 // DefaultInterval is the standard Eventually polling interval.
 const DefaultInterval = 250 * time.Millisecond
+
+// installTenantPriorityClasses does what each cell's tenant-priority-classes release does:
+// the tenant operator only checks that the class of a tenant's plan is there
+// (getloopscale/loop-runtime#682).
+func installTenantPriorityClasses(ctx context.Context, c client.Client) error {
+	for _, class := range loopruntimev1.TenantPriorityClasses() {
+		preemption := corev1.PreemptionPolicy(class.Preemption)
+		pc := &schedulingv1.PriorityClass{
+			ObjectMeta:       metav1.ObjectMeta{Name: class.Name},
+			Value:            class.Value,
+			PreemptionPolicy: &preemption,
+		}
+		if err := c.Create(ctx, pc); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("priorityclass %s: %w", class.Name, err)
+		}
+	}
+	return nil
+}
