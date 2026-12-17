@@ -94,7 +94,7 @@ func TestEveryCoreEnvironmentInstallsTheMCPGateway(t *testing.T) {
 					t.Errorf("%s: release %s is not installed (declared=%t)", env, name, ok)
 					continue
 				}
-				if r.Namespace != w.Namespace || r.Chart != w.Chart || r.Version != w.Version {
+				if r.Namespace != w.Namespace || r.Chart != w.Chart || chartVersion(r.Version) != w.Version {
 					t.Errorf("%s: release %s = %s/%s@%s, want %s/%s@%s", env, name, r.Namespace, r.Chart, r.Version, w.Namespace, w.Chart, w.Version)
 				}
 			}

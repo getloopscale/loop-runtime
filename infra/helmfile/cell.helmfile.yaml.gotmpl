@@ -106,7 +106,7 @@ releases:
   - name: cert-manager
     namespace: cert-manager
     chart: jetstack/cert-manager
-    version: v1.14.5
+    version: v1.14.5{{ dig "chartDigests" "cert-manager" "v1.14.5" "" $.Values }}
     values:
       - ../helm/cert-manager/values.yaml
     set:
@@ -120,7 +120,7 @@ releases:
     continueOnError: true
     namespace: kube-system
     chart: metrics-server/metrics-server
-    version: 3.12.1
+    version: 3.12.1{{ dig "chartDigests" "metrics-server" "3.12.1" "" $.Values }}
     installed: {{ .Values | get "installMetricsServer" false }}
     values:
       - ../helm/monitoring/values-metrics-server.yaml
@@ -129,7 +129,7 @@ releases:
   - name: traefik
     namespace: traefik
     chart: traefik/traefik
-    version: 28.3.0
+    version: 28.3.0{{ dig "chartDigests" "traefik" "28.3.0" "" $.Values }}
     labels:
       # Read by ../helm/traefik/values-alb.yaml.gotmpl: a cell's edge is the origin the
       # public app edge (CloudFront) forwards tenant traffic to.
@@ -151,7 +151,7 @@ releases:
   - name: external-secrets
     namespace: external-secrets
     chart: external-secrets/external-secrets
-    version: 0.18.2
+    version: 0.18.2{{ dig "chartDigests" "external-secrets" "0.18.2" "" $.Values }}
     values:
       - ../helm/external-secrets/values.yaml
 {{- if or .Values.profile.awsSecretsManager .Values.profile.awsLoadBalancerController }}
@@ -194,7 +194,7 @@ releases:
   - name: aws-load-balancer-controller
     namespace: kube-system
     chart: eks/aws-load-balancer-controller
-    version: 3.6.3
+    version: 3.6.3{{ dig "chartDigests" "aws-load-balancer-controller" "3.6.3" "" $.Values }}
     needs:
       - cert-manager/cert-manager
     values:
@@ -233,7 +233,7 @@ releases:
     continueOnError: true
     namespace: monitoring
     chart: prometheus-community/prometheus
-    version: 25.27.0
+    version: 25.27.0{{ dig "chartDigests" "prometheus" "25.27.0" "" $.Values }}
     values:
       - ../helm/monitoring/values-prometheus-agent.yaml
       - ../helm/monitoring/values-prometheus-scrape-jobs.yaml
@@ -263,7 +263,7 @@ releases:
     continueOnError: true
     namespace: monitoring
     chart: prometheus-community/prometheus
-    version: 25.27.0
+    version: 25.27.0{{ dig "chartDigests" "prometheus" "25.27.0" "" $.Values }}
     installed: false
 
 {{- if eq (requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$") (.Values | get "sandbox.cell" "none") }}
@@ -273,7 +273,7 @@ releases:
     continueOnError: true
     namespace: loop-runtime-sandbox
     chart: loopsandbox/loopsandbox
-    version: {{ .Values.sandbox.chartVersion | quote }}
+    version: {{ printf "%s%s" $.Values.sandbox.chartVersion (dig "chartDigests" "loopsandbox" $.Values.sandbox.chartVersion "" $.Values) | quote }}
     needs:
       - external-secrets/aws-secrets-manager
       - kube-system/aws-load-balancer-controller
@@ -338,7 +338,7 @@ releases:
     continueOnError: true
     namespace: monitoring
     chart: prometheus-community/kube-state-metrics
-    version: 5.25.1
+    version: 5.25.1{{ dig "chartDigests" "kube-state-metrics" "5.25.1" "" $.Values }}
     values:
       - ../helm/monitoring/values-kube-state-metrics.yaml
 
@@ -346,7 +346,7 @@ releases:
   - name: keda
     namespace: keda
     chart: kedacore/keda
-    version: 2.16.1
+    version: 2.16.1{{ dig "chartDigests" "keda" "2.16.1" "" $.Values }}
     values:
       - ../helm/keda/values.yaml
 {{- if .Values.profile.highAvailability }}
@@ -359,7 +359,7 @@ releases:
     continueOnError: true
     namespace: keda
     chart: kedacore/keda-add-ons-http
-    version: 0.8.0
+    version: 0.8.0{{ dig "chartDigests" "keda-add-ons-http" "0.8.0" "" $.Values }}
     # Bug #31 LIVE fix (2026-05-17 iter 22): keda-http-addon webhook readiness
     # times out at 900s on DOKS small nodes. Drill L2 harness (50 deploys)
     # doesn't exercise scale-to-zero — KEDA itself is enough. Skip the
@@ -392,7 +392,7 @@ releases:
     # Pinned to 0.8.1 — last release in 0.8.x line. 0.9.x available but
     # CHG-2026-04-28-LAYERED-BOOTSTRAP keeps 0.8.x compatibility.
     # validate:helm-charts confirms this version exists in the repo index.
-    version: 0.8.1
+    version: 0.8.1{{ dig "chartDigests" "policy-controller" "0.8.1" "" $.Values }}
     needs:
       - cert-manager/cert-manager
     values:
@@ -488,7 +488,7 @@ releases:
     continueOnError: true
     namespace: monitoring
     chart: grafana/promtail
-    version: 6.16.6
+    version: 6.16.6{{ dig "chartDigests" "promtail" "6.16.6" "" $.Values }}
 {{- if .Values.profile.awsLoadBalancerController }}
     # Read by ../helm/promtail/values.yaml.gotmpl: the cluster every stream is labelled with.
     labels:

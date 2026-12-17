@@ -38,6 +38,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
   esac
 done
 echo "$file|${LOOP_RUNTIME_CELL_CONTEXT:-}|${selector% }|metrics=${LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME:-} loki=${LOOP_RUNTIME_LOKI_ALB_DNS_NAME:-}" >> "$CALLS"
+[[ -z "${CACHES:-}" ]] || echo "${HELMFILE_CACHE_HOME:-}" >> "$CACHES"
 `)
 	write("kubectl", networkProbeStub+`
 world() { case "$*" in *" 30200"*) printf closed ;; *) printf '%s' "${PROBE:-open}" ;; esac; }
@@ -172,5 +173,33 @@ func TestPreprodSyncStageRefusesWithoutTheAppRole(t *testing.T) {
 	calls, out, err := preprodSync(t, "cell-0", "role")
 	if err == nil || len(calls) != 0 || !strings.Contains(out, "loop-runtime-openbao-approle") {
 		t.Errorf("err = %v, syncs = %v; want a refusal naming the AppRole:\n%s", err, calls, out)
+	}
+}
+
+// helmfile caches a pulled chart under its name and version, not its digest, and reuses it
+// without asking the registry: a chart cached before would skip the digest pin (#664). Every run
+// of sync.sh pulls into a cache of its own, removed when it ends.
+func TestPreprodSyncPullsChartsIntoACacheOfItsOwn(t *testing.T) {
+	stale, dir := t.TempDir(), t.TempDir()
+	recorded := filepath.Join(t.TempDir(), "caches")
+	_, out, err := preprodSyncWith(t, "core", "role secret", []string{"HELMFILE_CACHE_HOME=" + stale, "TMPDIR=" + dir, "CACHES=" + recorded})
+	if err != nil {
+		t.Fatalf("sync.sh core: %v\n%s", err, out)
+	}
+	b, _ := os.ReadFile(recorded)
+	caches := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(caches) == 1 && caches[0] == "" {
+		caches = nil
+	}
+	if len(caches) == 0 {
+		t.Fatalf("no helmfile call recorded its cache:\n%s", out)
+	}
+	for _, cache := range caches {
+		if cache == stale || !strings.HasPrefix(cache, dir) {
+			t.Errorf("helmfile ran with the cache %q; want a new one under %s, never %s", cache, dir, stale)
+		}
+		if _, err := os.Stat(cache); err == nil {
+			t.Errorf("the cache %s outlived the run", cache)
+		}
 	}
 }

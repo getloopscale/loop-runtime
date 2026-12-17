@@ -123,7 +123,11 @@ pull() {
   local repo="$2" url="$3" oci="$4" chart="$5" version="${6:-}" dest="$charts/$1" out
   local cmd
   mkdir -p "$dest"
-  if [[ "$oci" == true ]]; then
+  if [[ "$oci" == true && "$version" == *@sha256:* ]]; then
+    # A release pinned by digest (#664) is pulled by it, as the sync does.
+    cmd=(helm pull "oci://${url#oci://}/$chart@${version#*@}" -d "$dest")
+    version=""
+  elif [[ "$oci" == true ]]; then
     cmd=(helm pull "oci://${url#oci://}/$chart" -d "$dest")
   else
     cmd=(helm pull "$chart" --repo "$url" -d "$dest")
@@ -131,7 +135,7 @@ pull() {
   [[ -z "$version" ]] || cmd+=(--version "$version")
   if ! out="$(with_retry "${cmd[@]}" 2>&1)"; then
     printf 'chart %s %s from repository %s (%s) cannot be downloaded: %s\n' \
-      "$chart" "${version:-(no version)}" "$repo" "$url" "$(tail -n 1 <<<"$out")" >"$dest.failed"
+      "$chart" "${6:-(no version)}" "$repo" "$url" "$(tail -n 1 <<<"$out")" >"$dest.failed"
   fi
 }
 

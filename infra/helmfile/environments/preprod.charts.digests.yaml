@@ -1,0 +1,67 @@
+# The OCI manifest digest of every chart in the preprod mirror, which the helmfiles pin
+# each release by (#664). Written by CHART_MIRROR_ENV=preprod infra/staging/chart-mirror.sh
+# digests after every package was checked against preprod.charts.lock.
+chartDigests:
+  agentgateway:
+    "v1.5.0": "@sha256:81e268870cf5786d358468b44061c9c3705b2e6864dfdda68c448c3d1ae4cefe"
+  agentgateway-crds:
+    "v1.5.0": "@sha256:3c092b9b4aa659f5ca19e0336595be45a9e70f0c3a7a06bb13b420cd73ea361a"
+  argo-cd:
+    "7.3.11": "@sha256:81ec607c4bb54fb3b81e5de77153e1d9cab9f8a72cbb5ab894a688e0bff753d8"
+  argo-workflows:
+    "1.0.5": "@sha256:e14bbfea0aa117d57863a5acdb6c3dbde24fb5abf29013da479d80e4984b3c38"
+  aws-ebs-csi-driver:
+    "2.70.0": "@sha256:466d800c77028711ddbbfa937405f77c9ac56311592cb5ad1d5fda8a36d0d868"
+  aws-load-balancer-controller:
+    "3.6.3": "@sha256:afb4d60fa1b137ea016e75ab218c7fedfe871d0eb563bbe58874aee89011b7a8"
+  cert-manager:
+    "v1.14.5": "@sha256:730d339132563f1886e17734804f418925fc585f956feeefe0f8fbf6011a81a3"
+    "v1.15.3": "@sha256:de6606c1207a17d2b2dddb57cc230f974b305b8cf4ed7a8aa2a2d713561feaf4"
+  external-secrets:
+    "0.18.2": "@sha256:ac277d420a21432690ba7252f8590cd53cad4d3f21550fe87ea08ce3124830b8"
+  gitea:
+    "10.6.0": "@sha256:856bf3922e943fbcb4d2bb4dca3b869ae5056dd3925743c6056706e790520cb5"
+  grafana:
+    "8.5.2": "@sha256:db8ed29165713480323d8414fd35a640e65e1e3ec5aeadd49891ea599d85590c"
+  hydra:
+    "0.61.0": "@sha256:9cbe6a2dff4fc53efe2079ed64b2de8d411ea415e6009d8dd4cd239eff76d9ba"
+  keda:
+    "2.16.1": "@sha256:d8a77f4760e56a24bc54501d6e03feeb9dfa534d92299b443a62e4230eb3cb70"
+  keda-add-ons-http:
+    "0.8.0": "@sha256:b20675fc2533ee6597fcd73d9406cb01e9d2f986ccf8f71c7c06ecb4d76282f6"
+  kratos:
+    "0.61.0": "@sha256:a4ac724f678ed1494d79f421e15c23a6a454a46548f7cdc3282fd603f394f468"
+  kube-state-metrics:
+    "5.25.1": "@sha256:1bc7147ce5a8d33eb60938c0ffd158f40499d54065cc58195d0d7e1a7f33abab"
+  loki:
+    "6.24.0": "@sha256:e762e2fddd8df8888138848e24ba317a2955525022c9a27202afc03bcd79f452"
+  loopsandbox:
+    "0.5.0-sha-1c0f9d3": "@sha256:ffac689fc6bbba66b43e2c696511fd14a4acba7bba47fd1bbc4530d6d8967e67"
+  metrics-server:
+    "3.12.1": "@sha256:86dd1e35e00e9103af557ba1edd283136d855fff7ca323442e95a9fcd3031c16"
+  minio:
+    "5.4.0": "@sha256:a6f2c81fce999978d4e4c67f0e62e2e269660576c694d3d83701b296d9214148"
+  nfs-server-provisioner:
+    "1.8.0": "@sha256:08b47e1ded5afc5b3cae62625a153748fb51c5b29dbaac6b24e2c1d4f2e0c171"
+  openbao:
+    "0.28.3": "@sha256:bd700c915aa50745218f2446f67e9332fcd9d0243738c3f50a371c976aca9ec8"
+  opentelemetry-collector:
+    "0.96.0": "@sha256:7c21d45893a809f11b0fb0b9efb9cfddd3086e1cce925ca6e03132db8384deb0"
+  plugin-barman-cloud:
+    "0.9.0": "@sha256:b26445bdc874f3a716231dd465e3d20e215912a888eae872a4b627d87e3a77b9"
+  policy-controller:
+    "0.8.1": "@sha256:c438645ecf49f18e2d7d8308d73fea69e126fcc2a485365cbd0bdf738a8aef18"
+  postgresql:
+    "18.6.2": "@sha256:870c25bce4191d0e10a02bdbe0cc7a455716814989a3f16d13f5b624302922be"
+  prometheus:
+    "25.27.0": "@sha256:67858411b65888b67593fb48da0f26a6ec036a582fc3729bdb8d297afb630e96"
+  prometheus-blackbox-exporter:
+    "9.2.0": "@sha256:a76653aee8155cb7bf3db9b920c24637c34be6418a94d6862679281a1e3c4795"
+  promtail:
+    "6.16.6": "@sha256:fb83d171a91a169e2d0a84ed5d7f910468e2619cdde8f7fc2cb656af31276903"
+  redis:
+    "19.6.4": "@sha256:7eeb06643d28617d0d10d07ee43f9d9ad46bee5b9258a69df7d8b0bbfbae9dbd"
+  tempo:
+    "1.14.0": "@sha256:405597f6ddb08a7272139ae896c084b5d6a525565822a15b93a2390d843e200e"
+  traefik:
+    "28.3.0": "@sha256:25c20c91a3567eca001df25df16ff03cb13901ab54bee0ae840fe4433462c37d"

@@ -43,6 +43,13 @@ phase="${1:?$usage}"
 export LOOP_RUNTIME_CORE_CONTEXT=core LOOP_RUNTIME_BUILD_CONTEXT=build
 cells=(cell-0 cell-1)
 
+# helmfile caches a pulled chart under its name and version, not its digest, and reuses it
+# without asking the registry, so a chart cached earlier would skip the digest every release
+# pins (#664). Each run pulls into a cache of its own.
+HELMFILE_CACHE_HOME="$(mktemp -d)"
+export HELMFILE_CACHE_HOME
+trap 'rm -rf "$HELMFILE_CACHE_HOME"' EXIT
+
 log() { printf 'preprod-sync: %s\n' "$*" >&2; }
 
 # require <variable>...: every missing one is named at once.
