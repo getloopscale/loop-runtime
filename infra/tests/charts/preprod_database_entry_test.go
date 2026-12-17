@@ -324,3 +324,27 @@ func TestStagingDatabaseProxyKeepsItsNodePorts(t *testing.T) {
 		t.Error("staging renders an internal Service for the proxy")
 	}
 }
+
+// The operators that write the tenant namespaces' egress policy let apps reach the internal
+// balancer's reserved ranges on 5432, and no public entry: on the cells the database names
+// resolve to the internal balancer.
+func TestPreprodTenantAppsReachTheInternalDatabaseEntry(t *testing.T) {
+	for _, release := range []struct{ name, chart string }{
+		{"loop-runtime-tenant-operator", "charts/loop-runtime-tenant-operator"},
+		{"loop-runtime-preview-operator", "charts/loop-runtime-preview-operator"},
+	} {
+		t.Run(release.name, func(t *testing.T) {
+			rendered := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "preprod", release.name, release.chart, preprodOutputs...)
+			config := renderedObject(t, rendered, "ConfigMap", release.name)
+			if config == nil {
+				t.Fatalf("%s renders no ConfigMap %s", release.name, release.name)
+			}
+			if got := dig(config, "data", "TENANT_DATABASE_INTERNAL_CIDRS"); got != strings.Join(preprodDatabaseReservation, ",") {
+				t.Errorf("TENANT_DATABASE_INTERNAL_CIDRS = %v, want %s", got, strings.Join(preprodDatabaseReservation, ","))
+			}
+			if got := dig(config, "data", "TENANT_DATABASE_EGRESS_CIDRS"); got != "" {
+				t.Errorf("TENANT_DATABASE_EGRESS_CIDRS = %v, want none", got)
+			}
+		})
+	}
+}
