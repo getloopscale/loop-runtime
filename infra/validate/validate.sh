@@ -202,6 +202,10 @@ export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL="$IDENTITY-member@getloopscale.com"
 #   admission-limits: in a namespace of its own with the tenant label and no LimitRange, on
 #     every cell, a server-side dry run of a pod without an ephemeral storage limit is
 #     refused by loop-runtime-require-resource-limits, whose failurePolicy is Fail (#674).
+#   networkpolicy-guard: on every cell, each tenant namespace's deny-all carries the label of
+#     its owning controller; in a namespace of its own with the tenant label, server-side dry
+#     runs show that an identity RBAC lets edit NetworkPolicies cannot change or delete the
+#     platform's, still edits its own, and that the operator still corrects the platform's.
 #   alert-signals: renders the repository's alert rules and asks the metrics store for every
 #     series a critical alert reads, in the last 6 hours. An alert whose series nothing
 #     exports can never fire, and fails the run here (#552). A second, or up to 5 minutes
@@ -225,7 +229,7 @@ export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL="$IDENTITY-member@getloopscale.com"
 #     no deployed environment has (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || alert-signals || admission-limits}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || alert-signals || admission-limits || networkpolicy-guard}"
 # JOURNEYS split into groups that run side by side (infra/staging/journey-groups.sh), one
 # per line as "<identity>: <label filter>"; the journeys of a group run one after another,
 # as the whole suite used to. One after another the journeys took 23 minutes, most of it
@@ -256,7 +260,7 @@ JOURNEY_GROUPS=(
 "sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25"
 "pair: gitops-pair"
 "validate: app-lifecycle || j10 || j11 || j14"
-"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || alert-signals || admission-limits"
+"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || alert-signals || admission-limits || networkpolicy-guard"
 "webhooks: webhooks"
 "cli: cli"
 "mcp: mcp-platform"

@@ -320,6 +320,15 @@
             "type": "string",
             "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
           }
+        },
+        "platformNetworkpolicyWriters": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+          },
+          "description": "ServiceAccounts in loop-runtime-system that write the cells for the operator; only loop-runtime-protect-platform-networkpolicies exempts them, so they keep correcting the policies the operator owns."
         }
       }
     }
