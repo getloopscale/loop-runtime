@@ -228,3 +228,46 @@ func TestTheScratchGiteaReachesOnlyItsOwnDatabase(t *testing.T) {
 		t.Error("the scratch pod takes a credential")
 	}
 }
+
+// PostgreSQL 16.16 keeps an attribute option, pg_attver, that pg_dump 16.10 writes into its
+// dump and a 16.10 server refuses on restore, so the nightly drill failed on staging. pg_dump
+// supports older servers only.
+func TestAPgDumpOlderThanTheServerIsRefused(t *testing.T) {
+	for _, c := range []struct {
+		client, server string
+		ok             bool
+	}{
+		{"pg_dump (PostgreSQL) 16.10", "160016", false},
+		{"pg_dump (PostgreSQL) 16.16", "160016", true},
+		{"pg_dump (PostgreSQL) 16.17", "160016", true},
+		{"pg_dump (PostgreSQL) 17.2", "160016", true},
+		{"pg_dump (PostgreSQL) 15.14", "160016", false},
+		{"pg_dump (PostgreSQL) 16.16 (Debian 16.16-1.pgdg13+1)", "160016", true},
+		{"no version here", "160016", false},
+		{"pg_dump (PostgreSQL) 16.16", "not a number", false},
+	} {
+		err := checkDumpable(c.client, c.server)
+		if (err == nil) != c.ok {
+			t.Errorf("checkDumpable(%q, %q) = %v, want ok %v", c.client, c.server, err, c.ok)
+		}
+	}
+	err := checkDumpable("pg_dump (PostgreSQL) 16.10", "160016")
+	if err == nil || !strings.Contains(err.Error(), "16.10") || !strings.Contains(err.Error(), "16.16") {
+		t.Errorf("the refusal names neither version: %v", err)
+	}
+}
+
+// A node keeps the image it pulled first under a tag, so a run would dump with whatever
+// minor of the major was newest when the node first ran the drill.
+func TestTheDrillsPostgresContainersPullTheirImageEachRun(t *testing.T) {
+	dump, err := dumpManifest("HOST = db:5432\nNAME = gitea\n", []byte(`{"spec":{"template":{"spec":{"initContainers":[{"env":[
+		{"name":"GITEA__database__USER","value":"gitea"},{"name":"GITEA__database__PASSWD","value":"x"}]}]}}}}`), "postgres:16-alpine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, manifest := range map[string][]byte{"dump": dump, "scratch": scratchManifest("gitea:1", "postgres:16-alpine", "claim")} {
+		if !strings.Contains(string(manifest), `"image":"postgres:16-alpine","imagePullPolicy":"Always"`) {
+			t.Errorf("the %s pod's postgres container does not pull its image each run:\n%s", name, manifest)
+		}
+	}
+}
