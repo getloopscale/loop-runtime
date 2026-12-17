@@ -81,6 +81,7 @@ to [Semantic Versioning](https://semver.org/).
 - The `dogfood-gate:open` and `dogfood-gate:close` tasks and the Dogfood SLO Gate dashboard, which served the removed rollback gate alert. (#552)
 
 ### Fixed
+- The loopedge image builds with Go 1.27.5 and golang.org/x/net v0.64.0, which fix seven HIGH vulnerabilities the preprod preflight found (#670).
 - Preprod network check: reads each probe's verdict from the pod's exit code instead of an attach. A pod that ended before kubectl attached printed its verdict twice, and an open path was reported as `openopen` and counted as a failure (#648).
 - Preprod install: checks every tool it uses, yq included, before it touches a cluster, and names each missing one. A missing tool used to show only at the step that needed it (#645).
 - `database-bootstrap` runs on a managed database whose master user is not a superuser, such as RDS. The roles SQL no longer names SUPERUSER and BYPASSRLS in `ALTER ROLE`, which Postgres allows only to a superuser, and stops instead when one of its roles holds either (#642).
