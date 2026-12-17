@@ -34,6 +34,8 @@ esac
 if [ "$1" = pull ]; then
   while [ $# -gt 0 ]; do [ "$1" = --destination ] && dest=$2; shift; done
   printf '%s' '`+packageContent+`' >"$dest/cert-manager-v1.15.3.tgz"
+  echo "Pulled: mirror/cert-manager:v1.15.3"
+  echo "Digest: sha256:`+mirroredChartDigest+`"
 fi
 exit 0
 `)
@@ -57,6 +59,51 @@ func writeChartLock(t *testing.T, line string) string {
 		t.Fatal(err)
 	}
 	return lock
+}
+
+const mirroredChartDigest = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+
+// After a push, the OCI manifest digest of every locked chart in the mirror goes to git, and the
+// preprod helmfiles pin each chart by it (#664): a chart replaced in ECR is then refused by the
+// install itself, and not only by whoever publishes.
+func TestChartMirrorDigestsRecordsTheMirrorDigestOfEveryLockedChart(t *testing.T) {
+	bin, calls := chartMirrorHarness(t, "the reviewed package")
+	lock := writeChartLock(t, "cert-manager v1.15.3 "+sha256Hex([]byte("the reviewed package")))
+	digests := filepath.Join(t.TempDir(), "preprod.charts.digests.yaml")
+	out, err := runChartMirror(t, bin, []string{"CHART_MIRROR_ENV=preprod", "CHART_MIRROR_LOCK=" + lock, "CHART_MIRROR_DIGESTS=" + digests, "GHCR_PULL_FILE=/nonexistent"}, "digests")
+	if err != nil {
+		t.Fatalf("chart-mirror.sh digests: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(digests)
+	if err != nil {
+		t.Fatalf("no digests file: %v\n%s", err, out)
+	}
+	var got struct {
+		ChartDigests map[string]map[string]string `yaml:"chartDigests"`
+	}
+	if err := yaml.Unmarshal(data, &got); err != nil {
+		t.Fatalf("the digests file is not YAML: %v\n%s", err, data)
+	}
+	if d := got.ChartDigests["cert-manager"]["v1.15.3"]; d != "@sha256:"+mirroredChartDigest {
+		t.Errorf("cert-manager v1.15.3 = %q, want @sha256:%s\n%s", d, mirroredChartDigest, data)
+	}
+	if c, _ := os.ReadFile(calls); !strings.Contains(string(c), "helm pull oci://697741969364.dkr.ecr.us-east-1.amazonaws.com/loopscale-charts/cert-manager --version v1.15.3") {
+		t.Errorf("the digest must come from the mirror:\n%s", c)
+	}
+}
+
+// The digest is recorded only for the package the lock reviewed.
+func TestChartMirrorDigestsRefusesAMirroredPackageTheLockDoesNotRecord(t *testing.T) {
+	bin, _ := chartMirrorHarness(t, "replaced in the mirror")
+	lock := writeChartLock(t, "cert-manager v1.15.3 "+sha256Hex([]byte("the reviewed package")))
+	digests := filepath.Join(t.TempDir(), "preprod.charts.digests.yaml")
+	out, err := runChartMirror(t, bin, []string{"CHART_MIRROR_ENV=preprod", "CHART_MIRROR_LOCK=" + lock, "CHART_MIRROR_DIGESTS=" + digests, "GHCR_PULL_FILE=/nonexistent"}, "digests")
+	if err == nil || !strings.Contains(out, "cert-manager v1.15.3") {
+		t.Fatalf("a mirrored package with another sha256 must fail and be named, got err %v:\n%s", err, out)
+	}
+	if _, statErr := os.Stat(digests); statErr == nil {
+		t.Errorf("the digests file was written after the check failed")
+	}
 }
 
 var preprodPushEnv = []string{"CHART_MIRROR_ENV=preprod", "CHART_MIRROR_USERNAME=AWS", "CHART_MIRROR_TOKEN=unused"}
@@ -180,5 +227,36 @@ func TestChartMirrorWorkflowFillsThePreprodECRMirrorThroughOIDC(t *testing.T) {
 	}
 	if !locksTools {
 		t.Error("the preprod job does not take its tools from infra/tools/tools.lock")
+	}
+}
+
+// After the push, the preprod job records the mirror's digests and opens, with the GitHub App's
+// token, the pull request that brings them to git (#664).
+func TestChartMirrorWorkflowOpensThePreprodDigestsPullRequest(t *testing.T) {
+	job, ok := ciJobs(t, "chart-mirror.yml")["preprod"]
+	if !ok {
+		t.Fatal("chart-mirror.yml has no preprod job")
+	}
+	push, digests, token, pr := -1, -1, -1, -1
+	for i, step := range job.Steps {
+		switch {
+		case strings.Contains(step.Run, "chart-mirror.sh push"):
+			push = i
+		case strings.Contains(step.Run, "chart-mirror.sh digests"):
+			digests = i
+		case strings.HasPrefix(step.Uses, "actions/create-github-app-token@"):
+			token = i
+		case strings.Contains(step.Run, "infra/tools/bot-pr.sh"):
+			pr = i
+			if !strings.Contains(step.Run, "preprod.charts.digests.yaml") {
+				t.Errorf("the pull request step does not name the digests file: %s", step.Run)
+			}
+			if !strings.Contains(step.Env["GH_TOKEN"], "steps.") {
+				t.Errorf("the pull request must be opened with the App's token, not %q", step.Env["GH_TOKEN"])
+			}
+		}
+	}
+	if push < 0 || digests <= push || token < 0 || pr <= digests || pr <= token {
+		t.Errorf("want push, then digests, then the App token and the pull request; got push %d, digests %d, token %d, pull request %d", push, digests, token, pr)
 	}
 }

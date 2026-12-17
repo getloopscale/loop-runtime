@@ -34,7 +34,7 @@ releases:
   version: v1.14.5
 - name: agentgateway
   chart: agentgateway/agentgateway
-  version: v1.5.0
+  version: v1.5.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 - name: minio
   chart: jetstack/not-installed
   version: 1.0.0
@@ -148,7 +148,8 @@ func TestPreprodPreflightNamesAnUnreachableChartRepository(t *testing.T) {
 }
 
 // Every chart the phase installs is downloaded, from where the sync takes it: the remote
-// charts by version, the OCI ones by oci://, and the remote dependencies of the local charts.
+// charts by version, the OCI ones by oci://, by the digest a release pins when it pins one
+// (#664), and the remote dependencies of the local charts.
 func TestPreprodPreflightDownloadsEveryChartTheInstallUses(t *testing.T) {
 	calls, out, err := preprodPreflight(t, "platform")
 	if err != nil {
@@ -166,7 +167,7 @@ func TestPreprodPreflightDownloadsEveryChartTheInstallUses(t *testing.T) {
 	for _, want := range []string{
 		"helm pull promtail --repo https://grafana.example/helm-charts -d --version 6.16.6",
 		"helm pull cert-manager --repo https://jetstack.example -d --version v1.14.5",
-		"helm pull oci://cr.agentgateway.example/charts/agentgateway -d --version v1.5.0",
+		"helm pull oci://cr.agentgateway.example/charts/agentgateway@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -d",
 		"helm pull velero --repo https://vmware.example/helm-charts -d --version 7.2.1",
 	} {
 		if !slices.Contains(pulls, want) {
