@@ -47,6 +47,12 @@ serviceAccount:
   # expirationSeconds (default 3600, the kubelet's usual lifetime). Needs create: true.
   projectedTokens: []
 
+# Where the service serves its counters in the Prometheus text format, on the app port. Set,
+# the Service asks the Prometheus of its cluster to scrape it (prometheus.io annotations, which
+# the kubernetes-service-endpoints job of values-prometheus-scrape-jobs.yaml keeps).
+metrics:
+  path: ""
+
 # Admit only the named callers, on the app port. Off, any pod in the cluster can reach the
 # service. Each entry is a namespace and the labels of the pods in it that may call.
 networkPolicy:
