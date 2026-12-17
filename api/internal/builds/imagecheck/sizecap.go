@@ -35,8 +35,11 @@ type SizeCap struct {
 }
 
 // Check measures the image of app at digest and compares it with the plan's cap. Under
-// the cap it returns "". Over it, it deletes the image from the tenant repository and
-// returns the refusal a person reads: the image's size, the cap and the plan. When the
+// the cap it returns "". Over it, it returns the refusal a person reads (the image's
+// size, the cap and the plan) and deletes the image and its signature from the tenant
+// repository, unless the build reused it: a reused image may run in a release, so it is
+// refused and kept. Reuse is checked too, because a tenant that moved to a smaller plan
+// would otherwise release an image over its new cap by building the same commit again. When the
 // delete fails the refusal still stands and the delete error comes with it. An image that
 // cannot be measured, or a cap that cannot be read, is an error with no refusal, and
 // nothing is deleted.
@@ -54,8 +57,16 @@ func (c *SizeCap) Check(ctx context.Context, tenantID, projectID, app, digest st
 	if result.Allowed {
 		return "", nil
 	}
-	refusal := fmt.Sprintf("The image of app %q is %s, over the %s image size limit of the %s plan. Make the image smaller (a .dockerignore, fewer dependencies, no build output the app does not run), or move to a larger plan. %s",
-		app, gib(sizeMiB), gib(result.Limit), domain.PlanTier(result.Plan).DisplayName(), policy.UpgradeAdvice(c.UpgradeURL))
+	origin := ""
+	if reused {
+		origin = ", reused from an earlier build of this commit,"
+	}
+	refusal := fmt.Sprintf("The image of app %q%s is %s, over the %s image size limit of the %s plan. Make the image smaller (a .dockerignore, fewer dependencies, no build output the app does not run), or move to a larger plan. %s",
+		app, origin, gib(sizeMiB), gib(result.Limit), domain.PlanTier(result.Plan).DisplayName(), policy.UpgradeAdvice(c.UpgradeURL))
+	if reused {
+		// A release may run a reused image: it is refused for this build, never deleted.
+		return refusal, nil
+	}
 	if err := c.Registry.DeleteImage(ctx, repository, digest); err != nil {
 		return refusal, errors.Join(errors.New("the image over the size cap could not be deleted"), err)
 	}

@@ -154,10 +154,11 @@ func reportedSize(repository, digest string, detail ecrtypes.ImageDetail) (int64
 	return *detail.ImageSizeInBytes, nil
 }
 
-// DeleteImage deletes the image at digest from repository. For an index it deletes the
-// index first and then every manifest it named, the attestation included: ECR refuses to
-// delete a manifest an index still names (ImageReferencedByManifestList). A digest the
-// registry no longer holds counts as deleted.
+// DeleteImage deletes the image at digest from repository and everything the build pushed
+// with it. For an index it deletes the index first and then every manifest it named, the
+// provenance attestation included: ECR refuses to delete a manifest an index still names
+// (ImageReferencedByManifestList). Then it deletes cosign's signature and SBOM
+// attestation of the digest. Anything the registry no longer holds counts as deleted.
 func (e ECR) DeleteImage(ctx context.Context, repository, digest string) error {
 	detail, err := e.describe(ctx, repository, digest)
 	if err != nil {
@@ -172,10 +173,29 @@ func (e ECR) DeleteImage(ctx context.Context, repository, digest string) error {
 	if err := e.deleteDigests(ctx, repository, []string{digest}); err != nil {
 		return err
 	}
-	if len(children) == 0 {
-		return nil
+	if len(children) > 0 {
+		if err := e.deleteDigests(ctx, repository, children); err != nil {
+			return err
+		}
 	}
-	return e.deleteDigests(ctx, repository, children)
+	return e.deleteCosignArtifacts(ctx, repository, digest)
+}
+
+// cosignTagSuffixes are the tags cosign v2 pushes next to a digest it signs or attests
+// (infra/images/cosign-signer pins v2.6.5, which writes no OCI referrers): the signature
+// and the SBOM attestation.
+var cosignTagSuffixes = []string{".sig", ".att"}
+
+// deleteCosignArtifacts deletes the signature and the attestation cosign pushed for
+// digest, under the tags sha256-<hex>.sig and sha256-<hex>.att. A tag that does not exist,
+// such as .att when attest is off, counts as deleted.
+func (e ECR) deleteCosignArtifacts(ctx context.Context, repository, digest string) error {
+	base := strings.Replace(digest, ":", "-", 1)
+	ids := make([]ecrtypes.ImageIdentifier, 0, len(cosignTagSuffixes))
+	for _, suffix := range cosignTagSuffixes {
+		ids = append(ids, ecrtypes.ImageIdentifier{ImageTag: aws.String(base + suffix)})
+	}
+	return e.batchDelete(ctx, repository, ids)
 }
 
 func (e ECR) deleteDigests(ctx context.Context, repository string, digests []string) error {
@@ -183,9 +203,14 @@ func (e ECR) deleteDigests(ctx context.Context, repository string, digests []str
 	for _, d := range digests {
 		ids = append(ids, ecrtypes.ImageIdentifier{ImageDigest: aws.String(d)})
 	}
+	return e.batchDelete(ctx, repository, ids)
+}
+
+// batchDelete deletes ids from repository; an image that is not there counts as deleted.
+func (e ECR) batchDelete(ctx context.Context, repository string, ids []ecrtypes.ImageIdentifier) error {
 	out, err := e.API.BatchDeleteImage(ctx, &ecr.BatchDeleteImageInput{RepositoryName: aws.String(repository), ImageIds: ids})
 	if err != nil {
-		return fmt.Errorf("delete %v from %s in the tenant registry: %w", digests, repository, err)
+		return fmt.Errorf("delete images from %s in the tenant registry: %w", repository, err)
 	}
 	for _, f := range out.Failures {
 		if f.FailureCode == ecrtypes.ImageFailureCodeImageNotFound {
@@ -193,9 +218,9 @@ func (e ECR) deleteDigests(ctx context.Context, repository string, digests []str
 		}
 		var failed string
 		if f.ImageId != nil {
-			failed = aws.ToString(f.ImageId.ImageDigest)
+			failed = aws.ToString(f.ImageId.ImageDigest) + aws.ToString(f.ImageId.ImageTag)
 		}
-		return fmt.Errorf("delete %s@%s in the tenant registry: %s: %s", repository, failed, f.FailureCode, aws.ToString(f.FailureReason))
+		return fmt.Errorf("delete %s in %s of the tenant registry: %s: %s", failed, repository, f.FailureCode, aws.ToString(f.FailureReason))
 	}
 	return nil
 }

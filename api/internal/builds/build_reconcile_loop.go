@@ -239,8 +239,9 @@ func (r *BuildReconcileLoop) WithCellLister(lister deploycontracts.CellLister) {
 
 // ImageSizeCap holds the image a build pushed to the size cap of the tenant's
 // plan (#681). Check returns a refusal for an image over the cap, which it has
-// already deleted from the registry, or "" for one under it; an error means the
-// image could not be measured or the cap could not be read.
+// already deleted from the registry with its signature unless reused is true,
+// or "" for one under it; an error means the image could not be measured or
+// the cap could not be read.
 type ImageSizeCap interface {
 	Check(ctx context.Context, tenantID, projectID, app, digest string, reused bool) (refusal string, err error)
 }
@@ -251,24 +252,21 @@ func (r *BuildReconcileLoop) WithImageSizeCap(sizeCap ImageSizeCap) {
 	r.imageSizeCap = sizeCap
 }
 
-// imageSizeRefusal checks every image this build pushed against the plan's
-// size cap. It returns the reason to fail the build with, or "" when every
-// image is within the cap. A reused image is not checked: a release already
-// runs it, and it was held to the cap when it was built.
+// imageSizeRefusal checks every image of the build against the plan's size
+// cap and returns the reason to fail the build with, or "" when every image is
+// within it. Reused images are checked too, as reused, so the cap refuses one
+// over a smaller plan's cap without deleting what a release may run.
 func (r *BuildReconcileLoop) imageSizeRefusal(ctx context.Context, build *db.Build, apps []deploycontracts.AppRelease) string {
 	if r.imageSizeCap == nil {
 		return ""
 	}
 	for _, app := range apps {
-		if app.ImageReused {
-			continue
-		}
 		if app.ImageDigestSHA256 == "" {
-			r.logger.Error("reconcile loop: a built image has no digest to measure",
+			r.logger.Error("reconcile loop: an image has no digest to measure",
 				"build_id", build.ID, "app", app.Name)
 			return fmt.Sprintf("The size of the image of app %q could not be checked: the build reported no image digest. Retry the build.", app.Name)
 		}
-		refusal, err := r.imageSizeCap.Check(ctx, build.TenantID, build.ProjectID, app.Name, app.ImageDigestSHA256, false)
+		refusal, err := r.imageSizeCap.Check(ctx, build.TenantID, build.ProjectID, app.Name, app.ImageDigestSHA256, app.ImageReused)
 		if refusal != "" {
 			if err != nil {
 				r.logger.Error("reconcile loop: an image over the size cap was not deleted",
