@@ -527,6 +527,9 @@ seed_token() {
   while read -r name; do
     if [[ "$name" == validate ]]; then granted+=("$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL"); else granted+=("$IDENTITY-$name@getloopscale.com"); fi
   done < <(identities)
+  # The console account too: the rebuild empties the list, and without a grant the account
+  # gets no team and the console-admin journey is refused (#706).
+  [[ -z "$LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE" ]] || granted+=("$LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL")
   bash infra/staging/grant-early-access.sh core "${granted[@]}" >/dev/null || { echo "the identities were not granted early access" >&2; return 1; }
   mkdir -p "$(dirname "$MEMBER_SESSION")" && chmod 700 "$(dirname "$MEMBER_SESSION")" || return 1
   seed_identity "$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL" "$MEMBER_SESSION" || return 1
