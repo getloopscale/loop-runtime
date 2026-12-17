@@ -47,7 +47,7 @@ func priorityInput(plan string, progressive bool) RenderInput {
 	return RenderInput{
 		TenantID: "tn-p", ProjectID: "shop", Environment: "production", BuildID: "build-p",
 		BaseDomain: "apps.example.test", ClusterIssuerName: "letsencrypt", ProgressiveDelivery: progressive,
-		Plan: plan,
+		Plan: plan, AppRequestBodyLimit: 32 << 20,
 		Apps: []AppManifestInput{
 			{Name: "api", Type: "server", Port: 8080, Replicas: 2, ImageRef: "registry.example.test/app@sha256:" + strings.Repeat("a", 64)},
 			{Name: "jobs", Type: "worker", Replicas: 1, ImageRef: "registry.example.test/jobs@sha256:" + strings.Repeat("b", 64)},

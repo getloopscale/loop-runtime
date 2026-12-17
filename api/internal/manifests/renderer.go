@@ -228,6 +228,11 @@ func RenderDocs(input RenderInput) ([]K8sDoc, error) {
 	if input.Plan == "" {
 		return nil, fmt.Errorf("manifests.Render: Plan is required: resolve it with ResolvePlan, so every render of a release names the same PriorityClass (#682)")
 	}
+	for _, app := range input.Apps {
+		if app.Type != ServiceTypeWorker && input.AppRequestBodyLimit == 0 {
+			return nil, fmt.Errorf("manifests.Render: AppRequestBodyLimit is required for the route of app %q: resolve it with ResolveTenantPlan (#678)", app.Name)
+		}
+	}
 	scope, err := newRenderScope(input)
 	if err != nil {
 		return nil, err

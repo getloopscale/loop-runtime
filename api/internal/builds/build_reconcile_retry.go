@@ -185,8 +185,10 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 		PrometheusAddress:   r.cfg.PrometheusAddress,
 		ProgressiveDelivery: r.cfg.ProgressiveDelivery,
 		LeanResources:       r.cfg.LeanResources,
-		// The tenant's plan picks the canary steps and the pods' PriorityClass (#682).
-		Plan: plan,
+		// The tenant's plan picks the canary steps and the pods' PriorityClass (#682),
+		// and its app_request_body_mb caps the routes' request body (#678).
+		Plan:                plan.Name,
+		AppRequestBodyLimit: plan.AppRequestBodyLimit,
 	})
 	if renderErr != nil {
 		r.logger.Error("reconcile loop: manifests.Render failed on retry", "build_id", build.ID, "error", renderErr)

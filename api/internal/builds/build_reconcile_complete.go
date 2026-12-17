@@ -118,7 +118,9 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 		// The tenant's plan picks the canary steps and the pods' PriorityClass,
 		// the same plan every later render of this release reads (#682).
 		// PrometheusAddress, ProgressiveDelivery and LeanResources come from Config.
-		Plan:                plan,
+		// Its app_request_body_mb caps the routes' request body (#678).
+		Plan:                plan.Name,
+		AppRequestBodyLimit: plan.AppRequestBodyLimit,
 		PrometheusAddress:   r.cfg.PrometheusAddress,
 		ProgressiveDelivery: r.cfg.ProgressiveDelivery,
 		LeanResources:       r.cfg.LeanResources,

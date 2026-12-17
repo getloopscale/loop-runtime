@@ -26,10 +26,15 @@ func (f *fakePlanLookup) GetTenantPlan(_ context.Context, _ string) (string, err
 	return f.plan, f.err
 }
 
+// GetLimits answers every plan limit, the 32 MiB body cap among them (#678), as 32.
+func (f *fakePlanLookup) GetLimits(context.Context, string, string) (int, int, error) {
+	return 32, 0, nil
+}
+
 func TestResolvePlan_NilLookup_IsAnError(t *testing.T) {
 	r := &BuildReconcileLoop{}
 	if got, err := r.resolvePlan(context.Background(), "tn-test"); err == nil {
-		t.Errorf("a loop without a plan lookup resolved %q; it must fail instead of rendering at the starter priority", got)
+		t.Errorf("a loop without a plan lookup resolved %+v; it must fail instead of rendering at the starter priority", got)
 	}
 }
 
@@ -39,16 +44,16 @@ func TestResolvePlan_HappyPath(t *testing.T) {
 		logger:     newPlanTestLogger(t),
 	}
 	got, err := r.resolvePlan(context.Background(), "tn-pro")
-	if err != nil || got != "pro" {
-		t.Errorf("want pro, got %q, %v", got, err)
+	if err != nil || got.Name != "pro" || got.AppRequestBodyLimit != 32<<20 {
+		t.Errorf("want pro with a 32 MiB body cap, got %+v, %v", got, err)
 	}
 }
 
 func TestResolvePlan_NoSubscription_IsStarter(t *testing.T) {
 	r := &BuildReconcileLoop{planLookup: &fakePlanLookup{}, logger: newPlanTestLogger(t)}
 	got, err := r.resolvePlan(context.Background(), "tn-new")
-	if err != nil || got != "starter" {
-		t.Errorf("want starter, got %q, %v", got, err)
+	if err != nil || got.Name != "starter" {
+		t.Errorf("want starter, got %+v, %v", got, err)
 	}
 }
 
@@ -61,6 +66,6 @@ func TestResolvePlan_LookupError_IsAnError(t *testing.T) {
 		logger:     newPlanTestLogger(t),
 	}
 	if got, err := r.resolvePlan(context.Background(), "tn-error"); !errors.Is(err, lookupErr) {
-		t.Errorf("want the lookup error, got %q, %v", got, err)
+		t.Errorf("want the lookup error, got %+v, %v", got, err)
 	}
 }
