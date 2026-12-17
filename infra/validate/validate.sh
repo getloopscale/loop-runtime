@@ -79,6 +79,11 @@ export LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$STATE_DIR/validate/session"
 MEMBER_SESSION="$STATE_DIR/validate/member/session"
 export LOOP_RUNTIME_DOGFOOD_MEMBER_SESSION_PATH="$MEMBER_SESSION"
 export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL="$IDENTITY-member@getloopscale.com"
+# The Kratos session of a third identity with a team of its own, another tenant: the database
+# entry journey tries each tenant's credential on the other's database. Seeded with the rest.
+PEER_SESSION="$STATE_DIR/validate/peer/session"
+export LOOP_RUNTIME_DOGFOOD_PEER_SESSION_PATH="$PEER_SESSION"
+export LOOP_RUNTIME_DOGFOOD_PEER_EMAIL="$IDENTITY-peer@getloopscale.com"
 
 # The journeys that exercise what an environment runs: loop-runtime-api, loop-console and its
 # /engine proxy, and Kratos. Every journey checks the deep health before its scenarios.
@@ -433,8 +438,9 @@ identities() {
 # admin-loop-runtime-dev, the dev seed pointed at the environment), then each session exchanged at
 # loop-console for the bearer token the suite sends, written next to it (identity_dir). The
 # validation identity's token is $LOOP_RUNTIME_DOGFOOD_JWT_PATH. The same seed writes the
-# member identity's session to $MEMBER_SESSION; the journey that uses it exchanges it for
-# tokens itself, because a token names the team active when it is minted.
+# member identity's session to $MEMBER_SESSION and the peer's to $PEER_SESSION; the journeys
+# that use them exchange them for tokens themselves, because a token names the team active
+# when it is minted.
 #
 # It runs in a subshell inside an `if`, where bash ignores errexit: every step that can
 # fail returns on its own.
@@ -478,13 +484,15 @@ seed_token() {
   }
   # The console admits a new account only for a granted address (getloopscale/loop-console#844),
   # and after the 06:00 rebuild no identity has a team: grant them all before the first seed.
-  local granted=("$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL")
+  local granted=("$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL" "$LOOP_RUNTIME_DOGFOOD_PEER_EMAIL")
   while read -r name; do
     if [[ "$name" == validate ]]; then granted+=("$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL"); else granted+=("$IDENTITY-$name@getloopscale.com"); fi
   done < <(identities)
   bash infra/staging/grant-early-access.sh core "${granted[@]}" >/dev/null || { echo "the identities were not granted early access" >&2; return 1; }
   mkdir -p "$(dirname "$MEMBER_SESSION")" && chmod 700 "$(dirname "$MEMBER_SESSION")" || return 1
   seed_identity "$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL" "$MEMBER_SESSION" || return 1
+  mkdir -p "$(dirname "$PEER_SESSION")" && chmod 700 "$(dirname "$PEER_SESSION")" || return 1
+  seed_identity "$LOOP_RUNTIME_DOGFOOD_PEER_EMAIL" "$PEER_SESSION" || return 1
   while read -r name; do
     home=$(identity_dir "$name")
     email="$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL"

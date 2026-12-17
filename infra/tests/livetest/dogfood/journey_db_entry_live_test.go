@@ -10,7 +10,9 @@
 // TLS, the template every customer database is copied from, and a password that was
 // rotated away. Through the database proxy in front of the pooler (getloopscale/loop-databases#5)
 // it also checks that the database's network access holds: an address outside the allowed
-// sources, a blocked database and a host that names another database are refused.
+// sources, a blocked database and a host that names another database are refused. A second
+// tenant, the peer identity validate.sh seeds, gets a database of its own, and each tenant's
+// credential is refused on the other's database.
 // Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=db-entry
 // LIVE pre-conditions: loopdatabases and its proxy run, and `task staging:db-entry` has the
 // host's HAProxy send the 5432 to the proxy with a PROXY v2 header (infra/staging/edge/db-entry.sh).
@@ -23,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -52,6 +55,15 @@ var _ = Describe("Database entry", Label("live", "dogfood", "db-entry"), Ordered
 
 	// connect opens a session as a customer's application would. The password goes in the
 	// config, never in the connection string, so no error message can carry it.
+	connectTo := func(h string, p int, db, u, pw string) (*pgx.Conn, error) {
+		cfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://%s@%s/%s?sslmode=verify-full&connect_timeout=10",
+			u, net.JoinHostPort(h, strconv.Itoa(p)), db))
+		if err != nil {
+			return nil, err
+		}
+		cfg.Password = pw
+		return pgx.ConnectConfig(ctx, cfg)
+	}
 	connect := func(db, pw, sslmode string) (*pgx.Conn, error) {
 		cfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://%s@%s/%s?sslmode=%s&connect_timeout=10",
 			user, net.JoinHostPort(host, strconv.Itoa(port)), db, sslmode))
@@ -118,7 +130,7 @@ var _ = Describe("Database entry", Label("live", "dogfood", "db-entry"), Ordered
 	}
 
 	BeforeAll(func() {
-		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Minute) // 3 minutes and the 70 idle seconds of the session bounds step
+		ctx, cancel = context.WithTimeout(context.Background(), 8*time.Minute) // 3 minutes, the 70 idle seconds of the session bounds step and the peer tenant's database
 		env = DefaultEnv()
 		databases = env.AppBaseURL + "/v1/dashboard/databases"
 		session, err := LoadSession()
@@ -290,5 +302,102 @@ var _ = Describe("Database entry", Label("live", "dogfood", "db-entry"), Ordered
 		shared := strings.TrimPrefix(host, strings.TrimPrefix(id, "db_")+".")
 		conn, err := connectAs("0000000000." + shared)
 		Expect(refusedBefore(conn, err, "not \""+database+"\"")).To(Succeed())
+	})
+	// Two tenants on one cluster: a role reaches its own database and no other, whichever
+	// database's name the client puts in the handshake.
+	Context("between tenants", Ordered, func() {
+		var (
+			peer                                                   *Browser
+			peerID, peerHost, peerDatabase, peerUser, peerPassword string
+			peerPort                                               int
+			peerCreated                                            bool
+		)
+
+		// refusedTo asserts a session was refused with a PostgreSQL error of authentication or
+		// permission, never accepted and never a network failure.
+		refusedTo := func(conn *pgx.Conn, err error) error {
+			if conn != nil {
+				_ = conn.Close(ctx)
+				return fmt.Errorf("the connection was accepted")
+			}
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) {
+				return fmt.Errorf("no PostgreSQL error: %v", err)
+			}
+			switch pgErr.Code {
+			case "28000", "28P01", "42501":
+				return nil
+			}
+			return fmt.Errorf("refused with %s %q, want an authentication or permission error", pgErr.Code, pgErr.Message)
+		}
+
+		BeforeAll(func() {
+			path := os.Getenv("LOOP_RUNTIME_DOGFOOD_PEER_SESSION_PATH")
+			Expect(path).ToNot(BeEmpty(), "LOOP_RUNTIME_DOGFOOD_PEER_SESSION_PATH is not set: validate.sh seeds the peer tenant")
+			raw, err := os.ReadFile(path) //nolint:gosec // G304: the path comes from validate.sh
+			Expect(err).ToNot(HaveOccurred())
+			peer, err = NewBrowser(env, strings.TrimSpace(string(raw)))
+			Expect(err).ToNot(HaveOccurred())
+			// The first exchange gives a new identity its team.
+			exchanged, err := peer.ExchangeSession(ctx, env)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(exchanged.Status).To(Equal(200), "the peer's session was not exchanged: %s", string(exchanged.Body))
+
+			res, err := peer.Do(ctx, "GET", databases, "application/json", nil, false)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(res.Status).To(Equal(200), "listing the peer's databases: %s", string(res.Body))
+			var db map[string]any
+			if existing, _ := res.JSON()["databases"].([]any); len(existing) > 0 {
+				db, _ = existing[0].(map[string]any)
+				peerID, _ = db["id"].(string)
+				res, err = peer.Do(ctx, "POST", databases+"/"+peerID+"/password", "application/json", map[string]any{}, false)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(res.Status).To(Equal(200), "rotating the peer database's password: %s", string(res.Body))
+			} else {
+				res, err = peer.Do(ctx, "POST", databases, "application/json", map[string]any{}, false)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(res.Status).To(Equal(201), "creating the peer's database: %s", string(res.Body))
+				peerCreated = true
+				db, _ = res.JSON()["database"].(map[string]any)
+			}
+			Expect(db).ToNot(BeNil(), "no database in the peer's answer")
+			peerID, _ = db["id"].(string)
+			peerHost, _ = db["host"].(string)
+			p, _ := db["port"].(float64)
+			peerPort = int(p)
+			peerDatabase, _ = db["database"].(string)
+			peerUser, _ = db["user"].(string)
+			peerPassword, _ = res.JSON()["password"].(string)
+			Expect(peerPassword).ToNot(BeEmpty(), "the peer's answer carries no password")
+			Expect(peerDatabase).ToNot(Equal(database), "the two tenants share a database")
+
+			// The peer's own credential works first, so a refusal below is the rule and not a
+			// database that is not ready.
+			Eventually(func() error {
+				conn, err := connectTo(peerHost, peerPort, peerDatabase, peerUser, peerPassword)
+				if err != nil {
+					return err
+				}
+				return conn.Close(ctx)
+			}).WithTimeout(90*time.Second).WithPolling(3*time.Second).Should(Succeed(), "the peer cannot open its own database")
+		})
+
+		AfterAll(func() {
+			if peerCreated && peerID != "" {
+				res, err := peer.Do(ctx, "DELETE", databases+"/"+peerID, "application/json", nil, false)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(res.Status).To(Equal(204), "deleting the peer's database: %s", string(res.Body))
+			}
+		})
+
+		It("refuses this tenant's credential on the other tenant's database", func() {
+			conn, err := connectTo(peerHost, peerPort, peerDatabase, user, password)
+			Expect(refusedTo(conn, err)).To(Succeed(), "%s on %s at %s", user, peerDatabase, peerHost)
+		})
+
+		It("refuses the other tenant's credential on this tenant's database", func() {
+			conn, err := connectTo(host, port, database, peerUser, peerPassword)
+			Expect(refusedTo(conn, err)).To(Succeed(), "%s on %s at %s", peerUser, database, host)
+		})
 	})
 })

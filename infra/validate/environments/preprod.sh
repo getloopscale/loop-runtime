@@ -5,9 +5,10 @@
 #
 # What infra/validate/validate.sh runs against on preprod. It runs on a machine inside the VPC
 # (getloopscale/infra-live, preprod-clusters.yml): the clusters' API is private, and the machine
-# reaches nothing but HTTPS. It takes docker, go, helm, kubectl, jq, openssl, python3 with PyYAML
-# and the AWS CLI, KUBECONFIG with the contexts of the clusters, and AWS credentials that may read
-# the secrets of SECRETS.
+# reaches nothing but HTTPS and, for db-entry, TCP 5432 of the database entry, whose names
+# resolve there to its internal load balancer. It takes docker, go, helm, kubectl, jq, openssl,
+# python3 with PyYAML and the AWS CLI, KUBECONFIG with the contexts of the clusters, and AWS
+# credentials that may read the secrets of SECRETS.
 #
 # No address here can be replaced from outside, so a variable left over from a staging run
 # cannot point a preprod run at staging.
@@ -37,7 +38,6 @@ LOG_PLACE="the validate log in the run's evidence"
 # later included.
 LEFT_OUT=(
   "s3-edge: tests the Caddy in front of the AWS emulator, which lets only presigned S3 requests through; on preprod the browser talks to Amazon S3, where s3-upload proves the presigned upload and download and the bucket's CORS rule"
-  "db-entry: connects to a customer database at its public address, and preprod has no public database entry"
 )
 BILLING="${VALIDATE_BILLING:-off}"
 ONLY_JOURNEY=""
@@ -81,9 +81,9 @@ LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD=_loopscale-verify.preprod-validate
 LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE="$SECRETS_DIR/validate-dns-token"
 LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT=core
 CELL_CONTEXTS="cell-0 cell-1"
-# No public database entry in preprod (see db-entry in LEFT_OUT), so the app lifecycle journey
-# has no database address to reach.
-LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY=
+# A name under the database entry's wildcard (getloopscale/loop-runtime#732): on the cells it
+# resolves to the internal load balancer, which the tenant egress policy opens on 5432.
+LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY=validate.db.preprod.getloopscale.app:5432
 
 # The caller's KUBECONFIG and AWS credentials are the ones to use.
 kube_env() { :; }
@@ -258,6 +258,9 @@ prepare() {
     for name in cname.preprod.getloopscale.com "$LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN"; do
       python3 -I -c 'import socket, sys; socket.getaddrinfo(sys.argv[1], 443)' "$name" 2>/dev/null || missing+=("an address for $name")
     done
+    # db-entry connects to the customer's database through the entry's internal load balancer.
+    python3 -I -c 'import socket, sys; socket.getaddrinfo(sys.argv[1], 5432); socket.create_connection((sys.argv[1], 5432), 10).close()' \
+      "${LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY%:*}" 2>/dev/null || missing+=("TCP 5432 to $LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY, the database entry")
     address=$(kubectl --context cell-0 -n default get service kubernetes -o jsonpath='{.spec.clusterIP}') && [[ -n "$address" ]] ||
       missing+=("the address of cell-0's API")
     LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS+=" $address:443"
