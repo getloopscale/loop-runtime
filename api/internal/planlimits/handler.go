@@ -10,6 +10,11 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/getloopscale/loop-runtime/api/internal/httpio"
+	"github.com/getloopscale/loop-runtime/pkg/domain"
 )
 
 // Route is where a service reads a tenant's plan and limits.
@@ -47,7 +52,44 @@ func NewHandler(store Store, logger *slog.Logger) *Handler {
 	return &Handler{store: store, logger: logger}
 }
 
-// ServeHTTP is not implemented yet.
+// ServeHTTP answers the tenant's plan and every limit of it. A tenant with no subscription is
+// on the starter plan, as every other gate reads it.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.WriteHeader(http.StatusNotImplemented)
+	ctx := r.Context()
+	tenantID := chi.URLParam(r, "tenantID")
+	exists, err := h.store.TenantExists(ctx, tenantID)
+	if err != nil {
+		h.fail(w, tenantID, "read the tenant", err)
+		return
+	}
+	if !exists {
+		httpio.WriteErrorJSON(w, http.StatusNotFound, "tenant_not_found", "no tenant "+tenantID)
+		return
+	}
+	plan, err := h.store.GetTenantPlan(ctx, tenantID)
+	if err != nil {
+		h.fail(w, tenantID, "read the plan", err)
+		return
+	}
+	if plan == "" {
+		plan = string(domain.PlanTierStarter)
+	}
+	limits, err := h.store.ListLimits(ctx, plan)
+	if err != nil {
+		h.fail(w, tenantID, "read the limits of plan "+plan, err)
+		return
+	}
+	if len(limits) == 0 {
+		// A plan with no rows is a broken seed. Answering it as "no limits" would lift every
+		// cap of the services that ask.
+		h.logger.Error("plan limits: the plan has no limits", "tenant_id", tenantID, "plan", plan)
+		httpio.WriteErrorJSON(w, http.StatusInternalServerError, "plan_without_limits", "plan "+plan+" has no limits")
+		return
+	}
+	httpio.WriteJSON(w, http.StatusOK, Answer{TenantID: tenantID, Plan: plan, Limits: limits})
+}
+
+func (h *Handler) fail(w http.ResponseWriter, tenantID, what string, err error) {
+	h.logger.Error("plan limits: "+what+" failed", "tenant_id", tenantID, "error", err)
+	httpio.WriteErrorJSON(w, http.StatusInternalServerError, "internal_error", "could not "+what)
 }

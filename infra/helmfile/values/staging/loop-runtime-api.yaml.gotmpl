@@ -59,6 +59,9 @@ config:
   # repositories (infra-live core-loop-runtime-api), and the redeploy of step 2 of the app
   # lifecycle journey goes through the check on every validation.
   tenantRegistryEcr: true
+  # loopdatabases reads a tenant's plan and limits here to cap the size of its customer
+  # databases (getloopscale/loop-databases#18), with a projected token for loop-runtime-api.
+  planLimitsReaders: system:serviceaccount:loop-runtime-data-plane:loopdatabases
   # The build cluster's Loki, through its internal ALB (monitoring/loki-internal), which
   # the emulator serves at its endpoint with the ALB's DNSName in the path. `task
   # staging:platform` exports the DNSName (infra/staging/monitoring-addresses.sh loki);

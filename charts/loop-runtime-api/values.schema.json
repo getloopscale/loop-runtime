@@ -357,6 +357,9 @@
         "tenantRegistryEcr": {
           "type": "boolean"
         },
+        "planLimitsReaders": {
+          "type": "string"
+        },
         "cfZoneManagement": {
           "type": "string"
         },

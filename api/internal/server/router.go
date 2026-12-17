@@ -33,6 +33,7 @@ import (
 	mwauth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
 	observability "github.com/getloopscale/loop-runtime/api/internal/middleware/observability"
 	policy "github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
+	"github.com/getloopscale/loop-runtime/api/internal/planlimits"
 	"github.com/getloopscale/loop-runtime/api/internal/surfaces"
 )
 
@@ -142,6 +143,12 @@ func NewRouter(cfg Config) *chi.Mux {
 		"LOOP_RUNTIME_EDGE_ROUTE_TOKEN is not set, or the route index could not reach the cluster "+
 			"(wireEdgeRoute, setup_server.go) — the edge then has no host to cell lookup") {
 		r.Get("/internal/edge/route", cfg.EdgeRoute.ServeHTTP)
+	}
+	if surfaces.Recorded(cfg.Surfaces, surfaces.PlanLimits, cfg.PlanLimits != nil,
+		"LOOP_RUNTIME_PLAN_LIMITS_READERS is empty, or the API has no cross-tenant pool or cluster "+
+			"client (newPlanLimits, setup_plan_limits.go) — services that enforce a plan limit "+
+			"keep the last limits they read") {
+		r.Get(planlimits.Route, cfg.PlanLimits.ServeHTTP)
 	}
 	if surfaces.Recorded(cfg.Surfaces, surfaces.ArgoCallback, cfg.ArgoCallbackHandler != nil,
 		"the orchestrator dependencies did not come up — the handler comes from `orchDeps` "+

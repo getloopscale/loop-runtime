@@ -109,12 +109,41 @@ func (s *PlanLimitsStore) GetLimits(ctx context.Context, plan, metric string) (i
 	return hardVal, softVal, nil
 }
 
-// TenantExists says whether a tenant row exists.
+// TenantExists says whether a tenant row exists. Like the plan lookups it needs the
+// cross-tenant connection: `tenants` is under Row Level Security.
 func (s *PlanLimitsStore) TenantExists(ctx context.Context, tenantID string) (bool, error) {
-	return false, fmt.Errorf("plan limits store: TenantExists not implemented")
+	if s == nil || s.DB == nil {
+		return false, fmt.Errorf("plan limits store: no database configured")
+	}
+	var exists bool
+	if err := s.DB.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM tenants WHERE id = $1)", tenantID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("plan limits store: tenant %s: %w", tenantID, err)
+	}
+	return exists, nil
 }
 
-// ListLimits returns every limit of a plan, by metric.
+// ListLimits returns every limit of a plan, by metric, with NULL as nil (no limit). A plan
+// with no rows is an empty map.
 func (s *PlanLimitsStore) ListLimits(ctx context.Context, plan string) (map[string]planlimits.Limit, error) {
-	return nil, fmt.Errorf("plan limits store: ListLimits not implemented")
+	if s == nil || s.DB == nil {
+		return nil, fmt.Errorf("plan limits store: no database configured")
+	}
+	rows, err := s.DB.Query(ctx, "SELECT metric, hard_limit, soft_limit FROM plan_limits WHERE plan = $1", plan)
+	if err != nil {
+		return nil, fmt.Errorf("plan limits store: limits of plan %s: %w", plan, err)
+	}
+	defer rows.Close()
+	limits := map[string]planlimits.Limit{}
+	for rows.Next() {
+		var metric string
+		var limit planlimits.Limit
+		if err := rows.Scan(&metric, &limit.Hard, &limit.Soft); err != nil {
+			return nil, fmt.Errorf("plan limits store: limits of plan %s: %w", plan, err)
+		}
+		limits[metric] = limit
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("plan limits store: limits of plan %s: %w", plan, err)
+	}
+	return limits, nil
 }

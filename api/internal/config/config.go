@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -755,6 +756,9 @@ func (c Config) Validate() error {
 	if err := c.validateEnv(); err != nil {
 		return err
 	}
+	if err := c.validatePlanLimitsReaders(); err != nil {
+		return err
+	}
 	if err := c.validateEnvBlocklistMode(); err != nil {
 		return err
 	}
@@ -1235,4 +1239,18 @@ func listEnv(name string) []string {
 		}
 	}
 	return out
+}
+
+// serviceAccountName is the username Kubernetes gives a service account's token.
+var serviceAccountName = regexp.MustCompile(`^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-.a-z0-9]*[a-z0-9])?$`)
+
+// validatePlanLimitsReaders refuses a reader that is not a service account: the route admits
+// workloads only, and a typo would lock the service out with no error at boot.
+func (c Config) validatePlanLimitsReaders() error {
+	for _, reader := range c.PlanLimitsReaders {
+		if !serviceAccountName.MatchString(reader) {
+			return fmt.Errorf("config: LOOP_RUNTIME_PLAN_LIMITS_READERS: %q is not system:serviceaccount:<namespace>:<name>", reader)
+		}
+	}
+	return nil
 }
