@@ -3,13 +3,13 @@
 
 package charts
 
-// App routes cap the request body (getloopscale/loop-runtime#678). The cap is Traefik's
-// buffering middleware, which until v3.8.0 also held the whole response, so a streamed answer
-// (Server-Sent Events, an agent's tokens) reached the client only when it ended. v3.8.0 adds
-// disableResponseBuffer (traefik/traefik#13029). These tests hold the three things that make
-// the cap safe on app routes: the middleware streams the response, its cap is not below what
-// the API accepts, and the cells run a Traefik and CRDs that know the field. A CRD without it
-// drops the field without an error, and the middleware buffers again.
+// App routes cap the request body (getloopscale/loop-runtime#678) with a buffering middleware
+// the API renders beside each route (api/internal/manifests). Until v3.8.0 Traefik's
+// buffering also held the whole response, so a streamed answer (Server-Sent Events, an
+// agent's tokens) reached the client only when it ended; v3.8.0 adds disableResponseBuffer.
+// These tests hold what makes the field work on the cells: a Traefik that knows it, and CRDs
+// that know it. A CRD without it drops the field without an error, and the middleware
+// buffers the response again.
 
 import (
 	"crypto/sha256"
@@ -20,81 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"sigs.k8s.io/yaml"
 )
-
-type bufferingMiddleware struct {
-	Metadata struct {
-		Name string `json:"name"`
-	} `json:"metadata"`
-	Spec struct {
-		Buffering *struct {
-			MaxRequestBodyBytes   int64 `json:"maxRequestBodyBytes"`
-			MaxResponseBodyBytes  int64 `json:"maxResponseBodyBytes"`
-			DisableResponseBuffer bool  `json:"disableResponseBuffer"`
-			DisableRequestBuffer  bool  `json:"disableRequestBuffer"`
-		} `json:"buffering"`
-	} `json:"spec"`
-}
-
-func appBodyLimit(t *testing.T) bufferingMiddleware {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "infra", "helm", "traefik", "middlewares.yaml"))
-	if err != nil {
-		t.Fatalf("read middlewares: %v", err)
-	}
-	for _, doc := range strings.Split(string(raw), "\n---") {
-		var mw bufferingMiddleware
-		if err := yaml.Unmarshal([]byte(doc), &mw); err != nil {
-			t.Fatalf("decode a middleware: %v", err)
-		}
-		if mw.Metadata.Name == "app-body-limit" {
-			return mw
-		}
-	}
-	t.Fatal("infra/helm/traefik/middlewares.yaml has no app-body-limit middleware")
-	return bufferingMiddleware{}
-}
-
-// sourceUploadLimit is SOURCE_MAX_BUNDLE_SIZE's default in api/internal/config/config.go.
-func sourceUploadLimit(t *testing.T) int64 {
-	t.Helper()
-	cfg, err := os.ReadFile(filepath.Join(repoRoot(t), "api", "internal", "config", "config.go"))
-	if err != nil {
-		t.Fatalf("read config: %v", err)
-	}
-	m := regexp.MustCompile(`"SOURCE_MAX_BUNDLE_SIZE",\s*(\d+)\s*\*\s*(\d+)\s*\*\s*(\d+)`).FindStringSubmatch(string(cfg))
-	if m == nil {
-		t.Fatal("could not read the SOURCE_MAX_BUNDLE_SIZE default from config.go")
-	}
-	product := int64(1)
-	for _, f := range m[1:] {
-		n, _ := strconv.ParseInt(f, 10, 64)
-		product *= n
-	}
-	return product
-}
-
-func TestAppBodyLimit_StreamsTheResponseAndCapsTheRequest(t *testing.T) {
-	mw := appBodyLimit(t)
-	b := mw.Spec.Buffering
-	if b == nil {
-		t.Fatal("app-body-limit is not a buffering middleware")
-	}
-	if !b.DisableResponseBuffer {
-		t.Error("app-body-limit buffers the response: a streamed answer would reach the client only when it ends")
-	}
-	if b.DisableRequestBuffer {
-		t.Error("app-body-limit streams the request, so a body over the cap is cut mid-way instead of refused with 413")
-	}
-	if b.MaxResponseBodyBytes != 0 {
-		t.Errorf("app-body-limit caps responses at %d bytes; apps answer what they answer", b.MaxResponseBodyBytes)
-	}
-	if limit := sourceUploadLimit(t); b.MaxRequestBodyBytes < limit {
-		t.Errorf("app-body-limit caps the body at %d bytes, below the %d the API accepts for a source upload", b.MaxRequestBodyBytes, limit)
-	}
-}
 
 // Traefik chart 43.0.0 is the first to ship Traefik v3.8.0 (its Chart.yaml appVersion).
 const firstChartWithUnbufferedResponses = 43

@@ -40,3 +40,29 @@ func ResolvePlan(ctx context.Context, plans PlanSource, tenantID string) (string
 	}
 	return plan, nil
 }
+
+// AppRequestBodyMetric is the plan_limits metric of the largest request body an app route
+// takes, in MiB (migration 000082, #678).
+const AppRequestBodyMetric = "app_request_body_mb"
+
+// NoRequestBodyLimit is the AppRequestBodyLimit of a plan whose app_request_body_mb has no
+// hard limit: its app routes get no body cap.
+const NoRequestBodyLimit int64 = -1
+
+// TenantPlanSource answers a tenant's plan and the limits of a plan. store.PlanLimitsStore
+// implements it.
+type TenantPlanSource interface {
+	PlanSource
+	GetLimits(ctx context.Context, plan, metric string) (hard, soft int, err error)
+}
+
+// TenantPlan is what every render of a tenant's manifests reads from its plan.
+type TenantPlan struct {
+	Name                string
+	AppRequestBodyLimit int64
+}
+
+// ResolveTenantPlan is ResolvePlan plus the plan's limits the manifests carry.
+func ResolveTenantPlan(ctx context.Context, plans TenantPlanSource, tenantID string) (TenantPlan, error) {
+	return TenantPlan{}, errors.New("manifests: ResolveTenantPlan is not implemented")
+}

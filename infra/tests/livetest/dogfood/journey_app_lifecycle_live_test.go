@@ -314,11 +314,11 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 
 	It("step 1d: the app's public route refuses a body over the cap with 413 and streams a response as it is written", func() {
 		Expect(buildID).ToNot(BeEmpty(), "step 1d needs the app of step 1")
-		// traefik/app-body-limit caps the body at 500 MB, the API's source upload limit
-		// (infra/helm/traefik/middlewares.yaml, #678). The probe announces 600 MiB and sends
+		// The route's body-limit middleware caps the body at the plan's app_request_body_mb,
+		// 32 MiB on every plan (migration 000082, #678). The probe announces 64 MiB and sends
 		// a little, so the edge's refusal on the length is what comes back.
-		status, err := ProbeOversizedBody(ctx, appURL, "/size", 600<<20, nil)
-		must("step 1d: POST "+appURL+"/size announcing 600 MiB", err)
+		status, err := ProbeOversizedBody(ctx, appURL, "/size", 64<<20, nil)
+		must("step 1d: POST "+appURL+"/size announcing 64 MiB", err)
 		Expect(status).To(Equal(http.StatusRequestEntityTooLarge), "a body over the cap reached past the edge (HTTP %d)", status)
 
 		got, err := ProbeBodySize(ctx, env.HTTPClient, appURL, 1<<20)

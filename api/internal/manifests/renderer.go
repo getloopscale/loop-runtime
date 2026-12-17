@@ -188,6 +188,11 @@ type RenderInput struct {
 	// ResolvePlan, the one source every render path reads.
 	Plan string
 
+	// AppRequestBodyLimit is the largest request body, in bytes, an app route of this tenant
+	// takes (getloopscale/loop-runtime#678), or NoRequestBodyLimit. Required when an app has
+	// a public route: callers get it from ResolveTenantPlan, with the plan.
+	AppRequestBodyLimit int64
+
 	// PrometheusAddress is the Prometheus URL the AnalysisTemplate queries
 	// (D6). Must be reachable from the workload cluster — for k3d local
 	// dev this is typically "http://172.18.0.X:30090" (mgmt cluster

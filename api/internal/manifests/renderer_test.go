@@ -12,7 +12,8 @@ import (
 
 func baseInput() RenderInput {
 	return RenderInput{
-		Plan: "starter",
+		Plan:                "starter",
+		AppRequestBodyLimit: 32 << 20,
 		TenantID:          "acme",
 		ProjectID:         "webapp",
 		Environment:       "production",
