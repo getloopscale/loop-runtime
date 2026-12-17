@@ -14,6 +14,8 @@
 //	        same image
 //	step 2b a promoted release reads the secrets of the environment it was
 //	        promoted to, and none of the one it came from (#618)
+//	step 2c an app reaches another environment's app through its public URL
+//	        and not through its pods, Service address or Service name
 //	step 3  a scale through the API changes the running Rollout
 //	step 4  a line the app logs arrives on the runtime log stream
 //	step 5  the metrics endpoint answers the app's ready replicas
@@ -96,6 +98,8 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		target  ProbeTarget
 		appURL  string
 		buildID string
+		// promotedURL is the public URL of the environment step 2b promotes to.
+		promotedURL string
 	)
 
 	// must fails the journey with the step's own message. The error of a
@@ -351,7 +355,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		must("step 2b: set the secret "+firstSecretName+" in "+PromotedEnvironment,
 			engine.SetSecret(ctx, target.Name, PromotedEnvironment, ProbeApp, firstSecretName, value))
 
-		promotedURL := promote("step 2b", ProbeEnvironment, PromotedEnvironment)
+		promotedURL = promote("step 2b", ProbeEnvironment, PromotedEnvironment)
 
 		must("", WaitFor(ctx, "step 2b: the promoted app reads "+firstSecretName+" with the target's value and no "+secondSecretName, releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
 			own, err := ProbeVariable(ctx, env.HTTPClient, promotedURL, firstSecretName)
@@ -370,6 +374,61 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			}
 			return !foreign.Present, secondSecretName + " of " + ProbeEnvironment + " reached the promoted app"
 		}))
+	})
+
+	// Network isolation between environments, and so between tenants: every environment of
+	// every tenant is a namespace of its own, and the policies the environment operator puts
+	// there name no tenant. So the step first checks that the namespace of step 2b denies all
+	// by default and admits ingress from Traefik alone, which makes what it then sees from
+	// one namespace hold for any other tenant's. Then, from inside the app of step 1, the
+	// promoted app's pods, its Service address and its Service name are dropped (a timeout,
+	// the way a NetworkPolicy refuses), while its public URL, the legitimate path, answers.
+	// Step 1b already showed that the app's own dials leave the pod.
+	// It passes only on a cluster that enforces NetworkPolicy (getloopscale/infra-modules#66).
+	It("step 2c: an app reaches another environment's app only through its public URL", func() {
+		Expect(target.TenantID).ToNot(BeEmpty(), "step 2c needs the project of step 1")
+		Expect(promotedURL).ToNot(BeEmpty(), "step 2c needs the promoted app of step 2b")
+		rollout := target.Name + "-" + ProbeApp
+		other, err := InClusterAddresses(ctx, HostKubectl, CellContexts(), TenantNamespace(target.TenantID, target.Name, PromotedEnvironment), rollout)
+		must("step 2c: the in-cluster addresses of the promoted app", err)
+
+		policies, err := ReadNamespacePolicies(ctx, HostKubectl, other.Cell, other.Namespace)
+		must("step 2c: the NetworkPolicies of "+other.Namespace, err)
+		Expect(policies.DenyAll).To(BeTrue(), "step 2c: %s has no default deny policy", other.Namespace)
+		Expect(policies.IngressFrom).To(Equal([]string{"namespace traefik"}),
+			"step 2c: the policies of %s admit ingress from more than Traefik", other.Namespace)
+
+		dial := func(host string, port int, useTLS bool) DialAnswer {
+			GinkgoHelper()
+			answer, err := ProbeDial(ctx, env.HTTPClient, appURL, host, port, useTLS)
+			must(fmt.Sprintf("step 2c: ask the app to dial %s:%d", host, port), err)
+			By(fmt.Sprintf("step 2c: %s:%d from the app of %s: %s", host, port, ProbeEnvironment, answer))
+			return answer
+		}
+
+		// The controls: the promoted app is up and serves on its public URL.
+		status, err := CallApp(ctx, env.HTTPClient, promotedURL, "/health")
+		must("step 2c: call the promoted app on its public URL", err)
+		Expect(status).To(Equal(http.StatusOK), "step 2c: the promoted app answers on %s", promotedURL)
+
+		blocked := []struct {
+			host string
+			what string
+		}{
+			{other.ServiceIP, "the promoted app's Service address"},
+			{other.ServiceDNSName(), "the promoted app's Service name"},
+		}
+		for _, ip := range other.PodIPs {
+			blocked = append(blocked, struct {
+				host string
+				what string
+			}{ip, "a pod of the promoted app"})
+		}
+		for _, b := range blocked {
+			answer := dial(b.host, ProbePort, false)
+			Expect(answer.TimedOut()).To(BeTrue(), "step 2c: the network must drop %s (%s:%d) from another namespace; the app saw: %s",
+				b.what, b.host, ProbePort, answer)
+		}
 	})
 
 	It("step 3: scales the running Rollout through the API", func() {
