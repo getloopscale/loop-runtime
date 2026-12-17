@@ -78,6 +78,9 @@ func (r *EnvironmentReconciler) reconcileQuota(ctx context.Context, runtimeClien
 				corev1.ResourcePersistentVolumeClaims: resource.MustParse(constants.QuotaPVCLimit),
 				"services.loadbalancers":              resource.MustParse(constants.QuotaLoadBalancerLimit),
 			}
+			for name, qty := range tenantpolicy.WorkloadQuota(cpuQty, memQty) {
+				quota.Spec.Hard[name] = qty
+			}
 			if env.Spec.ResourceQuota.Storage != "" {
 				storageQty, parseErr := resource.ParseQuantity(env.Spec.ResourceQuota.Storage)
 				if parseErr != nil {

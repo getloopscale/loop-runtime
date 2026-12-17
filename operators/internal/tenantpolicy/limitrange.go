@@ -36,6 +36,10 @@ type LimitRangeContainerDefaults struct {
 	Memory        string // Default container memory limit
 	RequestCPU    string // Default container CPU request
 	RequestMemory string // Default container memory request
+	// EphemeralStorage and RequestEphemeralStorage are the default ephemeral storage
+	// limit and request; empty leaves them out.
+	EphemeralStorage        string
+	RequestEphemeralStorage string
 }
 
 // ApplyContainerLimitRange creates or updates a Container-scoped LimitRange
@@ -54,19 +58,24 @@ func ApplyContainerLimitRange(ctx context.Context, c client.Client, nsName, lrNa
 		},
 	}
 	_, err := controllerutil.CreateOrUpdate(ctx, c, lr, func() error {
-		lr.Spec.Limits = []corev1.LimitRangeItem{
-			{
-				Type: corev1.LimitTypeContainer,
-				Default: corev1.ResourceList{
-					corev1.ResourceCPU:    resource.MustParse(d.CPU),
-					corev1.ResourceMemory: resource.MustParse(d.Memory),
-				},
-				DefaultRequest: corev1.ResourceList{
-					corev1.ResourceCPU:    resource.MustParse(d.RequestCPU),
-					corev1.ResourceMemory: resource.MustParse(d.RequestMemory),
-				},
+		item := corev1.LimitRangeItem{
+			Type: corev1.LimitTypeContainer,
+			Default: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse(d.CPU),
+				corev1.ResourceMemory: resource.MustParse(d.Memory),
+			},
+			DefaultRequest: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse(d.RequestCPU),
+				corev1.ResourceMemory: resource.MustParse(d.RequestMemory),
 			},
 		}
+		if d.EphemeralStorage != "" {
+			item.Default[corev1.ResourceEphemeralStorage] = resource.MustParse(d.EphemeralStorage)
+		}
+		if d.RequestEphemeralStorage != "" {
+			item.DefaultRequest[corev1.ResourceEphemeralStorage] = resource.MustParse(d.RequestEphemeralStorage)
+		}
+		lr.Spec.Limits = []corev1.LimitRangeItem{item}
 		return nil
 	})
 	if err != nil {
@@ -89,5 +98,43 @@ func ApplyTenantLimitRange(ctx context.Context, c client.Client, nsName, errCtx 
 		Memory:        constants.TenantLimitDefaultMemory,
 		RequestCPU:    constants.TenantLimitDefaultRequestCPU,
 		RequestMemory: constants.TenantLimitDefaultRequestMemory,
+
+		EphemeralStorage:        constants.TenantLimitDefaultEphemeralStorage,
+		RequestEphemeralStorage: constants.TenantLimitDefaultRequestEphemeralStorage,
 	})
+}
+
+// WorkloadQuota is what a tenant namespace's quota bounds beyond its requests of CPU and
+// memory (getloopscale/loop-runtime#671): the number of pods, the sum of their limits and
+// their ephemeral storage. Each value is the ceiling the requests quota already implied
+// at the LimitRange defaults, now explicit, so the cluster refuses the pod past it:
+//
+//   - pods: requests.cpu over the default CPU request (4 CPU at 100m is 40 pods);
+//   - limits.cpu and limits.memory: requests times the default limit to request ratio
+//     (500m to 100m and 512Mi to 128Mi);
+//   - ephemeral storage: pods times the default request and limit (64Mi and 1Gi).
+//
+// Values that follow the tenant's plan are phase 2 of the resource limits plan.
+func WorkloadQuota(requestsCPU, requestsMemory resource.Quantity) corev1.ResourceList {
+	defaultCPURequest := resource.MustParse(constants.TenantLimitDefaultRequestCPU)
+	pods := requestsCPU.MilliValue() / defaultCPURequest.MilliValue()
+
+	cpuRatio := ratio(constants.TenantLimitDefaultCPU, constants.TenantLimitDefaultRequestCPU)
+	memoryRatio := ratio(constants.TenantLimitDefaultMemory, constants.TenantLimitDefaultRequestMemory)
+	ephemeralRequest := resource.MustParse(constants.TenantLimitDefaultRequestEphemeralStorage)
+	ephemeralLimit := resource.MustParse(constants.TenantLimitDefaultEphemeralStorage)
+
+	return corev1.ResourceList{
+		corev1.ResourcePods:                     *resource.NewQuantity(pods, resource.DecimalSI),
+		corev1.ResourceLimitsCPU:                *resource.NewMilliQuantity(requestsCPU.MilliValue()*cpuRatio, resource.DecimalSI),
+		corev1.ResourceLimitsMemory:             *resource.NewQuantity(requestsMemory.Value()*memoryRatio, resource.BinarySI),
+		corev1.ResourceRequestsEphemeralStorage: *resource.NewQuantity(pods*ephemeralRequest.Value(), resource.BinarySI),
+		corev1.ResourceLimitsEphemeralStorage:   *resource.NewQuantity(pods*ephemeralLimit.Value(), resource.BinarySI),
+	}
+}
+
+// ratio is limit over request for two quantities whose quotient is whole.
+func ratio(limit, request string) int64 {
+	l, r := resource.MustParse(limit), resource.MustParse(request)
+	return l.MilliValue() / r.MilliValue()
 }

@@ -262,6 +262,23 @@ func Render(input RenderInput) (string, error) {
 	return Concat(docs), nil
 }
 
+// Disk an app may use on its node (getloopscale/loop-runtime#671). The root filesystem is
+// read only, so an app writes to /tmp and to its log, both on the node's disk. Without a
+// bound, one app fills the disk and the kubelet evicts its neighbours; with one, the
+// kubelet evicts that pod alone (observed on staging on 2026-12-16: an emptyDir over its
+// sizeLimit was evicted in about 35 seconds).
+//
+// The values are a first, conservative bound, to calibrate with usage measured per tenant:
+// 512Mi of /tmp matches the loopsandbox's ceiling for one tmpfs mount
+// (loopsandbox internal/runtime/container/config.go), and the 1Gi limit leaves room for
+// the container's logs beside a full /tmp. The operator's LimitRange gives the same
+// default to any container that does not declare it (TenantLimitDefaultEphemeralStorage).
+const (
+	AppTmpSizeLimit            = "512Mi"
+	AppEphemeralStorageRequest = "64Mi"
+	AppEphemeralStorageLimit   = "1Gi"
+)
+
 // --- Default resolution helpers (arch-cp-006) ---
 
 func (ri RenderInput) clusterIssuerName() string {
