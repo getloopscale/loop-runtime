@@ -268,7 +268,7 @@ func TestStagingAndPreprodTakeTheirToolsFromTheLock(t *testing.T) {
 		}
 	}
 	ownDownload := regexp.MustCompile(`dl\.k8s\.io|get\.helm\.sh|helmfile/releases/download|sigstore/cosign/releases/download|mikefarah/yq/releases/download|jqlang/jq/releases|awscli\.amazonaws\.com`)
-	for _, dir := range []string{"taskfiles", "infra", "scripts", "tools"} {
+	for _, dir := range []string{"taskfiles", "infra", "scripts", "tools", ".github"} {
 		_ = filepath.WalkDir(filepath.Join(root, dir), func(path string, d os.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return nil
