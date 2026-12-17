@@ -134,7 +134,7 @@ loadBalancers:
 platformImages:
   registry: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"
   tags:
-    loopruntime-api: "4c0cef7551fb74cc88b48f6e7fdeb1a8f2306b7c"
+    loopruntime-api: "cfa0b02fa32bb70a045b859dd3c633dc412ca05e"
     loopruntime-tenant-operator: "cbb0231f10a44f4b414d6a09b4224d9c60020e88"
     loopruntime-app-operator: "cbb0231f10a44f4b414d6a09b4224d9c60020e88"
     loopruntime-preview-operator: "cbb0231f10a44f4b414d6a09b4224d9c60020e88"
@@ -143,22 +143,22 @@ platformImages:
     loopruntime-clone-runner: "a9eacd4d1381bfcecfa5486009098da7314288b8"
     loopruntime-syft-scanner: "a9eacd4d1381bfcecfa5486009098da7314288b8"
     loopruntime-cosign-signer: "a9eacd4d1381bfcecfa5486009098da7314288b8"
-    loopruntime-ops: "a9eacd4d1381bfcecfa5486009098da7314288b8"
+    loopruntime-ops: "cfa0b02fa32bb70a045b859dd3c633dc412ca05e"
     loopruntime-registry-token-minter: "cbb0231f10a44f4b414d6a09b4224d9c60020e88"
     loopedge: "05c1996a1656883273804c0aa658cbcecbfbc825"
-    loopconsole: "31794eb4cba08567fa84f68eae9d99299af7dca0"
-    loopconsole-dashboard: "920d3859d2706d5e6d11d7e842fefe9cb9c2e1a8"
+    loopconsole: "04ce762f1827873e5a9e422cd835249a3b706eae"
+    loopconsole-dashboard: "04ce762f1827873e5a9e422cd835249a3b706eae"
     looptrace: "9f9cc5e3db7b7d2f73c5dd558f47707d341133e9"
     loopmem: "657089bcc7c75f34b24a61cb6298e401032b4d70"
-    looprag: "775e089a2df63e4b0e5779eddbe67c21b5576283"
-    loopguardrails: "ee4422212f5fc88f626c7b56027c0479454ea40b"
+    looprag: "52f5cd62e2841df0974502cc338ab86ec4eaff48"
+    loopguardrails: "763d9c530812643a5bafd9e7c715d3a44a5dcfbc"
     loopprompt: "fde512ecea3edc61b6de5c72c8ab0a6d9acf9aae"
     loopstore: "6250a3c9efab30523c2117ec87359e79a59a7154"
     loopskills: "f5ca6938bcf14bce198aa304590b5eb4d06f3118"
-    loopdatabases: "1ac82838dcd71327c0b72851db694dd53589833c"
+    loopdatabases: "ecbf19642126db943f76a90196c0cfcce73232dd"
     # loopsandbox-firecracker, the files its microVMs boot from, has the same tag. This commit is
     # ahead of staging's, which runs the container driver: no build before it has that second image.
-    loopsandbox: "1c0f9d3d4f5dbceaaf1a9f09cfe08c3356f5e0d8"
+    loopsandbox: "88e395dfb16cb484693da1f3fba0084f2dd6b32b"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -286,7 +286,7 @@ dataPlane:
 sandbox:
   cell: cell-0
   host: sandbox.preprod.getloopscale.com
-  chartVersion: 0.5.0-sha-1c0f9d3
+  chartVersion: 0.5.0-sha-88e395d
 
 registries:
   docrPrefix: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"

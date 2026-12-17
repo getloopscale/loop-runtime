@@ -10,9 +10,10 @@
 # not change, develop already has what an open pull request on <branch> proposes: it is closed
 # with a comment and its branch deleted.
 #
-# Used by infra/preprod/pins-pr.sh (preprod's image pins) and chart-mirror.yml (preprod's chart
-# digests). Needs gh with GH_TOKEN, a token that may push and open pull requests: the GitHub
-# App's, never a personal token, and not GITHUB_TOKEN, whose pull requests start no workflow.
+# Used by infra/preprod/pins-pr.sh (preprod's image pins), chart-mirror.yml (preprod's chart
+# digests) and drill-postgres-pin.yml (the gitea-restore drill's PostgreSQL image). Needs gh with
+# GH_TOKEN, a token that may push and open pull requests: the GitHub App's, never a personal
+# token, and not GITHUB_TOKEN, whose pull requests start no workflow.
 # With BOT_SLUG (the App's slug) and REPOSITORY (owner/name) set, it commits as the App's bot
 # user and pushes with GH_TOKEN; without them, with the checkout's own identity and remote.
 set -euo pipefail
