@@ -38,6 +38,7 @@ LOG_PLACE="the validate log in the run's evidence"
 LEFT_OUT=(
   "s3-edge: tests the Caddy in front of the AWS emulator, which lets only presigned S3 requests through; on preprod the browser talks to Amazon S3, where s3-upload proves the presigned upload and download and the bucket's CORS rule"
   "db-entry: connects to a customer database at its public address, and preprod has no public database entry"
+  "console-admin: signs in as the staging console account, whose password exists only on the staging host; preprod has no console account of its own"
 )
 BILLING="${VALIDATE_BILLING:-off}"
 ONLY_JOURNEY=""
@@ -52,6 +53,8 @@ JOURNEY_GROUPS_MAX_PARALLEL=2
 SCREENS_MAX_HOST_LOAD="" # the machine runs no part of the platform
 
 IDENTITY=preprod-validate
+# No console account: see console-admin in LEFT_OUT.
+LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL="" LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE=""
 LOOP_RUNTIME_DOGFOOD_CLOUD_URL=https://cloud.preprod.getloopscale.com
 LOOP_RUNTIME_DOGFOOD_APP_URL=https://app.preprod.getloopscale.com
 LOOP_RUNTIME_DOGFOOD_AUTH_URL=https://auth.preprod.getloopscale.com

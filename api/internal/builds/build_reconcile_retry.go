@@ -166,6 +166,12 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 	}
 
 	// Plan v1.2 T3.1 — propagate Render error instead of panicking the retry loop.
+	plan, err := r.resolvePlan(ctx, build.TenantID)
+	if err != nil {
+		r.logger.Error("reconcile loop: tenant plan lookup failed on retry", "build_id", build.ID, "error", err)
+		r.failBuild(ctx, build, "Failed to read the tenant's plan on retry")
+		return
+	}
 	renderedManifests, renderErr := manifests.Render(manifests.RenderInput{
 		TenantID:          build.TenantID,
 		ProjectID:         build.ProjectID,
@@ -179,11 +185,8 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 		PrometheusAddress:   r.cfg.PrometheusAddress,
 		ProgressiveDelivery: r.cfg.ProgressiveDelivery,
 		LeanResources:       r.cfg.LeanResources,
-		// T6.2 of deep-review-remediation-plan (closes find_code_006 / CODE-006 MEDIUM):
-		// populate tenant plan so canary steps match subscription tier.
-		// Pre-T6.2 every Pro/Team/Enterprise tenant silently received
-		// Starter canary (50/100 setWeight, no AnalysisRun).
-		Plan: r.resolvePlan(ctx, build.TenantID),
+		// The tenant's plan picks the canary steps and the pods' PriorityClass (#682).
+		Plan: plan,
 	})
 	if renderErr != nil {
 		r.logger.Error("reconcile loop: manifests.Render failed on retry", "build_id", build.ID, "error", renderErr)

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -312,6 +313,15 @@ func (k Kubectl) DumpDatabase(ctx context.Context, timeout time.Duration) ([]byt
 	if _, err := k.raw(ctx, nil, "-n", k.Namespace, "wait", "--for=condition=Ready", "pod/"+dumpPod, "--timeout="+timeout.String()); err != nil {
 		return nil, err
 	}
+	versions, err := k.kubectl(ctx, nil, "-n", k.Namespace, "exec", dumpPod, "--", "sh", "-c",
+		`pg_dump --version && psql -XAt -c 'SHOW server_version_num'`)
+	if err != nil {
+		return nil, err
+	}
+	client, server, _ := strings.Cut(versions, "\n")
+	if err := checkDumpable(client, strings.TrimSpace(server)); err != nil {
+		return nil, err
+	}
 	dump, err := k.raw(ctx, nil, "-n", k.Namespace, "exec", dumpPod, "--", "pg_dump", "-Fc", "--no-owner", "--no-acl")
 	if err != nil {
 		return nil, err
@@ -320,6 +330,30 @@ func (k Kubectl) DumpDatabase(ctx context.Context, timeout time.Duration) ([]byt
 		return nil, errors.New("pg_dump wrote nothing")
 	}
 	return dump, nil
+}
+
+var pgDumpVersion = regexp.MustCompile(`^pg_dump \(PostgreSQL\) (\d+)\.(\d+)`)
+
+// checkDumpable refuses a pg_dump older than the server it would dump. pg_dump supports older
+// servers only: one behind the server's minor writes what that minor added, such as the
+// pg_attver column option of PostgreSQL 16.16, and the restore refuses it. client is the
+// output of pg_dump --version, server the server's server_version_num.
+func checkDumpable(client, server string) error {
+	m := pgDumpVersion.FindStringSubmatch(client)
+	if m == nil {
+		return fmt.Errorf("read the version of pg_dump from %q", client)
+	}
+	major, _ := strconv.Atoi(m[1])
+	minor, _ := strconv.Atoi(m[2])
+	serverNum, err := strconv.Atoi(server)
+	if err != nil {
+		return fmt.Errorf("read the server's version from %q: %w", server, err)
+	}
+	if major*10000+minor < serverNum {
+		return fmt.Errorf("pg_dump %d.%d is older than the database server, PostgreSQL %d.%d: run the drill with a --postgres-image of %d.%d or newer",
+			major, minor, serverNum/10000, serverNum%10000, serverNum/10000, serverNum%10000)
+	}
+	return nil
 }
 
 // dumpManifest is a pod that can run pg_dump as the running Gitea: libpq reads the host,

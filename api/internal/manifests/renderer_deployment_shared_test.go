@@ -13,7 +13,7 @@ import (
 // shared builders reaches both.
 
 func legacyInput() (RenderInput, AppManifestInput) {
-	ri := RenderInput{TenantID: "tn-x", ProjectID: "proj", Environment: "production", BuildID: "b1", ReleaseID: "r1"}
+	ri := RenderInput{Plan: "starter", TenantID: "tn-x", ProjectID: "proj", Environment: "production", BuildID: "b1", ReleaseID: "r1"}
 	app := AppManifestInput{
 		Name: "api", Type: "server", Port: 8080, ImageRef: "example/api@sha256:abc",
 		Env: map[string]string{"B": "2", "A": "1"}, Secrets: []string{"DB_URL"},
@@ -40,7 +40,7 @@ func TestLegacyDeploymentPodIsTheSharedPodSpec(t *testing.T) {
 
 	d := buildDeployment(scopeFor(t, ri), app, app.Port)
 
-	want := buildAppPodSpec(buildAppContainer(scopeFor(t, ri), app, app.Port))
+	want := buildAppPodSpec(scopeFor(t, ri), buildAppContainer(scopeFor(t, ri), app, app.Port))
 	if !reflect.DeepEqual(d.Spec.Template.Spec, want) {
 		t.Errorf("legacy Deployment pod spec diverges from the shared builder:\n got  %+v\n want %+v",
 			d.Spec.Template.Spec, want)

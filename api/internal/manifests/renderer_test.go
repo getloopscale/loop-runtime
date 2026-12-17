@@ -12,6 +12,7 @@ import (
 
 func baseInput() RenderInput {
 	return RenderInput{
+		Plan: "starter",
 		TenantID:          "acme",
 		ProjectID:         "webapp",
 		Environment:       "production",
@@ -145,6 +146,7 @@ func TestRender_IngressRouteTLS_UsesSecretName(t *testing.T) {
 // failure mode is just recoverable now.
 func TestRender_ReturnsErrorOnEmptyClusterIssuerName(t *testing.T) {
 	input := RenderInput{
+		Plan: "starter",
 		TenantID:    "acme",
 		ProjectID:   "webapp",
 		Environment: "production",

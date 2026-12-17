@@ -19,7 +19,9 @@
 #      member identity the team roles journey acts as. Both live in Kratos, which a
 #      rebuild empties, so they are seeded on every run; their passwords are
 #      random and never written down, and the sessions and the token stay under the state
-#      directory, mode 0600.
+#      directory, mode 0600. Where the environment names a console account
+#      (LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_*), it is seeded too, with the password of its file,
+#      so the account people sign in with survives the rebuild (#706).
 #   3. Puts the validation tenant on the plan of VALIDATE_PLAN (set_plan below).
 #   4. Binds the environment's GitHub App's installation on the fixture repository to the
 #      validation tenant (bind_fixture_installation below).
@@ -79,6 +81,9 @@ export LOOP_RUNTIME_DOGFOOD_SESSION_PATH="$STATE_DIR/validate/session"
 MEMBER_SESSION="$STATE_DIR/validate/member/session"
 export LOOP_RUNTIME_DOGFOOD_MEMBER_SESSION_PATH="$MEMBER_SESSION"
 export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL="$IDENTITY-member@getloopscale.com"
+# The console account people sign in with, and the file that holds its password; both empty
+# where the environment has none (environments/<environment>.sh).
+export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE
 
 # The journeys that exercise what an environment runs: loop-runtime-api, loop-console and its
 # /engine proxy, and Kratos. Every journey checks the deep health before its scenarios.
@@ -97,6 +102,9 @@ export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL="$IDENTITY-member@getloopscale.com"
 #   j10 environments: the list has each environment of a project once
 #   j14 audit log: the engine's audit entries, filtered by action and by time
 #   j15 profile: Kratos whoami answers, and the settings flow changes the profile name
+#   console-admin: the console account of the environment signs in through the Kratos
+#     password flow with the password of its file, has a verified address, exchanges its
+#     session for a token of its team, and signs out (#706)
 #   j18 status: the deep health, and the engine health through the proxy
 #   app-lifecycle: deploys a real app (fixtures/env-probe) to the project staging-validate
 #     of the validation tenant, then checks two secrets after a redeploy of the same
@@ -229,7 +237,7 @@ export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL="$IDENTITY-member@getloopscale.com"
 #     no deployed environment has (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || alert-signals || admission-limits || networkpolicy-guard}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || alert-signals || admission-limits || networkpolicy-guard}"
 # JOURNEYS split into groups that run side by side (infra/staging/journey-groups.sh), one
 # per line as "<identity>: <label filter>"; the journeys of a group run one after another,
 # as the whole suite used to. One after another the journeys took 23 minutes, most of it
@@ -260,7 +268,7 @@ JOURNEY_GROUPS=(
 "sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25"
 "pair: gitops-pair"
 "validate: app-lifecycle || j10 || j11 || j14"
-"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || alert-signals || admission-limits || networkpolicy-guard"
+"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || networkpolicy-guard"
 "webhooks: webhooks"
 "cli: cli"
 "mcp: mcp-platform"
@@ -440,6 +448,12 @@ identities() {
 # member identity's session to $MEMBER_SESSION; the journey that uses it exchanges it for
 # tokens itself, because a token names the team active when it is minted.
 #
+# Where the environment names a console account, it is seeded last, with the password of
+# $LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE: the seed reads the file itself, so the
+# password is on no command line, in no environment and in no log. Its session is exchanged
+# once, which gives the account its team. A second run finds the account as it left it and
+# changes nothing (#706).
+#
 # It runs in a subshell inside an `if`, where bash ignores errexit: every step that can
 # fail returns on its own.
 seed_token() {
@@ -455,23 +469,54 @@ seed_token() {
     curl -fsS -o /dev/null "http://127.0.0.1:$port/health/ready" 2>/dev/null && break
     sleep 1
   done
+  # seed_identity <email> <session file> [<password file>]: without a password file, the
+  # identity gets a random password nobody keeps.
   seed_identity() {
-    password=$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)
+    local password_file="${3:-}"
+    password=""
+    [[ -n "$password_file" ]] || password=$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)
     CORE_CONTEXT=core KRATOS_ADMIN_URL="http://127.0.0.1:$port" EMAIL="$1" \
-      SEED_PASSWORD="$password" PUBLIC_KRATOS_URL="$LOOP_RUNTIME_DOGFOOD_AUTH_URL" PUBLIC_CLOUD_URL="$LOOP_RUNTIME_DOGFOOD_APP_URL" \
+      SEED_PASSWORD="$password" SEED_PASSWORD_FILE="$password_file" PUBLIC_KRATOS_URL="$LOOP_RUNTIME_DOGFOOD_AUTH_URL" PUBLIC_CLOUD_URL="$LOOP_RUNTIME_DOGFOOD_APP_URL" \
       SESSION_FILE="$2" LOOP_RUNTIME_DEV_CREDENTIALS="$dir/no-dev-credentials.json" \
       "$dir/loop-runtime-ops" seed admin-loop-runtime-dev || return 1
     chmod 600 "$2"
   }
+  # rate_limit_wait <headers file>: the seconds a 429 asks to wait, from Retry-After in
+  # seconds or X-RateLimit-Reset as a Unix time (the console's limiter sets it), else 10;
+  # always between 1 and 60.
+  rate_limit_wait() {
+    local retry reset seconds=10
+    retry=$(tr -d '\r' <"$1" 2>/dev/null | awk -F': *' 'tolower($1) == "retry-after" { print $2; exit }')
+    reset=$(tr -d '\r' <"$1" 2>/dev/null | awk -F': *' 'tolower($1) == "x-ratelimit-reset" { print $2; exit }')
+    if [[ "$retry" =~ ^[0-9]+$ ]]; then
+      seconds=$retry
+    elif [[ "$reset" =~ ^[0-9]+$ ]]; then
+      seconds=$(( reset - $(date +%s) + 1 ))
+    fi
+    (( seconds >= 1 )) || seconds=1
+    (( seconds <= 60 )) || seconds=60
+    echo "$seconds"
+  }
   # exchange_token <home>: the session in <home>/session for a token in <home>/jwt.
+  # loop-console exchanges at most 10 sessions a minute per client address, and this seed
+  # exchanges one per identity, nine with the console account (#706). A 429 is waited
+  # out (rate_limit_wait) and asked again, up to 5 attempts in all; past them the seed fails
+  # with the status.
   exchange_token() {
+    local attempt attempts=5 wait
     # The session cookie goes to curl through a file, never on a command line.
     printf 'Cookie: ory_kratos_session=%s\n' "$(<"$1/session")" >"$1/session-header" || return 1
-    code=$(curl -sS --max-time 30 -o "$1/exchange.json" -w '%{http_code}' -X POST \
-      -H @"$1/session-header" "$LOOP_RUNTIME_DOGFOOD_CLOUD_URL/v1/auth/session/token") || code=000
-    rm -f "$1/session-header"
+    for (( attempt = 1; ; attempt++ )); do
+      code=$(curl -sS --max-time 30 -D "$1/exchange.headers" -o "$1/exchange.json" -w '%{http_code}' -X POST \
+        -H @"$1/session-header" "$LOOP_RUNTIME_DOGFOOD_CLOUD_URL/v1/auth/session/token") || code=000
+      [[ "$code" == 429 && attempt -lt attempts ]] || break
+      wait=$(rate_limit_wait "$1/exchange.headers")
+      echo "POST /v1/auth/session/token answered HTTP 429; trying again in ${wait}s (attempt $attempt of $attempts)" >&2
+      sleep "$wait"
+    done
+    rm -f "$1/session-header" "$1/exchange.headers"
     if [[ "$code" != 200 ]]; then
-      echo "POST /v1/auth/session/token answered HTTP $code" >&2
+      echo "POST /v1/auth/session/token answered HTTP $code after $attempt attempts" >&2
       rm -f "$1/exchange.json"
       return 1
     fi
@@ -480,6 +525,16 @@ seed_token() {
     chmod 600 "$1/jwt"
     [[ -s "$1/jwt" ]] || { echo "the session exchange returned no access_token" >&2; return 1; }
   }
+  # The console admits a new account only for a granted address (getloopscale/loop-console#844),
+  # and after the 06:00 rebuild no identity has a team: grant them all before the first seed.
+  local granted=("$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL")
+  while read -r name; do
+    if [[ "$name" == validate ]]; then granted+=("$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL"); else granted+=("$IDENTITY-$name@getloopscale.com"); fi
+  done < <(identities)
+  # The console account too: the rebuild empties the list, and without a grant the account
+  # gets no team and the console-admin journey is refused (#706).
+  [[ -z "$LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE" ]] || granted+=("$LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL")
+  bash infra/staging/grant-early-access.sh core "${granted[@]}" >/dev/null || { echo "the identities were not granted early access" >&2; return 1; }
   mkdir -p "$(dirname "$MEMBER_SESSION")" && chmod 700 "$(dirname "$MEMBER_SESSION")" || return 1
   seed_identity "$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL" "$MEMBER_SESSION" || return 1
   while read -r name; do
@@ -491,6 +546,13 @@ seed_token() {
     exchange_token "$home" || return 1
     echo "identity $name ($email) seeded; token written to $home/jwt"
   done < <(identities)
+  [[ -n "$LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE" ]] || return 0
+  home="$STATE_DIR/validate/console-admin"
+  email="$LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL"
+  mkdir -p "$home" && chmod 700 "$home" || return 1
+  seed_identity "$email" "$home/session" "$LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE" || return 1
+  exchange_token "$home" || return 1
+  echo "console account $email seeded from $LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE; its team exists"
 }
 
 # set_plan: puts the validation tenant on $PLAN. A tenant starts on Starter, whose 50
@@ -635,6 +697,8 @@ run_suite() {
   fi
   export LOOP_RUNTIME_DOGFOOD_KRATOS_ADMIN_URL="http://127.0.0.1:$port"
   export LOOP_RUNTIME_DOGFOOD_CELL_CONTEXTS="$CELL_CONTEXTS"
+  # The journeys that sign up grant their addresses on this cluster first (GrantEarlyAccess).
+  export LOOP_RUNTIME_DOGFOOD_CORE_CONTEXT=core
   export DOGFOOD_SUITE="$STATE_DIR/validate/dogfood.test"
   (cd infra/tests && GOWORK=off go test -c -tags=live -o "$DOGFOOD_SUITE" ./livetest/dogfood/) || return 1
   export -f run_group identity_dir
@@ -685,7 +749,15 @@ run_screens() {
     awk -v l="$load" -v max="$SCREENS_MAX_HOST_LOAD" 'BEGIN { exit !(l < max) }' || { echo "host load $load stayed at $SCREENS_MAX_HOST_LOAD or above; the screen pass did not run" >&2; return 1; }
   fi
   mkdir -p "$work" && chmod 700 "$work"
+  # The Registration screen signs up delivered+screens-<run>@resend.dev; the console admits
+  # that account only once its address is granted (getloopscale/loop-console#844).
+  local run
+  run=$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  kube_env
+  bash "$CHECKOUT/infra/staging/grant-early-access.sh" core "delivered+screens-$run@resend.dev" >/dev/null ||
+    { echo "the screen pass's registration address was not granted early access" >&2; return 1; }
   docker run --rm --init --ipc=host --network host \
+    -e SCREENS_RUN="$run" \
     -v "$dir:/screens:ro" -v "$work:/work" -v "$LOOP_RUNTIME_DOGFOOD_SESSION_PATH:/session:ro" \
     -e SCREENS_SESSION_FILE=/session -e SCREENS_BASE_URL="$LOOP_RUNTIME_DOGFOOD_APP_URL" \
     -e SCREENS_AUTH_URL="$LOOP_RUNTIME_DOGFOOD_AUTH_URL" -e SCREENS_MCP_URL="$LOOP_RUNTIME_DOGFOOD_MCP_URL" \

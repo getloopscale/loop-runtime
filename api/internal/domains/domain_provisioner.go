@@ -100,6 +100,7 @@ type DomainProvisioner struct {
 	savedScaling   SavedScaling        // nil = render the build's scaling
 	sync           SyncTrigger         // nil = push only; nothing reaches the cell until the next sync
 	latest         LatestReleases      // nil = a release being delivered is not looked for
+	plans          manifests.PlanSource
 }
 
 // SyncTrigger starts the Argo CD sync of an Application.
@@ -207,6 +208,9 @@ type DomainProvisionerConfig struct {
 	// the provisioner builds (Config.ProgressiveDelivery / Config.LeanResources).
 	ProgressiveDelivery bool
 	LeanResources       bool
+	// Plans answers the tenant's plan, which picks its pods' PriorityClass and
+	// canary steps. Required: a render without it fails (#682).
+	Plans manifests.PlanSource
 }
 
 // DefaultDomainProvisionerConfig returns sensible defaults.
@@ -244,6 +248,7 @@ func NewDomainProvisioner(
 		progressive:    cfg.ProgressiveDelivery,
 		leanResources:  cfg.LeanResources,
 		interval:       interval,
+		plans:          cfg.Plans,
 	}
 }
 
@@ -516,6 +521,12 @@ func (p *DomainProvisioner) provisionDomain(ctx context.Context, d ports.CustomD
 
 		// Plan v1.2 T3.1 — propagate Render error inside the lock so the
 		// caller can fail the domain provisioning gracefully.
+		// The plan the deploy rendered with, from the same source: the pods keep
+		// their PriorityClass and do not restart for a domain (#682).
+		plan, err := manifests.ResolvePlan(ctx, p.plans, d.TenantID)
+		if err != nil {
+			return err
+		}
 		renderedYAML, renderErr := manifests.Render(manifests.RenderInput{
 			TenantID:          d.TenantID,
 			ProjectID:         d.ProjectName,
@@ -529,6 +540,7 @@ func (p *DomainProvisioner) provisionDomain(ctx context.Context, d ports.CustomD
 			PrometheusAddress:   p.prometheusAddr,
 			ProgressiveDelivery: p.progressive,
 			LeanResources:       p.leanResources,
+			Plan:                plan,
 		})
 		if renderErr != nil {
 			return fmt.Errorf("manifests.Render: %w", renderErr)
@@ -691,6 +703,12 @@ func (p *DomainProvisioner) removeDomain(ctx context.Context, d ports.CustomDoma
 		}
 
 		// Plan v1.2 T3.1 — propagate Render error from the domain-removal path.
+		// The plan the deploy rendered with, from the same source: the pods keep
+		// their PriorityClass and do not restart for a domain (#682).
+		plan, err := manifests.ResolvePlan(ctx, p.plans, d.TenantID)
+		if err != nil {
+			return err
+		}
 		rendered, renderErr := manifests.Render(manifests.RenderInput{
 			TenantID:          d.TenantID,
 			ProjectID:         d.ProjectName,
@@ -704,6 +722,7 @@ func (p *DomainProvisioner) removeDomain(ctx context.Context, d ports.CustomDoma
 			PrometheusAddress:   p.prometheusAddr,
 			ProgressiveDelivery: p.progressive,
 			LeanResources:       p.leanResources,
+			Plan:                plan,
 		})
 		if renderErr != nil {
 			return fmt.Errorf("manifests.Render (domain remove): %w", renderErr)

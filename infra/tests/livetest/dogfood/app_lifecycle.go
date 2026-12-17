@@ -30,6 +30,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	apiv1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 )
 
 // The building blocks of the app lifecycle journey
@@ -867,6 +869,8 @@ type PodState struct {
 	Message  string
 	Node     string
 	Restarts int
+	// PriorityClass is the pod's spec.priorityClassName.
+	PriorityClass string
 }
 
 // AppPods lists the pods of an app (label app=<name>) in a namespace of one cell.
@@ -881,7 +885,8 @@ func AppPods(ctx context.Context, kubectl Kubectl, cell, namespace, app string) 
 				Name string `json:"name"`
 			} `json:"metadata"`
 			Spec struct {
-				NodeName string `json:"nodeName"`
+				NodeName          string `json:"nodeName"`
+				PriorityClassName string `json:"priorityClassName"`
 			} `json:"spec"`
 			Status struct {
 				Phase             string `json:"phase"`
@@ -901,6 +906,7 @@ func AppPods(ctx context.Context, kubectl Kubectl, cell, namespace, app string) 
 		pod := PodState{
 			Name: item.Metadata.Name, Phase: item.Status.Phase, Reason: item.Status.Reason,
 			Message: item.Status.Message, Node: item.Spec.NodeName,
+			PriorityClass: item.Spec.PriorityClassName,
 		}
 		for _, c := range item.Status.ContainerStatuses {
 			pod.Restarts += c.RestartCount
@@ -908,6 +914,21 @@ func AppPods(ctx context.Context, kubectl Kubectl, cell, namespace, app string) 
 		pods = append(pods, pod)
 	}
 	return pods, nil
+}
+
+// TenantPriorityClass returns the PriorityClass a tenant's app pods run at: the class of the
+// plan on its Tenant CR, in the core cluster (getloopscale/loop-runtime#682).
+func TenantPriorityClass(ctx context.Context, kubectl Kubectl, coreContext, tenantID string) (string, error) {
+	out, err := kubectl(ctx, "--context", coreContext, "-n", "loop-runtime-system", "get",
+		"tenants.runtime.getloopscale.com", tenantID, "-o", "jsonpath={.spec.plan}")
+	if err != nil {
+		return "", err
+	}
+	plan := strings.TrimSpace(out)
+	if plan == "" {
+		return "", fmt.Errorf("the Tenant CR %s has no plan", tenantID)
+	}
+	return apiv1.PlanTier(plan).PriorityClass().Name, nil
 }
 
 // EvictedForDisk reports a pod the kubelet evicted because it used more disk than declared:

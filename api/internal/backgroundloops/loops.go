@@ -134,6 +134,9 @@ func newReconcileLoop(cfg config.Config, d Deps, logger *slog.Logger) *builds.Bu
 	}
 	// J-16: deploy.failed outbox emit on the reconcile-retry FAILED path.
 	loop.WithDeployEventStore(store.NewDeployEventStoreSqlc())
+	// The plan picks the canary steps and the pods' PriorityClass (#682). On the
+	// background pool: plan lookups carry no tenant scope.
+	loop.WithPlanLookup(store.NewPlanLimitsStore(d.WorkerPool))
 	return loop
 }
 
@@ -207,6 +210,8 @@ func newDomainProvisioner(cfg config.Config, d Deps, logger *slog.Logger) *domai
 			PrometheusAddress:   cfg.PrometheusAddress,
 			ProgressiveDelivery: cfg.ProgressiveDelivery,
 			LeanResources:       cfg.LeanResources,
+			// The plan the deploy rendered with, from the same store (#682).
+			Plans: store.NewPlanLimitsStore(d.WorkerPool),
 		})
 	// The provisioner renders the running release again to add or remove a
 	// host, and must write the saved scale, not the build's. On the background

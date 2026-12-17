@@ -26,7 +26,7 @@ func TestResources_DefaultFallback(t *testing.T) {
 }
 
 func TestResources_LeanFallback_WhenInputIsLean(t *testing.T) {
-	ri := RenderInput{LeanResources: true}
+	ri := RenderInput{Plan: "starter", LeanResources: true}
 	if got := ri.cpuRequest(); got != "50m" {
 		t.Errorf("lean cpu request = %q, want 50m", got)
 	}
@@ -57,6 +57,7 @@ func TestResources_LeanFlagIgnoresExplicit(t *testing.T) {
 	// lean mode MUST NOT override it. Otherwise lean mode would silently
 	// shrink production deploys where capacity planning is explicit.
 	ri := RenderInput{
+		Plan: "starter",
 		LeanResources:        true,
 		DefaultCPURequest:    "200m",
 		DefaultMemoryRequest: "512Mi",

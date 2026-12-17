@@ -70,9 +70,12 @@ func SinkAddress(label string, at time.Time) string {
 	return fmt.Sprintf("delivered+%s-%d@resend.dev", label, at.UnixNano())
 }
 
-// SignUp registers a new identity through the browser registration flow and
-// returns the browser that holds its session.
+// SignUp grants the address early access, registers a new identity through the
+// browser registration flow and returns the browser that holds its session.
 func SignUp(ctx context.Context, env Env, email, password string) (*Browser, Response, error) {
+	if err := GrantEarlyAccess(ctx, email); err != nil {
+		return nil, Response{}, err
+	}
 	browser, err := NewBrowser(env, "")
 	if err != nil {
 		return nil, Response{}, err

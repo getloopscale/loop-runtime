@@ -46,3 +46,8 @@ func (f *fakeEnvironmentLocker) WithLock(ctx context.Context, tenant, project, e
 	}
 	return fn(nil)
 }
+
+// starterPlan answers the plan of a tenant with no subscription.
+type starterPlan struct{}
+
+func (starterPlan) GetTenantPlan(context.Context, string) (string, error) { return "", nil }
