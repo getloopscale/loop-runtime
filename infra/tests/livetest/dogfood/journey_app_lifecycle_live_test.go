@@ -271,19 +271,35 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 	})
 
 	// The app's public route counts requests per client (getloopscale/loop-runtime#677): the
-	// cell's rate-limit middleware admits a burst of 200 and 100 a second after it, so 1000
-	// requests sent at once get some 429s from Traefik, and the bucket refills seconds
-	// later. The app never answers 429 itself.
+	// cell's rate-limit middleware admits a burst of 200 and 100 a second after it, per
+	// Traefik pod. Whether 1000 requests at once pass that depends on how fast this host
+	// sends them (on staging one run got 235 429s, the next none), so the step sends rounds
+	// of 1000 until Traefik refuses some, at most 5, and reports the rate it reached. The
+	// app never answers 429 itself.
 	It("step 1c: the app's public route refuses a client past its rate limit, then serves it again", func() {
 		Expect(buildID).ToNot(BeEmpty(), "step 1c needs the app of step 1")
-		statuses, err := BurstApp(ctx, env.HTTPClient, appURL, "/health", 1000, 64)
-		must("step 1c: send 1000 requests to "+appURL+"/health at once", err)
-		By(fmt.Sprintf("step 1c: statuses of 1000 requests at once: %v", statuses))
-		Expect(statuses[http.StatusTooManyRequests]).To(BeNumerically(">", 0),
-			"the route admitted 1000 requests at once from one client; the rate limit is not on it")
-		Expect(statuses[http.StatusOK]).To(BeNumerically(">=", 200), "the route must admit at least its burst of 200")
-		Expect(statuses[http.StatusOK]+statuses[http.StatusTooManyRequests]).To(Equal(1000),
-			"every request must be answered or refused for the rate: %v", statuses)
+		const rounds, perRound = 5, 1000
+		total := map[int]int{}
+		started := time.Now()
+		for round := 1; round <= rounds && total[http.StatusTooManyRequests] == 0; round++ {
+			statuses, err := BurstApp(ctx, env.HTTPClient, appURL, "/health", perRound, 128)
+			must(fmt.Sprintf("step 1c: round %d of %d requests to %s/health", round, perRound, appURL), err)
+			By(fmt.Sprintf("step 1c: round %d: %v", round, statuses))
+			for status, n := range statuses {
+				total[status] += n
+			}
+		}
+		sent := 0
+		for _, n := range total {
+			sent += n
+		}
+		rate := float64(sent) / time.Since(started).Seconds()
+		By(fmt.Sprintf("step 1c: %d requests at %.0f a second: %v", sent, rate, total))
+		Expect(total[http.StatusTooManyRequests]).To(BeNumerically(">", 0),
+			"the route admitted %d requests at %.0f a second from one client; the rate limit is not on it", sent, rate)
+		Expect(total[http.StatusOK]).To(BeNumerically(">=", 200), "the route must admit at least its burst of 200")
+		Expect(total[http.StatusOK]+total[http.StatusTooManyRequests]).To(Equal(sent),
+			"every request must be answered or refused for the rate: %v", total)
 
 		must("", WaitFor(ctx, "step 1c: GET "+appURL+"/health answers 200 again", 30*time.Second, 2*time.Second, func(ctx context.Context) (bool, string) {
 			status, err := CallApp(ctx, env.HTTPClient, appURL, "/health")
