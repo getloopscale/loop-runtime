@@ -1256,6 +1256,22 @@ releases:
   # that runs there, so its load and its failures stay out of the platform's data. The
   # databases are created at run time, one per account, and every client goes through the
   # cluster's pooler. A cluster that is full is followed by another entry in the list.
+  {{- /*
+    The bounds of a customer's session, in every environment that installs a tenant
+    cluster (#680). An environment's own values win over them. Where they act, the
+    customer cannot lift them: PgBouncer's timeouts hold whatever the session SETs, and
+    temp_file_limit is a superuser setting.
+    - query_timeout 300: PgBouncer cancels a query running past 5 minutes, the time
+      Traefik waits for an app's response headers (serversTransport responseHeaderTimeout).
+    - idle_transaction_timeout 60: a transaction idle for a minute holds its locks and a
+      pooled server connection out of reach of the database's other clients; a minute is
+      the edge's read timeout for one request.
+    - temp_file_limit 1GB: the temporary files one process may write (sorts, hashes), a
+      fifth of staging's 5Gi volume, so one query cannot fill the disk the cluster's
+      customers share.
+  */}}
+  {{- $tenantPoolerBounds := dict "query_timeout" "300" "idle_transaction_timeout" "60" }}
+  {{- $tenantServerBounds := dict "temp_file_limit" "1GB" }}
   {{- range $tenantCluster := .Values | get "tenantPostgres.clusters" list }}
   - name: {{ $tenantCluster.name }}
     continueOnError: true
@@ -1286,7 +1302,7 @@ releases:
         resources:
           cpu: {{ $tenantCluster | get "cpu" "500m" | quote }}
           memory: {{ $tenantCluster | get "memory" "512Mi" | quote }}
-        parameters: {{ $tenantCluster | get "parameters" dict | toJson }}
+        parameters: {{ merge (deepCopy ($tenantCluster | get "parameters" dict)) $tenantServerBounds | toJson }}
         {{- $tenantBackup := $.Values | get "tenantPostgres.backup" dict }}
         {{- $tenantBackupPurpose := $tenantBackup | get "bucketPurpose" "" }}
         # Customer data goes to a bucket and a role of its own, never the platform's
@@ -1326,7 +1342,7 @@ releases:
           enabled: true
           instances: {{ $tenantCluster | get "pooler.instances" 1 }}
           poolMode: {{ $tenantCluster | get "pooler.poolMode" "transaction" }}
-          parameters: {{ $tenantCluster | get "pooler.parameters" dict | toJson }}
+          parameters: {{ merge (deepCopy ($tenantCluster | get "pooler.parameters" dict)) $tenantPoolerBounds | toJson }}
           clients: {{ $tenantCluster | get "pooler.clients" list | toJson }}
           clientTLSSecret: {{ $tenantCluster | get "pooler.clientTLSSecret" "" | quote }}
           publicEntry:
