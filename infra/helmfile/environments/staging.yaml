@@ -279,6 +279,11 @@ tenantPostgres:
     # The host's address on the core cluster's network, where HAProxy connects from; the
     # Service keeps it (externalTrafficPolicy Local). Nothing else may send a PROXY header.
     trustedPeers: ["10.40.0.1/32"]
+    # The address publicHost resolves to, the host's public one (getent hosts on 2026-12-16).
+    # Apps run in the cells and reach the entry through it, so the operators open TCP 5432
+    # to it alone in every tenant namespace (getloopscale/loop-runtime#666). The app
+    # lifecycle journey connects to publicHost from an app and fails if this drifts.
+    appEgressCidrs: ["189.24.5.17/32"]
   # Base backups and the WAL archive of every cluster go to
   # <namePrefix>-tenant-postgres-backups-<accountId>, as the role <namePrefix>-core-tenant-postgres
   # (infra-live storage/s3 and identity/core-tenant-postgres), under the cluster's name. A

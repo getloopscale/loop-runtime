@@ -11,6 +11,7 @@ Set-equal to the rendered ConfigMap keys (hermetic Go guard).
 | `GITEA_ORG` | `loop-runtime` | operator runtime config |
 | `GITEA_URL` | (empty) | operator runtime config |
 | `INGRESS_NAMESPACE` | `traefik` | operator runtime config |
+| `TENANT_DATABASE_EGRESS_CIDRS` | (empty) | public CIDRs of the database entry tenant apps may reach on TCP 5432 |
 | `MINIO_ENDPOINT` | (empty) | operator runtime config |
 | `REGISTRY_CIDRS` | (empty) | operator runtime config |
 | `LOOP_RUNTIME_TENANT_MAX_CONCURRENT` | `5` | operator runtime config |

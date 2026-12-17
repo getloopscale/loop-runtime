@@ -20,6 +20,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 - Preprod reads every third-party chart from an OCI mirror in its own account's ECR, `<account>.dkr.ecr.<region>.amazonaws.com/loopscale-charts`, so a slow answer from github.com no longer fails an install round. `chart-mirror.yml` fills it on develop through the `loopscale-chart-mirror` role by OIDC, once the repository variable `PREPROD_CHART_MIRROR_ROLE_READY` is `true`, and `infra/staging/chart-mirror.sh push` refuses any package whose sha256 differs from `infra/helmfile/environments/preprod.charts.lock`. The preflight logs helm in to the mirror. (#644)
+- Tenant apps can reach the internet over HTTP and HTTPS; mail ports, cluster, VPC and metadata addresses stay blocked. The operators' `allow-egress` policy opens TCP 80 and 443 to `0.0.0.0/0` and `::/0` except 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, fc00::/7 and fe80::/10, and drops its rule to the `default` namespace, which matched no pod. (#665)
 - The custom domain checks of staging and preprod use the test zone usetheo.dev: `staging-validate.usetheo.dev` and `preprod-validate.usetheo.dev`, the Domains screen of the screen pass and journey j11's default. Preprod verifies in usetheo.dev; staging still verifies through getloopscale.com.
 - Preprod pins this repository's images to 5df88fa, which has the promotion and rollback fixes (#620, #624, #627), and the console to loopconsole 31794eb and loopconsole-dashboard 920d385. Staging runs the same console builds.
 
@@ -76,6 +77,7 @@ to [Semantic Versioning](https://semver.org/).
 - The `dogfood-gate:open` and `dogfood-gate:close` tasks and the Dogfood SLO Gate dashboard, which served the removed rollback gate alert. (#552)
 
 ### Fixed
+- Tenant apps reach the platform's database entry. The tenant and preview operators take `TENANT_DATABASE_EGRESS_CIDRS` (chart value `config.tenantDatabaseEgressCidrs`), the entry's public addresses, and open TCP 5432 to those alone; they refuse to start on a private, shared or catch-all range. Staging sets the address of `db.staging.getloopscale.app`. (#666)
 - Preprod network check: reads each probe's verdict from the pod's exit code instead of an attach. A pod that ended before kubectl attached printed its verdict twice, and an open path was reported as `openopen` and counted as a failure (#648).
 - Preprod install: checks every tool it uses, yq included, before it touches a cluster, and names each missing one. A missing tool used to show only at the step that needed it (#645).
 - `database-bootstrap` runs on a managed database whose master user is not a superuser, such as RDS. The roles SQL no longer names SUPERUSER and BYPASSRLS in `ALTER ROLE`, which Postgres allows only to a superuser, and stops instead when one of its roles holds either (#642).

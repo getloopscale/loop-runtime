@@ -10,6 +10,14 @@
 //   POST /hook        a webhook receiver (journey_webhooks_live_test.go): logs the
 //                     delivery as one JSON line, with its signature, event and
 //                     idempotency headers and the body in base64, and answers 200
+//   GET /dial?host=<h>&port=<p>[&tls=1]
+//                     opens a TCP connection from the app to host:port (and a TLS
+//                     handshake with tls=1), sends nothing, closes it, and answers
+//                     {"connected": bool, "error": code or null, "ms": number}. The
+//                     app lifecycle journey reads what the tenant egress policy lets
+//                     an app reach (getloopscale/loop-runtime#665). "ETIMEDOUT" is a
+//                     connection the network dropped; "ECONNREFUSED" is one a host
+//                     answered and refused.
 //
 // The value of a variable never leaves the process: the caller compares the
 // SHA-256 with the one of the value it set. Only names that start with PROBE_
@@ -23,6 +31,8 @@
 
 const http = require("node:http");
 const crypto = require("node:crypto");
+const net = require("node:net");
+const tls = require("node:tls");
 
 const port = Number(process.env.PORT) || 3000;
 const probeName = /^PROBE_[A-Z0-9_]{1,64}$/;
@@ -61,6 +71,32 @@ function receiveHook(req, res, url) {
   });
 }
 
+// dial answers whether the app can open a connection to host:port. It never sends a byte
+// beyond the TLS handshake, and gives up after dialTimeoutMs.
+const dialTimeoutMs = 5000;
+function dial(res, url) {
+  const host = url.searchParams.get("host") || "";
+  const port = Number(url.searchParams.get("port"));
+  const useTLS = url.searchParams.get("tls") === "1";
+  if (!/^[A-Za-z0-9.:-]{1,253}$/.test(host) || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return send(res, 400, { error: "host and port are required" });
+  }
+  const started = Date.now();
+  let done = false;
+  const finish = (connected, error) => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    socket.destroy();
+    send(res, 200, { connected, error, ms: Date.now() - started });
+  };
+  const socket = useTLS
+    ? tls.connect({ host, port, servername: net.isIP(host) ? undefined : host }, () => finish(true, null))
+    : net.connect({ host, port }, () => finish(true, null));
+  const timer = setTimeout(() => finish(false, "ETIMEDOUT"), dialTimeoutMs);
+  socket.on("error", (err) => finish(false, err.code || err.message));
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://env-probe");
   console.log(JSON.stringify({ msg: "request", method: req.method, path: url.pathname, marker: url.searchParams.get("marker") }));
@@ -70,6 +106,9 @@ const server = http.createServer((req, res) => {
   }
   if (req.method !== "GET") {
     return send(res, 405, { error: "method not allowed" });
+  }
+  if (url.pathname === "/dial") {
+    return dial(res, url);
   }
   if (url.pathname === healthPath) {
     return send(res, 200, { status: "ok" });

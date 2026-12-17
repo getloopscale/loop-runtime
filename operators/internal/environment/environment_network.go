@@ -22,7 +22,7 @@ import (
 func (r *EnvironmentReconciler) reconcileNetworkPolicies(ctx context.Context, runtimeClient client.Client, nsName string) error {
 	ctx, span := reconcileloop.StartChildSpan(ctx, "environment.network_policies.ensure")
 	defer span.End()
-	return tenantpolicy.ApplyTenantNetworkPolicies(ctx, runtimeClient, nsName, r.ingressNS(), "networkpolicy")
+	return tenantpolicy.ApplyTenantNetworkPolicies(ctx, runtimeClient, nsName, r.ingressNS(), "networkpolicy", r.Egress)
 }
 
 // ingressNS returns the namespace where the ingress controller runs.

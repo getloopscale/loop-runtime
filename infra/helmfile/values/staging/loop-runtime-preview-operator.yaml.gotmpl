@@ -40,6 +40,9 @@ networkPolicy:
             matchLabels:
               kubernetes.io/metadata.name: argocd
 
+config:
+  tenantDatabaseEgressCidrs: {{ .Values.tenantPostgres.proxy.appEgressCidrs | join "," | quote }}
+
 kubeconfig:
   cell0:
     existingConfigMap: loop-runtime-cell-0-kubeconfig

@@ -25,6 +25,9 @@ service:
 # Operator configuration (environment variables via ConfigMap)
 config:
   ingressNamespace: "traefik"
+  # Public addresses of the platform's database entry, comma separated CIDRs. Tenant apps
+  # may open TCP 5432 to these and no other address; empty opens no database port.
+  tenantDatabaseEgressCidrs: ""
   loopRuntimePprofAddr: ""
   loopRuntimePprofEnabled: "false"
   otelExporterOtlpEndpoint: ""
