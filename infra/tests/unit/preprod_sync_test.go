@@ -50,9 +50,15 @@ case "$*" in
   *"get nodes"*) printf 10.50.140.7 ;;
   *"apply -f -"*) cat >/dev/null ;;
   *"get secret cosign-signing-key"*) printf -- '-----BEGIN PUBLIC KEY-----' | base64 ;;
+  *"get crd middlewares.traefik.io"*) printf boolean ;;
 esac
 `)
-	write("helm", "")
+	// helm writes down the cell it installs the Traefik CRDs on (infra/staging/traefik-crds.sh).
+	write("helm", `args=" $* "
+case "$args" in
+  *" upgrade --install traefik-crds "*) ctx="${args##*--kube-context }"; echo "traefik-crds|${ctx%% *}" >> "$CALLS" ;;
+esac
+`)
 	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "preprod", "sync.sh"), phase)
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "CALLS="+log, "APPROLE="+approle,
 		"RETRY_ATTEMPTS=1", "RETRY_PAUSE_SECONDS=0",
@@ -86,6 +92,8 @@ func TestPreprodSyncsEachClusterAfterTheLoadBalancersItReads(t *testing.T) {
 		t.Fatalf("sync.sh platform: %v\n%s", err, out)
 	}
 	want := []string{
+		"traefik-crds|cell-0",
+		"traefik-crds|cell-1",
 		"core||name!=promtail,name!=loop-edge|metrics= loki=",
 		"build|||metrics=store.example.com loki=",
 		"cell|cell-0||metrics=store.example.com loki=loki.example.com",
@@ -140,7 +148,7 @@ func TestPreprodSyncStagesRunAloneAndHandTheirLoadBalancersOn(t *testing.T) {
 		env   []string
 		want  []string
 	}{
-		{"core", nil, []string{"core||name!=promtail,name!=loop-edge|metrics= loki="}},
+		{"core", nil, []string{"traefik-crds|cell-0", "traefik-crds|cell-1", "core||name!=promtail,name!=loop-edge|metrics= loki="}},
 		{"build", nil, []string{"build|||metrics=store.example.com loki="}},
 		{"cell-1", []string{"LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME=given-store", "LOOP_RUNTIME_LOKI_ALB_DNS_NAME=given-loki"},
 			[]string{"cell|cell-1||metrics=given-store loki=given-loki"}},

@@ -5,10 +5,12 @@ package dogfood
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -109,5 +111,46 @@ func TestProbeStream_SeesABufferedResponse(t *testing.T) {
 	}
 	if got.First < 600*time.Millisecond || got.Last-got.First > 100*time.Millisecond {
 		t.Fatalf("timing %+v: the events of a held response arrive together at the end", got)
+	}
+}
+
+// The journey reads the body cap as the cell stored it. A Middleware applied before the
+// cell's CRD knew disableResponseBuffer has no such field, and the response is buffered.
+func TestAppBodyLimit_ReadsTheMiddlewareAsTheCellStoredIt(t *testing.T) {
+	var asked [][]string
+	kubectl := func(_ context.Context, args ...string) (string, error) {
+		asked = append(asked, args)
+		if args[1] == "cell-0" {
+			return "", errors.New(`Error from server (NotFound): middlewares.traefik.io "shop-api-body-limit" not found`)
+		}
+		return `{"spec":{"buffering":{"maxRequestBodyBytes":33554432,"disableResponseBuffer":true}}}`, nil
+	}
+	got, cell, err := AppBodyLimit(context.Background(), kubectl, []string{"cell-0", "cell-1"}, "tn-shop-production", "shop-api")
+	if err != nil {
+		t.Fatalf("AppBodyLimit: %v", err)
+	}
+	if cell != "cell-1" || got.MaxRequestBodyBytes != 32<<20 || !got.DisableResponseBuffer || got.DisableRequestBuffer {
+		t.Fatalf("read %+v on %s; want 32 MiB with the response streamed, on cell-1", got, cell)
+	}
+	want := []string{"--context", "cell-1", "-n", "tn-shop-production", "get", "middlewares.traefik.io", "shop-api-body-limit", "-o", "json"}
+	if !slices.Equal(asked[len(asked)-1], want) {
+		t.Errorf("asked %v, want %v", asked[len(asked)-1], want)
+	}
+}
+
+func TestAppBodyLimit_ReadsAMissingFieldAsBuffered(t *testing.T) {
+	kubectl := func(context.Context, ...string) (string, error) {
+		return `{"spec":{"buffering":{"maxRequestBodyBytes":33554432}}}`, nil
+	}
+	got, _, err := AppBodyLimit(context.Background(), kubectl, []string{"cell-0"}, "ns", "shop-api")
+	if err != nil || got.DisableResponseBuffer {
+		t.Fatalf("a Middleware without the field read as %+v, %v; want the response buffered", got, err)
+	}
+}
+
+func TestAppBodyLimit_FailsWhenNoCellHasIt(t *testing.T) {
+	kubectl := func(context.Context, ...string) (string, error) { return "", errors.New("NotFound") }
+	if _, _, err := AppBodyLimit(context.Background(), kubectl, []string{"cell-0", "cell-1"}, "ns", "shop-api"); err == nil {
+		t.Fatal("no cell has the Middleware and AppBodyLimit succeeded")
 	}
 }

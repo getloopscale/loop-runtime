@@ -333,6 +333,16 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		Expect(timing.Events).To(Equal(3))
 		Expect(timing.First).To(BeNumerically("<", 2*time.Second), "the first event waited for the stream to end: the response is buffered")
 		Expect(timing.Last-timing.First).To(BeNumerically(">=", 3*time.Second), "the events arrived together")
+
+		// The object as the cell stored it: a cell whose Middleware CRD predates Traefik
+		// v3.8.0 drops disableResponseBuffer without an error, and only this read shows it.
+		namespace := TenantNamespace(target.TenantID, target.Name, ProbeEnvironment)
+		limit, cell, err := AppBodyLimit(ctx, HostKubectl, CellContexts(), namespace, target.Name+"-"+ProbeApp)
+		must("step 1d: read the body-limit Middleware of "+target.Name+"-"+ProbeApp, err)
+		By(fmt.Sprintf("step 1d: %s stores %+v", cell, limit))
+		Expect(limit.DisableResponseBuffer).To(BeTrue(), "the Middleware on %s has no disableResponseBuffer: its CRD dropped it and responses are buffered", cell)
+		Expect(limit.DisableRequestBuffer).To(BeFalse())
+		Expect(limit.MaxRequestBodyBytes).To(Equal(int64(32 << 20)))
 	})
 
 	It("step 2: delivers two secrets of one app after a redeploy of the same image", func() {

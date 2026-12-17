@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -144,4 +145,17 @@ func ProbeStream(ctx context.Context, client *http.Client, appURL string, events
 		return timing, fmt.Errorf("read /stream after %d events: %w", timing.Events, err)
 	}
 	return timing, nil
+}
+
+// BodyLimit is what the journey reads of an app's body-limit Middleware on its cell.
+type BodyLimit struct {
+	MaxRequestBodyBytes   int64
+	DisableResponseBuffer bool
+	DisableRequestBuffer  bool
+}
+
+// AppBodyLimit reads the Middleware <app>-body-limit in namespace from the first cell that has
+// it, as the cell stored it: a field the cell's CRD does not know is not there.
+func AppBodyLimit(_ context.Context, _ Kubectl, _ []string, _, _ string) (BodyLimit, string, error) {
+	return BodyLimit{}, "", errors.New("not implemented")
 }
