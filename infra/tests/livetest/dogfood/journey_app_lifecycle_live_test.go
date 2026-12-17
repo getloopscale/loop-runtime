@@ -607,6 +607,77 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		}))
 	})
 
+	// An app that fills its disk is evicted alone (getloopscale/loop-runtime#671). With two
+	// replicas, one writes past its /tmp bound: the kubelet evicts that pod for ephemeral
+	// storage, and the other stays Running without a restart and answers on the app's URL.
+	It("step 7b: an app that fills its disk is evicted alone and its neighbour keeps serving", func() {
+		Expect(target.TenantID).ToNot(BeEmpty(), "step 7b needs the project of step 1")
+		namespace := TenantNamespace(target.TenantID, target.Name, ProbeEnvironment)
+		app := target.Name + "-" + ProbeApp
+		must("step 7b: scale to 2", engine.Scale(ctx, target.Name, ProbeEnvironment, ProbeApp, 2))
+		var cell string
+		var before []PodState
+		must("", WaitFor(ctx, "step 7b: two pods of "+app+" running", scaleTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			_, found, err := RolloutReplicas(ctx, HostKubectl, CellContexts(), namespace, app)
+			if err != nil {
+				return false, err.Error()
+			}
+			cell = found
+			pods, err := AppPods(ctx, HostKubectl, cell, namespace, app)
+			if err != nil {
+				return false, err.Error()
+			}
+			before = before[:0]
+			for _, p := range pods {
+				if p.Phase == "Running" {
+					before = append(before, p)
+				}
+			}
+			return len(before) == 2, fmt.Sprintf("%d running", len(before))
+		}))
+		By(fmt.Sprintf("step 7b: pods %s on %s and %s on %s", before[0].Name, before[0].Node, before[1].Name, before[1].Node))
+
+		// Past the 512Mi /tmp bound (api/internal/manifests AppTmpSizeLimit).
+		filled, err := ProbeFill(ctx, env.HTTPClient, appURL, 700)
+		must("step 7b: ask the app to write 700 MiB to /tmp", err)
+		By("step 7b: " + filled + " writes 700 MiB to /tmp")
+		var neighbour PodState
+		for _, p := range before {
+			if p.Name != filled {
+				neighbour = p
+			}
+		}
+		Expect(neighbour.Name).ToNot(BeEmpty(), "step 7b: %s is not one of the two running pods", filled)
+
+		must("", WaitFor(ctx, "step 7b: "+filled+" is evicted for ephemeral storage", 3*time.Minute, pollInterval, func(ctx context.Context) (bool, string) {
+			pods, err := AppPods(ctx, HostKubectl, cell, namespace, app)
+			if err != nil {
+				return false, err.Error()
+			}
+			for _, p := range pods {
+				if p.Name == filled {
+					return p.EvictedForDisk(), fmt.Sprintf("%s is %s %s: %s", p.Name, p.Phase, p.Reason, p.Message)
+				}
+			}
+			return false, filled + " is gone without an eviction seen"
+		}))
+
+		pods, err := AppPods(ctx, HostKubectl, cell, namespace, app)
+		must("step 7b: read the pods after the eviction", err)
+		var after *PodState
+		for i := range pods {
+			if pods[i].Name == neighbour.Name {
+				after = &pods[i]
+			}
+		}
+		Expect(after).ToNot(BeNil(), "step 7b: the neighbour %s is gone", neighbour.Name)
+		Expect(after.Phase).To(Equal("Running"), "step 7b: the neighbour %s left Running", neighbour.Name)
+		Expect(after.Restarts).To(Equal(neighbour.Restarts), "step 7b: the neighbour %s restarted", neighbour.Name)
+		status, err := CallApp(ctx, env.HTTPClient, appURL, "/health")
+		must("step 7b: GET /health after the eviction", err)
+		Expect(status).To(Equal(http.StatusOK), "step 7b: the app stopped answering after one pod was evicted")
+	})
+
 	It("step 8: deleting the project stops its app in every cell and takes its URL down", func() {
 		Expect(target.TenantID).ToNot(BeEmpty(), "step 8 needs the project of step 1")
 		Expect(appURL).ToNot(BeEmpty(), "step 8 needs the URL of step 1")

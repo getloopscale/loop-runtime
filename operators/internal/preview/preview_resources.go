@@ -112,6 +112,9 @@ func (r *PreviewReconciler) reconcilePreviewQuota(ctx context.Context, rtClient 
 			corev1.ResourcePersistentVolumeClaims: resource.MustParse(constants.QuotaPVCLimit),
 			"services.loadbalancers":              resource.MustParse(constants.QuotaLoadBalancerLimit),
 		}
+		for name, qty := range tenantpolicy.WorkloadQuota(resource.MustParse(previewQuotaCPU), resource.MustParse(previewQuotaMemory)) {
+			quota.Spec.Hard[name] = qty
+		}
 		return nil
 	})
 	if err != nil {

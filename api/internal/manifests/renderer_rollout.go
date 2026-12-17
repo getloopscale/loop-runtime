@@ -387,8 +387,8 @@ func buildAppContainer(ri renderScope, app AppManifestInput, port int) k8sContai
 		Name:  app.Name,
 		Image: app.ImageRef,
 		Resources: k8sResources{
-			Requests: k8sResourceList{CPU: ri.cpuRequest(), Memory: ri.memoryRequest()},
-			Limits:   k8sResourceList{CPU: ri.cpuLimit(), Memory: ri.memoryLimit()},
+			Requests: k8sResourceList{CPU: ri.cpuRequest(), Memory: ri.memoryRequest(), EphemeralStorage: AppEphemeralStorageRequest},
+			Limits:   k8sResourceList{CPU: ri.cpuLimit(), Memory: ri.memoryLimit(), EphemeralStorage: AppEphemeralStorageLimit},
 		},
 		SecurityContext: &k8sContainerSecurityContext{
 			AllowPrivilegeEscalation: &falseVal,
@@ -505,7 +505,7 @@ func buildAppPodSpec(container k8sContainer) k8sPodSpec {
 			SeccompProfile: &k8sSeccompProfile{Type: "RuntimeDefault"},
 		},
 		Volumes: []k8sVolume{
-			{Name: "tmp", EmptyDir: &k8sEmptyDir{}},
+			{Name: "tmp", EmptyDir: &k8sEmptyDir{SizeLimit: AppTmpSizeLimit}},
 		},
 		Containers:                    []k8sContainer{container},
 		TerminationGracePeriodSeconds: 30,
