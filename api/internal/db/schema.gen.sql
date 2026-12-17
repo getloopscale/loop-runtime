@@ -107,6 +107,18 @@ BEGIN
 END;
 $$;
 
+-- Name: deploy_events_append(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.deploy_events_append() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    INSERT INTO platform_events (source, idempotency_key, event_type, tenant_id, correlation_id, payload)
+    VALUES ('loop-runtime-api', NEW.transition_id, NEW.event_type, NEW.tenant_id, NEW.correlation_id, NEW.payload);
+    RETURN NEW;
+END
+$$;
+
 -- Name: metering_cost(bigint, interval); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.metering_cost(req_millicore bigint, dur interval) RETURNS bigint
@@ -439,6 +451,22 @@ CREATE SEQUENCE public.platform_events_id_seq
 -- Name: platform_events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
 
 ALTER SEQUENCE public.platform_events_id_seq OWNED BY public.platform_events.id;
+
+-- Name: deploy_events; Type: VIEW; Schema: public; Owner: -
+
+CREATE VIEW public.deploy_events WITH (security_invoker='true') AS
+ SELECT id,
+    idempotency_key AS transition_id,
+    event_type,
+    tenant_id,
+    COALESCE((payload ->> 'project'::text), ''::text) AS project_id,
+    COALESCE((payload ->> 'deploy_id'::text), ''::text) AS deploy_id,
+    correlation_id,
+    payload,
+    occurred_at,
+    drained_at
+   FROM public.platform_events
+  WHERE ((source = 'loop-runtime-api'::text) AND (event_type = ANY (ARRAY['deploy.succeeded'::text, 'deploy.failed'::text])));
 
 -- Name: environment_targets; Type: TABLE; Schema: public; Owner: -
 
@@ -1935,6 +1963,10 @@ CREATE UNIQUE INDEX uq_lens_fired_alerts_transition ON public.lens_fired_alerts 
 -- Name: accounts accounts_add_owner_member; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER accounts_add_owner_member AFTER INSERT ON public.accounts FOR EACH ROW EXECUTE FUNCTION public.account_members_add_owner();
+
+-- Name: deploy_events deploy_events_append; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER deploy_events_append INSTEAD OF INSERT ON public.deploy_events FOR EACH ROW EXECUTE FUNCTION public.deploy_events_append();
 
 -- Name: releases releases_attestation_url_audit; Type: TRIGGER; Schema: public; Owner: -
 

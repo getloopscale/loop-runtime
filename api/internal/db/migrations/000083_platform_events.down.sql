@@ -6,6 +6,9 @@
 
 BEGIN;
 
+DROP VIEW IF EXISTS deploy_events;
+DROP FUNCTION IF EXISTS deploy_events_append();
+
 -- The owner runs this migration, and FORCE ROW LEVEL SECURITY (000062) would hide every row
 -- from it: the DELETE and UPDATE below would touch nothing. Lifted for this transaction only.
 ALTER TABLE platform_events NO FORCE ROW LEVEL SECURITY;
