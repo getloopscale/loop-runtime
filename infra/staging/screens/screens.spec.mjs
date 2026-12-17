@@ -53,7 +53,8 @@ const pace = { calls: 0, started: 0 }
 // creates and the Login screen signs in with, never written anywhere.
 const vars = {
   project,
-  run: randomBytes(4).toString('hex'),
+  // validate.sh picks the run and grants the address the Registration screen signs up with.
+  run: process.env.SCREENS_RUN || randomBytes(4).toString('hex'),
   // The same in capitals, for names such as secret keys that only take capitals.
   get RUN() { return this.run.toUpperCase() },
   password: randomBytes(18).toString('base64url'),
