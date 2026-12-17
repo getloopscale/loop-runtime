@@ -42,6 +42,8 @@ var expectedCRDs = []string{
 	"previewenvironments.runtime.getloopscale.com",
 	"tenants.runtime.getloopscale.com",
 	"loopruntimeapplications.runtime.getloopscale.com",
+	"databaserestores.runtime.getloopscale.com",
+	"postgresparametergrants.runtime.getloopscale.com",
 }
 
 // orphanCRDs were deleted 2026-05-13 (sponsor-direct-approval).

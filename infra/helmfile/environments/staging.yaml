@@ -371,6 +371,11 @@ tenantPostgres:
         requesters:
           - namespace: loop-runtime-data-plane
             serviceAccount: loopdatabases
+      # loopdatabases says why a database over its size cap is read only in
+      # loopscale.read_only_reason, which its provisioner may SET only with this grant.
+      parameterGrants:
+        - parameter: loopscale.read_only_reason
+          role: loopdatabases_provisioner
 
 # The data-plane services staging runs, each on its database of platformPostgres above.
 dataPlane:
@@ -422,11 +427,6 @@ inClusterPostgres: false
 
 # The cluster's default StorageClass (gp2 on EKS).
 underlyingStorageClass: ""
-
-# The name of the cluster's default StorageClass, for the charts that must name a class
-# (the argo-events EventBus passes "" through, which disables provisioning). EKS names
-# it gp2; staging only: the emulator's EKS clusters name it `standard`.
-defaultStorageClass: standard
 
 # Gitea's repositories on EBS, with a snapshot in every backup (#530).
 giteaVolume:
