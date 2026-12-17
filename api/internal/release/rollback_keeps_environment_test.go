@@ -82,6 +82,7 @@ func newShopEnvironment(t *testing.T, scale savedReplicas, domains activeDomains
 	pusher := &pushRecorder{}
 	renderer := &scaling.ReleaseScaler{
 		Builds: shopBuilds{}, Configs: scale, Domains: domains,
+		Plans:  starterTenant{},
 		Render: scaling.RenderSettings{RegistryURL: "registry.example.test", BaseDomain: "apps.example.test", ClusterIssuer: "issuer"},
 	}
 	secrets := &orderedSecrets{log: &stepLog{}, err: errors.New("the secret store is down")}
@@ -99,6 +100,7 @@ func newShopEnvironment(t *testing.T, scale savedReplicas, domains activeDomains
 func deployed(t *testing.T, releaseID, buildID, digest string, port int, secrets ...string) string {
 	t.Helper()
 	rendered, err := manifests.Render(manifests.RenderInput{
+		Plan:     "starter",
 		TenantID: "tn-1", ProjectID: "shop", Environment: "production", BuildID: buildID, ReleaseID: releaseID,
 		BaseDomain: "apps.example.test", ClusterIssuerName: "issuer",
 		Apps: []manifests.AppManifestInput{{
@@ -220,3 +222,8 @@ func TestRollback_RefusesABuildThatListsNoApps(t *testing.T) {
 		t.Errorf("running release is %s, want ACTIVE", got)
 	}
 }
+
+// starterTenant answers the plan of a tenant with no subscription.
+type starterTenant struct{}
+
+func (starterTenant) GetTenantPlan(context.Context, string) (string, error) { return "", nil }

@@ -44,7 +44,7 @@ func TestAppPods_ReadsPhaseReasonNodeAndRestarts(t *testing.T) {
 		args = strings.Join(a, " ")
 		return `{"items":[
 		  {"metadata":{"name":"p1"},"spec":{"nodeName":"n1"},"status":{"phase":"Failed","reason":"Evicted","message":"Usage of EmptyDir volume \"tmp\" exceeds the limit \"512Mi\". "}},
-		  {"metadata":{"name":"p2"},"spec":{"nodeName":"n1"},"status":{"phase":"Running","containerStatuses":[{"restartCount":2}]}}]}`, nil
+		  {"metadata":{"name":"p2"},"spec":{"nodeName":"n1","priorityClassName":"loop-runtime-tenant-growth"},"status":{"phase":"Running","containerStatuses":[{"restartCount":2}]}}]}`, nil
 	}
 	pods, err := AppPods(context.Background(), kubectl, "cell-0", "ns", "proj-app")
 	if err != nil {
@@ -53,7 +53,8 @@ func TestAppPods_ReadsPhaseReasonNodeAndRestarts(t *testing.T) {
 	if args != "--context cell-0 -n ns get pods -l app=proj-app -o json" {
 		t.Errorf("kubectl ran with %q", args)
 	}
-	if len(pods) != 2 || !pods[0].EvictedForDisk() || pods[1].EvictedForDisk() || pods[1].Restarts != 2 || pods[1].Node != "n1" {
+	if len(pods) != 2 || !pods[0].EvictedForDisk() || pods[1].EvictedForDisk() || pods[1].Restarts != 2 || pods[1].Node != "n1" ||
+		pods[1].PriorityClass != "loop-runtime-tenant-growth" {
 		t.Errorf("pods = %+v", pods)
 	}
 }
@@ -71,5 +72,27 @@ func TestPodState_EvictedForDiskIsOnlyADiskEviction(t *testing.T) {
 	limit := PodState{Phase: "Failed", Reason: "Evicted", Message: "Pod ephemeral local storage usage exceeds the total limit of containers 1Gi. "}
 	if !limit.EvictedForDisk() {
 		t.Error("a pod past its ephemeral storage limit was not taken as a disk eviction")
+	}
+}
+
+func TestTenantPriorityClass_IsTheClassOfThePlanOnTheTenantCR(t *testing.T) {
+	var args string
+	kubectl := func(_ context.Context, a ...string) (string, error) {
+		args = strings.Join(a, " ")
+		return "pro", nil
+	}
+	class, err := TenantPriorityClass(context.Background(), kubectl, "core", "tn-1")
+	if err != nil || class != "loop-runtime-tenant-growth" {
+		t.Fatalf("TenantPriorityClass = %q, %v; want the pro plan's loop-runtime-tenant-growth", class, err)
+	}
+	if args != "--context core -n loop-runtime-system get tenants.runtime.getloopscale.com tn-1 -o jsonpath={.spec.plan}" {
+		t.Errorf("kubectl ran with %q", args)
+	}
+}
+
+func TestTenantPriorityClass_FailsOnATenantWithoutAPlan(t *testing.T) {
+	kubectl := func(context.Context, ...string) (string, error) { return "", nil }
+	if _, err := TenantPriorityClass(context.Background(), kubectl, "core", "tn-1"); err == nil {
+		t.Fatal("a Tenant CR without a plan gave a class")
 	}
 }

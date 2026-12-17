@@ -51,16 +51,19 @@ func grants(rules []scopedRule, group, resource, verb string) bool {
 	return false
 }
 
-// The tenant reconcile creates the plan's PriorityClass on the tenant's cell through
-// the scoped identity (operators/internal/tenant/tenant_priority.go). The identity could
-// only read PriorityClasses, so on a freshly created cell every tenant stopped at
-// `priorityclasses.scheduling.k8s.io is forbidden` — measured on a cold cleanroom (#408).
-func TestTheScopedCellIdentityMayWritePriorityClasses(t *testing.T) {
+// The cell's tenant-priority-classes release installs the tenant PriorityClasses, and the
+// tenant reconcile reads the class of a tenant's plan through the scoped identity
+// (operators/internal/tenant/tenant_priority.go, #682). The identity reads them and writes
+// none: a second writer would fight the release over objects every tenant's pods name.
+func TestTheScopedCellIdentityReadsPriorityClassesAndWritesNone(t *testing.T) {
 	rules := scopedCellRoleRules(t)
 
-	for _, verb := range []string{"create", "update", "patch"} {
-		if !grants(rules, "scheduling.k8s.io", "priorityclasses", verb) {
-			t.Errorf("the scoped cell ClusterRole does not grant %s on scheduling.k8s.io/priorityclasses", verb)
+	if !grants(rules, "scheduling.k8s.io", "priorityclasses", "get") {
+		t.Error("the scoped cell ClusterRole does not grant get on scheduling.k8s.io/priorityclasses")
+	}
+	for _, verb := range []string{"create", "update", "patch", "delete"} {
+		if grants(rules, "scheduling.k8s.io", "priorityclasses", verb) {
+			t.Errorf("the scoped cell ClusterRole grants %s on scheduling.k8s.io/priorityclasses", verb)
 		}
 	}
 }

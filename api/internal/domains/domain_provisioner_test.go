@@ -193,6 +193,7 @@ func TestDomainProvisioner_ProcessOnce_ProvisionVerifiedDomain(t *testing.T) {
 		store, releaseStore, buildStore, gitops, &fakeLockerProvisioner{},
 		slog.Default(),
 		DomainProvisionerConfig{
+			Plans:         fixedPlan("starter"),
 			Interval:      time.Second,
 			BaseDomain:    "dev.getloopscale.com",
 			RegistryURL:   "registry.example.com",
@@ -235,7 +236,7 @@ func TestDomainProvisioner_ProcessOnce_NoActiveRelease_Skips(t *testing.T) {
 	provisioner := NewDomainProvisioner(
 		store, releaseStore, &fakeDomainBuildReader{}, gitops, &fakeLockerProvisioner{},
 		slog.Default(),
-		DomainProvisionerConfig{Interval: time.Second, ClusterIssuer: "test-issuer"},
+		DomainProvisionerConfig{Plans: fixedPlan("starter"), Interval: time.Second, ClusterIssuer: "test-issuer"},
 	)
 
 	// Act
@@ -276,7 +277,7 @@ func TestDomainProvisioner_ProcessOnce_GitOpsFails_StaysInProvisioning(t *testin
 	provisioner := NewDomainProvisioner(
 		store, releaseStore, buildStore, gitops, &fakeLockerProvisioner{},
 		slog.Default(),
-		DomainProvisionerConfig{Interval: time.Second, BaseDomain: "dev.getloopscale.com", RegistryURL: "reg.io", ClusterIssuer: "test-issuer"},
+		DomainProvisionerConfig{Plans: fixedPlan("starter"), Interval: time.Second, BaseDomain: "dev.getloopscale.com", RegistryURL: "reg.io", ClusterIssuer: "test-issuer"},
 	)
 
 	// Act
@@ -319,7 +320,7 @@ func TestDomainProvisioner_ProcessOnce_RemovesDomain(t *testing.T) {
 	provisioner := NewDomainProvisioner(
 		store, releaseStore, buildStore, gitops, &fakeLockerProvisioner{},
 		slog.Default(),
-		DomainProvisionerConfig{Interval: time.Second, BaseDomain: "dev.getloopscale.com", RegistryURL: "reg.io", ClusterIssuer: "test-issuer"},
+		DomainProvisionerConfig{Plans: fixedPlan("starter"), Interval: time.Second, BaseDomain: "dev.getloopscale.com", RegistryURL: "reg.io", ClusterIssuer: "test-issuer"},
 	)
 
 	// Act
@@ -351,7 +352,7 @@ func TestDomainProvisioner_ProcessOnce_RemoveNoRelease_DeletesDirectly(t *testin
 	provisioner := NewDomainProvisioner(
 		store, releaseStore, &fakeDomainBuildReader{}, gitops, &fakeLockerProvisioner{},
 		slog.Default(),
-		DomainProvisionerConfig{Interval: time.Second, ClusterIssuer: "test-issuer"},
+		DomainProvisionerConfig{Plans: fixedPlan("starter"), Interval: time.Second, ClusterIssuer: "test-issuer"},
 	)
 
 	// Act
@@ -385,7 +386,7 @@ func TestDomainProvisioner_PendingNS_ZoneActive_TransitionsToNSActive(t *testing
 		store, &fakeDomainReleaseReader{}, &fakeDomainBuildReader{},
 		&fakeGitOpsProvisioner{}, &fakeLockerProvisioner{},
 		slog.Default(),
-		DomainProvisionerConfig{Interval: time.Second, ClusterIssuer: "test-issuer"},
+		DomainProvisionerConfig{Plans: fixedPlan("starter"), Interval: time.Second, ClusterIssuer: "test-issuer"},
 	)
 	provisioner.WithCFZone(cfZone)
 
@@ -426,7 +427,7 @@ func TestDomainProvisioner_PendingNS_Timeout_FailsDomain(t *testing.T) {
 		store, &fakeDomainReleaseReader{}, &fakeDomainBuildReader{},
 		&fakeGitOpsProvisioner{}, &fakeLockerProvisioner{},
 		slog.Default(),
-		DomainProvisionerConfig{Interval: time.Second, ClusterIssuer: "test-issuer"},
+		DomainProvisionerConfig{Plans: fixedPlan("starter"), Interval: time.Second, ClusterIssuer: "test-issuer"},
 	)
 	provisioner.WithCFZone(cfZone)
 
@@ -450,7 +451,7 @@ func TestDomainProvisioner_NoCFZone_SkipsPendingNS(t *testing.T) {
 		store, &fakeDomainReleaseReader{}, &fakeDomainBuildReader{},
 		&fakeGitOpsProvisioner{}, &fakeLockerProvisioner{},
 		slog.Default(),
-		DomainProvisionerConfig{Interval: time.Second, ClusterIssuer: "test-issuer"},
+		DomainProvisionerConfig{Plans: fixedPlan("starter"), Interval: time.Second, ClusterIssuer: "test-issuer"},
 	)
 	// No WithCFZone call
 
@@ -483,7 +484,7 @@ func TestDomainProvisioner_RemoveCFManaged_DeletesZone(t *testing.T) {
 		store, releaseStore, &fakeDomainBuildReader{},
 		&fakeGitOpsProvisioner{}, &fakeLockerProvisioner{},
 		slog.Default(),
-		DomainProvisionerConfig{Interval: time.Second, ClusterIssuer: "test-issuer"},
+		DomainProvisionerConfig{Plans: fixedPlan("starter"), Interval: time.Second, ClusterIssuer: "test-issuer"},
 	)
 	provisioner.WithCFZone(cfZone)
 
@@ -534,7 +535,7 @@ func TestDomainProvisioner_TriggerActivationCheckFails_IsRecorded(t *testing.T) 
 		store, &fakeDomainReleaseReader{}, &fakeDomainBuildReader{},
 		&fakeGitOpsProvisioner{}, &fakeLockerProvisioner{},
 		logger,
-		DomainProvisionerConfig{Interval: time.Second, ClusterIssuer: "test-issuer"},
+		DomainProvisionerConfig{Plans: fixedPlan("starter"), Interval: time.Second, ClusterIssuer: "test-issuer"},
 	)
 	provisioner.WithCFZone(cfZone)
 

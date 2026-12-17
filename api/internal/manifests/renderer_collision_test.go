@@ -20,6 +20,7 @@ import (
 func TestRender_NoCollisionBetweenProjectsWithSameAppName(t *testing.T) {
 	base := func(project string) RenderInput {
 		return RenderInput{
+			Plan: "starter",
 			TenantID:          "acme",
 			ProjectID:         project,
 			Environment:       "production",

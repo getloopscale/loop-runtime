@@ -76,10 +76,11 @@ rules:
     verbs: ["get", "list", "watch"]
   {{- end }}
 
-  # --- PriorityClasses: cluster-scoped, needed for tenant workload priorities ---
+  # --- PriorityClasses: read only. The cell's tenant-priority-classes release
+  # installs them; the tenant reconcile checks the one of each tenant's plan (#682).
   - apiGroups: ["scheduling.k8s.io"]
     resources: ["priorityclasses"]
-    verbs: ["get", "list", "watch", "create", "update"]
+    verbs: ["get", "list", "watch"]
 
   # --- Workload resources: required for RBAC escalation prevention ---
   # No configmaps: the operator reads and writes none on this cluster, and the
