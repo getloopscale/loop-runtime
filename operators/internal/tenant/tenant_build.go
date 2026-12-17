@@ -111,6 +111,9 @@ func (r *TenantReconciler) ensureBuildQuota(ctx context.Context, buildNs string,
 			corev1.ResourceRequestsMemory: resource.MustParse(k.BuildQuotaRequestsMemory),
 			corev1.ResourceLimitsCPU:      resource.MustParse(k.BuildQuotaLimitsCPU),
 			corev1.ResourceLimitsMemory:   resource.MustParse(k.BuildQuotaLimitsMemory),
+
+			corev1.ResourceRequestsEphemeralStorage: resource.MustParse(k.BuildQuotaRequestsEphemeralStorage),
+			corev1.ResourceLimitsEphemeralStorage:   resource.MustParse(k.BuildQuotaLimitsEphemeralStorage),
 		}
 		if tenant.Spec.Limits.MaxBuildConcurrency > 0 {
 			quota.Spec.Hard[corev1.ResourceName("count/workflows.argoproj.io")] =
@@ -132,6 +135,9 @@ func (r *TenantReconciler) ensureBuildLimitRange(ctx context.Context, buildNs st
 			Memory:        k.BuildLimitDefaultMemory,
 			RequestCPU:    k.BuildLimitDefaultRequestCPU,
 			RequestMemory: k.BuildLimitDefaultRequestMemory,
+
+			EphemeralStorage:        k.TenantLimitDefaultEphemeralStorage,
+			RequestEphemeralStorage: k.TenantLimitDefaultRequestEphemeralStorage,
 		})
 }
 

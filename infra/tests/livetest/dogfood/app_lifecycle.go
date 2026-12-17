@@ -750,3 +750,90 @@ func ServiceNodePort(ctx context.Context, kubectl Kubectl, kubeContext, namespac
 	}
 	return nodePort, nil
 }
+
+// ProbeFill asks the probe app to write mb MiB to its /tmp and returns the pod that took
+// the request. The app answers before it writes.
+func ProbeFill(ctx context.Context, client *http.Client, appURL string, mb int) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(appURL, "/")+"/fill?mb="+strconv.Itoa(mb), nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusAccepted {
+		return "", fmt.Errorf("POST /fill on the app answered HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))
+	}
+	var answer struct {
+		Pod string `json:"pod"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil || answer.Pod == "" {
+		return "", fmt.Errorf("POST /fill on the app: no pod in the answer %q", truncate(string(raw), 200))
+	}
+	return answer.Pod, nil
+}
+
+// PodState is what the journey reads of one pod.
+type PodState struct {
+	Name     string
+	Phase    string
+	Reason   string
+	Message  string
+	Node     string
+	Restarts int
+}
+
+// AppPods lists the pods of an app (label app=<name>) in a namespace of one cell.
+func AppPods(ctx context.Context, kubectl Kubectl, cell, namespace, app string) ([]PodState, error) {
+	out, err := kubectl(ctx, "--context", cell, "-n", namespace, "get", "pods", "-l", "app="+app, "-o", "json")
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Spec struct {
+				NodeName string `json:"nodeName"`
+			} `json:"spec"`
+			Status struct {
+				Phase             string `json:"phase"`
+				Reason            string `json:"reason"`
+				Message           string `json:"message"`
+				ContainerStatuses []struct {
+					RestartCount int `json:"restartCount"`
+				} `json:"containerStatuses"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		return nil, fmt.Errorf("pods of %s in %s on %s: %w", app, namespace, cell, err)
+	}
+	pods := make([]PodState, 0, len(list.Items))
+	for _, item := range list.Items {
+		pod := PodState{
+			Name: item.Metadata.Name, Phase: item.Status.Phase, Reason: item.Status.Reason,
+			Message: item.Status.Message, Node: item.Spec.NodeName,
+		}
+		for _, c := range item.Status.ContainerStatuses {
+			pod.Restarts += c.RestartCount
+		}
+		pods = append(pods, pod)
+	}
+	return pods, nil
+}
+
+// EvictedForDisk reports a pod the kubelet evicted because it used more disk than declared:
+// a scratch volume past its sizeLimit or a container past its ephemeral storage limit.
+func (p PodState) EvictedForDisk() bool {
+	return p.Phase == "Failed" && p.Reason == "Evicted" &&
+		(strings.Contains(p.Message, "exceeds the limit") || strings.Contains(p.Message, "ephemeral-storage") ||
+			strings.Contains(p.Message, "ephemeral local storage"))
+}

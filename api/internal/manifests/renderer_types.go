@@ -126,7 +126,9 @@ type k8sVolume struct {
 	EmptyDir *k8sEmptyDir `json:"emptyDir,omitempty"`
 }
 
-type k8sEmptyDir struct{}
+type k8sEmptyDir struct {
+	SizeLimit string `json:"sizeLimit,omitempty"`
+}
 
 type k8sContainerSecurityContext struct {
 	AllowPrivilegeEscalation *bool            `json:"allowPrivilegeEscalation,omitempty"`
@@ -149,8 +151,9 @@ type k8sResources struct {
 }
 
 type k8sResourceList struct {
-	CPU    string `json:"cpu"`
-	Memory string `json:"memory"`
+	CPU              string `json:"cpu"`
+	Memory           string `json:"memory"`
+	EphemeralStorage string `json:"ephemeral-storage,omitempty"`
 }
 
 type k8sEnvVar struct {

@@ -119,3 +119,15 @@ const (
 	labelBuildID     = "runtime.getloopscale.com/build-id"
 	labelLanguage    = "runtime.getloopscale.com/language"
 )
+
+// Disk of the BuildKit step on the build node (getloopscale/loop-runtime#671). The
+// workspace is the workflow's PVC (workspacePVCSize), but rootless BuildKit keeps its
+// layer store under $HOME in the container's writable layer, on the node's disk. With a
+// declared limit, a build that writes without end is evicted alone instead of filling the
+// node. 10Gi is a first bound, below Heroku's build disk of about 12 GB and well within
+// the staging nodes' free disk (214 GB on 2026-12-16); the build namespace quota in the
+// operator (BuildQuotaLimitsEphemeralStorage) is sized from it.
+const (
+	BuildKitEphemeralStorageRequest = "1Gi"
+	BuildKitEphemeralStorageLimit   = "10Gi"
+)

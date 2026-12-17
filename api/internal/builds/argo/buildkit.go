@@ -140,8 +140,8 @@ func (b *WorkflowBuilder) buildkitContainer(p buildkitParams) (*forge.Container,
 			}, SecretName: secretRegistryConfig},
 		},
 		Resources: &forge.ResourceRequirements{
-			Requests: forge.ResourceList{CPU: "500m", Memory: "512Mi"},
-			Limits:   forge.ResourceList{CPU: "2000m", Memory: "4Gi"},
+			Requests: forge.ResourceList{CPU: "500m", Memory: "512Mi", EphemeralStorage: BuildKitEphemeralStorageRequest},
+			Limits:   forge.ResourceList{CPU: "2000m", Memory: "4Gi", EphemeralStorage: BuildKitEphemeralStorageLimit},
 		},
 		SecurityContext: &model.SecurityContext{
 			RunAsUser:    forge.Ptr(rootlessUID),
