@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -257,17 +258,10 @@ func TestAPgDumpOlderThanTheServerIsRefused(t *testing.T) {
 	}
 }
 
-// A node keeps the image it pulled first under a tag, so a run would dump with whatever
-// minor of the major was newest when the node first ran the drill.
-func TestTheDrillsPostgresContainersPullTheirImageEachRun(t *testing.T) {
-	dump, err := dumpManifest("HOST = db:5432\nNAME = gitea\n", []byte(`{"spec":{"template":{"spec":{"initContainers":[{"env":[
-		{"name":"GITEA__database__USER","value":"gitea"},{"name":"GITEA__database__PASSWD","value":"x"}]}]}}}}`), "postgres:16-alpine")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, manifest := range map[string][]byte{"dump": dump, "scratch": scratchManifest("gitea:1", "postgres:16-alpine", "claim")} {
-		if !strings.Contains(string(manifest), `"image":"postgres:16-alpine","imagePullPolicy":"Always"`) {
-			t.Errorf("the %s pod's postgres container does not pull its image each run:\n%s", name, manifest)
-		}
+// A tag names whatever was pushed under it last, so the drill would run another image each
+// night with no record of which one ran.
+func TestTheDrillsPostgresImageIsPinnedByDigest(t *testing.T) {
+	if !regexp.MustCompile(`^postgres:16\.[0-9]+-alpine@sha256:[0-9a-f]{64}$`).MatchString(PostgresImageDefault) {
+		t.Errorf("PostgresImageDefault = %q, want postgres:16.<minor>-alpine@sha256:<digest>", PostgresImageDefault)
 	}
 }
