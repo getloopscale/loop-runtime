@@ -132,10 +132,10 @@ platformImages:
     # registration (getloopscale/loop-console#839).
     # Build c0ce60c requires STRIPE_MODE and refuses a key of the other mode at boot
     # (getloopscale/loop-console#847); staging sets stripeMode "test".
-    # Build a659fce of loopconsole moves golang.org/x/net to v0.64.0; 920d385 stays the newest
-    # loopconsole-dashboard.
-    loopconsole: "develop-a659fce"
-    loopconsole-dashboard: "develop-920d385"
+    # Build 04ce762 moves golang.org/x/net to v0.64.0 and pins the dashboard's base images by
+    # digest (getloopscale/loop-console#862).
+    loopconsole: "develop-04ce762"
+    loopconsole-dashboard: "develop-04ce762"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
     # default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER, and it sets container
