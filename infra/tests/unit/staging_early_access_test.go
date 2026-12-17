@@ -78,8 +78,8 @@ func TestStagingValidateGrantsTheSeededIdentitiesBeforeSeedingThem(t *testing.T)
 		t.Fatalf("seed_token does not grant early access before it seeds the first identity")
 	}
 	for _, want := range []string{"$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL", "$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL", "$IDENTITY-$name@getloopscale.com"} {
-		if !strings.Contains(body[grant:seed], want) {
-			t.Errorf("the grant in seed_token does not include %s", want)
+		if !strings.Contains(body[:grant], want) {
+			t.Errorf("seed_token does not grant %s before it seeds", want)
 		}
 	}
 }

@@ -26,8 +26,12 @@ func TestGrantEarlyAccessRunsTheScriptOnTheCoreContext(t *testing.T) {
 		t.Fatalf("GrantEarlyAccess: %v", err)
 	}
 	data, _ := os.ReadFile(calls)
-	if !strings.Contains(string(data), "infra/staging/grant-early-access.sh core delivered+team-1@resend.dev") {
+	if !strings.Contains(string(data), "../../../staging/grant-early-access.sh core delivered+team-1@resend.dev") {
 		t.Errorf("GrantEarlyAccess did not run the script on the core context:\n%s", data)
+	}
+	// The suite runs from its package's directory, where that path is infra/staging's script.
+	if _, err := os.Stat("../../../staging/grant-early-access.sh"); err != nil {
+		t.Errorf("the script is not where GrantEarlyAccess runs it: %v", err)
 	}
 }
 
