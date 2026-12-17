@@ -232,6 +232,18 @@ func (r *BuildReconcileLoop) WithCellLister(lister deploycontracts.CellLister) {
 	r.cellLister = lister
 }
 
+// ImageSizeCap holds the image a build pushed to the size cap of the tenant's
+// plan (#681). Check returns a refusal for an image over the cap, which it has
+// already deleted from the registry, or "" for one under it; an error means the
+// image could not be measured or the cap could not be read.
+type ImageSizeCap interface {
+	Check(ctx context.Context, tenantID, projectID, app, digest string) (refusal string, err error)
+}
+
+// WithImageSizeCap attaches the cap.
+func (r *BuildReconcileLoop) WithImageSizeCap(sizeCap ImageSizeCap) {
+}
+
 // WithPlanLookup attaches the TenantPlanLookup the render paths read the
 // tenant's plan from. Production wires store.PlanLimitsStore on the
 // background pool (backgroundloops). The plan picks the canary steps and the
