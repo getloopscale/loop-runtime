@@ -1,8 +1,16 @@
 # Ory Kratos — Identity Management for LoopRuntime Cloud
 # Chart: ory/kratos v0.59.0 (app: Kratos v1.3.1)
 #
-# LOCAL DEV ONLY — production overrides via Pulumi secrets.
-# DSN is overridden by Pulumi in DigitalOcean environments.
+# Secrets: with profile.localSecrets the DSN, the social login client secrets and the
+# courier's API key are read from the sync's environment here, and values-local-secrets.yaml
+# holds the development keys. Everywhere else Kratos reads its DSN and keys from the
+# Secret ory-kratos-credentials (written by aws-secrets-manager where
+# profile.awsSecretsManager is on), so none reaches the release values Helm stores.
+{{- if not .Values.profile.localSecrets }}
+secret:
+  enabled: false
+  nameOverride: ory-kratos-credentials
+{{- end }}
 
 kratos:
   automigration:
@@ -12,12 +20,12 @@ kratos:
   config:
     # T1.3 (plan 2026-05-21-deep-review-remediation): DSN templated via helmfile
     # env. LOOP_RUNTIME_DB_PASSWORD required (set by task setup OR generate-secrets.sh).
-    # Pulumi prod overrides this entire DSN via Secret reference.
+    # Local profiles only: elsewhere the DSN comes from ory-kratos-credentials (above).
     # EC-02 of plan 2026-05-22 v1.1 — single-quoted YAML allows unescaped
     # double quotes inside gotmpl template literal. Previous `"..."` form
     # with `\"` escape failed helmfile template render with
     # `unexpected "\\" in operand`. Cleanroom bug discovered 2026-05-21.
-    {{- if not .Values.profile.awsSecretsManager }}
+    {{- if .Values.profile.localSecrets }}
     dsn: 'postgres://loop_runtime:{{ requiredEnv "LOOP_RUNTIME_DB_PASSWORD" }}@postgresql.loop-runtime-system.svc.cluster.local:5432/kratos?sslmode=disable'
     {{- end }}
 
@@ -101,10 +109,13 @@ kratos:
               # prod/drill). Empty strings disable the provider gracefully —
               # Kratos won't crash, the button just won't work.
               # Per "100% functional" mandate 2026-06-01.
+              # The client secrets are read from the environment only with
+              # profile.localSecrets; elsewhere they stay placeholders, since no
+              # environment stores a social login secret yet.
               - id: github
                 provider: github
                 client_id: "{{ env "LOOP_RUNTIME_GITHUB_CLIENT_ID" | default "REPLACE_VIA_PULUMI" }}"
-                client_secret: "{{ env "LOOP_RUNTIME_GITHUB_CLIENT_SECRET" | default "REPLACE_VIA_PULUMI" }}"
+                client_secret: "{{ if .Values.profile.localSecrets }}{{ env "LOOP_RUNTIME_GITHUB_CLIENT_SECRET" | default "REPLACE_VIA_PULUMI" }}{{ else }}REPLACE_VIA_PULUMI{{ end }}"
                 mapper_url: "base64://bG9jYWwgY2xhaW1zID0gc3RkLmV4dFZhcignY2xhaW1zJyk7CnsKICBpZGVudGl0eTogewogICAgdHJhaXRzOiB7CiAgICAgIGVtYWlsOiBjbGFpbXMuZW1haWwsCiAgICAgIFtpZiBzdGQub2JqZWN0SGFzKGNsYWltcywgJ25hbWUnKSAmJiBjbGFpbXMubmFtZSAhPSBudWxsIHRoZW4gJ25hbWUnXTogY2xhaW1zLm5hbWUsCiAgICB9LAogIH0sCn0K"
                 scope:
                   - user:email
@@ -112,7 +123,7 @@ kratos:
               - id: google
                 provider: google
                 client_id: "{{ env "LOOP_RUNTIME_GOOGLE_CLIENT_ID" | default "REPLACE_VIA_PULUMI" }}"
-                client_secret: "{{ env "LOOP_RUNTIME_GOOGLE_CLIENT_SECRET" | default "REPLACE_VIA_PULUMI" }}"
+                client_secret: "{{ if .Values.profile.localSecrets }}{{ env "LOOP_RUNTIME_GOOGLE_CLIENT_SECRET" | default "REPLACE_VIA_PULUMI" }}{{ else }}REPLACE_VIA_PULUMI{{ end }}"
                 mapper_url: "base64://bG9jYWwgY2xhaW1zID0gc3RkLmV4dFZhcignY2xhaW1zJyk7CnsKICBpZGVudGl0eTogewogICAgdHJhaXRzOiB7CiAgICAgIGVtYWlsOiBjbGFpbXMuZW1haWwsCiAgICAgIFtpZiBzdGQub2JqZWN0SGFzKGNsYWltcywgJ25hbWUnKSAmJiBjbGFpbXMubmFtZSAhPSBudWxsIHRoZW4gJ25hbWUnXTogY2xhaW1zLm5hbWUsCiAgICB9LAogIH0sCn0K"
                 scope:
                   - email
@@ -208,6 +219,11 @@ kratos:
     # If LOOP_RUNTIME_RESEND_API_KEY is unset, the placeholder produces a 400 from
     # Resend on first send (loud failure, visible in courier logs),
     # NEVER silent.
+    #
+    # Local profiles only (profile.localSecrets). Elsewhere no Authorization header is
+    # rendered: the ory-kratos-resend Secret (aws.resendSecret) sets
+    # COURIER_HTTP_REQUEST_CONFIG_AUTH_CONFIG_VALUE, and an environment without one sends
+    # unauthenticated, which Resend refuses.
     courier:
       delivery_strategy: http
       http:
@@ -216,7 +232,7 @@ kratos:
           method: POST
           headers:
             Content-Type: "application/json"
-{{- if not (.Values | get "aws.resendSecret" "") }}
+{{- if .Values.profile.localSecrets }}
             Authorization: "Bearer {{ env "LOOP_RUNTIME_RESEND_API_KEY" | default "REPLACE_VIA_LOOP_RUNTIME_RESEND_API_KEY" }}"
 {{- end }}
           # Jsonnet template: ctx.recipient, ctx.subject, ctx.html_body (lowercase snake_case)
@@ -261,12 +277,8 @@ kratos:
       leak_sensitive_values: false
 
     # --- Security ---
-    secrets:
-      # LOCAL DEV ONLY — production overrides via Pulumi.
-      cookie:
-        - "loop-runtime-dev-cookie-secret-32chars!!"
-      cipher:
-        - "loop-runtime-dev-cipher-secret-32chars!!"
+    # The cookie and cipher secrets are in values-local-secrets.yaml for local profiles and
+    # in ory-kratos-credentials everywhere else (see the top of this file).
 
     # --- Hashers ---
     hashers:

@@ -7,6 +7,7 @@ package constants
 // Defined as int32 for direct use with intstr.FromInt32().
 const (
 	PortDNS         int32 = 53
+	PortHTTP        int32 = 80
 	PortHTTPS       int32 = 443
 	PortRegistryDev int32 = 5000
 	PortKubeAPI     int32 = 6443

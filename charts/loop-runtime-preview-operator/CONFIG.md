@@ -8,6 +8,7 @@ Set-equal to the rendered ConfigMap keys (hermetic Go guard).
 | Key | Default | Description |
 |---|---|---|
 | `INGRESS_NAMESPACE` | `traefik` | operator runtime config |
+| `TENANT_DATABASE_EGRESS_CIDRS` | (empty) | public CIDRs of the database entry tenant apps may reach on TCP 5432 |
 | `LOOP_RUNTIME_PPROF_ADDR` | (empty) | operator runtime config |
 | `LOOP_RUNTIME_PPROF_ENABLED` | `false` | operator runtime config |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | (empty) | operator runtime config |
