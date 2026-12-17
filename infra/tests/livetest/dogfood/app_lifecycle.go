@@ -14,6 +14,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -205,6 +206,17 @@ type Engine struct {
 	client *http.Client
 }
 
+// EngineRefusal is a non-2xx answer of the engine: the request and what the API said.
+type EngineRefusal struct {
+	Method, Path string
+	Status       int
+	Body         string
+}
+
+func (r *EngineRefusal) Error() string {
+	return fmt.Sprintf("%s %s answered HTTP %d: %s", r.Method, r.Path, r.Status, r.Body)
+}
+
 // NewEngine returns a client for env's engine, authenticated with token.
 func NewEngine(env Env, token string) *Engine {
 	return &Engine{base: strings.TrimRight(env.CloudBaseURL, "/") + "/engine", token: token, client: env.HTTPClient}
@@ -233,7 +245,7 @@ func (e *Engine) do(ctx context.Context, method, path string, headers map[string
 		return fmt.Errorf("%s %s: read the answer: %w", method, path, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("%s %s answered HTTP %d: %s", method, path, resp.StatusCode, truncate(string(raw), 400))
+		return &EngineRefusal{Method: method, Path: path, Status: resp.StatusCode, Body: truncate(string(raw), 400)}
 	}
 	if out == nil || len(raw) == 0 {
 		return nil
@@ -447,6 +459,28 @@ func (e *Engine) Scale(ctx context.Context, project, environment, app string, re
 	path := "/api/v1/projects/" + url.PathEscape(project) + "/scale"
 	body := map[string]any{"environment": environment, "app": app, "replicas": replicas}
 	return e.json(ctx, http.MethodPost, path, idempotencyKey(), body, nil)
+}
+
+// ScaleApplied is Scale, sent again while the API answers 503: the scale was saved but the
+// app's Argo CD Application is still syncing an earlier change, and the API asks for the
+// request again. Any other refusal, or timeout without an applied answer, is an error.
+func (e *Engine) ScaleApplied(ctx context.Context, project, environment, app string, replicas int, timeout, interval time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		err := e.Scale(ctx, project, environment, app, replicas)
+		var refusal *EngineRefusal
+		if err == nil || !errors.As(err, &refusal) || refusal.Status != http.StatusServiceUnavailable {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("scale %s/%s to %d not applied within %s: %w", project, app, replicas, timeout, err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("scale %s/%s to %d: %w (last answer: %v)", project, app, replicas, ctx.Err(), err)
+		case <-time.After(interval):
+		}
+	}
 }
 
 // Autoscale saves an autoscaling range for an app, with CPU and memory
