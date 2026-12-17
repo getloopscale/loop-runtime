@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -126,36 +127,80 @@ type EgressPolicy struct {
 	// app reaches its database through these addresses on TCP 5432. The proxy behind them
 	// decides which database a client may open (getloopscale/loop-runtime#666).
 	DatabaseCIDRs []string
+	// InternalDatabaseCIDRs are the fixed private addresses of the entry's internal load
+	// balancer, where the database names resolve to inside the network (preprod's private
+	// zone). They open TCP 5432 alone, like DatabaseCIDRs.
+	InternalDatabaseCIDRs []string
+}
+
+// Narrowest private ranges the internal entry may name, by address family (true is IPv4): a
+// /24 holds a load balancer's few fixed addresses, while a wider range starts to take in the
+// nodes and pods of a subnet, which tenant apps must not reach.
+var internalEntryMinBits = map[bool]int{true: 24, false: 120}
+
+// privateRanges are the ranges an internal entry may sit in: RFC 1918 and IPv6 unique local.
+// The shared range and link-local stay out, whatever the width.
+var privateRanges = map[bool][]string{
+	true:  {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},
+	false: {"fc00::/7"},
 }
 
 // PortPostgres is the port of the platform's database entry.
 const PortPostgres int32 = 5432
 
-// ParseEgressPolicy reads TENANT_DATABASE_EGRESS_CIDRS, a comma separated list of CIDRs.
-// A private, shared or catch-all range is refused: it would reopen what internetExcept
-// closes.
-func ParseEgressPolicy(databaseCIDRs string) (EgressPolicy, error) {
+// ParseEgressPolicy reads TENANT_DATABASE_EGRESS_CIDRS and TENANT_DATABASE_INTERNAL_CIDRS,
+// comma separated lists of CIDRs. The first takes public ranges alone: a private, shared or
+// catch-all range would reopen what internetExcept closes. The second takes private ranges
+// alone, each at least as narrow as internalEntryMinBits.
+func ParseEgressPolicy(databaseCIDRs, internalDatabaseCIDRs string) (EgressPolicy, error) {
 	var policy EgressPolicy
-	for _, part := range strings.Split(databaseCIDRs, ",") {
-		raw := strings.TrimSpace(part)
-		if raw == "" {
-			continue
-		}
-		prefix, err := netip.ParsePrefix(raw)
+	for _, prefix := range splitCIDRs(databaseCIDRs) {
+		p, err := netip.ParsePrefix(prefix)
 		if err != nil {
-			return EgressPolicy{}, fmt.Errorf("TENANT_DATABASE_EGRESS_CIDRS: %q is not a CIDR: %w", raw, err)
+			return EgressPolicy{}, fmt.Errorf("TENANT_DATABASE_EGRESS_CIDRS: %q is not a CIDR: %w", prefix, err)
 		}
-		for _, closed := range internetExcept[prefix.Addr().Is4()] {
-			if netip.MustParsePrefix(closed).Overlaps(prefix) {
-				return EgressPolicy{}, fmt.Errorf("TENANT_DATABASE_EGRESS_CIDRS: %s overlaps %s, which tenant apps must not reach", raw, closed)
+		for _, closed := range internetExcept[p.Addr().Is4()] {
+			if netip.MustParsePrefix(closed).Overlaps(p) {
+				return EgressPolicy{}, fmt.Errorf("TENANT_DATABASE_EGRESS_CIDRS: %s overlaps %s, which tenant apps must not reach", prefix, closed)
 			}
 		}
-		if prefix.Bits() == 0 {
-			return EgressPolicy{}, fmt.Errorf("TENANT_DATABASE_EGRESS_CIDRS: %s opens every address", raw)
+		if p.Bits() == 0 {
+			return EgressPolicy{}, fmt.Errorf("TENANT_DATABASE_EGRESS_CIDRS: %s opens every address", prefix)
 		}
-		policy.DatabaseCIDRs = append(policy.DatabaseCIDRs, prefix.String())
+		policy.DatabaseCIDRs = append(policy.DatabaseCIDRs, p.String())
+	}
+	for _, prefix := range splitCIDRs(internalDatabaseCIDRs) {
+		p, err := netip.ParsePrefix(prefix)
+		if err != nil {
+			return EgressPolicy{}, fmt.Errorf("TENANT_DATABASE_INTERNAL_CIDRS: %q is not a CIDR: %w", prefix, err)
+		}
+		v4 := p.Addr().Is4()
+		private := false
+		for _, r := range privateRanges[v4] {
+			if netip.MustParsePrefix(r).Contains(p.Masked().Addr()) {
+				private = true
+			}
+		}
+		if !private {
+			return EgressPolicy{}, fmt.Errorf("TENANT_DATABASE_INTERNAL_CIDRS: %s is not in a private range %v", prefix, privateRanges[v4])
+		}
+		if p.Bits() < internalEntryMinBits[v4] {
+			return EgressPolicy{}, fmt.Errorf("TENANT_DATABASE_INTERNAL_CIDRS: %s is wider than /%d, so it would open the nodes and pods around the load balancer", prefix, internalEntryMinBits[v4])
+		}
+		policy.InternalDatabaseCIDRs = append(policy.InternalDatabaseCIDRs, p.String())
 	}
 	return policy, nil
+}
+
+// splitCIDRs returns the non-empty, trimmed entries of a comma separated list.
+func splitCIDRs(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if entry := strings.TrimSpace(part); entry != "" {
+			out = append(out, entry)
+		}
+	}
+	return out
 }
 
 // internetExcept are the ranges the internet rule leaves out, by address family (true is
@@ -205,9 +250,9 @@ func applyAllowEgressNetworkPolicy(ctx context.Context, c client.Client, nsName,
 			},
 		},
 	}
-	if len(egress.DatabaseCIDRs) > 0 {
-		peers := make([]networkingv1.NetworkPolicyPeer, 0, len(egress.DatabaseCIDRs))
-		for _, cidr := range egress.DatabaseCIDRs {
+	if databases := slices.Concat(egress.DatabaseCIDRs, egress.InternalDatabaseCIDRs); len(databases) > 0 {
+		peers := make([]networkingv1.NetworkPolicyPeer, 0, len(databases))
+		for _, cidr := range databases {
 			peers = append(peers, networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: cidr}})
 		}
 		rules = append(rules, networkingv1.NetworkPolicyEgressRule{
