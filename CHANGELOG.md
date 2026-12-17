@@ -160,6 +160,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- Tenant and preview namespaces keep the NetworkPolicies the platform writes there exactly as it wrote them; the operator labels them with their owning controller, and the cells admission policy guards them.
 - The API refuses to start outside local mode without an Argo callback secret of its own, and `LOOP_RUNTIME_ENV` must be set: a process that names no mode no longer runs as development. (#668)
 - Outside local profiles, Helm releases read secrets from Kubernetes Secrets only, never from the sync's environment or the development values, and Argo CD's notifier reads its callback secret from `argocd-notifications-secret`, which External Secrets writes where Secrets Manager is on. Every environment declares `profile.localSecrets`. (#668)
 - Every helmfile keeps five revisions of each release (`helmDefaults.historyMax`) instead of Helm's default of ten. (#668)

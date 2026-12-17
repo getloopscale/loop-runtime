@@ -28,7 +28,7 @@ func egressOf(t *testing.T, egress EgressPolicy) networkingv1.NetworkPolicy {
 		t.Fatal(err)
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
-	if err := ApplyTenantNetworkPolicies(context.Background(), c, testNamespace, "traefik", "networkpolicy", egress); err != nil {
+	if err := ApplyTenantNetworkPolicies(context.Background(), c, testNamespace, "traefik", "networkpolicy", constants.ManagedByEnvironmentController, egress); err != nil {
 		t.Fatalf("ApplyTenantNetworkPolicies: %v", err)
 	}
 	var np networkingv1.NetworkPolicy
@@ -186,6 +186,34 @@ func TestParseEgressPolicy(t *testing.T) {
 	for _, bad := range []string{"203.0.113.10", "db.example.com", "10.0.0.0/8", "0.0.0.0/0"} {
 		if _, err := ParseEgressPolicy(bad); err == nil {
 			t.Errorf("ParseEgressPolicy(%q) accepted it", bad)
+		}
+	}
+}
+
+// The admission policy of the cells keeps a tenant from changing or deleting a NetworkPolicy
+// that carries the managed-by label of the controller that wrote it, so each of the three
+// carries it, with the value of its caller.
+func TestTenantNetworkPoliciesCarryTheManagedByLabel(t *testing.T) {
+	for _, controller := range []string{constants.ManagedByEnvironmentController, constants.ManagedByPreviewController} {
+		scheme := runtime.NewScheme()
+		if err := networkingv1.AddToScheme(scheme); err != nil {
+			t.Fatal(err)
+		}
+		// A deny-all written before the label existed is labelled on the next reconcile.
+		stale := &networkingv1.NetworkPolicy{}
+		stale.Name, stale.Namespace = constants.NetworkPolicyDenyAll, testNamespace
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(stale).Build()
+		if err := ApplyTenantNetworkPolicies(context.Background(), c, testNamespace, "traefik", "networkpolicy", controller, EgressPolicy{}); err != nil {
+			t.Fatalf("ApplyTenantNetworkPolicies: %v", err)
+		}
+		for _, name := range []string{constants.NetworkPolicyDenyAll, constants.NetworkPolicyAllowIngress, constants.NetworkPolicyAllowEgress} {
+			var np networkingv1.NetworkPolicy
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: name}, &np); err != nil {
+				t.Fatalf("get %s: %v", name, err)
+			}
+			if got := np.Labels[constants.LabelManagedBy]; got != controller {
+				t.Errorf("%s: %s = %q, want %q", name, constants.LabelManagedBy, got, controller)
+			}
 		}
 	}
 }
