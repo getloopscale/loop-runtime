@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // What `helmfile build` prints for every helmfile here: a remote chart, a chart from an OCI
@@ -104,6 +106,14 @@ if [[ -n "${DOWN_REPO:-}" && "$*" == *"$DOWN_REPO"* ]]; then
   echo "Error: looks like \"$DOWN_REPO\" is not a valid chart repository or cannot be reached" >&2
   exit 1
 fi
+`)
+	// trivy finds a fixable CRITICAL or HIGH in the image named by VULNERABLE, and exits with the
+	// code it was told to use for findings.
+	stub("trivy", `code=1; args=("$@")
+for i in "${!args[@]}"; do [[ "${args[$i]}" == --exit-code ]] && code="${args[$((i + 1))]}"; done
+[[ -n "${VULNERABLE:-}" && "$*" == *"/$VULNERABLE:"* ]] && { echo "Total: 1 (HIGH: 1, CRITICAL: 0)"; echo "golang.org/x/net CVE-2026-0001 HIGH fixed 0.64.0"; exit "$code"; }
+[[ -n "${UNREADABLE:-}" && "$*" == *"/$UNREADABLE:"* ]] && { echo "FATAL unable to find the specified image" >&2; exit 1; }
+exit 0
 `)
 	stub("helmfile", `[[ "$*" == *" build" ]] || exit 1
 cat "$(dirname "$0")/../state.yaml"
@@ -223,5 +233,84 @@ func TestPreprodPreflightLogsInToTheChartMirrorBeforeItDownloads(t *testing.T) {
 	_, out, err = preprodPreflight(t, "platform", "NO_ECR_LOGIN=1")
 	if err == nil || !strings.Contains(out, "chart mirror") {
 		t.Errorf("a failed mirror login must fail the preflight and name the mirror, got err %v:\n%s", err, out)
+	}
+}
+
+// The last barrier before AWS: every image preprod pins is scanned with the policy the publish
+// gate uses (build-publish.yml's Trivy step), so an image built before a CVE fix is refused
+// before the install changes anything.
+func TestPreprodPreflightScansEveryPinnedImageWithThePublishPolicy(t *testing.T) {
+	var gate struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				ID   string         `yaml:"id"`
+				With map[string]any `yaml:"with"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".github", "workflows", "build-publish.yml")), &gate); err != nil {
+		t.Fatal(err)
+	}
+	var severity string
+	var ignoreUnfixed bool
+	for _, job := range gate.Jobs {
+		for _, step := range job.Steps {
+			if step.ID == "trivy-scan" {
+				severity, _ = step.With["severity"].(string)
+				ignoreUnfixed = step.With["ignore-unfixed"] == true
+			}
+		}
+	}
+	if severity == "" || !ignoreUnfixed {
+		t.Fatalf("build-publish.yml's trivy-scan step: severity %q, ignore-unfixed %v", severity, ignoreUnfixed)
+	}
+	var env struct {
+		PlatformImages struct {
+			Registry string            `yaml:"registry"`
+			Tags     map[string]string `yaml:"tags"`
+		} `yaml:"platformImages"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "infra", "helmfile", "environments", "preprod.yaml")), &env); err != nil {
+		t.Fatal(err)
+	}
+	calls, out, err := preprodPreflight(t, "platform")
+	if err != nil {
+		t.Fatalf("preflight.sh: %v\n%s", err, out)
+	}
+	for image, tag := range env.PlatformImages.Tags {
+		ref := env.PlatformImages.Registry + image + ":" + tag
+		found := false
+		for _, call := range calls {
+			if strings.HasPrefix(call, "trivy image ") && strings.HasSuffix(call, " "+ref) {
+				found = true
+				if !strings.Contains(call, "--severity "+severity) || !strings.Contains(call, "--ignore-unfixed") {
+					t.Errorf("%s is scanned with another policy than the publish gate's (%s, fixed only): %s", image, severity, call)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s is not scanned", ref)
+		}
+	}
+	calls, out, err = preprodPreflight(t, "openbao")
+	if err != nil {
+		t.Fatalf("preflight.sh openbao: %v\n%s", err, out)
+	}
+	for _, call := range calls {
+		if strings.HasPrefix(call, "trivy image ") && !strings.Contains(call, "--download-db-only") {
+			t.Errorf("the openbao phase installs no platform image, yet scanned one: %s", call)
+		}
+	}
+}
+
+func TestPreprodPreflightRefusesAnImageWithAFixableCriticalOrHighCVE(t *testing.T) {
+	_, out, err := preprodPreflight(t, "platform", "VULNERABLE=loopruntime-api", "UNREADABLE=loopedge")
+	if err == nil {
+		t.Fatalf("the preflight passed an image with a fixable HIGH CVE:\n%s", out)
+	}
+	for _, says := range []string{"loopruntime-api", "CVE-2026-0001", "loopedge", "cannot be scanned"} {
+		if !strings.Contains(out, says) {
+			t.Errorf("the output does not say %q:\n%s", says, out)
+		}
 	}
 }
