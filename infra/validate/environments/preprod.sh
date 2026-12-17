@@ -38,6 +38,7 @@ LOG_PLACE="the validate log in the run's evidence"
 # later included.
 LEFT_OUT=(
   "s3-edge: tests the Caddy in front of the AWS emulator, which lets only presigned S3 requests through; on preprod the browser talks to Amazon S3, where s3-upload proves the presigned upload and download and the bucket's CORS rule"
+  "console-admin: signs in as the staging console account, whose password exists only on the staging host; preprod has no console account of its own"
 )
 BILLING="${VALIDATE_BILLING:-off}"
 ONLY_JOURNEY=""
@@ -52,6 +53,8 @@ JOURNEY_GROUPS_MAX_PARALLEL=2
 SCREENS_MAX_HOST_LOAD="" # the machine runs no part of the platform
 
 IDENTITY=preprod-validate
+# No console account: see console-admin in LEFT_OUT.
+LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL="" LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE=""
 LOOP_RUNTIME_DOGFOOD_CLOUD_URL=https://cloud.preprod.getloopscale.com
 LOOP_RUNTIME_DOGFOOD_APP_URL=https://app.preprod.getloopscale.com
 LOOP_RUNTIME_DOGFOOD_AUTH_URL=https://auth.preprod.getloopscale.com
@@ -84,6 +87,8 @@ CELL_CONTEXTS="cell-0 cell-1"
 # A name under the database entry's wildcard (getloopscale/loop-runtime#732): on the cells it
 # resolves to the internal load balancer, which the tenant egress policy opens on 5432.
 LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY=validate.db.preprod.getloopscale.app:5432
+# Every cluster, for the policy probes journey.
+CLUSTER_CONTEXTS="core build cell-0 cell-1 secrets"
 
 # The caller's KUBECONFIG and AWS credentials are the ones to use.
 kube_env() { :; }
@@ -250,7 +255,7 @@ prepare() {
       reach=$(app_reach)
       [[ -z "$reach" ]] || missing+=("$reach")
     fi
-    for cluster in core $CELL_CONTEXTS; do
+    for cluster in $CLUSTER_CONTEXTS; do
       kubectl --context "$cluster" --request-timeout=30s get namespaces >/dev/null || missing+=("the API of $cluster")
     done
     if rules=$(alert_rules); then echo "$rules"; else missing+=("$rules"); fi
