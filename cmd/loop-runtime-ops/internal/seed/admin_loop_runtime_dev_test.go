@@ -26,6 +26,13 @@ type kratosAdminStub struct {
 	// relativeAction makes the login flow carry a path-only ui.action, which is what
 	// Kratos renders when serve.public.base_url is "/" (standalone environments).
 	relativeAction bool
+	// password is the identity's password, "" while it has none; the login flow
+	// accepts it alone, as Kratos does.
+	password string
+	// verified is whether the identity's address is verified.
+	verified bool
+	// writes are the admin calls that changed the identity, in order.
+	writes []string
 }
 
 func newKratosStub(t *testing.T, existingIdentityID string) (*kratosAdminStub, *httptest.Server) {
@@ -44,16 +51,58 @@ func newKratosStub(t *testing.T, existingIdentityID string) (*kratosAdminStub, *
 				_, _ = w.Write([]byte("[]"))
 			}
 		case r.URL.Path == "/admin/identities" && r.Method == http.MethodPost:
+			var body struct {
+				VerifiableAddresses []struct {
+					Verified bool `json:"verified"`
+				} `json:"verifiable_addresses"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
 			stub.created = true
 			stub.existingID = "id-newly-created"
+			stub.verified = len(body.VerifiableAddresses) > 0 && body.VerifiableAddresses[0].Verified
+			stub.writes = append(stub.writes, "POST")
 			_ = json.NewEncoder(w).Encode(kratosIdentity{ID: stub.existingID})
 		case strings.HasPrefix(r.URL.Path, "/admin/identities/") && r.Method == http.MethodGet:
 			// Fetch identity for PUT base
+			status := "pending"
+			if stub.verified {
+				status = "completed"
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":     stub.existingID,
 				"traits": map[string]any{"email": "admin@getloopscale.com"},
+				"verifiable_addresses": []any{map[string]any{
+					"value": "admin@getloopscale.com", "via": "email", "verified": stub.verified, "status": status,
+				}},
 			})
+		case strings.HasPrefix(r.URL.Path, "/admin/identities/") && r.Method == http.MethodPatch:
+			var ops []struct {
+				Op    string `json:"op"`
+				Path  string `json:"path"`
+				Value any    `json:"value"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&ops)
+			for _, op := range ops {
+				if op.Op == "replace" && op.Path == "/verifiable_addresses/0/verified" && op.Value == true {
+					stub.verified = true
+				}
+			}
+			stub.writes = append(stub.writes, "PATCH")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(kratosIdentity{ID: stub.existingID})
 		case strings.HasPrefix(r.URL.Path, "/admin/identities/") && r.Method == http.MethodPut:
+			var body struct {
+				Credentials struct {
+					Password struct {
+						Config struct {
+							Password string `json:"password"`
+						} `json:"config"`
+					} `json:"password"`
+				} `json:"credentials"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			stub.password = body.Credentials.Password.Config.Password
+			stub.writes = append(stub.writes, "PUT")
 			stub.putSetPw = true
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(kratosIdentity{ID: stub.existingID})
@@ -73,6 +122,16 @@ func newKratosStub(t *testing.T, existingIdentityID string) (*kratosAdminStub, *
 			}
 			_ = json.NewEncoder(w).Encode(resp)
 		case r.URL.Path == "/self-service/login" && r.Method == http.MethodPost:
+			var submit struct {
+				Password string `json:"password"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&submit)
+			if stub.password == "" || submit.Password != stub.password {
+				// What Kratos answers a wrong password, or an identity without one.
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"ui":{"messages":[{"id":4000006,"type":"error","text":"The provided credentials are invalid."}]}}`))
+				return
+			}
 			// Set the ory_kratos_session cookie in the response.
 			http.SetCookie(w, &http.Cookie{Name: "ory_kratos_session", Value: stub.sessionValue, Path: "/"})
 			w.WriteHeader(http.StatusOK)
@@ -203,8 +262,9 @@ func TestKratosSetIdentityPassword_PUTHashes(t *testing.T) {
 }
 
 func TestKratosMintSessionCookie_ReturnsCookie(t *testing.T) {
-	_, server := newKratosStub(t, "id-x")
+	stub, server := newKratosStub(t, "id-x")
 	defer server.Close()
+	stub.password = "pw"
 	cfg := AdminLoopruntimeDevConfig{
 		Email:           "admin@getloopscale.com",
 		SeedPassword:    "pw",
@@ -385,6 +445,7 @@ func TestKratosMintSessionCookie_ResolvesARelativeFlowAction(t *testing.T) {
 	stub, server := newKratosStub(t, "id-x")
 	defer server.Close()
 	stub.relativeAction = true
+	stub.password = "pw"
 	cfg := AdminLoopruntimeDevConfig{
 		Email:           "admin@getloopscale.com",
 		SeedPassword:    "pw",
@@ -399,5 +460,127 @@ func TestKratosMintSessionCookie_ResolvesARelativeFlowAction(t *testing.T) {
 	}
 	if cookie != "session-cookie-abc123" {
 		t.Errorf("cookie = %q, want session-cookie-abc123", cookie)
+	}
+}
+
+// seedHost is the environment of a seed run against the Kratos stub, with extra
+// variables on top.
+func seedHost(t *testing.T, kratos string, extra map[string]string) Host {
+	t.Helper()
+	env := map[string]string{
+		adminKratosAdminEnv:  kratos,
+		adminPublicKratosEnv: kratos,
+		adminSessionFileEnv:  filepath.Join(t.TempDir(), "session.txt"),
+	}
+	for k, v := range extra {
+		env[k] = v
+	}
+	return Host{Getenv: envOf(env)}
+}
+
+// writePasswordFile writes content to a 0600 file and returns its path.
+func writePasswordFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "password")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// The staging console account's password is kept in a file on the host (#706). The
+// seed reads it there, so the value never travels on a command line or in a log.
+func TestAdminSeedTakesThePasswordFromSeedPasswordFile(t *testing.T) {
+	stub, server := newKratosStub(t, "")
+	defer server.Close()
+	host := seedHost(t, server.URL, map[string]string{"SEED_PASSWORD_FILE": writePasswordFile(t, "pw-from-the-file\n")})
+
+	got := NewAdminLoopruntimeDevSeed().Run(Deps{Host: host, Ctx: context.Background()})
+
+	if got.Verdict != PASS {
+		t.Fatalf("Run = %s (%s), want PASS", got.Verdict, got.Reason)
+	}
+	if stub.password != "pw-from-the-file" {
+		t.Errorf("the identity's password is not the file's, less its final newline")
+	}
+	if strings.Contains(got.Reason, "pw-from-the-file") {
+		t.Errorf("the verdict prints the password: %s", got.Reason)
+	}
+}
+
+func TestAdminSeedFailsOnAPasswordFileItCannotUse(t *testing.T) {
+	for name, path := range map[string]string{
+		"missing": filepath.Join(t.TempDir(), "absent"),
+		"empty":   writePasswordFile(t, "\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub, server := newKratosStub(t, "")
+			defer server.Close()
+			host := seedHost(t, server.URL, map[string]string{"SEED_PASSWORD_FILE": path})
+
+			got := NewAdminLoopruntimeDevSeed().Run(Deps{Host: host, Ctx: context.Background()})
+
+			if got.Verdict != FAIL || !strings.Contains(got.Reason, path) {
+				t.Errorf("Run = %s (%s), want FAIL naming %s", got.Verdict, got.Reason, path)
+			}
+			if len(stub.writes) != 0 {
+				t.Errorf("Kratos was changed before the password was known: %v", stub.writes)
+			}
+		})
+	}
+}
+
+func TestAdminSeedRefusesAPasswordAndAPasswordFileTogether(t *testing.T) {
+	_, server := newKratosStub(t, "")
+	defer server.Close()
+	host := seedHost(t, server.URL, map[string]string{
+		adminSeedPasswordEnv: "pw",
+		"SEED_PASSWORD_FILE": writePasswordFile(t, "other"),
+	})
+
+	got := NewAdminLoopruntimeDevSeed().Run(Deps{Host: host, Ctx: context.Background()})
+
+	if got.Verdict != FAIL || !strings.Contains(got.Reason, "SEED_PASSWORD_FILE") {
+		t.Errorf("Run = %s (%s), want FAIL naming both variables", got.Verdict, got.Reason)
+	}
+}
+
+// An account registered by hand may have an address nobody confirmed; the seeded
+// account signs in to the console only with a verified one (#706).
+func TestAdminSeedVerifiesTheAddressOfAnIdentityThatExists(t *testing.T) {
+	stub, server := newKratosStub(t, "id-registered-by-hand")
+	defer server.Close()
+	stub.password = "pw"
+	host := seedHost(t, server.URL, map[string]string{adminSeedPasswordEnv: "pw"})
+
+	got := NewAdminLoopruntimeDevSeed().Run(Deps{Host: host, Ctx: context.Background()})
+
+	if got.Verdict != PASS {
+		t.Fatalf("Run = %s (%s), want PASS", got.Verdict, got.Reason)
+	}
+	if !stub.verified {
+		t.Error("the address of the existing identity is still unverified")
+	}
+}
+
+// Seeding an account that is already as the seed leaves it changes nothing in Kratos.
+func TestAdminSeedRunTwiceChangesNothingTheSecondTime(t *testing.T) {
+	stub, server := newKratosStub(t, "")
+	defer server.Close()
+	host := seedHost(t, server.URL, map[string]string{"SEED_PASSWORD_FILE": writePasswordFile(t, "pw-from-the-file")})
+	seed := NewAdminLoopruntimeDevSeed()
+
+	first := seed.Run(Deps{Host: host, Ctx: context.Background()})
+	before := len(stub.writes)
+	second := seed.Run(Deps{Host: host, Ctx: context.Background()})
+
+	if first.Verdict != PASS || second.Verdict != PASS {
+		t.Fatalf("runs = %s (%s), %s (%s); want PASS twice", first.Verdict, first.Reason, second.Verdict, second.Reason)
+	}
+	if !stub.verified || stub.password != "pw-from-the-file" {
+		t.Errorf("after the first run: verified=%v, password set=%v", stub.verified, stub.password != "")
+	}
+	if extra := stub.writes[before:]; len(extra) != 0 {
+		t.Errorf("the second run changed the identity: %v", extra)
 	}
 }
