@@ -86,6 +86,8 @@ LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD=_loopscale-verify.preprod-validate
 LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE="$SECRETS_DIR/validate-dns-token"
 LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT=core
 CELL_CONTEXTS="cell-0 cell-1"
+# Every cluster, for the policy probes journey.
+CLUSTER_CONTEXTS="core build cell-0 cell-1 secrets"
 # No public database entry in preprod (see db-entry in LEFT_OUT), so the app lifecycle journey
 # has no database address to reach.
 LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY=
@@ -255,7 +257,7 @@ prepare() {
       reach=$(app_reach)
       [[ -z "$reach" ]] || missing+=("$reach")
     fi
-    for cluster in core $CELL_CONTEXTS; do
+    for cluster in $CLUSTER_CONTEXTS; do
       kubectl --context "$cluster" --request-timeout=30s get namespaces >/dev/null || missing+=("the API of $cluster")
     done
     if rules=$(alert_rules); then echo "$rules"; else missing+=("$rules"); fi

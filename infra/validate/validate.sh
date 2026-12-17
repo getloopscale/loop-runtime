@@ -210,6 +210,10 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #   admission-limits: in a namespace of its own with the tenant label and no LimitRange, on
 #     every cell, a server-side dry run of a pod without an ephemeral storage limit is
 #     refused by loop-runtime-require-resource-limits, whose failurePolicy is Fail (#674).
+#   policy-probes: on every cluster of CLUSTER_CONTEXTS, every running pod that a NetworkPolicy
+#     restricts on ingress and that the kubelet probes over the network is Ready, and none
+#     restarts in 90 seconds. A policy that drops the kubelet's probes once a cluster enforces
+#     NetworkPolicy fails here (getloopscale/infra-modules#66). About two minutes.
 #   plan-limits: asks the core cluster for short-lived tokens of service accounts of the data
 #     plane namespace and calls the API's plan limits route through a port-forward:
 #     loopdatabases' token for loop-runtime-api reads the validation team's plan and a finite
@@ -243,7 +247,7 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     no deployed environment has (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || alert-signals || admission-limits || plan-limits || size-cap-wiring}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || alert-signals || admission-limits || policy-probes || plan-limits || size-cap-wiring}"
 # JOURNEYS split into groups that run side by side (infra/staging/journey-groups.sh), one
 # per line as "<identity>: <label filter>"; the journeys of a group run one after another,
 # as the whole suite used to. One after another the journeys took 23 minutes, most of it
@@ -274,7 +278,7 @@ JOURNEY_GROUPS=(
 "sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25"
 "pair: gitops-pair"
 "validate: app-lifecycle || j10 || j11 || j14"
-"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || plan-limits || size-cap-wiring"
+"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || policy-probes || plan-limits || size-cap-wiring"
 "webhooks: webhooks"
 "cli: cli"
 "mcp: mcp-platform"
@@ -352,7 +356,8 @@ export SCREENS_IDENTITY SCREENS_GROUPS
 # branch of its pull request PREVIEW_PR, which stays open, to update the preview.
 # EDGE_FLEET_CONTEXT is the cluster that runs loop-edge, the fleet that serves custom
 # domains in production, and CELL_CONTEXTS the cells: the app lifecycle journey reads the
-# app's Rollout from the one that runs it. DATABASE_ENTRY is the database address customers'
+# app's Rollout from the one that runs it. CLUSTER_CONTEXTS names every cluster, which the
+# policy probes journey reads. DATABASE_ENTRY is the database address customers'
 # apps connect to, empty where there is none.
 export LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO LOOP_RUNTIME_DOGFOOD_FIXTURE_REMOTE LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE \
   LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR LOOP_RUNTIME_DOGFOOD_STRIPE_FILE LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN \
@@ -747,6 +752,7 @@ run_suite() {
   done
   export LOOP_RUNTIME_DOGFOOD_API_INTERNAL_URL="http://127.0.0.1:$api_port"
   export LOOP_RUNTIME_DOGFOOD_CELL_CONTEXTS="$CELL_CONTEXTS"
+  export LOOP_RUNTIME_DOGFOOD_CLUSTER_CONTEXTS="$CLUSTER_CONTEXTS"
   # The journeys that sign up grant their addresses on this cluster first (GrantEarlyAccess).
   export LOOP_RUNTIME_DOGFOOD_CORE_CONTEXT=core
   export DOGFOOD_SUITE="$STATE_DIR/validate/dogfood.test"
