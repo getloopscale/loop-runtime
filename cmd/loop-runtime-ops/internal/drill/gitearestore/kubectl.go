@@ -414,7 +414,7 @@ func dumpManifest(database string, deployment []byte, image string) ([]byte, err
 			"restartPolicy": "Never", "automountServiceAccountToken": false,
 			"securityContext": map[string]any{"runAsNonRoot": true, "runAsUser": 70, "seccompProfile": map[string]any{"type": "RuntimeDefault"}},
 			"containers": []any{map[string]any{
-				"name": "postgres", "image": image, "imagePullPolicy": "Always", "command": []string{"sleep", "3600"}, "env": env,
+				"name": "postgres", "image": image, "command": []string{"sleep", "3600"}, "env": env,
 				"securityContext": restricted(),
 			}},
 		},
@@ -493,7 +493,7 @@ func scratchManifest(gitea, postgres, claim string) []byte {
 						},
 					},
 					map[string]any{
-						"name": "postgres", "image": postgres, "imagePullPolicy": "Always", "args": []string{"-c", "listen_addresses=127.0.0.1"},
+						"name": "postgres", "image": postgres, "args": []string{"-c", "listen_addresses=127.0.0.1"},
 						"securityContext": map[string]any{
 							"runAsUser": 70, "allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []string{"ALL"}},
 						},
