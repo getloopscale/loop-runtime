@@ -166,6 +166,7 @@ func parseReconciledTypes(t *testing.T, mainPath string, binName string) []strin
 		"SetupGitRepositoryBindingController":   "GitRepositoryBinding",
 		"SetupClusterCredentialController":      "ClusterCredential",
 		"SetupDatabaseRestoreController":        "DatabaseRestore",
+		"SetupPostgresParameterGrantController": "PostgresParameterGrant",
 	}
 
 	var found []string
@@ -206,6 +207,7 @@ func TestCacheScopingCongruence_Coverage(t *testing.T) {
 		"GitRepositoryBinding",
 		"ClusterCredential",
 		"DatabaseRestore",
+		"PostgresParameterGrant",
 	}
 
 	allReconciled := map[string]bool{}

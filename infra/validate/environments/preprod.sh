@@ -89,6 +89,10 @@ CLUSTER_CONTEXTS="core build cell-0 cell-1 secrets"
 # No public database entry in preprod (see db-entry in LEFT_OUT), so the app lifecycle journey
 # has no database address to reach.
 LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY=
+# Where the app lifecycle journey checks an app cannot reach the tenant pooler: Traefik
+# publishes no database port here, and the pooler's pods have VPC addresses a cell could route
+# to, so the journey dials one of them.
+LOOP_RUNTIME_DOGFOOD_POOLER_TARGET=pooler-pod
 
 # The caller's KUBECONFIG and AWS credentials are the ones to use.
 kube_env() { :; }

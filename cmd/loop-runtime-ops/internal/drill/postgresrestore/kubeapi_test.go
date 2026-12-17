@@ -346,3 +346,18 @@ func mustJSON(t *testing.T, u *unstructured.Unstructured) []byte {
 }
 
 var _ DatabasePlatform = KubeAPI{}
+
+// A parameter grant needs the primary alone: a cluster without backups has one too.
+func TestKubeAPIPrimaryIsTheClustersCurrentPrimary(t *testing.T) {
+	c := runningCluster()
+	unstructured.RemoveNestedField(c.Object, "spec", "plugins")
+	primary, err := kubeAPI(fakeDynamic(c), nil).Primary(context.Background())
+	if err != nil || primary != "tenant-postgres-1-1" {
+		t.Fatalf("Primary = %q, %v; want tenant-postgres-1-1", primary, err)
+	}
+
+	unstructured.RemoveNestedField(c.Object, "status", "currentPrimary")
+	if primary, err := kubeAPI(fakeDynamic(c), nil).Primary(context.Background()); err == nil {
+		t.Errorf("Primary = %q for a cluster that reports none, want an error", primary)
+	}
+}

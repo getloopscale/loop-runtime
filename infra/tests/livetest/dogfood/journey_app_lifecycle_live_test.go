@@ -229,8 +229,8 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 
 	// The tenant egress policy (getloopscale/loop-runtime#665 and #666), seen from inside the
 	// app's own pod: HTTPS to the internet and the platform's database entry open; mail
-	// ports, the instance metadata address and the VPC (a core node, where the database
-	// pooler is published to Traefik) dropped. A dropped connection times out, which is
+	// ports, the instance metadata address and the VPC (the database pooler, at the address
+	// LOOP_RUNTIME_DOGFOOD_POOLER_TARGET names) dropped. A dropped connection times out, which is
 	// what a NetworkPolicy does; a refused one means a host answered, so the policy let
 	// it through.
 	It("step 1b: the app reaches the internet over HTTPS and nothing private", func() {
@@ -253,10 +253,9 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 				"an app must reach the platform's database entry "+entry)
 		}
 
-		coreNode, err := ClusterNodeAddress(ctx, HostKubectl, os.Getenv(EdgeFleetContextEnv))
-		must("step 1b: the address of a core node", err)
-		poolerPort, err := ServiceNodePort(ctx, HostKubectl, os.Getenv(EdgeFleetContextEnv), "traefik", "traefik", 5432)
-		must("step 1b: the node port Traefik publishes the database pooler on", err)
+		poolerTarget := os.Getenv(PoolerTargetEnv)
+		poolerHost, poolerPort, err := PoolerAddress(ctx, HostKubectl, os.Getenv(EdgeFleetContextEnv), poolerTarget)
+		must("step 1b: where the database pooler sits inside the network ("+poolerTarget+")", err)
 
 		for _, blocked := range []struct {
 			host string
@@ -266,7 +265,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			{"smtp.gmail.com", 25, "mail on port 25"},
 			{"smtp.gmail.com", 587, "mail submission on port 587"},
 			{"169.254.169.254", 80, "the instance metadata address"},
-			{coreNode, poolerPort, "the database pooler through a core node, inside the VPC"},
+			{poolerHost, poolerPort, "the database pooler inside the VPC (" + poolerTarget + ")"},
 		} {
 			answer := dial(blocked.host, blocked.port, false)
 			Expect(answer.TimedOut()).To(BeTrue(), "the tenant egress policy must drop %s (%s:%d); the app saw: %s",
