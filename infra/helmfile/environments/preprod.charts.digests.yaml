@@ -3,9 +3,9 @@
 # digests after every package was checked against preprod.charts.lock.
 chartDigests:
   agentgateway:
-    "v1.5.0": "@sha256:81e268870cf5786d358468b44061c9c3705b2e6864dfdda68c448c3d1ae4cefe"
+    "v1.5.0": "@sha256:9216ce83965ad2ce0888014d14aac5e71333fd9d4057cd167da92b37630fbee1"
   agentgateway-crds:
-    "v1.5.0": "@sha256:3c092b9b4aa659f5ca19e0336595be45a9e70f0c3a7a06bb13b420cd73ea361a"
+    "v1.5.0": "@sha256:3a6cf44559c612ac8afb7f867aace69bbd4cdba765f1def6377b7a3186c603e3"
   argo-cd:
     "7.3.11": "@sha256:81ec607c4bb54fb3b81e5de77153e1d9cab9f8a72cbb5ab894a688e0bff753d8"
   argo-workflows:
@@ -36,7 +36,7 @@ chartDigests:
   loki:
     "6.24.0": "@sha256:e762e2fddd8df8888138848e24ba317a2955525022c9a27202afc03bcd79f452"
   loopsandbox:
-    "0.5.0-sha-88e395d": "@sha256:9b2db6e8cab4e3140b535f8e2aa6467ae669ce012864ca458152371de160723c"
+    "0.5.0-sha-88e395d": "@sha256:2c4814131eb77859962b55d175fb408408cdb9f10b89658fc5c9ff9c25eeb833"
   metrics-server:
     "3.12.1": "@sha256:86dd1e35e00e9103af557ba1edd283136d855fff7ca323442e95a9fcd3031c16"
   minio:
