@@ -14,7 +14,6 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -458,31 +457,23 @@ func (e *Engine) Rollback(ctx context.Context, project, environment string) (str
 
 // Scale sets the replica count of an app.
 func (e *Engine) Scale(ctx context.Context, project, environment, app string, replicas int) error {
-	path := "/api/v1/projects/" + url.PathEscape(project) + "/scale"
-	body := map[string]any{"environment": environment, "app": app, "replicas": replicas}
-	return e.json(ctx, http.MethodPost, path, idempotencyKey(), body, nil)
+	_, err := e.ScaleAnswer(ctx, project, environment, app, replicas)
+	return err
 }
 
-// ScaleApplied is Scale, sent again while the API answers 503: the scale was saved but the
-// app's Argo CD Application is still syncing an earlier change, and the API asks for the
-// request again. Any other refusal, or timeout without an applied answer, is an error.
-func (e *Engine) ScaleApplied(ctx context.Context, project, environment, app string, replicas int, timeout, interval time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	for {
-		err := e.Scale(ctx, project, environment, app, replicas)
-		var refusal *EngineRefusal
-		if err == nil || !errors.As(err, &refusal) || refusal.Status != http.StatusServiceUnavailable {
-			return err
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("scale %s/%s to %d not applied within %s: %w", project, app, replicas, timeout, err)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("scale %s/%s to %d: %w (last answer: %v)", project, app, replicas, ctx.Err(), err)
-		case <-time.After(interval):
-		}
+// ScaleAnswer is Scale, and returns the status the API answered: "applied",
+// "no_change", "saved", or "queued" when another Argo CD operation of the
+// environment held the sync back and the API queued it (#686).
+func (e *Engine) ScaleAnswer(ctx context.Context, project, environment, app string, replicas int) (string, error) {
+	var answer struct {
+		Status string `json:"status"`
 	}
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/scale"
+	body := map[string]any{"environment": environment, "app": app, "replicas": replicas}
+	if err := e.json(ctx, http.MethodPost, path, idempotencyKey(), body, &answer); err != nil {
+		return "", err
+	}
+	return answer.Status, nil
 }
 
 // Autoscale saves an autoscaling range for an app, with CPU and memory
