@@ -40,6 +40,12 @@ serviceAccount:
   # Mount the account's Kubernetes API token in the pod, for a service that calls the API
   # (loopdatabases creates DatabaseRestore objects). The account's Role says what it may do.
   kubernetesAPI: false
+  # Tokens of the account for another audience, projected by the kubelet into every container
+  # as <mountPath>/token and rotated before they expire: how a service proves who it is to a
+  # platform API that checks it with a TokenReview (loopdatabases to loop-runtime-api,
+  # getloopscale/loop-databases#18). Each entry: name, audience, mountPath and, optional,
+  # expirationSeconds (default 3600, the kubelet's usual lifetime). Needs create: true.
+  projectedTokens: []
 
 # Admit only the named callers, on the app port. Off, any pod in the cluster can reach the
 # service. Each entry is a namespace and the labels of the pods in it that may call.
