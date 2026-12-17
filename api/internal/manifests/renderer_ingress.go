@@ -37,6 +37,25 @@ func buildService(ri renderScope, app AppManifestInput, port int) k8sService {
 	}
 }
 
+// AppRateLimitMiddleware and AppMiddlewareNamespace name the Traefik middleware every app
+// route references: the cells' shared rate limit (infra/helm/traefik/middlewares.yaml, 100
+// requests a second and a burst of 200 per client, keyed as #393 describes; #677). Each
+// Traefik pod keeps its own counters in memory, so a cell with two pods admits up to twice
+// that.
+//
+// It is the only middleware an app route gets. A middleware that sets headers would replace
+// the per-request CSP nonce apps send (#59), and the cells' body-limit buffers the whole
+// response, which would hold a streamed answer until it ends (#678).
+const (
+	AppRateLimitMiddleware = "rate-limit"
+	AppMiddlewareNamespace = "traefik"
+)
+
+// appRouteMiddlewares is what every app route references.
+func appRouteMiddlewares() []traefikRouteMiddleware {
+	return []traefikRouteMiddleware{{Name: AppRateLimitMiddleware, Namespace: AppMiddlewareNamespace}}
+}
+
 // buildIngressResources generates a Certificate CR and IngressRoute for TLS.
 // cert-manager issues a Let's Encrypt certificate via the ClusterIssuer.
 // The IngressRoute references the certificate secret for TLS termination.
@@ -112,9 +131,10 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 			EntryPoints: []string{"web", "websecure"},
 			Routes: []traefikRoute{
 				{
-					Match:    fmt.Sprintf("Host(`%s`)", hostname),
-					Kind:     "Rule",
-					Services: []traefikRouteService{serviceTarget},
+					Match:       fmt.Sprintf("Host(`%s`)", hostname),
+					Kind:        "Rule",
+					Middlewares: appRouteMiddlewares(),
+					Services:    []traefikRouteService{serviceTarget},
 				},
 			},
 			TLS: &traefikTLS{SecretName: tlsSecretName},
@@ -191,9 +211,10 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 				EntryPoints: []string{"web", "websecure"},
 				Routes: []traefikRoute{
 					{
-						Match:    fmt.Sprintf("Host(`%s`)", cd.Domain),
-						Kind:     "Rule",
-						Services: []traefikRouteService{cdServiceTarget},
+						Match:       fmt.Sprintf("Host(`%s`)", cd.Domain),
+						Kind:        "Rule",
+						Middlewares: appRouteMiddlewares(),
+						Services:    []traefikRouteService{cdServiceTarget},
 					},
 				},
 			},

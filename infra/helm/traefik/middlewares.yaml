@@ -13,8 +13,10 @@
 # the header would diverge from the body's `<script nonce="...">`, and the browser
 # would block every inline script IN SILENCE. No server error, no log.
 #
-# What the generated routes actually reference: `traefik-rate-limit@kubernetescrd`
-# and `traefik-body-limit@kubernetescrd`, by name.
+# What tenant app routes reference: `traefik/rate-limit` only, from
+# api/internal/manifests/renderer_ingress.go (#677). Not `body-limit`: its buffering also
+# holds the response, so a streamed answer would reach the client only when it ends
+# (#678). The public routes chart references both (infra/helm/public-routes).
 #
 # The invariant is locked by `loop-runtime-ops quality tenant-csp-passthrough`.
 ---
