@@ -187,3 +187,25 @@ serviceAccount:
 		t.Errorf("render = %v, want a refusal naming serviceAccount.create: the namespace's default account is no identity", err)
 	}
 }
+
+// A service that serves its own counters (loopdatabases' size cap on GET /metrics) is scraped by
+// the Prometheus of its cluster, whose kubernetes-service-endpoints job keeps the Services that
+// ask for it with the prometheus.io annotations.
+func TestDataPlaneServiceAsksToBeScrapedWhenItServesMetrics(t *testing.T) {
+	docs := renderDataPlane(t, dataPlaneValues+`
+metrics:
+  path: /metrics
+`)
+	annotations, _ := dig(rawMap(t, findDoc(t, docs, "Service", "loop-runtime-memory")), "metadata", "annotations").(map[string]any)
+	want := map[string]any{"prometheus.io/scrape": "true", "prometheus.io/path": "/metrics", "prometheus.io/port": "8080"}
+	for k, v := range want {
+		if annotations[k] != v {
+			t.Errorf("Service annotation %s = %v, want %v", k, annotations[k], v)
+		}
+	}
+
+	plain := renderDataPlane(t, dataPlaneValues)
+	if a := dig(rawMap(t, findDoc(t, plain, "Service", "loop-runtime-memory")), "metadata", "annotations"); a != nil {
+		t.Errorf("a service without metrics.path asks to be scraped: %v", a)
+	}
+}
