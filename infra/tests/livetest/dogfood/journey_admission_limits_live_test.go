@@ -30,8 +30,9 @@ const (
 	registryPolicyName = "loop-runtime-restrict-image-registries"
 )
 
-// unboundedPod is a pod with CPU and memory limits and no ephemeral storage limit. %s is
-// its image, named so that the cell's registry policy admits it: a dry run pulls nothing.
+// unboundedPod is a pod with CPU and memory limits and no ephemeral storage limit. The
+// first %s is its image, named so that the cell's other policies admit it; the second adds
+// to its limits, so that the same pod with an ephemeral storage limit can be asked for too.
 const unboundedPod = `apiVersion: v1
 kind: Pod
 metadata:
@@ -42,7 +43,7 @@ spec:
   - name: app
     image: %s
     securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
-    resources: {limits: {cpu: 100m, memory: 64Mi}}
+    resources: {limits: {cpu: 100m, memory: 64Mi%s}}
 `
 
 var _ = Describe("Admission limits", Label("live", "dogfood", "admission-limits"), Ordered, func() {
@@ -80,16 +81,26 @@ var _ = Describe("Admission limits", Label("live", "dogfood", "admission-limits"
 			Expect(err).ToNot(HaveOccurred(), "%s: label %s as a tenant namespace", cell, namespace)
 
 			// The other policies of the cell must have nothing to refuse, or the refusal
-			// names them instead (seen on staging: the registry policy answered first).
+			// names them instead: the API server reports one denial, and on staging the
+			// registry policy and the signature policy each answered first once.
 			registryRule, err := HostKubectl(ctx, "--context", cell, "get", "validatingadmissionpolicy", registryPolicyName,
 				"-o", "jsonpath={.spec.validations[0].expression}", "--ignore-not-found")
 			Expect(err).ToNot(HaveOccurred(), "%s: read %s", cell, registryPolicyName)
-			image := AllowedImagePrefix(registryRule) + "admission-limits/pause:3.10"
-			out, err := dryRunCreate(ctx, cell, namespace, fmt.Sprintf(unboundedPod, image))
+			// A digest reference, as loop-runtime-require-image-signature asks; the digest
+			// names no real image, and a dry run never pulls it. The Sigstore webhook only
+			// reads namespaces labelled policy.sigstore.dev/include, which this one is not.
+			image := AllowedImagePrefix(registryRule) + "admission-limits/pause@sha256:" + strings.Repeat("0", 64)
+			out, err := dryRunCreate(ctx, cell, namespace, fmt.Sprintf(unboundedPod, image, ""))
 			By(fmt.Sprintf("%s: dry run of a pod without an ephemeral storage limit: %s", cell, truncate(out, 300)))
 			Expect(err).To(HaveOccurred(), "%s: a pod without an ephemeral storage limit was admitted", cell)
 			Expect(out).To(ContainSubstring(limitsPolicyName), "%s: the refusal must name the policy", cell)
 			Expect(out).To(ContainSubstring("ephemeral-storage"), "%s: the refusal must name the missing limit", cell)
+
+			// The same pod with an ephemeral storage limit is admitted: the limit was the only
+			// thing refused.
+			out, err = dryRunCreate(ctx, cell, namespace, fmt.Sprintf(unboundedPod, image, ", ephemeral-storage: 64Mi"))
+			By(fmt.Sprintf("%s: dry run of the same pod with an ephemeral storage limit: %s", cell, truncate(out, 300)))
+			Expect(err).ToNot(HaveOccurred(), "%s: the bounded pod was refused: %s", cell, out)
 		}
 	})
 })
