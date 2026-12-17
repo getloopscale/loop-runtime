@@ -159,7 +159,9 @@ export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL="$IDENTITY-member@getloopscale.com"
 #   db-entry: takes the validation team's database from the console (created, or an
 #     existing one with a new password), connects to the public host it hands out with
 #     sslmode=verify-full and sees the session encrypted; a client without TLS, the
-#     customer's role on tenant_template and a rotated-away password are refused. Then,
+#     customer's role on tenant_template and a rotated-away password are refused. The
+#     session reads temp_file_limit 1GB, cannot lift it, and loses a transaction it leaves
+#     idle for 70 seconds (#680). Then,
 #     through the console, it lists only TEST-NET-1 as allowed sources and blocks public
 #     connections, and the database proxy refuses each with 28000 before the pooler sees
 #     the client; a host that names another database is refused too

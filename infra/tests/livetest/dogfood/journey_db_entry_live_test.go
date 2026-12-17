@@ -118,7 +118,7 @@ var _ = Describe("Database entry", Label("live", "dogfood", "db-entry"), Ordered
 	}
 
 	BeforeAll(func() {
-		ctx, cancel = context.WithTimeout(context.Background(), 3*time.Minute)
+		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Minute) // 3 minutes and the 70 idle seconds of the session bounds step
 		env = DefaultEnv()
 		databases = env.AppBaseURL + "/v1/dashboard/databases"
 		session, err := LoadSession()
@@ -188,6 +188,31 @@ var _ = Describe("Database entry", Label("live", "dogfood", "db-entry"), Ordered
 		).Scan(&current, &ssl)).To(Succeed())
 		Expect(current).To(Equal(database))
 		Expect(ssl).To(BeTrue(), "PgBouncer reached PostgreSQL without TLS")
+	})
+
+	// The bounds a customer's session cannot lift (getloopscale/loop-runtime#680): the server
+	// caps temporary files with temp_file_limit, which only a superuser may change, and
+	// PgBouncer ends a transaction left idle past idle_transaction_timeout (60 s) whatever the
+	// session SETs. Its query_timeout (300 s) is read from the same Pooler and is not waited
+	// out here.
+	It("bounds a customer's session where the customer cannot lift the bound", func() {
+		conn, err := connect(database, password, "verify-full")
+		Expect(err).ToNot(HaveOccurred(), "connecting to %s as %s", host, user)
+		defer func() { _ = conn.Close(context.Background()) }()
+
+		var tempFileLimit string
+		Expect(conn.QueryRow(ctx, "SHOW temp_file_limit").Scan(&tempFileLimit)).To(Succeed())
+		Expect(tempFileLimit).To(Equal("1GB"), "temp_file_limit on the tenant cluster")
+		_, err = conn.Exec(ctx, "SET temp_file_limit = -1")
+		Expect(err).To(HaveOccurred(), "the customer's role lifted temp_file_limit")
+
+		_, err = conn.Exec(ctx, "BEGIN")
+		Expect(err).ToNot(HaveOccurred())
+		By("an open transaction left idle for 70 seconds")
+		time.Sleep(70 * time.Second)
+		_, err = conn.Exec(ctx, "SELECT 1")
+		Expect(err).To(HaveOccurred(), "a transaction idle for 70 seconds was still open; PgBouncer's idle_transaction_timeout is 60")
+		By("after 70 idle seconds in a transaction: " + err.Error())
 	})
 
 	It("refuses a client without TLS", func() {
