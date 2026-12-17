@@ -134,7 +134,7 @@ loadBalancers:
 platformImages:
   registry: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"
   tags:
-    loopruntime-api: "cbb0231f10a44f4b414d6a09b4224d9c60020e88"
+    loopruntime-api: "4c0cef7551fb74cc88b48f6e7fdeb1a8f2306b7c"
     loopruntime-tenant-operator: "cbb0231f10a44f4b414d6a09b4224d9c60020e88"
     loopruntime-app-operator: "cbb0231f10a44f4b414d6a09b4224d9c60020e88"
     loopruntime-preview-operator: "cbb0231f10a44f4b414d6a09b4224d9c60020e88"
@@ -154,7 +154,7 @@ platformImages:
     loopguardrails: "ee4422212f5fc88f626c7b56027c0479454ea40b"
     loopprompt: "fde512ecea3edc61b6de5c72c8ab0a6d9acf9aae"
     loopstore: "6250a3c9efab30523c2117ec87359e79a59a7154"
-    loopskills: "20ffc68f938797a65c5110522d2ad554f85d617a"
+    loopskills: "f5ca6938bcf14bce198aa304590b5eb4d06f3118"
     loopdatabases: "1ac82838dcd71327c0b72851db694dd53589833c"
     # loopsandbox-firecracker, the files its microVMs boot from, has the same tag. This commit is
     # ahead of staging's, which runs the container driver: no build before it has that second image.
