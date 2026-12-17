@@ -14,6 +14,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/environments"
+	"github.com/getloopscale/loop-runtime/api/internal/orchestrationbreaker"
 )
 
 type stubCellLister struct{}
@@ -59,6 +60,16 @@ func TestBuildAddsOrphanDetectorOnlyWithACellLister(t *testing.T) {
 	// Assert
 	if !slices.Contains(names, "orphan-detector") {
 		t.Fatalf("loops = %v, want orphan-detector when a CellLister is wired", names)
+	}
+}
+
+// A scale saved while another ArgoCD operation runs is queued, and only this
+// loop syncs it once that operation ends (#686).
+func TestBuildAddsTheScaleSyncLoopWithASyncClient(t *testing.T) {
+	names := loopNames(buildWith(t, Deps{Sync: &orchestrationbreaker.CircuitBreakerSyncClient{}}))
+
+	if !slices.Contains(names, "scale-sync") {
+		t.Fatalf("loops = %v, want scale-sync when a sync client is wired", names)
 	}
 }
 

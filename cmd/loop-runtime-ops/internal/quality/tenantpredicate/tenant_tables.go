@@ -59,6 +59,7 @@ var TenantOwnedTables = []string{
 	"rollbacks",
 	"artifacts",
 	"artifact_invites",
+	"scale_sync_queue", // 000079: scales waiting for a running ArgoCD operation (#686)
 }
 
 // TenantSelfTable is the table that IS the tenant identity. Queries on
