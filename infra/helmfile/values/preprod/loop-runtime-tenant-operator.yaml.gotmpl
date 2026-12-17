@@ -41,6 +41,9 @@ networkPolicy:
               kubernetes.io/metadata.name: argocd
 
 config:
+  # On the cells the database names resolve to the internal balancer of the database entry
+  # (environments/preprod.yaml, tenantPostgres.proxy), so apps reach its reserved ranges.
+  tenantDatabaseInternalCidrs: {{ .Values | get "tenantPostgres.proxy.appInternalCidrs" list | join "," | quote }}
   argocdNamespace: argocd
   ingressNamespace: traefik
 

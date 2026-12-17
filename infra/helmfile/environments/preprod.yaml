@@ -53,11 +53,18 @@
 #                   loopsandbox-api, internal, HTTPS 443             which the console and MCP call
 #   custom-domains  NLB of Service loop-runtime-system/    core      cname.preprod.getloopscale.com, which
 #                   loop-edge, internet-facing, TCP                  customers' domains CNAME to
+#   databases       NLB of Service loop-runtime-tenant-    core      *.db.preprod.getloopscale.app in
+#                   databases/loopdatabases-proxy,                   Cloudflare (edge/dns)
+#                   internet-facing, TCP 5432
+#   databases-      NLB of Service loop-runtime-tenant-    core      *.db.preprod.getloopscale.app in
+#   internal        databases/loopdatabases-proxy-                   the VPC's private zone
+#                   internal, internal, TCP 5432                     (edge/private-dns)
 #
 # The ALB tags are set with `alb.ingress.kubernetes.io/tags`, the NLB's with
 # `service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags`. Each HTTPS
 # listener serves the ACM certificate infra-live issues, validated through Cloudflare DNS,
-# for the names of its row; loop-edge obtains its own certificates per custom domain. The
+# for the names of its row; loop-edge obtains its own certificates per custom domain, and
+# loopdatabases-proxy terminates TLS with a certificate from cert-manager (tenantPostgres). The
 # build cluster's loki-internal ALB has no name: the other clusters reach it by its
 # DNSName (LOOP_RUNTIME_LOKI_ALB_DNS_NAME). So is core's metrics-store-internal ALB
 # (LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME).
@@ -135,16 +142,16 @@ platformImages:
   registry: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"
   tags:
     loopruntime-api: "d9ced7145125fd62df45f8e63880b9d8ee92dcc6"
-    loopruntime-tenant-operator: "d9ced7145125fd62df45f8e63880b9d8ee92dcc6"
-    loopruntime-app-operator: "d9ced7145125fd62df45f8e63880b9d8ee92dcc6"
-    loopruntime-preview-operator: "d9ced7145125fd62df45f8e63880b9d8ee92dcc6"
-    loopruntime-platform-operator: "d9ced7145125fd62df45f8e63880b9d8ee92dcc6"
+    loopruntime-tenant-operator: "703a1e9c6e948ffcb3c2db229e87ff022b6fa3b2"
+    loopruntime-app-operator: "703a1e9c6e948ffcb3c2db229e87ff022b6fa3b2"
+    loopruntime-preview-operator: "703a1e9c6e948ffcb3c2db229e87ff022b6fa3b2"
+    loopruntime-platform-operator: "703a1e9c6e948ffcb3c2db229e87ff022b6fa3b2"
     loopruntime-minio: "a9eacd4d1381bfcecfa5486009098da7314288b8"
     loopruntime-clone-runner: "a9eacd4d1381bfcecfa5486009098da7314288b8"
     loopruntime-syft-scanner: "a9eacd4d1381bfcecfa5486009098da7314288b8"
     loopruntime-cosign-signer: "a9eacd4d1381bfcecfa5486009098da7314288b8"
-    loopruntime-ops: "3c00ee5981ce6cfb27dabee2f7b14cad48d0f288"
-    loopruntime-registry-token-minter: "d9ced7145125fd62df45f8e63880b9d8ee92dcc6"
+    loopruntime-ops: "0c0c597359317388dbef213a65bf93132d785580"
+    loopruntime-registry-token-minter: "703a1e9c6e948ffcb3c2db229e87ff022b6fa3b2"
     loopedge: "05c1996a1656883273804c0aa658cbcecbfbc825"
     loopconsole: "fd57357f84f8b4669e59b9f47a890fab238229f5"
     loopconsole-dashboard: "04ce762f1827873e5a9e422cd835249a3b706eae"
@@ -215,11 +222,42 @@ platformPostgres:
       owner: loopdatabases
       passwordSecret: loopdatabases-postgres-role
 
-# PostgreSQL for the databases customers create for their own applications. No public
-# entry: staging's reaches the tenant pooler through HAProxy on its host and a certificate
-# issued there, and on AWS no load balancer fronts the database proxy yet. Customer
-# databases are created and restored, and reached from inside the core cluster only.
+# Inside the VPC the private zone db.preprod.getloopscale.app answers for the database names
+# and holds no _acme-challenge record, so through the VPC's resolver cert-manager would take
+# that zone for the challenge's, find no such zone in Cloudflare and never issue the
+# database certificate. It asks public resolvers, which see Cloudflare's answers.
+certManager:
+  dns01RecursiveNameservers: ["1.1.1.1:53", "8.8.8.8:53"]
+
+# PostgreSQL for the databases customers create for their own applications.
 tenantPostgres:
+  # The database proxy (getloopscale/loop-databases#5) behind two network load balancers on
+  # core, both TCP 5432 with a PROXY v2 header: an internet-facing one for customers, and an
+  # internal one at fixed addresses for the apps on the cells. infra-live writes
+  # *.db.preprod.getloopscale.app to the first in Cloudflare and to the second in the VPC's
+  # private zone (edge/dns and edge/private-dns), so a connection string works from both
+  # sides with sslmode=verify-full.
+  proxy:
+    enabled: true
+    publicHost: db.preprod.getloopscale.app
+    tlsSecret: tenant-postgres-public-tls
+    loadBalancer:
+      # One address in each of the ranges infra-live reserves at the end of the private
+      # subnets (networking/vpc, private_subnet_reservations), which AWS never assigns.
+      internalAddresses: ["10.50.143.250", "10.50.159.250"]
+    # The balancers' own addresses, the only ones that may send a PROXY header: the public
+    # one's nodes in the public subnets, and the internal one's reserved ranges. Their target
+    # groups do not keep the client's address, so the pods always see these.
+    trustedPeers: ["10.50.0.0/20", "10.50.16.0/20", "10.50.143.240/28", "10.50.159.240/28"]
+    # Where apps on the cells reach the entry: the internal balancer's reserved ranges, opened
+    # on TCP 5432 alone in every tenant namespace (TENANT_DATABASE_INTERNAL_CIDRS). No public
+    # address: on the cells the names resolve to the internal balancer.
+    appInternalCidrs: ["10.50.143.240/28", "10.50.159.240/28"]
+    # Let's Encrypt, by DNS-01 on Cloudflare with the token infra-live's
+    # scripts/preprod-secrets.sh stores.
+    certificate:
+      acmeEmail: admin@getloopscale.com
+      dnsTokenSecret: loop-runtime/preprod/cert-manager-dns-token
   backup:
     bucketPurpose: tenant-postgres-backups
     retention: 7d
@@ -237,6 +275,14 @@ tenantPostgres:
           max_db_connections: "10"
           server_idle_timeout: "60"
           client_login_timeout: "10"
+        # Customers and apps reach the pooler through the database proxy alone, which checks
+        # its certificate against publicHost.
+        clients:
+          - podSelector:
+              matchLabels:
+                app.kubernetes.io/name: loopdatabases-proxy
+        publicHost: db.preprod.getloopscale.app
+        clientTLSSecret: tenant-postgres-public-tls
       databases:
         - name: tenant_template
           owner: loopdatabases_provisioner
