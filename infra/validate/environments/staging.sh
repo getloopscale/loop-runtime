@@ -43,6 +43,10 @@ LOOP_RUNTIME_DOGFOOD_VOLUME_STATS=absent
 LOOP_RUNTIME_DOGFOOD_S3_HOST="${LOOP_RUNTIME_DOGFOOD_S3_HOST:-s3.staging.getloopscale.app}"
 LOOP_RUNTIME_DOGFOOD_S3_BUCKET="${LOOP_RUNTIME_DOGFOOD_S3_BUCKET:-loop-runtime-staging-workspace-files-000000000000}"
 LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN:-https://app.staging.getloopscale.com}"
+# The prefix of the tenant image repositories (tenantRegistry.repositoryPrefix in
+# infra/helmfile/environments/staging.yaml). image-size-cap lists its app's repository with
+# the emulator credentials kube_env exports, which this host already uses for kubectl.
+LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX="${LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX:-loop-runtime-tenants}"
 # Customer databases are reached as a customer does, at the address the console hands out.
 LOOP_RUNTIME_DOGFOOD_DB_ACCESS=public
 # The metadata service, then the host, the emulator, the Docker bridge and a cluster's API.

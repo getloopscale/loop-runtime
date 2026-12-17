@@ -68,7 +68,8 @@ SCREENS_CMD="${VALIDATE_SCREENS_CMD:-run_screens}"
 export LOOP_RUNTIME_DOGFOOD_CLOUD_URL LOOP_RUNTIME_DOGFOOD_APP_URL LOOP_RUNTIME_DOGFOOD_AUTH_URL \
   LOOP_RUNTIME_DOGFOOD_MCP_URL LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL LOOP_RUNTIME_DOGFOOD_METRICS_STORE_URL \
   LOOP_RUNTIME_DOGFOOD_VOLUME_STATS LOOP_RUNTIME_DOGFOOD_DB_ACCESS LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS \
-  LOOP_RUNTIME_DOGFOOD_S3_HOST LOOP_RUNTIME_DOGFOOD_S3_BUCKET LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN
+  LOOP_RUNTIME_DOGFOOD_S3_HOST LOOP_RUNTIME_DOGFOOD_S3_BUCKET LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN \
+  LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX
 # The validation identity, $IDENTITY@getloopscale.com, and its Kratos session, for the
 # journeys that act as its browser.
 export LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL="$IDENTITY@getloopscale.com"
@@ -185,7 +186,9 @@ export LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL="$IDENTITY-member@getloopscale.com"
 #   image-size-cap: signs up a new account, on the starter plan, deploys the env-probe app to
 #     its own project, then sends a build that writes 1.1 GiB of random bytes into the
 #     image. That build fails before its release with the image's size, the 1 GiB cap and
-#     the plan, and the app keeps serving its first release (#681). Deletes the project,
+#     the plan, and the app keeps serving its first release (#681). It lists the app's image
+#     repository before and after, read only: the refused image, its manifests and its
+#     signature are gone, and the first release's image is whole. Deletes the project,
 #     asks for the team's deletion and deletes the account's identity. About 12 minutes,
 #     most of it the large build.
 #   probe-failure: deploys the env-probe app to its own project with a healthcheck path
