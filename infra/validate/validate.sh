@@ -477,15 +477,42 @@ seed_token() {
       "$dir/loop-runtime-ops" seed admin-loop-runtime-dev || return 1
     chmod 600 "$2"
   }
+  # rate_limit_wait <headers file>: the seconds a 429 asks to wait, from Retry-After in
+  # seconds or X-RateLimit-Reset as a Unix time (the console's limiter sets it), else 10;
+  # always between 1 and 60.
+  rate_limit_wait() {
+    local retry reset seconds=10
+    retry=$(tr -d '\r' <"$1" 2>/dev/null | awk -F': *' 'tolower($1) == "retry-after" { print $2; exit }')
+    reset=$(tr -d '\r' <"$1" 2>/dev/null | awk -F': *' 'tolower($1) == "x-ratelimit-reset" { print $2; exit }')
+    if [[ "$retry" =~ ^[0-9]+$ ]]; then
+      seconds=$retry
+    elif [[ "$reset" =~ ^[0-9]+$ ]]; then
+      seconds=$(( reset - $(date +%s) + 1 ))
+    fi
+    (( seconds >= 1 )) || seconds=1
+    (( seconds <= 60 )) || seconds=60
+    echo "$seconds"
+  }
   # exchange_token <home>: the session in <home>/session for a token in <home>/jwt.
+  # loop-console exchanges at most 10 sessions a minute per client address, and this seed
+  # exchanges one per identity, nine with the console account (#706). A 429 is waited
+  # out (rate_limit_wait) and asked again, up to 5 attempts in all; past them the seed fails
+  # with the status.
   exchange_token() {
+    local attempt attempts=5 wait
     # The session cookie goes to curl through a file, never on a command line.
     printf 'Cookie: ory_kratos_session=%s\n' "$(<"$1/session")" >"$1/session-header" || return 1
-    code=$(curl -sS --max-time 30 -o "$1/exchange.json" -w '%{http_code}' -X POST \
-      -H @"$1/session-header" "$LOOP_RUNTIME_DOGFOOD_CLOUD_URL/v1/auth/session/token") || code=000
-    rm -f "$1/session-header"
+    for (( attempt = 1; ; attempt++ )); do
+      code=$(curl -sS --max-time 30 -D "$1/exchange.headers" -o "$1/exchange.json" -w '%{http_code}' -X POST \
+        -H @"$1/session-header" "$LOOP_RUNTIME_DOGFOOD_CLOUD_URL/v1/auth/session/token") || code=000
+      [[ "$code" == 429 && attempt -lt attempts ]] || break
+      wait=$(rate_limit_wait "$1/exchange.headers")
+      echo "POST /v1/auth/session/token answered HTTP 429; trying again in ${wait}s (attempt $attempt of $attempts)" >&2
+      sleep "$wait"
+    done
+    rm -f "$1/session-header" "$1/exchange.headers"
     if [[ "$code" != 200 ]]; then
-      echo "POST /v1/auth/session/token answered HTTP $code" >&2
+      echo "POST /v1/auth/session/token answered HTTP $code after $attempt attempts" >&2
       rm -f "$1/exchange.json"
       return 1
     fi
