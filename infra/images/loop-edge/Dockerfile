@@ -9,14 +9,16 @@
 # Both versions are exact. xcaddy resolves them through the Go module proxy and checks every
 # module against the Go checksum database, so a tag moved after its first use fails the build.
 # The module needs Caddy v2.11.1 or newer (its README, read on 2026-11-27).
-FROM mirror.gcr.io/library/caddy:2.11.9-builder@sha256:cda07fe9d82728c7ac44d844306d435e98131423dc7b114f05a8a8ecfff94707 AS build
+FROM mirror.gcr.io/library/caddy:2.11.9-builder@sha256:409a9e515de42fb07fda78ac23b0c37f75d6a039858c399cad3de5c1c97eeeeb AS build
 
 ARG CADDY_VERSION=v2.11.9
 ARG STORAGE_REDIS_VERSION=v1.9.0
 # Caddy v2.11.9 requires golang.org/x/net v0.60.0, which trivy reports for CVE-2026-78661
-# (HIGH, fixed in v0.62.0; measured 2026-11-27). Drop this when a Caddy release requires
-# v0.62.0 or newer.
-ARG X_NET_VERSION=v0.62.0
+# (HIGH, fixed in v0.62.0; measured 2026-11-27), and v0.62.0 for CVE-2026-97044 and
+# CVE-2026-97047 (HIGH, fixed in v0.64.0; measured 2026-12-17). Drop this when a Caddy release
+# requires v0.64.0 or newer. The builder's digest above carries Go 1.27.5, which fixes the
+# standard library's CVE-2026-97044 to 97053 that Go 1.27.4 had.
+ARG X_NET_VERSION=v0.64.0
 # Caddy v2.11.9 requires github.com/klauspost/compress v1.20.1, which trivy reports for
 # CVE-2026-116591 (HIGH, fixed in v1.20.2; measured 2026-12-11). Drop this when a Caddy
 # release requires v1.20.2 or newer.

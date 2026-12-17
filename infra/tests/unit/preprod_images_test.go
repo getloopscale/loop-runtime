@@ -26,6 +26,14 @@ const (
 
 func checkPreprodImages(t *testing.T, exist string, pins ...string) (out, summary string, err error) {
 	t.Helper()
+	out, summary, _, err = runPreprodImages(t, nil, exist, pins...)
+	return out, summary, err
+}
+
+// runPreprodImages runs images.sh with args and returns, besides its output, the environment file
+// as the script left it.
+func runPreprodImages(t *testing.T, args []string, exist string, pins ...string) (out, summary, environment string, err error) {
+	t.Helper()
 	dir := t.TempDir()
 	write := func(name, content string, mode os.FileMode) string {
 		path := filepath.Join(dir, name)
@@ -52,16 +60,18 @@ if [[ "$1" == diff ]]; then
   exit
 fi
 printf '%s\n' `+newestCommit+" "+unbuiltCommit+" "+pinnedImageSHA+" "+olderCommit+"\n", 0o755)
-	environment := "platformImages:\n  tags:\n"
+	content := "# pins\nplatformImages:\n  tags:\n"
 	for _, image := range pins {
-		environment += "    " + image + ": \"" + pinnedImageSHA + "\"\n"
+		content += "    " + image + ": \"" + pinnedImageSHA + "\"\n"
 	}
-	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "preprod", "images.sh"))
+	file := write("preprod.yaml", content, 0o644)
+	cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(), "infra", "preprod", "images.sh")}, args...)...)
 	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "EXIST="+exist,
-		"PREPROD_ENVIRONMENT_FILE="+write("preprod.yaml", environment, 0o644), "GITHUB_STEP_SUMMARY="+filepath.Join(dir, "summary"))
+		"PREPROD_ENVIRONMENT_FILE="+file, "GITHUB_STEP_SUMMARY="+filepath.Join(dir, "summary"))
 	b, err := cmd.CombinedOutput()
 	s, _ := os.ReadFile(filepath.Join(dir, "summary"))
-	return string(b), string(s), err
+	e, _ := os.ReadFile(file)
+	return string(b), string(s), string(e), err
 }
 
 func TestPreprodImagesThatArePublicMustExist(t *testing.T) {
@@ -86,6 +96,35 @@ func TestPreprodImagesOfThisRepositoryAreTheNewestBuilds(t *testing.T) {
 	out, _, err := checkPreprodImages(t, pinned+" loopruntime-api:develop-aaaaaaa", "loopruntime-api")
 	if err == nil || !strings.Contains(out, "loopruntime-api is pinned to 0123456") || !strings.Contains(out, newestCommit) {
 		t.Errorf("err = %v; want a failure that names the image and the commit to pin:\n%s", err, out)
+	}
+}
+
+// Pins aged unnoticed until a round found the API behind a CVE fix. With --update, images.sh moves
+// each pin that is behind to the newest build and leaves the rest of the file as it was.
+func TestPreprodImagesUpdateMovesEachPinBehindToTheNewestBuild(t *testing.T) {
+	t.Setenv("CHANGED", "api/server.go")
+	const builds = "loopruntime-api:develop-0123456 loopruntime-api:develop-aaaaaaa loopedge:develop-0123456"
+	out, _, environment, err := runPreprodImages(t, []string{"--update"}, builds, "loopruntime-api", "loopedge")
+	if err != nil {
+		t.Fatalf("an update must succeed: %v\n%s", err, out)
+	}
+	want := "# pins\nplatformImages:\n  tags:\n    loopruntime-api: \"" + newestCommit + "\"\n    loopedge: \"" + pinnedImageSHA + "\"\n"
+	if environment != want {
+		t.Errorf("environment after --update:\n%s\nwant:\n%s\noutput:\n%s", environment, want, out)
+	}
+	if out, _, err := checkPreprodImages(t, builds, "loopruntime-api"); err == nil {
+		t.Errorf("without --update a pin behind still fails the check:\n%s", out)
+	}
+}
+
+// An update cannot pin what does not exist, so a missing image still fails it.
+func TestPreprodImagesUpdateStillFailsOnAMissingImage(t *testing.T) {
+	out, _, environment, err := runPreprodImages(t, []string{"--update"}, "loopedge:develop-0123456", "loopedge", "loopmem")
+	if err == nil || !strings.Contains(out, "loopmem:develop-0123456") {
+		t.Errorf("err = %v; want a failure that names loopmem:\n%s", err, out)
+	}
+	if strings.Contains(environment, newestCommit) {
+		t.Errorf("nothing was behind, yet the file changed:\n%s", environment)
 	}
 }
 
