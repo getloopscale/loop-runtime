@@ -14,6 +14,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/routestest"
+	"github.com/getloopscale/loop-runtime/api/internal/scaling"
 	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 )
@@ -300,7 +301,7 @@ func TestScale_RealPersistence_Applied(t *testing.T) {
 		return true, nil
 	}
 	h := NewScaleHandler(projects, apply, true)
-	h.SetDeliverer(&fakeScaleDeliverer{delivered: true})
+	h.SetDeliverer(&fakeScaleDeliverer{delivery: scaling.DeliveryApplied})
 
 	body := `{"environment":"production","app":"api","replicas":3}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/my-api/scale", bytes.NewBufferString(body))
@@ -335,7 +336,7 @@ func TestScale_RealPersistence_NoChange(t *testing.T) {
 		return false, nil
 	}
 	h := NewScaleHandler(projects, apply, true)
-	h.SetDeliverer(&fakeScaleDeliverer{delivered: true})
+	h.SetDeliverer(&fakeScaleDeliverer{delivery: scaling.DeliveryApplied})
 
 	body := `{"environment":"production","app":"api","replicas":3}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/my-api/scale", bytes.NewBufferString(body))

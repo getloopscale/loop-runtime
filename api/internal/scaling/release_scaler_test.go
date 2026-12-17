@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"sigs.k8s.io/yaml"
 
@@ -116,6 +117,9 @@ func runningShop(row *store.ScalingConfig) (*ReleaseScaler, *recordingGitOps, *r
 		Locker: inlineLocker{},
 		GitOps: gitops,
 		Sync:   sync,
+		// The wait for a running operation, short enough for a test.
+		OperationWait: 200 * time.Millisecond,
+		RetryInterval: time.Millisecond,
 		Render: RenderSettings{
 			RegistryURL: "registry.example.test", BaseDomain: "apps.example.test",
 			ClusterIssuer: "letsencrypt", ProgressiveDelivery: true,
@@ -163,11 +167,11 @@ func TestScalerDeliversTheStoredReplicasOfTheRunningRelease(t *testing.T) {
 	scaler, gitops, sync := runningShop(&store.ScalingConfig{MinReplicas: 1, MaxReplicas: 1})
 
 	// Act
-	delivered, err := scaler.Deliver(context.Background(), "tn-1", "shop", "production")
+	delivery, err := scaler.Deliver(context.Background(), "tn-1", "shop", "production")
 
 	// Assert
-	if err != nil || !delivered {
-		t.Fatalf("Deliver = %v, %v; want true, nil", delivered, err)
+	if err != nil || delivery != DeliveryApplied {
+		t.Fatalf("Deliver = %v, %v; want DeliveryApplied, nil", delivery, err)
 	}
 	if len(gitops.pushes) != 1 {
 		t.Fatalf("manifests pushed %d times, want 1", len(gitops.pushes))
@@ -248,11 +252,11 @@ func TestScalerDeliversNothingWithoutARunningRelease(t *testing.T) {
 	scaler.Releases = fakeReleases{}
 
 	// Act
-	delivered, err := scaler.Deliver(context.Background(), "tn-1", "shop", "production")
+	delivery, err := scaler.Deliver(context.Background(), "tn-1", "shop", "production")
 
 	// Assert
-	if err != nil || delivered {
-		t.Fatalf("Deliver = %v, %v; want false, nil: the first deploy reads the stored config", delivered, err)
+	if err != nil || delivery != DeliveryNone {
+		t.Fatalf("Deliver = %v, %v; want DeliveryNone, nil: the first deploy reads the stored config", delivery, err)
 	}
 	if len(gitops.pushes)+len(sync.apps) != 0 {
 		t.Errorf("pushed %d and synced %d times with nothing running", len(gitops.pushes), len(sync.apps))
@@ -272,11 +276,11 @@ func TestScalerRefusesWhileADeployIsInFlight(t *testing.T) {
 			scaler.Releases = releases
 
 			// Act
-			delivered, err := scaler.Deliver(context.Background(), "tn-1", "shop", "production")
+			delivery, err := scaler.Deliver(context.Background(), "tn-1", "shop", "production")
 
 			// Assert
-			if !errors.Is(err, ErrDeployInFlight) || delivered {
-				t.Fatalf("Deliver = %v, %v; want false, ErrDeployInFlight", delivered, err)
+			if !errors.Is(err, ErrDeployInFlight) || delivery != DeliveryNone {
+				t.Fatalf("Deliver = %v, %v; want DeliveryNone, ErrDeployInFlight", delivery, err)
 			}
 			if len(gitops.pushes) != 0 {
 				t.Error("the running release's manifests were pushed over the deploy in flight")
@@ -291,11 +295,11 @@ func TestScalerFailsWhenTheManifestsCannotBePushed(t *testing.T) {
 	gitops.err = errors.New("gitea unreachable")
 
 	// Act
-	delivered, err := scaler.Deliver(context.Background(), "tn-1", "shop", "production")
+	delivery, err := scaler.Deliver(context.Background(), "tn-1", "shop", "production")
 
 	// Assert
-	if err == nil || delivered {
-		t.Fatalf("Deliver = %v, %v; want false and the push error", delivered, err)
+	if err == nil || delivery != DeliveryNone {
+		t.Fatalf("Deliver = %v, %v; want DeliveryNone and the push error", delivery, err)
 	}
 	if len(sync.apps) != 0 {
 		t.Error("a sync was triggered for manifests that were not pushed")
@@ -308,11 +312,11 @@ func TestScalerFailsWhenTheSyncIsRefused(t *testing.T) {
 	sync.err = errors.New("argocd unreachable")
 
 	// Act
-	delivered, err := scaler.Deliver(context.Background(), "tn-1", "shop", "production")
+	delivery, err := scaler.Deliver(context.Background(), "tn-1", "shop", "production")
 
 	// Assert
-	if err == nil || delivered {
-		t.Fatalf("Deliver = %v, %v; want false and the sync error: ArgoCD does not sync on its own", delivered, err)
+	if err == nil || delivery != DeliveryNone {
+		t.Fatalf("Deliver = %v, %v; want DeliveryNone and the sync error: ArgoCD does not sync on its own", delivery, err)
 	}
 }
 
@@ -326,17 +330,78 @@ func TestScalerAppliesTheScaleOnceTheRunningSyncEnds(t *testing.T) {
 	sync.refusals = []error{loopruntimeerrors.ErrSyncOperationInProgress}
 
 	// Act
-	delivered, err := scaler.Deliver(context.Background(), "tn-1", "shop", "production")
+	delivery, err := scaler.Deliver(context.Background(), "tn-1", "shop", "production")
 
 	// Assert
-	if err != nil || !delivered {
-		t.Fatalf("Deliver = %v, %v; want true, nil: the running operation ended, so the scale applies", delivered, err)
+	if err != nil || delivery != DeliveryApplied {
+		t.Fatalf("Deliver = %v, %v; want DeliveryApplied, nil: the running operation ended, so the scale applies", delivery, err)
 	}
 	if len(gitops.pushes) != 1 {
 		t.Errorf("manifests pushed %d times, want 1", len(gitops.pushes))
 	}
 	if len(sync.apps) != 1 || sync.apps[0] != "tn-1-shop-production" {
 		t.Errorf("synced %v after the running operation, want [tn-1-shop-production]", sync.apps)
+	}
+}
+
+type recordingQueue struct {
+	queued []string
+	err    error
+}
+
+func (q *recordingQueue) Enqueue(_ context.Context, tenantID, project, env string) error {
+	if q.err != nil {
+		return q.err
+	}
+	q.queued = append(q.queued, tenantID+"/"+project+"/"+env)
+	return nil
+}
+
+// An operation that outlasts the request's wait leaves the sync to the queue:
+// the manifests are pushed, the environment is queued, and the client is told
+// so instead of being asked to send the request again.
+func TestScalerQueuesTheSyncWhenTheRunningOperationOutlastsTheWait(t *testing.T) {
+	// Arrange
+	scaler, gitops, sync := runningShop(&store.ScalingConfig{MinReplicas: 3, MaxReplicas: 3})
+	sync.err = loopruntimeerrors.ErrSyncOperationInProgress
+	queue := &recordingQueue{}
+	scaler.Queue = queue
+
+	// Act
+	delivery, err := scaler.Deliver(context.Background(), "tn-1", "shop", "production")
+
+	// Assert
+	if err != nil || delivery != DeliveryQueued {
+		t.Fatalf("Deliver = %v, %v; want DeliveryQueued, nil", delivery, err)
+	}
+	if len(gitops.pushes) != 1 {
+		t.Errorf("manifests pushed %d times, want 1: the queue syncs what was pushed", len(gitops.pushes))
+	}
+	if len(queue.queued) != 1 || queue.queued[0] != "tn-1/shop/production" {
+		t.Errorf("queued %v, want [tn-1/shop/production]", queue.queued)
+	}
+	if sync.calls < 2 {
+		t.Errorf("sync tried %d times, want the retries of the wait before queueing", sync.calls)
+	}
+}
+
+// A scale that can neither be synced nor queued is an error the client sees.
+func TestScalerFailsWhenTheSyncCanNeitherStartNorBeQueued(t *testing.T) {
+	for name, queue := range map[string]ScaleSyncQueue{
+		"no queue wired":       nil,
+		"the queue refuses it": &recordingQueue{err: errors.New("database unreachable")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			scaler, _, sync := runningShop(&store.ScalingConfig{MinReplicas: 3, MaxReplicas: 3})
+			sync.err = loopruntimeerrors.ErrSyncOperationInProgress
+			scaler.Queue = queue
+
+			delivery, err := scaler.Deliver(context.Background(), "tn-1", "shop", "production")
+
+			if err == nil || delivery != DeliveryNone {
+				t.Fatalf("Deliver = %v, %v; want DeliveryNone and an error", delivery, err)
+			}
+		})
 	}
 }
 

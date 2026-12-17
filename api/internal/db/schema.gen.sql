@@ -923,6 +923,21 @@ CREATE TABLE public.rollbacks (
 
 ALTER TABLE ONLY public.rollbacks FORCE ROW LEVEL SECURITY;
 
+-- Name: scale_sync_queue; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.scale_sync_queue (
+    tenant_id text NOT NULL,
+    project_id text NOT NULL,
+    environment text NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_error text DEFAULT ''::text NOT NULL,
+    CONSTRAINT scale_sync_queue_attempts_check CHECK ((attempts >= 0))
+);
+
+ALTER TABLE ONLY public.scale_sync_queue FORCE ROW LEVEL SECURITY;
+
 -- Name: schema_migrations; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.schema_migrations (
@@ -1439,6 +1454,11 @@ ALTER TABLE ONLY public.rollbacks
 ALTER TABLE ONLY public.schema_migrations
     ADD CONSTRAINT schema_migrations_pkey PRIMARY KEY (version);
 
+-- Name: scale_sync_queue scale_sync_queue_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.scale_sync_queue
+    ADD CONSTRAINT scale_sync_queue_pkey PRIMARY KEY (tenant_id, project_id, environment);
+
 -- Name: secrets secrets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.secrets
@@ -1786,6 +1806,10 @@ CREATE INDEX idx_artifacts_author ON public.artifacts USING btree (tenant_id, au
 -- Name: idx_rollbacks_project; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_rollbacks_project ON public.rollbacks USING btree (tenant_id, project_id, created_at DESC);
+
+-- Name: idx_scale_sync_queue_due; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_scale_sync_queue_due ON public.scale_sync_queue USING btree (next_attempt_at);
 
 -- Name: idx_secrets_lookup; Type: INDEX; Schema: public; Owner: -
 
@@ -2142,6 +2166,11 @@ ALTER TABLE ONLY public.artifacts
 
 ALTER TABLE ONLY public.rollbacks
     ADD CONSTRAINT rollbacks_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+-- Name: scale_sync_queue scale_sync_queue_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.scale_sync_queue
+    ADD CONSTRAINT scale_sync_queue_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
 -- Name: subscriptions subscriptions_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -2570,6 +2599,18 @@ ALTER TABLE public.rollbacks ENABLE ROW LEVEL SECURITY;
 -- Name: rollbacks rollbacks_tenant_isolation; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY rollbacks_tenant_isolation ON public.rollbacks USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: scale_sync_queue; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.scale_sync_queue ENABLE ROW LEVEL SECURITY;
+
+-- Name: scale_sync_queue scale_sync_queue_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY scale_sync_queue_tenant_isolation ON public.scale_sync_queue USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: scale_sync_queue scale_sync_queue_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY scale_sync_queue_worker_cross_tenant ON public.scale_sync_queue TO loop_runtime_worker USING (true) WITH CHECK (true);
 
 -- Name: secrets; Type: ROW SECURITY; Schema: public; Owner: -
 
