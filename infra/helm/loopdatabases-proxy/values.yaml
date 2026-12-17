@@ -83,6 +83,34 @@ service:
   externalTrafficPolicy: Local
   # The node port of /readyz, for a balancer that checks each node. Empty: no such port.
   healthNodePort: ""
+  # With type LoadBalancer: the controller that makes the balancer (empty: the cluster's
+  # default) and what the balancer is, in that controller's annotations.
+  loadBalancerClass: ""
+  annotations: {}
+
+# A second Service of type LoadBalancer on 5432, `<release>-internal`, for clients inside the
+# network, with the annotations of its own balancer.
+internalService:
+  enabled: false
+  annotations: {}
+
+# Admits 5432 and the health port only from trustedPeers, the balancers' ranges.
+networkPolicy:
+  enabled: false
+
+# The certificate of tlsSecret, issued by cert-manager from an ACME server by DNS-01 on
+# Cloudflare. Empty email: tlsSecret is written some other way (staging's comes from lego on
+# the host, infra/staging/edge/db-certificate.sh).
+certificate:
+  acme:
+    email: ""
+    server: https://acme-v02.api.letsencrypt.org/directory
+  # The Cloudflare API token, read from externalSecret.store.
+  dnsToken:
+    remoteKey: ""
+    property: api-token
+  # Where cert-manager runs: a ClusterIssuer reads its Secrets there.
+  issuerNamespace: cert-manager
 
 resources:
   requests:

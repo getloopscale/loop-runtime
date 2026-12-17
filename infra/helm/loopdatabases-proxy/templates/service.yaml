@@ -4,10 +4,21 @@ metadata:
   name: {{ .Release.Name }}
   labels:
     {{- include "ldp.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   type: {{ .Values.service.type }}
   {{- if ne .Values.service.type "ClusterIP" }}
   externalTrafficPolicy: {{ .Values.service.externalTrafficPolicy }}
+  {{- end }}
+  {{- if eq .Values.service.type "LoadBalancer" }}
+  {{- with .Values.service.loadBalancerClass }}
+  loadBalancerClass: {{ . }}
+  {{- end }}
+  # The balancer sends to the pods' addresses, so no node port is opened for it.
+  allocateLoadBalancerNodePorts: false
   {{- end }}
   selector:
     {{- include "ldp.selectorLabels" . | nindent 4 }}
@@ -26,3 +37,35 @@ spec:
       protocol: TCP
       nodePort: {{ .Values.service.healthNodePort }}
     {{- end }}
+{{- with .Values.internalService }}
+{{- if .enabled }}
+---
+# A second entry to the same pods for clients inside the network, behind a load balancer of
+# its own (internalService.annotations), so the public one can stay open to the internet
+# while this one has fixed private addresses.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $.Release.Name }}-internal
+  labels:
+    {{- include "ldp.labels" $ | nindent 4 }}
+  {{- with .annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: LoadBalancer
+  {{- with $.Values.service.loadBalancerClass }}
+  loadBalancerClass: {{ . }}
+  {{- end }}
+  allocateLoadBalancerNodePorts: false
+  externalTrafficPolicy: {{ $.Values.service.externalTrafficPolicy }}
+  selector:
+    {{- include "ldp.selectorLabels" $ | nindent 4 }}
+  ports:
+    - name: postgres
+      port: {{ $.Values.service.port }}
+      targetPort: postgres
+      protocol: TCP
+{{- end }}
+{{- end }}
