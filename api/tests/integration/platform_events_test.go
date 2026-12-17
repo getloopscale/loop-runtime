@@ -6,27 +6,34 @@ package integration
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
+	"github.com/getloopscale/loop-runtime/api/internal/lock"
 )
 
 // platform_events is the one outbox the console delivers webhooks from (getloopscale/loop-databases#18):
 // the API's deploy events and the events platform services post to /internal/v1/events. The
-// deploy outbox it replaces is gone, so nothing can write to a table nobody drains.
+// deploy outbox table it replaces is gone; what keeps the name is a view for the pods of the
+// release before, which migration 000083 leaves for one release (expand and contract).
 func TestTheDeployOutboxIsNowThePlatformOutbox(t *testing.T) {
 	pool := testPool(t)
 	var deploy, platform *string
-	if err := pool.QueryRow(context.Background(),
-		"SELECT to_regclass('public.deploy_events')::text, to_regclass('public.platform_events')::text").Scan(&deploy, &platform); err != nil {
+	if err := pool.QueryRow(context.Background(), `
+		SELECT (SELECT relkind::text FROM pg_class WHERE oid = to_regclass('public.deploy_events')),
+		       (SELECT relkind::text FROM pg_class WHERE oid = to_regclass('public.platform_events'))`).Scan(&deploy, &platform); err != nil {
 		t.Fatal(err)
 	}
-	if deploy != nil {
-		t.Error("deploy_events still exists beside platform_events")
+	if deploy != nil && *deploy != "v" {
+		t.Errorf("deploy_events is a %q beside platform_events; only a view may keep the name", *deploy)
 	}
-	if platform == nil {
-		t.Fatal("no platform_events table")
+	if platform == nil || *platform != "r" {
+		t.Fatalf("platform_events = %v, want a table", platform)
 	}
 }
 
@@ -162,4 +169,128 @@ func platformEventsOf(t *testing.T, tenant string) int {
 		t.Fatalf("count platform events: %v", err)
 	}
 	return n
+}
+
+// The console of the release before drains deploy_events with this query and marks what it
+// fanned out (loop-console internal/deploy_event_enqueuer before getloopscale/loop-console#865).
+const previousConsoleDrainQuery = `
+	SELECT id, transition_id, event_type, tenant_id, correlation_id, payload
+	FROM deploy_events
+	WHERE drained_at IS NULL
+	ORDER BY id
+	LIMIT $1
+	FOR UPDATE SKIP LOCKED`
+
+// During the rollout, and after a rollback of the console alone, a console pod of the release
+// before still runs. It reads deploy_events, now a view of the deploy events in
+// platform_events with the old columns. It may read it, but not lock or mark it: its drain
+// fails and leaves every event undrained, and the new console delivers them. No event is lost
+// or delivered under a key the new console does not know.
+func TestThePreviousConsoleReadsTheDeployOutboxViewButCannotDrainIt(t *testing.T) {
+	requireTheWorkerRolesOwnPrivileges(t)
+	seed := openSeed(t)
+	const owner, acct, tn1, tn2 = "deploy-view-uid", "acct-deploy-view", "tn-deploy-view-a", "tn-deploy-view-b"
+	projectCapSeed(t, seed, owner, acct, tn1, tn2, "starter")
+	t.Cleanup(func() { projectCapCleanup(t, seed, owner) })
+	ctx := context.Background()
+	if _, err := lock.WithEnvironmentLock(ctx, workerPool(t), tn1, "view-project", "production",
+		func(tx lock.Tx) (struct{}, error) {
+			return struct{}{}, store.NewDeployEventStoreSqlc().AppendDeployEvent(ctx, &db.PgxTxAdapter{Tx: tx}, store.DeployEvent{
+				TransitionID: "tr-deploy-view", EventType: "deploy.succeeded", TenantID: tn1,
+				Payload: map[string]any{"event": "deploy.succeeded", "project": "view-project", "deploy_id": "d-view"},
+			})
+		}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.NewPlatformEventStore(&db.PgxAdapter{Pool: workerPool(t)}).Append(ctx, store.PlatformEvent{
+		Source: "system:serviceaccount:loop-runtime-data-plane:loopdatabases", IdempotencyKey: "view-1",
+		EventType: "database.read_only", TenantID: tn1, Payload: []byte(`{"event":"database.read_only"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	octx, super := auditPool(t, "LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL", "superuser")
+	asConsole := func(f func(tx pgx.Tx) error) error {
+		tx, err := super.Begin(octx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(octx) }()
+		if _, err := tx.Exec(octx, "SET LOCAL ROLE loop_console"); err != nil {
+			t.Fatalf("act as loop_console: %v", err)
+		}
+		return f(tx)
+	}
+
+	// It reads the deploy events with the old columns, and only those.
+	if err := asConsole(func(tx pgx.Tx) error {
+		rows, err := tx.Query(octx, `SELECT transition_id, event_type, project_id, deploy_id FROM deploy_events
+			WHERE tenant_id = $1 AND drained_at IS NULL ORDER BY id`, tn1)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var got []string
+		for rows.Next() {
+			var key, eventType, project, deploy string
+			if err := rows.Scan(&key, &eventType, &project, &deploy); err != nil {
+				return err
+			}
+			got = append(got, key+" "+eventType+" "+project+" "+deploy)
+		}
+		if strings.Join(got, "|") != "tr-deploy-view deploy.succeeded view-project d-view" {
+			t.Errorf("the previous console reads %v; want the deploy event alone, with its old columns", got)
+		}
+		return rows.Err()
+	}); err != nil {
+		t.Fatalf("the previous console's read of deploy_events: %v", err)
+	}
+
+	// Its drain is refused, and marks nothing.
+	err := asConsole(func(tx pgx.Tx) error {
+		rows, err := tx.Query(octx, previousConsoleDrainQuery, 100)
+		if err != nil {
+			return err
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		_, err = tx.Exec(octx, "UPDATE deploy_events SET drained_at = NOW() WHERE transition_id = 'tr-deploy-view'")
+		return err
+	})
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+		t.Fatalf("the previous console's drain = %v; want SQLSTATE 42501, the view is read only to it", err)
+	}
+	var undrained int
+	if err := seed.QueryRowContext(ctx, "SELECT count(*) FROM platform_events WHERE tenant_id = $1 AND drained_at IS NULL", tn1).Scan(&undrained); err != nil {
+		t.Fatal(err)
+	}
+	if undrained != 2 {
+		t.Errorf("undrained events = %d after the previous console's drain; want 2", undrained)
+	}
+}
+
+// An API pod of the release before still appends its deploy events to deploy_events while the
+// rollout runs: the view takes the insert into platform_events, as a deploy event.
+func TestThePreviousAPIStillAppendsDeployEventsThroughTheView(t *testing.T) {
+	requireTheWorkerRolesOwnPrivileges(t)
+	seed := openSeed(t)
+	const owner, acct, tn1, tn2 = "deploy-view-api-uid", "acct-deploy-view-api", "tn-deploy-view-api-a", "tn-deploy-view-api-b"
+	projectCapSeed(t, seed, owner, acct, tn1, tn2, "starter")
+	t.Cleanup(func() { projectCapCleanup(t, seed, owner) })
+	ctx := context.Background()
+	if _, err := workerPool(t).Exec(ctx, `
+		INSERT INTO deploy_events (transition_id, event_type, tenant_id, project_id, deploy_id, correlation_id, payload)
+		VALUES ('tr-previous-api', 'deploy.failed', $1, 'p', 'd-1', 'corr', '{"event":"deploy.failed"}')`, tn1); err != nil {
+		t.Fatalf("the previous API's outbox insert: %v", err)
+	}
+	var source, key string
+	if err := seed.QueryRowContext(ctx, "SELECT source, idempotency_key FROM platform_events WHERE tenant_id = $1", tn1).Scan(&source, &key); err != nil {
+		t.Fatal(err)
+	}
+	if source != store.DeployEventSource || key != "tr-previous-api" {
+		t.Errorf("recorded (%s, %s); want (%s, tr-previous-api)", source, key, store.DeployEventSource)
+	}
 }
