@@ -56,7 +56,11 @@ LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runt
 # /usr/bin/mc is the path the MinIO chart's jobs call explicitly.
 COPY --from=mc-build /out/mc /usr/bin/mc
 
-RUN apk upgrade --no-cache && apk add --no-cache git ca-certificates \
+# OS_PATCH_RUN changes on every publish (build-publish.yml passes the run id), so the
+# `apk upgrade` layer below is never served from the build cache and carries the Alpine
+# fixes of the build day (#748). Local builds keep the default and may reuse the layer.
+ARG OS_PATCH_RUN=local
+RUN echo "patching OS packages for run ${OS_PATCH_RUN}" && apk upgrade --no-cache && apk add --no-cache git ca-certificates \
     && adduser -D -u 1000 loop-runtime
 
 USER 1000
