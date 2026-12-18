@@ -266,6 +266,15 @@ releases:
     # No `needs:` — CRDs are foundational, must install first.
 
   # Wave -2: Ingress (depends on cert-manager for TLS)
+  # Traefik's CRDs as a release of their own: Helm installs the crds/ of the traefik chart once
+  # and never upgrades them, and the Middleware CRD of Traefik v3.8.0 adds the buffering fields
+  # the app routes' body cap needs (#678). takeOwnership adopts the CRDs the traefik chart
+  # installed on clusters older than this release.
+  - name: traefik-crds
+    namespace: kube-system
+    chart: ../helm/traefik-crds
+    takeOwnership: true
+
   - name: traefik
     labels:
       profile: dashboard-only
@@ -273,9 +282,10 @@ releases:
       edge: console
     namespace: traefik
     chart: traefik/traefik
-    version: 28.3.0{{ dig "chartDigests" "traefik" "28.3.0" "" $.Values }}
+    version: 43.3.0{{ dig "chartDigests" "traefik" "43.3.0" "" $.Values }}
     needs:
       - cert-manager/cert-manager
+      - kube-system/traefik-crds
 {{- if .Values.profile.awsLoadBalancerController }}
       # values-alb renders an Ingress. The controller's webhook refuses every
       # Ingress until its pod serves, so Traefik goes after it.

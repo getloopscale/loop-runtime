@@ -22,6 +22,12 @@
 //                     /tmp, one MiB at a time, to show the platform bounds an app's
 //                     disk (getloopscale/loop-runtime#671): past the bound the kubelet
 //                     evicts the pod
+//   POST /size        reads the whole body and answers {"bytes": n}: what reached the app
+//                     past the edge's body limit (getloopscale/loop-runtime#678)
+//   GET /stream?events=<n>&gap_ms=<ms>
+//                     a text/event-stream of n events, the first at once and each next
+//                     one gap_ms later; the journey checks the first arrives before the
+//                     last is sent, so nothing in front of the app holds the response
 //
 // The value of a variable never leaves the process: the caller compares the
 // SHA-256 with the one of the value it set. Only names that start with PROBE_
@@ -133,6 +139,34 @@ function fill(res, url) {
   next();
 }
 
+// size reads the body to its end and says how many bytes arrived.
+function size(req, res) {
+  let bytes = 0;
+  req.on("data", (chunk) => {
+    bytes += chunk.length;
+  });
+  req.on("end", () => send(res, 200, { bytes }));
+  req.on("error", (err) => send(res, 400, { error: err.code || err.message }));
+}
+
+// stream sends n server-sent events, gap_ms apart, flushing each as it goes.
+function stream(res, url) {
+  const events = Number(url.searchParams.get("events"));
+  const gapMs = Number(url.searchParams.get("gap_ms"));
+  if (!Number.isInteger(events) || events < 1 || events > 20 || !Number.isInteger(gapMs) || gapMs < 0 || gapMs > 10000) {
+    return send(res, 400, { error: "events must be 1 to 20 and gap_ms 0 to 10000" });
+  }
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+  let sent = 0;
+  const next = () => {
+    res.write(`data: ${JSON.stringify({ event: sent, at: Date.now() })}\n\n`);
+    sent += 1;
+    if (sent >= events) return res.end();
+    setTimeout(next, gapMs);
+  };
+  next();
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://env-probe");
   console.log(JSON.stringify({ msg: "request", method: req.method, path: url.pathname, marker: url.searchParams.get("marker") }));
@@ -143,8 +177,14 @@ const server = http.createServer((req, res) => {
   if (req.method === "POST" && url.pathname === "/fill") {
     return fill(res, url);
   }
+  if (req.method === "POST" && url.pathname === "/size") {
+    return size(req, res);
+  }
   if (req.method !== "GET") {
     return send(res, 405, { error: "method not allowed" });
+  }
+  if (url.pathname === "/stream") {
+    return stream(res, url);
   }
   if (url.pathname === "/dial") {
     return dial(res, url);

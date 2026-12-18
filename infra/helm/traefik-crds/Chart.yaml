@@ -1,0 +1,11 @@
+apiVersion: v2
+name: traefik-crds
+description: >-
+  Traefik's traefik.io CRDs, vendored verbatim from the crds/ directory of the traefik chart
+  43.3.0 and pinned by sha256 in infra/tests/charts/app_body_limit_test.go. A release of their
+  own because Helm installs a chart's crds/ once and never upgrades them, and the Middleware
+  CRD of Traefik v3.8.0 adds the buffering fields app routes need (#678). The separate
+  traefik/traefik-crds chart (1.18.0) does not carry them yet.
+type: application
+version: 43.3.0
+appVersion: v3.8.2

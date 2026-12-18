@@ -1,0 +1,5 @@
+{{- /* Every file of files/ as it came from the traefik chart, one document each. */}}
+{{- range $path, $_ := .Files.Glob "files/*.yaml" }}
+---
+{{ $.Files.Get $path }}
+{{- end }}

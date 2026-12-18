@@ -97,7 +97,7 @@ func TestPromote_DeliversWhatADeployToTheTargetWould(t *testing.T) {
 
 	// Assert
 	want, err := manifests.Render(manifests.RenderInput{
-		Plan:     "starter",
+		Plan: "starter", AppRequestBodyLimit: 32 << 20,
 		TenantID: "tn-t21", ProjectID: "proj-t21", Environment: "production", BuildID: "build-t21", ReleaseID: created.ID,
 		BaseDomain: "apps.example.test", ClusterIssuerName: "issuer", PrometheusAddress: "http://prometheus:9090", ProgressiveDelivery: true,
 		Apps: []manifests.AppManifestInput{

@@ -210,8 +210,9 @@ func TestStagingVeleroBackupLocationIsAWSS3(t *testing.T) {
 // traffic to. Instance targets need a NodePort (or LoadBalancer) Service.
 func TestStagingEdgeIngressRegistersInstanceTargets(t *testing.T) {
 	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", "staging", "traefik", stagingOutputs...)
-	if got := dig(values, "service", "type"); got != "NodePort" {
-		t.Errorf("traefik service.type = %v, want NodePort for instance targets", got)
+	// Chart 43 reads the Service type from service.spec.type; service.type is gone.
+	if got := dig(values, "service", "spec", "type"); got != "NodePort" {
+		t.Errorf("traefik service.spec.type = %v, want NodePort for instance targets", got)
 	}
 	objects, _ := values["extraObjects"].([]any)
 	var edge map[string]any

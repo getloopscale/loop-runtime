@@ -40,3 +40,52 @@ func ResolvePlan(ctx context.Context, plans PlanSource, tenantID string) (string
 	}
 	return plan, nil
 }
+
+// AppRequestBodyMetric is the plan_limits metric of the largest request body an app route
+// takes, in MiB (migration 000082, #678).
+const AppRequestBodyMetric = "app_request_body_mb"
+
+// NoRequestBodyLimit is the AppRequestBodyLimit of a plan whose app_request_body_mb has no
+// hard limit: its app routes get no body cap.
+const NoRequestBodyLimit int64 = -1
+
+// TenantPlanSource answers a tenant's plan and the limits of a plan. store.PlanLimitsStore
+// implements it.
+type TenantPlanSource interface {
+	PlanSource
+	GetLimits(ctx context.Context, plan, metric string) (hard, soft int, err error)
+}
+
+// TenantPlan is what every render of a tenant's manifests reads from its plan.
+type TenantPlan struct {
+	Name                string
+	AppRequestBodyLimit int64
+}
+
+// ResolveTenantPlan returns the tenant's plan and the plan's limits its manifests carry, for
+// every render of a release: the deploy, the domain provisioner, the scaler, a promotion and
+// a rollback read the same source, so they render the same routes.
+//
+// The body cap is the plan's app_request_body_mb in MiB. A NULL hard limit is no cap. A plan
+// without the row, or a failed read, is an error and never a default: a guess would change
+// the tenant's routes at the next render with the real value.
+func ResolveTenantPlan(ctx context.Context, plans TenantPlanSource, tenantID string) (TenantPlan, error) {
+	if plans == nil {
+		return TenantPlan{}, errors.New("manifests: no plan source to resolve the tenant's plan")
+	}
+	plan, err := ResolvePlan(ctx, plans, tenantID)
+	if err != nil {
+		return TenantPlan{}, err
+	}
+	hard, _, err := plans.GetLimits(ctx, plan, AppRequestBodyMetric)
+	if err != nil {
+		return TenantPlan{}, fmt.Errorf("manifests: %s of plan %s: %w", AppRequestBodyMetric, plan, err)
+	}
+	switch {
+	case hard < 0:
+		return TenantPlan{Name: plan, AppRequestBodyLimit: NoRequestBodyLimit}, nil
+	case hard == 0:
+		return TenantPlan{}, fmt.Errorf("manifests: plan %s has no %s limit in plan_limits", plan, AppRequestBodyMetric)
+	}
+	return TenantPlan{Name: plan, AppRequestBodyLimit: int64(hard) << 20}, nil
+}

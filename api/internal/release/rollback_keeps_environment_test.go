@@ -100,7 +100,7 @@ func newShopEnvironment(t *testing.T, scale savedReplicas, domains activeDomains
 func deployed(t *testing.T, releaseID, buildID, digest string, port int, secrets ...string) string {
 	t.Helper()
 	rendered, err := manifests.Render(manifests.RenderInput{
-		Plan:     "starter",
+		Plan: "starter", AppRequestBodyLimit: 32 << 20,
 		TenantID: "tn-1", ProjectID: "shop", Environment: "production", BuildID: buildID, ReleaseID: releaseID,
 		BaseDomain: "apps.example.test", ClusterIssuerName: "issuer",
 		Apps: []manifests.AppManifestInput{{
@@ -227,3 +227,6 @@ func TestRollback_RefusesABuildThatListsNoApps(t *testing.T) {
 type starterTenant struct{}
 
 func (starterTenant) GetTenantPlan(context.Context, string) (string, error) { return "", nil }
+
+// GetLimits answers every plan limit, the 32 MiB body cap among them (#678), as 32.
+func (starterTenant) GetLimits(context.Context, string, string) (int, int, error) { return 32, 0, nil }

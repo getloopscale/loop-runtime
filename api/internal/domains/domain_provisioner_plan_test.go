@@ -17,6 +17,9 @@ type fixedPlan string
 
 func (p fixedPlan) GetTenantPlan(context.Context, string) (string, error) { return string(p), nil }
 
+// GetLimits answers every plan limit, the 32 MiB body cap among them (#678), as 32.
+func (p fixedPlan) GetLimits(context.Context, string, string) (int, int, error) { return 32, 0, nil }
+
 // Adding or removing a domain renders the running release again. Rendered with the plan
 // from the source the deploy used, the pods keep their priority class and do not restart
 // (getloopscale/loop-runtime#682).

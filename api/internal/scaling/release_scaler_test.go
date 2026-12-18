@@ -200,7 +200,7 @@ func TestScalerKeepsThePodTemplateOfTheRunningBuild(t *testing.T) {
 	deployed, err := manifests.Render(manifests.RenderInput{
 		TenantID: "tn-1", ProjectID: "shop", Environment: "production", BuildID: "build-1",
 		BaseDomain: "apps.example.test", ClusterIssuerName: "letsencrypt", ProgressiveDelivery: true,
-		Plan: "starter",
+		Plan: "starter", AppRequestBodyLimit: 32 << 20,
 		Apps: []manifests.AppManifestInput{{
 			Name: "api", Type: "server", Port: 8080, Replicas: 2,
 			ImageRef: naming.ImageDigestRef("registry.example.test", "tn-1", "shop", "api", "sha256:"+strings.Repeat("a", 64)),
