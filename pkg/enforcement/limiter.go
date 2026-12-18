@@ -123,8 +123,8 @@ func (l *PlanLimiter) CheckLimit(ctx context.Context, tenantID, metric string, c
 //
 // Semantics:
 //   - nil limiter / nil store         → Allowed (dev fall-through, same as CheckLimit)
-//   - enterprise plan                 → Allowed (unlimited)
-//   - hard_limit NULL (< 0)           → Allowed (unlimited for this plan)
+//   - hard_limit NULL (< 0)           → Allowed (unlimited for this plan,
+//     enterprise included: it has no shortcut here)
 //   - hard_limit == 0 (missing row)   → Denied (fail closed, logged)
 //   - requested <= hard_limit         → Allowed
 //   - requested > hard_limit          → Denied, LimitResult.Current == requested
@@ -141,10 +141,9 @@ func (l *PlanLimiter) CheckValue(ctx context.Context, tenantID, metric string, r
 	if err != nil {
 		return LimitResult{}, err
 	}
-	if plan == domain.PlanTierEnterprise {
-		return LimitResult{Allowed: true, Plan: plan.String(), Metric: metric, Current: requested}, nil
-	}
-
+	// No enterprise shortcut: enterprise is held to its row like any plan. Its
+	// rows are NULL where the plan is unlimited, and finite where a resource
+	// must never be, such as the size of an image (#681).
 	hardLimit, _, err := l.limits(ctx, tenantID, plan, metric)
 	if err != nil {
 		return LimitResult{}, err

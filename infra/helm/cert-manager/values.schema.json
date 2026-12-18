@@ -91,9 +91,12 @@
         }
       }
     },
-    "installCRDs": {
-      "type": "boolean",
-      "description": "Whether the chart installs cert-manager CRDs. Default: true. If false, CRDs must be pre-installed via separate step (operator decision)."
+    "crds": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "description": "Whether the chart installs the cert-manager CRDs. Replaces installCRDs, deprecated since v1.15." },
+        "keep": { "type": "boolean", "description": "Keep the CRDs, and the resources of their kinds, when the release is removed." }
+      }
     },
     "prometheus": {
       "type": "object",

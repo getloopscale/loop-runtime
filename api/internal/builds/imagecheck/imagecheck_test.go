@@ -34,6 +34,16 @@ func (f *fakeECR) DescribeImages(_ context.Context, in *ecr.DescribeImagesInput,
 	return &ecr.DescribeImagesOutput{ImageDetails: []ecrtypes.ImageDetail{{ImageDigest: aws.String(digest)}}}, nil
 }
 
+// BatchDeleteImage is not part of the existence check: a call is a test failure.
+func (f *fakeECR) BatchDeleteImage(context.Context, *ecr.BatchDeleteImageInput, ...func(*ecr.Options)) (*ecr.BatchDeleteImageOutput, error) {
+	return nil, errors.New("the existence check must not delete")
+}
+
+// BatchGetImage is not part of the existence check: a call is a test failure.
+func (f *fakeECR) BatchGetImage(context.Context, *ecr.BatchGetImageInput, ...func(*ecr.Options)) (*ecr.BatchGetImageOutput, error) {
+	return nil, errors.New("the existence check must not read manifests")
+}
+
 type fixedFinder map[string]db.ReusedImage
 
 func (f fixedFinder) FindSignedImages(context.Context, db.DBTX, string, string, string) (map[string]db.ReusedImage, error) {

@@ -286,9 +286,12 @@ func TestCheckValue_NilLimiter_Allowed(t *testing.T) {
 	}
 }
 
-func TestCheckValue_EnterprisePlan_AlwaysAllowed(t *testing.T) {
+// Enterprise replicas are unlimited because its row is NULL (migration 000002),
+// not because of the plan's name.
+func TestCheckValue_EnterpriseNullRow_Allowed(t *testing.T) {
 	store := &fakeLimitsStore{
-		plans: map[string]string{"tn-ent": "enterprise"},
+		plans:  map[string]string{"tn-ent": "enterprise"},
+		limits: map[[2]string][2]int{{"enterprise", "max_replicas_per_service"}: {-1, 0}},
 	}
 
 	limiter := NewPlanLimiter(store, testLogger())
@@ -296,7 +299,20 @@ func TestCheckValue_EnterprisePlan_AlwaysAllowed(t *testing.T) {
 	requireNoLimitErr(t, err)
 
 	if !result.Allowed {
-		t.Error("enterprise plan should always be allowed")
+		t.Error("a NULL enterprise row must allow any value")
+	}
+}
+
+// Without a row, enterprise is denied like any plan: a missing row fails closed.
+func TestCheckValue_EnterpriseMissingRow_Denied(t *testing.T) {
+	store := &fakeLimitsStore{plans: map[string]string{"tn-ent": "enterprise"}}
+
+	limiter := NewPlanLimiter(store, testLogger())
+	result, err := limiter.CheckValue(context.Background(), "tn-ent", "image_size_mb", 1)
+	requireNoLimitErr(t, err)
+
+	if result.Allowed {
+		t.Error("a missing enterprise row must deny, as for every plan")
 	}
 }
 

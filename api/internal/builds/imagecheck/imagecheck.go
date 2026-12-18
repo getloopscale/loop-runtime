@@ -23,14 +23,18 @@ import (
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
-// DescribeImagesAPI is the one ECR call the check makes.
-type DescribeImagesAPI interface {
+// RegistryAPI is the ECR calls the package makes: DescribeImages for whether an image
+// exists and how large it is, BatchGetImage for the manifests an image index names, and
+// BatchDeleteImage for an image over the plan's size cap.
+type RegistryAPI interface {
 	DescribeImages(ctx context.Context, in *ecr.DescribeImagesInput, opts ...func(*ecr.Options)) (*ecr.DescribeImagesOutput, error)
+	BatchGetImage(ctx context.Context, in *ecr.BatchGetImageInput, opts ...func(*ecr.Options)) (*ecr.BatchGetImageOutput, error)
+	BatchDeleteImage(ctx context.Context, in *ecr.BatchDeleteImageInput, opts ...func(*ecr.Options)) (*ecr.BatchDeleteImageOutput, error)
 }
 
-// ECR answers whether a repository of the tenant registry holds a digest.
+// ECR answers questions about the images in the repositories of the tenant registry.
 type ECR struct {
-	API DescribeImagesAPI
+	API RegistryAPI
 }
 
 // NewECRFromEnvironment returns the check with the default AWS configuration: the pod's

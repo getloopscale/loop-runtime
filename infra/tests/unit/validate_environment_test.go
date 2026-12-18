@@ -105,8 +105,12 @@ case "$url" in
 esac
 [[ -z "$answer$status" ]] || { echo "$answer" >"$out"; echo "$code"; exit 0; }
 echo '{"data":[{"status":"'"${WEBHOOK:-enabled}"'","url":"https://app.preprod.getloopscale.com/v1/webhooks/stripe"}]}'`)
+	// python3 is the preprod runner's: Amazon Linux 2023 ships Python 3.9, so the stand-in runs
+	// each script without what later versions added. Counter.total (3.10) stopped the first
+	// preprod validation on 2026-12-18.
+	write("bin/python39.py", python39Shim)
 	write("bin/python3", `case "$*" in *getaddrinfo*|*"import yaml"*) exit 0 ;; esac
-exec `+lookPath(t, "python3")+` "$@"`)
+exec `+lookPath(t, "python3")+` "$(dirname "$0")/python39.py" "$@"`)
 	write("bin/docker", "exit 0")
 	// The seed seed_token builds: it records, for each identity, its address, where its
 	// password came from and its arguments, and writes a session.
@@ -274,8 +278,8 @@ func TestPreprodRunsStagingsJourneysLessTheDeclaredOnes(t *testing.T) {
 	if !slices.Equal(got, staging.journeys()) {
 		t.Errorf("preprod runs or declares %v\nstaging runs %v", got, staging.journeys())
 	}
-	if len(leftOut) != 3 {
-		t.Errorf("preprod leaves out %d journeys, want 3: s3-edge, j13 and console-admin", len(leftOut))
+	if len(leftOut) != 2 {
+		t.Errorf("preprod leaves out %d journeys, want 2: s3-edge and j13", len(leftOut))
 	}
 	// Customers and the cells' apps reach their databases through the proxy's load balancers
 	// (getloopscale/loop-runtime#732), at names under db.preprod.getloopscale.app.
@@ -655,6 +659,31 @@ func TestStagingNamesTheConsoleAccountToTheSuite(t *testing.T) {
 	}
 }
 
+// Preprod has a console account of its own, as staging does: the run seeds it from the secret
+// loop-runtime/preprod/console-admin, the console-admin journey signs in as it, and a person can
+// sign in afterwards to look at what the run left. A run without the secret names it.
+func TestPreprodNamesTheConsoleAccountToTheSuite(t *testing.T) {
+	run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA})
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	if !slices.Contains(run.journeys(), "console-admin") {
+		t.Errorf("preprod does not run console-admin: %v", run.journeys())
+	}
+	for _, want := range []string{
+		"LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL=admin@getloopscale.com\n",
+		"LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE=" + filepath.Join(run.dir, "validate-secrets", "console-admin") + "\n",
+	} {
+		if !strings.Contains(run.env, want) {
+			t.Errorf("the suite runs on preprod without %s:\n%s", want, run.env)
+		}
+	}
+	missing := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "MISSING_SECRET=preprod/console-admin")
+	if missing.err == nil || !strings.Contains(missing.out, "the secret loop-runtime/preprod/console-admin") {
+		t.Errorf("a run without the console account's secret went on or did not name it: %v\n%s", missing.err, missing.out)
+	}
+}
+
 // The app lifecycle journey checks that a tenant app cannot reach the database pooler inside
 // the network. Where the pooler sits differs: staging's Traefik publishes it on a node port of
 // core, and preprod's pods have VPC addresses and no such node port. Each environment names its
@@ -698,3 +727,21 @@ func TestValidateSeedsAPeerTenantForTheDatabaseEntry(t *testing.T) {
 		t.Error("seed_token does not seed the peer identity")
 	}
 }
+
+// python39Shim runs a python3 command line (-I, then -c CODE, - or a script) without the
+// Python 3.10 additions the validation's scripts could reach for.
+const python39Shim = `import collections, runpy, sys
+del collections.Counter.total
+args = sys.argv[1:]
+while args and args[0] == "-I":
+    args = args[1:]
+if args[0] == "-c":
+    sys.argv = ["-c"] + args[2:]
+    exec(compile(args[1], "<string>", "exec"), {"__name__": "__main__"})
+elif args[0] == "-":
+    sys.argv = ["-"] + args[1:]
+    exec(compile(sys.stdin.read(), "<stdin>", "exec"), {"__name__": "__main__"})
+else:
+    sys.argv = args
+    runpy.run_path(args[0], run_name="__main__")
+`

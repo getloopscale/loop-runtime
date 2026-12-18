@@ -208,11 +208,12 @@ func main() {
 		dh, cfZoneClient := setupDomains(stores, cfg, logger)
 		domainHandler = dh
 		readinessSource := setupReadinessSource(cfg, logger)
+		imageSizeCap := setupImageSizeCap(shutdownCtx, cfg, bgAdapter, logger)
 
 		startLoopsElection(shutdownCtx, &bgWg, cfg, bgAdapter, logger, func(loopsCtx context.Context) {
 			startLeaderLoops(loopsCtx, &bgWg,
 				bgAdapter, bgStores, workflows, orchDeps, k8sDeps, cellRouter,
-				cfZoneClient, readinessSource, cfg, logger)
+				cfZoneClient, readinessSource, imageSizeCap, cfg, logger)
 		})
 	}
 	defer waitForBackgroundGoroutines(&bgWg, logger)

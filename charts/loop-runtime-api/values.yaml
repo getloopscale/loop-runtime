@@ -89,8 +89,10 @@ config:
   # API publishes the route of each one. Empty publishes none.
   edgeCanaryCells: ""
   # The tenant registry is ECR: a build asks it whether an image an earlier build signed
-  # still exists before reusing it, and builds the app again when it expired (#73). The
-  # API's role needs ecr:DescribeImages on the tenant repositories.
+  # still exists before reusing it, and builds the app again when it expired (#73). Every
+  # image a build pushes is held to the size cap of the tenant's plan, and one over it is
+  # deleted before any release (#681). The API's role needs ecr:DescribeImages,
+  # ecr:BatchGetImage and ecr:BatchDeleteImage on the tenant repositories.
   tenantRegistryEcr: false
   # The service accounts, as system:serviceaccount:<namespace>:<name> separated by commas,
   # that may read a tenant's plan and limits from /internal/v1/tenants/{tenantID}/plan-limits
