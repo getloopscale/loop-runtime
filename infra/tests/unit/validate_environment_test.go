@@ -274,8 +274,8 @@ func TestPreprodRunsStagingsJourneysLessTheDeclaredOnes(t *testing.T) {
 	if !slices.Equal(got, staging.journeys()) {
 		t.Errorf("preprod runs or declares %v\nstaging runs %v", got, staging.journeys())
 	}
-	if len(leftOut) != 3 {
-		t.Errorf("preprod leaves out %d journeys, want 3: s3-edge, j13 and console-admin", len(leftOut))
+	if len(leftOut) != 2 {
+		t.Errorf("preprod leaves out %d journeys, want 2: s3-edge and j13", len(leftOut))
 	}
 	// Customers and the cells' apps reach their databases through the proxy's load balancers
 	// (getloopscale/loop-runtime#732), at names under db.preprod.getloopscale.app.
@@ -652,6 +652,31 @@ func TestStagingNamesTheConsoleAccountToTheSuite(t *testing.T) {
 		if !strings.Contains(run.env, want) {
 			t.Errorf("the suite runs without %s", want)
 		}
+	}
+}
+
+// Preprod has a console account of its own, as staging does: the run seeds it from the secret
+// loop-runtime/preprod/console-admin, the console-admin journey signs in as it, and a person can
+// sign in afterwards to look at what the run left. A run without the secret names it.
+func TestPreprodNamesTheConsoleAccountToTheSuite(t *testing.T) {
+	run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA})
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	if !slices.Contains(run.journeys(), "console-admin") {
+		t.Errorf("preprod does not run console-admin: %v", run.journeys())
+	}
+	for _, want := range []string{
+		"LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL=admin@getloopscale.com\n",
+		"LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE=" + filepath.Join(run.dir, "validate-secrets", "console-admin") + "\n",
+	} {
+		if !strings.Contains(run.env, want) {
+			t.Errorf("the suite runs on preprod without %s:\n%s", want, run.env)
+		}
+	}
+	missing := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "MISSING_SECRET=preprod/console-admin")
+	if missing.err == nil || !strings.Contains(missing.out, "the secret loop-runtime/preprod/console-admin") {
+		t.Errorf("a run without the console account's secret went on or did not name it: %v\n%s", missing.err, missing.out)
 	}
 }
 
