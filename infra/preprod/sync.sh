@@ -64,6 +64,20 @@ require() {
   fi
 }
 
+# dependency_repositories: adds to Helm every repository a local chart's dependency names by
+# address. helmfile runs `helm dependency build` on a local chart before it syncs, and Helm finds
+# the repository by that address among the ones it knows; the runner starts with none, so the
+# core sync stopped on velero with "no repository definition" (#752). The name is made from the
+# address, which is what Helm matches. yq separates the files with ---, which grep drops.
+dependency_repositories() {
+  local url
+  while read -r url; do
+    [[ -n "$url" ]] || continue
+    bash infra/staging/retry.sh helm repo add "deps-$(tr -c 'a-zA-Z0-9\n' '-' <<<"${url#*://}")" "$url" --force-update >/dev/null
+  done < <(yq -r '.dependencies[]?.repository | select(test("^https?://"))' infra/helm/*/Chart.yaml charts/*/Chart.yaml \
+    | grep -E '^https?://' | sort -u)
+}
+
 # sync <core|build|cell|secrets> [helmfile arguments]
 sync() {
   local file="$1"
@@ -146,6 +160,8 @@ stage_middlewares() {
   done
   bash infra/preprod/network-check.sh
 }
+
+dependency_repositories
 
 case "$phase" in
   secrets)
