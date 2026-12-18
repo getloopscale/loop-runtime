@@ -147,7 +147,7 @@ releases:
       profile: dashboard-only
     namespace: cert-manager
     chart: jetstack/cert-manager
-    version: v1.14.5{{ dig "chartDigests" "cert-manager" "v1.14.5" "" $.Values }}
+    version: v1.21.4{{ dig "chartDigests" "cert-manager" "v1.21.4" "" $.Values }}
     values:
       - ../helm/cert-manager/values.yaml
       {{- with .Values | get "certManager.dns01RecursiveNameservers" list }}
@@ -157,7 +157,11 @@ releases:
           - --dns01-recursive-nameservers={{ join "," . }}
       {{- end }}
     set:
-      - name: installCRDs
+      # crds.enabled replaced installCRDs (deprecated since cert-manager v1.15); keep leaves
+      # the CRDs, and every Certificate with them, in place if the release is removed (#765).
+      - name: crds.enabled
+        value: "true"
+      - name: crds.keep
         value: "true"
 
   # The MCP gateway (#470). The Gateway API is vendored and pinned by sha256

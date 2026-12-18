@@ -176,6 +176,10 @@ to [Semantic Versioning](https://semver.org/).
 - A signed service request accepted by one API replica is refused by the others. The replicas share the used nonces in the platform's Valkey through the chart's new `serviceAuthNonceStore`; before, each one kept its own. While the store does not answer, signed requests get 503 `AUTH_SERVICE_UNAVAILABLE`. (#579)
 - Promtail no longer runs as root. It runs as uid and gid 10001 with `runAsNonRoot`, and reads the node's pod logs, which the kubelet writes as `root:root` with mode 0640, through group 0 as a supplementary group, holding no capability. A `positions-owner` init container gives `/run/promtail` to that uid with only `CHOWN` and exits, so the positions file kept from earlier runs is still read and logs are not shipped twice. (#531)
 
+### Fixed
+
+- Every cluster runs cert-manager v1.21.4. Core and the cells ran v1.14.5 and the secrets cluster v1.15.3, which could not clean up a Cloudflare DNS-01 challenge after Cloudflare stopped returning `zone_id`, so a certificate for an apex and its wildcard never issued: the `loopdatabases-proxy` certificate stalled the preprod install. The chart installs its CRDs through `crds.enabled` and keeps them on uninstall. (#765)
+
 ## [0.5.0] - 2026-12-14
 
 ### Added
