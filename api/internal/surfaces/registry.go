@@ -68,6 +68,10 @@ const (
 	// EdgeRoute is /internal/edge/route — the edge asks which cell serves a
 	// public host before forwarding. Off means no public app URL is reachable.
 	EdgeRoute = "edge_route"
+	// PlanLimits is /internal/v1/tenants/{tenantID}/plan-limits: a platform service reads a
+	// tenant's plan and its limits, authenticated by its workload identity. Off means
+	// loopdatabases keeps the last caps it read and cannot learn a plan change.
+	PlanLimits = "plan_limits"
 	// AdminEvict is the operator primitive that tears a tenant down.
 	AdminEvict = "admin_evict"
 	// AdminPin is the ONLY path that moves a tenant between cells.

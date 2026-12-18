@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -383,6 +384,11 @@ type Config struct {
 	// EdgeRouteToken is the bearer the edge presents to /internal/edge/route
 	// (LOOP_RUNTIME_EDGE_ROUTE_TOKEN); empty disables the route.
 	EdgeRouteToken string
+	// PlanLimitsReaders is LOOP_RUNTIME_PLAN_LIMITS_READERS: the service accounts, as
+	// system:serviceaccount:<namespace>:<name> separated by commas, that may read a tenant's
+	// plan and limits from /internal/v1/tenants/{tenantID}/plan-limits. Empty disables the
+	// route.
+	PlanLimitsReaders []string
 	// EdgeKVSARN is the CloudFront KeyValueStore the edge's CloudFront Function reads
 	// the host to cell routes from (LOOP_RUNTIME_EDGE_KVS_ARN); empty publishes none there.
 	EdgeKVSARN string
@@ -650,6 +656,7 @@ func Load() Config {
 		BrokerToken:         os.Getenv("LOOP_RUNTIME_BROKER_TOKEN"),
 		BrokerTokens:        os.Getenv("LOOP_RUNTIME_BROKER_TOKENS"),
 		EdgeRouteToken:      os.Getenv("LOOP_RUNTIME_EDGE_ROUTE_TOKEN"),
+		PlanLimitsReaders:   listEnv("LOOP_RUNTIME_PLAN_LIMITS_READERS"),
 		EdgeKVSARN:          os.Getenv("LOOP_RUNTIME_EDGE_KVS_ARN"),
 		EdgeCanaryCells:     os.Getenv("LOOP_RUNTIME_EDGE_CANARY_CELLS"),
 		TenantRegistryECR:   os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR") == "true",
@@ -750,6 +757,9 @@ func (c Config) Validate() error {
 		return fmt.Errorf("config: unparseable environment variables: %w", errors.Join(c.loadErrors...))
 	}
 	if err := c.validateEnv(); err != nil {
+		return err
+	}
+	if err := c.validatePlanLimitsReaders(); err != nil {
 		return err
 	}
 	if err := c.validateEnvBlocklistMode(); err != nil {
@@ -1221,4 +1231,29 @@ func (c Config) EdgeCanaryCellIDs() []string {
 		}
 	}
 	return cells
+}
+
+// listEnv reads a comma-separated variable: entries trimmed, empty ones dropped. Unset is nil.
+func listEnv(name string) []string {
+	var out []string
+	for _, item := range strings.Split(os.Getenv(name), ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// serviceAccountName is the username Kubernetes gives a service account's token.
+var serviceAccountName = regexp.MustCompile(`^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-.a-z0-9]*[a-z0-9])?$`)
+
+// validatePlanLimitsReaders refuses a reader that is not a service account: the route admits
+// workloads only, and a typo would lock the service out with no error at boot.
+func (c Config) validatePlanLimitsReaders() error {
+	for _, reader := range c.PlanLimitsReaders {
+		if !serviceAccountName.MatchString(reader) {
+			return fmt.Errorf("config: LOOP_RUNTIME_PLAN_LIMITS_READERS: %q is not system:serviceaccount:<namespace>:<name>", reader)
+		}
+	}
+	return nil
 }
