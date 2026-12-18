@@ -37,23 +37,58 @@ func buildService(ri renderScope, app AppManifestInput, port int) k8sService {
 	}
 }
 
-// AppRateLimitMiddleware and AppMiddlewareNamespace name the Traefik middleware every app
-// route references: the cells' shared rate limit (infra/helm/traefik/middlewares.yaml, 100
-// requests a second and a burst of 200 per client, keyed as #393 describes; #677). Each
-// Traefik pod keeps its own counters in memory, so a cell with two pods admits up to twice
-// that.
+// AppRateLimitMiddleware and AppMiddlewareNamespace name the cells' shared rate limit every
+// app route references first (infra/helm/traefik/middlewares.yaml): 100 requests a second
+// and a burst of 200 per client, keyed as #393 describes (#677). Each Traefik pod keeps its
+// own counters in memory, so a cell with two pods admits up to twice that.
 //
-// It is the only middleware an app route gets. A middleware that sets headers would replace
-// the per-request CSP nonce apps send (#59), and the cells' body-limit buffers the whole
-// response, which would hold a streamed answer until it ends (#678).
+// Then each route references its app's body cap (#678), a buffering middleware rendered
+// beside the route (buildBodyLimit), so it reaches the cell with the route and never after
+// it: Traefik disables a route whose middleware does not exist. The rate limit goes first,
+// so a flood is refused before a body is buffered.
+//
+// No other middleware: one that sets headers would replace the per-request CSP nonce apps
+// send (#59), and the cells' body-limit buffers the whole response, which would hold a
+// streamed answer until it ends.
 const (
 	AppRateLimitMiddleware = "rate-limit"
 	AppMiddlewareNamespace = "traefik"
 )
 
-// appRouteMiddlewares is what every app route references.
-func appRouteMiddlewares() []traefikRouteMiddleware {
-	return []traefikRouteMiddleware{{Name: AppRateLimitMiddleware, Namespace: AppMiddlewareNamespace}}
+// bodyLimitName is the name of an app's body-limit middleware, in the app's namespace.
+func bodyLimitName(resName string) string { return resName + "-body-limit" }
+
+// appRouteMiddlewares is what every route of an app references.
+func appRouteMiddlewares(ri renderScope, resName string) []traefikRouteMiddleware {
+	mws := []traefikRouteMiddleware{{Name: AppRateLimitMiddleware, Namespace: AppMiddlewareNamespace}}
+	if ri.AppRequestBodyLimit != NoRequestBodyLimit {
+		mws = append(mws, traefikRouteMiddleware{Name: bodyLimitName(resName), Namespace: ri.ns})
+	}
+	return mws
+}
+
+// buildBodyLimit is the app's body cap: Traefik buffers the request and answers 413 to a body
+// over the plan's cap, on its Content-Length before reading it when it has one. Past 1 MiB
+// (memRequestBodyBytes) the buffered body goes to the edge pod's disk. The response is not
+// buffered (disableResponseBuffer, Traefik v3.8.0), so Server-Sent Events and token streams
+// reach the client as the app writes them. Nil for a plan with no cap.
+func buildBodyLimit(ri renderScope, app AppManifestInput, resName string) *traefikMiddleware {
+	if ri.AppRequestBodyLimit == NoRequestBodyLimit {
+		return nil
+	}
+	return &traefikMiddleware{
+		APIVersion: "traefik.io/v1alpha1",
+		Kind:       "Middleware",
+		Metadata: k8sMetadata{
+			Name:      bodyLimitName(resName),
+			Namespace: ri.ns,
+			Labels:    commonLabels(ri, app),
+		},
+		Spec: traefikMiddlewareSpec{Buffering: &traefikBuffering{
+			MaxRequestBodyBytes:   ri.AppRequestBodyLimit,
+			DisableResponseBuffer: true,
+		}},
+	}
 }
 
 // buildIngressResources generates a Certificate CR and IngressRoute for TLS.
@@ -133,7 +168,7 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 				{
 					Match:       fmt.Sprintf("Host(`%s`)", hostname),
 					Kind:        "Rule",
-					Middlewares: appRouteMiddlewares(),
+					Middlewares: appRouteMiddlewares(ri, resName),
 					Services:    []traefikRouteService{serviceTarget},
 				},
 			},
@@ -143,6 +178,9 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 
 	var docs docSet
 	docs.add(cert)
+	if mw := buildBodyLimit(ri, app, resName); mw != nil {
+		docs.add(mw)
+	}
 	docs.add(ingress)
 
 	// Custom domains: each gets its own IngressRoute + Certificate (MEET-2026-04-05-033).
@@ -213,7 +251,7 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 					{
 						Match:       fmt.Sprintf("Host(`%s`)", cd.Domain),
 						Kind:        "Rule",
-						Middlewares: appRouteMiddlewares(),
+						Middlewares: appRouteMiddlewares(ri, resName),
 						Services:    []traefikRouteService{cdServiceTarget},
 					},
 				},

@@ -112,12 +112,10 @@ type ApplicationCRInput struct {
 	ServicePort int32
 }
 
-// TenantPlanLookup resolves a tenant's subscription plan: the plan string or
-// "" with a nil error when there is no subscription. manifests.ResolvePlan
-// reads it, the one place every render path gets its plan from (#682).
-type TenantPlanLookup interface {
-	GetTenantPlan(ctx context.Context, tenantID string) (string, error)
-}
+// TenantPlanLookup resolves a tenant's subscription plan and the plan's limits.
+// manifests.ResolveTenantPlan reads it, the one place every render path gets the
+// plan (#682) and the routes' body cap (#678) from.
+type TenantPlanLookup = manifests.TenantPlanSource
 
 type BuildReconcileLoop struct {
 	buildStore  db.BuildStore
@@ -291,15 +289,15 @@ func (r *BuildReconcileLoop) WithPlanLookup(lookup TenantPlanLookup) {
 	r.planLookup = lookup
 }
 
-// resolvePlan is manifests.ResolvePlan over the loop's lookup. A failed
+// resolvePlan is manifests.ResolveTenantPlan over the loop's lookup. A failed
 // lookup is an error: the build fails rather than deploy the app at the
-// starter priority, which the next render with the plan would change.
-func (r *BuildReconcileLoop) resolvePlan(ctx context.Context, tenantID string) (string, error) {
-	var plans manifests.PlanSource
+// starter priority, or with a body cap the next render would change.
+func (r *BuildReconcileLoop) resolvePlan(ctx context.Context, tenantID string) (manifests.TenantPlan, error) {
+	var plans manifests.TenantPlanSource
 	if r.planLookup != nil {
 		plans = r.planLookup
 	}
-	return manifests.ResolvePlan(ctx, plans, tenantID)
+	return manifests.ResolveTenantPlan(ctx, plans, tenantID)
 }
 
 // Start runs the reconcile loop until the context is cancelled.

@@ -90,8 +90,9 @@ type ReleaseScaler struct {
 	Sync     SyncTrigger
 	Render   RenderSettings
 	// Plans answers the tenant's plan, which picks its pods' PriorityClass and
-	// canary steps. Required: a render without it fails (#682).
-	Plans manifests.PlanSource
+	// canary steps (#682), and the plan's body cap on the routes (#678).
+	// Required: a render without it fails.
+	Plans manifests.TenantPlanSource
 
 	// Queue takes the sync a running ArgoCD operation holds back past
 	// OperationWait. Nil fails the delivery instead.
@@ -317,7 +318,7 @@ func (s *ReleaseScaler) renderRelease(ctx context.Context, release *db.Release) 
 	}
 	// The plan the deploy rendered with, from the same source: the pod template,
 	// PriorityClass included, stays the deployed one and no pod restarts (#682).
-	plan, err := manifests.ResolvePlan(ctx, s.Plans, tenantID)
+	plan, err := manifests.ResolveTenantPlan(ctx, s.Plans, tenantID)
 	if err != nil {
 		return "", false, fmt.Errorf("scaling: %w", err)
 	}
@@ -333,7 +334,8 @@ func (s *ReleaseScaler) renderRelease(ctx context.Context, release *db.Release) 
 		PrometheusAddress:   s.Render.PrometheusAddress,
 		ProgressiveDelivery: s.Render.ProgressiveDelivery,
 		LeanResources:       s.Render.LeanResources,
-		Plan:                plan,
+		Plan:                plan.Name,
+		AppRequestBodyLimit: plan.AppRequestBodyLimit,
 	})
 	if err != nil {
 		return "", false, fmt.Errorf("scaling: render manifests of release %s: %w", release.ID, err)

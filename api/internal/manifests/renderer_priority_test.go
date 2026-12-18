@@ -6,6 +6,7 @@ package manifests
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,7 +47,7 @@ func priorityInput(plan string, progressive bool) RenderInput {
 	return RenderInput{
 		TenantID: "tn-p", ProjectID: "shop", Environment: "production", BuildID: "build-p",
 		BaseDomain: "apps.example.test", ClusterIssuerName: "letsencrypt", ProgressiveDelivery: progressive,
-		Plan: plan,
+		Plan: plan, AppRequestBodyLimit: 32 << 20,
 		Apps: []AppManifestInput{
 			{Name: "api", Type: "server", Port: 8080, Replicas: 2, ImageRef: "registry.example.test/app@sha256:" + strings.Repeat("a", 64)},
 			{Name: "jobs", Type: "worker", Replicas: 1, ImageRef: "registry.example.test/jobs@sha256:" + strings.Repeat("b", 64)},
@@ -97,6 +98,67 @@ type planAnswer struct {
 }
 
 func (a planAnswer) GetTenantPlan(context.Context, string) (string, error) { return a.plan, a.err }
+
+// planLimits answers a plan and the limits of each plan by metric: a missing entry is the
+// store's missing row, (0, 0).
+type planLimits struct {
+	planAnswer
+	hard     map[string]int
+	limitErr error
+	asked    []string
+}
+
+func (p *planLimits) GetLimits(_ context.Context, plan, metric string) (int, int, error) {
+	p.asked = append(p.asked, plan+"/"+metric)
+	return p.hard[plan], 0, p.limitErr
+}
+
+// The plan's body cap comes from plan_limits, in MiB, the one source every service reads
+// (#678): a deploy, a scale, a domain and a rollback of the same tenant render the same cap.
+func TestResolveTenantPlan_ReadsTheBodyCapOfThePlan(t *testing.T) {
+	ctx := context.Background()
+	src := &planLimits{planAnswer: planAnswer{plan: "pro"}, hard: map[string]int{"pro": 32}}
+	got, err := ResolveTenantPlan(ctx, src, "tn-p")
+	if err != nil || got.Name != "pro" || got.AppRequestBodyLimit != 32<<20 {
+		t.Fatalf("ResolveTenantPlan = %+v, %v; want pro with 32 MiB", got, err)
+	}
+	if !slices.Equal(src.asked, []string{"pro/app_request_body_mb"}) {
+		t.Errorf("asked for %v, want the pro plan's app_request_body_mb", src.asked)
+	}
+
+	// No subscription is starter, and starter's cap is read.
+	src = &planLimits{hard: map[string]int{"starter": 32}}
+	if got, err := ResolveTenantPlan(ctx, src, "tn-p"); err != nil || got.Name != "starter" || got.AppRequestBodyLimit != 32<<20 {
+		t.Errorf("no subscription resolves to %+v, %v; want starter with 32 MiB", got, err)
+	}
+
+	// A NULL hard limit is no cap.
+	src = &planLimits{planAnswer: planAnswer{plan: "enterprise"}, hard: map[string]int{"enterprise": -1}}
+	if got, err := ResolveTenantPlan(ctx, src, "tn-p"); err != nil || got.AppRequestBodyLimit != NoRequestBodyLimit {
+		t.Errorf("a NULL hard limit resolves to %+v, %v; want NoRequestBodyLimit", got, err)
+	}
+}
+
+// A plan with no row for the metric, or a failed read, is an error and never a default:
+// rendering a guess would change every route of the tenant at the next render.
+func TestResolveTenantPlan_RefusesAMissingOrUnreadableCap(t *testing.T) {
+	ctx := context.Background()
+	if _, err := ResolveTenantPlan(ctx, &planLimits{planAnswer: planAnswer{plan: "pro"}}, "tn-p"); err == nil {
+		t.Error("a plan without an app_request_body_mb row resolved")
+	}
+	readErr := errors.New("connection refused")
+	src := &planLimits{planAnswer: planAnswer{plan: "pro"}, hard: map[string]int{"pro": 32}, limitErr: readErr}
+	if _, err := ResolveTenantPlan(ctx, src, "tn-p"); !errors.Is(err, readErr) {
+		t.Errorf("a failed read resolved with %v; want the read error", err)
+	}
+	planErr := errors.New("timeout")
+	if _, err := ResolveTenantPlan(ctx, &planLimits{planAnswer: planAnswer{err: planErr}}, "tn-p"); !errors.Is(err, planErr) {
+		t.Errorf("a failed plan lookup resolved with %v; want the lookup error", err)
+	}
+	if _, err := ResolveTenantPlan(ctx, nil, "tn-p"); err == nil {
+		t.Error("ResolveTenantPlan without a source succeeded")
+	}
+}
 
 func TestResolvePlan(t *testing.T) {
 	ctx := context.Background()

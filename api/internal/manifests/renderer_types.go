@@ -315,6 +315,23 @@ type k8sMetricTargetSpec struct {
 	AverageUtilization int    `json:"averageUtilization"`
 }
 
+// traefikMiddleware is a traefik.io Middleware; only the buffering kind is rendered.
+type traefikMiddleware struct {
+	APIVersion string                `json:"apiVersion"`
+	Kind       string                `json:"kind"`
+	Metadata   k8sMetadata           `json:"metadata"`
+	Spec       traefikMiddlewareSpec `json:"spec"`
+}
+
+type traefikMiddlewareSpec struct {
+	Buffering *traefikBuffering `json:"buffering,omitempty"`
+}
+
+type traefikBuffering struct {
+	MaxRequestBodyBytes   int64 `json:"maxRequestBodyBytes"`
+	DisableResponseBuffer bool  `json:"disableResponseBuffer"`
+}
+
 type traefikRouteMiddleware struct {
 	Name      string `json:"name"`
 	Namespace string `json:"namespace,omitempty"` // cross-namespace reference
