@@ -102,6 +102,8 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The preprod validation's alert rules check runs on the runner's Python 3.9: it counts without `Counter.total`, and a check that stops without printing names itself and its error instead of an empty item (#884).
+
 - The preprod console starts: its values set `stripeMode: "test"`, which the console requires in its production mode since loop-console#847, as staging already did (#772).
 
 - The preprod cell-0 sync installs LoopSandbox from the chart mirror: the cell helmfile declares the `loopsandbox` repository there too, and the preprod preflight fails naming any release whose chart repository is not declared, instead of leaving that chart out of its check (#770).
