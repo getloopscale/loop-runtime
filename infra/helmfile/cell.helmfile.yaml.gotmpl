@@ -58,6 +58,13 @@ repositories:
     url: {{ $.Values.chartMirror }}
     oci: true
   {{- end }}
+  {{- if $.Values | getOrNil "sandbox" }}
+  # The mirror holds LoopSandbox's chart too: chart-mirror.sh copies every chart the lock
+  # records, and preprod.charts.lock records it.
+  - name: loopsandbox
+    url: {{ $.Values.chartMirror }}
+    oci: true
+  {{- end }}
 {{- else }}
   - name: jetstack
     url: https://charts.jetstack.io

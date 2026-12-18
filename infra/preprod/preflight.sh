@@ -94,6 +94,21 @@ for entry in "${helmfiles[@]}"; do
     fail "the $file helmfile${cell:+ for $cell} does not render: $(tail -n 3 <<<"$state")"
     continue
   fi
+  # A chart whose repository the helmfile does not declare fails the sync with "repo <name> not
+  # found", as the loopsandbox release did in the preprod cell-0 sync on 2026-12-18. The query
+  # below would leave such a chart out of the check, so it is named here.
+  # shellcheck disable=SC2016 # yq's own variables
+  while read -r release chart; do
+    [[ -n "$release" ]] || continue
+    fail "release $release reads chart $chart from repository ${chart%%/*}, which the $file helmfile${cell:+ for $cell} does not declare"
+  done < <(yq -r '
+    [(.repositories // [])[].name] as $names
+    | .releases[]
+    | select(.installed != false)
+    | select(.chart | test("^[.]{0,2}/") | not)
+    | select(.chart | split("/") | .[0] as $repo | $names | contains([$repo]) | not)
+    | .name + " " + .chart
+  ' <<<"$state")
   # Remote charts are <repository>/<chart>; the local ones' dependencies name their repository
   # by address in Chart.yaml.
   # shellcheck disable=SC2016 # yq's own variables
