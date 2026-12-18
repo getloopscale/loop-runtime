@@ -25,7 +25,7 @@ func TestTheAPIImageTakesTheOSFixesPublishedAfterItsBase(t *testing.T) {
 	if !strings.HasPrefix(runtime, "alpine:") {
 		t.Fatalf("the runtime stage of api/Dockerfile is no longer Alpine; revisit this test")
 	}
-	if !regexp.MustCompile(`(?m)^RUN apk upgrade --no-cache( |$)`).MatchString(runtime) {
+	if !regexp.MustCompile(`(?m)^RUN (echo "patching OS packages for run \$\{OS_PATCH_RUN\}" && )?apk upgrade --no-cache( |$)`).MatchString(runtime) {
 		t.Errorf("the runtime stage of api/Dockerfile does not run `apk upgrade --no-cache`, so an OS fix published after the pinned base never reaches the image")
 	}
 }
@@ -54,7 +54,7 @@ func TestEveryAlpineImageTakesTheOSFixesPublishedAfterItsBase(t *testing.T) {
 			continue
 		}
 		checked++
-		if !regexp.MustCompile(`(?m)^RUN apk upgrade --no-cache( |$)`).MatchString(runtime) {
+		if !regexp.MustCompile(`(?m)^RUN (echo "patching OS packages for run \$\{OS_PATCH_RUN\}" && )?apk upgrade --no-cache( |$)`).MatchString(runtime) {
 			t.Errorf("the runtime stage of %s does not run `apk upgrade --no-cache`, so an OS fix published after the pinned base never reaches the image", path)
 		}
 	}

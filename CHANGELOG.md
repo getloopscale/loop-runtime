@@ -164,6 +164,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- Every publish rebuilds the Alpine OS patch layer of the API and infra images, so an image carries the Alpine fixes of its build day: the build cache had frozen busybox at 1.37.0-r33 (CVE-2026-124747) in six images while 1.37.0-r34 was published. The cosign signer also raises `github.com/go-chi/chi/v5` to v5.3.0 (GHSA-rjr7-jggh-pgcp). (#748)
 - Tenant and preview namespaces keep the NetworkPolicies the platform writes there exactly as it wrote them; the operator labels them with their owning controller, and the cells admission policy guards them.
 - The API refuses to start outside local mode without an Argo callback secret of its own, and `LOOP_RUNTIME_ENV` must be set: a process that names no mode no longer runs as development. (#668)
 - Outside local profiles, Helm releases read secrets from Kubernetes Secrets only, never from the sync's environment or the development values, and Argo CD's notifier reads its callback secret from `argocd-notifications-secret`, which External Secrets writes where Secrets Manager is on. Every environment declares `profile.localSecrets`. (#668)
