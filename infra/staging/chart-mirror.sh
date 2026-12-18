@@ -43,6 +43,14 @@ ENV="${CHART_MIRROR_ENV:-staging}"
 ENV_VALUES="infra/helmfile/environments/$ENV.yaml"
 LOCK="${CHART_MIRROR_LOCK:-infra/helmfile/environments/$ENV.charts.lock}"
 DIGESTS="${CHART_MIRROR_DIGESTS:-infra/helmfile/environments/$ENV.charts.digests.yaml}"
+# The lock whose versions ahead of the helmfiles push copies too. Staging has no lock of its
+# own and takes preprod's: CI renders the staging helmfiles from staging's mirror, so a release
+# that moves to a new version needs it there before its own merge (#678).
+if [ "$ENV" = staging ]; then
+  AHEAD_LOCK="${CHART_MIRROR_AHEAD_LOCK:-infra/helmfile/environments/preprod.charts.lock}"
+else
+  AHEAD_LOCK="$LOCK"
+fi
 [ -f "$ENV_VALUES" ] || fail "no environment $ENV: $ENV_VALUES does not exist"
 
 mirror() {
@@ -111,17 +119,18 @@ for rel in json.loads(sys.argv[2]):
   done | sort -u
 }
 
-# mirrored_charts prints the lines of upstream_charts and, outside staging, one more for every
-# version the lock records that no release installs yet, with the repository of that chart's
-# installed version, or "-" when no helmfile installs the chart. A version enters the lock first: the mirror then holds it, and its digest
-# reaches git, before a release moves to it.
+# mirrored_charts prints the lines of upstream_charts and one more for every version
+# $AHEAD_LOCK records that no release installs yet, with the repository of that chart's
+# installed version, or "-" when no helmfile installs the chart. A version enters the lock
+# first: the mirror then holds it, and its digest reaches git, before a release moves to it.
+# On staging a chart no staging helmfile installs is preprod's alone, and is left out.
 mirrored_charts() {
   local installed
   installed=$(upstream_charts)
   [ -z "$installed" ] || printf '%s\n' "$installed"
-  [ "$ENV" != staging ] || return 0
-  python3 -c '
-import sys
+  [ -f "$AHEAD_LOCK" ] || return 0
+  SKIP_UNINSTALLED=$([ "$ENV" = staging ] && echo 1 || echo 0) python3 -c '
+import os, sys
 installed = [l.split() for l in sys.argv[1].splitlines() if l.strip()]
 repos = {c: (u, o) for u, o, c, v in installed}
 have = {(c, v) for u, o, c, v in installed}
@@ -130,13 +139,20 @@ for line in open(sys.argv[2]):
     if not f or f[0].startswith("#") or (f[0], f[1]) in have:
         continue
     url, oci = repos.get(f[0], ("-", "-"))
+    if url == "-" and os.environ["SKIP_UNINSTALLED"] == "1":
+        continue
     print(url, oci, f[0], f[1])
-' "$installed" "$LOCK"
+' "$installed" "$AHEAD_LOCK"
 }
 
 # locked_sha256 <chart> <version>: the sha256 the lock records for the package, if any.
 locked_sha256() {
   awk -v c="$1" -v v="$2" '$1 == c && $2 == v { print $3 }' "$LOCK" 2>/dev/null
+}
+
+# ahead_sha256 <chart> <version>: the sha256 $AHEAD_LOCK records for the package, if any.
+ahead_sha256() {
+  awk -v c="$1" -v v="$2" '$1 == c && $2 == v { print $3 }' "$AHEAD_LOCK" 2>/dev/null
 }
 
 # locked_source_digest <chart> <version>: for a chart from an OCI registry, the manifest digest
@@ -196,6 +212,9 @@ push() {
     if [ "$ENV" != staging ]; then
       want=$(locked_sha256 "$chart" "$version")
       [ -n "$want" ] || fail "$chart $version is not in $LOCK: run chart-mirror.sh lock and review the change"
+    else
+      # Staging checks what the lock records, the versions staged ahead among them.
+      want=$(ahead_sha256 "$chart" "$version")
     fi
     src=""
     [ "$ENV" = staging ] || [ "$oci" != true ] || src=$(locked_source_digest "$chart" "$version")
@@ -217,7 +236,7 @@ push() {
     pull_upstream "$url" "$oci" "$chart" "$version" "$dir/chart"
     if [ -n "$want" ]; then
       got=$(sha256sum "$dir"/chart/*.tgz | awk '{ print $1 }')
-      [ "$got" = "$want" ] || fail "$chart $version from $url has sha256 $got, but $LOCK records $want; nothing of it was pushed"
+      [ "$got" = "$want" ] || fail "$chart $version from $url has sha256 $got, but $AHEAD_LOCK records $want; nothing of it was pushed"
     fi
     helm push "$dir"/chart/*.tgz "oci://$target" >/dev/null
     log "copied $chart $version from $url"

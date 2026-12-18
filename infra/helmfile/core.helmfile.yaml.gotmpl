@@ -147,11 +147,21 @@ releases:
       profile: dashboard-only
     namespace: cert-manager
     chart: jetstack/cert-manager
-    version: v1.14.5{{ dig "chartDigests" "cert-manager" "v1.14.5" "" $.Values }}
+    version: v1.21.4{{ dig "chartDigests" "cert-manager" "v1.21.4" "" $.Values }}
     values:
       - ../helm/cert-manager/values.yaml
+      {{- with .Values | get "certManager.dns01RecursiveNameservers" list }}
+      # DNS-01 looks up the zone and checks the challenge through these resolvers alone.
+      - extraArgs:
+          - --dns01-recursive-nameservers-only
+          - --dns01-recursive-nameservers={{ join "," . }}
+      {{- end }}
     set:
-      - name: installCRDs
+      # crds.enabled replaced installCRDs (deprecated since cert-manager v1.15); keep leaves
+      # the CRDs, and every Certificate with them, in place if the release is removed (#765).
+      - name: crds.enabled
+        value: "true"
+      - name: crds.keep
         value: "true"
 
   # The MCP gateway (#470). The Gateway API is vendored and pinned by sha256
@@ -1348,8 +1358,9 @@ releases:
           parameters: {{ merge (deepCopy ($tenantCluster | get "pooler.parameters" dict)) $tenantPoolerBounds | toJson }}
           clients: {{ $tenantCluster | get "pooler.clients" list | toJson }}
           clientTLSSecret: {{ $tenantCluster | get "pooler.clientTLSSecret" "" | quote }}
+          # Traefik's `postgres` entry point routes to the pooler only where it is open.
           publicEntry:
-            host: {{ $tenantCluster | get "pooler.publicHost" "" | quote }}
+            host: {{ ternary ($tenantCluster | get "pooler.publicHost" "") "" ($.Values | get "tenantPostgres.publicEntry" false) | quote }}
   {{- end }}
 
   {{- $dbProxy := .Values | get "tenantPostgres.proxy" dict }}
@@ -1361,9 +1372,15 @@ releases:
     continueOnError: true
     namespace: loop-runtime-tenant-databases
     chart: ../helm/loopdatabases-proxy
-    {{- if $.Values.profile.awsSecretsManager }}
+    {{- if or $.Values.profile.awsSecretsManager ($dbProxy | get "certificate.acmeEmail" "") }}
     needs:
+      {{- if $.Values.profile.awsSecretsManager }}
       - external-secrets/aws-secrets-manager
+      {{- end }}
+      {{- if ($dbProxy | get "certificate.acmeEmail" "") }}
+      # Its Certificate and ClusterIssuer need cert-manager's CRDs.
+      - cert-manager/cert-manager
+      {{- end }}
     {{- end }}
     values:
       - image:
@@ -1378,9 +1395,45 @@ releases:
         publicHost: {{ required "tenantPostgres.proxy.publicHost is not set" ($dbProxy | get "publicHost" "") | quote }}
         tlsSecret: {{ required "tenantPostgres.proxy.tlsSecret is not set" ($dbProxy | get "tlsSecret" "") | quote }}
         trustedPeers: {{ $dbProxy | get "trustedPeers" list | toJson }}
+        {{- with ($dbProxy | get "loadBalancer" dict) }}
+        {{- /* The annotations both network load balancers share (environments/preprod.yaml):
+               TCP to the pods with a PROXY v2 header, health on /readyz, both zones, and the
+               balancer's own address as the peer the proxy sees and trusts. */}}
+        {{- $nlb := dict
+              "service.beta.kubernetes.io/aws-load-balancer-type" "external"
+              "service.beta.kubernetes.io/aws-load-balancer-nlb-target-type" "ip"
+              "service.beta.kubernetes.io/aws-load-balancer-proxy-protocol" "*"
+              "service.beta.kubernetes.io/aws-load-balancer-healthcheck-port" "8081"
+              "service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol" "HTTP"
+              "service.beta.kubernetes.io/aws-load-balancer-healthcheck-path" "/readyz"
+              "service.beta.kubernetes.io/aws-load-balancer-attributes" "load_balancing.cross_zone.enabled=true"
+              "service.beta.kubernetes.io/aws-load-balancer-target-group-attributes" "preserve_client_ip.enabled=false" }}
+        service:
+          type: LoadBalancer
+          loadBalancerClass: service.k8s.aws/nlb
+          annotations: {{ merge (dict
+              "service.beta.kubernetes.io/aws-load-balancer-scheme" "internet-facing"
+              "service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags" "loopscale:edge=databases") $nlb | toJson }}
+        internalService:
+          enabled: true
+          annotations: {{ merge (dict
+              "service.beta.kubernetes.io/aws-load-balancer-scheme" "internal"
+              "service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses" (required "tenantPostgres.proxy.loadBalancer.internalAddresses is not set" (. | get "internalAddresses" list) | join ",")
+              "service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags" "loopscale:edge=databases-internal") (deepCopy $nlb) | toJson }}
+        networkPolicy:
+          enabled: true
+        {{- else }}
         service:
           nodePort: {{ $dbProxy | get "nodePort" "" | quote }}
           healthNodePort: {{ $dbProxy | get "healthNodePort" "" | quote }}
+        {{- end }}
+        {{- with ($dbProxy | get "certificate.acmeEmail" "") }}
+        certificate:
+          acme:
+            email: {{ . | quote }}
+          dnsToken:
+            remoteKey: {{ required "tenantPostgres.proxy.certificate.dnsTokenSecret is not set" ($dbProxy | get "certificate.dnsTokenSecret" "") | quote }}
+        {{- end }}
         upstreams:
           {{- range $tc := .Values | get "tenantPostgres.clusters" list }}
           - cluster: {{ $tc.name | quote }}

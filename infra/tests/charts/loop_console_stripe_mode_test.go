@@ -32,3 +32,17 @@ func TestCloudChartRefusesAnUnknownStripeMode(t *testing.T) {
 		t.Error("the chart rendered config.stripeMode=production; want the schema to admit only test and live")
 	}
 }
+
+// Preprod runs the console in its production mode with Stripe's test-mode keys
+// (aws.stripeSecret), as staging does. Without STRIPE_MODE the console refused to boot
+// there and stayed in CrashLoopBackOff, so the preprod install timed out waiting for it
+// on 2026-12-18.
+func TestPreprodConsoleRunsStripeInTestMode(t *testing.T) {
+	console := helmfileValues(t, "core.helmfile.yaml.gotmpl", "preprod", "loop-console", preprodOutputs...)
+	if got := dig(console, "config", "loopRuntimeEnv"); got != "prod" {
+		t.Fatalf("config.loopRuntimeEnv = %v, want prod: the test assumes the mode that requires STRIPE_MODE", got)
+	}
+	if got := dig(console, "config", "stripeMode"); got != "test" {
+		t.Errorf("config.stripeMode = %v, want test: preprod holds Stripe's test-mode keys", got)
+	}
+}

@@ -466,6 +466,21 @@ func findCondition(conds []metav1.Condition, name string) *metav1.Condition {
 // Reconcile entry — so TTL comparison is deterministic under mock clocks
 // and consistent with other time-dependent decisions in the same pass.
 func (r *PreviewReconciler) reconcileActive(ctx context.Context, preview, base *loopruntimev1.PreviewEnvironment, now time.Time) (ctrl.Result, error) {
+	// The NetworkPolicies are applied on every pass, as for an environment: an operator upgrade
+	// reaches previews that already exist, and a policy changed or deleted in the cell is
+	// restored within one requeue (#740).
+	nsName, err := r.previewNamespaceName(preview)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	rtClient, err := r.runtimeClientForPreview(ctx, preview)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.reconcilePreviewNetworkPolicies(ctx, rtClient, nsName); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Check TTL — transition Active -> Expiring via state machine.
 	if preview.Spec.ExpiresAt != nil && now.After(preview.Spec.ExpiresAt.Time) {
 		log.FromContext(ctx).Info("preview TTL expired, transitioning to Expiring",
@@ -694,7 +709,7 @@ func SetupPreviewController(mgr ctrl.Manager, factory cellrouting.RuntimeClientF
 		return fmt.Errorf("preview controller: a runtime client factory is required")
 	}
 	ingressNS := os.Getenv("INGRESS_NAMESPACE")
-	egress, err := tenantpolicy.ParseEgressPolicy(os.Getenv("TENANT_DATABASE_EGRESS_CIDRS"))
+	egress, err := tenantpolicy.ParseEgressPolicy(os.Getenv("TENANT_DATABASE_EGRESS_CIDRS"), os.Getenv("TENANT_DATABASE_INTERNAL_CIDRS"))
 	if err != nil {
 		return fmt.Errorf("preview controller: %w", err)
 	}

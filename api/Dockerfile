@@ -115,7 +115,11 @@ LABEL org.opencontainers.image.description="LoopRuntime PaaS API server"
 
 # The base is pinned by digest, and Alpine publishes security fixes to its repository before
 # a new base image exists, so the packages the base installed are upgraded here.
-RUN apk upgrade --no-cache && apk add --no-cache ca-certificates git && adduser -D -u 1000 loop-runtime
+# OS_PATCH_RUN changes on every publish (build-publish.yml passes the run id), so the
+# `apk upgrade` layer below is never served from the build cache and carries the Alpine
+# fixes of the build day (#748). Local builds keep the default and may reuse the layer.
+ARG OS_PATCH_RUN=local
+RUN echo "patching OS packages for run ${OS_PATCH_RUN}" && apk upgrade --no-cache && apk add --no-cache ca-certificates git && adduser -D -u 1000 loop-runtime
 COPY --from=builder /loop-runtime-api /loop-runtime-api
 COPY --from=builder /loop-runtime-controller /loop-runtime-controller
 # The platform MCP server (#390) runs from this image as its own Deployment.
