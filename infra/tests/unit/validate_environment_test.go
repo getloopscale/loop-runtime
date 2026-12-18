@@ -33,6 +33,14 @@ type validateRun struct {
 	env      string
 	evidence string
 	kubectl  string
+	// seeds are the identities seed_token seeded, one per line; stagingLog is the log of a
+	// staging run; dir is the run's directory.
+	seeds      string
+	stagingLog string
+	// order is what seed_token did, one line each, in order: "grant <hash of an address>"
+	// for each address the console was asked to grant, "seed <address>" for each seed.
+	order string
+	dir   string
 }
 
 // journeys are the labels the run's groups select.
@@ -74,22 +82,47 @@ func runValidate(t *testing.T, script string, args []string, extraEnv ...string)
 esac`)
 	write("bin/kubectl", `echo "$*" >>"$RECORD/kubectl"
 [[ -z "$MISSING_CONTEXT" || "$*" != *"--context $MISSING_CONTEXT "* ]] || exit 1
-case "$*" in *api/v1/rules*) jq -c "${STORE_RULES:-.}" "$RULES" ;; *clusterIP*) echo 172.20.0.1 ;; *"apply -f -"*) cat >>"$RECORD/kubectl" ;; esac`)
+case "$*" in *api/v1/rules*) jq -c "${STORE_RULES:-.}" "$RULES" ;; *clusterIP*) echo 172.20.0.1 ;; *"apply -f -"*) cat >>"$RECORD/kubectl" ;;
+  *"grant-early-access"*) sed 's/^/grant /' >>"$RECORD/order" ;; esac`)
 	writeAppSecret(t, filepath.Join(dir, "github-app.json"))
 	write("bin/curl", `out=/dev/stdout code=200 answer=
-while (( $# )); do case "$1" in -o) out=$2; shift ;; -w) status=yes; shift ;; https://*) url=$1 ;; esac; shift; done
+while (( $# )); do case "$1" in -o) out=$2; shift ;; -D) headers=$2; shift ;; -w) status=yes; shift ;; https://*) url=$1 ;; esac; shift; done
 case "$url" in
   */repos/getloopscale/preprod-fixture-app/installation)
     answer='{"id":7,"account":{"login":"getloopscale"}}'; [[ -z "$APP_NOT_INSTALLED" ]] || { code=404 answer='{}'; } ;;
   */access_tokens) code=201 answer='{"token":"ghs_stand_in"}' ;;
   */installation/repositories*) answer=${APP_REACHES:-'{"total_count":1,"repositories":[{"full_name":"getloopscale/preprod-fixture-app"}]}'} ;;
   */installation/token) exit 0 ;;
+  */v1/auth/session/token)
+    # The first EXCHANGE_429 exchanges are refused by the console's rate limit.
+    n=$(( $(cat "$RECORD/exchanges" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$RECORD/exchanges"
+    if (( n <= ${EXCHANGE_429:-0} )); then
+      code=429 answer='{"error":"too many requests"}'
+      [[ -z "$headers" ]] || printf 'HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\n\r\n' >"$headers"
+    else
+      answer='{"access_token":"a.eyJ0ZW5hbnRfaWQiOiJ0bi14In0.c"}'
+    fi ;;
 esac
 [[ -z "$answer$status" ]] || { echo "$answer" >"$out"; echo "$code"; exit 0; }
 echo '{"data":[{"status":"'"${WEBHOOK:-enabled}"'","url":"https://app.preprod.getloopscale.com/v1/webhooks/stripe"}]}'`)
+	// python3 is the preprod runner's: Amazon Linux 2023 ships Python 3.9, so the stand-in runs
+	// each script without what later versions added. Counter.total (3.10) stopped the first
+	// preprod validation on 2026-12-18.
+	write("bin/python39.py", python39Shim)
 	write("bin/python3", `case "$*" in *getaddrinfo*|*"import yaml"*) exit 0 ;; esac
-exec `+lookPath(t, "python3")+` "$@"`)
+exec `+lookPath(t, "python3")+` "$(dirname "$0")/python39.py" "$@"`)
 	write("bin/docker", "exit 0")
+	// The seed seed_token builds: it records, for each identity, its address, where its
+	// password came from and its arguments, and writes a session.
+	write("bin/go", `[[ "$1" == build ]] || exit 1
+while (( $# )); do [[ "$1" == -o ]] && out=$2; shift; done
+cat >"$out" <<'SEED'
+#!/usr/bin/env bash
+printf '%s file=%s password=%s args=%s\n' "$EMAIL" "$SEED_PASSWORD_FILE" "${SEED_PASSWORD:+set}" "$*" >>"$RECORD/seeds"
+echo "seed $EMAIL" >>"$RECORD/order"
+echo a-session >"$SESSION_FILE"
+SEED
+chmod +x "$out"`)
 	// The suite's command is sourced into validate.sh, so it can read its arrays.
 	suite := write("suite", recordSuite+`echo "a line with a-secret-of-the-environment"
 echo "  [FAIL] only when asked" | grep -c "$FAIL_SUITE" >/dev/null && exit 1
@@ -117,7 +150,8 @@ true`)
 		t.Errorf("the run left its secrets behind: %v", left)
 	}
 	return validateRun{out: string(out), err: err, groups: read("groups"), env: read("env"), kubectl: read("kubectl"),
-		evidence: read("validate-evidence/" + validatedSHA + ".validate.log")}
+		evidence: read("validate-evidence/" + validatedSHA + ".validate.log"), seeds: read("seeds"), order: read("order"),
+		stagingLog: read("state/logs/" + validatedSHA + ".validate.log"), dir: dir}
 }
 
 var renderedRules = sync.OnceValues(func() ([]byte, error) {
@@ -244,11 +278,19 @@ func TestPreprodRunsStagingsJourneysLessTheDeclaredOnes(t *testing.T) {
 	if !slices.Equal(got, staging.journeys()) {
 		t.Errorf("preprod runs or declares %v\nstaging runs %v", got, staging.journeys())
 	}
-	if len(leftOut) != 3 {
-		t.Errorf("preprod leaves out %d journeys, want 3: s3-edge, db-entry and j13", len(leftOut))
+	if len(leftOut) != 2 {
+		t.Errorf("preprod leaves out %d journeys, want 2: s3-edge and j13", len(leftOut))
 	}
-	if !slices.Contains(preprod.journeys(), "db-restore") || !strings.Contains(preprod.env, "LOOP_RUNTIME_DOGFOOD_DB_ACCESS=pooler@core\n") {
-		t.Errorf("preprod restores no customer database, or not through its pooler:\n%s", preprod.env)
+	// Customers and the cells' apps reach their databases through the proxy's load balancers
+	// (getloopscale/loop-runtime#732), at names under db.preprod.getloopscale.app.
+	if !slices.Contains(preprod.journeys(), "db-entry") ||
+		!regexp.MustCompile(`(?m)^LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY=[a-z0-9-]+\.db\.preprod\.getloopscale\.app:5432$`).MatchString(preprod.env) {
+		t.Errorf("preprod runs no db-entry, or its apps reach no database entry:\n%s", preprod.env)
+	}
+	// The pooler presents the entry's public certificate, so db-restore reaches the database
+	// at the address the console hands out, as on staging.
+	if !slices.Contains(preprod.journeys(), "db-restore") || !strings.Contains(preprod.env, "LOOP_RUNTIME_DOGFOOD_DB_ACCESS=public\n") {
+		t.Errorf("preprod restores no customer database, or not through the database entry:\n%s", preprod.env)
 	}
 	if !strings.Contains(preprod.out, "billing was not run") {
 		t.Errorf("a run without billing does not say so where the job shows it:\n%s", preprod.out)
@@ -469,3 +511,237 @@ func TestTheScreenPassNamesNoEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// The staging console account, admin@getloopscale.com, is seeded on every run from the
+// password file on the host, so the nightly rebuild no longer deletes it for good (#706).
+// The password reaches the seed as a path: never in its arguments, its environment or a log.
+func TestStagingSeedsTheConsoleAccountFromThePasswordFile(t *testing.T) {
+	h := newValidateHarness(t)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("status-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	password := filepath.Join(t.TempDir(), "staging-admin-password")
+	if err := os.WriteFile(password, []byte("pw-that-must-stay-in-the-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkout := seedCheckout(t)
+
+	run := runValidate(t, "infra/staging/validate.sh", []string{validatedSHA}, "DEPLOY_GITHUB_API="+h.server.URL,
+		"DEPLOY_STATUS_TOKEN_FILE="+token, "VALIDATE_TOKEN_CMD=seed_token", "VALIDATE_CHECKOUT="+checkout,
+		"LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE="+password)
+
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	want := "admin@getloopscale.com file=" + password + " password= args=seed admin-loop-runtime-dev\n"
+	if !strings.Contains(run.seeds, want) {
+		t.Errorf("the console account was not seeded from its password file; seeds:\n%s", run.seeds)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(run.seeds), "\n") {
+		if !strings.HasPrefix(line, "admin@") && !strings.Contains(line, "file= password=set") {
+			t.Errorf("a validation identity lost its random password: %s", line)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(run.dir, "state/validate/console-admin/jwt")); err != nil {
+		t.Errorf("the console account's session was not exchanged, so it has no team: %v", err)
+	}
+	for name, text := range map[string]string{"output": run.out, "log": run.stagingLog, "seeds": run.seeds, "suite environment": run.env} {
+		if strings.Contains(text, "pw-that-must-stay-in-the-file") {
+			t.Errorf("the password is in the %s", name)
+		}
+	}
+}
+
+// seedCheckout is the checkout seed_token runs from: the directory it builds the seed in, and
+// the grant script of this commit.
+func seedCheckout(t *testing.T) string {
+	t.Helper()
+	checkout := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(checkout, "cmd/loop-runtime-ops"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	grant, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/grant-early-access.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(checkout, "infra/staging"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "infra/staging/grant-early-access.sh"), grant, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return checkout
+}
+
+// seedTokenRun runs a staging validation with the real seed_token and its stand-ins, and
+// the console account's password file.
+func seedTokenRun(t *testing.T, extraEnv ...string) validateRun {
+	t.Helper()
+	h := newValidateHarness(t)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("status-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	password := filepath.Join(t.TempDir(), "staging-admin-password")
+	if err := os.WriteFile(password, []byte("pw\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkout := seedCheckout(t)
+	return runValidate(t, "infra/staging/validate.sh", []string{validatedSHA}, append([]string{"DEPLOY_GITHUB_API=" + h.server.URL,
+		"DEPLOY_STATUS_TOKEN_FILE=" + token, "VALIDATE_TOKEN_CMD=seed_token", "VALIDATE_CHECKOUT=" + checkout,
+		"LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE=" + password}, extraEnv...)...)
+}
+
+// loop-console exchanges at most 10 sessions a minute per client address, and the seed
+// exchanges one per identity: nine with the console account. A 429 on a slow minute turned
+// the validation red; the exchange waits the time the answer names and asks again.
+func TestStagingSeedWaitsOutARateLimitedSessionExchange(t *testing.T) {
+	run := seedTokenRun(t, "EXCHANGE_429=2")
+
+	if run.err != nil {
+		t.Fatalf("two 429 answers failed the run: %v\n%s", run.err, run.out)
+	}
+	if !strings.Contains(run.out+run.stagingLog, "answered HTTP 429; trying again in 1s") {
+		t.Errorf("the run does not say it waited the Retry-After of the answer:\n%s", run.out+run.stagingLog)
+	}
+	if _, err := os.Stat(filepath.Join(run.dir, "state/validate/console-admin/jwt")); err != nil {
+		t.Errorf("the console account got no token after the wait: %v", err)
+	}
+}
+
+// A rate limit that does not lift fails the seed after a bounded number of tries, and says so.
+func TestStagingSeedFailsWhenTheSessionExchangeStaysRateLimited(t *testing.T) {
+	run := seedTokenRun(t, "EXCHANGE_429=1000")
+
+	if run.err == nil {
+		t.Fatalf("a rate limit that never lifted passed:\n%s", run.out)
+	}
+	if !strings.Contains(run.out+run.stagingLog, "answered HTTP 429 after 5 attempts") {
+		t.Errorf("the failure does not name the status and the attempts:\n%s", run.out+run.stagingLog)
+	}
+}
+
+// The console admits an account only for an address on its early access list
+// (getloopscale/loop-console#844), and the 06:00 rebuild empties that list with the rest. The
+// console account is granted on every run, before it is seeded and so before the
+// console-admin journey signs in as it (#706).
+func TestStagingGrantsTheConsoleAccountBeforeSeedingIt(t *testing.T) {
+	run := seedTokenRun(t)
+
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	lines := strings.Split(strings.TrimSpace(run.order), "\n")
+	grant := slices.Index(lines, "grant "+earlyAccessHash("admin@getloopscale.com"))
+	seed := slices.Index(lines, "seed admin@getloopscale.com")
+	if grant < 0 || seed < 0 || grant > seed {
+		t.Errorf("admin@getloopscale.com is not granted early access before its seed (grant at %d, seed at %d):\n%s", grant, seed, run.order)
+	}
+	if strings.Contains(run.kubectl, "admin@getloopscale.com") {
+		t.Errorf("the address reached kubectl in the clear:\n%s", run.kubectl)
+	}
+}
+
+// Staging points the console-admin journey at the account and its password file on the host.
+func TestStagingNamesTheConsoleAccountToTheSuite(t *testing.T) {
+	run := stagingRun(t)
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	for _, want := range []string{
+		"LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL=admin@getloopscale.com\n",
+		"LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE=/etc/loop-runtime-staging/staging-admin-password\n",
+	} {
+		if !strings.Contains(run.env, want) {
+			t.Errorf("the suite runs without %s", want)
+		}
+	}
+}
+
+// Preprod has a console account of its own, as staging does: the run seeds it from the secret
+// loop-runtime/preprod/console-admin, the console-admin journey signs in as it, and a person can
+// sign in afterwards to look at what the run left. A run without the secret names it.
+func TestPreprodNamesTheConsoleAccountToTheSuite(t *testing.T) {
+	run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA})
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	if !slices.Contains(run.journeys(), "console-admin") {
+		t.Errorf("preprod does not run console-admin: %v", run.journeys())
+	}
+	for _, want := range []string{
+		"LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL=admin@getloopscale.com\n",
+		"LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE=" + filepath.Join(run.dir, "validate-secrets", "console-admin") + "\n",
+	} {
+		if !strings.Contains(run.env, want) {
+			t.Errorf("the suite runs on preprod without %s:\n%s", want, run.env)
+		}
+	}
+	missing := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "MISSING_SECRET=preprod/console-admin")
+	if missing.err == nil || !strings.Contains(missing.out, "the secret loop-runtime/preprod/console-admin") {
+		t.Errorf("a run without the console account's secret went on or did not name it: %v\n%s", missing.err, missing.out)
+	}
+}
+
+// The app lifecycle journey checks that a tenant app cannot reach the database pooler inside
+// the network. Where the pooler sits differs: staging's Traefik publishes it on a node port of
+// core, and preprod's pods have VPC addresses and no such node port. Each environment names its
+// own, so the journey never guesses.
+func TestEachEnvironmentNamesWhereTheTenantAppMustNotReachThePooler(t *testing.T) {
+	staging, preprod := stagingRun(t), runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA})
+	for _, c := range []struct {
+		name string
+		run  validateRun
+		want string
+	}{
+		{"staging", staging, "LOOP_RUNTIME_DOGFOOD_POOLER_TARGET=traefik-node-port\n"},
+		{"preprod", preprod, "LOOP_RUNTIME_DOGFOOD_POOLER_TARGET=pooler-pod\n"},
+	} {
+		if c.run.err != nil {
+			t.Fatalf("%s: %v\n%s", c.name, c.run.err, c.run.out)
+		}
+		if !strings.Contains(c.run.env, c.want) {
+			t.Errorf("the suite runs on %s without %s:\n%s", c.name, strings.TrimSpace(c.want), c.run.env)
+		}
+	}
+}
+
+// The database entry journey tries one tenant's credential on another tenant's database, so
+// the run seeds a second identity with a team of its own and hands its session to the suite.
+func TestValidateSeedsAPeerTenantForTheDatabaseEntry(t *testing.T) {
+	run := stagingRun(t)
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	for _, want := range []string{"LOOP_RUNTIME_DOGFOOD_PEER_SESSION_PATH=", "LOOP_RUNTIME_DOGFOOD_PEER_EMAIL="} {
+		if !strings.Contains(run.env, want) {
+			t.Errorf("the suite runs without %s:\n%s", want, run.env)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/validate/validate.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `seed_identity "$LOOP_RUNTIME_DOGFOOD_PEER_EMAIL" "$PEER_SESSION"`) {
+		t.Error("seed_token does not seed the peer identity")
+	}
+}
+
+// python39Shim runs a python3 command line (-I, then -c CODE, - or a script) without the
+// Python 3.10 additions the validation's scripts could reach for.
+const python39Shim = `import collections, runpy, sys
+del collections.Counter.total
+args = sys.argv[1:]
+while args and args[0] == "-I":
+    args = args[1:]
+if args[0] == "-c":
+    sys.argv = ["-c"] + args[2:]
+    exec(compile(args[1], "<string>", "exec"), {"__name__": "__main__"})
+elif args[0] == "-":
+    sys.argv = ["-"] + args[1:]
+    exec(compile(sys.stdin.read(), "<stdin>", "exec"), {"__name__": "__main__"})
+else:
+    sys.argv = args
+    runpy.run_path(args[0], run_name="__main__")
+`

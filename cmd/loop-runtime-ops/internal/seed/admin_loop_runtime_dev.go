@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,21 +24,29 @@ import (
 // Canonical Kratos session seed for the dev/dev-public canonical user
 // admin@getloopscale.com. End-to-end 4-phase chain:
 //
-//  1. Ensure Kratos identity via admin API (create if absent).
+//  1. Ensure Kratos identity via admin API (create if absent, with a
+//     verified address), and mark the address of an identity that already
+//     exists as verified when it is not (#706).
 //  2. Provision the identity's tenant through the engine — POST
 //     /internal/bootstrap, authenticated with the bootstrap secret. The
 //     engine places the tenant in a cell and writes user, Account, tenant,
 //     membership and subscription in its placement transaction, so ids,
 //     placement and the tenancy schema have one owner. See
 //     adminProvisionTenant.
-//  3. Reset identity password via PUT (Kratos v26 quirk: PUT hashes,
-//     JSON Patch stores cleartext) + mint session via browser login
-//     flow + persist session cookie at mode 0600.
+//  3. Mint a session via the browser login flow; only when Kratos refuses
+//     the password, reset it via PUT (Kratos v26 quirk: PUT hashes, JSON
+//     Patch stores cleartext) and sign in again. Persist the session
+//     cookie at mode 0600. An identity already as the seed leaves it is
+//     not written to, so a second run changes nothing in Kratos.
 //  4. Optional --verify probes /sessions/whoami + JWT exchange.
 //
 // SKIP-graceful when the Kratos admin endpoint is not configured, and
 // phase 2 is skipped (and said so) when the engine API is not — hermetic
 // tests use httptest for both.
+//
+// The password comes from SEED_PASSWORD_FILE when it is set, so that a
+// password kept in a file (the staging console account's, #706) never
+// travels on a command line, in the environment or in a log.
 type AdminLoopruntimeDevSeed struct{}
 
 func NewAdminLoopruntimeDevSeed() *AdminLoopruntimeDevSeed { return &AdminLoopruntimeDevSeed{} }
@@ -52,16 +61,19 @@ const (
 	// SEED_PASSWORD kept in a constant so the same value is used across seeds.
 	adminSeedPassword = "LoopRuntime-Seed-Admin-Pw-2026-06-08-a8s7df9as7df"
 
-	adminEmailEnv         = "EMAIL"
-	adminSeedPasswordEnv  = "SEED_PASSWORD"
-	adminPublicKratosEnv  = "PUBLIC_KRATOS_URL"
-	adminPublicCloudEnv   = "PUBLIC_CLOUD_URL"
-	adminKratosAdminEnv   = "KRATOS_ADMIN_URL" // test override for httptest
-	adminSessionFileEnv   = "SESSION_FILE"
-	adminSessionJWTEnv    = "SESSION_JWT_FILE"
-	adminAPIURLEnv        = "LOOP_RUNTIME_API_URL"          // engine API base, e.g. a port-forward to svc/loop-runtime-api
-	adminBootstrapEnv     = "LOOP_RUNTIME_BOOTSTRAP_SECRET" // the engine's /internal/bootstrap secret
-	adminCanonicalProject = "seed"
+	adminEmailEnv        = "EMAIL"
+	adminSeedPasswordEnv = "SEED_PASSWORD"
+	// adminSeedPasswordFileEnv names a file whose content, less its final line
+	// break, is the password. It excludes SEED_PASSWORD.
+	adminSeedPasswordFileEnv = "SEED_PASSWORD_FILE"
+	adminPublicKratosEnv     = "PUBLIC_KRATOS_URL"
+	adminPublicCloudEnv      = "PUBLIC_CLOUD_URL"
+	adminKratosAdminEnv      = "KRATOS_ADMIN_URL" // test override for httptest
+	adminSessionFileEnv      = "SESSION_FILE"
+	adminSessionJWTEnv       = "SESSION_JWT_FILE"
+	adminAPIURLEnv           = "LOOP_RUNTIME_API_URL"          // engine API base, e.g. a port-forward to svc/loop-runtime-api
+	adminBootstrapEnv        = "LOOP_RUNTIME_BOOTSTRAP_SECRET" // the engine's /internal/bootstrap secret
+	adminCanonicalProject    = "seed"
 )
 
 // AdminLoopruntimeDevConfig is the resolved input for the seed. Package-var
@@ -87,13 +99,19 @@ func (s *AdminLoopruntimeDevSeed) Run(d Deps) Result {
 	if cfg.KratosAdminURL == "" {
 		return Result{Verdict: SKIP, Reason: fmt.Sprintf("KRATOS_ADMIN_URL not set (usually port-forward svc/ory-kratos-admin -> local). Kratos admin API required for %s.", cfg.Email)}
 	}
+	if err := readSeedPasswordFile(d.Host, &cfg); err != nil {
+		return Result{Verdict: FAIL, Reason: fmt.Sprintf("seed password: %v", err)}
+	}
 	if d.DryRun {
 		return Result{Verdict: PASS, Reason: fmt.Sprintf("dry-run: would seed canonical %s (identity + PG state + session)", cfg.Email)}
 	}
-	// Phase 1 — Kratos identity resolve-or-create.
+	// Phase 1 — Kratos identity resolve-or-create, with a verified address.
 	identityID, err := kratosResolveOrCreateIdentity(d.Ctx, d.Host.devHTTP(), cfg)
 	if err != nil {
 		return Result{Verdict: FAIL, Reason: fmt.Sprintf("Phase 1 identity: %v", err)}
+	}
+	if err := kratosEnsureAddressVerified(d.Ctx, d.Host.devHTTP(), cfg, identityID); err != nil {
+		return Result{Verdict: FAIL, Reason: fmt.Sprintf("Phase 1 verified address: %v", err)}
 	}
 	// Phase 2 — tenant provisioning through the engine (skipped, and said so,
 	// when the engine API is not configured).
@@ -105,11 +123,15 @@ func (s *AdminLoopruntimeDevSeed) Run(d Deps) Result {
 		}
 		tenantNote = "tenant " + tenantID
 	}
-	// Phase 3 — Password reset + session cookie mint.
-	if err := kratosSetIdentityPassword(d.Ctx, d.Host.devHTTP(), cfg, identityID); err != nil {
-		return Result{Verdict: FAIL, Reason: fmt.Sprintf("Phase 3 password reset: %v", err)}
-	}
+	// Phase 3 — session cookie mint, with a password reset only when Kratos
+	// refuses the password.
 	cookie, err := kratosMintSessionCookie(d.Ctx, d.Host.devHTTP(), cfg)
+	if errors.Is(err, errKratosCredentialsRefused) {
+		if err := kratosSetIdentityPassword(d.Ctx, d.Host.devHTTP(), cfg, identityID); err != nil {
+			return Result{Verdict: FAIL, Reason: fmt.Sprintf("Phase 3 password reset: %v", err)}
+		}
+		cookie, err = kratosMintSessionCookie(d.Ctx, d.Host.devHTTP(), cfg)
+	}
 	if err != nil {
 		return Result{Verdict: FAIL, Reason: fmt.Sprintf("Phase 3 session mint: %v", err)}
 	}
@@ -161,6 +183,29 @@ func loadAdminConfig(h Host) AdminLoopruntimeDevConfig {
 		BootstrapSecret:  h.getenv(adminBootstrapEnv),
 		CanonicalProject: adminCanonicalProject,
 	}
+}
+
+// readSeedPasswordFile sets cfg.SeedPassword from SEED_PASSWORD_FILE when that
+// variable is set: the file's content less one final line break. Errors name the
+// file, never its content.
+func readSeedPasswordFile(h Host, cfg *AdminLoopruntimeDevConfig) error {
+	path := h.getenv(adminSeedPasswordFileEnv)
+	if path == "" {
+		return nil
+	}
+	if h.getenv(adminSeedPasswordEnv) != "" {
+		return fmt.Errorf("%s and %s are both set; give the password one way", adminSeedPasswordEnv, adminSeedPasswordFileEnv)
+	}
+	raw, err := os.ReadFile(path) // #nosec G304 -- operator-supplied path
+	if err != nil {
+		return fmt.Errorf("read the password file %s: %w", path, err)
+	}
+	password := strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
+	if password == "" {
+		return fmt.Errorf("the password file %s is empty", path)
+	}
+	cfg.SeedPassword = password
+	return nil
 }
 
 // identityHandle derives the username and tenant slug of a seeded identity
@@ -242,6 +287,78 @@ func kratosResolveOrCreateIdentity(ctx context.Context, client *http.Client, cfg
 	return got.ID, nil
 }
 
+// kratosEnsureAddressVerified marks the identity's address for cfg.Email as
+// verified when it is not, as an account registered by hand whose mail nobody
+// confirmed (#706), and reads the identity again to confirm Kratos kept it. An
+// address that is verified already is left as it is.
+func kratosEnsureAddressVerified(ctx context.Context, client *http.Client, cfg AdminLoopruntimeDevConfig, identityID string) error {
+	index, verified, err := kratosAddressState(ctx, client, cfg, identityID)
+	if err != nil || verified {
+		return err
+	}
+	patch, err := json.Marshal([]map[string]any{
+		{"op": "replace", "path": fmt.Sprintf("/verifiable_addresses/%d/verified", index), "value": true},
+		{"op": "replace", "path": fmt.Sprintf("/verifiable_addresses/%d/status", index), "value": "completed"},
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, cfg.KratosAdminURL+"/admin/identities/"+identityID, bytes.NewReader(patch))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("PATCH identity: %w", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("PATCH identity HTTP %d: %s", resp.StatusCode, string(body[:min(len(body), 200)]))
+	}
+	if _, verified, err = kratosAddressState(ctx, client, cfg, identityID); err != nil {
+		return err
+	}
+	if !verified {
+		return fmt.Errorf("the address %s is still unverified after a PATCH Kratos accepted", cfg.Email)
+	}
+	return nil
+}
+
+// kratosAddressState returns the index of the identity's verifiable address for
+// cfg.Email and whether it is verified.
+func kratosAddressState(ctx context.Context, client *http.Client, cfg AdminLoopruntimeDevConfig, identityID string) (int, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.KratosAdminURL+"/admin/identities/"+identityID, nil)
+	if err != nil {
+		return 0, false, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, false, fmt.Errorf("GET identity: %w", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, false, fmt.Errorf("GET identity HTTP %d", resp.StatusCode)
+	}
+	var identity struct {
+		VerifiableAddresses []struct {
+			Value    string `json:"value"`
+			Verified bool   `json:"verified"`
+		} `json:"verifiable_addresses"`
+	}
+	if err := json.Unmarshal(body, &identity); err != nil {
+		return 0, false, fmt.Errorf("parse identity: %w", err)
+	}
+	for i, address := range identity.VerifiableAddresses {
+		if strings.EqualFold(address.Value, cfg.Email) {
+			return i, address.Verified, nil
+		}
+	}
+	return 0, false, fmt.Errorf("identity %s has no verifiable address %s", identityID, cfg.Email)
+}
+
 // kratosSetIdentityPassword uses PUT (full replace) so Kratos hashes the
 // password on save. JSON Patch would store cleartext and login would fail.
 func kratosSetIdentityPassword(ctx context.Context, client *http.Client, cfg AdminLoopruntimeDevConfig, identityID string) error {
@@ -291,6 +408,14 @@ func kratosSetIdentityPassword(ctx context.Context, client *http.Client, cfg Adm
 	}
 	return nil
 }
+
+// errKratosCredentialsRefused is a login Kratos refused for its credentials: a
+// wrong password, or an identity that has none yet.
+var errKratosCredentialsRefused = errors.New("credentials refused by Kratos")
+
+// kratosInvalidCredentials is the id of Kratos' "The provided credentials are
+// invalid" message.
+const kratosInvalidCredentials = 4000006
 
 // kratosMintSessionCookie runs the browser-mode login flow and returns
 // the ory_kratos_session cookie value. Uses net/http/cookiejar to preserve
@@ -378,6 +503,9 @@ func kratosMintSessionCookie(ctx context.Context, base *http.Client, cfg AdminLo
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusSeeOther {
 		body, _ = io.ReadAll(resp.Body)
+		if resp.StatusCode == http.StatusBadRequest && flowHasMessage(body, kratosInvalidCredentials) {
+			return "", fmt.Errorf("login submit HTTP 400: %w", errKratosCredentialsRefused)
+		}
 		return "", fmt.Errorf("login submit HTTP %d: %s", resp.StatusCode, string(body[:min(len(body), 200)]))
 	}
 	// Step 3 — Extract ory_kratos_session cookie from the jar.
@@ -391,6 +519,26 @@ func kratosMintSessionCookie(ctx context.Context, base *http.Client, cfg AdminLo
 		}
 	}
 	return "", fmt.Errorf("ory_kratos_session cookie absent from jar")
+}
+
+// flowHasMessage reports whether a Kratos flow body carries the message id.
+func flowHasMessage(body []byte, id int) bool {
+	var flow struct {
+		UI struct {
+			Messages []struct {
+				ID int `json:"id"`
+			} `json:"messages"`
+		} `json:"ui"`
+	}
+	if json.Unmarshal(body, &flow) != nil {
+		return false
+	}
+	for _, m := range flow.UI.Messages {
+		if m.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // kratosWhoami calls /sessions/whoami with the ory_kratos_session cookie.

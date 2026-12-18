@@ -95,8 +95,26 @@ func TestPinsPRChangesNothingWhenNoPinIsBehind(t *testing.T) {
 	if r.err != nil {
 		t.Fatalf("pins-pr.sh: %v\n%s", r.err, r.out)
 	}
-	if strings.Contains(r.calls, "push") || strings.Contains(r.calls, "gh ") {
-		t.Errorf("nothing was behind, yet it pushed or called gh:\n%s", r.calls)
+	if strings.Contains(r.calls, "push") || strings.Contains(r.calls, "pr create") || strings.Contains(r.calls, "pr close") {
+		t.Errorf("nothing was behind, yet it pushed or changed a pull request:\n%s", r.calls)
+	}
+}
+
+// A pull request left open by an earlier run moves pins that develop already has (#690 repeated
+// #695): with nothing behind, the run closes it and deletes its branch.
+func TestPinsPRClosesTheOpenPullRequestWhenNoPinIsBehind(t *testing.T) {
+	r := runPinsPR(t, false, "12", false)
+	if r.err != nil {
+		t.Fatalf("pins-pr.sh: %v\n%s", r.err, r.out)
+	}
+	if !strings.Contains(r.calls, "gh pr close 12") || !strings.Contains(r.calls, "--delete-branch") {
+		t.Errorf("the open pull request was not closed with its branch:\n%s", r.calls)
+	}
+	if strings.Contains(r.calls, "push") || strings.Contains(r.calls, "pr create") {
+		t.Errorf("nothing was behind, yet it pushed or opened a pull request:\n%s", r.calls)
+	}
+	if !strings.Contains(r.out, "#12") {
+		t.Errorf("the run does not name the pull request it closed:\n%s", r.out)
 	}
 }
 

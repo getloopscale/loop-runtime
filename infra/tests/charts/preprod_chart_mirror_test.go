@@ -56,7 +56,8 @@ func TestPreprodPinsEveryMirroredChartByItsDigest(t *testing.T) {
 	}
 	locked := map[string]bool{}
 	for _, line := range strings.Split(string(data), "\n") {
-		if f := strings.Fields(line); len(f) == 3 && !strings.HasPrefix(line, "#") {
+		// "<chart> <version> <sha256>", and for a chart from an OCI registry its source digest (#696).
+		if f := strings.Fields(line); (len(f) == 3 || len(f) == 4) && !strings.HasPrefix(line, "#") {
 			locked[f[0]+" "+f[1]] = true
 		}
 	}

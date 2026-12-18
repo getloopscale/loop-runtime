@@ -264,7 +264,7 @@ func runDrillGiteaRestore(args []string) int {
 	namespace := fs.String("namespace", "loop-runtime-system", "namespace of Gitea")
 	veleroNamespace := fs.String("velero-namespace", "velero-system", "namespace of Velero")
 	schedule := fs.String("schedule", "velero-loop-runtime-gitea-backup", "Velero schedule whose backup the drill takes")
-	postgresImage := fs.String("postgres-image", "postgres:16.10-alpine3.22", "image of pg_dump and of the scratch database")
+	postgresImage := fs.String("postgres-image", gitearestore.PostgresImageDefault, "image of pg_dump and of the scratch database, no older than Gitea's database")
 	snapshotFiles := fs.String("snapshot-files", "", "directory the AWS emulator writes EBS snapshots to; empty on AWS")
 	timeout := fs.Duration("timeout", 10*time.Minute, "bound of each wait: the backup, the restore, the scratch pod")
 	if err := fs.Parse(args); err != nil {

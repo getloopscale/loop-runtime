@@ -132,9 +132,10 @@ platformImages:
     # registration (getloopscale/loop-console#839).
     # Build c0ce60c requires STRIPE_MODE and refuses a key of the other mode at boot
     # (getloopscale/loop-console#847); staging sets stripeMode "test".
-    # Builds 31794eb (loopconsole) and 920d385 (loopconsole-dashboard) are the newest of each.
-    loopconsole: "develop-31794eb"
-    loopconsole-dashboard: "develop-920d385"
+    # Build 04ce762 moves golang.org/x/net to v0.64.0 and pins the dashboard's base images by
+    # digest (getloopscale/loop-console#862).
+    loopconsole: "develop-62dde42"
+    loopconsole-dashboard: "develop-04ce762"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
     # default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER, and it sets container
@@ -145,7 +146,7 @@ platformImages:
     # GHCR, loop-rag private there (pulled with aws.imagePullSecret).
     # loop-trace develop 9f9cc5e adds the observability:mint-write scope, which loopprompt's
     # span export key holds (getloopscale/loop-prompt#67).
-    looptrace: "develop-9f9cc5e"
+    looptrace: "develop-7495ac7"
     # loop-mem develop 657089b on GHCR: reflect sends a user message (getloopscale/loop-mem#368),
     # a provider-rejected key answers 503 (#367) and the base image clears CVE-2026-136270 (#370).
     loopmem: "develop-657089b"
@@ -153,7 +154,7 @@ platformImages:
     # (getloopscale/loop-rag#203). It keeps the bounded email checks, connector parsers and
     # request bodies (getloopscale/loop-rag#321) and the escaped office table cells
     # (getloopscale/loop-rag#322).
-    looprag: "develop-775e089"
+    looprag: "develop-c20a11b"
     # loop-guardrails develop 543608a matches the PII email pattern in linear time
     # (getloopscale/loop-guardrails#106), runs tenant patterns on RE2
     # (getloopscale/loop-guardrails#107), names the content cap when it refuses
@@ -162,7 +163,7 @@ platformImages:
     # bounded wait for a free worker (getloopscale/loop-guardrails#111). develop ee44222
     # serializes validator creates per workspace, so two concurrent creates cannot both pass
     # the count limit or the pattern cap (getloopscale/loop-guardrails#114).
-    loopguardrails: "develop-ee44222"
+    loopguardrails: "develop-763d9c5"
     # loop-prompt develop bafcc9d exports each workspace's spans under a key of that workspace
     # (getloopscale/loop-prompt#67). develop fde512e writes the rollback and reference refusal
     # messages in English (getloopscale/loop-prompt#155). It is on GHCR only, private there,
@@ -176,7 +177,7 @@ platformImages:
     # getloopscale/loop-databases develop 1ac8283 on GHCR, private there and pulled with the
     # ghcr-pull Secret: sha256:4ad4358ee5aac1396f70ea69f0713b349fe4c371294934367e0b5b5e0b97d7b3.
     # Its proxy caps the sessions of each customer database (getloopscale/loop-databases#354).
-    loopdatabases: "develop-1ac8283"
+    loopdatabases: "develop-ecbf196"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -368,6 +369,11 @@ tenantPostgres:
         requesters:
           - namespace: loop-runtime-data-plane
             serviceAccount: loopdatabases
+      # loopdatabases says why a database over its size cap is read only in
+      # loopscale.read_only_reason, which its provisioner may SET only with this grant.
+      parameterGrants:
+        - parameter: loopscale.read_only_reason
+          role: loopdatabases_provisioner
 
 # The data-plane services staging runs, each on its database of platformPostgres above.
 dataPlane:
@@ -419,11 +425,6 @@ inClusterPostgres: false
 
 # The cluster's default StorageClass (gp2 on EKS).
 underlyingStorageClass: ""
-
-# The name of the cluster's default StorageClass, for the charts that must name a class
-# (the argo-events EventBus passes "" through, which disables provisioning). EKS names
-# it gp2; staging only: the emulator's EKS clusters name it `standard`.
-defaultStorageClass: standard
 
 # Gitea's repositories on EBS, with a snapshot in every backup (#530).
 giteaVolume:

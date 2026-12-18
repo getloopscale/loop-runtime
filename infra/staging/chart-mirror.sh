@@ -23,7 +23,9 @@
 #                           against the lock, and writes the OCI manifest digest of each to
 #                           infra/helmfile/environments/<env>.charts.digests.yaml
 #                           (CHART_MIRROR_DIGESTS), which the helmfiles pin the charts by
-#                           (#664). Needs a login to the mirror (login, or push before it).
+#                           (#664). Needs helm logged in to the mirror (login, or push
+#                           before it); for a chart copied by digest it logs oras in to the
+#                           ECR mirror itself, with the caller's AWS identity.
 #   chart-mirror.sh login   logs helm in to the environment's mirror: on GHCR with the read
 #                           credential the staging host keeps (GHCR_PULL_FILE, {"username",
 #                           "password"}), on ECR with `aws ecr get-login-password`.
@@ -41,6 +43,14 @@ ENV="${CHART_MIRROR_ENV:-staging}"
 ENV_VALUES="infra/helmfile/environments/$ENV.yaml"
 LOCK="${CHART_MIRROR_LOCK:-infra/helmfile/environments/$ENV.charts.lock}"
 DIGESTS="${CHART_MIRROR_DIGESTS:-infra/helmfile/environments/$ENV.charts.digests.yaml}"
+# The lock whose versions ahead of the helmfiles push copies too. Staging has no lock of its
+# own and takes preprod's: CI renders the staging helmfiles from staging's mirror, so a release
+# that moves to a new version needs it there before its own merge (#678).
+if [ "$ENV" = staging ]; then
+  AHEAD_LOCK="${CHART_MIRROR_AHEAD_LOCK:-infra/helmfile/environments/preprod.charts.lock}"
+else
+  AHEAD_LOCK="$LOCK"
+fi
 [ -f "$ENV_VALUES" ] || fail "no environment $ENV: $ENV_VALUES does not exist"
 
 mirror() {
@@ -109,17 +119,18 @@ for rel in json.loads(sys.argv[2]):
   done | sort -u
 }
 
-# mirrored_charts prints the lines of upstream_charts and, outside staging, one more for every
-# version the lock records that no release installs yet, with the repository of that chart's
-# installed version, or "-" when no helmfile installs the chart. A version enters the lock first: the mirror then holds it, and its digest
-# reaches git, before a release moves to it.
+# mirrored_charts prints the lines of upstream_charts and one more for every version
+# $AHEAD_LOCK records that no release installs yet, with the repository of that chart's
+# installed version, or "-" when no helmfile installs the chart. A version enters the lock
+# first: the mirror then holds it, and its digest reaches git, before a release moves to it.
+# On staging a chart no staging helmfile installs is preprod's alone, and is left out.
 mirrored_charts() {
   local installed
   installed=$(upstream_charts)
   [ -z "$installed" ] || printf '%s\n' "$installed"
-  [ "$ENV" != staging ] || return 0
-  python3 -c '
-import sys
+  [ -f "$AHEAD_LOCK" ] || return 0
+  SKIP_UNINSTALLED=$([ "$ENV" = staging ] && echo 1 || echo 0) python3 -c '
+import os, sys
 installed = [l.split() for l in sys.argv[1].splitlines() if l.strip()]
 repos = {c: (u, o) for u, o, c, v in installed}
 have = {(c, v) for u, o, c, v in installed}
@@ -128,13 +139,44 @@ for line in open(sys.argv[2]):
     if not f or f[0].startswith("#") or (f[0], f[1]) in have:
         continue
     url, oci = repos.get(f[0], ("-", "-"))
+    if url == "-" and os.environ["SKIP_UNINSTALLED"] == "1":
+        continue
     print(url, oci, f[0], f[1])
-' "$installed" "$LOCK"
+' "$installed" "$AHEAD_LOCK"
 }
 
 # locked_sha256 <chart> <version>: the sha256 the lock records for the package, if any.
 locked_sha256() {
   awk -v c="$1" -v v="$2" '$1 == c && $2 == v { print $3 }' "$LOCK" 2>/dev/null
+}
+
+# ahead_sha256 <chart> <version>: the sha256 $AHEAD_LOCK records for the package, if any.
+ahead_sha256() {
+  awk -v c="$1" -v v="$2" '$1 == c && $2 == v { print $3 }' "$AHEAD_LOCK" 2>/dev/null
+}
+
+# locked_source_digest <chart> <version>: for a chart from an OCI registry, the manifest digest
+# the lock records at the source, if any (#696).
+locked_source_digest() {
+  awk -v c="$1" -v v="$2" '$1 == c && $2 == v { print $4 }' "$LOCK" 2>/dev/null
+}
+
+# copy_by_digest <url> <chart> <version> <source digest> <sha256> <target> <dir>: copies the
+# source manifest and its blobs to the mirror as they are, so the mirror's digest is the
+# source's and the source's signature still names it. helm push would build a new manifest
+# with the time of the push in it (#696).
+copy_by_digest() {
+  local url=$1 chart=$2 version=$3 src=$4 want=$5 target=$6 dir=$7 held got
+  if held=$(oras resolve "$target/$chart:$version" 2>/dev/null); then
+    [ "$held" = "$src" ] || fail "$target holds $chart $version as $held, but its source is $src: it was repackaged before the copy by digest, and the tag is immutable. Remove the tag from the mirror and run again"
+    return 1
+  fi
+  helm pull "oci://$url/$chart:$version@$src" --destination "$dir" >/dev/null
+  got=$(sha256sum "$dir"/*.tgz | awk '{ print $1 }')
+  [ "$got" = "$want" ] || fail "$chart $version from $url@$src has sha256 $got, but $LOCK records $want; nothing of it was copied"
+  oras cp "$url/$chart@$src" "$target/$chart:$version" >/dev/null
+  held=$(oras resolve "$target/$chart:$version") || fail "$chart $version is not in $target after the copy"
+  [ "$held" = "$src" ] || fail "$target holds $chart $version as $held after the copy, but its source is $src"
 }
 
 push() {
@@ -146,11 +188,14 @@ push() {
     fail "$LOCK is missing: outside staging every package is checked against it (chart-mirror.sh lock)"
   fi
   printf '%s' "$CHART_MIRROR_TOKEN" | helm registry login "${target%%/*}" -u "$user" --password-stdin >/dev/null
+  if [ "$ENV" != staging ]; then
+    printf '%s' "$CHART_MIRROR_TOKEN" | oras login "${target%%/*}" -u "$user" --password-stdin >/dev/null
+  fi
   dir=$(mktemp -d)
   # The trap runs after push returns, when the local is gone: it gets the path, not the name.
   # shellcheck disable=SC2064
   trap "rm -rf '$dir'" EXIT
-  local copied=0 present=0 charts
+  local copied=0 present=0 charts src
   # Read before the loop: a failure inside a process substitution would not stop the push.
   charts=$(mirrored_charts) || exit 1
   # Every package is checked against the lock before the first one is pushed.
@@ -167,6 +212,21 @@ push() {
     if [ "$ENV" != staging ]; then
       want=$(locked_sha256 "$chart" "$version")
       [ -n "$want" ] || fail "$chart $version is not in $LOCK: run chart-mirror.sh lock and review the change"
+    else
+      # Staging checks what the lock records, the versions staged ahead among them.
+      want=$(ahead_sha256 "$chart" "$version")
+    fi
+    src=""
+    [ "$ENV" = staging ] || [ "$oci" != true ] || src=$(locked_source_digest "$chart" "$version")
+    if [ -n "$src" ]; then
+      rm -rf "${dir:?}/chart" && mkdir "$dir/chart"
+      if copy_by_digest "$url" "$chart" "$version" "$src" "$want" "$target" "$dir/chart"; then
+        log "copied $chart $version from $url@$src"
+        copied=$((copied + 1))
+      else
+        present=$((present + 1))
+      fi
+      continue
     fi
     if helm show chart "oci://$target/$chart" --version "$version" >/dev/null 2>&1; then
       present=$((present + 1))
@@ -176,7 +236,7 @@ push() {
     pull_upstream "$url" "$oci" "$chart" "$version" "$dir/chart"
     if [ -n "$want" ]; then
       got=$(sha256sum "$dir"/chart/*.tgz | awk '{ print $1 }')
-      [ "$got" = "$want" ] || fail "$chart $version from $url has sha256 $got, but $LOCK records $want; nothing of it was pushed"
+      [ "$got" = "$want" ] || fail "$chart $version from $url has sha256 $got, but $AHEAD_LOCK records $want; nothing of it was pushed"
     fi
     helm push "$dir"/chart/*.tgz "oci://$target" >/dev/null
     log "copied $chart $version from $url"
@@ -186,7 +246,7 @@ push() {
 }
 
 # lock writes the sha256 of every upstream package to $LOCK, one "<chart> <version> <sha256>"
-# per line. A change of the file is a change of what the environment installs: review it.
+# per line, followed, for a chart from an OCI registry, by its source manifest digest. A change of the file is a change of what the environment installs: review it.
 lock() {
   local dir url oci chart version tmp
   dir=$(mktemp -d)
@@ -198,10 +258,17 @@ lock() {
     printf '# infra/staging/chart-mirror.sh push checks before it copies one to the mirror.\n'
     printf '# Written by CHART_MIRROR_ENV=%s infra/staging/chart-mirror.sh lock.\n' "$ENV"
   } >"$tmp"
+  local src
   while read -r url oci chart version; do
     rm -rf "${dir:?}/chart" && mkdir "$dir/chart"
-    pull_upstream "$url" "$oci" "$chart" "$version" "$dir/chart"
-    printf '%s %s %s\n' "$chart" "$version" "$(sha256sum "$dir"/chart/*.tgz | awk '{ print $1 }')" >>"$tmp"
+    src=""
+    if [ "$oci" = true ] && [ "$ENV" != staging ]; then
+      src=$(oras resolve "$url/$chart:$version") || fail "$chart $version cannot be resolved at $url"
+      helm pull "oci://$url/$chart:$version@$src" --destination "$dir/chart" >/dev/null
+    else
+      pull_upstream "$url" "$oci" "$chart" "$version" "$dir/chart"
+    fi
+    printf '%s %s %s%s\n' "$chart" "$version" "$(sha256sum "$dir"/chart/*.tgz | awk '{ print $1 }')" "${src:+ $src}" >>"$tmp"
   done < <(upstream_charts)
   mv "$tmp" "$LOCK"
   log "wrote $LOCK"
@@ -227,8 +294,14 @@ digests() {
 ' "$(basename "$LOCK")"
     printf 'chartDigests:\n'
   } >"$tmp"
+  # A chart copied by digest is resolved in the mirror with oras (#696), which login leaves
+  # out: its callers read charts with helm alone.
+  if grep -v '^#' "$LOCK" | awk 'NF >= 4 { found = 1 } END { exit !found }'; then
+    oras_login_ecr "$target"
+  fi
   local previous=""
-  while read -r chart version want; do
+  local src held
+  while read -r chart version want src; do
     rm -rf "${dir:?}/chart" && mkdir "$dir/chart"
     out=$(helm pull "oci://$target/$chart" --version "$version" --destination "$dir/chart" 2>&1) ||
       fail "$chart $version cannot be pulled from $target: $out"
@@ -236,12 +309,26 @@ digests() {
     [ "$got" = "$want" ] || fail "$chart $version in $target has sha256 $got, but $LOCK records $want"
     digest=$(sed -n 's/^Digest: \(sha256:[0-9a-f]\{64\}\)$/\1/p' <<<"$out")
     [ -n "$digest" ] || fail "helm printed no digest for $chart $version: $out"
+    if [ -n "$src" ]; then
+      # A chart copied by digest is pinned by its source digest, which the mirror must hold.
+      held=$(oras resolve "$target/$chart:$version") || fail "$chart $version cannot be resolved in $target"
+      [ "$held" = "$src" ] || fail "$target holds $chart $version as $held, but $LOCK records its source as $src"
+      digest=$src
+    fi
     [ "$chart" = "$previous" ] || printf '  %s:\n' "$chart" >>"$tmp"
     printf '    "%s": "@%s"\n' "$version" "$digest" >>"$tmp"
     previous=$chart
   done < <(grep -v '^#' "$LOCK" | sort -k1,1 -k2,2)
   mv "$tmp" "$DIGESTS"
   log "wrote $DIGESTS"
+}
+
+# oras_login_ecr <mirror>: logs oras in to an ECR mirror with the caller's own AWS identity.
+oras_login_ecr() {
+  local host="${1%%/*}"
+  [[ "$host" =~ ^[0-9]+\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.com$ ]] ||
+    fail "$host is not an ECR registry: only an ECR mirror holds charts copied by digest"
+  aws ecr get-login-password --region "${BASH_REMATCH[1]}" | oras login "$host" -u AWS --password-stdin >/dev/null
 }
 
 login() {

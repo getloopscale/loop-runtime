@@ -6,12 +6,14 @@
 #
 # Keeps one pull request to develop open with a change a workflow made to <path>s: the change is
 # committed on <branch>, rebuilt from the commit checked out each time, and pushed with --force,
-# so a later run replaces the branch and the open pull request follows it. Nothing happens when
-# the paths did not change.
+# so a later run replaces the branch and the open pull request follows it. When the paths did
+# not change, develop already has what an open pull request on <branch> proposes: it is closed
+# with a comment and its branch deleted.
 #
-# Used by infra/preprod/pins-pr.sh (preprod's image pins) and chart-mirror.yml (preprod's chart
-# digests). Needs gh with GH_TOKEN, a token that may push and open pull requests: the GitHub
-# App's, never a personal token, and not GITHUB_TOKEN, whose pull requests start no workflow.
+# Used by infra/preprod/pins-pr.sh (preprod's image pins), chart-mirror.yml (preprod's chart
+# digests) and drill-postgres-pin.yml (the gitea-restore drill's PostgreSQL image). Needs gh with
+# GH_TOKEN, a token that may push and open pull requests: the GitHub App's, never a personal
+# token, and not GITHUB_TOKEN, whose pull requests start no workflow.
 # With BOT_SLUG (the App's slug) and REPOSITORY (owner/name) set, it commits as the App's bot
 # user and pushes with GH_TOKEN; without them, with the checkout's own identity and remote.
 set -euo pipefail
@@ -23,8 +25,16 @@ shift 3
 
 log() { printf 'bot-pr: %s\n' "$*" >&2; }
 
+open_pr() { gh pr list --head "$branch" --base develop --state open --json number --jq '.[0].number // empty'; }
+
 if git diff --quiet -- "$@"; then
   log "nothing changed in $*"
+  stale="$(open_pr)"
+  if [[ -n "$stale" ]]; then
+    gh pr close "$stale" --delete-branch \
+      --comment "Closed by bot-pr.sh: $(git rev-parse --short HEAD 2>/dev/null || echo 'develop') already has $*, so this pull request has nothing left to change."
+    log "closed #$stale, which develop no longer needs"
+  fi
   exit 0
 fi
 
@@ -41,7 +51,7 @@ git switch -C "$branch"
 git commit -q -m "$title" -m "$body" -- "$@"
 git push --force origin "HEAD:refs/heads/$branch"
 
-open="$(gh pr list --head "$branch" --base develop --state open --json number --jq '.[0].number // empty')"
+open="$(open_pr)"
 if [[ -n "$open" ]]; then
   log "updated #$open"
   exit 0

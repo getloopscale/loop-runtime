@@ -27,6 +27,10 @@ JOURNEY_GROUPS_MAX_PARALLEL=2
 SCREENS_MAX_HOST_LOAD=8
 
 IDENTITY=staging-validate
+# The account people sign in to the staging console with. The rebuild empties Kratos, so
+# every run seeds it from the password file on the host, which only root reads (#706).
+LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL="${LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL:-admin@getloopscale.com}"
+LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE="${LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE:-/etc/loop-runtime-staging/staging-admin-password}"
 LOOP_RUNTIME_DOGFOOD_CLOUD_URL="${LOOP_RUNTIME_DOGFOOD_CLOUD_URL:-https://cloud.staging.getloopscale.com}"
 LOOP_RUNTIME_DOGFOOD_APP_URL="${LOOP_RUNTIME_DOGFOOD_APP_URL:-https://app.staging.getloopscale.com}"
 LOOP_RUNTIME_DOGFOOD_AUTH_URL="${LOOP_RUNTIME_DOGFOOD_AUTH_URL:-https://auth.staging.getloopscale.com}"
@@ -70,9 +74,14 @@ LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE="${LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE:-/etc
 # On staging the host's Caddy is the public edge, so the journey asks the fleet through kubectl.
 LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT="${LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT:-core}"
 CELL_CONTEXTS="${VALIDATE_CELL_CONTEXTS:-cell-0 cell-1}"
+# Every cluster, for the policy probes journey.
+CLUSTER_CONTEXTS="${VALIDATE_CLUSTER_CONTEXTS:-core build cell-0 cell-1 secrets}"
 # The database entry customers' apps connect to (tenantPostgres.proxy.publicHost in
 # infra/helmfile/environments/staging.yaml): the app lifecycle journey checks an app reaches it.
 LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY="${LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY:-db.staging.getloopscale.app:5432}"
+# Where the app lifecycle journey checks an app cannot reach the tenant pooler: Traefik
+# publishes it on a node port of EDGE_FLEET_CONTEXT, an address in the host's network.
+LOOP_RUNTIME_DOGFOOD_POOLER_TARGET=traefik-node-port
 
 # The host has every file already, and keeps its logs.
 prepare() { :; }

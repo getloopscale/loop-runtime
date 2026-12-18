@@ -81,7 +81,11 @@ ENV MINIO_ACCESS_KEY_FILE=access_key \
     MINIO_CONFIG_ENV_FILE=config.env \
     MC_CONFIG_DIR=/tmp/.mc
 
-RUN apk upgrade --no-cache && apk add --no-cache ca-certificates
+# OS_PATCH_RUN changes on every publish (build-publish.yml passes the run id), so the
+# `apk upgrade` layer below is never served from the build cache and carries the Alpine
+# fixes of the build day (#748). Local builds keep the default and may reuse the layer.
+ARG OS_PATCH_RUN=local
+RUN echo "patching OS packages for run ${OS_PATCH_RUN}" && apk upgrade --no-cache && apk add --no-cache ca-certificates
 
 COPY --from=minio-build /out/minio /usr/bin/minio
 COPY --from=minio-build /src/minio/dockerscripts/docker-entrypoint.sh /usr/bin/docker-entrypoint.sh
