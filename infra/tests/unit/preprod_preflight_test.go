@@ -117,6 +117,7 @@ exit 0
 `)
 	stub("helmfile", `[[ "$*" == *" build" ]] || exit 1
 cat "$(dirname "$0")/../state.yaml"
+[[ -z "${UNDECLARED_CHART:-}" ]] || printf -- '- name: extra\n  chart: %s\n  version: 1.0.0\n' "$UNDECLARED_CHART"
 `)
 	cmd := exec.Command("bash", filepath.Join(root, "infra", "preprod", "preflight.sh"), phase)
 	cmd.Env = append(os.Environ(), "PATH="+filepath.Join(root, "bin")+":"+os.Getenv("PATH"), "CALLS="+log,
@@ -313,5 +314,19 @@ func TestPreprodPreflightRefusesAnImageWithAFixableCriticalOrHighCVE(t *testing.
 		if !strings.Contains(out, says) {
 			t.Errorf("the output does not say %q:\n%s", says, out)
 		}
+	}
+}
+
+// A release whose chart names a repository the helmfile does not declare fails the sync with
+// "repo <name> not found", as the loopsandbox release did in the preprod cell-0 sync on
+// 2026-12-18 after the preflight had passed. The preflight names it instead of leaving the chart
+// out of its check.
+func TestPreprodPreflightNamesAChartWhoseRepositoryIsNotDeclared(t *testing.T) {
+	_, out, err := preprodPreflight(t, "platform", "UNDECLARED_CHART=loopsandbox/loopsandbox")
+	if err == nil {
+		t.Fatalf("the preflight passed with a release whose repository is not declared:\n%s", out)
+	}
+	if !strings.Contains(out, "release extra reads chart loopsandbox/loopsandbox from repository loopsandbox, which the core helmfile does not declare") {
+		t.Errorf("the preflight does not name the undeclared repository:\n%s", out)
 	}
 }
