@@ -180,7 +180,9 @@ alert_rules() (
     { echo "the alerts of this commit, which could not be rendered: $(tail -n 1 "$tmp/render.log")"; exit 1; }
   kubectl --context core --request-timeout=60s -n monitoring exec deploy/metrics-store -c prometheus-server -- \
     wget -q -T 30 -O- 'http://127.0.0.1:9090/api/v1/rules?type=alert' >"$tmp/loaded.json" || true
-  python3 -I - "$tmp" <<'PY'
+  # The runner's python3 is 3.9 (Amazon Linux 2023): Counter.total, from 3.10, is not there.
+  # A check that dies without printing still says what failed, from its last error line.
+  python3 -I - "$tmp" 2>"$tmp/check.log" >"$tmp/check.out" <<'PY' && { cat "$tmp/check.out"; exit 0; }
 import collections, glob, json, sys
 
 import yaml
@@ -210,10 +212,13 @@ def names(alerts):
 wrong = [f"{what}: {names(alerts)}" for what, alerts in (
     ("not loaded", want - loaded), ("not in the commit", loaded - want), ("cannot be evaluated", broken)) if alerts]
 if wrong:
-    print(f"the {want.total()} alert rules of this commit in core's metrics store, which has {loaded.total()}; " + "; ".join(wrong))
+    print(f"the {sum(want.values())} alert rules of this commit in core's metrics store, which has {sum(loaded.values())}; " + "; ".join(wrong))
     raise SystemExit(1)
-print(f"core's metrics store loads the {want.total()} alert rules of this commit")
+print(f"core's metrics store loads the {sum(want.values())} alert rules of this commit")
 PY
+  [[ -s "$tmp/check.out" ]] && cat "$tmp/check.out" ||
+    echo "the alert rules check, which stopped: $(tail -n 1 "$tmp/check.log")"
+  exit 1
 )
 
 # need_commands, read_secrets and nothing_missing add to, and report, the caller's `missing`.

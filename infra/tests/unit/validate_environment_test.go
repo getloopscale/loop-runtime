@@ -105,8 +105,12 @@ case "$url" in
 esac
 [[ -z "$answer$status" ]] || { echo "$answer" >"$out"; echo "$code"; exit 0; }
 echo '{"data":[{"status":"'"${WEBHOOK:-enabled}"'","url":"https://app.preprod.getloopscale.com/v1/webhooks/stripe"}]}'`)
+	// python3 is the preprod runner's: Amazon Linux 2023 ships Python 3.9, so the stand-in runs
+	// each script without what later versions added. Counter.total (3.10) stopped the first
+	// preprod validation on 2026-12-18.
+	write("bin/python39.py", python39Shim)
 	write("bin/python3", `case "$*" in *getaddrinfo*|*"import yaml"*) exit 0 ;; esac
-exec `+lookPath(t, "python3")+` "$@"`)
+exec `+lookPath(t, "python3")+` "$(dirname "$0")/python39.py" "$@"`)
 	write("bin/docker", "exit 0")
 	// The seed seed_token builds: it records, for each identity, its address, where its
 	// password came from and its arguments, and writes a session.
@@ -723,3 +727,21 @@ func TestValidateSeedsAPeerTenantForTheDatabaseEntry(t *testing.T) {
 		t.Error("seed_token does not seed the peer identity")
 	}
 }
+
+// python39Shim runs a python3 command line (-I, then -c CODE, - or a script) without the
+// Python 3.10 additions the validation's scripts could reach for.
+const python39Shim = `import collections, runpy, sys
+del collections.Counter.total
+args = sys.argv[1:]
+while args and args[0] == "-I":
+    args = args[1:]
+if args[0] == "-c":
+    sys.argv = ["-c"] + args[2:]
+    exec(compile(args[1], "<string>", "exec"), {"__name__": "__main__"})
+elif args[0] == "-":
+    sys.argv = ["-"] + args[1:]
+    exec(compile(sys.stdin.read(), "<stdin>", "exec"), {"__name__": "__main__"})
+else:
+    sys.argv = args
+    runpy.run_path(args[0], run_name="__main__")
+`
