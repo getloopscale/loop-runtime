@@ -134,6 +134,9 @@ platformImages:
     # (getloopscale/loop-console#847); staging sets stripeMode "test".
     # Build 04ce762 moves golang.org/x/net to v0.64.0 and pins the dashboard's base images by
     # digest (getloopscale/loop-console#862).
+    # Build 62dde42 (backend only, after fd57357) drains platform_events, which migration 000083
+    # creates, in place of deploy_events (getloopscale/loop-console#865). The dashboard stays on
+    # 04ce762.
     loopconsole: "develop-62dde42"
     loopconsole-dashboard: "develop-04ce762"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:

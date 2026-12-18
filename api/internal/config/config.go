@@ -389,6 +389,9 @@ type Config struct {
 	// plan and limits from /internal/v1/tenants/{tenantID}/plan-limits. Empty disables the
 	// route.
 	PlanLimitsReaders []string
+	// PlatformEventSourcesJSON is LOOP_RUNTIME_PLATFORM_EVENT_SOURCES, read and checked by
+	// PlatformEventSources: who may post which events to /internal/v1/events.
+	PlatformEventSourcesJSON string
 	// EdgeKVSARN is the CloudFront KeyValueStore the edge's CloudFront Function reads
 	// the host to cell routes from (LOOP_RUNTIME_EDGE_KVS_ARN); empty publishes none there.
 	EdgeKVSARN string
@@ -484,7 +487,7 @@ func Load() Config {
 		MetricsPort: envOr("METRICS_PORT", "9090"),
 		// No default: a process that names no mode is not local development, and
 		// validateEnv refuses to start it.
-		Env:         os.Getenv("LOOP_RUNTIME_ENV"),
+		Env: os.Getenv("LOOP_RUNTIME_ENV"),
 
 		TracingEnabled:             envBool("LOOP_RUNTIME_TRACING_ENABLED", true),
 		OTelEndpoint:               os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
@@ -650,18 +653,19 @@ func Load() Config {
 		// any background loops (controller binary runs them instead).
 		DisableLegacyLoops: os.Getenv("LOOP_RUNTIME_DISABLE_LEGACY_LOOPS") == "true",
 
-		PprofEnabled:        pprofEnabled(os.Getenv("LOOP_RUNTIME_PPROF_ENABLED")),
-		PprofAddr:           envOr("LOOP_RUNTIME_PPROF_ADDR", ":6060"),
-		EnvReadinessChecker: os.Getenv("LOOP_RUNTIME_ENV_READINESS_CHECKER") == "true",
-		BrokerToken:         os.Getenv("LOOP_RUNTIME_BROKER_TOKEN"),
-		BrokerTokens:        os.Getenv("LOOP_RUNTIME_BROKER_TOKENS"),
-		EdgeRouteToken:      os.Getenv("LOOP_RUNTIME_EDGE_ROUTE_TOKEN"),
-		PlanLimitsReaders:   listEnv("LOOP_RUNTIME_PLAN_LIMITS_READERS"),
-		EdgeKVSARN:          os.Getenv("LOOP_RUNTIME_EDGE_KVS_ARN"),
-		EdgeCanaryCells:     os.Getenv("LOOP_RUNTIME_EDGE_CANARY_CELLS"),
-		TenantRegistryECR:   os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR") == "true",
-		TrustedProxyCIDRs:   os.Getenv("LOOP_RUNTIME_TRUSTED_PROXY_CIDRS"),
-		BillingUpgradeURL:   os.Getenv("BILLING_UPGRADE_URL"),
+		PprofEnabled:             pprofEnabled(os.Getenv("LOOP_RUNTIME_PPROF_ENABLED")),
+		PprofAddr:                envOr("LOOP_RUNTIME_PPROF_ADDR", ":6060"),
+		EnvReadinessChecker:      os.Getenv("LOOP_RUNTIME_ENV_READINESS_CHECKER") == "true",
+		BrokerToken:              os.Getenv("LOOP_RUNTIME_BROKER_TOKEN"),
+		BrokerTokens:             os.Getenv("LOOP_RUNTIME_BROKER_TOKENS"),
+		EdgeRouteToken:           os.Getenv("LOOP_RUNTIME_EDGE_ROUTE_TOKEN"),
+		PlanLimitsReaders:        listEnv("LOOP_RUNTIME_PLAN_LIMITS_READERS"),
+		PlatformEventSourcesJSON: os.Getenv("LOOP_RUNTIME_PLATFORM_EVENT_SOURCES"),
+		EdgeKVSARN:               os.Getenv("LOOP_RUNTIME_EDGE_KVS_ARN"),
+		EdgeCanaryCells:          os.Getenv("LOOP_RUNTIME_EDGE_CANARY_CELLS"),
+		TenantRegistryECR:        os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR") == "true",
+		TrustedProxyCIDRs:        os.Getenv("LOOP_RUNTIME_TRUSTED_PROXY_CIDRS"),
+		BillingUpgradeURL:        os.Getenv("BILLING_UPGRADE_URL"),
 
 		// Roadmap 07 — Backpressure & Admission Control.
 		AdmissionControl:             os.Getenv("LOOP_RUNTIME_ADMISSION_CONTROL") == "true",
@@ -760,6 +764,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.validatePlanLimitsReaders(); err != nil {
+		return err
+	}
+	if _, err := c.PlatformEventSources(); err != nil {
 		return err
 	}
 	if err := c.validateEnvBlocklistMode(); err != nil {

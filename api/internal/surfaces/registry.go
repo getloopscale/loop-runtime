@@ -72,6 +72,10 @@ const (
 	// tenant's plan and its limits, authenticated by its workload identity. Off means
 	// loopdatabases keeps the last caps it read and cannot learn a plan change.
 	PlanLimits = "plan_limits"
+	// PlatformEvents is /internal/v1/events: a platform service posts an event for a tenant,
+	// authenticated by its workload identity, and the console delivers it to the tenant's
+	// webhooks. Off means loopdatabases' size warnings reach no webhook.
+	PlatformEvents = "platform_events"
 	// AdminEvict is the operator primitive that tears a tenant down.
 	AdminEvict = "admin_evict"
 	// AdminPin is the ONLY path that moves a tenant between cells.

@@ -169,8 +169,8 @@ type DeployEvent struct {
 	TransitionID  string             `json:"transition_id"`
 	EventType     string             `json:"event_type"`
 	TenantID      string             `json:"tenant_id"`
-	ProjectID     string             `json:"project_id"`
-	DeployID      string             `json:"deploy_id"`
+	ProjectID     interface{}        `json:"project_id"`
+	DeployID      interface{}        `json:"deploy_id"`
 	CorrelationID *string            `json:"correlation_id"`
 	Payload       []byte             `json:"payload"`
 	OccurredAt    pgtype.Timestamptz `json:"occurred_at"`
@@ -381,6 +381,18 @@ type PlanLimit struct {
 	Metric    string `json:"metric"`
 	HardLimit *int32 `json:"hard_limit"`
 	SoftLimit *int32 `json:"soft_limit"`
+}
+
+type PlatformEvent struct {
+	ID             int64              `json:"id"`
+	IdempotencyKey string             `json:"idempotency_key"`
+	EventType      string             `json:"event_type"`
+	TenantID       string             `json:"tenant_id"`
+	CorrelationID  *string            `json:"correlation_id"`
+	Payload        []byte             `json:"payload"`
+	OccurredAt     pgtype.Timestamptz `json:"occurred_at"`
+	DrainedAt      pgtype.Timestamptz `json:"drained_at"`
+	Source         string             `json:"source"`
 }
 
 type PreviewEnvironment struct {

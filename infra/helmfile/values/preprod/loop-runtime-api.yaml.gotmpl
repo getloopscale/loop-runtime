@@ -59,6 +59,14 @@ config:
   # loopdatabases reads a tenant's plan and limits here to cap the size of its customer
   # databases (getloopscale/loop-databases#18), with a projected token for loop-runtime-api.
   planLimitsReaders: system:serviceaccount:loop-runtime-data-plane:loopdatabases
+  # loopdatabases warns a tenant's webhooks that a customer database nears its size cap, is
+  # read only at it, or is locked past it (getloopscale/loop-databases#18). The console
+  # delivers these from platform_events with the deploy events.
+  platformEventSources:
+    system:serviceaccount:loop-runtime-data-plane:loopdatabases:
+      - database.size_warning
+      - database.read_only
+      - database.blocked
   # The build cluster's Loki, through its internal ALB (monitoring/loki-internal), whose
   # DNSName resolves in the VPC. Read from that Ingress after the build sync; before it
   # there is none and the chart's default stands.

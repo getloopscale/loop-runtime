@@ -107,6 +107,18 @@ BEGIN
 END;
 $$;
 
+-- Name: deploy_events_append(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.deploy_events_append() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    INSERT INTO platform_events (source, idempotency_key, event_type, tenant_id, correlation_id, payload)
+    VALUES ('loop-runtime-api', NEW.transition_id, NEW.event_type, NEW.tenant_id, NEW.correlation_id, NEW.payload);
+    RETURN NEW;
+END
+$$;
+
 -- Name: metering_cost(bigint, interval); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.metering_cost(req_millicore bigint, dur interval) RETURNS bigint
@@ -407,37 +419,54 @@ CREATE TABLE public.custom_domains (
 
 ALTER TABLE ONLY public.custom_domains FORCE ROW LEVEL SECURITY;
 
--- Name: deploy_events; Type: TABLE; Schema: public; Owner: -
+-- Name: platform_events; Type: TABLE; Schema: public; Owner: -
 
-CREATE TABLE public.deploy_events (
+CREATE TABLE public.platform_events (
     id bigint NOT NULL,
-    transition_id text NOT NULL,
+    idempotency_key text NOT NULL,
     event_type text NOT NULL,
     tenant_id text NOT NULL,
-    project_id text NOT NULL,
-    deploy_id text NOT NULL,
     correlation_id text,
     payload jsonb NOT NULL,
     occurred_at timestamp with time zone DEFAULT now() NOT NULL,
     drained_at timestamp with time zone,
-    CONSTRAINT deploy_events_event_type_check CHECK ((event_type = ANY (ARRAY['deploy.succeeded'::text, 'deploy.failed'::text]))),
-    CONSTRAINT deploy_events_payload_check CHECK ((jsonb_typeof(payload) = 'object'::text))
+    source text NOT NULL,
+    CONSTRAINT platform_events_event_type_check CHECK ((event_type ~ '^[a-z][a-z_]*(\.[a-z][a-z_]*)+$'::text)),
+    CONSTRAINT platform_events_idempotency_key_check CHECK (((length(idempotency_key) >= 1) AND (length(idempotency_key) <= 200))),
+    CONSTRAINT platform_events_payload_check CHECK ((jsonb_typeof(payload) = 'object'::text)),
+    CONSTRAINT platform_events_source_check CHECK (((length(source) >= 1) AND (length(source) <= 253)))
 );
 
-ALTER TABLE ONLY public.deploy_events FORCE ROW LEVEL SECURITY;
+ALTER TABLE ONLY public.platform_events FORCE ROW LEVEL SECURITY;
 
--- Name: deploy_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+-- Name: platform_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 
-CREATE SEQUENCE public.deploy_events_id_seq
+CREATE SEQUENCE public.platform_events_id_seq
     START WITH 1
     INCREMENT BY 1
     NO MINVALUE
     NO MAXVALUE
     CACHE 1;
 
--- Name: deploy_events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+-- Name: platform_events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
 
-ALTER SEQUENCE public.deploy_events_id_seq OWNED BY public.deploy_events.id;
+ALTER SEQUENCE public.platform_events_id_seq OWNED BY public.platform_events.id;
+
+-- Name: deploy_events; Type: VIEW; Schema: public; Owner: -
+
+CREATE VIEW public.deploy_events WITH (security_invoker='true') AS
+ SELECT id,
+    idempotency_key AS transition_id,
+    event_type,
+    tenant_id,
+    COALESCE((payload ->> 'project'::text), ''::text) AS project_id,
+    COALESCE((payload ->> 'deploy_id'::text), ''::text) AS deploy_id,
+    correlation_id,
+    payload,
+    occurred_at,
+    drained_at
+   FROM public.platform_events
+  WHERE ((source = 'loop-runtime-api'::text) AND (event_type = ANY (ARRAY['deploy.succeeded'::text, 'deploy.failed'::text])));
 
 -- Name: environment_targets; Type: TABLE; Schema: public; Owner: -
 
@@ -1207,9 +1236,9 @@ ALTER TABLE ONLY public.workspace_webhooks FORCE ROW LEVEL SECURITY;
 
 ALTER TABLE ONLY public.audit_log ALTER COLUMN id SET DEFAULT nextval('public.audit_log_id_seq'::regclass);
 
--- Name: deploy_events id; Type: DEFAULT; Schema: public; Owner: -
+-- Name: platform_events id; Type: DEFAULT; Schema: public; Owner: -
 
-ALTER TABLE ONLY public.deploy_events ALTER COLUMN id SET DEFAULT nextval('public.deploy_events_id_seq'::regclass);
+ALTER TABLE ONLY public.platform_events ALTER COLUMN id SET DEFAULT nextval('public.platform_events_id_seq'::regclass);
 
 -- Name: sse_events id; Type: DEFAULT; Schema: public; Owner: -
 
@@ -1284,15 +1313,15 @@ ALTER TABLE ONLY public.cost_counters
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_pkey PRIMARY KEY (id);
 
--- Name: deploy_events deploy_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: platform_events platform_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
-ALTER TABLE ONLY public.deploy_events
-    ADD CONSTRAINT deploy_events_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.platform_events
+    ADD CONSTRAINT platform_events_pkey PRIMARY KEY (id);
 
--- Name: deploy_events deploy_events_transition_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: platform_events platform_events_source_idempotency_key_key; Type: CONSTRAINT; Schema: public; Owner: -
 
-ALTER TABLE ONLY public.deploy_events
-    ADD CONSTRAINT deploy_events_transition_id_key UNIQUE (transition_id);
+ALTER TABLE ONLY public.platform_events
+    ADD CONSTRAINT platform_events_source_idempotency_key_key UNIQUE (source, idempotency_key);
 
 -- Name: environment_targets environment_targets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -1627,9 +1656,9 @@ CREATE INDEX idx_custom_domains_status ON public.custom_domains USING btree (sta
 
 CREATE INDEX idx_custom_domains_tenant_project_app_env ON public.custom_domains USING btree (tenant_id, project_name, app_name, environment);
 
--- Name: idx_deploy_events_undrained; Type: INDEX; Schema: public; Owner: -
+-- Name: idx_platform_events_undrained; Type: INDEX; Schema: public; Owner: -
 
-CREATE INDEX idx_deploy_events_undrained ON public.deploy_events USING btree (id) WHERE (drained_at IS NULL);
+CREATE INDEX idx_platform_events_undrained ON public.platform_events USING btree (id) WHERE (drained_at IS NULL);
 
 -- Name: idx_env_targets_last_replicas_ready_at; Type: INDEX; Schema: public; Owner: -
 
@@ -1935,6 +1964,10 @@ CREATE UNIQUE INDEX uq_lens_fired_alerts_transition ON public.lens_fired_alerts 
 
 CREATE TRIGGER accounts_add_owner_member AFTER INSERT ON public.accounts FOR EACH ROW EXECUTE FUNCTION public.account_members_add_owner();
 
+-- Name: deploy_events deploy_events_append; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER deploy_events_append INSTEAD OF INSERT ON public.deploy_events FOR EACH ROW EXECUTE FUNCTION public.deploy_events_append();
+
 -- Name: releases releases_attestation_url_audit; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER releases_attestation_url_audit AFTER INSERT ON public.releases FOR EACH ROW EXECUTE FUNCTION public.audit_attestation_url_set();
@@ -2017,10 +2050,10 @@ ALTER TABLE ONLY public.cost_counters
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT;
 
--- Name: deploy_events deploy_events_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: platform_events platform_events_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
-ALTER TABLE ONLY public.deploy_events
-    ADD CONSTRAINT deploy_events_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+ALTER TABLE ONLY public.platform_events
+    ADD CONSTRAINT platform_events_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
 -- Name: environment_targets environment_targets_active_release_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -2312,21 +2345,21 @@ CREATE POLICY custom_domains_tenant_isolation ON public.custom_domains USING ((t
 
 CREATE POLICY custom_domains_worker_cross_tenant ON public.custom_domains TO loop_runtime_worker USING (true) WITH CHECK (true);
 
--- Name: deploy_events; Type: ROW SECURITY; Schema: public; Owner: -
+-- Name: platform_events; Type: ROW SECURITY; Schema: public; Owner: -
 
-ALTER TABLE public.deploy_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.platform_events ENABLE ROW LEVEL SECURITY;
 
--- Name: deploy_events deploy_events_cloud_cross_tenant; Type: POLICY; Schema: public; Owner: -
+-- Name: platform_events platform_events_cloud_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
-CREATE POLICY deploy_events_cloud_cross_tenant ON public.deploy_events TO loop_console USING (true) WITH CHECK (true);
+CREATE POLICY platform_events_cloud_cross_tenant ON public.platform_events TO loop_console USING (true) WITH CHECK (true);
 
--- Name: deploy_events deploy_events_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+-- Name: platform_events platform_events_tenant_isolation; Type: POLICY; Schema: public; Owner: -
 
-CREATE POLICY deploy_events_tenant_isolation ON public.deploy_events USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+CREATE POLICY platform_events_tenant_isolation ON public.platform_events USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
 
--- Name: deploy_events deploy_events_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+-- Name: platform_events platform_events_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
-CREATE POLICY deploy_events_worker_cross_tenant ON public.deploy_events TO loop_runtime_worker USING (true) WITH CHECK (true);
+CREATE POLICY platform_events_worker_cross_tenant ON public.platform_events TO loop_runtime_worker USING (true) WITH CHECK (true);
 
 -- Name: environment_targets; Type: ROW SECURITY; Schema: public; Owner: -
 

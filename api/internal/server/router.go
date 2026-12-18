@@ -34,6 +34,7 @@ import (
 	observability "github.com/getloopscale/loop-runtime/api/internal/middleware/observability"
 	policy "github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
 	"github.com/getloopscale/loop-runtime/api/internal/planlimits"
+	"github.com/getloopscale/loop-runtime/api/internal/platformevents"
 	"github.com/getloopscale/loop-runtime/api/internal/surfaces"
 )
 
@@ -149,6 +150,12 @@ func NewRouter(cfg Config) *chi.Mux {
 			"client (newPlanLimits, setup_plan_limits.go) — services that enforce a plan limit "+
 			"keep the last limits they read") {
 		r.Get(planlimits.Route, cfg.PlanLimits.ServeHTTP)
+	}
+	if surfaces.Recorded(cfg.Surfaces, surfaces.PlatformEvents, cfg.PlatformEvents != nil,
+		"LOOP_RUNTIME_PLATFORM_EVENT_SOURCES is empty, or the API has no cross-tenant pool or "+
+			"cluster client (newPlatformEvents, setup_platform_events.go) — platform services "+
+			"cannot post events, and their webhooks are never delivered") {
+		r.Post(platformevents.Route, cfg.PlatformEvents.ServeHTTP)
 	}
 	if surfaces.Recorded(cfg.Surfaces, surfaces.ArgoCallback, cfg.ArgoCallbackHandler != nil,
 		"the orchestrator dependencies did not come up — the handler comes from `orchDeps` "+
