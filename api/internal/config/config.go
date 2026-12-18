@@ -391,7 +391,10 @@ type Config struct {
 	EdgeCanaryCells string
 	// TenantRegistryECR says the tenant registry is ECR (LOOP_RUNTIME_TENANT_REGISTRY_ECR=true).
 	// A build then asks it whether an image an earlier build signed still exists before
-	// reusing it (#73). The API's role needs ecr:DescribeImages on the tenant repositories.
+	// reusing it (#73), and every image a build pushes is held to the size cap of the
+	// tenant's plan, an image over it deleted (#681). The API's role needs
+	// ecr:DescribeImages, ecr:BatchGetImage and ecr:BatchDeleteImage on the tenant
+	// repositories.
 	TenantRegistryECR bool
 	// TrustedProxyCIDRs lists the proxies whose X-Forwarded-For the pre-auth
 	// IP rate limit honours (LOOP_RUNTIME_TRUSTED_PROXY_CIDRS, comma-separated).

@@ -27,6 +27,10 @@ JOURNEY_GROUPS_MAX_PARALLEL=2
 SCREENS_MAX_HOST_LOAD=8
 
 IDENTITY=staging-validate
+# The account people sign in to the staging console with. The rebuild empties Kratos, so
+# every run seeds it from the password file on the host, which only root reads (#706).
+LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL="${LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL:-admin@getloopscale.com}"
+LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE="${LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE:-/etc/loop-runtime-staging/staging-admin-password}"
 LOOP_RUNTIME_DOGFOOD_CLOUD_URL="${LOOP_RUNTIME_DOGFOOD_CLOUD_URL:-https://cloud.staging.getloopscale.com}"
 LOOP_RUNTIME_DOGFOOD_APP_URL="${LOOP_RUNTIME_DOGFOOD_APP_URL:-https://app.staging.getloopscale.com}"
 LOOP_RUNTIME_DOGFOOD_AUTH_URL="${LOOP_RUNTIME_DOGFOOD_AUTH_URL:-https://auth.staging.getloopscale.com}"
@@ -43,6 +47,10 @@ LOOP_RUNTIME_DOGFOOD_VOLUME_STATS=absent
 LOOP_RUNTIME_DOGFOOD_S3_HOST="${LOOP_RUNTIME_DOGFOOD_S3_HOST:-s3.staging.getloopscale.app}"
 LOOP_RUNTIME_DOGFOOD_S3_BUCKET="${LOOP_RUNTIME_DOGFOOD_S3_BUCKET:-loop-runtime-staging-workspace-files-000000000000}"
 LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN:-https://app.staging.getloopscale.com}"
+# The prefix of the tenant image repositories (tenantRegistry.repositoryPrefix in
+# infra/helmfile/environments/staging.yaml). image-size-cap lists its app's repository with
+# the emulator credentials kube_env exports, which this host already uses for kubectl.
+LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX="${LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX:-loop-runtime-tenants}"
 # Customer databases are reached as a customer does, at the address the console hands out.
 LOOP_RUNTIME_DOGFOOD_DB_ACCESS=public
 # The metadata service, then the host, the emulator, the Docker bridge and a cluster's API.
@@ -66,9 +74,14 @@ LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE="${LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE:-/etc
 # On staging the host's Caddy is the public edge, so the journey asks the fleet through kubectl.
 LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT="${LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT:-core}"
 CELL_CONTEXTS="${VALIDATE_CELL_CONTEXTS:-cell-0 cell-1}"
+# Every cluster, for the policy probes journey.
+CLUSTER_CONTEXTS="${VALIDATE_CLUSTER_CONTEXTS:-core build cell-0 cell-1 secrets}"
 # The database entry customers' apps connect to (tenantPostgres.proxy.publicHost in
 # infra/helmfile/environments/staging.yaml): the app lifecycle journey checks an app reaches it.
 LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY="${LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY:-db.staging.getloopscale.app:5432}"
+# Where the app lifecycle journey checks an app cannot reach the tenant pooler: Traefik
+# publishes it on a node port of EDGE_FLEET_CONTEXT, an address in the host's network.
+LOOP_RUNTIME_DOGFOOD_POOLER_TARGET=traefik-node-port
 
 # The host has every file already, and keeps its logs.
 prepare() { :; }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -226,5 +227,41 @@ func TestTheScratchGiteaReachesOnlyItsOwnDatabase(t *testing.T) {
 	}
 	if strings.Contains(string(scratchManifest("gitea:1", "postgres:1", "claim")), "secretKeyRef") {
 		t.Error("the scratch pod takes a credential")
+	}
+}
+
+// PostgreSQL 16.16 keeps an attribute option, pg_attver, that pg_dump 16.10 writes into its
+// dump and a 16.10 server refuses on restore, so the nightly drill failed on staging. pg_dump
+// supports older servers only.
+func TestAPgDumpOlderThanTheServerIsRefused(t *testing.T) {
+	for _, c := range []struct {
+		client, server string
+		ok             bool
+	}{
+		{"pg_dump (PostgreSQL) 16.10", "160016", false},
+		{"pg_dump (PostgreSQL) 16.16", "160016", true},
+		{"pg_dump (PostgreSQL) 16.17", "160016", true},
+		{"pg_dump (PostgreSQL) 17.2", "160016", true},
+		{"pg_dump (PostgreSQL) 15.14", "160016", false},
+		{"pg_dump (PostgreSQL) 16.16 (Debian 16.16-1.pgdg13+1)", "160016", true},
+		{"no version here", "160016", false},
+		{"pg_dump (PostgreSQL) 16.16", "not a number", false},
+	} {
+		err := checkDumpable(c.client, c.server)
+		if (err == nil) != c.ok {
+			t.Errorf("checkDumpable(%q, %q) = %v, want ok %v", c.client, c.server, err, c.ok)
+		}
+	}
+	err := checkDumpable("pg_dump (PostgreSQL) 16.10", "160016")
+	if err == nil || !strings.Contains(err.Error(), "16.10") || !strings.Contains(err.Error(), "16.16") {
+		t.Errorf("the refusal names neither version: %v", err)
+	}
+}
+
+// A tag names whatever was pushed under it last, so the drill would run another image each
+// night with no record of which one ran.
+func TestTheDrillsPostgresImageIsPinnedByDigest(t *testing.T) {
+	if !regexp.MustCompile(`^postgres:16\.[0-9]+-alpine@sha256:[0-9a-f]{64}$`).MatchString(PostgresImageDefault) {
+		t.Errorf("PostgresImageDefault = %q, want postgres:16.<minor>-alpine@sha256:<digest>", PostgresImageDefault)
 	}
 }

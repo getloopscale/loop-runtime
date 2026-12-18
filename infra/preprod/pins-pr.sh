@@ -34,6 +34,8 @@ moved="$(grep ': pinned ' "$report" || true)"
 
 if [[ -z "$moved" ]]; then
   log "no pin is behind"
+  # bot-pr.sh finds nothing to commit and closes a pull request an earlier run left open.
+  bash infra/tools/bot-pr.sh "$branch" "unused" "unused" "$environment"
   exit 0
 fi
 

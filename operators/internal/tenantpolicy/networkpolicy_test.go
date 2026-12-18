@@ -28,7 +28,7 @@ func egressOf(t *testing.T, egress EgressPolicy) networkingv1.NetworkPolicy {
 		t.Fatal(err)
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
-	if err := ApplyTenantNetworkPolicies(context.Background(), c, testNamespace, "traefik", "networkpolicy", egress); err != nil {
+	if err := ApplyTenantNetworkPolicies(context.Background(), c, testNamespace, "traefik", "networkpolicy", constants.ManagedByEnvironmentController, egress); err != nil {
 		t.Fatalf("ApplyTenantNetworkPolicies: %v", err)
 	}
 	var np networkingv1.NetworkPolicy
@@ -173,19 +173,97 @@ func TestTenantEgressReachesTheDatabaseEntryOnly(t *testing.T) {
 }
 
 func TestParseEgressPolicy(t *testing.T) {
-	got, err := ParseEgressPolicy(" 203.0.113.10/32 , 198.51.100.0/28,")
+	got, err := ParseEgressPolicy(" 203.0.113.10/32 , 198.51.100.0/28,", "")
 	if err != nil {
 		t.Fatalf("ParseEgressPolicy: %v", err)
 	}
 	if !slices.Equal(got.DatabaseCIDRs, []string{"203.0.113.10/32", "198.51.100.0/28"}) {
 		t.Errorf("DatabaseCIDRs = %v", got.DatabaseCIDRs)
 	}
-	if empty, err := ParseEgressPolicy(""); err != nil || len(empty.DatabaseCIDRs) != 0 {
+	if empty, err := ParseEgressPolicy("", ""); err != nil || len(empty.DatabaseCIDRs) != 0 {
 		t.Errorf("empty value: %v, %v", empty, err)
 	}
 	for _, bad := range []string{"203.0.113.10", "db.example.com", "10.0.0.0/8", "0.0.0.0/0"} {
-		if _, err := ParseEgressPolicy(bad); err == nil {
+		if _, err := ParseEgressPolicy(bad, ""); err == nil {
 			t.Errorf("ParseEgressPolicy(%q) accepted it", bad)
+		}
+	}
+}
+
+// Where the database entry has an internal load balancer (preprod), apps reach it at its fixed
+// private addresses on TCP 5432 alone: the namespace's private ranges stay closed otherwise.
+func TestTenantEgressReachesTheInternalDatabaseEntryOnPostgresOnly(t *testing.T) {
+	internal := []string{"10.50.143.240/28", "10.50.159.240/28"}
+	np := egressOf(t, EgressPolicy{InternalDatabaseCIDRs: internal})
+	var reached []string
+	for _, rule := range ipRules(np) {
+		for _, peer := range rule.To {
+			if !slices.Contains(internal, peer.IPBlock.CIDR) {
+				continue
+			}
+			if !slices.Equal(tcpPorts(rule), []int32{5432}) || len(rule.Ports) != 1 {
+				t.Errorf("%s is opened on %+v, want TCP 5432 alone", peer.IPBlock.CIDR, rule.Ports)
+			}
+			reached = append(reached, peer.IPBlock.CIDR)
+		}
+	}
+	if !slices.Equal(reached, internal) {
+		t.Errorf("the internal entry is reached at %v, want %v", reached, internal)
+	}
+}
+
+// The internal entry's ranges are private ones, narrow enough to hold a balancer's few fixed
+// addresses and no node or pod around them; the metadata service's range and the shared range
+// are refused whatever their width.
+func TestParseEgressPolicyTakesNarrowPrivateRangesForTheInternalEntry(t *testing.T) {
+	got, err := ParseEgressPolicy("203.0.113.10/32", " 10.50.143.240/28 ,10.50.159.240/28,")
+	if err != nil {
+		t.Fatalf("ParseEgressPolicy: %v", err)
+	}
+	if !slices.Equal(got.InternalDatabaseCIDRs, []string{"10.50.143.240/28", "10.50.159.240/28"}) {
+		t.Errorf("InternalDatabaseCIDRs = %v", got.InternalDatabaseCIDRs)
+	}
+	if !slices.Equal(got.DatabaseCIDRs, []string{"203.0.113.10/32"}) {
+		t.Errorf("DatabaseCIDRs = %v", got.DatabaseCIDRs)
+	}
+	for _, bad := range []string{
+		"10.50.143.250",      // not a range
+		"10.50.0.0/16",       // the whole VPC
+		"10.50.128.0/20",     // a subnet, with its nodes and pods
+		"203.0.113.0/28",     // public: that is TENANT_DATABASE_EGRESS_CIDRS
+		"169.254.169.254/32", // the instance metadata service
+		"100.64.0.0/28",      // the shared range staging's pods come from
+	} {
+		if _, err := ParseEgressPolicy("", bad); err == nil {
+			t.Errorf("ParseEgressPolicy accepted %q for the internal entry", bad)
+		}
+	}
+}
+
+// The admission policy of the cells keeps a tenant from changing or deleting a NetworkPolicy
+// that carries the managed-by label of the controller that wrote it, so each of the three
+// carries it, with the value of its caller.
+func TestTenantNetworkPoliciesCarryTheManagedByLabel(t *testing.T) {
+	for _, controller := range []string{constants.ManagedByEnvironmentController, constants.ManagedByPreviewController} {
+		scheme := runtime.NewScheme()
+		if err := networkingv1.AddToScheme(scheme); err != nil {
+			t.Fatal(err)
+		}
+		// A deny-all written before the label existed is labelled on the next reconcile.
+		stale := &networkingv1.NetworkPolicy{}
+		stale.Name, stale.Namespace = constants.NetworkPolicyDenyAll, testNamespace
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(stale).Build()
+		if err := ApplyTenantNetworkPolicies(context.Background(), c, testNamespace, "traefik", "networkpolicy", controller, EgressPolicy{}); err != nil {
+			t.Fatalf("ApplyTenantNetworkPolicies: %v", err)
+		}
+		for _, name := range []string{constants.NetworkPolicyDenyAll, constants.NetworkPolicyAllowIngress, constants.NetworkPolicyAllowEgress} {
+			var np networkingv1.NetworkPolicy
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: name}, &np); err != nil {
+				t.Fatalf("get %s: %v", name, err)
+			}
+			if got := np.Labels[constants.LabelManagedBy]; got != controller {
+				t.Errorf("%s: %s = %q, want %q", name, constants.LabelManagedBy, got, controller)
+			}
 		}
 	}
 }

@@ -58,6 +58,13 @@ repositories:
     url: {{ $.Values.chartMirror }}
     oci: true
   {{- end }}
+  {{- if $.Values | getOrNil "sandbox" }}
+  # The mirror holds LoopSandbox's chart too: chart-mirror.sh copies every chart the lock
+  # records, and preprod.charts.lock records it.
+  - name: loopsandbox
+    url: {{ $.Values.chartMirror }}
+    oci: true
+  {{- end }}
 {{- else }}
   - name: jetstack
     url: https://charts.jetstack.io
@@ -106,11 +113,15 @@ releases:
   - name: cert-manager
     namespace: cert-manager
     chart: jetstack/cert-manager
-    version: v1.14.5{{ dig "chartDigests" "cert-manager" "v1.14.5" "" $.Values }}
+    version: v1.21.4{{ dig "chartDigests" "cert-manager" "v1.21.4" "" $.Values }}
     values:
       - ../helm/cert-manager/values.yaml
     set:
-      - name: installCRDs
+      # crds.enabled replaced installCRDs (deprecated since cert-manager v1.15); keep leaves
+      # the CRDs, and every Certificate with them, in place if the release is removed (#765).
+      - name: crds.enabled
+        value: "true"
+      - name: crds.keep
         value: "true"
 
   # The PriorityClasses tenant app pods run at, one per plan (#682). Every cell holds all of

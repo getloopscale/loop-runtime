@@ -139,6 +139,14 @@ databaseRestore:
   enabled: false
   requesters: []
 
+# Parameter privileges this cluster keeps (templates/parameter-grants.yaml), as {parameter,
+# role}: the role may SET the parameter. CloudNativePG declares no parameter privilege, so the
+# chart declares a PostgresParameterGrant per entry and the platform operator checks it on a
+# schedule, as a Job under <release>-database-restore. Needs databaseRestore.
+parameterGrants: []
+#  - parameter: loopscale.read_only_reason
+#    role: loopdatabases_provisioner
+
 # Role Secrets this release writes itself, from the platform secret through External
 # Secrets: one basic-auth Secret per entry {secret, user, property}. A tenant cluster lives
 # in a namespace of its own, where no data-plane release writes Secrets.

@@ -134,7 +134,7 @@ platformImages:
     # (getloopscale/loop-console#847); staging sets stripeMode "test".
     # Build 04ce762 moves golang.org/x/net to v0.64.0 and pins the dashboard's base images by
     # digest (getloopscale/loop-console#862).
-    loopconsole: "develop-04ce762"
+    loopconsole: "develop-62dde42"
     loopconsole-dashboard: "develop-04ce762"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
@@ -146,7 +146,7 @@ platformImages:
     # GHCR, loop-rag private there (pulled with aws.imagePullSecret).
     # loop-trace develop 9f9cc5e adds the observability:mint-write scope, which loopprompt's
     # span export key holds (getloopscale/loop-prompt#67).
-    looptrace: "develop-9f9cc5e"
+    looptrace: "develop-7495ac7"
     # loop-mem develop 657089b on GHCR: reflect sends a user message (getloopscale/loop-mem#368),
     # a provider-rejected key answers 503 (#367) and the base image clears CVE-2026-136270 (#370).
     loopmem: "develop-657089b"
@@ -154,7 +154,7 @@ platformImages:
     # (getloopscale/loop-rag#203). It keeps the bounded email checks, connector parsers and
     # request bodies (getloopscale/loop-rag#321) and the escaped office table cells
     # (getloopscale/loop-rag#322).
-    looprag: "develop-52f5cd6"
+    looprag: "develop-c20a11b"
     # loop-guardrails develop 543608a matches the PII email pattern in linear time
     # (getloopscale/loop-guardrails#106), runs tenant patterns on RE2
     # (getloopscale/loop-guardrails#107), names the content cap when it refuses
@@ -369,6 +369,11 @@ tenantPostgres:
         requesters:
           - namespace: loop-runtime-data-plane
             serviceAccount: loopdatabases
+      # loopdatabases says why a database over its size cap is read only in
+      # loopscale.read_only_reason, which its provisioner may SET only with this grant.
+      parameterGrants:
+        - parameter: loopscale.read_only_reason
+          role: loopdatabases_provisioner
 
 # The data-plane services staging runs, each on its database of platformPostgres above.
 dataPlane:
@@ -420,11 +425,6 @@ inClusterPostgres: false
 
 # The cluster's default StorageClass (gp2 on EKS).
 underlyingStorageClass: ""
-
-# The name of the cluster's default StorageClass, for the charts that must name a class
-# (the argo-events EventBus passes "" through, which disables provisioning). EKS names
-# it gp2; staging only: the emulator's EKS clusters name it `standard`.
-defaultStorageClass: standard
 
 # Gitea's repositories on EBS, with a snapshot in every backup (#530).
 giteaVolume:

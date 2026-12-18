@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/backgroundloops"
+	"github.com/getloopscale/loop-runtime/api/internal/builds"
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
@@ -104,6 +105,18 @@ func setupReadinessSource(cfg config.Config, logger *slog.Logger) environments.R
 	return source
 }
 
+// setupImageSizeCap builds the size cap the build loop holds each pushed image
+// to (#681), and refuses to start without it when the tenant registry is ECR:
+// a build loop without the cap would release images of any size.
+func setupImageSizeCap(ctx context.Context, cfg config.Config, bgAdapter *db.PgxAdapter, logger *slog.Logger) builds.ImageSizeCap {
+	sizeCap, err := backgroundloops.NewImageSizeCap(ctx, cfg, bgAdapter, logger)
+	if err != nil {
+		logger.Error("refusing to start", "error", err)
+		os.Exit(1)
+	}
+	return sizeCap
+}
+
 // startLeaderLoops starts the background loop graph (backgroundloops.Build)
 // over the BACKGROUND pool, each loop bound to ctx: they stop when the
 // election cancels it (lease fenced or shutdown). `bgAdapter` and `stores`
@@ -119,6 +132,7 @@ func startLeaderLoops(
 	cellRouter placement.Router,
 	cfZoneClient *cfzone.Client,
 	readinessSource environments.ReplicasReadySource,
+	imageSizeCap builds.ImageSizeCap,
 	cfg config.Config,
 	logger *slog.Logger,
 ) {
@@ -138,6 +152,7 @@ func startLeaderLoops(
 		Orchestrator:    orchDeps.Orchestrator,
 		CFZone:          cfZoneClient,
 		ReadinessSource: readinessSource,
+		ImageSizeCap:    imageSizeCap,
 	}
 	if lister, ok := cellRouter.(deploycontracts.CellLister); ok {
 		deps.CellLister = lister

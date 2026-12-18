@@ -133,6 +133,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := platform.SetupPostgresParameterGrantController(mgr, restoreCfg); err != nil {
+		setupLog.Error(err, "unable to setup PostgresParameterGrantController")
+		os.Exit(1)
+	}
+
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		setupLog.Error(err, "unable to set up health check")
 		os.Exit(1)
@@ -184,6 +189,8 @@ func managerCacheOptions(argoCDNamespace, databaseRestoreNamespace string) (cach
 			&corev1.Secret{}:                      secretScope,
 			&loopruntimev1.DatabaseRestore{}:      {Namespaces: restoreNamespaces},
 			&batchv1.Job{}:                        {Namespaces: restoreNamespaces},
+			// So do PostgresParameterGrants, whose Jobs run there too.
+			&loopruntimev1.PostgresParameterGrant{}: {Namespaces: restoreNamespaces},
 		},
 	}, nil
 }

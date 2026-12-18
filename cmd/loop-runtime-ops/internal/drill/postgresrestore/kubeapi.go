@@ -95,6 +95,22 @@ func (k KubeAPI) Source(ctx context.Context) (Source, error) {
 	return sourceFromJSON(k.Cluster, k.Namespace, raw)
 }
 
+// Primary is the pod the cluster reports as its current primary.
+func (k KubeAPI) Primary(ctx context.Context) (string, error) {
+	obj, err := k.clusters().Get(ctx, k.Cluster, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("get cluster %s: %w", k.Cluster, err)
+	}
+	primary, _, err := unstructured.NestedString(obj.Object, "status", "currentPrimary")
+	if err != nil {
+		return "", fmt.Errorf("read the primary of cluster %s: %w", k.Cluster, err)
+	}
+	if primary == "" {
+		return "", fmt.Errorf("cluster %s reports no current primary", k.Cluster)
+	}
+	return primary, nil
+}
+
 // backupLines lists the namespace's Backups as "<cluster> <phase> <stoppedAt>" lines, the
 // shape completedBackupBefore reads.
 func (k KubeAPI) backupLines(ctx context.Context) (string, error) {

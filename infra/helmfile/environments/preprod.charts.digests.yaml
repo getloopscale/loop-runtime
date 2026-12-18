@@ -3,9 +3,9 @@
 # digests after every package was checked against preprod.charts.lock.
 chartDigests:
   agentgateway:
-    "v1.5.0": "@sha256:81e268870cf5786d358468b44061c9c3705b2e6864dfdda68c448c3d1ae4cefe"
+    "v1.5.0": "@sha256:9216ce83965ad2ce0888014d14aac5e71333fd9d4057cd167da92b37630fbee1"
   agentgateway-crds:
-    "v1.5.0": "@sha256:3c092b9b4aa659f5ca19e0336595be45a9e70f0c3a7a06bb13b420cd73ea361a"
+    "v1.5.0": "@sha256:3a6cf44559c612ac8afb7f867aace69bbd4cdba765f1def6377b7a3186c603e3"
   argo-cd:
     "7.3.11": "@sha256:81ec607c4bb54fb3b81e5de77153e1d9cab9f8a72cbb5ab894a688e0bff753d8"
   argo-workflows:
@@ -17,6 +17,7 @@ chartDigests:
   cert-manager:
     "v1.14.5": "@sha256:730d339132563f1886e17734804f418925fc585f956feeefe0f8fbf6011a81a3"
     "v1.15.3": "@sha256:de6606c1207a17d2b2dddb57cc230f974b305b8cf4ed7a8aa2a2d713561feaf4"
+    "v1.21.4": "@sha256:2d82e283b70ef8d7dad41b66e2898dc75744d18115d4b68faf0701ba5a08baf9"
   external-secrets:
     "0.18.2": "@sha256:ac277d420a21432690ba7252f8590cd53cad4d3f21550fe87ea08ce3124830b8"
   gitea:
@@ -36,7 +37,7 @@ chartDigests:
   loki:
     "6.24.0": "@sha256:e762e2fddd8df8888138848e24ba317a2955525022c9a27202afc03bcd79f452"
   loopsandbox:
-    "0.5.0-sha-88e395d": "@sha256:9b2db6e8cab4e3140b535f8e2aa6467ae669ce012864ca458152371de160723c"
+    "0.5.0-sha-88e395d": "@sha256:2c4814131eb77859962b55d175fb408408cdb9f10b89658fc5c9ff9c25eeb833"
   metrics-server:
     "3.12.1": "@sha256:86dd1e35e00e9103af557ba1edd283136d855fff7ca323442e95a9fcd3031c16"
   minio:
@@ -65,3 +66,4 @@ chartDigests:
     "1.14.0": "@sha256:405597f6ddb08a7272139ae896c084b5d6a525565822a15b93a2390d843e200e"
   traefik:
     "28.3.0": "@sha256:25c20c91a3567eca001df25df16ff03cb13901ab54bee0ae840fe4433462c37d"
+    "43.3.0": "@sha256:8edf8814216f2ecdcda7551040e2cd1b0625f0bfb38d4ba247af98ab459c8a1d"

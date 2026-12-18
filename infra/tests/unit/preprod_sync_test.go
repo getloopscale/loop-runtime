@@ -38,6 +38,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
   esac
 done
 echo "$file|${LOOP_RUNTIME_CELL_CONTEXT:-}|${selector% }|metrics=${LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME:-} loki=${LOOP_RUNTIME_LOKI_ALB_DNS_NAME:-}" >> "$CALLS"
+[[ -z "${ORDER:-}" ]] || echo "helmfile $file" >> "$ORDER"
 [[ -z "${CACHES:-}" ]] || echo "${HELMFILE_CACHE_HOME:-}" >> "$CACHES"
 `)
 	write("kubectl", networkProbeStub+`
@@ -53,11 +54,13 @@ case "$*" in
   *"get crd middlewares.traefik.io"*) printf boolean ;;
 esac
 `)
-	// helm writes down the cell it installs the Traefik CRDs on (infra/staging/traefik-crds.sh).
+	// helm writes down the cell it installs the Traefik CRDs on (infra/staging/traefik-crds.sh),
+	// and every call in ORDER when a test asks for the order.
 	write("helm", `args=" $* "
 case "$args" in
   *" upgrade --install traefik-crds "*) ctx="${args##*--kube-context }"; echo "traefik-crds|${ctx%% *}" >> "$CALLS" ;;
 esac
+[[ -z "${ORDER:-}" ]] || echo "helm $*" >> "$ORDER"
 `)
 	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "preprod", "sync.sh"), phase)
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "CALLS="+log, "APPROLE="+approle,
@@ -208,6 +211,46 @@ func TestPreprodSyncPullsChartsIntoACacheOfItsOwn(t *testing.T) {
 		}
 		if _, err := os.Stat(cache); err == nil {
 			t.Errorf("the cache %s outlived the run", cache)
+		}
+	}
+}
+
+// A local chart's dependency names its repository by address, and `helm dependency build`,
+// which helmfile runs before a sync, finds the repository by that address among the ones
+// Helm knows. Staging's host had them from earlier runs; the preprod runner starts empty, and
+// on 2026-12-18 the core sync stopped on velero: "no repository definition for
+// https://vmware-tanzu.github.io/helm-charts" (#752). Every phase adds them before its first sync.
+func TestPreprodSyncAddsTheRepositoriesOfLocalChartDependenciesFirst(t *testing.T) {
+	order := filepath.Join(t.TempDir(), "order")
+	_, out, err := preprodSyncWith(t, "core", "role secret", []string{"ORDER=" + order})
+	if err != nil {
+		t.Fatalf("sync.sh core: %v\n%s", err, out)
+	}
+	b, err := os.ReadFile(order)
+	if err != nil {
+		t.Fatalf("no helm or helmfile call was recorded: %v\n%s", err, out)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	firstSync := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "helmfile ") })
+	if firstSync < 0 {
+		t.Fatalf("no sync ran:\n%s", b)
+	}
+	for _, l := range lines {
+		if f := strings.Fields(l); len(f) > 4 && f[1] == "repo" && f[2] == "add" && !strings.HasPrefix(f[4], "https://") {
+			t.Errorf("a repository is added with an address that is not one: %s", l)
+		}
+	}
+	for _, url := range []string{
+		"https://vmware-tanzu.github.io/helm-charts",
+		"https://opencost.github.io/opencost-helm-chart",
+		"https://charts.chaos-mesh.org",
+		"https://argoproj.github.io/argo-helm",
+	} {
+		added := slices.IndexFunc(lines, func(l string) bool {
+			return strings.HasPrefix(l, "helm repo add ") && strings.Contains(l, " "+url+" ")
+		})
+		if added < 0 || added > firstSync {
+			t.Errorf("%s is not added before the first sync:\n%s", url, b)
 		}
 	}
 }

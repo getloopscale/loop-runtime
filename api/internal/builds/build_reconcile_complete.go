@@ -66,6 +66,13 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	applyReusedImages(buildApps, apps)
 	enrichAppReleasesWithAttestation(buildApps, status)
 
+	// The size cap of the plan, before any release: an image over it is
+	// deleted and the build fails, so the app keeps its current release (#681).
+	if refusal := r.imageSizeRefusal(ctx, build, buildApps); refusal != "" {
+		r.failBuild(ctx, build, refusal)
+		return
+	}
+
 	// F-010: shared manifest building function (includes custom domains).
 	// CODE-002: errors are fatal — prevents silent IngressRoute erasure.
 	//

@@ -48,6 +48,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&ExposedRouteList{},
 		&DatabaseRestore{},
 		&DatabaseRestoreList{},
+		&PostgresParameterGrant{},
+		&PostgresParameterGrantList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil

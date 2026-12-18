@@ -35,6 +35,7 @@ SUBCOMMANDS:
   pulumi archive [flags]               Export Pulumi stack state to S3 archive
   drill <subcommand> [flags]           Drill/DR pure-logic helpers (see drill --help)
   restore database [flags]             Put one customer database back as it was at a past time
+  grant parameter [flags]              Keep a role allowed to SET a parameter on a database cluster
   chaos <subcommand> [flags]           Chaos runner pure-logic helpers (see chaos --help)
   seed <name> [flags]                  Canonical post-Cleanroom seeds (see seed --help)
   dsn <field>                          Print one part of a Postgres DSN read on stdin
@@ -70,6 +71,8 @@ func run(args []string) int {
 		return runDrill(args[1:])
 	case "restore":
 		return runRestore(args[1:])
+	case "grant":
+		return runGrant(args[1:])
 	case "chaos":
 		return runChaos(args[1:])
 	case "leak":

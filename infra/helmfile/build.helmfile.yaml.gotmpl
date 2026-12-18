@@ -143,47 +143,10 @@ releases:
       - name: workflow.serviceAccount.create
         value: "false"
 
-  # T0.2 Scenario B POC — CI infrastructure releases (post-MEET-2026-05-27).
-  # Per ADR-2026-05-27-T0.2-RATIFIED: Argo Workflows + Argo Events provide
-  # PR-time enforcement of `task quality:gates` via Gitea webhook → Sensor
-  # → quality-gate WorkflowTemplate. Boundary mitigation per D3: CI workflows
-  # in dedicated `argo-ci` namespace (NOT `argo` shared with tenant builds).
-
-  - name: argo-ci-namespace
-    namespace: argo-ci
-    chart: ../helm/argo-ci-namespace
-    # No needs — bootstraps the namespace itself.
-    values:
-      - ../helm/argo-ci-namespace/values.yaml
-
-  - name: argo-events
-    namespace: argo-events
-    chart: ../helm/argo-events
-    needs:
-      - argo/argo-workflows
-      - argo-ci/argo-ci-namespace
-    values:
-      - ../helm/argo-events/values.yaml
-
-  # FAANG-pattern split: EventBus CR in separate chart that depends on
-  # argo-events (controller + CRDs). Without this, helm install fails:
-  #   "no matches for kind EventBus in version argoproj.io/v1alpha1"
-  # because Helm renders+applies all release manifests BEFORE CRDs from
-  # the dependency chart are registered in K8s API discovery.
-  # Discovered LIVE during cleanroom iter 2026-05-27.
-  - name: argo-events-bus
-    continueOnError: true
-    namespace: argo-events
-    chart: ../helm/argo-events-bus
-    needs:
-      - argo-events/argo-events
-    values:
-      - ../helm/argo-events-bus/values.yaml
-{{- with .Values | get "defaultStorageClass" "" }}
-      - eventBus:
-          persistence:
-            storageClassName: {{ . | quote }}
-{{- end }}
+  # The CI proof of concept of 2026-05 (argo-ci-namespace, argo-events, argo-events-bus)
+  # was removed on 2026-12-17: it never got a Sensor or WorkflowTemplate, and argo-ci's
+  # NetworkPolicy would have cut a workflow off a private API server (#712).
+  # infra/tests/charts/helmfile_declares_no_idle_ci_test.go keeps it out.
 
   # loop-runtime-ci-workflows RETIRED on 2026-08-18 (B-019).
   #
