@@ -70,6 +70,10 @@ METRICS_STORE_FORWARD="core monitoring svc/metrics-store 9090"
 LOOP_RUNTIME_DOGFOOD_VOLUME_STATS=exported
 LOOP_RUNTIME_DOGFOOD_S3_HOST=s3.us-east-1.amazonaws.com
 LOOP_RUNTIME_DOGFOOD_S3_BUCKET="" LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="" # only s3-edge reads them
+# The prefix of the tenant image repositories (tenantRegistry.repositoryPrefix in
+# infra/helmfile/environments/preprod.yaml). image-size-cap lists its app's repository with
+# the caller's AWS credentials, which need ecr:DescribeImages and ecr:BatchGetImage there.
+LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX=loop-runtime-preprod-tenants
 # Customer databases are reached as a customer does, at the address the console hands out: the
 # pooler presents the entry's public certificate, which a port-forward to it would not match.
 LOOP_RUNTIME_DOGFOOD_DB_ACCESS=public
