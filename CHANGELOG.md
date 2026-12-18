@@ -100,6 +100,8 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The preprod console starts: its values set `stripeMode: "test"`, which the console requires in its production mode since loop-console#847, as staging already did (#772).
+
 - The preprod cell-0 sync installs LoopSandbox from the chart mirror: the cell helmfile declares the `loopsandbox` repository there too, and the preprod preflight fails naming any release whose chart repository is not declared, instead of leaving that chart out of its check (#770).
 - An Active preview gets its NetworkPolicies applied on every reconcile, as an environment does. A preview created before an operator upgrade now picks up the owner label that the cells' admission policy protects, and a policy changed or deleted in the cell is restored within five minutes (#740).
 - A pull request the PR bot left open no longer lingers once develop has its change: `infra/tools/bot-pr.sh` closes it with a comment and deletes its branch when a later run finds nothing to change, for the image pins and the chart digests alike (#670).
