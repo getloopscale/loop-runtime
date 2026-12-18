@@ -1,0 +1,73 @@
+# drill-postgres-pin: keeps the PostgreSQL image of the gitea-restore drill on the newest published
+# minor of its major, by digest (#699). infra/tools/drill-postgres-pin.sh --update moves the pin in
+# cmd/loop-runtime-ops/internal/drill/gitearestore/postgres_image.go, and infra/tools/bot-pr.sh
+# opens or updates one pull request with the change, with the token of the PR bot's GitHub App: a
+# pull request opened with GITHUB_TOKEN starts no workflow.
+name: drill-postgres-pin
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: drill-postgres-pin
+  cancel-in-progress: false
+jobs:
+  pin:
+    name: "move the drill's PostgreSQL image to the newest minor"
+    environment: pr-bot
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+        with:
+          ref: develop
+          persist-credentials: false
+
+      - name: The PR bot's credential
+        id: pr-bot
+        env:
+          PR_BOT_APP_CLIENT_ID: ${{ vars.PR_BOT_APP_CLIENT_ID }}
+          PR_BOT_APP_KEY_SET: ${{ secrets.PR_BOT_APP_PRIVATE_KEY != '' }}
+        run: bash infra/tools/pr-bot-ready.sh "the drill's PostgreSQL pin pull request"
+
+      - name: oras (from infra/tools/tools.lock, SHA-256 verified)
+        if: steps.pr-bot.outputs.ready == 'true'
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/oras.lock"
+          grep -P '^oras\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+
+      - name: Move the pin
+        if: steps.pr-bot.outputs.ready == 'true'
+        run: bash infra/tools/drill-postgres-pin.sh --update
+
+      - name: Mint the pin token (GitHub App)
+        id: app-token
+        if: steps.pr-bot.outputs.ready == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PR_BOT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PR_BOT_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open or update the pin pull request
+        if: steps.pr-bot.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BOT_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          bash infra/tools/bot-pr.sh drill-postgres-pin \
+            "chore(drill): move the gitea-restore drill to the newest PostgreSQL minor" \
+            "drill-postgres-pin.yml found a newer minor of the drill's PostgreSQL image, or a new digest under its tag, and pinned it. The drill's pg_dump must not be older than Gitea's database server, whose minor moves on its own (#699). A later run rebuilds this branch from develop and this pull request follows it." \
+            cmd/loop-runtime-ops/internal/drill/gitearestore/postgres_image.go

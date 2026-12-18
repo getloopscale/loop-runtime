@@ -71,7 +71,8 @@ type EnvironmentReconciler struct {
 	Scheme           *runtime.Scheme
 	IngressNamespace string // Namespace where ingress controller (Traefik) runs. Default: traefik.
 	// Egress is what tenant namespaces may reach beyond DNS, their own pods and the
-	// internet over HTTP and HTTPS, from TENANT_DATABASE_EGRESS_CIDRS.
+	// internet over HTTP and HTTPS, from TENANT_DATABASE_EGRESS_CIDRS and
+	// TENANT_DATABASE_INTERNAL_CIDRS.
 	Egress tenantpolicy.EgressPolicy
 }
 
@@ -503,7 +504,7 @@ func SetupEnvironmentControllerWithFactory(mgr ctrl.Manager, factory cellrouting
 		return fmt.Errorf("environment controller: a runtime client factory is required")
 	}
 	ingressNS := os.Getenv("INGRESS_NAMESPACE")
-	egress, err := tenantpolicy.ParseEgressPolicy(os.Getenv("TENANT_DATABASE_EGRESS_CIDRS"))
+	egress, err := tenantpolicy.ParseEgressPolicy(os.Getenv("TENANT_DATABASE_EGRESS_CIDRS"), os.Getenv("TENANT_DATABASE_INTERNAL_CIDRS"))
 	if err != nil {
 		return fmt.Errorf("environment controller: %w", err)
 	}

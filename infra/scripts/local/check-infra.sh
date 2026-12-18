@@ -84,10 +84,9 @@ check_in_cluster C1.9  "$MGMT_CTX" loop-runtime-auth   ory-hydra                
 check_in_cluster C1.10 "$MGMT_CTX" loop-runtime-system postgresql               sts
 check_in_cluster C1.11 "$MGMT_CTX" argocd      argocd-server            deploy
 
-# Build cluster: argo-workflows + argo-events + buildkit (clone/packs/cosign/syft via templates)
+# Build cluster: argo-workflows + buildkit (clone/packs/cosign/syft via templates)
 check_in_cluster C1.12 "$BUILD_CTX" argo        argo-workflows-server                deploy
 check_in_cluster C1.13 "$BUILD_CTX" argo        argo-workflows-workflow-controller   deploy
-check_in_cluster C1.14 "$BUILD_CTX" argo-events argo-events-controller-manager       deploy
 
 # Workload cluster: argo-rollouts + traefik + cert-manager + external-secrets + keda
 check_in_cluster C1.15 "$WORKLOAD_CTX" argo-rollouts    argo-rollouts                       deploy

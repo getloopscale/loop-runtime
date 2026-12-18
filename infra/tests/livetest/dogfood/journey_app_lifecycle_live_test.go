@@ -14,6 +14,8 @@
 //	        same image
 //	step 2b a promoted release reads the secrets of the environment it was
 //	        promoted to, and none of the one it came from (#618)
+//	step 2c an app reaches another environment's app through its public URL
+//	        and not through its pods, Service address or Service name
 //	step 3  a scale through the API changes the running Rollout
 //	step 4  a line the app logs arrives on the runtime log stream
 //	step 5  the metrics endpoint answers the app's ready replicas
@@ -96,6 +98,8 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		target  ProbeTarget
 		appURL  string
 		buildID string
+		// promotedURL is the public URL of the environment step 2b promotes to.
+		promotedURL string
 	)
 
 	// must fails the journey with the step's own message. The error of a
@@ -225,8 +229,8 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 
 	// The tenant egress policy (getloopscale/loop-runtime#665 and #666), seen from inside the
 	// app's own pod: HTTPS to the internet and the platform's database entry open; mail
-	// ports, the instance metadata address and the VPC (a core node, where the database
-	// pooler is published to Traefik) dropped. A dropped connection times out, which is
+	// ports, the instance metadata address and the VPC (the database pooler, at the address
+	// LOOP_RUNTIME_DOGFOOD_POOLER_TARGET names) dropped. A dropped connection times out, which is
 	// what a NetworkPolicy does; a refused one means a host answered, so the policy let
 	// it through.
 	It("step 1b: the app reaches the internet over HTTPS and nothing private", func() {
@@ -249,10 +253,9 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 				"an app must reach the platform's database entry "+entry)
 		}
 
-		coreNode, err := ClusterNodeAddress(ctx, HostKubectl, os.Getenv(EdgeFleetContextEnv))
-		must("step 1b: the address of a core node", err)
-		poolerPort, err := ServiceNodePort(ctx, HostKubectl, os.Getenv(EdgeFleetContextEnv), "traefik", "traefik", 5432)
-		must("step 1b: the node port Traefik publishes the database pooler on", err)
+		poolerTarget := os.Getenv(PoolerTargetEnv)
+		poolerHost, poolerPort, err := PoolerAddress(ctx, HostKubectl, os.Getenv(EdgeFleetContextEnv), poolerTarget)
+		must("step 1b: where the database pooler sits inside the network ("+poolerTarget+")", err)
 
 		for _, blocked := range []struct {
 			host string
@@ -262,7 +265,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			{"smtp.gmail.com", 25, "mail on port 25"},
 			{"smtp.gmail.com", 587, "mail submission on port 587"},
 			{"169.254.169.254", 80, "the instance metadata address"},
-			{coreNode, poolerPort, "the database pooler through a core node, inside the VPC"},
+			{poolerHost, poolerPort, "the database pooler inside the VPC (" + poolerTarget + ")"},
 		} {
 			answer := dial(blocked.host, blocked.port, false)
 			Expect(answer.TimedOut()).To(BeTrue(), "the tenant egress policy must drop %s (%s:%d); the app saw: %s",
@@ -351,7 +354,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		must("step 2b: set the secret "+firstSecretName+" in "+PromotedEnvironment,
 			engine.SetSecret(ctx, target.Name, PromotedEnvironment, ProbeApp, firstSecretName, value))
 
-		promotedURL := promote("step 2b", ProbeEnvironment, PromotedEnvironment)
+		promotedURL = promote("step 2b", ProbeEnvironment, PromotedEnvironment)
 
 		must("", WaitFor(ctx, "step 2b: the promoted app reads "+firstSecretName+" with the target's value and no "+secondSecretName, releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
 			own, err := ProbeVariable(ctx, env.HTTPClient, promotedURL, firstSecretName)
@@ -370,6 +373,61 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			}
 			return !foreign.Present, secondSecretName + " of " + ProbeEnvironment + " reached the promoted app"
 		}))
+	})
+
+	// Network isolation between environments, and so between tenants: every environment of
+	// every tenant is a namespace of its own, and the policies the environment operator puts
+	// there name no tenant. So the step first checks that the namespace of step 2b denies all
+	// by default and admits ingress from Traefik alone, which makes what it then sees from
+	// one namespace hold for any other tenant's. Then, from inside the app of step 1, the
+	// promoted app's pods, its Service address and its Service name are dropped (a timeout,
+	// the way a NetworkPolicy refuses), while its public URL, the legitimate path, answers.
+	// Step 1b already showed that the app's own dials leave the pod.
+	// It passes only on a cluster that enforces NetworkPolicy (getloopscale/infra-modules#66).
+	It("step 2c: an app reaches another environment's app only through its public URL", func() {
+		Expect(target.TenantID).ToNot(BeEmpty(), "step 2c needs the project of step 1")
+		Expect(promotedURL).ToNot(BeEmpty(), "step 2c needs the promoted app of step 2b")
+		rollout := target.Name + "-" + ProbeApp
+		other, err := InClusterAddresses(ctx, HostKubectl, CellContexts(), TenantNamespace(target.TenantID, target.Name, PromotedEnvironment), rollout)
+		must("step 2c: the in-cluster addresses of the promoted app", err)
+
+		policies, err := ReadNamespacePolicies(ctx, HostKubectl, other.Cell, other.Namespace)
+		must("step 2c: the NetworkPolicies of "+other.Namespace, err)
+		Expect(policies.DenyAll).To(BeTrue(), "step 2c: %s has no default deny policy", other.Namespace)
+		Expect(policies.IngressFrom).To(Equal([]string{"namespace traefik"}),
+			"step 2c: the policies of %s admit ingress from more than Traefik", other.Namespace)
+
+		dial := func(host string, port int, useTLS bool) DialAnswer {
+			GinkgoHelper()
+			answer, err := ProbeDial(ctx, env.HTTPClient, appURL, host, port, useTLS)
+			must(fmt.Sprintf("step 2c: ask the app to dial %s:%d", host, port), err)
+			By(fmt.Sprintf("step 2c: %s:%d from the app of %s: %s", host, port, ProbeEnvironment, answer))
+			return answer
+		}
+
+		// The controls: the promoted app is up and serves on its public URL.
+		status, err := CallApp(ctx, env.HTTPClient, promotedURL, "/health")
+		must("step 2c: call the promoted app on its public URL", err)
+		Expect(status).To(Equal(http.StatusOK), "step 2c: the promoted app answers on %s", promotedURL)
+
+		blocked := []struct {
+			host string
+			what string
+		}{
+			{other.ServiceIP, "the promoted app's Service address"},
+			{other.ServiceDNSName(), "the promoted app's Service name"},
+		}
+		for _, ip := range other.PodIPs {
+			blocked = append(blocked, struct {
+				host string
+				what string
+			}{ip, "a pod of the promoted app"})
+		}
+		for _, b := range blocked {
+			answer := dial(b.host, ProbePort, false)
+			Expect(answer.TimedOut()).To(BeTrue(), "step 2c: the network must drop %s (%s:%d) from another namespace; the app saw: %s",
+				b.what, b.host, ProbePort, answer)
+		}
 	})
 
 	It("step 3: scales the running Rollout through the API", func() {

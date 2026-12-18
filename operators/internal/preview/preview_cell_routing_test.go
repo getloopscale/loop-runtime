@@ -169,3 +169,37 @@ func TestPreviewReconcile_ReportsTheURLTheAPIComputed(t *testing.T) {
 		t.Fatalf("status.url = %q, want the API's %q", got.Status.URL, pv.Spec.PublicURL)
 	}
 }
+
+// An Active preview gets its NetworkPolicies applied on every reconcile, so a preview created
+// by an older operator picks up the owner label and a policy deleted or changed in the cell
+// is restored (#740).
+func TestPreviewReconcile_ActivePreviewReappliesItsNetworkPolicies(t *testing.T) {
+	s := previewCellScheme(t)
+	active := cellPreview("cell-1")
+	active.Status.Phase = loopruntimev1.PreviewPhaseActive
+	mgmt := fake.NewClientBuilder().WithScheme(s).WithObjects(active).
+		WithStatusSubresource(&loopruntimev1.PreviewEnvironment{}).Build()
+	unlabeled := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "deny-all", Namespace: cellPreviewNamespace}}
+	cell1 := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: cellPreviewNamespace}}, unlabeled).Build()
+	r := &PreviewReconciler{Client: mgmt, Scheme: s,
+		RuntimeFactory: previewCells{cells: map[string]client.Client{"cell-1": cell1}}}
+
+	if err := reconcileCellPreview(t, r); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	var policies networkingv1.NetworkPolicyList
+	if err := cell1.List(context.Background(), &policies, client.InNamespace(cellPreviewNamespace)); err != nil {
+		t.Fatalf("list policies: %v", err)
+	}
+	got := map[string]string{}
+	for _, np := range policies.Items {
+		got[np.Name] = np.Labels["runtime.getloopscale.com/managed-by"]
+	}
+	for _, name := range []string{"deny-all", "allow-ingress-traefik", "allow-egress"} {
+		if got[name] != "preview-controller" {
+			t.Errorf("%s in an Active preview has owner label %q, want preview-controller (policies: %v)", name, got[name], got)
+		}
+	}
+}

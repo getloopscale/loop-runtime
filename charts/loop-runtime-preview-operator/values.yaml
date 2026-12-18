@@ -28,6 +28,9 @@ config:
   # Public addresses of the platform's database entry, comma separated CIDRs. Tenant apps
   # may open TCP 5432 to these and no other address; empty opens no database port.
   tenantDatabaseEgressCidrs: ""
+  # Private addresses of the database entry's internal load balancer, comma separated
+  # CIDRs no wider than /24. Tenant apps may open TCP 5432 to these too; empty opens none.
+  tenantDatabaseInternalCidrs: ""
   loopRuntimePprofAddr: ""
   loopRuntimePprofEnabled: "false"
   otelExporterOtlpEndpoint: ""

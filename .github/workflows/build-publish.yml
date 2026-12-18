@@ -352,6 +352,7 @@ jobs:
           build-args: |
             ${{ inputs.build_args }}
             GOMOD_GIT_HOST=${{ steps.resolve-registry.outputs.gomod_git_host }}
+            OS_PATCH_RUN=${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha,scope=${{ inputs.image }}
           # ignore-error: the GitHub Actions cache service (type=gha) intermittently 500s /
           # returns BlobNotFound on export (esp. large mode=max exports on self-hosted
@@ -465,6 +466,7 @@ jobs:
           build-args: |
             ${{ inputs.build_args }}
             GOMOD_GIT_HOST=${{ steps.resolve-registry.outputs.gomod_git_host }}
+            OS_PATCH_RUN=${{ github.run_id }}-${{ github.run_attempt }}
           # One build, both registries: the ECR tags join the same push, so GHCR and ECR hold
           # the same digest. A skipped meta-ecr leaves an empty line, which the action drops.
           # With a candidate tag, that tag is the only one: the channel tags come later, from
