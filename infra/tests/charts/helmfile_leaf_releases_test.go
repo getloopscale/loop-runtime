@@ -16,12 +16,19 @@ type builtRelease struct {
 	Needs           []string `yaml:"needs"`
 	ContinueOnError *bool    `yaml:"continueOnError"`
 	Installed       *bool    `yaml:"installed"`
+	Chart           string   `yaml:"chart"`
 }
 
-// builtReleases renders a helmfile's releases with `helmfile build`, which pulls no chart.
+// builtReleases renders a helmfile's releases with `helmfile build`. Build pulls the OCI
+// charts; preprod's are in its ECR mirror, which CI cannot read, so preprod renders with the
+// upstream repositories (chartMirror=). The releases are the same either way.
 func builtReleases(t *testing.T, extraEnv []string, helmfile, env string) []builtRelease {
 	t.Helper()
-	out, stderr, err := helmfileRunResult(t, extraEnv, "-f", "infra/helmfile/"+helmfile, "-e", env, "build")
+	args := []string{"-f", "infra/helmfile/" + helmfile, "-e", env}
+	if env == "preprod" {
+		args = append(args, "--state-values-set", "chartMirror=")
+	}
+	out, stderr, err := helmfileRunResult(t, extraEnv, append(args, "build")...)
 	if err != nil {
 		t.Fatalf("helmfile build of %s for %s: %v\n%s", helmfile, env, err, truncate(stderr, 1500))
 	}
