@@ -55,6 +55,7 @@ esac
 		write("bin/"+tool, "exit 0\n")
 	}
 	write("bin/kubectl", `case "$*" in
+  *"apply -f infra/preprod/diagnose-rbac"*) echo "rbac $2 ${5##*/}" >> "$CALLS" ;;
   *"apply -f -"*) cat >/dev/null ;;
   *"apply --server-side"*) echo "crds $2" >> "$CALLS" ;;
   *"health/ready"*) echo "api ready?" >> "$CALLS"; [[ -z "${NOT_READY:-}" ]] ;;
@@ -90,7 +91,10 @@ func TestPreprodInstallRunsEachStepAfterWhatItReads(t *testing.T) {
 		"sync.sh secrets",
 		"openbao-ready.sh",
 		"sync.sh core", "keys console-key mcp-key",
-		"sync.sh build", "sync.sh cell-0", "sync.sh cell-1", "sync.sh middlewares",
+		"sync.sh build", "sync.sh cell-0", "sync.sh cell-1",
+		"rbac core diagnose-rbac.yaml", "rbac build diagnose-rbac.yaml", "rbac cell-0 diagnose-rbac.yaml", "rbac cell-1 diagnose-rbac.yaml",
+		"rbac core diagnose-rbac-core.yaml",
+		"sync.sh middlewares",
 		"bootstrap-aws-clusters.sh post-core",
 		"api ready?",
 		"bootstrap-aws-clusters.sh broker-tokens",
@@ -170,7 +174,10 @@ func TestPreprodInstallRunsOneStageAlone(t *testing.T) {
 		"cell-0": {"preflight.sh platform", "sync.sh cell-0"},
 		"cell-1": {"preflight.sh platform", "sync.sh cell-1"},
 		"middlewares": {
-			"preflight.sh platform", "sync.sh middlewares", "bootstrap-aws-clusters.sh post-core", "api ready?",
+			"preflight.sh platform",
+			"rbac core diagnose-rbac.yaml", "rbac build diagnose-rbac.yaml", "rbac cell-0 diagnose-rbac.yaml", "rbac cell-1 diagnose-rbac.yaml",
+			"rbac core diagnose-rbac-core.yaml",
+			"sync.sh middlewares", "bootstrap-aws-clusters.sh post-core", "api ready?",
 			"bootstrap-aws-clusters.sh broker-tokens", "bootstrap-aws-clusters.sh data-plane-keys",
 		},
 		"verify": {"preflight.sh platform", "rollout-check.sh core build cell-0 cell-1 secrets"},

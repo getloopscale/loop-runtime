@@ -19,7 +19,8 @@
 #                core         core's sync; writes LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME
 #                build        build's sync; writes LOOP_RUNTIME_LOKI_ALB_DNS_NAME
 #                cell-0, cell-1   the cell's sync, which reads both names
-#                middlewares  core's Promtail, API and loop-edge, the secrets cluster's agents,
+#                middlewares  the read-only RBAC of the diagnose action (diagnose-rbac.yaml),
+#                             core's Promtail, API and loop-edge, the secrets cluster's agents,
 #                             network-check, post-core, the API restarted and ready, and the
 #                             broker tokens and data-plane keys
 #                verify       rollout-check.sh on every cluster
@@ -144,6 +145,13 @@ stage_secrets() {
 
 stage_middlewares() {
   service_auth_keys
+  # The read-only identity of infra-live's `diagnose` action (diagnose-rbac.yaml). The secrets
+  # cluster gets none: the diagnosis stays out of the cluster that holds OpenBao.
+  local context
+  for context in core build cell-0 cell-1; do
+    kubectl --context "$context" apply -f infra/preprod/diagnose-rbac.yaml >/dev/null
+  done
+  kubectl --context core apply -f infra/preprod/diagnose-rbac-core.yaml >/dev/null
   bash infra/preprod/sync.sh middlewares
   bash "$scripts/bootstrap-aws-clusters.sh" post-core
 
