@@ -209,3 +209,7 @@ alerts:
 #   helmfile -e prod sync --set tufRootCeremonyDate=2026-06-15T10:00:00Z
 # Default empty disables the CronJob (better than emitting garbage).
 tufRootCeremonyDate: ""
+
+# The PriorityClass of the chart's pods. The cell helmfile sets the platform class, above every
+# tenant class, so no tenant pod preempts them (#893). Empty runs them at the cluster's default.
+priorityClassName: ""

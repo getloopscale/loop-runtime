@@ -1,0 +1,11 @@
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ required "name is required" .Values.name }}
+  labels:
+    app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+    runtime.getloopscale.com/component: platform-priority-class
+value: {{ required "value is required" .Values.value | int64 }}
+preemptionPolicy: PreemptLowerPriority
+globalDefault: false
+description: "The platform's own pods on a cell, which no tenant pod may preempt"
