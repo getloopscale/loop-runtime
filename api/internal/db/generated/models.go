@@ -178,6 +178,12 @@ type DeployEvent struct {
 	DrainedAt     pgtype.Timestamptz `json:"drained_at"`
 }
 
+type EarlyAccessGrant struct {
+	EmailSha256 string             `json:"email_sha256"`
+	Wave        string             `json:"wave"`
+	GrantedAt   pgtype.Timestamptz `json:"granted_at"`
+}
+
 type EnvironmentTarget struct {
 	TenantID               string             `json:"tenant_id"`
 	ProjectID              string             `json:"project_id"`

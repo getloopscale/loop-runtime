@@ -14,12 +14,16 @@
 //
 // Preserved edge cases:
 //   - EC-4: defer cleanup guarantees container removal on abort/SIGINT
-//   - EC-17: --publish 0:5432 random host port avoids k3d PG conflict
+//   - EC-17: --publish 127.0.0.1::5432 random loopback port avoids k3d PG conflict
 //   - EC-2:  sqlc compile pre-flight against rendered schema
 //
-// Security (M-5): the DB role for migration is non-superuser (`loop-runtime`);
-// pg_dump uses --no-owner --no-privileges --no-comments; post-process
-// strips residual OWNER/SET/serial-comment lines defense-in-depth.
+// Roles: the database is provisioned the way the tenant-isolation CI job
+// provisions it. The container's superuser applies
+// api/internal/db/testdata/test-roles.sql and hands the database to the
+// non-superuser owner `loop_runtime`, which applies every migration, as in
+// production. Migration 000023 refuses any other role. pg_dump uses
+// --no-owner --no-privileges --no-comments; post-process strips residual
+// OWNER/SET/serial-comment lines defense-in-depth.
 package renderschemagensql
 
 import (
@@ -38,15 +42,22 @@ import (
 )
 
 const (
-	pgImage              = "postgres:16"
-	dbName               = "loop_runtime"
-	dbUser               = "loop-runtime"
-	readyBudgetSec       = 30
-	golangMigrateVersion = "v4.18.1"
-	migrationsSubdir     = "api/internal/db/migrations"
-	schemaOutSubdir      = "api/internal/db/schema.gen.sql"
-	sqlcConfigSubdir     = "api/internal/db/sqlc.yaml"
-	probeQuerySubdir     = "api/internal/db/queries/_phase0_render_probe.sql"
+	pgImage        = "postgres:16"
+	dbName         = "loop_runtime"
+	readyBudgetSec = 30
+	// superuser is the container's bootstrap role. It provisions the roles
+	// and dumps the schema, and applies no migration.
+	superuser = "postgres"
+	// ownerRole applies the migrations and owns what they create. Its
+	// password is the one test-roles.sql sets, for a container that lives
+	// for one render.
+	ownerRole        = "loop_runtime"
+	ownerPassword    = "loop_runtime"
+	migrationsSubdir = "api/internal/db/migrations"
+	testRolesSubdir  = "api/internal/db/testdata/test-roles.sql"
+	schemaOutSubdir  = "api/internal/db/schema.gen.sql"
+	sqlcConfigSubdir = "api/internal/db/sqlc.yaml"
+	probeQuerySubdir = "api/internal/db/queries/_phase0_render_probe.sql"
 )
 
 // Config controls the render.
@@ -144,14 +155,18 @@ func Render(cfg Config) (Outcome, error) {
 		return Outcome{}, fmt.Errorf("PG readiness: %w", err)
 	}
 
-	// Step 4: golang-migrate replay.
-	dsn := fmt.Sprintf("postgres://%s:%s@localhost:%s/%s?sslmode=disable", dbUser, dbPass, hostPort, dbName)
-	if err := runMigrate(migrationsDir, dsn); err != nil {
+	// Step 3b: the roles, as the tenant-isolation CI job provisions them.
+	if err := provisionRoles(pgCID, filepath.Join(root, testRolesSubdir)); err != nil {
+		return Outcome{}, fmt.Errorf("provision roles: %w", err)
+	}
+
+	// Step 4: golang-migrate replay, as the owner.
+	if err := runMigrate(migrationsDir, migrateDSN(hostPort)); err != nil {
 		return Outcome{}, fmt.Errorf("golang-migrate: %w", err)
 	}
 
 	// Step 5: pg_dump INSIDE container.
-	rawDump, err := pgDumpInContainer(pgCID, dbPass)
+	rawDump, err := pgDumpInContainer(pgCID)
 	if err != nil {
 		return Outcome{}, fmt.Errorf("pg_dump: %w", err)
 	}
@@ -209,13 +224,14 @@ func ephemeralPassword() string {
 	return fmt.Sprintf("rendertest-%d", rand.Intn(32767))
 }
 
-// runDocker executes `docker run --rm -d --publish 0:5432 -e POSTGRES_DB ...`
+// runDocker executes `docker run --rm -d --publish 127.0.0.1::5432 -e POSTGRES_DB ...`
 // and returns the container id.
 func runDocker(image, password string) (string, error) {
 	cmd := exec.Command("docker", "run", "--rm", "-d",
-		"--publish", "0:5432",
+		// Loopback only: the owner's password is a fixed test value.
+		"--publish", "127.0.0.1::5432",
 		"-e", fmt.Sprintf("POSTGRES_DB=%s", dbName),
-		"-e", fmt.Sprintf("POSTGRES_USER=%s", dbUser),
+		"-e", fmt.Sprintf("POSTGRES_USER=%s", superuser),
 		"-e", fmt.Sprintf("POSTGRES_PASSWORD=%s", password),
 		image,
 	)
@@ -251,7 +267,7 @@ func resolveHostPort(cid string) (string, error) {
 // image's init phase runs a temporary server on the unix socket alone and then
 // restarts it, so a socket probe answers before the server migrate connects to.
 func pgReadyArgs(cid string) []string {
-	return []string{"exec", cid, "pg_isready", "-h", "127.0.0.1", "-U", dbUser, "-d", dbName}
+	return []string{"exec", cid, "pg_isready", "-h", "127.0.0.1", "-U", superuser, "-d", dbName}
 }
 
 // waitPGReady polls `docker exec cid pg_isready` up to budget seconds.
@@ -266,6 +282,43 @@ func waitPGReady(cid string, budgetSec int) error {
 	return fmt.Errorf("PG not ready after %ds", budgetSec)
 }
 
+// migrateDSN is the connection the migrations are applied over: the owner's.
+func migrateDSN(hostPort string) string {
+	return fmt.Sprintf("postgres://%s:%s@127.0.0.1:%s/%s?sslmode=disable", ownerRole, ownerPassword, hostPort, dbName)
+}
+
+// provisionRoles applies the test roles as the superuser and gives the
+// database to the owner, which the migration chain needs to create the
+// pgcrypto extension (000037). These are the steps of the tenant-isolation
+// CI job.
+func provisionRoles(cid, rolesFile string) error {
+	roles, err := os.ReadFile(rolesFile)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", testRolesSubdir, err)
+	}
+	if err := psqlInContainer(cid, string(roles)); err != nil {
+		return fmt.Errorf("apply %s: %w", testRolesSubdir, err)
+	}
+	if err := psqlInContainer(cid, fmt.Sprintf("ALTER DATABASE %s OWNER TO %s;", dbName, ownerRole)); err != nil {
+		return fmt.Errorf("give the database to %s: %w", ownerRole, err)
+	}
+	return nil
+}
+
+// psqlInContainer runs SQL as the superuser inside the container, over the
+// unix socket, stopping at the first error.
+func psqlInContainer(cid, sql string) error {
+	cmd := exec.Command("docker", "exec", "-i", cid,
+		"psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", superuser, "-d", dbName)
+	cmd.Stdin = strings.NewReader(sql)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
 // runMigrate runs `migrate -path <dir> -database <dsn> up`.
 func runMigrate(dir, dsn string) error {
 	cmd := exec.Command("migrate", "-path", dir, "-database", dsn, "up")
@@ -277,14 +330,12 @@ func runMigrate(dir, dsn string) error {
 	return nil
 }
 
-// pgDumpInContainer executes pg_dump inside the container and returns the raw dump.
-func pgDumpInContainer(cid, password string) (string, error) {
-	cmd := exec.Command("docker", "exec",
-		"-e", fmt.Sprintf("PGPASSWORD=%s", password),
-		cid,
+// pgDumpInContainer executes pg_dump inside the container, as the superuser
+// over the unix socket, and returns the raw dump.
+func pgDumpInContainer(cid string) (string, error) {
+	cmd := exec.Command("docker", "exec", cid,
 		"pg_dump",
-		"--host=localhost", "--port=5432",
-		"--username="+dbUser, "--dbname="+dbName,
+		"--username="+superuser, "--dbname="+dbName,
 		"--no-owner", "--no-privileges",
 		"--schema-only", "--no-comments",
 	)
