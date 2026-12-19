@@ -203,6 +203,34 @@ type Unseen struct {
 	Evidence string
 }
 
+// FirstEvent is the Unseen of a labelled counter whose exporter starts the series of a label
+// value at the first event that carries it, as Traefik does for each response code. Its
+// evidence is the counter's family, which the exporter has as soon as it counts anything.
+// Only one selector on a counter (a name ending in _total) with a label matcher is taken: any
+// other series is not born at an event, and excusing it would hide an exporter that lost it.
+func FirstEvent(selector, reason string) (Unseen, error) {
+	if strings.TrimSpace(reason) == "" {
+		return Unseen{}, fmt.Errorf("%s: no reason", selector)
+	}
+	tree, err := metricsql.Parse(selector)
+	if err != nil {
+		return Unseen{}, fmt.Errorf("parse %q: %w", selector, err)
+	}
+	me, ok := tree.(*metricsql.MetricExpr)
+	if !ok || len(me.LabelFilterss) != 1 {
+		return Unseen{}, fmt.Errorf("%s is not one selector", selector)
+	}
+	filters := me.LabelFilterss[0]
+	name := metricName(filters)
+	if !strings.HasSuffix(name, "_total") {
+		return Unseen{}, fmt.Errorf("%s does not name a counter", selector)
+	}
+	if !slices.ContainsFunc(filters, func(f metricsql.LabelFilter) bool { return f.Label != "__name__" }) {
+		return Unseen{}, fmt.Errorf("%s reads no label, so nothing about it waits for an event of one kind", selector)
+	}
+	return Unseen{Reason: reason, Evidence: name}, nil
+}
+
 // Find returns the selectors of delivered alerts that matched no series within Lookback,
 // and the entries of unseen that no delivered alert reads any more. A selector listed in
 // unseen is judged by its evidence.

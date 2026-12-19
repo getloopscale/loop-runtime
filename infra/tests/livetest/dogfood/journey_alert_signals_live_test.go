@@ -135,6 +135,8 @@ var _ = Describe("Alerts have a signal", Label("live", "dogfood", "alert-signals
 
 		unseen, err := unseenWithVolumeStats(unseenOnStaging, os.Getenv(VolumeStatsEnv))
 		Expect(err).ToNot(HaveOccurred())
+		unseen, err = withFirstEventCounters(unseen)
+		Expect(err).ToNot(HaveOccurred())
 
 		query := alertsignals.PrometheusQuery(&http.Client{Timeout: 30 * time.Second}, store)
 		// An exporter the deploy just added is first scraped up to a minute after it starts.

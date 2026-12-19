@@ -93,5 +93,11 @@ func setupRateLimitCounters(logger *slog.Logger) (slidingwindow.Factory, error) 
 			}
 		},
 	})
-	return store.Counter, nil
+	return func(name string, limit int, window time.Duration, now func() time.Time) slidingwindow.Limiter {
+		// A CounterVec exports a label value only once it is touched. Touching it
+		// here exports the series at zero, so LoopRuntimeRateLimitStoreFailing
+		// reads a series before the first failure, not only after it.
+		metrics.RateLimitStoreErrorsTotal.WithLabelValues(name)
+		return store.Counter(name, limit, window, now)
+	}, nil
 }

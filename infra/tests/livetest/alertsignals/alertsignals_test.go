@@ -123,3 +123,29 @@ func TestShortWindowsNamesTheRuleAndItsRange(t *testing.T) {
 		t.Errorf("short = %v, want %v", got, want)
 	}
 }
+
+func TestFirstEventTakesOnlyALabelledCounter(t *testing.T) {
+	got, err := FirstEvent(`traefik_service_requests_total{code=~"5.."}`, "born at the first 5xx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Unseen{Reason: "born at the first 5xx", Evidence: `traefik_service_requests_total`}); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	for selector, why := range map[string]string{
+		`traefik_service_requests_total`:                       "reads no label, so its series exists from the first event of any kind",
+		`kube_pod_info{namespace="x"}`:                         "a gauge, not a counter",
+		`{__name__=~"x_total",code="500"}`:                     "names no metric",
+		`x_total{code="500"} or y_total{code="500"}`:           "not one selector",
+		`x_total{code="500" or code="502"}`:                    "more than one set of matchers",
+		`x_total{code="500"`:                                   "does not parse",
+		`rate(traefik_service_requests_total{code="500"}[5m])`: "not a selector",
+	} {
+		if _, err := FirstEvent(selector, "reason"); err == nil {
+			t.Errorf("%s was accepted, but it is %s", selector, why)
+		}
+	}
+	if _, err := FirstEvent(`x_total{code="500"}`, " "); err == nil {
+		t.Error("an entry without a reason was accepted")
+	}
+}
