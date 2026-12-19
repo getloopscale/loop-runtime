@@ -471,6 +471,7 @@ releases:
 {{- end }}
     values:
       - ../helm/gitea/values.yaml
+      - ../helm/gitea/values-database.yaml.gotmpl
       # Layered values per env (Plan v1.2 T2.2 — auto-resolve eliminates inline drill conditional).
       # Non-drill envs have empty stub files; drill overrides DB connection → managed PG.
       - values/{{ .Environment.Name }}/gitea.yaml.gotmpl

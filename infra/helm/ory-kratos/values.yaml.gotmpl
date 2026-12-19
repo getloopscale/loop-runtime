@@ -25,8 +25,15 @@ kratos:
     # double quotes inside gotmpl template literal. Previous `"..."` form
     # with `\"` escape failed helmfile template render with
     # `unexpected "\\" in operand`. Cleanroom bug discovered 2026-05-21.
+    # The database is the in-cluster postgresql release where the environment installs it
+    # (inClusterPostgres), and otherwise the environment's managed database at
+    # LOOP_RUNTIME_DB_HOST, as for Gitea (../gitea/values-database.yaml.gotmpl) (#939).
     {{- if .Values.profile.localSecrets }}
+    {{- if .Values.inClusterPostgres }}
     dsn: 'postgres://loop_runtime:{{ requiredEnv "LOOP_RUNTIME_DB_PASSWORD" }}@postgresql.loop-runtime-system.svc.cluster.local:5432/kratos?sslmode=disable'
+    {{- else }}
+    dsn: 'postgres://loop_runtime:{{ requiredEnv "LOOP_RUNTIME_DB_PASSWORD" }}@{{ requiredEnv "LOOP_RUNTIME_DB_HOST" }}:{{ env "LOOP_RUNTIME_DB_PORT" | default "5432" }}/kratos?sslmode=require'
+    {{- end }}
     {{- end }}
 
     # --- Identity ---
