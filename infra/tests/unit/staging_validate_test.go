@@ -93,6 +93,7 @@ func (h *validateHarness) validate(args ...string) (string, error) {
 		"VALIDATE_TOKEN_CMD="+tokenCmd,
 		"VALIDATE_PLAN_CMD="+planCmd,
 		"VALIDATE_BIND_CMD="+bindCmd,
+		"VALIDATE_CLEAR_CMD=true",
 		"VALIDATE_SUITE_CMD="+suiteCmd,
 		"VALIDATE_SCREENS_CMD="+screensCmd,
 	)
