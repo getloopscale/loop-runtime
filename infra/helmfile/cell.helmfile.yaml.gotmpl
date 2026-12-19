@@ -340,10 +340,13 @@ releases:
     chart: loopsandbox/loopsandbox
     version: {{ printf "%s%s" $.Values.sandbox.chartVersion (dig "chartDigests" "loopsandbox" $.Values.sandbox.chartVersion "" $.Values) | quote }}
     needs:
+      - kube-system/platform-priority-class
       - external-secrets/aws-secrets-manager
       - kube-system/aws-load-balancer-controller
     values:
       - values/{{ .Environment.Name }}/loopsandbox.yaml.gotmpl
+      # The API, its PostgreSQL and NATS (getloopscale/loop-sandbox#105).
+      - priorityClassName: {{ $platformPriorityClass }}
 {{- end }}
 
   # The ESO secret-fetch broker: a webhook ClusterSecretStore through which ExternalSecrets

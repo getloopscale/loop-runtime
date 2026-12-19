@@ -165,7 +165,7 @@ platformImages:
     loopdatabases: "ecbf19642126db943f76a90196c0cfcce73232dd"
     # loopsandbox-firecracker, the files its microVMs boot from, has the same tag. This commit is
     # ahead of staging's, which runs the container driver: no build before it has that second image.
-    loopsandbox: "88e395dfb16cb484693da1f3fba0084f2dd6b32b"
+    loopsandbox: "44bc848d90673f42e57db75e405c0716c110aa71"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -337,7 +337,7 @@ dataPlane:
 sandbox:
   cell: cell-0
   host: sandbox.preprod.getloopscale.com
-  chartVersion: 0.5.0-sha-88e395d
+  chartVersion: 0.5.0-sha-44bc848
 
 registries:
   docrPrefix: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"
