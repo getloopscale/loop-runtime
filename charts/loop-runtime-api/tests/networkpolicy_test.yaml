@@ -30,3 +30,45 @@ tests:
           of: networking.k8s.io/v1
       - isKind:
           of: NetworkPolicy
+
+  # The Status page's metrics query dataPlanePoller.prometheusUrl whether or not the
+  # poller runs, so the egress to the metrics store follows the address (#919).
+  - it: allows egress to the metrics store when prometheusUrl is set and the poller is off
+    set:
+      networkPolicy.enabled: true
+      dataPlanePoller.enabled: false
+      dataPlanePoller.prometheusUrl: http://metrics-store.monitoring.svc.cluster.local:9090
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            ports:
+              - protocol: TCP
+                port: 9090
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: monitoring
+                podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: prometheus
+
+  - it: opens no egress to Prometheus without an address or the poller
+    set:
+      networkPolicy.enabled: true
+      dataPlanePoller.enabled: false
+      dataPlanePoller.prometheusUrl: ""
+    asserts:
+      - notContains:
+          path: spec.egress
+          content:
+            ports:
+              - protocol: TCP
+                port: 9090
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: monitoring
+                podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: prometheus

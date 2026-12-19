@@ -140,6 +140,14 @@ repositories:
 {{- $giteaURL := printf "http://gitea-http.%s.svc.cluster.local:3000" $giteaNamespace }}
 {{- /* The OTLP gRPC address of the otel-collector release, where the control plane sends its traces. */ -}}
 {{- $otelCollector := "otel-collector-opentelemetry-collector.monitoring.svc.cluster.local:4317" }}
+{{- /* The one address every consumer on core queries the environment's series at: the
+       Service monitoring/metrics-store, which the prometheus release renders for a store
+       outside the clusters (environments/<env>.yaml `metricsStore:`) and the metrics-store
+       release is everywhere else. Never the prometheus release itself: it is an agent
+       that answers no query (#919). */ -}}
+{{- $metricsStorePort := 9090 }}
+{{- with .Values | getOrNil "metricsStore" }}{{ $metricsStorePort = .port }}{{ end }}
+{{- $metricsQueryURL := printf "http://metrics-store.monitoring.svc.cluster.local:%v" $metricsStorePort }}
 releases:
   # Wave -3: CRDs and observability foundations (no dependencies)
   - name: cert-manager
@@ -727,6 +735,11 @@ releases:
       - monitoring/prometheus
     values:
       - ../helm/opencost/values.yaml
+      - opencost:
+          opencost:
+            prometheus:
+              external:
+                url: {{ $metricsQueryURL | quote }}
       # Layered per-env overrides (placeholder; empty stub in standalone-multi).
       - values/{{ .Environment.Name }}/opencost.yaml.gotmpl
 
@@ -850,6 +863,10 @@ releases:
           # clones from the same environment value.
           sourceBucket: {{ .Values | get "sourceBucket" "loop-runtime-builds" | quote }}
           staticAssetsBucket: {{ .Values | get "staticAssetsBucket" "" | quote }}
+        # The Status page's metrics, replicas_ready and the readiness badges are queried
+        # on the metrics store. Whether the poller runs stays an environment choice.
+        dataPlanePoller:
+          prometheusUrl: {{ $metricsQueryURL | quote }}
 {{- if .Values.profile.awsSecretsManager }}
 {{- with env "LOOP_RUNTIME_CACHE_HOST" }}
       # The replicas share their rate limit counts in the platform's Valkey (#430), with the
