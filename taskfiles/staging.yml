@@ -35,14 +35,15 @@ vars:
   # The emulator release the environment runs, and the SHA-256 of its Linux binary.
   EMULATOR_REPOSITORY: paulohenriquevn/aws-emulator
   # The emulator release the environment runs, and the SHA-256 of its two Linux binaries.
-  EMULATOR_VERSION: v0.5.0
-  EMULATOR_SHA256: c34f5667e69e924b9dd5b81fb542ad6d3e94f0bb0b2595b5fbe8a3ac909d1579
-  PROVISIONER_SHA256: 1f8040fee104286192ea55a81061fa2226a0dbf7de5250b0155e86d666c711e2
+  EMULATOR_VERSION: v0.5.1
+  EMULATOR_SHA256: a95510de8b7aeb447b37c9ab0764363276fe0c6639bcfb7064173a6fb736cf75
+  PROVISIONER_SHA256: 83dba882ff3bee1643aa458c5fa16931ab5a6d3bf87c3d55eccc7d3701b5b0e0
   EMULATOR_DIR: /opt/aws-emulator/{{.EMULATOR_VERSION}}
   # Tool versions of the host alone. kubectl, helm, helmfile, cosign, yq, jq and the AWS CLI
-  # come from infra/tools/tools.lock, the preprod runner's as well (#647). kind is the one the
-  # emulator's own CI runs its harness with.
-  KIND_VERSION: v0.31.0
+  # come from infra/tools/tools.lock, the preprod runner's as well (#647). kind is the release
+  # the pinned emulator's EKS provisioner is built with (fork/eks-provisioner/go.mod), so the
+  # host's CLI reads the clusters the provisioner makes (#694).
+  KIND_VERSION: v0.33.0
   # The Kubernetes minor the staging clusters run; infra/staging/cluster-version-check.sh fails
   # the deploy when they run another one.
   STAGING_KUBERNETES_VERSION: "1.34"
@@ -113,14 +114,11 @@ tasks:
   host:tools:
     internal: true
     cmds:
+      - task: host:kind
       - |
         set -euo pipefail
         install_binary() { install -m 0755 "$1" "/usr/local/bin/$2"; }
         tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-        if [ "$(kind version -q 2>/dev/null || true)" != "{{.KIND_VERSION}}" ]; then
-          curl -fsSLo "$tmp/kind" "https://github.com/kubernetes-sigs/kind/releases/download/{{.KIND_VERSION}}/kind-linux-amd64"
-          install_binary "$tmp/kind" kind
-        fi
         if ! caddy version 2>/dev/null | grep -q "^{{.CADDY_VERSION}}"; then
           version={{.CADDY_VERSION}}
           base=https://github.com/caddyserver/caddy/releases/download/$version
@@ -226,6 +224,18 @@ tasks:
       - chmod 0755 {{.EMULATOR_DIR}}/aws-emulator-fork-linux-x64 {{.EMULATOR_DIR}}/eks-provisioner-linux-x64
       - ln -sfn {{.EMULATOR_DIR}} /opt/aws-emulator/current
 
+  host:kind:
+    internal: true
+    desc: The kind CLI of KIND_VERSION, which staging:down lists and deletes the clusters with
+    status:
+      - test "$(kind version -q 2>/dev/null || true)" = "{{.KIND_VERSION}}"
+    cmds:
+      - |
+        set -euo pipefail
+        tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+        curl -fsSLo "$tmp/kind" "https://github.com/kubernetes-sigs/kind/releases/download/{{.KIND_VERSION}}/kind-linux-amd64"
+        install -m 0755 "$tmp/kind" /usr/local/bin/kind
+
   host:units:
     internal: true
     desc: The emulator and its EKS provisioner as systemd services
@@ -246,10 +256,11 @@ tasks:
   emulator:
     desc: Start the emulator and its EKS provisioner, empty
     cmds:
-      # `down` just stopped the emulator, so a new EMULATOR_VERSION or unit reaches the
-      # host here: the nightly rebuild runs `up`, never staging:host.
+      # `down` just stopped the emulator, so a new EMULATOR_VERSION, unit or KIND_VERSION
+      # reaches the host here: the nightly rebuild runs `up`, never staging:host.
       - task: host:emulator
       - task: host:units
+      - task: host:kind
       - systemctl start aws-emulator.service aws-emulator-eks.service
       - |
         for _ in $(seq 60); do
