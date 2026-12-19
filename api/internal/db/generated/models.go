@@ -471,6 +471,7 @@ type Release struct {
 	ImageSignedAt            pgtype.Timestamptz `json:"image_signed_at"`
 	CreatedAt                pgtype.Timestamptz `json:"created_at"`
 	ImageAttestationRekorUrl *string            `json:"image_attestation_rekor_url"`
+	ProjectRef               *string            `json:"project_ref"`
 }
 
 type ReleaseAppAttestation struct {
@@ -504,6 +505,7 @@ type Rollback struct {
 	CorrelationID string             `json:"correlation_id"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	FinishedAt    pgtype.Timestamptz `json:"finished_at"`
+	ProjectRef    *string            `json:"project_ref"`
 }
 
 type ScaleSyncQueue struct {

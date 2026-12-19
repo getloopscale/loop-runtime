@@ -101,8 +101,12 @@ type SavedScaleDeliverer interface {
 
 // RollbackRequest contains the inputs for a rollback operation.
 type RollbackRequest struct {
-	TenantID      string
-	ProjectID     string
+	TenantID  string
+	ProjectID string
+	// ProjectRef is the projects.id of the project being rolled back. A target
+	// named by release id must belong to it: project_id is the name, and a
+	// deleted project of the same name left its releases behind (#909).
+	ProjectRef    string
 	ProjectName   string
 	Environment   string
 	ToReleaseID   string // optional — if empty, uses most recent SUPERSEDED/ROLLED_BACK
@@ -295,8 +299,11 @@ func (o *RollbackOrchestrator) beginRollback(ctx context.Context, req RollbackRe
 			}
 			// A release of another environment or project is not a target
 			// here, whatever state it is in: answering as if it did not
-			// exist also keeps its existence from the caller.
-			if found == nil || found.ProjectID != req.ProjectID || found.Environment != req.Environment {
+			// exist also keeps its existence from the caller. The project is
+			// the row, not the name: a release of a deleted project of the
+			// same name would otherwise be delivered (#909).
+			if found == nil || found.ProjectID != req.ProjectID || found.Environment != req.Environment ||
+				!belongsToProject(found, req.ProjectRef) {
 				return loopruntimeerrors.ErrReleaseNotFound
 			}
 			target = found
@@ -341,6 +348,13 @@ func (o *RollbackOrchestrator) beginRollback(ctx context.Context, req RollbackRe
 		return begunRollback{}, err
 	}
 	return begunRollback{id: rollbackID, current: current, target: target, manifests: manifests}, nil
+}
+
+// belongsToProject reports whether the release was made under the project row
+// projectRef. A release whose project was deleted has no project_ref and
+// belongs to no project.
+func belongsToProject(r *db.Release, projectRef string) bool {
+	return projectRef != "" && r.ProjectRef != nil && *r.ProjectRef == projectRef
 }
 
 // closeRecord counts the rollback and writes its outcome on its record. Every started

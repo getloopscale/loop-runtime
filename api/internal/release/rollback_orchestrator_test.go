@@ -337,13 +337,14 @@ func (f *fakeDeliveryActivator) RollbackConverged(context.Context, deploycontrac
 }
 
 func TestRollback_SpecificReleaseID(t *testing.T) {
+	projectRef := "prj-1"
 	rs := newFakeRollbackReleaseStore()
 	activeRelease := &db.Release{
 		ID: "rel-3", TenantID: "tn-1", ProjectID: "proj-1",
 		Environment: "production", Status: string(statemachine.ReleaseActive),
 	}
 	targetRelease := &db.Release{
-		ID: "rel-1", TenantID: "tn-1", ProjectID: "proj-1",
+		ID: "rel-1", TenantID: "tn-1", ProjectID: "proj-1", ProjectRef: &projectRef,
 		Environment: "production", Status: string(statemachine.ReleaseSuperseded),
 		GitCommit: "target-sha",
 	}
@@ -365,6 +366,7 @@ func TestRollback_SpecificReleaseID(t *testing.T) {
 	result, err := orch.Rollback(context.Background(), RollbackRequest{
 		TenantID:    "tn-1",
 		ProjectID:   "proj-1",
+		ProjectRef:  projectRef,
 		Environment: "production",
 		ToReleaseID: "rel-1", // explicit target
 	})

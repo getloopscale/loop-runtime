@@ -841,6 +841,7 @@ CREATE TABLE public.releases (
     image_signed_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     image_attestation_rekor_url text,
+    project_ref text,
     CONSTRAINT releases_status_check CHECK ((status = ANY (ARRAY['READY'::text, 'PENDING'::text, 'ACTIVE'::text, 'GIT_MIRROR_FAILED'::text, 'SYNC_FAILED'::text, 'DRIFT_ALERT'::text, 'SUPERSEDED'::text, 'ROLLING_BACK'::text, 'ROLLED_BACK'::text, 'ROLLBACK_FAILED'::text, 'CANCELLED'::text, 'ARCHIVED'::text])))
 );
 
@@ -948,6 +949,7 @@ CREATE TABLE public.rollbacks (
     correlation_id text DEFAULT ''::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     finished_at timestamp with time zone,
+    project_ref text,
     CONSTRAINT rollbacks_status_check CHECK ((status = ANY (ARRAY['IN_PROGRESS'::text, 'SUCCEEDED'::text, 'FAILED'::text])))
 );
 
@@ -1829,6 +1831,10 @@ CREATE INDEX idx_releases_pending ON public.releases USING btree (created_at) WH
 
 CREATE INDEX idx_releases_processing_since ON public.releases USING btree (processing_since) WHERE (processing_by IS NOT NULL);
 
+-- Name: idx_releases_project_ref; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_releases_project_ref ON public.releases USING btree (project_ref, environment, created_at DESC);
+
 -- Name: idx_releases_status_active; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_releases_status_active ON public.releases USING btree (status) WHERE (status <> 'ARCHIVED'::text);
@@ -1840,6 +1846,10 @@ CREATE INDEX idx_artifacts_author ON public.artifacts USING btree (tenant_id, au
 -- Name: idx_rollbacks_project; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_rollbacks_project ON public.rollbacks USING btree (tenant_id, project_id, created_at DESC);
+
+-- Name: idx_rollbacks_project_ref; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_rollbacks_project_ref ON public.rollbacks USING btree (project_ref, created_at DESC);
 
 -- Name: idx_scale_sync_queue_due; Type: INDEX; Schema: public; Owner: -
 
@@ -2190,6 +2200,11 @@ ALTER TABLE ONLY public.release_app_attestations
 ALTER TABLE ONLY public.releases
     ADD CONSTRAINT releases_build_id_fkey FOREIGN KEY (build_id) REFERENCES public.builds(id) ON DELETE RESTRICT;
 
+-- Name: releases releases_project_ref_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.releases
+    ADD CONSTRAINT releases_project_ref_fkey FOREIGN KEY (project_ref) REFERENCES public.projects(id) ON DELETE SET NULL;
+
 -- Name: artifact_invites artifact_invites_artifact_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.artifact_invites
@@ -2204,6 +2219,11 @@ ALTER TABLE ONLY public.artifact_invites
 
 ALTER TABLE ONLY public.artifacts
     ADD CONSTRAINT artifacts_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+-- Name: rollbacks rollbacks_project_ref_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.rollbacks
+    ADD CONSTRAINT rollbacks_project_ref_fkey FOREIGN KEY (project_ref) REFERENCES public.projects(id) ON DELETE SET NULL;
 
 -- Name: rollbacks rollbacks_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
