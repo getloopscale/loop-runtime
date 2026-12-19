@@ -60,6 +60,7 @@ TOKEN_CMD="${VALIDATE_TOKEN_CMD:-seed_token}"
 PLAN_CMD="${VALIDATE_PLAN_CMD:-set_plan}"
 PLAN="${VALIDATE_PLAN:-pro}"
 BIND_CMD="${VALIDATE_BIND_CMD:-bind_fixture_installation}"
+CLEAR_CMD="${VALIDATE_CLEAR_CMD:-clear_earlier_rounds}"
 SUITE_CMD="${VALIDATE_SUITE_CMD:-run_suite}"
 # The screen pass (run_screens below, #414), replaced by a test.
 SCREENS_CMD="${VALIDATE_SCREENS_CMD:-run_screens}"
@@ -321,7 +322,7 @@ fi
 # identity, plan or fixture is set up for it, and no screen is opened.
 if [[ -n "$ONLY_JOURNEY" ]]; then
   JOURNEY_GROUPS=("validate: $ONLY_JOURNEY")
-  TOKEN_CMD=true PLAN_CMD=true BIND_CMD=true SCREENS_CMD=""
+  TOKEN_CMD=true PLAN_CMD=true BIND_CMD=true CLEAR_CMD=true SCREENS_CMD=""
 fi
 # The identity the screen pass opens the console as: the validation identity, whose team
 # the Team screen searches and whose project app-lifecycle leaves its deploy history in.
@@ -657,36 +658,42 @@ SQL
   ) || return 1
   [[ "${row%%$'\n'*}" == "$tenant" ]] || { echo "tenant $tenant is not in the database; the installation was not bound" >&2; return 1; }
   echo "installation $installation of $LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO bound to the tenant $tenant of $FIXTURE_IDENTITY"
-  release_the_fixture
 }
 
-# release_the_fixture: the platform connects a repository to one project at a time (409
-# REPO_ALREADY_LINKED). The `sample` journeys used to act as the validation identity, and a
-# `sample` project of any identity but FIXTURE_IDENTITY may still hold the fixture. Deleting a project leaves its repository connected (#456), so the
-# fixture is disconnected first, then the project is deleted. Either answers 404 when
-# there is nothing to undo.
-release_the_fixture() {
-  local name tmp code
+# clear_earlier_rounds: a round starts from no project. Staging is rebuilt every morning, but
+# preprod is not, and a round that started from what the one before left failed on it: the
+# `sample` journeys found the earlier round's `sample` with a failed first deploy and never
+# deployed their own (#894). So every project the identities hold is deleted before any
+# journey, FIXTURE_IDENTITY's `sample` included. Deleting a project leaves its repository
+# connected (#456), and the platform connects a repository to one project at a time (409
+# REPO_ALREADY_LINKED), so each project is disconnected first; either answers 404 when there
+# is nothing to undo. The end of a run deletes nothing: the last round's projects stay to be
+# looked at until the next round starts.
+clear_earlier_rounds() {
+  local name tmp code project url left
   tmp=$(mktemp -d) && chmod 700 "$tmp" || return 1
   # shellcheck disable=SC2064 # the directory of this run, in the subshell that runs the step
   trap "rm -rf '$tmp'" EXIT
+  url="$LOOP_RUNTIME_DOGFOOD_CLOUD_URL/engine/api/v1/projects"
   while read -r name; do
-    [[ "$name" == "$FIXTURE_IDENTITY" ]] && continue
     printf 'Authorization: Bearer %s\n' "$(<"$(identity_dir "$name")/jwt")" >"$tmp/auth-header" || return 1
-    code=$(curl -sS --max-time 60 -o "$tmp/answer.json" -w '%{http_code}' -X DELETE -H @"$tmp/auth-header" \
-      "$LOOP_RUNTIME_DOGFOOD_CLOUD_URL/engine/api/v1/projects/sample/connect") || code=000
-    case "$code" in
-      200 | 204) echo "disconnected the fixture from the sample project of identity $name" ;;
-      404) ;;
-      *) echo "DELETE the connection of the sample project of identity $name answered HTTP $code: $(head -c 300 "$tmp/answer.json")" >&2; return 1 ;;
-    esac
-    code=$(curl -sS --max-time 60 -o "$tmp/answer.json" -w '%{http_code}' -X DELETE -H @"$tmp/auth-header" \
-      "$LOOP_RUNTIME_DOGFOOD_CLOUD_URL/engine/api/v1/projects/sample") || code=000
-    case "$code" in
-      200 | 202 | 204) echo "deleted the sample project of identity $name" ;;
-      404) ;;
-      *) echo "DELETE the sample project of identity $name answered HTTP $code: $(head -c 300 "$tmp/answer.json")" >&2; return 1 ;;
-    esac
+    code=$(curl -sS --max-time 60 -o "$tmp/projects.json" -w '%{http_code}' -H @"$tmp/auth-header" "$url?limit=100") || code=000
+    [[ "$code" == 200 ]] || { echo "GET the projects of identity $name answered HTTP $code: $(head -c 300 "$tmp/projects.json")" >&2; return 1; }
+    while read -r project; do
+      code=$(curl -sS --max-time 60 -o "$tmp/answer.json" -w '%{http_code}' -X DELETE -H @"$tmp/auth-header" "$url/$project/connect") || code=000
+      case "$code" in
+        200 | 204 | 404) ;;
+        *) echo "DELETE the connection of the project $project of identity $name answered HTTP $code: $(head -c 300 "$tmp/answer.json")" >&2; return 1 ;;
+      esac
+      code=$(curl -sS --max-time 300 -o "$tmp/answer.json" -w '%{http_code}' -X DELETE -H @"$tmp/auth-header" "$url/$project") || code=000
+      case "$code" in
+        200 | 202 | 204 | 404) echo "deleted the project $project of identity $name, left by an earlier round" ;;
+        *) echo "DELETE the project $project of identity $name answered HTTP $code: $(head -c 300 "$tmp/answer.json")" >&2; return 1 ;;
+      esac
+    done < <(jq -r '.projects[].name' "$tmp/projects.json")
+    code=$(curl -sS --max-time 60 -o "$tmp/projects.json" -w '%{http_code}' -H @"$tmp/auth-header" "$url?limit=100") || code=000
+    left=$(jq -r '[.projects[].name] | join(", ")' "$tmp/projects.json" 2>/dev/null) || left="?"
+    [[ "$code" == 200 && -z "$left" ]] || { echo "identity $name still holds projects after the deletes (HTTP $code): $left" >&2; return 1; }
   done < <(identities)
 }
 
@@ -830,6 +837,12 @@ if ! (cd "$CHECKOUT" && $BIND_CMD) >>"$log_file" 2>&1; then
   reported=yes
   status failure "could not bind the fixture's GitHub installation for $short; see $LOG_PLACE"
   fail "$short: the fixture's GitHub installation could not be bound to the tenant of its journeys; see $log_file"
+fi
+
+if ! (cd "$CHECKOUT" && $CLEAR_CMD) >>"$log_file" 2>&1; then
+  reported=yes
+  status failure "could not delete the projects an earlier round left for $short; see $LOG_PLACE"
+  fail "$short: the projects an earlier round left could not be deleted; see $log_file"
 fi
 
 # The journeys and the screen pass run side by side: the pass waits for SCREENS_READY_FILE,

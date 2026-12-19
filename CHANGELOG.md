@@ -110,6 +110,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Validation: before any journey, `infra/validate/validate.sh` deletes every project the validation's identities hold, the fixture's `sample` included, each disconnected from its repository first, and stops before the journeys when a delete fails. Preprod, which nothing rebuilds between rounds, had started a round from the earlier round's `sample` and its failed deploy, and the nine `sample` journeys failed on it. The end of a run still deletes nothing (#894).
 - A release becomes active again after migration 000083: the cross-tenant role that appends the deploy event may now read `platform_events`, which the append needs to return the new event id. Until then every activation failed with `permission denied for table platform_events` (#886).
 
 - The preprod validation's alert rules check runs on the runner's Python 3.9: it counts without `Counter.total`, and a check that stops without printing names itself and its error instead of an empty item (#884).
