@@ -44,9 +44,10 @@ const insertRollback = `-- name: InsertRollback :exec
 INSERT INTO rollbacks (
   id, tenant_id, project_id, environment,
   from_release_id, from_build_id, to_release_id, to_build_id,
-  created_by, correlation_id
+  created_by, correlation_id, project_ref
 ) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
+  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+  (SELECT r.project_ref FROM releases r WHERE r.id = $5 AND r.tenant_id = $2)
 )
 `
 
@@ -68,7 +69,8 @@ type InsertRollbackParams struct {
 // One row per rollback, inserted when it starts and closed once, when it ends.
 // Every query carries the tenant, in addition to row level security.
 // Runs on the transaction that moves the active release to ROLLING_BACK, so a
-// rollback that started always has its record.
+// rollback that started always has its record. project_ref is the project of
+// the release rolled back from (#909, migration 000086).
 func (q *Queries) InsertRollback(ctx context.Context, db DBTX, arg InsertRollbackParams) error {
 	_, err := db.Exec(ctx, insertRollback,
 		arg.ID,
@@ -106,8 +108,10 @@ func (q *Queries) LastRollbackTo(ctx context.Context, db DBTX, arg LastRollbackT
 }
 
 const listRollbacksByProject = `-- name: ListRollbacksByProject :many
-SELECT id, tenant_id, project_id, environment, from_release_id, from_build_id, to_release_id, to_build_id, status, failure_reason, created_by, correlation_id, created_at, finished_at FROM rollbacks
-WHERE tenant_id = $1 AND project_id = $2
+SELECT id, tenant_id, project_id, environment, from_release_id, from_build_id, to_release_id, to_build_id, status, failure_reason, created_by, correlation_id, created_at, finished_at, project_ref FROM rollbacks
+WHERE rollbacks.tenant_id = $1
+  AND project_ref = (SELECT p.id FROM projects p
+                      WHERE p.tenant_id = $1 AND p.name = $2)
 ORDER BY created_at DESC
 LIMIT $3
 `
@@ -118,6 +122,8 @@ type ListRollbacksByProjectParams struct {
 	Limit     int32  `json:"limit"`
 }
 
+// Only the rollbacks of the project that has the name now: a deleted project's
+// rollbacks keep the name in project_id but lost their project_ref (#909).
 func (q *Queries) ListRollbacksByProject(ctx context.Context, db DBTX, arg ListRollbacksByProjectParams) ([]Rollback, error) {
 	rows, err := db.Query(ctx, listRollbacksByProject, arg.TenantID, arg.ProjectID, arg.Limit)
 	if err != nil {
@@ -142,6 +148,7 @@ func (q *Queries) ListRollbacksByProject(ctx context.Context, db DBTX, arg ListR
 			&i.CorrelationID,
 			&i.CreatedAt,
 			&i.FinishedAt,
+			&i.ProjectRef,
 		); err != nil {
 			return nil, err
 		}

@@ -72,6 +72,13 @@ type Release struct {
 	// NULL when CosignAttestEnabled=false (default) OR attest step never
 	// ran. Backed by migration 000019 nullable column.
 	ImageAttestationRekorURL *string `json:"image_attestation_rekor_url,omitempty"`
+
+	// ProjectRef is the projects.id of the project the release was made under,
+	// taken from its build (migration 000086). project_id holds the project
+	// name, which a project created after this one was deleted can reuse;
+	// ProjectRef cannot be reused, and is nil once that project is deleted
+	// (#909). Internal: not part of any API response.
+	ProjectRef *string `json:"-"`
 }
 
 // ReleaseStore defines the interface for release persistence operations.

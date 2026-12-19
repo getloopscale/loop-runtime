@@ -41,6 +41,14 @@ import (
 // rollbackTenant is the tenant every rollback fixture belongs to.
 const rollbackTenant = "tenant-test"
 
+// The project seedTestData creates. Builds, releases and environment targets
+// carry its name in project_id, as the deploy flow writes them, and releases
+// its id in project_ref (#909).
+const (
+	rollbackProjectName = "test-project"
+	rollbackProjectRef  = "proj-test1234"
+)
+
 // --- Fake external services for rollback tests ---
 
 // fakeRollbackDelivery stands in for the container delivery activator: these
@@ -81,7 +89,7 @@ func seedRollbackData(t *testing.T, pool db.DBTX, testID string) (r1ID, r2ID, bu
 	ctx := context.Background()
 
 	tenantID := "tenant-test"
-	projectID := "proj-test1234"
+	projectID := rollbackProjectName
 	env := "production"
 	buildID = fmt.Sprintf("bld-rollback-%s", testID)
 	r1ID = fmt.Sprintf("rel-active-%s", testID)
@@ -89,10 +97,10 @@ func seedRollbackData(t *testing.T, pool db.DBTX, testID string) (r1ID, r2ID, bu
 
 	// Insert a build (FK dependency for releases)
 	_, err := pool.Exec(ctx,
-		`INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)
+		`INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by, project_ref)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		 ON CONFLICT (id) DO NOTHING`,
-		buildID, tenantID, projectID, env, string(statemachine.BPhSucceeded), "corr-rollback", "user-test",
+		buildID, tenantID, projectID, env, string(statemachine.BPhSucceeded), "corr-rollback", "user-test", rollbackProjectRef,
 	)
 	if err != nil {
 		t.Fatalf("failed to seed build: %v", err)
@@ -100,10 +108,10 @@ func seedRollbackData(t *testing.T, pool db.DBTX, testID string) (r1ID, r2ID, bu
 
 	// Insert R2 first (older, SUPERSEDED) — created_at will be earlier
 	_, err = pool.Exec(ctx,
-		`INSERT INTO releases (id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, created_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW() - INTERVAL '10 minutes')
+		`INSERT INTO releases (id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, created_at, project_ref)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW() - INTERVAL '10 minutes', $10)
 		 ON CONFLICT (id) DO NOTHING`,
-		r2ID, buildID, tenantID, projectID, env, string(statemachine.RPhSuperseded), "corr-rollback", "user-test", "commit-r2",
+		r2ID, buildID, tenantID, projectID, env, string(statemachine.RPhSuperseded), "corr-rollback", "user-test", "commit-r2", rollbackProjectRef,
 	)
 	if err != nil {
 		t.Fatalf("failed to seed release R2 (SUPERSEDED): %v", err)
@@ -111,10 +119,10 @@ func seedRollbackData(t *testing.T, pool db.DBTX, testID string) (r1ID, r2ID, bu
 
 	// Insert R1 (newer, ACTIVE)
 	_, err = pool.Exec(ctx,
-		`INSERT INTO releases (id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, created_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+		`INSERT INTO releases (id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, created_at, project_ref)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), $10)
 		 ON CONFLICT (id) DO NOTHING`,
-		r1ID, buildID, tenantID, projectID, env, string(statemachine.RPhActive), "corr-rollback", "user-test", "commit-r1",
+		r1ID, buildID, tenantID, projectID, env, string(statemachine.RPhActive), "corr-rollback", "user-test", "commit-r1", rollbackProjectRef,
 	)
 	if err != nil {
 		t.Fatalf("failed to seed release R1 (ACTIVE): %v", err)
@@ -150,7 +158,7 @@ func cleanupRollbackData(t *testing.T, pool db.DBTX, testID string) {
 		sql  string
 		args []interface{}
 	}{
-		{"DELETE FROM environment_targets WHERE tenant_id = 'tenant-test' AND project_id = 'proj-test1234' AND environment = 'production'", nil},
+		{"DELETE FROM environment_targets WHERE tenant_id = 'tenant-test' AND project_id = 'test-project' AND environment = 'production'", nil},
 		{"DELETE FROM releases WHERE id IN ($1, $2, $3)", []interface{}{r1ID, r2ID, r3ID}},
 		{"DELETE FROM builds WHERE id = $1", []interface{}{buildID}},
 	} {
@@ -195,7 +203,7 @@ func TestRollback_SupersedesPreviousActiveRelease(t *testing.T) {
 	ctx := dbtx.WithTenantScope(context.Background(), rollbackTenant)
 	result, err := orch.Rollback(ctx, release.RollbackRequest{
 		TenantID:      "tenant-test",
-		ProjectID:     "proj-test1234",
+		ProjectID:     rollbackProjectName,
 		ProjectName:   "test-project",
 		Environment:   "production",
 		CorrelationID: "corr-rollback-test",
@@ -235,7 +243,7 @@ func TestRollback_SupersedesPreviousActiveRelease(t *testing.T) {
 	}
 
 	// Assert: environment_target active_release_id points to R2
-	target, err := envTargetStore.Get(ctx, "tenant-test", "proj-test1234", "production")
+	target, err := envTargetStore.Get(ctx, "tenant-test", rollbackProjectName, "production")
 	if err != nil {
 		t.Fatalf("failed to fetch environment_target: %v", err)
 	}
@@ -274,11 +282,11 @@ func TestConcurrentRollbacks_ExactlyOneSucceeds(t *testing.T) {
 	// Insert a third release (R3, also SUPERSEDED, older than R2)
 	r3ID := fmt.Sprintf("rel-superseded2-%s", testID)
 	_, err := seed.Exec(context.Background(),
-		`INSERT INTO releases (id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, created_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW() - INTERVAL '20 minutes')
+		`INSERT INTO releases (id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, created_at, project_ref)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW() - INTERVAL '20 minutes', $10)
 		 ON CONFLICT (id) DO NOTHING`,
-		r3ID, buildID, "tenant-test", "proj-test1234", "production",
-		string(statemachine.RPhSuperseded), "corr-rollback", "user-test", "commit-r3",
+		r3ID, buildID, "tenant-test", rollbackProjectName, "production",
+		string(statemachine.RPhSuperseded), "corr-rollback", "user-test", "commit-r3", rollbackProjectRef,
 	)
 	if err != nil {
 		t.Fatalf("failed to seed release R3: %v", err)
@@ -321,7 +329,7 @@ func TestConcurrentRollbacks_ExactlyOneSucceeds(t *testing.T) {
 
 			res, err := orch.Rollback(ctx, release.RollbackRequest{
 				TenantID:      "tenant-test",
-				ProjectID:     "proj-test1234",
+				ProjectID:     rollbackProjectName,
 				ProjectName:   "test-project",
 				Environment:   "production",
 				CorrelationID: fmt.Sprintf("corr-concurrent-%d", idx),
@@ -362,7 +370,7 @@ func TestConcurrentRollbacks_ExactlyOneSucceeds(t *testing.T) {
 	var activeCount int
 	err = seed.QueryRow(context.Background(),
 		`SELECT COUNT(*) FROM releases
-		 WHERE tenant_id = 'tenant-test' AND project_id = 'proj-test1234'
+		 WHERE tenant_id = 'tenant-test' AND project_id = 'test-project'
 		   AND environment = 'production' AND status = 'ACTIVE'
 		   AND id IN ($1, $2, $3)`,
 		r1ID, r2ID, r3ID,
@@ -384,7 +392,7 @@ func TestConcurrentRollbacks_ExactlyOneSucceeds(t *testing.T) {
 	}
 
 	// Assert: environment_target points to the reactivated release
-	target, err := envTargetStore.Get(ctx, "tenant-test", "proj-test1234", "production")
+	target, err := envTargetStore.Get(ctx, "tenant-test", rollbackProjectName, "production")
 	if err != nil {
 		t.Fatalf("failed to fetch environment_target: %v", err)
 	}

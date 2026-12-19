@@ -556,6 +556,7 @@ func generatedRowToRelease(row generated.Release) *db.Release {
 	if row.ImageAttestationRekorUrl != nil {
 		r.ImageAttestationRekorURL = row.ImageAttestationRekorUrl
 	}
+	r.ProjectRef = row.ProjectRef
 	return r
 }
 
