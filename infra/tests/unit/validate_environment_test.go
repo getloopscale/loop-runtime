@@ -135,7 +135,7 @@ true`)
 	}
 	cmd.Env = append(cmd.Env, "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"),
 		"RECORD="+dir, "RUNNER_TEMP="+dir, "KUBECONFIG="+filepath.Join(dir, "kubeconfig"), "MISSING_SECRET=none", "FAIL_SUITE=never", "RULES="+loadedRules(t),
-		"VALIDATE_CHECKOUT="+dir, "VALIDATE_TOKEN_CMD=true", "VALIDATE_PLAN_CMD=true", "VALIDATE_BIND_CMD=true",
+		"VALIDATE_CHECKOUT="+dir, "VALIDATE_TOKEN_CMD=true", "VALIDATE_PLAN_CMD=true", "VALIDATE_BIND_CMD=true", "VALIDATE_CLEAR_CMD=true",
 		"VALIDATE_SUITE_CMD=source "+suite, "VALIDATE_SCREENS_CMD=true", "DEPLOY_STATE_DIR="+filepath.Join(dir, "state"))
 	cmd.Env = append(cmd.Env, extraEnv...)
 	out, err := cmd.CombinedOutput()
@@ -301,12 +301,12 @@ func TestPreprodRunsStagingsJourneysLessTheDeclaredOnes(t *testing.T) {
 func TestAPreprodBillingRunRunsOnlyItsJourney(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "steps")
 	run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "VALIDATE_BILLING=only", "MISSING_SECRET=preprod/validate-",
-		"VALIDATE_TOKEN_CMD=tee -a "+marker, "VALIDATE_PLAN_CMD=tee -a "+marker, "VALIDATE_BIND_CMD=tee -a "+marker, "VALIDATE_SCREENS_CMD=tee -a "+marker)
+		"VALIDATE_TOKEN_CMD=tee -a "+marker, "VALIDATE_PLAN_CMD=tee -a "+marker, "VALIDATE_BIND_CMD=tee -a "+marker, "VALIDATE_CLEAR_CMD=tee -a "+marker, "VALIDATE_SCREENS_CMD=tee -a "+marker)
 	if run.err != nil || run.groups != "validate: j13\n" {
 		t.Errorf("want j13 alone: %v %q\n%s", run.err, run.groups, run.out)
 	}
 	if _, err := os.Stat(marker); err == nil {
-		t.Error("a billing run seeded identities, set a plan, bound the fixture or opened the screens")
+		t.Error("a billing run seeded identities, set a plan, bound the fixture, deleted projects or opened the screens")
 	}
 	if strings.Contains(run.kubectl, "kind: Pod") || strings.Contains(run.kubectl, "cell-0") {
 		t.Errorf("a billing run needs no database client and no cell:\n%s", run.kubectl)
