@@ -36,6 +36,7 @@ chartDigests:
     "6.24.0": "@sha256:e762e2fddd8df8888138848e24ba317a2955525022c9a27202afc03bcd79f452"
   loopsandbox:
     "0.5.0-sha-44bc848": "@sha256:61c10bfbbfebc4b3d9d35b092c523f011e06c4f9bc0d16ab8d25a606dccef60c"
+    "0.5.0-sha-8a47a9e": "@sha256:43a8deefb61c55bd28056cdd465e72793389f58ab50e764e32f0e0b47dc5aa52"
   metrics-server:
     "3.12.1": "@sha256:86dd1e35e00e9103af557ba1edd283136d855fff7ca323442e95a9fcd3031c16"
   minio:
