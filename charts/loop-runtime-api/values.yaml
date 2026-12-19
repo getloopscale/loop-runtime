@@ -455,12 +455,13 @@ metrics:
 # Injected into the ConfigMap as LOOP_RUNTIME_DATA_PLANE_POLLER_*; the binary refuses
 # to start when enabled without an absolute http(s) prometheusUrl. The
 # loop-runtime-common NetworkPolicy helper adds the monitoring/prometheus:9090 egress
-# rule when enabled is true.
+# rule when enabled is true or prometheusUrl is set, because the Status page's metrics
+# query the same address.
 dataPlanePoller:
   enabled: false
-  # Prometheus base URL reachable from the api pod — the one scraping the
-  # cells' kube-state-metrics (e.g.
-  # http://prometheus-server.monitoring.svc.cluster.local:80).
+  # Prometheus base URL reachable from the api pod. It must answer queries: the
+  # environment's metrics store (core.helmfile sets
+  # http://metrics-store.monitoring.svc.cluster.local:9090), never a Prometheus agent.
   prometheusUrl: ""
   # Scrape cadence, a Go duration.
   interval: "30s"

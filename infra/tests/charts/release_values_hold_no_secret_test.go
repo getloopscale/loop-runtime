@@ -92,10 +92,16 @@ var syncedHelmfiles = append(append([]string{}, platformHelmfiles...), "secrets.
 // and environment, keyed by namespace/name. write-values needs no network.
 func allReleaseValues(t *testing.T, helmfile, env string, extraEnv []string) map[string]any {
 	t.Helper()
+	return allReleaseValuesWith(t, extraEnv, "-f", "infra/helmfile/"+helmfile, "-e", env)
+}
+
+// allReleaseValuesWith is allReleaseValues for any helmfile arguments, selectors included.
+func allReleaseValuesWith(t *testing.T, extraEnv []string, args ...string) map[string]any {
+	t.Helper()
 	dir := t.TempDir()
-	helmfileRun(t, extraEnv,
-		"-f", "infra/helmfile/"+helmfile, "-e", env,
+	args = append(append([]string{}, args...),
 		"--output-file-template", filepath.Join(dir, "{{ .Release.Namespace }}__{{ .Release.Name }}.yaml"), "write-values")
+	helmfileRun(t, extraEnv, args...)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("read the values helmfile wrote: %v", err)
@@ -113,7 +119,7 @@ func allReleaseValues(t *testing.T, helmfile, env string, extraEnv []string) map
 		all[strings.Replace(strings.TrimSuffix(e.Name(), ".yaml"), "__", "/", 1)] = values
 	}
 	if len(all) == 0 {
-		t.Fatalf("helmfile wrote no values for %s/%s; the assertions would pass vacuously", env, helmfile)
+		t.Fatalf("helmfile %s wrote no values; the assertions would pass vacuously", strings.Join(args, " "))
 	}
 	return all
 }

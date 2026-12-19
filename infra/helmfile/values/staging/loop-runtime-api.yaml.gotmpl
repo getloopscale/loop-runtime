@@ -112,14 +112,12 @@ config:
   buildKubeContext: "build"
   runtimeKubeContext: "cell-0"
 
-# The Status page's metrics and the readiness badges come from the metrics store, where
-# the Prometheus agent of every cluster writes (environments/staging.yaml `metricsStore:`).
-# The API queries it from core through monitoring/metrics-store;
+# The readiness poller runs here; the address it and the Status page's metrics query is
+# the metrics store, which core.helmfile sets for every environment (#919).
 # LOOP_RUNTIME_PROMETHEUS_ADDRESS stays empty because canary analysis runs on the cells,
 # where that name does not resolve (#102).
 dataPlanePoller:
   enabled: true
-  prometheusUrl: {{ printf "http://metrics-store.monitoring.svc.cluster.local:%v" .Values.metricsStore.port | quote }}
 
 # The internal ALB the cells' External Secrets call the secret-fetch broker through
 # (cell.helmfile release loop-runtime-broker). It forwards /internal/v1/secret-fetch alone.

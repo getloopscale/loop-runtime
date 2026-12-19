@@ -97,11 +97,10 @@ config:
   buildKubeContext: "build"
   runtimeKubeContext: "cell-0"
 
-# The Status page's metrics and the readiness badges come from the Prometheus server on
-# core. Until the other clusters write their series there (#524), it sees core alone.
+# The readiness poller runs here; the address it and the Status page's metrics query is
+# the metrics store, which core.helmfile sets for every environment (#919).
 dataPlanePoller:
   enabled: true
-  prometheusUrl: "http://prometheus-server.monitoring.svc.cluster.local:80"
 
 # The internal ALB the cells' External Secrets call the secret-fetch broker through
 # (cell.helmfile release loop-runtime-broker, at LOOP_RUNTIME_CORE_API_INTERNAL_URL). Its

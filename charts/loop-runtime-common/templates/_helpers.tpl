@@ -669,8 +669,9 @@ spec:
            no values file has to duplicate it. loop-runtime-api is the one chart
            that declares it (the poller moved there from loop-runtime-app-operator).
            `and` short-circuits on charts that do not declare
-           .Values.dataPlanePoller at all — no leakage. */}}
-    {{- if and .Values.dataPlanePoller .Values.dataPlanePoller.enabled }}
+           .Values.dataPlanePoller at all — no leakage. A prometheusUrl with the
+           poller off still needs the rule: the Status page's metrics query it. */}}
+    {{- if and .Values.dataPlanePoller (or .Values.dataPlanePoller.enabled .Values.dataPlanePoller.prometheusUrl) }}
     - ports:
         - protocol: TCP
           port: 9090

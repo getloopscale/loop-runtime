@@ -1,6 +1,6 @@
-# preprod: the core Prometheus is a server, with no metrics store (environments/preprod.yaml
-# declares no `metricsStore:`). Until the build cluster and the cells write their series to
-# it (#524), it holds core's alone.
+# preprod: the core Prometheus is an agent (core.helmfile merges values-prometheus-agent.yaml
+# last) that writes to the metrics-store release on core, like the Prometheus of the build
+# cluster and of each cell. It answers no query: consumers read the store (#919).
 #
 # The cells are EKS clusters, not k3d ones (../../../helm/monitoring/values-prometheus.yaml).
 k3dCellTarget: false

@@ -2,9 +2,11 @@ package projectmetricshttp
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -181,3 +183,57 @@ var _ PrometheusQueryClient = (*prometheusClient)(nil)
 
 // silence unused imports if the file is trimmed during refactor.
 var _ = url.Values{}
+
+// A refusal comes back typed, with the status and the start of the body, and the body
+// keeps no label value of the query even when Prometheus echoes part of it.
+func TestPrometheusClient_QueryRange_RefusalCarriesStatusAndScrubbedBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`parse error near tenant_id="tn-secret" in ` + strings.Repeat("x", 2*maxBodyExcerpt)))
+	}))
+	defer srv.Close()
+
+	_, err := NewPrometheusClient(srv.URL, nil).QueryRange(context.Background(), `up{tenant_id="tn-secret"}`, 1, 2, 1)
+	var refusal *PrometheusResponseError
+	if !errors.As(err, &refusal) {
+		t.Fatalf("err = %v, want a *PrometheusResponseError", err)
+	}
+	if refusal.StatusCode != http.StatusBadRequest {
+		t.Errorf("StatusCode = %d, want 400", refusal.StatusCode)
+	}
+	if !strings.HasPrefix(refusal.BodyExcerpt, "parse error near") || len(refusal.BodyExcerpt) > maxBodyExcerpt {
+		t.Errorf("BodyExcerpt = %q, want the start of the body, at most %d bytes", refusal.BodyExcerpt, maxBodyExcerpt)
+	}
+	if strings.Contains(err.Error(), "tn-secret") {
+		t.Errorf("the error leaks a label value of the query: %q", err)
+	}
+}
+
+// No HTTP answer comes back typed as unreachable, without the request URL.
+func TestPrometheusClient_QueryRange_NoAnswerIsUnreachable(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+
+	_, err := NewPrometheusClient(srv.URL, nil).QueryRange(context.Background(), `up{tenant_id="tn-secret"}`, 1, 2, 1)
+	var unreachable *PrometheusUnreachableError
+	if !errors.As(err, &unreachable) {
+		t.Fatalf("err = %v, want a *PrometheusUnreachableError", err)
+	}
+	if strings.Contains(err.Error(), "tn-secret") || strings.Contains(err.Error(), "query_range") {
+		t.Errorf("the error carries the request URL: %q", err)
+	}
+}
+
+// A 200 whose body is not a query result is a bad response, not an empty one.
+func TestPrometheusClient_QueryRange_UndecodableBodyIsBadResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<html>proxy login</html>`))
+	}))
+	defer srv.Close()
+
+	_, err := NewPrometheusClient(srv.URL, nil).QueryRange(context.Background(), "up", 1, 2, 1)
+	var refusal *PrometheusResponseError
+	if !errors.As(err, &refusal) || refusal.StatusCode != http.StatusOK {
+		t.Fatalf("err = %v, want a *PrometheusResponseError with status 200", err)
+	}
+}
