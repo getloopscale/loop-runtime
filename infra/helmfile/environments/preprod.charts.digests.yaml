@@ -35,6 +35,7 @@ chartDigests:
   loki:
     "6.24.0": "@sha256:e762e2fddd8df8888138848e24ba317a2955525022c9a27202afc03bcd79f452"
   loopsandbox:
+    "0.5.0-sha-44bc848": "@sha256:61c10bfbbfebc4b3d9d35b092c523f011e06c4f9bc0d16ab8d25a606dccef60c"
     "0.5.0-sha-88e395d": "@sha256:2c4814131eb77859962b55d175fb408408cdb9f10b89658fc5c9ff9c25eeb833"
   metrics-server:
     "3.12.1": "@sha256:86dd1e35e00e9103af557ba1edd283136d855fff7ca323442e95a9fcd3031c16"
@@ -50,7 +51,6 @@ chartDigests:
     "0.9.0": "@sha256:b26445bdc874f3a716231dd465e3d20e215912a888eae872a4b627d87e3a77b9"
   policy-controller:
     "0.10.1": "@sha256:faacf3934e317ed806a630f762cf37146215c4ef8549f5fd57fc1db314f91fc9"
-    "0.8.1": "@sha256:c438645ecf49f18e2d7d8308d73fea69e126fcc2a485365cbd0bdf738a8aef18"
   postgresql:
     "18.6.2": "@sha256:870c25bce4191d0e10a02bdbe0cc7a455716814989a3f16d13f5b624302922be"
   prometheus:
