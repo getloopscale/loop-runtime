@@ -83,6 +83,8 @@ config:
   # The CloudFront KeyValueStore the API publishes the host to cell routes of tenant apps
   # to (infra-live edge/app-routes) (#68).
   edgeKvsArn: {{ requiredEnv "LOOP_RUNTIME_EDGE_KVS_ARN" | quote }}
+  # The cells whose edge canary the API publishes a route for (environments/preprod.yaml).
+  edgeCanaryCells: {{ if .Values.edgeCanary }}{{ range $i, $c := .Values.cells }}{{ if $i }},{{ end }}{{ $c.id }}{{ end }}{{ end }}
   corsAllowedOrigin: {{ .Values.dashboardOrigin | quote }}
   billingUpgradeUrl: {{ printf "%s/billing" (.Values.uiBaseUrl | trimSuffix "/") | quote }}
   # Empty: with no static key and the IRSA role above, the API signs with the AWS

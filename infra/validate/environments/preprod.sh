@@ -294,46 +294,24 @@ prepare() {
   sql_pod || { echo "the pod $SQL_POD, which reaches the database, did not start" >&2; return 1; }
 }
 
-# finish: keeps the log and the screens' report as evidence, with every secret of the run and
-# every session and token it made taken out, and removes those and the database client.
+# secret_files: the secrets the run read, one per line; redact takes their values out of the evidence.
+secret_files() {
+  find "$SECRETS_DIR" -maxdepth 1 -type f 2>/dev/null
+}
+
+# finish: keeps the log, the service logs of a failed round (keep_service_logs, in a directory
+# of their own) and the screens' report as evidence, redacted (redact in validate.sh), and
+# removes the secrets, the sessions, the tokens and the database client.
 finish() {
   local code=0
   mkdir -p "$EVIDENCE_DIR" || code=1
-  python3 -I - "$EVIDENCE_DIR" "$STATE_DIR" "$SECRETS_DIR" <<'PY' || code=1
-import json, pathlib, sys
-
-evidence, state, secrets = map(pathlib.Path, sys.argv[1:])
-
-def strings(value):
-    if isinstance(value, dict):
-        value = list(value.values())
-    if isinstance(value, list):
-        return [s for v in value for s in strings(v)]
-    return [str(value)]
-
-found = set()
-sources = [p for p in secrets.glob("*") if p.is_file()]
-sources += [p for p in (state / "validate").rglob("*") if p.name in ("jwt", "session")]
-for path in sources:
-    text = path.read_text(errors="replace")
-    try:
-        values = strings(json.loads(text))
-    except ValueError:
-        values = [text]
-    # A key of several lines is searched line by line too, as a log may wrap it.
-    found.update(part.strip() for v in values for part in [v, *v.splitlines()])
-found = sorted((s for s in found if len(s) >= 16 and not s.startswith("-----")), key=len, reverse=True)
-for path in [*(state / "logs").glob("*.log"), state / "screens" / "report.json"]:
-    if not path.is_file():
-        continue
-    text = path.read_text(errors="replace")
-    for secret in found:
-        text = text.replace(secret, "[redacted]")
-    (evidence / path.name).write_text(text)
-    for line in text.splitlines():
-        if "[FAIL]" in line or line.lstrip().startswith("✘"):
-            print(line)
-PY
+  local -a kept=()
+  local file
+  while read -r file; do kept+=("$file"); done < <(cd "$STATE_DIR/logs" 2>/dev/null && find . -type f -name '*.log' | sed 's|^\./||')
+  (( ${#kept[@]} == 0 )) || redact "$STATE_DIR/logs" "$EVIDENCE_DIR" "${kept[@]}" || code=1
+  [[ ! -f "$STATE_DIR/screens/report.json" ]] || redact "$STATE_DIR/screens" "$EVIDENCE_DIR" report.json || code=1
+  # The failures of the run; a service's own lines are not repeated here.
+  grep -hE '\[FAIL\]|^[[:space:]]*✘' "$EVIDENCE_DIR"/*.log "$EVIDENCE_DIR/report.json" 2>/dev/null || true
   rm -rf "$STATE_DIR" || code=1
   # A directory the caller gave is the caller's.
   [[ -n "${VALIDATE_SECRETS_DIR:-}" ]] || rm -rf "$SECRETS_DIR" || code=1

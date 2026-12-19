@@ -18,3 +18,28 @@ dataPlaneHealth:
     - service: loopmem
       url: http://loopmem.loop-runtime-data-plane.svc:8080/v1/health/ready
 {{- end }}
+{{- if .Values | get "openbaoEnabled" false }}
+# OpenBao on the secrets cluster, at the address values/preprod/loop-runtime-api.yaml.gotmpl
+# gives the API: core's selector-less Service (infra/preprod/openbao-ready.sh) sends it to
+# the secrets cluster's NodePort. A standby answers 200 too.
+openbaoHealth:
+  url: https://openbao.secrets-system.svc.cluster.local:8200/v1/sys/health?standbyok=true
+{{- end }}
+{{- if .Values | get "edgeCanary" false }}
+# Each cell's edge canary at its public address under appsDomain, which CloudFront routes by
+# the key value store to the cell's origin. The store is on core, with no prober outside the
+# clusters, so core's blackbox exporter asks from inside the VPC, through the NAT gateway.
+edgeCanaryProbe:
+  targets:
+{{- range .Values.cells }}
+    - {{ printf "https://edge-canary-%s.%s" .id $.Values.appsDomain }}
+{{- end }}
+{{- end }}
+# The certificates of the console entry's public hosts (ACM, on the core ALB) and of the
+# artifacts host, which infra-live validates through Cloudflare DNS. A renewal that fails
+# shows here a week before the certificate ends.
+publicTLS:
+  targets:
+{{- range list .Values.uiBaseUrl .Values.publicCloudUrl .Values.publicAuthUrl .Values.publicMcpUrl .Values.artifactsOrigin (printf "https://api.%s" .Values.domain) (printf "https://%s" (.Values | get "grafana.publicHost")) }}
+    - {{ printf "%s:443" (. | trimPrefix "https://" | trimSuffix "/") }}
+{{- end }}
