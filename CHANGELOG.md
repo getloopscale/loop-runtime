@@ -110,6 +110,8 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A release becomes active again after migration 000083: the cross-tenant role that appends the deploy event may now read `platform_events`, which the append needs to return the new event id. Until then every activation failed with `permission denied for table platform_events` (#886).
+
 - The preprod validation's alert rules check runs on the runner's Python 3.9: it counts without `Counter.total`, and a check that stops without printing names itself and its error instead of an empty item (#884).
 
 - The preprod console starts: its values set `stripeMode: "test"`, which the console requires in its production mode since loop-console#847, as staging already did (#772).
