@@ -239,7 +239,10 @@ func (d *ProjectDeleter) Delete(ctx context.Context, req ProjectDeleteInput) (*P
 			return nil, err
 		}
 
-		// All environments removed — delete the project record
+		// All environments removed — delete the project record. Its builds need
+		// no step of their own: builds.project_ref references the record ON
+		// DELETE SET NULL, so they stop being listed under the name and a
+		// project recreated with it starts with no builds (#908).
 		if err := d.projectStore.DeleteProject(ctx, req.TenantID, req.ProjectID); err != nil {
 			slog.Warn("failed to delete project record (non-fatal, environments already cleaned)",
 				"project_id", req.ProjectID, "error", err)
