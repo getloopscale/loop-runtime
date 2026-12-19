@@ -10,7 +10,8 @@
 // its own.
 // Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=s3-upload
 // LIVE pre-conditions: loopstore runs with STORAGE_S3_PUBLIC_ENDPOINT set to
-// https://$LOOP_RUNTIME_DOGFOOD_S3_HOST, and LOOP_RUNTIME_DOGFOOD_JWT_PATH holds a session.
+// https://$LOOP_RUNTIME_DOGFOOD_S3_HOST, LOOP_RUNTIME_DOGFOOD_S3_ORIGIN says what serves that
+// host, and LOOP_RUNTIME_DOGFOOD_JWT_PATH holds a session.
 
 package dogfood
 
@@ -91,15 +92,15 @@ var _ = Describe("S3 edge upload", Label("live", "dogfood", "s3-upload"), Ordere
 		Expect(status).To(Equal(200), "presign-commit answered %d: %v", status, out)
 	})
 
-	// A presigned URL that also names another AWS API in X-Amz-Target still reaches only
-	// the S3 object: the edge forwards it, and the emulator must not route it elsewhere.
-	It("reads the file back through a presigned GET, even with a Secrets Manager target", func() {
-		target := presigned("presign-download", fmt.Sprintf(`{"path":%q}`, path))
-
+	// get sends a presigned GET as a download the console opens: a cross-site navigation
+	// (#314), with header added. It returns the status and the body.
+	get := func(target string, header http.Header) (int, string) {
+		GinkgoHelper()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		Expect(err).ToNot(HaveOccurred())
-		req.Header.Set("X-Amz-Target", "secretsmanager.ListSecrets")
-		// A download opened from the console is a cross-site navigation (#314).
+		for k, v := range header {
+			req.Header[k] = v
+		}
 		req.Header.Set("Sec-Fetch-Site", "cross-site")
 		req.Header.Set("Sec-Fetch-Mode", "navigate")
 		resp, err := env.HTTPClient.Do(req)
@@ -107,8 +108,24 @@ var _ = Describe("S3 edge upload", Label("live", "dogfood", "s3-upload"), Ordere
 		defer resp.Body.Close()
 		got, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 		Expect(err).ToNot(HaveOccurred())
+		return resp.StatusCode, string(got)
+	}
 
-		Expect(resp.StatusCode).To(Equal(200), "the presigned GET answered %d", resp.StatusCode)
-		Expect(string(got)).To(Equal(content))
+	It("reads the file back through a presigned GET", func() {
+		status, got := get(presigned("presign-download", fmt.Sprintf(`{"path":%q}`, path)), nil)
+		Expect(status).To(Equal(200), "the presigned GET answered %d: %s", status, got)
+		Expect(got).To(Equal(content))
+	})
+
+	// A presigned URL that also names another AWS API in X-Amz-Target reaches no other API.
+	// What answers depends on what serves the S3 host (LOOP_RUNTIME_DOGFOOD_S3_ORIGIN): staging's
+	// edge passes the request on to the emulator, which must route it by its path and serve
+	// the file; Amazon S3 refuses the header, which the URL does not sign (#888).
+	It("reaches no other AWS API with a presigned GET that names Secrets Manager", func() {
+		want, err := foreignTargetAnswerFor(os.Getenv(S3OriginEnv), content)
+		Expect(err).ToNot(HaveOccurred())
+		status, got := get(presigned("presign-download", fmt.Sprintf(`{"path":%q}`, path)),
+			http.Header{"X-Amz-Target": {"secretsmanager.ListSecrets"}})
+		Expect(want.match(status, got)).To(Succeed(), "the presigned GET with a Secrets Manager target")
 	})
 })

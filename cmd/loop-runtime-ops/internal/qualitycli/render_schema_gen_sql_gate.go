@@ -26,7 +26,23 @@ func init() {
 func setupRenderSchemaGenSQL(fs *flag.FlagSet) Check {
 	render := fs.Bool("render", false, "run the destructive render pipeline (spins docker + rewrites schema.gen.sql); default is check-only")
 	advisoryOnly := fs.Bool("advisory-only", false, "return Warn instead of failure when a required tool is missing")
+	verifyContainer := fs.String("verify-container", "", "compare schema.gen.sql with the dump of a database the migrations were already applied to, in this PostgreSQL container (CI)")
+	verifyDatabase := fs.String("verify-database", "", "the migrated database inside --verify-container")
 	return func(inv Invocation) (verdict.Result, error) {
+		if *verifyContainer != "" {
+			outcome, err := renderschemagensql.Verify(renderschemagensql.VerifyConfig{
+				RepoRoot: inv.Root, Container: *verifyContainer, Database: *verifyDatabase,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if outcome.Verdict() == verdict.Fail {
+				inv.Stderr.Printf("render-schema-gen-sql: FAIL — %s\n", outcome.Report)
+				return outcome, nil
+			}
+			inv.Stdout.Println("render-schema-gen-sql: PASS — schema.gen.sql matches the migrated database")
+			return outcome, nil
+		}
 		cfg := renderschemagensql.Config{RepoRoot: inv.Root, AdvisoryOnly: *advisoryOnly}
 		if !*render {
 			outcome, err := renderschemagensql.Check(cfg)

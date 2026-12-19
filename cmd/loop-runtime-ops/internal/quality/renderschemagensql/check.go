@@ -166,7 +166,7 @@ func Render(cfg Config) (Outcome, error) {
 	}
 
 	// Step 5: pg_dump INSIDE container.
-	rawDump, err := pgDumpInContainer(pgCID)
+	rawDump, err := pgDumpInContainer(pgCID, dbName)
 	if err != nil {
 		return Outcome{}, fmt.Errorf("pg_dump: %w", err)
 	}
@@ -332,10 +332,10 @@ func runMigrate(dir, dsn string) error {
 
 // pgDumpInContainer executes pg_dump inside the container, as the superuser
 // over the unix socket, and returns the raw dump.
-func pgDumpInContainer(cid string) (string, error) {
+func pgDumpInContainer(cid, database string) (string, error) {
 	cmd := exec.Command("docker", "exec", cid,
 		"pg_dump",
-		"--username="+superuser, "--dbname="+dbName,
+		"--username="+superuser, "--dbname="+database,
 		"--no-owner", "--no-privileges",
 		"--schema-only", "--no-comments",
 	)
@@ -425,4 +425,104 @@ SELECT 1 AS probe;
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	return nil
+}
+
+// ErrSchemaStale is returned when the committed schema.gen.sql differs from
+// the schema the migrations produce.
+var ErrSchemaStale = errors.New("api/internal/db/schema.gen.sql does not match the migrations")
+
+// regenerateHint is the command that rewrites schema.gen.sql from the migrations.
+const regenerateHint = "regenerate it with `task db:render-schema` " +
+	"(loop-runtime-ops quality render-schema-gen-sql --render; needs docker, migrate and sqlc), " +
+	"then run `task db:generate` and commit both"
+
+// maxReportedLines bounds the lines a stale-schema failure lists.
+const maxReportedLines = 40
+
+// VerifyConfig names a PostgreSQL container whose database the whole
+// migration chain was already applied to, as the owner.
+type VerifyConfig struct {
+	RepoRoot string
+	// Container is the id of the container; pg_dump runs inside it, so the
+	// dump comes from the server's own version.
+	Container string
+	// Database is the migrated database in it.
+	Database string
+}
+
+// VerifyOutcome is the comparison of the committed file with the dump.
+type VerifyOutcome struct {
+	// Stale is set when they differ; Report then says how and how to fix it.
+	Stale  bool
+	Report string
+}
+
+// Verdict is Fail when the committed file is stale.
+func (o VerifyOutcome) Verdict() verdict.Verdict { return verdict.FromPass(!o.Stale) }
+
+// Verify dumps the migrated database the way Render does and compares the
+// committed schema.gen.sql with it. CI runs it after the tenant-isolation job
+// has migrated its database, so the check adds a dump and no second
+// database. An error means the comparison could not be made.
+func Verify(cfg VerifyConfig) (VerifyOutcome, error) {
+	if cfg.Container == "" || cfg.Database == "" {
+		return VerifyOutcome{}, fmt.Errorf("verify schema.gen.sql: the container and the database are both required")
+	}
+	committed, err := os.ReadFile(filepath.Join(cfg.RepoRoot, schemaOutSubdir))
+	if err != nil {
+		return VerifyOutcome{}, fmt.Errorf("read %s: %w", schemaOutSubdir, err)
+	}
+	raw, err := pgDumpInContainer(cfg.Container, cfg.Database)
+	if err != nil {
+		return VerifyOutcome{}, fmt.Errorf("pg_dump: %w", err)
+	}
+	if stale := compareSchema(string(committed), postProcess(raw)); stale != nil {
+		return VerifyOutcome{Stale: true, Report: stale.Error()}, nil
+	}
+	return VerifyOutcome{}, nil
+}
+
+// compareSchema reports the lines that differ between the committed file and
+// the dump, each prefixed with - (only committed) or + (only dumped).
+func compareSchema(committed, dumped string) error {
+	if committed == dumped {
+		return nil
+	}
+	var report []string
+	for _, l := range lineDelta(committed, dumped) {
+		if len(report) == maxReportedLines {
+			report = append(report, "...")
+			break
+		}
+		report = append(report, l)
+	}
+	if len(report) == 0 {
+		report = append(report, "(same lines in another order)")
+	}
+	return fmt.Errorf("%w; %s.\n%s", ErrSchemaStale, regenerateHint, strings.Join(report, "\n"))
+}
+
+// lineDelta lists the non-blank lines one side has more often than the other.
+func lineDelta(committed, dumped string) []string {
+	count := map[string]int{}
+	for _, l := range strings.Split(committed, "\n") {
+		count[l]++
+	}
+	for _, l := range strings.Split(dumped, "\n") {
+		count[l]--
+	}
+	var out []string
+	seen := map[string]bool{}
+	emit := func(text string, sign string, want func(int) bool) {
+		for _, l := range strings.Split(text, "\n") {
+			if strings.TrimSpace(l) == "" || seen[sign+l] || !want(count[l]) {
+				continue
+			}
+			seen[sign+l] = true
+			out = append(out, sign+" "+l)
+		}
+	}
+	emit(committed, "-", func(n int) bool { return n > 0 })
+	emit(dumped, "+", func(n int) bool { return n < 0 })
+	return out
 }

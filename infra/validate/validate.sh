@@ -70,8 +70,8 @@ SCREENS_CMD="${VALIDATE_SCREENS_CMD:-run_screens}"
 # (it answers 404 on /health/deep).
 export LOOP_RUNTIME_DOGFOOD_CLOUD_URL LOOP_RUNTIME_DOGFOOD_APP_URL LOOP_RUNTIME_DOGFOOD_AUTH_URL \
   LOOP_RUNTIME_DOGFOOD_MCP_URL LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL LOOP_RUNTIME_DOGFOOD_METRICS_STORE_URL \
-  LOOP_RUNTIME_DOGFOOD_VOLUME_STATS LOOP_RUNTIME_DOGFOOD_DB_ACCESS LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS \
-  LOOP_RUNTIME_DOGFOOD_S3_HOST LOOP_RUNTIME_DOGFOOD_S3_BUCKET LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN \
+  LOOP_RUNTIME_DOGFOOD_VOLUME_STATS LOOP_RUNTIME_DOGFOOD_DB_ACCESS LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS LOOP_RUNTIME_DOGFOOD_SANDBOX_DRIVER \
+  LOOP_RUNTIME_DOGFOOD_S3_HOST LOOP_RUNTIME_DOGFOOD_S3_ORIGIN LOOP_RUNTIME_DOGFOOD_S3_BUCKET LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN \
   LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX
 # The validation identity, $IDENTITY@getloopscale.com, and its Kratos session, for the
 # journeys that act as its browser.
@@ -123,7 +123,8 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     as well, has that certificate recorded by the API, still serves after a promote to
 #     its environment and after a rollback to an older release, and stops serving once removed.
 #     It needs kubectl and the cell contexts (run_suite).
-#   sandbox: with the token of the validation identity alone, creates a code sandbox
+#   sandbox: with the token of the validation identity alone, checks that the sandbox
+#     service runs the driver the environment deploys, creates a code sandbox
 #     through loop-console's /v1/sandboxes, runs a plain `pip install pandas` in it and
 #     uses the library, checks that it reaches no address inside the platform, then
 #     creates one restricted to pypi.org, sees example.com refused and listed among
@@ -147,7 +148,8 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     gets a CORS preflight answer.
 #   s3-upload: uploads a file straight to the S3 host with a presigned URL, as the Workspace
 #     screen does, commits it and reads it back. The host must answer the CORS preflight a
-#     browser sends from the console's origin, and refuse one from another origin.
+#     browser sends from the console's origin, and refuse one from another origin. A
+#     presigned GET that names Secrets Manager in X-Amz-Target reaches no other API.
 #   lens-judge: with an API key minted on the console, sends a one-span trace to
 #     /v1/lens, asks the trace copilot one question and runs one experiment over a
 #     dataset of that trace, both answered by looptrace's model provider; the dataset

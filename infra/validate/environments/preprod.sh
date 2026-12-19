@@ -69,6 +69,7 @@ LOOP_RUNTIME_DOGFOOD_METRICS_STORE_URL="" # set from the port-forward
 METRICS_STORE_FORWARD="core monitoring svc/metrics-store 9090"
 LOOP_RUNTIME_DOGFOOD_VOLUME_STATS=exported
 LOOP_RUNTIME_DOGFOOD_S3_HOST=s3.us-east-1.amazonaws.com
+LOOP_RUNTIME_DOGFOOD_S3_ORIGIN=amazon-s3
 LOOP_RUNTIME_DOGFOOD_S3_BUCKET="" LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="" # only s3-edge reads them
 # The prefix of the tenant image repositories (tenantRegistry.repositoryPrefix in
 # infra/helmfile/environments/preprod.yaml). image-size-cap lists its app's repository with
@@ -79,6 +80,8 @@ LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX=loop-runtime-preprod-tenants
 LOOP_RUNTIME_DOGFOOD_DB_ACCESS=public
 # The metadata service and the VPC's resolver; prepare adds the API of the sandboxes' cluster.
 LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS="169.254.169.254:80 10.50.0.2:53"
+# Each sandbox is a Firecracker microVM on cell-0's KVM node (values/preprod/loopsandbox.yaml.gotmpl).
+LOOP_RUNTIME_DOGFOOD_SANDBOX_DRIVER=firecracker
 
 GITHUB_APP_FILE="$SECRETS_DIR/github-app"
 LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO=getloopscale/preprod-fixture-app
