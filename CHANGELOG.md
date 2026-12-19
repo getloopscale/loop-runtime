@@ -110,6 +110,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Staging's emulated ECR takes an image layer of up to 2 GiB (`EMULATOR_MAX_BODY_BYTES` in `infra/staging/systemd/aws-emulator.service`), up from 1 GiB. The image-size-cap journey pushes a layer of 1100 MiB, which the emulator refused with 413 before the API could measure the image, so the build failed in `build-image-app` instead of with the cap's refusal. ECR takes a layer of up to 52,000 MiB; the new ceiling reaches the host at the next nightly rebuild (#898).
 - Validation: before any journey, `infra/validate/validate.sh` deletes every project the validation's identities hold, the fixture's `sample` included, each disconnected from its repository first, and stops before the journeys when a delete fails. Preprod, which nothing rebuilds between rounds, had started a round from the earlier round's `sample` and its failed deploy, and the nine `sample` journeys failed on it. The end of a run still deletes nothing (#894).
 - A release becomes active again after migration 000083: the cross-tenant role that appends the deploy event may now read `platform_events`, which the append needs to return the new event id. Until then every activation failed with `permission denied for table platform_events` (#886).
 

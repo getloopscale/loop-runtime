@@ -17,8 +17,11 @@ Environment=EMULATOR_RDS_BACKEND=docker
 Environment=EMULATOR_ELASTICACHE_BACKEND=docker
 Environment=EMULATOR_ELB_LISTENER_SOCKETS=off
 Environment=EMULATOR_BIND_ADDRESS=172.29.0.1
-# docker push sends each image layer in one request, and the default cap is 16 MiB.
-Environment=EMULATOR_MAX_BODY_BYTES=1073741824
+# docker push sends each image layer in one request, and the default cap is 16 MiB. ECR
+# takes a layer of up to 52,000 MiB and the image size cap is measured after the push, so
+# this must pass a layer past the starter plan's 1 GiB cap (the image-size-cap journey
+# pushes 1100 MiB). The body is held in memory, so it stops at 2 GiB on this host.
+Environment=EMULATOR_MAX_BODY_BYTES=2147483648
 # The emulated ECR keeps tenant images in this process's memory; the default is 512 MiB.
 Environment=EMULATOR_ECR_MAX_STORED_BYTES=8589934592
 # The emulated S3 keeps objects in this process's memory too; the defaults are 1,000
