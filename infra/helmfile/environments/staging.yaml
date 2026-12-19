@@ -142,9 +142,10 @@ platformImages:
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
     # default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER, and it sets container
-    # (getloopscale/loop-sandbox#62). Build 8a47a9e reports the images it runs in
-    # GET /v1/capabilities, which the sandbox journeys read (getloopscale/loop-sandbox#107).
-    loopsandbox: "sha-8a47a9e"
+    # (getloopscale/loop-sandbox#62). It reports the images it runs in GET /v1/capabilities,
+    # which the sandbox journeys read (getloopscale/loop-sandbox#107). Build 4d1f326 is the one
+    # preprod runs, with the firecracker guest CA bundle (getloopscale/loop-sandbox#80).
+    loopsandbox: "sha-4d1f326"
     # The data-plane services, each published by its own repository: loop-trace public on
     # GHCR, loop-rag private there (pulled with aws.imagePullSecret).
     # loop-trace develop 9f9cc5e adds the observability:mint-write scope, which loopprompt's

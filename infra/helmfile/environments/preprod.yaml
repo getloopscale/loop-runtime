@@ -165,10 +165,11 @@ platformImages:
     loopskills: "f5ca6938bcf14bce198aa304590b5eb4d06f3118"
     loopdatabases: "d601c507ceba53c0fdf5375f50b6d0e731fb26ff"
     # loopsandbox-firecracker, the files its microVMs boot from, has the same tag, so image and
-    # assets move together: 8a47a9e's API refuses an image, and its guest agent in the root
-    # filesystem answers a missing program with exit 127 (getloopscale/loop-sandbox#107). Staging
-    # runs the same commit on the container driver.
-    loopsandbox: "8a47a9eafcd5ffac4e2d32e8d6035519286a971f"
+    # assets move together: the API refuses an image, its guest agent answers a missing program
+    # with exit 127 (getloopscale/loop-sandbox#107), and from 4d1f326 the root filesystem has a
+    # CA bundle, so HTTPS clients in the guest verify servers (getloopscale/loop-sandbox#80).
+    # Staging runs the same commit on the container driver.
+    loopsandbox: "4d1f326c50bf7610a7ebd82be88924201bdf0955"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -340,7 +341,7 @@ dataPlane:
 sandbox:
   cell: cell-0
   host: sandbox.preprod.getloopscale.com
-  chartVersion: 0.5.0-sha-8a47a9e
+  chartVersion: 0.5.0-sha-4d1f326
 
 registries:
   docrPrefix: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"

@@ -39,6 +39,7 @@ chartDigests:
   loki:
     "6.24.0": "@sha256:e762e2fddd8df8888138848e24ba317a2955525022c9a27202afc03bcd79f452"
   loopsandbox:
+    "0.5.0-sha-4d1f326": "@sha256:fdca004c7cc11793956a6f0d783fdfd61b02fae4d2504bc20ae2dd53f9521046"
     "0.5.0-sha-8a47a9e": "@sha256:43a8deefb61c55bd28056cdd465e72793389f58ab50e764e32f0e0b47dc5aa52"
   metrics-server:
     "3.12.1": "@sha256:86dd1e35e00e9103af557ba1edd283136d855fff7ca323442e95a9fcd3031c16"
