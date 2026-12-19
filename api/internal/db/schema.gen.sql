@@ -338,6 +338,7 @@ CREATE TABLE public.builds (
     started_at timestamp with time zone,
     finished_at timestamp with time zone,
     bundle_digest text,
+    project_ref text,
     CONSTRAINT builds_status_check CHECK ((status = ANY (ARRAY['QUEUED'::text, 'RUNNING'::text, 'RELEASING'::text, 'SUCCEEDED'::text, 'FAILED'::text, 'CANCELLING'::text, 'CANCELLED'::text])))
 );
 
@@ -1624,6 +1625,10 @@ CREATE INDEX idx_builds_cell_status_created ON public.builds USING btree (cell_i
 
 CREATE INDEX idx_builds_processing_since ON public.builds USING btree (processing_since) WHERE (processing_by IS NOT NULL);
 
+-- Name: idx_builds_project_ref; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_builds_project_ref ON public.builds USING btree (project_ref, created_at DESC);
+
 -- Name: idx_builds_tenant_project; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_builds_tenant_project ON public.builds USING btree (tenant_id, project_id, created_at DESC);
@@ -2039,6 +2044,11 @@ ALTER TABLE ONLY public.accounts
 
 ALTER TABLE ONLY public.build_apps
     ADD CONSTRAINT build_apps_build_id_fkey FOREIGN KEY (build_id) REFERENCES public.builds(id) ON DELETE CASCADE;
+
+-- Name: builds builds_project_ref_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.builds
+    ADD CONSTRAINT builds_project_ref_fkey FOREIGN KEY (project_ref) REFERENCES public.projects(id) ON DELETE SET NULL;
 
 -- Name: cost_counters cost_counters_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 

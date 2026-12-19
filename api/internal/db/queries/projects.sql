@@ -176,7 +176,9 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL (
   SELECT b.status, b.created_at, b.apps_spec, b.environment
   FROM builds b
-  WHERE b.tenant_id = p.tenant_id AND b.project_id = p.name
+  -- project_ref, not the name: a deleted project of the same name left its
+  -- builds behind (#908).
+  WHERE b.tenant_id = p.tenant_id AND b.project_ref = p.id
   ORDER BY b.created_at DESC, b.id DESC
   LIMIT 1
 ) latest_build ON true
