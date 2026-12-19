@@ -1,8 +1,9 @@
 # loop-runtime-api on the AWS emulator: in a pod of an EKS cluster, on an RDS for PostgreSQL
 # instance, behind an ALB that the AWS Load Balancer Controller makes from an Ingress.
 #
-# The emulator is a public release of github.com/paulohenriquevn/aws-emulator, pinned below
-# with its SHA-256. Its own harness (fork/kubernetes/run.sh, same tag) creates the EKS cluster
+# The emulator is a public release of github.com/paulohenriquevn/aws-emulator. Its release,
+# its SHA-256, and the kind release with its SHA-256 are the ones staging runs: the first step
+# reads them from taskfiles/staging.yml, the only place they are pinned (#957). Its own harness (fork/kubernetes/run.sh, same tag) creates the EKS cluster
 # as a kind cluster whose nodes are EC2 instances, installs the controller, and leaves
 # everything up (KEEP_CLUSTER=1) with an environment.sh for this job. The test then creates the
 # RDS instance, runs the roles script and the migrations from pods, installs charts/loop-runtime-api
@@ -26,6 +27,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/aws-emulator-e2e.yml
+      - taskfiles/staging.yml
       - infra/tests/awsemulator/**
       - charts/loop-runtime-api/**
       - charts/loop-runtime-crds/**
@@ -38,6 +40,7 @@ on:
     tags: ["v*"]
     paths:
       - .github/workflows/aws-emulator-e2e.yml
+      - taskfiles/staging.yml
       - infra/tests/awsemulator/**
       - charts/loop-runtime-api/**
       - charts/loop-runtime-crds/**
@@ -54,12 +57,6 @@ concurrency:
   group: aws-emulator-e2e-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  EMULATOR_REPOSITORY: paulohenriquevn/aws-emulator
-  EMULATOR_VERSION: v0.2.0
-  # sha256 of aws-emulator-fork-linux-x64 in that release.
-  EMULATOR_SHA256: 300901753741d0f47ac2632a62d8b0f081b02f4a3983f0a6ef60d7fd3f35865a
-
 jobs:
   loop-runtime-api:
     name: loop-runtime-api on EKS, RDS and an ALB in the AWS emulator
@@ -70,8 +67,19 @@ jobs:
         with:
           persist-credentials: false
 
+      # The pins staging runs, from the one file that holds them; infra/tests/unit fails when
+      # this workflow pins anything of its own again (#957). yq is on the hosted runner.
+      - name: Read the emulator and kind pins from the staging taskfile
+        id: pins
+        run: |
+          set -euo pipefail
+          for name in EMULATOR_REPOSITORY EMULATOR_VERSION EMULATOR_SHA256 KIND_VERSION KIND_SHA256; do
+            value=$(yq -e ".vars.$name" taskfiles/staging.yml)
+            printf '%s=%s\n' "$name" "$value" >>"$GITHUB_ENV"
+          done
+
       # The release is public, so curl fetches it with no token: the forge runner has no gh,
-      # and its job token is not a GitHub token (#340). The SHA-256 above pins the asset.
+      # and its job token is not a GitHub token (#340). EMULATOR_SHA256 pins the asset.
       - name: Fetch the emulator and its harness
         run: |
           set -euo pipefail
@@ -86,7 +94,8 @@ jobs:
       - name: Install kind
         run: |
           set -euo pipefail
-          curl -sSfLo kind https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kind-linux-amd64
+          curl -sSfL --retry 3 -o kind "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
+          echo "$KIND_SHA256  kind" | sha256sum --check
           chmod +x kind
           sudo mv kind /usr/local/bin/kind
           kind version

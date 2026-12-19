@@ -32,9 +32,11 @@ vars:
   IAC_ROOT: /opt/staging-iac
   IAC_BRANCH: develop
   IAC_DIR: /opt/staging-iac/infra-live/staging/us-east-1/staging
-  # The emulator release the environment runs, and the SHA-256 of its Linux binary.
-  EMULATOR_REPOSITORY: paulohenriquevn/aws-emulator
   # The emulator release the environment runs, and the SHA-256 of its two Linux binaries.
+  # .github/workflows/aws-emulator-e2e.yml reads EMULATOR_REPOSITORY, EMULATOR_VERSION,
+  # EMULATOR_SHA256, KIND_VERSION and KIND_SHA256 from here, so CI runs the release staging
+  # runs (#957).
+  EMULATOR_REPOSITORY: paulohenriquevn/aws-emulator
   EMULATOR_VERSION: v0.5.1
   EMULATOR_SHA256: a95510de8b7aeb447b37c9ab0764363276fe0c6639bcfb7064173a6fb736cf75
   PROVISIONER_SHA256: 83dba882ff3bee1643aa458c5fa16931ab5a6d3bf87c3d55eccc7d3701b5b0e0
@@ -44,6 +46,12 @@ vars:
   # the pinned emulator's EKS provisioner is built with (fork/eks-provisioner/go.mod), so the
   # host's CLI reads the clusters the provisioner makes (#694).
   KIND_VERSION: v0.33.0
+  # Every binary the host downloads is checked against a SHA-256 pinned here before it is
+  # installed (#958); a checksum file fetched from the same release would not catch a
+  # replaced release. Each value was checked on 2026-12-19 against the project's published
+  # checksums: kind-linux-amd64.sha256sum, caddy's checksums.txt (SHA-512), lego's
+  # checksums.txt, terraform's SHA256SUMS, terragrunt's SHA256SUMS and kubectl.sha256.
+  KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
   # The Kubernetes minor the staging clusters run; infra/staging/cluster-version-check.sh fails
   # the deploy when they run another one.
   STAGING_KUBERNETES_VERSION: "1.34"
@@ -52,12 +60,17 @@ vars:
   # to 1.37, the host keeps this kubectl and installs everything else from the lock. A unit test
   # fails once STAGING_KUBERNETES_VERSION reaches 1.36 with this exception still here.
   KUBECTL_VERSION: v1.35.0
+  KUBECTL_SHA256: a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989
   # The versions infra-live's CI plans and applies with.
   TERRAFORM_VERSION: 1.14.6
+  TERRAFORM_SHA256: 364c6ee08b0cb8fcbb28a115aacb2aa48e88abc56c149170bd65c2f75d98ea8d
   TERRAGRUNT_VERSION: v1.0.8
+  TERRAGRUNT_SHA256: 1ef75087d0a5db968a5e1801f40a7bf5ebdc145ad89ae72c584201fa301d15f4
   # Caddy is the public edge, in place of CloudFront and ACM.
   CADDY_VERSION: v2.10.0
+  CADDY_SHA256: 43f22cf5b4dffb123c3c984023f0817f44d9ace93749d64cfffe124016595722
   LEGO_VERSION: v5.6.0
+  LEGO_SHA256: f02fc11b6f56b97e387fa7caa0268f86f5a336953b22458e6430e4651fea439a
   # The emulator listens on the gateway of its own Docker network; each VPC Terraform
   # creates gets a Docker network with the VPC's CIDR, which falls in 10.0.0.0/8.
   EMULATOR_SUBNET: 172.29.0.0/16
@@ -123,37 +136,32 @@ tasks:
           version={{.CADDY_VERSION}}
           base=https://github.com/caddyserver/caddy/releases/download/$version
           curl -fsSLo "$tmp/caddy.tgz" "$base/caddy_${version#v}_linux_amd64.tar.gz"
-          curl -fsSLo "$tmp/caddy.sums" "$base/caddy_${version#v}_checksums.txt"
-          echo "$(awk -v f="caddy_${version#v}_linux_amd64.tar.gz" '$2 == f {print $1}' "$tmp/caddy.sums")  $tmp/caddy.tgz" | sha512sum --check --quiet
+          echo "{{.CADDY_SHA256}}  $tmp/caddy.tgz" | sha256sum --check --quiet
           tar -xzf "$tmp/caddy.tgz" -C "$tmp" caddy && install_binary "$tmp/caddy" caddy
         fi
         version={{.LEGO_VERSION}}
         if ! lego --version 2>/dev/null | grep -q "^lego version ${version#v} "; then
           base=https://github.com/go-acme/lego/releases/download/$version
           curl -fsSLo "$tmp/lego.tgz" "$base/lego_${version}_linux_amd64.tar.gz"
-          curl -fsSLo "$tmp/lego.sums" "$base/lego_${version#v}_checksums.txt"
-          echo "$(awk -v f="lego_${version}_linux_amd64.tar.gz" '$2 == f {print $1}' "$tmp/lego.sums")  $tmp/lego.tgz" | sha256sum --check --quiet
+          echo "{{.LEGO_SHA256}}  $tmp/lego.tgz" | sha256sum --check --quiet
           tar -xzf "$tmp/lego.tgz" -C "$tmp" lego && install_binary "$tmp/lego" lego
         fi
         if ! terraform version 2>/dev/null | grep -q "^Terraform v{{.TERRAFORM_VERSION}}$"; then
           base=https://releases.hashicorp.com/terraform/{{.TERRAFORM_VERSION}}
           curl -fsSLo "$tmp/terraform.zip" "$base/terraform_{{.TERRAFORM_VERSION}}_linux_amd64.zip"
-          curl -fsSLo "$tmp/terraform.sums" "$base/terraform_{{.TERRAFORM_VERSION}}_SHA256SUMS"
-          echo "$(awk '$2 == "terraform_{{.TERRAFORM_VERSION}}_linux_amd64.zip" {print $1}' "$tmp/terraform.sums")  $tmp/terraform.zip" | sha256sum --check --quiet
+          echo "{{.TERRAFORM_SHA256}}  $tmp/terraform.zip" | sha256sum --check --quiet
           unzip -oq "$tmp/terraform.zip" terraform -d "$tmp" && install_binary "$tmp/terraform" terraform
         fi
         if ! terragrunt --version 2>/dev/null | grep -q "{{.TERRAGRUNT_VERSION}}$"; then
           base=https://github.com/gruntwork-io/terragrunt/releases/download/{{.TERRAGRUNT_VERSION}}
           curl -fsSLo "$tmp/terragrunt" "$base/terragrunt_linux_amd64"
-          curl -fsSLo "$tmp/terragrunt.sums" "$base/SHA256SUMS"
-          echo "$(awk '$2 == "terragrunt_linux_amd64" {print $1}' "$tmp/terragrunt.sums")  $tmp/terragrunt" | sha256sum --check --quiet
+          echo "{{.TERRAGRUNT_SHA256}}  $tmp/terragrunt" | sha256sum --check --quiet
           install_binary "$tmp/terragrunt" terragrunt
         fi
         # STAGING_KUBECTL_EXCEPTION (#658): kubectl stays the host's own, at KUBECTL_VERSION.
         if ! kubectl version --client 2>/dev/null | grep -q "{{.KUBECTL_VERSION}}"; then
           curl -fsSLo "$tmp/kubectl" "https://dl.k8s.io/release/{{.KUBECTL_VERSION}}/bin/linux/amd64/kubectl"
-          curl -fsSLo "$tmp/kubectl.sha256" "https://dl.k8s.io/release/{{.KUBECTL_VERSION}}/bin/linux/amd64/kubectl.sha256"
-          echo "$(cat "$tmp/kubectl.sha256")  $tmp/kubectl" | sha256sum --check --quiet
+          echo "{{.KUBECTL_SHA256}}  $tmp/kubectl" | sha256sum --check --quiet
           install_binary "$tmp/kubectl" kubectl
         fi
         # The tools preprod installs with, from the same lock and installer (#647), minus kubectl.
@@ -234,6 +242,7 @@ tasks:
         set -euo pipefail
         tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
         curl -fsSLo "$tmp/kind" "https://github.com/kubernetes-sigs/kind/releases/download/{{.KIND_VERSION}}/kind-linux-amd64"
+        echo "{{.KIND_SHA256}}  $tmp/kind" | sha256sum --check --quiet
         install -m 0755 "$tmp/kind" /usr/local/bin/kind
 
   host:units:
