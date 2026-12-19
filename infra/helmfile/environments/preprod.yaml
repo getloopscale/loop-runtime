@@ -162,7 +162,7 @@ platformImages:
     loopprompt: "fde512ecea3edc61b6de5c72c8ab0a6d9acf9aae"
     loopstore: "6250a3c9efab30523c2117ec87359e79a59a7154"
     loopskills: "f5ca6938bcf14bce198aa304590b5eb4d06f3118"
-    loopdatabases: "ecbf19642126db943f76a90196c0cfcce73232dd"
+    loopdatabases: "d601c507ceba53c0fdf5375f50b6d0e731fb26ff"
     # loopsandbox-firecracker, the files its microVMs boot from, has the same tag. This commit is
     # ahead of staging's, which runs the container driver: no build before it has that second image.
     loopsandbox: "44bc848d90673f42e57db75e405c0716c110aa71"
