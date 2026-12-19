@@ -192,6 +192,9 @@ spec:
         app.kubernetes.io/instance: {{ $.Release.Name | quote }}
     spec:
       serviceAccountName: {{ $token.name }}
+      {{- with $.Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         seccompProfile:

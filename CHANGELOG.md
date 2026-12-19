@@ -110,6 +110,8 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Tenant pods no longer preempt the platform's pods on a cell. The cell's controllers ran at priority 0 below the paid tenant classes, so on a full cell tenant pods evicted argo-rollouts, keda, a traefik replica and the policy webhook, and no release on that cell activated. Each cell now holds the PriorityClass `loop-runtime-platform` (1000000, above every tenant class), and cert-manager, traefik, external-secrets, keda, argo-rollouts, the Prometheus agent and its node exporter, kube-state-metrics, promtail, cloudflared, the edge canary, static-assets and the registry token minter run at it. The cosign policy-controller (#895) and LoopSandbox (loop-sandbox#105) follow once their charts can take a class. (#893)
+
 - A release becomes active again after migration 000083: the cross-tenant role that appends the deploy event may now read `platform_events`, which the append needs to return the new event id. Until then every activation failed with `permission denied for table platform_events` (#886).
 
 - The preprod validation's alert rules check runs on the runner's Python 3.9: it counts without `Counter.total`, and a check that stops without printing names itself and its error instead of an empty item (#884).

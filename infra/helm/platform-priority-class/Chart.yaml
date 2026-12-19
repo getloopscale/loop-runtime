@@ -1,0 +1,9 @@
+apiVersion: v2
+name: platform-priority-class
+description: |
+  The PriorityClass the platform's own pods run at on a cell, above every tenant class
+  (getloopscale/loop-runtime#893). The paid tenant classes preempt lower priority pods, so a
+  platform controller at priority 0 was evicted by tenant pods on a full cell.
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
