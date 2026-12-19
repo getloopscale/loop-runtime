@@ -19,14 +19,13 @@ var builtinPriorityClasses = map[string]int64{
 	"system-node-critical":    2000001000,
 }
 
-// Releases whose chart cannot name a PriorityClass yet, each with the issue that moves it. The
-// test fails once one of them renders its pods at a class, so the entry goes with the fix.
-var cellReleasesAwaitingAPriorityClass = map[string]string{
-	// Chart 0.8.1 has no key for it; 0.10.x has (getloopscale/loop-runtime#895).
-	"policy-controller": "getloopscale/loop-runtime#895",
-	// A chart of our private registry, which a pull request cannot pull, and which takes no
-	// class yet (getloopscale/loop-sandbox#105).
-	"loopsandbox": "getloopscale/loop-sandbox#105",
+// The charts of our private registry, which a pull request cannot pull and so this test cannot
+// render, by the value that sets the PriorityClass of every pod they render. The chart's own
+// repository checks that the value reaches each pod: loop-sandbox's scripts/chart-check.sh for
+// LoopSandbox (getloopscale/loop-sandbox#105). Here the release must pass a class above the
+// tenants' through it.
+var privateChartPriorityClassValue = map[string]string{
+	"loopsandbox/loopsandbox": "priorityClassName",
 }
 
 // Tenant app pods run at the class of their tenant's plan, and the paid classes preempt lower
@@ -50,15 +49,17 @@ func TestTenantPodsCannotPreemptAnyPlatformPodOnACell(t *testing.T) {
 			extraEnv := append(slices.Concat(helmfileBuildEnv, outputs), "LOOP_RUNTIME_CELL_CONTEXT="+cell)
 			repos := upstreamRepositories(t, helmfile, env, extraEnv)
 			rendered := map[string]string{}
+			private := map[string]string{} // release name to the value that names its class
 			for _, r := range listReleases(t, helmfile, env, extraEnv) {
 				if !r.Installed {
 					continue
 				}
-				private := !isLocalChart(r.Chart) && strings.HasPrefix(repos[strings.SplitN(r.Chart, "/", 2)[0]].URL, ourChartRegistry)
-				if private {
-					if _, known := cellReleasesAwaitingAPriorityClass[r.Name]; !known {
-						t.Errorf("%s %s: %s installs %s from our private registry, which this test cannot render", env, cell, r.Name, r.Chart)
+				if !isLocalChart(r.Chart) && strings.HasPrefix(repos[strings.SplitN(r.Chart, "/", 2)[0]].URL, ourChartRegistry) {
+					key, known := privateChartPriorityClassValue[r.Chart]
+					if !known {
+						t.Errorf("%s %s: %s installs %s from our private registry, which this test cannot render: name the value that sets its pods' PriorityClass in privateChartPriorityClassValue", env, cell, r.Name, r.Chart)
 					}
+					private[r.Name] = key
 					continue
 				}
 				if isLocalChart(r.Chart) && len(remoteDependencies(t, localChartDir(t, r.Chart))) == 0 {
@@ -88,28 +89,31 @@ func TestTenantPodsCannotPreemptAnyPlatformPodOnACell(t *testing.T) {
 				}
 			}
 
+			checkClass := func(release, workload, class string) {
+				value, defined := classes[class]
+				switch {
+				case class == "":
+					t.Errorf("%s %s: %s %s runs at priority 0, below the tenant classes", env, cell, release, workload)
+				case !defined:
+					t.Errorf("%s %s: %s %s names PriorityClass %q, which the cell does not define", env, cell, release, workload, class)
+				case value <= highestTenant:
+					t.Errorf("%s %s: %s %s runs at %s (%d), not above the highest tenant class (%d)", env, cell, release, workload, class, value, highestTenant)
+				}
+			}
 			checked := 0
 			for release, out := range rendered {
-				_, awaiting := cellReleasesAwaitingAPriorityClass[release]
 				for _, w := range podTemplates(t, out) {
 					checked++
 					class, _ := dig(w.spec, "priorityClassName").(string)
-					value, defined := classes[class]
-					if awaiting {
-						if class != "" {
-							t.Errorf("%s %s: %s %s runs at %s now: remove %s from cellReleasesAwaitingAPriorityClass", env, cell, release, w.name, class, release)
-						}
-						continue
-					}
-					switch {
-					case class == "":
-						t.Errorf("%s %s: %s %s runs at priority 0, below the tenant classes", env, cell, release, w.name)
-					case !defined:
-						t.Errorf("%s %s: %s %s names PriorityClass %q, which the cell does not define", env, cell, release, w.name, class)
-					case value <= highestTenant:
-						t.Errorf("%s %s: %s %s runs at %s (%d), not above the highest tenant class (%d)", env, cell, release, w.name, class, value, highestTenant)
-					}
+					checkClass(release, w.name, class)
 				}
+			}
+			for release, key := range private {
+				if key == "" {
+					continue
+				}
+				class, _ := dig(helmfileValues(t, helmfile, env, release, extraEnv...), key).(string)
+				checkClass(release, "(every pod, through the value "+key+")", class)
 			}
 			if checked == 0 {
 				t.Errorf("%s %s: the cell's releases render no pod: the release list is wrong", env, cell)
