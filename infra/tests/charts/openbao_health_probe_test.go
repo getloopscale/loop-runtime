@@ -47,3 +47,16 @@ func TestDevCorePrometheusDoesNotProbeOpenBao(t *testing.T) {
 		t.Errorf("dev probes an OpenBao it does not run: %v", job)
 	}
 }
+
+func TestPreprodCorePrometheusProbesOpenBaoWhereTheAPIReachesIt(t *testing.T) {
+	job := openbaoHealthJob(t, "preprod", preprodOutputs...)
+	if job == nil {
+		t.Fatal("the preprod core Prometheus has no openbao job")
+	}
+	targets := staticTargets(job)
+	api := helmfileValues(t, "core.helmfile.yaml.gotmpl", "preprod", "loop-runtime-api", preprodOutputs...)
+	addr, _ := dig(api, "config", "openbaoVaultAddr").(string)
+	if len(targets) != 1 || addr == "" || !strings.HasPrefix(targets[0], addr+"/v1/sys/health") {
+		t.Errorf("the probe asks %v, and the API reaches OpenBao at %q", targets, addr)
+	}
+}

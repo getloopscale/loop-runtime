@@ -49,3 +49,12 @@ config:
         fail_if_body_not_matches_regexp:
           - "^loop-runtime edge canary cell-[0-9]+$"
         preferred_ip_protocol: ip4
+
+    # A public host's certificate (host:443), verified against the system's roots and the
+    # host's name. Only the handshake: the host may answer any status, or need a login.
+    tls_certificate:
+      prober: tcp
+      timeout: 10s
+      tcp:
+        tls: true
+        preferred_ip_protocol: ip4

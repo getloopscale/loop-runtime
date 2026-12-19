@@ -402,6 +402,14 @@ mcp:
       scopes: [platform.read, platform.write, platform.delete]
 # Tenant apps, behind CloudFront (infra-live edge/app-router).
 appsDomain: "apps.preprod.getloopscale.app"
+# The cells, by id. One edge canary on each (infra/helm/edge-canary), whose host the API
+# publishes to the edge and core's blackbox exporter asks for under appsDomain
+# (values/preprod/prometheus.yaml.gotmpl), so an outage of the public path to tenant apps
+# raises LoopRuntimeTenantURLUnreachable.
+cells:
+  - id: cell-0
+  - id: cell-1
+edgeCanary: true
 # S3's regional endpoint: loopstore presigns Workspace URLs path style against it, and the
 # dashboard's Content-Security-Policy lets the browser connect to it.
 storagePublicEndpoint: "https://s3.us-east-1.amazonaws.com"
