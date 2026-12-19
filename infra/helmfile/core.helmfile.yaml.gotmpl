@@ -200,8 +200,12 @@ releases:
     continueOnError: true
     namespace: loop-runtime-mcp
     chart: ../helm/mcp-gateway
+    # The controller inlines Hydra's JWKS into each route's JWT policy and leaves the
+    # provider out until it has fetched it. A policy with no provider is NACKed, and the
+    # gateway stays unready until the fetch succeeds, so it waits for Hydra (#933).
     needs:
       - agentgateway-system/agentgateway
+      - loop-runtime-auth/ory-hydra
     values:
       - issuer: "{{ if and (hasKey .Values "publicAuthUrl") (ne (.Values.publicAuthUrl | toString) "") }}{{ .Values.publicAuthUrl | trimSuffix "/" }}{{ else }}http://ory-hydra-public.loop-runtime-auth.svc.cluster.local:4444{{ end }}/"
         publicOrigin: {{ .Values | get "publicCloudUrl" "" | trimSuffix "/" | quote }}
@@ -677,7 +681,6 @@ releases:
   # Prometheus server with the rules and the Alertmanager (../helm/monitoring/values-metrics-store.yaml.gotmpl).
   # Destroyed with the environment, data included.
   - name: metrics-store
-    continueOnError: true
     namespace: monitoring
     chart: prometheus-community/prometheus
     version: 25.27.0{{ dig "chartDigests" "prometheus" "25.27.0" "" $.Values }}
@@ -731,8 +734,14 @@ releases:
     namespace: loop-runtime-system
     chart: ../helm/opencost
     version: 1.0.0
+    # opencost exits when its first query to monitoring/metrics-store fails, so it waits for
+    # the release that renders that Service: prometheus where the store is outside the
+    # clusters, metrics-store everywhere else (#932).
     needs:
       - monitoring/prometheus
+{{- if not (.Values | getOrNil "metricsStore") }}
+      - monitoring/metrics-store
+{{- end }}
     values:
       - ../helm/opencost/values.yaml
       - opencost:

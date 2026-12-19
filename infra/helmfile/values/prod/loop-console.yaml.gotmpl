@@ -28,7 +28,8 @@ config:
   githubAppClientId: {{ env "LOOP_RUNTIME_GITHUB_APP_CLIENT_ID" | quote }}
   appPublicUrl: "https://app.getloopscale.com"
   authCookieDomain: "getloopscale.com"
-  kratosInternalUrl: "http://kratos.loop-runtime-auth.svc.cluster.local:4433"
+  # The public Service of the ory-kratos release, as preprod names it; no Service is called kratos.
+  kratosInternalUrl: "http://ory-kratos-public.loop-runtime-auth.svc.cluster.local:80"
   # The console checks its production settings (Stripe, database, service auth) only when this
   # is "prod"; the chart default is "dev" (getloopscale/loop-console#505).
   loopRuntimeEnv: "prod"
