@@ -110,6 +110,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Step 1d of the app lifecycle journey sends the 64 MiB body it announces while it waits for the answer, instead of sending 64 KiB and waiting. Traefik's body-limit middleware answers 413 on the Content-Length at once, but on staging the emulated load balancer in front of the cells reads the whole body before passing the request on, so the probe waited 30 seconds for an answer that comes only after the last byte. With a body streamed in full the 413 comes back after the body on staging and before it where the load balancer streams (#899).
 - Validation: before any journey, `infra/validate/validate.sh` deletes every project the validation's identities hold, the fixture's `sample` included, each disconnected from its repository first, and stops before the journeys when a delete fails. Preprod, which nothing rebuilds between rounds, had started a round from the earlier round's `sample` and its failed deploy, and the nine `sample` journeys failed on it. The end of a run still deletes nothing (#894).
 - A release becomes active again after migration 000083: the cross-tenant role that appends the deploy event may now read `platform_events`, which the append needs to return the new event id. Until then every activation failed with `permission denied for table platform_events` (#886).
 
