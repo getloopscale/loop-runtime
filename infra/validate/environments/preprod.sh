@@ -294,8 +294,9 @@ prepare() {
   sql_pod || { echo "the pod $SQL_POD, which reaches the database, did not start" >&2; return 1; }
 }
 
-# finish: keeps the log and the screens' report as evidence, with every secret of the run and
-# every session and token it made taken out, and removes those and the database client.
+# finish: keeps the log, the service logs of a failed round (keep_service_logs, in a directory
+# of their own) and the screens' report as evidence, with every secret of the run and every
+# session and token it made taken out, and removes those and the database client.
 finish() {
   local code=0
   mkdir -p "$EVIDENCE_DIR" || code=1
@@ -323,13 +324,20 @@ for path in sources:
     # A key of several lines is searched line by line too, as a log may wrap it.
     found.update(part.strip() for v in values for part in [v, *v.splitlines()])
 found = sorted((s for s in found if len(s) >= 16 and not s.startswith("-----")), key=len, reverse=True)
-for path in [*(state / "logs").glob("*.log"), state / "screens" / "report.json"]:
+logs = state / "logs"
+kept = [(path, path.relative_to(logs)) for path in logs.rglob("*.log")]
+kept.append((state / "screens" / "report.json", pathlib.Path("report.json")))
+for path, name in kept:
     if not path.is_file():
         continue
     text = path.read_text(errors="replace")
     for secret in found:
         text = text.replace(secret, "[redacted]")
-    (evidence / path.name).write_text(text)
+    (evidence / name).parent.mkdir(parents=True, exist_ok=True)
+    (evidence / name).write_text(text)
+    # The failures are the run's; a service's own lines are not repeated here.
+    if name.parent != pathlib.Path("."):
+        continue
     for line in text.splitlines():
         if "[FAIL]" in line or line.lstrip().startswith("✘"):
             print(line)
