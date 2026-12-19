@@ -148,6 +148,29 @@ repositories:
 {{- $metricsStorePort := 9090 }}
 {{- with .Values | getOrNil "metricsStore" }}{{ $metricsStorePort = .port }}{{ end }}
 {{- $metricsQueryURL := printf "http://metrics-store.monitoring.svc.cluster.local:%v" $metricsStorePort }}
+{{- /* The one address every consumer on core (Grafana, loop-runtime-api) reads the
+       environment's Loki at. Loki runs on the build cluster (build.helmfile release loki),
+       never on core, so core has no loki Service to name (#938). Where the AWS Load
+       Balancer Controller runs, it is build's loki-internal ALB, whose DNSName the sync
+       exports after the build sync (LOOP_RUNTIME_LOKI_ALB_DNS_NAME), at the emulator's
+       endpoint with the DNSName in the path on staging; before the build sync it is not
+       known yet, and the second core sync renders it. In the k3d cross-cluster topologies
+       it is the port the build serverlb publishes (crossCluster.lokiNodePort), and
+       elsewhere the Loki the environment's Promtail pushes to (loki.pushUrl). The same
+       choices as ../helm/promtail/values.yaml.gotmpl. */ -}}
+{{- $lokiURL := "" }}
+{{- if .Values.profile.awsLoadBalancerController }}
+{{- with env "LOOP_RUNTIME_LOKI_ALB_DNS_NAME" }}
+{{- $lokiURL = printf "http://%s" . }}
+{{- if $.Values | get "emulator.endpoint" "" }}
+{{- $lokiURL = printf "%s/_aws/elasticloadbalancing/%s" $.Values.emulator.endpoint . }}
+{{- end }}
+{{- end }}
+{{- else if .Values | getOrNil "crossCluster.lokiNodePort" }}
+{{- $lokiURL = printf "http://host.k3d.internal:%v" .Values.crossCluster.lokiNodePort }}
+{{- else if .Values | getOrNil "loki.pushUrl" }}
+{{- $lokiURL = .Values.loki.pushUrl | trimSuffix "/loki/api/v1/push" }}
+{{- end }}
 releases:
   # Wave -3: CRDs and observability foundations (no dependencies)
   - name: cert-manager
@@ -710,6 +733,20 @@ releases:
 {{- end }}
     values:
       - ../helm/monitoring/values-grafana.yaml.gotmpl
+{{- if $lokiURL }}
+      # The environment's Loki ($lokiURL), in a datasource file of its own beside the
+      # chart's datasources.yaml. Left out until the address is known: a datasource that
+      # names a Service core lacks answers every query with an error.
+      - datasources:
+          loki.yaml:
+            apiVersion: 1
+            datasources:
+              - name: Loki
+                type: loki
+                uid: loki
+                url: {{ $lokiURL | quote }}
+                access: proxy
+{{- end }}
 
   # The repository's Grafana dashboards, one ConfigMap each (labelled grafana_dashboard=1),
   # which Grafana's dashboard sidecar loads (values-grafana.yaml.gotmpl). The chart's
@@ -872,6 +909,10 @@ releases:
           # clones from the same environment value.
           sourceBucket: {{ .Values | get "sourceBucket" "loop-runtime-builds" | quote }}
           staticAssetsBucket: {{ .Values | get "staticAssetsBucket" "" | quote }}
+{{- if $lokiURL }}
+          # Build logs and runtime logs are read from the environment's Loki ($lokiURL).
+          lokiUrl: {{ $lokiURL | quote }}
+{{- end }}
         # The Status page's metrics, replicas_ready and the readiness badges are queried
         # on the metrics store. Whether the poller runs stays an environment choice.
         dataPlanePoller:

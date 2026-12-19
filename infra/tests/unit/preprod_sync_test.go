@@ -101,7 +101,7 @@ func TestPreprodSyncsEachClusterAfterTheLoadBalancersItReads(t *testing.T) {
 		"build|||metrics=store.example.com loki=",
 		"cell|cell-0||metrics=store.example.com loki=loki.example.com",
 		"cell|cell-1||metrics=store.example.com loki=loki.example.com",
-		"core||name=promtail name=loop-runtime-api name=loop-edge|metrics=store.example.com loki=loki.example.com",
+		"core||name=promtail name=loop-runtime-api name=grafana name=loop-edge|metrics=store.example.com loki=loki.example.com",
 		"secrets||name=openbao-snapshot-agent name=promtail name=prometheus-agent|metrics=store.example.com loki=loki.example.com",
 	}
 	if !slices.Equal(calls, want) {
@@ -157,7 +157,7 @@ func TestPreprodSyncStagesRunAloneAndHandTheirLoadBalancersOn(t *testing.T) {
 			[]string{"cell|cell-1||metrics=given-store loki=given-loki"}},
 		{"cell-0", nil, []string{"cell|cell-0||metrics=store.example.com loki=loki.example.com"}},
 		{"middlewares", nil, []string{
-			"core||name=promtail name=loop-runtime-api name=loop-edge|metrics=store.example.com loki=loki.example.com",
+			"core||name=promtail name=loop-runtime-api name=grafana name=loop-edge|metrics=store.example.com loki=loki.example.com",
 			"secrets||name=openbao-snapshot-agent name=promtail name=prometheus-agent|metrics=store.example.com loki=loki.example.com",
 		}},
 	} {
