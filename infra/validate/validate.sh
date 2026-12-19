@@ -41,7 +41,9 @@
 # and the screens had printed, with which groups ended, which were cut short and which never
 # started (keep_partial_output).
 #
-# The log of a run is $STATE_DIR/logs/<sha>.validate.log.
+# The log of a run is $STATE_DIR/logs/<sha>.validate.log. When a journey failed, the logs of the
+# services the journeys go through sit next to it, in $STATE_DIR/logs/<sha>.services
+# (keep_service_logs).
 #
 # Everything outside the host is reached through variables, so a test can stand in for
 # GitHub, the token and the suite.
@@ -64,6 +66,8 @@ CLEAR_CMD="${VALIDATE_CLEAR_CMD:-clear_earlier_rounds}"
 SUITE_CMD="${VALIDATE_SUITE_CMD:-run_suite}"
 # The screen pass (run_screens below, #414), replaced by a test.
 SCREENS_CMD="${VALIDATE_SCREENS_CMD:-run_screens}"
+# What a round whose journeys failed keeps of the services' logs (keep_service_logs below).
+SERVICE_LOGS_CMD="${VALIDATE_SERVICE_LOGS_CMD:-keep_service_logs}"
 
 # The addresses the suite is pointed at (infra/tests/livetest/dogfood/helpers.go). The deep
 # health is loop-runtime-api's: database, Argo CD, Gitea and the cells. loop-console has none
@@ -366,6 +370,9 @@ short=${sha:0:7}
 LOGS="$STATE_DIR/logs"
 mkdir -p "$LOGS"
 log_file="$LOGS/$sha.validate.log"
+service_logs="$LOGS/$sha.services"
+# When the round started: the service logs a failed round keeps begin here.
+round_started=$(date -u +%FT%TZ)
 
 log() { printf '%s %s-validate: %s\n' "$(date -u +%FT%TZ)" "$ENVIRONMENT" "$*" >&2; }
 fail() { log "error: $*"; exit 1; }
@@ -780,6 +787,59 @@ group_ended() {
   fi
 }
 
+# The services every journey goes through, as "<context> <namespace> <pod name prefix>"; no
+# prefix takes every pod of the namespace. loop-runtime-tenant-databases holds the tenant
+# clusters, their poolers, the database proxy and the restores loopdatabases asks for.
+SERVICE_LOG_SOURCES=(
+  "core loop-runtime-system loop-runtime-api"
+  "core loop-runtime-system loop-console"
+  "core loop-runtime-data-plane loopdatabases"
+  "core loop-runtime-tenant-databases"
+)
+
+# keep_service_logs: once a journey failed, the logs since the round started of the services of
+# SERVICE_LOG_SOURCES and of every pod in the namespaces of the failed groups' tenants, on every
+# cluster, one file per pod in $service_logs, and what a container that restarted printed
+# before. Staging's Loki keeps its logs in the emulator's memory, which the 06:00 rebuild empties:
+# a delete that failed at 05:49 had nothing left to read by the time anyone looked (#926). The
+# files are as private as the validate log, and on preprod finish takes the same secrets out of
+# them. A log that cannot be read is named in the validate log and does not change the result.
+keep_service_logs() {
+  kube_env
+  local context namespace prefix pod i tenant code result
+  local -a sources=("${SERVICE_LOG_SOURCES[@]}")
+  (umask 077; mkdir -p "$service_logs") || return 1
+  chmod 700 "$service_logs"
+  # The tenants of the groups that failed, from the token of each group's identity.
+  for i in "${!JOURNEY_GROUPS[@]}"; do
+    read -r code _ <"$JOURNEY_GROUPS_WORK_DIR/$i.result" 2>/dev/null || code=1
+    [[ "$code" != 0 ]] || continue
+    tenant=$(jq -Rr 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .tenant_id // empty' \
+      "$(identity_dir "${JOURNEY_GROUPS[i]%%:*}")/jwt" 2>/dev/null) || tenant=""
+    [[ -n "$tenant" ]] || { echo "the group ${JOURNEY_GROUPS[i]%%:*} names no tenant; its namespaces were not read"; continue; }
+    for context in $CLUSTER_CONTEXTS; do
+      while read -r namespace; do
+        [[ -z "$namespace" ]] || sources+=("$context $namespace")
+      done < <(kubectl --context "$context" --request-timeout=60s get namespaces -l "runtime.getloopscale.com/tenant=$tenant" \
+        -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' </dev/null 2>/dev/null)
+    done
+  done
+  while read -r context namespace prefix; do
+    while read -r pod; do
+      [[ -n "$pod" && "$pod" == "$prefix"* ]] || continue
+      result="$service_logs/$context.$namespace.$pod"
+      (umask 077; kubectl --context "$context" --request-timeout=60s -n "$namespace" logs "pod/$pod" --all-containers --prefix \
+        --timestamps --since-time="$round_started" </dev/null >"$result.log" 2>&1) ||
+        echo "the logs of $pod in $namespace on $context could not be read: $(tail -n 1 "$result.log")"
+      # Most pods never restarted, and have no logs of a container before.
+      (umask 077; kubectl --context "$context" --request-timeout=60s -n "$namespace" logs "pod/$pod" --all-containers --prefix \
+        --timestamps --since-time="$round_started" --previous </dev/null >"$result.previous.log" 2>/dev/null) || rm -f "$result.previous.log"
+    done < <(kubectl --context "$context" --request-timeout=60s -n "$namespace" get pods \
+      -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' </dev/null 2>/dev/null)
+  done < <(printf '%s\n' "${sources[@]}" | awk '!seen[$0]++')
+  echo "the logs of the services since $round_started are in $service_logs"
+}
+
 # run_screens: the screen pass, in the Playwright image of the version
 # infra/staging/screens/package.json pins. It shares the host's network, as the journeys
 # do, and reads the validation identity's Kratos session. Where the machine also runs the
@@ -874,6 +934,9 @@ wait "$suite_pid" || suite_code=$?
 screens_code=0
 wait "$screens_pid" || screens_code=$?
 cat "$suite_out" "$screens_out" >>"$log_file"
+if (( suite_code != 0 )); then
+  (cd "$CHECKOUT" && $SERVICE_LOGS_CMD) >>"$log_file" 2>&1 || log "error: the logs of the services of $short could not be kept"
+fi
 if [[ -z "$SCREENS_CMD" ]]; then
   log "no screen was opened on $short: only $ONLY_JOURNEY ran"
 elif (( screens_code == 0 )); then
