@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -113,8 +114,11 @@ func (c *Client) Delete(ctx context.Context, key string) error {
 	})
 }
 
-// write runs one write under the store's ETag. A ConflictException means another writer
-// moved the store on: the ETag is read again and the write retried once.
+// maxWriteAttempts bounds the tries of one write against a store other writers move on.
+const maxWriteAttempts = 2
+
+// write runs one write under the store's ETag. A stale ETag means another writer (another
+// API replica) moved the store on: the ETag is read again and the write retried once.
 func (c *Client) write(ctx context.Context, what string, op func(etag *string) (*string, error)) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -128,8 +132,7 @@ func (c *Client) write(ctx context.Context, what string, op func(etag *string) (
 			c.etag = aws.ToString(out.ETag)
 		}
 		next, err := op(aws.String(c.etag))
-		var conflict *types.ConflictException
-		if errors.As(err, &conflict) && attempt == 0 {
+		if staleETag(err) && attempt+1 < maxWriteAttempts {
 			c.etag = ""
 			continue
 		}
@@ -144,4 +147,16 @@ func (c *Client) write(ctx context.Context, what string, op func(etag *string) (
 		}
 		return nil
 	}
+}
+
+// staleETag reports whether err refuses a write because its If-Match ETag is no longer the
+// store's. Amazon CloudFront answers that with a ValidationException whose message says the
+// precondition failed (#961); the AWS emulator answers a ConflictException.
+func staleETag(err error) bool {
+	var conflict *types.ConflictException
+	if errors.As(err, &conflict) {
+		return true
+	}
+	var invalid *types.ValidationException
+	return errors.As(err, &invalid) && strings.Contains(strings.ToLower(aws.ToString(invalid.Message)), "pre-condition failed")
 }
