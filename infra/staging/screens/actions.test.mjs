@@ -160,6 +160,41 @@ test('a setup step saves a value of its answer for the steps after it', async ()
   assert.deepEqual(done[0], ['goto', 'https://console/sandboxes/sb-1'])
 })
 
+// The sandbox screens create their sandbox the way the deployment allows: the firecracker
+// driver boots its own root filesystem and answers 400 to a create that names an image.
+async function sandboxCreateBody(capabilities) {
+  const { pillars } = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
+  const screen = pillars.find((p) => p.id === 'sandboxes').screens.find((s) => s.name === 'Sandboxes')
+  const sent = {}
+  const call = async (method, path, body) => {
+    if (method === 'GET' && path === '/v1/capabilities') return { status: 200, text: JSON.stringify(capabilities) }
+    sent[`${method} ${path}`] = body
+    return { status: 201, text: JSON.stringify({ id: 'sb-1' }) }
+  }
+  const vars = { run: 'a1' }
+  for (const step of screen.action.setup) await runApi(step, call, vars)
+  return sent['POST /v1/sandboxes']
+}
+
+test('the sandbox screens leave the image out where the deployment runs no images', async () => {
+  const body = await sandboxCreateBody({ capabilities: ['exec'], images: { supported: false } })
+  assert.ok(body, 'the setup creates a sandbox')
+  assert.equal(Object.hasOwn(body, 'image'), false, `the create names an image: ${JSON.stringify(body)}`)
+})
+
+test('the sandbox screens name the image where the deployment runs images', async () => {
+  const body = await sandboxCreateBody({ capabilities: ['exec'], images: { supported: true, allowed: ['python:3.12-slim'] } })
+  assert.equal(body.image, 'python:3.12-slim')
+})
+
+test('a body field sent only when a saved flag is true fails when the flag was never saved', async () => {
+  const call = async () => ({ status: 201, text: '{}' })
+  await assert.rejects(
+    runApi({ api: 'POST /v1/sandboxes', body: { image: 'x' }, sendIf: { image: 'images' } }, call, {}),
+    /\{images\} has no value/,
+  )
+})
+
 test('an answer quoted in an error has its secrets cut out', async () => {
   const call = async () => ({ status: 200, text: '{"password":"BHBteQTKVewOVeSRx29WjHDF05Rc","host":"db.example"}' })
   await assert.rejects(runApi({ api: 'POST /v1/dashboard/databases', status: [201] }, call, {}), (error) => {

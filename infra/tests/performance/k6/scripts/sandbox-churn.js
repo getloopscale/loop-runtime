@@ -5,8 +5,10 @@
 // rate, through loop-console's /v1/sandboxes with the tenant's token, the way
 // the loopsandbox SDK calls it.
 //
-// Each iteration creates a python:3.12-slim sandbox, runs one command in it and
-// deletes it. The measures are how long a create takes to reach running, how
+// Each iteration creates a sandbox, runs one command in it and deletes it. The
+// create names python:3.12-slim only where GET /v1/capabilities says the deployment
+// runs images: the firecracker driver boots its own root filesystem and answers 400
+// to an image. The measures are how long a create takes to reach running, how
 // often it does, and whether the deletes keep up (no sandbox left behind).
 //
 // Settings:
@@ -59,18 +61,25 @@ export function setup() {
   if (!healthCheck()) {
     throw new Error('API health check failed, aborting sandbox-churn');
   }
-  return { tenants: seedTenants(tenantCount, 'sandbox') };
+  const tenants = seedTenants(tenantCount, 'sandbox');
+  const caps = app(tenants[0], 'GET', '/v1/capabilities', null, { endpoint: 'sandbox_capabilities' });
+  const images = caps.body && caps.body.images ? caps.body.images.supported : undefined;
+  if (caps.status !== 200 || typeof images !== 'boolean') {
+    deleteTenants(tenants);
+    throw new Error(`GET /v1/capabilities has no images.supported: HTTP ${caps.status} ${JSON.stringify(caps.body)}`);
+  }
+  return { tenants, images };
 }
 
 export default function (data) {
   const tenant = data.tenants[exec.scenario.iterationInTest % data.tenants.length];
 
   const start = Date.now();
-  const created = app(tenant, 'POST', '/v1/sandboxes', {
-    image: 'python:3.12-slim',
-    ttl_seconds: 600,
-    metadata: { k6_run: RUN_ID },
-  }, { endpoint: 'sandbox_create', timeout: '120s' });
+  const create = Object.assign(
+    data.images ? { image: 'python:3.12-slim' } : {},
+    { ttl_seconds: 600, metadata: { k6_run: RUN_ID } },
+  );
+  const created = app(tenant, 'POST', '/v1/sandboxes', create, { endpoint: 'sandbox_create', timeout: '120s' });
   const sandbox = created.body || {};
   const ok = created.status === 201 && sandbox.state === 'running' && !!sandbox.id;
   sandboxCreated.add(ok ? 1 : 0);
@@ -81,7 +90,7 @@ export default function (data) {
   sandboxCreateDuration.add(Date.now() - start);
 
   const ran = app(tenant, 'POST', `/v1/sandboxes/${sandbox.id}/executions`, {
-    cmd: ['python', '-c', 'print(6 * 7)'],
+    cmd: ['python3', '-c', 'print(6 * 7)'],
     timeout_ms: 60000,
   }, { endpoint: 'sandbox_exec', timeout: '90s' });
   sandboxExecuted.add(ran.status === 200 && ran.body && ran.body.exit_code === 0 ? 1 : 0);
