@@ -1,6 +1,7 @@
 # preprod overlay for gitea: its database on RDS and its session, cache and queue on
 # ElastiCache Valkey. Every credential comes from the gitea-backing-services Secret that
-# aws-secrets-manager writes from Secrets Manager; the values here are addresses only.
+# aws-secrets-manager writes from Secrets Manager; the values here are addresses only. The
+# database's host is ../../../helm/gitea/values-database.yaml.gotmpl's, from LOOP_RUNTIME_DB_HOST.
 gitea:
   additionalConfigFromEnvs:
     - name: GITEA__database__USER
@@ -20,10 +21,8 @@ gitea:
         secretKeyRef: { name: gitea-backing-services, key: queue-url }
   config:
     database:
-      HOST: '{{ env "LOOP_RUNTIME_DB_HOST" }}:{{ env "LOOP_RUNTIME_DB_PORT" | default "5432" }}'
       NAME: gitea
       USER: ""
-      SSL_MODE: require
     session:
       PROVIDER_CONFIG: ""
     cache:

@@ -47,8 +47,6 @@ var unownedServices = map[string]string{
 	"kube-system/kube-dns": "the cluster DNS, an EKS add-on or part of k3s",
 	"secrets-system/openbao": "on core, a selector-less Service in front of the secrets cluster's OpenBao, which " +
 		"infra/preprod/openbao-ready.sh and infra/staging/openbao.sh write before the core sync",
-	// Known gap, with its issue: the address is wrong, not the order.
-	"loop-runtime-system/postgresql":                        "dev and prod do not install the in-cluster PostgreSQL their DSNs name (#939)",
 	"standalone:loop-runtime-system/loop-runtime-api":       "tilt up runs loop-runtime-api in standalone, not the helmfile",
 	"standalone-multi:loop-runtime-system/loop-runtime-api": "tilt up runs loop-runtime-api in standalone-multi, not the helmfile",
 }
