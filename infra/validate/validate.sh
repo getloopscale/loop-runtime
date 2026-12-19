@@ -71,7 +71,7 @@ SCREENS_CMD="${VALIDATE_SCREENS_CMD:-run_screens}"
 export LOOP_RUNTIME_DOGFOOD_CLOUD_URL LOOP_RUNTIME_DOGFOOD_APP_URL LOOP_RUNTIME_DOGFOOD_AUTH_URL \
   LOOP_RUNTIME_DOGFOOD_MCP_URL LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL LOOP_RUNTIME_DOGFOOD_METRICS_STORE_URL \
   LOOP_RUNTIME_DOGFOOD_VOLUME_STATS LOOP_RUNTIME_DOGFOOD_DB_ACCESS LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS \
-  LOOP_RUNTIME_DOGFOOD_S3_HOST LOOP_RUNTIME_DOGFOOD_S3_BUCKET LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN \
+  LOOP_RUNTIME_DOGFOOD_S3_HOST LOOP_RUNTIME_DOGFOOD_S3_ORIGIN LOOP_RUNTIME_DOGFOOD_S3_BUCKET LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN \
   LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX
 # The validation identity, $IDENTITY@getloopscale.com, and its Kratos session, for the
 # journeys that act as its browser.
@@ -147,7 +147,8 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     gets a CORS preflight answer.
 #   s3-upload: uploads a file straight to the S3 host with a presigned URL, as the Workspace
 #     screen does, commits it and reads it back. The host must answer the CORS preflight a
-#     browser sends from the console's origin, and refuse one from another origin.
+#     browser sends from the console's origin, and refuse one from another origin. A
+#     presigned GET that names Secrets Manager in X-Amz-Target reaches no other API.
 #   lens-judge: with an API key minted on the console, sends a one-span trace to
 #     /v1/lens, asks the trace copilot one question and runs one experiment over a
 #     dataset of that trace, both answered by looptrace's model provider; the dataset

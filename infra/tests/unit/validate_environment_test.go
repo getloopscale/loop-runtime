@@ -707,6 +707,27 @@ func TestEachEnvironmentNamesWhereTheTenantAppMustNotReachThePooler(t *testing.T
 	}
 }
 
+// The s3-upload journey sends a presigned GET that names another AWS API, and what answers
+// depends on what serves the S3 host: staging's edge in front of the emulator, or Amazon S3.
+func TestEachEnvironmentNamesWhatServesItsS3Host(t *testing.T) {
+	staging, preprod := stagingRun(t), runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA})
+	for _, c := range []struct {
+		name string
+		run  validateRun
+		want string
+	}{
+		{"staging", staging, "LOOP_RUNTIME_DOGFOOD_S3_ORIGIN=emulator-edge\n"},
+		{"preprod", preprod, "LOOP_RUNTIME_DOGFOOD_S3_ORIGIN=amazon-s3\n"},
+	} {
+		if c.run.err != nil {
+			t.Fatalf("%s: %v\n%s", c.name, c.run.err, c.run.out)
+		}
+		if !strings.Contains(c.run.env, c.want) {
+			t.Errorf("the suite runs on %s without %s:\n%s", c.name, strings.TrimSpace(c.want), c.run.env)
+		}
+	}
+}
+
 // The database entry journey tries one tenant's credential on another tenant's database, so
 // the run seeds a second identity with a team of its own and hands its session to the suite.
 func TestValidateSeedsAPeerTenantForTheDatabaseEntry(t *testing.T) {

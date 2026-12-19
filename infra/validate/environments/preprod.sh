@@ -69,6 +69,7 @@ LOOP_RUNTIME_DOGFOOD_METRICS_STORE_URL="" # set from the port-forward
 METRICS_STORE_FORWARD="core monitoring svc/metrics-store 9090"
 LOOP_RUNTIME_DOGFOOD_VOLUME_STATS=exported
 LOOP_RUNTIME_DOGFOOD_S3_HOST=s3.us-east-1.amazonaws.com
+LOOP_RUNTIME_DOGFOOD_S3_ORIGIN=amazon-s3
 LOOP_RUNTIME_DOGFOOD_S3_BUCKET="" LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="" # only s3-edge reads them
 # The prefix of the tenant image repositories (tenantRegistry.repositoryPrefix in
 # infra/helmfile/environments/preprod.yaml). image-size-cap lists its app's repository with
