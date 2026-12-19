@@ -72,6 +72,29 @@ func TestProbeOversizedBody_ReadsTheEdgesRefusalWithoutSendingTheWholeBody(t *te
 	}
 }
 
+// A hop that reads the whole body before it passes the request on, as the emulator's load
+// balancer in front of staging's cells does: the refusal comes only after the client has sent
+// everything it announced, so a probe that stops sending waits for an answer that never comes.
+func TestProbeOversizedBody_ReadsTheRefusalOfAnEdgeThatBuffersTheBody(t *testing.T) {
+	const claimed = 8 << 20
+	var received int64
+	edge := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+	}))
+	defer edge.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	status, err := ProbeOversizedBody(ctx, edge.URL, "/size", claimed, edge.Client().Transport.(*http.Transport).TLSClientConfig)
+	if err != nil {
+		t.Fatalf("ProbeOversizedBody: %v", err)
+	}
+	if status != http.StatusRequestEntityTooLarge || received != claimed {
+		t.Fatalf("status %d after the edge read %d of %d bytes", status, received, claimed)
+	}
+}
+
 func TestProbeStream_TimesEachEvent(t *testing.T) {
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		events, _ := strconv.Atoi(r.URL.Query().Get("events"))

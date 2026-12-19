@@ -47,10 +47,13 @@ func ProbeBodySize(ctx context.Context, client *http.Client, appURL string, n in
 	return *answer.Bytes, nil
 }
 
-// ProbeOversizedBody announces a body of claimed bytes to appPath on the app's host, sends
-// only its first bytes, and returns the status the edge answers. The edge refuses a body over
-// its cap on the Content-Length, so a status comes back without the whole body being sent;
-// the connection is closed after it. tlsConfig nil uses the system roots.
+// ProbeOversizedBody announces a body of claimed bytes to appPath on the app's host, sends it
+// while it waits for the answer, and returns the status the edge answers. Traefik refuses a body
+// over its cap on the Content-Length, before reading it, and the probe stops sending once the
+// answer arrives. A hop in front of Traefik may read the whole body before it passes the
+// request on (staging's emulated load balancer does), and then the refusal comes after the last
+// byte, so the probe sends all of it, as a real client does. The connection is closed after the
+// answer. tlsConfig nil uses the system roots.
 func ProbeOversizedBody(ctx context.Context, appURL, appPath string, claimed int64, tlsConfig *tls.Config) (int, error) {
 	u, err := url.Parse(appURL)
 	if err != nil {
@@ -89,9 +92,25 @@ func ProbeOversizedBody(ctx context.Context, appURL, appPath string, claimed int
 	if _, err := io.WriteString(conn, head); err != nil {
 		return 0, fmt.Errorf("send the request head: %w", err)
 	}
-	// A little of the body, as a client that starts sending at once does; a write error after
-	// the edge answered is expected and not the result.
-	_, _ = conn.Write(make([]byte, 64<<10))
+	// The body goes out while the answer is read. A write error once the edge has answered and
+	// closed is expected and not the result; closing the connection ends the writer.
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		chunk := make([]byte, 256<<10)
+		for left := claimed; left > 0; left -= int64(len(chunk)) {
+			if left < int64(len(chunk)) {
+				chunk = chunk[:left]
+			}
+			if _, err := conn.Write(chunk); err != nil {
+				return
+			}
+		}
+	}()
+	defer func() {
+		_ = conn.Close()
+		<-written
+	}()
 
 	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {
