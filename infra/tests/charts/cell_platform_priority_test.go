@@ -22,8 +22,6 @@ var builtinPriorityClasses = map[string]int64{
 // Releases whose chart cannot name a PriorityClass yet, each with the issue that moves it. The
 // test fails once one of them renders its pods at a class, so the entry goes with the fix.
 var cellReleasesAwaitingAPriorityClass = map[string]string{
-	// Chart 0.8.1 has no key for it; 0.10.x has (getloopscale/loop-runtime#895).
-	"policy-controller": "getloopscale/loop-runtime#895",
 	// A chart of our private registry, which a pull request cannot pull, and which takes no
 	// class yet (getloopscale/loop-sandbox#105).
 	"loopsandbox": "getloopscale/loop-sandbox#105",

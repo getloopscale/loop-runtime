@@ -465,14 +465,20 @@ releases:
   - name: policy-controller
     namespace: cosign-system
     chart: sigstore/policy-controller
-    # Pinned to 0.8.1 — last release in 0.8.x line. 0.9.x available but
-    # CHG-2026-04-28-LAYERED-BOOTSTRAP keeps 0.8.x compatibility.
-    # validate:helm-charts confirms this version exists in the repo index.
-    version: 0.8.1{{ dig "chartDigests" "policy-controller" "0.8.1" "" $.Values }}
+    # 0.10.1 (policy-controller v0.12.0) is the first line whose chart can name the pods'
+    # PriorityClass (#895). From 0.8.1 the CRDs are unchanged and the values only gain optional
+    # keys. validate:helm-charts confirms this version exists in the repo index.
+    version: 0.10.1{{ dig "chartDigests" "policy-controller" "0.10.1" "" $.Values }}
     needs:
+      - kube-system/platform-priority-class
       - cert-manager/cert-manager
     values:
       - ../helm/policy-controller/values.yaml
+      # The webhook admits every tenant pod, and the leases-cleanup hook Job runs on each sync.
+      - webhook:
+          priorityClass: {{ $platformPriorityClass }}
+        leasescleanup:
+          priorityClass: {{ $platformPriorityClass }}
 
   # B16 — ClusterImagePolicy (loop-runtime-images-warn) shipped as Helm chart per T0.1.
   #
