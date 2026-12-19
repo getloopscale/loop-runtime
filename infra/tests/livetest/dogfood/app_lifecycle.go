@@ -14,6 +14,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -415,6 +416,41 @@ func (e *Engine) Status(ctx context.Context, project, environment string) (Proje
 	path := "/api/v1/projects/" + url.PathEscape(project) + "/status?env=" + url.QueryEscape(environment)
 	err := e.json(ctx, http.MethodGet, path, nil, nil, &status)
 	return status, err
+}
+
+// CreateProject creates a project and returns the team it belongs to. Unlike EnsureProject it
+// never deploys elsewhere: a refusal, by the plan or otherwise, is returned as it came.
+func (e *Engine) CreateProject(ctx context.Context, name string) (string, error) {
+	var created struct {
+		Team string `json:"team"`
+	}
+	if err := e.json(ctx, http.MethodPost, "/api/v1/projects", idempotencyKey(), map[string]string{"name": name}, &created); err != nil {
+		return "", err
+	}
+	if created.Team == "" {
+		return "", fmt.Errorf("POST /api/v1/projects answered no team for %s", name)
+	}
+	return created.Team, nil
+}
+
+// DeleteProject deletes a project and, with it, its environments on every cell. A
+// project that is already gone (404) counts as deleted, so a clean-up can run twice.
+func (e *Engine) DeleteProject(ctx context.Context, name string) error {
+	return ignoreGone(e.json(ctx, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(name), idempotencyKey(), nil, nil))
+}
+
+// DeleteTenant asks for the deletion of a team. A team that is already gone (404) counts
+// as deleted.
+func (e *Engine) DeleteTenant(ctx context.Context, id string) error {
+	return ignoreGone(e.json(ctx, http.MethodDelete, "/api/v1/tenants/"+url.PathEscape(id), idempotencyKey(), nil, nil))
+}
+
+func ignoreGone(err error) error {
+	var refusal *EngineRefusal
+	if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound {
+		return nil
+	}
+	return err
 }
 
 // SetSecret sets one secret of an app. The value is sent and never echoed.
