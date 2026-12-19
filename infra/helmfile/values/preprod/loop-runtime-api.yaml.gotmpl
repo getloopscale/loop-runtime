@@ -20,6 +20,14 @@ resources:
   limits:
     cpu: null
 
+# Two replicas to survive a node, more on CPU, and Karpenter starts the node a third or fourth
+# replica waits for (getloopscale/infra-modules#81).
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 70
+
 serviceAccount:
   annotations:
     eks.amazonaws.com/role-arn: {{ printf "arn:aws:iam::%s:role/%s-core-loop-runtime-api" .Values.aws.accountId .Values.aws.namePrefix | quote }}

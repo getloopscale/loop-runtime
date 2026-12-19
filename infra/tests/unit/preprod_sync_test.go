@@ -72,7 +72,7 @@ esac
 		"LOOP_RUNTIME_EDGE_KVS_ARN", "LOOP_RUNTIME_CONSOLE_CERTIFICATE_ARN", "LOOP_RUNTIME_ORIGIN_CERTIFICATE_ARN",
 		"LOOP_RUNTIME_CORE_API_INTERNAL_CERTIFICATE_ARN", "LOOP_RUNTIME_CORE_API_INTERNAL_URL", "LOOP_RUNTIME_CELL_ORIGINS",
 		"LOOP_RUNTIME_GITHUB_APP_SLUG", "LOOP_RUNTIME_GITHUB_APP_CLIENT_ID", "LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY",
-		"LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY", "OPENBAO_AWS_KMS_KEY_ID",
+		"LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY", "OPENBAO_AWS_KMS_KEY_ID", "LOOP_RUNTIME_AUTOSCALING",
 	} {
 		if !slices.Contains(unset, name) {
 			cmd.Env = append(cmd.Env, name+"=set")
@@ -109,14 +109,15 @@ func TestPreprodSyncsEachClusterAfterTheLoadBalancersItReads(t *testing.T) {
 	}
 }
 
-// The first phase installs OpenBao and what it needs to start. The other releases of its
-// cluster need an initialised vault or addresses the platform phase creates.
+// The first phase installs OpenBao and what it needs to start, after the node autoscaler, so
+// what does not fit on the node group waits for a node instead of for nothing. The other
+// releases of its cluster need an initialised vault or addresses the platform phase creates.
 func TestPreprodInstallsOpenBaoBeforeThePlatform(t *testing.T) {
 	calls, out, err := preprodSync(t, "secrets", "")
 	if err != nil {
 		t.Fatalf("sync.sh secrets: %v\n%s", err, out)
 	}
-	if want := []string{"secrets||name=cert-manager name=cluster-issuer name=openbao-cert name=openbao|metrics= loki="}; !slices.Equal(calls, want) {
+	if want := []string{"secrets||name=platform-priority-class name=karpenter-crd name=karpenter name=karpenter-nodes name=cert-manager name=cluster-issuer name=openbao-cert name=openbao|metrics= loki="}; !slices.Equal(calls, want) {
 		t.Fatalf("syncs = %v, want %v", calls, want)
 	}
 }
@@ -128,6 +129,8 @@ func TestPreprodSyncRefusesBeforeTouchingACluster(t *testing.T) {
 		"OpenBao not initialised": {"platform", "role", "", "loop-runtime-openbao-approle"},
 		"an output is missing":    {"platform", "role secret", "LOOP_RUNTIME_DB_HOST", "LOOP_RUNTIME_DB_HOST"},
 		"unknown phase":           {"everything", "role secret", "", "usage"},
+		"no node autoscaling":     {"platform", "role secret", "LOOP_RUNTIME_AUTOSCALING", "LOOP_RUNTIME_AUTOSCALING"},
+		"no autoscaling for bao":  {"secrets", "", "LOOP_RUNTIME_AUTOSCALING", "LOOP_RUNTIME_AUTOSCALING"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls, out, err := preprodSync(t, tc.phase, tc.approle, tc.unset)

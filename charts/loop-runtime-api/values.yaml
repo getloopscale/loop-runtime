@@ -12,6 +12,14 @@ image:
 # (via loop-runtime-common.pdb library — see templates/pdb.yaml). Sustains chaos
 # test C01 hypothesis: "surviving pod never restarts during leader kill".
 replicaCount: 2
+
+# Replicas scaled on CPU, a share of resources.requests.cpu, between minReplicas and maxReplicas
+# (getloopscale/infra-modules#81). On, the Deployment leaves its replica count to the autoscaler.
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 70
 revisionHistoryLimit: 3
 priorityClassName: system-cluster-critical
 

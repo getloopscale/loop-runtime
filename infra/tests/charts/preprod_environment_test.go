@@ -51,6 +51,7 @@ var preprodOutputs = []string{
 	"LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY=" + stagingServiceAuthPublicKey,
 	"LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY=" + stagingServiceAuthMCPPublicKey,
 	"OPENBAO_AWS_KMS_KEY_ID=arn:aws:kms:us-east-1:697741969364:key/test",
+	"LOOP_RUNTIME_AUTOSCALING=" + preprodAutoscaling,
 }
 
 // preprodOutputsForCell is preprodOutputs synced against another cell's context.

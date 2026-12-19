@@ -24,6 +24,10 @@ chartDigests:
     "8.5.2": "@sha256:db8ed29165713480323d8414fd35a640e65e1e3ec5aeadd49891ea599d85590c"
   hydra:
     "0.61.0": "@sha256:9cbe6a2dff4fc53efe2079ed64b2de8d411ea415e6009d8dd4cd239eff76d9ba"
+  karpenter:
+    "1.15.5": "@sha256:32994498b8a7eedb2ec1131a271f4e401d5e06b44c6da72638e9c6e62255333e"
+  karpenter-crd:
+    "1.15.5": "@sha256:c32b36c06b0e837caf3bf4957400de96a9e60054d682fc0461a37c71d2e511b9"
   keda:
     "2.16.1": "@sha256:d8a77f4760e56a24bc54501d6e03feeb9dfa534d92299b443a62e4230eb3cb70"
   keda-add-ons-http:
