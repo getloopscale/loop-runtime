@@ -57,6 +57,8 @@ LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX="${LOOP_RUNTIME_DOGFOOD_TENANT_REP
 LOOP_RUNTIME_DOGFOOD_DB_ACCESS=public
 # The metadata service, then the host, the emulator, the Docker bridge and a cluster's API.
 LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS="${LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS:-169.254.169.254:80 10.40.0.1:8090 10.40.0.1:22 172.29.0.1:9597 172.17.0.1:22 172.18.0.1:6443}"
+# The sandbox service runs its sandboxes as containers (infra/staging/sandbox/compose.yaml).
+LOOP_RUNTIME_DOGFOOD_SANDBOX_DRIVER=container
 
 GITHUB_APP_FILE="${VALIDATE_GITHUB_APP_FILE:-/etc/loop-runtime-staging/github-app.json}"
 LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO="${LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO:-getloopscale/staging-fixture-app}"
