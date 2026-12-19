@@ -30,6 +30,12 @@ database:
   kratosDatabase: kratos
   hydraDatabase: hydra
   giteaDatabase: gitea
+  # The roles they connect as, each the owner of its database. database-bootstrap creates
+  # them with passwords from the platform secret, which RDS does not rotate the way it rotates
+  # the master user's (#807).
+  kratosRole: ory_kratos
+  hydraRole: ory_hydra
+  giteaRole: gitea
 
 # data/valkey. authTokenSecret holds the AUTH token as a plain string.
 cache:
