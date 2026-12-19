@@ -5,6 +5,10 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "priorityClassName": {
+      "type": "string",
+      "description": "The PriorityClass of the chart's pods. On a cell it is the platform class, above every tenant class, so no tenant pod preempts them (#893). Empty runs them at the cluster's default priority."
+    },
     "registries": {
       "type": "object",
       "additionalProperties": false,

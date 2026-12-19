@@ -15,6 +15,9 @@ spec:
         app.kubernetes.io/name: edge-canary
     spec:
       automountServiceAccountToken: false
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65534
