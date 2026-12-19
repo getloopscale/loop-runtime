@@ -141,6 +141,10 @@ var errRollbackDeliveryNotWired = &loopruntimeerrors.LoopRuntimeError{
 	Message: "rollback orchestrator: no delivery activator wired; set RollbackOrchestratorDeps.Delivery at the composition root",
 }
 
+// rollbackTargetMachine answers whether a release can be a rollback target.
+// A Typed machine is immutable, so sharing it is safe.
+var rollbackTargetMachine = statemachine.NewReleaseTypedMachine()
+
 // RollbackOrchestrator coordinates the rollback workflow.
 type RollbackOrchestrator struct {
 	deps RollbackOrchestratorDeps
@@ -161,8 +165,9 @@ func (o *RollbackOrchestrator) Wait() { o.completions.Wait() }
 // Rollback starts a rollback and returns once the target's manifests are pushed
 // and the sync is triggered. The rest runs apart from the caller's context:
 //
-//  1. Lock the environment; current ACTIVE release → ROLLING_BACK; resolve the
-//     target. This is the only step the caller's context can cancel.
+//  1. Lock the environment; resolve the target and refuse one the release
+//     machine cannot reactivate; current ACTIVE release → ROLLING_BACK. This
+//     is the only step the caller's context can cancel.
 //  2. Re-deliver the target's manifests and trigger the sync.
 //  3. In the background, with its own deadline: wait for the sync, then
 //     current → ROLLED_BACK, target → ACTIVE, environment target → target.
@@ -316,6 +321,22 @@ func (o *RollbackOrchestrator) beginRollback(ctx context.Context, req RollbackRe
 				return loopruntimeerrors.ErrNoPreviousRelease
 			}
 			target = found
+		}
+
+		// The target must be one the release machine can make ACTIVE again,
+		// and that is known now: refused here, nothing has been delivered and
+		// the active release has not moved. Checked only at activation, a
+		// CANCELLED or ARCHIVED target was pushed to GitOps and synced before
+		// the refusal, and the active release then delivered again (#914).
+		// activateTarget still applies the transition, under this same lock.
+		if _, err := rollbackTargetMachine.TryTransition(
+			statemachine.ReleasePhase(target.Status), statemachine.RPEventReactivated); err != nil {
+			return &loopruntimeerrors.LoopRuntimeError{
+				Code: loopruntimeerrors.ErrInvalidTransition.Code,
+				Message: fmt.Sprintf("release %s is %s and cannot be rolled back to; only a %s or %s release can be made active again",
+					target.ID, target.Status, statemachine.RPhSuperseded, statemachine.RPhRolledBack),
+				Cause: err,
+			}
 		}
 
 		// Rendered, never read back from the target's commit: that one has the
