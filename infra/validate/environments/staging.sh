@@ -87,6 +87,13 @@ LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY="${LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY:-db.s
 # publishes it on a node port of EDGE_FLEET_CONTEXT, an address in the host's network.
 LOOP_RUNTIME_DOGFOOD_POOLER_TARGET=traefik-node-port
 
+# secret_files: the files of the host that hold a secret the run reads, one per line; redact
+# takes their values out of the service logs a failed round keeps.
+secret_files() {
+  printf '%s\n' "$TOKEN_FILE" "$GITHUB_APP_FILE" "$LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE" "$LOOP_RUNTIME_DOGFOOD_STRIPE_FILE" \
+    "$LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE" "$LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE"
+}
+
 # The host has every file already, and keeps its logs.
 prepare() { :; }
 finish() { :; }
