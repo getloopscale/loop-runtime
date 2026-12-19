@@ -163,9 +163,11 @@ platformImages:
     loopstore: "6250a3c9efab30523c2117ec87359e79a59a7154"
     loopskills: "f5ca6938bcf14bce198aa304590b5eb4d06f3118"
     loopdatabases: "ecbf19642126db943f76a90196c0cfcce73232dd"
-    # loopsandbox-firecracker, the files its microVMs boot from, has the same tag. This commit is
-    # ahead of staging's, which runs the container driver: no build before it has that second image.
-    loopsandbox: "44bc848d90673f42e57db75e405c0716c110aa71"
+    # loopsandbox-firecracker, the files its microVMs boot from, has the same tag, so image and
+    # assets move together: 8a47a9e's API refuses an image, and its guest agent in the root
+    # filesystem answers a missing program with exit 127 (getloopscale/loop-sandbox#107). Staging
+    # runs the same commit on the container driver.
+    loopsandbox: "8a47a9eafcd5ffac4e2d32e8d6035519286a971f"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -337,7 +339,7 @@ dataPlane:
 sandbox:
   cell: cell-0
   host: sandbox.preprod.getloopscale.com
-  chartVersion: 0.5.0-sha-44bc848
+  chartVersion: 0.5.0-sha-8a47a9e
 
 registries:
   docrPrefix: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"
