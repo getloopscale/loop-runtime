@@ -130,6 +130,7 @@ func TestReleaseValuesOutsideLocalDevelopmentHoldNoSecret(t *testing.T) {
 		// What a sync reads between the clusters' syncs, in every environment: none of it
 		// is a secret, and without it some releases do not render.
 		extraEnv := append([]string{
+			"LOOP_RUNTIME_DB_HOST=db.example",
 			"LOOP_RUNTIME_LOKI_ALB_DNS_NAME=internal-loki-test.us-east-1.elb.amazonaws.com",
 			"LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME=internal-metrics-store-test.us-east-1.elb.amazonaws.com",
 			"OPENBAO_AWS_KMS_KEY_ID=arn:aws:kms:us-east-1:000000000000:key/test",
