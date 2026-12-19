@@ -35,6 +35,7 @@ var _ = Describe("Sandbox — code sandboxes with the LoopScale credential", Lab
 		jwt    string
 		client *http.Client
 		base   string
+		images sandboxImages
 	)
 
 	// call sends one request and decodes a JSON object answer, when there is one.
@@ -69,7 +70,7 @@ var _ = Describe("Sandbox — code sandboxes with the LoopScale credential", Lab
 
 	create := func(network map[string]any) string {
 		GinkgoHelper()
-		body := map[string]any{"image": "python:3.12-slim", "ttl_seconds": 900, "metadata": map[string]string{"journey": "sandbox"}}
+		body := images.createBody(map[string]any{"ttl_seconds": 900, "metadata": map[string]string{"journey": "sandbox"}})
 		if network != nil {
 			body["network"] = network
 		}
@@ -119,6 +120,14 @@ var _ = Describe("Sandbox — code sandboxes with the LoopScale credential", Lab
 		var err error
 		jwt, err = LoadJWT(env)
 		Expect(err).ToNot(HaveOccurred(), "JWT seed required")
+
+		// Whether a create names an image follows what the deployment runs: the container
+		// driver runs python:3.12-slim, and the firecracker driver boots its own root
+		// filesystem and refuses an image (getloopscale/loop-sandbox#107).
+		status, caps := call(http.MethodGet, "/v1/capabilities", nil)
+		Expect(status).To(Equal(http.StatusOK), "capabilities: %v", caps)
+		images, err = sandboxImagesFrom(caps)
+		Expect(err).ToNot(HaveOccurred())
 	})
 
 	It("refuses a caller with no credential", func() {
@@ -149,6 +158,7 @@ var _ = Describe("Sandbox — code sandboxes with the LoopScale credential", Lab
 		for _, name := range want {
 			Expect(supported[name]).To(BeTrue(), "capability %s under the %s driver", name, driver)
 		}
+		Expect(images.fit(driver)).To(Succeed())
 	})
 
 	Context("a sandbox with no rules", Ordered, func() {
@@ -169,7 +179,22 @@ var _ = Describe("Sandbox — code sandboxes with the LoopScale credential", Lab
 			Expect(ids).To(ContainElement(id))
 		})
 
-		It("installs pandas with a plain pip install and uses it", func() {
+		It("answers a program that does not exist with exit code 127", func() {
+			code, out := run(id, "journey-program-that-is-not-there")
+			Expect(code).To(Equal(127), "a missing program is a result, not an error: %s", out)
+		})
+
+		It("runs Python, and installs pandas with a plain pip install where the deployment runs images", func() {
+			if !images.Supported {
+				// The firecracker root filesystem has python3 with its standard library, and no
+				// pip and little free space: installing pandas there needs a template built from
+				// an image (getloopscale/loop-sandbox#109). Until then the journey proves the
+				// interpreter the root filesystem has.
+				code, out := run(id, "python3", "-c", `import json; print(sum(json.loads("[1, 2]")))`)
+				Expect(code).To(Equal(0), "python3: %s", out)
+				Expect(strings.TrimSpace(out)).To(Equal("3"))
+				return
+			}
 			code, out := run(id, "pip", "install", "pandas")
 			Expect(code).To(Equal(0), "pip install pandas: %s", out)
 
@@ -261,10 +286,10 @@ sys.exit(3 if data else 0)`
 			put("first-value")
 			DeferCleanup(func() { call(http.MethodDelete, "/v1/secrets/"+name, nil) })
 
-			status, sb := call(http.MethodPost, "/v1/sandboxes", map[string]any{
-				"image": "python:3.12-slim", "ttl_seconds": 900, "secrets": []string{name},
+			status, sb := call(http.MethodPost, "/v1/sandboxes", images.createBody(map[string]any{
+				"ttl_seconds": 900, "secrets": []string{name},
 				"metadata": map[string]string{"journey": "sandbox-secret"},
-			})
+			}))
 			Expect(status).To(Equal(http.StatusCreated), "create sandbox with a secret: %v", sb)
 			id, _ = sb["id"].(string)
 			Expect(id).ToNot(BeEmpty())
@@ -294,9 +319,9 @@ sys.exit(3 if data else 0)`
 		})
 
 		It("refuses a sandbox that names a secret that does not exist", func() {
-			status, out := call(http.MethodPost, "/v1/sandboxes", map[string]any{
-				"image": "python:3.12-slim", "ttl_seconds": 60, "secrets": []string{"JOURNEY_SECRET_THAT_IS_NOT_THERE"},
-			})
+			status, out := call(http.MethodPost, "/v1/sandboxes", images.createBody(map[string]any{
+				"ttl_seconds": 60, "secrets": []string{"JOURNEY_SECRET_THAT_IS_NOT_THERE"},
+			}))
 			Expect(status).To(Equal(http.StatusBadRequest), "create with a missing secret: %v", out)
 		})
 
