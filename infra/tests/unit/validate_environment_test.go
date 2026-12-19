@@ -89,7 +89,7 @@ case "$*" in *api/v1/rules*) jq -c "${STORE_RULES:-.}" "$RULES" ;; *clusterIP*) 
   *"get namespaces -l runtime.getloopscale.com/tenant="*) echo loop-runtime-tn-x-web-production ;;
   # Only loopdatabases restarted, so only it has the logs of a container before.
   *" logs pod/"*--previous*) [[ "$*" == *loopdatabases-6d-d* ]] || exit 1; echo "before the restart: a-secret-of-the-environment" ;;
-  *" logs pod/"*) echo "a line of the service with a-secret-of-the-environment" ;; esac`)
+  *" logs pod/"*) echo "a line of the service with a-secret-of-the-environment ${PLANTED_IN_LOGS:-}" ;; esac`)
 	writeAppSecret(t, filepath.Join(dir, "github-app.json"))
 	write("bin/curl", `out=/dev/stdout code=200 answer=
 while (( $# )); do case "$1" in -o) out=$2; shift ;; -D) headers=$2; shift ;; -w) status=yes; shift ;; https://*) url=$1 ;; esac; shift; done

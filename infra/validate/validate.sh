@@ -52,7 +52,8 @@ set -euo pipefail
 REPO="${DEPLOY_REPO:-getloopscale/loop-runtime}"
 GITHUB_API="${DEPLOY_GITHUB_API:-https://api.github.com}"
 ENVIRONMENT="${1:-}"
-ENVIRONMENT_FILE="$(dirname "${BASH_SOURCE[0]}")/environments/$ENVIRONMENT.sh"
+VALIDATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENVIRONMENT_FILE="$VALIDATE_DIR/environments/$ENVIRONMENT.sh"
 [[ "$ENVIRONMENT" =~ ^[a-z]+$ && -f "$ENVIRONMENT_FILE" ]] || { echo "usage: $0 <staging|preprod> <sha of the deployed commit>" >&2; exit 2; }
 # shellcheck source=environments/staging.sh
 source "$ENVIRONMENT_FILE"
@@ -787,6 +788,20 @@ group_ended() {
   fi
 }
 
+# redact <from> <to> <relative path>...: each file under <from> written to <to> (the same
+# directory redacts in place) with the secrets of the environment (secret_files of
+# environments/<environment>.sh), every session and token the run made, and whatever has the
+# shape of a credential taken out (redact.py).
+redact() {
+  local from="$1" to="$2" file
+  shift 2
+  local -a secrets=()
+  while read -r file; do
+    [[ -z "$file" ]] || secrets+=(--secret "$file")
+  done < <(secret_files; find "$STATE_DIR/validate" -type f \( -name jwt -o -name session \) 2>/dev/null)
+  python3 -I "$VALIDATE_DIR/redact.py" --from "$from" --to "$to" "${secrets[@]}" -- "$@"
+}
+
 # The services every journey goes through, as "<context> <namespace> <pod name prefix>"; no
 # prefix takes every pod of the namespace. loop-runtime-tenant-databases holds the tenant
 # clusters, their poolers, the database proxy and the restores loopdatabases asks for.
@@ -802,11 +817,12 @@ SERVICE_LOG_SOURCES=(
 # cluster, one file per pod in $service_logs, and what a container that restarted printed
 # before. Staging's Loki keeps its logs in the emulator's memory, which the 06:00 rebuild empties:
 # a delete that failed at 05:49 had nothing left to read by the time anyone looked (#926). The
-# files are as private as the validate log, and on preprod finish takes the same secrets out of
-# them. A log that cannot be read is named in the validate log and does not change the result.
+# files are 0600, and a service's log can print a token, so they are redacted (redact) before the
+# function returns, on staging as on preprod. A log that cannot be read is named in the validate
+# log and does not change the result; logs that cannot be redacted are removed.
 keep_service_logs() {
   kube_env
-  local context namespace prefix pod i tenant code result
+  local context namespace prefix pod i tenant code result file
   local -a sources=("${SERVICE_LOG_SOURCES[@]}")
   (umask 077; mkdir -p "$service_logs") || return 1
   chmod 700 "$service_logs"
@@ -837,7 +853,14 @@ keep_service_logs() {
     done < <(kubectl --context "$context" --request-timeout=60s -n "$namespace" get pods \
       -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' </dev/null 2>/dev/null)
   done < <(printf '%s\n' "${sources[@]}" | awk '!seen[$0]++')
-  echo "the logs of the services since $round_started are in $service_logs"
+  local -a kept=()
+  while read -r file; do kept+=("$file"); done < <(cd "$service_logs" && find . -type f -name '*.log' | sed 's|^\./||')
+  if (( ${#kept[@]} > 0 )) && ! redact "$service_logs" "$service_logs" "${kept[@]}"; then
+    rm -rf "$service_logs"
+    echo "the logs of the services could not be redacted, and were removed"
+    return 1
+  fi
+  echo "the logs of the services since $round_started are in $service_logs, redacted"
 }
 
 # run_screens: the screen pass, in the Playwright image of the version

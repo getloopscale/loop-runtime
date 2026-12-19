@@ -37,7 +37,7 @@ true
 
 // roundRun runs one round of environment with suiteBody as its suite. Staging posts its statuses
 // to a GitHub of the test.
-func roundRun(t *testing.T, environment, suiteBody string) validateRun {
+func roundRun(t *testing.T, environment, suiteBody string, extraEnv ...string) validateRun {
 	t.Helper()
 	suite := filepath.Join(t.TempDir(), "suite")
 	if err := os.WriteFile(suite, []byte(suiteBody), 0o755); err != nil {
@@ -52,7 +52,7 @@ func roundRun(t *testing.T, environment, suiteBody string) validateRun {
 		}
 		env = append(env, "DEPLOY_GITHUB_API="+h.server.URL, "DEPLOY_STATUS_TOKEN_FILE="+token)
 	}
-	return runValidate(t, "infra/"+environment+"/validate.sh", []string{validatedSHA}, env...)
+	return runValidate(t, "infra/"+environment+"/validate.sh", []string{validatedSHA}, append(env, extraEnv...)...)
 }
 
 // keptLogs are the files of a kept directory, by name.
@@ -118,6 +118,46 @@ func TestAFailedStagingRoundKeepsTheServiceLogsNextToItsValidateLog(t *testing.T
 	}
 	if !strings.Contains(run.stagingLog, dir) {
 		t.Errorf("the validate log does not say where the service logs are:\n%s", run.stagingLog)
+	}
+}
+
+// A service's log can print a token: the staging copies are redacted as preprod's evidence is,
+// for the secrets of the environment and the run, and for whatever has the shape of a credential.
+func TestAFailedStagingRoundRedactsTheServiceLogsItKeeps(t *testing.T) {
+	appKey := filepath.Join(t.TempDir(), "github-app.json")
+	if err := os.WriteFile(appKey, []byte(`{"app-id":"1","private-key":"planted-app-key-material-0123456789"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	planted := []string{
+		// A secret of the environment, from its file.
+		"planted-app-key-material-0123456789",
+		// The validation identity's token, which the round wrote (failedDatabaseRound).
+		"a.eyJ0ZW5hbnRfaWQiOiJ0bi14In0.c",
+		// Tokens no file of the run holds.
+		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJwbGFudGVkIn0.c2lnbmF0dXJlLXBsYW50ZWQ",
+		"ory_st_PlantedSessionToken0123456789",
+		"loopscale_live_PlantedApiKey0123456789",
+		"sk_test_PlantedStripeKey0123",
+		"ghs_PlantedInstallationToken0123456789",
+		"planted-db-password",
+	}
+	line := "Authorization: Bearer " + planted[2] + " key=" + planted[0] + " jwt=" + planted[1] + " session=" + planted[3] +
+		" api=" + planted[4] + " stripe=" + planted[5] + " github=" + planted[6] + " uri=postgres://loopdatabases:" + planted[7] + "@db:5432/x"
+	run := roundRun(t, "staging", failedDatabaseRound, "VALIDATE_GITHUB_APP_FILE="+appKey, "PLANTED_IN_LOGS="+line)
+	if run.err == nil {
+		t.Fatalf("a round with a failed journey exited 0:\n%s", run.out)
+	}
+	files := keptLogs(t, filepath.Join(run.dir, "state", "logs", validatedSHA+".services"))
+	kept := files["core.loop-runtime-data-plane.loopdatabases-6d-d.log"]
+	if !strings.Contains(kept, "[redacted]") || !strings.Contains(kept, "postgres://loopdatabases:[redacted]@db:5432/x") {
+		t.Errorf("the kept log is not the service's, redacted:\n%s", kept)
+	}
+	for name, text := range files {
+		for _, secret := range planted {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s keeps %q:\n%s", name, secret, text)
+			}
+		}
 	}
 }
 
