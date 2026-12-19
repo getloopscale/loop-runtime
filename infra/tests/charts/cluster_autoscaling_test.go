@@ -276,3 +276,28 @@ func pathKeys(path string) []any {
 	}
 	return keys
 }
+
+// The nodes grow when pods wait, and pods wait only when something asks for more of them: the
+// API, which takes every request of the console and the CLI, scales on CPU in preprod.
+func TestPreprodScalesTheAPIOnCPU(t *testing.T) {
+	rendered := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "preprod", "loop-runtime-api", "charts/loop-runtime-api", preprodOutputs...)
+	hpas := renderedObjectsOfKind(t, rendered, "HorizontalPodAutoscaler")
+	if len(hpas) != 1 {
+		t.Fatalf("preprod's loop-runtime-api renders %d HorizontalPodAutoscalers, want 1", len(hpas))
+	}
+	hpa := hpas[0]
+	if got := dig(hpa, "spec", "scaleTargetRef", "kind"); got != "Deployment" {
+		t.Errorf("the API's autoscaler targets a %v", got)
+	}
+	var minReplicas, maxReplicas int
+	fmt.Sscan(fmt.Sprint(dig(hpa, "spec", "minReplicas")), &minReplicas)
+	fmt.Sscan(fmt.Sprint(dig(hpa, "spec", "maxReplicas")), &maxReplicas)
+	if minReplicas < 2 || maxReplicas <= minReplicas {
+		t.Errorf("the API scales between %v and %v replicas; it needs two to survive a node and room above them", minReplicas, maxReplicas)
+	}
+	for _, d := range renderedObjectsOfKind(t, rendered, "Deployment") {
+		if dig(d, "spec", "replicas") != nil {
+			t.Errorf("Deployment %v fixes its replicas, which every sync would put back over the autoscaler", dig(d, "metadata", "name"))
+		}
+	}
+}

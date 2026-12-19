@@ -1,0 +1,37 @@
+# Karpenter's controller on one cluster (getloopscale/infra-modules#81). The release names its
+# cluster in the label `cluster`; what infra-live created for that cluster comes from
+# LOOP_RUNTIME_AUTOSCALING (infra/helmfile/environments/preprod.yaml says where it comes from).
+{{- $cluster := index .Release.Labels "cluster" | required "the karpenter release names its cluster in the label `cluster`" }}
+{{- $all := requiredEnv "LOOP_RUNTIME_AUTOSCALING" | fromYaml }}
+{{- $autoscaling := index $all $cluster | required (printf "LOOP_RUNTIME_AUTOSCALING has no entry for %s: is its eks unit applied with autoscaling?" $cluster) }}
+# Above every pod a tenant or the platform runs at, so the autoscaler is never the pod left
+# waiting for room. It runs on the node groups alone (the chart's own affinity keeps it off the
+# nodes it starts), and one replica is enough: the node group replaces a lost node, and while it
+# does no pod waits longer than the replacement takes.
+priorityClassName: loop-runtime-platform
+replicas: 1
+serviceAccount:
+  # infra-live associates the controller's role with kube-system/karpenter through Pod Identity.
+  name: karpenter
+# CoreDNS may run on a node Karpenter started; the controller resolves through the node's resolver,
+# so it can still start nodes when CoreDNS has none.
+dnsPolicy: Default
+settings:
+  clusterName: {{ $autoscaling.cluster_name | quote }}
+  interruptionQueue: {{ $autoscaling.interruption_queue | quote }}
+  # The API endpoint and CA come from DescribeCluster.
+  eksControlPlane: true
+controller:
+  env:
+    # Pods do not reach the instance metadata service (hop limit 1), where the region would come from.
+    - name: AWS_REGION
+      value: {{ .Values.aws.region | quote }}
+  # Measured on nothing yet: Karpenter's docs size it at 1 CPU and 1 GiB for large clusters, and
+  # a preprod cluster has a handful of nodes. The memory limit stops a leak from starving the
+  # platform on the node group.
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      memory: 1Gi

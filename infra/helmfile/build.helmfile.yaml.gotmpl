@@ -37,7 +37,7 @@ repositories:
 {{- with .Values | get "chartMirror" "" }}
   # The chart mirror (#302): every repository is the OCI copy infra/staging/chart-mirror.sh
   # keeps of the upstream one below, under the same name.
-  {{- range list "argo" "grafana" "external-secrets" "eks" "prometheus-community" }}
+  {{- range list "argo" "grafana" "external-secrets" "eks" "prometheus-community" "karpenter" }}
   - name: {{ . }}
     url: {{ $.Values.chartMirror }}
     oci: true
@@ -52,6 +52,10 @@ repositories:
     url: https://charts.external-secrets.io
   - name: eks
     url: https://aws.github.io/eks-charts
+  # Karpenter's charts (profile.clusterAutoscaler, getloopscale/infra-modules#81).
+  - name: karpenter
+    url: public.ecr.aws/karpenter
+    oci: true
   # The Prometheus agent (metricsStore).
   - name: prometheus-community
     url: https://prometheus-community.github.io/helm-charts
@@ -359,4 +363,47 @@ releases:
         serviceAccount:
           annotations:
             eks.amazonaws.com/role-arn: {{ printf "arn:aws:iam::%s:role/%s-build-lb-controller" .Values.aws.accountId .Values.aws.namePrefix | quote }}
+{{- end }}
+{{- if .Values | get "profile.clusterAutoscaler" false }}
+
+  # Node autoscaling (getloopscale/infra-modules#81): Karpenter starts nodes for pending pods and
+  # gives them back once they are empty or underused, within the limits infra-live gives each
+  # node pool. Its AWS side and the pools come from LOOP_RUNTIME_AUTOSCALING.
+  # The class the autoscaler runs at (infra/helm/platform-priority-class). The cells install it for
+  # every platform pod; here it exists for Karpenter.
+  - name: platform-priority-class
+    namespace: kube-system
+    chart: ../helm/platform-priority-class
+    values:
+      - name: loop-runtime-platform
+
+  # The CRDs as a release of their own: Helm installs a chart's crds/ once and never upgrades them.
+  - name: karpenter-crd
+    namespace: kube-system
+    chart: karpenter/karpenter-crd
+    version: 1.15.5{{ dig "chartDigests" "karpenter-crd" "1.15.5" "" $.Values }}
+
+  # 1.15 is the Karpenter line that supports Kubernetes 1.37 (karpenter.sh compatibility matrix).
+  - name: karpenter
+    namespace: kube-system
+    chart: karpenter/karpenter
+    version: 1.15.5{{ dig "chartDigests" "karpenter" "1.15.5" "" $.Values }}
+    labels:
+      cluster: build
+    needs:
+      - kube-system/platform-priority-class
+      - kube-system/karpenter-crd
+    values:
+      - ../helm/karpenter/controller.yaml.gotmpl
+
+  - name: karpenter-nodes
+    continueOnError: true
+    namespace: kube-system
+    chart: ../helm/karpenter-nodes
+    labels:
+      cluster: build
+    needs:
+      - kube-system/karpenter
+    values:
+      - ../helm/karpenter/node-pools.yaml.gotmpl
 {{- end }}
