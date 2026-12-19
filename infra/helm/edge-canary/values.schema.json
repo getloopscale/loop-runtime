@@ -8,6 +8,7 @@
     "domain": { "type": "string", "minLength": 1 },
     "image": { "type": "string", "pattern": "@sha256:[0-9a-f]{64}$" },
     "replicas": { "type": "integer", "minimum": 1 },
+    "priorityClassName": { "type": "string" },
     "resources": { "type": "object" }
   }
 }

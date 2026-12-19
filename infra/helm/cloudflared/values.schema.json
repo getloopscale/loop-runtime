@@ -5,6 +5,10 @@
   "description": "Plan 2026-05-20 T2.5 ext — fail-fast on CF Tunnel deployment drift. Catches: empty tokenSecret refs (silent tunnel-doesn't-register), replicaCount=0 (no HA), image.tag=latest (drift), metricsPort outside non-privileged range (would conflict with runAsNonRoot).",
   "type": "object",
   "properties": {
+    "priorityClassName": {
+      "type": "string",
+      "description": "The PriorityClass of the chart's pods. On a cell it is the platform class, above every tenant class, so no tenant pod preempts them (#893). Empty runs them at the cluster's default priority."
+    },
     "replicaCount": {
       "type": "integer",
       "minimum": 0,

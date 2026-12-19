@@ -108,14 +108,34 @@ repositories:
 # Releases
 # ---------------------------------------------------------------------------
 {{- end }}
+{{- /*
+  The PriorityClass every platform pod on a cell runs at, which ../helm/platform-priority-class
+  defines above every tenant class (#893). The paid tenant classes preempt lower priority pods
+  (#682): at priority 0, argo-rollouts, keda, traefik and the policy webhook were evicted by
+  tenant pods on a full cell, and no release on it activated. Each release that runs pods names
+  it through its chart's own key and needs the release that creates it, since a pod naming a
+  class the cluster lacks is refused at admission.
+*/}}
+{{- $platformPriorityClass := "loop-runtime-platform" }}
 releases:
   # Wave -3: Foundation
+  - name: platform-priority-class
+    namespace: kube-system
+    chart: ../helm/platform-priority-class
+    values:
+      - name: {{ $platformPriorityClass }}
+
   - name: cert-manager
     namespace: cert-manager
     chart: jetstack/cert-manager
     version: v1.21.4{{ dig "chartDigests" "cert-manager" "v1.21.4" "" $.Values }}
+    needs:
+      - kube-system/platform-priority-class
     values:
       - ../helm/cert-manager/values.yaml
+      # Controller, webhook, cainjector and the startupapicheck Job.
+      - global:
+          priorityClassName: {{ $platformPriorityClass }}
     set:
       # crds.enabled replaced installCRDs (deprecated since cert-manager v1.15); keep leaves
       # the CRDs, and every Certificate with them, in place if the release is removed (#765).
@@ -166,6 +186,7 @@ releases:
       # public app edge (CloudFront) forwards tenant traffic to.
       edge: origin
     needs:
+      - kube-system/platform-priority-class
       - cert-manager/cert-manager
       - kube-system/traefik-crds
 {{- if .Values.profile.awsLoadBalancerController }}
@@ -175,6 +196,7 @@ releases:
 {{- end }}
     values:
       - ../helm/traefik/values.yaml
+      - priorityClassName: {{ $platformPriorityClass }}
 {{- if .Values.profile.awsLoadBalancerController }}
       - ../helm/traefik/values-alb.yaml.gotmpl
 {{- end }}
@@ -184,8 +206,15 @@ releases:
     namespace: external-secrets
     chart: external-secrets/external-secrets
     version: 0.18.2{{ dig "chartDigests" "external-secrets" "0.18.2" "" $.Values }}
+    needs:
+      - kube-system/platform-priority-class
     values:
       - ../helm/external-secrets/values.yaml
+      - priorityClassName: {{ $platformPriorityClass }}
+        webhook:
+          priorityClassName: {{ $platformPriorityClass }}
+        certController:
+          priorityClassName: {{ $platformPriorityClass }}
 {{- if or .Values.profile.awsSecretsManager .Values.profile.awsLoadBalancerController }}
 {{- /* The cell this sync targets, as infra-live names its IRSA roles (`<namePrefix>-cell-<N>-<workload>`). */}}
 {{- $cell := requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" | required "LOOP_RUNTIME_CELL_CONTEXT must end in cell-<N> to name the cell's IRSA roles" }}
@@ -266,6 +295,8 @@ releases:
     namespace: monitoring
     chart: prometheus-community/prometheus
     version: 25.27.0{{ dig "chartDigests" "prometheus" "25.27.0" "" $.Values }}
+    needs:
+      - kube-system/platform-priority-class
     values:
       - ../helm/monitoring/values-prometheus-agent.yaml
       - ../helm/monitoring/values-prometheus-scrape-jobs.yaml
@@ -274,6 +305,7 @@ releases:
         prometheus-pushgateway:
           enabled: false
         prometheus-node-exporter:
+          priorityClassName: {{ $platformPriorityClass }}
           resources:
             requests:
               cpu: 20m
@@ -281,6 +313,7 @@ releases:
             limits:
               memory: 64Mi
         server:
+          priorityClassName: {{ $platformPriorityClass }}
           global:
             external_labels:
               cluster: {{ requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" | required "LOOP_RUNTIME_CELL_CONTEXT must end in cell-<N> to label the cell's series" | quote }}
@@ -371,16 +404,23 @@ releases:
     namespace: monitoring
     chart: prometheus-community/kube-state-metrics
     version: 5.25.1{{ dig "chartDigests" "kube-state-metrics" "5.25.1" "" $.Values }}
+    needs:
+      - kube-system/platform-priority-class
     values:
       - ../helm/monitoring/values-kube-state-metrics.yaml
+      - priorityClassName: {{ $platformPriorityClass }}
 
   # Wave 0: Autoscaling + admission control + tunnel
   - name: keda
     namespace: keda
     chart: kedacore/keda
     version: 2.16.1{{ dig "chartDigests" "keda" "2.16.1" "" $.Values }}
+    needs:
+      - kube-system/platform-priority-class
     values:
       - ../helm/keda/values.yaml
+      # The operator, its metrics apiserver and its admission webhooks.
+      - priorityClassName: {{ $platformPriorityClass }}
 {{- if .Values.profile.highAvailability }}
       # HA sizing for the DigitalOcean workload clusters (same env split as
       # gitea's values-ha.yaml in core.helmfile).
@@ -414,9 +454,13 @@ releases:
     namespace: argo-rollouts
     chart: ../helm/argo-rollouts
     needs:
+      - kube-system/platform-priority-class
       - cert-manager/cert-manager
     values:
       - ../helm/argo-rollouts/values.yaml
+      - argo-rollouts:
+          controller:
+            priorityClassName: {{ $platformPriorityClass }}
 
   - name: policy-controller
     namespace: cosign-system
@@ -439,9 +483,11 @@ releases:
     namespace: cosign-system
     chart: ../../charts/loop-runtime-admission-policies
     needs:
+      - kube-system/platform-priority-class
       - cosign-system/policy-controller
     values:
       - ../../charts/loop-runtime-admission-policies/values.yaml
+      - priorityClassName: {{ $platformPriorityClass }}
 {{- if eq (.Values | get "clusterTopology" "single-cluster") "multi-cluster" }}
       # B64 (end-to-end-deploy-validation-plan T2.3) — standalone-multi uses
       # prometheus-community/prometheus (no Operator CRDs). Disable PrometheusRule.
@@ -526,8 +572,11 @@ releases:
     labels:
       cluster: {{ requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" | required "LOOP_RUNTIME_CELL_CONTEXT must end in cell-<N> to label the cell's logs" }}
 {{- end }}
+    needs:
+      - kube-system/platform-priority-class
     values:
       - ../helm/promtail/values.yaml.gotmpl
+      - priorityClassName: {{ $platformPriorityClass }}
 
   # ADR D9 — cloudflared Deployment migrated from Pulumi tunnel.ts to Helmfile.
   # Token comes via env var LOOP_RUNTIME_CF_TUNNEL_TOKEN (from `pulumi stack output`).
@@ -537,8 +586,11 @@ releases:
     continueOnError: true
     namespace: loop-runtime-system
     chart: ../helm/cloudflared
+    needs:
+      - kube-system/platform-priority-class
     values:
       - ../helm/cloudflared/values.yaml
+      - priorityClassName: {{ $platformPriorityClass }}
 {{- if eq (.Values | get "clusterTopology" "single-cluster") "multi-cluster" }}
       - replicaCount: 0
 {{- end }}
@@ -571,9 +623,11 @@ releases:
     namespace: loop-runtime-edge-canary
     chart: ../helm/edge-canary
     needs:
+      - kube-system/platform-priority-class
       - traefik/traefik
     values:
-      - cell: {{ requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" | required "LOOP_RUNTIME_CELL_CONTEXT must end in cell-<N> to name the edge canary" | quote }}
+      - priorityClassName: {{ $platformPriorityClass }}
+        cell: {{ requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" | required "LOOP_RUNTIME_CELL_CONTEXT must end in cell-<N> to name the edge canary" | quote }}
         domain: {{ .Values.domain | quote }}
 {{- end }}
 
@@ -592,9 +646,11 @@ releases:
     # unblock Phase 4a runtime sync.
     installed: {{ .Values.profile.staticAssets }}
     needs:
+      - kube-system/platform-priority-class
       - loop-runtime-system/rbac
     values:
       - ../helm/static-assets/values.yaml
+      - priorityClassName: {{ $platformPriorityClass }}
 {{- if eq (.Values | get "clusterTopology" "single-cluster") "multi-cluster" }}
       # In standalone-multi the workload cluster cannot resolve the core-cluster
       # service DNS, so we use the docker-bridge mgmt IP + NodePort

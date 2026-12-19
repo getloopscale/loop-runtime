@@ -45,6 +45,9 @@ spec:
             runtime.getloopscale.com/job: tuf-expiry-emitter
         spec:
           restartPolicy: OnFailure
+          {{- with .Values.priorityClassName }}
+          priorityClassName: {{ . | quote }}
+          {{- end }}
           containers:
             - name: emitter
               image: curlimages/curl:8.7.1
