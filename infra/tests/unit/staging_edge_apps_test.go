@@ -192,8 +192,9 @@ func TestTheHostInstallsAPinnedAndCheckedLego(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^  LEGO_VERSION: v\d+\.\d+\.\d+$`).MatchString(tasks) {
 		t.Error("taskfiles/staging.yml pins no LEGO_VERSION")
 	}
-	if !strings.Contains(tasks, `lego_${version#v}_checksums.txt`) || !strings.Contains(tasks, `install_binary "$tmp/lego" lego`) {
-		t.Error("the host task does not install lego from its release after checking the checksum")
+	// The check against LEGO_SHA256 itself is TestEveryTaskfileDownloadIsCheckedAgainstAPinnedSHA256's (#958).
+	if !strings.Contains(tasks, `echo "{{.LEGO_SHA256}}  $tmp/lego.tgz" | sha256sum --check`) || !strings.Contains(tasks, `install_binary "$tmp/lego" lego`) {
+		t.Error("the host task does not install lego from its release after checking it against LEGO_SHA256")
 	}
 }
 
