@@ -72,6 +72,7 @@ jobs:
             integration:
               - 'api/**'
               - 'pkg/**'
+              - 'cmd/loop-runtime-ops/internal/quality/renderschemagensql/**'
               - 'go.work'
               - 'go.work.sum'
               - '.github/workflows/ci.yml'
@@ -443,6 +444,20 @@ jobs:
           "${RUNNER_TEMP}/migrate/migrate" -path loop-runtime/api/internal/db/migrations \
             -database "postgres://loop_runtime:loop_runtime@localhost:5432/loop_runtime_test?sslmode=disable" up
           echo "::endgroup::"
+
+      # schema.gen.sql is what sqlc compiles the models and queries against. Compared here
+      # with the database the chain above just built, so a migration without its schema
+      # change, or a hand edit that differs from the migrations, fails the pull request
+      # (#918). The dump runs inside the service container, with the server's own pg_dump.
+      - name: schema.gen.sql matches the migrations
+        working-directory: loop-runtime
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          go build -o "${RUNNER_TEMP}/loop-runtime-ops" ./cmd/loop-runtime-ops
+          "${RUNNER_TEMP}/loop-runtime-ops" quality render-schema-gen-sql \
+            --verify-container "$POSTGRES_CONTAINER" --verify-database loop_runtime_test
 
       # Asserted before the tests, so a migration that silently did less fails here with a
       # number rather than as a confusing error downstream.
