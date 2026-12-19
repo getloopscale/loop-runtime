@@ -15,7 +15,7 @@
 #   secrets    OpenBao on the secrets cluster, and its certificate. openbao-init.sh comes after
 #              it, once per stack: it initialises the vault, runs the openbao-init release and gives
 #              loop-runtime-api its AppRole on core.
-#   platform   core, build, the cells, then core's Promtail, API and loop-edge again, and last
+#   platform   core, build, the cells, then core's Promtail, API, Grafana and loop-edge again, and last
 #              the secrets cluster's snapshot agent, Promtail and Prometheus agent, which
 #              carry OpenBao's audit trail. Ends with network-check.sh. Refuses without both halves of the AppRole.
 #
@@ -154,7 +154,7 @@ stage_middlewares() {
   unset LOOP_RUNTIME_CELL_CONTEXT
   known metrics-store
   known loki
-  sync core --selector name=promtail --selector name=loop-runtime-api --selector name=loop-edge
+  sync core --selector name=promtail --selector name=loop-runtime-api --selector name=grafana --selector name=loop-edge
   sync secrets --kube-context secrets --selector name=openbao-snapshot-agent --selector name=promtail --selector name=prometheus-agent
   # Traefik disables a route whose middleware does not exist, and these are in no release.
   local cluster

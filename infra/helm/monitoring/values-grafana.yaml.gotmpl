@@ -73,6 +73,8 @@ service:
   type: ClusterIP
   port: 3000
 # The dashboards (infra/helm/monitoring/dashboards) name their datasources by these uids.
+# Loki (uid loki) is on the build cluster: the core helmfile adds it in loki.yaml, from the
+# address core reaches it at.
 # Prometheus is the environment's metrics store, through the Service monitoring/metrics-store:
 # the core prometheus release renders it for a store outside the clusters
 # (environments/<env>.yaml `metricsStore:`), and the metrics-store release is the store
@@ -91,11 +93,6 @@ datasources:
 {{- end }}
         access: proxy
         isDefault: true
-      - name: Loki
-        type: loki
-        uid: loki
-        url: http://loki.monitoring.svc.cluster.local:3100
-        access: proxy
       - name: Tempo
         type: tempo
         uid: tempo

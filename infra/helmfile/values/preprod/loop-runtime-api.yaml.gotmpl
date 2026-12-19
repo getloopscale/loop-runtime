@@ -67,12 +67,6 @@ config:
       - database.size_warning
       - database.read_only
       - database.blocked
-  # The build cluster's Loki, through its internal ALB (monitoring/loki-internal), whose
-  # DNSName resolves in the VPC. Read from that Ingress after the build sync; before it
-  # there is none and the chart's default stands.
-{{- with env "LOOP_RUNTIME_LOKI_ALB_DNS_NAME" }}
-  lokiUrl: {{ printf "http://%s" . | quote }}
-{{- end }}
   # Tenant apps are public under the wildcard CloudFront and the app-router distribution
   # serve (#68).
   loopRuntimePublicDomain: {{ .Values.appsDomain | quote }}

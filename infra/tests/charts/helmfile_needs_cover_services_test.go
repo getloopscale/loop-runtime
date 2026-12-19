@@ -37,13 +37,17 @@ import (
 // start of value, and before a port, a path or the end of the host.
 var serviceAddress = regexp.MustCompile(`(?:^|[/@"'\s=,])([a-z0-9]([-a-z0-9]*[a-z0-9])?)\.([a-z0-9]([-a-z0-9]*[a-z0-9])?)(\.svc(\.cluster\.local)?)?(?:$|[:/"'\s,?])`)
 
-// unownedServices are the in-cluster Services no release of the same helmfile installs,
-// with why a client may name them. Every other address must have an owner.
+// unownedServices are the Services that exist in the cluster although no release of its
+// helmfile installs them, keyed namespace/name or env:namespace/name, with what puts each
+// there. Every other address must have an owner in the same cluster: a Service another
+// cluster runs is not reachable by its in-cluster name (#938). An endpoint outside the
+// clusters is named by a host that is not name.namespace[.svc], and needs no entry.
 var unownedServices = map[string]string{
 	"default/kubernetes":   "the API server's own Service, there before any release",
 	"kube-system/kube-dns": "the cluster DNS, an EKS add-on or part of k3s",
-	// Known gaps, each with its issue: the address is wrong, not the order.
-	"monitoring/loki":                                       "Loki runs on the build cluster; core's consumers name a Service core lacks (#938)",
+	"secrets-system/openbao": "on core, a selector-less Service in front of the secrets cluster's OpenBao, which " +
+		"infra/preprod/openbao-ready.sh and infra/staging/openbao.sh write before the core sync",
+	// Known gap, with its issue: the address is wrong, not the order.
 	"loop-runtime-system/postgresql":                        "dev and prod do not install the in-cluster PostgreSQL their DSNs name (#939)",
 	"standalone:loop-runtime-system/loop-runtime-api":       "tilt up runs loop-runtime-api in standalone, not the helmfile",
 	"standalone-multi:loop-runtime-system/loop-runtime-api": "tilt up runs loop-runtime-api in standalone-multi, not the helmfile",
@@ -120,9 +124,13 @@ type releaseScan struct {
 	creates    []string          // namespace/name of the Services the release creates
 }
 
-func (s *releaseScan) call(service, where string) {
+// call records that the release names service. A bare name.namespace counts only where
+// namespace is one the helmfile installs into: github.com has the same shape. An address
+// that says it is a Service (a .svc suffix, a backendRef of kind Service) always counts,
+// so one into a namespace no release of the cluster fills is reported, not dropped.
+func (s *releaseScan) call(service, where string, isService bool) {
 	namespace, _, _ := strings.Cut(service, "/")
-	if !s.namespaces[namespace] {
+	if !isService && !s.namespaces[namespace] {
 		return
 	}
 	if _, seen := s.calls[service]; !seen {
@@ -153,7 +161,7 @@ func (s *releaseScan) walk(node any, path string) {
 				if namespace == "" {
 					namespace = s.namespace
 				}
-				s.call(namespace+"/"+name, path)
+				s.call(namespace+"/"+name, path, true)
 			}
 		}
 		for key, child := range v {
@@ -174,7 +182,7 @@ func (s *releaseScan) walk(node any, path string) {
 			}
 		}
 		for _, m := range serviceAddress.FindAllStringSubmatch(v, -1) {
-			s.call(m[3]+"/"+m[1], path)
+			s.call(m[3]+"/"+m[1], path, m[5] != "")
 		}
 	}
 }
@@ -380,6 +388,8 @@ url: http://metrics-store.monitoring.svc.cluster.local:9090
 dsn: postgres://u@platform.monitoring.svc:5432/db
 short: "loki.monitoring:3100"
 external: https://github.com/example
+otherCluster: http://loki.build-only.svc.cluster.local:3100
+bareUnknown: http://grafana.example:3000
 jwks:
   remote:
     backendRef: {kind: Service, name: ory-hydra-public, namespace: loop-runtime-auth, port: 4444}
@@ -408,7 +418,7 @@ certificate:
 		calls = append(calls, svc)
 	}
 	sort.Strings(calls)
-	want := []string{"loop-runtime-auth/ory-hydra-public", "loop-runtime-mcp/mcp-local", "monitoring/loki", "monitoring/metrics-store", "monitoring/platform"}
+	want := []string{"build-only/loki", "loop-runtime-auth/ory-hydra-public", "loop-runtime-mcp/mcp-local", "monitoring/loki", "monitoring/metrics-store", "monitoring/platform"}
 	if !slices.Equal(calls, want) {
 		t.Errorf("calls = %q, want %q", calls, want)
 	}
