@@ -130,10 +130,15 @@ var _ = Describe("Sandbox — code sandboxes with the LoopScale credential", Lab
 		Expect(resp.StatusCode).To(Equal(http.StatusUnauthorized))
 	})
 
-	It("says the deployment gives sandboxes a network", func() {
+	// The driver is the one the environment deploys (LOOP_RUNTIME_DOGFOOD_SANDBOX_DRIVER):
+	// container on staging, firecracker on preprod (#889).
+	It("runs the environment's driver, which gives sandboxes a network", func() {
+		driver := os.Getenv(SandboxDriverEnv)
+		want, err := sandboxCapabilitiesFor(driver)
+		Expect(err).ToNot(HaveOccurred())
 		status, caps := call(http.MethodGet, "/v1/capabilities", nil)
 		Expect(status).To(Equal(http.StatusOK), "capabilities: %v", caps)
-		Expect(caps["driver"]).To(Equal("container"))
+		Expect(caps["driver"]).To(Equal(driver), "the sandbox service runs another driver than the environment deploys")
 		supported := map[string]bool{}
 		list, _ := caps["capabilities"].([]any)
 		for _, c := range list {
@@ -141,8 +146,8 @@ var _ = Describe("Sandbox — code sandboxes with the LoopScale credential", Lab
 				supported[fmt.Sprint(row["name"])], _ = row["supported"].(bool)
 			}
 		}
-		for _, name := range []string{"exec", "files", "sessions", "pty", "network"} {
-			Expect(supported[name]).To(BeTrue(), "capability %s", name)
+		for _, name := range want {
+			Expect(supported[name]).To(BeTrue(), "capability %s under the %s driver", name, driver)
 		}
 	})
 

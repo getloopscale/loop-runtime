@@ -80,6 +80,8 @@ LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX=loop-runtime-preprod-tenants
 LOOP_RUNTIME_DOGFOOD_DB_ACCESS=public
 # The metadata service and the VPC's resolver; prepare adds the API of the sandboxes' cluster.
 LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS="169.254.169.254:80 10.50.0.2:53"
+# Each sandbox is a Firecracker microVM on cell-0's KVM node (values/preprod/loopsandbox.yaml.gotmpl).
+LOOP_RUNTIME_DOGFOOD_SANDBOX_DRIVER=firecracker
 
 GITHUB_APP_FILE="$SECRETS_DIR/github-app"
 LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO=getloopscale/preprod-fixture-app

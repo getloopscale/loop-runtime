@@ -728,6 +728,42 @@ func TestEachEnvironmentNamesWhatServesItsS3Host(t *testing.T) {
 	}
 }
 
+// The sandbox journey compares the driver loop-console's sandbox service reports with the one
+// the environment names, and that one is the driver the environment deploys.
+func TestEachEnvironmentNamesTheSandboxDriverItDeploys(t *testing.T) {
+	read := func(path string) string {
+		data, err := os.ReadFile(filepath.Join(repoRoot(), path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	deployed := func(path, pattern string) string {
+		m := regexp.MustCompile(pattern).FindStringSubmatch(read(path))
+		if m == nil {
+			t.Fatalf("%s names no sandbox driver", path)
+		}
+		return m[1]
+	}
+	staging, preprod := stagingRun(t), runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA})
+	for _, c := range []struct {
+		name   string
+		run    validateRun
+		driver string
+	}{
+		{"staging", staging, deployed("infra/staging/sandbox/compose.yaml", `(?m)^\s+LOOPSANDBOX_DRIVER: (\S+)$`)},
+		{"preprod", preprod, deployed("infra/helmfile/values/preprod/loopsandbox.yaml.gotmpl", `(?m)^driver: (\S+)$`)},
+	} {
+		if c.run.err != nil {
+			t.Fatalf("%s: %v\n%s", c.name, c.run.err, c.run.out)
+		}
+		want := "LOOP_RUNTIME_DOGFOOD_SANDBOX_DRIVER=" + c.driver + "\n"
+		if !strings.Contains(c.run.env, want) {
+			t.Errorf("%s deploys the %s driver, and the suite runs without %s:\n%s", c.name, c.driver, strings.TrimSpace(want), c.run.env)
+		}
+	}
+}
+
 // The database entry journey tries one tenant's credential on another tenant's database, so
 // the run seeds a second identity with a team of its own and hands its session to the suite.
 func TestValidateSeedsAPeerTenantForTheDatabaseEntry(t *testing.T) {
