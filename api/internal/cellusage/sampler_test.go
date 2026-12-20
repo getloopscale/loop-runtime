@@ -11,86 +11,67 @@ import (
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/kubernetes/fake"
+	"github.com/prometheus/common/model"
 
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
 )
 
-type cells []string
-
-func (c cells) ListCells(context.Context) ([]placement.CellConfig, error) {
-	out := make([]placement.CellConfig, 0, len(c))
-	for _, id := range c {
-		out = append(out, placement.CellConfig{CellID: id})
-	}
-	return out, nil
+// store answers each recorded series with a fixed vector, as the metrics store would.
+type store struct {
+	vectors map[string]model.Vector
+	err     error
+	queries []string
 }
 
-type clients map[string]kubernetes.Interface
-
-func (c clients) ClientFor(_ context.Context, cellID string) (kubernetes.Interface, error) {
-	if k, ok := c[cellID]; ok {
-		return k, nil
+func (s *store) Query(_ context.Context, query string) (model.Vector, error) {
+	s.queries = append(s.queries, query)
+	if s.err != nil {
+		return nil, s.err
 	}
-	return nil, errors.New("unreachable cell")
-}
-func (c clients) Invalidate(string) {}
-
-func node(name, cpu string, pods int64, ready, unschedulable bool) *corev1.Node {
-	status := corev1.ConditionFalse
-	if ready {
-		status = corev1.ConditionTrue
-	}
-	return &corev1.Node{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       corev1.NodeSpec{Unschedulable: unschedulable},
-		Status: corev1.NodeStatus{
-			Allocatable: corev1.ResourceList{
-				corev1.ResourceCPU:  resource.MustParse(cpu),
-				corev1.ResourcePods: *resource.NewQuantity(pods, resource.DecimalSI),
-			},
-			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: status}},
-		},
-	}
+	return s.vectors[query], nil
 }
 
-func pod(ns, name, nodeName, cpu string, phase corev1.PodPhase) *corev1.Pod {
-	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
-		Spec: corev1.PodSpec{
-			NodeName: nodeName,
-			Containers: []corev1.Container{{
-				Name:      "app",
-				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu)}},
-			}},
-		},
-		Status: corev1.PodStatus{Phase: phase},
+func sample(value float64, labels ...string) *model.Sample {
+	metric := model.Metric{}
+	for i := 0; i+1 < len(labels); i += 2 {
+		metric[model.LabelName(labels[i])] = model.LabelValue(labels[i+1])
 	}
+	return &model.Sample{Metric: metric, Value: model.SampleValue(value)}
 }
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
-// A sample reads what the cell's ready, schedulable nodes offer and what its
-// pods ask: bound pods are requested CPU and use pod slots, pods with no node
-// are pending demand, and finished pods count for nothing.
-func TestSampleMeasuresNodesAndPods(t *testing.T) {
-	k := fake.NewSimpleClientset(
-		node("a", "1930m", 29, true, false),
-		node("b", "1930m", 29, true, false),
-		node("cordoned", "1930m", 29, true, true),
-		node("notready", "1930m", 29, false, false),
-		pod("tn-1", "web", "a", "500m", corev1.PodRunning),
-		pod("tn-1", "worker", "b", "250m", corev1.PodRunning),
-		pod("tn-2", "web", "", "1", corev1.PodPending),
-		pod("tn-2", "job", "a", "2", corev1.PodSucceeded),
-		pod("tn-3", "crash", "b", "2", corev1.PodFailed),
-	)
-	now := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
-	s := NewSampler(cells{"cell-0"}, clients{"cell-0": k}, quiet).WithClock(func() time.Time { return now })
+func twoCells(sampledAt time.Time) *store {
+	ts := float64(sampledAt.Unix())
+	return &store{vectors: map[string]model.Vector{
+		AllocatableSeries: {
+			sample(3.86, "cluster", "cell-0", "resource", "cpu"),
+			sample(58, "cluster", "cell-0", "resource", "pods"),
+			sample(7.72, "cluster", "cell-1", "resource", "cpu"),
+			sample(116, "cluster", "cell-1", "resource", "pods"),
+		},
+		RequestedCPUSeries: {
+			sample(0.75, "cluster", "cell-0", "state", "scheduled"),
+			sample(1, "cluster", "cell-0", "state", "pending"),
+			sample(0.1, "cluster", "cell-1", "state", "scheduled"),
+		},
+		ScheduledPodsSeries: {
+			sample(2, "cluster", "cell-0"),
+			sample(1, "cluster", "cell-1"),
+		},
+		SampleTimeSeries: {
+			sample(ts, "cluster", "cell-0"),
+			sample(ts-60, "cluster", "cell-1"),
+		},
+	}}
+}
+
+// Each cell's usage comes from the series the metrics store records from its
+// kube-state-metrics, stamped with the time of that cell's latest sample, not the time
+// of the query: a cell whose agent stopped writing ages, and placement stops trusting it.
+func TestSampleReadsEachCellFromTheMetricsStore(t *testing.T) {
+	at := time.Unix(1_800_000_000, 0)
+	s := NewSampler(twoCells(at), quiet)
 
 	s.SampleOnce(context.Background())
 
@@ -98,44 +79,55 @@ func TestSampleMeasuresNodesAndPods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := placement.CellUsage{
-		AllocatableCPUMillis: 3860,
-		RequestedCPUMillis:   750,
-		PendingCPUMillis:     1000,
-		AllocatablePods:      58,
-		ScheduledPods:        2,
-		SampledAt:            now,
+	want := map[string]placement.CellUsage{
+		"cell-0": {AllocatableCPUMillis: 3860, RequestedCPUMillis: 750, PendingCPUMillis: 1000, AllocatablePods: 58, ScheduledPods: 2, SampledAt: at},
+		"cell-1": {AllocatableCPUMillis: 7720, RequestedCPUMillis: 100, AllocatablePods: 116, ScheduledPods: 1, SampledAt: at.Add(-time.Minute)},
 	}
-	if got["cell-0"] != want {
-		t.Fatalf("usage = %+v\nwant   %+v", got["cell-0"], want)
+	if len(got) != len(want) {
+		t.Fatalf("usage = %+v, want %+v", got, want)
+	}
+	for cell, w := range want {
+		if got[cell] != w {
+			t.Errorf("%s usage = %+v\nwant          %+v", cell, got[cell], w)
+		}
 	}
 }
 
-// A cell that cannot be read keeps its last sample, which then ages past the
-// engine's bound: placement falls back rather than compare a stale number.
-func TestSampleKeepsTheLastSampleOfACellItCannotRead(t *testing.T) {
-	k := fake.NewSimpleClientset(node("a", "2", 10, true, false))
-	now := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
-	cl := clients{"cell-0": k}
-	s := NewSampler(cells{"cell-0", "cell-1"}, cl, quiet).WithClock(func() time.Time { return now })
-	s.SampleOnce(context.Background())
+// A cell the store has no sample time for gets no usage: the engine treats it as
+// unmeasured and falls back to the tenant count.
+func TestSampleSkipsACellWithoutASampleTime(t *testing.T) {
+	st := twoCells(time.Unix(1_800_000_000, 0))
+	st.vectors[SampleTimeSeries] = model.Vector{sample(1_800_000_000, "cluster", "cell-0")}
+	s := NewSampler(st, quiet)
 
-	delete(cl, "cell-0")
-	now = now.Add(time.Minute)
 	s.SampleOnce(context.Background())
 
 	got, _ := s.CellUsage(context.Background())
-	if got["cell-0"].SampledAt != now.Add(-time.Minute) {
-		t.Fatalf("cell-0 sampled at %s; want the first sample kept", got["cell-0"].SampledAt)
-	}
 	if _, ok := got["cell-1"]; ok {
-		t.Fatal("cell-1 was never read and has a sample")
+		t.Fatalf("cell-1 has usage %+v without a sample time", got["cell-1"])
+	}
+}
+
+// A store that does not answer leaves the last samples in place; they age past the
+// engine's bound and the decision falls back.
+func TestSampleKeepsTheLastSamplesWhenTheStoreFails(t *testing.T) {
+	at := time.Unix(1_800_000_000, 0)
+	st := twoCells(at)
+	s := NewSampler(st, quiet)
+	s.SampleOnce(context.Background())
+
+	st.err = errors.New("connection refused")
+	s.SampleOnce(context.Background())
+
+	got, _ := s.CellUsage(context.Background())
+	if got["cell-0"].SampledAt != at {
+		t.Fatalf("cell-0 sampled at %s after a failed round; want the previous sample kept", got["cell-0"].SampledAt)
 	}
 }
 
 // The snapshot is a copy: a caller cannot change the sampler's state.
 func TestCellUsageReturnsACopy(t *testing.T) {
-	s := NewSampler(cells{"cell-0"}, clients{"cell-0": fake.NewSimpleClientset()}, quiet)
+	s := NewSampler(twoCells(time.Unix(1_800_000_000, 0)), quiet)
 	s.SampleOnce(context.Background())
 	got, _ := s.CellUsage(context.Background())
 	delete(got, "cell-0")
