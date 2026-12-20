@@ -110,3 +110,17 @@ func TestTheDiagnoseIdentityReachesOnlyTheMetricsStoreQueryPort(t *testing.T) {
 		}
 	}
 }
+
+// Placement is read from the Tenant objects on core: spec.cellID names the cell each tenant's
+// apps run on. A capacity run put every app on cell-0 and none on cell-1, and the diagnosis has
+// to show which cell each tenant was given.
+func TestTheDiagnoseIdentityReadsWhichCellEachTenantIsOn(t *testing.T) {
+	rules, _, _ := diagnoseRBAC(t, "diagnose-rbac.yaml")
+	for _, rule := range rules {
+		if slices.Contains(rule.APIGroups, "runtime.getloopscale.com") && slices.Contains(rule.Resources, "tenants") &&
+			slices.Contains(rule.Verbs, "list") && slices.Contains(rule.Verbs, "get") {
+			return
+		}
+	}
+	t.Error("diagnose-rbac.yaml grants no get and list on tenants.runtime.getloopscale.com")
+}

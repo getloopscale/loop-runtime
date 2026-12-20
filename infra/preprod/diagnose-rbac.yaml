@@ -30,6 +30,11 @@ rules:
   - apiGroups: [autoscaling]
     resources: [horizontalpodautoscalers]
     verbs: [get, list, watch]
+  # Which cell each tenant was placed on (spec.cellID). The CRD exists on core only; the rule
+  # grants nothing on the other clusters.
+  - apiGroups: [runtime.getloopscale.com]
+    resources: [tenants]
+    verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
