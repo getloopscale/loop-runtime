@@ -297,6 +297,9 @@ type ProjectSummary struct {
 	// fixed for LastDeployAt).
 	LastReplicasReadyValue *int       `json:"last_replicas_ready_value,omitempty"`
 	LastReplicasReadyAt    *time.Time `json:"last_replicas_ready_at,omitempty"`
+	// Deletion is the running deletion of the project or of one of its environments, absent
+	// when none runs (#1011).
+	Deletion *ProjectDeletionStatus `json:"deletion,omitempty"`
 }
 
 // ProjectStore abstracts project persistence (DIP).

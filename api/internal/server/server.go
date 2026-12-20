@@ -22,7 +22,6 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/placement/placementhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/projectmetrics/projectmetricshttp"
-	"github.com/getloopscale/loop-runtime/api/internal/projects"
 	"github.com/getloopscale/loop-runtime/api/internal/release/argocdhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/promotehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/rollbackhttp"
@@ -80,7 +79,8 @@ type Config struct {
 	MemberStore    mwauth.MembershipStore
 	ProjectStore   ports.ProjectStore
 	TenantCRMgr    ports.TenantCRManager
-	ProjectDeleter projects.Deleter
+	// ProjectDeletions records the deletions DELETE /api/v1/projects/... asks for (#1011).
+	ProjectDeletions projectshttp.DeletionScheduler
 	// PlanTierStore wires the canonical tier resolver (subscriptions.plan
 	// active row → PlanTier enum per ADR D4 of plan
 	// 2026-06-15-code-review-49-findings-remediation). nil-safe — when

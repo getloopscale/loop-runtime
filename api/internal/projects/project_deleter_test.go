@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
@@ -154,19 +153,6 @@ func (f *fakeWorkflowCanceller) Cancel(_ context.Context, _, id string) error {
 	return nil
 }
 
-type fakeSyncDeleter struct {
-	syncCalled bool
-	syncedApps []string
-}
-
-func (f *fakeSyncDeleter) TriggerSync(_ context.Context, appName string) error {
-	f.syncCalled = true
-	f.syncedApps = append(f.syncedApps, appName)
-	return nil
-}
-
-func (f *fakeSyncDeleter) TerminateOperation(_ context.Context, _ string) error { return nil }
-
 // fakeReleaseStoreDeleter records every CancelAllByEnv call so tests can assert
 // the cascade fires inside the project-delete lock. It implements only the
 // ProjectDeleteReleaseStore port.
@@ -195,7 +181,6 @@ func TestProjectDeleter_SingleEnv_FullCascade(t *testing.T) {
 	ps := &fakeProjectStoreDeleter{}
 	gitops := &fakeGitOpsDeleter{}
 	wfCancel := &fakeWorkflowCanceller{}
-	sync := &fakeSyncDeleter{}
 
 	deleter := NewProjectDeleter(ProjectDeleterDeps{
 		BuildStore:        bs,
@@ -204,7 +189,6 @@ func TestProjectDeleter_SingleEnv_FullCascade(t *testing.T) {
 		Locker:            &fakeLockerDeleter{},
 		GitOps:            gitops,
 		WorkflowCanceller: wfCancel,
-		Sync:              sync,
 	})
 
 	result, err := deleter.Delete(context.Background(), ProjectDeleteInput{
@@ -232,9 +216,6 @@ func TestProjectDeleter_SingleEnv_FullCascade(t *testing.T) {
 	}
 	if len(wfCancel.cancelledIDs) != 2 {
 		t.Errorf("expected 2 workflows cancelled, got %d", len(wfCancel.cancelledIDs))
-	}
-	if !sync.syncCalled {
-		t.Error("expected argocd sync to be triggered")
 	}
 	// Single env delete should NOT delete the project record
 	if ps.deleted {
@@ -306,7 +287,6 @@ func TestProjectDeleter_NoEnvTargets_FallbackGitOpsCleanup(t *testing.T) {
 	ets := &fakeEnvTargetStoreDeleter{targets: nil} // empty
 	ps := &fakeProjectStoreDeleter{}
 	gitops := &fakeGitOpsDeleter{}
-	sync := &fakeSyncDeleter{}
 
 	deleter := NewProjectDeleter(ProjectDeleterDeps{
 		BuildStore:     &fakeBuildStoreDeleter{},
@@ -314,7 +294,6 @@ func TestProjectDeleter_NoEnvTargets_FallbackGitOpsCleanup(t *testing.T) {
 		ProjectStore:   ps,
 		Locker:         &fakeLockerDeleter{},
 		GitOps:         gitops,
-		Sync:           sync,
 	})
 
 	result, err := deleter.Delete(context.Background(), ProjectDeleteInput{
@@ -347,7 +326,6 @@ func TestProjectDeleter_NilWorkflowCanceller_DoesNotPanic(t *testing.T) {
 		Locker:            &fakeLockerDeleter{},
 		GitOps:            &fakeGitOpsDeleter{},
 		WorkflowCanceller: nil, // nil-safe
-		Sync:              nil, // nil-safe
 	})
 
 	_, err := deleter.Delete(context.Background(), ProjectDeleteInput{
@@ -455,70 +433,4 @@ func TestProjectDeleter_NilReleaseStore_NoPanic(t *testing.T) {
 // AppendSideEffect — fix-all-platform-issues-plan T4.1 stub.
 func (f *fakeReleaseStoreDeleter) AppendSideEffect(_ context.Context, _ db.DBTX, _ string, _ map[string]any) error {
 	return nil
-}
-
-func TestProjectDeleter_SingleEnv_SyncsTheApplicationOfThisProject(t *testing.T) {
-	sync := &fakeSyncDeleter{}
-	deleter := NewProjectDeleter(ProjectDeleterDeps{
-		BuildStore:     &fakeBuildStoreDeleter{},
-		EnvTargetStore: &fakeEnvTargetStoreDeleter{},
-		ProjectStore:   &fakeProjectStoreDeleter{},
-		Locker:         &fakeLockerDeleter{},
-		GitOps:         &fakeGitOpsDeleter{},
-		Sync:           sync,
-	})
-
-	_, err := deleter.Delete(context.Background(), ProjectDeleteInput{
-		TenantID:    "tn-1",
-		ProjectID:   "proj-uuid",
-		ProjectName: "my-app",
-		Environment: "staging",
-	})
-
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(sync.syncedApps) != 1 || sync.syncedApps[0] != "tn-1-my-app-staging" {
-		t.Errorf("prune sync must target the tenant-project-env application; got %v", sync.syncedApps)
-	}
-}
-
-func TestProjectDeleter_NoEnvTargets_FallbackSyncsTheProductionApplicationOfThisProject(t *testing.T) {
-	sync := &fakeSyncDeleter{}
-	deleter := NewProjectDeleter(ProjectDeleterDeps{
-		BuildStore:     &fakeBuildStoreDeleter{},
-		EnvTargetStore: &fakeEnvTargetStoreDeleter{},
-		ProjectStore:   &fakeProjectStoreDeleter{},
-		Locker:         &fakeLockerDeleter{},
-		GitOps:         &fakeGitOpsDeleter{},
-		Sync:           sync,
-	})
-
-	_, err := deleter.Delete(context.Background(), ProjectDeleteInput{
-		TenantID:    "tn-1",
-		ProjectID:   "proj-uuid",
-		ProjectName: "orphan-app",
-	})
-
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(sync.syncedApps) != 1 || sync.syncedApps[0] != "tn-1-orphan-app-production" {
-		t.Errorf("fallback prune sync must target the tenant-project-production application; got %v", sync.syncedApps)
-	}
-}
-
-func TestPruneSyncPolicy_BacksOffOneThenThreeSeconds(t *testing.T) {
-	if got := pruneSyncPolicy.Backoff(1, false); got != time.Second {
-		t.Errorf("first backoff = %v, want 1s", got)
-	}
-	if got := pruneSyncPolicy.Backoff(2, true); got != 3*time.Second {
-		t.Errorf("second backoff = %v, want 3s", got)
-	}
-}
-
-func TestPruneSyncPolicy_TerminatesOnTheFirstStuckFailure(t *testing.T) {
-	if !pruneSyncPolicy.ShouldTerminate(1) {
-		t.Error("a project being deleted has no peer sync worth waiting for; terminate at once")
-	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/logs/logshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/projectmetrics/projectmetricshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/projects"
+	"github.com/getloopscale/loop-runtime/api/internal/registrycleanup"
 	"github.com/getloopscale/loop-runtime/api/internal/release/argocdhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/promotehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/releaseadapter"
@@ -134,6 +135,8 @@ type OrchestratorDeps struct {
 	BuildListHandler    *buildshttp.BuildListHandler
 	BuildStatsHandler   *buildshttp.BuildStatsHandler // J-06 D2 — Overview deploys aggregate
 	ProjectDeleter      projects.Deleter
+	ProjectDeletions    projects.DeletionScheduler
+	TenantRepositories  registrycleanup.Repositories
 	ArgoCallbackHandler *argocdhttp.ArgoCallbackHandler
 	// ReleaseStatuses reads the deploy outcome of builds; nil when the release
 	// store cannot answer it.
@@ -207,6 +210,7 @@ func setupOrchestrator(
 	promotedSecrets release.PromotionSecretResyncer,
 	projectEnvironments projects.ProjectDeleteEnvironments,
 	projectRepositories projects.ProjectDeleteRepositories,
+	tenantRepositories registrycleanup.Repositories,
 ) *OrchestratorDeps {
 	// The orchestrator builds its OWN project store for the deploy-time
 	// EnsureProject path (`loopscale deploy <new-name>`). It is wired through the same
@@ -266,7 +270,11 @@ func setupOrchestrator(
 		}
 		signedImages = &imagecheck.PresentImages{Finder: signedImages, Registry: registry, RegistryURL: cfg.RegistryURL}
 	}
+	// Project deletions run in the deletion worker (#1011); the orchestrator refuses a deploy
+	// to a project or environment being deleted.
+	projectDeletionStore := &store.PostgresProjectDeletionStore{DB: dbAdapter}
 	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		Deletions:         projectDeletionStore,
 		BuildStore:        stores.BuildStore,
 		ReleaseStore:      stores.ReleaseStore,
 		EnvTargetStore:    stores.EnvTargetStore,
@@ -527,8 +535,13 @@ func setupOrchestrator(
 		&buildsadapter.BuildStatsStoreAdapter{Store: store.NewBuildStoreSqlc(dbAdapter)},
 	)
 
-	// Project deleter — orchestrates project removal across DB, GitOps, and builds.
-	// WorkflowCanceller stops running Argo Workflows during deletion (DF-2.1).
+	// Project deleter: the deletion worker on the leader runs it for each recorded deletion,
+	// under the deletion's tenant (#1011). WorkflowCanceller stops running Argo Workflows
+	// during deletion (DF-2.1).
+	var projectRegistry projects.ProjectDeleteRegistry
+	if tenantRepositories != nil {
+		projectRegistry = registrycleanup.ProjectRegistry{Lister: projectDeletionStore, Repositories: tenantRepositories}
+	}
 	projectDeleter := projects.NewProjectDeleter(projects.ProjectDeleterDeps{
 		BuildStore:        stores.BuildStore,
 		EnvTargetStore:    stores.EnvTargetStore,
@@ -538,9 +551,9 @@ func setupOrchestrator(
 		Locker:            stores.Locker,
 		GitOps:            workflows.GitOpsPusher,
 		WorkflowCanceller: workflows.WorkflowSubmitter,
-		Sync:              workflows.SyncClient,
 		Environments:      projectEnvironments,
 		Repositories:      projectRepositories,
+		Registry:          projectRegistry,
 	})
 
 	// ArgoCD sync callback activator — processes webhook from ArgoCD Notifications.
@@ -584,6 +597,8 @@ func setupOrchestrator(
 		BuildListHandler:    buildListHandler,
 		BuildStatsHandler:   buildStatsHandler,
 		ProjectDeleter:      projectDeleter,
+		ProjectDeletions:    projects.DeletionScheduler{Store: projectDeletionStore, Targets: stores.EnvTargetStore},
+		TenantRepositories:  tenantRepositories,
 		ArgoCallbackHandler: argoCallbackHandler,
 	}
 }

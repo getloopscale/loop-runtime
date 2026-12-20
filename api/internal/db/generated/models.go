@@ -441,6 +441,26 @@ type Project struct {
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
+type ProjectDeletion struct {
+	ID            pgtype.UUID        `json:"id"`
+	TenantID      string             `json:"tenant_id"`
+	ProjectID     string             `json:"project_id"`
+	ProjectName   string             `json:"project_name"`
+	Environment   string             `json:"environment"`
+	Environments  []string           `json:"environments"`
+	State         string             `json:"state"`
+	Step          string             `json:"step"`
+	Attempts      int32              `json:"attempts"`
+	LastError     string             `json:"last_error"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	LeaseUntil    pgtype.Timestamptz `json:"lease_until"`
+	RequestedBy   string             `json:"requested_by"`
+	CorrelationID string             `json:"correlation_id"`
+	RequestedAt   pgtype.Timestamptz `json:"requested_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	CompletedAt   pgtype.Timestamptz `json:"completed_at"`
+}
+
 type ProjectRepository struct {
 	ID             string             `json:"id"`
 	TenantID       string             `json:"tenant_id"`
@@ -453,6 +473,18 @@ type ProjectRepository struct {
 	AutoDeploy     bool               `json:"auto_deploy"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+type RegistryRepositoryDeletion struct {
+	RepositoryPath string             `json:"repository_path"`
+	TenantID       string             `json:"tenant_id"`
+	ProjectName    string             `json:"project_name"`
+	Reason         string             `json:"reason"`
+	RequestedAt    pgtype.Timestamptz `json:"requested_at"`
+	Attempts       int32              `json:"attempts"`
+	NextAttemptAt  pgtype.Timestamptz `json:"next_attempt_at"`
+	LastError      string             `json:"last_error"`
+	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
 }
 
 type Release struct {

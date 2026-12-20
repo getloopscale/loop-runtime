@@ -162,7 +162,7 @@ var _ = Describe("Webhooks", Label("live", "dogfood", "webhooks"), Ordered, func
 			_, _ = owner.Do(cleanup, http.MethodDelete, env.AppBaseURL+"/v1/settings/webhooks/"+webhookID, "application/json", nil, false)
 		}
 		if created {
-			if err := engine.json(cleanup, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(target.Name), idempotencyKey(), nil, nil); err != nil {
+			if err := engine.DeleteProject(cleanup, target.Name); err != nil {
 				GinkgoWriter.Printf("cleanup: could not delete the project %s: %v\n", target.Name, err)
 			}
 		}

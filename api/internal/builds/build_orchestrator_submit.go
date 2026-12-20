@@ -56,6 +56,18 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 	var reusedImages map[string]db.ReusedImage
 
 	err := o.locker.WithLock(ctx, req.TenantID, req.ProjectID, req.Environment, func(tx db.DBTX) error {
+		// Step 1: a build that started after a deletion stopped the deploys would put back
+		// what the deletion removes (#1011). Inside the lock, which the deletion also takes.
+		if o.deletions != nil {
+			deleting, err := o.deletions.ProjectBeingDeleted(ctx, req.TenantID, req.ProjectID, req.Environment)
+			if err != nil {
+				return wrapSubmitBuildError(StageCheckActiveBuilds, err)
+			}
+			if deleting {
+				return loopruntimeerrors.ErrProjectBeingDeleted
+			}
+		}
+
 		// Step 2: concurrent build check INSIDE the lock (Rule 6)
 		hasActive, err := o.buildStore.HasActiveBuild(ctx, tx, req.TenantID, req.ProjectID, req.Environment)
 		if err != nil {

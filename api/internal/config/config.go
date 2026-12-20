@@ -415,6 +415,10 @@ type Config struct {
 	// ecr:DescribeImages, ecr:BatchGetImage and ecr:BatchDeleteImage on the tenant
 	// repositories.
 	TenantRegistryECR bool
+	// RegistrySweepDryRun keeps the sweep for repositories of deleted projects to reporting
+	// what it would delete (#1018): LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN, on unless "false".
+	// A project's deletion and a team's purge delete their repositories either way.
+	RegistrySweepDryRun bool
 	// TrustedProxyCIDRs lists the proxies whose X-Forwarded-For the pre-auth
 	// IP rate limit honours (LOOP_RUNTIME_TRUSTED_PROXY_CIDRS, comma-separated).
 	TrustedProxyCIDRs string
@@ -676,6 +680,7 @@ func Load() Config {
 		EdgeKVSARN:               os.Getenv("LOOP_RUNTIME_EDGE_KVS_ARN"),
 		EdgeCanaryCells:          os.Getenv("LOOP_RUNTIME_EDGE_CANARY_CELLS"),
 		TenantRegistryECR:        os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR") == "true",
+		RegistrySweepDryRun:      os.Getenv("LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN") != "false",
 		TrustedProxyCIDRs:        os.Getenv("LOOP_RUNTIME_TRUSTED_PROXY_CIDRS"),
 		BillingUpgradeURL:        os.Getenv("BILLING_UPGRADE_URL"),
 

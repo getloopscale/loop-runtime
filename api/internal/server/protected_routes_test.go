@@ -131,7 +131,8 @@ var protectedFamilies = []protectedFamily{
 		"POST /api/v1/source/upload"}},
 	{surfaces.Projects, func(c *Config) { c.ProjectStore = nil }, []string{
 		"GET /api/v1/projects", "GET /api/v1/projects/{name}", "POST /api/v1/projects",
-		"DELETE /api/v1/projects/{name}", "DELETE /api/v1/projects/{name}/environments/{env}"}},
+		"DELETE /api/v1/projects/{name}", "DELETE /api/v1/projects/{name}/environments/{env}",
+		"GET /api/v1/project-deletions/{id}"}},
 	{surfaces.EventsStream, func(c *Config) { c.EventStore = nil }, []string{
 		"GET /api/v1/builds/{id}/stream", "GET /api/v1/projects/{name}/builds/stream"}},
 	{surfaces.Secrets, func(c *Config) { c.Secrets.EnvLocker = nil }, []string{

@@ -371,6 +371,9 @@
         "tenantRegistryEcr": {
           "type": "boolean"
         },
+        "registrySweepDryRun": {
+          "type": "boolean"
+        },
         "planLimitsReaders": {
           "type": "string"
         },

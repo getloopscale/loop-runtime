@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-chi/chi/v5"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
@@ -131,17 +130,6 @@ type fakePlanTierStore struct {
 
 func (f fakePlanTierStore) GetTenantPlan(_ context.Context, _ string) (string, error) {
 	return f.plan, f.err
-}
-
-// --- Fake ProjectDeleter ---
-
-type fakeProjectDeleter struct {
-	result *ProjectDeleteOutput
-	err    error
-}
-
-func (f *fakeProjectDeleter) Delete(_ context.Context, _ ProjectDeleteInput) (*ProjectDeleteOutput, error) {
-	return f.result, f.err
 }
 
 // --- Tests ---
@@ -624,66 +612,6 @@ func TestProjects_Create_InvalidJSON(t *testing.T) {
 	}
 }
 
-func TestProjects_Delete_Success(t *testing.T) {
-	store := &fakeProjectStore{
-		project: &ports.ProjectResult{ID: "p1", Name: "my-api", TeamID: "tn-test-123"},
-	}
-	deleter := &fakeProjectDeleter{
-		result: &ProjectDeleteOutput{
-			ProjectName:         "my-api",
-			DeletedEnvironments: []string{"production"},
-			CancelledBuilds:     0,
-		},
-	}
-	h := NewProjectHandler(store, &fakeTenantCRMgr{})
-	h.SetDeleter(deleter)
-
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/my-api", nil)
-	req = routestest.WithAuth(req, routestest.DefaultUserContext())
-	req = routestest.WithChiParam(req, "name", "my-api")
-	w := httptest.NewRecorder()
-
-	h.Delete(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("want 200, got %d body=%s", w.Code, w.Body.String())
-	}
-}
-
-func TestProjects_Delete_NotFound(t *testing.T) {
-	store := &fakeProjectStore{} // nil project
-	h := NewProjectHandler(store, &fakeTenantCRMgr{})
-	h.SetDeleter(&fakeProjectDeleter{})
-
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/nonexistent", nil)
-	req = routestest.WithAuth(req, routestest.DefaultUserContext())
-	req = routestest.WithChiParam(req, "name", "nonexistent")
-	w := httptest.NewRecorder()
-
-	h.Delete(w, req)
-
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("want 404, got %d body=%s", w.Code, w.Body.String())
-	}
-}
-
-func TestProjects_Delete_NoDeleter(t *testing.T) {
-	store := &fakeProjectStore{}
-	h := NewProjectHandler(store, &fakeTenantCRMgr{})
-	// deleter not set
-
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/my-api", nil)
-	req = routestest.WithAuth(req, routestest.DefaultUserContext())
-	req = routestest.WithChiParam(req, "name", "my-api")
-	w := httptest.NewRecorder()
-
-	h.Delete(w, req)
-
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("want 500, got %d body=%s", w.Code, w.Body.String())
-	}
-}
-
 type fakeTenantCellResolver struct {
 	cell string
 	err  error
@@ -732,47 +660,5 @@ func TestProjects_Create_CellLookupFailureReturns503(t *testing.T) {
 	}
 	if crMgr.capturedSpec != (TenantCRSpec{}) {
 		t.Errorf("EnsureTenant ran with %+v on an unknown cell", crMgr.capturedSpec)
-	}
-}
-
-// A delete that fails halfway answered the generic "Something went wrong". The
-// customer could not tell that part of the project may still be running, nor
-// that running the delete again is what finishes it.
-func TestProjects_Delete_FailureSaysWhatIsLeftAndToRunItAgain(t *testing.T) {
-	for _, tc := range []struct{ name, method, env string }{
-		{"whole project", "project", ""},
-		{"one environment", "environment", "preview"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			store := &fakeProjectStore{project: &ports.ProjectResult{ID: "p1", Name: "my-api", TeamID: "tn-test-123"}}
-			h := NewProjectHandler(store, &fakeTenantCRMgr{})
-			h.SetDeleter(&fakeProjectDeleter{err: errors.New("argocd sync failed after 3 attempts")})
-
-			req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/my-api", nil)
-			req = routestest.WithAuth(req, routestest.DefaultUserContext())
-			rctx := chi.NewRouteContext()
-			rctx.URLParams.Add("name", "my-api")
-			rctx.URLParams.Add("env", tc.env)
-			req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-			w := httptest.NewRecorder()
-			if tc.env == "" {
-				h.Delete(w, req)
-			} else {
-				h.DeleteEnvironment(w, req)
-			}
-
-			if w.Code != http.StatusInternalServerError {
-				t.Fatalf("want 500, got %d body=%s", w.Code, w.Body.String())
-			}
-			body := w.Body.String()
-			for _, want := range []string{"may still be running", "Run the delete again"} {
-				if !strings.Contains(body, want) {
-					t.Errorf("body does not say %q: %s", want, body)
-				}
-			}
-			if strings.Contains(body, "argocd") {
-				t.Errorf("body leaks the internal cause: %s", body)
-			}
-		})
 	}
 }

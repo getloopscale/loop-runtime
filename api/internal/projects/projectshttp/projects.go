@@ -52,8 +52,16 @@ type (
 	TenantCRManager     = ports.TenantCRManager
 	ProjectDeleteInput  = projects.ProjectDeleteInput
 	ProjectDeleteOutput = projects.ProjectDeleteOutput
-	ProjectDeleter      = projects.Deleter
 )
+
+// DeletionScheduler records project deletions for the deletion worker and reads them back
+// (#1011). Schedule returns the running deletion of the same project and environment when
+// there is one, so a repeated DELETE is the same operation.
+type DeletionScheduler interface {
+	Schedule(ctx context.Context, in ports.ProjectDeletionRequest) (ports.ProjectDeletion, error)
+	Get(ctx context.Context, tenantID, id string) (*ports.ProjectDeletion, error)
+	ListActive(ctx context.Context, tenantID string) ([]ports.ProjectDeletion, error)
+}
 
 // EnvironmentEnsurer creates the environment a new project needs.
 //
@@ -71,7 +79,7 @@ type EnvironmentEnsurer interface {
 type ProjectHandler struct {
 	store         ports.ProjectStore
 	crMgr         TenantCRManager
-	deleter       ProjectDeleter
+	deletions     DeletionScheduler
 	envEnsurer    EnvironmentEnsurer // T4.1: auto-create production env on POST /api/v1/projects
 	cellResolver  TenantCellResolver
 	planTierStore pkgdomain.PlanTierStore // T2.3.b: resolves tenant's canonical plan instead of hardcoded "starter"
@@ -82,9 +90,9 @@ func NewProjectHandler(store ports.ProjectStore, crMgr TenantCRManager) *Project
 	return &ProjectHandler{store: store, crMgr: crMgr}
 }
 
-// SetDeleter configures the project deleter. Called from main.go after all deps are ready.
-func (h *ProjectHandler) SetDeleter(d ProjectDeleter) {
-	h.deleter = d
+// SetDeletions wires the deletion scheduler the DELETE routes record deletions in.
+func (h *ProjectHandler) SetDeletions(d DeletionScheduler) {
+	h.deletions = d
 }
 
 // SetPlanTierStore wires the PlanTierStore used by Create to resolve the
@@ -160,6 +168,11 @@ func (h *ProjectHandler) List(w http.ResponseWriter, r *http.Request) {
 	// cursor-based pagination to v1.x (plan §ADR D8 "Cursor rejected").
 	// `total` field carries the UNPAGINATED count so the dashboard can
 	// render "Showing N of M" + "Load more" affordances (J-17 lesson).
+	if err := h.attachDeletions(ctx, uc.TenantID, projects); err != nil {
+		slog.Error("failed to read project deletions", "tenant_id", uc.TenantID, "error", err)
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+		return
+	}
 	total := len(projects)
 	limit, offset := pagination.ParsePaginationParams(r)
 	from, to := pagination.SliceWindow(total, limit, offset)
@@ -206,7 +219,13 @@ func (h *ProjectHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range summaries {
 		if summaries[i].Name == name {
-			httpio.WriteJSON(w, http.StatusOK, summaries[i])
+			one := summaries[i : i+1]
+			if err := h.attachDeletions(ctx, uc.TenantID, one); err != nil {
+				slog.Error("failed to read project deletions", "tenant_id", uc.TenantID, "project", name, "error", err)
+				httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+				return
+			}
+			httpio.WriteJSON(w, http.StatusOK, one[0])
 			return
 		}
 	}
@@ -378,10 +397,28 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 	httpio.WriteJSON(w, http.StatusCreated, result)
 }
 
-// Delete handles DELETE /api/v1/projects/{name}.
-// Deletes a project from all environments.
+// Delete handles DELETE /api/v1/projects/{name}: it records the deletion of the whole
+// project and answers 202 with it. The deletion worker carries it out (#1011).
 func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 300*time.Second)
+	h.scheduleDeletion(w, r, chi.URLParam(r, "name"), "")
+}
+
+// DeleteEnvironment handles DELETE /api/v1/projects/{name}/environments/{env}: it records
+// the deletion of one environment of the project and answers 202 with it.
+func (h *ProjectHandler) DeleteEnvironment(w http.ResponseWriter, r *http.Request) {
+	env := chi.URLParam(r, "env")
+	if env == "" {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrMissingField.Wrap("environment is required"))
+		return
+	}
+	h.scheduleDeletion(w, r, chi.URLParam(r, "name"), env)
+}
+
+// scheduleDeletion answers the DELETE with the deletion that covers it: a new one, or the
+// one already running for the project and environment, so a repeated DELETE (a client
+// retry, a double click) is the same operation.
+func (h *ProjectHandler) scheduleDeletion(w http.ResponseWriter, r *http.Request, name, env string) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
 	uc := auth.GetUserContext(ctx)
@@ -389,20 +426,16 @@ func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrUnauthorized)
 		return
 	}
-
-	if h.deleter == nil {
-		slog.Error("project delete handler called but deleter is not configured")
+	if h.deletions == nil {
+		slog.Error("project delete handler called but the deletion scheduler is not configured")
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return
 	}
-
-	name := chi.URLParam(r, "name")
 	if name == "" {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrMissingField.Wrap("project name is required"))
 		return
 	}
 
-	// Look up project by name
 	project, err := h.store.GetByName(ctx, uc.TenantID, name)
 	if err != nil {
 		slog.Error("project lookup failed", "project", name, "error", err)
@@ -414,35 +447,33 @@ func (h *ProjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	correlationID := correlation.Read(r) // T6.1 uniform read via helper
-
-	result, err := h.deleter.Delete(ctx, ProjectDeleteInput{
+	deletion, err := h.deletions.Schedule(ctx, ports.ProjectDeletionRequest{
 		TenantID:      uc.TenantID,
 		ProjectID:     project.ID,
 		ProjectName:   name,
-		Environment:   "", // all environments
-		DeletedBy:     uc.UserID,
-		CorrelationID: correlationID,
+		Environment:   env,
+		RequestedBy:   uc.UserID,
+		CorrelationID: correlation.Read(r),
 	})
 	if err != nil {
-		slog.Error("project delete failed", "project", name, "error", err)
-		httpio.WriteLoopRuntimeError(w, errDeleteIncomplete)
+		slog.Error("project delete: record the deletion", "project", name, "environment", env, "error", err)
+		httpio.WriteLoopRuntimeError(w, errDeletionNotRecorded)
 		return
 	}
-
-	httpio.WriteJSON(w, http.StatusOK, result)
+	status := deletion.Status()
+	w.Header().Set("Location", status.StatusURL)
+	httpio.WriteJSON(w, http.StatusAccepted, status)
 }
 
-// errDeleteIncomplete is what a delete that failed halfway answers. The delete
-// is safe to repeat, and repeating it is what finishes it, so the message says
-// so. The cause stays in the log.
-var errDeleteIncomplete = loopruntimeerrors.NewLoopRuntimeError("INTERNAL_ERROR",
-	"The delete did not finish, and part of the project may still be running. Run the delete again. If it keeps failing, contact support.")
+// errDeletionNotRecorded is what a DELETE answers when the deletion could not be recorded:
+// nothing was deleted, and the same DELETE can be sent again.
+var errDeletionNotRecorded = loopruntimeerrors.ErrPlatformDegraded.Wrap(
+	"the deletion could not be recorded and nothing was deleted; send the same DELETE again")
 
-// DeleteEnvironment handles DELETE /api/v1/projects/{name}/environments/{env}.
-// Deletes a project from a specific environment.
-func (h *ProjectHandler) DeleteEnvironment(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 300*time.Second)
+// GetDeletion handles GET /api/v1/project-deletions/{id}. A finished deletion stays
+// readable, so a client that polls late learns that it is done.
+func (h *ProjectHandler) GetDeletion(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
 	uc := auth.GetUserContext(ctx)
@@ -450,49 +481,47 @@ func (h *ProjectHandler) DeleteEnvironment(w http.ResponseWriter, r *http.Reques
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrUnauthorized)
 		return
 	}
-
-	if h.deleter == nil {
-		slog.Error("project delete environment handler called but deleter is not configured")
+	if h.deletions == nil {
+		slog.Error("project deletion status called but the deletion scheduler is not configured")
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return
 	}
-
-	name := chi.URLParam(r, "name")
-	env := chi.URLParam(r, "env")
-	if name == "" || env == "" {
-		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrMissingField.Wrap("project name and environment are required"))
-		return
-	}
-
-	// Look up project by name
-	project, err := h.store.GetByName(ctx, uc.TenantID, name)
+	id := chi.URLParam(r, "id")
+	deletion, err := h.deletions.Get(ctx, uc.TenantID, id)
 	if err != nil {
-		slog.Error("project lookup failed", "project", name, "error", err)
+		slog.Error("project deletion lookup failed", "deletion_id", id, "error", err)
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return
 	}
-	if project == nil {
-		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.NewProjectNotFound(name))
+	if deletion == nil {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.NewProjectDeletionNotFound(id))
 		return
 	}
+	httpio.WriteJSON(w, http.StatusOK, deletion.Status())
+}
 
-	correlationID := correlation.Read(r) // T6.1 uniform read via helper
-
-	result, err := h.deleter.Delete(ctx, ProjectDeleteInput{
-		TenantID:      uc.TenantID,
-		ProjectID:     project.ID,
-		ProjectName:   name,
-		Environment:   env,
-		DeletedBy:     uc.UserID,
-		CorrelationID: correlationID,
-	})
+// attachDeletions sets the running deletion on each project that has one.
+func (h *ProjectHandler) attachDeletions(ctx context.Context, tenantID string, summaries []ProjectSummary) error {
+	if h.deletions == nil || len(summaries) == 0 {
+		return nil
+	}
+	running, err := h.deletions.ListActive(ctx, tenantID)
 	if err != nil {
-		slog.Error("project delete failed", "project", name, "env", env, "error", err)
-		httpio.WriteLoopRuntimeError(w, errDeleteIncomplete)
-		return
+		return err
 	}
-
-	httpio.WriteJSON(w, http.StatusOK, result)
+	byProject := make(map[string]ports.ProjectDeletionStatus, len(running))
+	for _, d := range running {
+		// A deletion of the whole project says more than one of an environment.
+		if current, ok := byProject[d.ProjectName]; !ok || (current.Environment != "" && d.Environment == "") {
+			byProject[d.ProjectName] = d.Status()
+		}
+	}
+	for i := range summaries {
+		if status, ok := byProject[summaries[i].Name]; ok {
+			summaries[i].Deletion = &status
+		}
+	}
+	return nil
 }
 
 // tenantCell returns the tenant's placed cell, or "" when no resolver is wired (the

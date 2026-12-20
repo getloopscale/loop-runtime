@@ -258,6 +258,13 @@ var (
 		Message: "Build already completed.",
 	}
 
+	// ErrProjectBeingDeleted refuses a deploy to a project, or an environment, whose
+	// deletion is running (#1011).
+	ErrProjectBeingDeleted = &LoopRuntimeError{
+		Code:    "PROJECT_BEING_DELETED",
+		Message: "the project or this environment is being deleted; deploy again once the deletion finishes",
+	}
+
 	// ErrDeployInProgress is returned when a deploy is already in progress
 	// for the same (tenant, project, environment).
 	ErrDeployInProgress = &LoopRuntimeError{
@@ -524,6 +531,15 @@ func NewProjectNotFound(name string) *LoopRuntimeError {
 	return &LoopRuntimeError{
 		Code:    "PROJECT_NOT_FOUND",
 		Message: fmt.Sprintf("project '%s' not found", name),
+	}
+}
+
+// NewProjectDeletionNotFound creates a PROJECT_DELETION_NOT_FOUND error: no deletion with
+// that id belongs to the caller's team.
+func NewProjectDeletionNotFound(id string) *LoopRuntimeError {
+	return &LoopRuntimeError{
+		Code:    "PROJECT_DELETION_NOT_FOUND",
+		Message: fmt.Sprintf("project deletion '%s' not found", id),
 	}
 }
 
