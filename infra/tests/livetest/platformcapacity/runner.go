@@ -138,6 +138,10 @@ type StepResult struct {
 	Saturation        *Saturation         `json:"saturation,omitempty"`
 	DeployPath        []DeployPathMeasure `json:"deploy_path,omitempty"`
 	Cells             []CellPlacement     `json:"cells,omitempty"`
+	// PlacementRules is how many tenants the platform placed during the step, by the rule
+	// that chose their cell (loop_runtime_placement_decisions_total): usage, tenant_count or
+	// tenant_count_fallback. None when the store cannot tell, or a counter was reset.
+	PlacementRules map[string]float64 `json:"placement_rules,omitempty"`
 	// Imbalance is why the run stops on the cells' balance (PlacementImbalance), or "".
 	Imbalance string `json:"placement_imbalance,omitempty"`
 	WithinSLO bool   `json:"within_slo"`
@@ -213,7 +217,9 @@ type run struct {
 	tenants  []Tenant
 	urls     []string // the public URL of every app that serves
 	lastSamp Sample
-	stop     string // set by the guard when a cap is passed
+	// rules is the last reading of the placement decisions by rule, nil when unknown.
+	rules map[string]float64
+	stop  string // set by the guard when a cap is passed
 	// baseline is the clusters before the first deploy: a resource the load did not move
 	// is not what saturated (FindSaturation).
 	baseline *Sample
@@ -259,6 +265,7 @@ func (r *run) ramp(ctx context.Context, report *Report) string {
 	} else {
 		report.Baseline = &s
 		r.baseline = &s
+		r.rules = r.readPlacementRules(ctx)
 		if reason := r.overCaps(s); reason != "" {
 			return reason
 		}
@@ -450,6 +457,7 @@ func (r *run) step(ctx context.Context, target int) (StepResult, time.Duration) 
 		r.deps.Log("the clusters could not be read after the load: %v", err)
 	}
 	r.placement(ctx, &step)
+	r.placementRules(ctx, &step)
 	step.Breaches = EvaluateSLOs(step, r.cfg.SLOs)
 	step.WithinSLO = len(step.Breaches) == 0 && step.Aborted == ""
 	step.Saturation = FindSaturation(step, r.baseline, r.cfg.SaturationThreshold)
@@ -481,6 +489,32 @@ func (r *run) placement(ctx context.Context, step *StepResult) {
 		baseline = r.baseline.Clusters
 	}
 	step.Imbalance = PlacementImbalance(step.Cells, baseline)
+}
+
+// placementRules keeps the placement decisions the step made, by rule, when the sampler
+// can read them before and after it.
+func (r *run) placementRules(ctx context.Context, step *StepResult) {
+	before := r.rules
+	r.rules = r.readPlacementRules(ctx)
+	if before == nil || r.rules == nil {
+		return
+	}
+	if step.PlacementRules = placementRuleDelta(before, r.rules); step.PlacementRules == nil {
+		r.deps.Log("a placement decision counter went down during the step (an API replica restarted): the step keeps no decisions")
+	}
+}
+
+func (r *run) readPlacementRules(ctx context.Context) map[string]float64 {
+	ps, ok := r.deps.Sampler.(PlacementRuleSampler)
+	if !ok {
+		return nil
+	}
+	rules, err := ps.PlacementRules(ctx)
+	if err != nil {
+		r.deps.Log("the placement decisions could not be read: %v", err)
+		return nil
+	}
+	return rules
 }
 
 func (r *run) finishStep(step StepResult, began time.Time) StepResult {
