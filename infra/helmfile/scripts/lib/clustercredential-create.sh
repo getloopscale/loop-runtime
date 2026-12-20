@@ -38,6 +38,9 @@
 #                      false to enforce TLS verification with the CA bundled
 #                      in the kubeconfig.
 #   MANAGED_BY         app.kubernetes.io/managed-by label value (default: empty)
+#   ARGOCD_SHARD       spec.argoCDShard: the Argo CD application controller that owns the
+#                      cluster, below the controllers' replica count (default: unset, the
+#                      sharding algorithm decides)
 #   API_SERVER         spec.apiServer (default: clusters[0].cluster.server of
 #                      <kubeconfig-path>). Drill passes its stack's endpoint.
 #   MGMT_KUBECONFIG    reach MGMT through this kubeconfig file instead of the
@@ -95,6 +98,7 @@ ARGOCD_SCOPE="${ARGOCD_SCOPE:-true}"
 OPERATORS_SCOPE="${OPERATORS_SCOPE:-true}"
 TLS_INSECURE="${TLS_INSECURE:-false}"
 DRY_RUN="${DRY_RUN:-false}"
+ARGOCD_SHARD="${ARGOCD_SHARD:-}"
 
 # Validate the booleans strictly — anything but "true"/"false" is a caller bug we
 # want to surface, not silently coerce.
@@ -106,6 +110,10 @@ case "$DRY_RUN" in
   true|false) ;;
   *) fail "DRY_RUN must be 'true' or 'false' (got: '$DRY_RUN')" 1 ;;
 esac
+
+if [[ -n "$ARGOCD_SHARD" && ! "$ARGOCD_SHARD" =~ ^[0-9]+$ ]]; then
+  fail "ARGOCD_SHARD must be a whole number (got: '$ARGOCD_SHARD')" 1
+fi
 
 # Usage gate.
 [[ -n "$CELL_ID" && -n "$CLUSTER_NAME" && -n "$KUBECONFIG_PATH" ]] || \
@@ -197,7 +205,8 @@ ${LABELS}
 spec:
   clusterName: ${CLUSTER_NAME}
   apiServer: ${APISERVER}
-  cellID: ${CELL_ID}
+  cellID: ${CELL_ID}${ARGOCD_SHARD:+
+  argoCDShard: ${ARGOCD_SHARD}}
   secretRef:
     name: ${SECRET_NAME}
     namespace: ${LOOP_RUNTIME_NS}

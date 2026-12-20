@@ -102,14 +102,28 @@ loop_runtime_ops() {
   CORE_CONTEXT="$CORE_CONTEXT" "$bin" "$@"
 }
 
+# Every cluster is pinned to one Argo CD application controller: build to 0, then each cell
+# to the next, index mod the controllers' replica count. Left to the sharding algorithm, two
+# controllers disagreed on cell-1's shard and none reconciled it (#1002). Capacity rule:
+# while there are no more clusters than replicas each has a controller of its own; past that
+# they share controllers in turn, so raise controller.replicas in
+# infra/helm/argocd/values.yaml with the clusters.
+argocd_replicas() {
+  local replicas
+  replicas="$(core -n argocd get statefulset argocd-application-controller -o 'jsonpath={.spec.replicas}')"
+  [[ "$replicas" =~ ^[1-9][0-9]*$ ]] || { log "ERROR: Argo CD's application controllers report '$replicas' replicas"; exit 1; }
+  echo "$replicas"
+}
+
 post_core() {
-  local build_kc first_cell=""
+  local build_kc first_cell="" replicas index=1
+  replicas="$(argocd_replicas)"
   build_kc="$(scoped_kubeconfig build "$BUILD_CONTEXT")"
   log "scoped kubeconfig for build"
 
   core -n "$NS" create configmap loop-runtime-build-kubeconfig --from-file=config="$build_kc" \
     --dry-run=client -o yaml | core apply -f - >/dev/null
-  KUBECTL_CONTEXT="$CORE_CONTEXT" "$SCRIPT_DIR/lib/argocd-register.sh" build "$build_kc"
+  KUBECTL_CONTEXT="$CORE_CONTEXT" ARGOCD_SHARD=0 "$SCRIPT_DIR/lib/argocd-register.sh" build "$build_kc"
 
   local cell cell_kc
   for cell in $CELL_CONTEXTS; do
@@ -118,8 +132,9 @@ post_core() {
     # The CR loop-runtime-api's DynamicRouter discovers the cell from; the platform operator
     # probes it and sets status.connected. The scoped kubeconfig carries the cluster CA.
     KUBECTL_CONTEXT="$CORE_CONTEXT" LOOP_RUNTIME_NS="$NS" INGRESS_DOMAIN="${LOOP_RUNTIME_INGRESS_DOMAIN:-}" \
-      MANAGED_BY=bootstrap-aws-clusters TLS_INSECURE=false \
+      MANAGED_BY=bootstrap-aws-clusters TLS_INSECURE=false ARGOCD_SHARD=$((index % replicas)) \
       bash "$SCRIPT_DIR/lib/clustercredential-create.sh" "$cell" "$cell" "$cell_kc"
+    index=$((index + 1))
     # The clustercredential controller registers the cell in Argo CD from that CR (Secret
     # cluster-<cell>) and keeps it current on rotation. argocd-register.sh would add a second
     # cluster with the same name, and Argo CD then resolves no Application destination.
