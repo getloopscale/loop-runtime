@@ -13,6 +13,13 @@ streamMiddlewares:
   - name: rate-limit
     namespace: traefik
 
+# Paths no route of the console host carries anywhere: Traefik answers them 404. The admin
+# routes of loop-runtime-api are for operators on the cluster's network (a port-forward to its
+# Service), never the internet, and loop-console's /engine proxy would forward them (#1002).
+deniedPathPrefixes:
+  - /api/v1/admin
+  - /engine/api/v1/admin
+
 # CFManaged: TLS terminates at the edge in front of the load balancer, so no Certificate
 # is requested and Traefik serves its default one. Any other value names the
 # cert-manager ClusterIssuer that issues one Certificate per host.

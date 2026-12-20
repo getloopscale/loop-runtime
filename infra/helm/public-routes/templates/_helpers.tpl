@@ -34,3 +34,8 @@ spec:
     kind: ClusterIssuer
 {{- end }}
 {{- end -}}
+
+{{- /* What every console route appends to its match so no denied path (deniedPathPrefixes) is routed. */ -}}
+{{- define "public-routes.denied" -}}
+{{- range (.Values.deniedPathPrefixes | default list) }} && !PathPrefix(`{{ . }}`){{ end -}}
+{{- end -}}

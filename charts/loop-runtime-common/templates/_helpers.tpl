@@ -530,6 +530,9 @@ Usage (templates/ingressroute.yaml):
 {{- $matches := list }}
 {{- range $hosts }}{{ $matches = append $matches (printf "Host(`%s`)" .) }}{{ end }}
 {{- $hostMatch := join " || " $matches }}
+{{- /* ingressRoute.deniedPathPrefixes: paths no route of the host carries to the Service, so Traefik answers them 404 (the admin routes, #1002). */ -}}
+{{- $denied := "" }}
+{{- range ($ir.deniedPathPrefixes | default list) }}{{ $denied = printf "%s && !PathPrefix(`%s`)" $denied . }}{{ end }}
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
@@ -541,7 +544,7 @@ spec:
     {{- toYaml ($ir.entryPoints | default (list "websecure")) | nindent 4 }}
   routes:
     {{- if hasKey $ir "streamMiddlewares" }}
-    - match: {{ if gt (len $hosts) 1 }}({{ $hostMatch }}){{ else }}{{ $hostMatch }}{{ end }} && PathRegexp(`/(stream|timeline)$`)
+    - match: {{ if gt (len $hosts) 1 }}({{ $hostMatch }}){{ else }}{{ $hostMatch }}{{ end }} && PathRegexp(`/(stream|timeline)$`){{ $denied }}
       kind: Rule
       {{- with $ir.streamMiddlewares }}
       middlewares:
@@ -551,7 +554,7 @@ spec:
         - name: {{ $name }}
           port: {{ .Values.service.port }}
     {{- end }}
-    - match: {{ $hostMatch }}
+    - match: {{ if $denied }}{{ if gt (len $hosts) 1 }}({{ $hostMatch }}){{ else }}{{ $hostMatch }}{{ end }}{{ $denied }}{{ else }}{{ $hostMatch }}{{ end }}
       kind: Rule
       {{- with $ir.middlewares }}
       middlewares:
