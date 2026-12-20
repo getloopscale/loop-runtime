@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -83,6 +84,26 @@ func RenderSummary(r Report) string {
 		if len(s.DeployFailures) > 0 {
 			line("")
 			line("Failed deploys at %d apps: %v. Examples: %s", s.Apps, s.DeployFailures, strings.Join(s.FailureExamples, "; "))
+		}
+	}
+	var path []string
+	for _, s := range r.Steps {
+		for _, m := range s.DeployPath {
+			value := m.Note
+			if m.Value != nil {
+				value = strconv.FormatFloat(*m.Value, 'g', 4, 64)
+			}
+			path = append(path, fmt.Sprintf("| %d | %s | %s |", s.Apps, m.Name, value))
+		}
+	}
+	if len(path) > 0 {
+		line("")
+		line("### Deploy path over each step (metrics store)")
+		line("")
+		line("| apps | measure | value |")
+		line("| --- | --- | --- |")
+		for _, p := range path {
+			line("%s", p)
 		}
 	}
 	line("")
