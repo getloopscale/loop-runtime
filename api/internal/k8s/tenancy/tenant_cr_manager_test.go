@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -53,6 +54,35 @@ func (c *lockedClient) Update(ctx context.Context, obj client.Object, opts ...cl
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.Client.Update(ctx, obj, opts...)
+}
+
+func (c *lockedClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Client.Patch(ctx, obj, patch, opts...)
+}
+
+func (c *lockedClient) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Client.Apply(ctx, obj, opts...)
+}
+
+// Status writes go through the same lock: the operator's status patches race the API's
+// spec writes on the real server.
+func (c *lockedClient) Status() client.SubResourceWriter {
+	return lockedStatus{SubResourceWriter: c.Client.Status(), mu: c.mu}
+}
+
+type lockedStatus struct {
+	client.SubResourceWriter
+	mu *sync.Mutex
+}
+
+func (s lockedStatus) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.SubResourceWriter.Patch(ctx, obj, patch, opts...)
 }
 
 // newTenantMgrLocked builds a TenantCRManager whose fake client is wrapped in
