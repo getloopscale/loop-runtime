@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -132,8 +133,14 @@ func TestAddEnvironment_OutlastsABurstOfConflicts(t *testing.T) {
 
 // Five projects created at once on one team, as the capacity run does, while the operator
 // keeps writing the CR's status: every create succeeds and every environment is listed.
+//
+// The fake answers in microseconds, where an API server takes milliseconds to persist a
+// write; at that speed the retries never run out. Each write here holds the server for
+// writeLatency, as etcd's commit does, so the contention is the one preprod saw.
 func TestFiveParallelProjectCreatesOnOneTenantAllSucceed(t *testing.T) {
+	const writeLatency = 8 * time.Millisecond
 	mgr := newTenantMgrLocked(t)
+	mgr.Client.(*lockedClient).writeLatency = writeLatency
 	ctx := context.Background()
 	spec := ports.TenantCRSpec{Plan: "pro", CellID: "cell-1"}
 
