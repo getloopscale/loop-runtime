@@ -190,6 +190,8 @@ func TestDomainProvisioner_ProvisionsAgainADomainThatStayedProvisioning(t *testi
 	if store.staleAge != time.Second {
 		t.Errorf("asked for domains provisioning for %s; want one interval (1s), so a domain claimed in this cycle is not taken twice", store.staleAge)
 	}
+	// The next tick sees the sync land (#962).
+	provisioner.ProcessOnce(context.Background())
 	active := false
 	for _, moved := range store.transitionedPairs {
 		active = active || (moved.From == "provisioning" && moved.To == "active")

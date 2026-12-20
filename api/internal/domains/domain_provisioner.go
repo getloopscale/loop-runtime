@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
@@ -101,12 +102,34 @@ type DomainProvisioner struct {
 	sync           SyncTrigger         // nil = push only; nothing reaches the cell until the next sync
 	latest         LatestReleases      // nil = a release being delivered is not looked for
 	plans          manifests.TenantPlanSource
+	// syncLandTimeout bounds how long a domain waits for the sync a push started to land
+	// (awaitSync); a test sets its own.
+	syncLandTimeout time.Duration
+	// waiting holds the syncs this provisioner started and has not seen land, by domain
+	// and step. The loop reads each once a tick and goes on to the next domain.
+	waitingMu sync.Mutex
+	waiting   map[string]syncWait
 }
 
-// SyncTrigger starts the Argo CD sync of an Application.
+// syncWait is a sync the provisioner started: when, and until when it waits for it.
+type syncWait struct{ since, deadline time.Time }
+
+// SyncTrigger starts the Argo CD sync of an Application, and tells when a sync started
+// since a time has applied. Starting a sync is not applying it: Argo CD may hold the
+// operation in its queue for minutes.
 type SyncTrigger interface {
 	TriggerSync(ctx context.Context, appName string) error
+	// SyncAppliedSince reports whether a sync operation that started at since or later
+	// has succeeded; an error says one failed or the Application cannot be read.
+	SyncAppliedSince(ctx context.Context, appName string, since time.Time) (bool, error)
+	// GetAppStatus reports whether the Application is synced and the Deployments of
+	// deployedApps healthy.
+	GetAppStatus(ctx context.Context, appName string, deployedApps []string) (synced bool, healthy bool, err error)
 }
+
+// defaultSyncLandTimeout is how long a domain waits for its sync to land before the
+// provisioner pushes and syncs again.
+const defaultSyncLandTimeout = 5 * time.Minute
 
 // WithSync makes the provisioner sync the environment after each push. The
 // Application of an environment has no automated sync, so a push alone leaves
@@ -155,19 +178,76 @@ func (p *DomainProvisioner) pushUnderLock(ctx context.Context, opts deploycontra
 	return nil
 }
 
-// syncEnvironment starts the sync of the domain's environment.
-func (p *DomainProvisioner) syncEnvironment(ctx context.Context, d ports.CustomDomain) error {
-	if p.sync == nil {
-		return nil
-	}
+// startSync requests the sync of the domain's environment and records it under key, so
+// later ticks can tell when it has landed (awaitSync). It does not wait: a domain went
+// active while its sync sat in Argo CD's queue, and its host answered 404 for minutes
+// (#962), and a wait inside the loop would hold every other domain behind it.
+func (p *DomainProvisioner) startSync(ctx context.Context, key string, d ports.CustomDomain) error {
 	appName, err := naming.ArgoAppName(d.TenantID, d.ProjectName, d.Environment)
 	if err != nil {
 		return fmt.Errorf("argocd application name: %w", err)
 	}
+	since := time.Now()
 	if err := p.sync.TriggerSync(ctx, appName); err != nil {
 		return fmt.Errorf("sync %s: %w", appName, err)
 	}
+	timeout := p.syncLandTimeout
+	if timeout <= 0 {
+		timeout = defaultSyncLandTimeout
+	}
+	p.waitingMu.Lock()
+	defer p.waitingMu.Unlock()
+	if p.waiting == nil {
+		p.waiting = map[string]syncWait{}
+	}
+	p.waiting[key] = syncWait{since: since, deadline: since.Add(timeout)}
 	return nil
+}
+
+// awaitSync reads, once, whether the sync recorded under key has landed: an operation
+// started since the request succeeded, the Application is synced, and, when
+// healthOf names apps, their Deployments are healthy. waiting is false when no sync is
+// recorded. A sync that failed, or did not land by its deadline, is forgotten and returned
+// as an error, so the next tick pushes and syncs again. A read that fails is not taken for
+// landed: the domain keeps waiting until its deadline.
+func (p *DomainProvisioner) awaitSync(ctx context.Context, key string, d ports.CustomDomain, healthOf []string) (waiting, landed bool, err error) {
+	p.waitingMu.Lock()
+	w, ok := p.waiting[key]
+	p.waitingMu.Unlock()
+	if !ok {
+		return false, false, nil
+	}
+	forget := func() {
+		p.waitingMu.Lock()
+		delete(p.waiting, key)
+		p.waitingMu.Unlock()
+	}
+	appName, err := naming.ArgoAppName(d.TenantID, d.ProjectName, d.Environment)
+	if err != nil {
+		forget()
+		return true, false, fmt.Errorf("argocd application name: %w", err)
+	}
+	applied, err := p.sync.SyncAppliedSince(ctx, appName, w.since)
+	if err != nil {
+		forget()
+		return true, false, fmt.Errorf("sync %s: %w", appName, err)
+	}
+	if applied {
+		synced, healthy, statusErr := p.sync.GetAppStatus(ctx, appName, healthOf)
+		switch {
+		case statusErr != nil:
+			p.logger.Warn("domain provisioner: the application's status cannot be read, still waiting",
+				"app", appName, "error", statusErr)
+		case synced && (healthy || len(healthOf) == 0):
+			forget()
+			return true, true, nil
+		}
+	}
+	if time.Now().After(w.deadline) {
+		forget()
+		return true, false, fmt.Errorf("sync %s requested at %s has not landed by %s", appName, w.since.Format(time.RFC3339), w.deadline.Format(time.RFC3339))
+	}
+	return true, false, nil
 }
 
 // SavedScaling overlays the saved scaling configuration of an environment on
@@ -449,6 +529,19 @@ func (p *DomainProvisioner) provisionDomain(ctx context.Context, d ports.CustomD
 	log := p.logger.With("domain", d.Domain, "tenant", d.TenantID, "project", d.ProjectName, "app", d.AppName, "env", d.Environment)
 	start := time.Now()
 
+	// A sync started on an earlier tick: one read, then the next domain.
+	key := "provision/" + d.Domain
+	if waiting, landed, err := p.awaitSync(ctx, key, d, []string{d.AppName}); waiting {
+		switch {
+		case err != nil:
+			log.Warn("domain provisioner: the sync did not land, pushing and syncing again next tick", "error", err)
+			metrics.DomainProvisioningDuration.WithLabelValues("failure").Observe(time.Since(start).Seconds())
+		case landed:
+			p.activate(ctx, d, log, start)
+		}
+		return
+	}
+
 	// Pre-check: is there an active release? (quick read, no lock)
 	preRelease, err := p.releaseStore.GetActiveByEnv(ctx, d.TenantID, d.ProjectName, d.Environment)
 	if err != nil {
@@ -590,13 +683,20 @@ func (p *DomainProvisioner) provisionDomain(ctx context.Context, d ports.CustomD
 		return
 	}
 
-	// Phase B: sync. The host is in the GitOps repository and not on the cell yet.
-	if err := p.syncEnvironment(ctx, d); err != nil {
-		log.Warn("domain provisioner: sync after push failed, will retry", "error", err)
-		metrics.DomainProvisioningDuration.WithLabelValues("failure").Observe(time.Since(start).Seconds())
+	// Phase B: sync. The host is in the GitOps repository and not on the cell yet: the
+	// domain stays in provisioning until a later tick sees the sync land (awaitSync).
+	if p.sync != nil {
+		if err := p.startSync(ctx, key, d); err != nil {
+			log.Warn("domain provisioner: sync after push failed, will retry", "error", err)
+			metrics.DomainProvisioningDuration.WithLabelValues("failure").Observe(time.Since(start).Seconds())
+		}
 		return // stay in provisioning: processProvisioning takes it again
 	}
+	p.activate(ctx, d, log, start)
+}
 
+// activate moves the domain from provisioning to active.
+func (p *DomainProvisioner) activate(ctx context.Context, d ports.CustomDomain, log *slog.Logger, start time.Time) {
 	// Phase C: CAS transition provisioning → active (HIGH-05 fix).
 	// If a concurrent Delete already moved to "removing", this CAS fails harmlessly.
 	if _, err := transitionDomain(ctx, p.store, d.Domain, string(statemachine.DomainProvisioning), statemachine.DomainActivate); err != nil {
@@ -637,6 +737,18 @@ func (p *DomainProvisioner) removeDomain(ctx context.Context, d ports.CustomDoma
 	defer span.End()
 
 	log := p.logger.With("domain", d.Domain, "tenant", d.TenantID, "project", d.ProjectName, "env", d.Environment)
+
+	// A sync started on an earlier tick: one read, then the next domain.
+	key := "remove/" + d.Domain
+	if waiting, landed, err := p.awaitSync(ctx, key, d, nil); waiting {
+		switch {
+		case err != nil:
+			log.Warn("domain provisioner: the sync did not land on remove, pushing and syncing again next tick", "error", err)
+		case landed:
+			p.finishRemoval(ctx, d, log)
+		}
+		return
+	}
 
 	// Pre-check: is there an active release?
 	release, err := p.releaseStore.GetActiveByEnv(ctx, d.TenantID, d.ProjectName, d.Environment)
@@ -756,11 +868,17 @@ func (p *DomainProvisioner) removeDomain(ctx context.Context, d ports.CustomDoma
 		log.Error("domain provisioner: lock/render failed on remove", "error", lockErr)
 		return // stay in removing, retry next tick
 	}
-	if err := p.syncEnvironment(ctx, d); err != nil {
-		log.Warn("domain provisioner: sync after push failed on remove, will retry", "error", err)
-		return // stay in removing, retry next tick
+	if p.sync != nil {
+		if err := p.startSync(ctx, key, d); err != nil {
+			log.Warn("domain provisioner: sync after push failed on remove, will retry", "error", err)
+		}
+		return // stay in removing until a later tick sees the sync land
 	}
+	p.finishRemoval(ctx, d, log)
+}
 
+// finishRemoval deletes the domain once its host is off the cell.
+func (p *DomainProvisioner) finishRemoval(ctx context.Context, d ports.CustomDomain, log *slog.Logger) {
 	// v2: Delete CF zone if this was a CF-managed domain
 	if d.IsCFManaged() && p.cfZone != nil {
 		if err := p.cfZone.DeleteZone(ctx, *d.CFZoneID); err != nil {
