@@ -84,11 +84,13 @@ type serverWiring struct {
 	domainHandler  *domainshttp.DomainHandler
 	buildHandler   *buildshttp.BuildHandler
 	healthServices []healthhttp.ServiceHealthChecker
-	tokenValidator auth.TokenValidator
-	rateLimiter    *ratelimit.RateLimiter
-	shutdownCtx    context.Context
-	shutdownCancel context.CancelFunc
-	logger         *slog.Logger
+	// deployDependencies is the check of healthServices the deploy routes read (#1016).
+	deployDependencies *healthhttp.DependencyMonitor
+	tokenValidator     auth.TokenValidator
+	rateLimiter        *ratelimit.RateLimiter
+	shutdownCtx        context.Context
+	shutdownCancel     context.CancelFunc
+	logger             *slog.Logger
 }
 
 // buildServerConfig assembles the server.Config from the dependency groups.
@@ -120,6 +122,7 @@ func baseServerConfig(w serverWiring) server.Config {
 		// correlation_id and, from the span OtelHTTP opened, trace_id.
 		ContextLogger:      pkglogging.NewContextLogger(w.logger, observability.TraceIDs),
 		HealthServices:     w.healthServices,
+		DeployDependencies: w.deployDependencies,
 		TokenValidator:     w.tokenValidator,
 		TenantCRMgr:        w.k8sDeps.TenantCRMgr,
 		TenantCellResolver: tenantCellResolver(w.cellStore),

@@ -4,10 +4,15 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/getloopscale/loop-runtime/api/internal/health/healthhttp"
 )
 
 // The ecosystem-canonical readiness name (B-123, contract rule D5).
@@ -53,24 +58,37 @@ func TestHealthContract_CanonicalReadinessIsServed(t *testing.T) {
 	}
 }
 
-func TestHealthContract_CanonicalReadinessAnswersTheSameAsDeep(t *testing.T) {
-	// Same handler, not a second implementation. A copy of "check the database and every
-	// registered service" would drift, and the half that drifts quietly is degraded-detection —
-	// which is what keeps traffic off a node that cannot serve.
-	r := NewRouter(Config{})
-
-	deep := httptest.NewRecorder()
-	r.ServeHTTP(deep, httptest.NewRequest(http.MethodGet, "/api/v1/health/deep", nil))
+// Readiness is the database alone; the deep check keeps every dependency for operators. On
+// preprod, Argo CD refusing the API's token made /ready answer 503 on all five replicas and
+// took the whole API out of its Service, though only deploys need Argo CD (#1016).
+func TestHealthContract_ReadinessIgnoresTheDeployPathDependencies(t *testing.T) {
+	r := NewRouter(Config{
+		DB:             pingOK{},
+		HealthServices: []healthhttp.ServiceHealthChecker{refusingArgoCD{}},
+	})
 
 	ready := httptest.NewRecorder()
 	r.ServeHTTP(ready, httptest.NewRequest(http.MethodGet, "/api/v1/health/ready", nil))
+	deep := httptest.NewRecorder()
+	r.ServeHTTP(deep, httptest.NewRequest(http.MethodGet, "/api/v1/health/deep", nil))
 
-	if deep.Code != ready.Code {
-		t.Errorf("deep = %d, ready = %d; the two names must answer identically", deep.Code, ready.Code)
+	if ready.Code != http.StatusOK {
+		t.Errorf("ready = %d %s with Argo CD refusing the token, want 200", ready.Code, ready.Body.String())
 	}
-	if deep.Body.String() != ready.Body.String() {
-		t.Errorf("the two names returned different bodies:\n deep:  %s\n ready: %s", deep.Body.String(), ready.Body.String())
+	if deep.Code != http.StatusServiceUnavailable || !strings.Contains(deep.Body.String(), `"argocd":"auth_failed"`) {
+		t.Errorf("deep = %d %s, want 503 naming argocd auth_failed", deep.Code, deep.Body.String())
 	}
+}
+
+type pingOK struct{}
+
+func (pingOK) Ping() error { return nil }
+
+type refusingArgoCD struct{}
+
+func (refusingArgoCD) Name() string { return "argocd" }
+func (refusingArgoCD) Check(context.Context) error {
+	return fmt.Errorf("argocd: %w", healthhttp.ErrServiceAuthFailed)
 }
 
 func TestHealthContract_LivenessStaysCheap(t *testing.T) {

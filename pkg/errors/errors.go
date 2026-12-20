@@ -553,6 +553,17 @@ func NewProjectDeletionNotFound(id string) *LoopRuntimeError {
 	}
 }
 
+// NewDeployDependencyUnavailable refuses a deploy, rollback or promotion while a dependency
+// of the deploy path does not answer (#1016). state is what the last check saw:
+// auth_failed or unreachable.
+func NewDeployDependencyUnavailable(dependency, state string) *LoopRuntimeError {
+	return &LoopRuntimeError{
+		Code: "DEPLOY_DEPENDENCY_UNAVAILABLE",
+		Message: fmt.Sprintf("deploys are paused: %s is %s; the rest of the API works, try the deploy again once it answers",
+			dependency, state),
+	}
+}
+
 // NewEnvironmentNotFound creates an ENVIRONMENT_NOT_FOUND error with environment name context.
 func NewEnvironmentNotFound(name string) *LoopRuntimeError {
 	return &LoopRuntimeError{

@@ -110,19 +110,13 @@ func NewRouter(cfg Config) *chi.Mux {
 	}
 	r.Get("/api/v1/health", health.Health)
 	r.Get("/api/v1/health/deep", health.DeepHealth)
-	// B-123 — `/health/ready` is the ecosystem's name for this answer
-	// (loop-runtime-contracts/httpsurface, D5). `deep` describes HOW the check is
-	// implemented; `ready` describes what it answers, which is the question an
-	// orchestrator asks before sending traffic.
-	//
-	// Same handler, not a copy: a second implementation of "check the database and
-	// every registered service" would drift, and the half that drifts quietly is
-	// degraded-detection — what keeps traffic off a node that cannot serve.
-	//
-	// `deep` stays. Deployment probes point at it and the maintenance middleware
-	// special-cases the health prefix; renaming takes the service out of rotation
-	// the moment this deploys. Removal is its own item after a deprecation deadline.
-	r.Get("/api/v1/health/ready", health.DeepHealth)
+	// `/health/ready` is the readiness probe (B-123, the ecosystem's name): the process and
+	// its database. `deep` adds every dependency of the deploy path and cell discovery, for
+	// operators and the validation. They answered the same until #1016: Argo CD refusing the
+	// API's token on preprod then made every replica unready and took the whole API down,
+	// though only deploys need Argo CD. Those routes refuse on their own now
+	// (healthhttp.RequireDeployDependencies).
+	r.Get("/api/v1/health/ready", health.Ready)
 	// F-07 (CHG-2026-04-29-DOGFOOD T5.2) — public endpoint, no auth.
 	// Returns binary metadata (version, commit, build_date, go_version, platform).
 	// Stable schema per Rule 5 (loop-runtime CLI --json contract analogue).

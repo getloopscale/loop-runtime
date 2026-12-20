@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/getloopscale/loop-runtime/api/internal/health/healthhttp"
 	mwaudit "github.com/getloopscale/loop-runtime/api/internal/middleware/audit"
 	mwauth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
 	policy "github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
@@ -37,6 +38,10 @@ type routeChains struct {
 	// mutations use it, and why the others do not, is recorded route by route
 	// in mutation_guards_test.go.
 	idempotent []middleware
+
+	// deployPath refuses a deploy, rollback or promotion while a dependency of the deploy
+	// path is down (#1016).
+	deployPath middleware
 
 	buildQuota       middleware // plan: builds_per_month
 	buildMinutes     middleware // cost cap: build_minutes
@@ -91,6 +96,7 @@ func newRouteChains(cfg Config) routeChains {
 	if cfg.Guards.RateLimiter != nil {
 		c.rateLimited = []middleware{cfg.Guards.RateLimiter.Middleware()}
 	}
+	c.deployPath = healthhttp.RequireDeployDependencies(cfg.DeployDependencies)
 	c.idempotent = c.limited()
 	if cfg.Guards.IdempotencyStore != nil {
 		c.idempotent = c.idempotentWith(policy.Idempotency(cfg.Guards.IdempotencyStore))
@@ -290,7 +296,7 @@ func registerBuildRoutes(r chi.Router, cfg Config, ch routeChains) {
 	r.Get("/api/v1/builds/{id}", cfg.BuildHandler.Get)
 	// Wave 1 T1.9: rate limit → idempotency → builds/month cap → build-minutes
 	// cap → handler. Either cap can answer 402 with its own upgrade copy.
-	r.With(ch.idempotentWith(audited("build.submitted", "build"), ch.buildQuota, ch.buildMinutes)...).Post("/api/v1/builds", cfg.BuildHandler.Create)
+	r.With(ch.idempotentWith(audited("build.submitted", "build"), ch.buildQuota, ch.buildMinutes)...).Post("/api/v1/builds", ch.deployPath(http.HandlerFunc(cfg.BuildHandler.Create)).ServeHTTP)
 	r.With(ch.limited(audited("build.cancelled", "build"))...).Post("/api/v1/builds/{id}/cancel", cfg.BuildHandler.Cancel)
 }
 
@@ -368,14 +374,14 @@ func registerReleaseRoutes(r chi.Router, cfg Config, ch routeChains) {
 	}
 	if surfaces.Recorded(cfg.Surfaces, surfaces.Rollback, cfg.RollbackHandler != nil,
 		"no database — comes from `orchDeps`. Without it there is no way to revert a release") {
-		r.With(ch.limited(audited("rollback.executed", "release"))...).Post("/api/v1/projects/{name}/rollback", cfg.RollbackHandler.Create)
+		r.With(ch.limited(audited("rollback.executed", "release"))...).Post("/api/v1/projects/{name}/rollback", ch.deployPath(http.HandlerFunc(cfg.RollbackHandler.Create)).ServeHTTP)
 		// Each rollback as an operation of its own: who, from and to which
 		// release, and how it ended.
 		r.Get("/api/v1/projects/{name}/rollbacks", cfg.RollbackHandler.List)
 	}
 	if surfaces.Recorded(cfg.Surfaces, surfaces.Promote, cfg.PromoteHandler != nil,
 		"no database — comes from `orchDeps`") {
-		r.With(ch.limited(audited("release.promoted", "release"))...).Post("/api/v1/projects/{name}/promote", cfg.PromoteHandler.Create)
+		r.With(ch.limited(audited("release.promoted", "release"))...).Post("/api/v1/projects/{name}/promote", ch.deployPath(http.HandlerFunc(cfg.PromoteHandler.Create)).ServeHTTP)
 	}
 }
 
