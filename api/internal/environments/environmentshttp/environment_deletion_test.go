@@ -9,8 +9,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/routestest"
@@ -109,14 +114,52 @@ func TestEnvs_Delete_UnknownEnvironmentIs404(t *testing.T) {
 	}
 }
 
-func TestEnvs_Delete_RequiresTheProject(t *testing.T) {
-	h := NewEnvironmentHandler(listed("", "staging")).WithDeletions(&fakeEnvironmentDeletions{})
+// The published loopscale 0.6.2 sends no ?project= when --project is not given. The route
+// resolves the project when one project has an environment of that name, and counts the
+// request as deprecated.
+func TestEnvs_Delete_WithoutProjectResolvesAnUnambiguousName(t *testing.T) {
+	deletions := &fakeEnvironmentDeletions{}
+	mgr := &fakeEnvMgr{envs: []EnvironmentEntry{{Name: "staging", Project: "web"}, {Name: "qa", Project: "api"}}}
+	before := testutil.ToFloat64(metrics.EnvironmentDeleteWithoutProject.WithLabelValues("resolved"))
+	h := NewEnvironmentHandler(mgr).WithDeletions(deletions)
 	w := httptest.NewRecorder()
 
 	h.Delete(w, deleteEnvironmentRequest("/api/v1/environments/staging", "staging"))
 
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("want 400 without ?project=, got %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusAccepted || len(deletions.scheduled) != 1 || deletions.scheduled[0].ProjectName != "web" {
+		t.Fatalf("want 202 for web/staging, got %d %s (%+v)", w.Code, w.Body.String(), deletions.scheduled)
+	}
+	if got := testutil.ToFloat64(metrics.EnvironmentDeleteWithoutProject.WithLabelValues("resolved")) - before; got != 1 {
+		t.Errorf("deprecated requests counted %v, want 1", got)
+	}
+}
+
+func TestEnvs_Delete_WithoutProjectRefusesAnAmbiguousName(t *testing.T) {
+	deletions := &fakeEnvironmentDeletions{}
+	mgr := &fakeEnvMgr{envs: []EnvironmentEntry{{Name: "staging", Project: "web"}, {Name: "staging", Project: "api"}}}
+	h := NewEnvironmentHandler(mgr).WithDeletions(deletions)
+	w := httptest.NewRecorder()
+
+	h.Delete(w, deleteEnvironmentRequest("/api/v1/environments/staging", "staging"))
+
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "ENVIRONMENT_AMBIGUOUS") || len(deletions.scheduled) != 0 {
+		t.Fatalf("want 400 ENVIRONMENT_AMBIGUOUS and nothing scheduled, got %d %s", w.Code, w.Body.String())
+	}
+	for _, want := range []string{"api", "web", "--project"} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("body %s does not name %q", w.Body.String(), want)
+		}
+	}
+}
+
+func TestEnvs_Delete_WithoutProjectUnknownNameIs404(t *testing.T) {
+	h := NewEnvironmentHandler(listed("web", "staging")).WithDeletions(&fakeEnvironmentDeletions{})
+	w := httptest.NewRecorder()
+
+	h.Delete(w, deleteEnvironmentRequest("/api/v1/environments/qa", "qa"))
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("want 404, got %d %s", w.Code, w.Body.String())
 	}
 }
 

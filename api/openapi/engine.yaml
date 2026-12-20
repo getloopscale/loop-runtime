@@ -317,8 +317,11 @@ paths:
         Records the deletion of the environment of the project named by ?project=, the same
         operation as DELETE /api/v1/projects/{name}/environments/{env}, and answers with it. A
         repeated DELETE answers the deletion already running. production cannot be deleted.
+        Without ?project= (deprecated, sent by loopscale 0.6.2 and older without --project) the
+        project is resolved when one project has the name, and 400 ENVIRONMENT_AMBIGUOUS names
+        the projects when several do.
       parameters:
-      - {name: project, in: query, required: true, schema: {type: string}}
+      - {name: project, in: query, required: false, schema: {type: string}}
       responses:
         "202":
           description: deletion accepted

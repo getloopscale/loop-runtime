@@ -26,6 +26,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/correlation"
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/getloopscale/loop-runtime/api/internal/pagination"
 
 	"github.com/go-chi/chi/v5"
@@ -648,17 +649,22 @@ func (h *EnvironmentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// An environment belongs to a project (M2 v1.2, ADR D3); the only entries without one
-	// are the legacy production, refused above.
-	project := r.URL.Query().Get("project")
-	if project == "" {
-		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrMissingField.Wrap("the project query parameter is required"))
-		return
-	}
 	if h.deletions == nil {
 		slog.ErrorContext(ctx, "environment delete called but the deletion scheduler is not configured")
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return
+	}
+
+	// An environment belongs to a project (M2 v1.2, ADR D3). loopscale 0.6.2 and older send
+	// no ?project= without --project; the project is resolved when one project has the name.
+	project := r.URL.Query().Get("project")
+	if project == "" {
+		resolved, rerr := h.projectOfEnvironment(ctx, uc.TenantID, name)
+		if rerr != nil {
+			httpio.WriteLoopRuntimeError(w, rerr)
+			return
+		}
+		project = resolved
 	}
 
 	// A repeated DELETE answers the deletion already running, also after the environment
@@ -707,6 +713,39 @@ func (h *EnvironmentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeDeletion(w, deletion)
+}
+
+// projectOfEnvironment finds the one project with an environment of that name, for a
+// DELETE without ?project= (#1031): ENVIRONMENT_NOT_FOUND when none has it, and
+// ENVIRONMENT_AMBIGUOUS (400, as GET answers) naming the projects when several do. Each such request is
+// counted in loop_runtime_environment_delete_without_project_total.
+func (h *EnvironmentHandler) projectOfEnvironment(ctx context.Context, tenantID, name string) (string, *loopruntimeerrors.LoopRuntimeError) {
+	envs, err := h.envMgr.ListEnvironments(ctx, tenantID)
+	if err != nil {
+		slog.ErrorContext(ctx, "environment delete: list the environments", "error", err)
+		return "", loopruntimeerrors.ErrInternalError
+	}
+	var projects []string
+	for _, e := range envs {
+		if e.Name == name && e.Project != "" {
+			projects = append(projects, e.Project)
+		}
+	}
+	slices.Sort(projects)
+	switch len(projects) {
+	case 0:
+		metrics.EnvironmentDeleteWithoutProject.WithLabelValues("not_found").Inc()
+		return "", loopruntimeerrors.NewEnvironmentNotFound(name)
+	case 1:
+		metrics.EnvironmentDeleteWithoutProject.WithLabelValues("resolved").Inc()
+		return projects[0], nil
+	default:
+		metrics.EnvironmentDeleteWithoutProject.WithLabelValues("ambiguous").Inc()
+		// The code and status GET answers for the same ambiguity (#139).
+		return "", loopruntimeerrors.NewLoopRuntimeError("ENVIRONMENT_AMBIGUOUS",
+			fmt.Sprintf("environment '%s' exists in more than one project (%s); name the project with --project <name> (?project= in the API)",
+				name, strings.Join(projects, ", ")))
+	}
 }
 
 // writeDeletion answers 202 with the deletion and its status URL, as the project routes do.
