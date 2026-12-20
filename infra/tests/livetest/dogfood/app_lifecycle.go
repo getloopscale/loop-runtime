@@ -653,6 +653,8 @@ func CallApp(ctx context.Context, client *http.Client, appURL, pathAndQuery stri
 // failed connection.
 func BurstApp(ctx context.Context, client *http.Client, appURL, pathAndQuery string, n, workers int) (map[int]int, error) {
 	target := strings.TrimRight(appURL, "/") + pathAndQuery
+	client = keepConnectionPerWorker(client, workers)
+	defer client.CloseIdleConnections()
 	jobs := make(chan struct{}, n)
 	for range n {
 		jobs <- struct{}{}
@@ -686,6 +688,31 @@ func BurstApp(ctx context.Context, client *http.Client, appURL, pathAndQuery str
 		return statuses, fmt.Errorf("burst to %s: %w", target, firstErr)
 	}
 	return statuses, nil
+}
+
+// keepConnectionPerWorker returns a copy of client whose transport keeps one connection for
+// each of workers. The default transport keeps two per host, so the other workers open
+// a new TLS connection for nearly every request, and on a loaded host the burst never
+// reaches the rate a rate limit refuses (staging, 09ff36b: 162 a second).
+func keepConnectionPerWorker(client *http.Client, workers int) *http.Client {
+	base, ok := client.Transport.(*http.Transport)
+	if client.Transport == nil {
+		base, ok = http.DefaultTransport.(*http.Transport)
+	}
+	if !ok {
+		return client
+	}
+	transport := base.Clone()
+	transport.MaxIdleConnsPerHost = workers
+	// No more connections than workers: a dial that loses the race to a freed connection
+	// would otherwise be closed for want of an idle slot.
+	transport.MaxConnsPerHost = workers
+	if transport.MaxIdleConns != 0 && transport.MaxIdleConns < workers {
+		transport.MaxIdleConns = workers
+	}
+	copied := *client
+	copied.Transport = transport
+	return &copied
 }
 
 func getApp(ctx context.Context, client *http.Client, target string) (int, []byte, error) {
