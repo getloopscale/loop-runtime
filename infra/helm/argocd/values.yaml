@@ -32,6 +32,11 @@ controller:
   # pods. At L3+ a single controller saturates reconciling 100+ Apps,
   # causing sync latency >15min. Sharding cuts p95 sync below 60s.
   # Plan: 50k-immediate-focus
+  # Each cluster is pinned to a controller through its Secret's `shard` key
+  # (bootstrap-aws-clusters.sh: build 0, then each cell the next, mod replicas;
+  # #1002). Capacity rule: one controller per cluster while clusters <=
+  # replicas; past that clusters share controllers in turn, so raise replicas
+  # with the cells.
   replicas: 3
   # fix-all-platform-issues-plan T3.1 BUG-FIX (mgmt-argocd duplicate env var):
   # The upstream argo-cd chart 7.3.11 auto-injects ARGOCD_CONTROLLER_REPLICAS

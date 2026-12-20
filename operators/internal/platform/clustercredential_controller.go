@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -412,11 +413,20 @@ func (r *ClusterCredentialReconciler) reconcileArgoCDClusterSecret(ctx context.C
 			argoSecret.Labels[constants.LabelManagedBy] = constants.ManagedByClusterCredentialController
 			argoSecret.Labels[constants.LabelClusterCredential] = cr.Name
 
-			argoSecret.StringData = map[string]string{
-				"name":   cr.Spec.ClusterName,
-				"server": cr.Spec.APIServer,
-				"config": string(configJSON),
+			// Data, not StringData: CreateOrUpdate compares the object before and after this
+			// function and skips the write when they are equal. StringData is never read
+			// back, so setting it made every reconcile an update, and Argo CD's controllers
+			// recompute a cluster's shard on each update of its Secret (#1002).
+			data := map[string][]byte{
+				"name":   []byte(cr.Spec.ClusterName),
+				"server": []byte(cr.Spec.APIServer),
+				"config": configJSON,
 			}
+			if cr.Spec.ArgoCDShard != nil {
+				data["shard"] = []byte(strconv.Itoa(int(*cr.Spec.ArgoCDShard)))
+			}
+			argoSecret.StringData = nil
+			argoSecret.Data = data
 			return nil
 		})
 		return err
