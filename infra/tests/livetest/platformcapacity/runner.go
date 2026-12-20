@@ -210,6 +210,9 @@ type run struct {
 	urls     []string // the public URL of every app that serves
 	lastSamp Sample
 	stop     string // set by the guard when a cap is passed
+	// baseline is the clusters before the first deploy: a resource the load did not move
+	// is not what saturated (FindSaturation).
+	baseline *Sample
 }
 
 // Run ramps the apps through cfg.Steps and returns what each step measured. It stops at
@@ -251,6 +254,7 @@ func (r *run) ramp(ctx context.Context, report *Report) string {
 		return fmt.Sprintf("%s: the clusters could not be read: %v", StopSetupFailed, err)
 	} else {
 		report.Baseline = &s
+		r.baseline = &s
 		if reason := r.overCaps(s); reason != "" {
 			return reason
 		}
@@ -437,7 +441,7 @@ func (r *run) step(ctx context.Context, target int) (StepResult, time.Duration) 
 	}
 	step.Breaches = EvaluateSLOs(step, r.cfg.SLOs)
 	step.WithinSLO = len(step.Breaches) == 0 && step.Aborted == ""
-	step.Saturation = FindSaturation(step, r.cfg.SaturationThreshold)
+	step.Saturation = FindSaturation(step, r.baseline, r.cfg.SaturationThreshold)
 	if step.Saturation != nil && step.Saturation.Resource == "edge errors" && step.Edge.Statuses[429] > step.Edge.Errors/2 {
 		step.Saturation.Resource = "edge rate limit (HTTP 429)"
 	}

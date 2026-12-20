@@ -61,7 +61,7 @@ func TestGeneratorSaturated_WhenItCouldNotSendWhatWasAsked(t *testing.T) {
 func TestFindSaturation_PlanAndRateLimitsComeFirst(t *testing.T) {
 	step := healthyStep(100)
 	step.DeployFailures = map[string]int{FailurePlanLimit: 3}
-	got := FindSaturation(step, 0.85)
+	got := FindSaturation(step, nil, 0.85)
 	if got == nil || got.Resource != "plan limit (HTTP 402)" {
 		t.Errorf("saturation = %+v", got)
 	}
@@ -70,7 +70,7 @@ func TestFindSaturation_PlanAndRateLimitsComeFirst(t *testing.T) {
 func TestFindSaturation_PendingPodsBeforeRatios(t *testing.T) {
 	step := healthyStep(100)
 	step.Clusters = append(step.Clusters, ClusterSample{Name: "build", PodsPending: 4, CPUAllocatable: 8, CPURequested: 7.9})
-	got := FindSaturation(step, 0.85)
+	got := FindSaturation(step, nil, 0.85)
 	if got == nil || got.Cluster != "build" || got.Resource != "schedulable capacity (pods Pending)" {
 		t.Errorf("saturation = %+v", got)
 	}
@@ -82,7 +82,7 @@ func TestFindSaturation_TheHighestRatioAboveTheThreshold(t *testing.T) {
 		{Name: "cell-0", CPUAllocatable: 10, CPURequested: 8.7, MemoryAllocatable: 10, MemoryRequested: 5, PodsAllocatable: 100, PodsRunning: 50},
 		{Name: "cell-1", CPUAllocatable: 10, CPURequested: 5, MemoryAllocatable: 10, MemoryRequested: 5, PodsAllocatable: 100, PodsRunning: 96},
 	}
-	got := FindSaturation(step, 0.85)
+	got := FindSaturation(step, nil, 0.85)
 	if got == nil || got.Cluster != "cell-1" || got.Resource != "pod slots" || got.Ratio != 0.96 {
 		t.Errorf("saturation = %+v", got)
 	}
@@ -91,12 +91,35 @@ func TestFindSaturation_TheHighestRatioAboveTheThreshold(t *testing.T) {
 func TestFindSaturation_ABreachWithNoSaturatedResourceNamesTheObjective(t *testing.T) {
 	step := healthyStep(100)
 	step.Breaches = []string{"time to ACTIVE p95 20m0s > 15m0s"}
-	got := FindSaturation(step, 0.85)
+	got := FindSaturation(step, nil, 0.85)
 	if got == nil || got.Resource != "deploy pipeline (time to ACTIVE)" {
 		t.Errorf("saturation = %+v", got)
 	}
-	if FindSaturation(healthyStep(10), 0.85) != nil {
+	if FindSaturation(healthyStep(10), nil, 0.85) != nil {
 		t.Error("a healthy step has no saturated resource")
+	}
+}
+
+// A cluster that was as full before the first app as it is now did not saturate under the
+// load: preprod's secrets cluster runs 16 of its 17 pod slots with platform pods alone, and
+// named it the first saturated at every step while deploys broke (#970).
+func TestFindSaturation_ANumberTheLoadDidNotMoveIsNotTheSaturation(t *testing.T) {
+	secrets := ClusterSample{Name: "secrets", CPUAllocatable: 2, CPURequested: 1, MemoryAllocatable: 4, MemoryRequested: 2, PodsAllocatable: 17, PodsRunning: 16}
+	baseline := &Sample{Clusters: []ClusterSample{secrets}}
+	step := healthyStep(25)
+	step.Clusters = append(step.Clusters, secrets)
+	step.Breaches = []string{"deploy success rate 0.667 < 0.950 (10 of 15)"}
+	got := FindSaturation(step, baseline, 0.85)
+	if got == nil || got.Resource != "deploy pipeline (failed deploys)" {
+		t.Errorf("saturation = %+v, want the deploy pipeline: secrets did not move from the baseline", got)
+	}
+
+	grown := secrets
+	grown.PodsRunning, grown.PodsAllocatable = 17, 17
+	step.Clusters[len(step.Clusters)-1] = grown
+	got = FindSaturation(step, baseline, 0.85)
+	if got == nil || got.Cluster != "secrets" || got.Resource != "pod slots" {
+		t.Errorf("saturation = %+v, want secrets' pod slots: the load added a pod there", got)
 	}
 }
 
