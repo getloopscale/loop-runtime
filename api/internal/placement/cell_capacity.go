@@ -55,6 +55,18 @@ const (
 	RefusalScale  = "scale"
 )
 
+// CapacityRefusalReasons are every reason a capacity refusal is counted under.
+var CapacityRefusalReasons = []string{RefusalSignup, RefusalDeploy, RefusalScale}
+
+// A counter with labels has no series before its first increment, and
+// LoopRuntimeCellCapacityRefusals reads this one: without a refusal yet the
+// alert would read nothing at all. Every reason is exported at zero from boot.
+func init() {
+	for _, reason := range CapacityRefusalReasons {
+		metrics.PlacementCapacityRefusals.WithLabelValues(reason)
+	}
+}
+
 // CapacityRetryAfter is the wait a capacity refusal suggests: a usage sample
 // and the settle time of the reservations it may be waiting for.
 const CapacityRetryAfter = 2 * time.Minute
