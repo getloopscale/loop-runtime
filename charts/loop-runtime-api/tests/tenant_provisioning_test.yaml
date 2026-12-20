@@ -1,0 +1,36 @@
+# helm-unittest: the tenant provisioning route (#980). loop-console creates tenants there
+# with a projected token, which the API checks with a TokenReview that its service account
+# may create only through system:auth-delegator.
+
+suite: tenant provisioning route
+templates:
+  - clusterrolebinding-auth-delegator.yaml
+  - configmap.yaml
+
+tests:
+  - it: binds the API's service account to system:auth-delegator when a provisioner is set
+    template: clusterrolebinding-auth-delegator.yaml
+    set:
+      config.tenantProvisioners: system:serviceaccount:loop-runtime-system:loop-console
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: roleRef.name
+          value: system:auth-delegator
+
+  - it: hands the provisioners to the API
+    template: configmap.yaml
+    set:
+      config.tenantProvisioners: system:serviceaccount:loop-runtime-system:loop-console
+    asserts:
+      - equal:
+          path: data.LOOP_RUNTIME_TENANT_PROVISIONERS
+          value: system:serviceaccount:loop-runtime-system:loop-console
+
+  - it: leaves the route off by default
+    template: configmap.yaml
+    asserts:
+      - equal:
+          path: data.LOOP_RUNTIME_TENANT_PROVISIONERS
+          value: ""

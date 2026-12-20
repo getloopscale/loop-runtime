@@ -64,6 +64,7 @@ data:
   LOOP_RUNTIME_EDGE_CANARY_CELLS: {{ .Values.config.edgeCanaryCells | quote }}
   LOOP_RUNTIME_TENANT_REGISTRY_ECR: {{ .Values.config.tenantRegistryEcr | quote }}
   LOOP_RUNTIME_PLAN_LIMITS_READERS: {{ .Values.config.planLimitsReaders | quote }}
+  LOOP_RUNTIME_TENANT_PROVISIONERS: {{ .Values.config.tenantProvisioners | quote }}
   LOOP_RUNTIME_PLATFORM_EVENT_SOURCES: {{ if .Values.config.platformEventSources }}{{ .Values.config.platformEventSources | toJson | quote }}{{ else }}""{{ end }}
   CF_ZONE_MANAGEMENT: {{ .Values.config.cfZoneManagement | quote }}
   LOOP_RUNTIME_COSIGN_KEYLESS: {{ .Values.config.loopRuntimeCosignKeyless | quote }}

@@ -36,6 +36,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/planlimits"
 	"github.com/getloopscale/loop-runtime/api/internal/platformevents"
 	"github.com/getloopscale/loop-runtime/api/internal/surfaces"
+	"github.com/getloopscale/loop-runtime/api/internal/tenantprovisioning"
 )
 
 // enforcementMetricBuildMinutes is the canonical metric label for the cost
@@ -156,6 +157,12 @@ func NewRouter(cfg Config) *chi.Mux {
 			"cluster client (newPlatformEvents, setup_platform_events.go) — platform services "+
 			"cannot post events, and their webhooks are never delivered") {
 		r.Post(platformevents.Route, cfg.PlatformEvents.ServeHTTP)
+	}
+	if surfaces.Recorded(cfg.Surfaces, surfaces.TenantProvisioning, cfg.TenantProvisioning != nil,
+		"LOOP_RUNTIME_TENANT_PROVISIONERS is empty, or the API has no cross-tenant pool, placement "+
+			"engine or cluster client (newTenantProvisioning, setup_tenant_provisioning.go): the "+
+			"console cannot create a tenant, so signup and team creation fail") {
+		r.Post(tenantprovisioning.Route, cfg.TenantProvisioning.ServeHTTP)
 	}
 	if surfaces.Recorded(cfg.Surfaces, surfaces.ArgoCallback, cfg.ArgoCallbackHandler != nil,
 		"the orchestrator dependencies did not come up — the handler comes from `orchDeps` "+

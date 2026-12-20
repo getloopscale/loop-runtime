@@ -119,5 +119,15 @@ spec:
             {{- include "loop-runtime-common.containerSecurityContext" . | nindent 12 }}
           volumeMounts:
             {{- include "loop-runtime-common.tmpVolumeMount" . | nindent 12 }}
+            - name: engine-identity
+              mountPath: {{ .Values.engineIdentityToken.mountPath }}
+              readOnly: true
       volumes:
         {{- include "loop-runtime-common.tmpVolume" . | nindent 8 }}
+        - name: engine-identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: {{ .Values.engineIdentityToken.audience }}
+                  expirationSeconds: {{ .Values.engineIdentityToken.expirationSeconds }}

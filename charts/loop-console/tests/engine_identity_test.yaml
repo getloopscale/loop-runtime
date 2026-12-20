@@ -1,0 +1,36 @@
+# helm-unittest: the workload identity the console presents to the API (#980). The API
+# creates tenants only for a projected token issued for its audience.
+
+suite: engine identity token
+templates:
+  - deployment.yaml
+  - configmap.yaml
+  - secret.yaml
+
+tests:
+  - it: projects a service account token for the API's audience
+    template: deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: engine-identity
+            projected:
+              sources:
+                - serviceAccountToken:
+                    path: token
+                    audience: loop-runtime-api
+                    expirationSeconds: 3600
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: engine-identity
+            mountPath: /var/run/secrets/loop-runtime-api
+            readOnly: true
+
+  - it: tells the console where the token is
+    template: configmap.yaml
+    asserts:
+      - equal:
+          path: data.ENGINE_IDENTITY_TOKEN_FILE
+          value: /var/run/secrets/loop-runtime-api/token
