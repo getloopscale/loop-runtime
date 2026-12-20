@@ -22,7 +22,6 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/placement/placementhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/projectmetrics/projectmetricshttp"
-	"github.com/getloopscale/loop-runtime/api/internal/projects"
 	"github.com/getloopscale/loop-runtime/api/internal/release/argocdhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/promotehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/rollbackhttp"
@@ -76,11 +75,16 @@ type Config struct {
 	ContextLogger  *pkglogging.ContextLogger
 	DB             healthhttp.DBHealthChecker
 	HealthServices []healthhttp.ServiceHealthChecker
-	TokenValidator mwauth.TokenValidator
-	MemberStore    mwauth.MembershipStore
-	ProjectStore   ports.ProjectStore
-	TenantCRMgr    ports.TenantCRManager
-	ProjectDeleter projects.Deleter
+	// DeployDependencies holds the last check of the deploy path's dependencies: the deep
+	// health shows it and the deploy, rollback and promote routes refuse while one is down
+	// (#1016). Nil refuses nothing.
+	DeployDependencies *healthhttp.DependencyMonitor
+	TokenValidator     mwauth.TokenValidator
+	MemberStore        mwauth.MembershipStore
+	ProjectStore       ports.ProjectStore
+	TenantCRMgr        ports.TenantCRManager
+	// ProjectDeletions records the deletions DELETE /api/v1/projects/... asks for (#1011).
+	ProjectDeletions projectshttp.DeletionScheduler
 	// PlanTierStore wires the canonical tier resolver (subscriptions.plan
 	// active row → PlanTier enum per ADR D4 of plan
 	// 2026-06-15-code-review-49-findings-remediation). nil-safe — when
@@ -115,7 +119,17 @@ type Config struct {
 	CellPlacement    bootstrap.CellPlacementEngine // ADR-0008: Cell assignment for new tenants
 	// EdgeRoute serves /internal/edge/route (host -> cell for the edge). Nil when no
 	// edge token is configured or the route index could not be built.
-	EdgeRoute      http.Handler
+	EdgeRoute http.Handler
+	// PlanLimits serves /internal/v1/tenants/{tenantID}/plan-limits behind the workload
+	// authenticator (workloadauth.Require). Nil when no service account may read it.
+	PlanLimits http.Handler
+	// PlatformEvents serves POST /internal/v1/events behind the workload authenticator. Nil
+	// when no service account may post events.
+	PlatformEvents http.Handler
+	// TenantProvisioning serves POST /internal/v1/tenants behind the workload authenticator.
+	// Nil leaves the route unregistered.
+	TenantProvisioning http.Handler
+
 	CellDiscovery  healthhttp.CellDiscoveryChecker // MEET-053 A-04: optional — nil for StaticRouter
 	ShutdownCtx    context.Context
 	ShutdownCancel context.CancelFunc

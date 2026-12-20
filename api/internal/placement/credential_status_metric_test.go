@@ -51,3 +51,27 @@ func TestLoadCellsPublishesWhetherEachCellIsConnected(t *testing.T) {
 		}
 	}
 }
+
+// An Argo CD controller reports argocd_cluster_info only for a cluster it owns. The API
+// publishes the server of every cell Argo CD should manage, so an alert finds a cell no
+// controller took (#1002).
+func TestLoadCellsPublishesTheServerOfEveryCellArgoCDManages(t *testing.T) {
+	metrics.ClusterCredentialArgoCDServer.Reset()
+	metrics.ClusterCredentialArgoCDServer.WithLabelValues("cell-removed", "https://gone").Set(1)
+	managed := clusterCredential("cell-1", true)
+	managed.Object["spec"] = map[string]any{"cellID": "cell-1", "apiServer": "https://cell-1.example.com", "scope": map[string]any{"argocd": true}}
+	unmanaged := clusterCredential("cell-2", true)
+	unmanaged.Object["spec"] = map[string]any{"cellID": "cell-2", "apiServer": "https://cell-2.example.com", "scope": map[string]any{"argocd": false}}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{ClusterCredentialGVR: "ClusterCredentialList"}, managed, unmanaged)
+
+	if _, err := (&K8sCellStore{client: client, namespace: "loop-runtime-system"}).LoadCells(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := testutil.CollectAndCount(metrics.ClusterCredentialArgoCDServer); n != 1 {
+		t.Fatalf("%d series, want one: cell-1 is the only cell Argo CD manages", n)
+	}
+	if got := testutil.ToFloat64(metrics.ClusterCredentialArgoCDServer.WithLabelValues("cell-1", "https://cell-1.example.com")); got != 1 {
+		t.Errorf("cell-1 = %v, want 1", got)
+	}
+}

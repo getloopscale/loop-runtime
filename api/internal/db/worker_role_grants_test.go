@@ -146,6 +146,13 @@ func TestTheGrantReplayReadsTheKnownWorkerGrants(t *testing.T) {
 	if !schema.sequenceUsage["audit_log_id_seq"] {
 		t.Error("replay lost 000023's grant on the sequences that existed before it")
 	}
+	// 000083 renamed deploy_events to platform_events, with the INSERT 000068 granted on it.
+	if schema.tables["deploy_events"] || !schema.tables["platform_events"] {
+		t.Error("replay did not follow 000083's rename of deploy_events to platform_events")
+	}
+	if !schema.tableGrants["platform_events"]["INSERT"] || !schema.sequenceUsage["platform_events_id_seq"] {
+		t.Error("replay lost 000068's grants on deploy_events across 000083's rename")
+	}
 }
 
 // The access extractor is what the first test trusts; these pin the shapes
@@ -204,6 +211,9 @@ var (
 	createTableRe = regexp.MustCompile(`(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s*\(`)
 	serialColRe   = regexp.MustCompile(`(?i)^\s*([a-z_][a-z0-9_]*)\s+(?:BIG|SMALL)?SERIAL\b`)
 	workerGrantRe = regexp.MustCompile(`(?is)\b(GRANT|REVOKE)\s+([a-z ,]+?)\s+ON\s+([^;']+?)\s+(?:TO|FROM)\s+loop_runtime_worker\b`)
+	// A renamed table or sequence keeps its grants under the new name, as PostgreSQL does
+	// (000083 made platform_events out of deploy_events this way).
+	renameRe = regexp.MustCompile(`(?i)\bALTER\s+(TABLE|SEQUENCE)\s+(?:IF\s+EXISTS\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s+RENAME\s+TO\s+([a-z_][a-z0-9_]*)`)
 )
 
 var tableVerbs = []string{"SELECT", "INSERT", "UPDATE", "DELETE"}
@@ -244,6 +254,11 @@ func replayWorkerGrants(t *testing.T, dir string) workerSchema {
 			privs, objects := sql[m[4]:m[5]], sql[m[6]:m[7]]
 			events = append(events, event{m[0], func() { s.applyGrant(grant, privs, objects) }})
 		}
+		for _, m := range renameRe.FindAllStringSubmatchIndex(sql, -1) {
+			kind := strings.ToUpper(sql[m[2]:m[3]])
+			from, to := strings.ToLower(sql[m[4]:m[5]]), strings.ToLower(sql[m[6]:m[7]])
+			events = append(events, event{m[0], func() { s.rename(kind, from, to) }})
+		}
 		sort.Slice(events, func(i, j int) bool { return events[i].at < events[j].at })
 		for _, e := range events {
 			e.apply()
@@ -263,6 +278,32 @@ func (s *workerSchema) createTable(table, body string) {
 				s.sequenceUsage[seq] = true
 			}
 		}
+	}
+}
+
+func (s *workerSchema) rename(kind, from, to string) {
+	if kind == "SEQUENCE" {
+		if used, ok := s.sequenceUsage[from]; ok {
+			s.sequenceUsage[to] = used
+			delete(s.sequenceUsage, from)
+		}
+		for table, seq := range s.serialSequence {
+			if seq == from {
+				s.serialSequence[table] = to
+			}
+		}
+		return
+	}
+	if !s.tables[from] {
+		return
+	}
+	s.tables[to] = true
+	delete(s.tables, from)
+	s.tableGrants[to] = s.tableGrants[from]
+	delete(s.tableGrants, from)
+	if seq, ok := s.serialSequence[from]; ok {
+		s.serialSequence[to] = seq
+		delete(s.serialSequence, from)
 	}
 }
 

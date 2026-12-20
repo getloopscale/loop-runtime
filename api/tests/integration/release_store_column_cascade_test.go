@@ -48,27 +48,36 @@ func seedColumnCascadeRow(t *testing.T, pool *pgxpool.Pool) (*db.Release, string
 	releaseID := "rel-cascade-" + suffix
 	correlationID := "corr-cascade-" + suffix
 	url := "https://rekor.loop-runtime.test/api/v1/log/entries?logIndex=" + suffix
+	projectRef := "prj-cascade-" + suffix
 
 	// Same 000061 trigger debt described in release_attestation_url_test.go:
 	// the build only goes in if the tenant exists and has a cell.
 	seedTenantForBuild(t, pool, tenantID)
+	// The release lookups by environment read the project row of the name
+	// (#909), so the build and its release reference one.
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by)
-		 VALUES ($1, $2, 'proj-cascade', 'production', 'SUCCEEDED', $3, 'system:test')`,
-		buildID, tenantID, correlationID); err != nil {
+		`INSERT INTO projects (id, tenant_id, name, created_by) VALUES ($1, $2, 'proj-cascade', $3)`,
+		projectRef, tenantID, "u-"+tenantID); err != nil { // the tenant's owner, as seedTenantForBuild names it
+		t.Fatalf("seed project: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by, project_ref)
+		 VALUES ($1, $2, 'proj-cascade', 'production', 'SUCCEEDED', $3, 'system:test', $4)`,
+		buildID, tenantID, correlationID, projectRef); err != nil {
 		t.Fatalf("seed build: %v", err)
 	}
 
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO releases (id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, image_attestation_rekor_url)
-		 VALUES ($1, $2, $3, 'proj-cascade', 'production', 'ACTIVE', $4, 'system:test', $5)`,
-		releaseID, buildID, tenantID, correlationID, &url); err != nil {
+		`INSERT INTO releases (id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, image_attestation_rekor_url, project_ref)
+		 VALUES ($1, $2, $3, 'proj-cascade', 'production', 'ACTIVE', $4, 'system:test', $5, $6)`,
+		releaseID, buildID, tenantID, correlationID, &url, projectRef); err != nil {
 		t.Fatalf("seed release: %v", err)
 	}
 
 	t.Cleanup(func() {
 		_, _ = pool.Exec(ctx, "DELETE FROM releases WHERE id = $1", releaseID)
 		_, _ = pool.Exec(ctx, "DELETE FROM builds WHERE id = $1", buildID)
+		_, _ = pool.Exec(ctx, "DELETE FROM projects WHERE id = $1", projectRef)
 	})
 	return &db.Release{
 		ID:            releaseID,

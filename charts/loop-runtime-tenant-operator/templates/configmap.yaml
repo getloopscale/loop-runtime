@@ -9,6 +9,8 @@ data:
   GITEA_ORG: {{ .Values.config.giteaOrg | quote }}
   GITEA_URL: {{ .Values.config.giteaUrl | quote }}
   INGRESS_NAMESPACE: {{ .Values.config.ingressNamespace | quote }}
+  TENANT_DATABASE_EGRESS_CIDRS: {{ .Values.config.tenantDatabaseEgressCidrs | quote }}
+  TENANT_DATABASE_INTERNAL_CIDRS: {{ .Values.config.tenantDatabaseInternalCidrs | quote }}
   MINIO_ENDPOINT: {{ .Values.config.minioEndpoint | quote }}
   REGISTRY_CIDRS: {{ .Values.config.registryCidrs | quote }}
   LOOP_RUNTIME_TENANT_MAX_CONCURRENT: {{ .Values.config.loopRuntimeTenantMaxConcurrent | quote }}

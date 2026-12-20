@@ -57,6 +57,10 @@ network:
 # PostgreSQL role and password.
 pooler:
   enabled: false
+  # The PgBouncer image, pinned by digest. Left empty the operator would pick its own
+  # default, which changes with the operator and not with this chart. At least 1.26.2
+  # (CVE-2026-145683).
+  image: ghcr.io/cloudnative-pg/pgbouncer:1.26.2-202612161030-trixie@sha256:8f0205cc5aa3d5ee98a28183f41459a4d47cf83c7fa1a9b93ee19734d5c3e18d
   instances: 1
   # `session`: a client keeps one server connection until it disconnects, and everything
   # PostgreSQL offers works. `transaction`: the connection goes back to the pool at each
@@ -134,6 +138,14 @@ caReader:
 databaseRestore:
   enabled: false
   requesters: []
+
+# Parameter privileges this cluster keeps (templates/parameter-grants.yaml), as {parameter,
+# role}: the role may SET the parameter. CloudNativePG declares no parameter privilege, so the
+# chart declares a PostgresParameterGrant per entry and the platform operator checks it on a
+# schedule, as a Job under <release>-database-restore. Needs databaseRestore.
+parameterGrants: []
+#  - parameter: loopscale.read_only_reason
+#    role: loopdatabases_provisioner
 
 # Role Secrets this release writes itself, from the platform secret through External
 # Secrets: one basic-auth Secret per entry {secret, user, property}. A tenant cluster lives

@@ -107,6 +107,18 @@ BEGIN
 END;
 $$;
 
+-- Name: deploy_events_append(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.deploy_events_append() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    INSERT INTO platform_events (source, idempotency_key, event_type, tenant_id, correlation_id, payload)
+    VALUES ('loop-runtime-api', NEW.transition_id, NEW.event_type, NEW.tenant_id, NEW.correlation_id, NEW.payload);
+    RETURN NEW;
+END
+$$;
+
 -- Name: metering_cost(bigint, interval); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.metering_cost(req_millicore bigint, dur interval) RETURNS bigint
@@ -259,6 +271,42 @@ CREATE TABLE public.app_scaling_config (
 
 ALTER TABLE ONLY public.app_scaling_config FORCE ROW LEVEL SECURITY;
 
+-- Name: artifact_invites; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.artifact_invites (
+    artifact_id text NOT NULL,
+    tenant_id text NOT NULL,
+    email text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT artifact_invites_email_check CHECK (((email = lower(email)) AND (email ~~ '%_@_%'::text)))
+);
+
+ALTER TABLE ONLY public.artifact_invites FORCE ROW LEVEL SECURITY;
+
+-- Name: artifacts; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.artifacts (
+    id text NOT NULL,
+    tenant_id text NOT NULL,
+    author_id text NOT NULL,
+    author_email text DEFAULT ''::text NOT NULL,
+    title text NOT NULL,
+    visibility text DEFAULT 'private'::text NOT NULL,
+    version integer NOT NULL,
+    size_bytes bigint NOT NULL,
+    file_count integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT artifacts_file_count_check CHECK (((file_count >= 1) AND (file_count <= 500))),
+    CONSTRAINT artifacts_id_check CHECK ((id ~ '^art-[0-9a-f]{16}$'::text)),
+    CONSTRAINT artifacts_size_bytes_check CHECK (((size_bytes >= 0) AND (size_bytes <= 16777216))),
+    CONSTRAINT artifacts_title_check CHECK (((char_length(title) >= 1) AND (char_length(title) <= 200))),
+    CONSTRAINT artifacts_version_check CHECK ((version >= 1)),
+    CONSTRAINT artifacts_visibility_check CHECK ((visibility = ANY (ARRAY['private'::text, 'invited'::text, 'public'::text])))
+);
+
+ALTER TABLE ONLY public.artifacts FORCE ROW LEVEL SECURITY;
+
 -- Name: audit_log; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.audit_log (
@@ -326,6 +374,7 @@ CREATE TABLE public.builds (
     started_at timestamp with time zone,
     finished_at timestamp with time zone,
     bundle_digest text,
+    project_ref text,
     CONSTRAINT builds_status_check CHECK ((status = ANY (ARRAY['QUEUED'::text, 'RUNNING'::text, 'RELEASING'::text, 'SUCCEEDED'::text, 'FAILED'::text, 'CANCELLING'::text, 'CANCELLED'::text])))
 );
 
@@ -407,37 +456,71 @@ CREATE TABLE public.custom_domains (
 
 ALTER TABLE ONLY public.custom_domains FORCE ROW LEVEL SECURITY;
 
--- Name: deploy_events; Type: TABLE; Schema: public; Owner: -
+-- Name: platform_events; Type: TABLE; Schema: public; Owner: -
 
-CREATE TABLE public.deploy_events (
+CREATE TABLE public.platform_events (
     id bigint NOT NULL,
-    transition_id text NOT NULL,
+    idempotency_key text NOT NULL,
     event_type text NOT NULL,
     tenant_id text NOT NULL,
-    project_id text NOT NULL,
-    deploy_id text NOT NULL,
     correlation_id text,
     payload jsonb NOT NULL,
     occurred_at timestamp with time zone DEFAULT now() NOT NULL,
     drained_at timestamp with time zone,
-    CONSTRAINT deploy_events_event_type_check CHECK ((event_type = ANY (ARRAY['deploy.succeeded'::text, 'deploy.failed'::text]))),
-    CONSTRAINT deploy_events_payload_check CHECK ((jsonb_typeof(payload) = 'object'::text))
+    source text NOT NULL,
+    CONSTRAINT platform_events_event_type_check CHECK ((event_type ~ '^[a-z][a-z_]*(\.[a-z][a-z_]*)+$'::text)),
+    CONSTRAINT platform_events_idempotency_key_check CHECK (((length(idempotency_key) >= 1) AND (length(idempotency_key) <= 200))),
+    CONSTRAINT platform_events_payload_check CHECK ((jsonb_typeof(payload) = 'object'::text)),
+    CONSTRAINT platform_events_source_check CHECK (((length(source) >= 1) AND (length(source) <= 253)))
 );
 
-ALTER TABLE ONLY public.deploy_events FORCE ROW LEVEL SECURITY;
+ALTER TABLE ONLY public.platform_events FORCE ROW LEVEL SECURITY;
 
--- Name: deploy_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+-- Name: deploy_events; Type: VIEW; Schema: public; Owner: -
 
-CREATE SEQUENCE public.deploy_events_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
+CREATE VIEW public.deploy_events WITH (security_invoker='true') AS
+ SELECT id,
+    idempotency_key AS transition_id,
+    event_type,
+    tenant_id,
+    COALESCE((payload ->> 'project'::text), ''::text) AS project_id,
+    COALESCE((payload ->> 'deploy_id'::text), ''::text) AS deploy_id,
+    correlation_id,
+    payload,
+    occurred_at,
+    drained_at
+   FROM public.platform_events
+  WHERE ((source = 'loop-runtime-api'::text) AND (event_type = ANY (ARRAY['deploy.succeeded'::text, 'deploy.failed'::text])));
 
--- Name: deploy_events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+-- Name: early_access_grants; Type: TABLE; Schema: public; Owner: -
 
-ALTER SEQUENCE public.deploy_events_id_seq OWNED BY public.deploy_events.id;
+CREATE TABLE public.early_access_grants (
+    email_sha256 text NOT NULL,
+    wave text NOT NULL,
+    granted_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT early_access_grants_email_sha256_check CHECK ((email_sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT early_access_grants_wave_check CHECK ((wave ~ '^[a-z0-9][a-z0-9-]{0,62}$'::text))
+);
+
+-- Name: environment_demands; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.environment_demands (
+    tenant_id text NOT NULL,
+    project_id text NOT NULL,
+    environment text NOT NULL,
+    cell_id text NOT NULL,
+    cpu_millis bigint NOT NULL,
+    memory_bytes bigint NOT NULL,
+    reserved_cpu_millis bigint NOT NULL,
+    reserved_memory_bytes bigint NOT NULL,
+    admitted_at timestamp with time zone NOT NULL,
+    CONSTRAINT environment_demands_cpu_millis_check CHECK ((cpu_millis >= 0)),
+    CONSTRAINT environment_demands_memory_bytes_check CHECK ((memory_bytes >= 0)),
+    CONSTRAINT environment_demands_reserved_cpu_millis_check CHECK ((reserved_cpu_millis >= 0)),
+    CONSTRAINT environment_demands_reserved_memory_bytes_check CHECK ((reserved_memory_bytes >= 0))
+);
+
+ALTER TABLE ONLY public.environment_demands FORCE ROW LEVEL SECURITY;
 
 -- Name: environment_targets; Type: TABLE; Schema: public; Owner: -
 
@@ -496,6 +579,36 @@ CREATE TABLE public.idempotency_keys (
 
 ALTER TABLE ONLY public.idempotency_keys FORCE ROW LEVEL SECURITY;
 
+-- Name: launch_credit_grants; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.launch_credit_grants (
+    account_id text NOT NULL,
+    tenant_id text NOT NULL,
+    email_sha256 text NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    amount_minor bigint NOT NULL,
+    currency text NOT NULL,
+    stripe_customer_id text,
+    grant_transaction_id text,
+    granted_at timestamp with time zone,
+    expires_at timestamp with time zone,
+    expiry_transaction_id text,
+    expired_at timestamp with time zone,
+    removed_minor bigint,
+    attempts integer DEFAULT 0 NOT NULL,
+    last_error text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT launch_credit_grants_amount_minor_check CHECK ((amount_minor > 0)),
+    CONSTRAINT launch_credit_grants_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT launch_credit_grants_check CHECK (((removed_minor >= 0) AND (removed_minor <= amount_minor))),
+    CONSTRAINT launch_credit_grants_check1 CHECK (((status = 'pending'::text) OR ((stripe_customer_id IS NOT NULL) AND (granted_at IS NOT NULL) AND (expires_at IS NOT NULL)))),
+    CONSTRAINT launch_credit_grants_check2 CHECK (((status <> 'expired'::text) OR ((expired_at IS NOT NULL) AND (removed_minor IS NOT NULL)))),
+    CONSTRAINT launch_credit_grants_currency_check CHECK ((currency ~ '^[a-z]{3}$'::text)),
+    CONSTRAINT launch_credit_grants_email_sha256_check CHECK ((email_sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT launch_credit_grants_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'granted'::text, 'expired'::text])))
+);
+
 -- Name: leader_generations; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.leader_generations (
@@ -505,6 +618,17 @@ CREATE TABLE public.leader_generations (
     generation_id bigint DEFAULT 1 NOT NULL,
     acquired_at timestamp with time zone DEFAULT now() NOT NULL,
     heartbeat_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+-- Name: legal_terms_acceptances; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.legal_terms_acceptances (
+    identity_id text NOT NULL,
+    email text DEFAULT ''::text NOT NULL,
+    terms_version text NOT NULL,
+    accepted_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT legal_terms_acceptances_identity_id_check CHECK (((char_length(identity_id) >= 1) AND (char_length(identity_id) <= 200))),
+    CONSTRAINT legal_terms_acceptances_terms_version_check CHECK (((char_length(terms_version) >= 1) AND (char_length(terms_version) <= 100)))
 );
 
 -- Name: lens_alert_rules; Type: TABLE; Schema: public; Owner: -
@@ -690,6 +814,19 @@ CREATE TABLE public.plan_limits (
     soft_limit integer
 );
 
+-- Name: platform_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+
+CREATE SEQUENCE public.platform_events_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+-- Name: platform_events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+
+ALTER SEQUENCE public.platform_events_id_seq OWNED BY public.platform_events.id;
+
 -- Name: preview_environments; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.preview_environments (
@@ -732,6 +869,33 @@ CREATE TABLE public.preview_slot (
 
 ALTER TABLE ONLY public.preview_slot FORCE ROW LEVEL SECURITY;
 
+-- Name: project_deletions; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.project_deletions (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    project_id text NOT NULL,
+    project_name text NOT NULL,
+    environment text DEFAULT ''::text NOT NULL,
+    environments text[] DEFAULT '{}'::text[] NOT NULL,
+    state text DEFAULT 'deleting'::text NOT NULL,
+    step text DEFAULT ''::text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    last_error text DEFAULT ''::text NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    lease_until timestamp with time zone,
+    requested_by text NOT NULL,
+    correlation_id text DEFAULT ''::text NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    completed_at timestamp with time zone,
+    CONSTRAINT project_deletions_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT project_deletions_check CHECK (((state = 'deleted'::text) = (completed_at IS NOT NULL))),
+    CONSTRAINT project_deletions_state_check CHECK ((state = ANY (ARRAY['deleting'::text, 'deleted'::text])))
+);
+
+ALTER TABLE ONLY public.project_deletions FORCE ROW LEVEL SECURITY;
+
 -- Name: project_repositories; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.project_repositories (
@@ -762,6 +926,24 @@ CREATE TABLE public.projects (
 );
 
 ALTER TABLE ONLY public.projects FORCE ROW LEVEL SECURITY;
+
+-- Name: registry_repository_deletions; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.registry_repository_deletions (
+    repository_path text NOT NULL,
+    tenant_id text NOT NULL,
+    project_name text NOT NULL,
+    reason text NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_error text DEFAULT ''::text NOT NULL,
+    deleted_at timestamp with time zone,
+    CONSTRAINT registry_repository_deletions_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT registry_repository_deletions_reason_check CHECK ((reason = ANY (ARRAY['project'::text, 'team'::text, 'sweep'::text])))
+);
+
+ALTER TABLE ONLY public.registry_repository_deletions FORCE ROW LEVEL SECURITY;
 
 -- Name: release_app_attestations; Type: TABLE; Schema: public; Owner: -
 
@@ -811,95 +993,11 @@ CREATE TABLE public.releases (
     image_signed_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     image_attestation_rekor_url text,
+    project_ref text,
     CONSTRAINT releases_status_check CHECK ((status = ANY (ARRAY['READY'::text, 'PENDING'::text, 'ACTIVE'::text, 'GIT_MIRROR_FAILED'::text, 'SYNC_FAILED'::text, 'DRIFT_ALERT'::text, 'SUPERSEDED'::text, 'ROLLING_BACK'::text, 'ROLLED_BACK'::text, 'ROLLBACK_FAILED'::text, 'CANCELLED'::text, 'ARCHIVED'::text])))
 );
 
 ALTER TABLE ONLY public.releases FORCE ROW LEVEL SECURITY;
-
--- Name: artifact_invites; Type: TABLE; Schema: public; Owner: -
-
-CREATE TABLE public.artifact_invites (
-    artifact_id text NOT NULL,
-    tenant_id text NOT NULL,
-    email text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT artifact_invites_email_check CHECK (((email = lower(email)) AND (email ~~ '%_@_%'::text)))
-);
-
-ALTER TABLE ONLY public.artifact_invites FORCE ROW LEVEL SECURITY;
-
--- Name: artifacts; Type: TABLE; Schema: public; Owner: -
-
-CREATE TABLE public.artifacts (
-    id text NOT NULL,
-    tenant_id text NOT NULL,
-    author_id text NOT NULL,
-    author_email text DEFAULT ''::text NOT NULL,
-    title text NOT NULL,
-    visibility text DEFAULT 'private'::text NOT NULL,
-    version integer NOT NULL,
-    size_bytes bigint NOT NULL,
-    file_count integer NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT artifacts_file_count_check CHECK (((file_count >= 1) AND (file_count <= 500))),
-    CONSTRAINT artifacts_id_check CHECK ((id ~ '^art-[0-9a-f]{16}$'::text)),
-    CONSTRAINT artifacts_size_bytes_check CHECK (((size_bytes >= 0) AND (size_bytes <= 16777216))),
-    CONSTRAINT artifacts_title_check CHECK (((char_length(title) >= 1) AND (char_length(title) <= 200))),
-    CONSTRAINT artifacts_version_check CHECK ((version >= 1)),
-    CONSTRAINT artifacts_visibility_check CHECK ((visibility = ANY (ARRAY['private'::text, 'invited'::text, 'public'::text])))
-);
-
-ALTER TABLE ONLY public.artifacts FORCE ROW LEVEL SECURITY;
-
--- Name: launch_credit_grants; Type: TABLE; Schema: public; Owner: -
-
-CREATE TABLE public.launch_credit_grants (
-    account_id text NOT NULL,
-    tenant_id text NOT NULL,
-    email_sha256 text NOT NULL,
-    status text DEFAULT 'pending'::text NOT NULL,
-    amount_minor bigint NOT NULL,
-    currency text NOT NULL,
-    stripe_customer_id text,
-    grant_transaction_id text,
-    granted_at timestamp with time zone,
-    expires_at timestamp with time zone,
-    expiry_transaction_id text,
-    expired_at timestamp with time zone,
-    removed_minor bigint,
-    attempts integer DEFAULT 0 NOT NULL,
-    last_error text,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT launch_credit_grants_amount_minor_check CHECK ((amount_minor > 0)),
-    CONSTRAINT launch_credit_grants_attempts_check CHECK ((attempts >= 0)),
-    CONSTRAINT launch_credit_grants_check CHECK (((removed_minor >= 0) AND (removed_minor <= amount_minor))),
-    CONSTRAINT launch_credit_grants_check1 CHECK (((status = 'pending'::text) OR ((stripe_customer_id IS NOT NULL) AND (granted_at IS NOT NULL) AND (expires_at IS NOT NULL)))),
-    CONSTRAINT launch_credit_grants_check2 CHECK (((status <> 'expired'::text) OR ((expired_at IS NOT NULL) AND (removed_minor IS NOT NULL)))),
-    CONSTRAINT launch_credit_grants_currency_check CHECK ((currency ~ '^[a-z]{3}$'::text)),
-    CONSTRAINT launch_credit_grants_email_sha256_check CHECK ((email_sha256 ~ '^[0-9a-f]{64}$'::text)),
-    CONSTRAINT launch_credit_grants_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'granted'::text, 'expired'::text])))
-);
-
--- Name: legal_terms_acceptances; Type: TABLE; Schema: public; Owner: -
-
-CREATE TABLE public.legal_terms_acceptances (
-    identity_id text NOT NULL,
-    email text DEFAULT ''::text NOT NULL,
-    terms_version text NOT NULL,
-    accepted_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT legal_terms_acceptances_identity_id_check CHECK (((char_length(identity_id) >= 1) AND (char_length(identity_id) <= 200))),
-    CONSTRAINT legal_terms_acceptances_terms_version_check CHECK (((char_length(terms_version) >= 1) AND (char_length(terms_version) <= 100)))
-);
-
--- Name: waitlist_email_hashes; Type: TABLE; Schema: public; Owner: -
-
-CREATE TABLE public.waitlist_email_hashes (
-    email_sha256 text NOT NULL,
-    imported_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT waitlist_email_hashes_email_sha256_check CHECK ((email_sha256 ~ '^[0-9a-f]{64}$'::text))
-);
 
 -- Name: rollbacks; Type: TABLE; Schema: public; Owner: -
 
@@ -918,10 +1016,26 @@ CREATE TABLE public.rollbacks (
     correlation_id text DEFAULT ''::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     finished_at timestamp with time zone,
+    project_ref text,
     CONSTRAINT rollbacks_status_check CHECK ((status = ANY (ARRAY['IN_PROGRESS'::text, 'SUCCEEDED'::text, 'FAILED'::text])))
 );
 
 ALTER TABLE ONLY public.rollbacks FORCE ROW LEVEL SECURITY;
+
+-- Name: scale_sync_queue; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.scale_sync_queue (
+    tenant_id text NOT NULL,
+    project_id text NOT NULL,
+    environment text NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_error text DEFAULT ''::text NOT NULL,
+    CONSTRAINT scale_sync_queue_attempts_check CHECK ((attempts >= 0))
+);
+
+ALTER TABLE ONLY public.scale_sync_queue FORCE ROW LEVEL SECURITY;
 
 -- Name: schema_migrations; Type: TABLE; Schema: public; Owner: -
 
@@ -1042,7 +1156,7 @@ CREATE TABLE public.tenants (
     display_name text DEFAULT ''::text NOT NULL,
     slug text NOT NULL,
     owner_id text NOT NULL,
-    cell_id text DEFAULT 'cell-0'::text NOT NULL,
+    cell_id text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     account_id text NOT NULL
@@ -1100,6 +1214,14 @@ CREATE TABLE public.users (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     active_tenant_id text
+);
+
+-- Name: waitlist_email_hashes; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.waitlist_email_hashes (
+    email_sha256 text NOT NULL,
+    imported_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT waitlist_email_hashes_email_sha256_check CHECK ((email_sha256 ~ '^[0-9a-f]{64}$'::text))
 );
 
 -- Name: webhook_events; Type: TABLE; Schema: public; Owner: -
@@ -1192,9 +1314,9 @@ ALTER TABLE ONLY public.workspace_webhooks FORCE ROW LEVEL SECURITY;
 
 ALTER TABLE ONLY public.audit_log ALTER COLUMN id SET DEFAULT nextval('public.audit_log_id_seq'::regclass);
 
--- Name: deploy_events id; Type: DEFAULT; Schema: public; Owner: -
+-- Name: platform_events id; Type: DEFAULT; Schema: public; Owner: -
 
-ALTER TABLE ONLY public.deploy_events ALTER COLUMN id SET DEFAULT nextval('public.deploy_events_id_seq'::regclass);
+ALTER TABLE ONLY public.platform_events ALTER COLUMN id SET DEFAULT nextval('public.platform_events_id_seq'::regclass);
 
 -- Name: sse_events id; Type: DEFAULT; Schema: public; Owner: -
 
@@ -1228,6 +1350,16 @@ ALTER TABLE ONLY public.app_scaling_config
 
 ALTER TABLE ONLY public.app_scaling_config
     ADD CONSTRAINT app_scaling_config_tenant_id_project_id_environment_app_nam_key UNIQUE (tenant_id, project_id, environment, app_name);
+
+-- Name: artifact_invites artifact_invites_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.artifact_invites
+    ADD CONSTRAINT artifact_invites_pkey PRIMARY KEY (artifact_id, email);
+
+-- Name: artifacts artifacts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.artifacts
+    ADD CONSTRAINT artifacts_pkey PRIMARY KEY (id);
 
 -- Name: audit_log audit_log_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -1269,15 +1401,15 @@ ALTER TABLE ONLY public.cost_counters
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_pkey PRIMARY KEY (id);
 
--- Name: deploy_events deploy_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: early_access_grants early_access_grants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
-ALTER TABLE ONLY public.deploy_events
-    ADD CONSTRAINT deploy_events_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.early_access_grants
+    ADD CONSTRAINT early_access_grants_pkey PRIMARY KEY (email_sha256);
 
--- Name: deploy_events deploy_events_transition_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: environment_demands environment_demands_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
-ALTER TABLE ONLY public.deploy_events
-    ADD CONSTRAINT deploy_events_transition_id_key UNIQUE (transition_id);
+ALTER TABLE ONLY public.environment_demands
+    ADD CONSTRAINT environment_demands_pkey PRIMARY KEY (tenant_id, project_id, environment);
 
 -- Name: environment_targets environment_targets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -1299,10 +1431,25 @@ ALTER TABLE ONLY public.github_webhook_deliveries
 ALTER TABLE ONLY public.idempotency_keys
     ADD CONSTRAINT idempotency_keys_pkey PRIMARY KEY (tenant_id, key);
 
+-- Name: launch_credit_grants launch_credit_grants_email_sha256_key; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.launch_credit_grants
+    ADD CONSTRAINT launch_credit_grants_email_sha256_key UNIQUE (email_sha256);
+
+-- Name: launch_credit_grants launch_credit_grants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.launch_credit_grants
+    ADD CONSTRAINT launch_credit_grants_pkey PRIMARY KEY (account_id);
+
 -- Name: leader_generations leader_generations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.leader_generations
     ADD CONSTRAINT leader_generations_pkey PRIMARY KEY (name, cell_id);
+
+-- Name: legal_terms_acceptances legal_terms_acceptances_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.legal_terms_acceptances
+    ADD CONSTRAINT legal_terms_acceptances_pkey PRIMARY KEY (identity_id, terms_version);
 
 -- Name: lens_alert_rules lens_alert_rules_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -1359,6 +1506,16 @@ ALTER TABLE ONLY public.metering_cursor
 ALTER TABLE ONLY public.plan_limits
     ADD CONSTRAINT plan_limits_pkey PRIMARY KEY (plan, metric);
 
+-- Name: platform_events platform_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.platform_events
+    ADD CONSTRAINT platform_events_pkey PRIMARY KEY (id);
+
+-- Name: platform_events platform_events_source_idempotency_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.platform_events
+    ADD CONSTRAINT platform_events_source_idempotency_key_key UNIQUE (source, idempotency_key);
+
 -- Name: preview_environments preview_environments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.preview_environments
@@ -1368,6 +1525,11 @@ ALTER TABLE ONLY public.preview_environments
 
 ALTER TABLE ONLY public.preview_slot
     ADD CONSTRAINT preview_slot_pkey PRIMARY KEY (tenant_id, project_id);
+
+-- Name: project_deletions project_deletions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.project_deletions
+    ADD CONSTRAINT project_deletions_pkey PRIMARY KEY (id);
 
 -- Name: project_repositories project_repositories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -1389,6 +1551,11 @@ ALTER TABLE ONLY public.projects
 ALTER TABLE ONLY public.projects
     ADD CONSTRAINT projects_tenant_id_name_key UNIQUE (tenant_id, name);
 
+-- Name: registry_repository_deletions registry_repository_deletions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.registry_repository_deletions
+    ADD CONSTRAINT registry_repository_deletions_pkey PRIMARY KEY (repository_path);
+
 -- Name: release_app_attestations release_app_attestations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.release_app_attestations
@@ -1404,35 +1571,15 @@ ALTER TABLE ONLY public.release_app_attestations
 ALTER TABLE ONLY public.releases
     ADD CONSTRAINT releases_pkey PRIMARY KEY (id);
 
--- Name: artifact_invites artifact_invites_pkey; Type: CONSTRAINT; Schema: public; Owner: -
-
-ALTER TABLE ONLY public.artifact_invites
-    ADD CONSTRAINT artifact_invites_pkey PRIMARY KEY (artifact_id, email);
-
--- Name: artifacts artifacts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
-
-ALTER TABLE ONLY public.artifacts
-    ADD CONSTRAINT artifacts_pkey PRIMARY KEY (id);
-
--- Name: launch_credit_grants launch_credit_grants_email_sha256_key; Type: CONSTRAINT; Schema: public; Owner: -
-
-ALTER TABLE ONLY public.launch_credit_grants
-    ADD CONSTRAINT launch_credit_grants_email_sha256_key UNIQUE (email_sha256);
-
--- Name: launch_credit_grants launch_credit_grants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
-
-ALTER TABLE ONLY public.launch_credit_grants
-    ADD CONSTRAINT launch_credit_grants_pkey PRIMARY KEY (account_id);
-
--- Name: legal_terms_acceptances legal_terms_acceptances_pkey; Type: CONSTRAINT; Schema: public; Owner: -
-
-ALTER TABLE ONLY public.legal_terms_acceptances
-    ADD CONSTRAINT legal_terms_acceptances_pkey PRIMARY KEY (identity_id, terms_version);
-
 -- Name: rollbacks rollbacks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.rollbacks
     ADD CONSTRAINT rollbacks_pkey PRIMARY KEY (id);
+
+-- Name: scale_sync_queue scale_sync_queue_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.scale_sync_queue
+    ADD CONSTRAINT scale_sync_queue_pkey PRIMARY KEY (tenant_id, project_id, environment);
 
 -- Name: schema_migrations schema_migrations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -1559,6 +1706,10 @@ CREATE INDEX idx_accounts_owner_id ON public.accounts USING btree (owner_id);
 
 CREATE INDEX idx_app_scaling_config_lookup ON public.app_scaling_config USING btree (tenant_id, project_id, environment);
 
+-- Name: idx_artifacts_author; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_artifacts_author ON public.artifacts USING btree (tenant_id, author_id, updated_at DESC);
+
 -- Name: idx_audit_log_created_at_brin; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_audit_log_created_at_brin ON public.audit_log USING brin (created_at) WITH (pages_per_range='32');
@@ -1574,6 +1725,10 @@ CREATE INDEX idx_builds_cell_status_created ON public.builds USING btree (cell_i
 -- Name: idx_builds_processing_since; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_builds_processing_since ON public.builds USING btree (processing_since) WHERE (processing_by IS NOT NULL);
+
+-- Name: idx_builds_project_ref; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_builds_project_ref ON public.builds USING btree (project_ref, created_at DESC);
 
 -- Name: idx_builds_tenant_project; Type: INDEX; Schema: public; Owner: -
 
@@ -1607,13 +1762,13 @@ CREATE INDEX idx_custom_domains_status ON public.custom_domains USING btree (sta
 
 CREATE INDEX idx_custom_domains_tenant_project_app_env ON public.custom_domains USING btree (tenant_id, project_name, app_name, environment);
 
--- Name: idx_deploy_events_undrained; Type: INDEX; Schema: public; Owner: -
-
-CREATE INDEX idx_deploy_events_undrained ON public.deploy_events USING btree (id) WHERE (drained_at IS NULL);
-
 -- Name: idx_env_targets_last_replicas_ready_at; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_env_targets_last_replicas_ready_at ON public.environment_targets USING btree (last_replicas_ready_at DESC) WHERE (last_replicas_ready_at IS NOT NULL);
+
+-- Name: idx_environment_demands_cell_admitted; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_environment_demands_cell_admitted ON public.environment_demands USING btree (cell_id, admitted_at);
 
 -- Name: idx_environment_targets_kind; Type: INDEX; Schema: public; Owner: -
 
@@ -1703,6 +1858,10 @@ CREATE UNIQUE INDEX idx_one_active_build_per_env ON public.builds USING btree (t
 
 CREATE INDEX idx_pending_deletion_grace ON public.tenants_pending_deletion USING btree (grace_until) WHERE (grace_until IS NOT NULL);
 
+-- Name: idx_platform_events_undrained; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_platform_events_undrained ON public.platform_events USING btree (id) WHERE (drained_at IS NULL);
+
 -- Name: idx_preview_build; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_preview_build ON public.preview_environments USING btree (build_id) WHERE (build_id IS NOT NULL);
@@ -1723,6 +1882,14 @@ CREATE INDEX idx_preview_slot_project ON public.preview_slot USING btree (projec
 
 CREATE INDEX idx_preview_tenant_status ON public.preview_environments USING btree (tenant_id, status) WHERE (deleted_at IS NULL);
 
+-- Name: idx_project_deletions_by_name; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_project_deletions_by_name ON public.project_deletions USING btree (tenant_id, project_name) WHERE (state = 'deleting'::text);
+
+-- Name: idx_project_deletions_due; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_project_deletions_due ON public.project_deletions USING btree (next_attempt_at) WHERE (state = 'deleting'::text);
+
 -- Name: idx_project_repos_installation; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_project_repos_installation ON public.project_repositories USING btree (installation_id);
@@ -1738,6 +1905,10 @@ CREATE INDEX idx_project_repos_tenant ON public.project_repositories USING btree
 -- Name: idx_projects_tenant; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_projects_tenant ON public.projects USING btree (tenant_id);
+
+-- Name: idx_registry_repository_deletions_due; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_registry_repository_deletions_due ON public.registry_repository_deletions USING btree (next_attempt_at) WHERE (deleted_at IS NULL);
 
 -- Name: idx_release_app_attestations_release; Type: INDEX; Schema: public; Owner: -
 
@@ -1775,17 +1946,25 @@ CREATE INDEX idx_releases_pending ON public.releases USING btree (created_at) WH
 
 CREATE INDEX idx_releases_processing_since ON public.releases USING btree (processing_since) WHERE (processing_by IS NOT NULL);
 
+-- Name: idx_releases_project_ref; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_releases_project_ref ON public.releases USING btree (project_ref, environment, created_at DESC);
+
 -- Name: idx_releases_status_active; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_releases_status_active ON public.releases USING btree (status) WHERE (status <> 'ARCHIVED'::text);
 
--- Name: idx_artifacts_author; Type: INDEX; Schema: public; Owner: -
-
-CREATE INDEX idx_artifacts_author ON public.artifacts USING btree (tenant_id, author_id, updated_at DESC);
-
 -- Name: idx_rollbacks_project; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_rollbacks_project ON public.rollbacks USING btree (tenant_id, project_id, created_at DESC);
+
+-- Name: idx_rollbacks_project_ref; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_rollbacks_project_ref ON public.rollbacks USING btree (project_ref, created_at DESC);
+
+-- Name: idx_scale_sync_queue_due; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_scale_sync_queue_due ON public.scale_sync_queue USING btree (next_attempt_at);
 
 -- Name: idx_secrets_lookup; Type: INDEX; Schema: public; Owner: -
 
@@ -1907,9 +2086,17 @@ CREATE UNIQUE INDEX uniq_preview_active_per_pr ON public.preview_environments US
 
 CREATE UNIQUE INDEX uq_lens_fired_alerts_transition ON public.lens_fired_alerts USING btree (rule_id, transition_id);
 
+-- Name: uq_project_deletions_active; Type: INDEX; Schema: public; Owner: -
+
+CREATE UNIQUE INDEX uq_project_deletions_active ON public.project_deletions USING btree (tenant_id, project_id, environment) WHERE (state = 'deleting'::text);
+
 -- Name: accounts accounts_add_owner_member; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER accounts_add_owner_member AFTER INSERT ON public.accounts FOR EACH ROW EXECUTE FUNCTION public.account_members_add_owner();
+
+-- Name: deploy_events deploy_events_append; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER deploy_events_append INSTEAD OF INSERT ON public.deploy_events FOR EACH ROW EXECUTE FUNCTION public.deploy_events_append();
 
 -- Name: releases releases_attestation_url_audit; Type: TRIGGER; Schema: public; Owner: -
 
@@ -1978,10 +2165,30 @@ ALTER TABLE ONLY public.account_members
 ALTER TABLE ONLY public.accounts
     ADD CONSTRAINT accounts_owner_id_fkey FOREIGN KEY (owner_id) REFERENCES public.users(id) ON DELETE RESTRICT;
 
+-- Name: artifact_invites artifact_invites_artifact_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.artifact_invites
+    ADD CONSTRAINT artifact_invites_artifact_id_fkey FOREIGN KEY (artifact_id) REFERENCES public.artifacts(id) ON DELETE CASCADE;
+
+-- Name: artifact_invites artifact_invites_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.artifact_invites
+    ADD CONSTRAINT artifact_invites_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+-- Name: artifacts artifacts_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.artifacts
+    ADD CONSTRAINT artifacts_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
 -- Name: build_apps build_apps_build_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.build_apps
     ADD CONSTRAINT build_apps_build_id_fkey FOREIGN KEY (build_id) REFERENCES public.builds(id) ON DELETE CASCADE;
+
+-- Name: builds builds_project_ref_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.builds
+    ADD CONSTRAINT builds_project_ref_fkey FOREIGN KEY (project_ref) REFERENCES public.projects(id) ON DELETE SET NULL;
 
 -- Name: cost_counters cost_counters_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -1993,10 +2200,10 @@ ALTER TABLE ONLY public.cost_counters
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT;
 
--- Name: deploy_events deploy_events_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: environment_demands environment_demands_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
-ALTER TABLE ONLY public.deploy_events
-    ADD CONSTRAINT deploy_events_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+ALTER TABLE ONLY public.environment_demands
+    ADD CONSTRAINT environment_demands_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
 -- Name: environment_targets environment_targets_active_release_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -2073,6 +2280,11 @@ ALTER TABLE ONLY public.memory_webhook_deliveries
 ALTER TABLE ONLY public.memory_webhooks
     ADD CONSTRAINT memory_webhooks_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
+-- Name: platform_events platform_events_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.platform_events
+    ADD CONSTRAINT platform_events_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
 -- Name: preview_environments preview_environments_build_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.preview_environments
@@ -2092,6 +2304,11 @@ ALTER TABLE ONLY public.preview_environments
 
 ALTER TABLE ONLY public.preview_slot
     ADD CONSTRAINT preview_slot_active_release_id_fkey FOREIGN KEY (active_release_id) REFERENCES public.releases(id) ON DELETE SET NULL;
+
+-- Name: project_deletions project_deletions_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.project_deletions
+    ADD CONSTRAINT project_deletions_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
 -- Name: project_repositories project_repositories_installation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -2123,25 +2340,25 @@ ALTER TABLE ONLY public.release_app_attestations
 ALTER TABLE ONLY public.releases
     ADD CONSTRAINT releases_build_id_fkey FOREIGN KEY (build_id) REFERENCES public.builds(id) ON DELETE RESTRICT;
 
--- Name: artifact_invites artifact_invites_artifact_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: releases releases_project_ref_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
-ALTER TABLE ONLY public.artifact_invites
-    ADD CONSTRAINT artifact_invites_artifact_id_fkey FOREIGN KEY (artifact_id) REFERENCES public.artifacts(id) ON DELETE CASCADE;
+ALTER TABLE ONLY public.releases
+    ADD CONSTRAINT releases_project_ref_fkey FOREIGN KEY (project_ref) REFERENCES public.projects(id) ON DELETE SET NULL;
 
--- Name: artifact_invites artifact_invites_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: rollbacks rollbacks_project_ref_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
-ALTER TABLE ONLY public.artifact_invites
-    ADD CONSTRAINT artifact_invites_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
-
--- Name: artifacts artifacts_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
-
-ALTER TABLE ONLY public.artifacts
-    ADD CONSTRAINT artifacts_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+ALTER TABLE ONLY public.rollbacks
+    ADD CONSTRAINT rollbacks_project_ref_fkey FOREIGN KEY (project_ref) REFERENCES public.projects(id) ON DELETE SET NULL;
 
 -- Name: rollbacks rollbacks_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.rollbacks
     ADD CONSTRAINT rollbacks_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+-- Name: scale_sync_queue scale_sync_queue_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.scale_sync_queue
+    ADD CONSTRAINT scale_sync_queue_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
 -- Name: subscriptions subscriptions_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -2219,6 +2436,30 @@ CREATE POLICY app_scaling_config_tenant_isolation ON public.app_scaling_config U
 
 CREATE POLICY app_scaling_config_worker_cross_tenant ON public.app_scaling_config TO loop_runtime_worker USING (true) WITH CHECK (true);
 
+-- Name: artifact_invites; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.artifact_invites ENABLE ROW LEVEL SECURITY;
+
+-- Name: artifact_invites artifact_invites_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY artifact_invites_tenant_isolation ON public.artifact_invites USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: artifact_invites artifact_invites_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY artifact_invites_worker_cross_tenant ON public.artifact_invites FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: artifacts; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.artifacts ENABLE ROW LEVEL SECURITY;
+
+-- Name: artifacts artifacts_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY artifacts_tenant_isolation ON public.artifacts USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: artifacts artifacts_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY artifacts_worker_cross_tenant ON public.artifacts FOR SELECT TO loop_runtime_worker USING (true);
+
 -- Name: audit_log; Type: ROW SECURITY; Schema: public; Owner: -
 
 ALTER TABLE public.audit_log ENABLE ROW LEVEL SECURITY;
@@ -2283,21 +2524,17 @@ CREATE POLICY custom_domains_tenant_isolation ON public.custom_domains USING ((t
 
 CREATE POLICY custom_domains_worker_cross_tenant ON public.custom_domains TO loop_runtime_worker USING (true) WITH CHECK (true);
 
--- Name: deploy_events; Type: ROW SECURITY; Schema: public; Owner: -
+-- Name: environment_demands; Type: ROW SECURITY; Schema: public; Owner: -
 
-ALTER TABLE public.deploy_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.environment_demands ENABLE ROW LEVEL SECURITY;
 
--- Name: deploy_events deploy_events_cloud_cross_tenant; Type: POLICY; Schema: public; Owner: -
+-- Name: environment_demands environment_demands_tenant_isolation; Type: POLICY; Schema: public; Owner: -
 
-CREATE POLICY deploy_events_cloud_cross_tenant ON public.deploy_events TO loop_console USING (true) WITH CHECK (true);
+CREATE POLICY environment_demands_tenant_isolation ON public.environment_demands USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
 
--- Name: deploy_events deploy_events_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+-- Name: environment_demands environment_demands_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
-CREATE POLICY deploy_events_tenant_isolation ON public.deploy_events USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
-
--- Name: deploy_events deploy_events_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
-
-CREATE POLICY deploy_events_worker_cross_tenant ON public.deploy_events TO loop_runtime_worker USING (true) WITH CHECK (true);
+CREATE POLICY environment_demands_worker_cross_tenant ON public.environment_demands TO loop_runtime_worker USING (true) WITH CHECK (true);
 
 -- Name: environment_targets; Type: ROW SECURITY; Schema: public; Owner: -
 
@@ -2443,6 +2680,22 @@ CREATE POLICY metering_cursor_tenant_isolation ON public.metering_cursor USING (
 
 CREATE POLICY metering_cursor_worker_cross_tenant ON public.metering_cursor TO loop_runtime_worker USING (true) WITH CHECK (true);
 
+-- Name: platform_events; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.platform_events ENABLE ROW LEVEL SECURITY;
+
+-- Name: platform_events platform_events_cloud_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY platform_events_cloud_cross_tenant ON public.platform_events TO loop_console USING (true) WITH CHECK (true);
+
+-- Name: platform_events platform_events_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY platform_events_tenant_isolation ON public.platform_events USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: platform_events platform_events_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY platform_events_worker_cross_tenant ON public.platform_events TO loop_runtime_worker USING (true) WITH CHECK (true);
+
 -- Name: preview_environments; Type: ROW SECURITY; Schema: public; Owner: -
 
 ALTER TABLE public.preview_environments ENABLE ROW LEVEL SECURITY;
@@ -2474,6 +2727,18 @@ CREATE POLICY preview_slot_tenant_isolation ON public.preview_slot USING ((tenan
 -- Name: preview_slot preview_slot_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY preview_slot_worker_cross_tenant ON public.preview_slot TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: project_deletions; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.project_deletions ENABLE ROW LEVEL SECURITY;
+
+-- Name: project_deletions project_deletions_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY project_deletions_tenant_isolation ON public.project_deletions USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: project_deletions project_deletions_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY project_deletions_worker_cross_tenant ON public.project_deletions TO loop_runtime_worker USING (true) WITH CHECK (true);
 
 -- Name: project_repositories; Type: ROW SECURITY; Schema: public; Owner: -
 
@@ -2507,6 +2772,18 @@ CREATE POLICY projects_tenant_isolation ON public.projects USING ((tenant_id = c
 
 CREATE POLICY projects_worker_cross_tenant ON public.projects TO loop_runtime_worker USING (true) WITH CHECK (true);
 
+-- Name: registry_repository_deletions; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.registry_repository_deletions ENABLE ROW LEVEL SECURITY;
+
+-- Name: registry_repository_deletions registry_repository_deletions_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY registry_repository_deletions_tenant_isolation ON public.registry_repository_deletions USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: registry_repository_deletions registry_repository_deletions_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY registry_repository_deletions_worker_cross_tenant ON public.registry_repository_deletions TO loop_runtime_worker USING (true) WITH CHECK (true);
+
 -- Name: release_app_attestations; Type: ROW SECURITY; Schema: public; Owner: -
 
 ALTER TABLE public.release_app_attestations ENABLE ROW LEVEL SECURITY;
@@ -2539,30 +2816,6 @@ CREATE POLICY releases_tenant_isolation ON public.releases USING ((tenant_id = c
 
 CREATE POLICY releases_worker_cross_tenant ON public.releases TO loop_runtime_worker USING (true) WITH CHECK (true);
 
--- Name: artifact_invites; Type: ROW SECURITY; Schema: public; Owner: -
-
-ALTER TABLE public.artifact_invites ENABLE ROW LEVEL SECURITY;
-
--- Name: artifact_invites artifact_invites_tenant_isolation; Type: POLICY; Schema: public; Owner: -
-
-CREATE POLICY artifact_invites_tenant_isolation ON public.artifact_invites USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
-
--- Name: artifact_invites artifact_invites_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
-
-CREATE POLICY artifact_invites_worker_cross_tenant ON public.artifact_invites FOR SELECT TO loop_runtime_worker USING (true);
-
--- Name: artifacts; Type: ROW SECURITY; Schema: public; Owner: -
-
-ALTER TABLE public.artifacts ENABLE ROW LEVEL SECURITY;
-
--- Name: artifacts artifacts_tenant_isolation; Type: POLICY; Schema: public; Owner: -
-
-CREATE POLICY artifacts_tenant_isolation ON public.artifacts USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
-
--- Name: artifacts artifacts_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
-
-CREATE POLICY artifacts_worker_cross_tenant ON public.artifacts FOR SELECT TO loop_runtime_worker USING (true);
-
 -- Name: rollbacks; Type: ROW SECURITY; Schema: public; Owner: -
 
 ALTER TABLE public.rollbacks ENABLE ROW LEVEL SECURITY;
@@ -2570,6 +2823,18 @@ ALTER TABLE public.rollbacks ENABLE ROW LEVEL SECURITY;
 -- Name: rollbacks rollbacks_tenant_isolation; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY rollbacks_tenant_isolation ON public.rollbacks USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: scale_sync_queue; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.scale_sync_queue ENABLE ROW LEVEL SECURITY;
+
+-- Name: scale_sync_queue scale_sync_queue_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY scale_sync_queue_tenant_isolation ON public.scale_sync_queue USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: scale_sync_queue scale_sync_queue_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY scale_sync_queue_worker_cross_tenant ON public.scale_sync_queue TO loop_runtime_worker USING (true) WITH CHECK (true);
 
 -- Name: secrets; Type: ROW SECURITY; Schema: public; Owner: -
 

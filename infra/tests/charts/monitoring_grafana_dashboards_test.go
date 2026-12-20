@@ -55,17 +55,23 @@ func TestCoreHelmfileInstallsEveryRepositoryDashboard(t *testing.T) {
 }
 
 func TestGrafanaLoadsTheLabelledDashboardsWithTheirDatasources(t *testing.T) {
-	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", "staging", "grafana", stagingOutputs...)
+	// Grafana gets its Loki datasource once the build sync names the Loki ALB.
+	withLoki := append(append([]string{}, stagingOutputs...), "LOOP_RUNTIME_LOKI_ALB_DNS_NAME=loki.example")
+	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", "staging", "grafana", withLoki...)
 	if dig(values, "sidecar", "dashboards", "enabled") != true || dig(values, "sidecar", "dashboards", "label") != "grafana_dashboard" || dig(values, "sidecar", "dashboards", "labelValue") != "1" {
 		t.Errorf("Grafana's dashboard sidecar does not load grafana_dashboard=1 ConfigMaps: %v", dig(values, "sidecar"))
 	}
-	// The dashboards name their datasources by uid.
+	// The dashboards name their datasources by uid, whichever provisioning file of the
+	// chart's datasources holds each (Loki is in loki.yaml, from the core helmfile).
 	uids := map[string]string{}
-	list, _ := dig(values, "datasources", "datasources.yaml", "datasources").([]any)
-	for _, item := range list {
-		ds := item.(map[string]any)
-		uid, _ := ds["uid"].(string)
-		uids[ds["type"].(string)] = uid
+	files, _ := dig(values, "datasources").(map[string]any)
+	for file := range files {
+		list, _ := dig(values, "datasources", file, "datasources").([]any)
+		for _, item := range list {
+			ds := item.(map[string]any)
+			uid, _ := ds["uid"].(string)
+			uids[ds["type"].(string)] = uid
+		}
 	}
 	for kind, want := range map[string]string{"prometheus": "prometheus", "loki": "loki", "tempo": "tempo"} {
 		if uids[kind] != want {

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/drill/cost"
+	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/drill/gitearestore"
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/drill/openbaorestore"
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/drill/postgresrestore"
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/shellrun"
@@ -56,6 +57,17 @@ SUBCOMMANDS:
                                     and delete the scratch server. Reads the bucket with the
                                     shell's AWS configuration. Prints a JSON report; exits 1
                                     when the marker does not come back.
+  gitea-restore [--context <ctx>] [--snapshot-files <dir>] [--timeout <d>]
+                                    Prove Gitea's repositories restore from its Velero
+                                    backup: make a marker repository, take the backup of
+                                    the nightly schedule, delete the marker, restore the
+                                    volume's snapshot into a scratch namespace, check every
+                                    repository (git fsck, gitea doctor), read the marker
+                                    back, and delete the copy. The database half is a
+                                    pg_dump, where production restores RDS to a point in
+                                    time. --snapshot-files is the AWS emulator's snapshot
+                                    directory. Prints a JSON report; exits 1 when the
+                                    marker does not come back.
 `
 
 func runDrill(args []string) int {
@@ -75,6 +87,8 @@ func runDrill(args []string) int {
 		return runDrillTenantDatabaseRestore(args[1:])
 	case "openbao-restore":
 		return runDrillOpenBaoRestore(args[1:])
+	case "gitea-restore":
+		return runDrillGiteaRestore(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown drill subcommand: %s\n\n%s", args[0], drillHelpText)
 		return 1
@@ -239,5 +253,49 @@ func runDrillOpenBaoRestore(args []string) int {
 	}
 	fmt.Fprintf(os.Stderr, "[drill openbao-restore] marker %s restored from %s in %s (snapshot taken in %s)\n",
 		report.RunID, report.Snapshot, report.RestoreTime.Round(time.Second), report.SnapshotWait.Round(time.Second))
+	return 0
+}
+
+// runDrillGiteaRestore restores Gitea's volume from a Velero backup into a scratch namespace
+// (internal/drill/gitearestore) and reports whether the marker repository came back.
+func runDrillGiteaRestore(args []string) int {
+	fs := flag.NewFlagSet("drill gitea-restore", flag.ContinueOnError)
+	kubeContext := fs.String("context", "", "kubeconfig context of the core cluster (default: the current one)")
+	namespace := fs.String("namespace", "loop-runtime-system", "namespace of Gitea")
+	veleroNamespace := fs.String("velero-namespace", "velero-system", "namespace of Velero")
+	schedule := fs.String("schedule", "velero-loop-runtime-gitea-backup", "Velero schedule whose backup the drill takes")
+	postgresImage := fs.String("postgres-image", gitearestore.PostgresImageDefault, "image of pg_dump and of the scratch database, no older than Gitea's database")
+	snapshotFiles := fs.String("snapshot-files", "", "directory the AWS emulator writes EBS snapshots to; empty on AWS")
+	timeout := fs.Duration("timeout", 10*time.Minute, "bound of each wait: the backup, the restore, the scratch pod")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	platform := gitearestore.Kubectl{
+		Context: *kubeContext, Namespace: *namespace, Deployment: "gitea", Claim: "gitea-shared-storage", AdminSecret: "gitea-admin",
+		VeleroNamespace: *veleroNamespace, Schedule: *schedule, PostgresImage: *postgresImage, SnapshotFiles: *snapshotFiles,
+	}
+	owner, err := platform.Owner(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "drill gitea-restore: %v\n", err)
+		return 1
+	}
+	report, err := gitearestore.Run(ctx, platform, gitearestore.Options{
+		Owner: owner, Timeout: *timeout, RunID: time.Now().UTC().Format("20060102t150405"),
+	})
+	out, encodeErr := json.MarshalIndent(report, "", "  ")
+	if encodeErr != nil {
+		fmt.Fprintf(os.Stderr, "drill gitea-restore: encode the report: %v\n", encodeErr)
+		return 1
+	}
+	fmt.Println(string(out))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "drill gitea-restore: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(os.Stderr, "[drill gitea-restore] %s restored with %d repositories checked, in %s (backup in %s)\n",
+		report.Marker, report.Repositories, report.RestoreTime.Round(time.Second), report.BackupTime.Round(time.Second))
 	return 0
 }

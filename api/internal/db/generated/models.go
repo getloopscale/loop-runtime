@@ -94,6 +94,7 @@ type Build struct {
 	StartedAt       pgtype.Timestamptz `json:"started_at"`
 	FinishedAt      pgtype.Timestamptz `json:"finished_at"`
 	BundleDigest    *string            `json:"bundle_digest"`
+	ProjectRef      *string            `json:"project_ref"`
 }
 
 type BuildApp struct {
@@ -169,12 +170,30 @@ type DeployEvent struct {
 	TransitionID  string             `json:"transition_id"`
 	EventType     string             `json:"event_type"`
 	TenantID      string             `json:"tenant_id"`
-	ProjectID     string             `json:"project_id"`
-	DeployID      string             `json:"deploy_id"`
+	ProjectID     interface{}        `json:"project_id"`
+	DeployID      interface{}        `json:"deploy_id"`
 	CorrelationID *string            `json:"correlation_id"`
 	Payload       []byte             `json:"payload"`
 	OccurredAt    pgtype.Timestamptz `json:"occurred_at"`
 	DrainedAt     pgtype.Timestamptz `json:"drained_at"`
+}
+
+type EarlyAccessGrant struct {
+	EmailSha256 string             `json:"email_sha256"`
+	Wave        string             `json:"wave"`
+	GrantedAt   pgtype.Timestamptz `json:"granted_at"`
+}
+
+type EnvironmentDemand struct {
+	TenantID            string             `json:"tenant_id"`
+	ProjectID           string             `json:"project_id"`
+	Environment         string             `json:"environment"`
+	CellID              string             `json:"cell_id"`
+	CpuMillis           int64              `json:"cpu_millis"`
+	MemoryBytes         int64              `json:"memory_bytes"`
+	ReservedCpuMillis   int64              `json:"reserved_cpu_millis"`
+	ReservedMemoryBytes int64              `json:"reserved_memory_bytes"`
+	AdmittedAt          pgtype.Timestamptz `json:"admitted_at"`
 }
 
 type EnvironmentTarget struct {
@@ -383,6 +402,18 @@ type PlanLimit struct {
 	SoftLimit *int32 `json:"soft_limit"`
 }
 
+type PlatformEvent struct {
+	ID             int64              `json:"id"`
+	IdempotencyKey string             `json:"idempotency_key"`
+	EventType      string             `json:"event_type"`
+	TenantID       string             `json:"tenant_id"`
+	CorrelationID  *string            `json:"correlation_id"`
+	Payload        []byte             `json:"payload"`
+	OccurredAt     pgtype.Timestamptz `json:"occurred_at"`
+	DrainedAt      pgtype.Timestamptz `json:"drained_at"`
+	Source         string             `json:"source"`
+}
+
 type PreviewEnvironment struct {
 	ID             string             `json:"id"`
 	TenantID       string             `json:"tenant_id"`
@@ -422,6 +453,26 @@ type Project struct {
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
+type ProjectDeletion struct {
+	ID            pgtype.UUID        `json:"id"`
+	TenantID      string             `json:"tenant_id"`
+	ProjectID     string             `json:"project_id"`
+	ProjectName   string             `json:"project_name"`
+	Environment   string             `json:"environment"`
+	Environments  []string           `json:"environments"`
+	State         string             `json:"state"`
+	Step          string             `json:"step"`
+	Attempts      int32              `json:"attempts"`
+	LastError     string             `json:"last_error"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	LeaseUntil    pgtype.Timestamptz `json:"lease_until"`
+	RequestedBy   string             `json:"requested_by"`
+	CorrelationID string             `json:"correlation_id"`
+	RequestedAt   pgtype.Timestamptz `json:"requested_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	CompletedAt   pgtype.Timestamptz `json:"completed_at"`
+}
+
 type ProjectRepository struct {
 	ID             string             `json:"id"`
 	TenantID       string             `json:"tenant_id"`
@@ -434,6 +485,18 @@ type ProjectRepository struct {
 	AutoDeploy     bool               `json:"auto_deploy"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+type RegistryRepositoryDeletion struct {
+	RepositoryPath string             `json:"repository_path"`
+	TenantID       string             `json:"tenant_id"`
+	ProjectName    string             `json:"project_name"`
+	Reason         string             `json:"reason"`
+	RequestedAt    pgtype.Timestamptz `json:"requested_at"`
+	Attempts       int32              `json:"attempts"`
+	NextAttemptAt  pgtype.Timestamptz `json:"next_attempt_at"`
+	LastError      string             `json:"last_error"`
+	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
 }
 
 type Release struct {
@@ -458,6 +521,7 @@ type Release struct {
 	ImageSignedAt            pgtype.Timestamptz `json:"image_signed_at"`
 	CreatedAt                pgtype.Timestamptz `json:"created_at"`
 	ImageAttestationRekorUrl *string            `json:"image_attestation_rekor_url"`
+	ProjectRef               *string            `json:"project_ref"`
 }
 
 type ReleaseAppAttestation struct {
@@ -491,6 +555,17 @@ type Rollback struct {
 	CorrelationID string             `json:"correlation_id"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	FinishedAt    pgtype.Timestamptz `json:"finished_at"`
+	ProjectRef    *string            `json:"project_ref"`
+}
+
+type ScaleSyncQueue struct {
+	TenantID      string             `json:"tenant_id"`
+	ProjectID     string             `json:"project_id"`
+	Environment   string             `json:"environment"`
+	RequestedAt   pgtype.Timestamptz `json:"requested_at"`
+	Attempts      int32              `json:"attempts"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	LastError     string             `json:"last_error"`
 }
 
 type SchemaMigration struct {

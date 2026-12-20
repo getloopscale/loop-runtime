@@ -47,6 +47,9 @@ type TenantDeletionCounts struct {
 	TenantMembers      int64 `json:"tenant_members"`
 	Tenants            int64 `json:"tenants"`
 	MeteringCursors    int64 `json:"metering_cursors"`
+	// RegistryRepositories is how many image repositories were queued for the registry
+	// cleanup (#1018).
+	RegistryRepositories int64 `json:"registry_repositories"`
 }
 
 // TenantDBDeleter abstracts the FK-ordered DB cleanup. Used by EvictTenants

@@ -59,6 +59,10 @@ var TenantOwnedTables = []string{
 	"rollbacks",
 	"artifacts",
 	"artifact_invites",
+	"scale_sync_queue",              // 000079: scales waiting for a running ArgoCD operation (#686)
+	"project_deletions",             // 000088: project deletions the worker carries out (#1011)
+	"registry_repository_deletions", // 000088: tenant image repositories to delete (#1018)
+	"environment_demands",           // 000089: CPU and memory admitted per environment (#1027)
 }
 
 // TenantSelfTable is the table that IS the tenant identity. Queries on

@@ -276,9 +276,9 @@ func TestRenderDeployment_ServerWithHPA_ProducesSixDocuments(t *testing.T) {
 	result, _ := Render(input)
 	docs := splitDocs(result)
 
-	// Deployment + PDB + Service + Certificate + IngressRoute + HPA = 6
-	if len(docs) != 6 {
-		t.Fatalf("expected 6 YAML documents (Deployment, PDB, Service, Certificate, IngressRoute, HPA), got %d", len(docs))
+	// Deployment + PDB + Service + Certificate + body-limit Middleware + IngressRoute + HPA = 7
+	if len(docs) != 7 {
+		t.Fatalf("expected 7 YAML documents (Deployment, PDB, Service, Certificate, Middleware, IngressRoute, HPA), got %d", len(docs))
 	}
 }
 
@@ -580,9 +580,9 @@ func TestRenderDeployment_ScaleToZero_ServerDocCount(t *testing.T) {
 	result, _ := Render(input)
 	docs := splitDocs(result)
 
-	// Deployment + PDB + Service + Certificate + IngressRoute + ScaledObject + HTTPScaledObject = 7
-	if len(docs) != 7 {
-		t.Fatalf("expected 7 YAML documents for server with scale-to-zero, got %d", len(docs))
+	// Deployment + PDB + Service + Certificate + Middleware + IngressRoute + ScaledObject + HTTPScaledObject = 8
+	if len(docs) != 8 {
+		t.Fatalf("expected 8 YAML documents for server with scale-to-zero, got %d", len(docs))
 	}
 }
 

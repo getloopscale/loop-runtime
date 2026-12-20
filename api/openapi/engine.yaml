@@ -127,9 +127,21 @@ paths:
       tags:
       - projects
       summary: Delete a project
+      description: >-
+        Records the deletion and answers at once; the deletion runs in the background and
+        is retried until it finishes. A repeated DELETE while it runs answers the same
+        deletion. Follow it at status_url until state is "deleted".
       responses:
-        '200':
-          description: delete a project
+        "202":
+          description: deletion accepted
+          headers:
+            Location:
+              description: the deletion's status path, /api/v1/project-deletions/{id}
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProjectDeletion"}
+        "404": {$ref: "#/components/responses/NotFound"}
 
   /api/v1/projects/{name}/status:
     parameters: [$ref: "#/components/parameters/ProjectName"]
@@ -160,6 +172,10 @@ paths:
               schema: {$ref: "#/components/schemas/Build"}
         "409":
           description: concurrent build rejected
+        "503":
+          description: "the tenant's cell cannot reach the CPU or memory the apps add (CELL_CAPACITY_EXHAUSTED); the problem names the cell and the shortfall, nothing was built, and Retry-After says when to try again"
+          headers:
+            Retry-After: {schema: {type: integer}, description: seconds to wait before retrying}
 
   /api/v1/projects/{name}/builds:
     parameters: [$ref: "#/components/parameters/ProjectName"]
@@ -455,6 +471,26 @@ paths:
             application/json:
               schema: {type: object, additionalProperties: true}
 
+  /api/v1/admin/tenants/{tenant}/builds/{id}/logs:
+    parameters:
+      - {name: tenant, in: path, required: true, schema: {type: string}}
+      - $ref: "#/components/parameters/BuildID"
+    get:
+      tags: [admin]
+      summary: A build's unfiltered logs (admin)
+      description: >-
+        Every container line of the build, the raw main-container output included, for
+        on-call. Needs the admin service secret and LOOP_RUNTIME_ADMIN_API; the public edge
+        refuses it. The user route refuses ?mode=debug (#1014).
+      responses:
+        "200":
+          description: unfiltered build logs
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: true}
+        "404":
+          description: no such build for the tenant, or the admin API is off
+
   /api/v1/builds/{id}/logs:
     parameters: [$ref: "#/components/parameters/BuildID"]
     get:
@@ -548,8 +584,32 @@ paths:
     delete:
       tags: [environments]
       summary: Delete a project environment
+      description: Records the deletion of one environment; see DELETE /api/v1/projects/{name}.
       responses:
-        "200": {description: deleted}
+        "202":
+          description: deletion accepted
+          headers:
+            Location:
+              description: the deletion's status path, /api/v1/project-deletions/{id}
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProjectDeletion"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /api/v1/project-deletions/{id}:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      tags: [projects]
+      summary: Get a project deletion
+      description: A finished deletion stays readable with state "deleted".
+      responses:
+        "200":
+          description: deletion
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProjectDeletion"}
         "404": {$ref: "#/components/responses/NotFound"}
 
   /api/v1/projects/{name}/promote:
@@ -609,6 +669,10 @@ paths:
         "200": {description: scaled}
         "402": {description: plan upgrade required}
         "404": {description: "project not found (PROJECT_NOT_FOUND), or an app the active release of the environment does not declare (APP_NOT_FOUND)"}
+        "503":
+          description: "the tenant's cell cannot reach the replicas the scale adds (CELL_CAPACITY_EXHAUSTED); the scale was not saved, the running app is unchanged, and Retry-After says when to try again"
+          headers:
+            Retry-After: {schema: {type: integer}, description: seconds to wait before retrying}
 
   /api/v1/projects/{project}/previews:
     parameters:
@@ -825,8 +889,9 @@ paths:
       - health
       summary: Deep health check
       description: >-
-        Superseded by /api/v1/health/ready, which answers identically. Kept because deployment
-        probes point at it; removal is a separate item after a deprecation deadline (B-123).
+        Every dependency: the database, the deploy path's (Argo CD, Gitea, as connected,
+        auth_failed or unreachable) and cell discovery; 503 when any is degraded. For operators
+        and the validation; the readiness probe is /api/v1/health/ready (#1016).
       responses:
         '200':
           description: deep health check
@@ -836,15 +901,15 @@ paths:
       - health
       summary: Readiness — the service can take traffic
       description: >-
-        The ecosystem-canonical readiness name (loop-runtime-contracts/httpsurface, D5). Checks the
-        database and every registered service; 200 when all are healthy, 503 when any is degraded.
-        Shares the handler with /api/v1/health/deep, whose name describes how the check is
-        implemented rather than what it answers.
+        The readiness probe (loop-runtime-contracts/httpsurface, D5): the process and its database.
+        The deploy path's dependencies (Argo CD, Gitea) are not part of it, so a GitOps failure
+        degrades deploys, rollbacks and promotions, which answer 503 DEPLOY_DEPENDENCY_UNAVAILABLE,
+        and leaves the rest of the API serving. /api/v1/health/deep shows every dependency.
       responses:
         '200':
-          description: every dependency answered; safe to route traffic here
+          description: the database answers; safe to route traffic here
         '503':
-          description: a dependency is degraded; do not route traffic here
+          description: the database does not answer; do not route traffic here
   /api/v1/projects/{name}/build-envs:
     parameters:
     - name: name
@@ -1086,6 +1151,25 @@ components:
     Project:
       type: object
       additionalProperties: true
+    ProjectDeletion:
+      type: object
+      required: [id, project, environment, state, step, attempts, last_error, requested_at, updated_at, completed_at, status_url]
+      properties:
+        id: {type: string}
+        project: {type: string}
+        environment: {type: string, description: '"" for the whole project'}
+        state: {type: string, enum: [deleting, deleted]}
+        step:
+          type: string
+          description: >-
+            the step the deletion is at: stop_deploys, tenant_environments, gitops_paths,
+            project_links, registry_repositories or project_row; "" before the first attempt
+        attempts: {type: integer}
+        last_error: {type: string, description: the error of the last failed attempt while the deletion retries}
+        requested_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        completed_at: {type: string, format: date-time, nullable: true}
+        status_url: {type: string}
     Build:
       type: object
       additionalProperties: true

@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package healthhttp
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
+	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
+	errorshttp "github.com/getloopscale/loop-runtime/pkg/errors/http"
+)
+
+// Dependency states a check reports.
+const (
+	stateConnected   = "connected"
+	stateAuthFailed  = "auth_failed"
+	stateUnreachable = "unreachable"
+)
+
+const dependencyCheckInterval = 30 * time.Second
+
+// DependencyMonitor checks the dependencies of the deploy path (Argo CD, Gitea) on every
+// replica, every 30 seconds, and keeps what it saw (#1016). They are not part of readiness:
+// the pod serves everything else without them. The deploy routes read the monitor to refuse
+// at once while one is down, the deep health check shows it, and
+// loop_runtime_deploy_dependency_up publishes it.
+type DependencyMonitor struct {
+	services []ServiceHealthChecker
+	mu       sync.RWMutex
+	states   map[string]string
+}
+
+// NewDependencyMonitor returns a monitor of services; it knows nothing until RunOnce.
+func NewDependencyMonitor(services ...ServiceHealthChecker) *DependencyMonitor {
+	return &DependencyMonitor{services: services, states: map[string]string{}}
+}
+
+// Start checks every 30 seconds until ctx is done.
+func (m *DependencyMonitor) Start(ctx context.Context) {
+	ticker := time.NewTicker(dependencyCheckInterval)
+	defer ticker.Stop()
+	for {
+		m.RunOnce(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// RunOnce checks every dependency once.
+func (m *DependencyMonitor) RunOnce(ctx context.Context) {
+	for _, svc := range m.services {
+		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		state := checkState(svc.Check(checkCtx))
+		cancel()
+		up := 0.0
+		if state == stateConnected {
+			up = 1
+		}
+		metrics.DeployDependencyUp.WithLabelValues(svc.Name()).Set(up)
+		m.mu.Lock()
+		m.states[svc.Name()] = state
+		m.mu.Unlock()
+	}
+}
+
+// States returns the last state of each dependency checked.
+func (m *DependencyMonitor) States() map[string]string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]string, len(m.states))
+	for name, state := range m.states {
+		out[name] = state
+	}
+	return out
+}
+
+// down returns the first dependency, by name, whose last check failed.
+func (m *DependencyMonitor) down() (name, state string, ok bool) {
+	states := m.States()
+	names := make([]string, 0, len(states))
+	for n := range states {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if states[n] != stateConnected {
+			return n, states[n], true
+		}
+	}
+	return "", "", false
+}
+
+func checkState(err error) string {
+	switch {
+	case err == nil:
+		return stateConnected
+	case errors.Is(err, ErrServiceAuthFailed):
+		return stateAuthFailed
+	default:
+		return stateUnreachable
+	}
+}
+
+// RequireDeployDependencies refuses a request on the deploy path with 503
+// DEPLOY_DEPENDENCY_UNAVAILABLE while the monitor last saw one of its dependencies down,
+// before the request starts work it could not finish. A dependency not checked yet does not
+// refuse. A nil monitor refuses nothing.
+func RequireDeployDependencies(m *DependencyMonitor) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		if m == nil {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if name, state, down := m.down(); down {
+				errorshttp.WriteJSON(w, r, loopruntimeerrors.NewDeployDependencyUnavailable(name, state))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}

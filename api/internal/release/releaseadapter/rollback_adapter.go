@@ -19,6 +19,7 @@ func (a *RollbackServiceAdapter) Rollback(ctx context.Context, req rollbackhttp.
 	result, err := a.Orchestrator.Rollback(ctx, release.RollbackRequest{
 		TenantID:      req.TenantID,
 		ProjectID:     req.ProjectID,
+		ProjectRef:    req.ProjectRef,
 		ProjectName:   req.ProjectName,
 		Environment:   req.Environment,
 		ToReleaseID:   req.ToReleaseID,

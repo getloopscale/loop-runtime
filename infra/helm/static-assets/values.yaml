@@ -59,3 +59,7 @@ containerSecurityContext:
   readOnlyRootFilesystem: true
   capabilities:
     drop: ["ALL"]
+
+# The PriorityClass of the chart's pods. The cell helmfile sets the platform class, above every
+# tenant class, so no tenant pod preempts them (#893). Empty runs them at the cluster's default.
+priorityClassName: ""

@@ -3,6 +3,7 @@
 {{- if .enabled }}
 {{- $host := required "public-routes: console.host is required" .host }}
 {{- $identity := $.Values.identity }}
+{{- $denied := include "public-routes.denied" $ }}
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
@@ -18,7 +19,7 @@ spec:
   routes:
     # The dashboard's Kratos calls stay on its own origin. Only whoami of /sessions is
     # public; the rest of /sessions lists and revokes sessions and is not routed.
-    - match: Host(`{{ $host }}`) && (PathPrefix(`/self-service/`) || Path(`/sessions/whoami`))
+    - match: Host(`{{ $host }}`) && (PathPrefix(`/self-service/`) || Path(`/sessions/whoami`)){{ $denied }}
       kind: Rule
       priority: 300
       {{- with $.Values.middlewares }}
@@ -30,7 +31,7 @@ spec:
           namespace: {{ $identity.namespace }}
           port: {{ $identity.kratos.port }}
     # GitHub signs its webhook with HMAC and carries no token; it goes to the API itself.
-    - match: Host(`{{ $host }}`) && Path(`/api/v1/webhooks/github`)
+    - match: Host(`{{ $host }}`) && Path(`/api/v1/webhooks/github`){{ $denied }}
       kind: Rule
       priority: 300
       {{- with $.Values.middlewares }}
@@ -42,7 +43,7 @@ spec:
           port: {{ .api.port }}
     # The streams of loop-console (Server-Sent Events) skip the buffering middleware,
     # which would hold each one until it ends (charts/loop-runtime-common ingressRoute).
-    - match: Host(`{{ $host }}`) && (PathPrefix(`/v1/`) || PathPrefix(`/engine/`)) && PathRegexp(`/(stream|timeline)$`)
+    - match: Host(`{{ $host }}`) && (PathPrefix(`/v1/`) || PathPrefix(`/engine/`)) && PathRegexp(`/(stream|timeline)$`){{ $denied }}
       kind: Rule
       priority: 250
       {{- with $.Values.streamMiddlewares }}
@@ -53,7 +54,7 @@ spec:
         - name: {{ .cloud.service }}
           port: {{ .cloud.port }}
     # loop-console: the browser API, the OAuth2 login and consent handlers, the engine proxy.
-    - match: Host(`{{ $host }}`) && (PathPrefix(`/v1/`) || PathPrefix(`/engine/`) || Path(`/auth/login`) || Path(`/auth/login/complete`) || Path(`/auth/consent`) || Path(`/auth/device`))
+    - match: Host(`{{ $host }}`) && (PathPrefix(`/v1/`) || PathPrefix(`/engine/`) || Path(`/auth/login`) || Path(`/auth/login/complete`) || Path(`/auth/consent`) || Path(`/auth/device`)){{ $denied }}
       kind: Rule
       priority: 200
       {{- with $.Values.middlewares }}
@@ -64,7 +65,7 @@ spec:
         - name: {{ .cloud.service }}
           port: {{ .cloud.port }}
     # The bundle. /internal is never public.
-    - match: Host(`{{ $host }}`) && !PathPrefix(`/internal`) && !PathPrefix(`/sessions`)
+    - match: Host(`{{ $host }}`) && !PathPrefix(`/internal`) && !PathPrefix(`/sessions`){{ $denied }}
       kind: Rule
       priority: 100
       {{- with $.Values.middlewares }}

@@ -27,7 +27,7 @@ import (
 
 const (
 	// replicaImage is the base of the API's own image (api/Dockerfile).
-	replicaImage       = "alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2"
+	replicaImage       = "mirror.gcr.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2"
 	replicaBootTimeout = 60 * time.Second
 )
 
@@ -78,6 +78,9 @@ func startAPIReplicas(t *testing.T, n int, cluster *fakeKubernetes, shareDir str
 		"BUILD_KUBECONFIG=/cluster/kubeconfig", "BUILD_KUBE_CONTEXT=test",
 		"CELL_0_KUBECONFIG=/cluster/kubeconfig", "CELL_0_KUBE_CONTEXT=test",
 		"LOOP_RUNTIME_CLUSTER_ISSUER=test",
+		"LOOP_RUNTIME_CUSTOM_DOMAIN_TLS=cell",
+		// The API has no default mode; these replicas are local development.
+		"LOOP_RUNTIME_ENV=development",
 		"GITEA_URL=http://127.0.0.1:1", "GITEA_TOKEN=test",
 	}, env...)
 

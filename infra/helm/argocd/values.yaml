@@ -32,6 +32,11 @@ controller:
   # pods. At L3+ a single controller saturates reconciling 100+ Apps,
   # causing sync latency >15min. Sharding cuts p95 sync below 60s.
   # Plan: 50k-immediate-focus
+  # Each cluster is pinned to a controller through its Secret's `shard` key
+  # (bootstrap-aws-clusters.sh: build 0, then each cell the next, mod replicas;
+  # #1002). Capacity rule: one controller per cluster while clusters <=
+  # replicas; past that clusters share controllers in turn, so raise replicas
+  # with the cells.
   replicas: 3
   # fix-all-platform-issues-plan T3.1 BUG-FIX (mgmt-argocd duplicate env var):
   # The upstream argo-cd chart 7.3.11 auto-injects ARGOCD_CONTROLLER_REPLICAS
@@ -129,6 +134,12 @@ repoServer:
     # if needed.
   metrics:
     enabled: true
+    # Scraped by the kubernetes-service-endpoints job, as the controller's: the capacity
+    # run reads its git request latency and pending requests (#969).
+    service:
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8084"
     serviceMonitor:
       enabled: true
       additionalLabels:
@@ -287,11 +298,17 @@ notifications:
       headers:
       - name: Content-Type
         value: application/json
-      # MEET-2026-04-04-029 P0: Must match LOOP_RUNTIME_ARGO_CALLBACK_SECRET.
-      # Production: overridden by Pulumi with RandomPassword-generated secret.
-      # Dev: uses this default. NEVER use this value in production.
+      # MEET-2026-04-04-029 P0: Must match LOOP_RUNTIME_ARGO_CALLBACK_SECRET. The
+      # notifications controller replaces the reference with that key of
+      # argocd-notifications-secret, so the secret never sits in these values.
       - name: Authorization
-        value: "Bearer cb-loop-runtime-dev-local-only"
+        value: "Bearer $loop-runtime-api-callback-secret"
+  # argocd-notifications-secret holds loop-runtime-api-callback-secret. Local profiles let the
+  # chart write it from values-local-secrets.yaml; everywhere else it is a Secret of its own
+  # (written by aws-secrets-manager where profile.awsSecretsManager is on), not one the
+  # release creates from values.
+  secret:
+    create: false
   # Template: sends sync status as JSON payload
   templates:
     template.sync-completed: |

@@ -175,3 +175,26 @@ func TestDrillCellBootstrapLabelsTheCredentialWithTheCanonicalCellLabel(t *testi
 		t.Errorf("drill render still carries a loop-runtime.dev/ label:\n%s", s)
 	}
 }
+
+// ARGOCD_SHARD pins the cell to one Argo CD application controller through the credential.
+func TestClusterCredentialCreateRendersTheArgoCDShard(t *testing.T) {
+	kc := writeKubeconfig(t, "https://cell-1.example.com")
+	docs, out, err := renderCC(t, []string{"ARGOCD_SHARD=2"}, "cell-1", "cell-1", kc)
+	if err != nil {
+		t.Fatalf("render: %v\n%s", err, out)
+	}
+	spec, _ := docs["ClusterCredential"]["spec"].(map[string]any)
+	if spec["argoCDShard"] != 2 {
+		t.Errorf("spec.argoCDShard = %v, want 2\n%s", spec["argoCDShard"], out)
+	}
+	docs, out, err = renderCC(t, nil, "cell-1", "cell-1", kc)
+	if err != nil {
+		t.Fatalf("render: %v\n%s", err, out)
+	}
+	if _, ok := docs["ClusterCredential"]["spec"].(map[string]any)["argoCDShard"]; ok {
+		t.Errorf("no ARGOCD_SHARD must leave spec.argoCDShard unset\n%s", out)
+	}
+	if _, out, err = renderCC(t, []string{"ARGOCD_SHARD=two"}, "cell-1", "cell-1", kc); err == nil {
+		t.Errorf("ARGOCD_SHARD=two must be refused\n%s", out)
+	}
+}

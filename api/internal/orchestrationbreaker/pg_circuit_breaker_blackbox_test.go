@@ -364,3 +364,15 @@ func TestCircuitBreaker_ImplementsSyncClient(t *testing.T) {
 	// Compile-time check
 	var _ deploycontracts.SyncClient = (*orchestrationbreaker.CircuitBreakerSyncClient)(nil)
 }
+
+// An Argo CD client that cannot tell whether a sync applied makes the question fail, never
+// answer "applied": the domain provisioner would then mark a host active that does not route
+// yet (#962).
+func TestSyncAppliedSince_AClientThatCannotTellFails(t *testing.T) {
+	cb := orchestrationbreaker.NewCircuitBreakerSyncClient(&fakeInnerSync{}, defaultCBConfig(), testLogger)
+
+	applied, err := cb.SyncAppliedSince(context.Background(), "tn-1-app-production", time.Now())
+	if applied || err == nil {
+		t.Errorf("applied %v, err %v; want an error", applied, err)
+	}
+}

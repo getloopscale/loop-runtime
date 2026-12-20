@@ -13,7 +13,7 @@ func bootstrapUserArgs() []string {
 	return []string{"bootstrap-user",
 		"--user-id", "loop-runtime-bootstrap", "--email", "bootstrap@loop-runtime.local",
 		"--display-name", "Bootstrap User", "--username", "bootstrap",
-		"--account-id", "acct-bootstrap", "--tenant-id", "tn-e2etest", "--role", "owner"}
+		"--account-id", "acct-bootstrap", "--tenant-id", "tn-e2etest", "--cell-id", "cell-0", "--role", "owner"}
 }
 
 func TestSQLBootstrapUserPrintsTheSeedScript(t *testing.T) {

@@ -120,7 +120,7 @@ func TestRollback_DoesNotWaitForSecrets(t *testing.T) {
 	secrets := &orderedSecrets{log: &stepLog{}, err: errors.New("the secret store is down")}
 	activator := NewContainerDeliveryActivator(ContainerDeliveryDeps{
 		Sync: &fakeSyncContainer{}, GitOps: &fakeGitOpsContainer{commitSHA: "sha"},
-		GitReader: &fakeGitReaderContainer{manifests: []byte("m")}, Locker: &fakeLockerContainer{},
+		Locker:  &fakeLockerContainer{},
 		Secrets: secrets,
 	})
 

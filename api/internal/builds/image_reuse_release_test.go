@@ -84,6 +84,7 @@ func TestReconcile_ReusedImageIsRecordedOnTheReleaseAndAttestation(t *testing.T)
 		&fakeDomainQuerier{}, &fakeAppCRMgr{}, events,
 		slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
 		BuildReconcileLoopConfig{RegistryURL: "registry.test", BaseDomain: "test.local", ClusterIssuer: "test-issuer"})
+	loop.WithPlanLookup(&fakePlanLookup{})
 
 	loop.reconcileBuild(context.Background(), b)
 

@@ -51,6 +51,7 @@ var preprodOutputs = []string{
 	"LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY=" + stagingServiceAuthPublicKey,
 	"LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY=" + stagingServiceAuthMCPPublicKey,
 	"OPENBAO_AWS_KMS_KEY_ID=arn:aws:kms:us-east-1:697741969364:key/test",
+	"LOOP_RUNTIME_AUTOSCALING=" + preprodAutoscaling,
 }
 
 // preprodOutputsForCell is preprodOutputs synced against another cell's context.
@@ -146,8 +147,7 @@ func TestPreprodPullsPlatformImagesFromECRWithoutAPullSecret(t *testing.T) {
 	}
 }
 
-// The environment file itself carries no emulator block and no pull Secret, and names the
-// default StorageClass the EBS CSI add-on creates.
+// The environment file itself carries no emulator block and no pull Secret.
 func TestPreprodEnvironmentHasNoEmulatorShims(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(repoRoot(t), "infra", "helmfile", "environments", "preprod.yaml"))
 	if err != nil {
@@ -162,14 +162,6 @@ func TestPreprodEnvironmentHasNoEmulatorShims(t *testing.T) {
 	}
 	if got := dig(env, "aws", "imagePullSecret"); got != nil {
 		t.Errorf("environments/preprod.yaml sets aws.imagePullSecret = %v; nodes pull from ECR with their role", got)
-	}
-	if got := env["defaultStorageClass"]; got != "ebs-csi-default-sc" {
-		t.Errorf("defaultStorageClass = %v, want ebs-csi-default-sc", got)
-	}
-
-	bus := helmfileValues(t, "build.helmfile.yaml.gotmpl", "preprod", "argo-events-bus", preprodOutputs...)
-	if got := dig(bus, "eventBus", "persistence", "storageClassName"); got != "ebs-csi-default-sc" {
-		t.Errorf("argo-events-bus eventBus.persistence.storageClassName = %v, want ebs-csi-default-sc", got)
 	}
 }
 

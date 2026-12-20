@@ -94,8 +94,8 @@ func Seed(ctx context.Context, cfg SeedConfig) (*SeedResult, error) {
 
 		// Insert tenant (idempotent)
 		_, err = db.ExecContext(ctx, `
-			INSERT INTO tenants (id, display_name, plan, owner_id)
-			VALUES ($1, $2, 'starter', $3)
+			INSERT INTO tenants (id, display_name, plan, owner_id, cell_id)
+			VALUES ($1, $2, 'starter', $3, 'cell-0')
 			ON CONFLICT (id) DO NOTHING`,
 			tenantID, displayName, userID)
 		if err != nil {

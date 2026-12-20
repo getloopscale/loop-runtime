@@ -54,7 +54,7 @@ var _ = Describe("J-11 Domains", Label("live", "dogfood", "j11"), func() {
 			// A fresh name under the test zone has no TXT record, so the lookup is
 			// real and its answer is "not found". The engine refuses reserved names
 			// such as example.com.
-			domain := fmt.Sprintf("journey-%d.%s", time.Now().UnixNano(), envOr("LOOP_RUNTIME_DOGFOOD_TEST_DOMAIN", "theokit.dev"))
+			domain := fmt.Sprintf("journey-%d.%s", time.Now().UnixNano(), envOr("LOOP_RUNTIME_DOGFOOD_TEST_DOMAIN", "usetheo.dev"))
 			engine := NewEngine(env, jwt)
 			call := func(ctx context.Context, method, path string, in any) map[string]any {
 				out := map[string]any{}

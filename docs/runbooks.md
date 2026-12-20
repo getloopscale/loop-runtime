@@ -389,6 +389,23 @@ and the database disagree about where a customer lives.
 | `BuildFailureRateHigh` (5m) | >10% of builds FAILED over 5m | recent Argo Workflow failures; check whether one step (clone, sign, push) dominates |
 | `LoopRuntimeBuildQueueSlow` (5m) | `loop_runtime_build_queue_depth > 5` | `maxConcurrentBuildsPerCell` is 20 — a depth of 5 is early, not saturated |
 
+## Cell capacity
+
+The API admits every signup, deploy and scale against what the tenant's cell can still
+reach: the free CPU and memory of its last usage sample, minus what was admitted after
+that sample. A request that does not fit gets `503 CELL_CAPACITY_EXHAUSTED` with
+`Retry-After: 120` and a message naming the cell and the shortfall, before anything is
+written to GitOps.
+
+| Alert | Fires on | First look |
+|---|---|---|
+| `LoopRuntimeCellHeadroomLow` (10m) | `max by (cell) (loop_runtime_cell_reachable_cpu_millicores) < 1000` or memory under 1 GiB | which tenants grew on that cell (`environment_demands` by `cell_id`, newest `admitted_at`); raise the NodePool CPU limit of the cell or open a new cell before customers are refused |
+| `LoopRuntimeCellCapacityRefusals` | any increase of `loop_runtime_placement_capacity_refusals_total{reason}` in 10m | the API log line `placement: capacity refused` names the cell and the demand; `reason` says whether a signup, a deploy or a scale was refused. Same fix as above |
+
+The gauges come from the usage sampler. When no fresh sample exists, admission lets
+requests through and logs a warning, so a silent gauge with no refusals can mean the
+sampler stopped: check `loop_runtime_cell_reachable_cpu_millicores` has recent points.
+
 ## Sigstore storage
 
 `LoopRuntimeSigstorePVUsageHigh` (>80% for 30m) · `LoopRuntimeSigstorePVUsageCritical` (>95% for 5m).
@@ -550,6 +567,37 @@ Values and tokens are HMACs in both. Below, `kubectl` means
 1. `kubectl --context <secrets cluster> -n monitoring get pods -l app.kubernetes.io/name=promtail`
    and the log of the one on OpenBao's node.
 2. The entries missing from Loki are in `/openbao/audit/audit.log` and its rotated files.
+
+## ArgoCDClusterWithoutController
+
+A cell's ClusterCredential asks Argo CD to manage it, and no application controller reports
+`argocd_cluster_info` for its API server: no controller reconciles the cell, and its
+Applications have no sync or health status. Deploys to that cell never become active.
+
+1. Each controller's view: `kubectl --context core -n argocd logs argocd-application-controller-<n>
+   | grep -E 'shard|Ignoring cluster'`. Every controller should name the same shard for the
+   cell, and one of them should not ignore it.
+2. The pin: the cell's Secret `argocd/cluster-<cell>` carries `shard`, below the controllers'
+   replica count, written from the ClusterCredential's `spec.argoCDShard`.
+3. Controllers that started with a split view keep it: `kubectl --context core -n argocd
+   rollout restart statefulset/argocd-application-controller`. In preprod, use the
+   `preprod-clusters` action `experiment` with `argocd-controller-restart`.
+
+## LoopRuntimeDeployDependencyDown
+
+No loop-runtime-api replica has reached a dependency of the deploy path (`argocd` or
+`gitea`) for 5 minutes. Deploys, rollbacks and promotions answer 503
+`DEPLOY_DEPENDENCY_UNAVAILABLE`; sign-in, projects, logs and the rest keep serving, because
+readiness checks only the database (#1016).
+
+1. What the API saw: `GET /api/v1/health/deep` shows each dependency as `connected`,
+   `auth_failed` or `unreachable`.
+2. `auth_failed`: the token the API sends was refused. For Argo CD, check the account and
+   token in the API's `ARGOCD_TOKEN` against `argocd-cm` and `argocd-secret`; for Gitea, the
+   API's `GITEA_TOKEN`.
+3. `unreachable`: check the dependency's pods and Service from core, and the network path
+   from the API's namespace.
+4. The alert clears 30 seconds after the dependency answers again; nothing has to restart.
 
 ## Related
 

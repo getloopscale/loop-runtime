@@ -1,4 +1,4 @@
-FROM golang:1.26.11-alpine3.23@sha256:23f198931d4bd83b4f5a613bd75656257ae8bf832dcbc2db80e1050b5219ca2a AS builder
+FROM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS builder
 WORKDIR /workspace
 
 ENV GOWORK=off
@@ -101,7 +101,7 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
     && CGO_ENABLED=0 go build -trimpath -ldflags="$LDFLAGS" -o /loop-runtime-mcp ./cmd/mcp/
 
 # Build migrate from source (same Go toolchain) to avoid CVEs in pre-compiled binary.
-FROM golang:1.26.11-alpine3.23@sha256:23f198931d4bd83b4f5a613bd75656257ae8bf832dcbc2db80e1050b5219ca2a AS migrate-builder
+FROM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS migrate-builder
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go install -tags 'postgres' -trimpath -ldflags="-s -w" \
@@ -115,7 +115,11 @@ LABEL org.opencontainers.image.description="LoopRuntime PaaS API server"
 
 # The base is pinned by digest, and Alpine publishes security fixes to its repository before
 # a new base image exists, so the packages the base installed are upgraded here.
-RUN apk upgrade --no-cache && apk add --no-cache ca-certificates git && adduser -D -u 1000 loop-runtime
+# OS_PATCH_RUN changes on every publish (build-publish.yml passes the run id), so the
+# `apk upgrade` layer below is never served from the build cache and carries the Alpine
+# fixes of the build day (#748). Local builds keep the default and may reuse the layer.
+ARG OS_PATCH_RUN=local
+RUN echo "patching OS packages for run ${OS_PATCH_RUN}" && apk upgrade --no-cache && apk add --no-cache ca-certificates git && adduser -D -u 1000 loop-runtime
 COPY --from=builder /loop-runtime-api /loop-runtime-api
 COPY --from=builder /loop-runtime-controller /loop-runtime-controller
 # The platform MCP server (#390) runs from this image as its own Deployment.

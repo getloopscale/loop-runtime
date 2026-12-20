@@ -1,0 +1,16 @@
+# Where Gitea's database is. The in-cluster postgresql release where the environment installs
+# it (inClusterPostgres), and otherwise the managed database of the environment, whose address
+# the sync exports as LOOP_RUNTIME_DB_HOST and LOOP_RUNTIME_DB_PORT (RDS on staging and preprod,
+# the managed PostgreSQL the DigitalOcean environments were built with). An environment
+# without either has no database to name, and the render stops here instead of pointing Gitea
+# at a Service no release installs (#939).
+gitea:
+  config:
+    database:
+{{- if .Values.inClusterPostgres }}
+      HOST: postgresql.loop-runtime-system.svc.cluster.local:5432
+      SSL_MODE: disable
+{{- else }}
+      HOST: '{{ requiredEnv "LOOP_RUNTIME_DB_HOST" }}:{{ env "LOOP_RUNTIME_DB_PORT" | default "5432" }}'
+      SSL_MODE: require
+{{- end }}

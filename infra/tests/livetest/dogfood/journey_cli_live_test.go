@@ -36,7 +36,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -186,7 +185,7 @@ var _ = Describe("CLI", Ordered, Label("live", "dogfood", "cli"), func() {
 			}
 			cleanup, cancelCleanup := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancelCleanup()
-			err := engine.json(cleanup, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(CLIProject), idempotencyKey(), nil, nil)
+			err := engine.DeleteProject(cleanup, CLIProject)
 			if err != nil && !IsNotFound(err) {
 				GinkgoWriter.Printf("cleanup: could not delete %s: %v\n", CLIProject, err)
 			}

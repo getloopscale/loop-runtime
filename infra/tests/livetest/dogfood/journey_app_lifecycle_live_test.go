@@ -10,14 +10,22 @@
 // It fails when any of these stops working:
 //
 //	step 1  a source upload builds, releases and serves on its public URL
+//	step 1d a body over the edge's cap gets 413, one under it reaches the app,
+//	        and a streamed response arrives as it is written (#678)
 //	step 2  two secrets of one app both reach it after a redeploy of the
 //	        same image
+//	step 2b a promoted release reads the secrets of the environment it was
+//	        promoted to, and none of the one it came from (#618)
+//	step 2c an app reaches another environment's app through its public URL
+//	        and not through its pods, Service address or Service name
 //	step 3  a scale through the API changes the running Rollout
 //	step 4  a line the app logs arrives on the runtime log stream
 //	step 5  the metrics endpoint answers the app's ready replicas
 //	step 7  a custom domain goes from added to serving the app over HTTPS, the
 //	        loop-edge fleet serves it too, the API records its certificate, and a
-//	        removed domain stops serving
+//	        removed domain stops serving. In between, a promote to the environment
+//	        that has the domain leaves the domain and the saved scale in place (#621), and so does a
+//	        rollback to the release that ran before the domain (#625)
 //	step 8  deleting the project stops its app in every cell and takes its
 //	        public URL down (#254)
 //
@@ -40,7 +48,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -92,6 +99,8 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		target  ProbeTarget
 		appURL  string
 		buildID string
+		// promotedURL is the public URL of the environment step 2b promotes to.
+		promotedURL string
 	)
 
 	// must fails the journey with the step's own message. The error of a
@@ -145,6 +154,35 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		return id
 	}
 
+	// activeRelease waits until a release is the active one of an environment and
+	// returns the URL of that environment.
+	activeRelease := func(step, releaseID, environment string) string {
+		GinkgoHelper()
+		var environmentURL string
+		must("", WaitFor(ctx, step+": release "+releaseID+" becomes the active one of "+environment, releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			status, err := engine.Status(ctx, target.Name, environment)
+			if err != nil {
+				return false, err.Error()
+			}
+			if status.ActiveRelease == nil || status.ActiveRelease.ID != releaseID {
+				return false, "not active yet, sync " + status.SyncStatus
+			}
+			environmentURL = status.URL
+			return environmentURL != "", "the active release has no URL"
+		}))
+		return environmentURL
+	}
+
+	// promote promotes from one environment to another, waits until the release it
+	// created is the active one there, and returns the URL of that environment.
+	promote := func(step, from, to string) string {
+		GinkgoHelper()
+		releaseID, err := engine.Promote(ctx, target.Name, from, to)
+		must(step+": promote "+from+" to "+to, err)
+		By(step + ": release " + releaseID + " created")
+		return activeRelease(step, releaseID, to)
+	}
+
 	BeforeAll(func() {
 		ctx, cancel = context.WithTimeout(context.Background(), journeyBudget)
 		DeferCleanup(func() { cancel() })
@@ -190,6 +228,126 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		}))
 	})
 
+	// The tenant egress policy (getloopscale/loop-runtime#665 and #666), seen from inside the
+	// app's own pod: HTTPS to the internet and the platform's database entry open; mail
+	// ports, the instance metadata address and the VPC (the database pooler, at the address
+	// LOOP_RUNTIME_DOGFOOD_POOLER_TARGET names) dropped. A dropped connection times out, which is
+	// what a NetworkPolicy does; a refused one means a host answered, so the policy let
+	// it through.
+	It("step 1b: the app reaches the internet over HTTPS and nothing private", func() {
+		Expect(buildID).ToNot(BeEmpty(), "step 1b needs the app of step 1")
+		dial := func(host string, port int, useTLS bool) DialAnswer {
+			GinkgoHelper()
+			answer, err := ProbeDial(ctx, env.HTTPClient, appURL, host, port, useTLS)
+			must(fmt.Sprintf("step 1b: ask the app to dial %s:%d", host, port), err)
+			By(fmt.Sprintf("step 1b: %s:%d from the app: %s", host, port, answer))
+			return answer
+		}
+
+		Expect(dial("example.com", 443, true).Connected).To(BeTrue(),
+			"an app must complete a TLS handshake with a public host on 443")
+
+		if entry := os.Getenv(DatabaseEntryEnv); entry != "" {
+			host, port, err := SplitHostPort(entry)
+			must("step 1b: read "+DatabaseEntryEnv, err)
+			Expect(dial(host, port, false).Connected).To(BeTrue(),
+				"an app must reach the platform's database entry "+entry)
+		}
+
+		poolerTarget := os.Getenv(PoolerTargetEnv)
+		poolerHost, poolerPort, err := PoolerAddress(ctx, HostKubectl, os.Getenv(EdgeFleetContextEnv), poolerTarget)
+		must("step 1b: where the database pooler sits inside the network ("+poolerTarget+")", err)
+
+		for _, blocked := range []struct {
+			host string
+			port int
+			what string
+		}{
+			{"smtp.gmail.com", 25, "mail on port 25"},
+			{"smtp.gmail.com", 587, "mail submission on port 587"},
+			{"169.254.169.254", 80, "the instance metadata address"},
+			{poolerHost, poolerPort, "the database pooler inside the VPC (" + poolerTarget + ")"},
+		} {
+			answer := dial(blocked.host, blocked.port, false)
+			Expect(answer.TimedOut()).To(BeTrue(), "the tenant egress policy must drop %s (%s:%d); the app saw: %s",
+				blocked.what, blocked.host, blocked.port, answer)
+		}
+	})
+
+	// The app's public route counts requests per client (getloopscale/loop-runtime#677): the
+	// cell's rate-limit middleware admits a burst of 200 and 100 a second after it, per
+	// Traefik pod. Whether 1000 requests at once pass that depends on how fast this host
+	// sends them (on staging one run got 235 429s, the next none), so the step sends rounds
+	// of 1000 until Traefik refuses some, at most 5, and reports the rate it reached. The
+	// app never answers 429 itself.
+	It("step 1c: the app's public route refuses a client past its rate limit, then serves it again", func() {
+		Expect(buildID).ToNot(BeEmpty(), "step 1c needs the app of step 1")
+		const rounds, perRound = 5, 1000
+		total := map[int]int{}
+		started := time.Now()
+		for round := 1; round <= rounds && total[http.StatusTooManyRequests] == 0; round++ {
+			statuses, err := BurstApp(ctx, env.HTTPClient, appURL, "/health", perRound, 128)
+			must(fmt.Sprintf("step 1c: round %d of %d requests to %s/health", round, perRound, appURL), err)
+			By(fmt.Sprintf("step 1c: round %d: %v", round, statuses))
+			for status, n := range statuses {
+				total[status] += n
+			}
+		}
+		sent := 0
+		for _, n := range total {
+			sent += n
+		}
+		rate := float64(sent) / time.Since(started).Seconds()
+		By(fmt.Sprintf("step 1c: %d requests at %.0f a second: %v", sent, rate, total))
+		Expect(total[http.StatusTooManyRequests]).To(BeNumerically(">", 0),
+			"the route admitted %d requests at %.0f a second from one client; the rate limit is not on it", sent, rate)
+		Expect(total[http.StatusOK]).To(BeNumerically(">=", 200), "the route must admit at least its burst of 200")
+		Expect(total[http.StatusOK]+total[http.StatusTooManyRequests]).To(Equal(sent),
+			"every request must be answered or refused for the rate: %v", total)
+
+		must("", WaitFor(ctx, "step 1c: GET "+appURL+"/health answers 200 again", 30*time.Second, 2*time.Second, func(ctx context.Context) (bool, string) {
+			status, err := CallApp(ctx, env.HTTPClient, appURL, "/health")
+			if err != nil {
+				return false, err.Error()
+			}
+			return status == http.StatusOK, fmt.Sprintf("HTTP %d", status)
+		}))
+	})
+
+	It("step 1d: the app's public route refuses a body over the cap with 413 and streams a response as it is written", func() {
+		Expect(buildID).ToNot(BeEmpty(), "step 1d needs the app of step 1")
+		// The route's body-limit middleware caps the body at the plan's app_request_body_mb,
+		// 32 MiB on every plan (migration 000082, #678). The probe announces 64 MiB and sends
+		// it until the edge answers: Traefik refuses on the length, before the body, but on
+		// staging the emulated load balancer in front of it reads the whole body first.
+		status, err := ProbeOversizedBody(ctx, appURL, "/size", 64<<20, nil)
+		must("step 1d: POST "+appURL+"/size announcing 64 MiB", err)
+		Expect(status).To(Equal(http.StatusRequestEntityTooLarge), "a body over the cap reached past the edge (HTTP %d)", status)
+
+		got, err := ProbeBodySize(ctx, env.HTTPClient, appURL, 1<<20)
+		must("step 1d: POST "+appURL+"/size with 1 MiB", err)
+		Expect(got).To(Equal(1<<20), "a body under the cap must reach the app whole")
+
+		// Three events two seconds apart: a response held until it ends delivers the first
+		// after four seconds, together with the last.
+		timing, err := ProbeStream(ctx, env.HTTPClient, appURL, 3, 2*time.Second)
+		must("step 1d: GET "+appURL+"/stream", err)
+		By(fmt.Sprintf("step 1d: first event after %s, last after %s", timing.First, timing.Last))
+		Expect(timing.Events).To(Equal(3))
+		Expect(timing.First).To(BeNumerically("<", 2*time.Second), "the first event waited for the stream to end: the response is buffered")
+		Expect(timing.Last-timing.First).To(BeNumerically(">=", 3*time.Second), "the events arrived together")
+
+		// The object as the cell stored it: a cell whose Middleware CRD predates Traefik
+		// v3.8.0 drops disableResponseBuffer without an error, and only this read shows it.
+		namespace := TenantNamespace(target.TenantID, target.Name, ProbeEnvironment)
+		limit, cell, err := AppBodyLimit(ctx, HostKubectl, CellContexts(), namespace, target.Name+"-"+ProbeApp)
+		must("step 1d: read the body-limit Middleware of "+target.Name+"-"+ProbeApp, err)
+		By(fmt.Sprintf("step 1d: %s stores %+v", cell, limit))
+		Expect(limit.DisableResponseBuffer).To(BeTrue(), "the Middleware on %s has no disableResponseBuffer: its CRD dropped it and responses are buffered", cell)
+		Expect(limit.DisableRequestBuffer).To(BeFalse())
+		Expect(limit.MaxRequestBodyBytes).To(Equal(int64(32 << 20)))
+	})
+
 	It("step 2: delivers two secrets of one app after a redeploy of the same image", func() {
 		Expect(buildID).ToNot(BeEmpty(), "step 2 needs the build of step 1")
 		digests := map[string]string{}
@@ -219,6 +377,91 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 				}
 				return true, ""
 			}))
+		}
+	})
+
+	It("step 2b: a promoted app reads the target environment's secrets and not the source's", func() {
+		Expect(buildID).ToNot(BeEmpty(), "step 2b needs the build of step 1")
+		// Only the first secret exists in the target, with a value of its own, set
+		// before the promote creates the environment.
+		value, err := NewSecretValue()
+		must("step 2b: generate the value of "+firstSecretName, err)
+		must("step 2b: set the secret "+firstSecretName+" in "+PromotedEnvironment,
+			engine.SetSecret(ctx, target.Name, PromotedEnvironment, ProbeApp, firstSecretName, value))
+
+		promotedURL = promote("step 2b", ProbeEnvironment, PromotedEnvironment)
+
+		must("", WaitFor(ctx, "step 2b: the promoted app reads "+firstSecretName+" with the target's value and no "+secondSecretName, releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			own, err := ProbeVariable(ctx, env.HTTPClient, promotedURL, firstSecretName)
+			if err != nil {
+				return false, err.Error()
+			}
+			if !own.Present || own.SHA256 == nil {
+				return false, firstSecretName + " is not set in the promoted app"
+			}
+			if *own.SHA256 != SecretDigest(value) {
+				return false, firstSecretName + " has another value than the target's"
+			}
+			foreign, err := ProbeVariable(ctx, env.HTTPClient, promotedURL, secondSecretName)
+			if err != nil {
+				return false, err.Error()
+			}
+			return !foreign.Present, secondSecretName + " of " + ProbeEnvironment + " reached the promoted app"
+		}))
+	})
+
+	// Network isolation between environments, and so between tenants: every environment of
+	// every tenant is a namespace of its own, and the policies the environment operator puts
+	// there name no tenant. So the step first checks that the namespace of step 2b denies all
+	// by default and admits ingress from Traefik alone, which makes what it then sees from
+	// one namespace hold for any other tenant's. Then, from inside the app of step 1, the
+	// promoted app's pods, its Service address and its Service name are dropped (a timeout,
+	// the way a NetworkPolicy refuses), while its public URL, the legitimate path, answers.
+	// Step 1b already showed that the app's own dials leave the pod.
+	// It passes only on a cluster that enforces NetworkPolicy (getloopscale/infra-modules#66).
+	It("step 2c: an app reaches another environment's app only through its public URL", func() {
+		Expect(target.TenantID).ToNot(BeEmpty(), "step 2c needs the project of step 1")
+		Expect(promotedURL).ToNot(BeEmpty(), "step 2c needs the promoted app of step 2b")
+		rollout := target.Name + "-" + ProbeApp
+		other, err := InClusterAddresses(ctx, HostKubectl, CellContexts(), TenantNamespace(target.TenantID, target.Name, PromotedEnvironment), rollout)
+		must("step 2c: the in-cluster addresses of the promoted app", err)
+
+		policies, err := ReadNamespacePolicies(ctx, HostKubectl, other.Cell, other.Namespace)
+		must("step 2c: the NetworkPolicies of "+other.Namespace, err)
+		Expect(policies.DenyAll).To(BeTrue(), "step 2c: %s has no default deny policy", other.Namespace)
+		Expect(policies.IngressFrom).To(Equal([]string{"namespace traefik"}),
+			"step 2c: the policies of %s admit ingress from more than Traefik", other.Namespace)
+
+		dial := func(host string, port int, useTLS bool) DialAnswer {
+			GinkgoHelper()
+			answer, err := ProbeDial(ctx, env.HTTPClient, appURL, host, port, useTLS)
+			must(fmt.Sprintf("step 2c: ask the app to dial %s:%d", host, port), err)
+			By(fmt.Sprintf("step 2c: %s:%d from the app of %s: %s", host, port, ProbeEnvironment, answer))
+			return answer
+		}
+
+		// The controls: the promoted app is up and serves on its public URL.
+		status, err := CallApp(ctx, env.HTTPClient, promotedURL, "/health")
+		must("step 2c: call the promoted app on its public URL", err)
+		Expect(status).To(Equal(http.StatusOK), "step 2c: the promoted app answers on %s", promotedURL)
+
+		blocked := []struct {
+			host string
+			what string
+		}{
+			{other.ServiceIP, "the promoted app's Service address"},
+			{other.ServiceDNSName(), "the promoted app's Service name"},
+		}
+		for _, ip := range other.PodIPs {
+			blocked = append(blocked, struct {
+				host string
+				what string
+			}{ip, "a pod of the promoted app"})
+		}
+		for _, b := range blocked {
+			answer := dial(b.host, ProbePort, false)
+			Expect(answer.TimedOut()).To(BeTrue(), "step 2c: the network must drop %s (%s:%d) from another namespace; the app saw: %s",
+				b.what, b.host, ProbePort, answer)
 		}
 	})
 
@@ -458,6 +701,33 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			return read.TLS.ExpiresAt.After(time.Now()), "the recorded certificate expired at " + read.TLS.ExpiresAt.String()
 		}))
 
+		// Step 6 left one replica saved here, and the build declares none, which
+		// means two.
+		keepsDomainAndScale := func(change string) {
+			GinkgoHelper()
+			for range 4 {
+				status, err := CallApp(ctx, visitor, "https://"+domain, "/health")
+				must("step 7: GET https://"+domain+"/health after "+change, err)
+				Expect(status).To(Equal(http.StatusOK), "step 7: "+domain+" still serves after "+change)
+				time.Sleep(pollInterval)
+			}
+			replicas, _, err := RolloutReplicas(ctx, HostKubectl, CellContexts(),
+				TenantNamespace(target.TenantID, target.Name, ProbeEnvironment), target.Name+"-"+ProbeApp)
+			must("step 7: read the Rollout after "+change, err)
+			Expect(replicas).To(Equal(1), "step 7: the scale saved in "+ProbeEnvironment+" survives "+change)
+		}
+
+		// The other environment has no domain and no saved scale.
+		promote("step 7", PromotedEnvironment, ProbeEnvironment)
+		keepsDomainAndScale("a promote to its environment")
+
+		// The release before the promoted one is of step 2, older than the domain
+		// and the saved scale.
+		olderID, err := engine.Rollback(ctx, target.Name, ProbeEnvironment)
+		must("step 7: roll "+ProbeEnvironment+" back", err)
+		activeRelease("step 7", olderID, ProbeEnvironment)
+		keepsDomainAndScale("a rollback to a release older than the domain")
+
 		must("step 7: remove "+domain, engine.DeleteDomain(ctx, domain))
 		removed = true
 		gone("step 7: " + domain + " is gone from the API")
@@ -470,6 +740,107 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		}))
 	})
 
+	// An app that fills its disk is evicted alone (getloopscale/loop-runtime#671). With two
+	// replicas, one writes past its /tmp bound: the kubelet evicts that pod for ephemeral
+	// storage, and the other stays Running without a restart and answers on the app's URL.
+	It("step 7b: an app that fills its disk is evicted alone and its neighbour keeps serving", func() {
+		Expect(target.TenantID).ToNot(BeEmpty(), "step 7b needs the project of step 1")
+		namespace := TenantNamespace(target.TenantID, target.Name, ProbeEnvironment)
+		app := target.Name + "-" + ProbeApp
+		// The app runs at the priority of its tenant's plan, whichever path rendered it last:
+		// the deploy, the domain of step 7 or the scale below (getloopscale/loop-runtime#682).
+		// Each renders the pod template the same way, so the scale starts a pod and restarts none.
+		wantClass, err := TenantPriorityClass(ctx, HostKubectl, "core", target.TenantID)
+		must("step 7b: read the tenant's plan", err)
+		_, cellBefore, err := RolloutReplicas(ctx, HostKubectl, CellContexts(), namespace, app)
+		must("step 7b: find the cell of "+app, err)
+		running, err := AppPods(ctx, HostKubectl, cellBefore, namespace, app)
+		must("step 7b: read the pods before the scale", err)
+		var kept []PodState
+		for _, p := range running {
+			if p.Phase == "Running" {
+				kept = append(kept, p)
+			}
+		}
+		Expect(kept).ToNot(BeEmpty(), "step 7b: no pod of %s runs before the scale", app)
+
+		// Step 7 has just removed a custom domain, and the Application may still be syncing it.
+		// One request is enough: the API syncs once that operation ends, within the request or
+		// from its queue (getloopscale/loop-runtime#686), and the pods below prove it applied.
+		scaled, err := engine.ScaleAnswer(ctx, target.Name, ProbeEnvironment, ProbeApp, 2)
+		must("step 7b: scale to 2", err)
+		By("step 7b: the scale answered " + scaled)
+		Expect(scaled).To(BeElementOf("applied", "no_change", "queued"), "step 7b: a running app must take the scale")
+		var cell string
+		var before []PodState
+		must("", WaitFor(ctx, "step 7b: two pods of "+app+" running", scaleTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			_, found, err := RolloutReplicas(ctx, HostKubectl, CellContexts(), namespace, app)
+			if err != nil {
+				return false, err.Error()
+			}
+			cell = found
+			pods, err := AppPods(ctx, HostKubectl, cell, namespace, app)
+			if err != nil {
+				return false, err.Error()
+			}
+			before = before[:0]
+			for _, p := range pods {
+				if p.Phase == "Running" {
+					before = append(before, p)
+				}
+			}
+			return len(before) == 2, fmt.Sprintf("%d running", len(before))
+		}))
+		By(fmt.Sprintf("step 7b: pods %s on %s and %s on %s", before[0].Name, before[0].Node, before[1].Name, before[1].Node))
+		for _, p := range before {
+			Expect(p.PriorityClass).To(Equal(wantClass), "step 7b: pod %s runs at %q, not at the class of its tenant's plan", p.Name, p.PriorityClass)
+		}
+		for _, k := range kept {
+			Expect(before).To(ContainElement(HaveField("Name", k.Name)),
+				"step 7b: the scale replaced pod %s: the scale rendered another pod template and restarted the app", k.Name)
+		}
+
+		// Past the 512Mi /tmp bound (api/internal/manifests AppTmpSizeLimit).
+		filled, err := ProbeFill(ctx, env.HTTPClient, appURL, 700)
+		must("step 7b: ask the app to write 700 MiB to /tmp", err)
+		By("step 7b: " + filled + " writes 700 MiB to /tmp")
+		var neighbour PodState
+		for _, p := range before {
+			if p.Name != filled {
+				neighbour = p
+			}
+		}
+		Expect(neighbour.Name).ToNot(BeEmpty(), "step 7b: %s is not one of the two running pods", filled)
+
+		must("", WaitFor(ctx, "step 7b: "+filled+" is evicted for ephemeral storage", 3*time.Minute, pollInterval, func(ctx context.Context) (bool, string) {
+			pods, err := AppPods(ctx, HostKubectl, cell, namespace, app)
+			if err != nil {
+				return false, err.Error()
+			}
+			for _, p := range pods {
+				if p.Name == filled {
+					return p.EvictedForDisk(), fmt.Sprintf("%s is %s %s: %s", p.Name, p.Phase, p.Reason, p.Message)
+				}
+			}
+			return false, filled + " is gone without an eviction seen"
+		}))
+
+		pods, err := AppPods(ctx, HostKubectl, cell, namespace, app)
+		must("step 7b: read the pods after the eviction", err)
+		var after *PodState
+		for i := range pods {
+			if pods[i].Name == neighbour.Name {
+				after = &pods[i]
+			}
+		}
+		Expect(after).ToNot(BeNil(), "step 7b: the neighbour %s is gone", neighbour.Name)
+		Expect(after.Phase).To(Equal("Running"), "step 7b: the neighbour %s left Running", neighbour.Name)
+		Expect(after.Restarts).To(Equal(neighbour.Restarts), "step 7b: the neighbour %s restarted", neighbour.Name)
+		status, err := CallApp(ctx, env.HTTPClient, appURL, "/health")
+		must("step 7b: GET /health after the eviction", err)
+		Expect(status).To(Equal(http.StatusOK), "step 7b: the app stopped answering after one pod was evicted")
+	})
+
 	It("step 8: deleting the project stops its app in every cell and takes its URL down", func() {
 		Expect(target.TenantID).ToNot(BeEmpty(), "step 8 needs the project of step 1")
 		Expect(appURL).ToNot(BeEmpty(), "step 8 needs the URL of step 1")
@@ -478,7 +849,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		rollout := target.Name + "-" + ProbeApp
 
 		must("step 8: delete the project "+target.Name,
-			engine.json(ctx, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(target.Name), idempotencyKey(), nil, nil))
+			engine.DeleteProject(ctx, target.Name))
 
 		must("", WaitFor(ctx, "step 8: no cell runs Rollout "+namespace+"/"+rollout, projectGoneTimeout, pollInterval, func(ctx context.Context) (bool, string) {
 			for _, cell := range CellContexts() {

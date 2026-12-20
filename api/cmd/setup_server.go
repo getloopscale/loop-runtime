@@ -70,22 +70,27 @@ type serverWiring struct {
 	// crossTenant is the background pool (loop_runtime_worker), asserted able to
 	// cross tenants at boot. Tenant provisioning runs on it; nil without a
 	// database.
-	crossTenant    *db.PgxAdapter
-	dbDeps         *DatabaseDeps
-	stores         *StoreDeps
-	orchDeps       *OrchestratorDeps
-	ghDeps         *GitHubDeps
-	k8sDeps        *K8sDeps
-	cellRouter     placement.Router
-	cellStore      *store.PostgresCellStore
+	crossTenant *db.PgxAdapter
+	dbDeps      *DatabaseDeps
+	stores      *StoreDeps
+	orchDeps    *OrchestratorDeps
+	ghDeps      *GitHubDeps
+	k8sDeps     *K8sDeps
+	cellRouter  placement.Router
+	cellStore   *store.PostgresCellStore
+	// capacity measures the cells for placement and for the admission of
+	// deploys and scales (newCellCapacity). Nil builds one from crossTenant.
+	capacity       *placement.RoundRobinEngine
 	domainHandler  *domainshttp.DomainHandler
 	buildHandler   *buildshttp.BuildHandler
 	healthServices []healthhttp.ServiceHealthChecker
-	tokenValidator auth.TokenValidator
-	rateLimiter    *ratelimit.RateLimiter
-	shutdownCtx    context.Context
-	shutdownCancel context.CancelFunc
-	logger         *slog.Logger
+	// deployDependencies is the check of healthServices the deploy routes read (#1016).
+	deployDependencies *healthhttp.DependencyMonitor
+	tokenValidator     auth.TokenValidator
+	rateLimiter        *ratelimit.RateLimiter
+	shutdownCtx        context.Context
+	shutdownCancel     context.CancelFunc
+	logger             *slog.Logger
 }
 
 // buildServerConfig assembles the server.Config from the dependency groups.
@@ -117,6 +122,7 @@ func baseServerConfig(w serverWiring) server.Config {
 		// correlation_id and, from the span OtelHTTP opened, trace_id.
 		ContextLogger:      pkglogging.NewContextLogger(w.logger, observability.TraceIDs),
 		HealthServices:     w.healthServices,
+		DeployDependencies: w.deployDependencies,
 		TokenValidator:     w.tokenValidator,
 		TenantCRMgr:        w.k8sDeps.TenantCRMgr,
 		TenantCellResolver: tenantCellResolver(w.cellStore),
@@ -267,7 +273,7 @@ func wireOrchestrator(sc *server.Config, w serverWiring) {
 	sc.ScaleHandler = o.ScaleHandler
 	sc.BuildListHandler = o.BuildListHandler
 	sc.BuildStatsHandler = o.BuildStatsHandler
-	sc.ProjectDeleter = o.ProjectDeleter
+	sc.ProjectDeletions = o.ProjectDeletions
 }
 
 func wireGitHub(sc *server.Config, w serverWiring) {
@@ -445,8 +451,11 @@ func wirePlacement(sc *server.Config, w serverWiring) {
 	if w.crossTenant == nil {
 		return
 	}
-	engine := placement.NewRoundRobinEngine(w.cellRouter, &store.PostgresCellStore{DB: w.crossTenant}, w.cfg.MaxTenantsPerCell)
-	sc.CellPlacement = engine.WithSerializer(placement.NewAdvisoryLockSerializer(w.crossTenant.Pool))
+	capacity := w.capacity
+	if capacity == nil {
+		capacity = newCellCapacity(w.shutdownCtx, w.cfg, w.crossTenant, w.logger)
+	}
+	sc.CellPlacement = capacity.WithRouter(w.cellRouter)
 	sc.BootstrapStore = &store.PostgresBootstrapStore{DB: w.crossTenant}
 	if checker, ok := w.cellRouter.(healthhttp.CellDiscoveryChecker); ok {
 		sc.CellDiscovery = checker

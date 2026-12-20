@@ -16,6 +16,9 @@ import (
 // explicitly to override.
 func TestMain(m *testing.M) {
 	_ = os.Setenv("LOOP_RUNTIME_CLUSTER_ISSUER", "test-cluster-issuer")
+	_ = os.Setenv("LOOP_RUNTIME_CUSTOM_DOMAIN_TLS", "cell")
+	// Load has no default mode; the tests that need another one set it themselves.
+	_ = os.Setenv("LOOP_RUNTIME_ENV", "development")
 	os.Exit(m.Run())
 }
 
@@ -134,7 +137,7 @@ func TestValidate_RejectsMaxConnsLessThanMinConns(t *testing.T) {
 		Env:           "development", // Sprint A T2.1: allowlist requires canonical value
 		DBMaxConns:    5,
 		DBMinConns:    10,
-		ClusterIssuer: "test-issuer", // B14
+		ClusterIssuer: "test-issuer", CustomDomainTLS: "cell", // B14
 	}
 	err := cfg.Validate()
 	if err == nil {
@@ -150,7 +153,7 @@ func TestValidate_AcceptsValidPoolConfig(t *testing.T) {
 		Env:           "development", // Sprint A T2.1: allowlist requires canonical value
 		DBMaxConns:    25,
 		DBMinConns:    5,
-		ClusterIssuer: "test-issuer", // B14
+		ClusterIssuer: "test-issuer", CustomDomainTLS: "cell", // B14
 	}
 	err := cfg.Validate()
 	if err != nil {
@@ -163,7 +166,7 @@ func TestValidate_AcceptsEqualPoolConfig(t *testing.T) {
 		Env:           "development", // Sprint A T2.1: allowlist requires canonical value
 		DBMaxConns:    10,
 		DBMinConns:    10,
-		ClusterIssuer: "test-issuer", // B14
+		ClusterIssuer: "test-issuer", CustomDomainTLS: "cell", // B14
 	}
 	err := cfg.Validate()
 	if err != nil {
@@ -174,7 +177,7 @@ func TestValidate_AcceptsEqualPoolConfig(t *testing.T) {
 func TestValidate_AcceptsZeroPoolConfig(t *testing.T) {
 	// Zero values should not trigger validation (unset config) — EXCEPT ClusterIssuer (B14)
 	// + Env (Sprint A T2.1 allowlist).
-	cfg := Config{Env: "development", ClusterIssuer: "test-issuer"}
+	cfg := Config{Env: "development", ClusterIssuer: "test-issuer", CustomDomainTLS: "cell"}
 	err := cfg.Validate()
 	if err != nil {
 		t.Fatalf("expected no error for zero config, got %v", err)
@@ -209,7 +212,7 @@ func TestValidate_WarnsReleasePendingLessThanSyncTimeout(t *testing.T) {
 		Env:                   "development", // Sprint A T2.1: allowlist requires canonical value
 		ReleasePendingTimeout: 1 * time.Minute,
 		ArgocdSyncTimeout:     5 * time.Minute,
-		ClusterIssuer:         "test-issuer", // B14
+		ClusterIssuer:         "test-issuer", CustomDomainTLS: "cell", // B14
 	}
 	err := cfg.Validate()
 	if err != nil {
@@ -389,14 +392,14 @@ func TestLoad_CosignInsecureSkipSCT_DefaultsFalse(t *testing.T) {
 // =============================================================================
 
 func TestValidate_AcceptsCanonicalDevelopment(t *testing.T) {
-	cfg := Config{Env: "development", ClusterIssuer: "test-issuer"}
+	cfg := Config{Env: "development", ClusterIssuer: "test-issuer", CustomDomainTLS: "cell"}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("expected nil for canonical development, got %v", err)
 	}
 }
 
 func TestValidate_AcceptsCanonicalStaging(t *testing.T) {
-	cfg := Config{Env: "staging", ClusterIssuer: "test-issuer", RegistryURL: "registry.example.com/loop-runtime-tenants"}
+	cfg := Config{Env: "staging", ClusterIssuer: "test-issuer", CustomDomainTLS: "cell", RegistryURL: "registry.example.com/loop-runtime-tenants", ArgoCallbackSecret: "staging-callback-secret"}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("expected nil for canonical staging, got %v", err)
 	}
@@ -407,8 +410,9 @@ func TestValidate_AcceptsCanonicalProduction(t *testing.T) {
 	// the LOOP_RUNTIME_ENV allowlist gate does NOT raise. Any error returned MUST
 	// NOT mention "LOOP_RUNTIME_ENV" (other prod gates may still fire — that's fine).
 	cfg := Config{
-		Env:           "production",
-		ClusterIssuer: "letsencrypt-prod",
+		Env:             "production",
+		ClusterIssuer:   "letsencrypt-prod",
+		CustomDomainTLS: "cell",
 	}
 	err := cfg.Validate()
 	if err != nil && contains(err.Error(), "LOOP_RUNTIME_ENV=") {
@@ -417,7 +421,7 @@ func TestValidate_AcceptsCanonicalProduction(t *testing.T) {
 }
 
 func TestValidate_RejectsCaseSensitiveProduction(t *testing.T) {
-	cfg := Config{Env: "Production", ClusterIssuer: "test-issuer"}
+	cfg := Config{Env: "Production", ClusterIssuer: "test-issuer", CustomDomainTLS: "cell"}
 	err := cfg.Validate()
 	if err == nil {
 		t.Fatal("expected error for LOOP_RUNTIME_ENV=Production (case bypass), got nil")
@@ -431,7 +435,7 @@ func TestValidate_RejectsCaseSensitiveProduction(t *testing.T) {
 }
 
 func TestValidate_RejectsAbbreviatedProd(t *testing.T) {
-	cfg := Config{Env: "prod", ClusterIssuer: "test-issuer"}
+	cfg := Config{Env: "prod", ClusterIssuer: "test-issuer", CustomDomainTLS: "cell"}
 	err := cfg.Validate()
 	if err == nil {
 		t.Fatal("expected error for LOOP_RUNTIME_ENV=prod (abbreviated), got nil")
@@ -442,7 +446,7 @@ func TestValidate_RejectsAbbreviatedProd(t *testing.T) {
 }
 
 func TestValidate_RejectsLeadingWhitespace(t *testing.T) {
-	cfg := Config{Env: " production", ClusterIssuer: "test-issuer"}
+	cfg := Config{Env: " production", ClusterIssuer: "test-issuer", CustomDomainTLS: "cell"}
 	err := cfg.Validate()
 	if err == nil {
 		t.Fatal("expected error for LOOP_RUNTIME_ENV with leading whitespace, got nil")
@@ -581,6 +585,7 @@ func minProdConfig(t *testing.T) Config {
 	return Config{
 		Env:                 "production",
 		ClusterIssuer:       "letsencrypt-prod",
+		CustomDomainTLS:     "cell",
 		ArgoCallbackSecret:  "non-default-secret-value",
 		SecretEncryptionKey: "REDACTED_SECRET_010",
 		CORSAllowedOrigin:   "https://app.loop-runtime.dev",
@@ -816,6 +821,17 @@ func TestLoad_ReadsTheEdgeKeyValueStoreARN(t *testing.T) {
 	t.Setenv("LOOP_RUNTIME_EDGE_KVS_ARN", arn)
 	if got := Load().EdgeKVSARN; got != arn {
 		t.Errorf("EdgeKVSARN = %q, want the LOOP_RUNTIME_EDGE_KVS_ARN value", got)
+	}
+}
+
+// The sweep for repositories of deleted projects only reports until it is turned on (#1018).
+func TestLoad_RegistrySweepIsADryRunUnlessTurnedOn(t *testing.T) {
+	if !Load().RegistrySweepDryRun {
+		t.Error("the sweep deletes without LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN=false")
+	}
+	t.Setenv("LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN", "false")
+	if Load().RegistrySweepDryRun {
+		t.Error("the sweep is a dry run with LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN=false")
 	}
 }
 

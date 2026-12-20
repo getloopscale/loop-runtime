@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The certificate of the hosts customers reach their databases at (EDGE_DB_HOST and every
-# <databaseId>.EDGE_DB_HOST), issued by Let's Encrypt over DNS-01 with lego's Hostinger
+# <databaseId>.EDGE_DB_HOST), issued by Let's Encrypt over DNS-01 with lego's Cloudflare
 # provider, like the apps' wildcard
 # (apps-certificate.sh), and written as the TLS Secret the tenant cluster's PgBouncer
 # presents (pooler.clientTLSSecret of infra/helm/platform-postgres). TLS runs from the client
@@ -12,7 +12,7 @@
 #
 #   EDGE_DB_HOST          the database host, e.g. db.staging.getloopscale.app
 #   EDGE_LEGO_DIR         lego's directory (account and certificates), kept across rebuilds
-#   EDGE_DNS_TOKEN_FILE   file holding the Hostinger API token; it is never printed
+#   EDGE_DNS_TOKEN_FILE   file holding the Cloudflare DNS token; it is never printed
 #   EDGE_CERT_EMAIL       the ACME account's contact
 #   DB_CERT_CONTEXT       the kubectl context of the cluster the tenant clusters run on
 #   DB_CERT_NAMESPACE     the tenant clusters' namespace
@@ -22,17 +22,15 @@ set -euo pipefail
 : "${EDGE_DB_HOST:?}" "${EDGE_LEGO_DIR:?}" "${EDGE_DNS_TOKEN_FILE:?}" "${EDGE_CERT_EMAIL:?}"
 : "${DB_CERT_CONTEXT:?}" "${DB_CERT_NAMESPACE:?}" "${DB_CERT_SECRET:?}" "${DB_CERT_POOLER:?}"
 if [ ! -r "$EDGE_DNS_TOKEN_FILE" ]; then
-  echo "cannot read the Hostinger API token at $EDGE_DNS_TOKEN_FILE" >&2
+  echo "cannot read the Cloudflare DNS token at $EDGE_DNS_TOKEN_FILE" >&2
   exit 1
 fi
-HOSTINGER_API_TOKEN=$(<"$EDGE_DNS_TOKEN_FILE")
-export HOSTINGER_API_TOKEN
-export HOSTINGER_PROPAGATION_TIMEOUT="${HOSTINGER_PROPAGATION_TIMEOUT:-600}"
-export HOSTINGER_POLLING_INTERVAL="${HOSTINGER_POLLING_INTERVAL:-10}"
+CF_DNS_API_TOKEN=$(<"$EDGE_DNS_TOKEN_FILE")
+export CF_DNS_API_TOKEN
 install -d -m 0700 "$EDGE_LEGO_DIR"
 # The shared host and one name per database (<databaseId>.$EDGE_DB_HOST), in one certificate.
 # The wildcard keeps the database names out of the public certificate logs.
-lego run --dns hostinger --domains "$EDGE_DB_HOST" --domains "*.$EDGE_DB_HOST" --email "$EDGE_CERT_EMAIL" --accept-tos \
+lego run --dns cloudflare --domains "$EDGE_DB_HOST" --domains "*.$EDGE_DB_HOST" --email "$EDGE_CERT_EMAIL" --accept-tos \
   --path "$EDGE_LEGO_DIR"
 
 crt="$EDGE_LEGO_DIR/certificates/$EDGE_DB_HOST.crt"

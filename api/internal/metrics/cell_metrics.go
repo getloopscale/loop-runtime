@@ -65,6 +65,16 @@ var (
 		Help: "1 if the cell's ClusterCredential reports status.connected=true, 0 otherwise.",
 	}, []string{"cell"})
 
+	// ClusterCredentialArgoCDServer is 1 for each cell whose ClusterCredential asks Argo CD
+	// to manage it (spec.scope.argocd), labelled with the API server Argo CD knows it by.
+	// An Argo CD application controller reports argocd_cluster_info only for the clusters
+	// it owns, so a server here and absent there is a cell no controller reconciles (#1002).
+	// Alert: ArgoCDClusterWithoutController.
+	ClusterCredentialArgoCDServer = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "loop_runtime_cluster_credential_argocd_server",
+		Help: "1 for each cell Argo CD should manage, labelled with the cell's API server.",
+	}, []string{"cell", "server"})
+
 	// PulumiArchivesTotal tracks the number of Pulumi state archives
 	// in s3://loop-runtime-archive/pulumi-state/. CHG-2026-04-30-INFRA-NORMALIZE
 	// Phase 3 condition C20. Updated by the quarterly archive scan
@@ -93,4 +103,39 @@ var (
 		Name: "loop_runtime_api_leader_status",
 		Help: "Whether this API replica holds the leader advisory lock (1=leader, 0=follower).",
 	})
+)
+
+// PlacementDecisions counts the placement engine's decisions by the rule it
+// followed: usage (most free CPU), tenant_count (no usage source) or
+// tenant_count_fallback (a usage sample missing or stale). A rising fallback
+// rate means placement is blind to load (getloopscale/loop-runtime#980).
+var PlacementDecisions = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "loop_runtime_placement_decisions_total",
+	Help: "Tenant placement decisions, labelled by the rule followed (usage|tenant_count|tenant_count_fallback).",
+}, []string{"rule"})
+
+// PlacementCapacityRefusals counts the requests refused because the tenant's
+// cell could not reach what they add (CELL_CAPACITY_EXHAUSTED, #1027), by what
+// was refused: signup (no eligible cell can reach a new tenant's entry
+// footprint), deploy or scale. Alert: LoopRuntimeCellCapacityRefusals.
+var PlacementCapacityRefusals = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "loop_runtime_placement_capacity_refusals_total",
+	Help: "Requests refused because the tenant's cell cannot reach the CPU or memory they add, labelled by reason (signup|deploy|scale).",
+}, []string{"reason"})
+
+// CellReachableCPU and CellReachableMemory are what each cell can still reach
+// in its latest usage sample: allocatable plus NodePool headroom, less what
+// scheduled and pending pods request. Every API replica exports the same
+// sample, so read them with max by (cell). Reservations of the last minutes are
+// not subtracted: they last until the next samples see their pods. Alert:
+// LoopRuntimeCellHeadroomLow.
+var (
+	CellReachableCPU = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "loop_runtime_cell_reachable_cpu_millicores",
+		Help: "CPU, in millicores, the cell can still reach for new pods in its latest usage sample.",
+	}, []string{"cell"})
+	CellReachableMemory = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "loop_runtime_cell_reachable_memory_bytes",
+		Help: "Memory, in bytes, the cell can still reach for new pods in its latest usage sample.",
+	}, []string{"cell"})
 )

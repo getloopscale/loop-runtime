@@ -6,8 +6,8 @@
 // gap (property-based testing escopo limitado).
 //
 // These properties target the contract surface that prod relies on:
-//   1. Enterprise plan NEVER denies — regardless of currentCount
-//      (CheckLimit) or requested (CheckValue).
+//   1. Enterprise plan NEVER denies a count (CheckLimit); a requested
+//      value (CheckValue) is held to its plan_limits row like any plan.
 //   2. Hard limit < 0 means unlimited — currentCount cannot trigger deny.
 //   3. CheckLimit is deterministic — same inputs → same LimitResult.
 //   4. Negative currentCount is a programming error, not a denial signal
@@ -40,21 +40,29 @@ func TestProperty_EnterprisePlanAlwaysAllowsCheckLimit(t *testing.T) {
 	}
 }
 
-// TestProperty_EnterprisePlanAlwaysAllowsCheckValue — same invariant
-// for CheckValue path (replicas, build_timeout, etc.).
-func TestProperty_EnterprisePlanAlwaysAllowsCheckValue(t *testing.T) {
-	f := func(metric string, requested uint32) bool {
+// TestProperty_EnterpriseCheckValueFollowsItsRow — CheckValue has no
+// enterprise shortcut: like any plan, enterprise is held to its plan_limits
+// row. A NULL row (hard < 0) allows any value, and a finite row is a cap
+// (getloopscale/loop-runtime#681: enterprise images have a size cap too).
+func TestProperty_EnterpriseCheckValueFollowsItsRow(t *testing.T) {
+	f := func(metric string, requested uint16, hard uint16) bool {
+		capped := int(hard) + 1
 		store := &fakeLimitsStore{
-			plans:  map[string]string{"tn-enterprise": "enterprise"},
-			limits: map[[2]string][2]int{},
+			plans: map[string]string{"tn-enterprise": "enterprise"},
+			limits: map[[2]string][2]int{
+				{"enterprise", metric}:          {capped, 0},
+				{"enterprise", metric + "-nil"}: {-1, 0},
+			},
 		}
 		limiter := NewPlanLimiter(store, testLogger())
 		got, err := limiter.CheckValue(context.Background(), "tn-enterprise", metric, int(requested))
 		requireNoLimitErr(t, err)
-		return got.Allowed && got.Plan == "enterprise"
+		open, err := limiter.CheckValue(context.Background(), "tn-enterprise", metric+"-nil", int(requested))
+		requireNoLimitErr(t, err)
+		return got.Allowed == (int(requested) <= capped) && got.Limit == capped && open.Allowed
 	}
 	if err := quick.Check(f, &quick.Config{MaxCount: 5000}); err != nil {
-		t.Fatalf("enterprise plan must always allow CheckValue: %v", err)
+		t.Fatalf("enterprise CheckValue must follow its plan_limits row: %v", err)
 	}
 }
 

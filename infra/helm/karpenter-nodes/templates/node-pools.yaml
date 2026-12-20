@@ -1,0 +1,118 @@
+{{- /*
+  The account's service control policies refuse GPU and accelerated families, sizes of 8xlarge and
+  up (metal included) and reserved capacity. The eks-cluster module checks the same before an
+  apply; the chart checks again, because a pool that slipped through would start machines the
+  account refuses, or machines nobody pays attention to.
+*/}}
+{{- $sizes := "^[a-z][a-z0-9-]*\\.(nano|micro|small|medium|large|xlarge|2xlarge|3xlarge|4xlarge|6xlarge)$" }}
+{{- $refused := "^(p[0-9]|g[0-9]|gr[0-9]|inf[0-9]|trn[0-9]|dl[0-9]|f[0-9]|vt[0-9])" }}
+{{- $cluster := required "cluster_name is required" .Values.cluster_name }}
+{{- if not .Values.node_pools }}
+{{- fail (printf "%s: no node pool; a cluster with Karpenter and no pool would never grow" $cluster) }}
+{{- end }}
+{{- range $name, $pool := .Values.node_pools }}
+{{- if not $pool.instance_types }}
+{{- fail (printf "node pool %s lists no instance type: any type, GPU or 8xlarge included, could start" $name) }}
+{{- end }}
+{{- range $pool.instance_types }}
+{{- if or (not (regexMatch $sizes .)) (regexMatch $refused .) }}
+{{- fail (printf "node pool %s allows %s, which the account SCPs refuse (no GPU or accelerated family, nothing of 8xlarge or more)" $name .) }}
+{{- end }}
+{{- end }}
+{{- if not $pool.capacity_types }}
+{{- fail (printf "node pool %s names no capacity type" $name) }}
+{{- end }}
+{{- range $pool.capacity_types }}
+{{- if not (has . (list "spot" "on-demand")) }}
+{{- fail (printf "node pool %s allows capacity %s; the account SCPs allow spot and on-demand only" $name .) }}
+{{- end }}
+{{- end }}
+{{- if or (not $pool.cpu_limit) (le (float64 $pool.cpu_limit) 0.0) (not $pool.memory_limit_gib) (le (float64 $pool.memory_limit_gib) 0.0) }}
+{{- fail (printf "node pool %s needs cpu_limit and memory_limit_gib above zero: without them nothing bounds what it costs" $name) }}
+{{- end }}
+{{- if not (has $pool.consolidation_policy (list "WhenEmpty" "WhenEmptyOrUnderutilized")) }}
+{{- fail (printf "node pool %s: consolidation_policy must be WhenEmpty or WhenEmptyOrUnderutilized, not %v" $name $pool.consolidation_policy) }}
+{{- end }}
+---
+# The machines of pool {{ $name }}: AL2023 at the release the node groups pin, in the cluster's
+# subnets, with the node groups' security groups, and the instance profile infra-live created, so
+# the controller never writes IAM.
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  name: {{ $name }}
+spec:
+  amiSelectorTerms:
+    - alias: {{ required "ami_alias is required" $.Values.ami_alias | quote }}
+  instanceProfile: {{ required "instance_profile is required" $.Values.instance_profile | quote }}
+  subnetSelectorTerms:
+    {{- range required "subnet_ids is required" $.Values.subnet_ids }}
+    - id: {{ . | quote }}
+    {{- end }}
+  securityGroupSelectorTerms:
+    {{- range required "security_group_ids is required" $.Values.security_group_ids }}
+    - id: {{ . | quote }}
+    {{- end }}
+  # IMDSv2 only, and out of the pods' reach, as on the node groups.
+  metadataOptions:
+    httpEndpoint: enabled
+    httpProtocolIPv6: disabled
+    httpPutResponseHopLimit: 1
+    httpTokens: required
+  blockDeviceMappings:
+    - deviceName: /dev/xvda
+      ebs:
+        volumeSize: {{ printf "%dGi" (int ($pool.disk_size | default 50)) }}
+        volumeType: gp3
+        encrypted: true
+        deleteOnTermination: true
+  # The environment's tags: the teardown, the cost guard and the cost report find the machines by
+  # loopscale:env.
+  tags:
+    {{- range $key, $value := $.Values.tags }}
+    {{ $key | quote }}: {{ $value | quote }}
+    {{- end }}
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: {{ $name }}
+spec:
+  template:
+    metadata:
+      labels:
+        loopscale.dev/node-pool: {{ $name | quote }}
+        {{- range $key, $value := $pool.labels }}
+        {{ $key | quote }}: {{ $value | quote }}
+        {{- end }}
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: {{ $name }}
+      requirements:
+        - key: node.kubernetes.io/instance-type
+          operator: In
+          values: {{ $pool.instance_types | toJson }}
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: {{ $pool.capacity_types | toJson }}
+        # The platform's images are built for amd64.
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["amd64"]
+        - key: kubernetes.io/os
+          operator: In
+          values: ["linux"]
+      # A node is replaced after 30 days, so none runs an old AMI for long.
+      expireAfter: 720h
+  # The ceiling: Karpenter starts no node that would take the pool past it.
+  limits:
+    cpu: {{ $pool.cpu_limit | quote }}
+    memory: {{ printf "%vGi" $pool.memory_limit_gib | quote }}
+  disruption:
+    consolidationPolicy: {{ $pool.consolidation_policy }}
+    consolidateAfter: {{ required (printf "node pool %s: consolidate_after is required" $name) $pool.consolidate_after | quote }}
+    budgets:
+      - nodes: {{ required (printf "node pool %s: disruption_budget_nodes is required" $name) $pool.disruption_budget_nodes | quote }}
+{{- end }}

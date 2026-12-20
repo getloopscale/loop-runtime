@@ -83,7 +83,9 @@ esac`)
 	cmd := exec.Command("bash", "infra/staging/chart-mirror.sh", "push")
 	cmd.Dir = repoRoot()
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"),
-		"CHART_MIRROR=ghcr.io/example/charts", "CHART_MIRROR_USERNAME=ci-actor", "CHART_MIRROR_TOKEN=unused")
+		"CHART_MIRROR=ghcr.io/example/charts", "CHART_MIRROR_USERNAME=ci-actor", "CHART_MIRROR_TOKEN=unused",
+		// No version staged ahead: the count below is the installed release's alone.
+		"CHART_MIRROR_AHEAD_LOCK="+writeChartLock(t, ""))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("chart-mirror.sh push: %v\n%s", err, out)

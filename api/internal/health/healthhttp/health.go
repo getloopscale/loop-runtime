@@ -76,8 +76,25 @@ func (h *HealthHandler) Health(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
+// Ready answers the readiness probe, GET /api/v1/health/ready: 200 while the pod can serve,
+// which needs its process and its database, 503 without the database. The deploy path's
+// dependencies are not part of it (#1016): when Argo CD refused the API's token on preprod,
+// readiness that included it took every replica out of the Service and the whole API down,
+// though only deploys need Argo CD. They are in DeepHealth and on the deploy routes
+// (RequireDeployDependencies).
+func (h *HealthHandler) Ready(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if h.db == nil || h.db.Ping() != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]string{"database": "disconnected", "status": "unready"})
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]string{"database": "connected", "status": "ok"})
+}
+
 // DeepHealth checks all dependencies and responds accordingly.
-// GET /api/v1/health/deep — readiness probe.
+// GET /api/v1/health/deep — for operators and the validation; no probe uses it.
 //
 // Checks: database + all registered services (ArgoCD, Gitea, Argo Workflows).
 // Returns 200 if all healthy, 503 if any degraded.
@@ -107,15 +124,9 @@ func (h *HealthHandler) DeepHealth(w http.ResponseWriter, r *http.Request) {
 
 	// Service dependency checks
 	for _, svc := range h.services {
-		if err := svc.Check(ctx); err != nil {
-			if errors.Is(err, ErrServiceAuthFailed) {
-				result[svc.Name()] = "auth_failed"
-			} else {
-				result[svc.Name()] = "unreachable"
-			}
+		result[svc.Name()] = checkState(svc.Check(ctx))
+		if result[svc.Name()] != stateConnected {
 			degraded = true
-		} else {
-			result[svc.Name()] = "connected"
 		}
 	}
 

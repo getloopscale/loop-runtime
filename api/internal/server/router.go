@@ -33,7 +33,10 @@ import (
 	mwauth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
 	observability "github.com/getloopscale/loop-runtime/api/internal/middleware/observability"
 	policy "github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
+	"github.com/getloopscale/loop-runtime/api/internal/planlimits"
+	"github.com/getloopscale/loop-runtime/api/internal/platformevents"
 	"github.com/getloopscale/loop-runtime/api/internal/surfaces"
+	"github.com/getloopscale/loop-runtime/api/internal/tenantprovisioning"
 )
 
 // enforcementMetricBuildMinutes is the canonical metric label for the cost
@@ -107,19 +110,13 @@ func NewRouter(cfg Config) *chi.Mux {
 	}
 	r.Get("/api/v1/health", health.Health)
 	r.Get("/api/v1/health/deep", health.DeepHealth)
-	// B-123 — `/health/ready` is the ecosystem's name for this answer
-	// (loop-runtime-contracts/httpsurface, D5). `deep` describes HOW the check is
-	// implemented; `ready` describes what it answers, which is the question an
-	// orchestrator asks before sending traffic.
-	//
-	// Same handler, not a copy: a second implementation of "check the database and
-	// every registered service" would drift, and the half that drifts quietly is
-	// degraded-detection — what keeps traffic off a node that cannot serve.
-	//
-	// `deep` stays. Deployment probes point at it and the maintenance middleware
-	// special-cases the health prefix; renaming takes the service out of rotation
-	// the moment this deploys. Removal is its own item after a deprecation deadline.
-	r.Get("/api/v1/health/ready", health.DeepHealth)
+	// `/health/ready` is the readiness probe (B-123, the ecosystem's name): the process and
+	// its database. `deep` adds every dependency of the deploy path and cell discovery, for
+	// operators and the validation. They answered the same until #1016: Argo CD refusing the
+	// API's token on preprod then made every replica unready and took the whole API down,
+	// though only deploys need Argo CD. Those routes refuse on their own now
+	// (healthhttp.RequireDeployDependencies).
+	r.Get("/api/v1/health/ready", health.Ready)
 	// F-07 (CHG-2026-04-29-DOGFOOD T5.2) — public endpoint, no auth.
 	// Returns binary metadata (version, commit, build_date, go_version, platform).
 	// Stable schema per Rule 5 (loop-runtime CLI --json contract analogue).
@@ -142,6 +139,24 @@ func NewRouter(cfg Config) *chi.Mux {
 		"LOOP_RUNTIME_EDGE_ROUTE_TOKEN is not set, or the route index could not reach the cluster "+
 			"(wireEdgeRoute, setup_server.go) — the edge then has no host to cell lookup") {
 		r.Get("/internal/edge/route", cfg.EdgeRoute.ServeHTTP)
+	}
+	if surfaces.Recorded(cfg.Surfaces, surfaces.PlanLimits, cfg.PlanLimits != nil,
+		"LOOP_RUNTIME_PLAN_LIMITS_READERS is empty, or the API has no cross-tenant pool or cluster "+
+			"client (newPlanLimits, setup_plan_limits.go) — services that enforce a plan limit "+
+			"keep the last limits they read") {
+		r.Get(planlimits.Route, cfg.PlanLimits.ServeHTTP)
+	}
+	if surfaces.Recorded(cfg.Surfaces, surfaces.PlatformEvents, cfg.PlatformEvents != nil,
+		"LOOP_RUNTIME_PLATFORM_EVENT_SOURCES is empty, or the API has no cross-tenant pool or "+
+			"cluster client (newPlatformEvents, setup_platform_events.go) — platform services "+
+			"cannot post events, and their webhooks are never delivered") {
+		r.Post(platformevents.Route, cfg.PlatformEvents.ServeHTTP)
+	}
+	if surfaces.Recorded(cfg.Surfaces, surfaces.TenantProvisioning, cfg.TenantProvisioning != nil,
+		"LOOP_RUNTIME_TENANT_PROVISIONERS is empty, or the API has no cross-tenant pool, placement "+
+			"engine or cluster client (newTenantProvisioning, setup_tenant_provisioning.go): the "+
+			"console cannot create a tenant, so signup and team creation fail") {
+		r.Post(tenantprovisioning.Route, cfg.TenantProvisioning.ServeHTTP)
 	}
 	if surfaces.Recorded(cfg.Surfaces, surfaces.ArgoCallback, cfg.ArgoCallbackHandler != nil,
 		"the orchestrator dependencies did not come up — the handler comes from `orchDeps` "+
@@ -227,6 +242,13 @@ func NewRouter(cfg Config) *chi.Mux {
 			"cross-tenant pool, which exists only with a database. It is on-call's view of a release's signing chain; turned off, "+
 			"on-call loses the diagnosis exactly when it is needed") {
 		r.With(authn.RequireAdminService).Get("/api/v1/admin/releases/{id}/inspect", releasehttp.AdminReleaseInspectHandler(cfg.Admin.ReleaseInspector, cfg.Admin.APIEnabled))
+	}
+
+	// A build's unfiltered output, every container line, for on-call. It used to be the
+	// ?mode=debug of the user route, which answered on the public API host to the admin
+	// secret; under /api/v1/admin the public edge refuses it (#1013, #1014).
+	if cfg.LogsHandler != nil {
+		r.With(authn.RequireAdminService).Get("/api/v1/admin/tenants/{tenant}/builds/{id}/logs", cfg.LogsHandler.AdminGet(cfg.Admin.APIEnabled))
 	}
 
 	// Shared artifacts opened without a session: the view of a public artifact,

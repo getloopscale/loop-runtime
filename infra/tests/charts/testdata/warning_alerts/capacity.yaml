@@ -59,3 +59,76 @@ tests:
       - eval_time: 70m
         alertname: LoopRuntimePlatformContainerOOMKilled
         exp_alerts: []
+  # LoopRuntimeCellHeadroomLow: cell-0 of the preprod capacity run reaches 2225m, then
+  # 900m once a tenant's five apps run, below one more tenant's first deploy (#1027).
+  # Two API replicas export the same sample; cell-1 keeps room and stays silent.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_cell_reachable_cpu_millicores{cell="cell-0",pod="api-a"}'
+        values: '2225x9 900x30'
+      - series: 'loop_runtime_cell_reachable_cpu_millicores{cell="cell-0",pod="api-b"}'
+        values: '2225x9 900x30'
+      - series: 'loop_runtime_cell_reachable_memory_bytes{cell="cell-0",pod="api-a"}'
+        values: '30000000000x39'
+      - series: 'loop_runtime_cell_reachable_cpu_millicores{cell="cell-1",pod="api-a"}'
+        values: '3455x39'
+      - series: 'loop_runtime_cell_reachable_memory_bytes{cell="cell-1",pod="api-a"}'
+        values: '30000000000x39'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoopRuntimeCellHeadroomLow
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoopRuntimeCellHeadroomLow
+        exp_alerts:
+          - exp_labels:
+              cell: "cell-0"
+              severity: "warning"
+              component: "capacity"
+            exp_annotations:
+              summary: "Cell cell-0 is running out of room for new pods"
+              description: "For 10 minutes cell-0 could reach less than 1000m of CPU or 1 GiB of memory beyond what its pods request. Deploys, scales and signups that need more are refused with CELL_CAPACITY_EXHAUSTED."
+              runbook_url: "docs/runbooks.md#cell-capacity"
+  # LoopRuntimeCellHeadroomLow on memory alone: plenty of CPU, half a GiB of memory.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_cell_reachable_cpu_millicores{cell="cell-1",pod="api-a"}'
+        values: '3455x30'
+      - series: 'loop_runtime_cell_reachable_memory_bytes{cell="cell-1",pod="api-a"}'
+        values: '536870912x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoopRuntimeCellHeadroomLow
+        exp_alerts:
+          - exp_labels:
+              cell: "cell-1"
+              severity: "warning"
+              component: "capacity"
+            exp_annotations:
+              summary: "Cell cell-1 is running out of room for new pods"
+              description: "For 10 minutes cell-1 could reach less than 1000m of CPU or 1 GiB of memory beyond what its pods request. Deploys, scales and signups that need more are refused with CELL_CAPACITY_EXHAUSTED."
+              runbook_url: "docs/runbooks.md#cell-capacity"
+  # LoopRuntimeCellCapacityRefusals: one deploy refused at minute 5 fires; ten minutes
+  # without another refusal, it clears.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_placement_capacity_refusals_total{reason="deploy",pod="api-a"}'
+        values: '0x4 1x30'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoopRuntimeCellCapacityRefusals
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: LoopRuntimeCellCapacityRefusals
+        exp_alerts:
+          - exp_labels:
+              reason: "deploy"
+              severity: "warning"
+              component: "capacity"
+            exp_annotations:
+              summary: "Requests refused for lack of cell capacity (deploy)"
+              description: "In the last 10 minutes the API refused at least one deploy because the tenant's cell could not reach the CPU or memory it adds. Customers received 503 CELL_CAPACITY_EXHAUSTED."
+              runbook_url: "docs/runbooks.md#cell-capacity"
+      - eval_time: 30m
+        alertname: LoopRuntimeCellCapacityRefusals
+        exp_alerts: []

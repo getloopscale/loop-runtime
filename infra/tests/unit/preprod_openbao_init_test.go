@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/getloopscale/loop-runtime/infra/tests/testimages"
 )
 
 // infra/preprod/openbao-init.sh against a real OpenBao of the version the chart installs. Its
@@ -27,7 +29,7 @@ import (
 // vault is initialised with recovery keys and unseals itself, as under awskms. kubectl,
 // helmfile and aws are stand-ins that keep what they are given in files.
 
-const preprodOpenBaoImage = "quay.io/openbao/openbao:2.5.4"
+const preprodOpenBaoImage = testimages.OpenBao
 
 type openBaoHarness struct {
 	t                *testing.T

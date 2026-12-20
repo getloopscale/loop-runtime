@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/getloopscale/loop-runtime/infra/tests/testimages"
 )
 
 // OpenBao's audit trail (#553), run for real: the server of the version the chart installs,
@@ -25,8 +27,8 @@ import (
 // the only parts of the config replaced, since a test has no KMS, cluster or certificate.
 
 const (
-	openBaoImage  = "quay.io/openbao/openbao:2.5.4"
-	promtailImage = "docker.io/grafana/promtail:3.0.0" // the appVersion of chart 6.16.6
+	openBaoImage  = testimages.OpenBao
+	promtailImage = testimages.Promtail
 )
 
 var stagingSecretsEnv = []string{"OPENBAO_AWS_KMS_KEY_ID=unused", "LOOP_RUNTIME_LOKI_ALB_DNS_NAME=loki.example"}

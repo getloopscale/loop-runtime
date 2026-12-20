@@ -381,6 +381,21 @@ func TestEngine_SubmitBuildSendsAnIdempotencyKey(t *testing.T) {
 	}
 }
 
+func TestEngine_PromoteNamesBothEnvironmentsAndReturnsTheNewRelease(t *testing.T) {
+	stub, env := newEngineStub(t)
+	key := "POST /engine/api/v1/projects/staging-validate/promote"
+	stub.answers[key] = stubAnswer{202, `{"promotion_id":"promo-1","new_release":"rel-2"}`}
+
+	release, err := NewEngine(env, "token-1").Promote(context.Background(), ProbeProject, ProbeEnvironment, PromotedEnvironment)
+
+	if err != nil || release != "rel-2" {
+		t.Fatalf("Promote = %q, %v; want rel-2", release, err)
+	}
+	if body := stub.bodies[key]; body["from"] != ProbeEnvironment || body["to"] != PromotedEnvironment {
+		t.Errorf("the request promotes from %v to %v", body["from"], body["to"])
+	}
+}
+
 func TestBuildOutcome_TellsRunningFromDoneFromFailed(t *testing.T) {
 	for status, want := range map[string]string{
 		"SUCCEEDED": "succeeded", "FAILED": "failed", "CANCELLED": "failed", "TIMED_OUT": "failed",
@@ -524,5 +539,78 @@ func TestHPAStatus_FailsWhenNoCellHasTheHPA(t *testing.T) {
 
 	if _, err := HPAStatus(context.Background(), kubectl, []string{"cell-0"}, "ns-1", "app"); err == nil {
 		t.Fatal("no error although no cell has the HPA")
+	}
+}
+
+// The API reads the environment of a status from env, and answers production
+// for any other parameter (#639).
+func TestEngine_StatusReadsTheEnvironmentItIsAskedFor(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		env := r.URL.Query().Get("env")
+		if env == "" {
+			env = "production"
+		}
+		_, _ = fmt.Fprintf(w, `{"url":"https://%s.example","sync_status":"synced","active_release":{"id":"rel-%s"}}`, env, env)
+	}))
+	defer srv.Close()
+
+	status, err := NewEngine(Env{CloudBaseURL: srv.URL, HTTPClient: srv.Client()}, "token-1").Status(context.Background(), ProbeProject, "promoted")
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if status.ActiveRelease == nil || status.ActiveRelease.ID != "rel-promoted" {
+		t.Errorf("the status of promoted answered %+v, the status of another environment", status.ActiveRelease)
+	}
+}
+
+func TestEngine_DeleteProjectAndTenantCountWhatIsAlreadyGoneAsDeleted(t *testing.T) {
+	stub, env := newEngineStub(t)
+	stub.answers["DELETE /engine/api/v1/projects/cap001"] = stubAnswer{202, `{}`}
+	stub.answers["DELETE /engine/api/v1/tenants/t-1"] = stubAnswer{202, `{}`}
+	engine := NewEngine(env, "token-1")
+
+	if err := engine.DeleteProject(context.Background(), "cap001"); err != nil {
+		t.Fatalf("DeleteProject: %v", err)
+	}
+	if err := engine.DeleteTenant(context.Background(), "t-1"); err != nil {
+		t.Fatalf("DeleteTenant: %v", err)
+	}
+	// Not stubbed: the stub answers 404, a project or team that is already gone.
+	if err := engine.DeleteProject(context.Background(), "cap002"); err != nil {
+		t.Errorf("a project that is already gone counts as deleted: %v", err)
+	}
+	for _, key := range []string{"DELETE /engine/api/v1/projects/cap001", "DELETE /engine/api/v1/tenants/t-1"} {
+		if stub.headers[key].Get("Idempotency-Key") == "" {
+			t.Errorf("%s was sent without an Idempotency-Key", key)
+		}
+	}
+}
+
+func TestEngine_DeleteProjectReportsARefusal(t *testing.T) {
+	stub, env := newEngineStub(t)
+	stub.answers["DELETE /engine/api/v1/projects/cap001"] = stubAnswer{500, `{"code":"INTERNAL"}`}
+
+	err := NewEngine(env, "token-1").DeleteProject(context.Background(), "cap001")
+
+	var refusal *EngineRefusal
+	if !errors.As(err, &refusal) || refusal.Status != 500 {
+		t.Fatalf("DeleteProject = %v, want the refusal with HTTP 500", err)
+	}
+}
+
+// CreateProject never falls back to another project: a refusal by the plan is the caller's to see.
+func TestEngine_CreateProjectReturnsItsTeamOrTheRefusal(t *testing.T) {
+	stub, env := newEngineStub(t)
+	stub.answers["POST /engine/api/v1/projects"] = stubAnswer{201, `{"name":"cap001","team":"t-1"}`}
+	team, err := NewEngine(env, "token-1").CreateProject(context.Background(), "cap001")
+	if err != nil || team != "t-1" || stub.bodies["POST /engine/api/v1/projects"]["name"] != "cap001" {
+		t.Fatalf("CreateProject = %q, %v; body %v", team, err, stub.bodies["POST /engine/api/v1/projects"])
+	}
+
+	stub.answers["POST /engine/api/v1/projects"] = stubAnswer{402, `{"code":"projects-exceed-plan"}`}
+	_, err = NewEngine(env, "token-1").CreateProject(context.Background(), "cap011")
+	var refusal *EngineRefusal
+	if !errors.As(err, &refusal) || refusal.Status != 402 {
+		t.Errorf("CreateProject over the plan = %v, want the 402", err)
 	}
 }

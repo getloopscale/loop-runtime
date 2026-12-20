@@ -6,6 +6,37 @@ rule_files:
   - rules/critical.yml
 evaluation_interval: 1m
 tests:
+  # LoopRuntimeDeployDependencyDown: no replica reaches Argo CD, one of two reaches Gitea.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_deploy_dependency_up{dependency="argocd",pod="api-a"}'
+        values: '0x10'
+      - series: 'loop_runtime_deploy_dependency_up{dependency="argocd",pod="api-b"}'
+        values: '0x10'
+      - series: 'loop_runtime_deploy_dependency_up{dependency="gitea",pod="api-a"}'
+        values: '0x10'
+      - series: 'loop_runtime_deploy_dependency_up{dependency="gitea",pod="api-b"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: LoopRuntimeDeployDependencyDown
+        exp_alerts:
+          - exp_labels:
+              dependency: "argocd"
+              severity: "critical"
+            exp_annotations:
+              summary: "Deploys are refused: argocd does not answer the API"
+              description: "No loop-runtime-api replica has reached argocd for 5 minutes. Deploys, rollbacks and promotions answer 503 DEPLOY_DEPENDENCY_UNAVAILABLE; the rest of the API serves."
+              runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#loopruntimedeploydependencydown"
+  # LoopRuntimeDeployDependencyDown stays silent while every dependency answers.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_deploy_dependency_up{dependency="argocd",pod="api-a"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: LoopRuntimeDeployDependencyDown
+        exp_alerts: []
   # LoopRuntimeDriftDetected: an environment reports drift.
   - interval: 1m
     input_series:

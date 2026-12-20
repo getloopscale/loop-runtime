@@ -255,6 +255,9 @@ stamp() {
 }
 
 deploy_log="$LOGS/$sha.log"
+# Created private before anything writes to it: systemd runs this with umask 022,
+# and the log holds the output of the whole bring-up (#633).
+install -m 600 /dev/null "$deploy_log"
 log "deploying $short (log: $deploy_log)"
 if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATFORM_CMD) 2>&1 | stamp >"$deploy_log"; then
   echo "$next" >"$pins"

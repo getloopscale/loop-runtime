@@ -166,16 +166,80 @@ extraScrapeConfigs: |
     scrape_interval: 15s
     scrape_timeout: 10s
   {{- end }}
-  # Direct scrape of loop-runtime-api /metrics on port 9090 — emits loop_runtime_api_*
-  # metrics consumed by chaos SLO queries (loop_runtime_api_leader_status,
-  # loop_runtime_api_requests_total, etc., post-decomposition canonical names per
-  # the 2026-06-24 audit). The loop-runtime-api Service does not carry the
-  # prometheus.io/scrape annotation; static-config is the canonical wire
-  # without coupling Service metadata to scrape selection.
-  - job_name: loop-runtime-api-metrics
+  {{- /*
+    The public address of each cell's edge canary (infra/helm/edge-canary), in the
+    environments whose store has no prober of its own outside the clusters:
+    values/<env>/prometheus.yaml.gotmpl lists them under edgeCanaryProbe.targets. Staging's
+    store probes them from its host (infra/staging/metrics-store/prometheus.yml). The request
+    leaves the cluster and comes back through public DNS, the edge and the cell, the path a
+    visitor of a tenant app takes. LoopRuntimeTenantURLUnreachable and
+    LoopRuntimeTLSCertExpiring (prometheusrule-probes.yaml) read it.
+  */}}
+  {{- with .Values.edgeCanaryProbe }}
+  - job_name: edge-canary
+    metrics_path: /probe
+    params:
+      module: [edge_canary]
     static_configs:
       - targets:
-          - loop-runtime-api.loop-runtime-system.svc:9090
+        {{- range .targets }}
+          - {{ . }}
+        {{- end }}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter-prometheus-blackbox-exporter.monitoring.svc:9115
+    scrape_interval: 30s
+    scrape_timeout: 15s
+  {{- end }}
+  {{- /*
+    The certificate of each public host of the console entry, verified as a browser would:
+    values/<env>/prometheus.yaml.gotmpl lists them, as host:443, under publicTLS.targets.
+    LoopRuntimeTLSCertExpiring reads the expiry it reports.
+  */}}
+  {{- with .Values.publicTLS }}
+  - job_name: public-tls
+    metrics_path: /probe
+    params:
+      module: [tls_certificate]
+    static_configs:
+      - targets:
+        {{- range .targets }}
+          - {{ . }}
+        {{- end }}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter-prometheus-blackbox-exporter.monitoring.svc:9115
+    scrape_interval: 5m
+    scrape_timeout: 15s
+  {{- end }}
+  # loop-runtime-api /metrics on port 9090, from every replica. Each replica keeps its own
+  # counters (a build or a deploy counts on the replica that handled it), so the job finds
+  # the pods behind the Service and scrapes each one, labelled with its pod. A target on
+  # the Service address reached one replica over a kept-alive connection, and the series of
+  # the others never reached the store (#963). The Service carries no prometheus.io/scrape
+  # annotation, so the generic endpoints job does not scrape it a second time.
+  - job_name: loop-runtime-api-metrics
+    kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names:
+            - loop-runtime-system
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
+        action: keep
+        regex: loop-runtime-api;metrics
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
     metrics_path: /metrics
     scrape_interval: 15s
     scrape_timeout: 10s

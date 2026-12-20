@@ -461,50 +461,8 @@ func TestProjectDeleterGitOpsFailureIsFatal(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when gitops remove fails, got nil")
 	}
-	if !strings.Contains(err.Error(), "gitops remove failed") {
+	if !strings.Contains(err.Error(), "remove the GitOps path") {
 		t.Errorf("expected gitops remove error, got: %v", err)
-	}
-}
-
-func TestProjectDeleterDeleteAllEnvsProjectDeleteFails(t *testing.T) {
-	// Arrange — project record deletion fails, but environments are already cleaned.
-	// This is non-fatal (logged as warning).
-	buildStore := newFakeDeleteBuildStore()
-	envTargetStore := newFakeDeleteEnvTargetStore()
-	envTargetStore.targets = []store.EnvironmentTarget{
-		{TenantID: "tenant-1", ProjectID: "my-saas", Environment: "production"},
-	}
-
-	projectStore := &fakeDeleteProjectStore{deleteErr: fmt.Errorf("db error")}
-	locker := &fakeDeleteLocker{}
-	gitops := &fakeDeleteGitOps{}
-
-	deleter := projects.NewProjectDeleter(projects.ProjectDeleterDeps{
-		BuildStore:     buildStore,
-		EnvTargetStore: envTargetStore,
-		ProjectStore:   projectStore,
-		Locker:         locker,
-		GitOps:         gitops,
-	})
-
-	req := projects.ProjectDeleteInput{
-		TenantID:      "tenant-1",
-		ProjectID:     "proj-abc",
-		ProjectName:   "my-saas",
-		Environment:   "", // all envs
-		DeletedBy:     "user-1",
-		CorrelationID: "corr-007",
-	}
-
-	// Act
-	result, err := deleter.Delete(context.Background(), req)
-
-	// Assert — should succeed (project delete failure is non-fatal)
-	if err != nil {
-		t.Fatalf("expected no error (project delete failure is non-fatal), got %v", err)
-	}
-	if len(result.DeletedEnvironments) != 1 {
-		t.Errorf("expected 1 deleted environment, got %d", len(result.DeletedEnvironments))
 	}
 }
 

@@ -25,11 +25,27 @@ NODE_PORT="${OPENBAO_NODE_PORT:-30200}"
 
 log() { printf 'network-check: %s\n' "$*" >&2; }
 
-# probe <context> <command>: "open" or "closed", as the pod says. Anything else is a pod that
-# did not run, which says nothing about the path.
+POD_POLLS="${NETWORK_CHECK_POD_POLLS:-75}"
+POD_POLL_SECONDS="${NETWORK_CHECK_POD_POLL_SECONDS:-2}"
+
+# probe <context> <command>: "open" or "closed", from the exit code of a pod that runs the
+# command. Nothing for a pod that did not end, which says nothing about the path. The verdict is
+# not read from an attach: a pod that ends first leaves kubectl streaming its logs, twice (#648).
 probe() {
-  kubectl --context "$1" -n default run "network-check-$RANDOM" --quiet --rm -i --restart=Never \
-    --pod-running-timeout=2m --image="$IMAGE" --command -- sh -c "if $2 >/dev/null 2>&1; then printf open; else printf closed; fi" || true
+  local name="network-check-$RANDOM$RANDOM" code="" poll
+  kubectl --context "$1" -n default run "$name" --restart=Never --image="$IMAGE" \
+    --command -- sh -c "if $2 >/dev/null 2>&1; then exit 0; else exit 1; fi" >/dev/null 2>&1 || return 0
+  for (( poll = 1; poll <= POD_POLLS; poll++ )); do
+    code="$(kubectl --context "$1" -n default get pod "$name" \
+      -o 'jsonpath={.status.containerStatuses[0].state.terminated.exitCode}' 2>/dev/null || true)"
+    [[ -z "$code" ]] || break
+    (( poll == POD_POLLS )) || sleep "$POD_POLL_SECONDS"
+  done
+  kubectl --context "$1" -n default delete pod "$name" --wait=false --ignore-not-found >/dev/null 2>&1 || true
+  case "$code" in
+    0) printf open ;;
+    1) printf closed ;;
+  esac
 }
 
 failures=0

@@ -75,6 +75,7 @@ var bootstrapUser = bootstrapuser.User{
 	Username:    "bootstrap",
 	AccountID:   "acct-bootstrap",
 	TenantID:    TenantID,
+	CellID:      "cell-0", // the E2E tenant's cell, as the tenant insert below places it
 	Role:        "owner",
 }
 

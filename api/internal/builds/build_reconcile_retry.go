@@ -166,28 +166,41 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 	}
 
 	// Plan v1.2 T3.1 — propagate Render error instead of panicking the retry loop.
-	renderedManifests, renderErr := manifests.Render(manifests.RenderInput{
-		TenantID:          build.TenantID,
-		ProjectID:         build.ProjectID,
-		Environment:       build.Environment,
-		BuildID:           build.ID,
-		ReleaseID:         "",
-		BaseDomain:        r.cfg.BaseDomain,
-		ClusterIssuerName: r.cfg.ClusterIssuer, // B14
-		Apps:              manifestApps,
+	plan, err := r.resolvePlan(ctx, build.TenantID)
+	if err != nil {
+		r.logger.Error("reconcile loop: tenant plan lookup failed on retry", "build_id", build.ID, "error", err)
+		r.failBuild(ctx, build, "Failed to read the tenant's plan on retry")
+		return
+	}
+	renderInput := manifests.RenderInput{
+		TenantID:              build.TenantID,
+		ProjectID:             build.ProjectID,
+		Environment:           build.Environment,
+		BuildID:               build.ID,
+		ReleaseID:             "",
+		BaseDomain:            r.cfg.BaseDomain,
+		ClusterIssuerName:     r.cfg.ClusterIssuer, // B14
+		CustomDomainTLSAtEdge: r.cfg.CustomDomainTLSAtEdge,
+		Apps:                  manifestApps,
 		// argo-rollouts-progressive-delivery-plan T1.2.
 		PrometheusAddress:   r.cfg.PrometheusAddress,
 		ProgressiveDelivery: r.cfg.ProgressiveDelivery,
 		LeanResources:       r.cfg.LeanResources,
-		// T6.2 of deep-review-remediation-plan (closes find_code_006 / CODE-006 MEDIUM):
-		// populate tenant plan so canary steps match subscription tier.
-		// Pre-T6.2 every Pro/Team/Enterprise tenant silently received
-		// Starter canary (50/100 setWeight, no AnalysisRun).
-		Plan: r.resolvePlan(ctx, build.TenantID),
-	})
+		// The tenant's plan picks the canary steps and the pods' PriorityClass (#682),
+		// and its app_request_body_mb caps the routes' request body (#678).
+		Plan:                plan.Name,
+		AppRequestBodyLimit: plan.AppRequestBodyLimit,
+	}
+	renderedManifests, renderErr := manifests.Render(renderInput)
 	if renderErr != nil {
 		r.logger.Error("reconcile loop: manifests.Render failed on retry", "build_id", build.ID, "error", renderErr)
 		r.failBuild(ctx, build, "Failed to render manifests on retry — platform configuration error")
+		return
+	}
+	// Admitted again: what the first attempt reserved is the environment's
+	// demand now, so a retry of the same release adds nothing (#1027).
+	if refusal := r.capacityRefusal(ctx, build, renderInput); refusal != "" {
+		r.failBuild(ctx, build, refusal)
 		return
 	}
 

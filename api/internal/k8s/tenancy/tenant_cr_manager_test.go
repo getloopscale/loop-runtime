@@ -9,8 +9,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -35,6 +37,16 @@ import (
 type lockedClient struct {
 	client.Client
 	mu *sync.Mutex
+	// writeLatency, when set, is how long each write holds the server, as a commit to etcd
+	// does. Zero answers at once.
+	writeLatency time.Duration
+}
+
+// commit holds the server for the write's latency; the caller holds mu.
+func (c *lockedClient) commit() {
+	if c.writeLatency > 0 {
+		time.Sleep(c.writeLatency)
+	}
 }
 
 func (c *lockedClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -46,13 +58,48 @@ func (c *lockedClient) Get(ctx context.Context, key client.ObjectKey, obj client
 func (c *lockedClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.commit()
 	return c.Client.Create(ctx, obj, opts...)
 }
 
 func (c *lockedClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.commit()
 	return c.Client.Update(ctx, obj, opts...)
+}
+
+func (c *lockedClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.commit()
+	return c.Client.Patch(ctx, obj, patch, opts...)
+}
+
+func (c *lockedClient) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.commit()
+	return c.Client.Apply(ctx, obj, opts...)
+}
+
+// Status writes go through the same lock: the operator's status patches race the API's
+// spec writes on the real server.
+func (c *lockedClient) Status() client.SubResourceWriter {
+	return lockedStatus{SubResourceWriter: c.Client.Status(), mu: c.mu, commit: c.commit}
+}
+
+type lockedStatus struct {
+	client.SubResourceWriter
+	mu     *sync.Mutex
+	commit func()
+}
+
+func (s lockedStatus) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.commit()
+	return s.SubResourceWriter.Patch(ctx, obj, patch, opts...)
 }
 
 // newTenantMgrLocked builds a TenantCRManager whose fake client is wrapped in

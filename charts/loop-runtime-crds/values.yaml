@@ -17,5 +17,7 @@ crds:
     enabled: true
   databaserestores:
     enabled: true
+  postgresparametergrants:
+    enabled: true
 
 controllerGenVersion: "v0.17.2"

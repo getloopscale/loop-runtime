@@ -20,6 +20,14 @@ resources:
   limits:
     cpu: null
 
+# Two replicas to survive a node, more on CPU, and Karpenter starts the node a third or fourth
+# replica waits for (getloopscale/infra-modules#81).
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 70
+
 serviceAccount:
   annotations:
     eks.amazonaws.com/role-arn: {{ printf "arn:aws:iam::%s:role/%s-core-loop-runtime-api" .Values.aws.accountId .Values.aws.namePrefix | quote }}
@@ -37,10 +45,14 @@ ingressRoute:
 
 config:
   loopRuntimeEnv: "production"
-  # The API's peers are Traefik and loop-console, pods of the core cluster. The VPC CNI gives
-  # pods addresses of the VPC (infra-live networking/vpc), so that is the range it believes
-  # X-Forwarded-For from (#416).
-  loopRuntimeTrustedProxyCidrs: {{ .Values.vpcCidr | quote }}
+  # The admin routes (/api/v1/admin/*), which the validation run pins a tenant on every cell
+  # with (#1002). They take the operator secret of loop-runtime-api-admin, an ExternalSecret
+  # of the aws-secrets-manager release, and refuse every call without it.
+  loopRuntimeAdminApi: "true"
+  # The proxies between a client and the API, the list Traefik trusts. The API counts its
+  # pre-auth limit by the last X-Forwarded-For address that is none of them (#416). The VPC CNI
+  # gives pods addresses of the VPC, so the one range covers nodes, Traefik and loop-console.
+  loopRuntimeTrustedProxyCidrs: {{ .Values.traefik.forwardedHeadersTrustedIPs | join "," | quote }}
   # The public half of the key loop-console signs its forwarded calls with
   # (service-auth-ed25519-public-key of the platform secret).
   loopRuntimeServiceAuthEd25519PublicCurrent: {{ requiredEnv "LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY" | quote }}
@@ -56,12 +68,17 @@ config:
   # environments/preprod.yaml tenantRegistry: builds push tenant images there.
   registryUrl: {{ printf "%s/%s" .Values.tenantRegistry.host .Values.tenantRegistry.repositoryPrefix | quote }}
   tenantRegistryEcr: true
-  # The build cluster's Loki, through its internal ALB (monitoring/loki-internal), whose
-  # DNSName resolves in the VPC. Read from that Ingress after the build sync; before it
-  # there is none and the chart's default stands.
-{{- with env "LOOP_RUNTIME_LOKI_ALB_DNS_NAME" }}
-  lokiUrl: {{ printf "http://%s" . | quote }}
-{{- end }}
+  # loopdatabases reads a tenant's plan and limits here to cap the size of its customer
+  # databases (getloopscale/loop-databases#18), with a projected token for loop-runtime-api.
+  planLimitsReaders: system:serviceaccount:loop-runtime-data-plane:loopdatabases
+  # loopdatabases warns a tenant's webhooks that a customer database nears its size cap, is
+  # read only at it, or is locked past it (getloopscale/loop-databases#18). The console
+  # delivers these from platform_events with the deploy events.
+  platformEventSources:
+    system:serviceaccount:loop-runtime-data-plane:loopdatabases:
+      - database.size_warning
+      - database.read_only
+      - database.blocked
   # Tenant apps are public under the wildcard CloudFront and the app-router distribution
   # serve (#68).
   loopRuntimePublicDomain: {{ .Values.appsDomain | quote }}
@@ -72,6 +89,8 @@ config:
   # The CloudFront KeyValueStore the API publishes the host to cell routes of tenant apps
   # to (infra-live edge/app-routes) (#68).
   edgeKvsArn: {{ requiredEnv "LOOP_RUNTIME_EDGE_KVS_ARN" | quote }}
+  # The cells whose edge canary the API publishes a route for (environments/preprod.yaml).
+  edgeCanaryCells: {{ if .Values.edgeCanary }}{{ range $i, $c := .Values.cells }}{{ if $i }},{{ end }}{{ $c.id }}{{ end }}{{ end }}
   corsAllowedOrigin: {{ .Values.dashboardOrigin | quote }}
   billingUpgradeUrl: {{ printf "%s/billing" (.Values.uiBaseUrl | trimSuffix "/") | quote }}
   # Empty: with no static key and the IRSA role above, the API signs with the AWS
@@ -86,11 +105,10 @@ config:
   buildKubeContext: "build"
   runtimeKubeContext: "cell-0"
 
-# The Status page's metrics and the readiness badges come from the Prometheus server on
-# core. Until the other clusters write their series there (#524), it sees core alone.
+# The readiness poller runs here; the address it and the Status page's metrics query is
+# the metrics store, which core.helmfile sets for every environment (#919).
 dataPlanePoller:
   enabled: true
-  prometheusUrl: "http://prometheus-server.monitoring.svc.cluster.local:80"
 
 # The internal ALB the cells' External Secrets call the secret-fetch broker through
 # (cell.helmfile release loop-runtime-broker, at LOOP_RUNTIME_CORE_API_INTERNAL_URL). Its

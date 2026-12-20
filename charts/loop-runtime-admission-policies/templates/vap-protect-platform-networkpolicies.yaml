@@ -1,19 +1,21 @@
 {{- if .Values.vaps.protectPlatformNetworkpolicies }}
-# ValidatingAdmissionPolicy: Protect platform-created NetworkPolicies from tenant deletion.
-# Enterprise RBAC grants networkpolicies delete — this prevents deletion of platform policies.
-# F2-C2: Mitigates RISK-3 from MEET-2026-03-30-021 security review.
+# ValidatingAdmissionPolicy: the NetworkPolicies the operator writes in a tenant or preview
+# namespace stay as the platform wrote them. Enterprise RBAC grants networkpolicies
+# update and delete, for the tenant's own policies; this keeps that grant away from the
+# platform's (F2-C2, RISK-3 of MEET-2026-03-30-021).
 #
-# CHG-2026-05-05-DOGFOOD-B33: matchConditions exclude the K8s namespace
-# garbage collector (system:serviceaccount:kube-system:namespace-controller)
-# and the cluster-internal kube-controller-manager. Without this, when a
-# managed namespace enters Terminating state, K8s tries to delete every
-# resource (including platform NetworkPolicies). The VAP rejects the
-# delete and the namespace deadlocks in Terminating forever — see B33
-# evidence: 5 stuck namespaces with cond `ContentDeletionFailed: networkpolicies
-# "Unknown" is forbidden: ValidatingAdmissionPolicy ...`. Tenants still
-# cannot delete platform NetworkPolicies via their own credentials — only
-# the cluster's own machinery and the platform's controllers are exempted
-# (loop-runtime-admission.systemActorExemptions in _helpers.tpl).
+# A platform policy is one whose stored object carries runtime.getloopscale.com/managed-by
+# with the controller that owns the namespace (tenantpolicy.ApplyTenantNetworkPolicies).
+# The rule reads oldObject: on DELETE there is no object, and on UPDATE the stored label is
+# what counts, not the one the request sends.
+#
+# CHG-2026-05-05-DOGFOOD-B33: the matchConditions exempt the K8s namespace garbage
+# collector and kube-controller-manager. Without that, a managed namespace in Terminating
+# cannot delete its NetworkPolicies and stays there forever (B33: 5 stuck namespaces with
+# `ContentDeletionFailed: networkpolicies "Unknown" is forbidden`). The platform's
+# controllers are exempt too (loop-runtime-admission.systemActorExemptions in
+# _helpers.tpl), and so is the identity the operator writes the cells with
+# (systemActorExemptions.platformNetworkpolicyWriters), which only this policy exempts.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -24,19 +26,31 @@ spec:
     resourceRules:
       - apiGroups: ["networking.k8s.io"]
         apiVersions: ["v1"]
-        operations: ["DELETE"]
+        operations: ["UPDATE", "DELETE"]
         resources: ["networkpolicies"]
     namespaceSelector:
-      matchLabels:
-        runtime.getloopscale.com/managed-by: environment-controller
+      matchExpressions:
+        - key: runtime.getloopscale.com/managed-by
+          operator: In
+          values: [environment-controller, preview-controller]
   matchConditions:
     {{- include "loop-runtime-admission.systemActorExemptions" . | nindent 4 }}
+    {{- $writers := .Values.systemActorExemptions.platformNetworkpolicyWriters | default list }}
+    {{- if $writers }}
+    - name: exclude-cell-operator
+      expression: >-
+        !(request.userInfo.username in [
+        {{- range $i, $sa := $writers }}
+          'system:serviceaccount:loop-runtime-system:{{ $sa }}'{{ if lt (add1 $i) (len $writers) }},{{ end }}
+        {{- end }}
+        ])
+    {{- end }}
   validations:
     - expression: >-
-        !has(object.metadata.labels) ||
-        !('runtime.getloopscale.com/managed-by' in object.metadata.labels) ||
-        object.metadata.labels['runtime.getloopscale.com/managed-by'] != 'environment-controller'
-      message: "Platform-managed NetworkPolicies cannot be deleted by tenants. Contact platform team."
+        !has(oldObject.metadata.labels) ||
+        !('runtime.getloopscale.com/managed-by' in oldObject.metadata.labels) ||
+        !(oldObject.metadata.labels['runtime.getloopscale.com/managed-by'] in ['environment-controller', 'preview-controller'])
+      message: "Platform-managed NetworkPolicies cannot be changed or deleted by tenants. Contact platform team."
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -48,6 +62,8 @@ spec:
     - Deny
   matchResources:
     namespaceSelector:
-      matchLabels:
-        runtime.getloopscale.com/managed-by: environment-controller
+      matchExpressions:
+        - key: runtime.getloopscale.com/managed-by
+          operator: In
+          values: [environment-controller, preview-controller]
 {{- end }}

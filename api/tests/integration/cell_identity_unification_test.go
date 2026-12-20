@@ -152,3 +152,31 @@ func asPgError(err error, target **pgconn.PgError) bool {
 	}
 	return false
 }
+
+// TestTenantInsertWithoutACellIsRefused proves migration 000087: tenants.cell_id has no
+// default. Migration 000061 gave it 'cell-0', and every tenant the console inserted without
+// naming a cell landed there whatever the placement engine would have chosen
+// (getloopscale/loop-runtime#980). A writer that skips placement now fails at the INSERT.
+func TestTenantInsertWithoutACellIsRefused(t *testing.T) {
+	_ = cellTestPool(t) // skips when PostgreSQL is unreachable
+	// The cross-tenant role: under the request role, row-level security refuses a tenant
+	// row before the column constraints are checked.
+	pool := poolFor(t, seedDBURL())
+	ctx := context.Background()
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		// no database: nothing to prove here. Tracked in https://github.com/getloopscale/loop-runtime/issues/279
+		t.Skipf("skipping: could not open a transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	_, err = tx.Exec(ctx,
+		`INSERT INTO tenants (id, display_name, slug, owner_id, account_id)
+		 VALUES ('tn-cell-required-probe', 'probe', 'cell-required-probe', 'user-probe', 'acct-probe')`)
+
+	var pgErr *pgconn.PgError
+	if err == nil || !asPgError(err, &pgErr) || pgErr.Code != pgErrCodeNotNullViolation || pgErr.ColumnName != "cell_id" {
+		t.Fatalf("INSERT INTO tenants without cell_id = %v; want a NOT NULL violation on cell_id", err)
+	}
+}

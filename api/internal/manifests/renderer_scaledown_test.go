@@ -40,7 +40,7 @@ import "testing"
 // long enough for connections on it to close cleanly.
 func TestRolloutHasScaleDownDelay(t *testing.T) {
 	ro := buildRollout(
-		scopeFor(t, RenderInput{TenantID: "tn-x", ProjectID: "proj", Environment: "production"}),
+		scopeFor(t, RenderInput{Plan: "starter", TenantID: "tn-x", ProjectID: "proj", Environment: "production"}),
 		AppManifestInput{Name: "app", Type: "server", Port: 8080, ImageRef: "example/app:v1"},
 		8080,
 	)
@@ -73,7 +73,7 @@ func TestRolloutHasScaleDownDelay(t *testing.T) {
 // legacy Deployment path (LOOP_RUNTIME_PROGRESSIVE_DELIVERY=false) has no equivalent
 // and must not have acquired stray config.
 func TestDeploymentUnaffectedByScaleDownDelay(t *testing.T) {
-	ps := buildAppPodSpec(k8sContainer{Name: "app", Image: "example/app:v1"})
+	ps := buildAppPodSpec(renderScope{}, k8sContainer{Name: "app", Image: "example/app:v1"})
 
 	if ps.TerminationGracePeriodSeconds != 30 {
 		t.Errorf("terminationGracePeriodSeconds = %d, want 30 — the teardown budget is shared by both\n"+

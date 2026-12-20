@@ -68,7 +68,6 @@ func setupServices(cfg config.Config, dbAdapter *db.PgxAdapter, logger *slog.Log
 		Sync:              syncClient,
 		Locker:            locker,
 		GitOps:            gitopsPusher,
-		GitReader:         gitopsPusher,
 		ArgocdSyncTimeout: cfg.ArgocdSyncTimeout,
 		DeployEventStore:  store.NewDeployEventStoreSqlc(), // J-16 slice 3: deploy.succeeded outbox
 		// No Secrets: this binary has no client for a runtime cluster, so a
@@ -117,6 +116,11 @@ func setupServices(cfg config.Config, dbAdapter *db.PgxAdapter, logger *slog.Log
 		return nil, err
 	}
 	deps.ReadinessSource = readinessSource
+	imageSizeCap, err := backgroundloops.NewImageSizeCap(context.Background(), cfg, dbAdapter, logger)
+	if err != nil {
+		return nil, err
+	}
+	deps.ImageSizeCap = imageSizeCap
 	return backgroundloops.Build(cfg, deps, logger), nil
 }
 

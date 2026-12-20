@@ -15,6 +15,7 @@ EMULATOR_DIR="${VALIDATE_EMULATOR_DIR:-/var/lib/aws-emulator/.aws/emulator/9597}
 
 # Every journey runs on staging.
 LEFT_OUT=()
+ONLY_JOURNEY=""
 
 # The staging host runs out of memory when every group starts its first deploy at once: on
 # e7ac663 the load reached 66 on 8 cores a minute after seven groups started, and on b3a890a
@@ -26,6 +27,10 @@ JOURNEY_GROUPS_MAX_PARALLEL=2
 SCREENS_MAX_HOST_LOAD=8
 
 IDENTITY=staging-validate
+# The account people sign in to the staging console with. The rebuild empties Kratos, so
+# every run seeds it from the password file on the host, which only root reads (#706).
+LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL="${LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL:-admin@getloopscale.com}"
+LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE="${LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE:-/etc/loop-runtime-staging/staging-admin-password}"
 LOOP_RUNTIME_DOGFOOD_CLOUD_URL="${LOOP_RUNTIME_DOGFOOD_CLOUD_URL:-https://cloud.staging.getloopscale.com}"
 LOOP_RUNTIME_DOGFOOD_APP_URL="${LOOP_RUNTIME_DOGFOOD_APP_URL:-https://app.staging.getloopscale.com}"
 LOOP_RUNTIME_DOGFOOD_AUTH_URL="${LOOP_RUNTIME_DOGFOOD_AUTH_URL:-https://auth.staging.getloopscale.com}"
@@ -42,8 +47,18 @@ LOOP_RUNTIME_DOGFOOD_VOLUME_STATS=absent
 LOOP_RUNTIME_DOGFOOD_S3_HOST="${LOOP_RUNTIME_DOGFOOD_S3_HOST:-s3.staging.getloopscale.app}"
 LOOP_RUNTIME_DOGFOOD_S3_BUCKET="${LOOP_RUNTIME_DOGFOOD_S3_BUCKET:-loop-runtime-staging-workspace-files-000000000000}"
 LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN:-https://app.staging.getloopscale.com}"
+# The edge passes presigned object requests to the AWS emulator, which serves every API.
+LOOP_RUNTIME_DOGFOOD_S3_ORIGIN=emulator-edge
+# The prefix of the tenant image repositories (tenantRegistry.repositoryPrefix in
+# infra/helmfile/environments/staging.yaml). image-size-cap lists its app's repository with
+# the emulator credentials kube_env exports, which this host already uses for kubectl.
+LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX="${LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX:-loop-runtime-tenants}"
+# Customer databases are reached as a customer does, at the address the console hands out.
+LOOP_RUNTIME_DOGFOOD_DB_ACCESS=public
 # The metadata service, then the host, the emulator, the Docker bridge and a cluster's API.
 LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS="${LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS:-169.254.169.254:80 10.40.0.1:8090 10.40.0.1:22 172.29.0.1:9597 172.17.0.1:22 172.18.0.1:6443}"
+# The sandbox service runs its sandboxes as containers (infra/staging/sandbox/compose.yaml).
+LOOP_RUNTIME_DOGFOOD_SANDBOX_DRIVER=container
 
 GITHUB_APP_FILE="${VALIDATE_GITHUB_APP_FILE:-/etc/loop-runtime-staging/github-app.json}"
 LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO="${LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO:-getloopscale/staging-fixture-app}"
@@ -51,18 +66,33 @@ LOOP_RUNTIME_DOGFOOD_FIXTURE_REMOTE="${LOOP_RUNTIME_DOGFOOD_FIXTURE_REMOTE:-ssh:
 LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE="${LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE:-/etc/loop-runtime-staging/fixture-deploy-key}"
 LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR="${LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR:-1}"
 LOOP_RUNTIME_DOGFOOD_STRIPE_FILE="${LOOP_RUNTIME_DOGFOOD_STRIPE_FILE:-/etc/loop-runtime-staging/stripe.json}"
-# Two records of theokit.dev are fixed and were created by hand:
+# Two records of usetheo.dev are fixed and were created by hand:
 #   <domain>                    CNAME  the edge (cname.staging.getloopscale.com)
 #   _loopscale-verify.<domain>  CNAME  $LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD in the platform zone
 # The token has Zone Read and DNS Edit on the platform zone alone and works only from this
 # host's addresses.
-LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN="${LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN:-staging-validate.theokit.dev}"
+LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN="${LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN:-staging-validate.usetheo.dev}"
 LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE="${LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE:-getloopscale.com}"
 LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD="${LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD:-_loopscale-verify.staging-validate.staging}"
 LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE="${LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE:-/etc/loop-runtime-staging/cloudflare-dns-token}"
 # On staging the host's Caddy is the public edge, so the journey asks the fleet through kubectl.
 LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT="${LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT:-core}"
 CELL_CONTEXTS="${VALIDATE_CELL_CONTEXTS:-cell-0 cell-1}"
+# Every cluster, for the policy probes journey.
+CLUSTER_CONTEXTS="${VALIDATE_CLUSTER_CONTEXTS:-core build cell-0 cell-1 secrets}"
+# The database entry customers' apps connect to (tenantPostgres.proxy.publicHost in
+# infra/helmfile/environments/staging.yaml): the app lifecycle journey checks an app reaches it.
+LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY="${LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY:-db.staging.getloopscale.app:5432}"
+# Where the app lifecycle journey checks an app cannot reach the tenant pooler: Traefik
+# publishes it on a node port of EDGE_FLEET_CONTEXT, an address in the host's network.
+LOOP_RUNTIME_DOGFOOD_POOLER_TARGET=traefik-node-port
+
+# secret_files: the files of the host that hold a secret the run reads, one per line; redact
+# takes their values out of the service logs a failed round keeps.
+secret_files() {
+  printf '%s\n' "$TOKEN_FILE" "$GITHUB_APP_FILE" "$LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE" "$LOOP_RUNTIME_DOGFOOD_STRIPE_FILE" \
+    "$LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE" "$LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE"
+}
 
 # The host has every file already, and keeps its logs.
 prepare() { :; }

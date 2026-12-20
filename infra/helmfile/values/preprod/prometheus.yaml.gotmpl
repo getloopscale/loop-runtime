@@ -1,6 +1,6 @@
-# preprod: the core Prometheus is a server, with no metrics store (environments/preprod.yaml
-# declares no `metricsStore:`). Until the build cluster and the cells write their series to
-# it (#524), it holds core's alone.
+# preprod: the core Prometheus is an agent (core.helmfile merges values-prometheus-agent.yaml
+# last) that writes to the metrics-store release on core, like the Prometheus of the build
+# cluster and of each cell. It answers no query: consumers read the store (#919).
 #
 # The cells are EKS clusters, not k3d ones (../../../helm/monitoring/values-prometheus.yaml).
 k3dCellTarget: false
@@ -17,4 +17,29 @@ dataPlaneHealth:
   targets:
     - service: loopmem
       url: http://loopmem.loop-runtime-data-plane.svc:8080/v1/health/ready
+{{- end }}
+{{- if .Values | get "openbaoEnabled" false }}
+# OpenBao on the secrets cluster, at the address values/preprod/loop-runtime-api.yaml.gotmpl
+# gives the API: core's selector-less Service (infra/preprod/openbao-ready.sh) sends it to
+# the secrets cluster's NodePort. A standby answers 200 too.
+openbaoHealth:
+  url: https://openbao.secrets-system.svc.cluster.local:8200/v1/sys/health?standbyok=true
+{{- end }}
+{{- if .Values | get "edgeCanary" false }}
+# Each cell's edge canary at its public address under appsDomain, which CloudFront routes by
+# the key value store to the cell's origin. The store is on core, with no prober outside the
+# clusters, so core's blackbox exporter asks from inside the VPC, through the NAT gateway.
+edgeCanaryProbe:
+  targets:
+{{- range .Values.cells }}
+    - {{ printf "https://edge-canary-%s.%s" .id $.Values.appsDomain }}
+{{- end }}
+{{- end }}
+# The certificates of the console entry's public hosts (ACM, on the core ALB) and of the
+# artifacts host, which infra-live validates through Cloudflare DNS. A renewal that fails
+# shows here a week before the certificate ends.
+publicTLS:
+  targets:
+{{- range list .Values.uiBaseUrl .Values.publicCloudUrl .Values.publicAuthUrl .Values.publicMcpUrl .Values.artifactsOrigin (printf "https://api.%s" .Values.domain) (printf "https://%s" (.Values | get "grafana.publicHost")) }}
+    - {{ printf "%s:443" (. | trimPrefix "https://" | trimSuffix "/") }}
 {{- end }}

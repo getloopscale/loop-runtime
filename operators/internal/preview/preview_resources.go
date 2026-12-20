@@ -49,7 +49,7 @@ const (
 // drift-baseline.md port #3: r.ingressNS() resolves the Traefik namespace
 // (configurable via INGRESS_NAMESPACE env, defaults to constants.NamespaceIngress).
 func (r *PreviewReconciler) reconcilePreviewNetworkPolicies(ctx context.Context, rtClient client.Client, nsName string) error {
-	return tenantpolicy.ApplyTenantNetworkPolicies(ctx, rtClient, nsName, r.ingressNS(), "preview networkpolicy")
+	return tenantpolicy.ApplyTenantNetworkPolicies(ctx, rtClient, nsName, r.ingressNS(), "preview networkpolicy", constants.ManagedByPreviewController, r.Egress)
 }
 
 // reconcilePreviewServiceAccount ensures the `loop-runtime-app` ServiceAccount
@@ -111,6 +111,9 @@ func (r *PreviewReconciler) reconcilePreviewQuota(ctx context.Context, rtClient 
 			corev1.ResourceRequestsStorage:        resource.MustParse(previewQuotaStorage),
 			corev1.ResourcePersistentVolumeClaims: resource.MustParse(constants.QuotaPVCLimit),
 			"services.loadbalancers":              resource.MustParse(constants.QuotaLoadBalancerLimit),
+		}
+		for name, qty := range tenantpolicy.WorkloadQuota(resource.MustParse(previewQuotaCPU), resource.MustParse(previewQuotaMemory)) {
+			quota.Spec.Hard[name] = qty
 		}
 		return nil
 	})

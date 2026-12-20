@@ -78,10 +78,11 @@ jobs:
       #
       # The image is pinned by DIGEST, the same pattern as loop-runtime-memory: a `:latest` in a quality gate
       # is the same class of supply-chain risk the gate next to it exists to prevent.
+      # It comes from mirror.gcr.io: Docker Hub rate limits anonymous pulls on shared runners (#650).
       - name: "actionlint (workflows + shellcheck of run: blocks)"
         run: |
           docker run --rm -v "$PWD:/repo" --workdir /repo \
-            rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 \
+            mirror.gcr.io/rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 \
             -color
 
       - run: bash .github/scripts/check-workflow-hygiene.sh

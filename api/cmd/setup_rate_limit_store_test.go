@@ -10,6 +10,9 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 )
 
 func TestRateLimitCountersStayPerReplicaWithoutAStore(t *testing.T) {
@@ -74,5 +77,26 @@ func TestRateLimitCountersRefuseAMalformedSetting(t *testing.T) {
 				t.Error("a malformed setting was accepted")
 			}
 		})
+	}
+}
+
+// The alert on store failures reads this counter, so every counter over the
+// store exports its series at zero from the start, before any failure.
+func TestRateLimitCountersExportTheirStoreErrorSeriesBeforeAnyError(t *testing.T) {
+	srv := miniredis.RunT(t)
+	t.Setenv("LOOP_RUNTIME_RATE_LIMIT_STORE_ADDR", srv.Addr())
+	t.Setenv("LOOP_RUNTIME_RATE_LIMIT_STORE_TLS", "false")
+	counters, err := setupRateLimitCounters(quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "store-error-series-probe"
+	before := testutil.CollectAndCount(metrics.RateLimitStoreErrorsTotal)
+	counters(name, 1, time.Minute, nil)
+	if got := testutil.CollectAndCount(metrics.RateLimitStoreErrorsTotal); got != before+1 {
+		t.Fatalf("got %d series after creating counter %q, want %d", got, name, before+1)
+	}
+	if got := testutil.ToFloat64(metrics.RateLimitStoreErrorsTotal.WithLabelValues(name)); got != 0 {
+		t.Errorf("got %v errors for %q, want 0", got, name)
 	}
 }

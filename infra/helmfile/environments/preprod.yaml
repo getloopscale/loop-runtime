@@ -33,6 +33,7 @@
 #   LOOP_RUNTIME_LOKI_ALB_DNS_NAME                             build's loki-internal Ingress, after the build sync
 #   LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME                    core's metrics-store-internal Ingress, after the core sync
 #   LOOP_RUNTIME_CELL_ORIGINS                                  <cell>=<origin name>,... for loop-edge
+#   LOOP_RUNTIME_AUTOSCALING                                   {"<cluster>": the eks unit's autoscaling output} for Karpenter
 #
 # Load balancers and DNS. infra-live writes the DNS records in Cloudflare and finds each load
 # balancer by its tags. Every load balancer the AWS Load Balancer Controller creates carries
@@ -53,11 +54,18 @@
 #                   loopsandbox-api, internal, HTTPS 443             which the console and MCP call
 #   custom-domains  NLB of Service loop-runtime-system/    core      cname.preprod.getloopscale.com, which
 #                   loop-edge, internet-facing, TCP                  customers' domains CNAME to
+#   databases       NLB of Service loop-runtime-tenant-    core      *.db.preprod.getloopscale.app in
+#                   databases/loopdatabases-proxy,                   Cloudflare (edge/dns)
+#                   internet-facing, TCP 5432
+#   databases-      NLB of Service loop-runtime-tenant-    core      *.db.preprod.getloopscale.app in
+#   internal        databases/loopdatabases-proxy-                   the VPC's private zone
+#                   internal, internal, TCP 5432                     (edge/private-dns)
 #
 # The ALB tags are set with `alb.ingress.kubernetes.io/tags`, the NLB's with
 # `service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags`. Each HTTPS
 # listener serves the ACM certificate infra-live issues, validated through Cloudflare DNS,
-# for the names of its row; loop-edge obtains its own certificates per custom domain. The
+# for the names of its row; loop-edge obtains its own certificates per custom domain, and
+# loopdatabases-proxy terminates TLS with a certificate from cert-manager (tenantPostgres). The
 # build cluster's loki-internal ALB has no name: the other clusters reach it by its
 # DNSName (LOOP_RUNTIME_LOKI_ALB_DNS_NAME). So is core's metrics-store-internal ALB
 # (LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME).
@@ -69,7 +77,12 @@ clusterRole: preprod
 
 installMetricsServer: true
 clusterTopology: multi-cluster
-# No chartMirror: the runner that syncs reads the upstream chart repositories.
+# Every third-party chart comes from the OCI mirror in the account's own ECR (#644): slow
+# answers from github.com failed install rounds. infra/staging/chart-mirror.sh fills it from
+# the upstream repositories (chart-mirror.yml, on develop) and checks each package against
+# preprod.charts.lock; its repositories are loopscale-charts/<chart>, with immutable tags.
+# Always <aws.accountId>.dkr.ecr.<aws.region>.amazonaws.com/loopscale-charts.
+chartMirror: 697741969364.dkr.ecr.us-east-1.amazonaws.com/loopscale-charts
 
 replicas:
   api: 1
@@ -106,6 +119,10 @@ aws:
   alertingSecret: loop-runtime/preprod/alerting
   stripeSecret: loop-runtime/preprod/stripe
   githubAppSecret: loop-runtime/preprod/github-app
+  # argocd-secret (server.secretkey and the admin password's hash) and
+  # argocd-initial-admin-secret come from platformSecret through External Secrets, written
+  # before Argo CD starts, and the argo-cd chart does not write argocd-secret (#1002).
+  argocdSecretFromStore: true
 
 # The VPC (infra-live networking/vpc). The VPC CNI gives pods addresses in it.
 vpcCidr: "10.50.0.0/16"
@@ -123,35 +140,40 @@ loadBalancers:
 
 # Platform images, from the account's long-lived ECR repositories (infra-live
 # dev/registry/ecr, which preprod pulls from and never owns). ECR tags are immutable and
-# are full commit SHAs. Pinned to the commits staging runs; a new pin reaches ECR when someone
+# are full commit SHAs. Pinned to the commits staging runs, which infra/preprod/images.sh and
+# infra/tests/unit check; a new pin reaches ECR when someone
 # dispatches getloopscale/infra-live's preprod-images.yml, action copy, with this repository's commit.
 platformImages:
   registry: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"
   tags:
-    loopruntime-api: "aef166d87c6ccd68d928fcf10928549ba171cc7c"
-    loopruntime-tenant-operator: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
-    loopruntime-app-operator: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
-    loopruntime-preview-operator: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
-    loopruntime-platform-operator: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
-    loopruntime-minio: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
-    loopruntime-clone-runner: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
-    loopruntime-syft-scanner: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
-    loopruntime-cosign-signer: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
-    loopruntime-ops: "aef166d87c6ccd68d928fcf10928549ba171cc7c"
-    loopruntime-registry-token-minter: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
-    loopedge: "9b8b842d1d2c38aedb8c8a5f085647d0b393e892"
-    loopconsole: "c0ce60c679674b993abc5eeca004895c188621f4"
-    loopconsole-dashboard: "c0ce60c679674b993abc5eeca004895c188621f4"
-    looptrace: "9f9cc5e3db7b7d2f73c5dd558f47707d341133e9"
+    loopruntime-api: "b70ab76aa3f3c832119fa36e34385d7a200828cd"
+    loopruntime-tenant-operator: "6f53be3bdf11e013d96b6f7dd5d0897f11c0a241"
+    loopruntime-app-operator: "6f53be3bdf11e013d96b6f7dd5d0897f11c0a241"
+    loopruntime-preview-operator: "6f53be3bdf11e013d96b6f7dd5d0897f11c0a241"
+    loopruntime-platform-operator: "6f53be3bdf11e013d96b6f7dd5d0897f11c0a241"
+    loopruntime-minio: "e275056059a9eb5f7a59c5b9748291810305e5a1"
+    loopruntime-clone-runner: "e275056059a9eb5f7a59c5b9748291810305e5a1"
+    loopruntime-syft-scanner: "e275056059a9eb5f7a59c5b9748291810305e5a1"
+    loopruntime-cosign-signer: "e275056059a9eb5f7a59c5b9748291810305e5a1"
+    loopruntime-ops: "b70ab76aa3f3c832119fa36e34385d7a200828cd"
+    loopruntime-registry-token-minter: "6f53be3bdf11e013d96b6f7dd5d0897f11c0a241"
+    loopedge: "e275056059a9eb5f7a59c5b9748291810305e5a1"
+    loopconsole: "3651554c4793aa9c116650a169a153eadcc8fbd8"
+    loopconsole-dashboard: "3b0d4f84d5301de10c4bc1606e022423d6805d67"
+    looptrace: "7495ac7f8a9daa987450d916701388c840084af3"
     loopmem: "657089bcc7c75f34b24a61cb6298e401032b4d70"
-    looprag: "775e089a2df63e4b0e5779eddbe67c21b5576283"
-    loopguardrails: "ee4422212f5fc88f626c7b56027c0479454ea40b"
+    looprag: "c20a11b2bd534e1154101961726061d7fd05f28d"
+    loopguardrails: "763d9c530812643a5bafd9e7c715d3a44a5dcfbc"
     loopprompt: "fde512ecea3edc61b6de5c72c8ab0a6d9acf9aae"
     loopstore: "6250a3c9efab30523c2117ec87359e79a59a7154"
-    loopskills: "20ffc68f938797a65c5110522d2ad554f85d617a"
-    loopdatabases: "1ac82838dcd71327c0b72851db694dd53589833c"
-    # loopsandbox-firecracker, the files its microVMs boot from, has the same tag.
-    loopsandbox: "1c0f9d3d4f5dbceaaf1a9f09cfe08c3356f5e0d8"
+    loopskills: "f5ca6938bcf14bce198aa304590b5eb4d06f3118"
+    loopdatabases: "d601c507ceba53c0fdf5375f50b6d0e731fb26ff"
+    # loopsandbox-firecracker, the files its microVMs boot from, has the same tag, so image and
+    # assets move together: the API refuses an image, its guest agent answers a missing program
+    # with exit 127 (getloopscale/loop-sandbox#107), and from 4d1f326 the root filesystem has a
+    # CA bundle, so HTTPS clients in the guest verify servers (getloopscale/loop-sandbox#80).
+    # Staging runs the same commit on the container driver.
+    loopsandbox: "4d1f326c50bf7610a7ebd82be88924201bdf0955"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -208,11 +230,42 @@ platformPostgres:
       owner: loopdatabases
       passwordSecret: loopdatabases-postgres-role
 
-# PostgreSQL for the databases customers create for their own applications. No public
-# entry: staging's reaches the tenant pooler through HAProxy on its host and a certificate
-# issued there, and on AWS no load balancer fronts the database proxy yet. Customer
-# databases are created and restored, and reached from inside the core cluster only.
+# Inside the VPC the private zone db.preprod.getloopscale.app answers for the database names
+# and holds no _acme-challenge record, so through the VPC's resolver cert-manager would take
+# that zone for the challenge's, find no such zone in Cloudflare and never issue the
+# database certificate. It asks public resolvers, which see Cloudflare's answers.
+certManager:
+  dns01RecursiveNameservers: ["1.1.1.1:53", "8.8.8.8:53"]
+
+# PostgreSQL for the databases customers create for their own applications.
 tenantPostgres:
+  # The database proxy (getloopscale/loop-databases#5) behind two network load balancers on
+  # core, both TCP 5432 with a PROXY v2 header: an internet-facing one for customers, and an
+  # internal one at fixed addresses for the apps on the cells. infra-live writes
+  # *.db.preprod.getloopscale.app to the first in Cloudflare and to the second in the VPC's
+  # private zone (edge/dns and edge/private-dns), so a connection string works from both
+  # sides with sslmode=verify-full.
+  proxy:
+    enabled: true
+    publicHost: db.preprod.getloopscale.app
+    tlsSecret: tenant-postgres-public-tls
+    loadBalancer:
+      # One address in each of the ranges infra-live reserves at the end of the private
+      # subnets (networking/vpc, private_subnet_reservations), which AWS never assigns.
+      internalAddresses: ["10.50.143.250", "10.50.159.250"]
+    # The balancers' own addresses, the only ones that may send a PROXY header: the public
+    # one's nodes in the public subnets, and the internal one's reserved ranges. Their target
+    # groups do not keep the client's address, so the pods always see these.
+    trustedPeers: ["10.50.0.0/20", "10.50.16.0/20", "10.50.143.240/28", "10.50.159.240/28"]
+    # Where apps on the cells reach the entry: the internal balancer's reserved ranges, opened
+    # on TCP 5432 alone in every tenant namespace (TENANT_DATABASE_INTERNAL_CIDRS). No public
+    # address: on the cells the names resolve to the internal balancer.
+    appInternalCidrs: ["10.50.143.240/28", "10.50.159.240/28"]
+    # Let's Encrypt, by DNS-01 on Cloudflare with the token infra-live's
+    # scripts/preprod-secrets.sh stores.
+    certificate:
+      acmeEmail: admin@getloopscale.com
+      dnsTokenSecret: loop-runtime/preprod/cert-manager-dns-token
   backup:
     bucketPurpose: tenant-postgres-backups
     retention: 7d
@@ -230,6 +283,14 @@ tenantPostgres:
           max_db_connections: "10"
           server_idle_timeout: "60"
           client_login_timeout: "10"
+        # Customers and apps reach the pooler through the database proxy alone, which checks
+        # its certificate against publicHost.
+        clients:
+          - podSelector:
+              matchLabels:
+                app.kubernetes.io/name: loopdatabases-proxy
+        publicHost: db.preprod.getloopscale.app
+        clientTLSSecret: tenant-postgres-public-tls
       databases:
         - name: tenant_template
           owner: loopdatabases_provisioner
@@ -262,6 +323,11 @@ tenantPostgres:
         requesters:
           - namespace: loop-runtime-data-plane
             serviceAccount: loopdatabases
+      # loopdatabases says why a database over its size cap is read only in
+      # loopscale.read_only_reason, which its provisioner may SET only with this grant.
+      parameterGrants:
+        - parameter: loopscale.read_only_reason
+          role: loopdatabases_provisioner
 
 dataPlane:
   services:
@@ -279,7 +345,7 @@ dataPlane:
 sandbox:
   cell: cell-0
   host: sandbox.preprod.getloopscale.com
-  chartVersion: 0.5.0-sha-1c0f9d3
+  chartVersion: 0.5.0-sha-4d1f326
 
 registries:
   docrPrefix: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"
@@ -307,9 +373,11 @@ inClusterPostgres: false
 # The cluster's default StorageClass for the charts that take one.
 underlyingStorageClass: ""
 
-# The default StorageClass the EBS CSI add-on creates (infra-live compute/eks), for the
-# charts that must name a class.
-defaultStorageClass: ebs-csi-default-sc
+# Gitea's repositories on EBS, with a snapshot in every backup (#530). The key is infra-live
+# security/kms-gitea-volume, which core's EBS CSI add-on may encrypt with.
+giteaVolume:
+  storageClass: gitea-encrypted
+  kmsKeyId: arn:aws:kms:us-east-1:697741969364:alias/loop-runtime-preprod-gitea-volume
 
 # storage/s3
 sourceBucket: loop-runtime-preprod-builds-697741969364
@@ -342,6 +410,14 @@ mcp:
       scopes: [platform.read, platform.write, platform.delete]
 # Tenant apps, behind CloudFront (infra-live edge/app-router).
 appsDomain: "apps.preprod.getloopscale.app"
+# The cells, by id. One edge canary on each (infra/helm/edge-canary), whose host the API
+# publishes to the edge and core's blackbox exporter asks for under appsDomain
+# (values/preprod/prometheus.yaml.gotmpl), so an outage of the public path to tenant apps
+# raises LoopRuntimeTenantURLUnreachable.
+cells:
+  - id: cell-0
+  - id: cell-1
+edgeCanary: true
 # S3's regional endpoint: loopstore presigns Workspace URLs path style against it, and the
 # dashboard's Content-Security-Policy lets the browser connect to it.
 storagePublicEndpoint: "https://s3.us-east-1.amazonaws.com"
@@ -390,7 +466,11 @@ profile:
   localObjectStore: false
   inClusterObjectStore: false
   awsSecretsManager: true
+  localSecrets: false           # true: secrets are read from the sync's environment or are the published development values, and land in the release values Helm stores. Only for clusters thrown away after use; false reads every secret from a Kubernetes Secret
   awsLoadBalancerController: true
+  # Karpenter on every cluster, with the node pools infra-live decides and hands the install in
+  # LOOP_RUNTIME_AUTOSCALING (getloopscale/infra-modules#81).
+  clusterAutoscaler: true
   localRegistry: false
   secretFetchBroker: true
 

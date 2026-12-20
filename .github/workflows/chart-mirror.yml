@@ -4,6 +4,18 @@
 # added every upstream repository. infra/staging/chart-mirror.sh skips the charts already
 # there, so a run with nothing new only reads. The run's own token writes the packages
 # (#475); the staging host reads them with its ghcr-pull credential.
+#
+# The preprod job fills pre-prod's mirror in the account's own ECR (#644), checking every
+# package against infra/helmfile/environments/preprod.charts.lock. It assumes the
+# loopscale-chart-mirror role by OIDC, whose trust takes only a push to develop of this
+# repository; the account, region and mirror come from infra/helmfile/environments/preprod.yaml.
+# It waits for the repository variable PREPROD_CHART_MIRROR_ROLE_READY=true, which is set once
+# infra-live has created the role. After the push it records the OCI manifest digest of every
+# chart in the mirror, which the preprod helmfiles pin each release by (#664). The job
+# preprod-digests-pr opens or updates the pull request that brings a change of them to git, with
+# the token of the PR bot's GitHub App: a pull request opened with GITHUB_TOKEN starts no
+# workflow. It is a job of its own because the App's key lives in the pr-bot environment, and a
+# job in an environment presents another OIDC subject, which the mirror role does not trust.
 name: chart-mirror
 on:
   # develop only: staging deploys develop, and a push to workspace mirrored charts that
@@ -13,6 +25,7 @@ on:
     paths:
       - "infra/helmfile/**"
       - "infra/staging/chart-mirror.sh"
+      - "infra/tools/**"
       - ".github/workflows/chart-mirror.yml"
   workflow_dispatch: {}
 permissions:
@@ -36,21 +49,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: helmfile (pinned, SHA-256 verified)
-        env:
-          HELMFILE_VERSION: 1.5.1
-          HELMFILE_SHA256: 4c0c92f711aaf95b953065a0a76c6adfd4f7fb9f8c7065db5c94d32a0caf288f
+      # helmfile at the version infra/tools/tools.lock pins, the one staging syncs with (#659).
+      - name: helmfile (from infra/tools/tools.lock, SHA-256 verified)
         run: |
           set -euo pipefail
-          dir="${RUNNER_TEMP}/helmfile"
-          archive="helmfile_${HELMFILE_VERSION}_linux_amd64.tar.gz"
-          mkdir -p "${dir}"
-          curl -fsSL --retry 3 -o "${dir}/${archive}" \
-            "https://github.com/helmfile/helmfile/releases/download/v${HELMFILE_VERSION}/${archive}"
-          echo "${HELMFILE_SHA256}  ${dir}/${archive}" | sha256sum -c -
-          tar -xzf "${dir}/${archive}" -C "${dir}" helmfile
-          sudo install -m 0755 "${dir}/helmfile" /usr/local/bin/helmfile
-          helmfile --version
+          lock="${RUNNER_TEMP}/helmfile.lock"
+          grep -P '^helmfile\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+          "${RUNNER_TEMP}/tools/helmfile" --version
           helm version --short
           # PyYAML reads the rendered helmfiles; install it when the runner image lacks it.
           if ! python3 -c 'import yaml' 2>/dev/null; then
@@ -64,3 +71,134 @@ jobs:
           CHART_MIRROR_USERNAME: ${{ github.actor }}
           CHART_MIRROR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash infra/staging/chart-mirror.sh push
+
+  preprod:
+    name: "copy the pre-prod charts to its ECR mirror"
+    if: vars.PREPROD_CHART_MIRROR_ROLE_READY == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      # loopsandbox's chart lives on GHCR, in this organization's private namespace.
+      packages: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+        with:
+          persist-credentials: false
+
+      - name: Tools from infra/tools/tools.lock
+        run: |
+          set -euo pipefail
+          bash infra/tools/install-tools.sh infra/tools/tools.lock "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+          # PyYAML reads the rendered helmfiles; install it when the runner image lacks it.
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml
+          fi
+
+      - name: The mirror, its account and region, from the environment
+        id: target
+        run: |
+          set -euo pipefail
+          env_file=infra/helmfile/environments/preprod.yaml
+          account=$(yq -r '.aws.accountId' "$env_file")
+          region=$(yq -r '.aws.region' "$env_file")
+          {
+            echo "role=arn:aws:iam::${account}:role/loopscale-chart-mirror"
+            echo "region=${region}"
+          } >>"${GITHUB_OUTPUT}"
+
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ steps.target.outputs.role }}
+          aws-region: ${{ steps.target.outputs.region }}
+
+      - name: Read loopsandbox's chart on GHCR
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | helm registry login ghcr.io -u "$GHCR_USER" --password-stdin
+          # chart-mirror.sh copies a chart from an OCI registry by its digest with oras (#696).
+          printf '%s' "$GHCR_TOKEN" | oras login ghcr.io -u "$GHCR_USER" --password-stdin
+
+      - name: Copy the charts that are missing
+        env:
+          CHART_MIRROR_ENV: preprod
+          CHART_MIRROR_USERNAME: AWS
+          AWS_REGION_OF_MIRROR: ${{ steps.target.outputs.region }}
+        run: |
+          set -euo pipefail
+          CHART_MIRROR_TOKEN=$(aws ecr get-login-password --region "$AWS_REGION_OF_MIRROR")
+          echo "::add-mask::${CHART_MIRROR_TOKEN}"
+          export CHART_MIRROR_TOKEN
+          bash infra/staging/chart-mirror.sh push
+
+      - name: Record the digest of every chart in the mirror
+        env:
+          CHART_MIRROR_ENV: preprod
+        run: bash infra/staging/chart-mirror.sh digests
+
+      - name: Keep the digests for the pull request
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
+        with:
+          name: preprod-chart-digests
+          path: infra/helmfile/environments/preprod.charts.digests.yaml
+          if-no-files-found: error
+          retention-days: 7
+
+  # Without the PR bot's credential the steps are skipped with a warning in the summary.
+  preprod-digests-pr:
+    name: "open the pre-prod chart digests pull request"
+    needs: [preprod]
+    if: github.ref == 'refs/heads/develop'
+    environment: pr-bot
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+        with:
+          persist-credentials: false
+
+      - name: The PR bot's credential
+        id: pr-bot
+        env:
+          PR_BOT_APP_CLIENT_ID: ${{ vars.PR_BOT_APP_CLIENT_ID }}
+          PR_BOT_APP_KEY_SET: ${{ secrets.PR_BOT_APP_PRIVATE_KEY != '' }}
+        run: bash infra/tools/pr-bot-ready.sh "the chart digests pull request"
+
+      - name: The digests the preprod job recorded
+        if: steps.pr-bot.outputs.ready == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (SHA-pin)
+        with:
+          name: preprod-chart-digests
+          path: infra/helmfile/environments
+
+      - name: Mint the digests token (GitHub App)
+        id: app-token
+        if: steps.pr-bot.outputs.ready == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PR_BOT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PR_BOT_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open or update the digests pull request
+        if: steps.pr-bot.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BOT_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          bash infra/tools/bot-pr.sh preprod-chart-digests \
+            "chore(preprod): pin the mirrored charts by their new digests" \
+            "chart-mirror.yml pushed charts to preprod's mirror and recorded the OCI manifest digest of each, checked against preprod.charts.lock. The preprod helmfiles pin every release by these digests (#664). A later run rebuilds this branch from develop and this pull request follows it." \
+            infra/helmfile/environments/preprod.charts.digests.yaml

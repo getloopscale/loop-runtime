@@ -1,0 +1,38 @@
+# helm-unittest: the platform events route (getloopscale/loop-databases#18). Services post
+# events with a projected token the API checks by TokenReview, as for the plan limits route,
+# so the API's service account needs system:auth-delegator once either route has a caller.
+
+suite: platform events route
+templates:
+  - clusterrolebinding-auth-delegator.yaml
+  - configmap.yaml
+
+tests:
+  - it: binds the API's service account to system:auth-delegator when a source may post events
+    template: clusterrolebinding-auth-delegator.yaml
+    set:
+      config.platformEventSources:
+        system:serviceaccount:loop-runtime-data-plane:loopdatabases: [database.read_only]
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: roleRef.name
+          value: system:auth-delegator
+
+  - it: hands the sources to the API as one JSON object
+    template: configmap.yaml
+    set:
+      config.platformEventSources:
+        system:serviceaccount:loop-runtime-data-plane:loopdatabases: [database.size_warning, database.read_only, database.blocked]
+    asserts:
+      - equal:
+          path: data.LOOP_RUNTIME_PLATFORM_EVENT_SOURCES
+          value: '{"system:serviceaccount:loop-runtime-data-plane:loopdatabases":["database.size_warning","database.read_only","database.blocked"]}'
+
+  - it: hands no source to the API by default
+    template: configmap.yaml
+    asserts:
+      - equal:
+          path: data.LOOP_RUNTIME_PLATFORM_EVENT_SOURCES
+          value: ""

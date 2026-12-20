@@ -20,3 +20,7 @@ resources:
 
 # Metrics port (also used for liveness/readiness probes)
 metricsPort: 2000
+
+# The PriorityClass of the chart's pods. The cell helmfile sets the platform class, above every
+# tenant class, so no tenant pod preempts them (#893). Empty runs them at the cluster's default.
+priorityClassName: ""

@@ -59,6 +59,7 @@ type k8sPodMeta struct {
 type k8sPodSpec struct {
 	ServiceAccountName            string                 `json:"serviceAccountName,omitempty"`
 	AutomountServiceAccountToken  *bool                  `json:"automountServiceAccountToken,omitempty"`
+	PriorityClassName             string                 `json:"priorityClassName,omitempty"`
 	SecurityContext               *k8sPodSecurityContext `json:"securityContext,omitempty"`
 	Volumes                       []k8sVolume            `json:"volumes,omitempty"`
 	Containers                    []k8sContainer         `json:"containers"`
@@ -126,7 +127,9 @@ type k8sVolume struct {
 	EmptyDir *k8sEmptyDir `json:"emptyDir,omitempty"`
 }
 
-type k8sEmptyDir struct{}
+type k8sEmptyDir struct {
+	SizeLimit string `json:"sizeLimit,omitempty"`
+}
 
 type k8sContainerSecurityContext struct {
 	AllowPrivilegeEscalation *bool            `json:"allowPrivilegeEscalation,omitempty"`
@@ -149,8 +152,9 @@ type k8sResources struct {
 }
 
 type k8sResourceList struct {
-	CPU    string `json:"cpu"`
-	Memory string `json:"memory"`
+	CPU              string `json:"cpu"`
+	Memory           string `json:"memory"`
+	EphemeralStorage string `json:"ephemeral-storage,omitempty"`
 }
 
 type k8sEnvVar struct {
@@ -252,7 +256,8 @@ type traefikRouteService struct {
 
 // traefikTLS configures TLS on IngressRoute.
 type traefikTLS struct {
-	SecretName string `json:"secretName"`
+	// Empty: Traefik serves the route with the certificate of its default TLS store.
+	SecretName string `json:"secretName,omitempty"`
 }
 
 // certManagerCertificate represents a cert-manager Certificate CR.
@@ -309,6 +314,23 @@ type k8sMetricTarget struct {
 type k8sMetricTargetSpec struct {
 	Type               string `json:"type"`
 	AverageUtilization int    `json:"averageUtilization"`
+}
+
+// traefikMiddleware is a traefik.io Middleware; only the buffering kind is rendered.
+type traefikMiddleware struct {
+	APIVersion string                `json:"apiVersion"`
+	Kind       string                `json:"kind"`
+	Metadata   k8sMetadata           `json:"metadata"`
+	Spec       traefikMiddlewareSpec `json:"spec"`
+}
+
+type traefikMiddlewareSpec struct {
+	Buffering *traefikBuffering `json:"buffering,omitempty"`
+}
+
+type traefikBuffering struct {
+	MaxRequestBodyBytes   int64 `json:"maxRequestBodyBytes"`
+	DisableResponseBuffer bool  `json:"disableResponseBuffer"`
 }
 
 type traefikRouteMiddleware struct {

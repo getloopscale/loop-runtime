@@ -120,6 +120,11 @@ systemActorExemptions:
     - loop-runtime-app-operator
     - loop-runtime-platform-operator
     - loop-runtime-preview-operator
+  # The identity the operator writes the cells with (infra/helmfile/scripts/lib/scoped-kubeconfig.sh).
+  # Only loop-runtime-protect-platform-networkpolicies exempts it, so the operator keeps
+  # correcting the NetworkPolicies it owns; every other policy still applies to it.
+  platformNetworkpolicyWriters:
+    - loop-runtime-ctrl-runtime
 
 # Per-policy toggles. All VAP templates read .Values.vaps.<name> (boolean).
 vaps:
@@ -204,3 +209,7 @@ alerts:
 #   helmfile -e prod sync --set tufRootCeremonyDate=2026-06-15T10:00:00Z
 # Default empty disables the CronJob (better than emitting garbage).
 tufRootCeremonyDate: ""
+
+# The PriorityClass of the chart's pods. The cell helmfile sets the platform class, above every
+# tenant class, so no tenant pod preempts them (#893). Empty runs them at the cluster's default.
+priorityClassName: ""

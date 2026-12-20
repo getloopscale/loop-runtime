@@ -268,7 +268,11 @@ func TestCheck_RealTreeStillPasses(t *testing.T) {
 	// publish, update, new version and delete are rate limited (chained).
 	// 2026-12-05: 49 direct. GET /api/v1/projects/{name}/signals/stream left with the
 	// console hook that never read its events (getloopscale/loop-console#473).
-	if out.PassCount != 82 {
-		t.Errorf("expected the 82 routes the AST enumerator sees (49 direct + 33 in the `r.With(...)` shape, measured 2026-12-05); got %d — if this changed on purpose, update the number and say why", out.PassCount)
+	// 2026-12-20: 50 direct. GET /api/v1/project-deletions/{id} reads a project deletion the
+	// DELETE answered with 202 (#1011).
+	// 2026-12-20, later: 34 chained. GET /api/v1/admin/tenants/{tenant}/builds/{id}/logs
+	// serves on-call the unfiltered logs the user route's ?mode=debug served (#1014).
+	if out.PassCount != 84 {
+		t.Errorf("expected the 84 routes the AST enumerator sees (50 direct + 34 in the `r.With(...)` shape, measured 2026-12-20); got %d — if this changed on purpose, update the number and say why", out.PassCount)
 	}
 }

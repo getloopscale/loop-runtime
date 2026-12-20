@@ -446,7 +446,17 @@ func (b *WorkflowBuilder) buildMainDAG(spec deploycontracts.WorkflowSpec, groups
 		tasks = append(tasks, b.appDeliveryTasks(spec, groups, appPlan)...)
 	}
 
-	dag := &forge.DAG{Name: entrypointName}
+	// Every task is a target. Argo grades a DAG by its targets, its leaves by default, and
+	// an omitted target takes the phase of the branch above it. The SBOM step is a leaf
+	// that tolerates failure, so with the default targets a failed image step, omitting
+	// the SBOM after it, left the Workflow Succeeded (#1019). Naming every task makes a
+	// failed step fail the Workflow, while the SBOM's own failure is still tolerated by
+	// its continueOn.
+	names := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		names = append(names, task.Name)
+	}
+	dag := &forge.DAG{Name: entrypointName, Target: strings.Join(names, " ")}
 	if err := dag.AddTasks(tasks...); err != nil {
 		return nil, err
 	}

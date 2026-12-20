@@ -69,22 +69,25 @@ func defaultStatusByCode() map[string]int {
 		"LOCK_TIMEOUT":               http.StatusConflict, // 409
 		"INVALID_TRANSITION":         http.StatusConflict, // 409
 		"DEPLOY_IN_PROGRESS":         http.StatusConflict, // 409
+		"PROJECT_BEING_DELETED":      http.StatusConflict, // 409
 		"BUILD_ALREADY_COMPLETED":    http.StatusConflict, // 409
 		"PROJECT_EXISTS":             http.StatusConflict, // 409
+		"RELEASE_IMAGE_NOT_RECORDED": http.StatusConflict, // 409
 		"SYNC_OPERATION_IN_PROGRESS": http.StatusConflict, // 409
 		"CONCURRENT_ACTIVATION":      http.StatusConflict, // 409 — partial unique index idx_releases_active_unique (migration 000022)
 
-		"TENANT_NOT_FOUND":      http.StatusNotFound, // 404
-		"PROJECT_NOT_FOUND":     http.StatusNotFound, // 404
-		"BUILD_NOT_FOUND":       http.StatusNotFound, // 404
-		"RELEASE_NOT_FOUND":     http.StatusNotFound, // 404
-		"PREVIEW_NOT_FOUND":     http.StatusNotFound, // 404
-		"ARTIFACT_NOT_FOUND":    http.StatusNotFound, // 404
-		"NO_ACTIVE_RELEASE":     http.StatusNotFound, // 404
-		"NO_PREVIOUS_RELEASE":   http.StatusNotFound, // 404
-		"DOMAIN_NOT_FOUND":      http.StatusNotFound, // 404
-		"REPOSITORY_NOT_LINKED": http.StatusNotFound, // 404
-		"ENVIRONMENT_NOT_FOUND": http.StatusNotFound, // 404
+		"TENANT_NOT_FOUND":           http.StatusNotFound, // 404
+		"PROJECT_NOT_FOUND":          http.StatusNotFound, // 404
+		"PROJECT_DELETION_NOT_FOUND": http.StatusNotFound, // 404
+		"BUILD_NOT_FOUND":            http.StatusNotFound, // 404
+		"RELEASE_NOT_FOUND":          http.StatusNotFound, // 404
+		"PREVIEW_NOT_FOUND":          http.StatusNotFound, // 404
+		"ARTIFACT_NOT_FOUND":         http.StatusNotFound, // 404
+		"NO_ACTIVE_RELEASE":          http.StatusNotFound, // 404
+		"NO_PREVIOUS_RELEASE":        http.StatusNotFound, // 404
+		"DOMAIN_NOT_FOUND":           http.StatusNotFound, // 404
+		"REPOSITORY_NOT_LINKED":      http.StatusNotFound, // 404
+		"ENVIRONMENT_NOT_FOUND":      http.StatusNotFound, // 404
 
 		"INVALID_NAME":              http.StatusBadRequest,      // 400
 		"INVALID_REQUEST":           http.StatusBadRequest,      // 400
@@ -110,8 +113,13 @@ func defaultStatusByCode() map[string]int {
 		"CELL_AT_CAPACITY":   http.StatusTooManyRequests, // 429
 		"TENANT_BUILD_QUOTA": http.StatusTooManyRequests, // 429
 
-		"PLATFORM_DEGRADED":          http.StatusServiceUnavailable, // 503
-		"DEPLOY_SERVICE_AUTH_FAILED": http.StatusServiceUnavailable, // 503
+		"PLATFORM_DEGRADED":             http.StatusServiceUnavailable, // 503
+		"DEPLOY_DEPENDENCY_UNAVAILABLE": http.StatusServiceUnavailable, // 503
+		"DEPLOY_SERVICE_AUTH_FAILED":    http.StatusServiceUnavailable, // 503
+		// #1027: the tenant's cell cannot reach what the request adds. 503 with
+		// Retry-After: the request is valid and may pass once pods finish or the
+		// cell grows.
+		"CELL_CAPACITY_EXHAUSTED": http.StatusServiceUnavailable, // 503
 		// #138 — the encryption backend a secret write depends on is unreachable.
 		// 503, not 500: the request was VALID and a dependency was down; a 500 would
 		// blame the caller's input for an infrastructure fault, and clients that

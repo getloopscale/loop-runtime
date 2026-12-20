@@ -66,6 +66,13 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	applyReusedImages(buildApps, apps)
 	enrichAppReleasesWithAttestation(buildApps, status)
 
+	// The size cap of the plan, before any release: an image over it is
+	// deleted and the build fails, so the app keeps its current release (#681).
+	if refusal := r.imageSizeRefusal(ctx, build, buildApps); refusal != "" {
+		r.failBuild(ctx, build, refusal)
+		return
+	}
+
 	// F-010: shared manifest building function (includes custom domains).
 	// CODE-002: errors are fatal — prevents silent IngressRoute erasure.
 	//
@@ -100,27 +107,44 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	// Plan v1.2 T3.1 — Render now returns (string, error). Empty ClusterIssuerName
 	// (config wiring bug) used to panic the reconcile loop; now we fail the build
 	// gracefully so the platform can recover.
-	renderedManifests, renderErr := manifests.Render(manifests.RenderInput{
-		TenantID:          build.TenantID,
-		ProjectID:         build.ProjectID,
-		Environment:       build.Environment,
-		BuildID:           build.ID,
-		ReleaseID:         "",
-		BaseDomain:        r.cfg.BaseDomain,
-		ClusterIssuerName: r.cfg.ClusterIssuer, // B14
-		Apps:              manifestApps,
-		// argo-rollouts-progressive-delivery-plan T1.2 — Progressive delivery wiring.
-		// Plan defaults to "starter" inside the renderer when empty (V1: tenant
-		// plan lookup is YAGNI — fixed conservative steps work for all tiers
-		// until real plan-aware behavior is needed). PrometheusAddress,
-		// ProgressiveDelivery and LeanResources come from Config.
+	plan, err := r.resolvePlan(ctx, build.TenantID)
+	if err != nil {
+		r.logger.Error("reconcile loop: tenant plan lookup failed", "build_id", build.ID, "error", err)
+		r.failBuild(ctx, build, "Failed to read the tenant's plan")
+		return
+	}
+	renderInput := manifests.RenderInput{
+		TenantID:              build.TenantID,
+		ProjectID:             build.ProjectID,
+		Environment:           build.Environment,
+		BuildID:               build.ID,
+		ReleaseID:             "",
+		BaseDomain:            r.cfg.BaseDomain,
+		ClusterIssuerName:     r.cfg.ClusterIssuer, // B14
+		CustomDomainTLSAtEdge: r.cfg.CustomDomainTLSAtEdge,
+		Apps:                  manifestApps,
+		// The tenant's plan picks the canary steps and the pods' PriorityClass,
+		// the same plan every later render of this release reads (#682).
+		// PrometheusAddress, ProgressiveDelivery and LeanResources come from Config.
+		// Its app_request_body_mb caps the routes' request body (#678).
+		Plan:                plan.Name,
+		AppRequestBodyLimit: plan.AppRequestBodyLimit,
 		PrometheusAddress:   r.cfg.PrometheusAddress,
 		ProgressiveDelivery: r.cfg.ProgressiveDelivery,
 		LeanResources:       r.cfg.LeanResources,
-	})
+	}
+	renderedManifests, renderErr := manifests.Render(renderInput)
 	if renderErr != nil {
 		r.logger.Error("reconcile loop: manifests.Render failed", "build_id", build.ID, "error", renderErr)
 		r.failBuild(ctx, build, "Failed to render manifests — platform configuration error")
+		return
+	}
+
+	// The cell must reach what the release adds before anything is written to
+	// GitOps; otherwise its pods wait for a node and the deploy times out five
+	// minutes later (#1027).
+	if refusal := r.capacityRefusal(ctx, build, renderInput); refusal != "" {
+		r.failBuild(ctx, build, refusal)
 		return
 	}
 

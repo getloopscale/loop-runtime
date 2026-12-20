@@ -39,6 +39,7 @@ type User struct {
 	Username    string
 	AccountID   string // the account created when the user owns none yet
 	TenantID    string // the only tenant the user is left a member of
+	CellID      string // the cell the tenant runs on; tenants.cell_id has no default (000087)
 	Role        string // owner | admin | member
 }
 
@@ -67,10 +68,10 @@ ON CONFLICT (owner_id) DO NOTHING;
 `, quote(u.AccountID), quote(u.DisplayName), id)
 	// account_id is resolved by owner, so the tenant lands on whichever account
 	// the user owns, whether it was created above or earlier.
-	fmt.Fprintf(&b, `INSERT INTO tenants (id, slug, owner_id, display_name, account_id)
-SELECT %s, %s, %s, %s, a.id FROM accounts a WHERE a.owner_id = %s
+	fmt.Fprintf(&b, `INSERT INTO tenants (id, slug, owner_id, display_name, account_id, cell_id)
+SELECT %s, %s, %s, %s, a.id, %s FROM accounts a WHERE a.owner_id = %s
 ON CONFLICT (id) DO NOTHING;
-`, tenant, quote(slug(u.TenantID)), id, tenant, id)
+`, tenant, quote(slug(u.TenantID)), id, tenant, quote(u.CellID), id)
 	fmt.Fprintf(&b, "DELETE FROM tenant_members WHERE user_id = %s AND tenant_id <> %s;\n", id, tenant)
 	fmt.Fprintf(&b, `INSERT INTO tenant_members (tenant_id, user_id, role)
 VALUES (%s, %s, %s)
@@ -83,7 +84,7 @@ func (u User) validate() error {
 	fields := []struct{ name, value string }{
 		{"id", u.ID}, {"email", u.Email}, {"display name", u.DisplayName},
 		{"username", u.Username}, {"account id", u.AccountID},
-		{"tenant id", u.TenantID}, {"role", u.Role},
+		{"tenant id", u.TenantID}, {"cell id", u.CellID}, {"role", u.Role},
 	}
 	for _, f := range fields {
 		if f.value == "" {

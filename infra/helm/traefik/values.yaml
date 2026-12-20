@@ -11,11 +11,6 @@ deployment:
 podDisruptionBudget:
   enabled: true
   minAvailable: 1
-  # Pin to policy/v1 — policy/v1beta1 was removed in K8s 1.25.
-  # CHG-2026-04-28-LAYERED-BOOTSTRAP iter 11: kubeconform validate:helmfile-templates
-  # caught traefik 28.3.0 chart defaulting to policy/v1beta1 when Capabilities are
-  # not provided (e.g. helmfile template without live cluster).
-  apiVersion: policy/v1
 
 affinity:
   podAntiAffinity:
@@ -58,7 +53,8 @@ securityContext:
       - ALL
 
 service:
-  type: LoadBalancer
+  spec:
+    type: LoadBalancer
 
 providers:
   kubernetesIngress:
@@ -69,23 +65,35 @@ providers:
 
 # --- Entrypoints ---
 ports:
+  # The internal entry point of /ping and the probes. 9000 as in the 28.x chart; the chart moved
+  # its default to 8080.
+  traefik:
+    port: 9000
   web:
     port: 8000
     expose:
       default: true
     exposedPort: 80
     protocol: TCP
-    # Redirect HTTP → HTTPS
-    redirectTo:
-      port: websecure
+    http:
+      # Redirect HTTP to HTTPS, as the 28.x chart's redirectTo did (not permanent).
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+      # Traefik 3.7.12+ warns at boot for an entry point without it. keep is the default and
+      # what every earlier release did: headers whose names differ only in `_` or `-` pass.
+      aliasHeadersStrategy: keep
   websecure:
     port: 8443
     expose:
       default: true
     exposedPort: 443
     protocol: TCP
-    tls:
-      enabled: true
+    http:
+      tls:
+        enabled: true
+      aliasHeadersStrategy: keep
   metrics:
     port: 9100
     expose:
@@ -130,24 +138,21 @@ metrics:
     addServicesLabels: true
 
 # --- Logging ---
-logs:
-  general:
-    format: json
-  access:
-    enabled: true
-    format: json
-    filters:
-      statusCodes:
-        - "400-599"
-      retryAttempts: true
-    fields:
-      headers:
-        defaultMode: drop
-        names:
-          Host: keep
-          X-Correlation-ID: keep
-          User-Agent: keep
-          # The chain of proxies in front of Traefik (Caddy and the ALB on staging,
-          # CloudFront and the ALB in production). The rate limits key on the client
-          # address picked from it (#393), and the log shows which address that is.
-          X-Forwarded-For: keep
+log:
+  format: json
+# Every request is logged. The 28.x chart read no `filters` under its `logs.access`, so the
+# "400-599" filter these values carried never applied, and nothing downstream expects it to.
+accessLog:
+  enabled: true
+  format: json
+  fields:
+    headers:
+      defaultMode: drop
+      names:
+        Host: keep
+        X-Correlation-ID: keep
+        User-Agent: keep
+        # The chain of proxies in front of Traefik (Caddy and the ALB on staging,
+        # CloudFront and the ALB in production). The rate limits key on the client
+        # address picked from it (#393), and the log shows which address that is.
+        X-Forwarded-For: keep

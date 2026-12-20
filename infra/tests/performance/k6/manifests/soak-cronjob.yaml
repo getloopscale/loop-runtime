@@ -3,6 +3,9 @@
 #
 # Alert: if this Job fails, it creates a P1 alert via PrometheusRule.
 # Dashboard: load-test.json shows soak metrics with hourly annotations.
+#
+# The script's setup() signs up its tenants through the API and its teardown()
+# deletes them; nothing is seeded in the database and no Secret is read.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -30,45 +33,6 @@ spec:
         spec:
           restartPolicy: Never
           serviceAccountName: k6-runner
-          initContainers:
-            - name: build-fixture
-              image: alpine:3.21
-              command: ["sh", "/scripts/build-bundle.sh"]
-              volumeMounts:
-                - name: fixture-builder
-                  mountPath: /scripts
-                - name: fixtures
-                  mountPath: /fixtures
-              resources:
-                requests:
-                  cpu: 100m
-                  memory: 64Mi
-                limits:
-                  cpu: 500m
-                  memory: 256Mi
-            - name: seed-db
-              image: postgres:16-alpine
-              command: ["sh", "/seed/seed.sh"]
-              env:
-                - name: DATABASE_URL
-                  valueFrom:
-                    secretKeyRef:
-                      name: loop-runtime-api-secrets
-                      key: DATABASE_URL
-                - name: K6_SEED_COUNT
-                  value: "50"
-                - name: K6_SEED_LEVEL
-                  value: "soak"
-              volumeMounts:
-                - name: seed-sql
-                  mountPath: /seed
-              resources:
-                requests:
-                  cpu: 100m
-                  memory: 64Mi
-                limits:
-                  cpu: 500m
-                  memory: 256Mi
           containers:
             - name: k6
               image: grafana/k6:0.52.0
@@ -76,19 +40,19 @@ spec:
                 - k6
                 - run
                 - --out=experimental-prometheus-rw
-                - scripts/soak-6h.js
+                - /suite/archive.tar
               env:
+                # The API as a customer reaches it, through the console's /engine proxy.
                 - name: K6_API_URL
-                  value: "http://loop-runtime-api.loop-runtime-system.svc.cluster.local:8080"
-                - name: K6_SVC_AUTH
-                  valueFrom:
-                    secretKeyRef:
-                      name: loop-runtime-api-secrets
-                      key: LOOP_RUNTIME_SERVICE_AUTH_SECRET
-                - name: K6_BUNDLE_PATH
-                  value: "/fixtures/bundle.bin"
+                  value: "https://app.staging.getloopscale.com/engine"
+                - name: K6_HEALTH_URL
+                  value: "http://loop-runtime-api.loop-runtime-system.svc.cluster.local:3001/api/v1/health"
+                - name: K6_AUTH_URL
+                  value: "https://auth.staging.getloopscale.com"
+                - name: K6_APP_URL
+                  value: "https://app.staging.getloopscale.com"
                 - name: K6_PROMETHEUS_RW_SERVER_URL
-                  value: "http://prometheus-server.loop-runtime-system.svc.cluster.local/api/v1/write"
+                  value: "http://metrics-store.monitoring.svc.cluster.local:9090/api/v1/write"
                 - name: K6_PROMETHEUS_RW_TREND_STATS
                   value: "p(50),p(95),p(99)"
                 - name: K6_PROMETHEUS_RW_PUSH_INTERVAL
@@ -101,24 +65,11 @@ spec:
                   cpu: "2"
                   memory: "2Gi"
               volumeMounts:
-                - name: scripts
-                  mountPath: /home/k6/scripts
+                - name: suite
+                  mountPath: /suite
                   readOnly: true
-                - name: fixtures
-                  mountPath: /fixtures
-                  readOnly: true
-              workingDir: /home/k6
           volumes:
-            - name: fixture-builder
+            # The k6 archive of soak-6h.js, built by `task k6:soak:apply`.
+            - name: suite
               configMap:
-                name: k6-fixture-builder
-                defaultMode: 0755
-            - name: seed-sql
-              configMap:
-                name: k6-seed-sql
-                defaultMode: 0755
-            - name: scripts
-              configMap:
-                name: k6-scripts
-            - name: fixtures
-              emptyDir: {}
+                name: k6-soak-suite

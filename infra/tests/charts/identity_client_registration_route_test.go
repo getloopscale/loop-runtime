@@ -6,6 +6,7 @@ package charts
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -108,7 +109,7 @@ func routeFor(t *testing.T, routes []renderedRoute, host, method, path string) *
 }
 
 // traefikRuleMatches evaluates the subset of Traefik v3 rule syntax the identity routes use:
-// Host, Method, Path and PathPrefix joined by &&, || and !, with parentheses. Any other
+// Host, Method, Path, PathPrefix and PathRegexp joined by &&, || and !, with parentheses. Any other
 // matcher is an error, so a new matcher in the template fails the test instead of being
 // read wrong.
 func traefikRuleMatches(rule, host, method, path string) (bool, error) {
@@ -198,6 +199,12 @@ func (p *ruleParser) unary() (bool, error) {
 		return arg == p.path, nil
 	case "PathPrefix":
 		return strings.HasPrefix(p.path, arg), nil
+	case "PathRegexp":
+		re, err := regexp.Compile(arg)
+		if err != nil {
+			return false, err
+		}
+		return re.MatchString(p.path), nil
 	}
 	return false, fmt.Errorf("matcher %s is not evaluated by this test", name)
 }

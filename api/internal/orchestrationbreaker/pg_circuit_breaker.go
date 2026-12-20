@@ -6,6 +6,7 @@ package orchestrationbreaker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -138,6 +139,19 @@ func (cb *CircuitBreakerSyncClient) TerminateOperation(ctx context.Context, appN
 // the breaker is half-open.
 func (cb *CircuitBreakerSyncClient) ForceReconcile(ctx context.Context, appName string) error {
 	return cb.inner.ForceReconcile(ctx, appName)
+}
+
+// SyncAppliedSince delegates to the Argo CD client it wraps when that client can tell, and
+// fails plainly otherwise, so a caller never takes "unknown" for "applied". Read-only, so
+// it bypasses the breaker.
+func (cb *CircuitBreakerSyncClient) SyncAppliedSince(ctx context.Context, appName string, since time.Time) (bool, error) {
+	reader, ok := cb.inner.(interface {
+		SyncAppliedSince(ctx context.Context, appName string, since time.Time) (bool, error)
+	})
+	if !ok {
+		return false, fmt.Errorf("argocd sync client %T cannot tell whether a sync applied", cb.inner)
+	}
+	return reader.SyncAppliedSince(ctx, appName, since)
 }
 
 // GetSyncRevision delegates to the inner SyncClient. Read-only, so it bypasses

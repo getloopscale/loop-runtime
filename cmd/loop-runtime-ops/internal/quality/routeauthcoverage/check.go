@@ -60,6 +60,9 @@ var allowlist = []string{
 	"/api/v1/admin/tenants/evict",
 	"/api/v1/admin/tenants/pin",
 	"/api/v1/admin/releases",
+	// A build's unfiltered logs for on-call (#1014), behind RequireAdminService like the
+	// other admin routes and refused by the public edge.
+	"/api/v1/admin/tenants/{tenant}/builds",
 }
 
 // Config controls the check.

@@ -36,6 +36,43 @@ tests:
       - eval_time: 10m
         alertname: ClusterCredentialDisconnected
         exp_alerts: []
+  # ArgoCDClusterWithoutController: a controller reports cell-0, none reports cell-1.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_cluster_credential_argocd_server{cell="cell-0",server="https://cell-0.example.com",instance="api-0"}'
+        values: '1x20'
+      - series: 'loop_runtime_cluster_credential_argocd_server{cell="cell-1",server="https://cell-1.example.com",instance="api-0"}'
+        values: '1x20'
+      - series: 'argocd_cluster_info{server="https://cell-0.example.com",instance="controller-1"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ArgoCDClusterWithoutController
+        exp_alerts:
+          - exp_labels:
+              cell: "cell-1"
+              server: "https://cell-1.example.com"
+              loop_runtime_component: "argocd"
+              severity: "critical"
+            exp_annotations:
+              description: "Argo CD should manage cell cell-1 (https://cell-1.example.com), and no\napplication controller has reported it for 10 minutes. Its Applications get\nno sync or health status, and no deploy on it becomes active.\n"
+              runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#argocdclusterwithoutcontroller"
+              summary: "No Argo CD controller reconciles cell cell-1"
+  # ArgoCDClusterWithoutController stays silent: each cell has a controller.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_cluster_credential_argocd_server{cell="cell-0",server="https://cell-0.example.com",instance="api-0"}'
+        values: '1x20'
+      - series: 'loop_runtime_cluster_credential_argocd_server{cell="cell-1",server="https://cell-1.example.com",instance="api-0"}'
+        values: '1x20'
+      - series: 'argocd_cluster_info{server="https://cell-0.example.com",instance="controller-1"}'
+        values: '1x20'
+      - series: 'argocd_cluster_info{server="https://cell-1.example.com",instance="controller-2"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ArgoCDClusterWithoutController
+        exp_alerts: []
   # CellCapacityCritical: cell-0 runs 1501 tenant pods, given here as one series.
   - interval: 1m
     input_series:

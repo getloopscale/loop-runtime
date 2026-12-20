@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 // CHG-2026-04-30-DELETE-SINGLE-CELL: this file lost the
@@ -22,6 +23,14 @@ type fakeGetCellQuerier struct {
 
 func (f *fakeGetCellQuerier) GetTenantCellID(_ context.Context, _ string) (string, error) {
 	return f.cellID, f.err
+}
+
+func (f *fakeGetCellQuerier) ClosedCells(_ context.Context) (map[string]string, error) {
+	return nil, nil
+}
+
+func (f *fakeGetCellQuerier) TenantsPlacedSince(_ context.Context, _ string, _ time.Time) (int, error) {
+	return 0, nil
 }
 
 func (f *fakeGetCellQuerier) CapacityByCell(_ context.Context) (map[string]int, error) {

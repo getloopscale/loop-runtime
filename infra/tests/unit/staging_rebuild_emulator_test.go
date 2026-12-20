@@ -14,7 +14,9 @@ import (
 // The nightly rebuild runs `task staging:up`, and only staging:host installed the emulator
 // binary and its systemd units: moving EMULATOR_VERSION to v0.4.0 left the rebuilt
 // environment on v0.3.1. The emulator task starts the emulator right after `down` stopped
-// it, so it installs the pinned release and the units first.
+// it, so it installs the pinned release and the units first. kind had the same gap: only
+// staging:host:tools installed KIND_VERSION, so moving it to the provisioner's release
+// would never have reached the host the rebuild runs on (#694).
 func TestTheEmulatorTaskInstallsThePinnedReleaseBeforeStartingIt(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(repoRoot(), "taskfiles", "staging.yml"))
 	if err != nil {
@@ -29,7 +31,7 @@ func TestTheEmulatorTaskInstallsThePinnedReleaseBeforeStartingIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmds := file.Tasks["emulator"].Cmds
-	want := []string{"host:emulator", "host:units"}
+	want := []string{"host:emulator", "host:units", "host:kind"}
 	if len(cmds) < len(want) {
 		t.Fatalf("task emulator has %d cmds, want it to start with task: %v", len(cmds), want)
 	}

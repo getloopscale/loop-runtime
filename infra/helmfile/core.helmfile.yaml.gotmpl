@@ -21,6 +21,10 @@ bases:
 
 ---
 helmDefaults:
+  # Helm keeps each retained revision of a release, values and manifest included, in a
+  # Secret of the release's namespace. Five is enough to roll back a bad sync and keeps
+  # less configuration history than Helm's default of 10.
+  historyMax: 5
   # This plane's cluster, declared where the plane lives.
   #
   # Without this line, a `helmfile sync` WITHOUT --kube-context inherits nothing
@@ -48,7 +52,7 @@ repositories:
 {{- with .Values | get "chartMirror" "" }}
   # The chart mirror (#302): every repository is the OCI copy infra/staging/chart-mirror.sh
   # keeps of the upstream one below, under the same name.
-  {{- range list "jetstack" "traefik" "argo" "gitea-charts" "minio" "prometheus-community" "grafana" "open-telemetry" "ory" "nfs-ganesha" "metrics-server" "bitnami" "chaos-mesh" "external-secrets" "opencost" "vmware-tanzu" "agentgateway" "eks" "cnpg" }}
+  {{- range list "jetstack" "traefik" "argo" "gitea-charts" "minio" "prometheus-community" "grafana" "open-telemetry" "ory" "nfs-ganesha" "metrics-server" "bitnami" "chaos-mesh" "external-secrets" "opencost" "vmware-tanzu" "agentgateway" "eks" "cnpg" "aws-ebs-csi-driver" "karpenter" }}
   - name: {{ . }}
     url: {{ $.Values.chartMirror }}
     oci: true
@@ -105,10 +109,17 @@ repositories:
   # The AWS Load Balancer Controller (profile.awsLoadBalancerController).
   - name: eks
     url: https://aws.github.io/eks-charts
+  # Karpenter's charts (profile.clusterAutoscaler, getloopscale/infra-modules#81).
+  - name: karpenter
+    url: public.ecr.aws/karpenter
+    oci: true
   # CloudNativePG's charts: the Barman Cloud plugin that backs the platform's own
   # PostgreSQL up (platformPostgres). The operator itself is ../helm/cloudnative-pg.
   - name: cnpg
     url: https://cloudnative-pg.github.io/charts
+  # The EBS CSI driver, where it is not an EKS add-on (giteaVolume.driverFromChart).
+  - name: aws-ebs-csi-driver
+    url: https://kubernetes-sigs.github.io/aws-ebs-csi-driver
 
 # ---------------------------------------------------------------------------
 # Pre-sync secret generation (called by the CLI orchestrator BEFORE this
@@ -133,6 +144,37 @@ repositories:
 {{- $giteaURL := printf "http://gitea-http.%s.svc.cluster.local:3000" $giteaNamespace }}
 {{- /* The OTLP gRPC address of the otel-collector release, where the control plane sends its traces. */ -}}
 {{- $otelCollector := "otel-collector-opentelemetry-collector.monitoring.svc.cluster.local:4317" }}
+{{- /* The one address every consumer on core queries the environment's series at: the
+       Service monitoring/metrics-store, which the prometheus release renders for a store
+       outside the clusters (environments/<env>.yaml `metricsStore:`) and the metrics-store
+       release is everywhere else. Never the prometheus release itself: it is an agent
+       that answers no query (#919). */ -}}
+{{- $metricsStorePort := 9090 }}
+{{- with .Values | getOrNil "metricsStore" }}{{ $metricsStorePort = .port }}{{ end }}
+{{- $metricsQueryURL := printf "http://metrics-store.monitoring.svc.cluster.local:%v" $metricsStorePort }}
+{{- /* The one address every consumer on core (Grafana, loop-runtime-api) reads the
+       environment's Loki at. Loki runs on the build cluster (build.helmfile release loki),
+       never on core, so core has no loki Service to name (#938). Where the AWS Load
+       Balancer Controller runs, it is build's loki-internal ALB, whose DNSName the sync
+       exports after the build sync (LOOP_RUNTIME_LOKI_ALB_DNS_NAME), at the emulator's
+       endpoint with the DNSName in the path on staging; before the build sync it is not
+       known yet, and the second core sync renders it. In the k3d cross-cluster topologies
+       it is the port the build serverlb publishes (crossCluster.lokiNodePort), and
+       elsewhere the Loki the environment's Promtail pushes to (loki.pushUrl). The same
+       choices as ../helm/promtail/values.yaml.gotmpl. */ -}}
+{{- $lokiURL := "" }}
+{{- if .Values.profile.awsLoadBalancerController }}
+{{- with env "LOOP_RUNTIME_LOKI_ALB_DNS_NAME" }}
+{{- $lokiURL = printf "http://%s" . }}
+{{- if $.Values | get "emulator.endpoint" "" }}
+{{- $lokiURL = printf "%s/_aws/elasticloadbalancing/%s" $.Values.emulator.endpoint . }}
+{{- end }}
+{{- end }}
+{{- else if .Values | getOrNil "crossCluster.lokiNodePort" }}
+{{- $lokiURL = printf "http://host.k3d.internal:%v" .Values.crossCluster.lokiNodePort }}
+{{- else if .Values | getOrNil "loki.pushUrl" }}
+{{- $lokiURL = .Values.loki.pushUrl | trimSuffix "/loki/api/v1/push" }}
+{{- end }}
 releases:
   # Wave -3: CRDs and observability foundations (no dependencies)
   - name: cert-manager
@@ -140,11 +182,21 @@ releases:
       profile: dashboard-only
     namespace: cert-manager
     chart: jetstack/cert-manager
-    version: v1.14.5
+    version: v1.21.4{{ dig "chartDigests" "cert-manager" "v1.21.4" "" $.Values }}
     values:
       - ../helm/cert-manager/values.yaml
+      {{- with .Values | get "certManager.dns01RecursiveNameservers" list }}
+      # DNS-01 looks up the zone and checks the challenge through these resolvers alone.
+      - extraArgs:
+          - --dns01-recursive-nameservers-only
+          - --dns01-recursive-nameservers={{ join "," . }}
+      {{- end }}
     set:
-      - name: installCRDs
+      # crds.enabled replaced installCRDs (deprecated since cert-manager v1.15); keep leaves
+      # the CRDs, and every Certificate with them, in place if the release is removed (#765).
+      - name: crds.enabled
+        value: "true"
+      - name: crds.keep
         value: "true"
 
   # The MCP gateway (#470). The Gateway API is vendored and pinned by sha256
@@ -158,12 +210,12 @@ releases:
   - name: agentgateway-crds
     namespace: agentgateway-system
     chart: agentgateway/agentgateway-crds
-    version: v1.5.0
+    version: v1.5.0{{ dig "chartDigests" "agentgateway-crds" "v1.5.0" "" $.Values }}
 
   - name: agentgateway
     namespace: agentgateway-system
     chart: agentgateway/agentgateway
-    version: v1.5.0
+    version: v1.5.0{{ dig "chartDigests" "agentgateway" "v1.5.0" "" $.Values }}
     needs:
       - kube-system/gateway-api-crds
       - agentgateway-system/agentgateway-crds
@@ -172,10 +224,15 @@ releases:
   # spelled exactly as ory-hydra's values spell it — the gateway matches `iss` verbatim —
   # and a server joins through `mcp.servers` only once it validates tokens itself.
   - name: mcp-gateway
+    continueOnError: true
     namespace: loop-runtime-mcp
     chart: ../helm/mcp-gateway
+    # The controller inlines Hydra's JWKS into each route's JWT policy and leaves the
+    # provider out until it has fetched it. A policy with no provider is NACKed, and the
+    # gateway stays unready until the fetch succeeds, so it waits for Hydra (#933).
     needs:
       - agentgateway-system/agentgateway
+      - loop-runtime-auth/ory-hydra
     values:
       - issuer: "{{ if and (hasKey .Values "publicAuthUrl") (ne (.Values.publicAuthUrl | toString) "") }}{{ .Values.publicAuthUrl | trimSuffix "/" }}{{ else }}http://ory-hydra-public.loop-runtime-auth.svc.cluster.local:4444{{ end }}/"
         publicOrigin: {{ .Values | get "publicCloudUrl" "" | trimSuffix "/" | quote }}
@@ -186,6 +243,7 @@ releases:
   # signs its calls with the service-auth Secrets of this namespace; agentgateway reaches
   # it through `mcp.servers`.
   - name: loop-runtime-mcp
+    continueOnError: true
     namespace: loop-runtime-system
     chart: ../../charts/loop-runtime-mcp
     installed: {{ ne (.Values | get "publicMcpUrl" "") "" }}
@@ -219,9 +277,10 @@ releases:
   # Default: skip (assume cluster provider ships it). Override per-env via
   # `installMetricsServer: true` in the environment values file.
   - name: metrics-server
+    continueOnError: true
     namespace: kube-system
     chart: metrics-server/metrics-server
-    version: 3.12.1
+    version: 3.12.1{{ dig "chartDigests" "metrics-server" "3.12.1" "" $.Values }}
     installed: {{ .Values | get "installMetricsServer" false }}
     values:
       - ../helm/monitoring/values-metrics-server.yaml
@@ -246,6 +305,15 @@ releases:
     # No `needs:` — CRDs are foundational, must install first.
 
   # Wave -2: Ingress (depends on cert-manager for TLS)
+  # Traefik's CRDs as a release of their own: Helm installs the crds/ of the traefik chart once
+  # and never upgrades them, and the Middleware CRD of Traefik v3.8.0 adds the buffering fields
+  # the app routes' body cap needs (#678). takeOwnership adopts the CRDs the traefik chart
+  # installed on clusters older than this release.
+  - name: traefik-crds
+    namespace: kube-system
+    chart: ../helm/traefik-crds
+    takeOwnership: true
+
   - name: traefik
     labels:
       profile: dashboard-only
@@ -253,9 +321,10 @@ releases:
       edge: console
     namespace: traefik
     chart: traefik/traefik
-    version: 28.3.0
+    version: 43.3.0{{ dig "chartDigests" "traefik" "43.3.0" "" $.Values }}
     needs:
       - cert-manager/cert-manager
+      - kube-system/traefik-crds
 {{- if .Values.profile.awsLoadBalancerController }}
       # values-alb renders an Ingress. The controller's webhook refuses every
       # Ingress until its pod serves, so Traefik goes after it.
@@ -272,9 +341,10 @@ releases:
 {{- end }}
 
   - name: nfs-server-provisioner
+    continueOnError: true
     namespace: nfs-system
     chart: nfs-ganesha/nfs-server-provisioner
-    version: 1.8.0
+    version: 1.8.0{{ dig "chartDigests" "nfs-server-provisioner" "1.8.0" "" $.Values }}
     values:
       - ../helm/nfs-server-provisioner/values.yaml
       # B20: per-environment underlying storage class. dev/prod use
@@ -289,6 +359,7 @@ releases:
   # iter 20: closes gap where standalone customers had no DB unless they
   # brought their own. Now standalone is truly self-contained.
   - name: postgresql
+    continueOnError: true
     labels:
       profile: dashboard-only
     namespace: loop-runtime-system
@@ -298,7 +369,7 @@ releases:
     # kept). Bumped to 18.6.2 (latest stable). Production DO uses managed
     # Postgres 16 — version skew is acceptable because LoopRuntime schema is
     # forward-compatible (forward-only migrations, see CLAUDE.md Rule).
-    version: 18.6.2
+    version: 18.6.2{{ dig "chartDigests" "postgresql" "18.6.2" "" $.Values }}
     installed: {{ .Values.inClusterPostgres | default false }}
     values:
       - ../helm/postgresql/values.yaml
@@ -314,11 +385,12 @@ releases:
         value: loop-runtime-db-credentials
 
   - name: gitea-redis
+    continueOnError: true
     labels:
       profile: dashboard-only
     namespace: loop-runtime-system
     chart: bitnami/redis
-    version: 19.6.4
+    version: 19.6.4{{ dig "chartDigests" "redis" "19.6.4" "" $.Values }}
     # Bug #15 LIVE FIX: drill uses DO Managed Valkey (prod ADR-0016 D-6
     # parity, CTO Golden Rule #0). In-cluster bitnami redis remains for
     # standalone/local k3d (no DO managed access). Drill bootstrap exports
@@ -327,12 +399,54 @@ releases:
     values:
       - ../helm/redis/values.yaml
 
+  # Gitea's repositories on an encrypted EBS volume that Velero snapshots (#530). An EKS
+  # cluster has the driver and the snapshot controller as add-ons (infra-live
+  # compute/eks-core); the emulator's takes the driver here, with the role of infra-live
+  # identity/core-ebs-csi, and the controller from taskfiles/staging.yml.
+  - name: aws-ebs-csi-driver
+    namespace: kube-system
+    chart: aws-ebs-csi-driver/aws-ebs-csi-driver
+    version: 2.70.0{{ dig "chartDigests" "aws-ebs-csi-driver" "2.70.0" "" $.Values }}
+    installed: {{ .Values | get "giteaVolume.driverFromChart" false }}
+    values:
+      - controller:
+          replicaCount: 1
+          region: {{ .Values | get "aws.region" "us-east-1" }}
+          serviceAccount:
+            annotations:
+              eks.amazonaws.com/role-arn: {{ printf "arn:aws:iam::%s:role/%s-core-ebs-csi" (.Values | get "aws.accountId" "") (.Values | get "aws.namePrefix" "") | quote }}
+        sidecars:
+          snapshotter:
+            forceEnable: true
+        node:
+          # A node container has no instance metadata service.
+          metadataSources: kubernetes
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: node-role.kubernetes.io/control-plane
+                        operator: DoesNotExist
+
+  - name: gitea-storage
+    namespace: loop-runtime-system
+    chart: ../helm/gitea-storage
+    installed: {{ not (empty (.Values | get "giteaVolume" dict)) }}
+{{- if .Values | get "giteaVolume.driverFromChart" false }}
+    needs:
+      - kube-system/aws-ebs-csi-driver
+{{- end }}
+    values:
+      - storageClass: {{ .Values | get "giteaVolume.storageClass" "gitea-encrypted" }}
+        kmsKeyId: {{ .Values | get "giteaVolume.kmsKeyId" "" | quote }}
+
   - name: gitea
     labels:
       profile: dashboard-only
     namespace: {{ $giteaNamespace }}
     chart: gitea-charts/gitea
-    version: 10.6.0
+    version: 10.6.0{{ dig "chartDigests" "gitea" "10.6.0" "" $.Values }}
     needs:
 {{- if .Values.profile.highAvailability }}
       # B28: NFS RWX storage only required for HA gitea (Cloud profiles with
@@ -356,8 +470,12 @@ releases:
       # Its database on RDS, and the Secret with its database and Valkey credentials.
       - loop-runtime-system/database-bootstrap
 {{- end }}
+{{- if .Values | get "giteaVolume" dict }}
+      - loop-runtime-system/gitea-storage
+{{- end }}
     values:
       - ../helm/gitea/values.yaml
+      - ../helm/gitea/values-database.yaml.gotmpl
       # Layered values per env (Plan v1.2 T2.2 — auto-resolve eliminates inline drill conditional).
       # Non-drill envs have empty stub files; drill overrides DB connection → managed PG.
       - values/{{ .Environment.Name }}/gitea.yaml.gotmpl
@@ -370,13 +488,27 @@ releases:
 {{- if .Values.profile.highAvailability }}
       - ../helm/gitea/values-ha.yaml
 {{- end }}
+{{- with .Values | get "giteaVolume" dict }}
+      - persistence:
+          # A claim's class cannot change. An environment that has the claim names its class in
+          # LOOP_RUNTIME_GITEA_CLAIM_CLASS and keeps it until the cluster is rebuilt.
+          storageClass: {{ env "LOOP_RUNTIME_GITEA_CLAIM_CLASS" | default .storageClass }}
+          # What the Gitea backup selects (../helm/velero/values-schedules.yaml).
+          labels:
+            app: gitea
+        # One node attaches the disk: the old pod goes before the new one starts.
+        strategy:
+          type: Recreate
+          rollingUpdate: null
+{{- end }}
 
   - name: minio
+    continueOnError: true
     labels:
       profile: dashboard-only
     namespace: loop-runtime-system
     chart: minio/minio
-    version: 5.4.0
+    version: 5.4.0{{ dig "chartDigests" "minio" "5.4.0" "" $.Values }}
     # An environment whose buckets are managed S3 runs no MinIO.
     installed: {{ .Values.profile.inClusterObjectStore }}
     values:
@@ -445,6 +577,7 @@ releases:
   # (T0.2). MinIO bucket pre-created in standalone (EC-4 in minio values).
   # Schedules overlay activated via values-schedules.yaml (T2.1).
   - name: velero
+    continueOnError: true
     namespace: velero-system
     chart: ../helm/velero
     needs:
@@ -456,6 +589,16 @@ releases:
     values:
       - ../helm/velero/values.yaml
       - ../helm/velero/values-schedules.yaml
+{{- if .Values | get "giteaVolume" dict }}
+      # The Gitea backup takes an EBS snapshot of the volume, through its CSI driver.
+      - velero:
+          configuration:
+            features: EnableCSI
+          schedules:
+            loop-runtime-gitea-backup:
+              template:
+                snapshotVolumes: true
+{{- end }}
 {{- if .Values.profile.awsSecretsManager }}
       # IRSA: the server's ServiceAccount carries the velero role infra-live creates
       # (`identity/core-velero`, trusting velero-system:velero), so no key Secret exists.
@@ -495,18 +638,46 @@ releases:
       profile: dashboard-only
     namespace: argocd
     chart: argo/argo-cd
-    version: 7.3.11
+    version: 7.3.11{{ dig "chartDigests" "argo-cd" "7.3.11" "" $.Values }}
     needs:
       - cert-manager/cert-manager
       # iter 16 audit: explicit needs:traefik because ArgoCD UI uses IngressRoute.
       - traefik/traefik
+{{- if .Values | get "aws.argocdSecretFromStore" false }}
+      # aws-secrets-manager writes argocd-secret before Argo CD starts (#1002).
+      - external-secrets/aws-secrets-manager
+    # A controller that starts before argocd-secret holds server.secretkey cannot initialise
+    # its sharding, so the release waits for External Secrets to have written it.
+    hooks:
+      - events: ["presync"]
+        showlogs: true
+        command: kubectl
+        args:
+          - --context={{ env "LOOP_RUNTIME_CORE_CONTEXT" | default "k3d-loop-runtime-core" }}
+          - --namespace=argocd
+          - wait
+          - --for=condition=Ready
+          - --timeout=5m
+          - externalsecret/argocd-secret
+          - externalsecret/argocd-initial-admin-secret
+{{- end }}
     values:
       - ../helm/argocd/values.yaml
+{{- if .Values | get "aws.argocdSecretFromStore" false }}
+      - configs:
+          secret:
+            createSecret: false
+{{- end }}
+{{- if .Values.profile.localSecrets }}
+      # The public development callback secret; elsewhere argocd-notifications-secret is
+      # written outside the release.
+      - ../helm/argocd/values-local-secrets.yaml
+{{- end }}
 
   - name: prometheus
     namespace: monitoring
     chart: prometheus-community/prometheus
-    version: 25.27.0
+    version: 25.27.0{{ dig "chartDigests" "prometheus" "25.27.0" "" $.Values }}
     values:
       - ../helm/monitoring/values-prometheus.yaml
       - ../helm/monitoring/values-prometheus-scrape-jobs.yaml
@@ -563,7 +734,7 @@ releases:
   - name: metrics-store
     namespace: monitoring
     chart: prometheus-community/prometheus
-    version: 25.27.0
+    version: 25.27.0{{ dig "chartDigests" "prometheus" "25.27.0" "" $.Values }}
     needs:
 {{- if .Values.profile.awsLoadBalancerController }}
       # The controller's webhook validates the metrics-store-internal Ingress.
@@ -581,7 +752,7 @@ releases:
   - name: grafana
     namespace: monitoring
     chart: grafana/grafana
-    version: 8.5.2
+    version: 8.5.2{{ dig "chartDigests" "grafana" "8.5.2" "" $.Values }}
     needs:
       - monitoring/prometheus
 {{- if .Values | get "grafana.publicHost" "" }}
@@ -590,12 +761,27 @@ releases:
 {{- end }}
     values:
       - ../helm/monitoring/values-grafana.yaml.gotmpl
+{{- if $lokiURL }}
+      # The environment's Loki ($lokiURL), in a datasource file of its own beside the
+      # chart's datasources.yaml. Left out until the address is known: a datasource that
+      # names a Service core lacks answers every query with an error.
+      - datasources:
+          loki.yaml:
+            apiVersion: 1
+            datasources:
+              - name: Loki
+                type: loki
+                uid: loki
+                url: {{ $lokiURL | quote }}
+                access: proxy
+{{- end }}
 
   # The repository's Grafana dashboards, one ConfigMap each (labelled grafana_dashboard=1),
   # which Grafana's dashboard sidecar loads (values-grafana.yaml.gotmpl). The chart's
   # PrometheusRules stay off: this Prometheus reads its rules from values-prometheus.yaml,
   # not from Prometheus Operator objects.
   - name: loop-runtime-monitoring
+    continueOnError: true
     namespace: monitoring
     chart: ../../charts/loop-runtime-monitoring
     needs:
@@ -609,36 +795,50 @@ releases:
   # infra/helm/opencost/. Per Anti-Pattern #8: NO Go gate reimplementation;
   # tool adopted as-is. Federation-friendly (single mgmt install covers all cells).
   - name: opencost
+    continueOnError: true
     namespace: loop-runtime-system
     chart: ../helm/opencost
     version: 1.0.0
+    # opencost exits when its first query to monitoring/metrics-store fails, so it waits for
+    # the release that renders that Service: prometheus where the store is outside the
+    # clusters, metrics-store everywhere else (#932).
     needs:
       - monitoring/prometheus
+{{- if not (.Values | getOrNil "metricsStore") }}
+      - monitoring/metrics-store
+{{- end }}
     values:
       - ../helm/opencost/values.yaml
+      - opencost:
+          opencost:
+            prometheus:
+              external:
+                url: {{ $metricsQueryURL | quote }}
       # Layered per-env overrides (placeholder; empty stub in standalone-multi).
       - values/{{ .Environment.Name }}/opencost.yaml.gotmpl
 
   - name: tempo
     namespace: monitoring
     chart: grafana/tempo
-    version: 1.14.0
+    version: 1.14.0{{ dig "chartDigests" "tempo" "1.14.0" "" $.Values }}
     values:
       - ../helm/tempo/values.yaml
 
   - name: otel-collector
+    continueOnError: true
     namespace: monitoring
     chart: open-telemetry/opentelemetry-collector
-    version: 0.96.0
+    version: 0.96.0{{ dig "chartDigests" "opentelemetry-collector" "0.96.0" "" $.Values }}
     needs:
       - monitoring/tempo
     values:
       - ../helm/otel/values.yaml
 
   - name: blackbox-exporter
+    continueOnError: true
     namespace: monitoring
     chart: prometheus-community/prometheus-blackbox-exporter
-    version: 9.2.0
+    version: 9.2.0{{ dig "chartDigests" "prometheus-blackbox-exporter" "9.2.0" "" $.Values }}
     values:
       - ../helm/blackbox-exporter/values.yaml
 
@@ -653,7 +853,7 @@ releases:
       profile: dashboard-only
     namespace: loop-runtime-auth
     chart: ory/kratos
-    version: 0.61.0
+    version: 0.61.0{{ dig "chartDigests" "kratos" "0.61.0" "" $.Values }}
 {{- if .Values.inClusterPostgres }}
     needs:
       - loop-runtime-system/postgresql
@@ -664,6 +864,9 @@ releases:
 {{- end }}
     values:
       - ../helm/ory-kratos/values.yaml.gotmpl
+{{- if .Values.profile.localSecrets }}
+      - ../helm/ory-kratos/values-local-secrets.yaml
+{{- end }}
       # Layered values per env (T2.2). Drill env DSN override → managed PG.
       - values/{{ .Environment.Name }}/ory-kratos.yaml.gotmpl
 
@@ -672,11 +875,14 @@ releases:
       profile: dashboard-only
     namespace: loop-runtime-auth
     chart: ory/hydra
-    version: 0.61.0
+    version: 0.61.0{{ dig "chartDigests" "hydra" "0.61.0" "" $.Values }}
     needs:
       - loop-runtime-auth/ory-kratos
     values:
       - ../helm/ory-hydra/values.yaml.gotmpl
+{{- if .Values.profile.localSecrets }}
+      - ../helm/ory-hydra/values-local-secrets.yaml
+{{- end }}
       # Layered values per env (T2.2). Drill env DSN override → managed PG.
       - values/{{ .Environment.Name }}/ory-hydra.yaml.gotmpl
 
@@ -731,6 +937,17 @@ releases:
           # clones from the same environment value.
           sourceBucket: {{ .Values | get "sourceBucket" "loop-runtime-builds" | quote }}
           staticAssetsBucket: {{ .Values | get "staticAssetsBucket" "" | quote }}
+          # Where TLS for a custom domain ends: at loop-edge where the environment runs it,
+          # so the cells ask for no certificate for the customer's name (#991).
+          customDomainTLS: {{ if .Values | get "customDomainEdge.enabled" false }}edge{{ else }}cell{{ end }}
+{{- if $lokiURL }}
+          # Build logs and runtime logs are read from the environment's Loki ($lokiURL).
+          lokiUrl: {{ $lokiURL | quote }}
+{{- end }}
+        # The Status page's metrics, replicas_ready and the readiness badges are queried
+        # on the metrics store. Whether the poller runs stays an environment choice.
+        dataPlanePoller:
+          prometheusUrl: {{ $metricsQueryURL | quote }}
 {{- if .Values.profile.awsSecretsManager }}
 {{- with env "LOOP_RUNTIME_CACHE_HOST" }}
       # The replicas share their rate limit counts in the platform's Valkey (#430), with the
@@ -763,6 +980,13 @@ releases:
             key: ca.pem
 {{- end }}
 {{- end }}
+{{- end }}
+{{- if and .Values.profile.loopRuntimeCloud (ne (.Values | get "clusterRole" "dev") "standalone") }}
+      # loop-console creates every customer tenant through /internal/v1/tenants, with the
+      # projected token of its service account, so the placement engine picks the cell
+      # (#980). Same condition as the loop-console release below: where it runs, it may.
+      - config:
+          tenantProvisioners: system:serviceaccount:loop-runtime-system:loop-console
 {{- end }}
       # Layered values per env (T2.2): image channel, pull secret, per-environment
       # config. MUST be LAST in the values list to win merge precedence.
@@ -926,6 +1150,7 @@ releases:
   # Traefik serves the public hostnames (publicRoutes.enabled): dev-public's Caddy serves
   # the bundle from the image's files instead.
   - name: loop-console-dashboard
+    continueOnError: true
     labels:
       profile: dashboard-only
     namespace: loop-runtime-system
@@ -984,6 +1209,7 @@ releases:
   # host its load balancer answers for: customDomainEdge.cells where the names are fixed,
   # and LOOP_RUNTIME_CELL_ORIGINS (`<cell>=<host>,...`) where a deploy reads them.
   - name: loop-edge
+    continueOnError: true
     namespace: loop-runtime-system
     chart: ../../charts/loop-edge
     installed: {{ .Values | get "customDomainEdge.enabled" false }}
@@ -1055,6 +1281,7 @@ releases:
   # (Kratos and Hydra) and, with loop-console, the console on the app host. Where the
   # edge passes every hostname to Traefik (staging's ALB); see infra/helm/public-routes.
   - name: public-routes
+    continueOnError: true
     namespace: loop-runtime-system
     chart: ../helm/public-routes
     installed: {{ .Values | get "publicRoutes.enabled" false }}
@@ -1109,13 +1336,14 @@ releases:
   - name: plugin-barman-cloud
     namespace: cnpg-system
     chart: cnpg/plugin-barman-cloud
-    version: 0.9.0
+    version: 0.9.0{{ dig "chartDigests" "plugin-barman-cloud" "0.9.0" "" $.Values }}
     installed: {{ .Values | get "platformPostgres.enabled" false }}
     needs:
       - cert-manager/cert-manager
       - cnpg-system/cloudnative-pg
 
   - name: platform-postgres
+    continueOnError: true
     namespace: loop-runtime-data-plane
     chart: ../helm/platform-postgres
     installed: {{ .Values | get "platformPostgres.enabled" false }}
@@ -1153,8 +1381,25 @@ releases:
   # that runs there, so its load and its failures stay out of the platform's data. The
   # databases are created at run time, one per account, and every client goes through the
   # cluster's pooler. A cluster that is full is followed by another entry in the list.
+  {{- /*
+    The bounds of a customer's session, in every environment that installs a tenant
+    cluster (#680). An environment's own values win over them. Where they act, the
+    customer cannot lift them: PgBouncer's timeouts hold whatever the session SETs, and
+    temp_file_limit is a superuser setting.
+    - query_timeout 300: PgBouncer cancels a query running past 5 minutes, the time
+      Traefik waits for an app's response headers (serversTransport responseHeaderTimeout).
+    - idle_transaction_timeout 60: a transaction idle for a minute holds its locks and a
+      pooled server connection out of reach of the database's other clients; a minute is
+      the edge's read timeout for one request.
+    - temp_file_limit 1GB: the temporary files one process may write (sorts, hashes), a
+      fifth of staging's 5Gi volume, so one query cannot fill the disk the cluster's
+      customers share.
+  */}}
+  {{- $tenantPoolerBounds := dict "query_timeout" "300" "idle_transaction_timeout" "60" }}
+  {{- $tenantServerBounds := dict "temp_file_limit" "1GB" }}
   {{- range $tenantCluster := .Values | get "tenantPostgres.clusters" list }}
   - name: {{ $tenantCluster.name }}
+    continueOnError: true
     namespace: loop-runtime-tenant-databases
     chart: ../helm/platform-postgres
     needs:
@@ -1182,7 +1427,7 @@ releases:
         resources:
           cpu: {{ $tenantCluster | get "cpu" "500m" | quote }}
           memory: {{ $tenantCluster | get "memory" "512Mi" | quote }}
-        parameters: {{ $tenantCluster | get "parameters" dict | toJson }}
+        parameters: {{ merge (deepCopy ($tenantCluster | get "parameters" dict)) $tenantServerBounds | toJson }}
         {{- $tenantBackup := $.Values | get "tenantPostgres.backup" dict }}
         {{- $tenantBackupPurpose := $tenantBackup | get "bucketPurpose" "" }}
         # Customer data goes to a bucket and a role of its own, never the platform's
@@ -1212,6 +1457,9 @@ releases:
         databaseRestore:
           enabled: {{ and (ne $tenantBackupPurpose "") ($tenantCluster | get "databaseRestore.enabled" false) }}
           requesters: {{ $tenantCluster | get "databaseRestore.requesters" list | toJson }}
+        # Parameter privileges the cluster keeps, checked by the platform operator under the
+        # restore account above (PostgresParameterGrant).
+        parameterGrants: {{ $tenantCluster | get "parameterGrants" list | toJson }}
         {{- if $.Values.profile.awsSecretsManager }}
         roleSecrets:
           store: aws-secrets-manager
@@ -1222,11 +1470,12 @@ releases:
           enabled: true
           instances: {{ $tenantCluster | get "pooler.instances" 1 }}
           poolMode: {{ $tenantCluster | get "pooler.poolMode" "transaction" }}
-          parameters: {{ $tenantCluster | get "pooler.parameters" dict | toJson }}
+          parameters: {{ merge (deepCopy ($tenantCluster | get "pooler.parameters" dict)) $tenantPoolerBounds | toJson }}
           clients: {{ $tenantCluster | get "pooler.clients" list | toJson }}
           clientTLSSecret: {{ $tenantCluster | get "pooler.clientTLSSecret" "" | quote }}
+          # Traefik's `postgres` entry point routes to the pooler only where it is open.
           publicEntry:
-            host: {{ $tenantCluster | get "pooler.publicHost" "" | quote }}
+            host: {{ ternary ($tenantCluster | get "pooler.publicHost" "") "" ($.Values | get "tenantPostgres.publicEntry" false) | quote }}
   {{- end }}
 
   {{- $dbProxy := .Values | get "tenantPostgres.proxy" dict }}
@@ -1235,11 +1484,18 @@ releases:
   # their namespace, where the certificate Secret is. It sends each admitted connection to the
   # pooler of the database's cluster, which presents the same public certificate.
   - name: loopdatabases-proxy
+    continueOnError: true
     namespace: loop-runtime-tenant-databases
     chart: ../helm/loopdatabases-proxy
-    {{- if $.Values.profile.awsSecretsManager }}
+    {{- if or $.Values.profile.awsSecretsManager ($dbProxy | get "certificate.acmeEmail" "") }}
     needs:
+      {{- if $.Values.profile.awsSecretsManager }}
       - external-secrets/aws-secrets-manager
+      {{- end }}
+      {{- if ($dbProxy | get "certificate.acmeEmail" "") }}
+      # Its Certificate and ClusterIssuer need cert-manager's CRDs.
+      - cert-manager/cert-manager
+      {{- end }}
     {{- end }}
     values:
       - image:
@@ -1254,9 +1510,45 @@ releases:
         publicHost: {{ required "tenantPostgres.proxy.publicHost is not set" ($dbProxy | get "publicHost" "") | quote }}
         tlsSecret: {{ required "tenantPostgres.proxy.tlsSecret is not set" ($dbProxy | get "tlsSecret" "") | quote }}
         trustedPeers: {{ $dbProxy | get "trustedPeers" list | toJson }}
+        {{- with ($dbProxy | get "loadBalancer" dict) }}
+        {{- /* The annotations both network load balancers share (environments/preprod.yaml):
+               TCP to the pods with a PROXY v2 header, health on /readyz, both zones, and the
+               balancer's own address as the peer the proxy sees and trusts. */}}
+        {{- $nlb := dict
+              "service.beta.kubernetes.io/aws-load-balancer-type" "external"
+              "service.beta.kubernetes.io/aws-load-balancer-nlb-target-type" "ip"
+              "service.beta.kubernetes.io/aws-load-balancer-proxy-protocol" "*"
+              "service.beta.kubernetes.io/aws-load-balancer-healthcheck-port" "8081"
+              "service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol" "HTTP"
+              "service.beta.kubernetes.io/aws-load-balancer-healthcheck-path" "/readyz"
+              "service.beta.kubernetes.io/aws-load-balancer-attributes" "load_balancing.cross_zone.enabled=true"
+              "service.beta.kubernetes.io/aws-load-balancer-target-group-attributes" "preserve_client_ip.enabled=false" }}
+        service:
+          type: LoadBalancer
+          loadBalancerClass: service.k8s.aws/nlb
+          annotations: {{ merge (dict
+              "service.beta.kubernetes.io/aws-load-balancer-scheme" "internet-facing"
+              "service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags" "loopscale:edge=databases") $nlb | toJson }}
+        internalService:
+          enabled: true
+          annotations: {{ merge (dict
+              "service.beta.kubernetes.io/aws-load-balancer-scheme" "internal"
+              "service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses" (required "tenantPostgres.proxy.loadBalancer.internalAddresses is not set" (. | get "internalAddresses" list) | join ",")
+              "service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags" "loopscale:edge=databases-internal") (deepCopy $nlb) | toJson }}
+        networkPolicy:
+          enabled: true
+        {{- else }}
         service:
           nodePort: {{ $dbProxy | get "nodePort" "" | quote }}
           healthNodePort: {{ $dbProxy | get "healthNodePort" "" | quote }}
+        {{- end }}
+        {{- with ($dbProxy | get "certificate.acmeEmail" "") }}
+        certificate:
+          acme:
+            email: {{ . | quote }}
+          dnsToken:
+            remoteKey: {{ required "tenantPostgres.proxy.certificate.dnsTokenSecret is not set" ($dbProxy | get "certificate.dnsTokenSecret" "") | quote }}
+        {{- end }}
         upstreams:
           {{- range $tc := .Values | get "tenantPostgres.clusters" list }}
           - cluster: {{ $tc.name | quote }}
@@ -1299,6 +1591,7 @@ releases:
 {{- $onPlatformPostgres := list "looptrace" "loopmem" "looprag" "loopguardrails" "loopprompt" "loopstore" "loopskills" "loopdatabases" }}
 {{- range $svc := concat (list "loop-runtime-memory" "loop-runtime-rag" "loop-runtime-lens") $onPlatformPostgres }}
   - name: {{ $svc }}
+    continueOnError: true
     namespace: loop-runtime-data-plane
     chart: ../helm/data-plane-service
     installed: {{ has $svc ($.Values | get "dataPlane.services" list) }}
@@ -1335,7 +1628,7 @@ releases:
   - name: external-secrets
     namespace: external-secrets
     chart: external-secrets/external-secrets
-    version: 0.18.2
+    version: 0.18.2{{ dig "chartDigests" "external-secrets" "0.18.2" "" $.Values }}
     values:
       - ../helm/external-secrets/values.yaml
 {{- if .Values.profile.awsSecretsManager }}
@@ -1367,6 +1660,13 @@ releases:
     takeOwnership: true
     needs:
       - external-secrets/external-secrets
+{{- if not (.Values | get "aws.argocdSecretFromStore" false) }}
+      # argocd-notifications-secret is written into argocd's namespace, which that release
+      # creates, and replaces the Secret its chart wrote before (notifications.secret.create).
+      # Where argocd-secret comes from the store, this release goes first and creates the
+      # namespace itself.
+      - argocd/argocd
+{{- end }}
     values:
       - region: {{ .Values.aws.region | quote }}
         coreSecrets: true
@@ -1383,6 +1683,7 @@ releases:
         resendSecret: {{ .Values | get "aws.resendSecret" "" | quote }}
         stripeSecret: {{ .Values | get "aws.stripeSecret" "" | quote }}
         githubAppSecret: {{ .Values | get "aws.githubAppSecret" "" | quote }}
+        argocdSecret: {{ .Values | get "aws.argocdSecretFromStore" false }}
 {{- with .Values | get "aws.imagePullSecret" "" }}
         # Staging only: the registry login the nodes pull the private GHCR images with, for
         # the console and the data-plane services.
@@ -1410,7 +1711,7 @@ releases:
   - name: aws-load-balancer-controller
     namespace: kube-system
     chart: eks/aws-load-balancer-controller
-    version: 3.6.3
+    version: 3.6.3{{ dig "chartDigests" "aws-load-balancer-controller" "3.6.3" "" $.Values }}
     needs:
       - cert-manager/cert-manager
     values:
@@ -1425,9 +1726,10 @@ releases:
   # cluster is synced, so `task staging:platform` leaves this release out of the first
   # core sync and syncs it after the build cluster and the cells.
   - name: promtail
+    continueOnError: true
     namespace: monitoring
     chart: grafana/promtail
-    version: 6.16.6
+    version: 6.16.6{{ dig "chartDigests" "promtail" "6.16.6" "" $.Values }}
     labels:
       cluster: core
     values:
@@ -1435,6 +1737,7 @@ releases:
 {{- end }}
 
   - name: chaos-mesh
+    continueOnError: true
     namespace: chaos-mesh
     chart: ../helm/chaos-mesh
     installed: {{ .Values | get "installChaosMesh" false }}
@@ -1449,6 +1752,7 @@ releases:
 
   # Wave 99: Validation
   - name: smoke-test
+    continueOnError: true
     namespace: loop-runtime-system
     chart: ../helm/smoke-test
     # Bug #29 LIVE fix: skip in drill — depends on loop-console (skipped).
@@ -1493,8 +1797,52 @@ releases:
   # copying the runtime block wholesale would invent a dependency that does not exist on
   # this cluster and would block the sync.
   - name: admission-policies-mgmt
+    continueOnError: true
     namespace: loop-runtime-system
     chart: ../../charts/loop-runtime-admission-policies
     values:
       - ../../charts/loop-runtime-admission-policies/values.yaml
       - ../../charts/loop-runtime-admission-policies/values-mgmt.yaml
+{{- if .Values | get "profile.clusterAutoscaler" false }}
+
+  # Node autoscaling (getloopscale/infra-modules#81): Karpenter starts nodes for pending pods and
+  # gives them back once they are empty or underused, within the limits infra-live gives each
+  # node pool. Its AWS side and the pools come from LOOP_RUNTIME_AUTOSCALING.
+  # The class the autoscaler runs at (infra/helm/platform-priority-class). The cells install it for
+  # every platform pod; here it exists for Karpenter.
+  - name: platform-priority-class
+    namespace: kube-system
+    chart: ../helm/platform-priority-class
+    values:
+      - name: loop-runtime-platform
+
+  # The CRDs as a release of their own: Helm installs a chart's crds/ once and never upgrades them.
+  - name: karpenter-crd
+    namespace: kube-system
+    chart: karpenter/karpenter-crd
+    version: 1.15.5{{ dig "chartDigests" "karpenter-crd" "1.15.5" "" $.Values }}
+
+  # 1.15 is the Karpenter line that supports Kubernetes 1.37 (karpenter.sh compatibility matrix).
+  - name: karpenter
+    namespace: kube-system
+    chart: karpenter/karpenter
+    version: 1.15.5{{ dig "chartDigests" "karpenter" "1.15.5" "" $.Values }}
+    labels:
+      cluster: core
+    needs:
+      - kube-system/platform-priority-class
+      - kube-system/karpenter-crd
+    values:
+      - ../helm/karpenter/controller.yaml.gotmpl
+
+  - name: karpenter-nodes
+    continueOnError: true
+    namespace: kube-system
+    chart: ../helm/karpenter-nodes
+    labels:
+      cluster: core
+    needs:
+      - kube-system/karpenter
+    values:
+      - ../helm/karpenter/node-pools.yaml.gotmpl
+{{- end }}

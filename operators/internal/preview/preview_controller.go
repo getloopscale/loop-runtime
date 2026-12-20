@@ -29,6 +29,7 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/conditions"
 	"github.com/getloopscale/loop-runtime/operators/internal/constants"
 	"github.com/getloopscale/loop-runtime/operators/internal/reconcileloop"
+	"github.com/getloopscale/loop-runtime/operators/internal/tenantpolicy"
 	"github.com/getloopscale/loop-runtime/pkg/correlation"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
@@ -73,6 +74,8 @@ type PreviewReconciler struct {
 	// empty string falls back to constants.NamespaceIngress (`traefik`).
 	// drift-baseline.md port #3.
 	IngressNamespace string
+	// Egress is what preview namespaces may reach, as EnvironmentReconciler.Egress.
+	Egress tenantpolicy.EgressPolicy
 }
 
 // previewCell returns the cell a preview's runtime objects live in: its own
@@ -463,6 +466,21 @@ func findCondition(conds []metav1.Condition, name string) *metav1.Condition {
 // Reconcile entry — so TTL comparison is deterministic under mock clocks
 // and consistent with other time-dependent decisions in the same pass.
 func (r *PreviewReconciler) reconcileActive(ctx context.Context, preview, base *loopruntimev1.PreviewEnvironment, now time.Time) (ctrl.Result, error) {
+	// The NetworkPolicies are applied on every pass, as for an environment: an operator upgrade
+	// reaches previews that already exist, and a policy changed or deleted in the cell is
+	// restored within one requeue (#740).
+	nsName, err := r.previewNamespaceName(preview)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	rtClient, err := r.runtimeClientForPreview(ctx, preview)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.reconcilePreviewNetworkPolicies(ctx, rtClient, nsName); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Check TTL — transition Active -> Expiring via state machine.
 	if preview.Spec.ExpiresAt != nil && now.After(preview.Spec.ExpiresAt.Time) {
 		log.FromContext(ctx).Info("preview TTL expired, transitioning to Expiring",
@@ -691,6 +709,10 @@ func SetupPreviewController(mgr ctrl.Manager, factory cellrouting.RuntimeClientF
 		return fmt.Errorf("preview controller: a runtime client factory is required")
 	}
 	ingressNS := os.Getenv("INGRESS_NAMESPACE")
+	egress, err := tenantpolicy.ParseEgressPolicy(os.Getenv("TENANT_DATABASE_EGRESS_CIDRS"), os.Getenv("TENANT_DATABASE_INTERNAL_CIDRS"))
+	if err != nil {
+		return fmt.Errorf("preview controller: %w", err)
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&loopruntimev1.PreviewEnvironment{}, reconcileloop.ForOption()).
 		Named("preview").
@@ -699,6 +721,7 @@ func SetupPreviewController(mgr ctrl.Manager, factory cellrouting.RuntimeClientF
 			RuntimeFactory:   factory,
 			Scheme:           mgr.GetScheme(),
 			IngressNamespace: ingressNS,
+			Egress:           egress,
 		})
 }
 

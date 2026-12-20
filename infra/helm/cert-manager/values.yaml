@@ -24,7 +24,9 @@ containerSecurityContext:
     drop:
       - ALL
 
-installCRDs: true
+crds:
+  enabled: true
+  keep: true
 
 # Prometheus metrics for cert-manager (certificate expiry, issuance latency).
 # CHG-2026-04-28-LAYERED-BOOTSTRAP iter 7 — ServiceMonitor disabled by default

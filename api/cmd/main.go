@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/health/healthhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/secrets"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildsadapter"
@@ -121,6 +122,7 @@ func main() {
 	var bgStores *StoreDeps
 
 	var bgAdapter *db.PgxAdapter
+	var cellCapacity *placement.RoundRobinEngine
 	var workflows *WorkflowDeps
 	var orchDeps *OrchestratorDeps
 	var ghDeps *GitHubDeps
@@ -175,10 +177,16 @@ func main() {
 			logger.Error("failed to setup workflows", "error", err)
 			os.Exit(1)
 		}
+		// One measure of the cells for placement and for the admission of every
+		// deploy and scale (#1027).
+		cellCapacity = newCellCapacity(shutdownCtx, cfg, bgAdapter, logger)
 		orchDeps = setupOrchestrator(dbAdapter, stores, workflows, cfg, httpTransport, logger, projectCap, envEnsurer,
-			deployEnvironmentSecrets(k8sDeps, logger), promotionAppExposer(k8sDeps), projectDeleteEnvironments(k8sDeps),
-			newRepositoryStore(bgAdapter))
+			deployEnvironmentSecrets(k8sDeps, logger), promotionAppExposer(k8sDeps), promotionSecretResyncer(stores, k8sDeps, logger), projectDeleteEnvironments(k8sDeps),
+			newRepositoryStore(bgAdapter), setupTenantRepositories(shutdownCtx, cfg, logger))
 		buildQuota := newPushBuildQuota(dbDeps.PlanLimiter, store.NewPostgresPlanUsageStore(dbAdapter.Pool).BuildsThisMonth, cfg.BillingUpgradeURL)
+		if orchDeps != nil && orchDeps.ReleaseScaler != nil && cellCapacity != nil {
+			orchDeps.ReleaseScaler.Capacity = cellCapacity
+		}
 		ghDeps = setupGitHub(dbAdapter, bgAdapter, stores, orchDeps.Orchestrator, k8sDeps, cfg, buildQuota, shutdownCtx, logger)
 	}
 
@@ -208,16 +216,20 @@ func main() {
 		dh, cfZoneClient := setupDomains(stores, cfg, logger)
 		domainHandler = dh
 		readinessSource := setupReadinessSource(cfg, logger)
+		imageSizeCap := setupImageSizeCap(shutdownCtx, cfg, bgAdapter, logger)
 
 		startLoopsElection(shutdownCtx, &bgWg, cfg, bgAdapter, logger, func(loopsCtx context.Context) {
 			startLeaderLoops(loopsCtx, &bgWg,
 				bgAdapter, bgStores, workflows, orchDeps, k8sDeps, cellRouter,
-				cfZoneClient, readinessSource, cfg, logger)
+				cfZoneClient, readinessSource, imageSizeCap, cellCapacity, cfg, logger)
 		})
 	}
 	defer waitForBackgroundGoroutines(&bgWg, logger)
 
 	buildHandler := setupBuildHandler(bgAdapter, orchDeps, cellStore, cfg, shutdownCtx, logger)
+	if buildHandler != nil && cellCapacity != nil {
+		buildHandler = buildHandler.WithCapacityCheck(&buildsadapter.DeployCapacityCheck{Capacity: cellCapacity, LeanResources: cfg.LeanResources})
+	}
 
 	// The same ensurer serves deploy and project creation (and promote,
 	// wired in setupOrchestrator). The build handler exists only with the
@@ -232,6 +244,9 @@ func main() {
 	buildHandler = withSecretResyncer(buildHandler, stores, k8sDeps, logger)
 
 	healthServices := setupHealthServices(cfg)
+	// Every replica checks the deploy path's dependencies for its own deploy routes (#1016).
+	deployDependencies := healthhttp.NewDependencyMonitor(healthServices...)
+	go deployDependencies.Start(shutdownCtx)
 
 	// Per signed-in identity (#416). Sized from staging traffic on 2026-12-10:
 	// the busiest legitimate identity, one user opening console screens in two
@@ -268,9 +283,9 @@ func main() {
 	srvCfg := buildServerConfig(serverWiring{
 		cfg: cfg, dbAdapter: dbAdapter, crossTenant: bgAdapter, dbDeps: dbDeps, stores: stores,
 		orchDeps: orchDeps, ghDeps: ghDeps, k8sDeps: k8sDeps,
-		cellRouter: cellRouter, cellStore: cellStore,
+		cellRouter: cellRouter, cellStore: cellStore, capacity: cellCapacity,
 		domainHandler: domainHandler, buildHandler: buildHandler,
-		healthServices: healthServices, tokenValidator: authDeps.TokenValidator,
+		healthServices: healthServices, deployDependencies: deployDependencies, tokenValidator: authDeps.TokenValidator,
 		rateLimiter: rateLimiter, shutdownCtx: shutdownCtx, shutdownCancel: shutdownCancel,
 		logger: logger,
 	})
@@ -289,6 +304,9 @@ func main() {
 
 	srvCfg.Secrets.FetchHandler = newSecretFetchBroker(cfg, transit, dbAdapter, bgAdapter, stores, logger)
 	srvCfg.EdgeRoute = newEdgeRoute(cfg, bgAdapter, shutdownCtx, &bgWg, logger)
+	srvCfg.PlanLimits = newPlanLimits(cfg, bgAdapter, logger)
+	srvCfg.PlatformEvents = newPlatformEvents(cfg, bgAdapter, logger)
+	srvCfg.TenantProvisioning = newTenantProvisioning(cfg, bgAdapter, srvCfg.CellPlacement, logger)
 	srvCfg.Artifacts = setupArtifacts(cfg, newArtifactDeps(dbAdapter, bgAdapter, stores), logger)
 	// T4.1 of plan 2026-06-09-m2-operator-canonical-fix v1.4: ADR D4 —
 	// every project gets a `production` env auto-created on POST
@@ -401,13 +419,18 @@ func logDatabaseSetupFailure(err error, logger *slog.Logger) {
 // needs a value-returning secret store and the workload secret syncer used by
 // POST /api/v1/secrets.
 func withSecretResyncer(h *buildshttp.BuildHandler, stores *StoreDeps, k8sDeps *K8sDeps, logger *slog.Logger) *buildshttp.BuildHandler {
-	if h == nil || stores == nil || k8sDeps == nil || k8sDeps.SecretK8sSync == nil {
+	resyncer := newSecretResyncer(stores, k8sDeps, logger)
+	if h == nil || resyncer == nil {
 		return h
 	}
 	logger.Info("secret resyncer wired: deploy repopulates ExternalSecrets after the env ensurer")
-	return h.WithSecretResyncer(&secrets.SecretResyncer{
-		Store:  stores.PgSecretStore,
-		K8s:    k8sDeps.SecretK8sSync,
-		Logger: logger,
-	})
+	return h.WithSecretResyncer(resyncer)
+}
+
+// newSecretResyncer returns nil without a secret store or a workload syncer.
+func newSecretResyncer(stores *StoreDeps, k8sDeps *K8sDeps, logger *slog.Logger) *secrets.SecretResyncer {
+	if stores == nil || k8sDeps == nil || k8sDeps.SecretK8sSync == nil {
+		return nil
+	}
+	return &secrets.SecretResyncer{Store: stores.PgSecretStore, K8s: k8sDeps.SecretK8sSync, Logger: logger}
 }

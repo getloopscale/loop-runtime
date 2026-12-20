@@ -11,6 +11,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/audit"
 	"github.com/getloopscale/loop-runtime/api/internal/builds"
+	"github.com/getloopscale/loop-runtime/api/internal/builds/imagecheck"
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
@@ -25,9 +26,12 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
 	"github.com/getloopscale/loop-runtime/api/internal/orchestrationbreaker"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
+	"github.com/getloopscale/loop-runtime/api/internal/projects"
+	"github.com/getloopscale/loop-runtime/api/internal/registrycleanup"
 	"github.com/getloopscale/loop-runtime/api/internal/release"
 	"github.com/getloopscale/loop-runtime/api/internal/scaling"
 	"github.com/getloopscale/loop-runtime/api/internal/sse"
+	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 )
 
 // Loop is one named background loop; Start blocks until ctx is done.
@@ -72,6 +76,24 @@ type Deps struct {
 	// what LOOP_RUNTIME_DATA_PLANE_POLLER_ENABLED=false wires) runs no poller.
 	ReadinessSource environments.ReplicasReadySource
 
+	// ImageSizeCap holds each image a build pushed to the size cap of the
+	// tenant's plan before the release (#681). Required when the tenant
+	// registry is ECR: NewImageSizeCap builds it, and Build refuses to run
+	// the build loop without it.
+	ImageSizeCap builds.ImageSizeCap
+	// Capacity admits each release against the tenant's cell before it is
+	// written to GitOps (#1027). Nil releases unmeasured.
+	Capacity builds.CapacityAdmitter
+
+	// ProjectDeleter carries out the project deletions the API recorded (#1011). Unlike
+	// the stores above it is built on the REQUEST pool: the worker runs each deletion under
+	// its tenant's scope, as the DELETE that asked for it would have. Nil runs no worker.
+	ProjectDeleter projects.Deleter
+
+	// TenantRepositories deletes tenant image repositories (#1018); nil when the tenant
+	// registry is not ECR, which runs no registry cleanup.
+	TenantRepositories registrycleanup.Repositories
+
 	// CellID scopes the build/release loops to one cell (the controller's
 	// LOOP_RUNTIME_CELL_ID). Empty means every cell, and no per-cell concurrency cap.
 	CellID string
@@ -98,6 +120,24 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 	if d.CellLister != nil {
 		loops = append(loops, Loop{"orphan-detector", placement.NewOrphanDetector(d.CellLister, d.CellStore, logger, 60*time.Second).Start})
 	}
+	// The scales that waited for a running ArgoCD operation (#686). Without a
+	// sync client nothing could have queued one.
+	if d.Sync != nil {
+		loops = append(loops, Loop{"scale-sync", (&scaling.ScaleSyncLoop{
+			Queue: &store.PostgresScaleSyncQueue{DB: d.WorkerPool}, Sync: d.Sync, Logger: logger,
+		}).Start})
+	}
+	if d.ProjectDeleter != nil {
+		loops = append(loops, Loop{"project-deletion", (&projects.DeletionWorker{
+			Queue: &store.PostgresProjectDeletionStore{DB: d.WorkerPool}, Deleter: d.ProjectDeleter, Logger: logger,
+		}).Start})
+	}
+	if d.TenantRepositories != nil {
+		loops = append(loops, Loop{"registry-cleanup", (&registrycleanup.Loop{
+			Queue:        &store.PostgresRegistryRepositoryQueue{DB: d.WorkerPool},
+			Repositories: d.TenantRepositories, DryRun: cfg.RegistrySweepDryRun, Logger: logger,
+		}).Start})
+	}
 	if d.ReadinessSource != nil {
 		loops = append(loops, Loop{"data-plane-readiness-poller",
 			environments.NewReadinessPoller(d.ReadinessSource, d.EnvTargetStore, cfg.DataPlanePollerInterval, logger).Start})
@@ -107,15 +147,16 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 
 func newReconcileLoop(cfg config.Config, d Deps, logger *slog.Logger) *builds.BuildReconcileLoop {
 	loopCfg := builds.BuildReconcileLoopConfig{
-		Interval:            cfg.ReconcileInterval,
-		RegistryURL:         cfg.RegistryURL,
-		BaseDomain:          cfg.BaseDomain,
-		ClusterIssuer:       cfg.ClusterIssuer,
-		PrometheusAddress:   cfg.PrometheusAddress,
-		ProgressiveDelivery: cfg.ProgressiveDelivery,
-		LeanResources:       cfg.LeanResources,
-		MaxBuildsPerTenant:  cfg.MaxConcurrentBuildsPerTenant,
-		CellID:              d.CellID,
+		Interval:              cfg.ReconcileInterval,
+		RegistryURL:           cfg.RegistryURL,
+		BaseDomain:            cfg.BaseDomain,
+		ClusterIssuer:         cfg.ClusterIssuer,
+		CustomDomainTLSAtEdge: cfg.CustomDomainTLSAtEdge(),
+		PrometheusAddress:     cfg.PrometheusAddress,
+		ProgressiveDelivery:   cfg.ProgressiveDelivery,
+		LeanResources:         cfg.LeanResources,
+		MaxBuildsPerTenant:    cfg.MaxConcurrentBuildsPerTenant,
+		CellID:                d.CellID,
 	}
 	if d.CellID != "" {
 		loopCfg.MaxConcurrent = cfg.MaxConcurrentBuildsPerCell
@@ -127,6 +168,19 @@ func newReconcileLoop(cfg config.Config, d Deps, logger *slog.Logger) *builds.Bu
 	}
 	// J-16: deploy.failed outbox emit on the reconcile-retry FAILED path.
 	loop.WithDeployEventStore(store.NewDeployEventStoreSqlc())
+	// The plan picks the canary steps and the pods' PriorityClass (#682). On the
+	// background pool: plan lookups carry no tenant scope.
+	loop.WithPlanLookup(store.NewPlanLimitsStore(d.WorkerPool))
+	if cfg.TenantRegistryECR && d.ImageSizeCap == nil {
+		// A build loop without the cap would release images of any size.
+		panic("backgroundloops: the tenant registry is ECR and Deps.ImageSizeCap is nil: build it with NewImageSizeCap")
+	}
+	if d.ImageSizeCap != nil {
+		loop.WithImageSizeCap(d.ImageSizeCap)
+	}
+	if d.Capacity != nil {
+		loop.WithCapacity(d.Capacity)
+	}
 	return loop
 }
 
@@ -193,13 +247,16 @@ func newConvergenceLoop(cfg config.Config, d Deps, logger *slog.Logger) *release
 func newDomainProvisioner(cfg config.Config, d Deps, logger *slog.Logger) *domains.DomainProvisioner {
 	p := domains.NewDomainProvisioner(d.DomainStore, d.ReleaseStore, d.BuildStore, d.GitOps, d.Locker, logger,
 		domains.DomainProvisionerConfig{
-			Interval:            30 * time.Second,
-			BaseDomain:          cfg.BaseDomain,
-			RegistryURL:         cfg.RegistryURL,
-			ClusterIssuer:       cfg.ClusterIssuer,
-			PrometheusAddress:   cfg.PrometheusAddress,
-			ProgressiveDelivery: cfg.ProgressiveDelivery,
-			LeanResources:       cfg.LeanResources,
+			Interval:              30 * time.Second,
+			BaseDomain:            cfg.BaseDomain,
+			RegistryURL:           cfg.RegistryURL,
+			ClusterIssuer:         cfg.ClusterIssuer,
+			CustomDomainTLSAtEdge: cfg.CustomDomainTLSAtEdge(),
+			PrometheusAddress:     cfg.PrometheusAddress,
+			ProgressiveDelivery:   cfg.ProgressiveDelivery,
+			LeanResources:         cfg.LeanResources,
+			// The plan the deploy rendered with, from the same store (#682).
+			Plans: store.NewPlanLimitsStore(d.WorkerPool),
 		})
 	// The provisioner renders the running release again to add or remove a
 	// host, and must write the saved scale, not the build's. On the background
@@ -241,6 +298,41 @@ func NewReadinessSource(cfg config.Config) (environments.ReplicasReadySource, er
 		return nil, fmt.Errorf("data-plane readiness poller: %w", err)
 	}
 	return source, nil
+}
+
+// NewImageSizeCap builds the image size cap of the build loop (#681) on the
+// tenant registry and the plan limits, or returns nil when the tenant registry
+// is not ECR (LOOP_RUNTIME_TENANT_REGISTRY_ECR). The API's role needs
+// ecr:DescribeImages, ecr:BatchGetImage and ecr:BatchDeleteImage on the tenant
+// repositories. Both binaries call it and refuse to start on its error.
+func NewImageSizeCap(ctx context.Context, cfg config.Config, workerPool *db.PgxAdapter, logger *slog.Logger) (builds.ImageSizeCap, error) {
+	if !cfg.TenantRegistryECR {
+		return nil, nil
+	}
+	registry, err := imagecheck.NewECRFromEnvironment(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("image size cap: %w", err)
+	}
+	return &imagecheck.SizeCap{
+		Registry: registry,
+		// On the background pool: plan lookups carry no tenant scope.
+		Limits:      enforcement.NewPlanLimiter(store.NewPlanLimitsStore(workerPool), logger),
+		RegistryURL: cfg.RegistryURL,
+		UpgradeURL:  cfg.BillingUpgradeURL,
+	}, nil
+}
+
+// NewTenantRepositories builds the deleter of tenant image repositories (#1018); nil, nil
+// when the tenant registry is not ECR.
+func NewTenantRepositories(ctx context.Context, cfg config.Config) (registrycleanup.Repositories, error) {
+	if !cfg.TenantRegistryECR {
+		return nil, nil
+	}
+	repositories, err := registrycleanup.NewECRFromEnvironment(ctx, cfg.RegistryURL)
+	if err != nil {
+		return nil, fmt.Errorf("tenant registry cleanup: %w", err)
+	}
+	return repositories, nil
 }
 
 // CNAMETarget is the hostname custom domains must CNAME to.

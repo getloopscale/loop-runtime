@@ -46,3 +46,11 @@ func (f *fakeEnvironmentLocker) WithLock(ctx context.Context, tenant, project, e
 	}
 	return fn(nil)
 }
+
+// starterPlan answers the plan of a tenant with no subscription.
+type starterPlan struct{}
+
+func (starterPlan) GetTenantPlan(context.Context, string) (string, error) { return "", nil }
+
+// GetLimits answers every plan limit, the 32 MiB body cap among them (#678), as 32.
+func (starterPlan) GetLimits(context.Context, string, string) (int, int, error) { return 32, 0, nil }

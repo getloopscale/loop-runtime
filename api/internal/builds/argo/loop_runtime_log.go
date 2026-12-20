@@ -25,7 +25,7 @@ import (
 // prefixed markers that Promtail extracts into a `loop_runtime_phase` label
 // (see promtail relabel config). The API's default LogQL filter
 // `{loop_runtime_phase=~".+"}` then shows only labeled lines; debug mode
-// (`?mode=debug`, admin-only) shows raw output.
+// (the admin route `/api/v1/admin/tenants/{tenant}/builds/{id}/logs`) shows raw output.
 //
 // Marker format (mirrors Mocha/GitHub Actions style for grep-friendly
 // patterns, no JSON parsing needed in bash):

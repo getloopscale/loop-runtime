@@ -295,7 +295,7 @@ func TestRestartUninjectedPodsFailsWhenThePodsCannotBeListed(t *testing.T) {
 	}
 }
 
-// The platform task runs both scripts, and syncs the core Promtail and loop-runtime-api
+// The platform task runs both scripts, and syncs the core Promtail, loop-runtime-api and Grafana
 // again once the build cluster publishes the Loki ALB.
 func TestStagingPlatformSyncsCoreMonitoringAfterTheRemoteClusters(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(repoRoot(), "taskfiles", "staging.yml"))
@@ -309,7 +309,7 @@ func TestStagingPlatformSyncsCoreMonitoringAfterTheRemoteClusters(t *testing.T) 
 		"infra/helmfile/build.helmfile.yaml.gotmpl",
 		"monitoring-addresses.sh loki --wait",
 		"infra/helmfile/cell.helmfile.yaml.gotmpl",
-		"helmfile --selector name=promtail --selector name=loop-runtime-api -f infra/helmfile/core.helmfile.yaml.gotmpl",
+		"helmfile --selector name=promtail --selector name=loop-runtime-api --selector name=grafana -f infra/helmfile/core.helmfile.yaml.gotmpl",
 	}
 	at := 0
 	for _, step := range order {

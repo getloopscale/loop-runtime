@@ -18,18 +18,16 @@ spec:
   parallelism: 4
   script:
     configMap:
-      file: scripts/l5-multicell.js
+      name: k6-suite
+      file: archive.tar
   runner:
     image: grafana/k6:0.52.0
     env:
       - name: K6_PROMETHEUS_RW_SERVER_URL
-        valueFrom:
-          secretKeyRef:
-            name: prom
-            key: url
+        value: http://metrics-store.monitoring.svc.cluster.local:9090/api/v1/write
 `
 
-const goodTaskfile = "tasks:\n  k6:distributed:l5:\n    cmds:\n      - kubectl apply -f testrun-l5-distributed.yaml\n"
+const goodTaskfile = "tasks:\n  k6:distributed:l5:\n    cmds:\n      - K6_ARCHIVE_ONLY=1 infra/tests/runner/run-k6.sh scripts/l5-multicell.js\n      - kubectl apply -f testrun-l5-distributed.yaml\n"
 
 // tree writes a complete, passing layout, then applies overrides (an empty
 // body removes the file).
@@ -123,5 +121,21 @@ func TestTaskfile_MissingL5TaskFails(t *testing.T) {
 	got := failuresFor(t, map[string]string{testfilePath: "tasks: {}\n"})
 	if !strings.Contains(got, "k6:distributed:l5 task not defined") {
 		t.Fatalf("want the missing-task failure, got %q", got)
+	}
+}
+
+// The TestRun runs the archive in k6-suite, so the task must build that archive
+// from the L5 script before it applies the manifest.
+func TestTaskfile_L5TaskWithoutTheArchiveFails(t *testing.T) {
+	got := failuresFor(t, map[string]string{testfilePath: "tasks:\n  k6:distributed:l5:\n    cmds:\n      - kubectl apply -f testrun-l5-distributed.yaml\n"})
+	if !strings.Contains(got, "does not build the l5-multicell.js archive") {
+		t.Fatalf("want the missing-archive failure, got %q", got)
+	}
+}
+
+func TestManifest_ScriptOutsideTheArchiveFails(t *testing.T) {
+	got := failuresFor(t, map[string]string{l5ManifestPath: strings.Replace(goodManifest, "file: archive.tar", "file: scripts/l5-multicell.js", 1)})
+	if !strings.Contains(got, "runs the k6-suite archive") {
+		t.Fatalf("want the archive failure, got %q", got)
 	}
 }

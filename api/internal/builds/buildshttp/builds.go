@@ -184,6 +184,10 @@ type BuildHandler struct {
 	cellResolver CellResolver       // MEET-053: resolves tenant → cell_id per-request
 	envEnsurer   EnvironmentEnsurer // Plan T2.2 D5: auto-create env on first deploy --env <novo>
 	secretResync SecretResyncer     // V9 L20: resync PG secrets to workload K8s post-envEnsurer
+	// capacity, when set, refuses a deploy its tenant's cell cannot reach
+	// before the build starts (#1027). Nil skips the early check; the build's
+	// own admission still runs before the release.
+	capacity CapacityChecker
 	// releases is optional: nil leaves deploy_status out.
 	releases ReleaseStatusLookup
 	// failures is optional: nil leaves deploy_error out.
@@ -228,6 +232,42 @@ func (h *BuildHandler) WithAdmission(a AdmissionChecker, resolver CellResolver) 
 	h.admission = a
 	h.cellResolver = resolver
 	return h
+}
+
+// CapacityChecker answers whether the tenant's cell can reach the pods a
+// deploy request's apps render (#1027). It returns a *LoopRuntimeError with
+// code CELL_CAPACITY_EXHAUSTED and the wait to suggest when it cannot; any
+// other error means the check could not run.
+type CapacityChecker interface {
+	CheckDeploy(ctx context.Context, tenantID, projectID, environment string, apps []AppInput) (retryAfter time.Duration, err error)
+}
+
+// WithCapacityCheck refuses, before the build, a deploy the tenant's cell
+// cannot reach. The build reserves the capacity when it releases; this only
+// spares the customer a build that would be refused.
+func (h *BuildHandler) WithCapacityCheck(c CapacityChecker) *BuildHandler {
+	h.capacity = c
+	return h
+}
+
+// checkCapacity returns the refusal of a deploy the tenant's cell cannot
+// reach, or nil. A check that cannot run lets the request through: the
+// build's admission measures the release again before any GitOps write.
+func (h *BuildHandler) checkCapacity(ctx context.Context, tenantID string, req createBuildRequest) *admissionRefusal {
+	if h.capacity == nil || len(req.Apps) == 0 {
+		return nil
+	}
+	retryAfter, err := h.capacity.CheckDeploy(ctx, tenantID, req.ProjectID, req.Environment, req.Apps)
+	if err == nil {
+		return nil
+	}
+	var refusal *loopruntimeerrors.LoopRuntimeError
+	if !errors.As(err, &refusal) || refusal.Code != loopruntimeerrors.ErrCellCapacityExhausted.Code {
+		h.logger.Warn("capacity check failed; the build's admission will measure the release",
+			"error", err, "tenant_id", tenantID, "project", req.ProjectID, "environment", req.Environment)
+		return nil
+	}
+	return &admissionRefusal{err: refusal, retryAfterSeconds: max(int(retryAfter.Round(time.Second).Seconds()), 1)}
 }
 
 // WithEnvironmentEnsurer wires an EnvironmentEnsurer so the build handler
@@ -302,6 +342,11 @@ func (h *BuildHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if refusal := h.admit(ctx, uc.TenantID); refusal != nil {
+		w.Header().Set("Retry-After", strconv.Itoa(refusal.retryAfterSeconds))
+		httpio.WriteLoopRuntimeError(w, refusal.err)
+		return
+	}
+	if refusal := h.checkCapacity(ctx, uc.TenantID, req); refusal != nil {
 		w.Header().Set("Retry-After", strconv.Itoa(refusal.retryAfterSeconds))
 		httpio.WriteLoopRuntimeError(w, refusal.err)
 		return

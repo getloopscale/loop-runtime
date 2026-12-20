@@ -5,6 +5,10 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "priorityClassName": {
+      "type": "string",
+      "description": "The PriorityClass of the chart's pods. On a cell it is the platform class, above every tenant class, so no tenant pod preempts them (#893). Empty runs them at the cluster's default priority."
+    },
     "registries": {
       "type": "object",
       "additionalProperties": false,
@@ -320,6 +324,15 @@
             "type": "string",
             "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
           }
+        },
+        "platformNetworkpolicyWriters": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+          },
+          "description": "ServiceAccounts in loop-runtime-system that write the cells for the operator; only loop-runtime-protect-platform-networkpolicies exempts them, so they keep correcting the policies the operator owns."
         }
       }
     }

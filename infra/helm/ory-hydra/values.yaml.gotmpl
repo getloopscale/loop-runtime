@@ -1,8 +1,16 @@
 # Ory Hydra — OAuth2 Server for LoopRuntime Cloud
 # Chart: ory/hydra v0.59.0 (app: Hydra v2.3.0)
 #
-# LOCAL DEV ONLY — production overrides via Pulumi secrets.
-# DSN and secrets are overridden by Pulumi in DigitalOcean environments.
+# Secrets: with profile.localSecrets the DSN is built from the sync's environment here and
+# values-local-secrets.yaml holds the development keys. Everywhere else Hydra reads its
+# DSN, system and cookie secrets from the Secret ory-hydra-credentials (written by
+# aws-secrets-manager where profile.awsSecretsManager is on), so none reaches the release
+# values Helm stores.
+{{- if not .Values.profile.localSecrets }}
+secret:
+  enabled: false
+  nameOverride: ory-hydra-credentials
+{{- end }}
 
 hydra:
   automigration:
@@ -16,13 +24,20 @@ hydra:
   config:
     # T1.3 (plan 2026-05-21-deep-review-remediation): DSN templated via helmfile
     # env. LOOP_RUNTIME_DB_PASSWORD required (set by task setup OR generate-secrets.sh).
-    # Pulumi prod overrides this entire DSN via Secret reference.
+    # Local profiles only: elsewhere the DSN comes from ory-hydra-credentials (above).
     # EC-02 of plan 2026-05-22 v1.1 — single-quoted YAML allows unescaped
     # double quotes inside gotmpl template literal. Previous `"..."` form
     # with `\"` escape failed helmfile template render with
     # `unexpected "\\" in operand`. Cleanroom bug discovered 2026-05-21.
-    {{- if not .Values.profile.awsSecretsManager }}
+    # The database is the in-cluster postgresql release where the environment installs it
+    # (inClusterPostgres), and otherwise the environment's managed database at
+    # LOOP_RUNTIME_DB_HOST, as for Gitea (../gitea/values-database.yaml.gotmpl) (#939).
+    {{- if .Values.profile.localSecrets }}
+    {{- if .Values.inClusterPostgres }}
     dsn: 'postgres://loop_runtime:{{ requiredEnv "LOOP_RUNTIME_DB_PASSWORD" }}@postgresql.loop-runtime-system.svc.cluster.local:5432/hydra?sslmode=disable'
+    {{- else }}
+    dsn: 'postgres://loop_runtime:{{ requiredEnv "LOOP_RUNTIME_DB_PASSWORD" }}@{{ requiredEnv "LOOP_RUNTIME_DB_HOST" }}:{{ env "LOOP_RUNTIME_DB_PORT" | default "5432" }}/hydra?sslmode=require'
+    {{- end }}
     {{- end }}
 
     # --- URLs ---
@@ -174,12 +189,8 @@ hydra:
       leak_sensitive_values: false
 
     # --- Secrets ---
-    secrets:
-      # LOCAL DEV ONLY — production overrides via Pulumi.
-      system:
-        - "loop-runtime-dev-hydra-system-secret!!"
-      cookie:
-        - "loop-runtime-dev-hydra-cookie-secret!!"
+    # The system and cookie secrets are in values-local-secrets.yaml for local profiles and
+    # in ory-hydra-credentials everywhere else (see the top of this file).
 
     # --- TTLs ---
     # 2026-05-09: bumped access_token + id_token from 1h → 24h for LOCAL k3d

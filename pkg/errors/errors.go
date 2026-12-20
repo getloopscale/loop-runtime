@@ -244,11 +244,25 @@ var (
 		Message: "No previous release found to rollback to. Deploy at least twice before rolling back.",
 	}
 
+	// ErrReleaseImageNotRecorded is returned when a release cannot run again
+	// because it did not record the image digest of one of its apps.
+	ErrReleaseImageNotRecorded = &LoopRuntimeError{
+		Code:    "RELEASE_IMAGE_NOT_RECORDED",
+		Message: "This release did not record which image it runs, so it cannot be started again and nothing was changed. Deploy the version you want, or choose another release.",
+	}
+
 	// ErrBuildAlreadyCompleted is returned when attempting to cancel a build
 	// that is already in a terminal state (SUCCEEDED, FAILED, or CANCELLED).
 	ErrBuildAlreadyCompleted = &LoopRuntimeError{
 		Code:    "BUILD_ALREADY_COMPLETED",
 		Message: "Build already completed.",
+	}
+
+	// ErrProjectBeingDeleted refuses a deploy to a project, or an environment, whose
+	// deletion is running (#1011).
+	ErrProjectBeingDeleted = &LoopRuntimeError{
+		Code:    "PROJECT_BEING_DELETED",
+		Message: "the project or this environment is being deleted; deploy again once the deletion finishes",
 	}
 
 	// ErrDeployInProgress is returned when a deploy is already in progress
@@ -384,6 +398,16 @@ var (
 		Message: "the platform is currently busy — retry in a few seconds",
 	}
 
+	// ErrCellCapacityExhausted is returned when the cell a tenant lives on
+	// cannot reach the CPU or memory a deploy, a scale or a new tenant adds,
+	// after what earlier admissions already reserved there (#1027). Nothing
+	// was written. The response carries a `Retry-After` header; the message
+	// names the cell and the shortfall.
+	ErrCellCapacityExhausted = &LoopRuntimeError{
+		Code:    "CELL_CAPACITY_EXHAUSTED",
+		Message: "the cell has no room for this right now; retry later or contact support",
+	}
+
 	// ErrTenantBuildQuota is returned when a single tenant already has the
 	// maximum allowed concurrent builds in flight. Enforces per-tenant
 	// fairness so one noisy tenant cannot starve others even when the cell
@@ -502,11 +526,41 @@ func NewReleaseNotFound(releaseID string) *LoopRuntimeError {
 	}
 }
 
+// NewReleaseImageNotRecorded creates a RELEASE_IMAGE_NOT_RECORDED error naming
+// the release and the app whose image is unknown.
+func NewReleaseImageNotRecorded(releaseID, app string) *LoopRuntimeError {
+	return &LoopRuntimeError{
+		Code: ErrReleaseImageNotRecorded.Code,
+		Message: fmt.Sprintf("Release '%s' did not record which image its app '%s' runs, so it cannot be started again and nothing was changed. "+
+			"Deploy the version you want, or choose another release.", releaseID, app),
+	}
+}
+
 // NewProjectNotFound creates a PROJECT_NOT_FOUND error with project name context.
 func NewProjectNotFound(name string) *LoopRuntimeError {
 	return &LoopRuntimeError{
 		Code:    "PROJECT_NOT_FOUND",
 		Message: fmt.Sprintf("project '%s' not found", name),
+	}
+}
+
+// NewProjectDeletionNotFound creates a PROJECT_DELETION_NOT_FOUND error: no deletion with
+// that id belongs to the caller's team.
+func NewProjectDeletionNotFound(id string) *LoopRuntimeError {
+	return &LoopRuntimeError{
+		Code:    "PROJECT_DELETION_NOT_FOUND",
+		Message: fmt.Sprintf("project deletion '%s' not found", id),
+	}
+}
+
+// NewDeployDependencyUnavailable refuses a deploy, rollback or promotion while a dependency
+// of the deploy path does not answer (#1016). state is what the last check saw:
+// auth_failed or unreachable.
+func NewDeployDependencyUnavailable(dependency, state string) *LoopRuntimeError {
+	return &LoopRuntimeError{
+		Code: "DEPLOY_DEPENDENCY_UNAVAILABLE",
+		Message: fmt.Sprintf("deploys are paused: %s is %s; the rest of the API works, try the deploy again once it answers",
+			dependency, state),
 	}
 }
 

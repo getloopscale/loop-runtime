@@ -102,3 +102,38 @@ func TestTheProbeRefusesAnAnswerThatIsNotTheCanarys(t *testing.T) {
 		t.Errorf("the body pattern %q does not tell the canary from another page", body)
 	}
 }
+
+// Preprod's store is on core and has no host outside the clusters, so core's own blackbox
+// exporter asks for the canaries. The same four places have to agree: the cell, the API's
+// route, the edge's public domain and the probe.
+func TestPreprodProbesTheCanaryOfEveryCellUnderTheAppsDomain(t *testing.T) {
+	api := helmfileValues(t, "core.helmfile.yaml.gotmpl", "preprod", "loop-runtime-api", preprodOutputs...)
+	list, _ := dig(api, "config", "edgeCanaryCells").(string)
+	public, _ := dig(api, "config", "loopRuntimePublicDomain").(string)
+	if list == "" || public == "" {
+		t.Fatalf("the preprod API gets edgeCanaryCells %q and loopRuntimePublicDomain %q", list, public)
+	}
+	cells := strings.Split(list, ",")
+	want := make([]string, 0, len(cells))
+	for _, cell := range cells {
+		want = append(want, "https://edge-canary-"+cell+"."+public)
+	}
+	var job map[string]any
+	for _, j := range coreScrapeJobs(t, "preprod", preprodOutputs...) {
+		if j["job_name"] == "edge-canary" {
+			job = j
+		}
+	}
+	if job == nil {
+		t.Fatal("preprod's core Prometheus has no edge-canary job")
+	}
+	if got := staticTargets(job); !slices.Equal(got, want) {
+		t.Errorf("targets = %v, want %v", got, want)
+	}
+	for _, cell := range cells {
+		out := helmfileTemplate(t, "cell.helmfile.yaml.gotmpl", "preprod", "edge-canary", "infra/helm/edge-canary", preprodOutputsForCell(cell)...)
+		if host := "Host(`edge-canary-" + cell + ".preprod.getloopscale.com`)"; !strings.Contains(out, host) {
+			t.Errorf("%s does not route %s, the host CloudFront sends the canary's requests to", cell, host)
+		}
+	}
+}

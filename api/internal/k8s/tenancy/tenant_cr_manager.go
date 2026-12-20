@@ -13,11 +13,16 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -74,19 +79,34 @@ func tenantKey(tenantID string) client.ObjectKey {
 	return client.ObjectKey{Namespace: tenantNamespace, Name: tenantID}
 }
 
-// EnsureTenant creates or updates a Tenant CR in the loop-runtime-system namespace.
-// It is idempotent: calling it multiple times with the same tenantID is safe.
-// If the CR already exists, it updates the spec to match the desired state.
-// It uses retry-on-conflict to handle concurrent modifications by the TenantController.
+// tenantSpecFieldManager owns, through server-side apply, the Tenant spec fields the API
+// decides on every project create: displayName, plan, gitops, preview and limits. Not
+// cellID, which only the create sets (a project create never moves a tenant, #412), and
+// not environments, which AddEnvironment and RemoveEnvironment edit as one shared list.
+const tenantSpecFieldManager = "loop-runtime-api-tenant-spec"
+
+// tenantWriteBackoff bounds the retries of a version-checked write to a Tenant CR. The
+// environment list is shared by every project of a team, so a write to it can meet a real
+// conflict, and five projects created at once meet several in a row; client-go's
+// DefaultRetry gives up after about 50 ms (#996). This one waits at most about 5 s.
+var tenantWriteBackoff = wait.Backoff{Steps: 10, Duration: 10 * time.Millisecond, Factor: 2, Jitter: 0.2, Cap: 2 * time.Second}
+
+// EnsureTenant creates the Tenant CR in the loop-runtime-system namespace, or brings the
+// spec fields the API owns to the desired state. It is idempotent, and writes nothing when
+// the CR already has that state, which is every project create after a team's first.
+//
+// An existing CR is changed by server-side apply, which carries no resourceVersion: the
+// operator's status and finalizer writes, and the other project creates of the same team,
+// cannot make it fail with a conflict (#996).
 func (m *TenantCRManager) EnsureTenant(ctx context.Context, tenantID string, spec ports.TenantCRSpec) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	desired := buildTenant(tenantID, spec, m.BuildConcurrency)
+	return retry.RetryOnConflict(tenantWriteBackoff, func() error {
 		var existing apiv1.Tenant
 		err := m.Client.Get(ctx, tenantKey(tenantID), &existing)
 		if k8serrors.IsNotFound(err) {
-			desired := buildTenant(tenantID, spec, m.BuildConcurrency)
-			createErr := m.Client.Create(ctx, desired)
+			createErr := m.Client.Create(ctx, desired.DeepCopy())
 			if k8serrors.IsAlreadyExists(createErr) {
-				// Another caller created it between our Get and Create — retry as update.
+				// Another caller created it between our Get and Create: read it again.
 				return k8serrors.NewConflict(tenantsGroupResource, tenantID, createErr)
 			}
 			if createErr != nil {
@@ -97,15 +117,53 @@ func (m *TenantCRManager) EnsureTenant(ctx context.Context, tenantID string, spe
 		if err != nil {
 			return fmt.Errorf("k8s: get tenant CR %q: %w", tenantID, err)
 		}
-
-		// CR exists — apply desired spec onto the fetched object, preserving its
-		// resourceVersion (carried by `existing`) for optimistic concurrency.
-		applyTenantSpec(&existing, spec, m.BuildConcurrency)
-		if err := m.Client.Update(ctx, &existing); err != nil {
-			return err // RetryOnConflict handles Conflict errors automatically
+		if apiOwnedSpecEqual(existing.Spec, desired.Spec) {
+			return nil
+		}
+		apply, err := tenantSpecApply(desired)
+		if err != nil {
+			return fmt.Errorf("k8s: tenant CR %q apply configuration: %w", tenantID, err)
+		}
+		if err := m.Client.Apply(ctx, apply, client.FieldOwner(tenantSpecFieldManager), client.ForceOwnership); err != nil {
+			return fmt.Errorf("k8s: apply tenant CR %q: %w", tenantID, err)
 		}
 		return nil
 	})
+}
+
+// apiOwnedSpecEqual reports whether two specs agree on every field tenantSpecFieldManager
+// owns.
+func apiOwnedSpecEqual(a, b apiv1.TenantSpec) bool {
+	return a.DisplayName == b.DisplayName &&
+		a.Plan == b.Plan &&
+		equality.Semantic.DeepEqual(a.GitOps, b.GitOps) &&
+		equality.Semantic.DeepEqual(a.Preview, b.Preview) &&
+		equality.Semantic.DeepEqual(a.Limits, b.Limits)
+}
+
+// tenantSpecApply is the server-side apply configuration of the fields
+// tenantSpecFieldManager owns, taken from desired. Every other field is left out, so the
+// apply neither sets nor claims it.
+func tenantSpecApply(desired *apiv1.Tenant) (runtime.ApplyConfiguration, error) {
+	spec, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&desired.Spec)
+	if err != nil {
+		return nil, err
+	}
+	owned := map[string]any{}
+	for _, field := range []string{"displayName", "plan", "gitops", "preview", "limits"} {
+		value, ok := spec[field]
+		if !ok {
+			return nil, fmt.Errorf("the tenant spec has no field %q", field)
+		}
+		owned[field] = value
+	}
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": apiv1.GroupVersion.String(),
+		"kind":       "Tenant",
+		"metadata":   map[string]any{"name": desired.Name, "namespace": desired.Namespace},
+		"spec":       owned,
+	}}
+	return client.ApplyConfigurationFromUnstructured(u), nil
 }
 
 // isEnvMatch reports whether an environments[] entry matches the (name, project)
@@ -144,7 +202,7 @@ func (m *TenantCRManager) AddEnvironment(ctx context.Context, tenantID, project,
 		}
 	}
 
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	return retry.RetryOnConflict(tenantWriteBackoff, func() error {
 		var t apiv1.Tenant
 		if err := m.Client.Get(ctx, tenantKey(tenantID), &t); err != nil {
 			return fmt.Errorf("k8s: get tenant CR %q for AddEnvironment: %w", tenantID, err)
@@ -186,7 +244,7 @@ var ErrEnvironmentNotFound = ports.ErrEnvironmentNotFound
 // env_targets, a warning is logged pointing the operator at the orphan
 // ArgoCD App that the operator's reaper will clean up asynchronously.
 func (m *TenantCRManager) RemoveEnvironment(ctx context.Context, tenantID, project, envName string) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	return retry.RetryOnConflict(tenantWriteBackoff, func() error {
 		var t apiv1.Tenant
 		if err := m.Client.Get(ctx, tenantKey(tenantID), &t); err != nil {
 			return fmt.Errorf("k8s: get tenant CR %q for RemoveEnvironment: %w", tenantID, err)
@@ -242,7 +300,7 @@ func (m *TenantCRManager) RemoveProjectEnvironments(ctx context.Context, tenantI
 	if project == "" {
 		return fmt.Errorf("k8s: RemoveProjectEnvironments for tenant %q: project is required", tenantID)
 	}
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	return retry.RetryOnConflict(tenantWriteBackoff, func() error {
 		var t apiv1.Tenant
 		if err := m.Client.Get(ctx, tenantKey(tenantID), &t); err != nil {
 			if k8serrors.IsNotFound(err) {

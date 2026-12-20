@@ -93,6 +93,7 @@ func (h *validateHarness) validate(args ...string) (string, error) {
 		"VALIDATE_TOKEN_CMD="+tokenCmd,
 		"VALIDATE_PLAN_CMD="+planCmd,
 		"VALIDATE_BIND_CMD="+bindCmd,
+		"VALIDATE_CLEAR_CMD=true",
 		"VALIDATE_SUITE_CMD="+suiteCmd,
 		"VALIDATE_SCREENS_CMD="+screensCmd,
 	)
@@ -362,6 +363,31 @@ func TestStagingValidateGivesTheSuiteTheCells(t *testing.T) {
 	}
 	if !regexp.MustCompile(`LOOP_RUNTIME_DOGFOOD_CELL_CONTEXTS=`).MatchString(body) {
 		t.Errorf("run_suite does not name the cell contexts in LOOP_RUNTIME_DOGFOOD_CELL_CONTEXTS:\n%s", body)
+	}
+}
+
+// The policy probes journey reads every cluster, so the suite needs their contexts, and each
+// environment names all five clusters.
+func TestValidateGivesTheSuiteEveryCluster(t *testing.T) {
+	_, body := validateScript(t)
+	if !regexp.MustCompile(`LOOP_RUNTIME_DOGFOOD_CLUSTER_CONTEXTS="\$CLUSTER_CONTEXTS"`).MatchString(body) {
+		t.Errorf("run_suite does not name every cluster in LOOP_RUNTIME_DOGFOOD_CLUSTER_CONTEXTS:\n%s", body)
+	}
+	for _, environment := range []string{"staging", "preprod"} {
+		raw, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "validate", "environments", environment+".sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := regexp.MustCompile(`(?m)^CLUSTER_CONTEXTS="(?:\$\{VALIDATE_CLUSTER_CONTEXTS:-)?([^"}]*)\}?"$`).FindSubmatch(raw)
+		if line == nil {
+			t.Errorf("%s.sh sets no CLUSTER_CONTEXTS", environment)
+			continue
+		}
+		for _, cluster := range []string{"core", "build", "cell-0", "cell-1", "secrets"} {
+			if !regexp.MustCompile(`(^|\s)` + cluster + `(\s|$)`).Match(line[1]) {
+				t.Errorf("%s.sh: CLUSTER_CONTEXTS %q leaves out %s", environment, line[1], cluster)
+			}
+		}
 	}
 }
 

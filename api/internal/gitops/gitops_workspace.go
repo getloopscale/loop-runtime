@@ -7,19 +7,50 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/pkg/gitearepo"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 const (
-	gitopsBranch      = "main"
-	gitopsPushRetries = 3
-	gitopsCloneDepth  = "5"
+	gitopsBranch = "main"
+	// gitopsPushRetries bounds the pushes of one write. Each refused push means another
+	// writer landed first, so a write needs at most as many pushes as there are writers on
+	// the repository at once: one per API replica (repoSlots), 4 at most on preprod, with
+	// room for the workers that push outside the API.
+	gitopsPushRetries = 8
+	// gitopsPushBackoff and gitopsPushBackoffCap set the wait before the next push: doubling
+	// from the first, capped, each wait drawn at random below it so replicas that collided
+	// do not collide again.
+	gitopsPushBackoff    = 50 * time.Millisecond
+	gitopsPushBackoffCap = 2 * time.Second
+	gitopsCloneDepth     = "5"
 )
+
+// repoSlots gives each tenant repository one slot. The writes of one replica to one
+// repository wait for it, so they no longer race: on preprod, deleting five projects of one
+// tenant at once had all but one push refused, three times over, and the deletes answered
+// 500 with the pods still running (#968). Writers in other replicas still race, which the
+// push retry absorbs. The zero value is ready to use.
+type repoSlots struct{ slots sync.Map } // repository name -> chan struct{} of capacity 1
+
+// take waits for the repository's slot, or for ctx to end, and returns its release.
+func (r *repoSlots) take(ctx context.Context, repoName string) (func(), error) {
+	slot, _ := r.slots.LoadOrStore(repoName, make(chan struct{}, 1))
+	ch := slot.(chan struct{})
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 // gitopsWorkspace is a shallow clone of one tenant GitOps repo in a private
 // temp directory, with the commit identity set. Push and Remove are both
@@ -39,16 +70,24 @@ var tenantGitOpsRepoOptions = gitearepo.EnsureOptions{AutoInit: true, DefaultBra
 // is always returned: the repo is created before the clone, and cloning an
 // EMPTY repo succeeds, so a failing clone means the repo could not be reached
 // (network, auth, server error) — never "nothing there".
+//
+// The workspace holds the repository's slot of this replica (repoSlots) until cleanup.
 func (p *GiteaGitOpsPusher) openWorkspace(ctx context.Context, tenantID, op string) (*gitopsWorkspace, func(), error) {
 	repoName := naming.TenantGitOpsRepoName(tenantID)
+	release, err := p.writers.take(ctx, repoName)
+	if err != nil {
+		return nil, nil, fmt.Errorf("gitops %s: wait for the other writes to %s: %w", op, repoName, err)
+	}
 	if err := p.repo.EnsureRepo(ctx, repoName, tenantGitOpsRepoOptions); err != nil {
+		release()
 		return nil, nil, fmt.Errorf("gitops %s: ensure repo: %w", op, err)
 	}
 	tmpDir, err := os.MkdirTemp("", "loop-runtime-gitops-"+op+"-*")
 	if err != nil {
+		release()
 		return nil, nil, fmt.Errorf("gitops %s: create temp dir: %w", op, err)
 	}
-	cleanup := func() { _ = os.RemoveAll(tmpDir) }
+	cleanup := func() { _ = os.RemoveAll(tmpDir); release() }
 
 	ws := &gitopsWorkspace{git: p.git, dir: filepath.Join(tmpDir, "repo"), op: op}
 	// SEC-1: Auth via the runner's auth header, never embedded in the URL.
@@ -109,10 +148,12 @@ func (w *gitopsWorkspace) hasStagedChanges(ctx context.Context) (bool, error) {
 	return false, fmt.Errorf("gitops %s: inspect staged changes: %w", w.op, err)
 }
 
-// pushWithRebaseRetry pushes HEAD to main; a rejected push fetches and rebases
-// onto the concurrent update and tries again. The last push error is returned.
+// pushWithRebaseRetry pushes HEAD to main; a rejected push waits (gitopsPushBackoff),
+// fetches and rebases onto the concurrent update and tries again. The last push error
+// is returned.
 func (w *gitopsWorkspace) pushWithRebaseRetry(ctx context.Context) error {
 	var lastErr error
+	backoff := gitopsPushBackoff
 	for attempt := 1; attempt <= gitopsPushRetries; attempt++ {
 		lastErr = w.git.RunWithAuth(ctx, w.dir, "push", "origin", "HEAD:refs/heads/"+gitopsBranch)
 		if lastErr == nil {
@@ -121,6 +162,12 @@ func (w *gitopsWorkspace) pushWithRebaseRetry(ctx context.Context) error {
 		if attempt == gitopsPushRetries {
 			break
 		}
+		select {
+		case <-time.After(rand.N(backoff) + time.Millisecond):
+		case <-ctx.Done():
+			return fmt.Errorf("gitops %s: push refused, and no time left to retry: %w (last push: %w)", w.op, ctx.Err(), lastErr)
+		}
+		backoff = min(2*backoff, gitopsPushBackoffCap)
 		if err := w.git.RunWithAuth(ctx, w.dir, "fetch", "origin"); err != nil {
 			return fmt.Errorf("gitops %s: fetch after rejected push: %w", w.op, err)
 		}

@@ -1,0 +1,6 @@
+# The class every platform pod on a cell names. The cell helmfile passes the same name to each
+# release. Value and preemptionPolicy are immutable on a PriorityClass: a change to either is a
+# new name. The value sits above the highest tenant class (loop-runtime-tenant-enterprise,
+# 1000) and below the system classes Kubernetes reserves (two billion and up).
+name: loop-runtime-platform
+value: 1000000

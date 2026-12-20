@@ -132,19 +132,34 @@ platformImages:
     # registration (getloopscale/loop-console#839).
     # Build c0ce60c requires STRIPE_MODE and refuses a key of the other mode at boot
     # (getloopscale/loop-console#847); staging sets stripeMode "test".
-    loopconsole: "develop-c0ce60c"
-    loopconsole-dashboard: "develop-c0ce60c"
+    # Build 04ce762 moves golang.org/x/net to v0.64.0 and pins the dashboard's base images by
+    # digest (getloopscale/loop-console#862).
+    # Build 62dde42 (backend only, after fd57357) drains platform_events, which migration 000083
+    # creates, in place of deploy_events (getloopscale/loop-console#865). The dashboard stays on
+    # 04ce762.
+    # Build d130067 creates a team's tenant through the API's placement engine, so a new tenant
+    # lands on the cell placement picks, not on cell-0 by default (getloopscale/loop-console#872,
+    # #980). It needs this repository's loop-console chart and core helmfile from b84f9cf on.
+    # Dashboard build 118e135 follows a project deletion after the API's 202 until it says
+    # deleted, and shows the step and the error while it retries (getloopscale/loop-console#876,
+    # #1011). The backend did not change in that build and stays on d130067.
+    # Backend build 3651554 answers 404 to /engine/api/v1/admin without forwarding it
+    # (getloopscale/loop-console#875). Dashboard build 3b0d4f8 follows an environment deletion
+    # after the API's 202 until it says deleted (getloopscale/loop-console#878, #1031).
+    loopconsole: "develop-3651554"
+    loopconsole-dashboard: "develop-3b0d4f8"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
     # default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER, and it sets container
-    # (getloopscale/loop-sandbox#62). Build f02bb33 is release 0.5.0, which answers
-    # image_pull_failed when an image pull fails (getloopscale/loop-sandbox#71).
-    loopsandbox: "sha-f02bb33"
+    # (getloopscale/loop-sandbox#62). It reports the images it runs in GET /v1/capabilities,
+    # which the sandbox journeys read (getloopscale/loop-sandbox#107). Build 4d1f326 is the one
+    # preprod runs, with the firecracker guest CA bundle (getloopscale/loop-sandbox#80).
+    loopsandbox: "sha-4d1f326"
     # The data-plane services, each published by its own repository: loop-trace public on
     # GHCR, loop-rag private there (pulled with aws.imagePullSecret).
     # loop-trace develop 9f9cc5e adds the observability:mint-write scope, which loopprompt's
     # span export key holds (getloopscale/loop-prompt#67).
-    looptrace: "develop-9f9cc5e"
+    looptrace: "develop-7495ac7"
     # loop-mem develop 657089b on GHCR: reflect sends a user message (getloopscale/loop-mem#368),
     # a provider-rejected key answers 503 (#367) and the base image clears CVE-2026-136270 (#370).
     loopmem: "develop-657089b"
@@ -152,7 +167,7 @@ platformImages:
     # (getloopscale/loop-rag#203). It keeps the bounded email checks, connector parsers and
     # request bodies (getloopscale/loop-rag#321) and the escaped office table cells
     # (getloopscale/loop-rag#322).
-    looprag: "develop-775e089"
+    looprag: "develop-c20a11b"
     # loop-guardrails develop 543608a matches the PII email pattern in linear time
     # (getloopscale/loop-guardrails#106), runs tenant patterns on RE2
     # (getloopscale/loop-guardrails#107), names the content cap when it refuses
@@ -161,7 +176,7 @@ platformImages:
     # bounded wait for a free worker (getloopscale/loop-guardrails#111). develop ee44222
     # serializes validator creates per workspace, so two concurrent creates cannot both pass
     # the count limit or the pattern cap (getloopscale/loop-guardrails#114).
-    loopguardrails: "develop-ee44222"
+    loopguardrails: "develop-763d9c5"
     # loop-prompt develop bafcc9d exports each workspace's spans under a key of that workspace
     # (getloopscale/loop-prompt#67). develop fde512e writes the rollback and reference refusal
     # messages in English (getloopscale/loop-prompt#155). It is on GHCR only, private there,
@@ -171,11 +186,13 @@ platformImages:
     loopstore: "develop-6250a3c"
     # getloopscale/loop-skills develop 20ffc68, public on GHCR: DELETE /v1/bundles/{id}
     # removes a bundle with its items and tokens (getloopscale/loop-skills#215).
-    loopskills: "develop-20ffc68"
-    # getloopscale/loop-databases develop 1ac8283 on GHCR, private there and pulled with the
-    # ghcr-pull Secret: sha256:4ad4358ee5aac1396f70ea69f0713b349fe4c371294934367e0b5b5e0b97d7b3.
-    # Its proxy caps the sessions of each customer database (getloopscale/loop-databases#354).
-    loopdatabases: "develop-1ac8283"
+    loopskills: "develop-f5ca693"
+    # getloopscale/loop-databases develop d601c50 on GHCR, private there and pulled with the
+    # ghcr-pull Secret: sha256:5e771fa03b5474634242085cc322c4717d02f72b8fc80e66a0e30f902040de2d.
+    # Its proxy caps the sessions of each customer database (getloopscale/loop-runtime#354), and
+    # an idle admin connection a tenant cluster ends no longer crashes the service
+    # (getloopscale/loop-databases#25).
+    loopdatabases: "develop-d601c50"
 
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
@@ -278,6 +295,11 @@ tenantPostgres:
     # The host's address on the core cluster's network, where HAProxy connects from; the
     # Service keeps it (externalTrafficPolicy Local). Nothing else may send a PROXY header.
     trustedPeers: ["10.40.0.1/32"]
+    # The address publicHost resolves to, the host's public one (getent hosts on 2026-12-16).
+    # Apps run in the cells and reach the entry through it, so the operators open TCP 5432
+    # to it alone in every tenant namespace (getloopscale/loop-runtime#666). The app
+    # lifecycle journey connects to publicHost from an app and fails if this drifts.
+    appEgressCidrs: ["189.24.5.17/32"]
   # Base backups and the WAL archive of every cluster go to
   # <namePrefix>-tenant-postgres-backups-<accountId>, as the role <namePrefix>-core-tenant-postgres
   # (infra-live storage/s3 and identity/core-tenant-postgres), under the cluster's name. A
@@ -362,6 +384,11 @@ tenantPostgres:
         requesters:
           - namespace: loop-runtime-data-plane
             serviceAccount: loopdatabases
+      # loopdatabases says why a database over its size cap is read only in
+      # loopscale.read_only_reason, which its provisioner may SET only with this grant.
+      parameterGrants:
+        - parameter: loopscale.read_only_reason
+          role: loopdatabases_provisioner
 
 # The data-plane services staging runs, each on its database of platformPostgres above.
 dataPlane:
@@ -414,10 +441,11 @@ inClusterPostgres: false
 # The cluster's default StorageClass (gp2 on EKS).
 underlyingStorageClass: ""
 
-# The name of the cluster's default StorageClass, for the charts that must name a class
-# (the argo-events EventBus passes "" through, which disables provisioning). EKS names
-# it gp2; staging only: the emulator's EKS clusters name it `standard`.
-defaultStorageClass: standard
+# Gitea's repositories on EBS, with a snapshot in every backup (#530).
+giteaVolume:
+  storageClass: gitea-encrypted
+  # Staging only: the emulator's EKS clusters have no add-ons.
+  driverFromChart: true
 
 cell0Id: cell-0
 cell1Id: cell-1
@@ -547,7 +575,9 @@ profile:
   localObjectStore: false       # in-cluster MinIO is the object store: deterministic dev root password, Velero waits for it
   inClusterObjectStore: false   # the in-cluster MinIO release is the object store (false: the buckets are managed S3)
   awsSecretsManager: true       # secrets come from AWS Secrets Manager through External Secrets with IRSA; also bootstraps the managed database
+  localSecrets: false           # true: secrets are read from the sync's environment or are the published development values, and land in the release values Helm stores. Only for clusters thrown away after use; false reads every secret from a Kubernetes Secret
   awsLoadBalancerController: true  # install the AWS Load Balancer Controller and publish the edge through an ALB; the build Loki through an internal ALB
+  clusterAutoscaler: false        # install Karpenter and the node pools infra-live hands the install (LOOP_RUNTIME_AUTOSCALING); the emulator starts no machine
   localRegistry: false          # cells admit images from the local k3d registry (k3d-loop-runtime-registry:5000)
   secretFetchBroker: true       # install the ESO secret-fetch broker (loop-runtime-broker) on the cells; its chart allows a plaintext bearer only in dev-public. Here the cells reach core's internal secret-fetch ALB through the emulator (LOOP_RUNTIME_CORE_API_ALB_DNS_NAME)
 

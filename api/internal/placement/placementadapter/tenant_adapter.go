@@ -33,15 +33,16 @@ func (a *TenantDBDeleterAdapter) DeleteTenantsFKOrdered(ctx context.Context, ten
 		return placement.TenantDeletionCounts{}, err
 	}
 	return placement.TenantDeletionCounts{
-		EnvironmentTargets: c.EnvironmentTargets,
-		Releases:           c.Releases,
-		BuildApps:          c.BuildApps,
-		Builds:             c.Builds,
-		Projects:           c.Projects,
-		Subscriptions:      c.Subscriptions,
-		TenantMembers:      c.TenantMembers,
-		Tenants:            c.Tenants,
-		MeteringCursors:    c.MeteringCursors,
+		EnvironmentTargets:   c.EnvironmentTargets,
+		Releases:             c.Releases,
+		BuildApps:            c.BuildApps,
+		Builds:               c.Builds,
+		Projects:             c.Projects,
+		Subscriptions:        c.Subscriptions,
+		TenantMembers:        c.TenantMembers,
+		Tenants:              c.Tenants,
+		MeteringCursors:      c.MeteringCursors,
+		RegistryRepositories: c.RegistryRepositories,
 	}, nil
 }
 

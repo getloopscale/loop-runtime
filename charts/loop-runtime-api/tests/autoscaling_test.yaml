@@ -1,0 +1,68 @@
+# helm-unittest: the API scales its replicas on CPU when the environment asks for it
+# (getloopscale/infra-modules#81). With the autoscaler on, the Deployment leaves replicas to it:
+# a fixed count there would be put back on every sync and fight the autoscaler.
+
+suite: autoscaling
+templates:
+  - hpa.yaml
+  - deployment.yaml
+  - configmap.yaml
+  - secret.yaml
+
+tests:
+  - it: renders no autoscaler unless asked, and keeps the fixed replica count
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: hpa.yaml
+      - equal:
+          path: spec.replicas
+          value: 2
+        template: deployment.yaml
+
+  - it: scales the Deployment on CPU between the given bounds
+    set:
+      autoscaling.enabled: true
+      autoscaling.minReplicas: 1
+      autoscaling.maxReplicas: 3
+      autoscaling.targetCPUUtilizationPercentage: 70
+    asserts:
+      - isKind:
+          of: HorizontalPodAutoscaler
+        template: hpa.yaml
+      - equal:
+          path: spec.scaleTargetRef
+          value:
+            apiVersion: apps/v1
+            kind: Deployment
+            name: RELEASE-NAME-loop-runtime-api
+        template: hpa.yaml
+      - equal:
+          path: spec.minReplicas
+          value: 1
+        template: hpa.yaml
+      - equal:
+          path: spec.maxReplicas
+          value: 3
+        template: hpa.yaml
+      - equal:
+          path: spec.metrics[0].resource
+          value:
+            name: cpu
+            target:
+              type: Utilization
+              averageUtilization: 70
+        template: hpa.yaml
+      - notExists:
+          path: spec.replicas
+        template: deployment.yaml
+
+  - it: refuses a maximum below the minimum
+    set:
+      autoscaling.enabled: true
+      autoscaling.minReplicas: 3
+      autoscaling.maxReplicas: 2
+    asserts:
+      - failedTemplate:
+          errorPattern: "maxReplicas"
+        template: hpa.yaml

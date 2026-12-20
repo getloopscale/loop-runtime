@@ -26,7 +26,8 @@
 {{- fail "the traefik release names its edge role (console or origin) in the release label `edge`" }}
 {{- end }}
 service:
-  type: NodePort
+  spec:
+    type: NodePort
 
 # Traefik drops X-Forwarded-For and X-Real-IP from a peer it does not trust, and its peer
 # behind instance targets is a node (or a node's pod gateway, after kube-proxy), never the

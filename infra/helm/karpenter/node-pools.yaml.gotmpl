@@ -1,0 +1,5 @@
+# The node pools of one cluster (infra/helm/karpenter-nodes), as infra-live decided them. The
+# release names its cluster in the label `cluster`.
+{{- $cluster := index .Release.Labels "cluster" | required "the karpenter-nodes release names its cluster in the label `cluster`" }}
+{{- $all := requiredEnv "LOOP_RUNTIME_AUTOSCALING" | fromYaml }}
+{{ index $all $cluster | required (printf "LOOP_RUNTIME_AUTOSCALING has no entry for %s: is its eks unit applied with autoscaling?" $cluster) | toYaml }}

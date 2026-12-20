@@ -22,6 +22,11 @@ config:
   # The console's production mode ("prod"): it refuses to start without its database,
   # session, service-auth and Stripe secrets, instead of making them up.
   loopRuntimeEnv: "prod"
+  # Stripe's test-mode keys (aws.stripeSecret): in this mode the console requires STRIPE_MODE
+  # and refuses an sk_live_ or rk_live_ key (getloopscale/loop-console#847).
+  stripeMode: "test"
+  # The proxies between a client and the console, the list Traefik trusts.
+  trustedProxyCidrs: {{ .Values.traefik.forwardedHeadersTrustedIPs | join "," | quote }}
   appPublicUrl: {{ .Values.uiBaseUrl | quote }}
   authCookieDomain: {{ .Values.cookieDomain | quote }}
   kratosInternalUrl: "http://ory-kratos-public.loop-runtime-auth.svc.cluster.local:80"

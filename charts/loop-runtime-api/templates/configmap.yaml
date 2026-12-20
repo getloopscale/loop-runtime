@@ -48,6 +48,9 @@ data:
   LOOP_RUNTIME_ARTIFACTS_HOST: {{ .Values.config.loopRuntimeArtifactsHost | quote }}
   LOOP_RUNTIME_ARTIFACTS_FRAME_ANCESTORS: {{ .Values.config.loopRuntimeArtifactsFrameAncestors | quote }}
   LOOP_RUNTIME_CLUSTER_ISSUER: {{ .Values.config.loopRuntimeClusterIssuer | quote }}
+{{- with .Values.config.customDomainTLS }}
+  LOOP_RUNTIME_CUSTOM_DOMAIN_TLS: {{ . | quote }}
+{{- end }}
   LOOP_RUNTIME_PROMETHEUS_ADDRESS: {{ .Values.config.loopRuntimePrometheusAddress | quote }}
   LOOP_RUNTIME_DATA_PLANE_POLLER_ENABLED: {{ .Values.dataPlanePoller.enabled | quote }}
   LOOP_RUNTIME_DATA_PLANE_POLLER_PROMETHEUS_URL: {{ .Values.dataPlanePoller.prometheusUrl | quote }}
@@ -63,6 +66,10 @@ data:
   LOOP_RUNTIME_EDGE_KVS_ARN: {{ .Values.config.edgeKvsArn | quote }}
   LOOP_RUNTIME_EDGE_CANARY_CELLS: {{ .Values.config.edgeCanaryCells | quote }}
   LOOP_RUNTIME_TENANT_REGISTRY_ECR: {{ .Values.config.tenantRegistryEcr | quote }}
+  LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN: {{ .Values.config.registrySweepDryRun | quote }}
+  LOOP_RUNTIME_PLAN_LIMITS_READERS: {{ .Values.config.planLimitsReaders | quote }}
+  LOOP_RUNTIME_TENANT_PROVISIONERS: {{ .Values.config.tenantProvisioners | quote }}
+  LOOP_RUNTIME_PLATFORM_EVENT_SOURCES: {{ if .Values.config.platformEventSources }}{{ .Values.config.platformEventSources | toJson | quote }}{{ else }}""{{ end }}
   CF_ZONE_MANAGEMENT: {{ .Values.config.cfZoneManagement | quote }}
   LOOP_RUNTIME_COSIGN_KEYLESS: {{ .Values.config.loopRuntimeCosignKeyless | quote }}
   LOOP_RUNTIME_COSIGN_ATTEST_ENABLED: {{ .Values.config.loopRuntimeCosignAttestEnabled | quote }}

@@ -322,8 +322,8 @@ func seedTestData(t *testing.T, pool *pgxpool.Pool) {
 
 	// Create test tenant
 	_, err = pool.Exec(ctx,
-		`INSERT INTO tenants (id, display_name, slug, owner_id, account_id)
-		 VALUES ('tenant-test', 'Test Tenant', 'test-tenant', 'user-test', 'acct-test')
+		`INSERT INTO tenants (id, display_name, slug, owner_id, account_id, cell_id)
+		 VALUES ('tenant-test', 'Test Tenant', 'test-tenant', 'user-test', 'acct-test', 'cell-0')
 		 ON CONFLICT (id) DO NOTHING`)
 	if err != nil {
 		t.Fatalf("failed to seed tenant: %v", err)

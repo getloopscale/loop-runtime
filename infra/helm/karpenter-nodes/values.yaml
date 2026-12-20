@@ -1,0 +1,14 @@
+# One cluster's `autoscaling` output of infra-modules' compute/eks-cluster, as infra-live hands it
+# to the install (LOOP_RUNTIME_AUTOSCALING). The helmfiles pass it through
+# infra/helm/karpenter/node-pools.yaml.gotmpl; nothing here has a default, so a missing value fails
+# the render instead of starting nodes somewhere unintended.
+cluster_name: ""
+instance_profile: ""
+subnet_ids: []
+security_group_ids: []
+ami_alias: ""
+tags: {}
+# By name: instance_types, capacity_types (spot, on-demand), cpu_limit (vCPU), memory_limit_gib,
+# consolidation_policy (WhenEmpty, WhenEmptyOrUnderutilized), consolidate_after,
+# disruption_budget_nodes, disk_size (GiB), labels.
+node_pools: {}
