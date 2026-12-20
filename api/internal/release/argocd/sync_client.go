@@ -363,6 +363,45 @@ func (c *SyncClient) WaitForSync(ctx context.Context, appName string, timeout ti
 	}
 }
 
+// syncClockSkew is how far Argo CD's clock may be behind the caller's when SyncAppliedSince
+// compares the start of an operation with the time the caller asked for the sync.
+const syncClockSkew = 2 * time.Second
+
+// SyncAppliedSince reports whether the Application's last operation started at since or
+// later and succeeded: the sync the caller started then has applied. A sync started then
+// that failed is an error with Argo CD's message. Read-only.
+func (c *SyncClient) SyncAppliedSince(ctx context.Context, appName string, since time.Time) (bool, error) {
+	resp, err := c.getApplication(ctx, "sync applied", appName)
+	if err != nil {
+		return false, err
+	}
+	defer drainAndClose(resp)
+	var app struct {
+		Status struct {
+			OperationState *struct {
+				Phase     string    `json:"phase"`
+				Message   string    `json:"message"`
+				StartedAt time.Time `json:"startedAt"`
+			} `json:"operationState"`
+		} `json:"status"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&app); err != nil {
+		return false, fmt.Errorf("sync applied: decode %q: %w", appName, err)
+	}
+	op := app.Status.OperationState
+	if op == nil || op.StartedAt.IsZero() || op.StartedAt.Before(since.Add(-syncClockSkew)) {
+		return false, nil
+	}
+	switch op.Phase {
+	case "Succeeded":
+		return true, nil
+	case "Failed", "Error":
+		return false, fmt.Errorf("sync applied: the sync of %q started at %s ended %s: %s", appName, op.StartedAt.Format(time.RFC3339), op.Phase, op.Message)
+	default:
+		return false, nil
+	}
+}
+
 // resourceStatus represents an individual resource's health in the ArgoCD Application.
 type resourceStatus struct {
 	Kind   string `json:"kind"`

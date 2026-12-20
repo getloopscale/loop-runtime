@@ -101,12 +101,27 @@ type DomainProvisioner struct {
 	sync           SyncTrigger         // nil = push only; nothing reaches the cell until the next sync
 	latest         LatestReleases      // nil = a release being delivered is not looked for
 	plans          manifests.TenantPlanSource
+	// syncApplyTimeout and syncApplyPoll bound the wait for the sync a push started to
+	// apply on the cell (syncEnvironment).
+	syncApplyTimeout time.Duration
+	syncApplyPoll    time.Duration
 }
 
-// SyncTrigger starts the Argo CD sync of an Application.
+// SyncTrigger starts the Argo CD sync of an Application, and tells when a sync started
+// since a time has applied. Starting a sync is not applying it: Argo CD may hold the
+// operation in its queue for minutes.
 type SyncTrigger interface {
 	TriggerSync(ctx context.Context, appName string) error
+	// SyncAppliedSince reports whether a sync operation that started at since or later
+	// has succeeded; an error says one failed or the Application cannot be read.
+	SyncAppliedSince(ctx context.Context, appName string, since time.Time) (bool, error)
 }
+
+// The wait for the sync a push started to apply, unless a test sets its own.
+const (
+	defaultSyncApplyTimeout = 3 * time.Minute
+	defaultSyncApplyPoll    = 5 * time.Second
+)
 
 // WithSync makes the provisioner sync the environment after each push. The
 // Application of an environment has no automated sync, so a push alone leaves
@@ -155,7 +170,11 @@ func (p *DomainProvisioner) pushUnderLock(ctx context.Context, opts deploycontra
 	return nil
 }
 
-// syncEnvironment starts the sync of the domain's environment.
+// syncEnvironment syncs the domain's environment and waits for the sync to apply, so the
+// host a push added is routed by the cell, or the one it removed is gone, before the
+// domain moves on. A domain went active while its sync waited in Argo CD's queue, and its
+// host answered 404 for minutes (#962). A sync that does not apply within the timeout is
+// an error: the domain stays where it is and the next cycle takes it again.
 func (p *DomainProvisioner) syncEnvironment(ctx context.Context, d ports.CustomDomain) error {
 	if p.sync == nil {
 		return nil
@@ -164,10 +183,35 @@ func (p *DomainProvisioner) syncEnvironment(ctx context.Context, d ports.CustomD
 	if err != nil {
 		return fmt.Errorf("argocd application name: %w", err)
 	}
+	since := time.Now()
 	if err := p.sync.TriggerSync(ctx, appName); err != nil {
 		return fmt.Errorf("sync %s: %w", appName, err)
 	}
-	return nil
+	timeout, poll := p.syncApplyTimeout, p.syncApplyPoll
+	if timeout <= 0 {
+		timeout = defaultSyncApplyTimeout
+	}
+	if poll <= 0 {
+		poll = defaultSyncApplyPoll
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		applied, err := p.sync.SyncAppliedSince(ctx, appName, since)
+		if err != nil {
+			return fmt.Errorf("sync %s: %w", appName, err)
+		}
+		if applied {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("sync %s started but did not apply within %s", appName, timeout)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("sync %s: %w", appName, ctx.Err())
+		case <-time.After(poll):
+		}
+	}
 }
 
 // SavedScaling overlays the saved scaling configuration of an environment on
