@@ -25,3 +25,5 @@ trap 'rm -rf "$rules"' EXIT
 bash "$HERE/write-rules.sh" "$rules"
 tar -C "$rules" -cf - . | ssh -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 \
   -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" loop-runtime-rules@10.77.0.1
+# Loaded is not served: the deploy fails until the store reports every group it was sent.
+python3 -I "$HERE/check-rules.py" "$rules" "${METRICS_STORE_URL:-http://10.77.0.1:9090}" "${METRICS_STORE_CHECK_SECONDS:-60}"

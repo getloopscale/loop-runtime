@@ -6,9 +6,12 @@ package unit
 import (
 	"archive/tar"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +19,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Alert rules reached staging only when somebody ran install.sh by hand, so a merged rule
@@ -276,9 +281,11 @@ func TestStagingHostSendsTheRenderedRulesToTheStore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(fmt.Sprintf("#!/usr/bin/env bash\necho \"$*\" > %q\ncat > %q\n", args, sent)), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	store := newLoadedStore(t, sent, "")
 	push := func() (string, error) {
 		cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/metrics-store/push-rules.sh"))
-		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "METRICS_STORE_KEY_DIR="+host)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "METRICS_STORE_KEY_DIR="+host,
+			"METRICS_STORE_URL="+store.URL, "METRICS_STORE_CHECK_SECONDS=2")
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -317,5 +324,137 @@ func TestStagingHostSendsTheRenderedRulesToTheStore(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(args); !strings.Contains(string(got), "StrictHostKeyChecking=yes") || !strings.Contains(string(got), " loop-runtime-rules@10.77.0.1") {
 		t.Errorf("ssh did not go to the rules account, or ran without checking the store's host key: %s", got)
+	}
+}
+
+// loadedStore answers /api/v1/rules with the groups of the rule files the fake ssh received,
+// as the store reports them once it loaded them; drop names a group or a rule it did not load.
+func newLoadedStore(t *testing.T, sent, drop string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/rules" {
+			http.NotFound(w, r)
+			return
+		}
+		type rule struct {
+			Name string `json:"name"`
+		}
+		type group struct {
+			Name  string `json:"name"`
+			File  string `json:"file"`
+			Rules []rule `json:"rules"`
+		}
+		groups := []group{}
+		raw, err := os.ReadFile(sent)
+		if err == nil {
+			for tr := tar.NewReader(bytes.NewReader(raw)); ; {
+				h, err := tr.Next()
+				if err != nil {
+					break
+				}
+				body, _ := io.ReadAll(tr)
+				var file struct {
+					Groups []struct {
+						Name  string `yaml:"name"`
+						Rules []struct {
+							Record string `yaml:"record"`
+							Alert  string `yaml:"alert"`
+						} `yaml:"rules"`
+					} `yaml:"groups"`
+				}
+				if yaml.Unmarshal(body, &file) != nil {
+					continue
+				}
+				for _, g := range file.Groups {
+					if g.Name == drop {
+						continue
+					}
+					served := group{Name: g.Name, File: "/etc/prometheus/rules/" + strings.TrimPrefix(h.Name, "./")}
+					for _, r := range g.Rules {
+						if name := r.Record + r.Alert; name != drop {
+							served.Rules = append(served.Rules, rule{Name: name})
+						}
+					}
+					groups = append(groups, served)
+				}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"groups": groups}})
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// A rule file the deploy sent is not evaluated until the store serves its groups. On
+// 2026-12-20 staging's store lacked the loop-runtime-cells group for a day, so placement ran
+// on its fallback and the capacity alerts did not exist (#1048). push-rules.sh fails until
+// the store reports every group of the commit, and names the ones it lacks.
+func TestStagingHostFailsWhenTheStoreDoesNotServeARuleGroupItWasSent(t *testing.T) {
+	for _, tool := range []string{"python3", "helm"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			if os.Getenv("CI") != "" {
+				t.Fatalf("%s is not on PATH, and CI must render the store's rules", tool)
+			}
+			t.Skipf("%s is not on PATH", tool)
+		}
+	}
+	bin, host := t.TempDir(), t.TempDir()
+	sent := filepath.Join(bin, "sent.tar")
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(fmt.Sprintf("#!/usr/bin/env bash\ncat > %q\n", sent)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"metrics-store-key", "metrics-store-known-hosts"} {
+		if err := os.WriteFile(filepath.Join(host, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := newLoadedStore(t, sent, "loop-runtime-cells")
+
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/metrics-store/push-rules.sh"))
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "METRICS_STORE_KEY_DIR="+host,
+		"METRICS_STORE_URL="+store.URL, "METRICS_STORE_CHECK_SECONDS=2")
+	out, err := cmd.CombinedOutput()
+
+	if err == nil {
+		t.Fatalf("push-rules.sh exited 0 while the store lacked a group it was sent\n%s", out)
+	}
+	if !strings.Contains(string(out), "tenant-apps.yml: loop-runtime-cells: loop_runtime_cell:kube_state_metrics_sample:timestamp") {
+		t.Errorf("the failure does not name the rules of the missing group:\n%s", out)
+	}
+}
+
+// The capacity alerts of #1028 went into a group the store already had: checking groups
+// alone would have passed. A rule the store lacks in a group it has fails the push too.
+func TestStagingHostFailsWhenTheStoreDoesNotServeARuleOfAGroupItHas(t *testing.T) {
+	for _, tool := range []string{"python3", "helm"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			if os.Getenv("CI") != "" {
+				t.Fatalf("%s is not on PATH, and CI must render the store's rules", tool)
+			}
+			t.Skipf("%s is not on PATH", tool)
+		}
+	}
+	bin, host := t.TempDir(), t.TempDir()
+	sent := filepath.Join(bin, "sent.tar")
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(fmt.Sprintf("#!/usr/bin/env bash\ncat > %q\n", sent)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"metrics-store-key", "metrics-store-known-hosts"} {
+		if err := os.WriteFile(filepath.Join(host, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := newLoadedStore(t, sent, "LoopRuntimeCellHeadroomLow")
+
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/metrics-store/push-rules.sh"))
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "METRICS_STORE_KEY_DIR="+host,
+		"METRICS_STORE_URL="+store.URL, "METRICS_STORE_CHECK_SECONDS=2")
+	out, err := cmd.CombinedOutput()
+
+	if err == nil {
+		t.Fatalf("push-rules.sh exited 0 while the store lacked a rule it was sent\n%s", out)
+	}
+	if !strings.Contains(string(out), ": LoopRuntimeCellHeadroomLow") || !strings.Contains(string(out), "capacity.yml") {
+		t.Errorf("the failure does not name the missing alert and its file:\n%s", out)
 	}
 }
