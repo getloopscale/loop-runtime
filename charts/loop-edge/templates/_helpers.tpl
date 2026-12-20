@@ -124,6 +124,10 @@ https:// {
 {{- if eq .Values.upstream.hostHeader "origin" }}
 		header_up Host {cell_origin}
 		header_up X-Forwarded-Host {host}
+{{- else }}
+		# Since 2.11 Caddy sends the upstream's address as Host to an HTTPS upstream. The
+		# cell routes by the host the visitor asked for, so it goes back in.
+		header_up Host {host}
 {{- end }}
 		header_up -X-Loop-Runtime-Cell
 {{- if .Values.upstream.tls.enabled }}
