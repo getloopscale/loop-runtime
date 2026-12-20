@@ -13,6 +13,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
+	"github.com/getloopscale/loop-runtime/api/internal/placement"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
@@ -95,6 +96,12 @@ type ReleaseScaler struct {
 	// Required: a render without it fails.
 	Plans manifests.TenantPlanSource
 
+	// Capacity admits what the delivery adds to the tenant's cell before the
+	// push (#1027): a scale the cell cannot reach is refused with a
+	// *placement.CapacityError and nothing reaches GitOps. Nil delivers
+	// unmeasured.
+	Capacity CapacityAdmitter
+
 	// Queue takes the sync a running ArgoCD operation holds back past
 	// OperationWait. Nil fails the delivery instead.
 	Queue ScaleSyncQueue
@@ -102,6 +109,12 @@ type ReleaseScaler struct {
 	// trying the sync every RetryInterval. Zero means the defaults above.
 	OperationWait time.Duration
 	RetryInterval time.Duration
+}
+
+// CapacityAdmitter admits a change to an environment's pods on the tenant's
+// cell. Implemented by *placement.RoundRobinEngine.
+type CapacityAdmitter interface {
+	AdmitDemand(ctx context.Context, req placement.AdmitRequest) error
 }
 
 // gitOpsPushTimeout bounds the push, which runs outside the environment lock.
@@ -243,9 +256,25 @@ func (s *ReleaseScaler) renderRunningRelease(ctx context.Context, tenantID, proj
 		return nil, false, err
 	}
 
-	rendered, anySaved, err := s.renderRelease(ctx, release)
+	input, anySaved, err := s.releaseRenderInput(ctx, release)
 	if err != nil {
 		return nil, false, err
+	}
+	rendered, err := manifests.Render(input)
+	if err != nil {
+		return nil, false, fmt.Errorf("scaling: render manifests of release %s: %w", release.ID, err)
+	}
+	if s.Capacity != nil {
+		demand, err := manifests.Demand(input)
+		if err != nil {
+			return nil, false, fmt.Errorf("scaling: demand of release %s: %w", release.ID, err)
+		}
+		if err := s.Capacity.AdmitDemand(ctx, placement.AdmitRequest{
+			TenantID: tenantID, ProjectID: project, Environment: env,
+			Demand: placement.Demand(demand), Reason: placement.RefusalScale,
+		}); err != nil {
+			return nil, false, fmt.Errorf("scaling: admit %s/%s on the tenant's cell: %w", project, env, err)
+		}
 	}
 	return &deploycontracts.GitOpsPushOpts{
 		TenantID:      tenantID,
@@ -263,44 +292,51 @@ func (s *ReleaseScaler) renderRunningRelease(ctx context.Context, tenantID, proj
 // the custom domains active in that environment. The release does not have to be
 // stored yet, so a promote renders the one it is about to create.
 func (s *ReleaseScaler) RenderRelease(ctx context.Context, release *db.Release) (string, error) {
-	rendered, _, err := s.renderRelease(ctx, release)
-	return rendered, err
+	input, _, err := s.releaseRenderInput(ctx, release)
+	if err != nil {
+		return "", err
+	}
+	rendered, err := manifests.Render(input)
+	if err != nil {
+		return "", fmt.Errorf("scaling: render manifests of release %s: %w", release.ID, err)
+	}
+	return rendered, nil
 }
 
-// renderRelease also reports whether any app of the release has a saved
-// scaling config.
-func (s *ReleaseScaler) renderRelease(ctx context.Context, release *db.Release) (string, bool, error) {
+// releaseRenderInput is what release renders with, and whether any app of the
+// release has a saved scaling config.
+func (s *ReleaseScaler) releaseRenderInput(ctx context.Context, release *db.Release) (manifests.RenderInput, bool, error) {
 	tenantID, project, env := release.TenantID, release.ProjectID, release.Environment
 	build, err := s.Builds.GetByID(ctx, release.BuildID)
 	if err != nil {
-		return "", false, fmt.Errorf("scaling: read build %s: %w", release.BuildID, err)
+		return manifests.RenderInput{}, false, fmt.Errorf("scaling: read build %s: %w", release.BuildID, err)
 	}
 	if build == nil {
-		return "", false, fmt.Errorf("scaling: build %s of release %s not found", release.BuildID, release.ID)
+		return manifests.RenderInput{}, false, fmt.Errorf("scaling: build %s of release %s not found", release.BuildID, release.ID)
 	}
 	apps, err := s.Builds.GetBuildApps(ctx, release.BuildID)
 	if err != nil {
-		return "", false, fmt.Errorf("scaling: read apps of build %s: %w", release.BuildID, err)
+		return manifests.RenderInput{}, false, fmt.Errorf("scaling: read apps of build %s: %w", release.BuildID, err)
 	}
 	// Pushed, an empty list would take every app of the environment down.
 	if len(apps) == 0 {
-		return "", false, fmt.Errorf("scaling: build %s of release %s lists no apps", release.BuildID, release.ID)
+		return manifests.RenderInput{}, false, fmt.Errorf("scaling: build %s of release %s lists no apps", release.BuildID, release.ID)
 	}
 	stored, anySaved := StoredScaling{Configs: s.Configs}, false
 	for i := range apps {
 		var saved bool
 		if apps[i], saved, err = stored.ApplyToApp(ctx, tenantID, project, env, apps[i]); err != nil {
-			return "", false, err
+			return manifests.RenderInput{}, false, err
 		}
 		anySaved = anySaved || saved
 	}
 	digests, err := releaseImageDigests(release, apps)
 	if err != nil {
-		return "", false, err
+		return manifests.RenderInput{}, false, err
 	}
 	for _, app := range apps {
 		if digests[app.Name] == "" {
-			return "", false, loopruntimeerrors.NewReleaseImageNotRecorded(release.ID, app.Name)
+			return manifests.RenderInput{}, false, loopruntimeerrors.NewReleaseImageNotRecorded(release.ID, app.Name)
 		}
 	}
 
@@ -315,15 +351,15 @@ func (s *ReleaseScaler) renderRelease(ctx context.Context, release *db.Release) 
 		DomainStore: s.Domains,
 	})
 	if err != nil {
-		return "", false, fmt.Errorf("scaling: %w", err)
+		return manifests.RenderInput{}, false, fmt.Errorf("scaling: %w", err)
 	}
 	// The plan the deploy rendered with, from the same source: the pod template,
 	// PriorityClass included, stays the deployed one and no pod restarts (#682).
 	plan, err := manifests.ResolveTenantPlan(ctx, s.Plans, tenantID)
 	if err != nil {
-		return "", false, fmt.Errorf("scaling: %w", err)
+		return manifests.RenderInput{}, false, fmt.Errorf("scaling: %w", err)
 	}
-	rendered, err := manifests.Render(manifests.RenderInput{
+	return manifests.RenderInput{
 		TenantID:              tenantID,
 		ProjectID:             project,
 		Environment:           env,
@@ -338,11 +374,7 @@ func (s *ReleaseScaler) renderRelease(ctx context.Context, release *db.Release) 
 		LeanResources:         s.Render.LeanResources,
 		Plan:                  plan.Name,
 		AppRequestBodyLimit:   plan.AppRequestBodyLimit,
-	})
-	if err != nil {
-		return "", false, fmt.Errorf("scaling: render manifests of release %s: %w", release.ID, err)
-	}
-	return rendered, anySaved, nil
+	}, anySaved, nil
 }
 
 // refuseDeployInFlight returns ErrDeployInFlight when a release other than the

@@ -502,6 +502,26 @@ CREATE TABLE public.early_access_grants (
     CONSTRAINT early_access_grants_wave_check CHECK ((wave ~ '^[a-z0-9][a-z0-9-]{0,62}$'::text))
 );
 
+-- Name: environment_demands; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.environment_demands (
+    tenant_id text NOT NULL,
+    project_id text NOT NULL,
+    environment text NOT NULL,
+    cell_id text NOT NULL,
+    cpu_millis bigint NOT NULL,
+    memory_bytes bigint NOT NULL,
+    reserved_cpu_millis bigint NOT NULL,
+    reserved_memory_bytes bigint NOT NULL,
+    admitted_at timestamp with time zone NOT NULL,
+    CONSTRAINT environment_demands_cpu_millis_check CHECK ((cpu_millis >= 0)),
+    CONSTRAINT environment_demands_memory_bytes_check CHECK ((memory_bytes >= 0)),
+    CONSTRAINT environment_demands_reserved_cpu_millis_check CHECK ((reserved_cpu_millis >= 0)),
+    CONSTRAINT environment_demands_reserved_memory_bytes_check CHECK ((reserved_memory_bytes >= 0))
+);
+
+ALTER TABLE ONLY public.environment_demands FORCE ROW LEVEL SECURITY;
+
 -- Name: environment_targets; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.environment_targets (
@@ -1386,6 +1406,11 @@ ALTER TABLE ONLY public.custom_domains
 ALTER TABLE ONLY public.early_access_grants
     ADD CONSTRAINT early_access_grants_pkey PRIMARY KEY (email_sha256);
 
+-- Name: environment_demands environment_demands_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.environment_demands
+    ADD CONSTRAINT environment_demands_pkey PRIMARY KEY (tenant_id, project_id, environment);
+
 -- Name: environment_targets environment_targets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.environment_targets
@@ -1740,6 +1765,10 @@ CREATE INDEX idx_custom_domains_tenant_project_app_env ON public.custom_domains 
 -- Name: idx_env_targets_last_replicas_ready_at; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_env_targets_last_replicas_ready_at ON public.environment_targets USING btree (last_replicas_ready_at DESC) WHERE (last_replicas_ready_at IS NOT NULL);
+
+-- Name: idx_environment_demands_cell_admitted; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_environment_demands_cell_admitted ON public.environment_demands USING btree (cell_id, admitted_at);
 
 -- Name: idx_environment_targets_kind; Type: INDEX; Schema: public; Owner: -
 
@@ -2171,6 +2200,11 @@ ALTER TABLE ONLY public.cost_counters
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT;
 
+-- Name: environment_demands environment_demands_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.environment_demands
+    ADD CONSTRAINT environment_demands_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
 -- Name: environment_targets environment_targets_active_release_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.environment_targets
@@ -2489,6 +2523,18 @@ CREATE POLICY custom_domains_tenant_isolation ON public.custom_domains USING ((t
 -- Name: custom_domains custom_domains_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY custom_domains_worker_cross_tenant ON public.custom_domains TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: environment_demands; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.environment_demands ENABLE ROW LEVEL SECURITY;
+
+-- Name: environment_demands environment_demands_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY environment_demands_tenant_isolation ON public.environment_demands USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: environment_demands environment_demands_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY environment_demands_worker_cross_tenant ON public.environment_demands TO loop_runtime_worker USING (true) WITH CHECK (true);
 
 -- Name: environment_targets; Type: ROW SECURITY; Schema: public; Owner: -
 

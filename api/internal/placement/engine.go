@@ -98,10 +98,11 @@ const PlacementLockID = dbtx.PlacementLockID
 // one is at its tenant capacity. A caller may retry; nothing was written.
 var ErrNoCellAvailable = errors.New("placement: no cell available")
 
-// IsUnavailable reports a placement that found no cell or could not take the placement
-// lock in time. Nothing was written, and the same request may be retried.
+// IsUnavailable reports a placement that found no cell, found none that can reach a new
+// tenant's entry footprint (a *CapacityError), or could not take the placement lock in
+// time. Nothing was written, and the same request may be retried.
 func IsUnavailable(err error) bool {
-	return errors.Is(err, ErrNoCellAvailable) || errors.Is(err, ErrPlacementLockTimeout)
+	return errors.Is(err, ErrNoCellAvailable) || errors.Is(err, ErrCellCapacityExhausted) || errors.Is(err, ErrPlacementLockTimeout)
 }
 
 // RoundRobinEngine assigns a new tenant to an eligible cell: the one with the
@@ -114,11 +115,14 @@ type RoundRobinEngine struct {
 	serialize  Serializer // nil → single-writer mode (tests only)
 
 	// usage, when set, makes placement load-aware (see WithUsage).
-	usage               CellUsageSource
-	usageMaxAge         time.Duration
-	now                 func() time.Time
-	tenantReserveMillis int64
-	logger              *slog.Logger
+	usage       CellUsageSource
+	usageMaxAge time.Duration
+	now         func() time.Time
+	// entryDemand is what a new tenant reserves on its cell (WithEntryDemand).
+	entryDemand Demand
+	// demands, when set, admits deploys and scales (WithEnvironmentDemands).
+	demands EnvironmentDemandStore
+	logger  *slog.Logger
 
 	// rule is the rule of the last decision, read by tests.
 	ruleMu sync.Mutex
@@ -156,6 +160,15 @@ func (e *RoundRobinEngine) WithSerializer(s Serializer) *RoundRobinEngine {
 	return cp
 }
 
+// WithRouter returns a copy of the engine that places on the cells router
+// lists. The capacity admission of deploys and scales needs no router; the
+// process builds one engine for both and gives placement its router.
+func (e *RoundRobinEngine) WithRouter(router Router) *RoundRobinEngine {
+	cp := e.clone()
+	cp.router = router
+	return cp
+}
+
 // WithLogger returns a copy of the engine that logs its fallbacks to logger.
 func (e *RoundRobinEngine) WithLogger(logger *slog.Logger) *RoundRobinEngine {
 	cp := e.clone()
@@ -166,26 +179,32 @@ func (e *RoundRobinEngine) WithLogger(logger *slog.Logger) *RoundRobinEngine {
 // clone copies the engine's configuration; the copy records its own decisions.
 func (e *RoundRobinEngine) clone() *RoundRobinEngine {
 	return &RoundRobinEngine{
-		router:              e.router,
-		querier:             e.querier,
-		maxPerCell:          e.maxPerCell,
-		serialize:           e.serialize,
-		usage:               e.usage,
-		usageMaxAge:         e.usageMaxAge,
-		now:                 e.now,
-		tenantReserveMillis: e.tenantReserveMillis,
-		logger:              e.logger,
+		router:      e.router,
+		querier:     e.querier,
+		maxPerCell:  e.maxPerCell,
+		serialize:   e.serialize,
+		usage:       e.usage,
+		usageMaxAge: e.usageMaxAge,
+		now:         e.now,
+		entryDemand: e.entryDemand,
+		demands:     e.demands,
+		logger:      e.logger,
 	}
 }
 
-// AssignCell returns the cell_id of the Cell with fewest tenants (bin-packing).
-// Returns error if all Cells are at capacity.
+// AssignCell returns the cell a new tenant goes to (see assignLocked). It
+// returns a *CapacityError when no eligible cell can reach the tenant's entry
+// footprint.
 func (e *RoundRobinEngine) AssignCell(ctx context.Context) (string, error) {
 	var cellID string
 	run := func(ctx context.Context) error {
-		picked, err := e.assignLocked(ctx)
+		picked, refusal, err := e.assignLocked(ctx)
 		if err != nil {
 			return err
+		}
+		if refusal != nil {
+			e.refuse(refusal)
+			return refusal
 		}
 		cellID = picked
 		return nil
@@ -211,26 +230,31 @@ func (e *RoundRobinEngine) AssignCell(ctx context.Context) (string, error) {
 // tenant capacity. Among eligible cells the engine picks the one with the most
 // free CPU, measured on the cell, when every eligible cell has a fresh usage
 // sample; otherwise the one with the fewest tenants.
-func (e *RoundRobinEngine) assignLocked(ctx context.Context) (string, error) {
+//
+// With fresh samples, a cell is a fit when it can reach the entry footprint
+// after its reservations. When none is, assignLocked returns the cell that
+// came closest together with the refusal: a new tenant is refused, and the
+// caller decides for a tenant that already exists (AssignAndExecute).
+func (e *RoundRobinEngine) assignLocked(ctx context.Context) (string, *CapacityError, error) {
 	cells, err := e.router.ListCells(ctx)
 	if err != nil {
-		return "", fmt.Errorf("placement: list cells: %w", err)
+		return "", nil, fmt.Errorf("placement: list cells: %w", err)
 	}
 	if len(cells) == 0 {
-		return "", fmt.Errorf("%w: no cells are connected", ErrNoCellAvailable)
+		return "", nil, fmt.Errorf("%w: no cells are connected", ErrNoCellAvailable)
 	}
 
 	counts, err := e.querier.CountByCell(ctx)
 	if err != nil {
-		return "", fmt.Errorf("placement: count tenants by cell: %w", err)
+		return "", nil, fmt.Errorf("placement: count tenants by cell: %w", err)
 	}
 	declared, err := e.querier.CapacityByCell(ctx)
 	if err != nil {
-		return "", fmt.Errorf("placement: read cell capacities: %w", err)
+		return "", nil, fmt.Errorf("placement: read cell capacities: %w", err)
 	}
 	closed, err := e.querier.ClosedCells(ctx)
 	if err != nil {
-		return "", fmt.Errorf("placement: read cell statuses: %w", err)
+		return "", nil, fmt.Errorf("placement: read cell statuses: %w", err)
 	}
 
 	var cands []candidate
@@ -245,26 +269,48 @@ func (e *RoundRobinEngine) assignLocked(ctx context.Context) (string, error) {
 		cands = append(cands, candidate{cellID: cell.CellID, tenants: count})
 	}
 	if len(cands) == 0 {
-		return "", fmt.Errorf("%w: none of %d cells is open and under capacity (platform default %d tenants per cell)", ErrNoCellAvailable, len(cells), e.maxPerCell)
+		return "", nil, fmt.Errorf("%w: none of %d cells is open and under capacity (platform default %d tenants per cell)", ErrNoCellAvailable, len(cells), e.maxPerCell)
 	}
 
 	if e.usage == nil {
 		e.record(RuleTenantCount)
-		return pickByTenantCount(cands), nil
+		return pickByTenantCount(cands), nil, nil
 	}
 	reason, err := e.measure(ctx, cands)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if reason != "" {
 		e.record(RuleTenantCountFallback)
 		if e.logger != nil {
 			e.logger.Warn("placement: usage unavailable, placing by tenant count", "reason", reason)
 		}
-		return pickByTenantCount(cands), nil
+		return pickByTenantCount(cands), nil, nil
 	}
 	e.record(RuleUsage)
-	return pickByUsage(cands), nil
+	var fits []candidate
+	for _, c := range cands {
+		if e.entryDemand.FitsIn(Demand{CPUMillis: c.freeCPU, MemoryBytes: c.freeBytes}) {
+			fits = append(fits, c)
+		}
+	}
+	if len(fits) == 0 {
+		best := pickByUsage(cands)
+		for _, c := range cands {
+			if c.cellID == best {
+				return best, &CapacityError{CellID: best, Demand: e.entryDemand, Reachable: Demand{CPUMillis: c.freeCPU, MemoryBytes: c.freeBytes}}, nil
+			}
+		}
+	}
+	return pickByUsage(fits), nil, nil
+}
+
+// refuse counts a refused new tenant.
+func (e *RoundRobinEngine) refuse(refusal *CapacityError) {
+	metrics.PlacementCapacityRefusals.WithLabelValues(RefusalSignup).Inc()
+	if e.logger != nil {
+		e.logger.Warn("placement: capacity refused", "reason", RefusalSignup, "error", refusal)
+	}
 }
 
 // measure fills each candidate's free CPU and pod slots from the usage
@@ -284,13 +330,13 @@ func (e *RoundRobinEngine) measure(ctx context.Context, cands []candidate) (stri
 		if age := now.Sub(u.SampledAt); age > e.usageMaxAge {
 			return fmt.Sprintf("usage sample of %s is %s old (bound %s)", cands[i].cellID, age.Round(time.Second), e.usageMaxAge), nil
 		}
-		// Tenants placed after the sample have no pods in it yet.
-		placed, err := e.querier.TenantsPlacedSince(ctx, cands[i].cellID, u.SampledAt)
+		// What was admitted after the sample has no pods in it yet.
+		reserved, err := e.reserved(ctx, cands[i].cellID, u.SampledAt)
 		if err != nil {
-			return "", fmt.Errorf("placement: count tenants placed on %s since its sample: %w", cands[i].cellID, err)
+			return "", err
 		}
-		cands[i].freeCPU = u.FreeCPUMillis() - int64(placed)*e.tenantReserveMillis
-		cands[i].freeBytes = u.FreeMemoryBytes()
+		cands[i].freeCPU = u.FreeCPUMillis() - reserved.CPUMillis
+		cands[i].freeBytes = u.FreeMemoryBytes() - reserved.MemoryBytes
 		cands[i].freePods = u.FreePodSlots()
 	}
 	return "", nil
@@ -322,13 +368,37 @@ func (e *RoundRobinEngine) capacityOf(cellID string, declared map[string]int) in
 // AssignAndExecute picks a cell AND runs the given callback inside the same
 // serialized transaction. This fixes the TOCTOU bug (MEET-053 D-01) where
 // AssignCell runs under the advisory lock but the tenant INSERT runs outside it.
+//
+// The callbacks in production are idempotent: for a tenant that already exists
+// they change nothing and keep its cell. So when no cell can reach a new
+// tenant's entry footprint, the callback still runs on the closest cell, and
+// the refusal is returned only when it placed a new tenant there; the
+// serializer's transaction then rolls that tenant back.
 func (e *RoundRobinEngine) AssignAndExecute(ctx context.Context, fn func(ctx context.Context, cellID string) error) error {
 	run := func(txCtx context.Context) error {
-		cellID, err := e.assignLocked(txCtx)
+		cellID, refusal, err := e.assignLocked(txCtx)
 		if err != nil {
 			return err
 		}
-		return fn(txCtx, cellID)
+		if refusal == nil {
+			return fn(txCtx, cellID)
+		}
+		before, err := e.querier.CountByCell(txCtx)
+		if err != nil {
+			return fmt.Errorf("placement: count tenants by cell: %w", err)
+		}
+		if err := fn(txCtx, cellID); err != nil {
+			return err
+		}
+		after, err := e.querier.CountByCell(txCtx)
+		if err != nil {
+			return fmt.Errorf("placement: count tenants by cell: %w", err)
+		}
+		if after[cellID] > before[cellID] {
+			e.refuse(refusal)
+			return refusal
+		}
+		return nil
 	}
 	if e.serialize != nil {
 		return e.serialize(ctx, run)

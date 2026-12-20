@@ -24,9 +24,11 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
+	"github.com/getloopscale/loop-runtime/api/internal/placement"
 	"github.com/getloopscale/loop-runtime/api/internal/plantier"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/scaling"
@@ -645,6 +647,9 @@ func (h *ScaleHandler) applyAndLog(w http.ResponseWriter, r *http.Request, d *sc
 	}
 	delivery, derr := h.deliver(r.Context(), d)
 	if derr != nil {
+		if derr.Code == loopruntimeerrors.ErrCellCapacityExhausted.Code {
+			w.Header().Set("Retry-After", strconv.Itoa(int(placement.CapacityRetryAfter.Seconds())))
+		}
 		httpio.WriteLoopRuntimeError(w, derr)
 		return
 	}
@@ -689,6 +694,12 @@ func (h *ScaleHandler) deliver(ctx context.Context, d *scaleDecision) (scaling.D
 	slog.Error("scale: config stored but not delivered to the running app",
 		"tenant_id", d.cfg.TenantID, "project", d.cfg.ProjectID, "environment", d.cfg.Environment,
 		"app", d.cfg.AppName, "error", err)
+	var capacity *placement.CapacityError
+	if errors.As(err, &capacity) {
+		problem := capacity.Problem()
+		return scaling.DeliveryNone, loopruntimeerrors.NewLoopRuntimeError(problem.Code,
+			"The scale was saved but not applied to the running app, and nothing was pushed to it. "+problem.Message)
+	}
 	if errors.Is(err, scaling.ErrDeployInFlight) {
 		return scaling.DeliveryNone, loopruntimeerrors.NewLoopRuntimeError(loopruntimeerrors.ErrDeployInProgress.Code,
 			"the scale was saved, but a deploy of this environment is in progress, so it was not applied; send the request again when the deploy finishes")

@@ -151,3 +151,37 @@ spec:
               - cosign sign-image (bug #39): TUF permission
               - restore-cache timeout: MinIO saturation
               - CELL_AT_CAPACITY: admission backpressure (not a bug)
+
+        # A cell close to the end of what it can reach (#1027). The API refuses a deploy,
+        # a scale or a signup its cell cannot reach with CELL_CAPACITY_EXHAUSTED; this fires
+        # first, while the cell still takes a small deploy, so an operator raises the
+        # NodePool limit or adds a cell before a customer is refused. 1000m and 1 GiB are
+        # five default apps (2 replicas of 100m and 128Mi each): one tenant's first deploy
+        # in the preprod capacity run. Every API replica exports the same sample, hence max.
+        - alert: LoopRuntimeCellHeadroomLow
+          expr: |
+            max by (cell) (loop_runtime_cell_reachable_cpu_millicores) < 1000
+            or
+            max by (cell) (loop_runtime_cell_reachable_memory_bytes) < 1073741824
+          for: 10m
+          labels:
+            severity: warning
+            component: capacity
+          annotations:
+            summary: "Cell {{ $labels.cell }} is running out of room for new pods"
+            description: "For 10 minutes {{ $labels.cell }} could reach less than 1000m of CPU or 1 GiB of memory beyond what its pods request. Deploys, scales and signups that need more are refused with CELL_CAPACITY_EXHAUSTED."
+            runbook_url: "docs/runbooks.md#cell-capacity"
+
+        # A request refused for lack of room on its cell (#1027): the customer saw a 503
+        # CELL_CAPACITY_EXHAUSTED. Any refusal is worth a look; the headroom alert above
+        # should have come first.
+        - alert: LoopRuntimeCellCapacityRefusals
+          expr: |
+            sum by (reason) (increase(loop_runtime_placement_capacity_refusals_total[10m])) > 0
+          labels:
+            severity: warning
+            component: capacity
+          annotations:
+            summary: "Requests refused for lack of cell capacity ({{ $labels.reason }})"
+            description: "In the last 10 minutes the API refused at least one {{ $labels.reason }} because the tenant's cell could not reach the CPU or memory it adds. Customers received 503 CELL_CAPACITY_EXHAUSTED."
+            runbook_url: "docs/runbooks.md#cell-capacity"

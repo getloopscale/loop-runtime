@@ -389,6 +389,23 @@ and the database disagree about where a customer lives.
 | `BuildFailureRateHigh` (5m) | >10% of builds FAILED over 5m | recent Argo Workflow failures; check whether one step (clone, sign, push) dominates |
 | `LoopRuntimeBuildQueueSlow` (5m) | `loop_runtime_build_queue_depth > 5` | `maxConcurrentBuildsPerCell` is 20 — a depth of 5 is early, not saturated |
 
+## Cell capacity
+
+The API admits every signup, deploy and scale against what the tenant's cell can still
+reach: the free CPU and memory of its last usage sample, minus what was admitted after
+that sample. A request that does not fit gets `503 CELL_CAPACITY_EXHAUSTED` with
+`Retry-After: 120` and a message naming the cell and the shortfall, before anything is
+written to GitOps.
+
+| Alert | Fires on | First look |
+|---|---|---|
+| `LoopRuntimeCellHeadroomLow` (10m) | `max by (cell) (loop_runtime_cell_reachable_cpu_millicores) < 1000` or memory under 1 GiB | which tenants grew on that cell (`environment_demands` by `cell_id`, newest `admitted_at`); raise the NodePool CPU limit of the cell or open a new cell before customers are refused |
+| `LoopRuntimeCellCapacityRefusals` | any increase of `loop_runtime_placement_capacity_refusals_total{reason}` in 10m | the API log line `placement: capacity refused` names the cell and the demand; `reason` says whether a signup, a deploy or a scale was refused. Same fix as above |
+
+The gauges come from the usage sampler. When no fresh sample exists, admission lets
+requests through and logs a warning, so a silent gauge with no refusals can mean the
+sampler stopped: check `loop_runtime_cell_reachable_cpu_millicores` has recent points.
+
 ## Sigstore storage
 
 `LoopRuntimeSigstorePVUsageHigh` (>80% for 30m) · `LoopRuntimeSigstorePVUsageCritical` (>95% for 5m).

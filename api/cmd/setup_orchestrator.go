@@ -145,6 +145,9 @@ type OrchestratorDeps struct {
 	DeployFailures buildshttp.DeployFailureLookup
 	// GitOpsPusher is nil in a boot that has no GitOps repository.
 	GitOpsPusher *gitops.GiteaGitOpsPusher
+	// ReleaseScaler delivers stored scaling configs; nil without GitOps.
+	// main gives it the cell capacity admission (#1027).
+	ReleaseScaler *scaling.ReleaseScaler
 }
 
 // setupOrchestrator creates the build orchestrator, logs, rollback, status,
@@ -582,6 +585,7 @@ func setupOrchestrator(
 	argoCallbackHandler := argocdhttp.NewArgoCallbackHandler(syncCallbackActivator, logger, cfg.ArgoCallbackSecret)
 
 	return &OrchestratorDeps{
+		ReleaseScaler:       releaseScaler,
 		GitOpsPusher:        workflows.GitOpsPusher,
 		ReleaseStatuses:     releaseStatuses,
 		DeployFailures:      stores.PgEventStore,

@@ -36,7 +36,7 @@ func loadAwareHandler(t *testing.T, usage fixedCellUsage) *tenantprovisioning.Ha
 	}
 	engine := placement.NewRoundRobinEngine(router, &store.PostgresCellStore{DB: worker}, 0).
 		WithUsage(usage, 2*time.Minute, time.Now).
-		WithTenantReserve(500).
+		WithEntryDemand(placement.Demand{CPUMillis: 500}).
 		WithSerializer(placement.NewAdvisoryLockSerializer(worker.Pool))
 	return tenantprovisioning.NewHandler(&store.PostgresTenantProvisioningStore{DB: worker}, engine,
 		placement.IsUnavailable, slog.New(slog.NewTextHandler(io.Discard, nil)))

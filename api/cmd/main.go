@@ -121,6 +121,7 @@ func main() {
 	var bgStores *StoreDeps
 
 	var bgAdapter *db.PgxAdapter
+	var cellCapacity *placement.RoundRobinEngine
 	var workflows *WorkflowDeps
 	var orchDeps *OrchestratorDeps
 	var ghDeps *GitHubDeps
@@ -175,10 +176,16 @@ func main() {
 			logger.Error("failed to setup workflows", "error", err)
 			os.Exit(1)
 		}
+		// One measure of the cells for placement and for the admission of every
+		// deploy and scale (#1027).
+		cellCapacity = newCellCapacity(shutdownCtx, cfg, bgAdapter, logger)
 		orchDeps = setupOrchestrator(dbAdapter, stores, workflows, cfg, httpTransport, logger, projectCap, envEnsurer,
 			deployEnvironmentSecrets(k8sDeps, logger), promotionAppExposer(k8sDeps), promotionSecretResyncer(stores, k8sDeps, logger), projectDeleteEnvironments(k8sDeps),
 			newRepositoryStore(bgAdapter), setupTenantRepositories(shutdownCtx, cfg, logger))
 		buildQuota := newPushBuildQuota(dbDeps.PlanLimiter, store.NewPostgresPlanUsageStore(dbAdapter.Pool).BuildsThisMonth, cfg.BillingUpgradeURL)
+		if orchDeps != nil && orchDeps.ReleaseScaler != nil && cellCapacity != nil {
+			orchDeps.ReleaseScaler.Capacity = cellCapacity
+		}
 		ghDeps = setupGitHub(dbAdapter, bgAdapter, stores, orchDeps.Orchestrator, k8sDeps, cfg, buildQuota, shutdownCtx, logger)
 	}
 
@@ -213,12 +220,15 @@ func main() {
 		startLoopsElection(shutdownCtx, &bgWg, cfg, bgAdapter, logger, func(loopsCtx context.Context) {
 			startLeaderLoops(loopsCtx, &bgWg,
 				bgAdapter, bgStores, workflows, orchDeps, k8sDeps, cellRouter,
-				cfZoneClient, readinessSource, imageSizeCap, cfg, logger)
+				cfZoneClient, readinessSource, imageSizeCap, cellCapacity, cfg, logger)
 		})
 	}
 	defer waitForBackgroundGoroutines(&bgWg, logger)
 
 	buildHandler := setupBuildHandler(bgAdapter, orchDeps, cellStore, cfg, shutdownCtx, logger)
+	if buildHandler != nil && cellCapacity != nil {
+		buildHandler = buildHandler.WithCapacityCheck(&buildsadapter.DeployCapacityCheck{Capacity: cellCapacity, LeanResources: cfg.LeanResources})
+	}
 
 	// The same ensurer serves deploy and project creation (and promote,
 	// wired in setupOrchestrator). The build handler exists only with the
@@ -269,7 +279,7 @@ func main() {
 	srvCfg := buildServerConfig(serverWiring{
 		cfg: cfg, dbAdapter: dbAdapter, crossTenant: bgAdapter, dbDeps: dbDeps, stores: stores,
 		orchDeps: orchDeps, ghDeps: ghDeps, k8sDeps: k8sDeps,
-		cellRouter: cellRouter, cellStore: cellStore,
+		cellRouter: cellRouter, cellStore: cellStore, capacity: cellCapacity,
 		domainHandler: domainHandler, buildHandler: buildHandler,
 		healthServices: healthServices, tokenValidator: authDeps.TokenValidator,
 		rateLimiter: rateLimiter, shutdownCtx: shutdownCtx, shutdownCancel: shutdownCancel,

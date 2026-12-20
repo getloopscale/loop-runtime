@@ -113,3 +113,29 @@ var PlacementDecisions = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "loop_runtime_placement_decisions_total",
 	Help: "Tenant placement decisions, labelled by the rule followed (usage|tenant_count|tenant_count_fallback).",
 }, []string{"rule"})
+
+// PlacementCapacityRefusals counts the requests refused because the tenant's
+// cell could not reach what they add (CELL_CAPACITY_EXHAUSTED, #1027), by what
+// was refused: signup (no eligible cell can reach a new tenant's entry
+// footprint), deploy or scale. Alert: LoopRuntimeCellCapacityRefusals.
+var PlacementCapacityRefusals = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "loop_runtime_placement_capacity_refusals_total",
+	Help: "Requests refused because the tenant's cell cannot reach the CPU or memory they add, labelled by reason (signup|deploy|scale).",
+}, []string{"reason"})
+
+// CellReachableCPU and CellReachableMemory are what each cell can still reach
+// in its latest usage sample: allocatable plus NodePool headroom, less what
+// scheduled and pending pods request. Every API replica exports the same
+// sample, so read them with max by (cell). Reservations of the last minutes are
+// not subtracted: they last until the next samples see their pods. Alert:
+// LoopRuntimeCellHeadroomLow.
+var (
+	CellReachableCPU = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "loop_runtime_cell_reachable_cpu_millicores",
+		Help: "CPU, in millicores, the cell can still reach for new pods in its latest usage sample.",
+	}, []string{"cell"})
+	CellReachableMemory = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "loop_runtime_cell_reachable_memory_bytes",
+		Help: "Memory, in bytes, the cell can still reach for new pods in its latest usage sample.",
+	}, []string{"cell"})
+)

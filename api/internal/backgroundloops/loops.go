@@ -81,6 +81,9 @@ type Deps struct {
 	// registry is ECR: NewImageSizeCap builds it, and Build refuses to run
 	// the build loop without it.
 	ImageSizeCap builds.ImageSizeCap
+	// Capacity admits each release against the tenant's cell before it is
+	// written to GitOps (#1027). Nil releases unmeasured.
+	Capacity builds.CapacityAdmitter
 
 	// ProjectDeleter carries out the project deletions the API recorded (#1011). Unlike
 	// the stores above it is built on the REQUEST pool: the worker runs each deletion under
@@ -174,6 +177,9 @@ func newReconcileLoop(cfg config.Config, d Deps, logger *slog.Logger) *builds.Bu
 	}
 	if d.ImageSizeCap != nil {
 		loop.WithImageSizeCap(d.ImageSizeCap)
+	}
+	if d.Capacity != nil {
+		loop.WithCapacity(d.Capacity)
 	}
 	return loop
 }

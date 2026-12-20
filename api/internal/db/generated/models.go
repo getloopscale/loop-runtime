@@ -184,6 +184,18 @@ type EarlyAccessGrant struct {
 	GrantedAt   pgtype.Timestamptz `json:"granted_at"`
 }
 
+type EnvironmentDemand struct {
+	TenantID            string             `json:"tenant_id"`
+	ProjectID           string             `json:"project_id"`
+	Environment         string             `json:"environment"`
+	CellID              string             `json:"cell_id"`
+	CpuMillis           int64              `json:"cpu_millis"`
+	MemoryBytes         int64              `json:"memory_bytes"`
+	ReservedCpuMillis   int64              `json:"reserved_cpu_millis"`
+	ReservedMemoryBytes int64              `json:"reserved_memory_bytes"`
+	AdmittedAt          pgtype.Timestamptz `json:"admitted_at"`
+}
+
 type EnvironmentTarget struct {
 	TenantID               string             `json:"tenant_id"`
 	ProjectID              string             `json:"project_id"`

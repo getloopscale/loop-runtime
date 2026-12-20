@@ -398,6 +398,16 @@ var (
 		Message: "the platform is currently busy — retry in a few seconds",
 	}
 
+	// ErrCellCapacityExhausted is returned when the cell a tenant lives on
+	// cannot reach the CPU or memory a deploy, a scale or a new tenant adds,
+	// after what earlier admissions already reserved there (#1027). Nothing
+	// was written. The response carries a `Retry-After` header; the message
+	// names the cell and the shortfall.
+	ErrCellCapacityExhausted = &LoopRuntimeError{
+		Code:    "CELL_CAPACITY_EXHAUSTED",
+		Message: "the cell has no room for this right now; retry later or contact support",
+	}
+
 	// ErrTenantBuildQuota is returned when a single tenant already has the
 	// maximum allowed concurrent builds in flight. Enforces per-tenant
 	// fairness so one noisy tenant cannot starve others even when the cell
