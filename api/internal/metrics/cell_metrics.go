@@ -65,6 +65,16 @@ var (
 		Help: "1 if the cell's ClusterCredential reports status.connected=true, 0 otherwise.",
 	}, []string{"cell"})
 
+	// ClusterCredentialArgoCDServer is 1 for each cell whose ClusterCredential asks Argo CD
+	// to manage it (spec.scope.argocd), labelled with the API server Argo CD knows it by.
+	// An Argo CD application controller reports argocd_cluster_info only for the clusters
+	// it owns, so a server here and absent there is a cell no controller reconciles (#1002).
+	// Alert: ArgoCDClusterWithoutController.
+	ClusterCredentialArgoCDServer = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "loop_runtime_cluster_credential_argocd_server",
+		Help: "1 for each cell Argo CD should manage, labelled with the cell's API server.",
+	}, []string{"cell", "server"})
+
 	// PulumiArchivesTotal tracks the number of Pulumi state archives
 	// in s3://loop-runtime-archive/pulumi-state/. CHG-2026-04-30-INFRA-NORMALIZE
 	// Phase 3 condition C20. Updated by the quarterly archive scan

@@ -59,6 +59,7 @@ func (s *K8sCellStore) LoadCells(ctx context.Context) ([]CellConfig, error) {
 	}
 
 	metrics.ClusterCredentialStatus.Reset()
+	metrics.ClusterCredentialArgoCDServer.Reset()
 	var cells []CellConfig
 	for _, item := range list.Items {
 		publishCredentialStatus(item)
@@ -82,6 +83,12 @@ func publishCredentialStatus(obj unstructured.Unstructured) {
 		status = 1
 	}
 	metrics.ClusterCredentialStatus.WithLabelValues(cellID).Set(status)
+
+	argocd, _, _ := unstructured.NestedBool(obj.Object, "spec", "scope", "argocd")
+	server, _, _ := unstructured.NestedString(obj.Object, "spec", "apiServer")
+	if argocd && server != "" {
+		metrics.ClusterCredentialArgoCDServer.WithLabelValues(cellID, server).Set(1)
+	}
 }
 
 // extractCellConfig converts an unstructured ClusterCredential CR to CellConfig.
