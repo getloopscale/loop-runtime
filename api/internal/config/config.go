@@ -230,9 +230,9 @@ type Config struct {
 	// Set via LOOP_RUNTIME_CLUSTER_ISSUER env var. Empty = Validate() fatal at startup.
 	ClusterIssuer string
 	// CustomDomainTLS is LOOP_RUNTIME_CUSTOM_DOMAIN_TLS: where TLS for a custom domain ends.
-	// "edge" where loop-edge serves custom domains, "cell" (or empty) where the cell's
-	// Traefik does with a cert-manager Certificate per domain. Read through
-	// CustomDomainTLSAtEdge (#991).
+	// "edge" where loop-edge serves custom domains, "cell" where the cell's Traefik does
+	// with a cert-manager Certificate per domain. Required: every API renders custom
+	// domains. Read through CustomDomainTLSAtEdge (#991).
 	CustomDomainTLS string
 
 	// argo-rollouts-progressive-delivery-plan T1.2 (D6) — Prometheus URL for
@@ -904,15 +904,16 @@ func (c Config) validateClusterIssuer() error {
 	return nil
 }
 
-// validateCustomDomainTLS refuses a LOOP_RUNTIME_CUSTOM_DOMAIN_TLS other than "", "cell"
-// or "edge": a misspelt "edge" would keep asking the cell for certificates nothing can
-// issue.
+// validateCustomDomainTLS requires LOOP_RUNTIME_CUSTOM_DOMAIN_TLS to be "cell" or "edge",
+// with no default: where the edge serves custom domains, a missing or misspelt value would
+// keep asking the cell for certificates nothing can issue, and every custom domain would
+// answer 404 (#991).
 func (c Config) validateCustomDomainTLS() error {
 	switch c.CustomDomainTLS {
-	case "", "cell", "edge":
+	case "cell", "edge":
 		return nil
 	}
-	return fmt.Errorf("LOOP_RUNTIME_CUSTOM_DOMAIN_TLS is %q: use edge where loop-edge serves custom domains, or cell", c.CustomDomainTLS)
+	return fmt.Errorf("LOOP_RUNTIME_CUSTOM_DOMAIN_TLS is %q: set edge where loop-edge terminates TLS for custom domains, or cell where the cell's Traefik does", c.CustomDomainTLS)
 }
 
 // CustomDomainTLSAtEdge reports whether loop-edge terminates TLS for custom domains.

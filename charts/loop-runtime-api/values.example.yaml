@@ -15,5 +15,6 @@ config:
   baseDomain: "!!changeme-base-domain!!"
   loopRuntimeEnv: "production"
   loopRuntimeClusterIssuer: "letsencrypt-prod"
+  customDomainTLS: "cell"
   corsAllowedOrigin: "https://!!changeme-app-host!!"
   # ... see CONFIG.md for the full key list + defaults; override only what differs per env.
