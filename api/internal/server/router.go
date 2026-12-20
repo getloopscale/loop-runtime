@@ -244,6 +244,13 @@ func NewRouter(cfg Config) *chi.Mux {
 		r.With(authn.RequireAdminService).Get("/api/v1/admin/releases/{id}/inspect", releasehttp.AdminReleaseInspectHandler(cfg.Admin.ReleaseInspector, cfg.Admin.APIEnabled))
 	}
 
+	// A build's unfiltered output, every container line, for on-call. It used to be the
+	// ?mode=debug of the user route, which answered on the public API host to the admin
+	// secret; under /api/v1/admin the public edge refuses it (#1013, #1014).
+	if cfg.LogsHandler != nil {
+		r.With(authn.RequireAdminService).Get("/api/v1/admin/tenants/{tenant}/builds/{id}/logs", cfg.LogsHandler.AdminGet(cfg.Admin.APIEnabled))
+	}
+
 	// Shared artifacts opened without a session: the view of a public artifact,
 	// and the content host, which checks its own host and token.
 	if surfaces.Recorded(cfg.Surfaces, surfaces.ArtifactContent, cfg.Artifacts != nil,

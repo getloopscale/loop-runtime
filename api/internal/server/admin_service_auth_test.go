@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getloopscale/loop-runtime/api/internal/logs"
+	"github.com/getloopscale/loop-runtime/api/internal/logs/logshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release"
 )
 
@@ -38,6 +40,22 @@ func (stubInspector) Inspect(context.Context, string) (*release.ReleaseInspectio
 	return &release.ReleaseInspection{ReleaseID: "rel-1"}, nil
 }
 
+type stubLogBuilds struct{}
+
+func (stubLogBuilds) GetByID(context.Context, string) (*logshttp.LogBuild, error) {
+	return nil, nil
+}
+
+func (stubLogBuilds) GetByIDForTenant(_ context.Context, tenantID, id string) (*logshttp.LogBuild, error) {
+	return &logshttp.LogBuild{ID: id, TenantID: tenantID, Status: "SUCCEEDED"}, nil
+}
+
+type stubLogQuerier struct{}
+
+func (stubLogQuerier) QueryBuildLogs(context.Context, string, logs.LogQueryOpts) ([]logs.LogEntry, error) {
+	return nil, nil
+}
+
 const (
 	canonicalAdminSecret = "canonical-admin-secret"
 	legacyProxySecret    = "legacy-proxy-secret"
@@ -51,6 +69,7 @@ var adminRoutes = []adminRoute{
 	{"evict", http.MethodPost, "/api/v1/admin/tenants/evict", `{"ids":["tn-aaaaaaaaaaaaaaaaaaaa"],"dry_run":true}`},
 	{"pin", http.MethodPost, "/api/v1/admin/tenants/pin", `{"tenant_id":"tn-x","cell_id":"cell-1"}`},
 	{"inspect", http.MethodGet, "/api/v1/admin/releases/rel-1/inspect", ""},
+	{"build logs", http.MethodGet, "/api/v1/admin/tenants/tn-x/builds/bld-1/logs", ""},
 }
 
 func adminRouter(t *testing.T) http.Handler {
@@ -60,7 +79,8 @@ func adminRouter(t *testing.T) http.Handler {
 			AdminServiceSecret: canonicalAdminSecret,
 			ServiceSecret:      legacyProxySecret,
 		}),
-		Admin: AdminConfig{APIEnabled: true, Evictor: stubEvictor{}, Pinner: stubPinner{}, ReleaseInspector: stubInspector{}},
+		Admin:       AdminConfig{APIEnabled: true, Evictor: stubEvictor{}, Pinner: stubPinner{}, ReleaseInspector: stubInspector{}},
+		LogsHandler: logshttp.NewLogsHandler(stubLogBuilds{}, stubLogQuerier{}),
 	})
 }
 

@@ -4,11 +4,16 @@
 package logshttp
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
+
+	"github.com/getloopscale/loop-runtime/api/internal/db/dbtx"
 	"github.com/getloopscale/loop-runtime/api/internal/routestest"
+	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 )
 
 func debugRequest() *http.Request {
@@ -23,9 +28,9 @@ func debugHandler() (*LogsHandler, *fakeLogQuerier) {
 	return NewLogsHandler(builds, querier), querier
 }
 
-// With no authorizer wired, debug mode is refused: a dashboard user's JWT
-// never unlocks the unfiltered container output.
-func TestLogs_DebugModeIsRefusedWithoutAnAuthorizer(t *testing.T) {
+// The user route refuses debug mode to everyone, operators included: the unfiltered output
+// is served only by the admin route, which the public edge refuses (#1014).
+func TestLogs_TheUserRouteRefusesDebugMode(t *testing.T) {
 	h, querier := debugHandler()
 	w := httptest.NewRecorder()
 
@@ -36,24 +41,67 @@ func TestLogs_DebugModeIsRefusedWithoutAnAuthorizer(t *testing.T) {
 	}
 }
 
-func TestLogs_DebugModeIsRefusedWhenTheAuthorizerSaysNo(t *testing.T) {
-	h, _ := debugHandler()
+// scopedBuilds records the tenant scope the lookup ran under: the admin route has no user
+// context, and the request pool's row security answers only within a tenant's scope.
+type scopedBuilds struct {
+	build       *LogBuild
+	scope, asks string
+}
+
+func (s *scopedBuilds) GetByID(context.Context, string) (*LogBuild, error) {
+	panic("the admin route must not look a build up across tenants")
+}
+
+func (s *scopedBuilds) GetByIDForTenant(ctx context.Context, tenantID, _ string) (*LogBuild, error) {
+	s.scope, _ = dbtx.TenantScope(ctx)
+	s.asks = tenantID
+	if s.build == nil || s.build.TenantID != tenantID {
+		return nil, loopruntimeerrors.ErrBuildNotFound
+	}
+	return s.build, nil
+}
+
+func adminLogsRequest(tenant, build string) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/tenants/"+tenant+"/builds/"+build+"/logs?tail=50", nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("tenant", tenant)
+	rctx.URLParams.Add("id", build)
+	return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+}
+
+func TestAdminLogs_QueriesUnfilteredWithinTheTenantScope(t *testing.T) {
+	builds := &scopedBuilds{build: &LogBuild{ID: "bld-1", TenantID: "tn-x", Status: "FAILED"}}
+	querier := &fakeLogQuerier{}
 	w := httptest.NewRecorder()
 
-	h.WithDebugAuthorizer(func(*http.Request) bool { return false }).Get(w, debugRequest())
+	NewLogsHandler(builds, querier).AdminGet(true)(w, adminLogsRequest("tn-x", "bld-1"))
 
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("want 403, got %d", w.Code)
+	if w.Code != http.StatusOK || !querier.lastOpts.Debug || querier.lastOpts.Limit != 50 {
+		t.Fatalf("want 200 with a debug query of 50 lines, got %d %+v", w.Code, querier.lastOpts)
+	}
+	if builds.scope != "tn-x" || builds.asks != "tn-x" {
+		t.Errorf("lookup ran with scope %q for tenant %q, want tn-x for both", builds.scope, builds.asks)
 	}
 }
 
-func TestLogs_DebugModeQueriesUnfilteredForAnAuthorizedOperator(t *testing.T) {
-	h, querier := debugHandler()
+func TestAdminLogs_AnswersNotFoundForABuildOfAnotherTenant(t *testing.T) {
+	builds := &scopedBuilds{build: &LogBuild{ID: "bld-1", TenantID: "tn-x"}}
 	w := httptest.NewRecorder()
 
-	h.WithDebugAuthorizer(func(*http.Request) bool { return true }).Get(w, debugRequest())
+	NewLogsHandler(builds, &fakeLogQuerier{}).AdminGet(true)(w, adminLogsRequest("tn-y", "bld-1"))
 
-	if w.Code != http.StatusOK || !querier.lastOpts.Debug {
-		t.Fatalf("want 200 with a debug query, got %d debug=%v", w.Code, querier.lastOpts.Debug)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("want 404, got %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAdminLogs_IsNotAvailableWithoutTheAdminAPI(t *testing.T) {
+	builds := &scopedBuilds{build: &LogBuild{ID: "bld-1", TenantID: "tn-x"}}
+	w := httptest.NewRecorder()
+
+	NewLogsHandler(builds, &fakeLogQuerier{}).AdminGet(false)(w, adminLogsRequest("tn-x", "bld-1"))
+
+	if w.Code != http.StatusNotFound || builds.asks != "" {
+		t.Fatalf("want 404 before any lookup, got %d (asked for %q)", w.Code, builds.asks)
 	}
 }

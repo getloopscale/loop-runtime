@@ -143,8 +143,11 @@ platformImages:
     # Dashboard build 118e135 follows a project deletion after the API's 202 until it says
     # deleted, and shows the step and the error while it retries (getloopscale/loop-console#876,
     # #1011). The backend did not change in that build and stays on d130067.
-    loopconsole: "develop-d130067"
-    loopconsole-dashboard: "develop-118e135"
+    # Backend build 3651554 answers 404 to /engine/api/v1/admin without forwarding it
+    # (getloopscale/loop-console#875). Dashboard build 3b0d4f8 follows an environment deletion
+    # after the API's 202 until it says deleted (getloopscale/loop-console#878, #1031).
+    loopconsole: "develop-3651554"
+    loopconsole-dashboard: "develop-3b0d4f8"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
     # default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER, and it sets container

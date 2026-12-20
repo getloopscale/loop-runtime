@@ -877,6 +877,9 @@ keep_service_logs() {
 # do, and reads the validation identity's Kratos session. Where the machine also runs the
 # platform, the pass waits up to five minutes for the load to drop below
 # SCREENS_MAX_HOST_LOAD and fails plainly if it does not.
+# The container runs as the caller's user, with /work as its HOME for the npm cache, so the
+# run can remove everything the pass wrote under $STATE_DIR/screens (#1039). The pass deploys
+# the probe app of the journeys (fixtures/env-probe) to a project of its own (#1038).
 run_screens() {
   local dir="$CHECKOUT/infra/staging/screens" work="$STATE_DIR/screens" load
   if [[ -n "$SCREENS_MAX_HOST_LOAD" ]]; then
@@ -897,8 +900,10 @@ run_screens() {
   bash "$CHECKOUT/infra/staging/grant-early-access.sh" core "delivered+screens-$run@resend.dev" >/dev/null ||
     { echo "the screen pass's registration address was not granted early access" >&2; return 1; }
   docker run --rm --init --ipc=host --network host \
+    --user "$(id -u):$(id -g)" -e HOME=/work \
     -e SCREENS_RUN="$run" \
     -v "$dir:/screens:ro" -v "$work:/work" -v "$LOOP_RUNTIME_DOGFOOD_SESSION_PATH:/session:ro" \
+    -v "$CHECKOUT/infra/tests/livetest/dogfood/fixtures/env-probe:/probe:ro" -e SCREENS_PROBE_DIR=/probe \
     -e SCREENS_SESSION_FILE=/session -e SCREENS_BASE_URL="$LOOP_RUNTIME_DOGFOOD_APP_URL" \
     -e SCREENS_AUTH_URL="$LOOP_RUNTIME_DOGFOOD_AUTH_URL" -e SCREENS_MCP_URL="$LOOP_RUNTIME_DOGFOOD_MCP_URL" \
     -e SCREENS_IDENTITY_EMAIL="$LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL" -e SCREENS_MEMBER_EMAIL="$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL" \

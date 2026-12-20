@@ -124,9 +124,10 @@ func (a *Authenticator) RequireAdminService(next http.Handler) http.Handler {
 }
 
 // AdminServiceAuthorized reports whether the request carries the admin
-// service-auth secret. It is the one definition of "an operator is calling":
-// RequireAdminService gates whole routes with it, and a handler that gates
-// only a MODE of a user route (logs ?mode=debug) asks the same question.
+// service-auth secret. It is the one definition of "an operator is calling",
+// and RequireAdminService gates the admin routes with it. No user route asks it:
+// an operator capability lives under /api/v1/admin, which the public edge
+// refuses (#1014).
 func (a *Authenticator) AdminServiceAuthorized(r *http.Request) bool {
 	return matchesSecret(r.Header.Get("X-Service-Auth"), a.cfg.AdminServiceSecret, a.cfg.AdminServiceSecretPrevious)
 }
