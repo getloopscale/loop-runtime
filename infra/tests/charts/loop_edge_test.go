@@ -129,6 +129,9 @@ func TestLoopEdgeProxiesAHostToTheCellThatServesIt(t *testing.T) {
 		"reverse_proxy {cell_origin}:443 {",
 		"header_up -X-Loop-Runtime-Cell",
 		"tls_server_name {cell_origin}",
+		// Caddy 2.11 sets Host to the upstream's address when it proxies over HTTPS. The
+		// cell routes by the visitor's host, so the edge has to put it back.
+		"header_up Host {host}",
 	)
 	if strings.Contains(caddyfile, "issuer internal") {
 		t.Error("the default issuer is Caddy's own authority; a browser trusts no certificate from it")
