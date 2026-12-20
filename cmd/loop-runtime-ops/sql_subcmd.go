@@ -19,7 +19,7 @@ const sqlHelpText = `loop-runtime-ops sql — render a seed script for psql
 
 USAGE:
   loop-runtime-ops sql bootstrap-user --user-id ID --email E --display-name N
-                              --username U --account-id A --tenant-id T --role R
+                              --username U --account-id A --tenant-id T --cell-id C --role R
 
 SCRIPTS:
   bootstrap-user   The JWT subject exists, owns an account, and is a member of
@@ -61,6 +61,7 @@ func sqlBootstrapUser(args []string) (int, string, string) {
 	fs.StringVar(&u.Username, "username", "", "users.username")
 	fs.StringVar(&u.AccountID, "account-id", "", "accounts.id created when the user owns no account")
 	fs.StringVar(&u.TenantID, "tenant-id", "", "the only tenant the user stays a member of")
+	fs.StringVar(&u.CellID, "cell-id", "", "the cell the tenant runs on when it is created (tenants.cell_id has no default)")
 	fs.StringVar(&u.Role, "role", "", "owner | admin | member")
 	if err := fs.Parse(args); err != nil {
 		return 1, "", usage.String()

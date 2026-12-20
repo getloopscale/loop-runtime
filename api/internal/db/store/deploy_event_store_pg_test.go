@@ -61,8 +61,8 @@ func seedDeployEventTenant(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		t.Fatalf("seed account: %v", err)
 	}
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO tenants (id, slug, owner_id, account_id)
-		 VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING`,
+		`INSERT INTO tenants (id, slug, owner_id, account_id, cell_id)
+		 VALUES ($1, $2, $3, $4, 'cell-0') ON CONFLICT (id) DO NOTHING`,
 		tenantID, tenantID+"-slug", userID, acctID); err != nil {
 		t.Fatalf("seed tenant: %v", err)
 	}
