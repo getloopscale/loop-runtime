@@ -137,7 +137,10 @@ platformImages:
     # Build 62dde42 (backend only, after fd57357) drains platform_events, which migration 000083
     # creates, in place of deploy_events (getloopscale/loop-console#865). The dashboard stays on
     # 04ce762.
-    loopconsole: "develop-62dde42"
+    # Build d130067 creates a team's tenant through the API's placement engine, so a new tenant
+    # lands on the cell placement picks, not on cell-0 by default (getloopscale/loop-console#872,
+    # #980). It needs this repository's loop-console chart and core helmfile from b84f9cf on.
+    loopconsole: "develop-d130067"
     loopconsole-dashboard: "develop-04ce762"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
