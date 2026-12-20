@@ -122,6 +122,10 @@ type Config struct {
 	// PlatformEvents serves POST /internal/v1/events behind the workload authenticator. Nil
 	// when no service account may post events.
 	PlatformEvents http.Handler
+	// TenantProvisioning serves POST /internal/v1/tenants behind the workload authenticator.
+	// Nil leaves the route unregistered.
+	TenantProvisioning http.Handler
+
 	CellDiscovery  healthhttp.CellDiscoveryChecker // MEET-053 A-04: optional — nil for StaticRouter
 	ShutdownCtx    context.Context
 	ShutdownCancel context.CancelFunc

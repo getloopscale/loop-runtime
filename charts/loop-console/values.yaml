@@ -190,6 +190,16 @@ serviceAccount:
   name: ""
   automountServiceAccountToken: false
 
+# The workload identity the console presents to the API's internal routes: a projected
+# token of its service account, issued for the API's audience and rotated by the kubelet.
+# The API checks it with a TokenReview and creates tenants only for the accounts in its
+# config.tenantProvisioners (#980). It is mounted even with automountServiceAccountToken
+# off: the projected token is valid for the API only, not for the Kubernetes API.
+engineIdentityToken:
+  audience: loop-runtime-api
+  expirationSeconds: 3600
+  mountPath: /var/run/secrets/loop-runtime-api
+
 startupProbe:
   enabled: true
   path: /health

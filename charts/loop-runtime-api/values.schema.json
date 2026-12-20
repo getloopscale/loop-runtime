@@ -370,6 +370,9 @@
         "planLimitsReaders": {
           "type": "string"
         },
+        "tenantProvisioners": {
+          "type": "string"
+        },
         "platformEventSources": {
           "type": "object",
           "propertyNames": {

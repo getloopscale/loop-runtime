@@ -22,6 +22,7 @@ package placement
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db/dbtx"
@@ -83,6 +84,16 @@ type Serializer func(ctx context.Context, fn func(ctx context.Context) error) er
 // "plcmtlck" in hex. The value is declared once, in dbtx, because the admin
 // cell pin must take the same lock (see dbtx.PlacementLockID).
 const PlacementLockID = dbtx.PlacementLockID
+
+// ErrNoCellAvailable is a placement with no cell to pick: none is connected, or every
+// one is at its tenant capacity. A caller may retry; nothing was written.
+var ErrNoCellAvailable = errors.New("placement: no cell available")
+
+// IsUnavailable reports a placement that found no cell or could not take the placement
+// lock in time. Nothing was written, and the same request may be retried.
+func IsUnavailable(err error) bool {
+	return errors.Is(err, ErrNoCellAvailable) || errors.Is(err, ErrPlacementLockTimeout)
+}
 
 // RoundRobinEngine assigns new tenants to the Cell with fewest tenants.
 // Existing tenants keep their cell_id (sticky assignment).
@@ -157,7 +168,7 @@ func (e *RoundRobinEngine) assignLocked(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("placement: list cells: %w", err)
 	}
 	if len(cells) == 0 {
-		return "", fmt.Errorf("placement: no cells available")
+		return "", fmt.Errorf("%w: no cells are connected", ErrNoCellAvailable)
 	}
 
 	counts, err := e.querier.CountByCell(ctx)
@@ -183,7 +194,7 @@ func (e *RoundRobinEngine) assignLocked(ctx context.Context) (string, error) {
 	}
 
 	if bestCell == "" {
-		return "", fmt.Errorf("placement: all %d cells at capacity (platform default %d tenants per cell)", len(cells), e.maxPerCell)
+		return "", fmt.Errorf("%w: all %d cells at capacity (platform default %d tenants per cell)", ErrNoCellAvailable, len(cells), e.maxPerCell)
 	}
 
 	return bestCell, nil

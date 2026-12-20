@@ -107,6 +107,12 @@ config:
   # with a projected token for the audience loop-runtime-api. Set, the API's service account
   # is bound to system:auth-delegator to check those tokens. Empty turns the route off.
   planLimitsReaders: ""
+  # The service accounts, as system:serviceaccount:<namespace>:<name> separated by commas,
+  # that may create a tenant at /internal/v1/tenants with a projected token for the audience
+  # loop-runtime-api: loop-console, at signup and team creation. The placement engine picks
+  # the tenant's cell. Set, the API's service account is bound to system:auth-delegator.
+  # Empty turns the route off, and nobody can sign up.
+  tenantProvisioners: ""
   # The service accounts that may post events to /internal/v1/events, each with the event
   # types it may post, e.g. {system:serviceaccount:<namespace>:<name>: [database.read_only]}.
   # The console delivers them to the tenant's webhooks. Set, the API's service account is

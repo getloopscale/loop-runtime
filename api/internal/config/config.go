@@ -389,6 +389,11 @@ type Config struct {
 	// plan and limits from /internal/v1/tenants/{tenantID}/plan-limits. Empty disables the
 	// route.
 	PlanLimitsReaders []string
+	// TenantProvisioners is LOOP_RUNTIME_TENANT_PROVISIONERS: the service accounts, as
+	// system:serviceaccount:<namespace>:<name> separated by commas, that may create a tenant
+	// at /internal/v1/tenants (loop-console, at signup and team creation). Empty disables
+	// the route.
+	TenantProvisioners []string
 	// PlatformEventSourcesJSON is LOOP_RUNTIME_PLATFORM_EVENT_SOURCES, read and checked by
 	// PlatformEventSources: who may post which events to /internal/v1/events.
 	PlatformEventSourcesJSON string
@@ -660,6 +665,7 @@ func Load() Config {
 		BrokerTokens:             os.Getenv("LOOP_RUNTIME_BROKER_TOKENS"),
 		EdgeRouteToken:           os.Getenv("LOOP_RUNTIME_EDGE_ROUTE_TOKEN"),
 		PlanLimitsReaders:        listEnv("LOOP_RUNTIME_PLAN_LIMITS_READERS"),
+		TenantProvisioners:       listEnv("LOOP_RUNTIME_TENANT_PROVISIONERS"),
 		PlatformEventSourcesJSON: os.Getenv("LOOP_RUNTIME_PLATFORM_EVENT_SOURCES"),
 		EdgeKVSARN:               os.Getenv("LOOP_RUNTIME_EDGE_KVS_ARN"),
 		EdgeCanaryCells:          os.Getenv("LOOP_RUNTIME_EDGE_CANARY_CELLS"),
@@ -763,7 +769,10 @@ func (c Config) Validate() error {
 	if err := c.validateEnv(); err != nil {
 		return err
 	}
-	if err := c.validatePlanLimitsReaders(); err != nil {
+	if err := validateServiceAccounts("LOOP_RUNTIME_PLAN_LIMITS_READERS", c.PlanLimitsReaders); err != nil {
+		return err
+	}
+	if err := validateServiceAccounts("LOOP_RUNTIME_TENANT_PROVISIONERS", c.TenantProvisioners); err != nil {
 		return err
 	}
 	if _, err := c.PlatformEventSources(); err != nil {
@@ -1254,12 +1263,13 @@ func listEnv(name string) []string {
 // serviceAccountName is the username Kubernetes gives a service account's token.
 var serviceAccountName = regexp.MustCompile(`^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-.a-z0-9]*[a-z0-9])?$`)
 
-// validatePlanLimitsReaders refuses a reader that is not a service account: the route admits
-// workloads only, and a typo would lock the service out with no error at boot.
-func (c Config) validatePlanLimitsReaders() error {
-	for _, reader := range c.PlanLimitsReaders {
-		if !serviceAccountName.MatchString(reader) {
-			return fmt.Errorf("config: LOOP_RUNTIME_PLAN_LIMITS_READERS: %q is not system:serviceaccount:<namespace>:<name>", reader)
+// validateServiceAccounts refuses an entry of the variable name that is not a service
+// account: the internal routes admit workloads only, and a typo would lock the service out
+// with no error at boot.
+func validateServiceAccounts(name string, accounts []string) error {
+	for _, account := range accounts {
+		if !serviceAccountName.MatchString(account) {
+			return fmt.Errorf("config: %s: %q is not system:serviceaccount:<namespace>:<name>", name, account)
 		}
 	}
 	return nil

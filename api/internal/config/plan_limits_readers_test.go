@@ -31,3 +31,15 @@ func TestLoad_RefusesAPlanLimitsReaderThatIsNotAServiceAccount(t *testing.T) {
 		}
 	}
 }
+
+// The callers that may create a tenant are service accounts too, checked the same way.
+func TestLoad_ReadsAndChecksTheTenantProvisioners(t *testing.T) {
+	t.Setenv("LOOP_RUNTIME_TENANT_PROVISIONERS", "system:serviceaccount:loop-runtime-system:loop-console")
+	if got := Load().TenantProvisioners; !slices.Equal(got, []string{"system:serviceaccount:loop-runtime-system:loop-console"}) {
+		t.Fatalf("TenantProvisioners = %v", got)
+	}
+	t.Setenv("LOOP_RUNTIME_TENANT_PROVISIONERS", "loop-console")
+	if err := Load().Validate(); err == nil || !strings.Contains(err.Error(), "LOOP_RUNTIME_TENANT_PROVISIONERS") {
+		t.Fatalf("Validate() = %v, want an error naming LOOP_RUNTIME_TENANT_PROVISIONERS", err)
+	}
+}

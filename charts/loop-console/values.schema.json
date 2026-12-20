@@ -204,6 +204,17 @@
         }
       }
     },
+    "engineIdentityToken": {
+      "type": "object",
+      "description": "The projected service account token the console presents to the API's internal routes (#980).",
+      "additionalProperties": false,
+      "required": ["audience", "expirationSeconds", "mountPath"],
+      "properties": {
+        "audience": { "type": "string", "minLength": 1 },
+        "expirationSeconds": { "type": "integer", "minimum": 600 },
+        "mountPath": { "type": "string", "pattern": "^/" }
+      }
+    },
     "config": {
       "type": "object",
       "description": "Non-secret settings rendered into the ConfigMap. Only these keys reach the pod; any other key is refused rather than ignored.",
