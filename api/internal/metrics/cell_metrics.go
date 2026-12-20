@@ -94,3 +94,12 @@ var (
 		Help: "Whether this API replica holds the leader advisory lock (1=leader, 0=follower).",
 	})
 )
+
+// PlacementDecisions counts the placement engine's decisions by the rule it
+// followed: usage (most free CPU), tenant_count (no usage source) or
+// tenant_count_fallback (a usage sample missing or stale). A rising fallback
+// rate means placement is blind to load (getloopscale/loop-runtime#980).
+var PlacementDecisions = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "loop_runtime_placement_decisions_total",
+	Help: "Tenant placement decisions, labelled by the rule followed (usage|tenant_count|tenant_count_fallback).",
+}, []string{"rule"})

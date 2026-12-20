@@ -95,6 +95,12 @@ type fakeQuerier struct {
 	capacities map[string]int
 }
 
+func (f *fakeQuerier) ClosedCells(_ context.Context) (map[string]string, error) { return nil, nil }
+
+func (f *fakeQuerier) TenantsPlacedSince(_ context.Context, _ string, _ time.Time) (int, error) {
+	return 0, nil
+}
+
 func (f *fakeQuerier) CapacityByCell(_ context.Context) (map[string]int, error) {
 	return f.capacities, nil
 }
@@ -327,6 +333,12 @@ func TestStaticRouter_RejectsEmptyList(t *testing.T) {
 // see the same snapshot and all assign to the same cell. When an
 // AssignCell completes, the test code records the pick into this querier
 // so the NEXT caller (serialized or otherwise) observes the updated count.
+
+func (r *raceQuerier) ClosedCells(_ context.Context) (map[string]string, error) { return nil, nil }
+
+func (r *raceQuerier) TenantsPlacedSince(_ context.Context, _ string, _ time.Time) (int, error) {
+	return 0, nil
+}
 
 func (r *raceQuerier) CapacityByCell(_ context.Context) (map[string]int, error) {
 	return map[string]int{}, nil

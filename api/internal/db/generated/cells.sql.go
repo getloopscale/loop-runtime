@@ -7,6 +7,8 @@ package generated
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const countTenantsByCellID = `-- name: CountTenantsByCellID :many
@@ -89,6 +91,29 @@ func (q *Queries) CountTenantsInCellExcluding(ctx context.Context, db DBTX, arg 
 	return current_count, err
 }
 
+const countTenantsPlacedSince = `-- name: CountTenantsPlacedSince :one
+SELECT COUNT(*)::bigint AS placed
+FROM tenants
+WHERE cell_id = $1 AND created_at > $2
+`
+
+type CountTenantsPlacedSinceParams struct {
+	CellID    string             `json:"cell_id"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+// Tenants placed on a cell after an instant: the tenants a cell's usage sample
+// taken at that instant cannot see yet. Read by the placement engine under the
+// placement lock.
+// tenantpredicate:exempt — aggregated across all tenants by design;
+// routing/metrics paths are admin-scope.
+func (q *Queries) CountTenantsPlacedSince(ctx context.Context, db DBTX, arg CountTenantsPlacedSinceParams) (int64, error) {
+	row := db.QueryRow(ctx, countTenantsPlacedSince, arg.CellID, arg.CreatedAt)
+	var placed int64
+	err := row.Scan(&placed)
+	return placed, err
+}
+
 const getCellIDByTenantID = `-- name: GetCellIDByTenantID :one
 SELECT cell_id FROM tenants WHERE id = $1
 `
@@ -103,6 +128,39 @@ func (q *Queries) GetCellIDByTenantID(ctx context.Context, db DBTX, id string) (
 	var cell_id string
 	err := row.Scan(&cell_id)
 	return cell_id, err
+}
+
+const listClosedCells = `-- name: ListClosedCells :many
+SELECT cell_id, status FROM cells WHERE status <> 'active'
+`
+
+type ListClosedCellsRow struct {
+	CellID string `json:"cell_id"`
+	Status string `json:"status"`
+}
+
+// Cells whose status refuses new tenants: draining, maintenance, retired.
+// Automatic placement skips them, the rule PinTenantToCell already applies
+// (getloopscale/loop-runtime#784). A cell with no row stays eligible.
+// `cells` is not tenant-owned.
+func (q *Queries) ListClosedCells(ctx context.Context, db DBTX) ([]ListClosedCellsRow, error) {
+	rows, err := db.Query(ctx, listClosedCells)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListClosedCellsRow
+	for rows.Next() {
+		var i ListClosedCellsRow
+		if err := rows.Scan(&i.CellID, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listDeclaredCellCapacities = `-- name: ListDeclaredCellCapacities :many

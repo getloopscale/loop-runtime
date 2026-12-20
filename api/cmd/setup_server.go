@@ -446,6 +446,9 @@ func wirePlacement(sc *server.Config, w serverWiring) {
 		return
 	}
 	engine := placement.NewRoundRobinEngine(w.cellRouter, &store.PostgresCellStore{DB: w.crossTenant}, w.cfg.MaxTenantsPerCell)
+	if w.shutdownCtx != nil {
+		engine = withCellUsage(w.shutdownCtx, engine, w.cfg, w.cellRouter, w.logger)
+	}
 	sc.CellPlacement = engine.WithSerializer(placement.NewAdvisoryLockSerializer(w.crossTenant.Pool))
 	sc.BootstrapStore = &store.PostgresBootstrapStore{DB: w.crossTenant}
 	if checker, ok := w.cellRouter.(healthhttp.CellDiscoveryChecker); ok {
