@@ -432,11 +432,11 @@ func TestTheScreenPassPacesItsCallsWithinTheIdentityBudget(t *testing.T) {
 	}
 }
 
-// The screen pass opens the validation project's screens, and app-lifecycle step 8 deletes
-// that project. Which journey ran last used to decide whether it existed (#426), so the pass
-// sets it up itself before the first screen. The behaviour is in project.test.mjs; Node is
-// a prerequisite, as for the edge Worker tests, so its absence fails.
-func TestTheScreenPassSetsUpTheValidationProject(t *testing.T) {
+// The screen pass opens the {project} screens in a project of its own, with the probe app
+// deployed: it read the journeys' staging-validate before, which app-lifecycle deletes (#426,
+// #1038). The behaviour is in project.test.mjs; Node is a prerequisite, as for the edge
+// Worker tests, so its absence fails.
+func TestTheScreenPassSetsUpAndRemovesItsOwnProject(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Fatal("node is not on PATH; it is a prerequisite for the screen pass tests")
@@ -449,7 +449,10 @@ func TestTheScreenPassSetsUpTheValidationProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`(?s)test\.beforeAll\(.*?ensureProject\(`).Match(spec) {
-		t.Error("screens.spec.mjs does not call ensureProject in test.beforeAll")
+	if !regexp.MustCompile(`(?s)test\.beforeAll\(.*?setUpProject\(`).Match(spec) {
+		t.Error("screens.spec.mjs does not call setUpProject in test.beforeAll")
+	}
+	if !regexp.MustCompile(`(?s)test\.afterAll\(.*?tearDownProject\(`).Match(spec) {
+		t.Error("screens.spec.mjs does not call tearDownProject in test.afterAll")
 	}
 }
