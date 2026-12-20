@@ -32,6 +32,10 @@ ingressRoute:
 
 config:
   loopRuntimeEnv: "production"
+  # The admin routes (/api/v1/admin/*), which the validation run pins a tenant on every cell
+  # with (#1002). They take the operator secret of loop-runtime-api-admin, an ExternalSecret
+  # of the aws-secrets-manager release, and refuse every call without it.
+  loopRuntimeAdminApi: "true"
   # The proxies between a client and the API, the list Traefik trusts. The API counts its
   # pre-auth limit by the last X-Forwarded-For address that is none of them (#416).
   loopRuntimeTrustedProxyCidrs: {{ .Values.traefik.forwardedHeadersTrustedIPs | join "," | quote }}

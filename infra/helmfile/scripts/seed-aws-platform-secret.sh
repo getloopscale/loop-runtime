@@ -42,6 +42,10 @@ wanted = {
     "api-argo-callback-secret": "hex32",
     "api-secret-encryption-key": "hex32",
     "service-auth-secret": "hex32",
+    # The operator secret of loop-runtime-api's admin routes (X-Service-Auth on
+    # /api/v1/admin/*), apart from the one loop-console holds. The validation run pins a
+    # tenant on every cell with it.
+    "api-admin-service-auth-secret": "hex32",
     "edge-route-token": "hex32",
     "session-token-secret": "hex32",
     "kratos-secret-default": "alnum32",

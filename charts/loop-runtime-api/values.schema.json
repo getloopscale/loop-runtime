@@ -940,6 +940,14 @@
       "additionalProperties": false,
       "description": "Traefik IngressRoute to the Service (loop-runtime-common.ingressRoute). Off by default: a published chart does not assume an ingress controller.",
       "properties": {
+        "deniedPathPrefixes": {
+          "type": "array",
+          "description": "Paths no route carries to the Service; Traefik answers them 404 (the admin routes).",
+          "items": {
+            "type": "string",
+            "pattern": "^/"
+          }
+        },
         "enabled": {
           "type": "boolean"
         },

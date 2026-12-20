@@ -151,6 +151,12 @@ tmpVolume:
 # chart does not assume an ingress controller. The Helmfile bootstrap turns it on.
 ingressRoute:
   enabled: false
+  # Paths no route carries to the Service: Traefik answers them 404. The admin routes are for
+  # operators on the cluster's network (a port-forward to the Service), never the internet,
+  # whether called on the API or through loop-console's /engine proxy (#1002).
+  deniedPathPrefixes:
+    - /api/v1/admin
+    - /engine/api/v1/admin
   host: ""
   entryPoints:
     - websecure
