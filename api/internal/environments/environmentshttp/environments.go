@@ -20,9 +20,11 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/validation"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/correlation"
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
 	"github.com/getloopscale/loop-runtime/api/internal/pagination"
 
@@ -48,13 +50,6 @@ var reservedEnvironmentNames = map[string]bool{
 	pkgdomain.DefaultPermanentEnv: true, // M2 v1.2 — EC-8 cross-project reserved
 }
 
-// envDeleteCleanupWarning is the user-facing warning emitted when the
-// deleted environment still has an active release. Reaping is async on
-// the operator side; the message uses product language (Rule 3 — no
-// "ArgoCD", "Gitea", "MinIO", etc. in user-facing strings).
-// Plan: 2026-06-15-code-review-49-findings-remediation T0.1 (R2-F1 BLOCKER).
-const envDeleteCleanupWarning = "environment removed but cleanup may take a few seconds; run 'loop-runtime platform status' to verify"
-
 // T1.3 of deep-review-remediation-plan (closes find_arch_001 + find_dep_routes_type_hub partial):
 // canonical types live in domain/. Aliases preserve back-compat with
 // handler code in this file.
@@ -77,7 +72,6 @@ type (
 type EnvironmentManager interface {
 	ListEnvironments(ctx context.Context, tenantID string) ([]EnvironmentEntry, error)
 	AddEnvironment(ctx context.Context, tenantID, project, envName string) error
-	RemoveEnvironment(ctx context.Context, tenantID, project, envName string) error
 	GetEnvironmentDetail(ctx context.Context, tenantID, project, envName string) (*EnvironmentDetail, error)
 }
 
@@ -160,26 +154,26 @@ type EnvProjectLookup interface {
 	ProjectExistsForTenant(ctx context.Context, tenantID, projectName string) (bool, error)
 }
 
-// EnvActiveReleaseLookup surfaces whether an (tenant, project, env)
-// triple still has a desired or active release row in env_targets. Used
-// by Delete to attach an EC-7 warning ("ArgoCD App may persist briefly")
-// so operators are informed about the eventual-consistency cleanup
-// instead of being surprised by a stale App in `loop-runtime platform status`.
-//
-// Nil implementation = no warning surfaced (test fixtures + legacy).
-type EnvActiveReleaseLookup interface {
-	HasActiveRelease(ctx context.Context, tenantID, project, envName string) (bool, error)
+// EnvironmentDeletions records the deletion of one environment of a project through the
+// scheduler the project routes use (projects.EnvironmentDeletions), so an environment delete
+// is the same operation whichever route a client calls (#1031).
+type EnvironmentDeletions interface {
+	// ScheduleEnvironment records the deletion of in.Environment of the project named
+	// in.ProjectName, or returns the one already running for it.
+	ScheduleEnvironment(ctx context.Context, in ports.ProjectDeletionRequest) (ports.ProjectDeletion, error)
+	// ActiveEnvironment returns the running deletion of the environment, or nil.
+	ActiveEnvironment(ctx context.Context, tenantID, project, environment string) (*ports.ProjectDeletion, error)
 }
 
 // EnvironmentHandler provides HTTP handlers for environment operations.
 type EnvironmentHandler struct {
 	envMgr       EnvironmentManager
-	kpiLookup    EnvKPILookup           // optional — nil means "skip enrichment" (legacy + tests)
-	slotLookup   PreviewSlotLookup      // optional — nil → preview block omitted from List response
-	projectStore EnvProjectLookup       // M2: cross-tenant project gate (EC-1)
-	relLookup    EnvActiveReleaseLookup // M2: EC-7 orphan-warning lookup
-	gitopsPaths  GitOpsPathPreparer     // optional: nil leaves the directory to the first release
-	readiness    EnvReadinessLookup     // optional: nil leaves replicas_ready out of List
+	kpiLookup    EnvKPILookup         // optional — nil means "skip enrichment" (legacy + tests)
+	slotLookup   PreviewSlotLookup    // optional — nil → preview block omitted from List response
+	projectStore EnvProjectLookup     // M2: cross-tenant project gate (EC-1)
+	deletions    EnvironmentDeletions // records DELETE as a project deletion of the environment (#1031)
+	gitopsPaths  GitOpsPathPreparer   // optional: nil leaves the directory to the first release
+	readiness    EnvReadinessLookup   // optional: nil leaves replicas_ready out of List
 }
 
 // GitOpsPathPreparer writes the directory the Argo CD Application of an
@@ -209,11 +203,9 @@ func (h *EnvironmentHandler) WithProjectLookup(p EnvProjectLookup) *EnvironmentH
 	return h
 }
 
-// WithActiveReleaseLookup wires the EC-7 warning emitter for Delete.
-// Nil → no warning surfaced; operators rely on `loop-runtime platform status`
-// instead.
-func (h *EnvironmentHandler) WithActiveReleaseLookup(l EnvActiveReleaseLookup) *EnvironmentHandler {
-	h.relLookup = l
+// WithDeletions wires the scheduler DELETE records the environment's deletion in.
+func (h *EnvironmentHandler) WithDeletions(d EnvironmentDeletions) *EnvironmentHandler {
+	h.deletions = d
 	return h
 }
 
@@ -656,61 +648,78 @@ func (h *EnvironmentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// M2 v1.2 T4.2 — `?project=` is REQUIRED for non-legacy deletes.
-	// ADR D3 chose query-param shape over nested resource so the
-	// existing route (DELETE /api/v1/environments/{name}) stays stable
-	// while the tuple semantics become explicit at the contract layer.
-	//
-	// Legacy production lives at project="" (ADR D2): operators (or
-	// service-auth callers cleaning up tenants) can still target it by
-	// omitting `?project=`. The handler does NOT require the query
-	// parameter for the protected `production` env path because the
-	// existence-leak-prevention check (404 below) catches typos cleanly.
+	// An environment belongs to a project (M2 v1.2, ADR D3); the only entries without one
+	// are the legacy production, refused above.
 	project := r.URL.Query().Get("project")
-
-	// M2 v1.2 T4.2 EC-7 — surface an orphan-App warning when the env
-	// being removed still has an active release. The actual reaping is
-	// async (operator side); the response payload tells the user what
-	// to expect. Nil relLookup → no warning emitted (test / legacy). A failed
-	// lookup cannot rule an active release out, so it warns too.
-	var warnings []string
-	if h.relLookup != nil {
-		hasRel, err := h.relLookup.HasActiveRelease(ctx, uc.TenantID, project, name)
-		if err != nil {
-			slog.WarnContext(ctx, "active release lookup failed; warning about cleanup conservatively",
-				"tenant_id", uc.TenantID, "project", project, "environment", name, "error", err)
-		}
-		if hasRel || err != nil {
-			warnings = append(warnings, envDeleteCleanupWarning)
-		}
+	if project == "" {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrMissingField.Wrap("the project query parameter is required"))
+		return
 	}
-
-	if err := h.envMgr.RemoveEnvironment(ctx, uc.TenantID, project, name); err != nil {
-		// AUDIT-12: map "not found" to 404 instead of silent success.
-		if errors.Is(err, ports.ErrEnvironmentNotFound) {
-			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.NewEnvironmentNotFound(name))
-			return
-		}
-		slog.Error("failed to delete environment",
-			"tenant_id", uc.TenantID,
-			"environment", name,
-			"error", err.Error(),
-		)
+	if h.deletions == nil {
+		slog.ErrorContext(ctx, "environment delete called but the deletion scheduler is not configured")
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return
 	}
 
-	resp := map[string]interface{}{
-		"deleted": name,
+	// A repeated DELETE answers the deletion already running, also after the environment
+	// has left the tenant's list.
+	running, err := h.deletions.ActiveEnvironment(ctx, uc.TenantID, project, name)
+	if err != nil {
+		slog.ErrorContext(ctx, "environment delete: read the running deletion", "project", project, "environment", name, "error", err)
+		httpio.WriteLoopRuntimeError(w, errEnvironmentDeletionNotRecorded)
+		return
 	}
-	if project != "" {
-		resp["project"] = project
+	if running != nil {
+		writeDeletion(w, *running)
+		return
 	}
-	if len(warnings) > 0 {
-		resp["warnings"] = warnings
+
+	// AUDIT-12: an environment that is not there is 404, not a deletion that removes nothing.
+	envs, err := h.envMgr.ListEnvironments(ctx, uc.TenantID)
+	if err != nil {
+		slog.ErrorContext(ctx, "environment delete: list the environments", "error", err)
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+		return
 	}
-	httpio.WriteJSON(w, http.StatusOK, resp)
+	if !slices.ContainsFunc(envs, func(e EnvironmentEntry) bool { return e.Project == project && e.Name == name }) {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.NewEnvironmentNotFound(name))
+		return
+	}
+
+	// The same operation as DELETE /api/v1/projects/{name}/environments/{env} (#1031): the
+	// project-deletion worker stops the environment's deploys, removes it from the tenant
+	// and removes its GitOps path, retrying until it is done.
+	deletion, err := h.deletions.ScheduleEnvironment(ctx, ports.ProjectDeletionRequest{
+		TenantID:      uc.TenantID,
+		ProjectName:   project,
+		Environment:   name,
+		RequestedBy:   uc.UserID,
+		CorrelationID: correlation.Read(r),
+	})
+	if err != nil {
+		var lrErr *loopruntimeerrors.LoopRuntimeError
+		if errors.As(err, &lrErr) {
+			httpio.WriteLoopRuntimeError(w, lrErr)
+			return
+		}
+		slog.ErrorContext(ctx, "environment delete: record the deletion", "project", project, "environment", name, "error", err)
+		httpio.WriteLoopRuntimeError(w, errEnvironmentDeletionNotRecorded)
+		return
+	}
+	writeDeletion(w, deletion)
 }
+
+// writeDeletion answers 202 with the deletion and its status URL, as the project routes do.
+func writeDeletion(w http.ResponseWriter, deletion ports.ProjectDeletion) {
+	status := deletion.Status()
+	w.Header().Set("Location", status.StatusURL)
+	httpio.WriteJSON(w, http.StatusAccepted, status)
+}
+
+// errEnvironmentDeletionNotRecorded is what a DELETE answers when the deletion could not be
+// recorded: nothing was deleted, and the same DELETE can be sent again.
+var errEnvironmentDeletionNotRecorded = loopruntimeerrors.ErrPlatformDegraded.Wrap(
+	"the environment delete could not be recorded; nothing was deleted, send the same request again")
 
 // envNameTooLongMessage tells the caller how long an environment name may be in this
 // project, or that the project name leaves no room for one.

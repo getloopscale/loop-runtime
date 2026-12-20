@@ -313,9 +313,23 @@ paths:
       tags:
       - environments
       summary: Delete an environment
+      description: >-
+        Records the deletion of the environment of the project named by ?project=, the same
+        operation as DELETE /api/v1/projects/{name}/environments/{env}, and answers with it. A
+        repeated DELETE answers the deletion already running. production cannot be deleted.
+      parameters:
+      - {name: project, in: query, required: true, schema: {type: string}}
       responses:
-        '200':
-          description: delete an environment
+        "202":
+          description: deletion accepted
+          headers:
+            Location:
+              description: the deletion's status path, /api/v1/project-deletions/{id}
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProjectDeletion"}
+        "404": {$ref: "#/components/responses/NotFound"}
 
   /api/v1/domains:
     get:

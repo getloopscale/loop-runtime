@@ -39,6 +39,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
 	"github.com/getloopscale/loop-runtime/api/internal/preview/previewadapter"
 	previewroutes "github.com/getloopscale/loop-runtime/api/internal/preview/previewhttp"
+	"github.com/getloopscale/loop-runtime/api/internal/projects"
 	"github.com/getloopscale/loop-runtime/api/internal/server"
 	"github.com/getloopscale/loop-runtime/api/internal/timeline/aggregator"
 	"github.com/getloopscale/loop-runtime/api/internal/timeline/timelineadapter"
@@ -180,6 +181,10 @@ func newEnvironmentHandler(w serverWiring) *environmentshttp.EnvironmentHandler 
 	}
 	if w.dbDeps != nil {
 		h = h.WithProjectLookup(&environmentsadapter.EnvProjectLookupAdapter{Store: w.dbDeps.ProjectStore})
+	}
+	// DELETE records the same deletion as the project routes (#1031).
+	if w.orchDeps != nil && w.dbDeps != nil {
+		h = h.WithDeletions(projects.EnvironmentDeletions{Scheduler: w.orchDeps.ProjectDeletions, Projects: w.dbDeps.ProjectStore})
 	}
 	if w.orchDeps != nil && w.orchDeps.GitOpsPusher != nil {
 		h = h.WithGitOpsPathPreparer(w.orchDeps.GitOpsPusher)
