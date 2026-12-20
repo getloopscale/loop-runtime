@@ -6,6 +6,7 @@ package builds
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
+	"github.com/getloopscale/loop-runtime/api/internal/placement"
 )
 
 // BuildCompletionHandler abstracts the methods that BuildReconcileLoop calls on
@@ -134,7 +136,11 @@ type BuildReconcileLoop struct {
 	// before the release (#681). Nil when the tenant registry is not ECR
 	// (local development); production wires it with the ECR registry.
 	imageSizeCap ImageSizeCap
-	eventStore   interface {
+	// capacity admits what a release adds to the tenant's cell before it is
+	// written to GitOps (#1027). Nil admits every release unmeasured (tests
+	// and boots without a database).
+	capacity   CapacityAdmitter
+	eventStore interface {
 		Append(ctx context.Context, buildID string, eventType string, data json.RawMessage) (int64, error)
 	}
 	logger *slog.Logger
@@ -281,6 +287,47 @@ func (r *BuildReconcileLoop) imageSizeRefusal(ctx context.Context, build *db.Bui
 		}
 	}
 	return ""
+}
+
+// CapacityAdmitter admits a change to an environment's pods on the tenant's
+// cell, reserving what it adds, or refuses it with a *placement.CapacityError.
+// Implemented by *placement.RoundRobinEngine.
+type CapacityAdmitter interface {
+	AdmitDemand(ctx context.Context, req placement.AdmitRequest) error
+}
+
+// WithCapacity attaches the admission of each release against the tenant's
+// cell (#1027).
+func (r *BuildReconcileLoop) WithCapacity(capacity CapacityAdmitter) {
+	r.capacity = capacity
+}
+
+// capacityRefusal admits the pods input renders on the tenant's cell and
+// returns why the build fails when the cell cannot reach them, or "".
+func (r *BuildReconcileLoop) capacityRefusal(ctx context.Context, build *db.Build, input manifests.RenderInput) string {
+	if r.capacity == nil {
+		return ""
+	}
+	demand, err := manifests.Demand(input)
+	if err != nil {
+		r.logger.Error("reconcile loop: release demand not measured", "build_id", build.ID, "error", err)
+		return "Failed to measure the CPU and memory of the release: platform configuration error"
+	}
+	err = r.capacity.AdmitDemand(ctx, placement.AdmitRequest{
+		TenantID: build.TenantID, ProjectID: build.ProjectID, Environment: build.Environment,
+		Demand: placement.Demand(demand), Reason: placement.RefusalDeploy,
+	})
+	var refusal *placement.CapacityError
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &refusal):
+		r.logger.Warn("reconcile loop: the tenant's cell cannot reach the release", "build_id", build.ID, "error", err)
+		return refusal.Problem().Message
+	default:
+		r.logger.Error("reconcile loop: capacity admission failed", "build_id", build.ID, "error", err)
+		return "The capacity of the cell could not be checked before the release. Retry the deploy."
+	}
 }
 
 // WithPlanLookup attaches the TenantPlanLookup the render paths read the

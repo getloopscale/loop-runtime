@@ -70,14 +70,17 @@ type serverWiring struct {
 	// crossTenant is the background pool (loop_runtime_worker), asserted able to
 	// cross tenants at boot. Tenant provisioning runs on it; nil without a
 	// database.
-	crossTenant    *db.PgxAdapter
-	dbDeps         *DatabaseDeps
-	stores         *StoreDeps
-	orchDeps       *OrchestratorDeps
-	ghDeps         *GitHubDeps
-	k8sDeps        *K8sDeps
-	cellRouter     placement.Router
-	cellStore      *store.PostgresCellStore
+	crossTenant *db.PgxAdapter
+	dbDeps      *DatabaseDeps
+	stores      *StoreDeps
+	orchDeps    *OrchestratorDeps
+	ghDeps      *GitHubDeps
+	k8sDeps     *K8sDeps
+	cellRouter  placement.Router
+	cellStore   *store.PostgresCellStore
+	// capacity measures the cells for placement and for the admission of
+	// deploys and scales (newCellCapacity). Nil builds one from crossTenant.
+	capacity       *placement.RoundRobinEngine
 	domainHandler  *domainshttp.DomainHandler
 	buildHandler   *buildshttp.BuildHandler
 	healthServices []healthhttp.ServiceHealthChecker
@@ -445,11 +448,11 @@ func wirePlacement(sc *server.Config, w serverWiring) {
 	if w.crossTenant == nil {
 		return
 	}
-	engine := placement.NewRoundRobinEngine(w.cellRouter, &store.PostgresCellStore{DB: w.crossTenant}, w.cfg.MaxTenantsPerCell)
-	if w.shutdownCtx != nil {
-		engine = withCellUsage(w.shutdownCtx, engine, w.cfg, w.logger)
+	capacity := w.capacity
+	if capacity == nil {
+		capacity = newCellCapacity(w.shutdownCtx, w.cfg, w.crossTenant, w.logger)
 	}
-	sc.CellPlacement = engine.WithSerializer(placement.NewAdvisoryLockSerializer(w.crossTenant.Pool))
+	sc.CellPlacement = capacity.WithRouter(w.cellRouter)
 	sc.BootstrapStore = &store.PostgresBootstrapStore{DB: w.crossTenant}
 	if checker, ok := w.cellRouter.(healthhttp.CellDiscoveryChecker); ok {
 		sc.CellDiscovery = checker

@@ -79,10 +79,6 @@ const (
 	RuleTenantCountFallback = "tenant_count_fallback"
 )
 
-// DefaultTenantReserveMillis is the CPU a tenant placed after a cell's usage
-// sample is assumed to take there until the next sample sees its pods.
-const DefaultTenantReserveMillis = 500
-
 // WithUsage returns a copy of the engine that places by measured usage. A
 // sample older than maxAge (or none) makes the decision fall back to the
 // tenant count for every cell. now is the clock (time.Now in production).
@@ -91,17 +87,6 @@ func (e *RoundRobinEngine) WithUsage(source CellUsageSource, maxAge time.Duratio
 	cp.usage = source
 	cp.usageMaxAge = maxAge
 	cp.now = now
-	if cp.tenantReserveMillis == 0 {
-		cp.tenantReserveMillis = DefaultTenantReserveMillis
-	}
-	return cp
-}
-
-// WithTenantReserve returns a copy of the engine that reserves millis of CPU on
-// a cell for each tenant placed there after the cell's usage sample.
-func (e *RoundRobinEngine) WithTenantReserve(millis int64) *RoundRobinEngine {
-	cp := e.clone()
-	cp.tenantReserveMillis = millis
 	return cp
 }
 

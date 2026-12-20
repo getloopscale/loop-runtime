@@ -172,7 +172,7 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 		r.failBuild(ctx, build, "Failed to read the tenant's plan on retry")
 		return
 	}
-	renderedManifests, renderErr := manifests.Render(manifests.RenderInput{
+	renderInput := manifests.RenderInput{
 		TenantID:              build.TenantID,
 		ProjectID:             build.ProjectID,
 		Environment:           build.Environment,
@@ -190,10 +190,17 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 		// and its app_request_body_mb caps the routes' request body (#678).
 		Plan:                plan.Name,
 		AppRequestBodyLimit: plan.AppRequestBodyLimit,
-	})
+	}
+	renderedManifests, renderErr := manifests.Render(renderInput)
 	if renderErr != nil {
 		r.logger.Error("reconcile loop: manifests.Render failed on retry", "build_id", build.ID, "error", renderErr)
 		r.failBuild(ctx, build, "Failed to render manifests on retry — platform configuration error")
+		return
+	}
+	// Admitted again: what the first attempt reserved is the environment's
+	// demand now, so a retry of the same release adds nothing (#1027).
+	if refusal := r.capacityRefusal(ctx, build, renderInput); refusal != "" {
+		r.failBuild(ctx, build, refusal)
 		return
 	}
 

@@ -113,7 +113,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 		r.failBuild(ctx, build, "Failed to read the tenant's plan")
 		return
 	}
-	renderedManifests, renderErr := manifests.Render(manifests.RenderInput{
+	renderInput := manifests.RenderInput{
 		TenantID:              build.TenantID,
 		ProjectID:             build.ProjectID,
 		Environment:           build.Environment,
@@ -132,10 +132,19 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 		PrometheusAddress:   r.cfg.PrometheusAddress,
 		ProgressiveDelivery: r.cfg.ProgressiveDelivery,
 		LeanResources:       r.cfg.LeanResources,
-	})
+	}
+	renderedManifests, renderErr := manifests.Render(renderInput)
 	if renderErr != nil {
 		r.logger.Error("reconcile loop: manifests.Render failed", "build_id", build.ID, "error", renderErr)
 		r.failBuild(ctx, build, "Failed to render manifests — platform configuration error")
+		return
+	}
+
+	// The cell must reach what the release adds before anything is written to
+	// GitOps; otherwise its pods wait for a node and the deploy times out five
+	// minutes later (#1027).
+	if refusal := r.capacityRefusal(ctx, build, renderInput); refusal != "" {
+		r.failBuild(ctx, build, refusal)
 		return
 	}
 

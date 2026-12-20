@@ -115,6 +115,10 @@ func defaultStatusByCode() map[string]int {
 
 		"PLATFORM_DEGRADED":          http.StatusServiceUnavailable, // 503
 		"DEPLOY_SERVICE_AUTH_FAILED": http.StatusServiceUnavailable, // 503
+		// #1027: the tenant's cell cannot reach what the request adds. 503 with
+		// Retry-After: the request is valid and may pass once pods finish or the
+		// cell grows.
+		"CELL_CAPACITY_EXHAUSTED": http.StatusServiceUnavailable, // 503
 		// #138 — the encryption backend a secret write depends on is unreachable.
 		// 503, not 500: the request was VALID and a dependency was down; a 500 would
 		// blame the caller's input for an infrastructure fault, and clients that

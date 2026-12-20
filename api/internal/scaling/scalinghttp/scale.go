@@ -24,9 +24,11 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
+	"github.com/getloopscale/loop-runtime/api/internal/placement"
 	"github.com/getloopscale/loop-runtime/api/internal/plantier"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/scaling"
@@ -633,6 +635,11 @@ func buildAutoscaling(req *scaleRequest) *scaleAutoscaling {
 // A delivery that fails is an error, never "applied": the config stays stored
 // and the same request can be sent again.
 func (h *ScaleHandler) applyAndLog(w http.ResponseWriter, r *http.Request, d *scaleDecision) {
+	if refusal := h.admit(r.Context(), d); refusal != nil {
+		w.Header().Set("Retry-After", strconv.Itoa(int(placement.CapacityRetryAfter.Seconds())))
+		httpio.WriteLoopRuntimeError(w, refusal)
+		return
+	}
 	changed, err := h.apply(r.Context(), d.cfg)
 	if err != nil {
 		var te *loopruntimeerrors.LoopRuntimeError
@@ -645,6 +652,9 @@ func (h *ScaleHandler) applyAndLog(w http.ResponseWriter, r *http.Request, d *sc
 	}
 	delivery, derr := h.deliver(r.Context(), d)
 	if derr != nil {
+		if derr.Code == loopruntimeerrors.ErrCellCapacityExhausted.Code {
+			w.Header().Set("Retry-After", strconv.Itoa(int(placement.CapacityRetryAfter.Seconds())))
+		}
 		httpio.WriteLoopRuntimeError(w, derr)
 		return
 	}
@@ -675,6 +685,40 @@ func (h *ScaleHandler) applyAndLog(w http.ResponseWriter, r *http.Request, d *sc
 	httpio.WriteJSON(w, code, d.resp)
 }
 
+// ScaleCapacityAdmitter admits a scale on the tenant's cell before it is saved
+// (*scaling.ReleaseScaler). A deliverer that implements it is asked first.
+type ScaleCapacityAdmitter interface {
+	AdmitScale(ctx context.Context, proposal scaling.ScaleProposal) error
+}
+
+// admit asks the deliverer, when it admits scales, whether the tenant's cell
+// reaches the scale, before anything is saved (#1027). It returns the answer
+// to a refusal. Any other failure of the check lets the scale through: the
+// delivery admits it again before pushing.
+func (h *ScaleHandler) admit(ctx context.Context, d *scaleDecision) *loopruntimeerrors.LoopRuntimeError {
+	admitter, ok := h.deliverer.(ScaleCapacityAdmitter)
+	if !ok {
+		return nil
+	}
+	c := d.cfg
+	err := admitter.AdmitScale(ctx, scaling.ScaleProposal{
+		TenantID: c.TenantID, ProjectID: c.ProjectID, Environment: c.Environment, AppName: c.AppName,
+		MinReplicas: c.MinReplicas, MaxReplicas: c.MaxReplicas,
+		TargetCPUPct: c.TargetCPUPct, TargetMemoryPct: c.TargetMemoryPct, ScaleToZero: c.ScaleToZero,
+	})
+	var capacity *placement.CapacityError
+	if errors.As(err, &capacity) {
+		problem := capacity.Problem()
+		return loopruntimeerrors.NewLoopRuntimeError(problem.Code,
+			"The scale was not saved, and the running app was not changed. "+problem.Message)
+	}
+	if err != nil {
+		slog.Warn("scale: capacity check failed; the delivery admits the scale before pushing",
+			"tenant_id", c.TenantID, "project", c.ProjectID, "environment", c.Environment, "app", c.AppName, "error", err)
+	}
+	return nil
+}
+
 // deliver carries the stored config to the running workloads and reports
 // whether there were any. It returns the error to answer with when the config
 // was stored and could not be delivered.
@@ -689,6 +733,12 @@ func (h *ScaleHandler) deliver(ctx context.Context, d *scaleDecision) (scaling.D
 	slog.Error("scale: config stored but not delivered to the running app",
 		"tenant_id", d.cfg.TenantID, "project", d.cfg.ProjectID, "environment", d.cfg.Environment,
 		"app", d.cfg.AppName, "error", err)
+	var capacity *placement.CapacityError
+	if errors.As(err, &capacity) {
+		problem := capacity.Problem()
+		return scaling.DeliveryNone, loopruntimeerrors.NewLoopRuntimeError(problem.Code,
+			"The scale was saved but not applied to the running app, and nothing was pushed to it. "+problem.Message)
+	}
 	if errors.Is(err, scaling.ErrDeployInFlight) {
 		return scaling.DeliveryNone, loopruntimeerrors.NewLoopRuntimeError(loopruntimeerrors.ErrDeployInProgress.Code,
 			"the scale was saved, but a deploy of this environment is in progress, so it was not applied; send the request again when the deploy finishes")

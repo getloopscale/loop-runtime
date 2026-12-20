@@ -28,6 +28,7 @@ import (
 	promv1 "github.com/prometheus/client_golang/api/prometheus/v1"
 	"github.com/prometheus/common/model"
 
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
 )
 
@@ -133,6 +134,8 @@ func (s *Sampler) SampleOnce(ctx context.Context) {
 	defer s.mu.Unlock()
 	for cell, u := range usage {
 		s.samples[cell] = u
+		metrics.CellReachableCPU.WithLabelValues(cell).Set(float64(u.FreeCPUMillis()))
+		metrics.CellReachableMemory.WithLabelValues(cell).Set(float64(u.FreeMemoryBytes()))
 	}
 }
 

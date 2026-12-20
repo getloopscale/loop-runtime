@@ -146,6 +146,7 @@ func startLeaderLoops(
 	cfZoneClient *cfzone.Client,
 	readinessSource environments.ReplicasReadySource,
 	imageSizeCap builds.ImageSizeCap,
+	capacity *placement.RoundRobinEngine,
 	cfg config.Config,
 	logger *slog.Logger,
 ) {
@@ -170,6 +171,9 @@ func startLeaderLoops(
 	if orchDeps != nil {
 		deps.ProjectDeleter = orchDeps.ProjectDeleter
 		deps.TenantRepositories = orchDeps.TenantRepositories
+	}
+	if capacity != nil {
+		deps.Capacity = capacity
 	}
 	if lister, ok := cellRouter.(deploycontracts.CellLister); ok {
 		deps.CellLister = lister

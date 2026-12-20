@@ -101,7 +101,7 @@ func TestLoadAwarePlacementReservesCPUForTenantsPlacedAfterTheSample(t *testing.
 		"cell-0": sample(400, 0, 8, 30*time.Second),
 		"cell-1": sample(1200, 0, 12, 30*time.Second),
 	}
-	engine := loadAware(q, usage, "cell-0", "cell-1").WithTenantReserve(500)
+	engine := loadAware(q, usage, "cell-0", "cell-1").WithEntryDemand(Demand{CPUMillis: 500})
 
 	got, err := engine.AssignCell(context.Background())
 

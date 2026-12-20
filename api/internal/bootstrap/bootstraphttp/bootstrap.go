@@ -32,9 +32,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 
 	"github.com/getloopscale/loop-runtime/api/internal/bootstrap"
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
+	"github.com/getloopscale/loop-runtime/api/internal/placement"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
@@ -145,6 +147,14 @@ func (h *BootstrapHandler) Bootstrap(w http.ResponseWriter, r *http.Request) {
 			Code:    "TENANT_SLUG_TAKEN",
 			Message: fmt.Sprintf("tenant_slug %q belongs to another account; choose another slug", req.TenantSlug),
 		})
+		return
+	}
+	var refusal *placement.CapacityError
+	if errors.As(assignErr, &refusal) {
+		// No eligible cell can reach a new tenant's entry footprint (#1027).
+		slog.Warn("bootstrap refused: no cell can take the tenant", "error", assignErr)
+		w.Header().Set("Retry-After", strconv.Itoa(int(placement.CapacityRetryAfter.Seconds())))
+		httpio.WriteLoopRuntimeError(w, refusal.Problem())
 		return
 	}
 	if assignErr != nil {
