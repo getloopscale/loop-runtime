@@ -92,6 +92,8 @@ type fakeSampler struct {
 	clock *fakeClock
 	nodes func() int
 	path  []DeployPathMeasure
+	// cells, when set, adds a cluster per cell with that much free CPU of 6 cores.
+	cells map[string]float64
 }
 
 func (f *fakeSampler) DeployPath(context.Context, time.Duration) []DeployPathMeasure { return f.path }
@@ -100,6 +102,16 @@ func (f *fakeSampler) Sample(context.Context) (Sample, error) {
 	n := 3
 	if f.nodes != nil {
 		n = f.nodes()
+	}
+	if f.cells != nil {
+		var clusters []ClusterSample
+		for _, name := range []string{"cell-0", "cell-1"} {
+			if free, ok := f.cells[name]; ok {
+				clusters = append(clusters, ClusterSample{Name: name, Nodes: 1, InstanceTypes: map[string]int{"m7i.large": 1},
+					CPUAllocatable: 6, CPURequested: 6 - free, MemoryAllocatable: 8e9, PodsAllocatable: 58})
+			}
+		}
+		return Sample{At: f.clock.Now(), Clusters: clusters}, nil
 	}
 	return Sample{At: f.clock.Now(), Clusters: []ClusterSample{{
 		Name: "cell-0", Nodes: n, InstanceTypes: map[string]int{"m7i.large": n},

@@ -76,3 +76,20 @@ func TestWriteReport_ACleanupThatLeftSomethingIsTheFirstThingSaid(t *testing.T) 
 		t.Errorf("what the clean-up left is not at the top:\n%s", summary)
 	}
 }
+
+// The summary shows where the run's tenants and app pods ran at each step, so a run that
+// measured one cell says so on its first page (#980).
+func TestSummaryShowsTheTenantsAndAppPodsOfEachCellPerStep(t *testing.T) {
+	report := Report{Steps: []StepResult{{Apps: 10, Cells: []CellPlacement{
+		{Cell: "cell-0", Tenants: 2, AppPods: 12, CPUFree: 1.25},
+		{Cell: "cell-1", Tenants: 1, AppPods: 8, CPUFree: 3.5},
+	}}}}
+
+	summary := RenderSummary(report)
+
+	for _, row := range []string{"| 10 | cell-0 | 2 | 12 | 1.25 |", "| 10 | cell-1 | 1 | 8 | 3.50 |"} {
+		if !strings.Contains(summary, row) {
+			t.Errorf("summary lacks %q:\n%s", row, summary)
+		}
+	}
+}

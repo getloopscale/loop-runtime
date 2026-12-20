@@ -215,6 +215,25 @@ func (m *MetricsStore) Clusters(ctx context.Context) (map[string]ClusterSample, 
 
 // query runs an instant query and returns its value by cluster.
 func (m *MetricsStore) query(ctx context.Context, query string) (map[string]float64, error) {
+	samples, err := m.vector(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	values := map[string]float64{}
+	for _, sm := range samples {
+		values[sm.Metric[m.ClusterLabel]] = sm.Value
+	}
+	return values, nil
+}
+
+// storeSample is one element of an instant vector.
+type storeSample struct {
+	Metric map[string]string
+	Value  float64
+}
+
+// vector runs an instant query and returns its samples with their labels.
+func (m *MetricsStore) vector(ctx context.Context, query string) ([]storeSample, error) {
 	target := strings.TrimRight(m.URL, "/") + "/api/v1/query?query=" + url.QueryEscape(query)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -244,7 +263,7 @@ func (m *MetricsStore) query(ctx context.Context, query string) (map[string]floa
 	if err := json.Unmarshal(raw, &answer); err != nil || answer.Status != "success" {
 		return nil, errors.Join(fmt.Errorf("query %s: the answer is not a successful vector", query), err)
 	}
-	values := map[string]float64{}
+	var out []storeSample
 	for _, r := range answer.Data.Result {
 		if len(r.Value) != 2 {
 			continue
@@ -254,7 +273,7 @@ func (m *MetricsStore) query(ctx context.Context, query string) (map[string]floa
 		if err != nil {
 			continue
 		}
-		values[r.Metric[m.ClusterLabel]] = v
+		out = append(out, storeSample{Metric: r.Metric, Value: v})
 	}
-	return values, nil
+	return out, nil
 }

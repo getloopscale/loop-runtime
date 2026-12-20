@@ -93,5 +93,8 @@ func TestPlatformCapacityLive(t *testing.T) {
 		t.Errorf("no step was measured: %s", report.StopReason)
 	case strings.HasPrefix(report.StopReason, StopSetupFailed), report.StopReason == StopInterrupted:
 		t.Errorf("the run did not end on its own: %s", report.StopReason)
+	case strings.HasPrefix(report.StopReason, StopPlacementImbalance):
+		// The run measured one cell, not the platform (getloopscale/loop-runtime#980).
+		t.Errorf("%s", report.StopReason)
 	}
 }
