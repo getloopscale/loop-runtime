@@ -65,3 +65,14 @@ func TestTheCapacityModelSaysWhetherPreprodsNodesGrow(t *testing.T) {
 		}
 	}
 }
+
+// Placement decides how the apps spread over the cells, so it decides whether the bound is
+// one cell's pool or both cells' (#988): the model says the rule the metrics store records.
+func TestTheCapacityModelSaysPlacementCountsThePoolLimit(t *testing.T) {
+	counted := strings.Contains(repoFile(t, "infra/helm/monitoring/tenant-app-recording-rules.yml"),
+		"record: loop_runtime_cell_resource:kube_nodepool_headroom:sum")
+	placement := modelRow(t, "compute", "placement")
+	if says := strings.Contains(placement.Value, "NodePool's unprovisioned limit"); says != counted {
+		t.Errorf("the metrics store records the pool headroom: %v; the model's placement row says %q", counted, placement.Value)
+	}
+}

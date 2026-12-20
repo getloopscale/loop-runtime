@@ -45,8 +45,8 @@ func TestCellPlacementsCountTheRunsTenantsAndAppPodsPerCell(t *testing.T) {
 	got := CellPlacements(runTenants("tn-a", "tn-b", "tn-c", "tn-d"), pods, cellClusters(map[string]float64{"cell-0": 1.5, "cell-1": 3}))
 
 	want := []CellPlacement{
-		{Cell: "cell-0", Tenants: 2, AppPods: 6, CPUFree: 1.5},
-		{Cell: "cell-1", Tenants: 1, AppPods: 2, CPUFree: 3},
+		{Cell: "cell-0", Tenants: 2, AppPods: 6, CPUFree: 1.5, CPUReachable: 1.5},
+		{Cell: "cell-1", Tenants: 1, AppPods: 2, CPUFree: 3, CPUReachable: 3},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("cells = %+v\nwant    %+v", got, want)
@@ -58,8 +58,8 @@ func TestCellPlacementsCountTheRunsTenantsAndAppPodsPerCell(t *testing.T) {
 // the start of the run and still has at the end of the step.
 func TestPlacementImbalanceNamesEveryTenantOnOneCellWhileAFreerCellWaits(t *testing.T) {
 	cells := []CellPlacement{
-		{Cell: "cell-0", Tenants: 4, AppPods: 40, CPUFree: 0.5},
-		{Cell: "cell-1", Tenants: 0, AppPods: 0, CPUFree: 4},
+		{Cell: "cell-0", Tenants: 4, AppPods: 40, CPUReachable: 0.5},
+		{Cell: "cell-1", Tenants: 0, AppPods: 0, CPUReachable: 4},
 	}
 	baseline := cellClusters(map[string]float64{"cell-0": 4, "cell-1": 4.5})
 
@@ -76,31 +76,74 @@ func TestPlacementImbalanceAcceptsWhatLoadAwarePlacementDoes(t *testing.T) {
 		baseline []ClusterSample
 	}{
 		"tenants on both cells": {
-			[]CellPlacement{{Cell: "cell-0", Tenants: 3, CPUFree: 1}, {Cell: "cell-1", Tenants: 1, CPUFree: 2}},
+			[]CellPlacement{{Cell: "cell-0", Tenants: 3, CPUReachable: 1}, {Cell: "cell-1", Tenants: 1, CPUReachable: 2}},
 			cellClusters(map[string]float64{"cell-0": 4, "cell-1": 4}),
 		},
 		"one tenant": {
-			[]CellPlacement{{Cell: "cell-0", Tenants: 1, CPUFree: 1}, {Cell: "cell-1", CPUFree: 4}},
+			[]CellPlacement{{Cell: "cell-0", Tenants: 1, CPUReachable: 1}, {Cell: "cell-1", CPUReachable: 4}},
 			cellClusters(map[string]float64{"cell-0": 4, "cell-1": 4}),
 		},
 		// cell-0 was the freer cell when the run began: filling it first is the rule.
 		"the chosen cell was the freer one at the start": {
-			[]CellPlacement{{Cell: "cell-0", Tenants: 3, CPUFree: 1}, {Cell: "cell-1", CPUFree: 2}},
+			[]CellPlacement{{Cell: "cell-0", Tenants: 3, CPUReachable: 1}, {Cell: "cell-1", CPUReachable: 2}},
 			cellClusters(map[string]float64{"cell-0": 5, "cell-1": 2}),
 		},
 		// Placement chose well, then the cell's nodes grew; the other is no freer now.
 		"the other cell is not freer at the end": {
-			[]CellPlacement{{Cell: "cell-0", Tenants: 3, CPUFree: 3}, {Cell: "cell-1", CPUFree: 2}},
+			[]CellPlacement{{Cell: "cell-0", Tenants: 3, CPUReachable: 3}, {Cell: "cell-1", CPUReachable: 2}},
 			cellClusters(map[string]float64{"cell-0": 2, "cell-1": 4}),
 		},
 		"one cell": {
-			[]CellPlacement{{Cell: "cell-0", Tenants: 3, CPUFree: 1}},
+			[]CellPlacement{{Cell: "cell-0", Tenants: 3, CPUReachable: 1}},
 			cellClusters(map[string]float64{"cell-0": 4}),
 		},
 	}
 	for name, c := range cases {
 		if reason := PlacementImbalance(c.cells, c.baseline); reason != "" {
 			t.Errorf("%s: reason %q, want none", name, reason)
+		}
+	}
+}
+
+// The preprod run of #988: cell-0 had grown to four nodes, one of them the tainted sandbox
+// node, and had 8.335 cores free on them; cell-1 had 0.165 free on its one node and its whole
+// 6 vCPU pool unused. Placement sends tenants to cell-1, the cell that can reach more CPU,
+// and the guard measures the same thing: it does not stop that run.
+func TestPlacementImbalanceComparesTheCPUACellCanReach(t *testing.T) {
+	reach := func(v float64) *float64 { return &v }
+	baseline := []ClusterSample{
+		{Name: "cell-0", CPUAllocatable: 13.7, CPURequested: 5.365, CPUReachableFree: reach(2.425)},
+		{Name: "cell-1", CPUAllocatable: 1.93, CPURequested: 1.765, CPUReachableFree: reach(6.165)},
+	}
+	pods := TenantPods{"tn-a": {"cell-1": 8}, "tn-b": {"cell-1": 8}}
+	after := []ClusterSample{
+		{Name: "cell-0", CPUAllocatable: 13.7, CPURequested: 5.365, CPUReachableFree: reach(2.425)},
+		{Name: "cell-1", CPUAllocatable: 5.79, CPURequested: 3.365, CPUReachableFree: reach(4.565)},
+	}
+	cells := CellPlacements(runTenants("tn-a", "tn-b"), pods, after)
+
+	if reason := PlacementImbalance(cells, baseline); reason != "" {
+		t.Fatalf("reason %q, want none: cell-1 could reach more CPU at the start and still can", reason)
+	}
+	if cells[0].CPUFree != 8.335 || cells[0].CPUReachable != 2.425 {
+		t.Errorf("cell-0 %+v: want 8.335 cores free on its nodes and 2.425 it can reach", cells[0])
+	}
+}
+
+// The store's recorded series give each cell the CPU it can reach: app nodes plus the pool's
+// unprovisioned limit, less what its pods request and what waits for a node.
+func TestMetricsStoreReadsTheCPUACellCanReach(t *testing.T) {
+	store := promStub(t, map[string]map[string]float64{
+		"kube_node_info":         {"cell-0": 4, "cell-1": 1},
+		"kube_nodepool_headroom": {"cell-0": 2.425, "cell-1": 6.165},
+	})
+	got, err := (&MetricsStore{URL: store.URL, Client: store.Client(), ClusterLabel: "cluster"}).Clusters(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cell, want := range map[string]float64{"cell-0": 2.425, "cell-1": 6.165} {
+		if r := got[cell].CPUReachableFree; r == nil || *r != want {
+			t.Errorf("%s reachable free CPU = %v, want %v", cell, r, want)
 		}
 	}
 }

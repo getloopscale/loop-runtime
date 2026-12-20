@@ -46,14 +46,23 @@ func twoCells(sampledAt time.Time) *store {
 	return &store{vectors: map[string]model.Vector{
 		AllocatableSeries: {
 			sample(3.86, "cluster", "cell-0", "resource", "cpu"),
+			sample(15e9, "cluster", "cell-0", "resource", "memory"),
 			sample(58, "cluster", "cell-0", "resource", "pods"),
 			sample(7.72, "cluster", "cell-1", "resource", "cpu"),
+			sample(30e9, "cluster", "cell-1", "resource", "memory"),
 			sample(116, "cluster", "cell-1", "resource", "pods"),
 		},
-		RequestedCPUSeries: {
-			sample(0.75, "cluster", "cell-0", "state", "scheduled"),
-			sample(1, "cluster", "cell-0", "state", "pending"),
-			sample(0.1, "cluster", "cell-1", "state", "scheduled"),
+		RequestedSeries: {
+			sample(0.75, "cluster", "cell-0", "state", "scheduled", "resource", "cpu"),
+			sample(2e9, "cluster", "cell-0", "state", "scheduled", "resource", "memory"),
+			sample(1, "cluster", "cell-0", "state", "pending", "resource", "cpu"),
+			sample(1e9, "cluster", "cell-0", "state", "pending", "resource", "memory"),
+			sample(0.1, "cluster", "cell-1", "state", "scheduled", "resource", "cpu"),
+			sample(1e8, "cluster", "cell-1", "state", "scheduled", "resource", "memory"),
+		},
+		PoolHeadroomSeries: {
+			sample(6, "cluster", "cell-0", "resource", "cpu"),
+			sample(48e9, "cluster", "cell-0", "resource", "memory"),
 		},
 		ScheduledPodsSeries: {
 			sample(2, "cluster", "cell-0"),
@@ -80,8 +89,17 @@ func TestSampleReadsEachCellFromTheMetricsStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]placement.CellUsage{
-		"cell-0": {AllocatableCPUMillis: 3860, RequestedCPUMillis: 750, PendingCPUMillis: 1000, AllocatablePods: 58, ScheduledPods: 2, SampledAt: at},
-		"cell-1": {AllocatableCPUMillis: 7720, RequestedCPUMillis: 100, AllocatablePods: 116, ScheduledPods: 1, SampledAt: at.Add(-time.Minute)},
+		"cell-0": {
+			AllocatableCPUMillis: 3860, RequestedCPUMillis: 750, PendingCPUMillis: 1000, PoolCPUHeadroomMillis: 6000,
+			AllocatableMemoryBytes: 15e9, RequestedMemoryBytes: 2e9, PendingMemoryBytes: 1e9, PoolMemoryHeadroomBytes: 48e9,
+			AllocatablePods: 58, ScheduledPods: 2, SampledAt: at,
+		},
+		// No NodePool on cell-1: it can reach only the nodes it has.
+		"cell-1": {
+			AllocatableCPUMillis: 7720, RequestedCPUMillis: 100,
+			AllocatableMemoryBytes: 30e9, RequestedMemoryBytes: 1e8,
+			AllocatablePods: 116, ScheduledPods: 1, SampledAt: at.Add(-time.Minute),
+		},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("usage = %+v, want %+v", got, want)
@@ -105,6 +123,35 @@ func TestSampleSkipsACellWithoutASampleTime(t *testing.T) {
 	got, _ := s.CellUsage(context.Background())
 	if _, ok := got["cell-1"]; ok {
 		t.Fatalf("cell-1 has usage %+v without a sample time", got["cell-1"])
+	}
+}
+
+// A cell whose node or request series are missing (rules not loaded yet, a
+// kube-state-metrics that lost its node watch) would look empty and draw every
+// tenant: it stays unmeasured, and the engine falls back to the tenant count.
+func TestSampleSkipsACellWithoutItsNodeOrRequestSeries(t *testing.T) {
+	for _, series := range []string{AllocatableSeries, RequestedSeries} {
+		t.Run(series, func(t *testing.T) {
+			st := twoCells(time.Unix(1_800_000_000, 0))
+			var kept model.Vector
+			for _, sm := range st.vectors[series] {
+				if sm.Metric["cluster"] != "cell-1" {
+					kept = append(kept, sm)
+				}
+			}
+			st.vectors[series] = kept
+			s := NewSampler(st, quiet)
+
+			s.SampleOnce(context.Background())
+
+			got, _ := s.CellUsage(context.Background())
+			if _, ok := got["cell-1"]; ok {
+				t.Fatalf("cell-1 has usage %+v without %s", got["cell-1"], series)
+			}
+			if _, ok := got["cell-0"]; !ok {
+				t.Fatal("cell-0 lost its usage")
+			}
+		})
 	}
 }
 

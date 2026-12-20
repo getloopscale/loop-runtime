@@ -290,6 +290,7 @@ func (e *RoundRobinEngine) measure(ctx context.Context, cands []candidate) (stri
 			return "", fmt.Errorf("placement: count tenants placed on %s since its sample: %w", cands[i].cellID, err)
 		}
 		cands[i].freeCPU = u.FreeCPUMillis() - int64(placed)*e.tenantReserveMillis
+		cands[i].freeBytes = u.FreeMemoryBytes()
 		cands[i].freePods = u.FreePodSlots()
 	}
 	return "", nil

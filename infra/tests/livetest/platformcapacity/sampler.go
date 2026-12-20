@@ -196,6 +196,7 @@ func (m *MetricsStore) Clusters(ctx context.Context) (map[string]ClusterSample, 
 		{fmt.Sprintf(`sum by (%[1]s) (kube_pod_container_resource_requests{resource="memory"} * on (%[1]s, namespace, pod) group_left () %[2]s)`, by, active), func(c *ClusterSample, v float64) { c.MemoryRequested = v }},
 		{fmt.Sprintf(`sum by (%[1]s) (kube_pod_status_phase{phase="Running"})`, by), func(c *ClusterSample, v float64) { c.PodsRunning = int(v) }},
 		{fmt.Sprintf(`sum by (%[1]s) (kube_pod_status_unschedulable)`, by), func(c *ClusterSample, v float64) { c.PodsPending = int(v) }},
+		{reachableCPUQuery(by), func(c *ClusterSample, v float64) { c.CPUReachableFree = &v }},
 	}
 	out := map[string]ClusterSample{}
 	for _, q := range queries {
@@ -211,6 +212,20 @@ func (m *MetricsStore) Clusters(ctx context.Context) (map[string]ClusterSample, 
 		}
 	}
 	return out, nil
+}
+
+// reachableCPUQuery is the CPU each cell can reach, from the series load-aware placement reads
+// (the loop-runtime-cells group of infra/helm/monitoring/tenant-app-recording-rules.yml): app
+// nodes' allocatable, plus the NodePools' unprovisioned limits, less the requests of the
+// scheduled and pending pods. A cell with no pool or no pending pod has no series for them.
+func reachableCPUQuery(by string) string {
+	nodes := fmt.Sprintf(`sum by (%s) (loop_runtime_cell_resource:kube_node_status_allocatable:sum{resource="cpu"})`, by)
+	orZero := func(series string) string {
+		return fmt.Sprintf(`(sum by (%[1]s) (%[2]s{resource="cpu"}) or on (%[1]s) %[3]s * 0)`, by, series, nodes)
+	}
+	return fmt.Sprintf(`%[2]s + on (%[1]s) %[3]s - on (%[1]s) %[4]s`, by, nodes,
+		orZero("loop_runtime_cell_resource:kube_nodepool_headroom:sum"),
+		orZero("loop_runtime_cell_state_resource:kube_pod_container_resource_requests:sum"))
 }
 
 // query runs an instant query and returns its value by cluster.
