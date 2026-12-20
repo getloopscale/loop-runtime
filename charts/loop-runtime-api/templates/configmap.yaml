@@ -48,7 +48,9 @@ data:
   LOOP_RUNTIME_ARTIFACTS_HOST: {{ .Values.config.loopRuntimeArtifactsHost | quote }}
   LOOP_RUNTIME_ARTIFACTS_FRAME_ANCESTORS: {{ .Values.config.loopRuntimeArtifactsFrameAncestors | quote }}
   LOOP_RUNTIME_CLUSTER_ISSUER: {{ .Values.config.loopRuntimeClusterIssuer | quote }}
-  LOOP_RUNTIME_CUSTOM_DOMAIN_TLS: {{ .Values.config.customDomainTLS | quote }}
+{{- with .Values.config.customDomainTLS }}
+  LOOP_RUNTIME_CUSTOM_DOMAIN_TLS: {{ . | quote }}
+{{- end }}
   LOOP_RUNTIME_PROMETHEUS_ADDRESS: {{ .Values.config.loopRuntimePrometheusAddress | quote }}
   LOOP_RUNTIME_DATA_PLANE_POLLER_ENABLED: {{ .Values.dataPlanePoller.enabled | quote }}
   LOOP_RUNTIME_DATA_PLANE_POLLER_PROMETHEUS_URL: {{ .Values.dataPlanePoller.prometheusUrl | quote }}

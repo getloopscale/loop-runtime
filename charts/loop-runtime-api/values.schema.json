@@ -333,7 +333,7 @@
         },
         "customDomainTLS": {
           "type": "string",
-          "enum": ["cell", "edge"]
+          "enum": ["", "cell", "edge"]
         },
         "loopRuntimePrometheusAddress": {
           "type": "string"
