@@ -10,14 +10,13 @@ import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
-import { ensureProject } from './project.mjs'
+import { probeSource, setUpProject, tearDownProject } from './project.mjs'
 import { expand, redact, runAction } from './actions.mjs'
 
-const { project, pillars, expectedResponses = [] } = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
+const { project: projectTemplate, pillars, expectedResponses = [] } = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
 // The 4xx answers the console shows as a state, listed in pillars.json with the reason. The
 // browser logs them as failed resources; any other console error still fails the screen.
 // One marked signedOut is accepted only on the screens that run signed out.
-const expected = expectedResponses.map((e) => ({ path: e.path.replaceAll('{project}', project), status: e.status, signedOut: Boolean(e.signedOut) }))
 const isExpected = (text, url, signedOut) => {
   if (!url) return false
   const path = new URL(url).pathname
@@ -52,7 +51,6 @@ const pace = { calls: 0, started: 0 }
 // from another run's; {password} is the password of the account the Registration screen
 // creates and the Login screen signs in with, never written anywhere.
 const vars = {
-  project,
   // validate.sh picks the run and grants the address the Registration screen signs up with.
   run: process.env.SCREENS_RUN || randomBytes(4).toString('hex'),
   // The same in capitals, for names such as secret keys that only take capitals.
@@ -65,6 +63,16 @@ const vars = {
 }
 // The MCP server a client asks access to, as the resource of its authorization request.
 vars.mcp_resource = encodeURIComponent(required('SCREENS_MCP_URL'))
+// The pass's own project, screens-{run}: created with the probe app deployed before the first
+// screen and deleted after the last (project.mjs, #1038).
+const project = expand(projectTemplate, vars)
+vars.project = project
+const expected = expectedResponses.map((e) => ({ path: e.path.replaceAll('{project}', project), status: e.status, signedOut: Boolean(e.signedOut) }))
+// The probe app of the journeys (infra/tests/livetest/dogfood/fixtures/env-probe), and how
+// long its first deploy may take: a build pulls its base image, then the release syncs.
+const probeDir = required('SCREENS_PROBE_DIR')
+const setUpTimeout = Number(process.env.SCREENS_SETUP_TIMEOUT_MS || 15 * 60_000)
+if (!(setUpTimeout > 0)) throw new Error(`SCREENS_SETUP_TIMEOUT_MS must be a positive number, got ${process.env.SCREENS_SETUP_TIMEOUT_MS}`)
 // The one span the Sessions and Agents screens show: its ids and a second that ended now.
 vars.trace = randomBytes(16).toString('hex')
 vars.span = randomBytes(8).toString('hex')
@@ -91,18 +99,27 @@ const call = async (method, path, body, headers = {}, files) => {
   return { status: response.status(), text: await response.text() }
 }
 
-// The validation project, set up before the first screen (project.mjs, #426).
+// The pass's project, set up before the first screen: a setup that fails stops the pass
+// there, with what went wrong, and not on the screens after it.
+let projectCreated = false
 test.beforeAll(async ({ playwright }) => {
+  test.setTimeout(setUpTimeout + 60_000)
   api = await playwright.request.newContext({
     baseURL: base,
     extraHTTPHeaders: { Cookie: `ory_kratos_session=${session}`, Accept: 'application/json' },
   })
-  const outcome = await ensureProject(call, project)
-  if (outcome === 'created') console.log(`the validation project ${project} was missing and was created`)
+  projectCreated = true
+  await setUpProject(call, project, probeSource(probeDir, project), { sleep, timeoutMs: setUpTimeout, pollMs: 5_000 })
+  console.log(`the pass's project ${project} has the probe app as its active production release`)
 })
 
+// Runs after failed screens and a failed setup too, so the pass leaves no project behind.
 test.afterAll(async () => {
-  await api?.dispose()
+  try {
+    if (projectCreated) await tearDownProject(call, project)
+  } finally {
+    await api?.dispose()
+  }
 })
 
 test.beforeEach(async ({ context }) => {
