@@ -10,7 +10,8 @@
 # config.go, each with a safe default.
 #
 # It leaves in $RUNNER_TEMP/capacity-evidence: capacity.json (every step and the capacity model),
-# summary.md, ledger.json (what the run created, no credential) and capacity.log. It exits 0 when
+# summary.md, ledger.json (what the run created, no credential), capacity.log, and in services/
+# the logs since the run started of the deploy path (CAPACITY_LOG_SOURCES), redacted. It exits 0 when
 # the run measured at least one step and deleted everything it created; a step that breaches an
 # objective is the answer, not a failure.
 #
@@ -103,12 +104,51 @@ export LOOP_RUNTIME_CAPACITY_OUT="$EVIDENCE"
 LOOP_RUNTIME_CAPACITY_RUN_ID="${sha:0:7}-$(date -u +%m%d%H%M)"
 export LOOP_RUNTIME_CAPACITY_RUN_ID
 
+# The deploy path a failed deploy goes through, as "<context> <namespace> <pod name prefix>":
+# the API, which answers the 503s and 500s, the operators that provision a tenant and an app,
+# and Argo CD, whose sync a release waits for. Without them a run's failures only had the
+# API's answer, and the cause stayed in pods restarted soon after (#970).
+CAPACITY_LOG_SOURCES=(
+  "core loop-runtime-system loop-runtime-api"
+  "core loop-runtime-system loop-runtime-tenant-operator"
+  "core loop-runtime-system loop-runtime-app-operator"
+  "core argocd argocd-application-controller"
+  "core argocd argocd-repo-server"
+  "core argocd argocd-server"
+)
+
+# keep_service_logs <since>: the logs of CAPACITY_LOG_SOURCES since <since>, one file per pod in
+# $EVIDENCE/services, redacted as validate.sh redacts its own (infra/validate/redact.py). A log
+# that cannot be read is named and does not change the result; logs that cannot be redacted
+# are removed.
+keep_service_logs() {
+  local since=$1 dir="$EVIDENCE/services" context namespace prefix pod file
+  (umask 077; mkdir -p "$dir")
+  while read -r context namespace prefix; do
+    while read -r pod; do
+      [[ -n "$pod" && "$pod" == "$prefix"* ]] || continue
+      (umask 077; kubectl --context "$context" --request-timeout=60s -n "$namespace" logs "pod/$pod" --all-containers --prefix \
+        --timestamps --since-time="$since" </dev/null >"$dir/$context.$namespace.$pod.log" 2>&1) ||
+        log "the logs of $pod in $namespace on $context could not be read"
+    done < <(kubectl --context "$context" --request-timeout=60s -n "$namespace" get pods \
+      -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' </dev/null 2>/dev/null)
+  done < <(printf '%s\n' "${CAPACITY_LOG_SOURCES[@]}")
+  local -a kept=()
+  while read -r file; do kept+=("$file"); done < <(cd "$dir" && find . -type f -name '*.log' | sed 's|^\./||')
+  if (( ${#kept[@]} > 0 )) && ! python3 -I "$CHECKOUT/infra/validate/redact.py" --from "$dir" --to "$dir" -- "${kept[@]}"; then
+    rm -rf "$dir"
+    log "the logs of the deploy path could not be redacted, and were removed"
+  fi
+}
+
 log "measuring the capacity of ${sha:0:7}"
+started=$(date -u +%FT%TZ)
 code=0
 # The suite's own directory, as go test runs it: GrantEarlyAccess finds infra/staging from there.
 (cd "$CHECKOUT/infra/tests/livetest/platformcapacity" &&
   timeout --kill-after=10m 160m "$suite" -test.v -test.count=1 -test.timeout=0 -test.run '^TestPlatformCapacityLive$') \
   2>&1 | tee "$EVIDENCE/capacity.log" || code=$?
+keep_service_logs "$started"
 [[ ! -f "$EVIDENCE/summary.md" ]] || cat "$EVIDENCE/summary.md"
 (( code == 0 )) || log "the capacity run of ${sha:0:7} failed (exit $code); see capacity.log in the evidence"
 exit "$code"

@@ -85,9 +85,14 @@ type Saturation struct {
 
 // FindSaturation names what bounded the step, in this order: a refusal by the plan or a
 // rate limit; pods a cluster could not schedule; the cluster resource with the highest
-// share requested, when it is at threshold or above; the objective the step breached.
-// Nil when nothing did.
-func FindSaturation(step StepResult, threshold float64) *Saturation {
+// share requested, when it is at threshold or above and the load moved it; the objective
+// the step breached. Nil when nothing did.
+//
+// baseline is the clusters before the first deploy. A resource whose requests are no higher
+// than there is full of the platform's own pods, not of the load, and is passed over: on
+// preprod the secrets cluster sits at 16 of 17 pod slots from the start (#970). A nil
+// baseline passes nothing over.
+func FindSaturation(step StepResult, baseline *Sample, threshold float64) *Saturation {
 	if n := step.DeployFailures[FailurePlanLimit]; n > 0 {
 		return &Saturation{Resource: "plan limit (HTTP 402)", Detail: fmt.Sprintf("%d deploys refused by the plan's limits", n)}
 	}
@@ -100,9 +105,18 @@ func FindSaturation(step StepResult, threshold float64) *Saturation {
 				Detail: fmt.Sprintf("%d pods Pending on %s", c.PodsPending, c.Name)}
 		}
 	}
+	before := map[string]ClusterSample{}
+	if baseline != nil {
+		for _, c := range baseline.Clusters {
+			before[c.Name] = c
+		}
+	}
 	var top *Saturation
-	consider := func(cluster, resource string, used, allocatable float64) {
+	consider := func(cluster, resource string, used, allocatable float64, at func(ClusterSample) float64) {
 		if allocatable <= 0 {
+			return
+		}
+		if c, ok := before[cluster]; ok && used <= at(c) {
 			return
 		}
 		ratio := math.Round(used/allocatable*1000) / 1000
@@ -112,9 +126,9 @@ func FindSaturation(step StepResult, threshold float64) *Saturation {
 		}
 	}
 	for _, c := range step.Clusters {
-		consider(c.Name, "CPU", c.CPURequested, c.CPUAllocatable)
-		consider(c.Name, "memory", c.MemoryRequested, c.MemoryAllocatable)
-		consider(c.Name, "pod slots", float64(c.PodsRunning), float64(c.PodsAllocatable))
+		consider(c.Name, "CPU", c.CPURequested, c.CPUAllocatable, func(b ClusterSample) float64 { return b.CPURequested })
+		consider(c.Name, "memory", c.MemoryRequested, c.MemoryAllocatable, func(b ClusterSample) float64 { return b.MemoryRequested })
+		consider(c.Name, "pod slots", float64(c.PodsRunning), float64(c.PodsAllocatable), func(b ClusterSample) float64 { return float64(b.PodsRunning) })
 	}
 	if top != nil {
 		return top

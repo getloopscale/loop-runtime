@@ -43,6 +43,9 @@ echo "kubectl $*" >> "$CALLS"
 case "$*" in
   *"apply -f -"*) cat >/dev/null ;;
   *port-forward*) exec sleep 300 ;;
+  *"-n argocd get pods"*) printf 'argocd-application-controller-0\nargocd-repo-server-7c9\nargocd-redis-1\n' ;;
+  *"-n loop-runtime-system get pods"*) printf 'loop-runtime-api-6f8-a\nloop-console-5d-b\n' ;;
+  *" logs pod/"*) echo "a line of $*" ;;
 esac
 `, 0o755)
 	write("bin/curl", "#!/usr/bin/env bash\nexit 0\n", 0o755)
@@ -127,6 +130,27 @@ func TestPreprodCapacity_RunsTheSuiteAgainstPreprodWithWhatItNeeds(t *testing.T)
 }
 
 // A failed run keeps its exit code and still removes the database client.
+// A failed deploy is explained by the deploy path's logs, which a restart loses: the run keeps
+// them, failed or not, from when it started (#970).
+func TestPreprodCapacity_KeepsTheDeployPathsLogsOfTheRun(t *testing.T) {
+	for _, exit := range []string{"0", "1"} {
+		calls, _, out, evidence, _ := preprodCapacity(t, []string{capacitySHA}, "SUITE_EXIT="+exit)
+		for _, pod := range []string{"core.loop-runtime-system.loop-runtime-api-6f8-a", "core.argocd.argocd-application-controller-0", "core.argocd.argocd-repo-server-7c9"} {
+			if _, err := os.Stat(filepath.Join(evidence, "services", pod+".log")); err != nil {
+				t.Errorf("suite exit %s: no log of %s: %v\n%s", exit, pod, err, out)
+			}
+		}
+		for _, pod := range []string{"core.loop-runtime-system.loop-console-5d-b", "core.argocd.argocd-redis-1"} {
+			if _, err := os.Stat(filepath.Join(evidence, "services", pod+".log")); err == nil {
+				t.Errorf("suite exit %s: kept the log of %s, which no deploy goes through", exit, pod)
+			}
+		}
+		if !strings.Contains(calls, "logs pod/loop-runtime-api-6f8-a --all-containers --prefix --timestamps --since-time=") {
+			t.Errorf("suite exit %s: the API's log is not read from the run's start:\n%s", exit, calls)
+		}
+	}
+}
+
 func TestPreprodCapacity_AFailedRunFailsAndCleansUp(t *testing.T) {
 	calls, _, out, _, err := preprodCapacity(t, []string{capacitySHA}, "SUITE_EXIT=1")
 	if err == nil {
