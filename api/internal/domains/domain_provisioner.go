@@ -201,13 +201,14 @@ func (p *DomainProvisioner) startSync(ctx context.Context, key string, d ports.C
 		p.waiting = map[string]syncWait{}
 	}
 	p.waiting[key] = syncWait{since: since, deadline: since.Add(timeout)}
+	p.logger.Info("domain provisioner: sync requested", "key", key, "app", appName, "requested_at", since.UTC().Format(time.RFC3339Nano))
 	return nil
 }
 
 // awaitSync reads, once, whether the sync recorded under key has landed: an operation
 // started since the request succeeded, the Application is synced, and, when
-// healthOf names workloads (manifests.WorkloadName), they are healthy. waiting is false when no sync is
-// recorded. A sync that failed, or did not land by its deadline, is forgotten and returned
+// healthOf names workloads (manifests.WorkloadName), they are healthy. waiting is false
+// when no sync is recorded. A sync that failed, or did not land by its deadline, is forgotten and returned
 // as an error, so the next tick pushes and syncs again. A read that fails is not taken for
 // landed: the domain keeps waiting until its deadline.
 func (p *DomainProvisioner) awaitSync(ctx context.Context, key string, d ports.CustomDomain, healthOf []string) (waiting, landed bool, err error) {
@@ -240,6 +241,10 @@ func (p *DomainProvisioner) awaitSync(ctx context.Context, key string, d ports.C
 				"app", appName, "error", statusErr)
 		case synced && (healthy || len(healthOf) == 0):
 			forget()
+			// How long a domain waits on Argo CD, from the request to the tick that saw it
+			// applied and healthy: the number #962 and #969 compare with the refresh interval.
+			p.logger.Info("domain provisioner: sync landed", "key", key, "app", appName,
+				"requested_at", w.since.UTC().Format(time.RFC3339Nano), "waited_seconds", time.Since(w.since).Seconds())
 			return true, true, nil
 		}
 	}
