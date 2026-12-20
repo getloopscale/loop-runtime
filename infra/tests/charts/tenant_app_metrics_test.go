@@ -47,8 +47,9 @@ type recordingRule struct {
 	Expr   string `yaml:"expr"`
 }
 
-// storeRecordingRules returns the recording rules file the metrics store loads, and its
-// rules.
+// storeRecordingRules returns the recording rules file the metrics store loads, and the
+// rules of its tenant app group. The file's cell group (loop-runtime-cells) records per
+// cell, with no tenant labels.
 func storeRecordingRules(t *testing.T) ([]byte, []recordingRule) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "infra", "helm", "monitoring", "tenant-app-recording-rules.yml"))
@@ -57,6 +58,7 @@ func storeRecordingRules(t *testing.T) ([]byte, []recordingRule) {
 	}
 	var decoded struct {
 		Groups []struct {
+			Name  string          `yaml:"name"`
 			Rules []recordingRule `yaml:"rules"`
 		} `yaml:"groups"`
 	}
@@ -65,7 +67,12 @@ func storeRecordingRules(t *testing.T) ([]byte, []recordingRule) {
 	}
 	var rules []recordingRule
 	for _, group := range decoded.Groups {
-		rules = append(rules, group.Rules...)
+		if group.Name == "loop-runtime-tenant-apps" {
+			rules = append(rules, group.Rules...)
+		}
+	}
+	if len(rules) == 0 {
+		t.Fatal("tenant-app-recording-rules.yml has no loop-runtime-tenant-apps group")
 	}
 	return raw, rules
 }
@@ -162,5 +169,36 @@ func TestTenantAppRecordingRulesPassPromtool(t *testing.T) {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Errorf("promtool %s: %v\n%s", strings.Join(args, " "), err, out)
 		}
+	}
+}
+
+// The cell usage placement reads (api/internal/cellusage), recorded by the metrics store
+// from each cell's kube-state-metrics: what the ready, schedulable nodes offer, the CPU
+// the active pods request split by whether a node took them, the scheduled pods, and the
+// time of the cell's latest sample (testdata/cell_usage_recording_rules_promtool.yaml).
+func TestCellUsageRecordingRulesPassPromtool(t *testing.T) {
+	promtool, err := exec.LookPath("promtool")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("promtool is not on PATH, and CI must evaluate the recording rules")
+		}
+		t.Skip("promtool is not on PATH (https://prometheus.io/download)")
+	}
+	rules, _ := storeRecordingRules(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "rules.yml"), rules, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases, err := os.ReadFile("testdata/cell_usage_recording_rules_promtool.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cases.yml"), cases, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(promtool, "test", "rules", "cases.yml")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("promtool test rules: %v\n%s", err, out)
 	}
 }

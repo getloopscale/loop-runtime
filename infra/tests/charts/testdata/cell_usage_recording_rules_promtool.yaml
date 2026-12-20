@@ -1,0 +1,177 @@
+# Cases for `promtool test rules`, run by TestCellUsageRecordingRulesPassPromtool against
+# the recording rules the metrics store loads (rules.yml is written next to this file by
+# the test). The series are kube-state-metrics' as a cell's agent writes them: scraped
+# with honor_labels and labelled with the cell's `cluster`.
+rule_files:
+  - rules.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      # cell-0: two ready nodes, one cordoned and one not ready, which offer nothing.
+      - series: 'kube_node_status_allocatable{cluster="cell-0",node="a",resource="cpu",unit="core",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1.93x10'
+      - series: 'kube_node_status_allocatable{cluster="cell-0",node="a",resource="pods",unit="integer",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '29x10'
+      - series: 'kube_node_status_allocatable{cluster="cell-0",node="a",resource="memory",unit="byte",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '8000000000x10'
+      - series: 'kube_node_status_condition{cluster="cell-0",node="a",condition="Ready",status="true",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_node_status_condition{cluster="cell-0",node="a",condition="Ready",status="false",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_node_spec_unschedulable{cluster="cell-0",node="a",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_node_status_allocatable{cluster="cell-0",node="b",resource="cpu",unit="core",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1.93x10'
+      - series: 'kube_node_status_allocatable{cluster="cell-0",node="b",resource="pods",unit="integer",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '29x10'
+      - series: 'kube_node_status_allocatable{cluster="cell-0",node="b",resource="memory",unit="byte",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '8000000000x10'
+      - series: 'kube_node_status_condition{cluster="cell-0",node="b",condition="Ready",status="true",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_node_status_condition{cluster="cell-0",node="b",condition="Ready",status="false",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_node_spec_unschedulable{cluster="cell-0",node="b",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_node_status_allocatable{cluster="cell-0",node="cordoned",resource="cpu",unit="core",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1.93x10'
+      - series: 'kube_node_status_allocatable{cluster="cell-0",node="cordoned",resource="pods",unit="integer",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '29x10'
+      - series: 'kube_node_status_allocatable{cluster="cell-0",node="cordoned",resource="memory",unit="byte",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '8000000000x10'
+      - series: 'kube_node_status_condition{cluster="cell-0",node="cordoned",condition="Ready",status="true",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_node_status_condition{cluster="cell-0",node="cordoned",condition="Ready",status="false",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_node_spec_unschedulable{cluster="cell-0",node="cordoned",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_node_status_allocatable{cluster="cell-0",node="notready",resource="cpu",unit="core",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1.93x10'
+      - series: 'kube_node_status_allocatable{cluster="cell-0",node="notready",resource="pods",unit="integer",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '29x10'
+      - series: 'kube_node_status_allocatable{cluster="cell-0",node="notready",resource="memory",unit="byte",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '8000000000x10'
+      - series: 'kube_node_status_condition{cluster="cell-0",node="notready",condition="Ready",status="true",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_node_status_condition{cluster="cell-0",node="notready",condition="Ready",status="false",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_node_spec_unschedulable{cluster="cell-0",node="notready",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      # A running pod of two containers, a pod no node took yet, and a finished job.
+      - series: 'kube_pod_info{cluster="cell-0",namespace="tn-1",pod="web",node="a",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_pod_status_phase{cluster="cell-0",namespace="tn-1",pod="web",phase="Pending",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_status_phase{cluster="cell-0",namespace="tn-1",pod="web",phase="Running",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_pod_status_phase{cluster="cell-0",namespace="tn-1",pod="web",phase="Succeeded",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_status_phase{cluster="cell-0",namespace="tn-1",pod="web",phase="Failed",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_status_phase{cluster="cell-0",namespace="tn-1",pod="web",phase="Unknown",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_container_resource_requests{cluster="cell-0",namespace="tn-1",pod="web",container="c0",node="a",resource="cpu",unit="core",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0.25x10'
+      - series: 'kube_pod_container_resource_requests{cluster="cell-0",namespace="tn-1",pod="web",container="c0",node="a",resource="memory",unit="byte",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '100000000x10'
+      - series: 'kube_pod_container_resource_requests{cluster="cell-0",namespace="tn-1",pod="web",container="c1",node="a",resource="cpu",unit="core",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0.25x10'
+      - series: 'kube_pod_container_resource_requests{cluster="cell-0",namespace="tn-1",pod="web",container="c1",node="a",resource="memory",unit="byte",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '100000000x10'
+      - series: 'kube_pod_info{cluster="cell-0",namespace="tn-2",pod="web",node="",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_pod_status_phase{cluster="cell-0",namespace="tn-2",pod="web",phase="Pending",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_pod_status_phase{cluster="cell-0",namespace="tn-2",pod="web",phase="Running",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_status_phase{cluster="cell-0",namespace="tn-2",pod="web",phase="Succeeded",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_status_phase{cluster="cell-0",namespace="tn-2",pod="web",phase="Failed",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_status_phase{cluster="cell-0",namespace="tn-2",pod="web",phase="Unknown",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_container_resource_requests{cluster="cell-0",namespace="tn-2",pod="web",container="c0",node="",resource="cpu",unit="core",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_pod_container_resource_requests{cluster="cell-0",namespace="tn-2",pod="web",container="c0",node="",resource="memory",unit="byte",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '100000000x10'
+      - series: 'kube_pod_info{cluster="cell-0",namespace="tn-2",pod="job",node="a",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_pod_status_phase{cluster="cell-0",namespace="tn-2",pod="job",phase="Pending",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_status_phase{cluster="cell-0",namespace="tn-2",pod="job",phase="Running",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_status_phase{cluster="cell-0",namespace="tn-2",pod="job",phase="Succeeded",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_pod_status_phase{cluster="cell-0",namespace="tn-2",pod="job",phase="Failed",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_status_phase{cluster="cell-0",namespace="tn-2",pod="job",phase="Unknown",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_container_resource_requests{cluster="cell-0",namespace="tn-2",pod="job",container="c0",node="a",resource="cpu",unit="core",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '2x10'
+      - series: 'kube_pod_container_resource_requests{cluster="cell-0",namespace="tn-2",pod="job",container="c0",node="a",resource="memory",unit="byte",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '100000000x10'
+      # cell-1: one node whose series stopped at 2m, and a pod named like one of cell-0.
+      - series: 'kube_node_status_allocatable{cluster="cell-1",node="x",resource="cpu",unit="core",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '3.86x2'
+      - series: 'kube_node_status_allocatable{cluster="cell-1",node="x",resource="pods",unit="integer",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '58x10'
+      - series: 'kube_node_status_allocatable{cluster="cell-1",node="x",resource="memory",unit="byte",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '8000000000x10'
+      - series: 'kube_node_status_condition{cluster="cell-1",node="x",condition="Ready",status="true",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_node_status_condition{cluster="cell-1",node="x",condition="Ready",status="false",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_node_spec_unschedulable{cluster="cell-1",node="x",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_info{cluster="cell-1",namespace="tn-1",pod="web",node="x",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_pod_status_phase{cluster="cell-1",namespace="tn-1",pod="web",phase="Pending",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_status_phase{cluster="cell-1",namespace="tn-1",pod="web",phase="Running",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '1x10'
+      - series: 'kube_pod_status_phase{cluster="cell-1",namespace="tn-1",pod="web",phase="Succeeded",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_status_phase{cluster="cell-1",namespace="tn-1",pod="web",phase="Failed",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_status_phase{cluster="cell-1",namespace="tn-1",pod="web",phase="Unknown",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0x10'
+      - series: 'kube_pod_container_resource_requests{cluster="cell-1",namespace="tn-1",pod="web",container="c0",node="x",resource="cpu",unit="core",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '0.1x10'
+      - series: 'kube_pod_container_resource_requests{cluster="cell-1",namespace="tn-1",pod="web",container="c0",node="x",resource="memory",unit="byte",job="kubernetes-service-endpoints",service="kube-state-metrics"}'
+        values: '100000000x10'
+    promql_expr_test:
+      - expr: loop_runtime_cell_resource:kube_node_status_allocatable:sum
+        eval_time: 5m
+        exp_samples:
+          - labels: 'loop_runtime_cell_resource:kube_node_status_allocatable:sum{cluster="cell-0",resource="cpu"}'
+            value: 3.86
+          - labels: 'loop_runtime_cell_resource:kube_node_status_allocatable:sum{cluster="cell-0",resource="pods"}'
+            value: 58
+          - labels: 'loop_runtime_cell_resource:kube_node_status_allocatable:sum{cluster="cell-1",resource="cpu"}'
+            value: 3.86
+          - labels: 'loop_runtime_cell_resource:kube_node_status_allocatable:sum{cluster="cell-1",resource="pods"}'
+            value: 58
+      - expr: loop_runtime_cell_state:kube_pod_container_resource_requests_cpu_cores:sum
+        eval_time: 5m
+        exp_samples:
+          - labels: 'loop_runtime_cell_state:kube_pod_container_resource_requests_cpu_cores:sum{cluster="cell-0",state="scheduled"}'
+            value: 0.5
+          - labels: 'loop_runtime_cell_state:kube_pod_container_resource_requests_cpu_cores:sum{cluster="cell-0",state="pending"}'
+            value: 1
+          - labels: 'loop_runtime_cell_state:kube_pod_container_resource_requests_cpu_cores:sum{cluster="cell-1",state="scheduled"}'
+            value: 0.1
+      - expr: loop_runtime_cell:kube_pod_scheduled:count
+        eval_time: 5m
+        exp_samples:
+          - labels: 'loop_runtime_cell:kube_pod_scheduled:count{cluster="cell-0"}'
+            value: 1
+          - labels: 'loop_runtime_cell:kube_pod_scheduled:count{cluster="cell-1"}'
+            value: 1
+      # The time of the cell's latest kube-state-metrics sample: cell-1's stopped at 2m.
+      - expr: loop_runtime_cell:kube_state_metrics_sample:timestamp
+        eval_time: 5m
+        exp_samples:
+          - labels: 'loop_runtime_cell:kube_state_metrics_sample:timestamp{cluster="cell-0"}'
+            value: 300
+          - labels: 'loop_runtime_cell:kube_state_metrics_sample:timestamp{cluster="cell-1"}'
+            value: 120

@@ -32,10 +32,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db/dbtx"
 	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
@@ -182,4 +184,32 @@ func pinTenantToCellTx(ctx context.Context, tx generated.DBTX, tenantID, cellID 
 // bridge returns the sqlc-compatible DBTX from s.DB.
 func (s *PostgresCellStore) bridge() generated.DBTX {
 	return db.Generated(s.DB)
+}
+
+// ClosedCells returns the cells whose status refuses new tenants (draining,
+// maintenance, retired) with that status, satisfying placement.TenantCellQuerier
+// (getloopscale/loop-runtime#784).
+func (s *PostgresCellStore) ClosedCells(ctx context.Context) (map[string]string, error) {
+	rows, err := generated.New().ListClosedCells(ctx, s.bridge())
+	if err != nil {
+		return nil, fmt.Errorf("cell store: query closed cells: %w", err)
+	}
+	closed := make(map[string]string, len(rows))
+	for _, row := range rows {
+		closed[row.CellID] = row.Status
+	}
+	return closed, nil
+}
+
+// TenantsPlacedSince counts the tenants placed on a cell after an instant,
+// satisfying placement.TenantCellQuerier.
+func (s *PostgresCellStore) TenantsPlacedSince(ctx context.Context, cellID string, since time.Time) (int, error) {
+	placed, err := generated.New().CountTenantsPlacedSince(ctx, s.bridge(), generated.CountTenantsPlacedSinceParams{
+		CellID:    cellID,
+		CreatedAt: pgtype.Timestamptz{Time: since, Valid: true},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("cell store: count tenants placed on %s since %s: %w", cellID, since.Format(time.RFC3339), err)
+	}
+	return int(placed), nil
 }

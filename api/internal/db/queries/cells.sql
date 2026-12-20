@@ -72,3 +72,20 @@ UPDATE tenants SET cell_id = $1 WHERE id = $2;
 SELECT cell_id, capacity_tenants_max::integer AS capacity_tenants_max
 FROM cells
 WHERE capacity_tenants_max IS NOT NULL;
+
+-- name: ListClosedCells :many
+-- Cells whose status refuses new tenants: draining, maintenance, retired.
+-- Automatic placement skips them, the rule PinTenantToCell already applies
+-- (getloopscale/loop-runtime#784). A cell with no row stays eligible.
+-- `cells` is not tenant-owned.
+SELECT cell_id, status FROM cells WHERE status <> 'active';
+
+-- name: CountTenantsPlacedSince :one
+-- Tenants placed on a cell after an instant: the tenants a cell's usage sample
+-- taken at that instant cannot see yet. Read by the placement engine under the
+-- placement lock.
+-- tenantpredicate:exempt — aggregated across all tenants by design;
+-- routing/metrics paths are admin-scope.
+SELECT COUNT(*)::bigint AS placed
+FROM tenants
+WHERE cell_id = $1 AND created_at > $2;
