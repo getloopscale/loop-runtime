@@ -136,3 +136,22 @@ func (h *issuedKeysHarness) writeSecret(doc map[string]string) {
 		h.t.Fatal(err)
 	}
 }
+
+// The operator secret of loop-runtime-api's admin routes, which the validation run pins one
+// tenant per cell with (#1002): 32 random bytes in hexadecimal, made once.
+func TestTheSeedMakesTheAPIAdminServiceSecretOnce(t *testing.T) {
+	h := newIssuedKeysHarness(t, `{}`)
+	runPlatformSeed(t, h)
+	secret := h.secret()
+	const key = "api-admin-service-auth-secret"
+	if raw, err := hex.DecodeString(secret[key]); err != nil || len(raw) != 32 {
+		t.Fatalf("%s is not 32 bytes in hexadecimal (%d bytes, %v)", key, len(raw), err)
+	}
+	if secret[key] == secret["service-auth-secret"] {
+		t.Error("the admin secret is the service-auth secret loop-console holds")
+	}
+	runPlatformSeed(t, h)
+	if again := h.secret(); again[key] != secret[key] {
+		t.Errorf("%s changed on a second run", key)
+	}
+}
