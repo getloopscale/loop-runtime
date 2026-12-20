@@ -1091,7 +1091,7 @@ CREATE TABLE public.tenants (
     display_name text DEFAULT ''::text NOT NULL,
     slug text NOT NULL,
     owner_id text NOT NULL,
-    cell_id text DEFAULT 'cell-0'::text NOT NULL,
+    cell_id text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     account_id text NOT NULL

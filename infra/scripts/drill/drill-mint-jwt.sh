@@ -219,7 +219,7 @@ log "Seeding user=$SEED_USER_ID tenant=$SEED_TENANT_ID role=$SEED_ROLE"
 SEED_SQL="$(loop_runtime_ops sql bootstrap-user \
   --user-id "$SEED_USER_ID" --email "$SEED_EMAIL" --display-name "$SEED_DISPLAY_NAME" \
   --username "$SEED_USERNAME" --account-id "$SEED_ACCOUNT_ID" \
-  --tenant-id "$SEED_TENANT_ID" --role "$SEED_ROLE")"
+  --tenant-id "$SEED_TENANT_ID" --cell-id "${SEED_CELL_ID:-cell-0}" --role "$SEED_ROLE")"
 run_psql -c "$SEED_SQL" >/dev/null
 log "Seed complete"
 
