@@ -8,8 +8,12 @@
 // kube-state-metrics (the loop-runtime-cells group of
 // infra/helm/monitoring/tenant-app-recording-rules.yml). kube-state-metrics
 // already watches every node and pod of the cell and the cell's agent already
-// writes its series to the store, so placement adds four instant queries per
-// round on the store and no request at all on a cell's API server.
+// writes its series to the store, so placement adds five instant queries per
+// round on the store and no request at all on a cell's API server. The pool
+// limits come the same way: kube-state-metrics exports each Karpenter
+// NodePool's spec.limits and status.resources (its custom resource state in
+// infra/helm/monitoring/values-kube-state-metrics.yaml), so the limit is read
+// from the NodePool object itself and cannot drift from what Karpenter enforces.
 package cellusage
 
 import (
@@ -29,12 +33,18 @@ import (
 
 // The recorded series, each labelled with the cell's id in `cluster`.
 const (
-	// AllocatableSeries is what the Ready, schedulable nodes offer, by
-	// `resource`: "cpu" in cores, "pods" in slots.
+	// AllocatableSeries is what the cell's app nodes offer (Ready, not cordoned,
+	// no NoSchedule or NoExecute taint), by `resource`: "cpu" in cores,
+	// "memory" in bytes, "pods" in slots.
 	AllocatableSeries = "loop_runtime_cell_resource:kube_node_status_allocatable:sum"
-	// RequestedCPUSeries is the CPU the active pods request, in cores, by
-	// `state`: "scheduled" or "pending" (no node yet).
-	RequestedCPUSeries = "loop_runtime_cell_state:kube_pod_container_resource_requests_cpu_cores:sum"
+	// PoolHeadroomSeries is what the cell's untainted NodePools can still add
+	// before their limits, by `resource`: "cpu" in cores, "memory" in bytes. A
+	// cell with no NodePool has no series and can reach only its nodes.
+	PoolHeadroomSeries = "loop_runtime_cell_resource:kube_nodepool_headroom:sum"
+	// RequestedSeries is what the active pods request, by `resource` ("cpu" in
+	// cores, "memory" in bytes) and `state`: "scheduled" on an app node, or
+	// "pending" (no node yet).
+	RequestedSeries = "loop_runtime_cell_state_resource:kube_pod_container_resource_requests:sum"
 	// ScheduledPodsSeries counts the active pods a node took.
 	ScheduledPodsSeries = "loop_runtime_cell:kube_pod_scheduled:count"
 	// SampleTimeSeries is the time, in seconds, of the cell's latest
@@ -139,7 +149,7 @@ func (s *Sampler) CellUsage(context.Context) (map[string]placement.CellUsage, er
 
 func (s *Sampler) read(ctx context.Context) (map[string]placement.CellUsage, error) {
 	series := map[string]model.Vector{}
-	for _, name := range []string{SampleTimeSeries, AllocatableSeries, RequestedCPUSeries, ScheduledPodsSeries} {
+	for _, name := range []string{SampleTimeSeries, AllocatableSeries, PoolHeadroomSeries, RequestedSeries, ScheduledPodsSeries} {
 		vector, err := s.store.Query(ctx, name)
 		if err != nil {
 			return nil, err
@@ -170,25 +180,49 @@ func (s *Sampler) read(ctx context.Context) (map[string]placement.CellUsage, err
 			usage[cell] = u
 		}
 	}
+	// A cell is measured only with its node CPU and its scheduled CPU requests:
+	// without either it would look empty and draw every tenant.
+	nodes, requests := map[string]bool{}, map[string]bool{}
 	update(AllocatableSeries, func(u *placement.CellUsage, sm *model.Sample, v float64) {
 		switch sm.Metric["resource"] {
 		case "cpu":
 			u.AllocatableCPUMillis = millis(v)
+			nodes[string(sm.Metric["cluster"])] = true
+		case "memory":
+			u.AllocatableMemoryBytes = byteCount(v)
 		case "pods":
 			u.AllocatablePods = int64(math.Round(v))
 		}
 	})
-	update(RequestedCPUSeries, func(u *placement.CellUsage, sm *model.Sample, v float64) {
-		switch sm.Metric["state"] {
-		case "scheduled":
+	update(PoolHeadroomSeries, func(u *placement.CellUsage, sm *model.Sample, v float64) {
+		switch sm.Metric["resource"] {
+		case "cpu":
+			u.PoolCPUHeadroomMillis = millis(v)
+		case "memory":
+			u.PoolMemoryHeadroomBytes = byteCount(v)
+		}
+	})
+	update(RequestedSeries, func(u *placement.CellUsage, sm *model.Sample, v float64) {
+		switch [2]model.LabelValue{sm.Metric["state"], sm.Metric["resource"]} {
+		case [2]model.LabelValue{"scheduled", "cpu"}:
 			u.RequestedCPUMillis = millis(v)
-		case "pending":
+			requests[string(sm.Metric["cluster"])] = true
+		case [2]model.LabelValue{"pending", "cpu"}:
 			u.PendingCPUMillis = millis(v)
+		case [2]model.LabelValue{"scheduled", "memory"}:
+			u.RequestedMemoryBytes = byteCount(v)
+		case [2]model.LabelValue{"pending", "memory"}:
+			u.PendingMemoryBytes = byteCount(v)
 		}
 	})
 	update(ScheduledPodsSeries, func(u *placement.CellUsage, _ *model.Sample, v float64) {
 		u.ScheduledPods = int64(math.Round(v))
 	})
+	for cell := range usage {
+		if !nodes[cell] || !requests[cell] {
+			delete(usage, cell)
+		}
+	}
 	return usage, nil
 }
 
@@ -204,3 +238,5 @@ func cellValue(sm *model.Sample) (string, float64, bool) {
 }
 
 func millis(cores float64) int64 { return int64(math.Round(cores * 1000)) }
+
+func byteCount(v float64) int64 { return int64(math.Round(v)) }

@@ -27,6 +27,9 @@ type CellPlacement struct {
 	Tenants int     `json:"tenants"`
 	AppPods int     `json:"app_pods"`
 	CPUFree float64 `json:"cpu_free_cores"`
+	// CPUReachable is the CPU the cell can reach (ClusterSample.CPUReachableFree), or CPUFree
+	// where the sample has no such number. The imbalance guard compares it.
+	CPUReachable float64 `json:"cpu_reachable_free_cores"`
 }
 
 // PlacementSampler reads where the tenants' app pods run. A Sampler may be one; the run then
@@ -41,6 +44,14 @@ func cpuFree(c ClusterSample) float64 {
 	return math.Round((c.CPUAllocatable-c.CPURequested)*1000) / 1000
 }
 
+// reachableFree is the CPU a cell can reach, or its free CPU where the sample has no reach.
+func reachableFree(c ClusterSample) float64 {
+	if c.CPUReachableFree != nil {
+		return math.Round(*c.CPUReachableFree*1000) / 1000
+	}
+	return cpuFree(c)
+}
+
 // CellPlacements counts, for each cell of clusters, the run's tenants and their app pods.
 // A tenant counts on the cell that runs most of its pods; tenants outside the run do not
 // count.
@@ -51,7 +62,7 @@ func CellPlacements(tenants []Tenant, pods TenantPods, clusters []ClusterSample)
 		if !isCell(c.Name) {
 			continue
 		}
-		byCell[c.Name] = &CellPlacement{Cell: c.Name, CPUFree: cpuFree(c)}
+		byCell[c.Name] = &CellPlacement{Cell: c.Name, CPUFree: cpuFree(c), CPUReachable: reachableFree(c)}
 		order = append(order, c.Name)
 	}
 	for _, t := range tenants {
@@ -83,10 +94,11 @@ func CellPlacements(tenants []Tenant, pods TenantPods, clusters []ClusterSample)
 }
 
 // PlacementImbalance returns why the run must stop, or "". It stops when at least two of the
-// run's tenants are placed, all on one cell, and another cell had more free CPU both when
+// run's tenants are placed, all on one cell, and another cell could reach more CPU both when
 // the run began (baseline) and at the end of the step. Load-aware placement sends the first
-// tenant to the freer cell, so this is placement ignoring load, or falling back to the
-// tenant count (loop_runtime_placement_decisions_total{rule="tenant_count_fallback"}).
+// tenant to the cell that can reach more (#988), so this is placement ignoring load, or
+// falling back to the tenant count
+// (loop_runtime_placement_decisions_total{rule="tenant_count_fallback"}).
 func PlacementImbalance(cells []CellPlacement, baseline []ClusterSample) string {
 	placed, home := 0, ""
 	for _, c := range cells {
@@ -103,7 +115,7 @@ func PlacementImbalance(cells []CellPlacement, baseline []ClusterSample) string 
 	}
 	before := map[string]float64{}
 	for _, c := range baseline {
-		before[c.Name] = cpuFree(c)
+		before[c.Name] = reachableFree(c)
 	}
 	var chosen CellPlacement
 	for _, c := range cells {
@@ -115,9 +127,9 @@ func PlacementImbalance(cells []CellPlacement, baseline []ClusterSample) string 
 		if c.Cell == home {
 			continue
 		}
-		if c.CPUFree > chosen.CPUFree && before[c.Cell] > before[home] {
-			return fmt.Sprintf("%s: the run's %d tenants are all on %s (%.2f cores free, %.2f at the start) while %s has %.2f free (%.2f at the start); check loop_runtime_placement_decisions_total by rule",
-				StopPlacementImbalance, placed, home, chosen.CPUFree, before[home], c.Cell, c.CPUFree, before[c.Cell])
+		if c.CPUReachable > chosen.CPUReachable && before[c.Cell] > before[home] {
+			return fmt.Sprintf("%s: the run's %d tenants are all on %s (%.2f cores it can reach, %.2f at the start) while %s can reach %.2f (%.2f at the start); check loop_runtime_placement_decisions_total by rule",
+				StopPlacementImbalance, placed, home, chosen.CPUReachable, before[home], c.Cell, c.CPUReachable, before[c.Cell])
 		}
 	}
 	return ""

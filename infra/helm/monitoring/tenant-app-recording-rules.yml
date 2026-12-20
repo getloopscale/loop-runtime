@@ -146,17 +146,21 @@ groups:
             loop_runtime_pod:kube_pod_labels:max
           )
 
-  # What each cell offers and what its pods ask, read by load-aware placement
-  # (api/internal/cellusage, getloopscale/loop-runtime#980) from the series of the
-  # cell's kube-state-metrics. Every series carries the cell's `cluster`:
+  # What each cell can reach and what its pods ask, read by load-aware placement
+  # (api/internal/cellusage, getloopscale/loop-runtime#980 and #988) from the series of the
+  # cell's kube-state-metrics. Every series carries the cell's `cluster`. An app node is
+  # Ready, not cordoned and has no NoSchedule or NoExecute taint:
   #
   #   loop_runtime_cell_resource:kube_node_status_allocatable:sum
-  #       allocatable `cpu` (cores) and `pods` of the cell's Ready, schedulable nodes
-  #   loop_runtime_cell_state:kube_pod_container_resource_requests_cpu_cores:sum
-  #       CPU requested by the containers of the Pending and Running pods, by `state`:
-  #       "scheduled" when a node took the pod, "pending" when none has yet
+  #       allocatable `cpu` (cores), `memory` (bytes) and `pods` of the cell's app nodes
+  #   loop_runtime_cell_resource:kube_nodepool_headroom:sum
+  #       `cpu` (cores) and `memory` (bytes) the cell's untainted Karpenter NodePools can
+  #       still add before their limits
+  #   loop_runtime_cell_state_resource:kube_pod_container_resource_requests:sum
+  #       `cpu` and `memory` requested by the containers of the Pending and Running pods,
+  #       by `state`: "scheduled" when an app node took the pod, "pending" when no node has
   #   loop_runtime_cell:kube_pod_scheduled:count
-  #       Pending and Running pods a node took, which use the nodes' pod slots
+  #       Pending and Running pods an app node took, which use its pod slots
   #   loop_runtime_cell:kube_state_metrics_sample:timestamp
   #       the time, in seconds, of the cell's latest kube-state-metrics sample, which
   #       placement compares with its bound before it trusts the numbers above
@@ -172,12 +176,42 @@ groups:
           max by (cluster, node) (kube_node_status_condition{condition="Ready", status="true"})
             * on (cluster, node)
           (1 - max by (cluster, node) (kube_node_spec_unschedulable))
+      # 1 for a node an app can be scheduled on: schedulable and with no NoSchedule or
+      # NoExecute taint. The sandbox node (loopsandbox=firecracker) and a control plane node
+      # offer nothing to apps, so they add nothing to a cell's headroom (#988).
+      - record: loop_runtime_node:app_schedulable:max
+        expr: |-
+          loop_runtime_node:schedulable:max
+            unless on (cluster, node)
+          kube_node_spec_taint{effect=~"NoSchedule|NoExecute"}
       - record: loop_runtime_cell_resource:kube_node_status_allocatable:sum
         expr: |-
           sum by (cluster, resource) (
-            max by (cluster, node, resource) (kube_node_status_allocatable{resource=~"cpu|pods"})
+            max by (cluster, node, resource) (kube_node_status_allocatable{resource=~"cpu|memory|pods"})
               * on (cluster, node) group_left ()
-            loop_runtime_node:schedulable:max
+            loop_runtime_node:app_schedulable:max
+          )
+      # What each untainted Karpenter NodePool of a cell can still add before its limit,
+      # from the NodePool object as kube-state-metrics exports it (its custom resource
+      # state in values-kube-state-metrics.yaml). A pool with no usage yet has no
+      # status.resources entry and can add its whole limit; a pool past its limit adds
+      # nothing; a resource with no limit has no series and adds nothing. With it a cell
+      # whose pool is unused is not mistaken for a full one (#988).
+      - record: loop_runtime_cell_resource:kube_nodepool_headroom:sum
+        expr: |-
+          sum by (cluster, resource) (
+            clamp_min(
+              max by (cluster, nodepool, resource) (kube_nodepool_spec_limit{resource=~"cpu|memory"})
+                - on (cluster, nodepool, resource)
+              (
+                max by (cluster, nodepool, resource) (kube_nodepool_status_resources{resource=~"cpu|memory"})
+                  or on (cluster, nodepool, resource)
+                max by (cluster, nodepool, resource) (kube_nodepool_spec_limit{resource=~"cpu|memory"}) * 0
+              ),
+              0
+            )
+              unless on (cluster, nodepool)
+            kube_nodepool_spec_template_taint_info{effect=~"NoSchedule|NoExecute"}
           )
       # A pod that is Pending or Running, and so holds or wants resources.
       - record: loop_runtime_pod:kube_pod_status_phase_active:max
@@ -187,21 +221,31 @@ groups:
       - record: loop_runtime_pod:kube_pod_info_scheduled:max
         expr: |-
           max by (cluster, namespace, pod) (kube_pod_info{node!=""})
-      - record: loop_runtime_cell_state:kube_pod_container_resource_requests_cpu_cores:sum
+      # A pod an app node took.
+      - record: loop_runtime_pod:kube_pod_info_app_node:max
+        expr: |-
+          max by (cluster, namespace, pod) (
+            max by (cluster, namespace, pod, node) (kube_pod_info{node!=""})
+              * on (cluster, node) group_left ()
+            loop_runtime_node:app_schedulable:max
+          )
+      # Requests, by resource, of the active pods on app nodes (scheduled) and of the
+      # active pods no node took yet (pending).
+      - record: loop_runtime_cell_state_resource:kube_pod_container_resource_requests:sum
         expr: |-
           label_replace(
-            sum by (cluster) (
-              sum by (cluster, namespace, pod) (kube_pod_container_resource_requests{resource="cpu"})
-                * on (cluster, namespace, pod) loop_runtime_pod:kube_pod_status_phase_active:max
-                * on (cluster, namespace, pod) loop_runtime_pod:kube_pod_info_scheduled:max
+            sum by (cluster, resource) (
+              sum by (cluster, namespace, pod, resource) (kube_pod_container_resource_requests{resource=~"cpu|memory"})
+                * on (cluster, namespace, pod) group_left () loop_runtime_pod:kube_pod_status_phase_active:max
+                * on (cluster, namespace, pod) group_left () loop_runtime_pod:kube_pod_info_app_node:max
             ),
             "state", "scheduled", "", "")
           or
           label_replace(
-            sum by (cluster) (
+            sum by (cluster, resource) (
               (
-                sum by (cluster, namespace, pod) (kube_pod_container_resource_requests{resource="cpu"})
-                  * on (cluster, namespace, pod) loop_runtime_pod:kube_pod_status_phase_active:max
+                sum by (cluster, namespace, pod, resource) (kube_pod_container_resource_requests{resource=~"cpu|memory"})
+                  * on (cluster, namespace, pod) group_left () loop_runtime_pod:kube_pod_status_phase_active:max
               )
               unless on (cluster, namespace, pod) loop_runtime_pod:kube_pod_info_scheduled:max
             ),
@@ -210,7 +254,7 @@ groups:
         expr: |-
           count by (cluster) (
             loop_runtime_pod:kube_pod_status_phase_active:max
-              * on (cluster, namespace, pod) loop_runtime_pod:kube_pod_info_scheduled:max
+              * on (cluster, namespace, pod) loop_runtime_pod:kube_pod_info_app_node:max
           )
       - record: loop_runtime_cell:kube_state_metrics_sample:timestamp
         expr: |-

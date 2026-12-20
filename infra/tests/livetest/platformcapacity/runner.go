@@ -57,16 +57,20 @@ type Deployer interface {
 // ClusterSample is one cluster at one time. PodsPending counts the pods the scheduler
 // could not place (PodScheduled false, Unschedulable).
 type ClusterSample struct {
-	Name              string         `json:"name"`
-	Nodes             int            `json:"nodes"`
-	InstanceTypes     map[string]int `json:"instance_types,omitempty"`
-	CPUAllocatable    float64        `json:"cpu_allocatable_cores"`
-	CPURequested      float64        `json:"cpu_requested_cores"`
-	MemoryAllocatable float64        `json:"memory_allocatable_bytes"`
-	MemoryRequested   float64        `json:"memory_requested_bytes"`
-	PodsAllocatable   int            `json:"pods_allocatable"`
-	PodsRunning       int            `json:"pods_running"`
-	PodsPending       int            `json:"pods_unschedulable"`
+	Name           string         `json:"name"`
+	Nodes          int            `json:"nodes"`
+	InstanceTypes  map[string]int `json:"instance_types,omitempty"`
+	CPUAllocatable float64        `json:"cpu_allocatable_cores"`
+	CPURequested   float64        `json:"cpu_requested_cores"`
+	// CPUReachableFree is the CPU a cell can reach, as placement measures it: its app nodes
+	// plus its NodePools' unprovisioned limits, less what its pods request and what waits for
+	// a node (the loop-runtime-cells recorded series). Nil where the store has none.
+	CPUReachableFree  *float64 `json:"cpu_reachable_free_cores,omitempty"`
+	MemoryAllocatable float64  `json:"memory_allocatable_bytes"`
+	MemoryRequested   float64  `json:"memory_requested_bytes"`
+	PodsAllocatable   int      `json:"pods_allocatable"`
+	PodsRunning       int      `json:"pods_running"`
+	PodsPending       int      `json:"pods_unschedulable"`
 	// MaxPodsPerNode is the largest pod allocatable of a node: the CNI's limit, observed.
 	MaxPodsPerNode int `json:"max_pods_per_node,omitempty"`
 	// Source says where the numbers came from: the metrics store, or kubectl where the
