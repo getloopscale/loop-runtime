@@ -7,10 +7,14 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 // runPlatformSeed runs seed-aws-platform-secret.sh against the fake aws of h.
@@ -73,5 +77,62 @@ func TestTheSeedMakesLoopSandboxKeysItsAPIAccepts(t *testing.T) {
 	}
 	if secret["loopsandbox-snapshot-key"] == secret["loopsandbox-secrets-key"] {
 		t.Error("the snapshot key and the secrets key are the same")
+	}
+}
+
+// Argo CD's argocd-secret comes from the platform secret (#1002): its server key, and the
+// admin password with the bcrypt hash Argo CD reads, made once and kept as a pair.
+func TestTheSeedMakesArgoCDsSecretKeysAndAMatchingAdminHash(t *testing.T) {
+	h := newIssuedKeysHarness(t, `{}`)
+	runPlatformSeed(t, h)
+	secret := h.secret()
+	for _, k := range []string{"argocd-server-secretkey", "argocd-admin-password"} {
+		if raw, err := hex.DecodeString(secret[k]); err != nil || len(raw) != 32 {
+			t.Errorf("%s is not 32 bytes in hexadecimal (%d bytes, %v)", k, len(raw), err)
+		}
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(secret["argocd-admin-password-bcrypt"]), []byte(secret["argocd-admin-password"])); err != nil {
+		t.Fatalf("argocd-admin-password-bcrypt is not a hash of argocd-admin-password: %v", err)
+	}
+	if _, err := time.Parse(time.RFC3339, secret["argocd-admin-password-mtime"]); err != nil {
+		t.Errorf("argocd-admin-password-mtime %q is not an RFC 3339 time: %v", secret["argocd-admin-password-mtime"], err)
+	}
+
+	// A second run keeps all four.
+	runPlatformSeed(t, h)
+	again := h.secret()
+	for _, k := range []string{"argocd-server-secretkey", "argocd-admin-password", "argocd-admin-password-bcrypt", "argocd-admin-password-mtime"} {
+		if again[k] != secret[k] {
+			t.Errorf("%s changed on a second run", k)
+		}
+	}
+}
+
+// An operator who rotates the admin password gets a new hash on the next run.
+func TestTheSeedRehashesARotatedArgoCDAdminPassword(t *testing.T) {
+	h := newIssuedKeysHarness(t, `{}`)
+	runPlatformSeed(t, h)
+	secret := h.secret()
+	secret["argocd-admin-password"] = "rotated-by-an-operator"
+	h.writeSecret(secret)
+	runPlatformSeed(t, h)
+	again := h.secret()
+	if err := bcrypt.CompareHashAndPassword([]byte(again["argocd-admin-password-bcrypt"]), []byte("rotated-by-an-operator")); err != nil {
+		t.Fatalf("the hash does not follow the rotated password: %v", err)
+	}
+	if again["argocd-admin-password-mtime"] == secret["argocd-admin-password-mtime"] && again["argocd-admin-password-bcrypt"] == secret["argocd-admin-password-bcrypt"] {
+		t.Error("nothing changed after a rotation")
+	}
+}
+
+// writeSecret replaces what the fake Secrets Manager holds, as an operator's edit would.
+func (h *issuedKeysHarness) writeSecret(doc map[string]string) {
+	h.t.Helper()
+	data, err := json.Marshal(doc)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.dir, "secret.json"), data, 0o600); err != nil {
+		h.t.Fatal(err)
 	}
 }

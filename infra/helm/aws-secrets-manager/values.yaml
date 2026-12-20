@@ -1,3 +1,7 @@
+# argocd-secret and argocd-initial-admin-secret from platformSecret (templates/argocd-secrets.yaml),
+# with the argocd namespace. Needs coreSecrets.
+argocdSecret: false
+
 # The AWS region the secrets live in.
 region: ""
 
