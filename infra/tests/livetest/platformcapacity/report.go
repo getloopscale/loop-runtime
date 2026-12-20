@@ -106,6 +106,22 @@ func RenderSummary(r Report) string {
 			line("%s", p)
 		}
 	}
+	var cells []string
+	for _, s := range r.Steps {
+		for _, c := range s.Cells {
+			cells = append(cells, fmt.Sprintf("| %d | %s | %d | %d | %.2f |", s.Apps, c.Cell, c.Tenants, c.AppPods, c.CPUFree))
+		}
+	}
+	if len(cells) > 0 {
+		line("")
+		line("### The run's tenants and app pods per cell, after each step")
+		line("")
+		line("| apps | cell | tenants | app pods | CPU free (cores) |")
+		line("| --- | --- | --- | --- | --- |")
+		for _, c := range cells {
+			line("%s", c)
+		}
+	}
 	line("")
 	line("### Capacity model (from the configuration; the run above confirms or refutes it)")
 	line("")

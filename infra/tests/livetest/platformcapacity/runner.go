@@ -137,7 +137,10 @@ type StepResult struct {
 	Breaches          []string            `json:"breaches,omitempty"`
 	Saturation        *Saturation         `json:"saturation,omitempty"`
 	DeployPath        []DeployPathMeasure `json:"deploy_path,omitempty"`
-	WithinSLO         bool                `json:"within_slo"`
+	Cells             []CellPlacement     `json:"cells,omitempty"`
+	// Imbalance is why the run stops on the cells' balance (PlacementImbalance), or "".
+	Imbalance string `json:"placement_imbalance,omitempty"`
+	WithinSLO bool   `json:"within_slo"`
 	// Aborted says why the step did not finish: a cap, or the run being stopped.
 	Aborted string `json:"aborted,omitempty"`
 }
@@ -299,6 +302,9 @@ func (r *run) ramp(ctx context.Context, report *Report) string {
 			}
 			return step.Aborted
 		}
+		if step.Imbalance != "" {
+			return step.Imbalance
+		}
 		if GeneratorSaturated(step.Edge) {
 			return fmt.Sprintf("%s at %d apps: %d of %d requests could not be sent on time",
 				StopGenerator, target, step.Edge.Dropped, step.Edge.Requests+step.Edge.Dropped)
@@ -443,6 +449,7 @@ func (r *run) step(ctx context.Context, target int) (StepResult, time.Duration) 
 	} else {
 		r.deps.Log("the clusters could not be read after the load: %v", err)
 	}
+	r.placement(ctx, &step)
 	step.Breaches = EvaluateSLOs(step, r.cfg.SLOs)
 	step.WithinSLO = len(step.Breaches) == 0 && step.Aborted == ""
 	step.Saturation = FindSaturation(step, r.baseline, r.cfg.SaturationThreshold)
@@ -450,6 +457,30 @@ func (r *run) step(ctx context.Context, target int) (StepResult, time.Duration) 
 		step.Saturation.Resource = "edge rate limit (HTTP 429)"
 	}
 	return r.finishStep(step, began), wave
+}
+
+// placement records where the run's tenants run after the step, when the sampler can tell,
+// and whether their cells are balanced. A store that cannot answer leaves the step without
+// cells and says so in the log.
+func (r *run) placement(ctx context.Context, step *StepResult) {
+	ps, ok := r.deps.Sampler.(PlacementSampler)
+	if !ok || step.Clusters == nil {
+		return
+	}
+	pods, err := ps.TenantPods(ctx)
+	if err != nil {
+		r.deps.Log("the tenants' cells could not be read after the step: %v", err)
+		return
+	}
+	r.mu.Lock()
+	tenants := append([]Tenant(nil), r.tenants...)
+	r.mu.Unlock()
+	step.Cells = CellPlacements(tenants, pods, step.Clusters)
+	var baseline []ClusterSample
+	if r.baseline != nil {
+		baseline = r.baseline.Clusters
+	}
+	step.Imbalance = PlacementImbalance(step.Cells, baseline)
 }
 
 func (r *run) finishStep(step StepResult, began time.Time) StepResult {
