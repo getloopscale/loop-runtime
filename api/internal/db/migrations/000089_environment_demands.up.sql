@@ -47,6 +47,6 @@ BEGIN
 END
 $$;
 
-GRANT SELECT, INSERT, UPDATE ON environment_demands TO loop_runtime_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON environment_demands TO loop_runtime_worker;
 
 COMMIT;

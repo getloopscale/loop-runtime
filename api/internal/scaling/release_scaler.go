@@ -306,6 +306,12 @@ func (s *ReleaseScaler) RenderRelease(ctx context.Context, release *db.Release) 
 // releaseRenderInput is what release renders with, and whether any app of the
 // release has a saved scaling config.
 func (s *ReleaseScaler) releaseRenderInput(ctx context.Context, release *db.Release) (manifests.RenderInput, bool, error) {
+	return s.releaseRenderInputWith(ctx, release, s.Configs)
+}
+
+// releaseRenderInputWith is releaseRenderInput with the scaling configs read
+// from configs.
+func (s *ReleaseScaler) releaseRenderInputWith(ctx context.Context, release *db.Release, configs ScalingConfigReader) (manifests.RenderInput, bool, error) {
 	tenantID, project, env := release.TenantID, release.ProjectID, release.Environment
 	build, err := s.Builds.GetByID(ctx, release.BuildID)
 	if err != nil {
@@ -322,7 +328,7 @@ func (s *ReleaseScaler) releaseRenderInput(ctx context.Context, release *db.Rele
 	if len(apps) == 0 {
 		return manifests.RenderInput{}, false, fmt.Errorf("scaling: build %s of release %s lists no apps", release.BuildID, release.ID)
 	}
-	stored, anySaved := StoredScaling{Configs: s.Configs}, false
+	stored, anySaved := StoredScaling{Configs: configs}, false
 	for i := range apps {
 		var saved bool
 		if apps[i], saved, err = stored.ApplyToApp(ctx, tenantID, project, env, apps[i]); err != nil {

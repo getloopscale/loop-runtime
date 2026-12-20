@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
 )
 
@@ -80,4 +81,26 @@ func (s *PostgresCellStore) ReservedSince(ctx context.Context, cellID string, si
 		return 0, 0, fmt.Errorf("cell store: sum reservations of %s since %s: %w", cellID, since.Format(time.RFC3339), err)
 	}
 	return row.CpuMillis, row.MemoryBytes, nil
+}
+
+// PostgresEnvironmentDemandCleaner deletes the environment_demands row of a
+// deleted environment, in the transaction of its environment lock when given
+// one (projects.ProjectDeleteDemands, #1027).
+type PostgresEnvironmentDemandCleaner struct {
+	DB db.DBTX
+}
+
+// DeleteEnvironmentDemand forgets what the environment admitted. A missing row
+// is a no-op, so a retried delete passes.
+func (c *PostgresEnvironmentDemandCleaner) DeleteEnvironmentDemand(ctx context.Context, tx db.DBTX, tenantID, projectID, environment string) error {
+	target := c.DB
+	if tx != nil {
+		target = tx
+	}
+	if err := generated.New().DeleteEnvironmentDemand(ctx, db.Generated(target), generated.DeleteEnvironmentDemandParams{
+		TenantID: tenantID, ProjectID: projectID, Environment: environment,
+	}); err != nil {
+		return fmt.Errorf("environment demand store: delete %s/%s/%s: %w", tenantID, projectID, environment, err)
+	}
+	return nil
 }

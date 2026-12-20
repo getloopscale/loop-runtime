@@ -11,6 +11,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteEnvironmentDemand = `-- name: DeleteEnvironmentDemand :exec
+DELETE FROM environment_demands
+WHERE tenant_id = $1 AND project_id = $2 AND environment = $3
+`
+
+type DeleteEnvironmentDemandParams struct {
+	TenantID    string `json:"tenant_id"`
+	ProjectID   string `json:"project_id"`
+	Environment string `json:"environment"`
+}
+
+// Forgets what a deleted environment admitted, so one recreated under the same
+// name is measured from nothing.
+func (q *Queries) DeleteEnvironmentDemand(ctx context.Context, db DBTX, arg DeleteEnvironmentDemandParams) error {
+	_, err := db.Exec(ctx, deleteEnvironmentDemand, arg.TenantID, arg.ProjectID, arg.Environment)
+	return err
+}
+
 const getEnvironmentDemand = `-- name: GetEnvironmentDemand :one
 
 SELECT cell_id, cpu_millis, memory_bytes, reserved_cpu_millis, reserved_memory_bytes, admitted_at

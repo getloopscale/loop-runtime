@@ -557,6 +557,7 @@ func setupOrchestrator(
 		Environments:      projectEnvironments,
 		Repositories:      projectRepositories,
 		Registry:          projectRegistry,
+		Demands:           &store.PostgresEnvironmentDemandCleaner{DB: dbAdapter},
 	})
 
 	// ArgoCD sync callback activator — processes webhook from ArgoCD Notifications.

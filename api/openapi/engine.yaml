@@ -650,7 +650,7 @@ paths:
         "402": {description: plan upgrade required}
         "404": {description: "project not found (PROJECT_NOT_FOUND), or an app the active release of the environment does not declare (APP_NOT_FOUND)"}
         "503":
-          description: "the scale was saved but the tenant's cell cannot reach the replicas it adds (CELL_CAPACITY_EXHAUSTED); nothing was pushed to the running app, and Retry-After says when to try again"
+          description: "the tenant's cell cannot reach the replicas the scale adds (CELL_CAPACITY_EXHAUSTED); the scale was not saved, the running app is unchanged, and Retry-After says when to try again"
           headers:
             Retry-After: {schema: {type: integer}, description: seconds to wait before retrying}
 

@@ -635,6 +635,11 @@ func buildAutoscaling(req *scaleRequest) *scaleAutoscaling {
 // A delivery that fails is an error, never "applied": the config stays stored
 // and the same request can be sent again.
 func (h *ScaleHandler) applyAndLog(w http.ResponseWriter, r *http.Request, d *scaleDecision) {
+	if refusal := h.admit(r.Context(), d); refusal != nil {
+		w.Header().Set("Retry-After", strconv.Itoa(int(placement.CapacityRetryAfter.Seconds())))
+		httpio.WriteLoopRuntimeError(w, refusal)
+		return
+	}
 	changed, err := h.apply(r.Context(), d.cfg)
 	if err != nil {
 		var te *loopruntimeerrors.LoopRuntimeError
@@ -678,6 +683,40 @@ func (h *ScaleHandler) applyAndLog(w http.ResponseWriter, r *http.Request, d *sc
 		"delivery", d.resp.Status,
 	)
 	httpio.WriteJSON(w, code, d.resp)
+}
+
+// ScaleCapacityAdmitter admits a scale on the tenant's cell before it is saved
+// (*scaling.ReleaseScaler). A deliverer that implements it is asked first.
+type ScaleCapacityAdmitter interface {
+	AdmitScale(ctx context.Context, proposal scaling.ScaleProposal) error
+}
+
+// admit asks the deliverer, when it admits scales, whether the tenant's cell
+// reaches the scale, before anything is saved (#1027). It returns the answer
+// to a refusal. Any other failure of the check lets the scale through: the
+// delivery admits it again before pushing.
+func (h *ScaleHandler) admit(ctx context.Context, d *scaleDecision) *loopruntimeerrors.LoopRuntimeError {
+	admitter, ok := h.deliverer.(ScaleCapacityAdmitter)
+	if !ok {
+		return nil
+	}
+	c := d.cfg
+	err := admitter.AdmitScale(ctx, scaling.ScaleProposal{
+		TenantID: c.TenantID, ProjectID: c.ProjectID, Environment: c.Environment, AppName: c.AppName,
+		MinReplicas: c.MinReplicas, MaxReplicas: c.MaxReplicas,
+		TargetCPUPct: c.TargetCPUPct, TargetMemoryPct: c.TargetMemoryPct, ScaleToZero: c.ScaleToZero,
+	})
+	var capacity *placement.CapacityError
+	if errors.As(err, &capacity) {
+		problem := capacity.Problem()
+		return loopruntimeerrors.NewLoopRuntimeError(problem.Code,
+			"The scale was not saved, and the running app was not changed. "+problem.Message)
+	}
+	if err != nil {
+		slog.Warn("scale: capacity check failed; the delivery admits the scale before pushing",
+			"tenant_id", c.TenantID, "project", c.ProjectID, "environment", c.Environment, "app", c.AppName, "error", err)
+	}
+	return nil
 }
 
 // deliver carries the stored config to the running workloads and reports

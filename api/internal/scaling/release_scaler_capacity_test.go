@@ -117,3 +117,34 @@ func TestScalerDeliversAScaleTheCellReaches(t *testing.T) {
 		t.Fatalf("Deliver = %v, %v with %d pushes; want DeliveryApplied and one push", delivery, err, len(gitops.pushes))
 	}
 }
+
+// The scale a request proposes is admitted before it is saved: with nothing
+// saved yet, api at 20 replicas is refused and nothing is reserved; api at 4
+// replicas is admitted and reserved, so the delivery after the save admits no
+// more (#1027).
+func TestAdmitScaleMeasuresTheProposalBeforeItIsSaved(t *testing.T) {
+	scaler, gitops, _ := runningShop(nil)
+	engine := cell0AfterAnotherTenant(t)
+	scaler.Capacity = engine
+	proposal := ScaleProposal{TenantID: "tn-1", ProjectID: "shop", Environment: "production", AppName: "api", MinReplicas: 20, MaxReplicas: 20}
+
+	err := scaler.AdmitScale(context.Background(), proposal)
+
+	var refusal *placement.CapacityError
+	if !errors.As(err, &refusal) || refusal.Demand.CPUMillis != 1800 {
+		t.Fatalf("AdmitScale(20 replicas) = %v; want a refusal of 1800m", err)
+	}
+
+	proposal.MinReplicas, proposal.MaxReplicas = 4, 4
+	if err := scaler.AdmitScale(context.Background(), proposal); err != nil {
+		t.Fatalf("AdmitScale(4 replicas) = %v; 200m fits in 1100m", err)
+	}
+	// What the 4 replicas reserved leaves 900m: 20 replicas, now 1600m more, still do not fit.
+	proposal.MinReplicas, proposal.MaxReplicas = 20, 20
+	if err := scaler.AdmitScale(context.Background(), proposal); !errors.As(err, &refusal) || refusal.Reachable.CPUMillis != 900 {
+		t.Fatalf("AdmitScale(20 replicas) after 4 = %v; want a refusal with 900m reachable", err)
+	}
+	if len(gitops.pushes) != 0 {
+		t.Fatalf("AdmitScale pushed %d times; it only admits", len(gitops.pushes))
+	}
+}

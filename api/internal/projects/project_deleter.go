@@ -37,6 +37,14 @@ type ProjectDeleterDeps struct {
 	Environments      ProjectDeleteEnvironments // nil-safe: when nil, the tenant keeps the project's environments
 	Repositories      ProjectDeleteRepositories // nil-safe: when nil, the project's repository stays connected
 	Registry          ProjectDeleteRegistry     // nil-safe: when nil, the project's image repositories stay
+	Demands           ProjectDeleteDemands      // nil-safe: when nil, environment_demands rows stay
+}
+
+// ProjectDeleteDemands forgets the CPU and memory an environment admitted on its
+// cell (environment_demands, #1027), so an environment recreated under the same
+// name is measured from nothing.
+type ProjectDeleteDemands interface {
+	DeleteEnvironmentDemand(ctx context.Context, tx db.DBTX, tenantID, projectID, env string) error
 }
 
 // ProjectDeleteRegistry is the tenant image registry as project deletion needs it (#1018):
@@ -98,6 +106,7 @@ type ProjectDeleter struct {
 	environments      ProjectDeleteEnvironments
 	repositories      ProjectDeleteRepositories
 	registry          ProjectDeleteRegistry
+	demands           ProjectDeleteDemands
 }
 
 // NewProjectDeleter creates a new ProjectDeleter with all dependencies injected.
@@ -114,6 +123,7 @@ func NewProjectDeleter(deps ProjectDeleterDeps) *ProjectDeleter {
 		environments:      deps.Environments,
 		repositories:      deps.Repositories,
 		registry:          deps.Registry,
+		demands:           deps.Demands,
 	}
 }
 
@@ -318,6 +328,11 @@ func (d *ProjectDeleter) stopEnvironment(ctx context.Context, req ProjectDeleteI
 		}
 		if err := d.envTargetStore.DeleteTarget(ctx, tx, req.TenantID, name, env); err != nil {
 			return fmt.Errorf("delete environment target: %w", err)
+		}
+		if d.demands != nil {
+			if err := d.demands.DeleteEnvironmentDemand(ctx, tx, req.TenantID, name, env); err != nil {
+				return fmt.Errorf("delete admitted demand: %w", err)
+			}
 		}
 		return nil
 	})
