@@ -70,12 +70,13 @@ const (
 // RenderSettings is the platform configuration every render of an
 // environment's manifests uses.
 type RenderSettings struct {
-	RegistryURL         string
-	BaseDomain          string
-	ClusterIssuer       string
-	PrometheusAddress   string
-	ProgressiveDelivery bool
-	LeanResources       bool
+	RegistryURL           string
+	BaseDomain            string
+	ClusterIssuer         string
+	CustomDomainTLSAtEdge bool // Config.CustomDomainTLSAtEdge (#991)
+	PrometheusAddress     string
+	ProgressiveDelivery   bool
+	LeanResources         bool
 }
 
 // ReleaseScaler delivers the stored scaling config of an environment to its
@@ -323,19 +324,20 @@ func (s *ReleaseScaler) renderRelease(ctx context.Context, release *db.Release) 
 		return "", false, fmt.Errorf("scaling: %w", err)
 	}
 	rendered, err := manifests.Render(manifests.RenderInput{
-		TenantID:            tenantID,
-		ProjectID:           project,
-		Environment:         env,
-		BuildID:             release.BuildID,
-		ReleaseID:           release.ID,
-		BaseDomain:          s.Render.BaseDomain,
-		ClusterIssuerName:   s.Render.ClusterIssuer,
-		Apps:                manifestApps,
-		PrometheusAddress:   s.Render.PrometheusAddress,
-		ProgressiveDelivery: s.Render.ProgressiveDelivery,
-		LeanResources:       s.Render.LeanResources,
-		Plan:                plan.Name,
-		AppRequestBodyLimit: plan.AppRequestBodyLimit,
+		TenantID:              tenantID,
+		ProjectID:             project,
+		Environment:           env,
+		BuildID:               release.BuildID,
+		ReleaseID:             release.ID,
+		BaseDomain:            s.Render.BaseDomain,
+		ClusterIssuerName:     s.Render.ClusterIssuer,
+		CustomDomainTLSAtEdge: s.Render.CustomDomainTLSAtEdge,
+		Apps:                  manifestApps,
+		PrometheusAddress:     s.Render.PrometheusAddress,
+		ProgressiveDelivery:   s.Render.ProgressiveDelivery,
+		LeanResources:         s.Render.LeanResources,
+		Plan:                  plan.Name,
+		AppRequestBodyLimit:   plan.AppRequestBodyLimit,
 	})
 	if err != nil {
 		return "", false, fmt.Errorf("scaling: render manifests of release %s: %w", release.ID, err)

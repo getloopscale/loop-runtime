@@ -45,6 +45,8 @@ type BuildReconcileLoopConfig struct {
 	// B14 (MEET-2026-04-23-058): required, no fallback default. Sourced from
 	// Config.ClusterIssuer (env LOOP_RUNTIME_CLUSTER_ISSUER).
 	ClusterIssuer string
+	// CustomDomainTLSAtEdge is Config.CustomDomainTLSAtEdge (#991).
+	CustomDomainTLSAtEdge bool
 	// PrometheusAddress is the Prometheus URL canary AnalysisTemplate queries
 	// (argo-rollouts-progressive-delivery-plan T1.2 / D6). Empty disables
 	// Prometheus-based canary analysis steps. Sourced from

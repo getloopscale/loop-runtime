@@ -354,12 +354,13 @@ func setupOrchestrator(
 			// cross-tenant pool: an Account's plan may sit on a sibling tenant.
 			Plans: store.NewPlanLimitsStore(projectCap.crossTenant),
 			Render: scaling.RenderSettings{
-				RegistryURL:         cfg.RegistryURL,
-				BaseDomain:          cfg.BaseDomain,
-				ClusterIssuer:       cfg.ClusterIssuer,
-				PrometheusAddress:   cfg.PrometheusAddress,
-				ProgressiveDelivery: cfg.ProgressiveDelivery,
-				LeanResources:       cfg.LeanResources,
+				RegistryURL:           cfg.RegistryURL,
+				BaseDomain:            cfg.BaseDomain,
+				ClusterIssuer:         cfg.ClusterIssuer,
+				CustomDomainTLSAtEdge: cfg.CustomDomainTLSAtEdge(),
+				PrometheusAddress:     cfg.PrometheusAddress,
+				ProgressiveDelivery:   cfg.ProgressiveDelivery,
+				LeanResources:         cfg.LeanResources,
 			},
 		}
 		// A rollback renders the older release for the environment as it is

@@ -191,7 +191,9 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 		// v2 (CF-managed): CF handles TLS at the edge — no cert-manager Certificate needed.
 		// Only generate IngressRoute for Traefik routing (CF Tunnel → Traefik → Pod).
 		// v1 (non-CF): Generate both Certificate + IngressRoute (cert-manager handles TLS).
-		if !cd.CFManaged {
+		// Edge: loop-edge terminates TLS for the customer's name, which resolves to the
+		// edge, so a challenge for it could never reach this cell (#991).
+		if !cd.CFManaged && !ri.CustomDomainTLSAtEdge {
 			cdCert := certManagerCertificate{
 				APIVersion: "cert-manager.io/v1",
 				Kind:       "Certificate",
@@ -260,7 +262,13 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 
 		// v1: TLS terminates at Traefik using cert-manager secret
 		// v2: TLS terminates at CF edge — Traefik sees plain HTTP from tunnel
-		if !cd.CFManaged {
+		// Edge: the origin load balancer sends HTTPS, which Traefik serves with its default
+		// certificate; the load balancer does not check it, and no Secret is waited for.
+		switch {
+		case cd.CFManaged:
+		case ri.CustomDomainTLSAtEdge:
+			cdIngress.Spec.TLS = &traefikTLS{}
+		default:
 			cdIngress.Spec.TLS = &traefikTLS{SecretName: cdTLSName}
 		}
 

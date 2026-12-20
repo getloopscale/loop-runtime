@@ -331,6 +331,10 @@
         "loopRuntimeClusterIssuer": {
           "type": "string"
         },
+        "customDomainTLS": {
+          "type": "string",
+          "enum": ["cell", "edge"]
+        },
         "loopRuntimePrometheusAddress": {
           "type": "string"
         },

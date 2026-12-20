@@ -914,6 +914,9 @@ releases:
           # clones from the same environment value.
           sourceBucket: {{ .Values | get "sourceBucket" "loop-runtime-builds" | quote }}
           staticAssetsBucket: {{ .Values | get "staticAssetsBucket" "" | quote }}
+          # Where TLS for a custom domain ends: at loop-edge where the environment runs it,
+          # so the cells ask for no certificate for the customer's name (#991).
+          customDomainTLS: {{ if .Values | get "customDomainEdge.enabled" false }}edge{{ else }}cell{{ end }}
 {{- if $lokiURL }}
           # Build logs and runtime logs are read from the environment's Loki ($lokiURL).
           lokiUrl: {{ $lokiURL | quote }}

@@ -173,12 +173,18 @@ type RenderInput struct {
 	// Configurable defaults (arch-cp-006). Zero values fall back to built-in defaults.
 	// B14 (MEET-2026-04-23-058): ClusterIssuerName is REQUIRED — no fallback.
 	// Set from Config.ClusterIssuer (env LOOP_RUNTIME_CLUSTER_ISSUER). Empty = RenderDocs error.
-	ClusterIssuerName    string // Required — no default; RenderDocs returns an error when empty
-	GatewayNamespace     string // Default: "loop-runtime-system"
-	DefaultCPURequest    string // Default: "100m"
-	DefaultMemoryRequest string // Default: "128Mi"
-	DefaultCPULimit      string // Default: "500m"
-	DefaultMemoryLimit   string // Default: "512Mi"
+	ClusterIssuerName string // Required — no default; RenderDocs returns an error when empty
+	GatewayNamespace  string // Default: "loop-runtime-system"
+
+	// CustomDomainTLSAtEdge is true where loop-edge terminates TLS for custom domains
+	// (Config.CustomDomainTLS "edge"). The customer's name then resolves to the edge, never
+	// to the cell, so the cell asks for no certificate for it: the domain's route serves the
+	// hop from the cell's origin load balancer with the certificate the cell already has.
+	CustomDomainTLSAtEdge bool
+	DefaultCPURequest     string // Default: "100m"
+	DefaultMemoryRequest  string // Default: "128Mi"
+	DefaultCPULimit       string // Default: "500m"
+	DefaultMemoryLimit    string // Default: "512Mi"
 
 	// argo-rollouts-progressive-delivery-plan T1.2 — Progressive delivery fields.
 	//

@@ -14,13 +14,13 @@ func baseInput() RenderInput {
 	return RenderInput{
 		Plan:                "starter",
 		AppRequestBodyLimit: 32 << 20,
-		TenantID:          "acme",
-		ProjectID:         "webapp",
-		Environment:       "production",
-		BuildID:           "build-001",
-		ReleaseID:         "rel-001",
-		BaseDomain:        "getloopscale.app.com",
-		ClusterIssuerName: "test-issuer", // B14: RenderDocs refuses an empty issuer
+		TenantID:            "acme",
+		ProjectID:           "webapp",
+		Environment:         "production",
+		BuildID:             "build-001",
+		ReleaseID:           "rel-001",
+		BaseDomain:          "getloopscale.app.com",
+		ClusterIssuerName:   "test-issuer", // B14: RenderDocs refuses an empty issuer
 	}
 }
 
@@ -147,7 +147,7 @@ func TestRender_IngressRouteTLS_UsesSecretName(t *testing.T) {
 // failure mode is just recoverable now.
 func TestRender_ReturnsErrorOnEmptyClusterIssuerName(t *testing.T) {
 	input := RenderInput{
-		Plan: "starter",
+		Plan:        "starter",
 		TenantID:    "acme",
 		ProjectID:   "webapp",
 		Environment: "production",
@@ -753,6 +753,59 @@ func TestRender_CustomDomain_AddsExtraIngressAndCert(t *testing.T) {
 	}
 	if !found {
 		t.Error("custom domain Certificate not found in rendered manifests")
+	}
+}
+
+// Where the edge terminates TLS for custom domains, the customer's name never resolves to
+// the cell, so a certificate the cell asked for could never be issued by a real ACME
+// issuer. The domain's route serves HTTPS with the certificate the cell already has, and
+// depends on nothing it would wait for (#991).
+func TestRender_CustomDomainServedThroughTheEdgeNeedsNoCertificateOnTheCell(t *testing.T) {
+	input := baseInput()
+	input.CustomDomainTLSAtEdge = true
+	input.Apps = []AppManifestInput{
+		{
+			Name:     "api",
+			Type:     "server",
+			Port:     8080,
+			ImageRef: "reg:5000/acme/webapp:abc123",
+			CustomDomains: []CustomDomainInput{
+				{Domain: "api.mycompany.com", ID: "dom-12345678"},
+			},
+		},
+	}
+
+	result, err := Render(input)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	var route *traefikIngressRoute
+	for _, doc := range strings.Split(result, "\n---\n") {
+		var head struct {
+			Kind     string      `json:"kind"`
+			Metadata k8sMetadata `json:"metadata"`
+		}
+		if err := sigsyaml.Unmarshal([]byte(doc), &head); err != nil {
+			t.Fatalf("a rendered document is not YAML: %v", err)
+		}
+		if head.Metadata.Name == "tls-cd-api-mycompany-com" || (head.Kind == "Certificate" && strings.Contains(doc, "api.mycompany.com")) {
+			t.Errorf("the cell asks for a certificate for the custom domain:\n%s", doc)
+		}
+		if head.Kind == "IngressRoute" && head.Metadata.Name == "cd-api-mycompany-com" {
+			route = &traefikIngressRoute{}
+			if err := sigsyaml.Unmarshal([]byte(doc), route); err != nil {
+				t.Fatalf("parse the custom domain IngressRoute: %v", err)
+			}
+		}
+	}
+	if route == nil {
+		t.Fatalf("no IngressRoute for the custom domain:\n%s", result)
+	}
+	if route.Spec.TLS == nil {
+		t.Fatal("the custom domain's route has no tls section, so Traefik would not serve it on websecure, where the origin ALB sends HTTPS")
+	}
+	if route.Spec.TLS.SecretName != "" {
+		t.Errorf("the custom domain's route waits for Secret %q, which nothing issues", route.Spec.TLS.SecretName)
 	}
 }
 

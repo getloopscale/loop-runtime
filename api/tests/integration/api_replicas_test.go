@@ -78,6 +78,7 @@ func startAPIReplicas(t *testing.T, n int, cluster *fakeKubernetes, shareDir str
 		"BUILD_KUBECONFIG=/cluster/kubeconfig", "BUILD_KUBE_CONTEXT=test",
 		"CELL_0_KUBECONFIG=/cluster/kubeconfig", "CELL_0_KUBE_CONTEXT=test",
 		"LOOP_RUNTIME_CLUSTER_ISSUER=test",
+		"LOOP_RUNTIME_CUSTOM_DOMAIN_TLS=cell",
 		// The API has no default mode; these replicas are local development.
 		"LOOP_RUNTIME_ENV=development",
 		"GITEA_URL=http://127.0.0.1:1", "GITEA_TOKEN=test",

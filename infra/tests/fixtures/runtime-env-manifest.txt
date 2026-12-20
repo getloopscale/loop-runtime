@@ -2,7 +2,7 @@
 # Maintained by hand: the master table it was generated from is no longer in the
 # repository. Add a row when a chart starts rendering a variable.
 # Format: VAR|plane|req|chart-section
-# Row count: 216
+# Row count: 217
 #
 API_CROSS_CLUSTER_URL|CONFIG|N|loop-runtime-api
 APP_PUBLIC_URL|CONFIG|N|loop-console
@@ -109,6 +109,7 @@ LOOP_RUNTIME_COSIGN_INSECURE_SKIP_SCT_VERIFY|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_COSIGN_KEYLESS|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_COSIGN_TUF_ROOT_PINNED|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_COST_AGGREGATOR_INTERVAL|CONFIG|N|loop-console
+LOOP_RUNTIME_CUSTOM_DOMAIN_TLS|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_DISABLE_LEGACY_LOOPS|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_EDGE_CANARY_CELLS|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_EDGE_KVS_ARN|CONFIG|N|loop-runtime-api

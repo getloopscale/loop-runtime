@@ -256,7 +256,8 @@ type traefikRouteService struct {
 
 // traefikTLS configures TLS on IngressRoute.
 type traefikTLS struct {
-	SecretName string `json:"secretName"`
+	// Empty: Traefik serves the route with the certificate of its default TLS store.
+	SecretName string `json:"secretName,omitempty"`
 }
 
 // certManagerCertificate represents a cert-manager Certificate CR.

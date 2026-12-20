@@ -84,24 +84,25 @@ type DomainBuildReader interface {
 // MEET-2026-04-05-033: Background service — verify endpoint is DNS-only, provisioning is async.
 // MEET-2026-04-06-034: Full implementation with manifest rendering and gitops push.
 type DomainProvisioner struct {
-	store          DomainProvisionerStore
-	releaseStore   DomainReleaseReader
-	buildStore     DomainBuildReader
-	gitops         deploycontracts.GitOpsPusher
-	locker         deploycontracts.EnvironmentLocker
-	logger         *slog.Logger
-	baseDomain     string
-	registryURL    string
-	clusterIssuer  string // B14 (MEET-2026-04-23-058): required for manifest rendering
-	prometheusAddr string // argo-rollouts-progressive-delivery-plan T1.2 (D6)
-	progressive    bool   // Config.ProgressiveDelivery (D8)
-	leanResources  bool   // Config.LeanResources (T-08)
-	interval       time.Duration
-	cfZone         CFZoneStatusChecker // nil = v1 only, non-nil = v2 CF Zone polling
-	savedScaling   SavedScaling        // nil = render the build's scaling
-	sync           SyncTrigger         // nil = push only; nothing reaches the cell until the next sync
-	latest         LatestReleases      // nil = a release being delivered is not looked for
-	plans          manifests.TenantPlanSource
+	store                 DomainProvisionerStore
+	releaseStore          DomainReleaseReader
+	buildStore            DomainBuildReader
+	gitops                deploycontracts.GitOpsPusher
+	locker                deploycontracts.EnvironmentLocker
+	logger                *slog.Logger
+	baseDomain            string
+	registryURL           string
+	clusterIssuer         string // B14 (MEET-2026-04-23-058): required for manifest rendering
+	prometheusAddr        string // argo-rollouts-progressive-delivery-plan T1.2 (D6)
+	progressive           bool   // Config.ProgressiveDelivery (D8)
+	leanResources         bool   // Config.LeanResources (T-08)
+	customDomainTLSAtEdge bool   // Config.CustomDomainTLSAtEdge (#991)
+	interval              time.Duration
+	cfZone                CFZoneStatusChecker // nil = v1 only, non-nil = v2 CF Zone polling
+	savedScaling          SavedScaling        // nil = render the build's scaling
+	sync                  SyncTrigger         // nil = push only; nothing reaches the cell until the next sync
+	latest                LatestReleases      // nil = a release being delivered is not looked for
+	plans                 manifests.TenantPlanSource
 	// syncLandTimeout bounds how long a domain waits for the sync a push started to land
 	// (awaitSync); a test sets its own.
 	syncLandTimeout time.Duration
@@ -284,11 +285,12 @@ func (p *DomainProvisioner) withSavedScaling(ctx context.Context, d ports.Custom
 
 // DomainProvisionerConfig holds configuration for the domain provisioner.
 type DomainProvisionerConfig struct {
-	Interval          time.Duration
-	BaseDomain        string
-	RegistryURL       string
-	ClusterIssuer     string // B14: ClusterIssuer for Certificate CRs
-	PrometheusAddress string // argo-rollouts-progressive-delivery-plan T1.2 (D6)
+	Interval              time.Duration
+	BaseDomain            string
+	RegistryURL           string
+	ClusterIssuer         string // B14: ClusterIssuer for Certificate CRs
+	CustomDomainTLSAtEdge bool   // Config.CustomDomainTLSAtEdge (#991)
+	PrometheusAddress     string // argo-rollouts-progressive-delivery-plan T1.2 (D6)
 	// ProgressiveDelivery and LeanResources are copied into every RenderInput
 	// the provisioner builds (Config.ProgressiveDelivery / Config.LeanResources).
 	ProgressiveDelivery bool
@@ -321,20 +323,21 @@ func NewDomainProvisioner(
 		interval = 30 * time.Second
 	}
 	return &DomainProvisioner{
-		store:          store,
-		releaseStore:   releaseStore,
-		buildStore:     buildStore,
-		gitops:         gitops,
-		locker:         locker,
-		logger:         logger,
-		baseDomain:     cfg.BaseDomain,
-		registryURL:    cfg.RegistryURL,
-		clusterIssuer:  cfg.ClusterIssuer,     // B14
-		prometheusAddr: cfg.PrometheusAddress, // argo-rollouts-progressive-delivery-plan T1.2
-		progressive:    cfg.ProgressiveDelivery,
-		leanResources:  cfg.LeanResources,
-		interval:       interval,
-		plans:          cfg.Plans,
+		store:                 store,
+		releaseStore:          releaseStore,
+		buildStore:            buildStore,
+		gitops:                gitops,
+		locker:                locker,
+		logger:                logger,
+		baseDomain:            cfg.BaseDomain,
+		registryURL:           cfg.RegistryURL,
+		clusterIssuer:         cfg.ClusterIssuer,     // B14
+		prometheusAddr:        cfg.PrometheusAddress, // argo-rollouts-progressive-delivery-plan T1.2
+		progressive:           cfg.ProgressiveDelivery,
+		leanResources:         cfg.LeanResources,
+		customDomainTLSAtEdge: cfg.CustomDomainTLSAtEdge,
+		interval:              interval,
+		plans:                 cfg.Plans,
 	}
 }
 
@@ -627,14 +630,15 @@ func (p *DomainProvisioner) provisionDomain(ctx context.Context, d ports.CustomD
 			return err
 		}
 		renderedYAML, renderErr := manifests.Render(manifests.RenderInput{
-			TenantID:          d.TenantID,
-			ProjectID:         d.ProjectName,
-			Environment:       d.Environment,
-			BuildID:           release.BuildID,
-			ReleaseID:         release.ID,
-			BaseDomain:        p.baseDomain,
-			ClusterIssuerName: p.clusterIssuer, // B14
-			Apps:              manifestApps,
+			TenantID:              d.TenantID,
+			ProjectID:             d.ProjectName,
+			Environment:           d.Environment,
+			BuildID:               release.BuildID,
+			ReleaseID:             release.ID,
+			BaseDomain:            p.baseDomain,
+			ClusterIssuerName:     p.clusterIssuer, // B14
+			CustomDomainTLSAtEdge: p.customDomainTLSAtEdge,
+			Apps:                  manifestApps,
 			// argo-rollouts-progressive-delivery-plan T1.2.
 			PrometheusAddress:   p.prometheusAddr,
 			ProgressiveDelivery: p.progressive,
@@ -829,14 +833,15 @@ func (p *DomainProvisioner) removeDomain(ctx context.Context, d ports.CustomDoma
 			return err
 		}
 		rendered, renderErr := manifests.Render(manifests.RenderInput{
-			TenantID:          d.TenantID,
-			ProjectID:         d.ProjectName,
-			Environment:       d.Environment,
-			BuildID:           release.BuildID,
-			ReleaseID:         release.ID,
-			BaseDomain:        p.baseDomain,
-			ClusterIssuerName: p.clusterIssuer, // B14
-			Apps:              manifestApps,
+			TenantID:              d.TenantID,
+			ProjectID:             d.ProjectName,
+			Environment:           d.Environment,
+			BuildID:               release.BuildID,
+			ReleaseID:             release.ID,
+			BaseDomain:            p.baseDomain,
+			ClusterIssuerName:     p.clusterIssuer, // B14
+			CustomDomainTLSAtEdge: p.customDomainTLSAtEdge,
+			Apps:                  manifestApps,
 			// argo-rollouts-progressive-delivery-plan T1.2.
 			PrometheusAddress:   p.prometheusAddr,
 			ProgressiveDelivery: p.progressive,
