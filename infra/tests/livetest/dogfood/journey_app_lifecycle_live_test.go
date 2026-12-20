@@ -850,7 +850,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		rollout := target.Name + "-" + ProbeApp
 
 		must("step 8: delete the project "+target.Name,
-			engine.json(ctx, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(target.Name), idempotencyKey(), nil, nil))
+			engine.DeleteProject(ctx, target.Name))
 
 		must("", WaitFor(ctx, "step 8: no cell runs Rollout "+namespace+"/"+rollout, projectGoneTimeout, pollInterval, func(ctx context.Context) (bool, string) {
 			for _, cell := range CellContexts() {

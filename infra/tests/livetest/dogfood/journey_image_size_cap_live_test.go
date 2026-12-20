@@ -140,7 +140,7 @@ var _ = Describe("Image size cap", Label("live", "dogfood", "image-size-cap"), O
 		cleanup, stop := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer stop()
 		if created {
-			if err := engine.json(cleanup, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(imageCapProject), idempotencyKey(), nil, nil); err != nil {
+			if err := engine.DeleteProject(cleanup, imageCapProject); err != nil {
 				GinkgoWriter.Printf("cleanup: could not delete the project %s: %v\n", imageCapProject, err)
 			}
 		}

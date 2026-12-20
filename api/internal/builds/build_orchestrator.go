@@ -59,8 +59,16 @@ type SignedImageFinder interface {
 	FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA string) (map[string]db.ReusedImage, error)
 }
 
+// ProjectDeletions says whether a project, or one of its environments, is being deleted.
+type ProjectDeletions interface {
+	ProjectBeingDeleted(ctx context.Context, tenantID, project, environment string) (bool, error)
+}
+
 // BuildOrchestratorDeps holds all dependencies for BuildOrchestrator.
 type BuildOrchestratorDeps struct {
+	// Deletions refuses a deploy to a project or environment being deleted (#1011). Nil
+	// checks nothing.
+	Deletions      ProjectDeletions
 	BuildStore     db.BuildStore
 	ReleaseStore   db.ReleaseStore
 	EnvTargetStore store.EnvironmentTargetStore
@@ -129,6 +137,7 @@ type DeployTimelineSpawner func(ctx context.Context, deployID string)
 //
 // Release activation methods live in release_activator.go.
 type BuildOrchestrator struct {
+	deletions      ProjectDeletions
 	buildStore     db.BuildStore
 	releaseStore   db.ReleaseStore
 	envTargetStore store.EnvironmentTargetStore
@@ -169,6 +178,7 @@ func NewBuildOrchestrator(deps BuildOrchestratorDeps) *BuildOrchestrator {
 	// config.Validate guarantees a registry: the k3d default exists only in development.
 	registryURL := deps.RegistryURL
 	return &BuildOrchestrator{
+		deletions:           deps.Deletions,
 		buildStore:          deps.BuildStore,
 		releaseStore:        deps.ReleaseStore,
 		envTargetStore:      deps.EnvTargetStore,

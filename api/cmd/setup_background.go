@@ -21,6 +21,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/environments"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/api/internal/registrycleanup"
 )
 
 // setupCellRouter creates the DynamicRouter — the ONE router used in
@@ -117,6 +118,18 @@ func setupImageSizeCap(ctx context.Context, cfg config.Config, bgAdapter *db.Pgx
 	return sizeCap
 }
 
+// setupTenantRepositories builds the deleter of tenant image repositories, and refuses to
+// start without it when the tenant registry is ECR: deleted projects would keep their
+// images (#1018).
+func setupTenantRepositories(ctx context.Context, cfg config.Config, logger *slog.Logger) registrycleanup.Repositories {
+	repositories, err := backgroundloops.NewTenantRepositories(ctx, cfg)
+	if err != nil {
+		logger.Error("refusing to start", "error", err)
+		os.Exit(1)
+	}
+	return repositories
+}
+
 // startLeaderLoops starts the background loop graph (backgroundloops.Build)
 // over the BACKGROUND pool, each loop bound to ctx: they stop when the
 // election cancels it (lease fenced or shutdown). `bgAdapter` and `stores`
@@ -153,6 +166,10 @@ func startLeaderLoops(
 		CFZone:          cfZoneClient,
 		ReadinessSource: readinessSource,
 		ImageSizeCap:    imageSizeCap,
+	}
+	if orchDeps != nil {
+		deps.ProjectDeleter = orchDeps.ProjectDeleter
+		deps.TenantRepositories = orchDeps.TenantRepositories
 	}
 	if lister, ok := cellRouter.(deploycontracts.CellLister); ok {
 		deps.CellLister = lister

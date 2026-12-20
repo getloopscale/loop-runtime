@@ -26,6 +26,8 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
 	"github.com/getloopscale/loop-runtime/api/internal/orchestrationbreaker"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
+	"github.com/getloopscale/loop-runtime/api/internal/projects"
+	"github.com/getloopscale/loop-runtime/api/internal/registrycleanup"
 	"github.com/getloopscale/loop-runtime/api/internal/release"
 	"github.com/getloopscale/loop-runtime/api/internal/scaling"
 	"github.com/getloopscale/loop-runtime/api/internal/sse"
@@ -80,6 +82,15 @@ type Deps struct {
 	// the build loop without it.
 	ImageSizeCap builds.ImageSizeCap
 
+	// ProjectDeleter carries out the project deletions the API recorded (#1011). Unlike
+	// the stores above it is built on the REQUEST pool: the worker runs each deletion under
+	// its tenant's scope, as the DELETE that asked for it would have. Nil runs no worker.
+	ProjectDeleter projects.Deleter
+
+	// TenantRepositories deletes tenant image repositories (#1018); nil when the tenant
+	// registry is not ECR, which runs no registry cleanup.
+	TenantRepositories registrycleanup.Repositories
+
 	// CellID scopes the build/release loops to one cell (the controller's
 	// LOOP_RUNTIME_CELL_ID). Empty means every cell, and no per-cell concurrency cap.
 	CellID string
@@ -111,6 +122,17 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 	if d.Sync != nil {
 		loops = append(loops, Loop{"scale-sync", (&scaling.ScaleSyncLoop{
 			Queue: &store.PostgresScaleSyncQueue{DB: d.WorkerPool}, Sync: d.Sync, Logger: logger,
+		}).Start})
+	}
+	if d.ProjectDeleter != nil {
+		loops = append(loops, Loop{"project-deletion", (&projects.DeletionWorker{
+			Queue: &store.PostgresProjectDeletionStore{DB: d.WorkerPool}, Deleter: d.ProjectDeleter, Logger: logger,
+		}).Start})
+	}
+	if d.TenantRepositories != nil {
+		loops = append(loops, Loop{"registry-cleanup", (&registrycleanup.Loop{
+			Queue:        &store.PostgresRegistryRepositoryQueue{DB: d.WorkerPool},
+			Repositories: d.TenantRepositories, DryRun: cfg.RegistrySweepDryRun, Logger: logger,
 		}).Start})
 	}
 	if d.ReadinessSource != nil {
@@ -292,6 +314,19 @@ func NewImageSizeCap(ctx context.Context, cfg config.Config, workerPool *db.PgxA
 		RegistryURL: cfg.RegistryURL,
 		UpgradeURL:  cfg.BillingUpgradeURL,
 	}, nil
+}
+
+// NewTenantRepositories builds the deleter of tenant image repositories (#1018); nil, nil
+// when the tenant registry is not ECR.
+func NewTenantRepositories(ctx context.Context, cfg config.Config) (registrycleanup.Repositories, error) {
+	if !cfg.TenantRegistryECR {
+		return nil, nil
+	}
+	repositories, err := registrycleanup.NewECRFromEnvironment(ctx, cfg.RegistryURL)
+	if err != nil {
+		return nil, fmt.Errorf("tenant registry cleanup: %w", err)
+	}
+	return repositories, nil
 }
 
 // CNAMETarget is the hostname custom domains must CNAME to.

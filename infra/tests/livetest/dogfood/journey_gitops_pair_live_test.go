@@ -110,7 +110,7 @@ var _ = Describe("GitOps pair", Ordered, Label("live", "dogfood", "gitops-pair")
 
 	It("step 3: deletes both projects", func() {
 		for _, project := range gitopsPairProjects {
-			err := engine.json(ctx, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(project), idempotencyKey(), nil, nil)
+			err := engine.DeleteProject(ctx, project)
 			Expect(err).ToNot(HaveOccurred(), "step 3: delete "+project)
 		}
 	})

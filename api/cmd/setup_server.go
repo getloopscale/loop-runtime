@@ -267,7 +267,7 @@ func wireOrchestrator(sc *server.Config, w serverWiring) {
 	sc.ScaleHandler = o.ScaleHandler
 	sc.BuildListHandler = o.BuildListHandler
 	sc.BuildStatsHandler = o.BuildStatsHandler
-	sc.ProjectDeleter = o.ProjectDeleter
+	sc.ProjectDeletions = o.ProjectDeletions
 }
 
 func wireGitHub(sc *server.Config, w serverWiring) {

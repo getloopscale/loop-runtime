@@ -849,6 +849,33 @@ CREATE TABLE public.preview_slot (
 
 ALTER TABLE ONLY public.preview_slot FORCE ROW LEVEL SECURITY;
 
+-- Name: project_deletions; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.project_deletions (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    project_id text NOT NULL,
+    project_name text NOT NULL,
+    environment text DEFAULT ''::text NOT NULL,
+    environments text[] DEFAULT '{}'::text[] NOT NULL,
+    state text DEFAULT 'deleting'::text NOT NULL,
+    step text DEFAULT ''::text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    last_error text DEFAULT ''::text NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    lease_until timestamp with time zone,
+    requested_by text NOT NULL,
+    correlation_id text DEFAULT ''::text NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    completed_at timestamp with time zone,
+    CONSTRAINT project_deletions_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT project_deletions_check CHECK (((state = 'deleted'::text) = (completed_at IS NOT NULL))),
+    CONSTRAINT project_deletions_state_check CHECK ((state = ANY (ARRAY['deleting'::text, 'deleted'::text])))
+);
+
+ALTER TABLE ONLY public.project_deletions FORCE ROW LEVEL SECURITY;
+
 -- Name: project_repositories; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.project_repositories (
@@ -879,6 +906,24 @@ CREATE TABLE public.projects (
 );
 
 ALTER TABLE ONLY public.projects FORCE ROW LEVEL SECURITY;
+
+-- Name: registry_repository_deletions; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.registry_repository_deletions (
+    repository_path text NOT NULL,
+    tenant_id text NOT NULL,
+    project_name text NOT NULL,
+    reason text NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_error text DEFAULT ''::text NOT NULL,
+    deleted_at timestamp with time zone,
+    CONSTRAINT registry_repository_deletions_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT registry_repository_deletions_reason_check CHECK ((reason = ANY (ARRAY['project'::text, 'team'::text, 'sweep'::text])))
+);
+
+ALTER TABLE ONLY public.registry_repository_deletions FORCE ROW LEVEL SECURITY;
 
 -- Name: release_app_attestations; Type: TABLE; Schema: public; Owner: -
 
@@ -1456,6 +1501,11 @@ ALTER TABLE ONLY public.preview_environments
 ALTER TABLE ONLY public.preview_slot
     ADD CONSTRAINT preview_slot_pkey PRIMARY KEY (tenant_id, project_id);
 
+-- Name: project_deletions project_deletions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.project_deletions
+    ADD CONSTRAINT project_deletions_pkey PRIMARY KEY (id);
+
 -- Name: project_repositories project_repositories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.project_repositories
@@ -1475,6 +1525,11 @@ ALTER TABLE ONLY public.projects
 
 ALTER TABLE ONLY public.projects
     ADD CONSTRAINT projects_tenant_id_name_key UNIQUE (tenant_id, name);
+
+-- Name: registry_repository_deletions registry_repository_deletions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.registry_repository_deletions
+    ADD CONSTRAINT registry_repository_deletions_pkey PRIMARY KEY (repository_path);
 
 -- Name: release_app_attestations release_app_attestations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -1798,6 +1853,14 @@ CREATE INDEX idx_preview_slot_project ON public.preview_slot USING btree (projec
 
 CREATE INDEX idx_preview_tenant_status ON public.preview_environments USING btree (tenant_id, status) WHERE (deleted_at IS NULL);
 
+-- Name: idx_project_deletions_by_name; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_project_deletions_by_name ON public.project_deletions USING btree (tenant_id, project_name) WHERE (state = 'deleting'::text);
+
+-- Name: idx_project_deletions_due; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_project_deletions_due ON public.project_deletions USING btree (next_attempt_at) WHERE (state = 'deleting'::text);
+
 -- Name: idx_project_repos_installation; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_project_repos_installation ON public.project_repositories USING btree (installation_id);
@@ -1813,6 +1876,10 @@ CREATE INDEX idx_project_repos_tenant ON public.project_repositories USING btree
 -- Name: idx_projects_tenant; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_projects_tenant ON public.projects USING btree (tenant_id);
+
+-- Name: idx_registry_repository_deletions_due; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_registry_repository_deletions_due ON public.registry_repository_deletions USING btree (next_attempt_at) WHERE (deleted_at IS NULL);
 
 -- Name: idx_release_app_attestations_release; Type: INDEX; Schema: public; Owner: -
 
@@ -1989,6 +2056,10 @@ CREATE UNIQUE INDEX uniq_preview_active_per_pr ON public.preview_environments US
 -- Name: uq_lens_fired_alerts_transition; Type: INDEX; Schema: public; Owner: -
 
 CREATE UNIQUE INDEX uq_lens_fired_alerts_transition ON public.lens_fired_alerts USING btree (rule_id, transition_id);
+
+-- Name: uq_project_deletions_active; Type: INDEX; Schema: public; Owner: -
+
+CREATE UNIQUE INDEX uq_project_deletions_active ON public.project_deletions USING btree (tenant_id, project_id, environment) WHERE (state = 'deleting'::text);
 
 -- Name: accounts accounts_add_owner_member; Type: TRIGGER; Schema: public; Owner: -
 
@@ -2199,6 +2270,11 @@ ALTER TABLE ONLY public.preview_environments
 
 ALTER TABLE ONLY public.preview_slot
     ADD CONSTRAINT preview_slot_active_release_id_fkey FOREIGN KEY (active_release_id) REFERENCES public.releases(id) ON DELETE SET NULL;
+
+-- Name: project_deletions project_deletions_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.project_deletions
+    ADD CONSTRAINT project_deletions_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
 -- Name: project_repositories project_repositories_installation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -2606,6 +2682,18 @@ CREATE POLICY preview_slot_tenant_isolation ON public.preview_slot USING ((tenan
 
 CREATE POLICY preview_slot_worker_cross_tenant ON public.preview_slot TO loop_runtime_worker USING (true) WITH CHECK (true);
 
+-- Name: project_deletions; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.project_deletions ENABLE ROW LEVEL SECURITY;
+
+-- Name: project_deletions project_deletions_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY project_deletions_tenant_isolation ON public.project_deletions USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: project_deletions project_deletions_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY project_deletions_worker_cross_tenant ON public.project_deletions TO loop_runtime_worker USING (true) WITH CHECK (true);
+
 -- Name: project_repositories; Type: ROW SECURITY; Schema: public; Owner: -
 
 ALTER TABLE public.project_repositories ENABLE ROW LEVEL SECURITY;
@@ -2637,6 +2725,18 @@ CREATE POLICY projects_tenant_isolation ON public.projects USING ((tenant_id = c
 -- Name: projects projects_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY projects_worker_cross_tenant ON public.projects TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: registry_repository_deletions; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.registry_repository_deletions ENABLE ROW LEVEL SECURITY;
+
+-- Name: registry_repository_deletions registry_repository_deletions_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY registry_repository_deletions_tenant_isolation ON public.registry_repository_deletions USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: registry_repository_deletions registry_repository_deletions_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY registry_repository_deletions_worker_cross_tenant ON public.registry_repository_deletions TO loop_runtime_worker USING (true) WITH CHECK (true);
 
 -- Name: release_app_attestations; Type: ROW SECURITY; Schema: public; Owner: -
 

@@ -102,6 +102,9 @@ config:
   # deleted before any release (#681). The API's role needs ecr:DescribeImages,
   # ecr:BatchGetImage and ecr:BatchDeleteImage on the tenant repositories.
   tenantRegistryEcr: false
+  # With tenantRegistryEcr, the hourly sweep for image repositories of deleted projects
+  # only logs and counts what it would delete until this is false (#1018).
+  registrySweepDryRun: true
   # The service accounts, as system:serviceaccount:<namespace>:<name> separated by commas,
   # that may read a tenant's plan and limits from /internal/v1/tenants/{tenantID}/plan-limits
   # with a projected token for the audience loop-runtime-api. Set, the API's service account

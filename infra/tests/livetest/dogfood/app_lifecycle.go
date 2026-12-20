@@ -208,6 +208,8 @@ type Engine struct {
 	base   string
 	token  string
 	client *http.Client
+	// deletionPoll is how often DeleteProject reads a running deletion.
+	deletionPoll time.Duration
 }
 
 // EngineRefusal is a non-2xx answer of the engine: the request and what the API said.
@@ -223,7 +225,8 @@ func (r *EngineRefusal) Error() string {
 
 // NewEngine returns a client for env's engine, authenticated with token.
 func NewEngine(env Env, token string) *Engine {
-	return &Engine{base: strings.TrimRight(env.CloudBaseURL, "/") + "/engine", token: token, client: env.HTTPClient}
+	return &Engine{base: strings.TrimRight(env.CloudBaseURL, "/") + "/engine", token: token, client: env.HTTPClient,
+		deletionPoll: 2 * time.Second}
 }
 
 // do sends one request and decodes a 2xx JSON answer into out (nil to ignore
@@ -433,10 +436,43 @@ func (e *Engine) CreateProject(ctx context.Context, name string) (string, error)
 	return created.Team, nil
 }
 
-// DeleteProject deletes a project and, with it, its environments on every cell. A
-// project that is already gone (404) counts as deleted, so a clean-up can run twice.
+// projectDeletion is the deletion a DELETE of a project answers with 202 (#1011).
+type projectDeletion struct {
+	State     string `json:"state"`
+	Step      string `json:"step"`
+	LastError string `json:"last_error"`
+	StatusURL string `json:"status_url"`
+}
+
+// DeleteProject deletes a project and, with it, its environments on every cell, and
+// returns once the deletion finished: the API answers 202 and deletes in the background,
+// retrying until it is done, so ctx bounds the wait. A project that is already gone (404)
+// counts as deleted, so a clean-up can run twice. An API that deletes before it answers
+// (200) is done at once.
 func (e *Engine) DeleteProject(ctx context.Context, name string) error {
-	return ignoreGone(e.json(ctx, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(name), idempotencyKey(), nil, nil))
+	var deletion projectDeletion
+	err := e.json(ctx, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(name), idempotencyKey(), nil, &deletion)
+	if err != nil || deletion.StatusURL == "" {
+		return ignoreGone(err)
+	}
+	for deletion.State != "deleted" {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the deletion of project %s did not finish (step %q, last error %q): %w",
+				name, deletion.Step, deletion.LastError, ctx.Err())
+		case <-time.After(e.deletionPoll):
+		}
+		var current projectDeletion
+		if err := e.json(ctx, http.MethodGet, deletion.StatusURL, nil, nil, &current); err != nil {
+			if ctx.Err() != nil {
+				continue // reported with the last state read
+			}
+			return fmt.Errorf("follow the deletion of project %s: %w", name, err)
+		}
+		current.StatusURL = deletion.StatusURL
+		deletion = current
+	}
+	return nil
 }
 
 // DeleteTenant asks for the deletion of a team. A team that is already gone (404) counts

@@ -824,6 +824,17 @@ func TestLoad_ReadsTheEdgeKeyValueStoreARN(t *testing.T) {
 	}
 }
 
+// The sweep for repositories of deleted projects only reports until it is turned on (#1018).
+func TestLoad_RegistrySweepIsADryRunUnlessTurnedOn(t *testing.T) {
+	if !Load().RegistrySweepDryRun {
+		t.Error("the sweep deletes without LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN=false")
+	}
+	t.Setenv("LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN", "false")
+	if Load().RegistrySweepDryRun {
+		t.Error("the sweep is a dry run with LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN=false")
+	}
+}
+
 func TestLoad_ChecksReusedImagesInECROnlyWhenAsked(t *testing.T) {
 	if Load().TenantRegistryECR {
 		t.Error("TenantRegistryECR is on without LOOP_RUNTIME_TENANT_REGISTRY_ECR")

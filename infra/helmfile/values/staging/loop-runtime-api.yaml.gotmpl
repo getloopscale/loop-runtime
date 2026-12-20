@@ -63,6 +63,8 @@ config:
   # repositories (infra-live core-loop-runtime-api), and the redeploy of step 2 of the app
   # lifecycle journey goes through the check on every validation.
   tenantRegistryEcr: true
+  # Staging fills the emulated registry in a few runs (#1018): the sweep deletes.
+  registrySweepDryRun: false
   # loopdatabases reads a tenant's plan and limits here to cap the size of its customer
   # databases (getloopscale/loop-databases#18), with a projected token for loop-runtime-api.
   planLimitsReaders: system:serviceaccount:loop-runtime-data-plane:loopdatabases

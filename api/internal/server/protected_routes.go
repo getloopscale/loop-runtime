@@ -197,8 +197,8 @@ func registerProjectRoutes(r chi.Router, cfg Config, ch routeChains) {
 		return
 	}
 	h := projectshttp.NewProjectHandler(cfg.ProjectStore, cfg.TenantCRMgr)
-	if cfg.ProjectDeleter != nil {
-		h.SetDeleter(cfg.ProjectDeleter)
+	if cfg.ProjectDeletions != nil {
+		h.SetDeletions(cfg.ProjectDeletions)
 	}
 	// QA Run-3 #123: the canonical tier resolver, so Create enforces plan caps.
 	if cfg.PlanTierStore != nil {
@@ -216,6 +216,7 @@ func registerProjectRoutes(r chi.Router, cfg Config, ch routeChains) {
 	r.With(ch.limited(audited("project.created", "project"))...).Post("/api/v1/projects", h.Create)
 	r.With(ch.limited(audited("project.deleted", "project"))...).Delete("/api/v1/projects/{name}", h.Delete)
 	r.With(ch.limited(audited("environment.deleted", "environment"))...).Delete("/api/v1/projects/{name}/environments/{env}", h.DeleteEnvironment)
+	r.Get("/api/v1/project-deletions/{id}", h.GetDeletion)
 }
 
 func registerEventStreamRoutes(r chi.Router, cfg Config, _ routeChains) {
