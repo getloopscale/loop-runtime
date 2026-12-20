@@ -583,6 +583,22 @@ Applications have no sync or health status. Deploys to that cell never become ac
    rollout restart statefulset/argocd-application-controller`. In preprod, use the
    `preprod-clusters` action `experiment` with `argocd-controller-restart`.
 
+## LoopRuntimeDeployDependencyDown
+
+No loop-runtime-api replica has reached a dependency of the deploy path (`argocd` or
+`gitea`) for 5 minutes. Deploys, rollbacks and promotions answer 503
+`DEPLOY_DEPENDENCY_UNAVAILABLE`; sign-in, projects, logs and the rest keep serving, because
+readiness checks only the database (#1016).
+
+1. What the API saw: `GET /api/v1/health/deep` shows each dependency as `connected`,
+   `auth_failed` or `unreachable`.
+2. `auth_failed`: the token the API sends was refused. For Argo CD, check the account and
+   token in the API's `ARGOCD_TOKEN` against `argocd-cm` and `argocd-secret`; for Gitea, the
+   API's `GITEA_TOKEN`.
+3. `unreachable`: check the dependency's pods and Service from core, and the network path
+   from the API's namespace.
+4. The alert clears 30 seconds after the dependency answers again; nothing has to restart.
+
 ## Related
 
 - [`operations.md`](operations.md) — setup, tests, gates, credentials

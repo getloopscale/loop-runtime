@@ -869,8 +869,9 @@ paths:
       - health
       summary: Deep health check
       description: >-
-        Superseded by /api/v1/health/ready, which answers identically. Kept because deployment
-        probes point at it; removal is a separate item after a deprecation deadline (B-123).
+        Every dependency: the database, the deploy path's (Argo CD, Gitea, as connected,
+        auth_failed or unreachable) and cell discovery; 503 when any is degraded. For operators
+        and the validation; the readiness probe is /api/v1/health/ready (#1016).
       responses:
         '200':
           description: deep health check
@@ -880,15 +881,15 @@ paths:
       - health
       summary: Readiness — the service can take traffic
       description: >-
-        The ecosystem-canonical readiness name (loop-runtime-contracts/httpsurface, D5). Checks the
-        database and every registered service; 200 when all are healthy, 503 when any is degraded.
-        Shares the handler with /api/v1/health/deep, whose name describes how the check is
-        implemented rather than what it answers.
+        The readiness probe (loop-runtime-contracts/httpsurface, D5): the process and its database.
+        The deploy path's dependencies (Argo CD, Gitea) are not part of it, so a GitOps failure
+        degrades deploys, rollbacks and promotions, which answer 503 DEPLOY_DEPENDENCY_UNAVAILABLE,
+        and leaves the rest of the API serving. /api/v1/health/deep shows every dependency.
       responses:
         '200':
-          description: every dependency answered; safe to route traffic here
+          description: the database answers; safe to route traffic here
         '503':
-          description: a dependency is degraded; do not route traffic here
+          description: the database does not answer; do not route traffic here
   /api/v1/projects/{name}/build-envs:
     parameters:
     - name: name

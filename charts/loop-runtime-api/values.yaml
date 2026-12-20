@@ -433,17 +433,18 @@ livenessProbe:
   timeoutSeconds: 5
 
 readinessProbe:
-  # DEEP on purpose, and different from the liveness above (B-135).
+  # The database, and different from the liveness above (B-135).
   #
   # Both used to point at `/api/v1/health`, which answers 200 UNCONDITIONALLY. That leaves
   # the pod `Ready` with the database down — receiving traffic and returning errors on 27 of
   # the 36 surfaces. There was no observable state in which the instance was alive and OUT
   # of the Service, which is the one thing readiness is for.
   #
-  # `/api/v1/health/ready` already existed (`server/router.go` -> `DeepHealth`) and returns
-  # 503 when the database does not answer, when a declared service is unreachable, or when
-  # discovery finds ZERO cells — with zero cells the router resolves no destination and the
-  # instance serves NO deploy operation.
+  # `/api/v1/health/ready` (`HealthHandler.Ready`) answers 503 when the database does not
+  # answer. It checked Argo CD, Gitea and cell discovery too until #1016: Argo CD refusing the
+  # API's token on preprod then took every replica out of the Service and the whole API down,
+  # though only deploys need it. The deploy routes refuse on their own now, and
+  # `/api/v1/health/deep` keeps every check for operators.
   #
   # `periodSeconds` went from 10 to 15 (same as liveness): the deep probe does network I/O,
   # and the cost objection is recorded as an accepted risk in the amendment.

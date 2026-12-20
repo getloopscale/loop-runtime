@@ -113,8 +113,9 @@ func defaultStatusByCode() map[string]int {
 		"CELL_AT_CAPACITY":   http.StatusTooManyRequests, // 429
 		"TENANT_BUILD_QUOTA": http.StatusTooManyRequests, // 429
 
-		"PLATFORM_DEGRADED":          http.StatusServiceUnavailable, // 503
-		"DEPLOY_SERVICE_AUTH_FAILED": http.StatusServiceUnavailable, // 503
+		"PLATFORM_DEGRADED":             http.StatusServiceUnavailable, // 503
+		"DEPLOY_DEPENDENCY_UNAVAILABLE": http.StatusServiceUnavailable, // 503
+		"DEPLOY_SERVICE_AUTH_FAILED":    http.StatusServiceUnavailable, // 503
 		// #1027: the tenant's cell cannot reach what the request adds. 503 with
 		// Retry-After: the request is valid and may pass once pods finish or the
 		// cell grows.

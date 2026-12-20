@@ -21,6 +21,19 @@ spec:
             description: "Cluster state diverges from desired state in Git for more than 5 minutes."
             runbook: "Check ArgoCD sync status. If auto-sync is enabled, investigate why it failed. If manual sync, trigger sync via API."
 
+        # Every replica of loop-runtime-api checks Argo CD and Gitea every 30 seconds and
+        # refuses deploys, rollbacks and promotions while one does not answer; the rest of the
+        # API keeps serving (#1016).
+        - alert: LoopRuntimeDeployDependencyDown
+          expr: max by (dependency) (loop_runtime_deploy_dependency_up) == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Deploys are refused: {{ $labels.dependency }} does not answer the API"
+            description: "No loop-runtime-api replica has reached {{ $labels.dependency }} for 5 minutes. Deploys, rollbacks and promotions answer 503 DEPLOY_DEPENDENCY_UNAVAILABLE; the rest of the API serves."
+            runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#loopruntimedeploydependencydown"
+
         - alert: LoopRuntimeBuildClusterUnreachable
           # kube-state-metrics of the build cluster reports the controller, and its series stop
           # when the cluster or its Prometheus agent is gone.

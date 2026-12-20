@@ -75,10 +75,14 @@ type Config struct {
 	ContextLogger  *pkglogging.ContextLogger
 	DB             healthhttp.DBHealthChecker
 	HealthServices []healthhttp.ServiceHealthChecker
-	TokenValidator mwauth.TokenValidator
-	MemberStore    mwauth.MembershipStore
-	ProjectStore   ports.ProjectStore
-	TenantCRMgr    ports.TenantCRManager
+	// DeployDependencies holds the last check of the deploy path's dependencies: the deep
+	// health shows it and the deploy, rollback and promote routes refuse while one is down
+	// (#1016). Nil refuses nothing.
+	DeployDependencies *healthhttp.DependencyMonitor
+	TokenValidator     mwauth.TokenValidator
+	MemberStore        mwauth.MembershipStore
+	ProjectStore       ports.ProjectStore
+	TenantCRMgr        ports.TenantCRManager
 	// ProjectDeletions records the deletions DELETE /api/v1/projects/... asks for (#1011).
 	ProjectDeletions projectshttp.DeletionScheduler
 	// PlanTierStore wires the canonical tier resolver (subscriptions.plan

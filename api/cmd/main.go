@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/health/healthhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/secrets"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildsadapter"
@@ -243,6 +244,9 @@ func main() {
 	buildHandler = withSecretResyncer(buildHandler, stores, k8sDeps, logger)
 
 	healthServices := setupHealthServices(cfg)
+	// Every replica checks the deploy path's dependencies for its own deploy routes (#1016).
+	deployDependencies := healthhttp.NewDependencyMonitor(healthServices...)
+	go deployDependencies.Start(shutdownCtx)
 
 	// Per signed-in identity (#416). Sized from staging traffic on 2026-12-10:
 	// the busiest legitimate identity, one user opening console screens in two
@@ -281,7 +285,7 @@ func main() {
 		orchDeps: orchDeps, ghDeps: ghDeps, k8sDeps: k8sDeps,
 		cellRouter: cellRouter, cellStore: cellStore, capacity: cellCapacity,
 		domainHandler: domainHandler, buildHandler: buildHandler,
-		healthServices: healthServices, tokenValidator: authDeps.TokenValidator,
+		healthServices: healthServices, deployDependencies: deployDependencies, tokenValidator: authDeps.TokenValidator,
 		rateLimiter: rateLimiter, shutdownCtx: shutdownCtx, shutdownCancel: shutdownCancel,
 		logger: logger,
 	})
