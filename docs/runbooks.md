@@ -551,6 +551,21 @@ Values and tokens are HMACs in both. Below, `kubectl` means
    and the log of the one on OpenBao's node.
 2. The entries missing from Loki are in `/openbao/audit/audit.log` and its rotated files.
 
+## ArgoCDClusterWithoutController
+
+A cell's ClusterCredential asks Argo CD to manage it, and no application controller reports
+`argocd_cluster_info` for its API server: no controller reconciles the cell, and its
+Applications have no sync or health status. Deploys to that cell never become active.
+
+1. Each controller's view: `kubectl --context core -n argocd logs argocd-application-controller-<n>
+   | grep -E 'shard|Ignoring cluster'`. Every controller should name the same shard for the
+   cell, and one of them should not ignore it.
+2. The pin: the cell's Secret `argocd/cluster-<cell>` carries `shard`, below the controllers'
+   replica count, written from the ClusterCredential's `spec.argoCDShard`.
+3. Controllers that started with a split view keep it: `kubectl --context core -n argocd
+   rollout restart statefulset/argocd-application-controller`. In preprod, use the
+   `preprod-clusters` action `experiment` with `argocd-controller-restart`.
+
 ## Related
 
 - [`operations.md`](operations.md) — setup, tests, gates, credentials

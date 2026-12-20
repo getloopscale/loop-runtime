@@ -36,6 +36,24 @@ spec:
               types. Verify backing cluster API server is reachable and
               kubeconfig credentials valid.
 
+        # An application controller reports argocd_cluster_info only for a cluster it owns.
+        # Two controllers that disagree on a cell's shard both ignore it (#1002).
+        - alert: ArgoCDClusterWithoutController
+          expr: |
+            max by (cell, server) (loop_runtime_cluster_credential_argocd_server)
+              unless on (server) max by (server) (argocd_cluster_info)
+          for: 10m
+          labels:
+            severity: critical
+            loop_runtime_component: argocd
+          annotations:
+            summary: "No Argo CD controller reconciles cell {{ $labels.cell }}"
+            runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#argocdclusterwithoutcontroller"
+            description: |
+              Argo CD should manage cell {{ $labels.cell }} ({{ $labels.server }}), and no
+              application controller has reported it for 10 minutes. Its Applications get
+              no sync or health status, and no deploy on it becomes active.
+
         # === Capacity ===
         - alert: CellCapacityWarning
           expr: |
