@@ -49,6 +49,12 @@ func resourceName(projectID, appName string) string {
 	return fmt.Sprintf("%s-%s", projectID, appName)
 }
 
+// WorkloadName is the name of the Deployment or Rollout the renderer makes for an app of a
+// project: the name Argo CD reports the app's health under.
+func WorkloadName(project, app string) string {
+	return resourceName(project, app)
+}
+
 // commonLabels returns the standard labels for all resources.
 //
 // `app` carries the namespace-unique resource name (project-app) so Service
