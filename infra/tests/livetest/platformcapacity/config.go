@@ -123,7 +123,7 @@ func DefaultPrices() map[string]float64 {
 // project of its own, so a tenant holds at most this many.
 var planProjects = map[string]*int{"starter": ptr(1), "pro": ptr(10), "team": ptr(10), "enterprise": nil}
 
-func ptr(n int) *int { return &n }
+func ptr[T any](v T) *T { return &v }
 
 // ConfigFromEnv reads a run from LOOP_RUNTIME_CAPACITY_* variables; each one unset keeps
 // its default.

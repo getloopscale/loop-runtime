@@ -91,7 +91,10 @@ func (f *fakeDeployer) DeleteProject(ctx context.Context, _ Tenant, project stri
 type fakeSampler struct {
 	clock *fakeClock
 	nodes func() int
+	path  []DeployPathMeasure
 }
+
+func (f *fakeSampler) DeployPath(context.Context, time.Duration) []DeployPathMeasure { return f.path }
 
 func (f *fakeSampler) Sample(context.Context) (Sample, error) {
 	n := 3

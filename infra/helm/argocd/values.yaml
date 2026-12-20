@@ -129,6 +129,12 @@ repoServer:
     # if needed.
   metrics:
     enabled: true
+    # Scraped by the kubernetes-service-endpoints job, as the controller's: the capacity
+    # run reads its git request latency and pending requests (#969).
+    service:
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8084"
     serviceMonitor:
       enabled: true
       additionalLabels:

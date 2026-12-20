@@ -130,13 +130,14 @@ type StepResult struct {
 	Release           Summary        `json:"release"`
 	Edge              LoadResult     `json:"edge"`
 	// Clusters is the sample taken at the end of the step's load, when it holds the most.
-	Clusters          []ClusterSample `json:"clusters"`
-	Nodes             int             `json:"nodes"`
-	Duration          time.Duration   `json:"duration"`
-	CumulativeCostUSD float64         `json:"cumulative_cost_usd"`
-	Breaches          []string        `json:"breaches,omitempty"`
-	Saturation        *Saturation     `json:"saturation,omitempty"`
-	WithinSLO         bool            `json:"within_slo"`
+	Clusters          []ClusterSample     `json:"clusters"`
+	Nodes             int                 `json:"nodes"`
+	Duration          time.Duration       `json:"duration"`
+	CumulativeCostUSD float64             `json:"cumulative_cost_usd"`
+	Breaches          []string            `json:"breaches,omitempty"`
+	Saturation        *Saturation         `json:"saturation,omitempty"`
+	DeployPath        []DeployPathMeasure `json:"deploy_path,omitempty"`
+	WithinSLO         bool                `json:"within_slo"`
 	// Aborted says why the step did not finish: a cap, or the run being stopped.
 	Aborted string `json:"aborted,omitempty"`
 }
@@ -430,6 +431,9 @@ func (r *run) step(ctx context.Context, target int) (StepResult, time.Duration) 
 	if ctx.Err() != nil {
 		step.Aborted = r.abortReason(ctx, ctx.Err())
 		return r.finishStep(step, began), wave
+	}
+	if dp, ok := r.deps.Sampler.(DeployPathSampler); ok {
+		step.DeployPath = dp.DeployPath(ctx, r.deps.Clock().Sub(began))
 	}
 	if s, err := r.sample(ctx); err == nil {
 		step.Clusters, step.Nodes = s.Clusters, s.Nodes()
