@@ -146,7 +146,7 @@ loadBalancers:
 platformImages:
   registry: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"
   tags:
-    loopruntime-api: "6f53be3bdf11e013d96b6f7dd5d0897f11c0a241"
+    loopruntime-api: "b70ab76aa3f3c832119fa36e34385d7a200828cd"
     loopruntime-tenant-operator: "6f53be3bdf11e013d96b6f7dd5d0897f11c0a241"
     loopruntime-app-operator: "6f53be3bdf11e013d96b6f7dd5d0897f11c0a241"
     loopruntime-preview-operator: "6f53be3bdf11e013d96b6f7dd5d0897f11c0a241"
@@ -155,7 +155,7 @@ platformImages:
     loopruntime-clone-runner: "e275056059a9eb5f7a59c5b9748291810305e5a1"
     loopruntime-syft-scanner: "e275056059a9eb5f7a59c5b9748291810305e5a1"
     loopruntime-cosign-signer: "e275056059a9eb5f7a59c5b9748291810305e5a1"
-    loopruntime-ops: "6f53be3bdf11e013d96b6f7dd5d0897f11c0a241"
+    loopruntime-ops: "b70ab76aa3f3c832119fa36e34385d7a200828cd"
     loopruntime-registry-token-minter: "6f53be3bdf11e013d96b6f7dd5d0897f11c0a241"
     loopedge: "e275056059a9eb5f7a59c5b9748291810305e5a1"
     loopconsole: "3651554c4793aa9c116650a169a153eadcc8fbd8"
