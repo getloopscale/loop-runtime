@@ -117,7 +117,8 @@ echo '{"data":[{"status":"'"${WEBHOOK:-enabled}"'","url":"https://app.preprod.ge
 	write("bin/python39.py", python39Shim)
 	write("bin/python3", `case "$*" in *getaddrinfo*|*"import yaml"*) exit 0 ;; esac
 exec `+lookPath(t, "python3")+` "$(dirname "$0")/python39.py" "$@"`)
-	write("bin/docker", "exit 0")
+	// A test that runs the screen pass's container names its own stand-in in DOCKER_DOUBLE.
+	write("bin/docker", `[[ -z "$DOCKER_DOUBLE" ]] || exec "$DOCKER_DOUBLE" "$@"`)
 	// The seed seed_token builds: it records, for each identity, its address, where its
 	// password came from and its arguments, and writes a session.
 	write("bin/go", `[[ "$1" == build ]] || exit 1
@@ -503,6 +504,79 @@ bash `+filepath.Join(repoRoot(), "infra/staging/journey-groups.sh")+" "+group+` 
 	if strings.Contains(run.evidence, "a-secret-of-the-environment") {
 		t.Errorf("the evidence of a stopped run is not redacted:\n%s", run.evidence)
 	}
+}
+
+// playwrightContainer stands in for docker run of the screen pass's Playwright image, with the
+// ownership the real one gives what it writes. Without --user the container runs as root, and
+// the runner's user cannot remove what root wrote in the bound /work: a directory it cannot
+// write stands in for that. As another user with no HOME of its own, npm ci fails to make its
+// cache where HOME points, which for a uid the image does not know is /, as in the image.
+const playwrightContainer = `user="" home=/ work=""
+mounts=()
+while (( $# )); do
+  case "$1" in
+    --user | -u) user=$2; shift ;;
+    -e) [[ "$2" != HOME=* ]] || home=${2#HOME=}; shift ;;
+    -v) mounts+=("$2"); shift ;;
+  esac
+  shift
+done
+echo ran >>"$RECORD/docker"
+# host_of <path in the container>: the host path of a writable bind that holds it.
+host_of() {
+  local m
+  for m in "${mounts[@]}"; do
+    IFS=: read -r host inside mode <<<"$m"
+    [[ "$mode" != ro ]] || continue
+    [[ "$1" == "$inside" || "$1" == "$inside"/* ]] && { echo "$host${1#"$inside"}"; return 0; }
+  done
+  return 1
+}
+work=$(host_of /work) || { echo "no writable /work" >&2; exit 1; }
+if [[ "$user" != "$(id -u):$(id -g)" ]]; then
+  mkdir -p "$work/node_modules/playwright/lib" && echo x >"$work/node_modules/playwright/lib/errorContext.js"
+  chmod 555 "$work/node_modules/playwright/lib" "$work/node_modules/playwright"
+  echo '{}' >"$work/report.json"
+  exit 0
+fi
+cache=$(host_of "$home") || { echo "npm error EACCES: permission denied, mkdir '$home/.npm'" >&2; exit 1; }
+mkdir -p "$cache/.npm/_cacache" "$work/node_modules/playwright/lib" && echo x >"$work/node_modules/playwright/lib/errorContext.js"
+echo '{}' >"$work/report.json"
+`
+
+// #1039: the Playwright container wrote node_modules and test-results as root into the run's
+// state, and the run then failed to clean up after itself. It runs as the runner's user, with a
+// HOME it can write, so the run removes everything the pass left.
+func TestAPreprodRunRemovesWhatTheScreenPassWrote(t *testing.T) {
+	double := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(double, []byte("#!/usr/bin/env bash\n"+playwrightContainer), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	session := filepath.Join(t.TempDir(), "session")
+	if err := os.WriteFile(session, []byte("a-session"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "VALIDATE_SCREENS_CMD=run_screens",
+		"DOCKER_DOUBLE="+double, "VALIDATE_CHECKOUT="+seedCheckout(t))
+	state := filepath.Join(run.dir, "validate-state")
+	t.Cleanup(func() { _ = exec.Command("chmod", "-R", "u+w", state).Run() })
+	if !strings.Contains(readOrEmpty(filepath.Join(run.dir, "docker")), "ran") {
+		t.Fatalf("the screen pass never started its container:\n%s", run.out)
+	}
+	if run.err != nil {
+		t.Errorf("the run failed: %v\n%s", run.err, run.out)
+	}
+	if strings.Contains(run.out, "could not clean up after itself") {
+		t.Errorf("the run could not remove what the screen pass wrote:\n%s", run.out)
+	}
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Errorf("the run left its state behind (%v):\n%s", err, run.out)
+	}
+}
+
+func readOrEmpty(path string) string {
+	data, _ := os.ReadFile(path)
+	return string(data)
 }
 
 // The screen pass has no address of its own to fall back to.

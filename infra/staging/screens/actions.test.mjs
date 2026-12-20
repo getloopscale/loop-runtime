@@ -241,13 +241,36 @@ test('every action in pillars.json is sound', () => {
 })
 
 // The API refuses an environment whose namespace, loop-runtime-<tenant>-<project>-<env>,
-// passes 63 characters (#434). Tenants are tn- and 16 hex characters, and the pass runs in
-// staging-validate, which leaves 13 for the environment's name.
-test('the Environments action names an environment the API accepts in staging-validate', () => {
+// passes 63 characters (#434). Tenants are tn- and 16 hex characters. The pass creates
+// environments in its own project: production for the probe app, and the one the
+// Environments action types.
+test('every environment the pass creates fits the namespace the API accepts in the pass project', () => {
   const pillars = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
+  const vars = { run: 'd08666c2' }
+  const project = expand(pillars.project, vars)
   const screen = pillars.pillars.flatMap((p) => p.screens).find((s) => s.name === 'Environments')
   const typed = screen.action.steps.find((s) => s.fill !== undefined && s.creates).with
-  const name = expand(typed, { run: 'd08666c2' })
-  const namespace = `loop-runtime-tn-0123456789abcdef-staging-validate-${name}`
-  assert.ok(namespace.length <= 63, `${namespace} has ${namespace.length} characters, the API refuses more than 63`)
+  for (const name of ['production', expand(typed, vars)]) {
+    const namespace = `loop-runtime-tn-0123456789abcdef-${project}-${name}`
+    assert.ok(namespace.length <= 63, `${namespace} has ${namespace.length} characters, the API refuses more than 63`)
+  }
+})
+
+// #1038: the pass read the project staging-validate, which the app-lifecycle journey deletes.
+// It owns its project now: a name of this run with the screens- prefix, which no journey
+// touches and no other screen creates or deletes.
+test('the pass project is its own and no screen creates or deletes it', () => {
+  const pillars = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
+  // Every other value an action names stands in as x.
+  const vars = new Proxy({ run: 'd08666c2', RUN: 'D08666C2' }, { get: (known, name) => known[name] ?? 'x' })
+  assert.equal(expand(pillars.project, vars), 'screens-d08666c2')
+  const project = expand(pillars.project, vars)
+  for (const screen of pillars.pillars.flatMap((p) => p.screens)) {
+    for (const step of [...screen.action.steps, ...(screen.action.cleanup ?? [])]) {
+      if (step.creates && step.fill?.within?.name === 'New project') assert.notEqual(expand(step.with, vars), project, `${screen.name} creates the pass project`)
+      if (step.api?.startsWith('DELETE /engine/api/v1/projects/')) {
+        assert.notEqual(expand(step.api, new Proxy({ project }, { get: (known, name) => known[name] ?? vars[name] })), `DELETE /engine/api/v1/projects/${project}`, `${screen.name} deletes the pass project`)
+      }
+    }
+  }
 })
