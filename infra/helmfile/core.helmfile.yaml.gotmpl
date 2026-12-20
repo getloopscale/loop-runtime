@@ -643,8 +643,31 @@ releases:
       - cert-manager/cert-manager
       # iter 16 audit: explicit needs:traefik because ArgoCD UI uses IngressRoute.
       - traefik/traefik
+{{- if .Values | get "aws.argocdSecretFromStore" false }}
+      # aws-secrets-manager writes argocd-secret before Argo CD starts (#1002).
+      - external-secrets/aws-secrets-manager
+    # A controller that starts before argocd-secret holds server.secretkey cannot initialise
+    # its sharding, so the release waits for External Secrets to have written it.
+    hooks:
+      - events: ["presync"]
+        showlogs: true
+        command: kubectl
+        args:
+          - --context={{ env "LOOP_RUNTIME_CORE_CONTEXT" | default "k3d-loop-runtime-core" }}
+          - --namespace=argocd
+          - wait
+          - --for=condition=Ready
+          - --timeout=5m
+          - externalsecret/argocd-secret
+          - externalsecret/argocd-initial-admin-secret
+{{- end }}
     values:
       - ../helm/argocd/values.yaml
+{{- if .Values | get "aws.argocdSecretFromStore" false }}
+      - configs:
+          secret:
+            createSecret: false
+{{- end }}
 {{- if .Values.profile.localSecrets }}
       # The public development callback secret; elsewhere argocd-notifications-secret is
       # written outside the release.
@@ -1637,9 +1660,13 @@ releases:
     takeOwnership: true
     needs:
       - external-secrets/external-secrets
+{{- if not (.Values | get "aws.argocdSecretFromStore" false) }}
       # argocd-notifications-secret is written into argocd's namespace, which that release
       # creates, and replaces the Secret its chart wrote before (notifications.secret.create).
+      # Where argocd-secret comes from the store, this release goes first and creates the
+      # namespace itself.
       - argocd/argocd
+{{- end }}
     values:
       - region: {{ .Values.aws.region | quote }}
         coreSecrets: true
@@ -1656,6 +1683,7 @@ releases:
         resendSecret: {{ .Values | get "aws.resendSecret" "" | quote }}
         stripeSecret: {{ .Values | get "aws.stripeSecret" "" | quote }}
         githubAppSecret: {{ .Values | get "aws.githubAppSecret" "" | quote }}
+        argocdSecret: {{ .Values | get "aws.argocdSecretFromStore" false }}
 {{- with .Values | get "aws.imagePullSecret" "" }}
         # Staging only: the registry login the nodes pull the private GHCR images with, for
         # the console and the data-plane services.

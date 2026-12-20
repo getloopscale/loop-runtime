@@ -39,6 +39,7 @@ SUBCOMMANDS:
   chaos <subcommand> [flags]           Chaos runner pure-logic helpers (see chaos --help)
   seed <name> [flags]                  Canonical post-Cleanroom seeds (see seed --help)
   dsn <field>                          Print one part of a Postgres DSN read on stdin
+  argocd-admin-hash [--check <hash>]   Hash Argo CD's admin password read on stdin (bcrypt)
   creds env                            Print the credentials file as shell exports (Kratos inputs)
   sql <script> [flags]                 Render a seed script for psql (see sql --help)
   kubeconform-schemas [--check]        Derive the runtime.getloopscale.com kubeconform schemas from the CRDs
@@ -81,6 +82,8 @@ func run(args []string) int {
 		return runSeed(args[1:])
 	case "dsn":
 		return runDSNMain(args[1:])
+	case "argocd-admin-hash":
+		return runArgoCDAdminHashMain(args[1:])
 	case "creds":
 		return runCredsMain(args[1:])
 	case "sql":

@@ -119,6 +119,10 @@ aws:
   alertingSecret: loop-runtime/preprod/alerting
   stripeSecret: loop-runtime/preprod/stripe
   githubAppSecret: loop-runtime/preprod/github-app
+  # argocd-secret (server.secretkey and the admin password's hash) and
+  # argocd-initial-admin-secret come from platformSecret through External Secrets, written
+  # before Argo CD starts, and the argo-cd chart does not write argocd-secret (#1002).
+  argocdSecretFromStore: true
 
 # The VPC (infra-live networking/vpc). The VPC CNI gives pods addresses in it.
 vpcCidr: "10.50.0.0/16"
