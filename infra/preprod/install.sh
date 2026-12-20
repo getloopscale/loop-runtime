@@ -80,6 +80,12 @@ fi
 
 KUBECONFIG="$(mktemp)" # mode 0600
 export KUBECONFIG
+
+# Where argocd-secret comes from the secret store, bootstrap-aws-clusters.sh prepares it and
+# checks that a refresh keeps the API's Argo CD token.
+ARGOCD_SECRET_FROM_STORE="$(yq '.aws.argocdSecretFromStore // false' infra/helmfile/environments/preprod.yaml)"
+export ARGOCD_SECRET_FROM_STORE
+
 issued="$(mktemp)"
 trap 'rm -f "$KUBECONFIG" "$issued"' EXIT
 # Credentials, the clusters' APIs, the CRDs and every chart, before the first change: a chart

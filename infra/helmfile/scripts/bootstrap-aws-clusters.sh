@@ -8,11 +8,15 @@
 # Secrets Manager delivers through External Secrets instead.
 #
 #   pre-core    before the core helmfile sync: the namespaces the core ExternalSecrets
-#               write into, and the Gitea admin credentials the gitea chart reads.
+#               write into, and the Gitea admin credentials the gitea chart reads. With
+#               ARGOCD_SECRET_FROM_STORE=true, also argocd/argocd-secret for External
+#               Secrets to merge into.
 #   post-core   after it: the scoped ServiceAccount kubeconfigs the core cluster reaches
 #               build and the cells with, the ClusterCredentials loop-runtime-api discovers
 #               the cells from, the ArgoCD cluster registrations, and the Gitea and
-#               ArgoCD tokens (`loop-runtime-ops seed`).
+#               ArgoCD tokens (`loop-runtime-ops seed`). With ARGOCD_SECRET_FROM_STORE=true,
+#               it then forces a refresh of argocd-secret's ExternalSecret and fails unless
+#               loop-runtime-api's Argo CD token still authenticates.
 #   broker-tokens once loop-runtime-api is Ready: one secret-fetch broker token per cell
 #               (`loop-runtime-ops seed broker`), in core's loop-runtime-system/loop-runtime-broker-token
 #               for the API and in each cell's external-secrets/loop-runtime-broker-token for
@@ -34,6 +38,9 @@
 #   BUILD_CONTEXT   the build cluster (default: build)
 #   CELL_CONTEXTS   the cells, space-separated (default: "cell-0 cell-1"); each context
 #                   name is the cell id.
+#
+# ARGOCD_SECRET_FROM_STORE   true where argocd-secret comes from the secret store
+#                            (aws.argocdSecretFromStore in the helmfile environment).
 #
 # Idempotent: generated values are kept across runs, and every object is applied.
 set -euo pipefail
@@ -76,6 +83,64 @@ pre_core() {
     ${token:+--from-literal=token="$token"} \
     --dry-run=client -o yaml | core apply -f - >/dev/null
   log "secret $NS/gitea-admin present"
+
+  if argocd_secret_from_store; then prepare_argocd_secret; fi
+}
+
+argocd_secret_from_store() { [[ "${ARGOCD_SECRET_FROM_STORE:-false}" == true ]]; }
+
+# External Secrets merges server.secretkey and the admin password into argocd-secret, and Argo
+# CD writes its account tokens into the same Secret, so neither owns it: it is created here,
+# with no owner. An owner reference left from when an ExternalSecret owned it is removed, or
+# deleting that ExternalSecret would delete the tokens with it.
+prepare_argocd_secret() {
+  core create namespace argocd --dry-run=client -o yaml | core apply -f - >/dev/null
+  if ! core -n argocd get secret argocd-secret >/dev/null 2>&1; then
+    core -n argocd create secret generic argocd-secret >/dev/null
+    log "secret argocd/argocd-secret created for External Secrets to merge into"
+  elif [[ -n "$(core -n argocd get secret argocd-secret -o 'jsonpath={.metadata.ownerReferences}')" ]]; then
+    core -n argocd patch secret argocd-secret --type=json \
+      -p '[{"op":"remove","path":"/metadata/ownerReferences"}]' >/dev/null
+    log "secret argocd/argocd-secret released from its owner"
+  fi
+  # Argo CD reads only the Secrets labelled part-of=argocd.
+  core -n argocd label secret argocd-secret --overwrite \
+    app.kubernetes.io/name=argocd-secret app.kubernetes.io/part-of=argocd >/dev/null
+}
+
+# A refresh of argocd-secret's ExternalSecret must leave the keys Argo CD wrote, the account
+# tokens among them. One is forced, then loop-runtime-api's token is tried on argocd-server.
+verify_argocd_token_survives_refresh() {
+  local before after attempt token port pf code
+  before="$(core -n argocd get externalsecret argocd-secret -o 'jsonpath={.status.refreshTime}')"
+  core -n argocd annotate externalsecret argocd-secret --overwrite "force-sync=$(date +%s%N)" >/dev/null
+  for (( attempt = 1; ; attempt++ )); do
+    after="$(core -n argocd get externalsecret argocd-secret -o 'jsonpath={.status.refreshTime}')"
+    [[ -n "$after" && "$after" != "$before" ]] && break
+    (( attempt < ${ESO_REFRESH_ATTEMPTS:-30} )) || { log "External Secrets did not refresh argocd/argocd-secret"; exit 1; }
+    sleep "${ESO_REFRESH_PAUSE_SECONDS:-2}"
+  done
+
+  token="$(secret_value "$NS" loop-runtime-api-tokens argocd-token)"
+  [[ -n "$token" ]] || { log "$NS/loop-runtime-api-tokens holds no argocd-token"; exit 1; }
+  # The token goes in a header file, never on a command line.
+  printf 'Authorization: Bearer %s\n' "$token" >"$WORK/argocd-auth"
+  core -n argocd port-forward svc/argocd-server :80 >"$WORK/port-forward.log" 2>&1 &
+  pf=$!
+  for (( attempt = 1; attempt <= 30; attempt++ )); do
+    port="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$WORK/port-forward.log" | head -1)"
+    [[ -n "$port" ]] && break
+    sleep 1
+  done
+  [[ -n "$port" ]] || { kill "$pf" 2>/dev/null; log "cannot reach argocd-server: $(cat "$WORK/port-forward.log")"; exit 1; }
+  code="$(curl -sS -o /dev/null -w '%{http_code}' -H @"$WORK/argocd-auth" \
+    "http://127.0.0.1:$port/api/v1/applications?fields=items.metadata.name" || true)"
+  kill "$pf" 2>/dev/null || true
+  [[ "$code" == 200 ]] || {
+    log "loop-runtime-api's Argo CD token no longer authenticates after a refresh of argocd/argocd-secret (HTTP $code)"
+    exit 1
+  }
+  log "loop-runtime-api's Argo CD token survives a refresh of argocd/argocd-secret"
 }
 
 # A kubeconfig for one context of the current KUBECONFIG, credentials inlined.
@@ -176,6 +241,7 @@ EOF
   loop_runtime_ops seed gitea-token
   loop_runtime_ops seed argocd-token
   loop_runtime_ops seed argocd-gitea-creds
+  if argocd_secret_from_store; then verify_argocd_token_survives_refresh; fi
 }
 
 # The seed finds the cells in core's ClusterCredentials and reaches each one through the
