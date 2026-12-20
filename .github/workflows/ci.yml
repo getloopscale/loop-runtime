@@ -306,6 +306,14 @@ jobs:
           fi
           echo "docker.io is unreachable"
 
+      # The journeys build only with the `live` tag, on the staging host. Vet every live
+      # package here too, so a change that breaks their build fails its PR and not every
+      # staging round after it (#1011 left unused imports that stopped the journeys).
+      - name: Build the live journeys
+        if: matrix.shard == 'infra'
+        working-directory: loop-runtime/infra/tests
+        run: go vet -tags live ./livetest/...
+
       - name: Test the charts, the infra unit tests and the journeys' offline tests
         if: matrix.shard == 'infra'
         working-directory: loop-runtime/infra/tests
