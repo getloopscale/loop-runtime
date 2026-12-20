@@ -206,7 +206,7 @@ func (p *DomainProvisioner) startSync(ctx context.Context, key string, d ports.C
 
 // awaitSync reads, once, whether the sync recorded under key has landed: an operation
 // started since the request succeeded, the Application is synced, and, when
-// healthOf names apps, their Deployments are healthy. waiting is false when no sync is
+// healthOf names workloads (manifests.WorkloadName), they are healthy. waiting is false when no sync is
 // recorded. A sync that failed, or did not land by its deadline, is forgotten and returned
 // as an error, so the next tick pushes and syncs again. A read that fails is not taken for
 // landed: the domain keeps waiting until its deadline.
@@ -531,7 +531,7 @@ func (p *DomainProvisioner) provisionDomain(ctx context.Context, d ports.CustomD
 
 	// A sync started on an earlier tick: one read, then the next domain.
 	key := "provision/" + d.Domain
-	if waiting, landed, err := p.awaitSync(ctx, key, d, []string{d.AppName}); waiting {
+	if waiting, landed, err := p.awaitSync(ctx, key, d, []string{manifests.WorkloadName(d.ProjectName, d.AppName)}); waiting {
 		switch {
 		case err != nil:
 			log.Warn("domain provisioner: the sync did not land, pushing and syncing again next tick", "error", err)

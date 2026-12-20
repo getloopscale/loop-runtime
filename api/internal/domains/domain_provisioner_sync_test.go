@@ -24,6 +24,9 @@ type recordingSync struct {
 	statusErr  error
 	asked      []time.Time
 	statusOf   [][]string
+	// workloads are the Deployments and Rollouts the Application holds. Nil is the one
+	// the renderer makes for domainInStatus: project my-app, app api.
+	workloads []string
 }
 
 func (r *recordingSync) SyncAppliedSince(_ context.Context, _ string, since time.Time) (bool, error) {
@@ -31,9 +34,28 @@ func (r *recordingSync) SyncAppliedSince(_ context.Context, _ string, since time
 	return !r.notApplied, nil
 }
 
+// GetAppStatus answers like the Argo CD client: with names, healthy only when every name
+// is one of the Application's workloads and all are healthy. A name that matches no workload
+// is never healthy.
 func (r *recordingSync) GetAppStatus(_ context.Context, _ string, deployedApps []string) (bool, bool, error) {
 	r.statusOf = append(r.statusOf, deployedApps)
-	return true, !r.unhealthy, r.statusErr
+	if r.statusErr != nil {
+		return false, false, r.statusErr
+	}
+	workloads := r.workloads
+	if workloads == nil {
+		workloads = []string{"my-app-api"}
+	}
+	held := map[string]bool{}
+	for _, w := range workloads {
+		held[w] = true
+	}
+	for _, name := range deployedApps {
+		if !held[name] {
+			return true, false, nil
+		}
+	}
+	return true, !r.unhealthy, nil
 }
 
 func activated(store *fakeDomainProvisionerStore, domain string) bool {
@@ -122,7 +144,7 @@ func TestDomainProvisioner_ADomainIsNotActiveUntilItsSyncApplied(t *testing.T) {
 	if gitops.pushCalled {
 		t.Error("it pushed again while it only had to read the sync")
 	}
-	if got := sync.statusOf[len(sync.statusOf)-1]; len(got) != 1 || got[0] != "api" {
+	if got := sync.statusOf[len(sync.statusOf)-1]; len(got) != 1 || got[0] != "my-app-api" {
 		t.Errorf("read the health of %v, want the app that serves the host", got)
 	}
 }
