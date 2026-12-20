@@ -471,6 +471,26 @@ paths:
             application/json:
               schema: {type: object, additionalProperties: true}
 
+  /api/v1/admin/tenants/{tenant}/builds/{id}/logs:
+    parameters:
+      - {name: tenant, in: path, required: true, schema: {type: string}}
+      - $ref: "#/components/parameters/BuildID"
+    get:
+      tags: [admin]
+      summary: A build's unfiltered logs (admin)
+      description: >-
+        Every container line of the build, the raw main-container output included, for
+        on-call. Needs the admin service secret and LOOP_RUNTIME_ADMIN_API; the public edge
+        refuses it. The user route refuses ?mode=debug (#1014).
+      responses:
+        "200":
+          description: unfiltered build logs
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: true}
+        "404":
+          description: no such build for the tenant, or the admin API is off
+
   /api/v1/builds/{id}/logs:
     parameters: [$ref: "#/components/parameters/BuildID"]
     get:
