@@ -25,8 +25,6 @@ package dogfood
 import (
 	"context"
 	"fmt"
-	"net/http"
-	"net/url"
 	"sync"
 	"time"
 

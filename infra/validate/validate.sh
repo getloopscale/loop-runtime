@@ -688,6 +688,8 @@ SQL
 # REPO_ALREADY_LINKED), so each project is disconnected first; either answers 404 when there
 # is nothing to undo. The end of a run deletes nothing: the last round's projects stay to be
 # looked at until the next round starts.
+# Since #1011 the API deletes a project in the background and answers 202 with the deletion;
+# follow_project_deletion reads it until it says deleted.
 clear_earlier_rounds() {
   local name tmp code project url left
   tmp=$(mktemp -d) && chmod 700 "$tmp" || return 1
@@ -706,7 +708,11 @@ clear_earlier_rounds() {
       esac
       code=$(curl -sS --max-time 300 -o "$tmp/answer.json" -w '%{http_code}' -X DELETE -H @"$tmp/auth-header" "$url/$project") || code=000
       case "$code" in
-        200 | 202 | 204 | 404) echo "deleted the project $project of identity $name, left by an earlier round" ;;
+        202)
+          follow_project_deletion "$tmp" "$project" "$name" || return 1
+          echo "deleted the project $project of identity $name, left by an earlier round"
+          ;;
+        200 | 204 | 404) echo "deleted the project $project of identity $name, left by an earlier round" ;;
         *) echo "DELETE the project $project of identity $name answered HTTP $code: $(head -c 300 "$tmp/answer.json")" >&2; return 1 ;;
       esac
     done < <(jq -r '.projects[].name' "$tmp/projects.json")
@@ -714,6 +720,42 @@ clear_earlier_rounds() {
     left=$(jq -r '[.projects[].name] | join(", ")' "$tmp/projects.json" 2>/dev/null) || left="?"
     [[ "$code" == 200 && -z "$left" ]] || { echo "identity $name still holds projects after the deletes (HTTP $code): $left" >&2; return 1; }
   done < <(identities)
+}
+
+# follow_project_deletion TMP PROJECT IDENTITY: reads the deletion a DELETE answered with 202
+# (in TMP/answer.json) every VALIDATE_PROJECT_DELETION_POLL_SECONDS until its state is
+# deleted. It fails after VALIDATE_PROJECT_DELETION_WAIT_SECONDS, naming the step and the
+# error the server keeps retrying.
+follow_project_deletion() {
+  local tmp=$1 project=$2 name=$3 status_url deletion_url state step last_error code deadline
+  local poll=${VALIDATE_PROJECT_DELETION_POLL_SECONDS:-5} wait=${VALIDATE_PROJECT_DELETION_WAIT_SECONDS:-900}
+  status_url=$(jq -r '.status_url // empty' "$tmp/answer.json" 2>/dev/null)
+  if [[ -z "$status_url" ]]; then
+    echo "DELETE the project $project of identity $name answered 202 without a status_url: $(head -c 300 "$tmp/answer.json")" >&2
+    return 1
+  fi
+  # The API answers a path, which the console serves under /engine; an absolute URL is used as given.
+  case "$status_url" in
+    http://* | https://*) deletion_url=$status_url ;;
+    *) deletion_url="$LOOP_RUNTIME_DOGFOOD_CLOUD_URL/engine$status_url" ;;
+  esac
+  deadline=$((SECONDS + wait))
+  state=$(jq -r '.state // empty' "$tmp/answer.json")
+  while [[ "$state" != deleted ]]; do
+    if ((SECONDS >= deadline)); then
+      step=$(jq -r '.step // empty' "$tmp/deletion.json" 2>/dev/null)
+      last_error=$(jq -r '.last_error // empty' "$tmp/deletion.json" 2>/dev/null)
+      echo "the deletion of the project $project of identity $name did not finish in ${wait}s (state ${state:-unknown}, step ${step:-none}, last error: ${last_error:-none}); see $status_url" >&2
+      return 1
+    fi
+    sleep "$poll"
+    code=$(curl -sS --max-time 60 -o "$tmp/deletion.json" -w '%{http_code}' -H @"$tmp/auth-header" "$deletion_url") || code=000
+    if [[ "$code" != 200 ]]; then
+      echo "GET $status_url for the project $project of identity $name answered HTTP $code: $(head -c 300 "$tmp/deletion.json" 2>/dev/null)" >&2
+      return 1
+    fi
+    state=$(jq -r '.state // empty' "$tmp/deletion.json")
+  done
 }
 
 # run_suite: the journeys of JOURNEY_GROUPS, the groups side by side. The suite is built
