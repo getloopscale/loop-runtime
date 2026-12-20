@@ -86,6 +86,9 @@ config:
   # to (infra-live edge/app-routes) (#68).
   edgeKvsArn: {{ requiredEnv "LOOP_RUNTIME_EDGE_KVS_ARN" | quote }}
   # The cells whose edge canary the API publishes a route for (environments/preprod.yaml).
+  # loop-edge terminates TLS for custom domains here, so the cell asks for no certificate
+  # for the customer's name (#991).
+  customDomainTLS: {{ if .Values | get "customDomainEdge.enabled" false }}edge{{ else }}cell{{ end }}
   edgeCanaryCells: {{ if .Values.edgeCanary }}{{ range $i, $c := .Values.cells }}{{ if $i }},{{ end }}{{ $c.id }}{{ end }}{{ end }}
   corsAllowedOrigin: {{ .Values.dashboardOrigin | quote }}
   billingUpgradeUrl: {{ printf "%s/billing" (.Values.uiBaseUrl | trimSuffix "/") | quote }}

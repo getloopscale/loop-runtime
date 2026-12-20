@@ -120,6 +120,10 @@ config:
   # route off.
   platformEventSources: {}
   loopRuntimeClusterIssuer: "letsencrypt-prod"
+  # Where TLS for a tenant's custom domain ends. cell: the cell's Traefik, with a
+  # cert-manager Certificate per domain. edge: loop-edge, where the customer's name points;
+  # the cell then asks for no certificate for it.
+  customDomainTLS: "cell"
   loopRuntimePrometheusAddress: ""
   lokiUrl: "http://loki.monitoring:3100"
   loopRuntimeGrafanaBaseUrl: ""

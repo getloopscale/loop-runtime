@@ -114,14 +114,15 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 		return
 	}
 	renderedManifests, renderErr := manifests.Render(manifests.RenderInput{
-		TenantID:          build.TenantID,
-		ProjectID:         build.ProjectID,
-		Environment:       build.Environment,
-		BuildID:           build.ID,
-		ReleaseID:         "",
-		BaseDomain:        r.cfg.BaseDomain,
-		ClusterIssuerName: r.cfg.ClusterIssuer, // B14
-		Apps:              manifestApps,
+		TenantID:              build.TenantID,
+		ProjectID:             build.ProjectID,
+		Environment:           build.Environment,
+		BuildID:               build.ID,
+		ReleaseID:             "",
+		BaseDomain:            r.cfg.BaseDomain,
+		ClusterIssuerName:     r.cfg.ClusterIssuer, // B14
+		CustomDomainTLSAtEdge: r.cfg.CustomDomainTLSAtEdge,
+		Apps:                  manifestApps,
 		// The tenant's plan picks the canary steps and the pods' PriorityClass,
 		// the same plan every later render of this release reads (#682).
 		// PrometheusAddress, ProgressiveDelivery and LeanResources come from Config.

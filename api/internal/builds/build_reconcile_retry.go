@@ -173,14 +173,15 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 		return
 	}
 	renderedManifests, renderErr := manifests.Render(manifests.RenderInput{
-		TenantID:          build.TenantID,
-		ProjectID:         build.ProjectID,
-		Environment:       build.Environment,
-		BuildID:           build.ID,
-		ReleaseID:         "",
-		BaseDomain:        r.cfg.BaseDomain,
-		ClusterIssuerName: r.cfg.ClusterIssuer, // B14
-		Apps:              manifestApps,
+		TenantID:              build.TenantID,
+		ProjectID:             build.ProjectID,
+		Environment:           build.Environment,
+		BuildID:               build.ID,
+		ReleaseID:             "",
+		BaseDomain:            r.cfg.BaseDomain,
+		ClusterIssuerName:     r.cfg.ClusterIssuer, // B14
+		CustomDomainTLSAtEdge: r.cfg.CustomDomainTLSAtEdge,
+		Apps:                  manifestApps,
 		// argo-rollouts-progressive-delivery-plan T1.2.
 		PrometheusAddress:   r.cfg.PrometheusAddress,
 		ProgressiveDelivery: r.cfg.ProgressiveDelivery,

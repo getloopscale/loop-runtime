@@ -229,6 +229,11 @@ type Config struct {
 	// Certificates. REQUIRED per-environment (prod: letsencrypt-prod; dev: loop-runtime-ca-issuer).
 	// Set via LOOP_RUNTIME_CLUSTER_ISSUER env var. Empty = Validate() fatal at startup.
 	ClusterIssuer string
+	// CustomDomainTLS is LOOP_RUNTIME_CUSTOM_DOMAIN_TLS: where TLS for a custom domain ends.
+	// "edge" where loop-edge serves custom domains, "cell" (or empty) where the cell's
+	// Traefik does with a cert-manager Certificate per domain. Read through
+	// CustomDomainTLSAtEdge (#991).
+	CustomDomainTLS string
 
 	// argo-rollouts-progressive-delivery-plan T1.2 (D6) — Prometheus URL for
 	// canary AnalysisTemplate queries. Must be reachable from workload
@@ -571,6 +576,7 @@ func Load() Config {
 		ArtifactsFrameAncestors: envOr("LOOP_RUNTIME_ARTIFACTS_FRAME_ANCESTORS", os.Getenv("CORS_ALLOWED_ORIGIN")),
 		GrafanaBaseURL:          os.Getenv("LOOP_RUNTIME_GRAFANA_BASE_URL"),
 		ClusterIssuer:           os.Getenv("LOOP_RUNTIME_CLUSTER_ISSUER"),
+		CustomDomainTLS:         os.Getenv("LOOP_RUNTIME_CUSTOM_DOMAIN_TLS"),
 		PrometheusAddress:       os.Getenv("LOOP_RUNTIME_PROMETHEUS_ADDRESS"),
 		ProgressiveDelivery:     progressiveDeliveryEnabled(os.Getenv("LOOP_RUNTIME_PROGRESSIVE_DELIVERY")),
 		LeanResources:           leanResourcesEnabled(os.Getenv("LOOP_RUNTIME_LEAN_RESOURCES")),
@@ -784,6 +790,9 @@ func (c Config) Validate() error {
 	if err := c.validateClusterIssuer(); err != nil {
 		return err
 	}
+	if err := c.validateCustomDomainTLS(); err != nil {
+		return err
+	}
 	if err := c.validateRegistryURLs(); err != nil {
 		return err
 	}
@@ -893,6 +902,22 @@ func (c Config) validateClusterIssuer() error {
 		return fmt.Errorf("LOOP_RUNTIME_CLUSTER_ISSUER is required (prod: letsencrypt-prod, dev: loop-runtime-ca-issuer)")
 	}
 	return nil
+}
+
+// validateCustomDomainTLS refuses a LOOP_RUNTIME_CUSTOM_DOMAIN_TLS other than "", "cell"
+// or "edge": a misspelt "edge" would keep asking the cell for certificates nothing can
+// issue.
+func (c Config) validateCustomDomainTLS() error {
+	switch c.CustomDomainTLS {
+	case "", "cell", "edge":
+		return nil
+	}
+	return fmt.Errorf("LOOP_RUNTIME_CUSTOM_DOMAIN_TLS is %q: use edge where loop-edge serves custom domains, or cell", c.CustomDomainTLS)
+}
+
+// CustomDomainTLSAtEdge reports whether loop-edge terminates TLS for custom domains.
+func (c Config) CustomDomainTLSAtEdge() bool {
+	return c.CustomDomainTLS == "edge"
 }
 
 // validateTimeouts runs MEET-2026-03-31-023 T2-13 cross-field
