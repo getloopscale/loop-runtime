@@ -88,3 +88,21 @@ func TestStagingArgoCDChartStillCreatesArgoCDSecret(t *testing.T) {
 		t.Error("staging's argocd-secret moved to the store without a migration")
 	}
 }
+
+// Argo CD writes the tokens of its accounts into argocd-secret, so External Secrets merges
+// its keys into the Secret instead of owning it, and leaves the Secret in place when the
+// ExternalSecret goes. Owning it, a refresh dropped loop-runtime-api's token and every API
+// replica went unready.
+func TestPreprodArgoCDSecretIsMergedNotOwned(t *testing.T) {
+	rendered := helmfileTemplate(t, "core.helmfile.yaml.gotmpl", "preprod", "aws-secrets-manager", "infra/helm/aws-secrets-manager", preprodOutputs...)
+	es := renderedObject(t, rendered, "ExternalSecret", "argocd-secret")
+	if es == nil {
+		t.Fatal("no ExternalSecret argocd-secret")
+	}
+	if got := dig(es, "spec", "target", "creationPolicy"); got != "Merge" {
+		t.Errorf("creationPolicy = %v, want Merge: Argo CD keeps its account tokens in this Secret", got)
+	}
+	if got := dig(es, "spec", "target", "deletionPolicy"); got != "Retain" {
+		t.Errorf("deletionPolicy = %v, want Retain", got)
+	}
+}
