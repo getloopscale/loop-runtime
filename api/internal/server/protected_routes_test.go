@@ -145,7 +145,9 @@ var protectedFamilies = []protectedFamily{
 	{surfaces.BuildSBOM, func(c *Config) { c.BuildSBOMHandler = nil }, []string{
 		"GET /api/v1/builds/{id}/sbom", "GET /api/v1/builds/{id}/sbom/{app}/download"}},
 	{surfaces.BuildLogs, func(c *Config) { c.LogsHandler = nil }, []string{
-		"GET /api/v1/builds/{id}/logs"}},
+		"GET /api/v1/builds/{id}/logs",
+		// The operator's unfiltered view of the same logs (#1014).
+		"GET /api/v1/admin/tenants/{tenant}/builds/{id}/logs"}},
 	{surfaces.LogStream, func(c *Config) { c.LogStreamHandler = nil }, []string{
 		"GET /api/v1/builds/{id}/logs/stream", "GET /api/v1/projects/{name}/logs/stream"}},
 	{surfaces.ProjectStatus, func(c *Config) { c.StatusHandler = nil }, []string{

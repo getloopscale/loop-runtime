@@ -20,9 +20,11 @@ var adminPaths = []string{
 	"/api/v1/admin/tenants/pin",
 	"/api/v1/admin/tenants/evict",
 	"/api/v1/admin/releases/rel-1/inspect",
+	"/api/v1/admin/tenants/tn-x/builds/bld-1/logs",
 	"/engine/api/v1/admin/tenants/pin",
 	"/engine/api/v1/admin/tenants/evict",
 	"/engine/api/v1/admin/releases/rel-1/inspect",
+	"/engine/api/v1/admin/tenants/tn-x/builds/bld-1/logs",
 }
 
 // apiReachingServices are the Services a public request reaches the API through: the API

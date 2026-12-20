@@ -316,13 +316,9 @@ func registerBuildReadRoutes(r chi.Router, cfg Config, _ routeChains) {
 	}
 	if surfaces.Recorded(cfg.Surfaces, surfaces.BuildLogs, cfg.LogsHandler != nil,
 		"no database — comes from `orchDeps` (setup_server.go), which requires `dbAdapter`") {
-		// ?mode=debug is for operators: the admin flag must be on and the
-		// caller must carry the admin service secret — the same question the
-		// admin routes ask.
-		logsHandler := cfg.LogsHandler.WithDebugAuthorizer(func(r *http.Request) bool {
-			return cfg.Admin.APIEnabled && cfg.Auth.AdminServiceAuthorized(r)
-		})
-		r.Get("/api/v1/builds/{id}/logs", logsHandler.Get)
+		// The unfiltered output is the admin route's (router.go); this one refuses
+		// ?mode=debug to everyone (#1014).
+		r.Get("/api/v1/builds/{id}/logs", cfg.LogsHandler.Get)
 	}
 	if surfaces.Recorded(cfg.Surfaces, surfaces.LogStream, cfg.LogStreamHandler != nil,
 		"no database — comes from `orchDeps`. Without it live deploy output disappears and "+
