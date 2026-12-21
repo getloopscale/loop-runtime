@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
 // renderCombination is one shape of release the API can ask the renderer for.
@@ -106,6 +108,51 @@ func TestRenderNeverProducesTheSameObjectTwice(t *testing.T) {
 				t.Errorf("%s: %s rendered twice", c.name, id)
 			}
 			seen[id] = true
+		}
+	}
+}
+
+// A workload with an autoscaler leaves spec.replicas to it: a declared value
+// would fight the autoscaler on every apply.
+func TestAutoscaledWorkloadsDoNotDeclareReplicas(t *testing.T) {
+	for _, c := range renderCombinations() {
+		if c.input.Apps[0].Autoscaling == nil {
+			continue
+		}
+		docs, err := RenderDocs(c.input)
+		if err != nil {
+			t.Fatalf("%s: render: %v", c.name, err)
+		}
+		for _, doc := range docs {
+			if doc.Kind != "Deployment" && doc.Kind != "Rollout" {
+				continue
+			}
+			var w struct {
+				Spec map[string]any `json:"spec"`
+			}
+			if err := yaml.Unmarshal([]byte(doc.YAML), &w); err != nil {
+				t.Fatal(err)
+			}
+			if _, declared := w.Spec["replicas"]; declared {
+				t.Errorf("%s: %s %s declares spec.replicas = %v beside its autoscaler", c.name, doc.Kind, doc.Name, w.Spec["replicas"])
+			}
+		}
+	}
+}
+
+// A workload without an autoscaler keeps the replicas it asked for.
+func TestFixedWorkloadsDeclareTheirReplicas(t *testing.T) {
+	docs, err := RenderDocs(RenderInput{
+		TenantID: "t", ProjectID: "p", Environment: "e", BaseDomain: "apps.example.com",
+		ClusterIssuerName: "le", Plan: "pro", AppRequestBodyLimit: 1 << 20, ProgressiveDelivery: true,
+		Apps: []AppManifestInput{{Name: "api", Port: 8080, ImageRef: "r/api:1", Replicas: 3}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, doc := range docs {
+		if doc.Kind == "Rollout" && !strings.Contains(doc.YAML, "\n  replicas: 3\n") {
+			t.Errorf("Rollout lost its 3 replicas:\n%s", doc.YAML)
 		}
 	}
 }

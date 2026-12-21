@@ -24,7 +24,8 @@ type k8sDeployment struct {
 }
 
 type k8sDeploymentSpec struct {
-	Replicas                int                `json:"replicas"`
+	// Replicas is nil when an autoscaler owns the count (type matrix).
+	Replicas                *int               `json:"replicas,omitempty"`
 	ProgressDeadlineSeconds int                `json:"progressDeadlineSeconds,omitempty"`
 	MinReadySeconds         int                `json:"minReadySeconds,omitempty"`
 	Strategy                *k8sDeployStrategy `json:"strategy,omitempty"`
@@ -415,7 +416,8 @@ type k8sRollout struct {
 }
 
 type k8sRolloutSpec struct {
-	Replicas                int                `json:"replicas"`
+	// Replicas is nil when an autoscaler owns the count (type matrix).
+	Replicas                *int               `json:"replicas,omitempty"`
 	RevisionHistoryLimit    int                `json:"revisionHistoryLimit,omitempty"`
 	Selector                k8sLabelSelector   `json:"selector"`
 	Template                k8sPodTemplateSpec `json:"template"`

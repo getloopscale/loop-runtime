@@ -59,7 +59,7 @@ func buildDeployment(ri renderScope, app AppManifestInput, port int) k8sDeployme
 			},
 		},
 		Spec: k8sDeploymentSpec{
-			Replicas:                replicasForApp(app),
+			Replicas:                declaredReplicas(app),
 			ProgressDeadlineSeconds: 210,
 			MinReadySeconds:         10,
 			Strategy: &k8sDeployStrategy{

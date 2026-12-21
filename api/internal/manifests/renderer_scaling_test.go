@@ -68,8 +68,8 @@ func TestRenderDeployment_DefaultReplicas(t *testing.T) {
 	// produces 50% (not 0%) availability during the kill window. To
 	// opt out set replicas: 1 in loopzero.yaml — see TestRenderDeployment_
 	// CustomReplicas for the explicit-override case.
-	if dep.Spec.Replicas != 2 {
-		t.Errorf("default replicas (HA): got %d, want 2", dep.Spec.Replicas)
+	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 2 {
+		t.Errorf("default replicas (HA): got %v, want 2", dep.Spec.Replicas)
 	}
 }
 
@@ -87,8 +87,8 @@ func TestRenderDeployment_CustomReplicas(t *testing.T) {
 
 	dep := parseDeployment(t, mustRender(t, input))
 
-	if dep.Spec.Replicas != 3 {
-		t.Errorf("custom replicas: got %d, want 3", dep.Spec.Replicas)
+	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 3 {
+		t.Errorf("custom replicas: got %v, want 3", dep.Spec.Replicas)
 	}
 }
 
@@ -206,9 +206,9 @@ func TestRenderDeployment_HPA_DefaultValues(t *testing.T) {
 	}
 }
 
-func TestRenderDeployment_HPA_SetsReplicasToMin(t *testing.T) {
-	// When autoscaling is configured, the Deployment replicas should equal minReplicas
-	// so the HPA can manage scaling from that baseline.
+func TestRenderDeployment_HPA_LeavesReplicasToTheHPA(t *testing.T) {
+	// When autoscaling is configured, the Deployment declares no replicas: the
+	// HPA owns the count (type matrix) and holds it at minReplicas.
 	input := baseInput()
 	input.Apps = []AppManifestInput{
 		{
@@ -226,8 +226,8 @@ func TestRenderDeployment_HPA_SetsReplicasToMin(t *testing.T) {
 
 	dep := parseDeployment(t, mustRender(t, input))
 
-	if dep.Spec.Replicas != 2 {
-		t.Errorf("with autoscaling, deployment replicas should equal minReplicas: got %d, want 2", dep.Spec.Replicas)
+	if dep.Spec.Replicas != nil {
+		t.Errorf("with autoscaling, the deployment declares replicas = %d; the HPA owns them", *dep.Spec.Replicas)
 	}
 }
 
@@ -556,8 +556,8 @@ func TestRenderDeployment_ScaleToZero_DeploymentReplicasZero(t *testing.T) {
 
 	dep := parseDeployment(t, mustRender(t, input))
 
-	if dep.Spec.Replicas != 0 {
-		t.Errorf("with scale-to-zero, deployment replicas should be 0: got %d", dep.Spec.Replicas)
+	if dep.Spec.Replicas != nil {
+		t.Errorf("with scale-to-zero, the deployment declares replicas = %d; KEDA owns them", *dep.Spec.Replicas)
 	}
 }
 

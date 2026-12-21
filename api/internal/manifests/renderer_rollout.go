@@ -73,14 +73,10 @@ func buildRollout(ri renderScope, app AppManifestInput, port int) k8sRollout {
 	// Stated explicitly rather than left to the controller default: an unstated
 	// default is not a promise, because nobody can tell whether it may change.
 	scaleDownDelay := 60
-	replicas := replicasForApp(app)
-
-	// EC-5 fix: when progressive delivery + scale-to-zero, Rollout starts
-	// with replicas: 1 (not 0) so the canary step has pods to execute. KEDA
-	// scales DOWN after rollout completes via transfer-hpa-ownership.
-	if replicas == 0 {
-		replicas = 1
-	}
+	// An autoscaled Rollout declares no replicas: the API server starts it at
+	// one, so the canary step has a pod to run even under scale-to-zero, and
+	// the autoscaler owns the count from then on (EC-5, type matrix).
+	replicas := declaredReplicas(app)
 
 	// Worker apps: simple pause-only steps (no traffic to weight).
 	// Server/frontend: full canary with TraefikService + AnalysisTemplate.
@@ -529,6 +525,17 @@ func buildAppPodSpec(ri renderScope, container k8sContainer) k8sPodSpec {
 		Containers:                    []k8sContainer{container},
 		TerminationGracePeriodSeconds: 30,
 	}
+}
+
+// declaredReplicas is the spec.replicas a workload declares: none when an
+// autoscaler owns the count, since a declared value would fight it on every
+// apply.
+func declaredReplicas(app AppManifestInput) *int {
+	if app.Autoscaling != nil {
+		return nil
+	}
+	n := replicasForApp(app)
+	return &n
 }
 
 // replicasForApp computes the desired replica count, shared with buildDeployment.

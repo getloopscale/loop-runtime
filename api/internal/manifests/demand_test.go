@@ -50,3 +50,24 @@ func TestAppsDemandFollowsLeanResources(t *testing.T) {
 		t.Fatalf("DefaultAppDemand(lean) = %+v, want %+v", got, want)
 	}
 }
+
+// An autoscaled workload declares no replicas; its demand is the floor its
+// autoscaler holds it at, and a scale-to-zero app still reserves the one pod
+// it starts with.
+func TestAppsDemandCountsTheAutoscalerFloor(t *testing.T) {
+	apps := []AppManifestInput{
+		{Name: "hpa", Type: ServiceTypeServer, Port: 8080, ImageRef: "r/a:1", Autoscaling: &AutoscalingConfig{MinReplicas: 3, MaxReplicas: 6}},
+		{Name: "zero", Type: ServiceTypeServer, Port: 8080, ImageRef: "r/b:1", Autoscaling: &AutoscalingConfig{MinReplicas: 0, MaxReplicas: 3}},
+		{Name: "worker", Type: ServiceTypeWorker, ImageRef: "r/c:1", Autoscaling: &AutoscalingConfig{MinReplicas: 2, MaxReplicas: 4}},
+	}
+
+	got, err := AppsDemand(apps, false)
+
+	if err != nil {
+		t.Fatalf("AppsDemand: %v", err)
+	}
+	want := ResourceDemand{CPUMillis: (3 + 1 + 2) * 100, MemoryBytes: (3 + 1 + 2) * 128 << 20}
+	if got != want {
+		t.Fatalf("AppsDemand = %+v, want %+v", got, want)
+	}
+}

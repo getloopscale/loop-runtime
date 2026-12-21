@@ -18,7 +18,8 @@ type ResourceDemand struct {
 }
 
 // Demand is what the workloads input renders to request: for each Deployment
-// and Rollout, its replicas times the requests of its pod. It reads the
+// and Rollout, its replicas (or, when an autoscaler owns them, the floor the
+// autoscaler holds) times the requests of its pod. It reads the
 // rendered manifests, so every container the renderer puts in a pod counts,
 // and a pod's init containers count as the scheduler counts them (the larger
 // of their largest request and the sum of the regular containers).
@@ -27,12 +28,16 @@ func Demand(input RenderInput) (ResourceDemand, error) {
 	if err != nil {
 		return ResourceDemand{}, err
 	}
+	floors, err := autoscalerFloors(docs)
+	if err != nil {
+		return ResourceDemand{}, err
+	}
 	var total ResourceDemand
 	for _, doc := range docs {
 		if doc.Kind != "Deployment" && doc.Kind != "Rollout" {
 			continue
 		}
-		d, err := workloadDemand(doc.YAML)
+		d, err := workloadDemand(doc.YAML, floors[doc.Name])
 		if err != nil {
 			return ResourceDemand{}, fmt.Errorf("manifests: demand of %s %s: %w", doc.Kind, doc.Name, err)
 		}
@@ -74,7 +79,51 @@ type podContainer struct {
 	} `json:"resources"`
 }
 
-func workloadDemand(body string) (ResourceDemand, error) {
+// autoscalerFloors maps each autoscaled workload to the fewest replicas its
+// autoscalers hold it at.
+func autoscalerFloors(docs []K8sDoc) (map[string]int64, error) {
+	floors := map[string]int64{}
+	for _, doc := range docs {
+		var s struct {
+			Spec struct {
+				ScaleTargetRef struct {
+					Name string `json:"name"`
+				} `json:"scaleTargetRef"`
+				MinReplicas     *int64 `json:"minReplicas"`
+				MinReplicaCount *int64 `json:"minReplicaCount"`
+				Replicas        *struct {
+					Min *int64 `json:"min"`
+				} `json:"replicas"`
+			} `json:"spec"`
+		}
+		var floor *int64
+		switch doc.Kind {
+		case "HorizontalPodAutoscaler", "ScaledObject", "HTTPScaledObject":
+			if err := yaml.Unmarshal([]byte(doc.YAML), &s); err != nil {
+				return nil, fmt.Errorf("manifests: demand of %s %s: %w", doc.Kind, doc.Name, err)
+			}
+		default:
+			continue
+		}
+		switch {
+		case s.Spec.MinReplicas != nil:
+			floor = s.Spec.MinReplicas
+		case s.Spec.MinReplicaCount != nil:
+			floor = s.Spec.MinReplicaCount
+		case s.Spec.Replicas != nil && s.Spec.Replicas.Min != nil:
+			floor = s.Spec.Replicas.Min
+		}
+		if floor != nil && *floor > floors[s.Spec.ScaleTargetRef.Name] {
+			floors[s.Spec.ScaleTargetRef.Name] = *floor
+		}
+	}
+	return floors, nil
+}
+
+// workloadDemand is the demand of one Deployment or Rollout. A workload that
+// declares no replicas starts at one, the API server's default, and its
+// autoscaler raises it to floor.
+func workloadDemand(body string, floor int64) (ResourceDemand, error) {
 	var w struct {
 		Spec struct {
 			Replicas *int64 `json:"replicas"`
@@ -89,7 +138,7 @@ func workloadDemand(body string) (ResourceDemand, error) {
 	if err := yaml.Unmarshal([]byte(body), &w); err != nil {
 		return ResourceDemand{}, err
 	}
-	replicas := int64(1) // the API server's default when the field is absent
+	replicas := max(int64(1), floor)
 	if w.Spec.Replicas != nil {
 		replicas = *w.Spec.Replicas
 	}
