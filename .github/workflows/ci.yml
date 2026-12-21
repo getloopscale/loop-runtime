@@ -64,6 +64,7 @@ jobs:
     outputs:
       integration: ${{ steps.filter.outputs.integration }}
       preprod_pins: ${{ steps.filter.outputs.preprod_pins }}
+      formal: ${{ steps.filter.outputs.formal }}
     steps:
       - id: filter
         uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3 (SHA-pin; issue #233)
@@ -81,6 +82,9 @@ jobs:
               - 'infra/helmfile/environments/preprod.yaml'
               - 'infra/preprod/images.sh'
               - '.github/workflows/preprod-images.yml'
+            formal:
+              - 'formal/**'
+              - '.github/workflows/formal.yml'
 
   # A pull request that changes preprod's image pins: each public image exists and this
   # repository's are the newest builds. Only there: a build published after the pins must not
@@ -698,6 +702,17 @@ jobs:
           npm ci --no-audit --no-fund --ignore-scripts
           npm run check
 
+  # TLA+ models of the customer delivery protocol (#1064), checked by TLC
+  # (formal/delivery/check.sh quick, through formal.yml) on a pull request that
+  # changes them and on every push. The deep profile needs more memory and time
+  # than a hosted runner has; it runs by hand on a dedicated host, never here.
+  formal-models:
+    needs: changes
+    if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.formal == 'true'))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/formal.yml
+
   # ---------------------------------------------------------------------------
   # ONE required check. A required check that is SKIPPED reports as passing, so this job
   # runs always() and asserts every result itself, and each skip it accepts is named
@@ -705,7 +720,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, preprod-pins, operator-admission]
+    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -722,6 +737,8 @@ jobs:
           TENANT: ${{ needs.tenant-isolation.result }}
           PUBLIC: ${{ needs.public-checks.result }}
           K6_SCRIPTS: ${{ needs.k6-scripts.result }}
+          FORMAL: ${{ needs.formal-models.result }}
+          FORMAL_CHANGED: ${{ needs.changes.outputs.formal }}
           OPERATOR_ADMISSION: ${{ needs.operator-admission.result }}
           PINS_CHANGED: ${{ needs.changes.outputs.preprod_pins }}
           PREPROD_PINS: ${{ needs.preprod-pins.result }}
@@ -734,6 +751,15 @@ jobs:
           [ "$PUBLIC" = success ] || bad "public-checks is $PUBLIC"
           # k6-scripts depends on no secret either.
           [ "$K6_SCRIPTS" = success ] || bad "k6-scripts is $K6_SCRIPTS"
+          # The delivery protocol models: required where a pull request changes them,
+          # skipped where it does not, required on a push. They need no secret.
+          if [ "$IS_PR" = true ] && [ "$FORMAL_CHANGED" = true ]; then
+            [ "$FORMAL" = success ] || bad "formal-models is $FORMAL on a pull request that changes the models"
+          elif [ "$IS_PR" = true ]; then
+            [ "$FORMAL" = skipped ] || bad "formal-models is $FORMAL where the models did not change"
+          else
+            [ "$FORMAL" = success ] || bad "formal-models is $FORMAL"
+          fi
           # Nor does operator-admission.
           [ "$OPERATOR_ADMISSION" = success ] || bad "operator-admission is $OPERATOR_ADMISSION"
 
