@@ -21,6 +21,7 @@ import (
 // Publishing, resolving and collecting take one lock per tenant and digest.
 
 type consistencyFixture struct {
+	t             *testing.T
 	tenant, other string
 	sources       *store.PostgresSourceArchiveStore // the worker pool, as the collector and the webhook path use it
 	objects       *dirObjects
@@ -31,7 +32,7 @@ func newConsistencyFixture(t *testing.T, prefix string) consistencyFixture {
 	requireTheWorkerRolesOwnPrivileges(t)
 	seed := openSeed(t)
 	owner, acct := prefix+"-uid", "acct-"+prefix
-	f := consistencyFixture{tenant: "tn-" + prefix + "-a", other: "tn-" + prefix + "-b"}
+	f := consistencyFixture{t: t, tenant: "tn-" + prefix + "-a", other: "tn-" + prefix + "-b"}
 	forgetSources(t, f.tenant, f.other)
 	forgetBuilds(t, f.tenant, f.other)
 	projectCapSeed(t, seed, owner, acct, f.tenant, f.other, "starter")
@@ -285,5 +286,162 @@ func TestDeletingATenantQueuesTheRemovalOfItsSources(t *testing.T) {
 		if f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, d)) || f.queued(t, d) {
 			t.Fatalf("the source %s of a deleted tenant is still stored or queued", d)
 		}
+	}
+}
+
+// lockWaiters is how many lock requests in the database are waiting.
+func lockWaiters(t *testing.T) int {
+	t.Helper()
+	var n int
+	if err := workerPool(t).QueryRow(context.Background(), `SELECT count(*) FROM pg_locks WHERE NOT granted`).Scan(&n); err != nil {
+		t.Fatalf("read pg_locks: %v", err)
+	}
+	return n
+}
+
+// awaitLockWaiters waits until at least n lock requests wait, or done closes.
+func awaitLockWaiters(t *testing.T, n int, done <-chan struct{}) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for lockWaiters(t) < n {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("fewer than %d lock requests waited after 10s", n)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// orphans are the stored objects of a deleted tenant that no removal is queued
+// for: nothing would ever delete them.
+func (f consistencyFixture) orphans(t *testing.T, digests ...string) []string {
+	t.Helper()
+	var out []string
+	for _, d := range digests {
+		if f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, d)) && !f.queued(t, d) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func (f consistencyFixture) deleteTenant(ctx context.Context) error {
+	_, err := store.NewTenantStoreSqlc(&loopruntimedb.PgxAdapter{Pool: workerPool(f.t)}).DeleteTenantsFKOrdered(ctx, []string{f.tenant})
+	return err
+}
+
+// A publish that reserves its reference while a team deletion runs: the
+// deletion has listed the team's archives and waits to delete the team. The
+// publish must not end with a stored object that nothing queues.
+func TestATeamDeletionAndAPublishThatStartsDuringItLeaveNoOrphan(t *testing.T) {
+	f := newConsistencyFixture(t, "src-race-reserve")
+	ctx := context.Background()
+	digest := strings.Repeat("1", 64)
+
+	// Something else holds the team row, as a concurrent insert does: the deletion
+	// runs until it needs the row, then waits.
+	holder, err := workerPool(t).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `SELECT 1 FROM tenants WHERE id = $1 FOR KEY SHARE`, f.tenant); err != nil {
+		t.Fatal(err)
+	}
+	before := lockWaiters(t)
+	deleted := make(chan error, 1)
+	go func() { deleted <- f.deleteTenant(ctx) }()
+	awaitLockWaiters(t, before+1, nil)
+
+	published := make(chan error, 1)
+	go func() {
+		published <- f.sources.Publish(ctx, f.tenant, sourcearchive.UploadRef(digest), f.record(digest), f.storeObject(digest))
+	}()
+	// The publish either waits behind the deletion or finishes; both are allowed.
+	done := make(chan struct{})
+	go func() {
+		select {
+		case err := <-published:
+			published <- err
+		case <-time.After(10 * time.Second):
+		}
+		close(done)
+	}()
+	awaitLockWaiters(t, before+2, done)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-deleted; err != nil {
+		t.Fatalf("delete the team: %v", err)
+	}
+	<-done
+	select {
+	case <-published:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the publish never ended")
+	}
+	if left := f.orphans(t, digest); len(left) > 0 {
+		t.Fatalf("a publish during the team deletion left %v stored with no removal queued", left)
+	}
+	f.expireIntents(t)
+	if _, err := f.collector(f.objects).RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, digest)) || f.queued(t, digest) {
+		t.Fatal("the collector did not finish the removal of the deleted team's source")
+	}
+}
+
+// A publish that reserved its reference and is still storing the object when
+// the team is deleted and the collector runs: the object it writes afterwards
+// must stay queued for removal.
+func TestATeamDeletedWhileAPublishStoresItsObjectLeavesNoOrphan(t *testing.T) {
+	f := newConsistencyFixture(t, "src-race-store")
+	ctx := context.Background()
+	digest := strings.Repeat("2", 64)
+
+	storing, release := make(chan struct{}), make(chan struct{})
+	published := make(chan error, 1)
+	go func() {
+		published <- f.sources.Publish(ctx, f.tenant, sourcearchive.UploadRef(digest), f.record(digest), func(ctx context.Context) error {
+			close(storing)
+			<-release
+			return f.storeObject(digest)(ctx)
+		})
+	}()
+	<-storing
+	if err := f.deleteTenant(ctx); err != nil {
+		t.Fatalf("delete the team: %v", err)
+	}
+	if _, err := f.collector(f.objects).RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-published; err == nil {
+		t.Fatal("a publish whose team was deleted reported success")
+	}
+	if left := f.orphans(t, digest); len(left) > 0 {
+		t.Fatalf("a publish that stored its object after the team deletion left %v with no removal queued", left)
+	}
+	f.expireIntents(t)
+	if _, err := f.collector(f.objects).RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, digest)) || f.queued(t, digest) {
+		t.Fatal("the collector did not finish the removal of the deleted team's source")
+	}
+}
+
+// expireIntents makes every queued removal of the tenant due now, as the
+// passing of a publish's window does.
+func (f consistencyFixture) expireIntents(t *testing.T) {
+	t.Helper()
+	if _, err := workerPool(t).Exec(context.Background(),
+		`UPDATE source_archive_deletions SET not_before = now() - interval '1 second' WHERE tenant_id = $1`, f.tenant); err != nil {
+		t.Fatalf("expire the publish windows: %v", err)
 	}
 }

@@ -19,8 +19,18 @@ ON CONFLICT (tenant_id, source_ref) DO UPDATE SET last_used_at = CASE
     THEN now() ELSE source_archives.last_used_at END
 RETURNING digest, size_bytes;
 
+-- name: IntendSourcePublication :exec
+-- Before a publish stores its object: a removal of the object, due once the publish's
+-- window has passed, that the publish deletes when it confirms. It never brings a
+-- queued removal forward.
+INSERT INTO source_archive_deletions (tenant_id, digest, not_before)
+VALUES (@tenant_id, @digest, now() + make_interval(secs => @window_seconds::double precision))
+ON CONFLICT (tenant_id, digest) DO UPDATE
+SET not_before = GREATEST(source_archive_deletions.not_before, EXCLUDED.not_before);
+
 -- name: CancelSourceDeletion :exec
--- A publish of an archive whose removal is queued cancels the removal.
+-- A publish that confirmed its reference deletes the removal it intended, and with it any
+-- removal the collector had queued for the same archive.
 DELETE FROM source_archive_deletions WHERE tenant_id = $1 AND digest = $2;
 
 -- name: ConfirmSourceArchive :execrows
@@ -79,13 +89,16 @@ SELECT DISTINCT tenant_id, digest FROM source_archives WHERE tenant_id = ANY(@te
 ON CONFLICT (tenant_id, digest) DO NOTHING;
 
 -- name: ListQueuedSourceDeletions :many
+-- The removals that are due: a publish's intent waits for the end of its window.
 SELECT tenant_id, digest FROM source_archive_deletions
+WHERE not_before <= now()
 ORDER BY requested_at, tenant_id, digest
 LIMIT @max_digests::int;
 
 -- name: QueuedSourceDeletionHeld :one
--- Under the archive's lock: whether its removal is still queued and no reference names it.
-SELECT EXISTS (SELECT 1 FROM source_archive_deletions d WHERE d.tenant_id = $1 AND d.digest = $2) AS queued,
+-- Under the archive's lock: whether its removal is still queued and due, and whether a
+-- reference names it.
+SELECT EXISTS (SELECT 1 FROM source_archive_deletions d WHERE d.tenant_id = $1 AND d.digest = $2 AND d.not_before <= now()) AS queued,
        EXISTS (SELECT 1 FROM source_archives sa WHERE sa.tenant_id = $1 AND sa.digest = $2) AS referenced;
 
 -- name: DeleteQueuedSourceDeletion :exec

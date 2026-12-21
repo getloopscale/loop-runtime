@@ -119,6 +119,12 @@ func (s *TenantStoreSqlc) DeleteTenantsFKOrdered(ctx context.Context, tenantIDs 
 		fn    func() (int64, error)
 		tally *int64
 	}
+	// The tenants rows first, in id order: a publish reserves a source archive under its
+	// tenant and so waits for this transaction, then fails, instead of adding an archive
+	// the queue below would not list.
+	if _, err := s.q.AdminLockTenantsForEviction(ctx, dbtx, tenantIDs); err != nil {
+		return counts, fmt.Errorf("tenant store: lock the tenants to evict: %w", err)
+	}
 	steps := []step{
 		// The builds name the team's image repositories: queue those before the builds go,
 		// in this transaction, for the registry cleanup to delete (#1018).

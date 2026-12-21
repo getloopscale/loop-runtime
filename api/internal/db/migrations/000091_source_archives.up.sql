@@ -98,13 +98,18 @@ $$;
 -- deletes an archive's references and queues its removal in one transaction, then removes
 -- the object and the queue row in another, both under the archive's lock: a crash or a
 -- failed removal leaves the row, and the next run removes the object again (removing a
--- missing object succeeds). A publish of the same archive deletes the row, which cancels
--- the removal. Deleting a tenant queues all of its archives in the eviction transaction.
--- No foreign key to tenants: the queue outlives the tenant it empties.
+-- missing object succeeds). Deleting a tenant queues all of its archives in the eviction
+-- transaction. No foreign key to tenants: the queue outlives the tenant it empties.
+--
+-- A publish writes a row too, before it stores its object, due once the publish's
+-- window has passed (not_before), and deletes it when it confirms the reference: a
+-- publish whose reference was deleted meanwhile (its tenant went) or that never finished
+-- leaves a removal of whatever it stored. The collector takes only due rows.
 CREATE TABLE source_archive_deletions (
     tenant_id    TEXT        NOT NULL CHECK (tenant_id <> ''),
     digest       TEXT        NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
     requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    not_before   TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant_id, digest)
 );
 
@@ -127,7 +132,7 @@ $$;
 -- derives from the code.
 GRANT SELECT, INSERT, UPDATE, DELETE ON source_archives TO loop_runtime_worker;
 GRANT SELECT, INSERT ON source_uploads TO loop_runtime_worker;
-GRANT SELECT, INSERT, DELETE ON source_archive_deletions TO loop_runtime_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON source_archive_deletions TO loop_runtime_worker;
 GRANT USAGE, SELECT ON SEQUENCE source_uploads_id_seq TO loop_runtime_worker;
 
 COMMIT;

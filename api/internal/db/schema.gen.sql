@@ -1038,6 +1038,7 @@ CREATE TABLE public.source_archive_deletions (
     tenant_id text NOT NULL,
     digest text NOT NULL,
     requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    not_before timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT source_archive_deletions_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT source_archive_deletions_tenant_id_check CHECK ((tenant_id <> ''::text))
 );

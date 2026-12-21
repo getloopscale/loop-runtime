@@ -20,7 +20,8 @@ type CancelSourceDeletionParams struct {
 	Digest   string `json:"digest"`
 }
 
-// A publish of an archive whose removal is queued cancels the removal.
+// A publish that confirmed its reference deletes the removal it intended, and with it any
+// removal the collector had queued for the same archive.
 func (q *Queries) CancelSourceDeletion(ctx context.Context, db DBTX, arg CancelSourceDeletionParams) error {
 	_, err := db.Exec(ctx, cancelSourceDeletion, arg.TenantID, arg.Digest)
 	return err
@@ -87,6 +88,27 @@ func (q *Queries) DeleteQueuedSourceDeletion(ctx context.Context, db DBTX, arg D
 	return err
 }
 
+const intendSourcePublication = `-- name: IntendSourcePublication :exec
+INSERT INTO source_archive_deletions (tenant_id, digest, not_before)
+VALUES ($1, $2, now() + make_interval(secs => $3::double precision))
+ON CONFLICT (tenant_id, digest) DO UPDATE
+SET not_before = GREATEST(source_archive_deletions.not_before, EXCLUDED.not_before)
+`
+
+type IntendSourcePublicationParams struct {
+	TenantID      string  `json:"tenant_id"`
+	Digest        string  `json:"digest"`
+	WindowSeconds float64 `json:"window_seconds"`
+}
+
+// Before a publish stores its object: a removal of the object, due once the publish's
+// window has passed, that the publish deletes when it confirms. It never brings a
+// queued removal forward.
+func (q *Queries) IntendSourcePublication(ctx context.Context, db DBTX, arg IntendSourcePublicationParams) error {
+	_, err := db.Exec(ctx, intendSourcePublication, arg.TenantID, arg.Digest, arg.WindowSeconds)
+	return err
+}
+
 const listCollectableSourceDigests = `-- name: ListCollectableSourceDigests :many
 SELECT DISTINCT sa.tenant_id, sa.digest
 FROM source_archives sa
@@ -134,6 +156,7 @@ func (q *Queries) ListCollectableSourceDigests(ctx context.Context, db DBTX, arg
 
 const listQueuedSourceDeletions = `-- name: ListQueuedSourceDeletions :many
 SELECT tenant_id, digest FROM source_archive_deletions
+WHERE not_before <= now()
 ORDER BY requested_at, tenant_id, digest
 LIMIT $1::int
 `
@@ -143,6 +166,7 @@ type ListQueuedSourceDeletionsRow struct {
 	Digest   string `json:"digest"`
 }
 
+// The removals that are due: a publish's intent waits for the end of its window.
 func (q *Queries) ListQueuedSourceDeletions(ctx context.Context, db DBTX, maxDigests int32) ([]ListQueuedSourceDeletionsRow, error) {
 	rows, err := db.Query(ctx, listQueuedSourceDeletions, maxDigests)
 	if err != nil {
@@ -256,7 +280,7 @@ func (q *Queries) QueueTeamSourceDeletions(ctx context.Context, db DBTX, tenantI
 }
 
 const queuedSourceDeletionHeld = `-- name: QueuedSourceDeletionHeld :one
-SELECT EXISTS (SELECT 1 FROM source_archive_deletions d WHERE d.tenant_id = $1 AND d.digest = $2) AS queued,
+SELECT EXISTS (SELECT 1 FROM source_archive_deletions d WHERE d.tenant_id = $1 AND d.digest = $2 AND d.not_before <= now()) AS queued,
        EXISTS (SELECT 1 FROM source_archives sa WHERE sa.tenant_id = $1 AND sa.digest = $2) AS referenced
 `
 
@@ -270,7 +294,8 @@ type QueuedSourceDeletionHeldRow struct {
 	Referenced bool `json:"referenced"`
 }
 
-// Under the archive's lock: whether its removal is still queued and no reference names it.
+// Under the archive's lock: whether its removal is still queued and due, and whether a
+// reference names it.
 func (q *Queries) QueuedSourceDeletionHeld(ctx context.Context, db DBTX, arg QueuedSourceDeletionHeldParams) (QueuedSourceDeletionHeldRow, error) {
 	row := db.QueryRow(ctx, queuedSourceDeletionHeld, arg.TenantID, arg.Digest)
 	var i QueuedSourceDeletionHeldRow

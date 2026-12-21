@@ -28,6 +28,22 @@ import (
 // The collector runs on the worker pool, across tenants.
 type PostgresSourceArchiveStore struct {
 	DB *db.PgxAdapter
+	// PublishWindow bounds a publish: the removal it intends before it stores its
+	// object falls due once the window has passed, and the store step is cancelled at
+	// half of it, so the object is written well before the collector may remove it.
+	// Zero is DefaultPublishWindow.
+	PublishWindow time.Duration
+}
+
+// DefaultPublishWindow is the PublishWindow of a store that sets none: an upload of
+// the largest archive the platform accepts fits in half of it.
+const DefaultPublishWindow = time.Hour
+
+func (s *PostgresSourceArchiveStore) publishWindow() time.Duration {
+	if s.PublishWindow > 0 {
+		return s.PublishWindow
+	}
+	return DefaultPublishWindow
 }
 
 var (
@@ -61,10 +77,13 @@ func (s *PostgresSourceArchiveStore) lock(ctx context.Context, tx generated.DBTX
 	return nil
 }
 
-// Publish records ref as not resolvable, runs storeObject, then makes ref
-// resolvable and keeps an upload's provenance. Both transactions hold the
-// archive's lock; the object is stored between them, so a long upload holds
-// no connection, and the pending row keeps the collector away meanwhile.
+// Publish records ref as not resolvable together with a removal of the object
+// due at the end of the publish window, runs storeObject, then makes ref
+// resolvable, deletes that removal and keeps an upload's provenance. Both
+// transactions hold the archive's lock; the object is stored between them, so a
+// long upload holds no connection. A publish that cannot confirm (its tenant was
+// deleted meanwhile) or never returns leaves the removal, and the collector
+// deletes what it stored once the window has passed.
 func (s *PostgresSourceArchiveStore) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, storeObject func(context.Context) error) error {
 	ctx = dbtx.WithTenantScope(ctx, tenantID)
 	archiveCommit := rec.CommitSHA
@@ -87,15 +106,20 @@ func (s *PostgresSourceArchiveStore) Publish(ctx context.Context, tenantID, ref 
 			return fmt.Errorf("%w: %s of %s is %s (%d bytes), not %s (%d bytes)",
 				sourcearchive.ErrReferenceConflict, ref, tenantID, kept.Digest, kept.SizeBytes, rec.Digest, rec.Size)
 		}
-		if err := q.CancelSourceDeletion(ctx, tx, generated.CancelSourceDeletionParams{TenantID: tenantID, Digest: rec.Digest}); err != nil {
-			return fmt.Errorf("source archive store: cancel the removal of %s for %s: %w", rec.Digest, tenantID, err)
+		if err := q.IntendSourcePublication(ctx, tx, generated.IntendSourcePublicationParams{
+			TenantID: tenantID, Digest: rec.Digest, WindowSeconds: s.publishWindow().Seconds(),
+		}); err != nil {
+			return fmt.Errorf("source archive store: record the publish of %s for %s: %w", rec.Digest, tenantID, err)
 		}
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	if err := storeObject(ctx); err != nil {
+	storeCtx, cancel := context.WithTimeout(ctx, s.publishWindow()/2)
+	err = storeObject(storeCtx)
+	cancel()
+	if err != nil {
 		return fmt.Errorf("source archive store: store the object of %s for %s: %w", ref, tenantID, err)
 	}
 	return s.inTx(ctx, func(tx generated.DBTX) error {
@@ -107,7 +131,10 @@ func (s *PostgresSourceArchiveStore) Publish(ctx context.Context, tenantID, ref 
 			return fmt.Errorf("source archive store: confirm %s of %s: %w", ref, tenantID, err)
 		}
 		if n == 0 {
-			return fmt.Errorf("source archive store: %s of %s was collected while its object was stored; publish it again", ref, tenantID)
+			return fmt.Errorf("source archive store: %s of %s was deleted while its object was stored; its removal stays queued", ref, tenantID)
+		}
+		if err := q.CancelSourceDeletion(ctx, tx, generated.CancelSourceDeletionParams{TenantID: tenantID, Digest: rec.Digest}); err != nil {
+			return fmt.Errorf("source archive store: cancel the removal of %s for %s: %w", rec.Digest, tenantID, err)
 		}
 		if rec.Origin != sourcearchive.OriginUpload {
 			return nil
