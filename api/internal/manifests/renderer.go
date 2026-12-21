@@ -27,51 +27,15 @@ import (
 	"strings"
 )
 
-// K8sDoc is a single Kubernetes manifest document with metadata extracted
-// from the YAML header. Plan v1.2 T4.1 — typed output so downstream
-// consumers (kubeconform, drift detection, dispatch by Kind) can act on
-// structured fields instead of re-parsing the joined string.
+// K8sDoc is a single Kubernetes manifest document with the identity
+// IdentifyDocument reads from its structured fields. Plan v1.2 T4.1: typed
+// output so downstream consumers (kubeconform, drift detection, dispatch by
+// Kind) can act on structured fields instead of re-parsing the joined string.
 type K8sDoc struct {
 	Kind      string
 	Name      string
 	Namespace string
 	YAML      string
-}
-
-// kindFromYAML is a best-effort one-pass scanner that extracts `kind: X`
-// from the first 8 lines of a manifest body. K8sDoc carries the result so
-// downstream filters can skip the doc-parse round trip.
-func kindFromYAML(doc string) string {
-	return scanField(doc, "kind:")
-}
-
-func nameFromYAML(doc string) string {
-	return scanField(doc, "  name:")
-}
-
-func namespaceFromYAML(doc string) string {
-	return scanField(doc, "  namespace:")
-}
-
-func scanField(doc, prefix string) string {
-	// Scan up to the first 16 lines (covers apiVersion/kind/metadata block).
-	limit := 16
-	rest := doc
-	for i := 0; i < limit && rest != ""; i++ {
-		idx := strings.IndexByte(rest, '\n')
-		var line string
-		if idx < 0 {
-			line = rest
-			rest = ""
-		} else {
-			line = rest[:idx]
-			rest = rest[idx+1:]
-		}
-		if strings.HasPrefix(line, prefix) {
-			return strings.TrimSpace(line[len(prefix):])
-		}
-	}
-	return ""
 }
 
 // Concat joins K8sDoc.YAML payloads into a single multi-document YAML
@@ -260,12 +224,16 @@ func RenderDocs(input RenderInput) ([]K8sDoc, error) {
 	}
 	docs := make([]K8sDoc, 0, len(raw))
 	for _, body := range raw {
-		docs = append(docs, K8sDoc{
-			Kind:      kindFromYAML(body),
-			Name:      nameFromYAML(body),
-			Namespace: namespaceFromYAML(body),
-			YAML:      body,
-		})
+		docs = append(docs, K8sDoc{YAML: body})
+	}
+	// Identity comes from each document's structured fields, and a render
+	// that names one object twice is refused before anything is written.
+	ids, err := CheckUniqueObjects(docs)
+	if err != nil {
+		return nil, err
+	}
+	for i, id := range ids {
+		docs[i].Kind, docs[i].Name, docs[i].Namespace = id.Kind, id.Name, id.Namespace
 	}
 	return docs, nil
 }

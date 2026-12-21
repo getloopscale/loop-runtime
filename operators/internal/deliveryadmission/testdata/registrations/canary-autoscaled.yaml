@@ -1,0 +1,37 @@
+# The registration the tenant controller writes for the canary-autoscaled fixture of
+# api/internal/manifests/testdata/cell-delivery: the cell admits that render, once
+# prepared, under exactly this contract. The namespace UID is the one the API
+# server gives the namespace; the test fills it in when it creates the namespace.
+apiVersion: runtime.getloopscale.com/v1
+kind: EnvironmentRegistration
+metadata:
+  name: shop-canary-auto
+  namespace: loop-runtime-system
+spec:
+  identity:
+    tenantUID: 0a000000-0000-4000-8000-000000000001
+    projectUID: 0b000000-0000-4000-8000-000000000001
+    environmentUID: 0c000000-0000-4000-8000-000000000005
+  cellID: cell-0
+  epoch: 1
+  namespaces:
+  - name: loop-runtime-tenant-a-shop-canary-auto
+    uid: assigned-by-the-api-server
+    role: App
+  hosts:
+  - tenant-a-shop-api-canary-auto.apps.example.com
+  - api.example.org
+  executionProfile:
+    serviceAccountName: loop-runtime-app
+    priorityClassName: loop-runtime-tenant-growth
+  limits:
+    maxReplicas: 5
+    containerCPU: "1"
+    containerMemory: 1Gi
+    containerEphemeralStorage: 1Gi
+  references:
+    secrets:
+    - user-secrets-tenant-a-shop-canary-auto
+    - user-secrets-tenant-a-shop-canary-auto-api
+    - tls-cd-api-example-org
+    - tls-shop-api

@@ -14,6 +14,7 @@
 package loopruntimecrds_test
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -30,8 +31,7 @@ const (
 	apiGroup    = "runtime.getloopscale.com"
 )
 
-// expectedCRDs matches CLAUDE.md § Repository Structure (8 CRDs, all
-// wired). 2 historical orphans (AppSecret + ReconciliationReport)
+// expectedCRDs are the CRDs of core's controllers, all wired. 2 historical orphans (AppSecret + ReconciliationReport)
 // deleted 2026-05-13 per ADR; if either reappears, this test FAILS.
 var expectedCRDs = []string{
 	"clustercredentials.runtime.getloopscale.com",
@@ -44,6 +44,13 @@ var expectedCRDs = []string{
 	"loopruntimeapplications.runtime.getloopscale.com",
 	"databaserestores.runtime.getloopscale.com",
 	"postgresparametergrants.runtime.getloopscale.com",
+}
+
+// deliveryCRDs are the cell delivery contract (#1066), installed on the cells.
+var deliveryCRDs = []string{
+	"cellenvironments.runtime.getloopscale.com",
+	"environmentregistrations.runtime.getloopscale.com",
+	"environmentreleases.runtime.getloopscale.com",
 }
 
 // orphanCRDs were deleted 2026-05-13 (sponsor-direct-approval).
@@ -95,13 +102,35 @@ func TestLoopRuntimeCRDs_NoOrphansRegressed(t *testing.T) {
 	}
 }
 
-func TestLoopRuntimeCRDs_CountMatchesExpected(t *testing.T) {
+// Each install renders exactly its CRDs, by name. The chart defaults render every CRD;
+// core installs its controllers' CRDs (values-core.yaml) and a cell installs the cell
+// delivery contract (values-cell.yaml, #1066).
+func TestLoopRuntimeCRDs_PerInstall(t *testing.T) {
 	t.Parallel()
-	crds := renderAllCRDs(t)
-	require.Equalf(t, len(expectedCRDs), len(crds),
-		"unexpected CRD count: want %d (canonical) got %d — if intentional, "+
-			"update expectedCRDs slice + CLAUDE.md § CRDs count",
-		len(expectedCRDs), len(crds))
+	installs := map[string]struct {
+		valuesFile string
+		crds       []string
+	}{
+		"defaults": {"", append(slices.Clone(expectedCRDs), deliveryCRDs...)},
+		"core":     {"charts/loop-runtime-crds/values-core.yaml", expectedCRDs},
+		"cell":     {"charts/loop-runtime-crds/values-cell.yaml", deliveryCRDs},
+	}
+	for install, want := range installs {
+		chartPath, err := chartrender.ChartPath(chartName)
+		require.NoError(t, err)
+		opts, err := chartrender.NewOptions(chartPath, want.valuesFile)
+		require.NoError(t, err)
+		var got []string
+		for _, d := range chartrender.SplitYAMLByKind(chartrender.RenderTemplate(t, opts, chartPath, releaseName, nil), "CustomResourceDefinition") {
+			var crd apiextV1.CustomResourceDefinition
+			require.NoError(t, yaml.Unmarshal([]byte(d), &crd))
+			got = append(got, crd.Name)
+		}
+		wantNames := slices.Clone(want.crds)
+		sort.Strings(got)
+		sort.Strings(wantNames)
+		require.Equalf(t, wantNames, got, "%s install: CRDs", install)
+	}
 }
 
 func TestLoopRuntimeCRDs_AllUseAPIGroupLoopRuntimeIO(t *testing.T) {

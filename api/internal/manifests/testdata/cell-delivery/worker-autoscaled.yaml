@@ -1,0 +1,140 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    runtime.getloopscale.com/build-id: build-1
+    runtime.getloopscale.com/release-id: release-1
+  labels:
+    app: shop-jobs
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: jobs
+    runtime.getloopscale.com/app-type: worker
+    runtime.getloopscale.com/environment: worker-auto
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: shop-jobs
+  namespace: loop-runtime-tenant-a-shop-worker-auto
+spec:
+  minReadySeconds: 10
+  progressDeadlineSeconds: 210
+  replicas: 1
+  selector:
+    matchLabels:
+      app: shop-jobs
+      runtime.getloopscale.com/project: shop
+      runtime.getloopscale.com/tenant: tenant-a
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    type: RollingUpdate
+  template:
+    metadata:
+      annotations:
+        runtime.getloopscale.com/build-id: build-1
+      labels:
+        app: shop-jobs
+        app.kubernetes.io/managed-by: loop-runtime
+        runtime.getloopscale.com/app-name: jobs
+        runtime.getloopscale.com/app-type: worker
+        runtime.getloopscale.com/environment: worker-auto
+        runtime.getloopscale.com/project: shop
+        runtime.getloopscale.com/tenant: tenant-a
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - envFrom:
+        - secretRef:
+            name: user-secrets-tenant-a-shop-worker-auto
+            optional: true
+        - secretRef:
+            name: user-secrets-tenant-a-shop-worker-auto-jobs
+            optional: true
+        image: registry.example/jobs@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
+        name: jobs
+        resources:
+          limits:
+            cpu: 500m
+            ephemeral-storage: 1Gi
+            memory: 512Mi
+          requests:
+            cpu: 100m
+            ephemeral-storage: 64Mi
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /tmp
+          name: tmp
+      priorityClassName: loop-runtime-tenant-growth
+      securityContext:
+        fsGroup: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: loop-runtime-app
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - emptyDir:
+          sizeLimit: 512Mi
+        name: tmp
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  labels:
+    app: shop-jobs
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: jobs
+    runtime.getloopscale.com/app-type: worker
+    runtime.getloopscale.com/environment: worker-auto
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: shop-jobs-pdb
+  namespace: loop-runtime-tenant-a-shop-worker-auto
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: shop-jobs
+      runtime.getloopscale.com/project: shop
+      runtime.getloopscale.com/tenant: tenant-a
+  unhealthyPodEvictionPolicy: AlwaysAllow
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  labels:
+    app: shop-jobs
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: jobs
+    runtime.getloopscale.com/app-type: worker
+    runtime.getloopscale.com/environment: worker-auto
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: shop-jobs
+  namespace: loop-runtime-tenant-a-shop-worker-auto
+spec:
+  maxReplicas: 4
+  metrics:
+  - resource:
+      name: cpu
+      target:
+        averageUtilization: 70
+        type: Utilization
+    type: Resource
+  minReplicas: 1
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: shop-jobs
