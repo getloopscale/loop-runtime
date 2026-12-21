@@ -640,6 +640,24 @@ jobs:
           npm ci --no-audit --no-fund --ignore-scripts
           npm run check
 
+  # TLA+ models of the customer delivery protocol (#1064), checked by TLC. The safe
+  # models must pass and each model with one guard removed must fail on the property
+  # that guard protects (formal/delivery/check.sh).
+  formal-models:
+    name: formal models (TLC)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0 (SHA-pin; issue #233)
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check the models
+        run: formal/delivery/check.sh
+
   # ---------------------------------------------------------------------------
   # ONE required check. A required check that is SKIPPED reports as passing, so this job
   # runs always() and asserts every result itself, and each skip it accepts is named
@@ -647,7 +665,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, preprod-pins]
+    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -664,6 +682,7 @@ jobs:
           TENANT: ${{ needs.tenant-isolation.result }}
           PUBLIC: ${{ needs.public-checks.result }}
           K6_SCRIPTS: ${{ needs.k6-scripts.result }}
+          FORMAL: ${{ needs.formal-models.result }}
           PINS_CHANGED: ${{ needs.changes.outputs.preprod_pins }}
           PREPROD_PINS: ${{ needs.preprod-pins.result }}
         run: |
@@ -675,6 +694,8 @@ jobs:
           [ "$PUBLIC" = success ] || bad "public-checks is $PUBLIC"
           # k6-scripts depends on no secret either.
           [ "$K6_SCRIPTS" = success ] || bad "k6-scripts is $K6_SCRIPTS"
+          # formal-models depends on no secret either.
+          [ "$FORMAL" = success ] || bad "formal-models is $FORMAL"
 
           if [ "$IS_PR" = true ]; then
             [ "$CHANGES" = success ] || bad "changes is $CHANGES"

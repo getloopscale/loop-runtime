@@ -1,0 +1,38 @@
+# The full progress profile of the delivery protocol models (#1064), about 30 minutes
+# on twelve cores and longer on a hosted runner, so it stays out of the pull request
+# path. The quick profile, every safety model and every mutant run in ci.yml
+# (formal-models), which `CI gate` requires.
+name: Formal models (full)
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [develop]
+    paths:
+      - 'formal/**'
+      - '.github/workflows/formal-full.yml'
+  schedule:
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formal-full-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  full:
+    name: formal models, full profile (TLC)
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0 (SHA-pin; issue #233)
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check the models, full profile
+        run: formal/delivery/check.sh --full
