@@ -182,7 +182,7 @@ func renderServerApp(ri renderScope, app AppManifestInput) ([]string, error) {
 		docs.add(buildTraefikService(ri, app, port))
 		// AnalysisTemplate is only emitted when Prometheus is configured.
 		if ri.PrometheusAddress != "" {
-			docs.add(buildAnalysisTemplate(ri, app))
+			docs.add(buildAnalysisTemplate(ri, app, port))
 		}
 	} else {
 		// Legacy path (D8 fallback).
