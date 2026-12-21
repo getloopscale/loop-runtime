@@ -1,38 +1,57 @@
 --------------------------- MODULE DeliveryProgress ---------------------------
 (***************************************************************************)
-(* Progress of the delivery protocol (#1062).                              *)
+(* Progress of the delivery protocol (#1064).                              *)
 (*                                                                         *)
-(* Assumptions: the API stops changing intent once MaxRev is reached;      *)
-(* health stops flapping after MaxFlaps losses per cell; every step of the *)
-(* agents, the current operator leaders and the API is weakly fair, except *)
-(* in DownCells, which never take a step again. Stale leaders, replays and *)
-(* Degrade have no fairness: they may happen late or never.               *)
+(* Fairness says each actor keeps getting the chance to run its protocol   *)
+(* step; it says nothing about the environment being kind. The hypotheses *)
+(* about the environment are explicit constants of the model:              *)
+(* - health stops flapping after MaxFlaps losses per cell;                *)
+(* - contents outside BrokenSrcs become healthy once their children are   *)
+(*   applied; contents in BrokenSrcs never do;                            *)
+(* - cells outside LosableCells stay reachable; cells in it may be lost   *)
+(*   for good, after which they take no step;                             *)
+(* - the read-back links lose messages, but not every message forever     *)
+(*   (strong fairness on delivery: a fair-lossy link).                    *)
+(* Cancel is weakly fair: an operation that never settles reaches its     *)
+(* deadline and is cancelled. Deploy, Move and Delete are user intents    *)
+(* with no fairness. Replays, Degrade and losses have no fairness.        *)
+(*                                                                         *)
+(* Three scenarios, one configuration each:                               *)
+(* - progress: every intent converges and every deletion completes;       *)
+(* - progress-broken: a broken content is cancelled and the content that  *)
+(*   served before comes back;                                            *)
+(* - progress-cell-down: with a cell lost for good a deletion that needs  *)
+(*   it never completes, and the safety invariants keep it pending.      *)
 (***************************************************************************)
 EXTENDS DeliveryProtocol
 
-CONSTANT DownCells  \* cells that are permanently unreachable
-
-Up == Cells \ DownCells
-
 Fairness ==
-    /\ WF_vars(Receive) /\ WF_vars(Activate) /\ WF_vars(ConfirmDeleted) /\ WF_vars(Retire)
-    /\ \A c \in Up :
-         /\ WF_vars(WriteLatest(c)) /\ WF_vars(Ack(c)) /\ WF_vars(StartApply(c))
-         /\ WF_vars(BecomeReady(c)) /\ WF_vars(WriteTomb(c)) /\ WF_vars(RemoveCR(c))
-         /\ \A o \in Objs : WF_vars(ApplyChild(c, o, FALSE)) /\ WF_vars(Prune(c, o))
+    /\ WF_vars(Receive) /\ WF_vars(Activate) /\ WF_vars(SettleEmpty)
+    /\ WF_vars(Retire) /\ WF_vars(Cancel) /\ WF_vars(ReadRoute) /\ WF_vars(PublishRoute)
+    /\ \A c \in Cells :
+         /\ SF_vars(RecvAck(c)) /\ SF_vars(ConfirmDeleted(c))
+         /\ WF_vars(WriteLatest(c)) /\ WF_vars(ReportHeld(c)) /\ WF_vars(StartApply(c))
+         /\ WF_vars(BecomeReady(c)) /\ WF_vars(LearnSettled(c)) /\ WF_vars(WriteTomb(c))
+         /\ WF_vars(RemoveCR(c)) /\ WF_vars(ReportDeleted(c))
+         /\ \A o \in Objs : WF_vars(ApplyChild(c, o)) /\ WF_vars(Prune(c, o))
                             /\ WF_vars(DeleteChild(c, o))
 
 LiveSpec == Spec /\ Fairness
 
-Clean(c) == ~cr[c].exists /\ \A o \in Objs : ~objs[c][o].exists
+\* The latest intent settles and stays settled: the desired cell holds exactly
+\* the children of the desired revision, knows it settled, and confirmed holding
+\* it; the edge and the API agree on the route; no other cell holds anything.
+Converged ==
+    /\ Idle /\ toRetire = {} /\ pending = {}
+    /\ acked[desired.cell] = DesiredKey
+    /\ cr[desired.cell].exists /\ cr[desired.cell].keep = desired.rev
+    /\ \A o \in Objs : (objs[desired.cell][o] # 0) <=> o \in NeedRev(desired.rev)
+    /\ src[desired.rev] # 0 =>
+         /\ active = [rev |-> desired.rev, epoch |-> desired.epoch, cell |-> desired.cell]
+         /\ edge = desired.cell /\ routeAck = desired.cell
+    /\ \A c \in Cells \ {desired.cell} : ~Holds(c)
 
-\* The latest intent ends up active and stays so, with nothing left behind.
-Converges ==
-    <>[](desired.deleting \/
-         /\ active.rev = desired.rev /\ active.cell = desired.cell
-         /\ toRetire = {} /\ pending = {}
-         /\ \A o \in Objs : objs[desired.cell][o].exists <=> o \in Need(desired.rev)
-         /\ \A c \in Cells \ {desired.cell} : Clean(c))
+Converges == <>[](desired.deleting \/ Converged)
 
 \* A deletion always completes.
 DeletionCompletes == desired.deleting ~> desired.gone

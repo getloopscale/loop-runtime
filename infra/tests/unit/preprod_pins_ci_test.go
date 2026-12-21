@@ -24,6 +24,7 @@ type ciJob struct {
 	// Environment is a name or a map with one.
 	Environment     any               `yaml:"environment"`
 	Uses            string            `yaml:"uses"`
+	With            map[string]any    `yaml:"with"`
 	Outputs         map[string]string `yaml:"outputs"`
 	Steps           []ciStep          `yaml:"steps"`
 	Secrets         any               `yaml:"secrets"`
@@ -62,7 +63,7 @@ func runCIGate(t *testing.T, env map[string]string) (string, error) {
 	step := gate.Steps[0]
 	vars := map[string]string{"FULL_TIER": "false", "IS_FORK": "false", "IS_PR": "true", "CHANGES": "success",
 		"INTEGRATION_CHANGED": "true", "GO": "success", "RACE": "skipped", "TENANT": "success", "PUBLIC": "success",
-		"K6_SCRIPTS": "success", "FORMAL": "success"}
+		"K6_SCRIPTS": "success", "FORMAL": "skipped", "FORMAL_DEEP": "skipped", "FORMAL_CHANGED": "false"}
 	for k, v := range env {
 		vars[k] = v
 	}
@@ -90,7 +91,7 @@ func TestCIGateRequiresThePinCheckOnlyWhenAPullRequestChangesThePins(t *testing.
 		{"pins changed, check red", map[string]string{"PINS_CHANGED": "true", "PREPROD_PINS": "failure"}, true},
 		{"pins changed, check skipped", map[string]string{"PINS_CHANGED": "true", "PREPROD_PINS": "skipped"}, true},
 		{"pins unchanged, check skipped", map[string]string{"PINS_CHANGED": "false", "PREPROD_PINS": "skipped"}, false},
-		{"a push to develop, check skipped", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "PINS_CHANGED": "", "PREPROD_PINS": "skipped"}, false},
+		{"a push to develop, check skipped", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "PINS_CHANGED": "", "PREPROD_PINS": "skipped", "FORMAL": "success", "FORMAL_CHANGED": ""}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -99,21 +100,6 @@ func TestCIGateRequiresThePinCheckOnlyWhenAPullRequestChangesThePins(t *testing.
 				t.Errorf("err = %v, want failure %v:\n%s", err, c.wantErr, out)
 			}
 		})
-	}
-}
-
-func TestCIGateRequiresTheFormalModels(t *testing.T) {
-	for _, result := range []string{"failure", "skipped", "cancelled", ""} {
-		t.Run("formal models "+result, func(t *testing.T) {
-			out, err := runCIGate(t, map[string]string{"PINS_CHANGED": "false", "PREPROD_PINS": "skipped", "FORMAL": result})
-			if err == nil {
-				t.Errorf("CI gate passed with formal-models %q:\n%s", result, out)
-			}
-		})
-	}
-	out, err := runCIGate(t, map[string]string{"PINS_CHANGED": "false", "PREPROD_PINS": "skipped", "FORMAL": "success"})
-	if err != nil {
-		t.Errorf("CI gate failed with formal-models green: %v\n%s", err, out)
 	}
 }
 

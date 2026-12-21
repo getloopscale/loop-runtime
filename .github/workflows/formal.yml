@@ -1,0 +1,44 @@
+# TLA+ models of the customer delivery protocol (#1064), checked by TLC with
+# formal/delivery/check.sh. ci.yml calls it for a pull request that changes the
+# models (both profiles, on the pull request's own head) and for a push (quick
+# profile); formal-full.yml calls it every week (deep profile), so a new runner
+# image or JDK cannot break the deep run unnoticed.
+name: Formal models
+
+on:
+  workflow_call:
+    inputs:
+      profile:
+        description: quick or deep, as formal/delivery/check.sh takes them
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: TLC (${{ inputs.profile }})
+    runs-on: ubuntu-latest
+    # The deep profile is bounded by GitHub's six hour job limit.
+    timeout-minutes: ${{ inputs.profile == 'deep' && 350 || 60 }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0 (SHA-pin; issue #233)
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check the models
+        env:
+          PROFILE: ${{ inputs.profile }}
+          FORMAL_LOG_DIR: ${{ runner.temp }}/formal-logs
+        run: formal/delivery/check.sh "$PROFILE"
+      - name: Keep the TLC logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
+        with:
+          name: formal-logs-${{ inputs.profile }}
+          path: ${{ runner.temp }}/formal-logs
+          retention-days: 14

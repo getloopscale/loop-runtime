@@ -64,6 +64,7 @@ jobs:
     outputs:
       integration: ${{ steps.filter.outputs.integration }}
       preprod_pins: ${{ steps.filter.outputs.preprod_pins }}
+      formal: ${{ steps.filter.outputs.formal }}
     steps:
       - id: filter
         uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3 (SHA-pin; issue #233)
@@ -81,6 +82,9 @@ jobs:
               - 'infra/helmfile/environments/preprod.yaml'
               - 'infra/preprod/images.sh'
               - '.github/workflows/preprod-images.yml'
+            formal:
+              - 'formal/**'
+              - '.github/workflows/formal.yml'
 
   # A pull request that changes preprod's image pins: each public image exists and this
   # repository's are the newest builds. Only there: a build published after the pins must not
@@ -640,23 +644,27 @@ jobs:
           npm ci --no-audit --no-fund --ignore-scripts
           npm run check
 
-  # TLA+ models of the customer delivery protocol (#1064), checked by TLC. The safe
-  # models must pass and each model with one guard removed must fail on the property
-  # that guard protects (formal/delivery/check.sh).
+  # TLA+ models of the customer delivery protocol (#1064), checked by TLC
+  # (formal/delivery/check.sh, through formal.yml). A pull request that changes the
+  # models runs both profiles on its own head, so no model change lands unchecked at
+  # the deep bounds; other pull requests skip them; a push runs the quick profile.
   formal-models:
-    name: formal models (TLC)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0 (SHA-pin; issue #233)
-        with:
-          distribution: temurin
-          java-version: '21'
-      - name: Check the models
-        run: formal/delivery/check.sh
+    needs: changes
+    if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.formal == 'true'))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/formal.yml
+    with:
+      profile: quick
+
+  formal-models-deep:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.formal == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/formal.yml
+    with:
+      profile: deep
 
   # ---------------------------------------------------------------------------
   # ONE required check. A required check that is SKIPPED reports as passing, so this job
@@ -665,7 +673,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins]
+    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, formal-models-deep, preprod-pins]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -683,6 +691,8 @@ jobs:
           PUBLIC: ${{ needs.public-checks.result }}
           K6_SCRIPTS: ${{ needs.k6-scripts.result }}
           FORMAL: ${{ needs.formal-models.result }}
+          FORMAL_DEEP: ${{ needs.formal-models-deep.result }}
+          FORMAL_CHANGED: ${{ needs.changes.outputs.formal }}
           PINS_CHANGED: ${{ needs.changes.outputs.preprod_pins }}
           PREPROD_PINS: ${{ needs.preprod-pins.result }}
         run: |
@@ -694,8 +704,18 @@ jobs:
           [ "$PUBLIC" = success ] || bad "public-checks is $PUBLIC"
           # k6-scripts depends on no secret either.
           [ "$K6_SCRIPTS" = success ] || bad "k6-scripts is $K6_SCRIPTS"
-          # formal-models depends on no secret either.
-          [ "$FORMAL" = success ] || bad "formal-models is $FORMAL"
+          # The delivery protocol models: both profiles where a pull request changes them,
+          # neither where it does not, the quick one on a push. They need no secret.
+          if [ "$IS_PR" = true ] && [ "$FORMAL_CHANGED" = true ]; then
+            [ "$FORMAL" = success ] || bad "formal-models is $FORMAL on a pull request that changes the models"
+            [ "$FORMAL_DEEP" = success ] || bad "formal-models-deep is $FORMAL_DEEP on a pull request that changes the models"
+          elif [ "$IS_PR" = true ]; then
+            [ "$FORMAL" = skipped ] || bad "formal-models is $FORMAL where the models did not change"
+            [ "$FORMAL_DEEP" = skipped ] || bad "formal-models-deep is $FORMAL_DEEP where the models did not change"
+          else
+            [ "$FORMAL" = success ] || bad "formal-models is $FORMAL"
+            [ "$FORMAL_DEEP" = skipped ] || bad "formal-models-deep is $FORMAL_DEEP on a push"
+          fi
 
           if [ "$IS_PR" = true ]; then
             [ "$CHANGES" = success ] || bad "changes is $CHANGES"
