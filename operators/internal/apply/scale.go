@@ -105,10 +105,10 @@ func (h *ScaleHandoff) ToAutoscaler(ctx context.Context, workload, autoscaler De
 	if err := requireOwners(held, []string{ManagerDeclarative + "/Apply", ManagerScaleHandoff + "/Apply"}, nil); err != nil {
 		return err
 	}
-	if _, err := a.Apply(ctx, autoscaler); err != nil {
+	if err := h.applyStep(ctx, autoscaler); err != nil {
 		return fmt.Errorf("scale handoff: autoscaler: %w", err)
 	}
-	if _, err := a.Apply(ctx, workload); err != nil {
+	if err := h.applyStep(ctx, workload); err != nil {
 		return fmt.Errorf("scale handoff: workload without replicas: %w", err)
 	}
 	after, err := a.get(ctx, ref)
@@ -218,13 +218,32 @@ func (h *ScaleHandoff) SwitchAutoscaler(ctx context.Context, workload Desired, f
 	if err := h.awaitNoWriters(ctx, ref); err != nil {
 		return err
 	}
-	if _, err := a.Apply(ctx, to); err != nil {
+	if err := h.applyStep(ctx, to); err != nil {
 		return fmt.Errorf("scale handoff: new autoscaler: %w", err)
 	}
-	if _, err := a.Apply(ctx, workload); err != nil {
+	if err := h.applyStep(ctx, workload); err != nil {
 		return fmt.Errorf("scale handoff: workload: %w", err)
 	}
 	return nil
+}
+
+// stepAttempts bounds how many times one step of a handoff starts again because the object
+// changed between its read and its write.
+const stepAttempts = 20
+
+// applyStep applies one desired object of a handoff that is already past its point of no
+// return (the count is held, the old writers are gone). A controller that writes the object
+// right after its CREATE (KEDA adds its finalizer) makes the next conditional write fail its
+// precondition; the step starts again from a new read, as a new journaled operation. Any
+// other error ends the handoff.
+func (h *ScaleHandoff) applyStep(ctx context.Context, d Desired) error {
+	var err error
+	for attempt := 0; attempt < stepAttempts; attempt++ {
+		if _, err = h.Applier.Apply(ctx, d); err == nil || !h.restart(err) {
+			return err
+		}
+	}
+	return fmt.Errorf("%s changed under %d attempts in a row: %w", RefOf(d.Object), stepAttempts, err)
 }
 
 // restart reports whether err is a precondition failure, counting it.

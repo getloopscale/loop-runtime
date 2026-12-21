@@ -244,6 +244,7 @@ func routeProbe(t *testing.T, tr *traffic) func(context.Context) error {
 func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, "canary-recover")
+	recoveryKey := "recovery." + e.ns + ".web"
 	s := server{ns: e.ns, text: "v1", replicas: 2}
 	if err := e.applyAll(ctx, s.desired()); err != nil {
 		t.Fatal(err)
@@ -281,7 +282,14 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s at %s: the next process did not finish the recovery: %v (steps %v)", label, injected, err, more)
 			}
-			if len(more) == 0 || more[len(more)-1] != apply.StepResumed {
+			// A process that died on the journal write clearing the finished recovery leaves
+			// nothing to resume: the next one must find no state and do nothing.
+			_, pending, jerr := e.applier.Journal.Value(ctx, recoveryKey)
+			if jerr != nil {
+				t.Fatal(jerr)
+			}
+			finished := len(more) == 0 && !pending
+			if !finished && (len(more) == 0 || more[len(more)-1] != apply.StepResumed) {
 				t.Fatalf("%s at %s: the next process ran %v, want the steps up to %s", label, injected, more, apply.StepResumed)
 			}
 		} else {
@@ -291,27 +299,34 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 				t.Fatalf("%s: steps %v err %v, want %v", label, steps, err, want)
 			}
 		}
-		// From the first request answered after the loss, none fails.
-		var firstOK time.Time
-		failed, firstFailure := 0, ""
+		// Traefik answers 404 from the moment it drops the missing TraefikService until it
+		// loads the fallback route. That outage is one window: from the first request
+		// answered after it, none may fail.
+		failed, firstFailure, outage, back := 0, "", time.Time{}, time.Time{}
 		for _, ev := range tr.since(lost) {
-			if ev.ok && firstOK.IsZero() {
-				firstOK = ev.at
-			}
-			if !ev.ok && !firstOK.IsZero() {
+			switch {
+			case !ev.ok && outage.IsZero():
+				outage = ev.at
+			case ev.ok && !outage.IsZero() && back.IsZero():
+				back = ev.at
+			case !ev.ok && !back.IsZero():
 				failed++
 				if firstFailure == "" {
 					firstFailure = ev.at.UTC().Format(time.RFC3339Nano) + " " + ev.detail
 				}
 			}
 		}
-		if firstOK.IsZero() {
-			t.Fatalf("%s: the route never answered after the loss", label)
+		if !outage.IsZero() && back.IsZero() {
+			t.Fatalf("%s: the route never answered again after the loss", label)
 		}
 		if failed != 0 {
 			t.Errorf("%s at %s: %d requests failed after the route answered again; first: %s", label, injected, failed, firstFailure)
 		}
-		t.Logf("%s at %s: route down %s after the loss, then no failure", label, injected, firstOK.Sub(lost).Round(time.Millisecond))
+		if outage.IsZero() {
+			t.Logf("%s at %s: no request failed", label, injected)
+		} else {
+			t.Logf("%s at %s: route down for %s, then no failure", label, injected, back.Sub(outage).Round(time.Millisecond))
+		}
 		waitFor(t, 3*time.Minute, "Argo Rollouts to set the step weight again", func() (bool, error) {
 			got := weights(t, e.raw, e.ns)
 			return got["web-canary"] == 20, fmt.Errorf("weights %v", got)
@@ -465,6 +480,12 @@ func TestPortChangeKeepsPreviousPathUntilVerified(t *testing.T) {
 	e.restart(2, 0, false)
 	waitFor(t, 2*time.Minute, "the new pods to exist and stay unready", func() (bool, error) {
 		err := e.applier.ChangePath(ctx, change(echoPort+2))
+		var pre *apply.PreconditionError
+		if errors.As(err, &pre) {
+			// The Deployment controller wrote the new Deployment between its read and the
+			// apply: the reconcile goes back to the queue.
+			return false, err
+		}
 		if !errors.Is(err, apply.ErrPathNotReady) {
 			t.Fatalf("a change to a port that never gets ready: err = %v, want ErrPathNotReady", err)
 		}

@@ -197,17 +197,17 @@ func waitSettled(t *testing.T, c client.Client, ns, name string, want int32) {
 	})
 }
 
-// waitHPASynced waits until the HPA controller has read the workload at want replicas and
-// recorded it: evidence it evaluated the HPA after the handoff, instead of a sleep.
+// waitHPASynced waits until the HPA controller has evaluated the HPA after the handoff: it
+// read the workload's /scale at want replicas (AbleToScale) and recorded it. That is the
+// evidence it had its chance to write, instead of a sleep. The cell has no metrics server, so
+// the HPA computes no desired count and never scales on its own.
 func waitHPASynced(t *testing.T, c client.Client, ns, name string, want int64) {
 	t.Helper()
 	waitFor(t, 2*time.Minute, "the HPA "+name+" to sync", func() (bool, error) {
 		h := get(t, c, gvkHPA, ns, name)
 		current, _, _ := unstructured.NestedInt64(h.Object, "status", "currentReplicas")
-		desired, _, _ := unstructured.NestedInt64(h.Object, "status", "desiredReplicas")
-		observed, _, _ := unstructured.NestedInt64(h.Object, "status", "observedGeneration")
-		return current == want && desired == want && observed == h.GetGeneration() && conditionTrue(h, "AbleToScale"),
-			fmt.Errorf("current %d, desired %d, observedGeneration %d of %d", current, desired, observed, h.GetGeneration())
+		conds, _, _ := unstructured.NestedSlice(h.Object, "status", "conditions")
+		return current == want && conditionTrue(h, "AbleToScale"), fmt.Errorf("current %d, conditions %v", current, conds)
 	})
 }
 
@@ -298,9 +298,11 @@ func TestManualScaleHandoffRetriesConcurrentScale(t *testing.T) {
 	if last := owners[len(owners)-1]; last != apply.ManagerDeclarative+"/Apply" {
 		t.Errorf("spec.replicas ends owned by %q, want only %s (history %q)", last, apply.ManagerDeclarative, owners)
 	}
-	for _, o := range owners {
+	// The first state is the autoscaler's, from before the handoff: a write through /scale
+	// may leave spec.replicas with no applied owner. From the hold on, it always has one.
+	for _, o := range owners[1:] {
 		if o == "" {
-			t.Errorf("spec.replicas had no owner at some version (history %q)", owners)
+			t.Errorf("spec.replicas had no owner at some version during the handoff (history %q)", owners)
 		}
 	}
 }
@@ -433,9 +435,11 @@ func TestAutoscalerSwitchHPAToKEDAAndBack(t *testing.T) {
 	if want := []string{"api", "", "keda-hpa-api", "", "api"}; fmt.Sprint(sets) != fmt.Sprint(want) {
 		t.Errorf("HPAs went %q, want %q", sets, want)
 	}
-	for _, o := range owners {
+	// The first state is the autoscaler's, from before the handoff: a write through /scale
+	// may leave spec.replicas with no applied owner. From the hold on, it always has one.
+	for _, o := range owners[1:] {
 		if o == "" {
-			t.Errorf("spec.replicas had no owner at some version (history %q)", owners)
+			t.Errorf("spec.replicas had no owner at some version during the handoff (history %q)", owners)
 		}
 	}
 	t.Logf("owners of spec.replicas: %q; HPAs: %q", owners, sets)

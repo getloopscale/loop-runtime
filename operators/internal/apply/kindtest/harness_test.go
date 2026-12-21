@@ -265,6 +265,11 @@ func (e *env) applyAll(ctx context.Context, desired []apply.Desired) error {
 	deadline := time.Now().Add(2 * time.Minute)
 	for requeues := 0; ; requeues++ {
 		err := e.reconcileOnce(ctx, desired)
+		if errors.Is(err, errCrash) {
+			// A process that crashed does not requeue, even when the write it died on was
+			// itself refused (a precondition failure joined to the crash of its Complete).
+			return err
+		}
 		var pre *apply.PreconditionError
 		if !errors.As(err, &pre) && !errors.Is(err, apply.ErrTerminating) {
 			if requeues > 0 {
