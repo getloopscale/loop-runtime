@@ -97,6 +97,22 @@ func waitReplicas(t *testing.T, c client.Client, ns, name string, want int32) {
 	})
 }
 
+// waitSettled waits until the Deployment controller has finished acting on a count: after
+// that, nothing but a new write moves the resourceVersion.
+func waitSettled(t *testing.T, c client.Client, ns, name string, want int32) {
+	t.Helper()
+	waitFor(t, 3*time.Minute, fmt.Sprintf("%s settled at %d replicas", name, want), func() (bool, error) {
+		d := &appsv1.Deployment{}
+		if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, d); err != nil {
+			return false, err
+		}
+		settled := d.Spec.Replicas != nil && *d.Spec.Replicas == want &&
+			d.Status.ObservedGeneration == d.Generation && d.Status.Replicas == want &&
+			d.Status.ReadyReplicas == want && d.Status.UpdatedReplicas == want
+		return settled, fmt.Errorf("spec %v, status %+v", d.Spec.Replicas, d.Status)
+	})
+}
+
 // TestReplicaHandoffWhenHPANeverWrites: a workload at 3 replicas moves to an HPA whose range
 // holds 3, so the HPA never writes. The count stays at 3 the whole time: it never falls to
 // the default of one replica when the declarative configuration drops spec.replicas.
@@ -132,14 +148,15 @@ func TestReplicaHandoffWhenHPANeverWrites(t *testing.T) {
 // TestManualScaleHandoffRetriesConcurrentScale: a workload an HPA holds at 4 replicas goes back
 // to a manual count of 3. Between the read of /scale and the takeover, someone scales it to 5;
 // the takeover is refused, starts again on 5, and the count goes 4, 5, 3: never back to the
-// stale 4 and never to one replica.
+// stale 4 and never to one replica. The Deployment is settled before each read, so the one
+// restart is the concurrent scale and not a status write of the Deployment controller.
 func TestManualScaleHandoffRetriesConcurrentScale(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, "scale-to-manual")
 	if err := e.applyAll(ctx, []apply.Desired{deployment(e.ns, "api", 0), hpa(e.ns, "api", 4, 4)}); err != nil {
 		t.Fatal(err)
 	}
-	waitReplicas(t, e.raw, e.ns, "api", 4)
+	waitSettled(t, e.raw, e.ns, "api", 4)
 	w := watchReplicas(t, e.raw, e.ns, "api")
 	waitFor(t, time.Minute, "the watch to see 4 replicas", func() (bool, error) {
 		return fmt.Sprint(w.Values()) == "[4]", fmt.Errorf("%v", w.Values())
@@ -167,7 +184,7 @@ func TestManualScaleHandoffRetriesConcurrentScale(t *testing.T) {
 				client.FieldOwner("concurrent-writer")); err != nil {
 				return err
 			}
-			waitReplicas(t, e.raw, e.ns, "api", 5)
+			waitSettled(t, e.raw, e.ns, "api", 5)
 			return nil
 		},
 	}

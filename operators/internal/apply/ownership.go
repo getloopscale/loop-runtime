@@ -17,11 +17,14 @@ import (
 )
 
 // releaseCreateOwnership returns the managed fields with the create manager's entry cut down
-// to the create-only paths, and whether anything changed. A CREATE makes its manager own
-// every field it sent; left that way, a declarative apply that later changes one of them, or
-// that sends a list the API server completed with defaults, conflicts with it. With no
-// create-only path the entry goes, and an empty list becomes the single empty entry the API
-// server reads as "clear".
+// to the create-only paths and the operation annotation, and whether anything changed. A
+// CREATE makes its manager own every field it sent; left that way, a declarative apply that
+// later changes one of them, or that sends a list the API server completed with defaults,
+// conflicts with it.
+//
+// The entry is never emptied. An object whose managed fields are cleared has every field
+// given to "before-first-apply" on the next apply, and the conflict comes back under that
+// name. The operation annotation, written at CREATE only, keeps the entry alive.
 func releaseCreateOwnership(entries []metav1.ManagedFieldsEntry, createOnly [][]string) ([]metav1.ManagedFieldsEntry, bool, error) {
 	out := make([]metav1.ManagedFieldsEntry, 0, len(entries))
 	changed := false
@@ -35,8 +38,9 @@ func releaseCreateOwnership(entries []metav1.ManagedFieldsEntry, createOnly [][]
 			return nil, false, fmt.Errorf("managed fields of %s: %w", ManagerCreate, err)
 		}
 		keep := fieldpath.NewSet()
+		kept := append([][]string{{"metadata", "annotations", AnnotationOperation}}, createOnly...)
 		owned.Iterate(func(p fieldpath.Path) {
-			for _, prefix := range createOnly {
+			for _, prefix := range kept {
 				if underPath(p, prefix) {
 					keep.Insert(p.Copy())
 					return
@@ -47,19 +51,16 @@ func releaseCreateOwnership(entries []metav1.ManagedFieldsEntry, createOnly [][]
 			out = append(out, e)
 			continue
 		}
-		changed = true
 		if keep.Empty() {
-			continue
+			return nil, false, fmt.Errorf("%s owns neither %s nor a create-only path, so its entry cannot be kept", ManagerCreate, AnnotationOperation)
 		}
+		changed = true
 		raw, err := keep.ToJSON()
 		if err != nil {
 			return nil, false, fmt.Errorf("managed fields of %s: %w", ManagerCreate, err)
 		}
 		e.FieldsV1 = &metav1.FieldsV1{Raw: raw}
 		out = append(out, e)
-	}
-	if changed && len(out) == 0 {
-		out = []metav1.ManagedFieldsEntry{{}}
 	}
 	return out, changed, nil
 }
