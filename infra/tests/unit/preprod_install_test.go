@@ -34,7 +34,7 @@ func preprodInstall(t *testing.T, phase string, env ...string) (calls []string, 
 	for _, path := range []string{
 		"infra/preprod/sync.sh", "infra/preprod/preflight.sh", "infra/preprod/openbao-init.sh", "infra/preprod/openbao-ready.sh", "infra/staging/platform-issued-keys.sh", "infra/staging/rollout-check.sh",
 		"infra/helmfile/scripts/seed-aws-platform-secret.sh", "infra/helmfile/scripts/seed-aws-cosign-key.sh",
-		"infra/helmfile/scripts/bootstrap-aws-clusters.sh", "infra/helmfile/scripts/clone-runner-check.sh",
+		"infra/helmfile/scripts/bootstrap-aws-clusters.sh",
 	} {
 		write(path, `call="$(basename "$0")${*:+ $*}"
 echo "$call" >> "$CALLS"
@@ -90,7 +90,6 @@ func TestPreprodInstallRunsEachStepAfterWhatItReads(t *testing.T) {
 		"crds core", "crds build", "crds cell-0", "crds cell-1", "crds secrets",
 		"sync.sh secrets",
 		"openbao-ready.sh",
-		"clone-runner-check.sh build infra/helmfile/environments/preprod.yaml",
 		"sync.sh core", "keys console-key mcp-key",
 		"sync.sh build", "sync.sh cell-0", "sync.sh cell-1",
 		"rbac core diagnose-rbac.yaml", "rbac build diagnose-rbac.yaml", "rbac cell-0 diagnose-rbac.yaml", "rbac cell-1 diagnose-rbac.yaml",
@@ -170,7 +169,7 @@ func TestPreprodInstallRunsOneStageAlone(t *testing.T) {
 			"crds core", "crds build", "crds cell-0", "crds cell-1", "crds secrets",
 			"sync.sh secrets", "openbao-ready.sh",
 		},
-		"core":   {"preflight.sh platform", "clone-runner-check.sh build infra/helmfile/environments/preprod.yaml", "sync.sh core", "keys console-key mcp-key"},
+		"core":   {"preflight.sh platform", "sync.sh core", "keys console-key mcp-key"},
 		"build":  {"preflight.sh platform", "sync.sh build"},
 		"cell-0": {"preflight.sh platform", "sync.sh cell-0"},
 		"cell-1": {"preflight.sh platform", "sync.sh cell-1"},

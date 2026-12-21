@@ -52,6 +52,8 @@ case "$*" in
   *"apply -f -"*) cat >/dev/null ;;
   *"get secret cosign-signing-key"*) printf -- '-----BEGIN PUBLIC KEY-----' | base64 ;;
   *"get crd middlewares.traefik.io"*) printf boolean ;;
+  *"get namespace argo"*) printf namespace/argo ;;
+  *"get job loop-runtime-clone-runner-check"*) [[ -z "${RUNNER_CHECKS:-}" ]] || echo check >> "$RUNNER_CHECKS"; printf '%s' "${RUNNER:-Complete}" ;;
 esac
 `)
 	// helm writes down the cell it installs the Traefik CRDs on (infra/staging/traefik-crds.sh),
@@ -254,6 +256,39 @@ func TestPreprodSyncAddsTheRepositoriesOfLocalChartDependenciesFirst(t *testing.
 		})
 		if added < 0 || added > firstSync {
 			t.Errorf("%s is not added before the first sync:\n%s", url, b)
+		}
+	}
+}
+
+// Every sync that moves loop-runtime-api, the core stage and the middlewares stage, first
+// runs the clone runner the build sync would select (clone-runner-check.sh): the API
+// publishes sources only a runner with source-unpack opens. A runner that fails the check
+// stops the stage before helmfile touches a cluster, whoever calls sync.sh.
+func TestPreprodSyncChecksTheRunnerBeforeEverySyncOfTheAPI(t *testing.T) {
+	for _, stage := range []string{"core", "middlewares", "platform"} {
+		t.Run(stage, func(t *testing.T) {
+			calls, out, err := preprodSyncWith(t, stage, "role secret", []string{"RUNNER=Failed"})
+			if err == nil {
+				t.Fatalf("sync.sh %s passed with a runner that cannot unpack sources:\n%s", stage, out)
+			}
+			for _, c := range calls {
+				if strings.HasPrefix(c, "core|") {
+					t.Fatalf("sync.sh %s synced core with a runner that cannot unpack sources: %v", stage, calls)
+				}
+			}
+			if !strings.Contains(out, "cannot unpack sources") {
+				t.Errorf("the refusal does not say the runner cannot unpack sources:\n%s", out)
+			}
+		})
+	}
+	for _, stage := range []string{"core", "middlewares"} {
+		checks := filepath.Join(t.TempDir(), "checks")
+		calls, out, err := preprodSyncWith(t, stage, "role secret", []string{"RUNNER_CHECKS=" + checks})
+		if err != nil {
+			t.Fatalf("sync.sh %s with a runner that passes: %v\n%s", stage, err, out)
+		}
+		if b, _ := os.ReadFile(checks); len(b) == 0 { //nolint:gosec // inside the test's directory
+			t.Errorf("sync.sh %s synced %v without checking the runner", stage, calls)
 		}
 	}
 }

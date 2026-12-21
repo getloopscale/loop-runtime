@@ -178,11 +178,5 @@ func TestTheRunnerCheckRunsBeforeTheCoreSync(t *testing.T) {
 	if check < 0 || core < 0 || check > core {
 		t.Errorf("staging:platform runs the runner check at %d and the core sync at %d; want the check first", check, core)
 	}
-
-	install := read("infra/preprod/install.sh")
-	check = strings.Index(install, `clone-runner-check.sh" build infra/helmfile/environments/preprod.yaml`)
-	core = strings.Index(install, `bash infra/preprod/sync.sh "$stage"`)
-	if check < 0 || core < 0 || check > core {
-		t.Errorf("preprod's install runs the runner check at %d and the core sync at %d; want the check first", check, core)
-	}
+	// preprod runs the check inside sync.sh (TestPreprodSyncChecksTheRunnerBeforeEverySyncOfTheAPI).
 }

@@ -19,6 +19,10 @@
 #              the secrets cluster's snapshot agent, Promtail and Prometheus agent, which
 #              carry OpenBao's audit trail. Ends with network-check.sh. Refuses without both halves of the AppRole.
 #
+# The core and middlewares stages, which upgrade loop-runtime-api, first check the clone runner
+# the build sync would select (infra/helmfile/scripts/clone-runner-check.sh) and stop when it
+# cannot unpack the sources the API publishes.
+#
 # The platform phase is also five stages a pipeline can run one at a time and retry alone:
 # `core`, `build`, `cell-0`, `cell-1` and `middlewares` (the second core sync, the secrets
 # cluster's agents, the Traefik middlewares and network-check.sh). A stage reads the load
@@ -123,8 +127,16 @@ require_platform() {
   fi
 }
 
+# runner_check: the clone runner the build sync would select must unpack the sources
+# loop-runtime-api publishes. Every sync that moves the API runs it first, so no caller of
+# this script can upgrade the API ahead of a runner that cannot open its sources.
+runner_check() {
+  bash infra/helmfile/scripts/clone-runner-check.sh build infra/helmfile/environments/preprod.yaml
+}
+
 stage_core() {
   unset LOOP_RUNTIME_CELL_CONTEXT
+  runner_check
   # The cells' Traefik CRDs before the API that renders body caps with disableResponseBuffer,
   # which an older CRD drops without an error (#678).
   bash infra/staging/traefik-crds.sh "${cells[@]}"
@@ -154,6 +166,7 @@ stage_middlewares() {
   unset LOOP_RUNTIME_CELL_CONTEXT
   known metrics-store
   known loki
+  runner_check
   sync core --selector name=promtail --selector name=loop-runtime-api --selector name=grafana --selector name=loop-edge
   sync secrets --kube-context secrets --selector name=openbao-snapshot-agent --selector name=promtail --selector name=prometheus-agent
   # Traefik disables a route whose middleware does not exist, and these are in no release.
