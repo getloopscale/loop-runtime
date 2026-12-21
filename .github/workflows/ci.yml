@@ -218,7 +218,9 @@ jobs:
           "${RUNNER_TEMP}/tools/helmfile" --version
           helm version --short
 
-      # The chart tests run the cells' recording rules through promtool and skip without it.
+      # The chart tests run the cells' recording rules and the canary analysis query through
+      # promtool. The canary analysis test fails without it; the recording-rule tests fail
+      # without it when CI is set.
       - name: promtool (pinned, SHA-256 verified)
         if: matrix.shard == 'infra'
         env:
