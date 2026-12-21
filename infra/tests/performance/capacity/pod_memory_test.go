@@ -126,7 +126,7 @@ func TestCapacityPodMemoryByFramework(t *testing.T) {
 		}(tenant)
 
 		// Prepare bundle from template directory.
-		bundle, err := load.PrepareFixtureBundle(templateDir)
+		bundle, err := load.PrepareFixtureArchive(templateDir)
 		if err != nil {
 			t.Logf("  ERROR preparing bundle: %v", err)
 			continue
