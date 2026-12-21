@@ -168,6 +168,20 @@ func TestChartsGoTestsWired(t *testing.T) {
 		t.Error("C3: LOOP_RUNTIME_TEST_SKIP_HELMFILE pre-flight is NOT present — gate would silently SKIP if operator set the escape env var.")
 	}
 
+	// ===== C' - promtool pre-flight =====
+	// TestCanaryAnalysisQueryScoresErrorsAsZero evaluates the canary
+	// analysis query with promtool and fails without it, so the gate checks
+	// for promtool before the run and names the pinned version to install.
+	if !strings.Contains(body, "command -v promtool") {
+		t.Error("C4: promtool pre-flight `command -v promtool` is NOT present: the gate would reach the canary analysis test without promtool and fail with no install hint.")
+	}
+	if !strings.Contains(body, "FAIL quality:gates: promtool") {
+		t.Error("C5: promtool pre-flight does NOT emit a `FAIL quality:gates: promtool` marker.")
+	}
+	if !strings.Contains(body, "PROMETHEUS_VERSION") {
+		t.Error("C6: promtool pre-flight does NOT point at PROMETHEUS_VERSION, the version pinned in .github/workflows/ci.yml.")
+	}
+
 	// ===== D — Anti-silent-pass invariants =====
 	// D1 — no `|| true` suffix on the chart-guards line
 	if strings.Contains(body, "go test ./charts/ -count=1 || true") {
@@ -212,6 +226,15 @@ func TestChartsGoTestsWired_NegativeControl(t *testing.T) {
 		t.Errorf("negative-control sub-case 2: mutation did not remove `command -v helmfile` — replacement leaked.")
 	}
 
+	// Sub-case 2b: remove the promtool pre-flight → C4 should fire.
+	mutated2b := strings.Replace(body, "command -v promtool", "command -v fake-binary", 1)
+	if mutated2b == body {
+		t.Fatalf("negative-control sub-case 2b setup failed: `command -v promtool` not found in extracted body.")
+	}
+	if strings.Contains(mutated2b, "command -v promtool") {
+		t.Errorf("negative-control sub-case 2b: mutation did not remove `command -v promtool`: replacement leaked.")
+	}
+
 	// Sub-case 3: add `|| true` suffix → D1 should fire.
 	mutated3 := strings.Replace(body, "go test ./charts/ -count=1", "go test ./charts/ -count=1 || true", 1)
 	if mutated3 == body {
@@ -221,5 +244,5 @@ func TestChartsGoTestsWired_NegativeControl(t *testing.T) {
 		t.Errorf("negative-control sub-case 3: mutation did not introduce `|| true` suffix.")
 	}
 
-	t.Logf("negative-control: all 3 mutation sub-cases produced detectable body diffs — guard logic would fire on each.")
+	t.Logf("negative-control: all 4 mutation sub-cases produced detectable body diffs — guard logic would fire on each.")
 }

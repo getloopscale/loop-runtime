@@ -75,6 +75,9 @@
             "Fail",
             "Ignore"
           ]
+        },
+        "cellDelivery": {
+          "type": "boolean"
         }
       }
     },
@@ -333,6 +336,34 @@
             "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
           },
           "description": "ServiceAccounts in loop-runtime-system that write the cells for the operator; only loop-runtime-protect-platform-networkpolicies exempts them, so they keep correcting the policies the operator owns."
+        }
+      }
+    },
+    "cellDelivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "agentServiceAccount",
+        "operatorServiceAccount",
+        "registryWriterServiceAccount",
+        "namespaceLabel"
+      ],
+      "properties": {
+        "agentServiceAccount": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operatorServiceAccount": {
+          "type": "string",
+          "minLength": 1
+        },
+        "registryWriterServiceAccount": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespaceLabel": {
+          "type": "string",
+          "minLength": 1
         }
       }
     }

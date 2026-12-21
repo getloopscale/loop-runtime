@@ -63,7 +63,8 @@ func runCIGate(t *testing.T, env map[string]string) (string, error) {
 	step := gate.Steps[0]
 	vars := map[string]string{"FULL_TIER": "false", "IS_FORK": "false", "IS_PR": "true", "CHANGES": "success",
 		"INTEGRATION_CHANGED": "true", "GO": "success", "RACE": "skipped", "TENANT": "success", "PUBLIC": "success",
-		"K6_SCRIPTS": "success", "FORMAL": "skipped", "FORMAL_CHANGED": "false"}
+		"K6_SCRIPTS": "success", "FORMAL": "skipped", "FORMAL_CHANGED": "false",
+		"OPERATOR_ADMISSION": "success"}
 	for k, v := range env {
 		vars[k] = v
 	}

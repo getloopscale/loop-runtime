@@ -19,5 +19,12 @@ crds:
     enabled: true
   postgresparametergrants:
     enabled: true
+  # The delivery contract of a cell (#1066).
+  environmentregistrations:
+    enabled: true
+  cellenvironments:
+    enabled: true
+  environmentreleases:
+    enabled: true
 
 controllerGenVersion: "v0.17.2"

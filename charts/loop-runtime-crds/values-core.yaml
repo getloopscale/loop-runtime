@@ -1,0 +1,9 @@
+# The CRDs core installs: those of the controllers that run on core. The cell delivery
+# contract (#1066) lives on the cells, whose helmfile installs it from values-cell.yaml.
+crds:
+  environmentregistrations:
+    enabled: false
+  cellenvironments:
+    enabled: false
+  environmentreleases:
+    enabled: false
