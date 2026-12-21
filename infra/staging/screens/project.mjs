@@ -84,8 +84,19 @@ function outcome(status) {
 // Creates project, deploys source (probeSource) to its production environment and returns
 // once the build's release is the active one there. The wait is bounded by timeoutMs; sleep
 // and now are the clock, so a test can run it without waiting.
+//
+// It can run again in the same pass (#1058). The project's name carries the pass's run, so
+// one that exists already is the pass's own: it is kept, and deployed to only when it has no
+// active production release.
 export async function setUpProject(request, project, source, { sleep, now = Date.now, timeoutMs, pollMs }) {
-  await json(request, 'POST', '/engine/api/v1/projects', { name: project }, [200, 201])
+  const statusPath = `/engine/api/v1/projects/${encodeURIComponent(project)}/status?env=production`
+  const created = await request('POST', '/engine/api/v1/projects', { name: project })
+  if (created.status === 409 && /project-exists/i.test(created.text)) {
+    const status = await json(request, 'GET', statusPath, undefined, [200])
+    if (status.active_release) return
+  } else if (created.status !== 200 && created.status !== 201) {
+    throw new Error(`POST /engine/api/v1/projects answered ${created.status}: ${short(created.text)}`)
+  }
   const files = [
     { field: 'services_json', name: 'services.json', type: 'application/json', content: source.manifest },
     { field: 'bundle', name: 'bundle.tar.gz', type: 'application/octet-stream', content: source.bundle },
@@ -107,7 +118,7 @@ export async function setUpProject(request, project, source, { sleep, now = Date
     }
     last = `build ${build} is ${state.status}`
     if (result === 'succeeded') {
-      const status = await json(request, 'GET', `/engine/api/v1/projects/${encodeURIComponent(project)}/status?env=production`, undefined, [200])
+      const status = await json(request, 'GET', statusPath, undefined, [200])
       if (status.active_release?.build_id === build) return
       last = `build ${build} succeeded; its release is not the active one yet`
     }

@@ -71,6 +71,26 @@ test('the pass creates its project and waits until the probe app is the active p
   assert.equal(engine.calls.at(-1).path, statusPath)
 })
 
+// #1058: Playwright runs the setup again after a worker restarts, and the second run got
+// 409 project-exists, so every later screen was skipped. A project of the same run is the
+// pass's own: it is reused, and only deployed to when it has no active release.
+test('a project this pass already made is reused, and its active release is kept', async () => {
+  const engine = fakeEngine({
+    'POST /engine/api/v1/projects': { status: 409, json: { code: 'project-exists' } },
+    [`GET ${statusPath}`]: { status: 200, json: { active_release: { id: 'r-1', build_id: 'b-0', status: 'ACTIVE' } } },
+  })
+  await setUpProject(engine.request, project, probeSource(probeDir, project), { ...fakeClock(), timeoutMs: 60_000, pollMs: 5_000 })
+  assert.deepEqual(engine.calls.map((c) => `${c.method} ${c.path}`), ['POST /engine/api/v1/projects', `GET ${statusPath}`])
+})
+
+test('a project this pass already made with no active release gets the probe app', async () => {
+  const engine = fakeEngine(deployRoutes({
+    'POST /engine/api/v1/projects': { status: 409, json: { code: 'project-exists' } },
+  }))
+  await setUpProject(engine.request, project, probeSource(probeDir, project), { ...fakeClock(), timeoutMs: 60_000, pollMs: 5_000 })
+  assert.ok(engine.calls.some((c) => c.path === '/engine/api/v1/builds'), 'no build was submitted')
+})
+
 test('a failed build stops the setup with the build error', async () => {
   const engine = fakeEngine(deployRoutes({ 'GET /engine/api/v1/builds/b-1': { status: 200, json: { status: 'BUILD_FAILED', error: 'npm ci exited 1' } } }))
   await assert.rejects(setUpProject(engine.request, project, probeSource(probeDir, project), { ...fakeClock(), timeoutMs: 60_000, pollMs: 5_000 }),

@@ -8,6 +8,10 @@ import { defineConfig } from '@playwright/test'
 export default defineConfig({
   testDir: '.',
   testMatch: 'screens.spec.mjs',
+  // The pass's project and the values every worker shares, set up once for the whole pass:
+  // Playwright starts a new worker after a failed screen, and the screens after it run there
+  // against the same project (#1058).
+  globalSetup: './global-setup.mjs',
   // One browser: one worker keeps the pacing in screens.spec.mjs in a single process
   // (#416), and spares the host, where a load above 10 turns screens into 502s.
   workers: 1,
