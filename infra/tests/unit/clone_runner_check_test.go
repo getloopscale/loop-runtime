@@ -27,6 +27,7 @@ case "$*" in
     case "$FAKE_NAMESPACE" in
       present) echo namespace/argo; exit 0 ;;
       absent) echo 'Error from server (NotFound): namespaces "argo" not found' >&2; exit 1 ;;
+      other-notfound) echo 'Error from server (NotFound): the server could not find the requested resource' >&2; exit 1 ;;
       *) echo 'Unable to connect to the server: dial tcp: i/o timeout' >&2; exit 1 ;;
     esac ;;
   *"apply -f -"*) cat >"$FAKE_DIR/applied"; exit 0 ;;
@@ -139,6 +140,12 @@ func TestTheRunnerIsCheckedBeforeThePlatformMoves(t *testing.T) {
 		r := runRunnerCheck(t, pinned, "FAKE_NAMESPACE=unreachable", "FAKE_JOB=Complete")
 		if r.err == nil || r.applied != "" {
 			t.Fatalf("the check passed or applied while the cluster did not answer (err=%v):\n%s", r.err, r.out)
+		}
+	})
+	t.Run("fails on any other NotFound than the argo namespace", func(t *testing.T) {
+		r := runRunnerCheck(t, pinned, "FAKE_NAMESPACE=other-notfound", "FAKE_JOB=Complete")
+		if r.err == nil || r.applied != "" {
+			t.Fatalf("a NotFound that is not the argo namespace was taken for a first install (err=%v):\n%s", r.err, r.out)
 		}
 	})
 	t.Run("leaves a first install to the release hook", func(t *testing.T) {

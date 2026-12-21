@@ -14,8 +14,9 @@
 # the environment.
 #
 # A build cluster with no argo namespace has no build release yet: nothing in place depends
-# on the runner, and the release hook checks it on that first install. Any other failure to
-# read the cluster fails the check.
+# on the runner, and the release hook checks it on that first install. Only that answer
+# counts as absent; any other failure to read the cluster, another NotFound included, fails
+# the check.
 set -euo pipefail
 
 context=${1:?usage: clone-runner-check.sh <build context> <environment file> [state values file]}
@@ -37,7 +38,7 @@ fi
 image="${registry}loopruntime-clone-runner:${tag}"
 
 if ! out=$(kubectl --context "$context" get namespace argo -o name 2>&1); then
-  if [[ "$out" == *NotFound* ]]; then
+  if [[ "$out" == *'namespaces "argo" not found'* ]]; then
     log "no build release on $context yet; its release hook checks $image"
     exit 0
   fi
