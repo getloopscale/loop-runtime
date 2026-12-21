@@ -94,7 +94,11 @@ type fakeSampler struct {
 	path  []DeployPathMeasure
 	// cells, when set, adds a cluster per cell with that much free CPU of 6 cores.
 	cells map[string]float64
+	// pools is what the clusters' NodePools read as.
+	pools []ClusterNodePools
 }
+
+func (f *fakeSampler) NodePools(context.Context) []ClusterNodePools { return f.pools }
 
 func (f *fakeSampler) DeployPath(context.Context, time.Duration) []DeployPathMeasure { return f.path }
 

@@ -25,7 +25,7 @@ func repoFile(t *testing.T, path string) string {
 
 func modelRow(t *testing.T, tier, limit string) Limit {
 	t.Helper()
-	for _, l := range CapacityModel() {
+	for _, l := range CapacityModel(nil) {
 		if l.Tier == tier && l.Limit == limit {
 			return l
 		}
@@ -58,7 +58,7 @@ func TestTheCapacityModelSaysWhetherPreprodsNodesGrow(t *testing.T) {
 	if says := strings.HasPrefix(nodes.Value, "Karpenter"); says != autoscaler {
 		t.Errorf("preprod runs Karpenter: %v; the model's nodes row says %q", autoscaler, nodes.Value)
 	}
-	for _, l := range CapacityModel() {
+	for _, l := range CapacityModel(nil) {
 		text := l.Value + " " + l.Bound
 		if autoscaler && (strings.Contains(text, "no Karpenter") || strings.Contains(text, "never grow")) {
 			t.Errorf("the %s / %s row still describes fixed nodes: %q / %q", l.Tier, l.Limit, l.Value, l.Bound)

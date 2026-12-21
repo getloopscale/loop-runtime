@@ -45,7 +45,7 @@ func TestWriteReport_KeepsTheJSONAndASummary(t *testing.T) {
 	if err := json.Unmarshal(raw, &back); err != nil {
 		t.Fatal(err)
 	}
-	if len(back.Steps) != 2 || back.Max != 10 || len(back.Model) != len(CapacityModel()) {
+	if len(back.Steps) != 2 || back.Max != 10 || len(back.Model) != len(CapacityModel(nil)) {
 		t.Errorf("capacity.json: %d steps, max %d, %d limits", len(back.Steps), back.Max, len(back.Model))
 	}
 	summary, err := os.ReadFile(filepath.Join(dir, "summary.md"))

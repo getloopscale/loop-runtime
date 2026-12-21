@@ -17,15 +17,15 @@ type Limit struct {
 }
 
 // CapacityModel is what the configuration predicts, written into every report next to
-// what the run measured, so a run confirms or refutes it. Sources: getloopscale/loop-runtime
+// what the run measured, so a run confirms or refutes it. The node pool rows state pools,
+// the Karpenter NodePools the run read from the clusters when it began (nil when it read
+// none), so the model describes the stack that was measured. Sources: getloopscale/loop-runtime
 // (no prefix), getloopscale/infra-live (infra-live:), AWS documentation (aws:), as of
 // 2026-12-19. A run's numbers win over this table.
-func CapacityModel() []Limit {
+func CapacityModel(pools []ClusterNodePools) []Limit {
 	return []Limit{
-		{"compute", "nodes", "Karpenter on every cluster, one NodePool each over the system node groups: CPU limit core 4, build 12, cell-0 and cell-1 6 each, secrets 2; m5, m6a, m6i, m7i and m7i-flex large and xlarge, on demand; consolidated 2 minutes after a node is empty or underused",
-			"the cells grow by 6 vCPU each for apps; a pod Pending past a pool's limit stays Pending", "infra-live:preprod/us-east-1/preprod/env.hcl (autoscaling); infra/helm/karpenter-nodes; infra/helmfile/environments/preprod.yaml (profile.clusterAutoscaler)", "Observed"},
-		{"compute", "app pods per cell", "the system node group's room, about 35 app pods measured on 2026-12-19 before Karpenter, plus the cell's NodePool: a 6 vCPU limit is three large nodes of 1930m allocatable, less 250m of daemonsets each, so 5040m, 50 app pods at 100m",
-			"about 25 apps per cell from the pool and 17 from the system node group (two 100m pods an app), so about 42 a cell and 84 on two cells; the run's Pending pods say", "infra-live:tests/preprod_cells_fit_validation_apps_test.sh:8-16; infra-live:preprod/us-east-1/preprod/env.hcl (autoscaling); capacity run 50612388797 (1930m on a t3.large)", "Reported (35, measured), bound Inferred"},
+		nodesRow(pools),
+		appPodsPerCellRow(pools),
 		{"compute", "placement", "a tenant goes to the cell with the most CPU it can reach: its app nodes (Ready, not cordoned, no NoSchedule or NoExecute taint, so not the sandbox node) plus its NodePool's unprovisioned limit, less what its pods request and what waits for a node",
 			"the cells fill together toward their pool limits, so the bound is both cells' apps, not the first cell's", "infra/helm/monitoring/tenant-app-recording-rules.yml (loop-runtime-cells); api/internal/placement/usage.go", "Observed (config), bound Inferred"},
 		{"compute", "default app", "2 replicas, 100m CPU and 128Mi requested each",
@@ -44,8 +44,7 @@ func CapacityModel() []Limit {
 			"100,000 apps per region", "infra/helmfile/environments/preprod.yaml:347-353; aws:ECR service-quotas.html", "Observed (layout), Reported (quotas)"},
 		{"builds", "concurrent builds", "3 per tenant, 20 per cell; a build queued 5 minutes is reaped; admission control off",
 			"deploy rate, not app count: a tenant deploying more than 3 apps at once loses builds after 5 minutes", "charts/loop-runtime-api/values.yaml:165-168; api/internal/config/config.go:622", "Observed"},
-		{"builds", "build pool", "the build cluster's system nodes plus its NodePool, up to 12 vCPU; a build step's BuildKit asks 500m",
-			"about 24 more build steps at once by CPU: sets time to ACTIVE under a burst", "infra-live:preprod/us-east-1/preprod/env.hcl (autoscaling)", "Observed (limit), bound Inferred"},
+		buildPoolRow(pools),
 		{"control plane", "API", "2 to 4 replicas, an HPA at 70% CPU; pgx pool of 25 per replica; writes refused above 90% of a replica's pool",
 			"deploy throughput, not app count", "infra/helmfile/values/preprod/loop-runtime-api.yaml.gotmpl (autoscaling); charts/loop-runtime-api/values.yaml (dbMaxConns)", "Observed"},
 		{"control plane", "platform database", "RDS db.t4g.medium, max_connections not set (the engine's default from instance memory)",
