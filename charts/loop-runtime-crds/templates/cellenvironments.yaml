@@ -59,6 +59,25 @@ spec:
                 format: int64
                 minimum: 1
                 type: integer
+              executionProfile:
+                description: ExecutionProfile is how the environment's pods run on
+                  the cell.
+                properties:
+                  priorityClassName:
+                    description: PriorityClassName is the tenant PriorityClass of
+                      the environment's plan.
+                    minLength: 1
+                    type: string
+                  serviceAccountName:
+                    description: |-
+                      ServiceAccountName is the ServiceAccount every pod of the environment
+                      runs as.
+                    minLength: 1
+                    type: string
+                required:
+                - priorityClassName
+                - serviceAccountName
+                type: object
               hosts:
                 items:
                   type: string
@@ -82,11 +101,65 @@ spec:
                 - projectUID
                 - tenantUID
                 type: object
+              limits:
+                description: EnvironmentLimits bounds what the environment's workloads
+                  may ask for.
+                properties:
+                  containerCPU:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: ContainerCPU bounds the CPU limit of each container.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  containerEphemeralStorage:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      ContainerEphemeralStorage bounds the ephemeral storage limit of each
+                      container.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  containerMemory:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: ContainerMemory bounds the memory limit of each container.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  maxReplicas:
+                    description: |-
+                      MaxReplicas bounds the replicas of every workload and the maximum of
+                      every scaler.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                required:
+                - containerCPU
+                - containerEphemeralStorage
+                - containerMemory
+                - maxReplicas
+                type: object
               namespaceUID:
                 description: NamespaceUID is the UID of the namespace this parameter
                   authorizes.
                 minLength: 1
                 type: string
+              references:
+                description: |-
+                  AuthorizedReferences names the objects outside a release that the
+                  environment's objects may reference.
+                properties:
+                  secrets:
+                    description: |-
+                      Secrets are the Secrets of the namespace that pods may load and that
+                      certificates and routes may name.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
               role:
                 description: NamespaceRole is what an authorized namespace is for.
                 enum:
@@ -96,8 +169,11 @@ spec:
             required:
             - cellID
             - epoch
+            - executionProfile
             - identity
+            - limits
             - namespaceUID
+            - references
             - role
             type: object
         required:

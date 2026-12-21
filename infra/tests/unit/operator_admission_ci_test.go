@@ -88,16 +88,67 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 		}
 		installs = installs || strings.Contains(step.Run, "sigs.k8s.io/controller-runtime/tools/setup-envtest@${SETUP_ENVTEST_REF}") &&
 			strings.Contains(step.Run, `use "${ENVTEST_K8S_VERSION}"`) && strings.Contains(step.Run, "KUBEBUILDER_ASSETS=")
-		runs = runs || regexp.MustCompile(`go test .*\./internal/deliveryadmission/`).MatchString(step.Run)
+		runs = runs || regexp.MustCompile(`go test .*\./internal/deliveryadmission/ .*\./internal/celldelivery/`).MatchString(step.Run)
 	}
 	if !installs {
 		t.Error("no step installs setup-envtest at SETUP_ENVTEST_REF and exports KUBEBUILDER_ASSETS for ENVTEST_K8S_VERSION")
 	}
 	if !runs {
-		t.Error("no step runs the tests of operators/internal/deliveryadmission")
+		t.Error("no step runs the tests of operators/internal/deliveryadmission and operators/internal/celldelivery")
 	}
 	gate := ciJobs(t, "ci.yml")["ci-gate"]
 	if !regexp.MustCompile(`\boperator-admission\b`).MatchString(strings.Join(toStrings(gate.Needs), " ")) {
 		t.Errorf("CI gate does not need operator-admission: %v", gate.Needs)
+	}
+}
+
+// The gate reads the operator-admission job's own result. runCIGate feeds the
+// gate's script an environment the test chooses, so this ties that variable to
+// the job in the workflow.
+func TestCIGateReadsTheOperatorAdmissionResult(t *testing.T) {
+	const want = "${{ needs.operator-admission.result }}"
+	var found []string
+	for _, step := range ciJobs(t, "ci.yml")["ci-gate"].Steps {
+		if v, ok := step.Env["OPERATOR_ADMISSION"]; ok {
+			found = append(found, v)
+		}
+	}
+	if len(found) != 1 || found[0] != want {
+		t.Errorf("ci-gate steps set OPERATOR_ADMISSION to %q, want exactly one step setting it to %q", found, want)
+	}
+}
+
+// setup-envtest picks its binaries from an index. Its default is the index at
+// controller-tools HEAD, which moves; the job pins it to one commit, whose index
+// also fixes the SHA-512 setup-envtest checks the archive against.
+func TestOperatorAdmissionJobPinsTheEnvtestIndex(t *testing.T) {
+	job := ciJobs(t, "ci.yml")["operator-admission"]
+	var wf struct {
+		Jobs map[string]struct {
+			Env map[string]string `yaml:"env"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".github", "workflows", "ci.yml")), &wf); err != nil {
+		t.Fatal(err)
+	}
+	index := wf.Jobs["operator-admission"].Env["ENVTEST_INDEX"]
+	pinned := regexp.MustCompile(`^https://raw\.githubusercontent\.com/kubernetes-sigs/controller-tools/[0-9a-f]{40}/envtest-releases\.yaml$`)
+	if !pinned.MatchString(index) {
+		t.Errorf("ENVTEST_INDEX = %q, want the controller-tools envtest index at a commit SHA", index)
+	}
+	var uses int
+	for _, step := range job.Steps {
+		for _, line := range strings.Split(step.Run, "\n") {
+			if !strings.Contains(line, "setup-envtest\" use ") {
+				continue
+			}
+			uses++
+			if !strings.Contains(line, `--index "${ENVTEST_INDEX}"`) {
+				t.Errorf("setup-envtest runs without the pinned index: %s", strings.TrimSpace(line))
+			}
+		}
+	}
+	if uses == 0 {
+		t.Error("no step runs setup-envtest use")
 	}
 }

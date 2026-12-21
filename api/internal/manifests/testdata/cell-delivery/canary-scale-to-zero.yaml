@@ -1,0 +1,437 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  annotations:
+    runtime.getloopscale.com/build-id: build-1
+    runtime.getloopscale.com/release-id: release-1
+  labels:
+    app: shop-api
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: api
+    runtime.getloopscale.com/app-type: server
+    runtime.getloopscale.com/environment: canary-zero
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: shop-api
+  namespace: loop-runtime-tenant-a-shop-canary-zero
+spec:
+  progressDeadlineSeconds: 300
+  replicas: 1
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app: shop-api
+      runtime.getloopscale.com/project: shop
+      runtime.getloopscale.com/tenant: tenant-a
+  strategy:
+    canary:
+      canaryService: shop-api-canary
+      scaleDownDelaySeconds: 60
+      stableService: shop-api-stable
+      steps:
+      - setWeight: 20
+      - pause:
+          duration: 30s
+      - analysis:
+          templates:
+          - templateName: shop-api-canary-analysis
+      - setWeight: 50
+      - pause:
+          duration: 30s
+      trafficRouting:
+        traefik:
+          weightedTraefikServiceName: shop-api
+  template:
+    metadata:
+      annotations:
+        runtime.getloopscale.com/build-id: build-1
+      labels:
+        app: shop-api
+        app.kubernetes.io/managed-by: loop-runtime
+        runtime.getloopscale.com/app-name: api
+        runtime.getloopscale.com/app-type: server
+        runtime.getloopscale.com/environment: canary-zero
+        runtime.getloopscale.com/project: shop
+        runtime.getloopscale.com/tenant: tenant-a
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: PORT
+          value: "8080"
+        envFrom:
+        - secretRef:
+            name: user-secrets-tenant-a-shop-canary-zero
+            optional: true
+        - secretRef:
+            name: user-secrets-tenant-a-shop-canary-zero-api
+        image: registry.example/api@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
+        livenessProbe:
+          failureThreshold: 5
+          httpGet:
+            path: /health
+            port: 8080
+          periodSeconds: 15
+          successThreshold: 1
+          timeoutSeconds: 3
+        name: api
+        ports:
+        - containerPort: 8080
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /health
+            port: 8080
+          periodSeconds: 10
+          successThreshold: 1
+          timeoutSeconds: 3
+        resources:
+          limits:
+            cpu: 500m
+            ephemeral-storage: 1Gi
+            memory: 512Mi
+          requests:
+            cpu: 100m
+            ephemeral-storage: 64Mi
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        startupProbe:
+          failureThreshold: 30
+          httpGet:
+            path: /health
+            port: 8080
+          periodSeconds: 5
+          timeoutSeconds: 3
+        volumeMounts:
+        - mountPath: /tmp
+          name: tmp
+      priorityClassName: loop-runtime-tenant-growth
+      securityContext:
+        fsGroup: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: loop-runtime-app
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - emptyDir:
+          sizeLimit: 512Mi
+        name: tmp
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  labels:
+    app: shop-api
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: api
+    runtime.getloopscale.com/app-type: server
+    runtime.getloopscale.com/environment: canary-zero
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: shop-api-pdb
+  namespace: loop-runtime-tenant-a-shop-canary-zero
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: shop-api
+      runtime.getloopscale.com/project: shop
+      runtime.getloopscale.com/tenant: tenant-a
+  unhealthyPodEvictionPolicy: AlwaysAllow
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: shop-api
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: api
+    runtime.getloopscale.com/app-type: server
+    runtime.getloopscale.com/environment: canary-zero
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: shop-api-stable
+  namespace: loop-runtime-tenant-a-shop-canary-zero
+spec:
+  ports:
+  - port: 8080
+    protocol: TCP
+    targetPort: 8080
+  selector:
+    app: shop-api
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: shop-api
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: api
+    runtime.getloopscale.com/app-type: server
+    runtime.getloopscale.com/environment: canary-zero
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: shop-api-canary
+  namespace: loop-runtime-tenant-a-shop-canary-zero
+spec:
+  ports:
+  - port: 8080
+    protocol: TCP
+    targetPort: 8080
+  selector:
+    app: shop-api
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+---
+apiVersion: traefik.io/v1alpha1
+kind: TraefikService
+metadata:
+  labels:
+    app: shop-api
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: api
+    runtime.getloopscale.com/app-type: server
+    runtime.getloopscale.com/environment: canary-zero
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: shop-api
+  namespace: loop-runtime-tenant-a-shop-canary-zero
+spec:
+  weighted:
+    services:
+    - name: shop-api-stable
+      port: 8080
+      weight: 100
+    - name: shop-api-canary
+      port: 8080
+      weight: 0
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  labels:
+    app: shop-api
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: api
+    runtime.getloopscale.com/app-type: server
+    runtime.getloopscale.com/environment: canary-zero
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: shop-api-canary-analysis
+  namespace: loop-runtime-tenant-a-shop-canary-zero
+spec:
+  metrics:
+  - consecutiveErrorLimit: 4
+    count: 3
+    failureCondition: result[0] < 0.90
+    failureLimit: 3
+    inconclusive: isNaN(result[0])
+    initialDelay: 30s
+    interval: 30s
+    name: success-rate
+    provider:
+      prometheus:
+        address: http://prometheus.monitoring:9090
+        query: sum(rate(traefik_service_requests_total{service="loop-runtime-tenant-a-shop-canary-zero-shop-api-canary-8080@kubernetescrd",code!~"5.."}[2m]))
+          / sum(rate(traefik_service_requests_total{service="loop-runtime-tenant-a-shop-canary-zero-shop-api-canary-8080@kubernetescrd"}[2m]))
+    successCondition: result[0] >= 0.95
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  labels:
+    app: shop-api
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: api
+    runtime.getloopscale.com/app-type: server
+    runtime.getloopscale.com/environment: canary-zero
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: tls-shop-api
+  namespace: loop-runtime-tenant-a-shop-canary-zero
+spec:
+  dnsNames:
+  - tenant-a-shop-api-canary-zero.apps.example.com
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt
+  secretName: tls-shop-api
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  labels:
+    app: shop-api
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: api
+    runtime.getloopscale.com/app-type: server
+    runtime.getloopscale.com/environment: canary-zero
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: shop-api-body-limit
+  namespace: loop-runtime-tenant-a-shop-canary-zero
+spec:
+  buffering:
+    disableResponseBuffer: true
+    maxRequestBodyBytes: 33554432
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  labels:
+    app: shop-api
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: api
+    runtime.getloopscale.com/app-type: server
+    runtime.getloopscale.com/environment: canary-zero
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: shop-api
+  namespace: loop-runtime-tenant-a-shop-canary-zero
+spec:
+  entryPoints:
+  - web
+  - websecure
+  routes:
+  - kind: Rule
+    match: Host(`tenant-a-shop-api-canary-zero.apps.example.com`)
+    middlewares:
+    - name: rate-limit
+      namespace: traefik
+    - name: shop-api-body-limit
+      namespace: loop-runtime-tenant-a-shop-canary-zero
+    services:
+    - name: keda-add-ons-http-interceptor-proxy
+      namespace: keda
+      port: 8080
+  tls:
+    secretName: tls-shop-api
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  annotations:
+    runtime.getloopscale.com/custom-domain: api.example.org
+  labels:
+    app: shop-api
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: api
+    runtime.getloopscale.com/app-type: server
+    runtime.getloopscale.com/environment: canary-zero
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: tls-cd-api-example-org
+  namespace: loop-runtime-tenant-a-shop-canary-zero
+spec:
+  dnsNames:
+  - api.example.org
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt
+  secretName: tls-cd-api-example-org
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  annotations:
+    runtime.getloopscale.com/custom-domain: api.example.org
+  labels:
+    app: shop-api
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: api
+    runtime.getloopscale.com/app-type: server
+    runtime.getloopscale.com/environment: canary-zero
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: cd-api-example-org
+  namespace: loop-runtime-tenant-a-shop-canary-zero
+spec:
+  entryPoints:
+  - web
+  - websecure
+  routes:
+  - kind: Rule
+    match: Host(`api.example.org`)
+    middlewares:
+    - name: rate-limit
+      namespace: traefik
+    - name: shop-api-body-limit
+      namespace: loop-runtime-tenant-a-shop-canary-zero
+    services:
+    - name: keda-add-ons-http-interceptor-proxy
+      namespace: keda
+      port: 8080
+  tls:
+    secretName: tls-cd-api-example-org
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  annotations:
+    scaledobject.keda.sh/transfer-hpa-ownership: "true"
+  labels:
+    app: shop-api
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: api
+    runtime.getloopscale.com/app-type: server
+    runtime.getloopscale.com/environment: canary-zero
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: shop-api-scaledobject
+  namespace: loop-runtime-tenant-a-shop-canary-zero
+spec:
+  cooldownPeriod: 300
+  maxReplicaCount: 3
+  minReplicaCount: 0
+  pollingInterval: 30
+  scaleTargetRef:
+    apiVersion: argoproj.io/v1alpha1
+    kind: Rollout
+    name: shop-api
+  triggers:
+  - metadata:
+      type: Utilization
+      value: "80"
+    type: cpu
+---
+apiVersion: http.keda.sh/v1alpha1
+kind: HTTPScaledObject
+metadata:
+  labels:
+    app: shop-api
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: api
+    runtime.getloopscale.com/app-type: server
+    runtime.getloopscale.com/environment: canary-zero
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: shop-api-httpso
+  namespace: loop-runtime-tenant-a-shop-canary-zero
+spec:
+  hosts:
+  - tenant-a-shop-api-canary-zero.apps.example.com
+  - api.example.org
+  replicas:
+    max: 3
+    min: 0
+  scaleTargetRef:
+    name: shop-api
+    port: 8080
+    service: shop-api-stable
+  scaledownPeriod: 300
+  targetPendingRequests: 100

@@ -4,6 +4,10 @@
 package v1
 
 import (
+	"errors"
+	"fmt"
+
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -61,6 +65,42 @@ type EnvironmentTombstone struct {
 	DeletedUpToEpoch int64 `json:"deletedUpToEpoch"`
 }
 
+// ExecutionProfile is how the environment's pods run on the cell.
+type ExecutionProfile struct {
+	// ServiceAccountName is the ServiceAccount every pod of the environment
+	// runs as.
+	// +kubebuilder:validation:MinLength=1
+	ServiceAccountName string `json:"serviceAccountName"`
+	// PriorityClassName is the tenant PriorityClass of the environment's plan.
+	// +kubebuilder:validation:MinLength=1
+	PriorityClassName string `json:"priorityClassName"`
+}
+
+// EnvironmentLimits bounds what the environment's workloads may ask for.
+type EnvironmentLimits struct {
+	// MaxReplicas bounds the replicas of every workload and the maximum of
+	// every scaler.
+	// +kubebuilder:validation:Minimum=1
+	MaxReplicas int32 `json:"maxReplicas"`
+	// ContainerCPU bounds the CPU limit of each container.
+	ContainerCPU resource.Quantity `json:"containerCPU"`
+	// ContainerMemory bounds the memory limit of each container.
+	ContainerMemory resource.Quantity `json:"containerMemory"`
+	// ContainerEphemeralStorage bounds the ephemeral storage limit of each
+	// container.
+	ContainerEphemeralStorage resource.Quantity `json:"containerEphemeralStorage"`
+}
+
+// AuthorizedReferences names the objects outside a release that the
+// environment's objects may reference.
+type AuthorizedReferences struct {
+	// Secrets are the Secrets of the namespace that pods may load and that
+	// certificates and routes may name.
+	// +optional
+	// +listType=set
+	Secrets []string `json:"secrets,omitempty"`
+}
+
 // EnvironmentRegistration is the administrative record of an environment on
 // a cell, written only by the tenant controller in the platform namespace.
 //
@@ -86,9 +126,50 @@ type EnvironmentRegistrationSpec struct {
 	// +kubebuilder:validation:MinItems=1
 	Namespaces []AuthorizedNamespace `json:"namespaces"`
 	// +optional
-	Hosts []string `json:"hosts,omitempty"`
+	Hosts            []string             `json:"hosts,omitempty"`
+	ExecutionProfile ExecutionProfile     `json:"executionProfile"`
+	Limits           EnvironmentLimits    `json:"limits"`
+	References       AuthorizedReferences `json:"references"`
 	// +optional
 	Tombstone *EnvironmentTombstone `json:"tombstone,omitempty"`
+}
+
+var (
+	// ErrNamespaceNotAuthorized is returned for a namespace the registration
+	// does not list.
+	ErrNamespaceNotAuthorized = errors.New("namespace is not authorized by the registration")
+	// ErrEnvironmentDeleted is returned when the registration's tombstone
+	// covers its epoch.
+	ErrEnvironmentDeleted = errors.New("the registration's tombstone covers its epoch")
+)
+
+// ParameterFor derives the CellEnvironment the tenant controller writes into
+// one namespace the registration authorizes: the registration's contract,
+// pinned to that namespace's UID and role.
+func (r *EnvironmentRegistration) ParameterFor(namespace string) (*CellEnvironment, error) {
+	if t := r.Spec.Tombstone; t != nil && t.DeletedUpToEpoch >= r.Spec.Epoch {
+		return nil, fmt.Errorf("registration %s/%s, epoch %d: %w", r.Namespace, r.Name, r.Spec.Epoch, ErrEnvironmentDeleted)
+	}
+	for _, ns := range r.Spec.Namespaces {
+		if ns.Name != namespace {
+			continue
+		}
+		return &CellEnvironment{
+			ObjectMeta: metav1.ObjectMeta{Name: CellEnvironmentParameterName, Namespace: namespace},
+			Spec: CellEnvironmentSpec{
+				Identity:         r.Spec.Identity,
+				CellID:           r.Spec.CellID,
+				Epoch:            r.Spec.Epoch,
+				NamespaceUID:     ns.UID,
+				Role:             ns.Role,
+				Hosts:            r.Spec.Hosts,
+				ExecutionProfile: r.Spec.ExecutionProfile,
+				Limits:           r.Spec.Limits,
+				References:       r.Spec.References,
+			},
+		}, nil
+	}
+	return nil, fmt.Errorf("registration %s/%s, namespace %s: %w", r.Namespace, r.Name, namespace, ErrNamespaceNotAuthorized)
 }
 
 // EnvironmentRegistrationList contains a list of EnvironmentRegistration.
@@ -124,7 +205,10 @@ type CellEnvironmentSpec struct {
 	NamespaceUID string        `json:"namespaceUID"`
 	Role         NamespaceRole `json:"role"`
 	// +optional
-	Hosts []string `json:"hosts,omitempty"`
+	Hosts            []string             `json:"hosts,omitempty"`
+	ExecutionProfile ExecutionProfile     `json:"executionProfile"`
+	Limits           EnvironmentLimits    `json:"limits"`
+	References       AuthorizedReferences `json:"references"`
 }
 
 // CellEnvironmentList contains a list of CellEnvironment.
