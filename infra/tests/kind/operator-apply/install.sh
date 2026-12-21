@@ -34,6 +34,16 @@ locked_sha() {
   printf '%s' "$s"
 }
 
+images=$here/images.lock
+
+# pinned <repository>: the tag@digest images.lock pins for it.
+pinned() {
+  local p
+  p=$(awk -v r="$1" '$1 == r { print $2 "@" $3; exit }' "$images")
+  [ -n "$p" ] || { echo "no pinned image for $1 in $images" >&2; exit 1; }
+  printf '%s' "$p"
+}
+
 # fetch <file> <url> <sha256>
 fetch() {
   curl -sSfL --retry 3 -o "$work/$1" "$2"
@@ -67,28 +77,49 @@ done
 docker exec "$node" test -s /var/log/kubernetes/audit/audit.log || { echo "the API server writes no audit log" >&2; exit 1; }
 kubectl get --raw /readyz >/dev/null
 
+cm_controller=$(pinned quay.io/jetstack/cert-manager-controller)
+cm_webhook=$(pinned quay.io/jetstack/cert-manager-webhook)
+cm_cainjector=$(pinned quay.io/jetstack/cert-manager-cainjector)
 v=$(chart_version jetstack/cert-manager)
 fetch cert-manager.tgz "https://charts.jetstack.io/charts/cert-manager-$v.tgz" "$(locked_sha cert-manager "$v")"
 helm install cert-manager "$work/cert-manager.tgz" --namespace cert-manager --create-namespace \
-  --values "$repo/infra/helm/cert-manager/values.yaml" --set crds.enabled=true --wait --timeout 5m
+  --values "$repo/infra/helm/cert-manager/values.yaml" --set crds.enabled=true \
+  --set startupapicheck.enabled=false \
+  --set image.digest="${cm_controller#*@}" --set webhook.image.digest="${cm_webhook#*@}" \
+  --set cainjector.image.digest="${cm_cainjector#*@}" \
+  --wait --timeout 5m
 
 helm install traefik-crds "$repo/infra/helm/traefik-crds" --namespace kube-system --wait --timeout 3m
 v=$(chart_version traefik/traefik)
 fetch traefik.tgz "https://traefik.github.io/charts/traefik/traefik-$v.tgz" "$(locked_sha traefik "$v")"
 helm install traefik "$work/traefik.tgz" --namespace traefik --create-namespace --skip-crds \
-  --values "$repo/infra/helm/traefik/values.yaml" --values "$here/traefik-kind.yaml" --wait --timeout 5m
+  --values "$repo/infra/helm/traefik/values.yaml" --values "$here/traefik-kind.yaml" \
+  --set image.registry=mirror.gcr.io --set image.repository=library/traefik \
+  --set image.tag="$(pinned mirror.gcr.io/library/traefik)" \
+  --wait --timeout 5m
 
 v=$(chart_version external-secrets/external-secrets)
 fetch external-secrets.tgz \
   "https://github.com/external-secrets/external-secrets/releases/download/helm-chart-$v/external-secrets-$v.tgz" \
   "$(locked_sha external-secrets "$v")"
 helm install external-secrets "$work/external-secrets.tgz" --namespace external-secrets --create-namespace \
-  --values "$repo/infra/helm/external-secrets/values.yaml" --wait --timeout 5m
+  --values "$repo/infra/helm/external-secrets/values.yaml" \
+  --set image.repository=oci.external-secrets.io/external-secrets/external-secrets \
+  --set image.tag="$(pinned oci.external-secrets.io/external-secrets/external-secrets)" \
+  --set webhook.image.repository=oci.external-secrets.io/external-secrets/external-secrets \
+  --set webhook.image.tag="$(pinned oci.external-secrets.io/external-secrets/external-secrets)" \
+  --set certController.image.repository=oci.external-secrets.io/external-secrets/external-secrets \
+  --set certController.image.tag="$(pinned oci.external-secrets.io/external-secrets/external-secrets)" \
+  --wait --timeout 5m
 
 v=$(chart_version kedacore/keda)
 fetch keda.tgz "https://kedacore.github.io/charts/keda-$v.tgz" "$(locked_sha keda "$v")"
 helm install keda "$work/keda.tgz" --namespace keda --create-namespace \
-  --values "$repo/infra/helm/keda/values.yaml" --wait --timeout 5m
+  --values "$repo/infra/helm/keda/values.yaml" \
+  --set image.keda.tag="$(pinned ghcr.io/kedacore/keda)" \
+  --set image.metricsApiServer.tag="$(pinned ghcr.io/kedacore/keda-metrics-apiserver)" \
+  --set image.webhooks.tag="$(pinned ghcr.io/kedacore/keda-admission-webhooks)" \
+  --wait --timeout 5m
 
 # The platform's wrapper chart, with the dependency its Chart.lock names. The package digest
 # is the one argo-helm's index.yaml publishes for argo-rollouts 2.38.1 (Argo Rollouts 1.7.2).
@@ -100,6 +131,14 @@ fetch argo-rollouts-wrapper/charts/argo-rollouts-2.38.1.tgz \
   "https://github.com/argoproj/argo-helm/releases/download/argo-rollouts-2.38.1/argo-rollouts-2.38.1.tgz" \
   29404055123b587a6c75369c04c95f04f12fa287a822659a7a1121d456bdab5b
 helm install argo-rollouts "$work/argo-rollouts-wrapper" --namespace argo-rollouts --create-namespace \
-  --values "$repo/infra/helm/argo-rollouts/values.yaml" --wait --timeout 5m
+  --values "$repo/infra/helm/argo-rollouts/values.yaml" \
+  --set argo-rollouts.controller.image.tag="$(pinned quay.io/argoproj/argo-rollouts)" \
+  --wait --timeout 5m
+
+# Every controller container runs one of the pinned images, by the digest the node pulled, and
+# every pinned image runs.
+for ns in cert-manager traefik external-secrets keda argo-rollouts; do
+  kubectl get pods -n "$ns" -o jsonpath='{range .items[*].status.containerStatuses[*]}{.imageID}{"\n"}{end}'
+done | bash "$here/check-images.sh" "$images"
 
 kubectl get pods -A

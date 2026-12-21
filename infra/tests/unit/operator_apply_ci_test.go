@@ -4,6 +4,9 @@
 package unit
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -88,5 +91,45 @@ func TestOperatorApplyKindJobRunsTheKindTests(t *testing.T) {
 	}
 	if !install || !tests {
 		t.Errorf("the kind job must install the cell (%v) and run the kind tests (%v)", install, tests)
+	}
+}
+
+// check-images.sh decides whether the controllers of the kind cell run the images images.lock
+// pins, from the imageIDs the node reports.
+func TestKindCellRunsOnlyThePinnedControllerImages(t *testing.T) {
+	lock := filepath.Join(t.TempDir(), "images.lock")
+	if err := os.WriteFile(lock, []byte("# repository\ttag\tdigest\n"+
+		"quay.io/a/controller\tv1\tsha256:"+strings.Repeat("a", 64)+"\n"+
+		"quay.io/b/webhook\tv1\tsha256:"+strings.Repeat("b", 64)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	idA := "quay.io/a/controller@sha256:" + strings.Repeat("a", 64)
+	idB := "quay.io/b/webhook@sha256:" + strings.Repeat("b", 64)
+	moved := "quay.io/a/controller@sha256:" + strings.Repeat("c", 64)
+	cases := []struct {
+		name    string
+		stdin   string
+		wantErr string
+	}{
+		{"every pinned image runs", idA + "\n" + idB + "\n" + idA + "\n", ""},
+		{"a container runs a digest the lock does not pin", idA + "\n" + idB + "\n" + moved + "\n", "is not pinned"},
+		{"a pinned image runs nowhere", idA + "\n", "runs in no container"},
+		{"no container reports an image", "\n", "no controller container"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/tests/kind/operator-apply/check-images.sh"), lock)
+			cmd.Stdin = strings.NewReader(c.stdin)
+			out, err := cmd.CombinedOutput()
+			if c.wantErr == "" {
+				if err != nil {
+					t.Fatalf("refused pinned images: %v\n%s", err, out)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(string(out), c.wantErr) {
+				t.Fatalf("err = %v, output %q, want a failure saying %q", err, out, c.wantErr)
+			}
+		})
 	}
 }

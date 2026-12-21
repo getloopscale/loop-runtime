@@ -32,6 +32,17 @@ jobs:
           go-version-file: operators/go.mod
           scope: public
 
+      # kubectl, helm and yq from infra/tools/tools.lock, SHA-256 verified, ahead of the
+      # runner's own copies on PATH.
+      - name: Tools from the lock
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/kind-tools.lock"
+          grep -P '^(kubectl|helm|yq)\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+
       # The kind release staging runs, with its SHA-256 (taskfiles/staging.yml).
       - name: Install kind
         working-directory: loop-runtime
@@ -44,6 +55,9 @@ jobs:
           chmod +x "$RUNNER_TEMP/kind"
           sudo mv "$RUNNER_TEMP/kind" /usr/local/bin/kind
           kind version
+          for tool in kubectl helm yq; do
+            [ "$(command -v "$tool")" = "${RUNNER_TEMP}/tools/$tool" ] || { echo "$tool is not the locked one" >&2; exit 1; }
+          done
           kubectl version --client
           helm version
 
