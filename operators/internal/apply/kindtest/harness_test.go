@@ -1013,14 +1013,13 @@ func auditedWrites(t *testing.T, ns, resource, name, who string) []string {
 	return writes
 }
 
-// neverSent reports whether o is a CREATE whose request the injected fault kept from being
-// sent: the process died right after the journal stored its Begin, or right before the
-// CREATE itself. Nothing can prove such a request will never arrive, so it stays open (plan
-// section 4.3); every other operation must find evidence of its end.
+// neverSent reports whether o is the operation whose request the injected fault kept from
+// being sent: the process died right after the journal stored its Begin, or right before the
+// request itself. Nothing can prove such a request will never arrive. A CREATE stays open
+// (plan section 4.3); a conditional write stays open until its object changes, which no later
+// write may do when the object already holds what it asks. Every other operation must find
+// evidence of its end.
 func neverSent(o apply.OpenOperation, injected string, sent bool) bool {
-	if o.Kind != apply.OpCreate {
-		return false
-	}
-	target := o.Ref.GVK.Kind + "/" + o.Ref.Name
-	return (injected == "journal begin create "+target && sent) || (injected == "create "+target && !sent)
+	target := fmt.Sprintf("%s %s/%s", o.Kind, o.Ref.GVK.Kind, o.Ref.Name)
+	return (injected == "journal begin "+target && sent) || (injected == target && !sent)
 }

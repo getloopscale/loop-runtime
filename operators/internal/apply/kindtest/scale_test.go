@@ -612,5 +612,5 @@ func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
 			t.Errorf("two HPAs at once: %s", s)
 		}
 	}
-	t.Logf("cycles: %d; CREATEs never sent, left open: %d", 1+clean[0]+clean[1]+clean[2], len(unsent))
+	t.Logf("cycles: %d; operations never sent, left open: %d", 1+clean[0]+clean[1]+clean[2], len(unsent))
 }

@@ -466,11 +466,8 @@ func TestInterruptedApplyConvergesWithoutOrphans(t *testing.T) {
 	}
 	for _, o := range pending {
 		if !unsent[o.ID] {
-			t.Errorf("final reading: the journal holds %s %s %s, which is not a CREATE the fault kept from being sent", o.Kind, o.Ref, o.ID)
+			t.Errorf("final reading: the journal holds %s %s %s, which is not an operation the fault kept from being sent", o.Kind, o.Ref, o.ID)
 		}
-	}
-	if len(pending) != len(unsent) {
-		t.Errorf("final reading: %d operations pending, %d CREATEs never sent", len(pending), len(unsent))
 	}
 	all, first := tr.failuresSince()
 	if all != base {
@@ -482,7 +479,7 @@ func TestInterruptedApplyConvergesWithoutOrphans(t *testing.T) {
 			t.Errorf("the server answered %q", text)
 		}
 	}
-	t.Logf("interruptions: %d over %d named writes, before and after the answer; CREATEs never sent, left open: %d; requests: %d, failed: %d; objects per root: %v",
+	t.Logf("interruptions: %d over %d named writes, before and after the answer; operations never sent, left open: %d; requests: %d, failed: %d; objects per root: %v",
 		runs, len(points), len(unsent), w.total(), all-base, st.roots)
 }
 
