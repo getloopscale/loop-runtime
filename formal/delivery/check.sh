@@ -99,6 +99,12 @@ check child-without-precondition ChildWrites invariant:LiveChildIntact 10
 check child-without-tomb ChildWrites invariant:NoResurrection 10
 check child-without-owner-check ChildWrites invariant:NoForeignTouched 10
 
+# One outbox delivery attempt: lease, resource UID and manifest digest.
+check ack-attempt AckAttempt pass 10
+check ack-without-uid AckAttempt property:AckSound 10
+check ack-without-digest AckAttempt property:AckSound 10
+check ack-without-lease AckAttempt property:AckSound 10
+
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20
 check without-tomb DeliveryProtocol invariant:NoLeftoverAfterDelete 20
@@ -121,6 +127,8 @@ else
   check safety-flapping DeliveryProtocol pass 120
   check safety-deep DeliveryProtocol pass 240
   check progress-deep DeliveryProgress pass 240
+  check progress-joint DeliveryProgress pass 240
+  check progress-return DeliveryProgress pass 120
 fi
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then

@@ -127,6 +127,15 @@ DecidePrune ==
     /\ AddOp([kind |-> "delete", uid |-> obj.uid, rv |-> obj.rv, stamp |-> 0], TRUE)
     /\ UNCHANGED <<rev, deleting, removed, applied, ready, keep, tomb, obj, nextId, foreign, touched>>
 
+\* A leader decides the patch the applied revision needs and loses leadership
+\* before sending it; the PATCH carries the UID and resourceVersion it read.
+DecidePatch ==
+    /\ ~deleting /\ applied # 0 /\ Need(applied) /\ obj.exists
+    /\ CheckOwner => Mine
+    /\ IF CheckStamp THEN obj.stamp # applied ELSE obj.content # Content(applied)
+    /\ AddOp([kind |-> "patch", uid |-> obj.uid, rv |-> obj.rv, stamp |-> applied], TRUE)
+    /\ UNCHANGED <<rev, deleting, removed, applied, ready, keep, tomb, obj, nextId, foreign, touched>>
+
 \* Deletion finalizer: tomb first, then the child, then the EnvironmentRelease.
 WriteTomb ==
     /\ deleting /\ tomb < rev
@@ -181,8 +190,9 @@ RunStaleOp(op) ==
 
 Next ==
     \/ Advance \/ Delete \/ Settle \/ StartApply \/ BecomeReady
-    \/ WriteTomb \/ DeleteChild \/ RemoveCR \/ ForeignCreate \/ DecidePrune
-    \/ \E s \in BOOLEAN : Create(s) \/ Patch(s) \/ Prune(s)
+    \/ WriteTomb \/ DeleteChild \/ RemoveCR \/ ForeignCreate \/ DecidePrune \/ DecidePatch
+    \/ Patch(FALSE)
+    \/ \E s \in BOOLEAN : Create(s) \/ Prune(s)
     \/ \E op \in ops : RunStaleOp(op)
 
 Spec == Init /\ [][Next]_vars

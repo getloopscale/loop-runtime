@@ -44,15 +44,39 @@ LiveSpec == Spec /\ Fairness
 Converged ==
     /\ Idle /\ toRetire = {} /\ pending = {}
     /\ acked[desired.cell] = DesiredKey
-    /\ cr[desired.cell].exists /\ cr[desired.cell].keep = desired.rev
-    /\ \A o \in Objs : (objs[desired.cell][o] # 0) <=> o \in NeedRev(desired.rev)
-    /\ src[desired.rev] # 0 =>
-         /\ active = [rev |-> desired.rev, epoch |-> desired.epoch, cell |-> desired.cell]
-         /\ edge = desired.cell /\ routeAck = desired.cell
+    /\ LET c == desired.cell
+       IN /\ cr[c].exists /\ ~cr[c].deleting
+          /\ KeyOf(cr[c]) = DesiredKey /\ cr[c].applied = DesiredKey
+          /\ cr[c].ready /\ cr[c].keep = desired.rev
+          /\ \A o \in Objs :
+               objs[c][o] = IF o \in NeedRev(desired.rev) THEN desired.rev ELSE 0
+          /\ IF src[desired.rev] = 0
+             THEN active = NoActive /\ edge = None /\ routeAck = None
+             ELSE /\ active = [rev |-> desired.rev, epoch |-> desired.epoch, cell |-> c]
+                  /\ edge = c /\ routeAck = c
     /\ \A c \in Cells \ {desired.cell} : ~Holds(c)
 
 Converges == <>[](desired.deleting \/ Converged)
 
 \* A deletion always completes.
 DeletionCompletes == desired.deleting ~> desired.gone
+
+\* Every cell ends up confirming the newest command it was sent.
+OutboxConverges ==
+    <>[](\A c \in Cells : \A cmd \in LatestFor(c) : acked[c] = KeyOf(cmd))
+
+\* Moves only: the environment returns to its first cell and converges there.
+ReturnLiveSpec ==
+    /\ ReturnSpec
+    /\ WF_vars(Receive) /\ WF_vars(Activate) /\ WF_vars(Retire)
+    /\ WF_vars(ReadRoute) /\ WF_vars(PublishRoute) /\ WF_vars(Move)
+    /\ \A c \in Cells :
+         /\ SF_vars(RecvAck(c)) /\ SF_vars(ConfirmDeleted(c))
+         /\ WF_vars(WriteLatest(c)) /\ WF_vars(ReportHeld(c)) /\ WF_vars(StartApply(c))
+         /\ WF_vars(BecomeReady(c)) /\ WF_vars(LearnSettled(c)) /\ WF_vars(WriteTomb(c))
+         /\ WF_vars(RemoveCR(c)) /\ WF_vars(ReportDeleted(c))
+         /\ \A o \in Objs : WF_vars(ApplyChild(c, o)) /\ WF_vars(Prune(c, o))
+                            /\ WF_vars(DeleteChild(c, o))
+
+ReturnCompletes == <>[](desired.epoch = MaxEpoch /\ Converged)
 =============================================================================

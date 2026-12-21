@@ -34,7 +34,7 @@
 (*                                                                         *)
 (* Run every model with formal/delivery/check.sh.                          *)
 (***************************************************************************)
-EXTENDS Naturals, FiniteSets, TLC
+EXTENDS Integers, FiniteSets, TLC
 
 CONSTANTS
     Cells,                \* cells the environment can be placed in
@@ -166,7 +166,7 @@ Deploy ==
 \* compensation is a new revision with the content that was served, or the empty
 \* content when nothing was. A compensation cannot itself be cancelled; a move
 \* cannot be cancelled (it completes or the environment is deleted).
-Cancel ==
+CommitCancel ==
     /\ ~desired.deleting /\ ~Idle /\ desired.rev \notin comp
     /\ active.rev = 0 \/ active.cell = desired.cell
     /\ LET r == desired.rev + 1
@@ -181,11 +181,29 @@ Cancel ==
     /\ UNCHANGED <<lastStatus, acked, routeWant, routeAck>>
     /\ UNCHANGED cellVars /\ UNCHANGED msgVars /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
+\* A cancellation request names the revision of the operation it cancels. The
+\* result is the compensation already created for it (positive), a late request
+\* that changes nothing (0), or a request that cancels now (-1). A repeated or
+\* late request never creates a second compensation.
+CancelResult(r) ==
+    IF r + 1 \in comp THEN r + 1
+    ELSE IF r = desired.rev /\ ~Idle /\ ~desired.deleting /\ r \notin comp
+            /\ (active.rev = 0 \/ active.cell = desired.cell)
+         THEN -1
+         ELSE 0
+
+CancelRequest(r) == IF CancelResult(r) = -1 THEN CommitCancel ELSE UNCHANGED vars
+
+Cancel == \E r \in 1..desired.rev : CancelRequest(r)
+
 \* Move the served content to another cell. With CheckPrepareFirst the origin
 \* keeps serving and is retired only later (Retire).
 Move ==
     /\ ~desired.deleting /\ Idle /\ active.rev # 0
     /\ desired.rev < MaxRev /\ desired.epoch < MaxEpoch
+    \* One transfer at a time: the previous retirement completed and the edge
+    \* confirmed the route to the serving cell.
+    /\ toRetire = {} /\ pending = {} /\ routeAck = active.cell
     /\ \E c \in Cells \ {desired.cell} :
          LET r == desired.rev + 1
              k == [epoch |-> desired.epoch + 1, rev |-> r]
@@ -208,7 +226,7 @@ Move ==
 Retire ==
     /\ ~desired.deleting
     /\ active.rev # 0 /\ active.cell = desired.cell /\ active.epoch = desired.epoch
-    /\ CheckRouteConfirmed => routeAck = desired.cell
+    /\ CheckRouteConfirmed => (routeAck = desired.cell /\ edge = desired.cell)
     /\ \E c \in toRetire :
          /\ toRetire' = toRetire \ {c}
          /\ pending' = pending \cup {[cell |-> c, epoch |-> desired.epoch, rev |-> desired.rev]}
@@ -433,12 +451,17 @@ ApplyChild(c, o) ==
     /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, flaps, down>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
+\* The applied revision is an empty compensation: it is done when no child is left.
+EmptyApply(c) == AppliedRev(c) # 0 /\ src[AppliedRev(c)] = 0
+NoChildren(c) == \A o \in Objs : objs[c][o] = 0
+
 ChildrenReady(c) == \A o \in NeedRev(AppliedRev(c)) : objs[c][o] = AppliedRev(c)
 
 \* Every child of the applied revision is healthy, unless its content is broken.
 BecomeReady(c) ==
     /\ Up(c) /\ cr[c].exists /\ ~cr[c].deleting /\ ~cr[c].ready
     /\ cr[c].applied # NoKey /\ ChildrenReady(c)
+    /\ EmptyApply(c) => NoChildren(c)
     /\ src[AppliedRev(c)] \notin BrokenSrcs
     /\ cr' = [cr EXCEPT ![c].ready = TRUE, ![c].seq = @ + 1]
     /\ statusMsgs' = statusMsgs \cup
@@ -458,11 +481,14 @@ Degrade(c) ==
 
 \* Remove a child the applied revision no longer needs. With CheckServingGuard
 \* this waits until the API settled the applied revision, so the revision that
-\* serves, or that a cancellation would restore, keeps its children.
+\* serves, or that a cancellation would restore, keeps its children. An empty
+\* compensation serves nothing, so it removes its children before it is ready.
 Prune(c, o) ==
-    /\ Up(c) /\ cr[c].exists /\ ~cr[c].deleting /\ cr[c].ready
+    /\ Up(c) /\ cr[c].exists /\ ~cr[c].deleting /\ AppliedRev(c) # 0
     /\ objs[c][o] # 0 /\ o \notin NeedRev(AppliedRev(c))
-    /\ CheckServingGuard => cr[c].keep = AppliedRev(c)
+    /\ IF EmptyApply(c)
+       THEN active.rev = 0
+       ELSE cr[c].ready /\ (CheckServingGuard => cr[c].keep = AppliedRev(c))
     /\ objs' = [objs EXCEPT ![c][o] = 0]
     /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, flaps, down>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
@@ -505,6 +531,18 @@ Next ==
          \/ RecvAck(c) \/ LoseAck(c) \/ ConfirmDeleted(c) \/ LoseDel(c) \/ PrematureAck(c)
 
 Spec == Init /\ [][Next]_vars
+
+\* Moves only, so a return to the first cell (A, B, A) is reachable within the
+\* bounds and checked to complete (DeliveryProgress, progress-return.cfg).
+ReturnNext ==
+    \/ Move \/ Retire
+    \/ Receive \/ Activate \/ ReadRoute \/ PublishRoute
+    \/ \E c \in Cells :
+         \/ CellStep(c) \/ Write(c)
+         \/ RecvAck(c) \/ LoseAck(c)
+         \/ ConfirmDeleted(c) \/ LoseDel(c)
+
+ReturnSpec == Init /\ [][ReturnNext]_vars
 
 Symmetry == Permutations(Cells)
 
@@ -568,6 +606,38 @@ NoForgottenCell ==
 
 \* Once the environment is gone, nothing of it is left in any cell.
 NoLeftoverAfterDelete == desired.gone => \A c \in Cells : ~Holds(c)
+
+\* An empty compensation settles with nothing serving and no child left.
+EmptySettlementClean ==
+    (~desired.deleting /\ Idle /\ src[desired.rev] = 0) =>
+        (active.rev = 0 /\ NoChildren(desired.cell))
+
+\* Each operation is compensated at most once, and a compensation is never
+\* itself compensated.
+CompensationOnce == \A r \in comp : r > 1 /\ r - 1 \notin comp
+
+\* During a deletion, every cell asked to delete that may still hold something
+\* stays pending, and the environment is gone exactly when nothing is pending.
+DeletionTracked ==
+    desired.deleting =>
+      /\ (desired.gone <=> pending = {})
+      /\ \A c \in Cells :
+           (Cmd("delete", c, DesiredKey) \in sent /\
+            (Holds(c) \/ Newer(DesiredKey, tomb[c]))) =>
+             [cell |-> c, epoch |-> desired.epoch, rev |-> desired.rev] \in pending
+
+\* A pending deletion leaves the list only on a deletion report at least as new.
+DeletionConfirmedBeforeClear ==
+    [][\A p \in pending :
+         (desired.deleting /\ p \notin pending') =>
+           (delMsg[p.cell] # NoKey /\ ~Newer(p, delMsg[p.cell]))]_vars
+
+\* A cell is asked to retire only once the destination serves and the edge
+\* confirmed the route to it.
+RetirementAfterTransfer ==
+    [][(~desired.deleting /\ ~desired'.deleting /\ pending' \ pending # {}) =>
+        (active.rev # 0 /\ active.cell = desired.cell /\ active.epoch = desired.epoch /\
+         routeAck = active.cell /\ edge = active.cell)]_vars
 
 TypeOK ==
     /\ desired.rev \in 1..RevLimit /\ desired.epoch \in 1..MaxEpoch
