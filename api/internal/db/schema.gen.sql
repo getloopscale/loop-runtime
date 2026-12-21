@@ -1032,6 +1032,18 @@ CREATE TABLE public.secrets (
 
 ALTER TABLE ONLY public.secrets FORCE ROW LEVEL SECURITY;
 
+-- Name: source_archive_deletions; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.source_archive_deletions (
+    tenant_id text NOT NULL,
+    digest text NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_archive_deletions_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT source_archive_deletions_tenant_id_check CHECK ((tenant_id <> ''::text))
+);
+
+ALTER TABLE ONLY public.source_archive_deletions FORCE ROW LEVEL SECURITY;
+
 -- Name: source_archives; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.source_archives (
@@ -1043,6 +1055,7 @@ CREATE TABLE public.source_archives (
     commit_sha text DEFAULT ''::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     last_used_at timestamp with time zone DEFAULT now() NOT NULL,
+    ready boolean DEFAULT false NOT NULL,
     CONSTRAINT source_archives_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT source_archives_origin_check CHECK ((origin = ANY (ARRAY['upload'::text, 'github'::text]))),
     CONSTRAINT source_archives_size_bytes_check CHECK ((size_bytes > 0)),
@@ -1617,6 +1630,11 @@ ALTER TABLE ONLY public.secrets
 
 ALTER TABLE ONLY public.secrets
     ADD CONSTRAINT secrets_tenant_id_project_id_environment_app_name_key UNIQUE (tenant_id, project_id, environment, app, name);
+
+-- Name: source_archive_deletions source_archive_deletions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.source_archive_deletions
+    ADD CONSTRAINT source_archive_deletions_pkey PRIMARY KEY (tenant_id, digest);
 
 -- Name: source_archives source_archives_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -2901,6 +2919,18 @@ CREATE POLICY secrets_tenant_isolation ON public.secrets USING ((tenant_id = cur
 -- Name: secrets secrets_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY secrets_worker_cross_tenant ON public.secrets TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: source_archive_deletions; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.source_archive_deletions ENABLE ROW LEVEL SECURITY;
+
+-- Name: source_archive_deletions source_archive_deletions_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY source_archive_deletions_tenant_isolation ON public.source_archive_deletions USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: source_archive_deletions source_archive_deletions_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY source_archive_deletions_worker_cross_tenant ON public.source_archive_deletions TO loop_runtime_worker USING (true) WITH CHECK (true);
 
 -- Name: source_archives; Type: ROW SECURITY; Schema: public; Owner: -
 

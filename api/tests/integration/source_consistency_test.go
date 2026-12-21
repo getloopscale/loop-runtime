@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package integration
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	loopruntimedb "github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/db/store"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
+)
+
+// A reference resolves only to an object that is stored, and an object is
+// removed only after its removal was recorded, so a crash at any step leaves
+// either a reference with its object or a removal that the next run finishes.
+// Publishing, resolving and collecting take one lock per tenant and digest.
+
+type consistencyFixture struct {
+	tenant, other string
+	sources       *store.PostgresSourceArchiveStore // the worker pool, as the collector and the webhook path use it
+	objects       *dirObjects
+}
+
+func newConsistencyFixture(t *testing.T, prefix string) consistencyFixture {
+	t.Helper()
+	requireTheWorkerRolesOwnPrivileges(t)
+	seed := openSeed(t)
+	owner, acct := prefix+"-uid", "acct-"+prefix
+	f := consistencyFixture{tenant: "tn-" + prefix + "-a", other: "tn-" + prefix + "-b"}
+	forgetSources(t, f.tenant, f.other)
+	forgetBuilds(t, f.tenant, f.other)
+	projectCapSeed(t, seed, owner, acct, f.tenant, f.other, "starter")
+	t.Cleanup(func() {
+		forgetBuilds(t, f.tenant, f.other)
+		projectCapCleanup(t, seed, owner)
+		forgetSources(t, f.tenant, f.other)
+	})
+	f.sources = &store.PostgresSourceArchiveStore{DB: &loopruntimedb.PgxAdapter{Pool: workerPool(t)}}
+	f.objects = &dirObjects{root: t.TempDir()}
+	return f
+}
+
+// forgetSources removes what a tenant left in the deletion queue, which has no
+// foreign key to tenants on purpose.
+func forgetSources(t *testing.T, tenants ...string) {
+	t.Helper()
+	for _, tenant := range tenants {
+		if _, err := workerPool(t).Exec(context.Background(), `DELETE FROM source_archive_deletions WHERE tenant_id = $1`, tenant); err != nil {
+			t.Fatalf("forget the source deletions of %s: %v", tenant, err)
+		}
+	}
+}
+
+func (f consistencyFixture) record(digest string) sourcearchive.Record {
+	return sourcearchive.Record{Archive: sourcearchive.Archive{Digest: digest, Size: 7}, Origin: sourcearchive.OriginUpload, CommitSHA: strings.Repeat("c", 40)}
+}
+
+func (f consistencyFixture) storeObject(digest string) func(context.Context) error {
+	return func(ctx context.Context) error {
+		return f.objects.Upload(ctx, journeyBucket, sourcearchive.ObjectKey(f.tenant, digest), strings.NewReader("archive"))
+	}
+}
+
+func (f consistencyFixture) queued(t *testing.T, digest string) bool {
+	t.Helper()
+	var n int
+	if err := workerPool(t).QueryRow(context.Background(),
+		`SELECT count(*) FROM source_archive_deletions WHERE tenant_id = $1 AND digest = $2`, f.tenant, digest).Scan(&n); err != nil {
+		t.Fatalf("read the deletion queue: %v", err)
+	}
+	return n > 0
+}
+
+func (f consistencyFixture) collector(objects sourcearchive.ObjectRemover) *sourcearchive.Collector {
+	return &sourcearchive.Collector{Store: f.sources, Objects: objects, Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour}
+}
+
+func TestAReferenceResolvesOnlyOnceItsObjectIsStored(t *testing.T) {
+	f := newConsistencyFixture(t, "src-publish")
+	ctx := context.Background()
+	digest := strings.Repeat("a", 64)
+	ref := sourcearchive.UploadRef(digest)
+
+	// The object is being stored: the reference does not resolve yet.
+	var during error
+	err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), func(ctx context.Context) error {
+		_, during = f.sources.Lookup(ctx, f.tenant, ref)
+		return errors.New("connection reset by peer")
+	})
+	if err == nil {
+		t.Fatal("a publish whose object failed to store succeeded")
+	}
+	if !errors.Is(during, sourcearchive.ErrNotRecorded) {
+		t.Fatalf("the reference resolved while its object was being stored: %v", during)
+	}
+	// An interrupted publish leaves nothing resolvable and no provenance.
+	if _, err := f.sources.Lookup(ctx, f.tenant, ref); !errors.Is(err, sourcearchive.ErrNotRecorded) {
+		t.Fatalf("an interrupted publish left a resolvable reference: %v", err)
+	}
+	if got, err := f.sources.Uploads(ctx, f.tenant, ref); err != nil || len(got) != 0 {
+		t.Fatalf("an interrupted publish kept provenance: %+v, %v", got, err)
+	}
+
+	// The retry publishes it.
+	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject(digest)); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if got, err := f.sources.Lookup(ctx, f.tenant, ref); err != nil || got.Digest != digest {
+		t.Fatalf("after the retry Lookup = %+v, %v", got, err)
+	}
+	if got, err := f.sources.Uploads(ctx, f.tenant, ref); err != nil || len(got) != 1 {
+		t.Fatalf("after the retry the provenance is %+v, %v; want one upload", got, err)
+	}
+}
+
+// A resolution waits for the lock a collector holds, and then sees what the
+// collector left: never a reference to an object that is being removed.
+func TestAResolutionWaitsForTheCollectorOfItsArchive(t *testing.T) {
+	f := newConsistencyFixture(t, "src-resolve")
+	ctx := context.Background()
+	digest := strings.Repeat("b", 64)
+	ref := sourcearchive.UploadRef(digest)
+	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject(digest)); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := workerPool(t).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1 || '/' || $2, 0))`, f.tenant, digest); err != nil {
+		t.Fatal(err)
+	}
+	resolved := make(chan error, 1)
+	go func() {
+		_, err := f.sources.Lookup(ctx, f.tenant, ref)
+		resolved <- err
+	}()
+	select {
+	case err := <-resolved:
+		t.Fatalf("Lookup returned (%v) while the collector held the archive's lock", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM source_archives WHERE tenant_id = $1 AND digest = $2`, f.tenant, digest); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-resolved:
+		if !errors.Is(err, sourcearchive.ErrNotRecorded) {
+			t.Fatalf("Lookup after the collector deleted the reference = %v, want ErrNotRecorded", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Lookup never returned")
+	}
+}
+
+// failingRemoverOnce fails its first n removals, after optionally removing the
+// object, as a removal that succeeded and then lost its confirmation would.
+type failingRemoverOnce struct {
+	objects      *dirObjects
+	failures     int
+	removeFirst  bool
+	removalsSeen int
+}
+
+func (r *failingRemoverOnce) Remove(ctx context.Context, bucket, key string) error {
+	r.removalsSeen++
+	if r.failures > 0 {
+		r.failures--
+		if r.removeFirst {
+			if err := r.objects.Remove(ctx, bucket, key); err != nil {
+				return err
+			}
+		}
+		return errors.New("the process stopped")
+	}
+	return r.objects.Remove(ctx, bucket, key)
+}
+
+func TestACollectionIsRecordedBeforeTheObjectGoesAndFinishesAfterARestart(t *testing.T) {
+	for _, removeFirst := range []bool{false, true} {
+		name := "the removal failed"
+		if removeFirst {
+			name = "the object went and the confirmation was lost"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newConsistencyFixture(t, "src-intent")
+			ctx := context.Background()
+			digest := strings.Repeat("c", 64)
+			ref := sourcearchive.UploadRef(digest)
+			if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject(digest)); err != nil {
+				t.Fatal(err)
+			}
+			backdate(t, f.tenant, 60*24*time.Hour)
+
+			first := &failingRemoverOnce{objects: f.objects, failures: 1, removeFirst: removeFirst}
+			if n, err := f.collector(first).RunOnce(ctx); err != nil || n != 0 {
+				t.Fatalf("first run = %d, %v; want nothing confirmed", n, err)
+			}
+			if !f.queued(t, digest) {
+				t.Fatal("the removal was not recorded before the object was removed")
+			}
+			if _, err := f.sources.Lookup(ctx, f.tenant, ref); !errors.Is(err, sourcearchive.ErrNotRecorded) {
+				t.Fatalf("a reference resolves to an object being removed: %v", err)
+			}
+
+			// A new collector, as after a restart, finishes the removal.
+			if n, err := f.collector(f.objects).RunOnce(ctx); err != nil || n != 1 {
+				t.Fatalf("second run = %d, %v; want the removal finished", n, err)
+			}
+			if f.queued(t, digest) || f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, digest)) {
+				t.Fatal("the recorded removal was not finished")
+			}
+		})
+	}
+}
+
+// Publishing an archive whose removal is recorded but not done cancels the
+// removal: the object the publish stores is not removed afterwards.
+func TestAPublishCancelsAPendingRemovalOfItsArchive(t *testing.T) {
+	f := newConsistencyFixture(t, "src-cancel")
+	ctx := context.Background()
+	digest := strings.Repeat("d", 64)
+	ref := sourcearchive.UploadRef(digest)
+	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject(digest)); err != nil {
+		t.Fatal(err)
+	}
+	backdate(t, f.tenant, 60*24*time.Hour)
+	if _, err := f.collector(&failingRemoverOnce{objects: f.objects, failures: 1}).RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !f.queued(t, digest) {
+		t.Fatal("no removal recorded")
+	}
+
+	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject(digest)); err != nil {
+		t.Fatalf("publish again: %v", err)
+	}
+	if f.queued(t, digest) {
+		t.Fatal("the publish left the removal of its own archive queued")
+	}
+	if _, err := f.collector(f.objects).RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, digest)) {
+		t.Fatal("the collector removed an archive published again")
+	}
+	if _, err := f.sources.Lookup(ctx, f.tenant, ref); err != nil {
+		t.Fatalf("the archive published again does not resolve: %v", err)
+	}
+}
+
+// Deleting a tenant queues the removal of its archives in the same transaction;
+// the collector removes them although the tenant and its references are gone.
+func TestDeletingATenantQueuesTheRemovalOfItsSources(t *testing.T) {
+	f := newConsistencyFixture(t, "src-team")
+	ctx := context.Background()
+	digests := []string{strings.Repeat("e", 64), strings.Repeat("f", 64)}
+	for _, d := range digests {
+		if err := f.sources.Publish(ctx, f.tenant, sourcearchive.UploadRef(d), f.record(d), f.storeObject(d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.NewTenantStoreSqlc(&loopruntimedb.PgxAdapter{Pool: workerPool(t)}).DeleteTenantsFKOrdered(ctx, []string{f.tenant}); err != nil {
+		t.Fatalf("delete the tenant: %v", err)
+	}
+	for _, d := range digests {
+		if !f.queued(t, d) {
+			t.Fatalf("deleting the tenant did not queue the removal of %s", d)
+		}
+	}
+	if n, err := f.collector(f.objects).RunOnce(ctx); err != nil || n != len(digests) {
+		t.Fatalf("collector = %d, %v; want %d removals", n, err, len(digests))
+	}
+	for _, d := range digests {
+		if f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, d)) || f.queued(t, d) {
+			t.Fatalf("the source %s of a deleted tenant is still stored or queued", d)
+		}
+	}
+}

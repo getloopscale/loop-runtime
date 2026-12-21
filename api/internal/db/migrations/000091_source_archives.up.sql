@@ -18,6 +18,12 @@
 -- archive stays while a build references one of its source references, or while one of
 -- them was recorded or resolved within the grace window (last_used_at). The bucket that
 -- holds them has no expiry rule, so a retained build can be redeployed however old it is.
+--
+-- A reference is written before its object and is not resolvable (ready = false) until
+-- the object is stored: a failed or interrupted upload leaves nothing a build can name,
+-- and the pending row keeps the collector away from the object while it is uploaded.
+-- Publishing, resolving and collecting one archive take the same transaction-scoped
+-- advisory lock on (tenant, digest).
 
 BEGIN;
 
@@ -30,6 +36,7 @@ CREATE TABLE source_archives (
     commit_sha  TEXT        NOT NULL DEFAULT '',
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_used_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ready       BOOLEAN     NOT NULL DEFAULT false,
     PRIMARY KEY (tenant_id, source_ref)
 );
 
@@ -87,10 +94,40 @@ BEGIN
 END
 $$;
 
+-- source_archive_deletions: the archives whose object is to be removed. The collector
+-- deletes an archive's references and queues its removal in one transaction, then removes
+-- the object and the queue row in another, both under the archive's lock: a crash or a
+-- failed removal leaves the row, and the next run removes the object again (removing a
+-- missing object succeeds). A publish of the same archive deletes the row, which cancels
+-- the removal. Deleting a tenant queues all of its archives in the eviction transaction.
+-- No foreign key to tenants: the queue outlives the tenant it empties.
+CREATE TABLE source_archive_deletions (
+    tenant_id    TEXT        NOT NULL CHECK (tenant_id <> ''),
+    digest       TEXT        NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
+    requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, digest)
+);
+
+ALTER TABLE source_archive_deletions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE source_archive_deletions FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY source_archive_deletions_tenant_isolation ON source_archive_deletions
+    USING      (tenant_id = current_setting('app.tenant_id', true))
+    WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'loop_runtime_worker') THEN
+        EXECUTE 'CREATE POLICY source_archive_deletions_worker_cross_tenant ON source_archive_deletions TO loop_runtime_worker USING (true) WITH CHECK (true)';
+    END IF;
+END
+$$;
+
 -- The verbs the engine's source archive queries run, which worker_role_grants_test.go
 -- derives from the code.
 GRANT SELECT, INSERT, UPDATE, DELETE ON source_archives TO loop_runtime_worker;
 GRANT SELECT, INSERT ON source_uploads TO loop_runtime_worker;
+GRANT SELECT, INSERT, DELETE ON source_archive_deletions TO loop_runtime_worker;
 GRANT USAGE, SELECT ON SEQUENCE source_uploads_id_seq TO loop_runtime_worker;
 
 COMMIT;

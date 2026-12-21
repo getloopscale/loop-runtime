@@ -46,7 +46,14 @@ func (c *countingObjects) Upload(_ context.Context, _, _ string, data io.Reader)
 // emptySourceArchives records nothing and resolves nothing.
 type emptySourceArchives struct{}
 
-func (emptySourceArchives) Record(context.Context, string, string, sourcearchive.Record) error {
+func (x emptySourceArchives) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context) error) error {
+	if err := store(ctx); err != nil {
+		return err
+	}
+	return x.recordArchive(ctx, tenantID, ref, rec)
+}
+
+func (emptySourceArchives) recordArchive(context.Context, string, string, sourcearchive.Record) error {
 	return errors.New("unexpected record of a refused upload")
 }
 

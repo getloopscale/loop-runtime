@@ -63,7 +63,14 @@ func newMemoryArchives() *memoryArchives {
 	return &memoryArchives{records: map[string]sourcearchive.Record{}}
 }
 
-func (m *memoryArchives) Record(_ context.Context, tenantID, ref string, rec sourcearchive.Record) error {
+func (x *memoryArchives) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context) error) error {
+	if err := store(ctx); err != nil {
+		return err
+	}
+	return x.recordArchive(ctx, tenantID, ref, rec)
+}
+
+func (m *memoryArchives) recordArchive(_ context.Context, tenantID, ref string, rec sourcearchive.Record) error {
 	if m.err != nil {
 		return m.err
 	}
@@ -263,11 +270,14 @@ func TestUploadAnswersSourceUploadFailedWhenThePlatformFails(t *testing.T) {
 		if code != http.StatusInternalServerError || body["code"] != "SOURCE_UPLOAD_FAILED" {
 			t.Fatalf("want 500 SOURCE_UPLOAD_FAILED, got %d %v", code, body)
 		}
-		// The reference is recorded before the upload (so the collector cannot
-		// delete the object an upload writes), but the client is answered no id
-		// to deploy; a retry records it again and uploads the object.
+		// The client is answered no id to deploy, and nothing resolves: the
+		// registry makes a reference resolvable only after its object is stored
+		// (the PostgreSQL store proves that order in tests/integration).
 		if _, answered := body["commit_sha"]; answered {
 			t.Fatalf("a failed upload answered a source id: %v", body)
+		}
+		if len(archives.records) != 0 {
+			t.Fatalf("a failed upload left %d resolvable references", len(archives.records))
 		}
 	})
 	t.Run("registry", func(t *testing.T) {

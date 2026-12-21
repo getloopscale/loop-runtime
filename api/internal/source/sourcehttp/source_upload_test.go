@@ -46,7 +46,14 @@ func (f *fakeObjects) Upload(_ context.Context, bucket, key string, data io.Read
 // fakeArchives is the source registry in memory.
 type fakeArchives map[string]sourcearchive.Record
 
-func (f fakeArchives) Record(_ context.Context, tenantID, ref string, rec sourcearchive.Record) error {
+func (x fakeArchives) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context) error) error {
+	if err := store(ctx); err != nil {
+		return err
+	}
+	return x.recordArchive(ctx, tenantID, ref, rec)
+}
+
+func (f fakeArchives) recordArchive(_ context.Context, tenantID, ref string, rec sourcearchive.Record) error {
 	f[tenantID+"/"+ref] = rec
 	return nil
 }

@@ -443,7 +443,7 @@ func TestASourceTravelsFromUploadToTheRenderedCloneStep(t *testing.T) {
 	const owner, acct, tenant, other = "source-journey-uid", "acct-source-journey", "tn-source-journey-a", "tn-source-journey-b"
 	forgetBuilds(t, tenant, other)
 	projectCapSeed(t, seed, owner, acct, tenant, other, "starter")
-	t.Cleanup(func() { forgetBuilds(t, tenant, other); projectCapCleanup(t, seed, owner) })
+	t.Cleanup(func() { forgetBuilds(t, tenant, other); projectCapCleanup(t, seed, owner); forgetSources(t, tenant, other) })
 	ctx := dbtx.WithTenantScope(context.Background(), tenant)
 
 	adapter := tenantScopedRequestPool(t, 4)
@@ -562,7 +562,7 @@ func TestSourceCollectorKeepsTheSourceOfARetainedBuild(t *testing.T) {
 	const owner, acct, tenant, other = "source-gc-uid", "acct-source-gc", "tn-source-gc-a", "tn-source-gc-b"
 	forgetBuilds(t, tenant, other)
 	projectCapSeed(t, seed, owner, acct, tenant, other, "starter")
-	t.Cleanup(func() { forgetBuilds(t, tenant, other); projectCapCleanup(t, seed, owner) })
+	t.Cleanup(func() { forgetBuilds(t, tenant, other); projectCapCleanup(t, seed, owner); forgetSources(t, tenant, other) })
 	worker := &loopruntimedb.PgxAdapter{Pool: workerPool(t)}
 	sources := &store.PostgresSourceArchiveStore{DB: worker}
 	objects := &dirObjects{root: t.TempDir()}
@@ -570,13 +570,12 @@ func TestSourceCollectorKeepsTheSourceOfARetainedBuild(t *testing.T) {
 
 	record := func(ref, digest string) {
 		t.Helper()
-		if err := sources.Record(ctx, tenant, ref, sourcearchive.Record{
+		if err := sources.Publish(ctx, tenant, ref, sourcearchive.Record{
 			Archive: sourcearchive.Archive{Digest: digest, Size: 10}, Origin: sourcearchive.OriginGitHub, CommitSHA: ref,
+		}, func(ctx context.Context) error {
+			return objects.Upload(ctx, journeyBucket, sourcearchive.ObjectKey(tenant, digest), strings.NewReader("archive"))
 		}); err != nil {
-			t.Fatalf("Record %s: %v", ref, err)
-		}
-		if err := objects.Upload(ctx, journeyBucket, sourcearchive.ObjectKey(tenant, digest), strings.NewReader("archive")); err != nil {
-			t.Fatal(err)
+			t.Fatalf("Publish %s: %v", ref, err)
 		}
 	}
 	retained, unreferenced := strings.Repeat("1", 64), strings.Repeat("2", 64)
@@ -612,7 +611,7 @@ func TestSourceCollectorKeepsTheSourceOfARetainedBuild(t *testing.T) {
 		}
 	}
 
-	// A removal that fails keeps the references, so the next run retries.
+	// A removal that fails stays queued with its object, so the next run retries.
 	if _, err := worker.Pool.Exec(ctx, `DELETE FROM builds WHERE id = 'build-source-gc'`); err != nil {
 		t.Fatal(err)
 	}
@@ -621,10 +620,17 @@ func TestSourceCollectorKeepsTheSourceOfARetainedBuild(t *testing.T) {
 	if n, _ := failing.RunOnce(ctx); n != 0 {
 		t.Fatalf("a failed removal counted %d archives as deleted", n)
 	}
-	if _, err := sources.Lookup(ctx, tenant, strings.Repeat("a", 40)); err != nil {
-		t.Fatalf("a failed removal dropped the references: %v", err)
+	if !objects.has(journeyBucket, sourcearchive.ObjectKey(tenant, retained)) {
+		t.Fatal("a failed removal lost the object")
+	}
+	retry := &sourcearchive.Collector{Store: sources, Objects: objects, Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour}
+	if n, err := retry.RunOnce(ctx); err != nil || n != 1 || objects.has(journeyBucket, sourcearchive.ObjectKey(tenant, retained)) {
+		t.Fatalf("the next run after a failed removal = %d, %v; want the object removed", n, err)
 	}
 }
+
+// objectAlreadyStored stands for a store step whose object is in place.
+func objectAlreadyStored(context.Context) error { return nil }
 
 type failingRemover struct{}
 
@@ -649,7 +655,7 @@ func TestSourceArchivesOnTheAPIPoolStayInTheirTenant(t *testing.T) {
 	first := sourcearchive.Record{Archive: sourcearchive.Archive{Digest: digest, Size: 7}, Origin: sourcearchive.OriginUpload, CommitSHA: strings.Repeat("1", 40)}
 	second := sourcearchive.Record{Archive: first.Archive, Origin: sourcearchive.OriginUpload, CommitSHA: strings.Repeat("2", 40), TreeModified: true}
 	for _, rec := range []sourcearchive.Record{first, second} {
-		if err := api.Record(ctx, tnA, ref, rec); err != nil {
+		if err := api.Publish(ctx, tnA, ref, rec, objectAlreadyStored); err != nil {
 			t.Fatalf("Record on the API role: %v", err)
 		}
 	}
@@ -671,7 +677,7 @@ func TestSourceArchivesOnTheAPIPoolStayInTheirTenant(t *testing.T) {
 	// with A's: the reference is per tenant.
 	other := first
 	other.Digest = strings.Repeat("f", 64)
-	if err := api.Record(ctx, tnB, ref, other); err != nil {
+	if err := api.Publish(ctx, tnB, ref, other, objectAlreadyStored); err != nil {
 		t.Fatalf("tenant B recording its own reference: %v", err)
 	}
 	if got, _ := api.Lookup(ctx, tnA, ref); got.Archive != first.Archive {

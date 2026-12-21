@@ -43,13 +43,17 @@ type Record struct {
 // submitted with a reference (the commit of a push or preview, the id an upload
 // answered with) and resolves it here to the digest and size it will verify.
 type Registry interface {
-	// Record keeps the archive of a reference and marks it used. Recording the
-	// same archive again keeps the row; recording a different one returns
-	// ErrReferenceConflict. It runs before the object is uploaded, so the
-	// collector never deletes an object a stage is about to rely on.
-	Record(ctx context.Context, tenantID, ref string, rec Record) error
-	// Lookup returns the archive of a reference and marks it used, or
-	// ErrNotRecorded.
+	// Publish makes ref resolve to the archive of rec, whose object store
+	// writes. The reference is recorded first as not resolvable, which keeps
+	// the collector away from the object, then store runs, and only after it
+	// succeeds does the reference resolve and an upload's provenance get kept.
+	// A failed or interrupted store leaves nothing a build can name; publishing
+	// again finishes it. Publishing an archive whose removal is queued cancels
+	// the removal. Recording a different archive for a recorded reference
+	// returns ErrReferenceConflict and does not run store.
+	Publish(ctx context.Context, tenantID, ref string, rec Record, store func(context.Context) error) error
+	// Lookup returns the archive of a resolvable reference and marks it used,
+	// or ErrNotRecorded. It waits for a collector working on the same archive.
 	Lookup(ctx context.Context, tenantID, ref string) (Record, error)
 }
 

@@ -19,13 +19,20 @@ type Stored struct {
 // CollectableStore is what the collector asks of the registry.
 type CollectableStore interface {
 	// CollectableDigests lists at most max archives that no build references
-	// and no stage or build used since unusedSince.
+	// and no publish or build used since unusedSince.
 	CollectableDigests(ctx context.Context, unusedSince time.Time, max int) ([]Stored, error)
-	// Collect deletes every reference of one archive, if it is still
-	// collectable, and runs removeObject before its transaction commits, under
-	// the lock a stage takes to record the archive. It reports whether it
-	// deleted anything; when removeObject fails nothing is deleted.
-	Collect(ctx context.Context, s Stored, unusedSince time.Time, removeObject func(context.Context) error) (bool, error)
+	// QueueRemoval deletes every reference of one archive and queues the
+	// removal of its object, in one transaction, if the archive is still
+	// collectable. It reports whether it queued anything.
+	QueueRemoval(ctx context.Context, s Stored, unusedSince time.Time) (bool, error)
+	// QueuedRemovals lists at most max archives whose removal is queued, the
+	// ones of deleted tenants included.
+	QueuedRemovals(ctx context.Context, max int) ([]Stored, error)
+	// FinishRemoval runs removeObject for a queued archive and then dequeues it,
+	// under the lock a publish takes. A failure leaves it queued for the next
+	// run, so removeObject must succeed on an object already gone. It reports
+	// whether the object was removed.
+	FinishRemoval(ctx context.Context, s Stored, removeObject func(context.Context) error) (bool, error)
 }
 
 // ObjectRemover deletes one object; the API's S3-compatible client satisfies it.
@@ -76,8 +83,10 @@ func (c *Collector) settings() (keep, interval time.Duration, batch int, now fun
 	return keep, interval, batch, now, logger
 }
 
-// RunOnce collects one batch and returns how many archives it deleted. An
-// archive that fails is logged and left for the next run.
+// RunOnce queues the removal of one batch of collectable archives, then
+// removes one batch of queued objects, and returns how many objects it
+// removed. A queued removal that fails stays queued for the next run, which
+// may be another process after a restart.
 func (c *Collector) RunOnce(ctx context.Context) (int, error) {
 	keep, _, batch, now, logger := c.settings()
 	unusedSince := now().Add(-keep)
@@ -85,21 +94,30 @@ func (c *Collector) RunOnce(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("source collector: list collectable archives: %w", err)
 	}
-	deleted := 0
 	for _, s := range candidates {
+		if _, err := c.Store.QueueRemoval(ctx, s, unusedSince); err != nil {
+			logger.Error("source collector: archive kept after a failure", "tenant_id", s.TenantID, "digest", s.Digest, "error", err)
+		}
+	}
+	queued, err := c.Store.QueuedRemovals(ctx, batch)
+	if err != nil {
+		return 0, fmt.Errorf("source collector: list queued removals: %w", err)
+	}
+	removed := 0
+	for _, s := range queued {
 		key := ObjectKey(s.TenantID, s.Digest)
-		gone, err := c.Store.Collect(ctx, s, unusedSince, func(ctx context.Context) error {
+		gone, err := c.Store.FinishRemoval(ctx, s, func(ctx context.Context) error {
 			return c.Objects.Remove(ctx, c.Bucket, key)
 		})
 		if err != nil {
-			logger.Error("source collector: archive kept after a failure", "tenant_id", s.TenantID, "key", key, "error", err)
+			logger.Error("source collector: removal left queued after a failure", "tenant_id", s.TenantID, "key", key, "error", err)
 			continue
 		}
 		if gone {
-			deleted++
+			removed++
 		}
 	}
-	return deleted, nil
+	return removed, nil
 }
 
 // Start runs RunOnce every Interval until ctx ends.

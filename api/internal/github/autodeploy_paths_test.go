@@ -25,7 +25,14 @@ func newMemorySources() *memorySources {
 	return &memorySources{records: map[string]sourcearchive.Record{}}
 }
 
-func (m *memorySources) Record(_ context.Context, tenantID, ref string, rec sourcearchive.Record) error {
+func (x *memorySources) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context) error) error {
+	if err := store(ctx); err != nil {
+		return err
+	}
+	return x.recordArchive(ctx, tenantID, ref, rec)
+}
+
+func (m *memorySources) recordArchive(_ context.Context, tenantID, ref string, rec sourcearchive.Record) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.records[tenantID+"/"+ref] = rec

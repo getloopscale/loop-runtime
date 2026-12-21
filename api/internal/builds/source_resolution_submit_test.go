@@ -32,7 +32,14 @@ func newFakeSourceRegistry() *fakeSourceRegistry {
 	return &fakeSourceRegistry{records: map[string]sourcearchive.Record{}, fallback: &fallback}
 }
 
-func (f *fakeSourceRegistry) Record(_ context.Context, tenantID, ref string, rec sourcearchive.Record) error {
+func (x *fakeSourceRegistry) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context) error) error {
+	if err := store(ctx); err != nil {
+		return err
+	}
+	return x.recordArchive(ctx, tenantID, ref, rec)
+}
+
+func (f *fakeSourceRegistry) recordArchive(_ context.Context, tenantID, ref string, rec sourcearchive.Record) error {
 	key := tenantID + "/" + ref
 	if kept, ok := f.records[key]; ok && kept.Archive != rec.Archive {
 		return sourcearchive.ErrReferenceConflict
@@ -57,7 +64,7 @@ func TestSubmitBuildHandsTheWorkflowTheRecordedArchive(t *testing.T) {
 	fakes := newOrchestratorFakes()
 	req := defaultSubmitReq()
 	recorded := sourcearchive.Archive{Digest: strings.Repeat("d", 64), Size: 4096}
-	if err := fakes.sources.Record(context.Background(), req.TenantID, req.CommitSHA, sourcearchive.Record{Archive: recorded, Origin: sourcearchive.OriginUpload}); err != nil {
+	if err := fakes.sources.recordArchive(context.Background(), req.TenantID, req.CommitSHA, sourcearchive.Record{Archive: recorded, Origin: sourcearchive.OriginUpload}); err != nil {
 		t.Fatal(err)
 	}
 

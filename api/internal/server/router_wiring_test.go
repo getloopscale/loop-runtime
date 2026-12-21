@@ -94,7 +94,14 @@ func (s *stubSourceObjects) Upload(_ context.Context, _, _ string, data io.Reade
 // stubSourceArchives implements sourcearchive.Registry.
 type stubSourceArchives struct{}
 
-func (stubSourceArchives) Record(context.Context, string, string, sourcearchive.Record) error {
+func (x stubSourceArchives) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context) error) error {
+	if err := store(ctx); err != nil {
+		return err
+	}
+	return x.recordArchive(ctx, tenantID, ref, rec)
+}
+
+func (stubSourceArchives) recordArchive(context.Context, string, string, sourcearchive.Record) error {
 	return nil
 }
 

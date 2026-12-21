@@ -766,7 +766,14 @@ func TestLockReleasedAfterBuildCompletes(t *testing.T) {
 // is about concurrent submissions, not about where their source comes from.
 type everySourceRecorded struct{}
 
-func (everySourceRecorded) Record(context.Context, string, string, sourcearchive.Record) error {
+func (x everySourceRecorded) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context) error) error {
+	if err := store(ctx); err != nil {
+		return err
+	}
+	return x.recordArchive(ctx, tenantID, ref, rec)
+}
+
+func (everySourceRecorded) recordArchive(context.Context, string, string, sourcearchive.Record) error {
 	return nil
 }
 

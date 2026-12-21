@@ -50,6 +50,8 @@ type TenantDeletionCounts struct {
 	// RegistryRepositories is how many image repositories were queued for the registry
 	// cleanup (#1018).
 	RegistryRepositories int64 `json:"registry_repositories"`
+	// SourceArchives is how many source archives were queued for removal from object storage.
+	SourceArchives int64 `json:"source_archives"`
 }
 
 // TenantDBDeleter abstracts the FK-ordered DB cleanup. Used by EvictTenants

@@ -1,17 +1,17 @@
 -- source_archives: the canonical archive each source reference of a tenant resolves to.
--- Written when an upload, a push or a preview stages its archive; read when a build is
+-- Written when an upload, a push or a preview publishes its archive; read when a build is
 -- submitted; deleted by the collector once no build and no recent use needs it.
 
 -- name: LockSourceDigest :exec
--- Serializes the writers of one archive object: a stage that records a reference before
--- it uploads, and the collector that deletes the rows and then the object. Held until
--- the end of the transaction.
+-- Serializes everything that touches one archive object: a publish, a resolution, the
+-- collector queueing its removal and the collector removing it. Held until the end of
+-- the transaction.
 SELECT pg_advisory_xact_lock(hashtextextended(@tenant_id::text || '/' || @digest::text, 0));
 
--- name: RecordSourceArchive :one
--- Records the archive of a reference, or keeps the row already there and marks it used.
--- Returns the recorded digest and size, so the caller can refuse a reference that would
--- now name different bytes.
+-- name: ReserveSourceArchive :one
+-- First step of a publish, before the object is stored: records the reference as not
+-- ready, or keeps the row already there and marks it used. Returns the recorded digest
+-- and size, so the caller can refuse a reference that would now name different bytes.
 INSERT INTO source_archives (tenant_id, source_ref, digest, size_bytes, origin, commit_sha)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (tenant_id, source_ref) DO UPDATE SET last_used_at = CASE
@@ -19,16 +19,29 @@ ON CONFLICT (tenant_id, source_ref) DO UPDATE SET last_used_at = CASE
     THEN now() ELSE source_archives.last_used_at END
 RETURNING digest, size_bytes;
 
+-- name: CancelSourceDeletion :exec
+-- A publish of an archive whose removal is queued cancels the removal.
+DELETE FROM source_archive_deletions WHERE tenant_id = $1 AND digest = $2;
+
+-- name: ConfirmSourceArchive :execrows
+-- Last step of a publish, once the object is stored: the reference becomes resolvable.
+UPDATE source_archives SET ready = true, last_used_at = now()
+WHERE tenant_id = $1 AND source_ref = $2 AND digest = $3;
+
+-- name: SourceArchiveDigest :one
+-- The digest a resolvable reference names, read before the archive's lock is taken.
+SELECT digest FROM source_archives WHERE tenant_id = $1 AND source_ref = $2 AND ready;
+
 -- name: ResolveSourceArchive :one
--- Returns the archive of a reference and marks it used, so the collector keeps it while
--- the build it is resolved for is being created. The row lock also waits for a collector
--- that is deleting it: the reference then resolves to nothing, never to a deleted object.
+-- Under the archive's lock: returns the archive of a resolvable reference and marks it
+-- used, or nothing when the collector removed it while the caller waited for the lock.
 UPDATE source_archives SET last_used_at = now()
-WHERE tenant_id = $1 AND source_ref = $2
+WHERE tenant_id = $1 AND source_ref = $2 AND digest = $3 AND ready
 RETURNING digest, size_bytes, origin, commit_sha;
 
 -- name: ListCollectableSourceDigests :many
--- The archives no build references and no stage or build used since @unused_since.
+-- The archives no build references and no publish or build used since @unused_since. A
+-- reference whose publish never finished counts like any other once it is that old.
 SELECT DISTINCT sa.tenant_id, sa.digest
 FROM source_archives sa
 WHERE NOT EXISTS (
@@ -51,6 +64,32 @@ WHERE sa.tenant_id = @tenant_id AND sa.digest = @digest
       AND (keep.last_used_at >= @unused_since::timestamptz
            OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = keep.tenant_id AND b.commit_sha = keep.source_ref))
   );
+
+-- name: QueueSourceDeletion :exec
+-- Records that the object of an archive is to be removed, before it is.
+INSERT INTO source_archive_deletions (tenant_id, digest) VALUES ($1, $2)
+ON CONFLICT (tenant_id, digest) DO NOTHING;
+
+-- tenantpredicate:exempt
+-- name: QueueTeamSourceDeletions :execrows
+-- Cross-tenant pool, inside a team purge, before the tenants go: queues the removal of
+-- every archive the teams recorded, which the cascade of the purge would forget.
+INSERT INTO source_archive_deletions (tenant_id, digest)
+SELECT DISTINCT tenant_id, digest FROM source_archives WHERE tenant_id = ANY(@tenant_ids::text[])
+ON CONFLICT (tenant_id, digest) DO NOTHING;
+
+-- name: ListQueuedSourceDeletions :many
+SELECT tenant_id, digest FROM source_archive_deletions
+ORDER BY requested_at, tenant_id, digest
+LIMIT @max_digests::int;
+
+-- name: QueuedSourceDeletionHeld :one
+-- Under the archive's lock: whether its removal is still queued and no reference names it.
+SELECT EXISTS (SELECT 1 FROM source_archive_deletions d WHERE d.tenant_id = $1 AND d.digest = $2) AS queued,
+       EXISTS (SELECT 1 FROM source_archives sa WHERE sa.tenant_id = $1 AND sa.digest = $2) AS referenced;
+
+-- name: DeleteQueuedSourceDeletion :exec
+DELETE FROM source_archive_deletions WHERE tenant_id = $1 AND digest = $2;
 
 -- name: RecordSourceUpload :exec
 -- Keeps where one upload came from, beside the archive its reference resolves to.

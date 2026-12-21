@@ -27,8 +27,8 @@ type bundlePublisher struct {
 
 // publish returns the source id the client deploys ("ch-" and the digest of the
 // canonical archive, so one tree always answers one id) and the archive itself.
-// The archive is recorded before it is uploaded, under the lock the collector
-// takes, so the collector never deletes the object an upload just wrote.
+// The archive is published through the registry: its reference resolves only
+// once the object is stored, under the lock the collector takes.
 func (p bundlePublisher) publish(ctx context.Context, tenantID string, bundle *os.File, prov provenance) (string, sourcearchive.Archive, *loopruntimeerrors.LoopRuntimeError) {
 	packed, err := sourcearchive.Pack(bundle, 0, p.limits)
 	if err != nil {
@@ -42,12 +42,10 @@ func (p bundlePublisher) publish(ctx context.Context, tenantID string, bundle *o
 	defer packed.Close()
 	ref := sourcearchive.UploadRef(packed.Digest)
 	rec := sourcearchive.Record{Archive: packed.Archive, Origin: sourcearchive.OriginUpload, CommitSHA: prov.commit, TreeModified: prov.treeModified}
-	if err := p.archives.Record(ctx, tenantID, ref, rec); err != nil {
-		slog.Error("source upload: recording the archive failed", "team_id", tenantID, "ref", ref, "error", err)
-		return "", sourcearchive.Archive{}, loopruntimeerrors.ErrSourceUploadFailed
-	}
-	if err := packed.Upload(ctx, p.objects, p.bucket, tenantID); err != nil {
-		slog.Error("source upload: storing the archive failed", "team_id", tenantID, "ref", ref, "error", err)
+	if err := p.archives.Publish(ctx, tenantID, ref, rec, func(ctx context.Context) error {
+		return packed.Upload(ctx, p.objects, p.bucket, tenantID)
+	}); err != nil {
+		slog.Error("source upload: publishing the archive failed", "team_id", tenantID, "ref", ref, "error", err)
 		return "", sourcearchive.Archive{}, loopruntimeerrors.ErrSourceUploadFailed
 	}
 	return ref, packed.Archive, nil

@@ -34,10 +34,10 @@ func TestSourceArchivesKeepOneArchivePerReference(t *testing.T) {
 		Origin:    sourcearchive.OriginGitHub,
 		CommitSHA: ref,
 	}
-	if err := archives.Record(ctx, tnA, ref, first); err != nil {
+	if err := archives.Publish(ctx, tnA, ref, first, objectAlreadyStored); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
-	if err := archives.Record(ctx, tnA, ref, first); err != nil {
+	if err := archives.Publish(ctx, tnA, ref, first, objectAlreadyStored); err != nil {
 		t.Fatalf("recording the same archive again: %v", err)
 	}
 	if got, err := archives.Lookup(ctx, tnA, ref); err != nil || got != first {
@@ -46,7 +46,7 @@ func TestSourceArchivesKeepOneArchivePerReference(t *testing.T) {
 
 	other := first
 	other.Digest = strings.Repeat("b", 64)
-	if err := archives.Record(ctx, tnA, ref, other); !errors.Is(err, sourcearchive.ErrReferenceConflict) {
+	if err := archives.Publish(ctx, tnA, ref, other, objectAlreadyStored); !errors.Is(err, sourcearchive.ErrReferenceConflict) {
 		t.Fatalf("recording other bytes under the same reference: err = %v, want ErrReferenceConflict", err)
 	}
 	if got, _ := archives.Lookup(ctx, tnA, ref); got != first {

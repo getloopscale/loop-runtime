@@ -85,7 +85,14 @@ type registry struct {
 	records map[string]sourcearchive.Record
 }
 
-func (r *registry) Record(_ context.Context, tenantID, ref string, rec sourcearchive.Record) error {
+func (x *registry) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context) error) error {
+	if err := store(ctx); err != nil {
+		return err
+	}
+	return x.recordArchive(ctx, tenantID, ref, rec)
+}
+
+func (r *registry) recordArchive(_ context.Context, tenantID, ref string, rec sourcearchive.Record) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if kept, ok := r.records[tenantID+"/"+ref]; ok && kept.Archive != rec.Archive {
