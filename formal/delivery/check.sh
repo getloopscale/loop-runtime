@@ -14,8 +14,12 @@
 #   progress, a return to the first cell). It needs more memory and time than a
 #   hosted runner has, so it runs by hand on a dedicated host, never in CI; the
 #   pull request that changes the models records its result with the SHA.
-#   Three revisions with two epochs is in no profile: TLC does not finish it
-#   (over 22 million distinct states without an end on 12 cores).
+#   Two combinations are in no profile, because TLC does not finish them on
+#   the hardware available: three revisions with two epochs (over 22 million
+#   distinct states without an end on 12 cores), and progress with two epochs
+#   and health that flaps (its liveness check ran for hours over 7.5 million
+#   states). Health that flaps is checked for safety in safety-flapping, and
+#   progress across two epochs in progress-deep, without flapping.
 #
 # FORMAL_WORKERS sets TLC's worker count (default: one per processor); a shared
 # host passes fewer. FORMAL_LOG_DIR keeps every TLC log (default: a temporary directory, removed on
