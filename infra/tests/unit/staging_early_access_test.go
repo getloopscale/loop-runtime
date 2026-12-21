@@ -100,11 +100,16 @@ func TestStagingValidateGrantsTheScreenPassRegistration(t *testing.T) {
 			t.Errorf("run_screens lacks %s", want)
 		}
 	}
+	// The global setup keeps the run validate.sh gives and hands it to every worker.
+	setup, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/screens/global-setup.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/screens/screens.spec.mjs"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(spec), "process.env.SCREENS_RUN") {
+	if !strings.Contains(string(setup), "process.env.SCREENS_RUN ||=") || !strings.Contains(string(spec), "required('SCREENS_RUN')") {
 		t.Error("the screen pass does not take its run from SCREENS_RUN, so the granted address is not the one it registers")
 	}
 }

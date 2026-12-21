@@ -8,9 +8,9 @@
 // crash screen, the 404 page or an action whose outcome does not show (#414).
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
-import { probeSource, setUpProject, tearDownProject } from './project.mjs'
+import { engineCall } from './engine.mjs'
 import { expand, redact, runAction } from './actions.mjs'
 
 const { project: projectTemplate, pillars, expectedResponses = [] } = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
@@ -49,13 +49,13 @@ const pace = { calls: 0, started: 0 }
 
 // The values the actions' strings name. {run} tells this pass's throwaway objects apart
 // from another run's; {password} is the password of the account the Registration screen
-// creates and the Login screen signs in with, never written anywhere.
+// creates and the Login screen signs in with, never written anywhere. global-setup.mjs fixes
+// both for the whole pass, since a failed screen restarts the worker that reads them.
 const vars = {
-  // validate.sh picks the run and grants the address the Registration screen signs up with.
-  run: process.env.SCREENS_RUN || randomBytes(4).toString('hex'),
+  run: required('SCREENS_RUN'),
   // The same in capitals, for names such as secret keys that only take capitals.
   get RUN() { return this.run.toUpperCase() },
-  password: randomBytes(18).toString('base64url'),
+  password: required('SCREENS_PASSWORD'),
   auth: required('SCREENS_AUTH_URL'),
   // The validation identity and the member identity of the Team and Members screens.
   identity: required('SCREENS_IDENTITY_EMAIL'),
@@ -63,63 +63,30 @@ const vars = {
 }
 // The MCP server a client asks access to, as the resource of its authorization request.
 vars.mcp_resource = encodeURIComponent(required('SCREENS_MCP_URL'))
-// The pass's own project, screens-{run}: created with the probe app deployed before the first
-// screen and deleted after the last (project.mjs, #1038).
+// The pass's own project, screens-{run}: global-setup.mjs creates it with the probe app
+// deployed before the first screen and deletes it after the last (project.mjs, #1038).
 const project = expand(projectTemplate, vars)
 vars.project = project
 const expected = expectedResponses.map((e) => ({ path: e.path.replaceAll('{project}', project), status: e.status, signedOut: Boolean(e.signedOut) }))
-// The probe app of the journeys (infra/tests/livetest/dogfood/fixtures/env-probe), and how
-// long its first deploy may take: a build pulls its base image, then the release syncs.
-const probeDir = required('SCREENS_PROBE_DIR')
-const setUpTimeout = Number(process.env.SCREENS_SETUP_TIMEOUT_MS || 15 * 60_000)
-if (!(setUpTimeout > 0)) throw new Error(`SCREENS_SETUP_TIMEOUT_MS must be a positive number, got ${process.env.SCREENS_SETUP_TIMEOUT_MS}`)
 // The one span the Sessions and Agents screens show: its ids and a second that ended now.
 vars.trace = randomBytes(16).toString('hex')
 vars.span = randomBytes(8).toString('hex')
 vars.end_ns = `${Date.now()}000000`
 vars.start_ns = `${Date.now() - 1000}000000`
 
-// The calls the actions' setup and cleanup make, with the validation identity's session,
-// as the screens' own calls do. A path is the console's, or a full URL of another host.
+// The calls the actions' setup and cleanup make (engine.mjs), counted for the pacing.
 let api
-const call = async (method, path, body, headers = {}, files) => {
-  if (path.startsWith('/engine/')) pace.calls++
-  // An unsafe method with a session cookie must come from the console's own origin.
-  const unsafe = method === 'GET' ? {} : { 'Idempotency-Key': randomUUID(), Origin: base }
-  const options = { method, headers: { ...unsafe, ...headers } }
-  if (files) {
-    const form = new FormData()
-    for (const [name, value] of Object.entries(body ?? {})) form.append(name, value)
-    for (const f of files) form.append(f.field, new Blob([f.content], { type: f.type }), f.name)
-    options.multipart = form
-  } else {
-    options.data = body
-  }
-  const response = await api.fetch(path, options)
-  return { status: response.status(), text: await response.text() }
-}
+const call = engineCall(() => api, base, () => pace.calls++)
 
-// The pass's project, set up before the first screen: a setup that fails stops the pass
-// there, with what went wrong, and not on the screens after it.
-let projectCreated = false
 test.beforeAll(async ({ playwright }) => {
-  test.setTimeout(setUpTimeout + 60_000)
   api = await playwright.request.newContext({
     baseURL: base,
     extraHTTPHeaders: { Cookie: `ory_kratos_session=${session}`, Accept: 'application/json' },
   })
-  projectCreated = true
-  await setUpProject(call, project, probeSource(probeDir, project), { sleep, timeoutMs: setUpTimeout, pollMs: 5_000 })
-  console.log(`the pass's project ${project} has the probe app as its active production release`)
 })
 
-// Runs after failed screens and a failed setup too, so the pass leaves no project behind.
 test.afterAll(async () => {
-  try {
-    if (projectCreated) await tearDownProject(call, project)
-  } finally {
-    await api?.dispose()
-  }
+  await api?.dispose()
 })
 
 test.beforeEach(async ({ context }) => {
