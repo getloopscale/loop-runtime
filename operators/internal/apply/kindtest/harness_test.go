@@ -103,6 +103,10 @@ type countingClient struct {
 	// injected names the write the fault hit, and whether it reached the API server.
 	injected     string
 	injectedSent bool
+	// holdName, held and release suspend one write (holdWrite).
+	holdName string
+	held     chan struct{}
+	release  chan struct{}
 }
 
 var errCrash = fmt.Errorf("operator crashed (injected)")
@@ -118,7 +122,34 @@ func (c *countingClient) count(dry bool, name string) bool {
 	return c.failAt > 0 && c.writes == c.failAt
 }
 
+// holdWrite suspends the next write named name, after its journal Begin and before it is
+// sent, until release is closed; held is closed when it stops there.
+func (c *countingClient) holdWrite(name string) (held, release chan struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.holdName, c.held, c.release = name, make(chan struct{}), make(chan struct{})
+	return c.held, c.release
+}
+
+func (c *countingClient) waitIfHeld(dry bool, name string) {
+	if dry {
+		return
+	}
+	c.mu.Lock()
+	match := c.holdName != "" && c.holdName == name
+	held, release := c.held, c.release
+	if match {
+		c.holdName = ""
+	}
+	c.mu.Unlock()
+	if match {
+		close(held)
+		<-release
+	}
+}
+
 func (c *countingClient) write(dry bool, name string, do func() error) error {
+	c.waitIfHeld(dry, name)
 	if !c.count(dry, name) {
 		return do()
 	}

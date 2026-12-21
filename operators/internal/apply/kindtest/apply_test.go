@@ -540,3 +540,111 @@ func TestPruneLeavesWhatItCannotProveItCreated(t *testing.T) {
 		t.Errorf("residues %v, want the clone and the newer revision's object", got)
 	}
 }
+
+// TestDelayedApplyNeverBringsBackADeletedObject: an apply is journaled, then its process
+// stalls before the request leaves. The object is deleted and the generation closed; the
+// absence is confirmed. When the stalled request is finally sent, the API server must refuse
+// it (it names the UID it read), and the object stays gone (codex review of #1074, B9).
+func TestDelayedApplyNeverBringsBackADeletedObject(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "late-apply")
+	if _, err := e.applier.Apply(ctx, middleware(e.ns, "late", "a")); err != nil {
+		t.Fatal(err)
+	}
+	e.restart(2, 0, false)
+	stalled := e.applier
+	held, release := e.writer.holdWrite("apply Middleware/late")
+	done := make(chan error, 1)
+	go func() {
+		_, err := stalled.Apply(ctx, middleware(e.ns, "late", "b"))
+		done <- err
+	}()
+	select {
+	case <-held:
+	case err := <-done:
+		t.Fatalf("the apply finished without being held: %v", err)
+	}
+
+	if err := e.raw.Delete(ctx, get(t, e.raw, gvkMiddleware, e.ns, "late")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, time.Minute, "the Middleware to be gone", func() (bool, error) {
+		err := e.raw.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "late"}, object(gvkMiddleware, e.ns, "late", nil))
+		return apierrors.IsNotFound(err), err
+	})
+	tenant := &apply.ConfigMapJournal{Client: e.raw, Reader: e.raw, Namespace: platformNamespace, Name: e.journal}
+	if err := tenant.Close(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	e.restart(2, 0, false)
+	absent, residues, err := e.applier.ConfirmAbsence(ctx, e.ns, auditedKinds)
+	t.Logf("before the stalled apply is sent: absent=%v residues=%v err=%v", absent, residues, err)
+
+	close(release)
+	err = <-done
+	if err == nil {
+		t.Fatal("the delayed apply succeeded on a deleted object")
+	}
+	t.Logf("the delayed apply: %v", err)
+	getErr := e.raw.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "late"}, object(gvkMiddleware, e.ns, "late", nil))
+	if !apierrors.IsNotFound(getErr) {
+		t.Fatalf("the delayed apply brought the object back (get: %v)", getErr)
+	}
+	absent, residues, err = e.applier.ConfirmAbsence(ctx, e.ns, auditedKinds)
+	if err != nil || !absent {
+		t.Fatalf("after the delayed apply: absent=%v residues=%v err=%v, want absence confirmed", absent, residues, err)
+	}
+}
+
+// TestRecoveredCreateNeverAdoptsAClone: a CREATE is stored and its answer lost. Before any
+// process reads it back, the object is deleted and another one takes the name with the
+// owner's label and the operation annotation copied. The recovery must not record the
+// clone as the object the CREATE stored: the clone is neither adopted by an apply nor
+// deleted by a prune (codex review of #1074).
+func TestRecoveredCreateNeverAdoptsAClone(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "create-clone")
+	// Write 1 is the journal's Begin, write 2 the CREATE, whose answer is lost.
+	e.restart(1, 2, true)
+	if _, err := e.applier.Apply(ctx, middleware(e.ns, "copied", "a")); !errors.Is(err, errCrash) {
+		t.Fatalf("err = %v, want the lost answer", err)
+	}
+	original := get(t, e.raw, gvkMiddleware, e.ns, "copied")
+	if err := e.raw.Delete(ctx, original); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, time.Minute, "the original to be gone", func() (bool, error) {
+		err := e.raw.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "copied"}, object(gvkMiddleware, e.ns, "copied", nil))
+		return apierrors.IsNotFound(err), err
+	})
+	clone := object(gvkMiddleware, e.ns, "copied", map[string]any{"headers": map[string]any{}})
+	clone.SetLabels(original.GetLabels())
+	clone.SetAnnotations(original.GetAnnotations())
+	if err := e.raw.Create(ctx, clone); err != nil {
+		t.Fatal(err)
+	}
+
+	e.restart(1, 0, false)
+	if _, err := e.applier.Resolve(ctx); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := e.applier.Journal.Inventory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := inv[clone.GetUID()]; ok {
+		t.Fatalf("the recovery recorded the clone %s as the object the CREATE stored", clone.GetUID())
+	}
+	if _, err := e.applier.Apply(ctx, middleware(e.ns, "copied", "b")); !errors.Is(err, apply.ErrForeignObject) {
+		t.Errorf("apply on the clone: err = %v, want ErrForeignObject", err)
+	}
+	if _, err := e.applier.Prune(ctx, e.ns, ownedKinds, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if live := get(t, e.raw, gvkMiddleware, e.ns, "copied"); live.GetUID() != clone.GetUID() {
+		t.Fatalf("the clone was replaced by %s", live.GetUID())
+	}
+	if spec, _, _ := unstructured.NestedMap(get(t, e.raw, gvkMiddleware, e.ns, "copied").Object, "spec"); fmt.Sprint(spec) != fmt.Sprint(clone.Object["spec"]) {
+		t.Errorf("the clone was written: spec %v", spec)
+	}
+}
