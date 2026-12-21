@@ -31,6 +31,11 @@ type AuditEvent struct {
 	// nothing a client writes into an object can forge it: it is what binds a CREATE to the
 	// object it stored.
 	ObjectUID types.UID
+	// User is the authenticated username of the request.
+	User string
+	// Annotations are the audit annotations of the event: admission webhooks write theirs
+	// here at every audit level (createuid.AuditAnnotation among them).
+	Annotations map[string]string
 }
 
 // Audit stages that end a request.

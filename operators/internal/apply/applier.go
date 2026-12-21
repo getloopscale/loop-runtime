@@ -178,7 +178,10 @@ type Applier struct {
 	Journal *ConfigMapJournal
 	// Audit gives the audit events of an operation. Without it, an operation the object does
 	// not prove ended stays open.
-	Audit      AuditLog
+	Audit AuditLog
+	// Identity is the username the API server authenticates the operator's requests as. An
+	// audit event binds a CREATE to an object only when it is this user's request.
+	Identity   string
 	Owner      Owner
 	Generation int64
 }

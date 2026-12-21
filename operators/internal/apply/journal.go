@@ -124,6 +124,7 @@ const (
 	prefixState      = "state."
 	prefixServed     = "protect."
 	prefixDerived    = "derived."
+	prefixDiagnosis  = "diagnosis."
 	keyRevision      = "revision"
 	journalConflicts = 10
 )
@@ -397,6 +398,30 @@ func revisionOf(data map[string]string) (int64, error) {
 	return rev, nil
 }
 
+// Diagnosis returns what was recorded about an open operation, when anything was.
+func (j *ConfigMapJournal) Diagnosis(ctx context.Context, id string) (string, bool, error) {
+	cm, err := j.read(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	v, ok := cm.Data[prefixDiagnosis+id]
+	return v, ok, nil
+}
+
+// SetDiagnosis keeps what an open operation lacks, writing only when it changed.
+func (j *ConfigMapJournal) SetDiagnosis(ctx context.Context, id, diagnosis string) error {
+	if cur, ok, err := j.Diagnosis(ctx, id); err != nil || (ok && cur == diagnosis) {
+		return err
+	}
+	return j.mutate(ctx, func(data map[string]string) error {
+		if _, pending := data[prefixPending+id]; !pending {
+			return nil
+		}
+		data[prefixDiagnosis+id] = diagnosis
+		return nil
+	})
+}
+
 // Issuance is what the owner expects cert-manager to issue for one of its Certificates: the
 // Secret spec.secretName names. It is recorded when the operator applies the Certificate,
 // before anything could be cleaned up, so the link outlives the Certificate. SecretUID is
@@ -520,6 +545,7 @@ func (j *ConfigMapJournal) Complete(ctx context.Context, id string, rec *Record)
 	}
 	return j.mutate(ctx, func(data map[string]string) error {
 		delete(data, prefixPending+id)
+		delete(data, prefixDiagnosis+id)
 		if rec != nil {
 			data[prefixObject+string(rec.UID)] = string(raw)
 		}

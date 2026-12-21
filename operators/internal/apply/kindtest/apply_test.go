@@ -873,3 +873,67 @@ func TestIssuedSecretGoesAfterItsCertificate(t *testing.T) {
 		return absent, fmt.Errorf("residues %v, err %v", residues, err)
 	})
 }
+
+// TestCreateUnderTheEKSAuditPolicy: the API server logs with the audit policy EKS publishes,
+// so a CREATE of a Middleware (a custom resource) is logged at Metadata, without the response
+// body. With the create-uid webhook answering, the CREATE whose answer was lost is bound by
+// the webhook's annotation to the UID it stored. With the webhook down, the audit event names
+// no UID: the CREATE stays open, its diagnosis is kept in the journal and absence is not
+// confirmed, until the object is gone and the name is free.
+func TestCreateUnderTheEKSAuditPolicy(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "eks-audit")
+
+	e.restartOn(1, writePoint{name: "create Middleware/annotated", occurrence: 1}, true)
+	if _, err := e.applier.Apply(ctx, middleware(e.ns, "annotated", "a")); !errors.Is(err, errCrash) {
+		t.Fatalf("err = %v, want the injected crash after the CREATE was sent", err)
+	}
+	e.restart(1, 0, false)
+	if open, err := e.applier.Resolve(ctx); err != nil || len(open) != 0 {
+		t.Fatalf("open %v err %v, want the CREATE bound by the webhook's annotation", open, err)
+	}
+	inv, err := e.applier.Journal.Inventory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := get(t, e.raw, gvkMiddleware, e.ns, "annotated")
+	if rec, ok := inv[live.GetUID()]; !ok || rec.Name != "annotated" {
+		t.Errorf("inventory %v, want the Middleware's UID %s recorded", inv, live.GetUID())
+	}
+
+	createUIDAnswers.Store(false)
+	e.restartOn(1, writePoint{name: "create Middleware/unnamed", occurrence: 1}, true)
+	_, err = e.applier.Apply(ctx, middleware(e.ns, "unnamed", "a"))
+	createUIDAnswers.Store(true)
+	if !errors.Is(err, errCrash) {
+		t.Fatalf("err = %v, want the injected crash after the CREATE was sent", err)
+	}
+	e.restart(1, 0, false)
+	var open []apply.OpenOperation
+	waitFor(t, time.Minute, "the CREATE's audit event", func() (bool, error) {
+		open, err = e.applier.Resolve(ctx)
+		return err == nil && len(open) == 1 && strings.Contains(open[0].Missing, "indeterminate"), fmt.Errorf("open %v err %v", open, err)
+	})
+	diagnosis, ok, err := e.applier.Journal.Diagnosis(ctx, open[0].ID)
+	if err != nil || !ok || !strings.Contains(diagnosis, "indeterminate") {
+		t.Fatalf("diagnosis %q (kept %v, err %v), want the indeterminate identity kept", diagnosis, ok, err)
+	}
+	t.Logf("kept: %s", diagnosis)
+	controller := &apply.ConfigMapJournal{Client: e.raw, Reader: e.raw, Namespace: platformNamespace, Name: e.journal}
+	if err := controller.Close(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if absent, _, err := e.applier.ConfirmAbsence(ctx, e.ns); absent || !errors.Is(err, apply.ErrIndeterminate) {
+		t.Fatalf("absent=%v err=%v, want indeterminate while the CREATE's object may be the one named", absent, err)
+	}
+
+	for _, name := range []string{"annotated", "unnamed"} {
+		if err := e.raw.Delete(ctx, get(t, e.raw, gvkMiddleware, e.ns, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, time.Minute, "absence to be confirmed once the names are free", func() (bool, error) {
+		absent, residues, err := e.applier.ConfirmAbsence(ctx, e.ns)
+		return absent, fmt.Errorf("residues %v err %v", residues, err)
+	})
+}

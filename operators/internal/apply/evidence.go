@@ -11,6 +11,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/createuid"
 )
 
 // ErrContradictoryEvidence: the audit log holds an event for an operation's Audit-ID that
@@ -39,6 +41,9 @@ type judgement struct {
 	bound   types.UID
 	reason  string
 	missing string
+	// diagnose: what is missing will not arrive by waiting (the CREATE was stored and no
+	// event will ever name its UID); it is kept in the journal for whoever decides.
+	diagnose bool
 }
 
 // judge decides from positive evidence only whether an operation can still change anything.
@@ -55,31 +60,34 @@ type judgement struct {
 //
 // A timeout (504), any other 5xx and a panic are not definite: the write may have been
 // stored, or may still be. No evidence keeps the operation open, however old it is.
-func judge(op Operation, live *unstructured.Unstructured, events []AuditEvent) (judgement, error) {
-	end, err := terminalEvent(op, events)
+func judge(op Operation, live *unstructured.Unstructured, events []AuditEvent, identity string) (judgement, error) {
+	end, err := terminalEvent(op, events, identity)
 	if err != nil {
 		return judgement{}, err
 	}
 	switch op.Kind {
 	case OpCreate:
-		if live != nil && live.GetAnnotations()[AnnotationOperation] == op.ID {
+		if end != nil && end.Stage == StageResponseComplete && end.Code >= 200 && end.Code < 300 {
+			uid, err := storedUID(*end)
+			if err != nil {
+				return judgement{}, err
+			}
+			switch {
+			case uid != "" && identity != "":
+				return judgement{ended: true, stored: true, bound: uid, reason: fmt.Sprintf("the audit log shows HTTP %d storing UID %s", end.Code, uid)}, nil
+			case live == nil:
+				// Whatever it stored is gone: nothing of it is left to clean up.
+				return judgement{ended: true, stored: true, reason: fmt.Sprintf("the audit log shows HTTP %d and the name is free", end.Code)}, nil
+			case uid != "":
+				return judgement{missing: "no operator identity is configured, so the audit event cannot be tied to the operator's request"}, nil
+			default:
+				return judgement{diagnose: true, missing: fmt.Sprintf("the audit log shows HTTP %d but names no UID (no %s annotation, no response body): the identity of what it stored is indeterminate", end.Code, createuid.AuditAnnotation)}, nil
+			}
+		}
+		if live != nil && live.GetAnnotations()[AnnotationOperation] == op.ID && end == nil {
 			// The annotation proves the CREATE was stored (whoever copied it read the stored
 			// object), but not which UID it stored: the object may be a clone.
-			j := judgement{ended: true, stored: true, reason: "the object carries the operation annotation"}
-			if end != nil && end.Code >= 200 && end.Code < 300 {
-				j.bound = end.ObjectUID
-			}
-			if j.bound == "" {
-				j.ended = false
-				j.missing = "the object carries the operation annotation, but no audit event binds its UID to the CREATE (the annotation can be copied)"
-				if end != nil && end.Code >= 200 && end.Code < 300 {
-					// The audit source answered without the response body: nothing will ever
-					// bind it. The CREATE has ended; its object stays unadopted.
-					j.ended, j.missing = true, ""
-					j.reason = fmt.Sprintf("the audit log shows HTTP %d without the stored object's UID; the object is never adopted", end.Code)
-				}
-			}
-			return j, nil
+			return judgement{missing: "the object carries the operation annotation, but no audit event binds its UID to the CREATE (the annotation can be copied)"}, nil
 		}
 	case OpApply, OpPatch, OpDelete:
 		if op.Ref.UID == "" || op.Ref.ResourceVersion == "" {
@@ -106,11 +114,7 @@ func judge(op Operation, live *unstructured.Unstructured, events []AuditEvent) (
 	}
 	switch {
 	case end.Code >= 200 && end.Code < 300:
-		j := judgement{ended: true, stored: op.Kind == OpCreate, reason: fmt.Sprintf("the audit log shows HTTP %d", end.Code)}
-		if op.Kind == OpCreate {
-			j.bound = end.ObjectUID
-		}
-		return j, nil
+		return judgement{ended: true, reason: fmt.Sprintf("the audit log shows HTTP %d", end.Code)}, nil
 	case end.Code >= 400 && end.Code < 500:
 		return judgement{ended: true, reason: fmt.Sprintf("the audit log shows HTTP %d", end.Code)}, nil
 	default:
@@ -118,9 +122,24 @@ func judge(op Operation, live *unstructured.Unstructured, events []AuditEvent) (
 	}
 }
 
-// terminalEvent checks every event of the operation's Audit-ID against the operation and
-// returns its end, if logged.
-func terminalEvent(op Operation, events []AuditEvent) (*AuditEvent, error) {
+// storedUID is the UID an audit event of a CREATE names: the webhook's annotation, or the
+// response body where the policy logs it. Two different ones contradict each other.
+func storedUID(ev AuditEvent) (types.UID, error) {
+	annotated := types.UID(ev.Annotations[createuid.AuditAnnotation])
+	switch {
+	case annotated != "" && ev.ObjectUID != "" && annotated != ev.ObjectUID:
+		return "", fmt.Errorf("%w: %s names UID %s in its annotation and %s in its response", ErrContradictoryEvidence, ev.AuditID, annotated, ev.ObjectUID)
+	case annotated != "":
+		return annotated, nil
+	default:
+		return ev.ObjectUID, nil
+	}
+}
+
+// terminalEvent checks every event of the operation's Audit-ID against the operation (its
+// verb, REST path and object, and the operator's identity when one is configured) and returns
+// its end, if logged.
+func terminalEvent(op Operation, events []AuditEvent, identity string) (*AuditEvent, error) {
 	verb := map[OpKind]string{OpCreate: "create", OpApply: "patch", OpPatch: "patch", OpDelete: "delete"}[op.Kind]
 	var end *AuditEvent
 	for i := range events {
@@ -132,6 +151,9 @@ func terminalEvent(op Operation, events []AuditEvent) (*AuditEvent, error) {
 			ev.Subresource != op.Subresource || ev.Namespace != op.Ref.Namespace || ev.Name != op.Ref.Name {
 			return nil, fmt.Errorf("%w: %s is a %s of %s/%s/%s %s/%s, the operation is a %s of %s",
 				ErrContradictoryEvidence, op.ID, ev.Verb, ev.APIGroup, ev.Resource, ev.Subresource, ev.Namespace, ev.Name, op.Kind, op.Ref)
+		}
+		if identity != "" && ev.User != identity {
+			return nil, fmt.Errorf("%w: %s was sent by %q, the operator is %q", ErrContradictoryEvidence, op.ID, ev.User, identity)
 		}
 		if ev.Stage != StageResponseComplete && ev.Stage != StagePanic {
 			continue
@@ -160,7 +182,7 @@ func (a *Applier) Resolve(ctx context.Context) ([]OpenOperation, error) {
 		if err != nil {
 			return nil, err
 		}
-		j, err := judge(op, live, nil)
+		j, err := judge(op, live, nil, a.Identity)
 		if err != nil {
 			return nil, err
 		}
@@ -169,13 +191,18 @@ func (a *Applier) Resolve(ctx context.Context) ([]OpenOperation, error) {
 			if err != nil {
 				return nil, fmt.Errorf("audit events of %s: %w", op.ID, err)
 			}
-			if j, err = judge(op, live, events); err != nil {
+			if j, err = judge(op, live, events, a.Identity); err != nil {
 				return nil, err
 			}
 		}
 		if !j.ended {
 			if a.Audit == nil {
 				j.missing += "; no audit source is configured"
+			}
+			if j.diagnose {
+				if err := a.Journal.SetDiagnosis(ctx, op.ID, j.missing); err != nil {
+					return nil, err
+				}
 			}
 			open = append(open, OpenOperation{Operation: op, Missing: j.missing})
 			continue

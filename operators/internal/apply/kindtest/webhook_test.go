@@ -19,16 +19,24 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/getloopscale/loop-runtime/operators/api/objectcontract"
+	"github.com/getloopscale/loop-runtime/operators/internal/apply"
+	"github.com/getloopscale/loop-runtime/operators/internal/createuid"
 )
 
 // holdingWebhook is a validating webhook, served by the test process, that admits every
@@ -45,31 +53,52 @@ type holdingWebhook struct {
 // server reaches the test process.
 func kindGateway(t *testing.T) string {
 	t.Helper()
+	gw, err := webhookHost()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return gw
+}
+
+// webhookHost is the address the API server reaches the test process at:
+// OPERATOR_APPLY_WEBHOOK_HOST when set (a cluster other than kind), else the IPv4 gateway of
+// the kind docker network.
+func webhookHost() (string, error) {
+	if h := os.Getenv("OPERATOR_APPLY_WEBHOOK_HOST"); h != "" {
+		return h, nil
+	}
 	out, err := exec.Command("docker", "network", "inspect", "kind",
 		"--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}").Output()
 	if err != nil {
-		t.Fatalf("docker network inspect kind: %v", err)
+		return "", fmt.Errorf("docker network inspect kind: %w", err)
 	}
 	for _, f := range strings.Fields(string(out)) {
 		if ip := net.ParseIP(f); ip != nil && ip.To4() != nil {
-			return f
+			return f, nil
 		}
 	}
-	t.Fatalf("the kind network has no IPv4 gateway: %q", out)
-	return ""
+	return "", fmt.Errorf("the kind network has no IPv4 gateway: %q", out)
 }
 
 func selfSigned(t *testing.T, ip string) (tls.Certificate, []byte) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	pair, caPEM, err := selfSignedFor(ip)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return pair, caPEM
+}
+
+func selfSignedFor(ip string) (tls.Certificate, []byte, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, nil, err
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: "holding-webhook"},
 		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
+		NotAfter:              time.Now().Add(3 * time.Hour),
 		IPAddresses:           []net.IP{net.ParseIP(ip)},
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
@@ -78,18 +107,18 @@ func selfSigned(t *testing.T, ip string) (tls.Certificate, []byte) {
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
-		t.Fatal(err)
+		return tls.Certificate{}, nil, err
 	}
 	keyDER, err := x509.MarshalECPrivateKey(key)
 	if err != nil {
-		t.Fatal(err)
+		return tls.Certificate{}, nil, err
 	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	pair, err := tls.X509KeyPair(certPEM, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
 	if err != nil {
-		t.Fatal(err)
+		return tls.Certificate{}, nil, err
 	}
-	return pair, certPEM
+	return pair, certPEM, nil
 }
 
 func startHoldingWebhook(t *testing.T, ns string) *holdingWebhook {
@@ -190,4 +219,109 @@ func (h *holdingWebhook) waitHeld(t *testing.T) {
 
 func (h *holdingWebhook) release() {
 	h.once.Do(func() { close(h.released) })
+}
+
+// createUIDAnswers switches the create-uid webhook: while false it answers 503, and the API
+// server, under failurePolicy Ignore, admits the request without its audit annotation, as it
+// would with the webhook down.
+var createUIDAnswers atomic.Bool
+
+// startCreateUIDWebhook serves the operator's create-uid webhook from the test process for
+// the whole run and registers it for the CREATE of every namespaced kind of the type matrix,
+// then waits until a CREATE's audit event carries its annotation.
+func startCreateUIDWebhook(ctx context.Context, c client.Client, audit auditLog) (func(), error) {
+	createUIDAnswers.Store(true)
+	host, err := webhookHost()
+	if err != nil {
+		return nil, err
+	}
+	pair, caPEM, err := selfSignedFor(host)
+	if err != nil {
+		return nil, err
+	}
+	ln, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		return nil, err
+	}
+	handler := createuid.Handler()
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !createUIDAnswers.Load() {
+				http.Error(w, "switched off by the test", http.StatusServiceUnavailable)
+				return
+			}
+			handler.ServeHTTP(w, r)
+		}),
+		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12},
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() { _ = srv.ServeTLS(ln, "", "") }()
+
+	groups := map[string][]string{}
+	for _, k := range objectcontract.Kinds() {
+		if k.Namespaced {
+			groups[k.Group] = append(groups[k.Group], k.Resource)
+		}
+	}
+	var rules []admissionregistrationv1.RuleWithOperations
+	for group, resources := range groups {
+		rules = append(rules, admissionregistrationv1.RuleWithOperations{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
+			Rule: admissionregistrationv1.Rule{APIGroups: []string{group}, APIVersions: []string{"*"}, Resources: resources,
+				Scope: ptr.To(admissionregistrationv1.NamespacedScope)},
+		})
+	}
+	url := fmt.Sprintf("https://%s:%d/validate", host, ln.Addr().(*net.TCPAddr).Port)
+	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "loop-runtime-create-uid"},
+		Webhooks: []admissionregistrationv1.ValidatingWebhook{{
+			Name:         createuid.WebhookName,
+			ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &url, CABundle: caPEM},
+			Rules:        rules,
+			NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+				Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpNotIn, Values: []string{"kube-system"},
+			}}},
+			// The webhook never refuses; when it cannot answer, the request goes on without
+			// the annotation, and the operator keeps that CREATE open with its diagnosis.
+			FailurePolicy:           ptr.To(admissionregistrationv1.Ignore),
+			SideEffects:             ptr.To(admissionregistrationv1.SideEffectClassNone),
+			TimeoutSeconds:          ptr.To[int32](5),
+			AdmissionReviewVersions: []string{"v1"},
+		}},
+	}
+	if err := c.Create(ctx, cfg); err != nil {
+		_ = srv.Close()
+		return nil, fmt.Errorf("create-uid webhook configuration: %w", err)
+	}
+	stop := func() {
+		_ = c.Delete(context.Background(), cfg)
+		_ = srv.Close()
+	}
+	// The API server picks the configuration up asynchronously.
+	deadline := time.Now().Add(2 * time.Minute)
+	for i := 0; ; i++ {
+		probe := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: fmt.Sprintf("create-uid-probe-%d", i)}}
+		id := fmt.Sprintf("create-uid-probe-%d-%d", time.Now().UnixNano(), i)
+		if err := c.Create(apply.WithAuditID(ctx, id), probe); err != nil {
+			stop()
+			return nil, fmt.Errorf("probe CREATE: %w", err)
+		}
+		time.Sleep(time.Second)
+		events, err := audit.Events(ctx, id)
+		if err != nil {
+			stop()
+			return nil, err
+		}
+		for _, ev := range events {
+			if ev.Stage == apply.StageResponseComplete && ev.Annotations[createuid.AuditAnnotation] == string(probe.UID) && probe.UID != "" {
+				_ = c.Delete(ctx, probe)
+				return stop, nil
+			}
+		}
+		_ = c.Delete(ctx, probe)
+		if time.Now().After(deadline) {
+			stop()
+			return nil, fmt.Errorf("no CREATE's audit event carried %s within two minutes (last events: %+v)", createuid.AuditAnnotation, events)
+		}
+	}
 }

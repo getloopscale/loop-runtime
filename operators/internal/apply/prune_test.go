@@ -84,7 +84,7 @@ func pruneFixtureWith(t *testing.T, c client.Client, children []child, records [
 			t.Fatal(err)
 		}
 	}
-	return &Applier{Writer: c, Reader: c, Journal: j, Owner: Owner{UID: testOwner, Revision: 10}, Generation: 1}, c
+	return &Applier{Writer: c, Reader: c, Journal: j, Identity: testIdentity, Owner: Owner{UID: testOwner, Revision: 10}, Generation: 1}, c
 }
 
 // Codex on #1074: the old prune took an annotation or a label for ownership and deleted by

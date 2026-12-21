@@ -10,7 +10,6 @@
 package kindtest
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -27,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -58,6 +58,9 @@ var (
 	scheme     = runtime.NewScheme()
 	// kindNode is the docker container of the cluster's node, for the audit log.
 	kindNode = os.Getenv("KIND_NODE")
+	// operatorIdentity is the user the tests' requests are authenticated as: the identity
+	// the operator's audit events are tied to.
+	operatorIdentity string
 )
 
 func TestMain(m *testing.M) {
@@ -88,7 +91,24 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "platform namespace:", err)
 		os.Exit(2)
 	}
-	os.Exit(m.Run())
+	review := &authenticationv1.SelfSubjectReview{}
+	if err := c.Create(context.Background(), review); err != nil {
+		fmt.Fprintln(os.Stderr, "who the tests run as:", err)
+		os.Exit(2)
+	}
+	operatorIdentity = review.Status.UserInfo.Username
+	if operatorIdentity == "" {
+		fmt.Fprintln(os.Stderr, "the SelfSubjectReview names no user")
+		os.Exit(2)
+	}
+	stop, err := startCreateUIDWebhook(context.Background(), c, auditLog{})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "create-uid webhook:", err)
+		os.Exit(2)
+	}
+	code := m.Run()
+	stop()
+	os.Exit(code)
 }
 
 // countingClient counts the writes that reach the API server, the journal's included; dry
@@ -377,6 +397,7 @@ func (e *env) restartAt(revision int64, failAt int, p writePoint, loseResponse b
 		Reader:     e.raw,
 		Journal:    &apply.ConfigMapJournal{Client: e.writer, Reader: e.raw, Namespace: platformNamespace, Name: e.journal},
 		Audit:      e.audit,
+		Identity:   operatorIdentity,
 		Owner:      apply.Owner{UID: ownerUID, Revision: revision},
 		Generation: 1,
 	}
@@ -920,43 +941,59 @@ func waitStep(t *testing.T, c client.Client, ns string, index int64) {
 	})
 }
 
-// auditLog reads the API server audit log from the kind node. kube-apiserver writes it in
-// blocking mode, but an empty answer is still read as "no event yet", never as "no request".
+// auditLog reads the API server audit log. The kind source greps the log file on the node;
+// another cluster plugs its source (CloudWatch Logs for EKS) in behind searchAudit, which
+// returns the raw lines holding a string. An empty answer is read as "no event yet", never as
+// "no request".
 type auditLog struct{}
 
-func (auditLog) Events(ctx context.Context, auditID string) ([]apply.AuditEvent, error) {
-	out, err := exec.CommandContext(ctx, "docker", "exec", kindNode, "cat", "/var/log/kubernetes/audit/audit.log").Output()
-	if err != nil {
-		return nil, fmt.Errorf("read the audit log: %w", err)
+// searchAudit returns the audit log lines that contain needle.
+func searchAudit(ctx context.Context, needle string) ([][]byte, error) {
+	out, err := exec.CommandContext(ctx, "docker", "exec", kindNode, "grep", "-F", "--", needle, "/var/log/kubernetes/audit/audit.log").Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil, nil // grep found nothing
 	}
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	if err != nil {
+		return nil, fmt.Errorf("search the audit log: %w", err)
+	}
+	return bytes.Split(bytes.TrimSpace(out), []byte("\n")), nil
+}
+
+// rawAuditEvent is the part of an audit.k8s.io/v1 Event the tests read.
+type rawAuditEvent struct {
+	AuditID string `json:"auditID"`
+	Stage   string `json:"stage"`
+	Verb    string `json:"verb"`
+	User    struct {
+		Username string `json:"username"`
+	} `json:"user"`
+	ObjectRef struct {
+		APIGroup    string `json:"apiGroup"`
+		Resource    string `json:"resource"`
+		Subresource string `json:"subresource"`
+		Namespace   string `json:"namespace"`
+		Name        string `json:"name"`
+	} `json:"objectRef"`
+	ResponseStatus struct {
+		Code int `json:"code"`
+	} `json:"responseStatus"`
+	ResponseObject struct {
+		Metadata struct {
+			UID types.UID `json:"uid"`
+		} `json:"metadata"`
+	} `json:"responseObject"`
+	Annotations map[string]string `json:"annotations"`
+}
+
+func (auditLog) Events(ctx context.Context, auditID string) ([]apply.AuditEvent, error) {
+	lines, err := searchAudit(ctx, auditID)
+	if err != nil {
+		return nil, err
+	}
 	var events []apply.AuditEvent
-	for sc.Scan() {
-		line := sc.Bytes()
-		if !bytes.Contains(line, []byte(auditID)) {
-			continue
-		}
-		var ev struct {
-			AuditID   string `json:"auditID"`
-			Stage     string `json:"stage"`
-			Verb      string `json:"verb"`
-			ObjectRef struct {
-				APIGroup    string `json:"apiGroup"`
-				Resource    string `json:"resource"`
-				Subresource string `json:"subresource"`
-				Namespace   string `json:"namespace"`
-				Name        string `json:"name"`
-			} `json:"objectRef"`
-			ResponseStatus struct {
-				Code int `json:"code"`
-			} `json:"responseStatus"`
-			ResponseObject struct {
-				Metadata struct {
-					UID types.UID `json:"uid"`
-				} `json:"metadata"`
-			} `json:"responseObject"`
-		}
+	for _, line := range lines {
+		var ev rawAuditEvent
 		if err := json.Unmarshal(line, &ev); err != nil {
 			return nil, fmt.Errorf("audit line: %w", err)
 		}
@@ -967,10 +1004,10 @@ func (auditLog) Events(ctx context.Context, auditID string) ([]apply.AuditEvent,
 			AuditID: ev.AuditID, Stage: ev.Stage, Verb: ev.Verb, APIGroup: ev.ObjectRef.APIGroup,
 			Resource: ev.ObjectRef.Resource, Subresource: ev.ObjectRef.Subresource,
 			Namespace: ev.ObjectRef.Namespace, Name: ev.ObjectRef.Name, Code: ev.ResponseStatus.Code,
-			ObjectUID: ev.ResponseObject.Metadata.UID,
+			ObjectUID: ev.ResponseObject.Metadata.UID, User: ev.User.Username, Annotations: ev.Annotations,
 		})
 	}
-	return events, sc.Err()
+	return events, nil
 }
 
 // auditedWrites returns, from the API server audit log, every completed UPDATE or PATCH of
@@ -979,31 +1016,13 @@ func (auditLog) Events(ctx context.Context, auditID string) ([]apply.AuditEvent,
 // evidence that no such write reached the API server.
 func auditedWrites(t *testing.T, ns, resource, name, who string) []string {
 	t.Helper()
-	out, err := exec.Command("docker", "exec", kindNode, "cat", "/var/log/kubernetes/audit/audit.log").Output()
+	lines, err := searchAudit(context.Background(), `"namespace":"`+ns+`"`)
 	if err != nil {
-		t.Fatalf("read the audit log: %v", err)
+		t.Fatal(err)
 	}
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
 	var writes []string
-	for sc.Scan() {
-		line := sc.Bytes()
-		if !bytes.Contains(line, []byte(`"namespace":"`+ns+`"`)) {
-			continue
-		}
-		var ev struct {
-			Stage string `json:"stage"`
-			Verb  string `json:"verb"`
-			User  struct {
-				Username string `json:"username"`
-			} `json:"user"`
-			ObjectRef struct {
-				Resource    string `json:"resource"`
-				Subresource string `json:"subresource"`
-				Namespace   string `json:"namespace"`
-				Name        string `json:"name"`
-			} `json:"objectRef"`
-		}
+	for _, line := range lines {
+		var ev rawAuditEvent
 		if err := json.Unmarshal(line, &ev); err != nil {
 			t.Fatalf("audit line: %v", err)
 		}
@@ -1012,9 +1031,6 @@ func auditedWrites(t *testing.T, ns, resource, name, who string) []string {
 			continue
 		}
 		writes = append(writes, fmt.Sprintf("%s %s/%s by %s", ev.Verb, ev.ObjectRef.Resource, ev.ObjectRef.Subresource, ev.User.Username))
-	}
-	if err := sc.Err(); err != nil {
-		t.Fatal(err)
 	}
 	return writes
 }

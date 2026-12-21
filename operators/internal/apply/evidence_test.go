@@ -17,6 +17,9 @@ import (
 
 var gvkServiceTest = schema.GroupVersionKind{Version: "v1", Kind: "Service"}
 
+// testIdentity is the username the operator's requests are authenticated as in these tests.
+const testIdentity = "system:serviceaccount:loop-runtime-system:cell-operator"
+
 func createOp() Operation {
 	return Operation{
 		ID: "op-create", Kind: OpCreate, Resource: "services",
@@ -37,7 +40,7 @@ func applyOp() Operation {
 func event(op Operation, stage string, code int) AuditEvent {
 	verb := map[OpKind]string{OpCreate: "create", OpApply: "patch", OpPatch: "patch", OpDelete: "delete"}[op.Kind]
 	return AuditEvent{AuditID: op.ID, Stage: stage, Verb: verb, APIGroup: op.Ref.GVK.Group, Resource: op.Resource,
-		Namespace: op.Ref.Namespace, Name: op.Ref.Name, Code: code}
+		Namespace: op.Ref.Namespace, Name: op.Ref.Name, Code: code, User: testIdentity}
 }
 
 func liveService(uid, rv, operation string) *unstructured.Unstructured {
@@ -57,7 +60,7 @@ func liveService(uid, rv, operation string) *unstructured.Unstructured {
 func TestOperationWithoutEvidenceStaysOpenWhateverItsAge(t *testing.T) {
 	op := createOp()
 	for _, events := range [][]AuditEvent{nil, {event(op, "RequestReceived", 0)}} {
-		j, err := judge(op, nil, events)
+		j, err := judge(op, nil, events, testIdentity)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +69,7 @@ func TestOperationWithoutEvidenceStaysOpenWhateverItsAge(t *testing.T) {
 		}
 	}
 	// A clone of the object without the operation's annotation proves nothing about it.
-	if j, _ := judge(op, liveService("u-9", "3", "another-op"), nil); j.ended {
+	if j, _ := judge(op, liveService("u-9", "3", "another-op"), nil, testIdentity); j.ended {
 		t.Errorf("an object without the operation's annotation ended the CREATE: %s", j.reason)
 	}
 }
@@ -76,7 +79,7 @@ func TestOperationWithoutEvidenceStaysOpenWhateverItsAge(t *testing.T) {
 // operation stayed open for good.
 func TestCreateAnsweredWithSuccessEndsEvenWhenTheObjectIsGone(t *testing.T) {
 	op := createOp()
-	j, err := judge(op, nil, []AuditEvent{event(op, "RequestReceived", 0), event(op, StageResponseComplete, 201)})
+	j, err := judge(op, nil, []AuditEvent{event(op, "RequestReceived", 0), event(op, StageResponseComplete, 201)}, testIdentity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +104,7 @@ func TestOnlyDefiniteAnswersEndAnOperation(t *testing.T) {
 		{StagePanic, 500, false},
 	}
 	for _, c := range cases {
-		j, err := judge(op, nil, []AuditEvent{event(op, c.stage, c.code)})
+		j, err := judge(op, nil, []AuditEvent{event(op, c.stage, c.code)}, testIdentity)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -124,7 +127,7 @@ func TestEvidenceOfAnotherRequestIsRefused(t *testing.T) {
 		"an event of another operation": {{AuditID: "op-x", Stage: StageResponseComplete, Verb: "create", Resource: "services", Namespace: "env", Name: "web", Code: 201}},
 	}
 	for name, events := range cases {
-		if _, err := judge(op, nil, events); !errors.Is(err, ErrContradictoryEvidence) {
+		if _, err := judge(op, nil, events, testIdentity); !errors.Is(err, ErrContradictoryEvidence) {
 			t.Errorf("%s: err = %v, want ErrContradictoryEvidence", name, err)
 		}
 	}
@@ -145,7 +148,7 @@ func TestConditionalWriteEndsWhenItsPreconditionCanNoLongerHold(t *testing.T) {
 		{"object still at the version read", liveService("u-1", "7", ""), false},
 	}
 	for _, c := range cases {
-		j, err := judge(op, c.live, nil)
+		j, err := judge(op, c.live, nil, testIdentity)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -154,7 +157,7 @@ func TestConditionalWriteEndsWhenItsPreconditionCanNoLongerHold(t *testing.T) {
 		}
 	}
 	// At the version read, a no-op apply answered 200 without moving it.
-	if j, _ := judge(op, liveService("u-1", "7", ""), []AuditEvent{event(op, StageResponseComplete, 200)}); !j.ended {
+	if j, _ := judge(op, liveService("u-1", "7", ""), []AuditEvent{event(op, StageResponseComplete, 200)}, testIdentity); !j.ended {
 		t.Errorf("an apply answered 200 stayed open: %s", j.missing)
 	}
 }
@@ -187,10 +190,10 @@ func TestCreateIsBoundOnlyToTheUIDTheAuditLogShowsItStored(t *testing.T) {
 		{"annotation alone", nil, false, ""},
 		{"audit shows the live UID", created("u-live"), true, "u-live"},
 		{"audit shows another UID: the live object is a clone", created("u-original"), true, "u-original"},
-		{"audit without the response body", created(""), true, ""},
+		{"audit without any UID: the identity of what it stored is indeterminate", created(""), false, ""},
 	}
 	for _, c := range cases {
-		j, err := judge(op, live, c.events)
+		j, err := judge(op, live, c.events, testIdentity)
 		if err != nil {
 			t.Fatal(err)
 		}

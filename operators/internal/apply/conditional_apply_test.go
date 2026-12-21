@@ -96,7 +96,7 @@ func TestEveryApplyNamesTheUIDAndVersionItRead(t *testing.T) {
 func TestApplyWithoutUIDDoesNotEndWhenTheObjectIsGone(t *testing.T) {
 	op := applyOp()
 	op.Ref.UID = ""
-	if j, err := judge(op, nil, nil); err != nil || j.ended {
+	if j, err := judge(op, nil, nil, testIdentity); err != nil || j.ended {
 		t.Errorf("an apply without a UID precondition ended on the object being gone: %+v, %v", j, err)
 	}
 }
