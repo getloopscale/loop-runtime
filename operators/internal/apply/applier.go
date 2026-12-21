@@ -437,7 +437,12 @@ func (a *Applier) begin(ctx context.Context, kind OpKind, ref ObjectRef, subreso
 func (a *Applier) finish(ctx context.Context, op Operation, err error, rec *Record) error {
 	if err == nil || definite(err) {
 		if cerr := a.Journal.Complete(ctx, op.ID, recordIf(err == nil, rec)); cerr != nil {
-			return errors.Join(err, cerr)
+			// The write's own answer is kept as text only: a caller that restarts on a
+			// refused precondition must not restart on a journal that failed.
+			if err != nil {
+				return fmt.Errorf("record the end of operation %s: %w (the write answered: %v)", op.ID, cerr, err)
+			}
+			return fmt.Errorf("record the end of operation %s: %w", op.ID, cerr)
 		}
 	}
 	return err
