@@ -27,20 +27,28 @@ type bundlePublisher struct {
 
 // publish returns the source id the client deploys ("ch-" and the digest of the
 // canonical archive, so one tree always answers one id) and the archive itself.
-func (p bundlePublisher) publish(ctx context.Context, tenantID string, bundle *os.File) (string, sourcearchive.Archive, *loopruntimeerrors.LoopRuntimeError) {
-	got, err := sourcearchive.Stage(ctx, p.objects, p.bucket, tenantID, bundle, 0, p.limits)
+// The archive is recorded before it is uploaded, under the lock the collector
+// takes, so the collector never deletes the object an upload just wrote.
+func (p bundlePublisher) publish(ctx context.Context, tenantID string, bundle *os.File, prov provenance) (string, sourcearchive.Archive, *loopruntimeerrors.LoopRuntimeError) {
+	packed, err := sourcearchive.Pack(bundle, 0, p.limits)
 	if err != nil {
 		if sourcearchive.Refused(err) {
 			slog.Info("source upload refused", "team_id", tenantID, "error", err)
 			return "", sourcearchive.Archive{}, loopruntimeerrors.ErrSourceArchiveRejected
 		}
-		slog.Error("source upload: staging the archive failed", "team_id", tenantID, "error", err)
+		slog.Error("source upload: packing the archive failed", "team_id", tenantID, "error", err)
 		return "", sourcearchive.Archive{}, loopruntimeerrors.ErrSourceUploadFailed
 	}
-	ref := sourcearchive.UploadRef(got.Digest)
-	if err := p.archives.Record(ctx, tenantID, ref, sourcearchive.Record{Archive: got, Origin: sourcearchive.OriginUpload}); err != nil {
+	defer packed.Close()
+	ref := sourcearchive.UploadRef(packed.Digest)
+	rec := sourcearchive.Record{Archive: packed.Archive, Origin: sourcearchive.OriginUpload, CommitSHA: prov.commit, TreeModified: prov.treeModified}
+	if err := p.archives.Record(ctx, tenantID, ref, rec); err != nil {
 		slog.Error("source upload: recording the archive failed", "team_id", tenantID, "ref", ref, "error", err)
 		return "", sourcearchive.Archive{}, loopruntimeerrors.ErrSourceUploadFailed
 	}
-	return ref, got, nil
+	if err := packed.Upload(ctx, p.objects, p.bucket, tenantID); err != nil {
+		slog.Error("source upload: storing the archive failed", "team_id", tenantID, "ref", ref, "error", err)
+		return "", sourcearchive.Archive{}, loopruntimeerrors.ErrSourceUploadFailed
+	}
+	return ref, packed.Archive, nil
 }

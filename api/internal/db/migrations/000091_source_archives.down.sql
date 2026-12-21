@@ -6,6 +6,8 @@
 
 BEGIN;
 
+DROP TABLE IF EXISTS source_uploads;
 DROP TABLE IF EXISTS source_archives;
+DROP INDEX IF EXISTS idx_builds_tenant_commit;
 
 COMMIT;

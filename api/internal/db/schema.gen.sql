@@ -1042,6 +1042,7 @@ CREATE TABLE public.source_archives (
     origin text NOT NULL,
     commit_sha text DEFAULT ''::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_used_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT source_archives_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT source_archives_origin_check CHECK ((origin = ANY (ARRAY['upload'::text, 'github'::text]))),
     CONSTRAINT source_archives_size_bytes_check CHECK ((size_bytes > 0)),
@@ -1049,6 +1050,33 @@ CREATE TABLE public.source_archives (
 );
 
 ALTER TABLE ONLY public.source_archives FORCE ROW LEVEL SECURITY;
+
+-- Name: source_uploads; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.source_uploads (
+    id bigint NOT NULL,
+    tenant_id text NOT NULL,
+    source_ref text NOT NULL,
+    commit_sha text DEFAULT ''::text NOT NULL,
+    tree_modified boolean DEFAULT false NOT NULL,
+    uploaded_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_uploads_commit_sha_check CHECK (((commit_sha = ''::text) OR (commit_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'::text)))
+);
+
+ALTER TABLE ONLY public.source_uploads FORCE ROW LEVEL SECURITY;
+
+-- Name: source_uploads_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+
+CREATE SEQUENCE public.source_uploads_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+-- Name: source_uploads_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+
+ALTER SEQUENCE public.source_uploads_id_seq OWNED BY public.source_uploads.id;
 
 -- Name: sse_events; Type: TABLE; Schema: public; Owner: -
 
@@ -1307,6 +1335,10 @@ ALTER TABLE ONLY public.audit_log ALTER COLUMN id SET DEFAULT nextval('public.au
 -- Name: platform_events id; Type: DEFAULT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.platform_events ALTER COLUMN id SET DEFAULT nextval('public.platform_events_id_seq'::regclass);
+
+-- Name: source_uploads id; Type: DEFAULT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.source_uploads ALTER COLUMN id SET DEFAULT nextval('public.source_uploads_id_seq'::regclass);
 
 -- Name: sse_events id; Type: DEFAULT; Schema: public; Owner: -
 
@@ -1591,6 +1623,11 @@ ALTER TABLE ONLY public.secrets
 ALTER TABLE ONLY public.source_archives
     ADD CONSTRAINT source_archives_pkey PRIMARY KEY (tenant_id, source_ref);
 
+-- Name: source_uploads source_uploads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.source_uploads
+    ADD CONSTRAINT source_uploads_pkey PRIMARY KEY (id);
+
 -- Name: sse_events sse_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.sse_events
@@ -1724,6 +1761,10 @@ CREATE INDEX idx_builds_processing_since ON public.builds USING btree (processin
 -- Name: idx_builds_project_ref; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_builds_project_ref ON public.builds USING btree (project_ref, created_at DESC);
+
+-- Name: idx_builds_tenant_commit; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_builds_tenant_commit ON public.builds USING btree (tenant_id, commit_sha);
 
 -- Name: idx_builds_tenant_project; Type: INDEX; Schema: public; Owner: -
 
@@ -1968,6 +2009,14 @@ CREATE INDEX idx_secrets_lookup ON public.secrets USING btree (tenant_id, projec
 -- Name: idx_secrets_tenant_project_env; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_secrets_tenant_project_env ON public.secrets USING btree (tenant_id, project_id, environment);
+
+-- Name: idx_source_archives_digest; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_source_archives_digest ON public.source_archives USING btree (tenant_id, digest);
+
+-- Name: idx_source_uploads_ref; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_source_uploads_ref ON public.source_uploads USING btree (tenant_id, source_ref, uploaded_at DESC);
 
 -- Name: idx_sse_events_build; Type: INDEX; Schema: public; Owner: -
 
@@ -2355,6 +2404,11 @@ ALTER TABLE ONLY public.scale_sync_queue
 
 ALTER TABLE ONLY public.source_archives
     ADD CONSTRAINT source_archives_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+-- Name: source_uploads source_uploads_tenant_id_source_ref_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.source_uploads
+    ADD CONSTRAINT source_uploads_tenant_id_source_ref_fkey FOREIGN KEY (tenant_id, source_ref) REFERENCES public.source_archives(tenant_id, source_ref) ON DELETE CASCADE;
 
 -- Name: subscriptions subscriptions_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -2859,6 +2913,18 @@ CREATE POLICY source_archives_tenant_isolation ON public.source_archives USING (
 -- Name: source_archives source_archives_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY source_archives_worker_cross_tenant ON public.source_archives TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: source_uploads; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.source_uploads ENABLE ROW LEVEL SECURITY;
+
+-- Name: source_uploads source_uploads_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY source_uploads_tenant_isolation ON public.source_uploads USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: source_uploads source_uploads_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY source_uploads_worker_cross_tenant ON public.source_uploads TO loop_runtime_worker USING (true) WITH CHECK (true);
 
 -- Name: subscriptions; Type: ROW SECURITY; Schema: public; Owner: -
 

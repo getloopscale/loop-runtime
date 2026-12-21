@@ -51,6 +51,10 @@ buckets:
     policy: none
   - name: loop-runtime-builds
     policy: none
+  # The dependency cache of the builds, kept apart from the sources so it can expire
+  # (lifecycle-job.yaml); the sources are collected by reference, never by age.
+  - name: loop-runtime-build-cache
+    policy: none
 
 # --- Metrics ---
 # Enable Prometheus metrics endpoint for Grafana dashboards.

@@ -186,6 +186,18 @@ func (s *S3Store) Open(ctx context.Context, bucket, key string) (io.ReadCloser, 
 	return object, nil
 }
 
+// Remove deletes the one object at key. A key that does not exist is not an
+// error: S3 answers a delete of it the same way.
+func (s *S3Store) Remove(ctx context.Context, bucket, key string) error {
+	if bucket == "" || key == "" {
+		return fmt.Errorf("objectstore: bucket and key are required")
+	}
+	if err := s.client.RemoveObject(ctx, bucket, key, minio.RemoveObjectOptions{}); err != nil {
+		return fmt.Errorf("objectstore: remove %s/%s: %w", bucket, key, err)
+	}
+	return nil
+}
+
 // DeletePrefix removes every object whose key starts with prefix. The prefix
 // must end in "/" so it names a directory: "artifacts/acme/art-1" would also
 // match the objects of "artifacts/acme/art-10".

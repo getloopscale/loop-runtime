@@ -13,6 +13,11 @@
 -- A reference maps to one archive for good: the same commit packs to the same digest,
 -- and a different digest for a recorded reference is refused (integrity, not update).
 -- commit_sha is provenance only, empty for an upload made outside a Git work tree.
+--
+-- Archives are collected by reference, never by age alone (sourcearchive.Collector): an
+-- archive stays while a build references one of its source references, or while one of
+-- them was recorded or resolved within the grace window (last_used_at). The bucket that
+-- holds them has no expiry rule, so a retained build can be redeployed however old it is.
 
 BEGIN;
 
@@ -24,8 +29,13 @@ CREATE TABLE source_archives (
     origin      TEXT        NOT NULL CHECK (origin IN ('upload', 'github')),
     commit_sha  TEXT        NOT NULL DEFAULT '',
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_used_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant_id, source_ref)
 );
+
+-- The collector looks up, for each archive, whether a build still names it.
+CREATE INDEX idx_builds_tenant_commit ON builds (tenant_id, commit_sha);
+CREATE INDEX idx_source_archives_digest ON source_archives (tenant_id, digest);
 
 ALTER TABLE source_archives ENABLE ROW LEVEL SECURITY;
 ALTER TABLE source_archives FORCE ROW LEVEL SECURITY;
@@ -35,7 +45,8 @@ CREATE POLICY source_archives_tenant_isolation ON source_archives
     WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 
 -- A GitHub push and a preview stage and resolve their archive from the webhook path,
--- which may run on the worker pool, as the builds they submit do.
+-- which may run on the worker pool, as the builds they submit do; the collector runs
+-- there too, across tenants.
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'loop_runtime_worker') THEN
@@ -44,8 +55,42 @@ BEGIN
 END
 $$;
 
+-- source_uploads: where each upload came from. An upload's reference is the digest of its
+-- tree ("ch-<digest>"), so two uploads of one tree from two commits share a reference;
+-- the commit each was made from, and whether its work tree had changes the commit does
+-- not hold, belong to the upload, not to the archive. Provenance only: nothing resolves
+-- or builds through it, and an upload from outside a Git work tree has no commit.
+CREATE TABLE source_uploads (
+    id            BIGSERIAL   PRIMARY KEY,
+    tenant_id     TEXT        NOT NULL,
+    source_ref    TEXT        NOT NULL,
+    commit_sha    TEXT        NOT NULL DEFAULT '' CHECK (commit_sha = '' OR commit_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
+    tree_modified BOOLEAN     NOT NULL DEFAULT false,
+    uploaded_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    FOREIGN KEY (tenant_id, source_ref) REFERENCES source_archives (tenant_id, source_ref) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_source_uploads_ref ON source_uploads (tenant_id, source_ref, uploaded_at DESC);
+
+ALTER TABLE source_uploads ENABLE ROW LEVEL SECURITY;
+ALTER TABLE source_uploads FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY source_uploads_tenant_isolation ON source_uploads
+    USING      (tenant_id = current_setting('app.tenant_id', true))
+    WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'loop_runtime_worker') THEN
+        EXECUTE 'CREATE POLICY source_uploads_worker_cross_tenant ON source_uploads TO loop_runtime_worker USING (true) WITH CHECK (true)';
+    END IF;
+END
+$$;
+
 -- The verbs the engine's source archive queries run, which worker_role_grants_test.go
 -- derives from the code.
-GRANT SELECT, INSERT, UPDATE ON source_archives TO loop_runtime_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON source_archives TO loop_runtime_worker;
+GRANT SELECT, INSERT ON source_uploads TO loop_runtime_worker;
+GRANT USAGE, SELECT ON SEQUENCE source_uploads_id_seq TO loop_runtime_worker;
 
 COMMIT;

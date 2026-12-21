@@ -82,17 +82,23 @@ spec:
               mc mb --ignore-existing local/loop-runtime-builds
               mc mb --ignore-existing local/loop-runtime-artifacts
               mc mb --ignore-existing local/loop-runtime-static-assets
+              mc mb --ignore-existing local/loop-runtime-build-cache
 
-              # Apply lifecycle rule: expire cache entries after 30 days
-              # This prevents unbounded cache growth from lockfile hash changes.
-              # Each new lockfile version creates a new cache key; old ones expire.
-              mc ilm rule add local/loop-runtime-builds \
-                --expire-days 30 \
-                --prefix "" \
-                --tags "" 2>/dev/null || echo "Lifecycle rule already exists or update not needed"
+              # Build sources never expire by age: a redeploy of a retained build
+              # downloads its source again, and the API collects the archives no
+              # build references (sourcearchive.Collector). Drop the age rule an
+              # earlier version of this job left on the bucket.
+              if mc ilm rule ls local/loop-runtime-builds >/dev/null 2>&1; then
+                mc ilm rule rm --all --force local/loop-runtime-builds
+              fi
+
+              # The dependency cache has a bucket of its own so it can expire:
+              # each lockfile version writes a new key, and old keys are never read.
+              mc ilm rule add local/loop-runtime-build-cache --expire-days 30 \
+                || echo "Lifecycle rule already exists on loop-runtime-build-cache"
 
               echo "MinIO lifecycle rules configured successfully"
-              mc ilm rule ls local/loop-runtime-builds
+              mc ilm rule ls local/loop-runtime-build-cache
           env:
             - name: HOME
               value: /tmp

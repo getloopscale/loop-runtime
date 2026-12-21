@@ -7,43 +7,146 @@ package generated
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const getSourceArchive = `-- name: GetSourceArchive :one
-SELECT digest, size_bytes, origin, commit_sha
-FROM source_archives
-WHERE tenant_id = $1 AND source_ref = $2
+const deleteCollectableSourceArchives = `-- name: DeleteCollectableSourceArchives :execrows
+DELETE FROM source_archives sa
+WHERE sa.tenant_id = $1 AND sa.digest = $2
+  AND NOT EXISTS (
+    SELECT 1 FROM source_archives keep
+    WHERE keep.tenant_id = sa.tenant_id AND keep.digest = sa.digest
+      AND (keep.last_used_at >= $3::timestamptz
+           OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = keep.tenant_id AND b.commit_sha = keep.source_ref))
+  )
 `
 
-type GetSourceArchiveParams struct {
+type DeleteCollectableSourceArchivesParams struct {
+	TenantID    string             `json:"tenant_id"`
+	Digest      string             `json:"digest"`
+	UnusedSince pgtype.Timestamptz `json:"unused_since"`
+}
+
+// Deletes every reference of one archive, only if the archive is still collectable: the
+// same rule as ListCollectableSourceDigests, checked again under LockSourceDigest.
+func (q *Queries) DeleteCollectableSourceArchives(ctx context.Context, db DBTX, arg DeleteCollectableSourceArchivesParams) (int64, error) {
+	result, err := db.Exec(ctx, deleteCollectableSourceArchives, arg.TenantID, arg.Digest, arg.UnusedSince)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const listCollectableSourceDigests = `-- name: ListCollectableSourceDigests :many
+SELECT DISTINCT sa.tenant_id, sa.digest
+FROM source_archives sa
+WHERE NOT EXISTS (
+    SELECT 1 FROM source_archives keep
+    WHERE keep.tenant_id = sa.tenant_id AND keep.digest = sa.digest
+      AND (keep.last_used_at >= $1::timestamptz
+           OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = keep.tenant_id AND b.commit_sha = keep.source_ref))
+)
+ORDER BY sa.tenant_id, sa.digest
+LIMIT $2::int
+`
+
+type ListCollectableSourceDigestsParams struct {
+	UnusedSince pgtype.Timestamptz `json:"unused_since"`
+	MaxDigests  int32              `json:"max_digests"`
+}
+
+type ListCollectableSourceDigestsRow struct {
+	TenantID string `json:"tenant_id"`
+	Digest   string `json:"digest"`
+}
+
+// The archives no build references and no stage or build used since @unused_since.
+func (q *Queries) ListCollectableSourceDigests(ctx context.Context, db DBTX, arg ListCollectableSourceDigestsParams) ([]ListCollectableSourceDigestsRow, error) {
+	rows, err := db.Query(ctx, listCollectableSourceDigests, arg.UnusedSince, arg.MaxDigests)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCollectableSourceDigestsRow
+	for rows.Next() {
+		var i ListCollectableSourceDigestsRow
+		if err := rows.Scan(&i.TenantID, &i.Digest); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSourceUploads = `-- name: ListSourceUploads :many
+SELECT commit_sha, tree_modified, uploaded_at
+FROM source_uploads
+WHERE tenant_id = $1 AND source_ref = $2
+ORDER BY uploaded_at DESC, id DESC
+`
+
+type ListSourceUploadsParams struct {
 	TenantID  string `json:"tenant_id"`
 	SourceRef string `json:"source_ref"`
 }
 
-type GetSourceArchiveRow struct {
-	Digest    string `json:"digest"`
-	SizeBytes int64  `json:"size_bytes"`
-	Origin    string `json:"origin"`
-	CommitSha string `json:"commit_sha"`
+type ListSourceUploadsRow struct {
+	CommitSha    string             `json:"commit_sha"`
+	TreeModified bool               `json:"tree_modified"`
+	UploadedAt   pgtype.Timestamptz `json:"uploaded_at"`
 }
 
-func (q *Queries) GetSourceArchive(ctx context.Context, db DBTX, arg GetSourceArchiveParams) (GetSourceArchiveRow, error) {
-	row := db.QueryRow(ctx, getSourceArchive, arg.TenantID, arg.SourceRef)
-	var i GetSourceArchiveRow
-	err := row.Scan(
-		&i.Digest,
-		&i.SizeBytes,
-		&i.Origin,
-		&i.CommitSha,
-	)
-	return i, err
+func (q *Queries) ListSourceUploads(ctx context.Context, db DBTX, arg ListSourceUploadsParams) ([]ListSourceUploadsRow, error) {
+	rows, err := db.Query(ctx, listSourceUploads, arg.TenantID, arg.SourceRef)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSourceUploadsRow
+	for rows.Next() {
+		var i ListSourceUploadsRow
+		if err := rows.Scan(&i.CommitSha, &i.TreeModified, &i.UploadedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockSourceDigest = `-- name: LockSourceDigest :exec
+
+SELECT pg_advisory_xact_lock(hashtextextended($1::text || '/' || $2::text, 0))
+`
+
+type LockSourceDigestParams struct {
+	TenantID string `json:"tenant_id"`
+	Digest   string `json:"digest"`
+}
+
+// source_archives: the canonical archive each source reference of a tenant resolves to.
+// Written when an upload, a push or a preview stages its archive; read when a build is
+// submitted; deleted by the collector once no build and no recent use needs it.
+// Serializes the writers of one archive object: a stage that records a reference before
+// it uploads, and the collector that deletes the rows and then the object. Held until
+// the end of the transaction.
+func (q *Queries) LockSourceDigest(ctx context.Context, db DBTX, arg LockSourceDigestParams) error {
+	_, err := db.Exec(ctx, lockSourceDigest, arg.TenantID, arg.Digest)
+	return err
 }
 
 const recordSourceArchive = `-- name: RecordSourceArchive :one
-
 INSERT INTO source_archives (tenant_id, source_ref, digest, size_bytes, origin, commit_sha)
 VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (tenant_id, source_ref) DO UPDATE SET source_ref = source_archives.source_ref
+ON CONFLICT (tenant_id, source_ref) DO UPDATE SET last_used_at = CASE
+    WHEN source_archives.digest = EXCLUDED.digest AND source_archives.size_bytes = EXCLUDED.size_bytes
+    THEN now() ELSE source_archives.last_used_at END
 RETURNING digest, size_bytes
 `
 
@@ -61,12 +164,9 @@ type RecordSourceArchiveRow struct {
 	SizeBytes int64  `json:"size_bytes"`
 }
 
-// source_archives: the canonical archive each source reference of a tenant resolves to.
-// Written when an upload, a push or a preview stages its archive; read when a build is
-// submitted.
-// Records the archive of a reference, or keeps the row already there. Returns the
-// recorded digest and size, so the caller can refuse a reference that would now name
-// different bytes.
+// Records the archive of a reference, or keeps the row already there and marks it used.
+// Returns the recorded digest and size, so the caller can refuse a reference that would
+// now name different bytes.
 func (q *Queries) RecordSourceArchive(ctx context.Context, db DBTX, arg RecordSourceArchiveParams) (RecordSourceArchiveRow, error) {
 	row := db.QueryRow(ctx, recordSourceArchive,
 		arg.TenantID,
@@ -78,5 +178,61 @@ func (q *Queries) RecordSourceArchive(ctx context.Context, db DBTX, arg RecordSo
 	)
 	var i RecordSourceArchiveRow
 	err := row.Scan(&i.Digest, &i.SizeBytes)
+	return i, err
+}
+
+const recordSourceUpload = `-- name: RecordSourceUpload :exec
+INSERT INTO source_uploads (tenant_id, source_ref, commit_sha, tree_modified)
+VALUES ($1, $2, $3, $4)
+`
+
+type RecordSourceUploadParams struct {
+	TenantID     string `json:"tenant_id"`
+	SourceRef    string `json:"source_ref"`
+	CommitSha    string `json:"commit_sha"`
+	TreeModified bool   `json:"tree_modified"`
+}
+
+// Keeps where one upload came from, beside the archive its reference resolves to.
+func (q *Queries) RecordSourceUpload(ctx context.Context, db DBTX, arg RecordSourceUploadParams) error {
+	_, err := db.Exec(ctx, recordSourceUpload,
+		arg.TenantID,
+		arg.SourceRef,
+		arg.CommitSha,
+		arg.TreeModified,
+	)
+	return err
+}
+
+const resolveSourceArchive = `-- name: ResolveSourceArchive :one
+UPDATE source_archives SET last_used_at = now()
+WHERE tenant_id = $1 AND source_ref = $2
+RETURNING digest, size_bytes, origin, commit_sha
+`
+
+type ResolveSourceArchiveParams struct {
+	TenantID  string `json:"tenant_id"`
+	SourceRef string `json:"source_ref"`
+}
+
+type ResolveSourceArchiveRow struct {
+	Digest    string `json:"digest"`
+	SizeBytes int64  `json:"size_bytes"`
+	Origin    string `json:"origin"`
+	CommitSha string `json:"commit_sha"`
+}
+
+// Returns the archive of a reference and marks it used, so the collector keeps it while
+// the build it is resolved for is being created. The row lock also waits for a collector
+// that is deleting it: the reference then resolves to nothing, never to a deleted object.
+func (q *Queries) ResolveSourceArchive(ctx context.Context, db DBTX, arg ResolveSourceArchiveParams) (ResolveSourceArchiveRow, error) {
+	row := db.QueryRow(ctx, resolveSourceArchive, arg.TenantID, arg.SourceRef)
+	var i ResolveSourceArchiveRow
+	err := row.Scan(
+		&i.Digest,
+		&i.SizeBytes,
+		&i.Origin,
+		&i.CommitSha,
+	)
 	return i, err
 }

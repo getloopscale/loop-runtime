@@ -263,8 +263,11 @@ func TestUploadAnswersSourceUploadFailedWhenThePlatformFails(t *testing.T) {
 		if code != http.StatusInternalServerError || body["code"] != "SOURCE_UPLOAD_FAILED" {
 			t.Fatalf("want 500 SOURCE_UPLOAD_FAILED, got %d %v", code, body)
 		}
-		if len(archives.records) != 0 {
-			t.Fatal("recorded an archive object storage does not hold")
+		// The reference is recorded before the upload (so the collector cannot
+		// delete the object an upload writes), but the client is answered no id
+		// to deploy; a retry records it again and uploads the object.
+		if _, answered := body["commit_sha"]; answered {
+			t.Fatalf("a failed upload answered a source id: %v", body)
 		}
 	})
 	t.Run("registry", func(t *testing.T) {

@@ -573,13 +573,23 @@ type Secret struct {
 }
 
 type SourceArchive struct {
-	TenantID  string             `json:"tenant_id"`
-	SourceRef string             `json:"source_ref"`
-	Digest    string             `json:"digest"`
-	SizeBytes int64              `json:"size_bytes"`
-	Origin    string             `json:"origin"`
-	CommitSha string             `json:"commit_sha"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	TenantID   string             `json:"tenant_id"`
+	SourceRef  string             `json:"source_ref"`
+	Digest     string             `json:"digest"`
+	SizeBytes  int64              `json:"size_bytes"`
+	Origin     string             `json:"origin"`
+	CommitSha  string             `json:"commit_sha"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
+}
+
+type SourceUpload struct {
+	ID           int64              `json:"id"`
+	TenantID     string             `json:"tenant_id"`
+	SourceRef    string             `json:"source_ref"`
+	CommitSha    string             `json:"commit_sha"`
+	TreeModified bool               `json:"tree_modified"`
+	UploadedAt   pgtype.Timestamptz `json:"uploaded_at"`
 }
 
 type SseEvent struct {

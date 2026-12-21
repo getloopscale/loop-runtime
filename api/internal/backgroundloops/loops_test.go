@@ -112,3 +112,21 @@ func TestCNAMETargetIsTheCnameLabelUnderTheBaseDomain(t *testing.T) {
 		t.Fatalf("CNAMETarget = %q", got)
 	}
 }
+
+type stubObjectRemover struct{}
+
+func (stubObjectRemover) Remove(context.Context, string, string) error { return nil }
+
+// Source archives are collected by reference only where an object store is
+// wired to remove them; nothing else expires them.
+func TestBuildAddsTheSourceCollectorOnlyWithAnObjectRemover(t *testing.T) {
+	without := loopNames(buildWith(t, Deps{}))
+	with := loopNames(buildWith(t, Deps{SourceObjects: stubObjectRemover{}}))
+
+	if slices.Contains(without, "source-archive-collector") {
+		t.Errorf("loops without an object store = %v, want no collector", without)
+	}
+	if !slices.Contains(with, "source-archive-collector") {
+		t.Errorf("loops with an object store = %v, want the source archive collector", with)
+	}
+}

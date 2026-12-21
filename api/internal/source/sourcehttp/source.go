@@ -62,12 +62,16 @@ const maxServicesJSONSize int64 = 256 * 1024
 // CommitSHA is the source id a deploy names ("ch-" and the archive digest); the
 // field keeps its name because the deploy request carries the same id in its
 // commit_sha. SourceDigest and SourceSize identify the archive the build
-// downloads and verifies.
+// downloads and verifies. SourceCommit and SourceTreeModified echo the
+// provenance the client sent: where the tree came from, never what a deploy
+// names.
 type SourceUploadResponse struct {
-	CommitSHA    string   `json:"commit_sha"`
-	SourceDigest string   `json:"source_digest"`
-	SourceSize   int64    `json:"source_size"`
-	Apps         []string `json:"apps"`
+	CommitSHA          string   `json:"commit_sha"`
+	SourceDigest       string   `json:"source_digest"`
+	SourceSize         int64    `json:"source_size"`
+	SourceCommit       string   `json:"source_commit,omitempty"`
+	SourceTreeModified bool     `json:"source_tree_modified"`
+	Apps               []string `json:"apps"`
 }
 
 // ObjectUploader uploads objects to S3-compatible storage (Spaces/MinIO).
@@ -162,7 +166,7 @@ func (h *SourceHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	defer form.close()
 
 	publisher := bundlePublisher{objects: h.objects, archives: h.archives, bucket: h.sourceBucket, limits: h.treeLimits}
-	sourceID, staged, perr := publisher.publish(ctx, uc.TenantID, form.bundle)
+	sourceID, staged, perr := publisher.publish(ctx, uc.TenantID, form.bundle, form.provenance)
 	if perr != nil {
 		httpio.WriteLoopRuntimeError(w, perr)
 		return
@@ -171,6 +175,8 @@ func (h *SourceHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	appNames := source.AppNamesFromManifest(form.manifest)
 	sort.Strings(appNames)
 	httpio.WriteJSON(w, http.StatusOK, SourceUploadResponse{
-		CommitSHA: sourceID, SourceDigest: staged.Digest, SourceSize: staged.Size, Apps: appNames,
+		CommitSHA: sourceID, SourceDigest: staged.Digest, SourceSize: staged.Size,
+		SourceCommit: form.provenance.commit, SourceTreeModified: form.provenance.treeModified,
+		Apps: appNames,
 	})
 }

@@ -416,8 +416,8 @@ func (d *AutoDeployer) packSource(ctx context.Context, installationID int64, own
 	return packed, nil
 }
 
-// stageSource stores the packed archive under its digest and records it under
-// the commit. No Git runs: the archive is the whole of what a build of this
+// stageSource records the packed archive under the commit and stores it under
+// its digest. No Git runs: the archive is the whole of what a build of this
 // commit receives, and the commit is kept as provenance.
 func (d *AutoDeployer) stageSource(ctx context.Context, src *sourcearchive.Packed, tenantID, commitSHA string) error {
 	if d.cfg.ObjectStore == nil || d.cfg.SourceArchives == nil {
@@ -427,12 +427,14 @@ func (d *AutoDeployer) stageSource(ctx context.Context, src *sourcearchive.Packe
 	if bucket == "" {
 		bucket = defaultSourceBucket
 	}
-	if err := src.Upload(ctx, d.cfg.ObjectStore, bucket, tenantID); err != nil {
-		return fmt.Errorf("stage source of %s: %w", commitSHA, err)
-	}
+	// Recorded before the upload: the record marks the archive used under its
+	// lock, so the collector cannot delete the object this upload writes.
 	rec := sourcearchive.Record{Archive: src.Archive, Origin: sourcearchive.OriginGitHub, CommitSHA: commitSHA}
 	if err := d.cfg.SourceArchives.Record(ctx, tenantID, commitSHA, rec); err != nil {
 		return fmt.Errorf("record source of %s: %w", commitSHA, err)
+	}
+	if err := src.Upload(ctx, d.cfg.ObjectStore, bucket, tenantID); err != nil {
+		return fmt.Errorf("stage source of %s: %w", commitSHA, err)
 	}
 	d.cfg.Logger.Info("source archive staged", "bucket", bucket,
 		"key", sourcearchive.ObjectKey(tenantID, src.Digest), "sha", commitSHA, "bytes", src.Size)
