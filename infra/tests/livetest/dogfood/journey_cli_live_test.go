@@ -57,6 +57,9 @@ const (
 	cliRuntimeLogWindow = 25              // seconds one `logs --runtime` is left to stream
 	cliRuntimeLogWait   = 2 * time.Minute
 	cliProjectGone      = 5 * time.Minute
+	// cliDeleteTimeout covers `project delete`, which since loopscale 0.7.0 waits
+	// up to 10 minutes for a deletion the API runs in the background.
+	cliDeleteTimeout = 11 * time.Minute
 )
 
 // cliProjectList is what `project list --json` answers.
@@ -143,9 +146,9 @@ var _ = Describe("CLI", Ordered, Label("live", "dogfood", "cli"), func() {
 			Project string `json:"project"`
 			Status  string `json:"status"`
 		}
-		run(step+": loopscale project delete "+CLIProject+" --yes --json", cliCommandTimeout, &answer,
+		result := run(step+": loopscale project delete "+CLIProject+" --yes --json", cliDeleteTimeout, &answer,
 			"project", "delete", CLIProject, "--yes", "--json")
-		Expect(answer.Status).To(Equal("deleted"), step+": the CLI reports the project deleted")
+		Expect(answer.Status).To(Equal("deleted"), step+": the CLI reports the project deleted\n%s", result.Report())
 		must("", WaitFor(ctx, step+": `project list` no longer has "+CLIProject, cliProjectGone, pollInterval, func(context.Context) (bool, string) {
 			return !projectListed(step), "still listed"
 		}))
