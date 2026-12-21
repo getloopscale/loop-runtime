@@ -53,6 +53,7 @@ func TestJournalFailureAfterARefusedWriteStopsTheStep(t *testing.T) {
 	if err := j.Complete(ctx, "op-mw", record(gvkMiddlewareTest, "middlewares", "settings", "u-mw", 1)); err != nil {
 		t.Fatal(err)
 	}
+	authorize(t, j, 2)
 	a := &Applier{Writer: c, Reader: c, Journal: j, Owner: Owner{UID: testOwner, Revision: 2}, Generation: 1}
 	want := &unstructured.Unstructured{}
 	want.SetGroupVersionKind(gvkMiddlewareTest)

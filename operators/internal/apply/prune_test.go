@@ -75,6 +75,7 @@ func pruneFixture(t *testing.T, children []child, records []*Record) (*Applier, 
 		}
 	}
 	j := newJournal(t, c)
+	authorize(t, j, 10)
 	for i, rec := range records {
 		if err := j.Complete(ctx, "rec-"+string(rune('a'+i)), rec); err != nil {
 			t.Fatal(err)
@@ -113,7 +114,7 @@ func TestPruneDeletesOnlyWhatTheJournalProvesThisOwnerCreated(t *testing.T) {
 	a, c := pruneFixture(t, children, records)
 	desired := []Desired{{Object: child{gvk: gvkServiceTest, name: "desired"}.object()}}
 	// Revision 9 still serves: its inventory protects "protected" from every writer.
-	if err := a.Journal.Serve(ctx, 9, []types.UID{"u-protected"}); err != nil {
+	if err := a.Journal.Serve(ctx, 1, 9, ProtectServed, []types.UID{"u-protected"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -169,7 +170,7 @@ func TestAbsenceWaitsForACreateWithoutEvidence(t *testing.T) {
 	ctx := context.Background()
 	a, _ := pruneFixture(t, nil, nil)
 	pending := createOp()
-	pending.Generation = 1
+	pending.Generation, pending.Revision = 1, 10
 	if err := a.Journal.Begin(ctx, pending); err != nil {
 		t.Fatal(err)
 	}

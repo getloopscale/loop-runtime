@@ -124,8 +124,8 @@ func (a *Applier) Prune(ctx context.Context, namespace string, desired []Desired
 		}
 		propagation, reason := a.authorizeDelete(inv, item)
 		if reason == "" {
-			if rev, ok := served[item.GetUID()]; ok {
-				reason = fmt.Sprintf("in the inventory of revision %d, still served", rev)
+			if p, ok := served[item.GetUID()]; ok {
+				reason = "protected as " + p.String()
 			}
 		}
 		if reason != "" {

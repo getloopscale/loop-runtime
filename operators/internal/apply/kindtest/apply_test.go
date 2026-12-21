@@ -760,3 +760,69 @@ func TestRecoveredCreateNeverAdoptsAClone(t *testing.T) {
 		t.Errorf("the clone was written: spec %v", spec)
 	}
 }
+
+// TestDeleteAndProtectionNeverOverlap: a DELETE and a protection of the same object, in both
+// orders, with the DELETE held after its Begin was stored (codex, third review of #1074).
+// DELETE first: the protection is refused while the DELETE is in flight, and the object goes.
+// Protection first: the DELETE is refused at Begin, and the object stays.
+func TestDeleteAndProtectionNeverOverlap(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "protect-order")
+	controller := &apply.ConfigMapJournal{Client: e.raw, Reader: e.raw, Namespace: platformNamespace, Name: e.journal}
+	if err := e.applyAll(ctx, []apply.Desired{middleware(e.ns, "victim", "a")}); err != nil {
+		t.Fatal(err)
+	}
+
+	// DELETE first, held after its Begin.
+	e.restart(2, 0, false)
+	victim := get(t, e.raw, gvkMiddleware, e.ns, "victim")
+	held, release := e.writer.holdWrite("delete Middleware/victim")
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.applier.Prune(ctx, e.ns, nil)
+		done <- err
+	}()
+	select {
+	case <-held:
+	case err := <-done:
+		t.Fatalf("the prune finished without sending the DELETE: %v", err)
+	}
+	err := controller.Serve(ctx, 1, 2, apply.ProtectServed, []types.UID{victim.GetUID()})
+	close(release)
+	if perr := <-done; perr != nil {
+		t.Fatalf("the held prune: %v", perr)
+	}
+	if !errors.Is(err, apply.ErrDeletePending) {
+		t.Fatalf("protection while the DELETE was in flight: err = %v, want ErrDeletePending", err)
+	}
+	waitFor(t, time.Minute, "the Middleware to be gone", func() (bool, error) {
+		err := e.raw.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "victim"}, object(gvkMiddleware, e.ns, "victim", nil))
+		return apierrors.IsNotFound(err), err
+	})
+
+	// Protection first: the DELETE is refused when it begins.
+	e.restart(3, 0, false)
+	if err := e.applyAll(ctx, []apply.Desired{middleware(e.ns, "victim", "b")}); err != nil {
+		t.Fatal(err)
+	}
+	victim = get(t, e.raw, gvkMiddleware, e.ns, "victim")
+	if err := controller.Serve(ctx, 1, 3, apply.ProtectActive, []types.UID{victim.GetUID()}); err != nil {
+		t.Fatal(err)
+	}
+	e.restart(3, 0, false)
+	err = e.applier.Delete(ctx, apply.RefOf(victim), metav1.DeletePropagationBackground)
+	if !errors.Is(err, apply.ErrProtected) {
+		t.Fatalf("DELETE of a protected object: err = %v, want ErrProtected", err)
+	}
+	if now := get(t, e.raw, gvkMiddleware, e.ns, "victim"); now.GetUID() != victim.GetUID() {
+		t.Fatalf("the protected Middleware was replaced: UID %s, was %s", now.GetUID(), victim.GetUID())
+	}
+	residues, err := e.applier.Prune(ctx, e.ns, nil)
+	if err != nil || len(residues) != 1 {
+		t.Fatalf("prune of a protected object: residues %v err %v, want it left with its reason", residues, err)
+	}
+	t.Logf("left: %v", residues)
+	for _, o := range e.drain(t) {
+		t.Errorf("operation left open: %s", o)
+	}
+}

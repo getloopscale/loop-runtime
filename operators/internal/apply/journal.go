@@ -97,6 +97,11 @@ var (
 	// ErrProtected: a DELETE of an object that a revision still served holds in its
 	// inventory.
 	ErrProtected = errors.New("the object is in the inventory of a revision still served")
+	// ErrDeletePending: an object cannot be protected while a DELETE of it is in flight; it
+	// is protected once the DELETE has drained and the object has been read again.
+	ErrDeletePending = errors.New("a DELETE of the object is in flight")
+	// ErrUnauthorizedRevision: the revision was not authorized by the controller.
+	ErrUnauthorizedRevision = errors.New("the revision is not the one the controller authorized")
 )
 
 // ConfigMapJournal keeps the journal of one environment in one ConfigMap of a platform
@@ -117,7 +122,7 @@ const (
 	prefixCreate     = "create."
 	prefixObject     = "object."
 	prefixState      = "state."
-	prefixServed     = "served."
+	prefixServed     = "protect."
 	prefixDerived    = "derived."
 	keyRevision      = "revision"
 	journalConflicts = 10
@@ -202,8 +207,8 @@ func (j *ConfigMapJournal) Begin(ctx context.Context, op Operation) error {
 		if st.Phase != PhaseOpen && op.Kind != OpDelete {
 			return fmt.Errorf("%w: generation %d refuses a %s of %s", ErrGenerationClosed, st.Generation, op.Kind, op.Ref)
 		}
-		// The newest revision that began an operation is the one in force: a writer of an
-		// older one is refused, whatever it writes.
+		// The revision the controller authorized is the only one that writes: an older
+		// writer is stale, a newer one was never authorized. Begin never moves it.
 		current, err := revisionOf(data)
 		if err != nil {
 			return err
@@ -211,16 +216,18 @@ func (j *ConfigMapJournal) Begin(ctx context.Context, op Operation) error {
 		if op.Revision < current {
 			return fmt.Errorf("%w: a %s of %s by revision %d, the journal is at %d", ErrStaleRevision, op.Kind, op.Ref, op.Revision, current)
 		}
+		if op.Revision > current {
+			return fmt.Errorf("%w: a %s of %s by revision %d, the controller authorized %d", ErrUnauthorizedRevision, op.Kind, op.Ref, op.Revision, current)
+		}
 		if op.Kind == OpDelete {
 			served, err := servedOf(data)
 			if err != nil {
 				return err
 			}
-			if rev, ok := served[op.Ref.UID]; ok {
-				return fmt.Errorf("%w: %s (UID %s) is served by revision %d", ErrProtected, op.Ref, op.Ref.UID, rev)
+			if p, ok := served[op.Ref.UID]; ok {
+				return fmt.Errorf("%w: %s (UID %s) is protected as %s", ErrProtected, op.Ref, op.Ref.UID, p)
 			}
 		}
-		data[keyRevision] = strconv.FormatInt(max(current, op.Revision), 10)
 		data[prefixPending+op.ID] = string(raw)
 		if op.Kind == OpCreate {
 			data[prefixCreate+op.ID] = string(raw)
@@ -229,31 +236,123 @@ func (j *ConfigMapJournal) Begin(ctx context.Context, op Operation) error {
 	})
 }
 
-// Serve records the inventory of a revision that serves traffic: the UIDs of the objects it
-// needs. While it is recorded, Begin refuses a DELETE of any of them, by any writer, in the
-// same conditional update that admits the DELETE. The controller records it before a newer
-// revision starts writing, and removes it (Retire) once that revision no longer serves.
-func (j *ConfigMapJournal) Serve(ctx context.Context, revision int64, uids []types.UID) error {
+// ProtectionRole names why a revision's objects must not be deleted.
+type ProtectionRole string
+
+const (
+	// ProtectActive: the revision the cell runs.
+	ProtectActive ProtectionRole = "active"
+	// ProtectServed: a revision that still receives traffic (the stable side of a canary).
+	ProtectServed ProtectionRole = "served"
+	// ProtectCandidate: the revision being rolled out.
+	ProtectCandidate ProtectionRole = "candidate"
+	// ProtectCompensation: what a rollback would go back to.
+	ProtectCompensation ProtectionRole = "compensation"
+)
+
+// Protection is one recorded inventory: the role, the revision and the UIDs it needs.
+type Protection struct {
+	Role     ProtectionRole
+	Revision int64
+}
+
+func (p Protection) String() string { return fmt.Sprintf("%s of revision %d", p.Role, p.Revision) }
+
+func protectionKey(role ProtectionRole, revision int64) string {
+	return prefixServed + string(role) + "." + strconv.FormatInt(revision, 10)
+}
+
+// Serve records the inventory a revision needs in a role. While it is recorded, Begin refuses
+// a DELETE of any of its objects, by any writer, in the same conditional update that admits
+// the DELETE; the protected set is the union of every recorded role and revision.
+func (j *ConfigMapJournal) Serve(ctx context.Context, generation, revision int64, role ProtectionRole, uids []types.UID) error {
 	raw, err := json.Marshal(uids)
 	if err != nil {
-		return fmt.Errorf("journal: encode the inventory of revision %d: %w", revision, err)
+		return fmt.Errorf("journal: encode the %s inventory of revision %d: %w", role, revision, err)
 	}
 	return j.mutate(ctx, func(data map[string]string) error {
-		data[prefixServed+strconv.FormatInt(revision, 10)] = string(raw)
+		if err := authorizedFor(data, generation, revision); err != nil {
+			return fmt.Errorf("protect the %s inventory of revision %d: %w", role, revision, err)
+		}
+		// A DELETE that began before this protection could still land: the protection waits
+		// until it drained and the object was read again.
+		want := map[types.UID]bool{}
+		for _, uid := range uids {
+			want[uid] = true
+		}
+		for k, v := range data {
+			if !strings.HasPrefix(k, prefixPending) {
+				continue
+			}
+			var op Operation
+			if err := json.Unmarshal([]byte(v), &op); err != nil {
+				return fmt.Errorf("journal: decode %s: %w", k, err)
+			}
+			if op.Kind == OpDelete && want[op.Ref.UID] {
+				return fmt.Errorf("%w: %s (UID %s), operation %s", ErrDeletePending, op.Ref, op.Ref.UID, op.ID)
+			}
+		}
+		data[protectionKey(role, revision)] = string(raw)
 		return nil
 	})
 }
 
-// Retire removes the inventory of a revision that no longer serves.
-func (j *ConfigMapJournal) Retire(ctx context.Context, revision int64) error {
+// authorizedFor checks a protection names the journal's generation and a revision the
+// controller authorized (the one in force, or an older one still protected).
+func authorizedFor(data map[string]string, generation, revision int64) error {
+	st, err := stateOf(data)
+	if err != nil {
+		return err
+	}
+	if st.Generation != generation {
+		return fmt.Errorf("%w: generation %d, journal holds %d", ErrStaleGeneration, generation, st.Generation)
+	}
+	current, err := revisionOf(data)
+	if err != nil {
+		return err
+	}
+	if revision > current {
+		return fmt.Errorf("%w: revision %d, the controller authorized %d", ErrUnauthorizedRevision, revision, current)
+	}
+	return nil
+}
+
+// Retire removes the inventory a revision needed in a role.
+func (j *ConfigMapJournal) Retire(ctx context.Context, generation, revision int64, role ProtectionRole) error {
 	return j.mutate(ctx, func(data map[string]string) error {
-		delete(data, prefixServed+strconv.FormatInt(revision, 10))
+		if err := authorizedFor(data, generation, revision); err != nil {
+			return fmt.Errorf("retire the %s inventory of revision %d: %w", role, revision, err)
+		}
+		delete(data, protectionKey(role, revision))
 		return nil
 	})
 }
 
-// Served returns the union of the inventories of the revisions still served, by UID.
-func (j *ConfigMapJournal) Served(ctx context.Context) (map[types.UID]int64, error) {
+// Authorize makes revision the one that writes, for generation. Only the controller calls
+// it, once it decided the revision; it never goes back.
+func (j *ConfigMapJournal) Authorize(ctx context.Context, generation, revision int64) error {
+	return j.mutate(ctx, func(data map[string]string) error {
+		st, err := stateOf(data)
+		if err != nil {
+			return err
+		}
+		if st.Generation != generation {
+			return fmt.Errorf("%w: authorize revision %d of generation %d, journal holds %d", ErrStaleGeneration, revision, generation, st.Generation)
+		}
+		current, err := revisionOf(data)
+		if err != nil {
+			return err
+		}
+		if revision < current {
+			return fmt.Errorf("%w: authorize revision %d, the journal is at %d", ErrStaleRevision, revision, current)
+		}
+		data[keyRevision] = strconv.FormatInt(revision, 10)
+		return nil
+	})
+}
+
+// Served returns the union of the recorded inventories, by UID.
+func (j *ConfigMapJournal) Served(ctx context.Context) (map[types.UID]Protection, error) {
 	cm, err := j.read(ctx)
 	if err != nil {
 		return nil, err
@@ -261,13 +360,17 @@ func (j *ConfigMapJournal) Served(ctx context.Context) (map[types.UID]int64, err
 	return servedOf(cm.Data)
 }
 
-func servedOf(data map[string]string) (map[types.UID]int64, error) {
-	out := map[types.UID]int64{}
+func servedOf(data map[string]string) (map[types.UID]Protection, error) {
+	out := map[types.UID]Protection{}
 	for k, v := range data {
 		if !strings.HasPrefix(k, prefixServed) {
 			continue
 		}
-		rev, err := strconv.ParseInt(strings.TrimPrefix(k, prefixServed), 10, 64)
+		role, revText, ok := strings.Cut(strings.TrimPrefix(k, prefixServed), ".")
+		if !ok {
+			return nil, fmt.Errorf("journal: %s names no role and revision", k)
+		}
+		rev, err := strconv.ParseInt(revText, 10, 64)
 		if err != nil {
 			return nil, fmt.Errorf("journal: %s: %w", k, err)
 		}
@@ -276,7 +379,7 @@ func servedOf(data map[string]string) (map[types.UID]int64, error) {
 			return nil, fmt.Errorf("journal: decode %s: %w", k, err)
 		}
 		for _, uid := range uids {
-			out[uid] = rev
+			out[uid] = Protection{Role: ProtectionRole(role), Revision: rev}
 		}
 	}
 	return out, nil

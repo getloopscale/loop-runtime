@@ -365,6 +365,12 @@ func (e *env) restartOn(revision int64, p writePoint, loseResponse bool) {
 }
 
 func (e *env) restartAt(revision int64, failAt int, p writePoint, loseResponse bool) {
+	// The controller authorizes the revision the process writes as, unless a newer one is
+	// already authorized: then the process plays a stale writer, which the journal refuses.
+	j := &apply.ConfigMapJournal{Client: e.raw, Reader: e.raw, Namespace: platformNamespace, Name: e.journal}
+	if err := j.Authorize(context.Background(), 1, revision); err != nil && !errors.Is(err, apply.ErrStaleRevision) {
+		e.t.Fatalf("authorize revision %d: %v", revision, err)
+	}
 	e.writer = &countingClient{Client: e.raw, failAt: failAt, failOn: p, loseResponse: loseResponse}
 	e.applier = &apply.Applier{
 		Writer:     e.writer,

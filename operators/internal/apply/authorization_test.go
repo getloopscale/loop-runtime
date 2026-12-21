@@ -34,9 +34,11 @@ func deleteOp(id string, uid types.UID, revision int64) Operation {
 func TestJournalRefusesADeleteOfAServedObjectAndAStaleWriter(t *testing.T) {
 	ctx := context.Background()
 	j := newJournal(t, fake.NewClientBuilder().Build())
-	if err := j.Serve(ctx, 1, []types.UID{"u-served"}); err != nil {
+	authorize(t, j, 1)
+	if err := j.Serve(ctx, 1, 1, ProtectServed, []types.UID{"u-served"}); err != nil {
 		t.Fatal(err)
 	}
+	authorize(t, j, 2)
 	if err := j.Begin(ctx, deleteOp("d1", "u-served", 2)); !errors.Is(err, ErrProtected) {
 		t.Errorf("DELETE of a served object: err = %v, want ErrProtected", err)
 	}
@@ -46,7 +48,7 @@ func TestJournalRefusesADeleteOfAServedObjectAndAStaleWriter(t *testing.T) {
 	if err := j.Begin(ctx, deleteOp("d3", "u-other-2", 1)); !errors.Is(err, ErrStaleRevision) {
 		t.Errorf("an operation of revision 1 after revision 2 began: err = %v, want ErrStaleRevision", err)
 	}
-	if err := j.Retire(ctx, 1); err != nil {
+	if err := j.Retire(ctx, 1, 1, ProtectServed); err != nil {
 		t.Fatal(err)
 	}
 	if err := j.Begin(ctx, deleteOp("d4", "u-served", 2)); err != nil {
@@ -65,7 +67,7 @@ func TestServeAndDeleteAreSerializedOnTheJournal(t *testing.T) {
 			cm, ok := obj.(*corev1.ConfigMap)
 			if ok && !served && cm.Data[prefixPending+"late"] != "" {
 				served = true
-				if err := other.Serve(ctx, 1, []types.UID{"u-target"}); err != nil {
+				if err := other.Serve(ctx, 1, 2, ProtectServed, []types.UID{"u-target"}); err != nil {
 					return err
 				}
 			}
@@ -73,6 +75,7 @@ func TestServeAndDeleteAreSerializedOnTheJournal(t *testing.T) {
 		},
 	}).Build()
 	j := newJournal(t, c)
+	authorize(t, j, 2)
 	other = &ConfigMapJournal{Client: c, Reader: c, Namespace: j.Namespace, Name: j.Name}
 	err := j.Begin(ctx, deleteOp("late", "u-target", 2))
 	if !served {
@@ -80,6 +83,115 @@ func TestServeAndDeleteAreSerializedOnTheJournal(t *testing.T) {
 	}
 	if !errors.Is(err, ErrProtected) {
 		t.Fatalf("DELETE that read no protection while one landed: err = %v, want ErrProtected", err)
+	}
+}
+
+func authorize(t *testing.T, j *ConfigMapJournal, revision int64) {
+	t.Helper()
+	if err := j.Authorize(context.Background(), 1, revision); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Codex, third review of #1074: Serve wrote its inventory unconditionally, so a DELETE that
+// began before it could still land on an object the inventory then protected. A protection
+// of an object with a DELETE in flight is refused until the DELETE drains.
+func TestProtectionWaitsForADeleteInFlight(t *testing.T) {
+	ctx := context.Background()
+	j := newJournal(t, fake.NewClientBuilder().Build())
+	authorize(t, j, 2)
+	if err := j.Begin(ctx, deleteOp("d1", "u-x", 2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Serve(ctx, 1, 2, ProtectServed, []types.UID{"u-x"}); !errors.Is(err, ErrDeletePending) {
+		t.Fatalf("protection of an object with a DELETE in flight: err = %v, want ErrDeletePending", err)
+	}
+	if served, err := j.Served(ctx); err != nil || len(served) != 0 {
+		t.Errorf("the refused protection was stored: %v (%v)", served, err)
+	}
+	if err := j.Complete(ctx, "d1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Serve(ctx, 1, 2, ProtectServed, []types.UID{"u-x"}); err != nil {
+		t.Errorf("protection once the DELETE drained: %v", err)
+	}
+}
+
+// The DELETE lands in the journal between the protection's read and its write: the write
+// conflicts, Serve decides again on what is stored and refuses.
+func TestDeleteAndServeAreSerializedOnTheJournal(t *testing.T) {
+	ctx := context.Background()
+	var other *ConfigMapJournal
+	begun := false
+	c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			cm, ok := obj.(*corev1.ConfigMap)
+			if ok && !begun && cm.Data[protectionKey(ProtectServed, 2)] != "" {
+				begun = true
+				if err := other.Begin(ctx, deleteOp("late", "u-target", 2)); err != nil {
+					return err
+				}
+			}
+			return cl.Update(ctx, obj, opts...)
+		},
+	}).Build()
+	j := newJournal(t, c)
+	authorize(t, j, 2)
+	other = &ConfigMapJournal{Client: c, Reader: c, Namespace: j.Namespace, Name: j.Name}
+	err := j.Serve(ctx, 1, 2, ProtectServed, []types.UID{"u-target"})
+	if !begun {
+		t.Fatal("the interleaving did not happen")
+	}
+	if !errors.Is(err, ErrDeletePending) {
+		t.Fatalf("protection that read no DELETE while one began: err = %v, want ErrDeletePending", err)
+	}
+}
+
+// Every role a revision is protected in counts: active, served, candidate and compensation.
+func TestEveryProtectionRoleProtects(t *testing.T) {
+	ctx := context.Background()
+	j := newJournal(t, fake.NewClientBuilder().Build())
+	authorize(t, j, 3)
+	roles := []ProtectionRole{ProtectActive, ProtectServed, ProtectCandidate, ProtectCompensation}
+	for i, role := range roles {
+		if err := j.Serve(ctx, 1, int64(i%3+1), role, []types.UID{types.UID("u-" + role)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, role := range roles {
+		if err := j.Begin(ctx, deleteOp("d-"+string(role), types.UID("u-"+role), 3)); !errors.Is(err, ErrProtected) {
+			t.Errorf("DELETE of an object protected as %s: err = %v, want ErrProtected", role, err)
+		}
+	}
+}
+
+// Only the controller moves the revision in force (Authorize). An operation of a revision it
+// never authorized is refused and moves nothing; a protection or a retirement of another
+// generation, or of a revision past the one authorized, is refused.
+func TestOnlyTheControllerAuthorizesARevision(t *testing.T) {
+	ctx := context.Background()
+	j := newJournal(t, fake.NewClientBuilder().Build())
+	authorize(t, j, 2)
+	if err := j.Begin(ctx, deleteOp("d-ahead", "u-a", 3)); !errors.Is(err, ErrUnauthorizedRevision) {
+		t.Errorf("an operation of revision 3 while 2 is authorized: err = %v, want ErrUnauthorizedRevision", err)
+	}
+	if err := j.Begin(ctx, deleteOp("d-now", "u-b", 2)); err != nil {
+		t.Errorf("the authorized revision was refused after an unauthorized one: %v", err)
+	}
+	if err := j.Serve(ctx, 1, 3, ProtectCandidate, []types.UID{"u-c"}); !errors.Is(err, ErrUnauthorizedRevision) {
+		t.Errorf("protection for revision 3 while 2 is authorized: err = %v, want ErrUnauthorizedRevision", err)
+	}
+	if err := j.Serve(ctx, 2, 2, ProtectActive, []types.UID{"u-c"}); !errors.Is(err, ErrStaleGeneration) {
+		t.Errorf("protection for another generation: err = %v, want ErrStaleGeneration", err)
+	}
+	if err := j.Serve(ctx, 1, 2, ProtectActive, []types.UID{"u-c"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Retire(ctx, 2, 2, ProtectActive); !errors.Is(err, ErrStaleGeneration) {
+		t.Errorf("retirement for another generation: err = %v, want ErrStaleGeneration", err)
+	}
+	if err := j.Authorize(ctx, 1, 1); !errors.Is(err, ErrStaleRevision) {
+		t.Errorf("the controller authorized an older revision: err = %v, want ErrStaleRevision", err)
 	}
 }
 
@@ -106,6 +218,7 @@ func TestAbsenceIsIndeterminateWhenTheListingIsIncomplete(t *testing.T) {
 			},
 		}).Build()
 		j := newJournal(t, c)
+		authorize(t, j, 1)
 		a := &Applier{Writer: c, Reader: c, Journal: j, Owner: Owner{UID: testOwner, Revision: 1}, Generation: 1}
 		if err := j.Close(ctx, 1); err != nil {
 			t.Fatal(err)

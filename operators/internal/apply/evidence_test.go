@@ -202,7 +202,7 @@ func TestCreateIsBoundOnlyToTheUIDTheAuditLogShowsItStored(t *testing.T) {
 	// Through Resolve: the clone is never recorded.
 	ctx := context.Background()
 	a, c := pruneFixture(t, []child{{gvk: gvkServiceTest, name: "web", uid: "u-clone", labelled: true, revision: "1", op: op.ID}}, nil)
-	op.Generation = 1
+	op.Generation, op.Revision = 1, 10
 	if err := a.Journal.Begin(ctx, op); err != nil {
 		t.Fatal(err)
 	}
