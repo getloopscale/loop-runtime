@@ -1,0 +1,10 @@
+# Every write is logged when the API server finishes it, so a test can read the outcome of a
+# request by the Audit-ID its journal operation sent.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages:
+  - RequestReceived
+rules:
+  - level: Metadata
+    verbs: ["create", "update", "patch", "delete"]
+  - level: None

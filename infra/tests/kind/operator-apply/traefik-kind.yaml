@@ -1,0 +1,12 @@
+# Overlay on infra/helm/traefik/values.yaml for one kind node: the websecure entry point on
+# NodePort 30443 (published by kind.yaml), one replica and no disruption budget.
+deployment:
+  replicas: 1
+podDisruptionBudget:
+  enabled: false
+service:
+  spec:
+    type: NodePort
+ports:
+  websecure:
+    nodePort: 30443

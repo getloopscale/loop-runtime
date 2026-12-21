@@ -19,7 +19,8 @@
 #
 # NOT COVERED, on purpose: `task quality:gates` (needs helmfile, kubeconform, actionlint,
 # trivy and golangci-lint, and fails loudly without them) and the operators suite
-# (Ginkgo plus envtest). The AWS emulator e2e runs in aws-emulator-e2e.yml, on the
+# (Ginkgo plus envtest). The operators apply package runs against kind in
+# operator-apply-kind.yml. The AWS emulator e2e runs in aws-emulator-e2e.yml, on the
 # promotion to main.
 #
 # Branch protection requires ONE check, `CI gate`. Its name is a contract with
@@ -640,6 +641,13 @@ jobs:
           npm ci --no-audit --no-fund --ignore-scripts
           npm run check
 
+  # The apply package of the cell operator against a real cell in kind, on every tier: it uses
+  # no secret, so a fork runs it too.
+  operator-apply-kind:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/operator-apply-kind.yml
+
   # ---------------------------------------------------------------------------
   # ONE required check. A required check that is SKIPPED reports as passing, so this job
   # runs always() and asserts every result itself, and each skip it accepts is named
@@ -647,7 +655,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, preprod-pins]
+    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, preprod-pins, operator-apply-kind]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -666,6 +674,7 @@ jobs:
           K6_SCRIPTS: ${{ needs.k6-scripts.result }}
           PINS_CHANGED: ${{ needs.changes.outputs.preprod_pins }}
           PREPROD_PINS: ${{ needs.preprod-pins.result }}
+          OPERATOR_APPLY_KIND: ${{ needs.operator-apply-kind.result }}
         run: |
           set -euo pipefail
           fail=0
@@ -675,6 +684,8 @@ jobs:
           [ "$PUBLIC" = success ] || bad "public-checks is $PUBLIC"
           # k6-scripts depends on no secret either.
           [ "$K6_SCRIPTS" = success ] || bad "k6-scripts is $K6_SCRIPTS"
+          # operator-apply-kind depends on no secret either.
+          [ "$OPERATOR_APPLY_KIND" = success ] || bad "operator-apply-kind is $OPERATOR_APPLY_KIND"
 
           if [ "$IS_PR" = true ]; then
             [ "$CHANGES" = success ] || bad "changes is $CHANGES"
