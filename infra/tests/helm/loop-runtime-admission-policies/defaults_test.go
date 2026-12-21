@@ -19,6 +19,7 @@
 package loopruntimeadmissionpolicies_test
 
 import (
+	"sort"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/infra/tests/helm/chartrender"
@@ -33,13 +34,36 @@ import (
 // loop-runtime-protect-platform-deletes-alerts; another,
 // loop-runtime-harbor-mirror-alerts, left with the Harbor mirror on 2026-09-25.
 const (
-	chartName        = "loop-runtime-admission-policies"
-	releaseName      = "loop-runtime-admission-policies-test"
-	expectedVAPs     = 7
-	expectedBindings = 7
-	expectedCIPs     = 1
-	expectedPRs      = 3
+	chartName    = "loop-runtime-admission-policies"
+	releaseName  = "loop-runtime-admission-policies-test"
+	expectedCIPs = 1
+	expectedPRs  = 3
 )
+
+// The policies each install receives, by name. The cells take the chart defaults;
+// core takes the values-mgmt.yaml overlay. The three cell delivery policies (#1066)
+// are on cells only.
+var expectedPoliciesByInstall = map[string]struct {
+	valuesFile string
+	policies   []string
+}{
+	"cell": {"", []string{
+		"loop-runtime-argocd-managed-by",
+		"loop-runtime-cell-operator-namespaces",
+		"loop-runtime-cell-operator-writes",
+		"loop-runtime-disallow-latest-tag",
+		"loop-runtime-environment-release",
+		"loop-runtime-protect-platform-networkpolicies",
+		"loop-runtime-require-image-digest",
+		"loop-runtime-require-image-signature",
+		"loop-runtime-require-resource-limits",
+		"loop-runtime-restrict-image-registries",
+	}},
+	"core": {"charts/loop-runtime-admission-policies/values-mgmt.yaml", []string{
+		"loop-runtime-protect-platform-deletes",
+		"loop-runtime-tenant-cr-shape",
+	}},
+}
 
 // VAP minimal schema — full type is in k8s.io/api/admissionregistration/v1
 // (vendored via terratest's deps).
@@ -84,9 +108,14 @@ type vapBindingDoc struct {
 
 func renderAll(t *testing.T) string {
 	t.Helper()
+	return renderWith(t, "")
+}
+
+func renderWith(t *testing.T, valuesFile string) string {
+	t.Helper()
 	chartPath, err := chartrender.ChartPath(chartName)
 	require.NoError(t, err)
-	opts, err := chartrender.NewOptions(chartPath, "")
+	opts, err := chartrender.NewOptions(chartPath, valuesFile)
 	require.NoError(t, err)
 	return chartrender.RenderTemplate(t, opts, chartPath, releaseName, nil)
 }
@@ -115,17 +144,27 @@ func renderBindings(t *testing.T) []vapBindingDoc {
 	return bs
 }
 
-func TestAdmission_VAPCount(t *testing.T) {
+// Each install renders exactly its policies, each with a binding of its own.
+func TestAdmission_PoliciesPerInstall(t *testing.T) {
 	t.Parallel()
-	require.Equalf(t, expectedVAPs, len(renderVAPs(t)),
-		"VAP count drifted — want %d, got %d", expectedVAPs, len(renderVAPs(t)))
-}
-
-func TestAdmission_VAPBindingCount(t *testing.T) {
-	t.Parallel()
-	require.Equalf(t, expectedBindings, len(renderBindings(t)),
-		"VAPBinding count drifted — want %d, got %d",
-		expectedBindings, len(renderBindings(t)))
+	for install, want := range expectedPoliciesByInstall {
+		rendered := renderWith(t, want.valuesFile)
+		var policies, bound []string
+		for _, d := range chartrender.SplitYAMLByKind(rendered, "ValidatingAdmissionPolicy") {
+			var v vapDoc
+			require.NoError(t, yaml.Unmarshal([]byte(d), &v))
+			policies = append(policies, v.Metadata.Name)
+		}
+		for _, d := range chartrender.SplitYAMLByKind(rendered, "ValidatingAdmissionPolicyBinding") {
+			var b vapBindingDoc
+			require.NoError(t, yaml.Unmarshal([]byte(d), &b))
+			bound = append(bound, b.Spec.PolicyName)
+		}
+		sort.Strings(policies)
+		sort.Strings(bound)
+		require.Equalf(t, want.policies, policies, "%s install: policies", install)
+		require.Equalf(t, want.policies, bound, "%s install: bindings, one per policy", install)
+	}
 }
 
 func TestAdmission_VAPandBindingCountsMatch(t *testing.T) {

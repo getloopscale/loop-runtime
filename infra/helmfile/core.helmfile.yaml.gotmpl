@@ -301,7 +301,7 @@ releases:
     namespace: loop-runtime-system
     chart: ../../charts/loop-runtime-crds
     values:
-      - {}
+      - ../../charts/loop-runtime-crds/values-core.yaml
     # No `needs:` — CRDs are foundational, must install first.
 
   # Wave -2: Ingress (depends on cert-manager for TLS)
