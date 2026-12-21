@@ -90,3 +90,30 @@ func TestEveryRenderedScaledObjectProjects(t *testing.T) {
 		}
 	}
 }
+
+// KEDA 2.16.1 (GetMetricTargetType) gives a cron trigger the metric type its
+// metricType field names, AverageValue when the field is absent, and refuses
+// Utilization; the HPA accepts no other type.
+func TestCronProjectionKeepsTheTriggersMetricType(t *testing.T) {
+	cron := func(metricType string) string {
+		field := ""
+		if metricType != "" {
+			field = "    metricType: " + metricType + "\n"
+		}
+		return "  - type: cron\n" + field + "    metadata: {timezone: Etc/UTC, start: \"0 8 * * *\", end: \"0 18 * * *\", desiredReplicas: \"3\"}\n"
+	}
+	for metricType, want := range map[string]string{"": "AverageValue", "AverageValue": "AverageValue", "Value": "Value"} {
+		p, err := ProjectScaledObject([]byte(scaledObjectYAML(0, 5, cron(metricType))))
+		if err != nil {
+			t.Fatalf("metricType %q: %v", metricType, err)
+		}
+		if len(p.Metrics) != 1 || p.Metrics[0].TargetType != want || p.Metrics[0].Target != "1" {
+			t.Errorf("metricType %q: projected %+v, want target type %s with target 1", metricType, p.Metrics, want)
+		}
+	}
+	for _, metricType := range []string{"Utilization", "Average"} {
+		if p, err := ProjectScaledObject([]byte(scaledObjectYAML(0, 5, cron(metricType)))); err == nil {
+			t.Errorf("metricType %q: projected %+v, want a refusal", metricType, p)
+		}
+	}
+}

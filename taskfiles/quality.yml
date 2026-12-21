@@ -337,6 +337,7 @@ tasks:
       - |
         set -e
         command -v helmfile >/dev/null 2>&1 || { echo "FAIL quality:gates: helmfile NOT on PATH — infra/tests/charts guards would silently SKIP (central guard TestVaultHostPublishedReach renders via helmfile). Install helmfile (CI/droplet MUST have it; local-dev: brew install helmfile / curl)." >&2; exit 1; }
+        command -v promtool >/dev/null 2>&1 || { echo "FAIL quality:gates: promtool NOT on PATH. TestCanaryAnalysisQueryScoresErrorsAsZero evaluates the canary analysis query with it and fails without it. Install the version pinned as PROMETHEUS_VERSION in .github/workflows/ci.yml: download prometheus-<version>.linux-amd64.tar.gz from https://github.com/prometheus/prometheus/releases, check its SHA-256 against PROMETHEUS_SHA256, and put its promtool on PATH." >&2; exit 1; }
         [ -z "${LOOP_RUNTIME_TEST_SKIP_HELMFILE:-}" ] || { echo "FAIL quality:gates: LOOP_RUNTIME_TEST_SKIP_HELMFILE=1 — central helmfile-render guard would SKIP silently in the gate. Unset it for real coverage." >&2; exit 1; }
         cd infra/tests && go test ./charts/ -count=1
       # The meta-guard locking THIS wiring runs INSIDE `go test ./charts/`

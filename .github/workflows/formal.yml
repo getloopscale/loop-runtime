@@ -1,0 +1,41 @@
+# TLA+ models of the customer delivery protocol (#1064), checked by TLC with
+# formal/delivery/check.sh quick. ci.yml calls it for a pull request that
+# changes the models and for every push. The deep profile runs by hand on a
+# dedicated host (see check.sh), never in a workflow.
+name: Formal models
+
+on:
+  workflow_call: {}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: TLC (quick)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          # The head of a pull request, not the merge GitHub synthesizes, so the
+          # result belongs to the commit that lands.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0 (SHA-pin; issue #233)
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check the models
+        # Below the job limit, so a stuck run still leaves time to upload its logs.
+        timeout-minutes: 45
+        env:
+          FORMAL_LOG_DIR: ${{ runner.temp }}/formal-logs
+        run: formal/delivery/check.sh quick
+      - name: Keep the TLC logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
+        with:
+          name: formal-logs
+          path: ${{ runner.temp }}/formal-logs
+          retention-days: 14

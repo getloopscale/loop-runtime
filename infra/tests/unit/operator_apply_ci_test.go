@@ -25,8 +25,8 @@ func TestCIGateRequiresTheOperatorApplyKindTests(t *testing.T) {
 		{"pull request, cancelled", map[string]string{"OPERATOR_APPLY_KIND": "cancelled"}, true},
 		{"pull request, skipped", map[string]string{"OPERATOR_APPLY_KIND": "skipped"}, true},
 		{"fork pull request, skipped", map[string]string{"IS_FORK": "true", "GO": "skipped", "TENANT": "skipped", "OPERATOR_APPLY_KIND": "skipped"}, true},
-		{"push to develop, red", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "OPERATOR_APPLY_KIND": "failure"}, true},
-		{"push to develop, green", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "OPERATOR_APPLY_KIND": "success"}, false},
+		{"push to develop, red", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "FORMAL": "success", "OPERATOR_APPLY_KIND": "failure"}, true},
+		{"push to develop, green", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "FORMAL": "success", "OPERATOR_APPLY_KIND": "success"}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

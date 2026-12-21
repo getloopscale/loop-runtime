@@ -4,14 +4,16 @@
 package testimages
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -134,23 +136,10 @@ func TestWorkflowContainerImagesComeFromAMirrorPinnedByDigest(t *testing.T) {
 func TestImageConstantsOfEveryTestComeFromAMirrorPinnedByDigest(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
 	found := 0
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			switch d.Name() {
-			case ".git", ".claude", "node_modules", "vendor":
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
+	for _, path := range trackedTestFiles(t, root) {
 		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
 		if err != nil {
-			return fmt.Errorf("%s: %w", path, err)
+			t.Fatalf("%s: %v", path, err)
 		}
 		ast.Inspect(file, func(n ast.Node) bool {
 			spec, ok := n.(*ast.ValueSpec)
@@ -175,12 +164,67 @@ func TestImageConstantsOfEveryTestComeFromAMirrorPinnedByDigest(t *testing.T) {
 			}
 			return true
 		})
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	if found == 0 {
 		t.Fatal("found no image constant in any test: the walk does not reach the tests")
+	}
+}
+
+// trackedTestFiles lists the Go test files git tracks under root. It reads the index rather
+// than the working tree, so a directory another test creates or removes while this runs
+// never enters the list.
+func trackedTestFiles(t *testing.T, root string) []string {
+	t.Helper()
+	out, err := exec.Command("git", "-C", root, "ls-files", "-z", "--", "*_test.go").Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			t.Fatalf("git ls-files in %s: %v\n%s", root, err, exitErr.Stderr)
+		}
+		t.Fatalf("git ls-files in %s: %v", root, err)
+	}
+	var paths []string
+	for _, rel := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		if rel == "" {
+			continue
+		}
+		paths = append(paths, filepath.Join(root, filepath.FromSlash(rel)))
+	}
+	return paths
+}
+
+// Other test packages run in the same job and create and remove directories inside the
+// working tree (helm writes charts/<chart>/tmpcharts-<pid> while helmfile renders). Only the
+// files git tracks can be listed without racing them.
+func TestTrackedTestFilesIgnoresWhatOtherTestsCreate(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Fatalf("git is not on PATH: %v", err)
+	}
+	root := t.TempDir()
+	write := func(rel string) {
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("package x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) {
+		out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write("pkg/tracked_test.go")
+	write("pkg/helper.go")
+	git("init", "-q")
+	git("add", "pkg")
+	write("charts/api/tmpcharts-4242/created_by_another_test_test.go")
+
+	got := trackedTestFiles(t, root)
+	want := []string{filepath.Join(root, "pkg", "tracked_test.go")}
+	if !slices.Equal(got, want) {
+		t.Fatalf("trackedTestFiles(%s) = %v, want %v", root, got, want)
 	}
 }
