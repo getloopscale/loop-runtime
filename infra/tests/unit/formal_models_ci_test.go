@@ -11,8 +11,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The delivery protocol models (#1064) are required by `CI gate`: both profiles on a pull
-// request that changes them, neither on one that does not, the quick one on a push.
+// The delivery protocol models (#1064) are required by `CI gate`: the quick profile on a
+// pull request that changes them and on every push, nothing on a pull request that does not.
+// The deep profile runs by hand, outside CI.
 
 func TestCIGateRequiresTheFormalModelsByChange(t *testing.T) {
 	pr := map[string]string{"PINS_CHANGED": "false", "PREPROD_PINS": "skipped"}
