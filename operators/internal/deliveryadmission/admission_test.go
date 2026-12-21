@@ -1,0 +1,837 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+// Package deliveryadmission_test proves the delivery contract of a cell (#1066)
+// against a real API server: the admission policies and RBAC the
+// loop-runtime-admission-policies chart installs, exercised with the real
+// identities of the delivery agent, the cell operator and the tenant
+// controller.
+package deliveryadmission_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/kubernetes"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
+
+	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+)
+
+const (
+	platformNamespace = "loop-runtime-system"
+	agentSA           = "loop-runtime-delivery-agent"
+	operatorSA        = "loop-runtime-delivery-operator"
+	registrySA        = "loop-runtime-tenant-operator"
+	finalizer         = "runtime.getloopscale.com/environment-release"
+	deliveryLabel     = "runtime.getloopscale.com/delivery-namespace"
+	digestImage       = "registry.example/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)
+
+var (
+	tenantA = loopruntimev1.EnvironmentIdentity{TenantUID: "0a000000-0000-4000-8000-000000000001", ProjectUID: "0b000000-0000-4000-8000-000000000001", EnvironmentUID: "0c000000-0000-4000-8000-000000000001"}
+	// Tenant B names its project and environment like tenant A; only the UIDs differ.
+	tenantB = loopruntimev1.EnvironmentIdentity{TenantUID: "0a000000-0000-4000-8000-000000000002", ProjectUID: "0b000000-0000-4000-8000-000000000002", EnvironmentUID: "0c000000-0000-4000-8000-000000000002"}
+)
+
+// cell is one envtest API server with the chart's delivery contract installed.
+type cell struct {
+	clientset kubernetes.Interface
+	admin     client.Client
+	agent     client.Client
+	operator  client.Client
+	registry  client.Client
+	// as returns a client that impersonates a ServiceAccount user name.
+	as func(user string) client.Client
+}
+
+func startCell(t *testing.T) *cell {
+	t.Helper()
+	ctrllog.SetLogger(logr.Discard())
+	assets := os.Getenv("KUBEBUILDER_ASSETS")
+	if assets == "" {
+		t.Fatal("KUBEBUILDER_ASSETS is not set: install the envtest binaries with setup-envtest (see the operator-admission job in .github/workflows/ci.yml)")
+	}
+	env := &envtest.Environment{
+		CRDs:                  cellCRDs(t),
+		CRDDirectoryPaths:     thirdPartyCRDs,
+		ErrorIfCRDPathMissing: true,
+		BinaryAssetsDirectory: assets,
+	}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatalf("start envtest: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := env.Stop(); err != nil {
+			t.Errorf("stop envtest: %v", err)
+		}
+	})
+
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, loopruntimev1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newClient := func(c *rest.Config) client.Client {
+		cl, err := client.New(c, client.Options{Scheme: scheme})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cl
+	}
+	as := func(user string) client.Client {
+		ns := strings.Split(user, ":")[2]
+		c := rest.CopyConfig(cfg)
+		c.Impersonate = rest.ImpersonationConfig{
+			UserName: user,
+			Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:" + ns, "system:authenticated"},
+		}
+		return newClient(c)
+	}
+	sa := func(name string) string { return "system:serviceaccount:" + platformNamespace + ":" + name }
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &cell{clientset: cs, admin: newClient(cfg), agent: as(sa(agentSA)), operator: as(sa(operatorSA)), registry: as(sa(registrySA)), as: as}
+
+	ctx := context.Background()
+	mustCreate(t, c.admin, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platformNamespace}})
+	for _, obj := range renderDeliveryContract(t) {
+		if err := c.admin.Create(ctx, obj); err != nil {
+			t.Fatalf("install %s %s: %v", obj.GetKind(), obj.GetName(), err)
+		}
+	}
+	return c
+}
+
+// thirdPartyCRDs are the CRDs of the controllers a cell runs beside the
+// operator, at the versions the cells install: Argo Rollouts v1.7.2, KEDA
+// 2.16.1, the KEDA HTTP add-on 0.8.0 and cert-manager v1.21.4 (vendored in
+// testdata/crds), and Traefik's from the traefik-crds chart the cells install.
+var thirdPartyCRDs = []string{
+	filepath.Join("testdata", "crds"),
+	filepath.Join("..", "..", "..", "infra", "helm", "traefik-crds", "files"),
+}
+
+// chartsDir is the repository's charts directory.
+var chartsDir = filepath.Join("..", "..", "..", "charts")
+
+// cellCRDs renders the CRDs a cell installs: the loop-runtime-crds chart with the
+// values the cell helmfile gives its loop-runtime-delivery-crds release.
+func cellCRDs(t *testing.T) []*apiextensionsv1.CustomResourceDefinition {
+	t.Helper()
+	chart := filepath.Join(chartsDir, "loop-runtime-crds")
+	var crds []*apiextensionsv1.CustomResourceDefinition
+	for _, u := range helmTemplate(t, "loop-runtime-delivery-crds", chart, "--values", filepath.Join(chart, "values-cell.yaml")) {
+		crd := &apiextensionsv1.CustomResourceDefinition{}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, crd); err != nil {
+			t.Fatalf("decode CRD %s: %v", u.GetName(), err)
+		}
+		crds = append(crds, crd)
+	}
+	if len(crds) == 0 {
+		t.Fatal("the cell renders no CRD from loop-runtime-crds")
+	}
+	return crds
+}
+
+// renderDeliveryContract renders the chart templates a cell installs.
+func renderDeliveryContract(t *testing.T) []*unstructured.Unstructured {
+	t.Helper()
+	objs := helmTemplate(t, "admission-policies", filepath.Join(chartsDir, "loop-runtime-admission-policies"),
+		"--show-only", "templates/vap-cell-delivery.yaml", "--show-only", "templates/rbac-cell-delivery.yaml")
+	if len(objs) == 0 {
+		t.Fatal("the chart rendered no delivery contract (vaps.cellDelivery off?)")
+	}
+	return objs
+}
+
+// helmTemplate renders a chart with helm, as the helmfile release does.
+func helmTemplate(t *testing.T, release, chart string, args ...string) []*unstructured.Unstructured {
+	t.Helper()
+	cmd := exec.Command("helm", append([]string{"template", release, chart, "--namespace", platformNamespace}, args...)...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("helm template %s: %v: %s", chart, err, stderr.String())
+	}
+	var objs []*unstructured.Unstructured
+	dec := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(out), 4096)
+	for {
+		u := &unstructured.Unstructured{}
+		if err := dec.Decode(&u.Object); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			t.Fatalf("decode the rendered chart: %v", err)
+		}
+		if len(u.Object) > 0 {
+			objs = append(objs, u)
+		}
+	}
+	return objs
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func mustCreate(t *testing.T, c client.Client, obj client.Object) {
+	t.Helper()
+	if err := c.Create(context.Background(), obj); err != nil {
+		t.Fatalf("create %T %s: %v", obj, obj.GetName(), err)
+	}
+}
+
+// namespace creates a delivery namespace, labelled as the tenant controller
+// creates it, and, unless role is empty, the CellEnvironment parameter the
+// tenant controller derives for it.
+func (c *cell) namespace(t *testing.T, name string, id loopruntimev1.EnvironmentIdentity, epoch int64, role loopruntimev1.NamespaceRole) *corev1.Namespace {
+	t.Helper()
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{deliveryLabel: "true"}}}
+	mustCreate(t, c.admin, ns)
+	if role != "" {
+		mustCreate(t, c.registry, param(name, string(ns.UID), id, epoch, role, nil))
+		c.awaitParameter(t, name, id, epoch)
+	}
+	return ns
+}
+
+// The execution profile, limits and references every test environment is
+// registered with.
+var (
+	testProfile = loopruntimev1.ExecutionProfile{ServiceAccountName: "loop-runtime-app", PriorityClassName: "loop-runtime-tenant-pro"}
+	testLimits  = loopruntimev1.EnvironmentLimits{
+		MaxReplicas:               5,
+		ContainerCPU:              resource.MustParse("1"),
+		ContainerMemory:           resource.MustParse("1Gi"),
+		ContainerEphemeralStorage: resource.MustParse("1Gi"),
+	}
+	testReferences = loopruntimev1.AuthorizedReferences{Secrets: []string{"app-env"}}
+)
+
+func param(ns, nsUID string, id loopruntimev1.EnvironmentIdentity, epoch int64, role loopruntimev1.NamespaceRole, hosts []string) *loopruntimev1.CellEnvironment {
+	return &loopruntimev1.CellEnvironment{
+		ObjectMeta: metav1.ObjectMeta{Name: loopruntimev1.CellEnvironmentParameterName, Namespace: ns},
+		Spec: loopruntimev1.CellEnvironmentSpec{
+			Identity: id, CellID: "cell-0", Epoch: epoch, NamespaceUID: nsUID, Role: role, Hosts: hosts,
+			ExecutionProfile: testProfile, Limits: testLimits, References: testReferences,
+		},
+	}
+}
+
+// podSpec is a pod that fits the test registration.
+func podSpec(image string) corev1.PodSpec {
+	return corev1.PodSpec{
+		ServiceAccountName: testProfile.ServiceAccountName,
+		PriorityClassName:  testProfile.PriorityClassName,
+		Containers: []corev1.Container{{
+			Name: "app", Image: image,
+			Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("512Mi"),
+				corev1.ResourceEphemeralStorage: resource.MustParse("512Mi"),
+			}},
+			EnvFrom: []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "app-env"}}}},
+		}},
+	}
+}
+
+func release(ns, name string, id loopruntimev1.EnvironmentIdentity, epoch, revision int64) *loopruntimev1.EnvironmentRelease {
+	return &loopruntimev1.EnvironmentRelease{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+		Spec:       loopruntimev1.EnvironmentReleaseSpec{Identity: id, Epoch: epoch, Revision: revision},
+	}
+}
+
+func deployment(ns, name string, id loopruntimev1.EnvironmentIdentity, image string, mutate func(*appsv1.Deployment)) *appsv1.Deployment {
+	labels := map[string]string{"app": name}
+	d := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{
+			"runtime.getloopscale.com/tenant-uid":      id.TenantUID,
+			"runtime.getloopscale.com/project-uid":     id.ProjectUID,
+			"runtime.getloopscale.com/environment-uid": id.EnvironmentUID,
+		}},
+		Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				Spec:       podSpec(image),
+			},
+		},
+	}
+	if mutate != nil {
+		mutate(d)
+	}
+	return d
+}
+
+// recreateNamespace deletes a namespace as the namespace controller would
+// (its contents first, then the kubernetes finalizer; envtest runs no
+// controller manager) and creates it again under the same name.
+func (c *cell) recreateNamespace(t *testing.T, ns *corev1.Namespace) *corev1.Namespace {
+	t.Helper()
+	ctx := context.Background()
+	for _, list := range []client.ObjectList{&loopruntimev1.EnvironmentReleaseList{}, &loopruntimev1.CellEnvironmentList{}} {
+		if err := c.admin.DeleteAllOf(ctx, objectOf(t, list), client.InNamespace(ns.Name)); err != nil {
+			t.Fatalf("empty namespace %s: %v", ns.Name, err)
+		}
+	}
+	if err := c.admin.Delete(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	current := &corev1.Namespace{}
+	if err := c.admin.Get(ctx, client.ObjectKeyFromObject(ns), current); err != nil {
+		t.Fatal(err)
+	}
+	current.Spec.Finalizers = nil
+	if _, err := c.clientset.CoreV1().Namespaces().Finalize(ctx, current, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("finalize namespace %s: %v", ns.Name, err)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		err := c.admin.Get(ctx, client.ObjectKeyFromObject(ns), &corev1.Namespace{})
+		if apierrors.IsNotFound(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("namespace %s still present after finalize: %v", ns.Name, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns.Name, Labels: map[string]string{deliveryLabel: "true"}}}
+	mustCreate(t, c.admin, again)
+	return again
+}
+
+func objectOf(t *testing.T, list client.ObjectList) client.Object {
+	t.Helper()
+	switch list.(type) {
+	case *loopruntimev1.EnvironmentReleaseList:
+		return &loopruntimev1.EnvironmentRelease{}
+	case *loopruntimev1.CellEnvironmentList:
+		return &loopruntimev1.CellEnvironment{}
+	}
+	t.Fatalf("no object for %T", list)
+	return nil
+}
+
+// waitForPolicies blocks until the API server enforces the policies: a
+// release for another tenant is refused in a namespace whose parameter names
+// tenant A. The policies take effect once the API server's informers see them.
+func (c *cell) waitForPolicies(t *testing.T) {
+	t.Helper()
+	c.namespace(t, "policy-probe", tenantA, 1, loopruntimev1.NamespaceRoleApp)
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		err := c.agent.Create(context.Background(), release("policy-probe", "probe", tenantB, 1, 1))
+		if v := classify(err); v.policy == releasePolicy {
+			return
+		}
+		if err == nil {
+			if derr := c.admin.Delete(context.Background(), release("policy-probe", "probe", tenantB, 1, 1)); derr != nil {
+				t.Fatal(derr)
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the delivery policies were not enforced within 60s; last answer: %v", err)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// The delivery policies, by name.
+const (
+	releasePolicy    = "loop-runtime-environment-release"
+	writesPolicy     = "loop-runtime-cell-operator-writes"
+	namespacesPolicy = "loop-runtime-cell-operator-namespaces"
+)
+
+// noParameter is how the API server says the binding found no CellEnvironment.
+const noParameter = "no params found for policy binding with `Deny` parameterNotFoundAction"
+
+// verdict is the API server's answer to one write: who refused it and why.
+type verdict struct {
+	cause  string // allowed, rbac, structural, admission or other
+	policy string // the refusing ValidatingAdmissionPolicy, for cause admission
+	detail string // the refusal message
+}
+
+func (v verdict) String() string {
+	if v.policy != "" {
+		return fmt.Sprintf("%s by %s: %s", v.cause, v.policy, v.detail)
+	}
+	return fmt.Sprintf("%s: %s", v.cause, v.detail)
+}
+
+var policyDenial = regexp.MustCompile(`ValidatingAdmissionPolicy '([^']+)' with binding '[^']+' denied request: (.*)$`)
+
+// classify separates the three gates a write passes, in the order the API
+// server runs them: authorization (RBAC), the schema of the resource
+// (structural validation) and the admission policies.
+func classify(err error) verdict {
+	if err == nil {
+		return verdict{cause: "allowed"}
+	}
+	msg := err.Error()
+	if m := policyDenial.FindStringSubmatch(msg); m != nil {
+		return verdict{cause: "admission", policy: m[1], detail: m[2]}
+	}
+	switch {
+	case apierrors.IsForbidden(err) && strings.Contains(msg, " cannot "):
+		return verdict{cause: "rbac", detail: msg}
+	case apierrors.IsInvalid(err):
+		return verdict{cause: "structural", detail: msg}
+	}
+	return verdict{cause: "other", detail: msg}
+}
+
+func expectAllowed(t *testing.T, what string, err error) {
+	t.Helper()
+	if v := classify(err); v.cause != "allowed" {
+		t.Errorf("%s: %s, want allowed", what, v)
+	}
+}
+
+// expectRBAC wants the write refused by authorization, before admission.
+func expectRBAC(t *testing.T, what string, err error) {
+	t.Helper()
+	if v := classify(err); v.cause != "rbac" {
+		t.Errorf("%s: %s, want an RBAC refusal", what, v)
+	}
+}
+
+// expectStructural wants the write refused by the resource's schema, with a
+// message that names the field.
+func expectStructural(t *testing.T, what string, err error, field string) {
+	t.Helper()
+	if v := classify(err); v.cause != "structural" || !strings.Contains(v.detail, field) {
+		t.Errorf("%s: %s, want a structural refusal naming %s", what, v, field)
+	}
+}
+
+// expectPolicy wants the write refused by the named policy, for the reason
+// whose message contains detail.
+func expectPolicy(t *testing.T, what string, err error, policy, detail string) {
+	t.Helper()
+	if v := classify(err); v.cause != "admission" || v.policy != policy || !strings.Contains(v.detail, detail) {
+		t.Errorf("%s: %s, want a refusal by %s containing %q", what, v, policy, detail)
+	}
+}
+
+// propagationDeadline bounds how long the API server's informers may take to
+// see a parameter the test wrote.
+const propagationDeadline = 30 * time.Second
+
+// awaitParameter blocks until the admission plugin resolves the namespace's
+// CellEnvironment at the given epoch: a dry-run release of that identity and
+// epoch is admitted, or refused only for the namespace's role. The policies
+// read parameters from an informer, so a write the test made a moment ago may
+// not be visible yet.
+func (c *cell) awaitParameter(t *testing.T, ns string, id loopruntimev1.EnvironmentIdentity, epoch int64) {
+	t.Helper()
+	c.await(t, ns, id, epoch, "the parameter at epoch "+fmt.Sprint(epoch), func(v verdict) bool {
+		return v.cause == "allowed" || (v.policy == releasePolicy && strings.Contains(v.detail, roleMessage))
+	})
+}
+
+// awaitNoParameter blocks until the admission plugin no longer finds the
+// namespace's CellEnvironment.
+func (c *cell) awaitNoParameter(t *testing.T, ns string) {
+	t.Helper()
+	c.await(t, ns, tenantA, 1, "no parameter", func(v verdict) bool {
+		return v.policy == releasePolicy && strings.Contains(v.detail, noParameter)
+	})
+}
+
+func (c *cell) await(t *testing.T, ns string, id loopruntimev1.EnvironmentIdentity, epoch int64, state string, reached func(verdict) bool) {
+	t.Helper()
+	deadline := time.Now().Add(propagationDeadline)
+	for {
+		v := classify(c.agent.Create(context.Background(), release(ns, "propagation-probe", id, epoch, 1), client.DryRunAll))
+		if reached(v) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("admission in %s did not reach %s within %s; last answer to a dry-run release: %s", ns, state, propagationDeadline, v)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// roleMessage is the release policy's refusal in a namespace whose role is not App.
+const roleMessage = "An EnvironmentRelease belongs in an App namespace"
+
+func TestAdmissionBindsNamespaceOwnerAndEpoch(t *testing.T) {
+	c := startCell(t)
+	c.waitForPolicies(t)
+	ctx := context.Background()
+
+	nsA := c.namespace(t, "shop-production-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
+	c.namespace(t, "shop-production-b", tenantB, 2, loopruntimev1.NamespaceRoleApp)
+	c.namespace(t, "shop-production-a-run", tenantA, 1, loopruntimev1.NamespaceRoleRun)
+
+	expectAllowed(t, "agent creates tenant A's release in A's namespace", c.agent.Create(ctx, release(nsA.Name, "r1", tenantA, 1, 1)))
+	expectPolicy(t, "agent creates tenant B's release in A's namespace", c.agent.Create(ctx, release(nsA.Name, "cross", tenantB, 1, 1)), releasePolicy, "The release names another tenant")
+	expectPolicy(t, "agent creates a release for epoch 2 where epoch 1 is authorized", c.agent.Create(ctx, release(nsA.Name, "promoted", tenantA, 2, 1)), releasePolicy, "but the cell authorizes epoch")
+	expectAllowed(t, "agent creates tenant B's release at its epoch 2 in B's namespace", c.agent.Create(ctx, release("shop-production-b", "r1", tenantB, 2, 1)))
+	expectPolicy(t, "agent creates tenant B's release at the old epoch 1", c.agent.Create(ctx, release("shop-production-b", "old", tenantB, 1, 1)), releasePolicy, "but the cell authorizes epoch")
+	expectPolicy(t, "agent creates a release in the environment's Run namespace", c.agent.Create(ctx, release("shop-production-a-run", "r1", tenantA, 1, 1)), releasePolicy, roleMessage)
+
+	r := &loopruntimev1.EnvironmentRelease{}
+	if err := c.agent.Get(ctx, client.ObjectKey{Namespace: nsA.Name, Name: "r1"}, r); err != nil {
+		t.Fatal(err)
+	}
+	r.Spec.Revision = 3
+	expectAllowed(t, "agent raises the revision", c.agent.Update(ctx, r))
+	r.Spec.Revision = 2
+	expectPolicy(t, "agent lowers the revision", c.agent.Update(ctx, r), releasePolicy, "must carry a higher revision")
+	r.Spec.Revision, r.Spec.Epoch = 4, 2
+	expectPolicy(t, "agent moves the release to an epoch the cell did not authorize", c.agent.Update(ctx, r), releasePolicy, "but the cell authorizes epoch")
+
+	// The namespace's labels select nothing: changing them changes no check.
+	nsLabels := nsA.DeepCopy()
+	nsLabels.Labels = map[string]string{deliveryLabel: "true", "runtime.getloopscale.com/tenant": "someone-else", "admission": "off"}
+	if err := c.admin.Update(ctx, nsLabels); err != nil {
+		t.Fatal(err)
+	}
+	expectPolicy(t, "agent creates tenant B's release after A's namespace was relabelled", c.agent.Create(ctx, release(nsA.Name, "relabelled", tenantB, 1, 1)), releasePolicy, "The release names another tenant")
+	expectPolicy(t, "operator creates tenant B's workload after A's namespace was relabelled", c.operator.Create(ctx, deployment(nsA.Name, "relabelled", tenantB, digestImage, nil)), writesPolicy, "not labelled with the tenant, project and environment UIDs")
+	unlabelled := &corev1.Namespace{}
+	if err := c.admin.Get(ctx, client.ObjectKeyFromObject(nsA), unlabelled); err != nil {
+		t.Fatal(err)
+	}
+	delete(unlabelled.Labels, deliveryLabel)
+	if err := c.admin.Update(ctx, unlabelled); err != nil {
+		t.Fatal(err)
+	}
+	expectPolicy(t, "operator creates tenant A's workload once A's namespace lost its delivery label", c.operator.Create(ctx, deployment(nsA.Name, "unlabelled-ns", tenantA, digestImage, nil)), namespacesPolicy, "writes only into the delivery namespaces")
+
+	// A namespace deleted and created again under the same name starts with
+	// no parameter, so nothing is admitted until the tenant controller
+	// authorizes the new namespace.
+	recreated := c.namespace(t, "shop-production-recreated", tenantA, 1, loopruntimev1.NamespaceRoleApp)
+	expectAllowed(t, "agent creates a release in the original namespace", c.agent.Create(ctx, release(recreated.Name, "r1", tenantA, 1, 1)))
+	again := c.recreateNamespace(t, recreated)
+	if again.UID == recreated.UID {
+		t.Fatal("the recreated namespace kept its UID")
+	}
+	c.awaitNoParameter(t, again.Name)
+	expectPolicy(t, "agent creates a release in the recreated namespace", c.agent.Create(ctx, release(recreated.Name, "r1", tenantA, 1, 1)), releasePolicy, noParameter)
+	mustCreate(t, c.registry, param(again.Name, string(again.UID), tenantA, 1, loopruntimev1.NamespaceRoleApp, nil))
+	c.awaitParameter(t, again.Name, tenantA, 1)
+	expectAllowed(t, "agent creates a release once the new namespace is authorized", c.agent.Create(ctx, release(recreated.Name, "r1", tenantA, 1, 1)))
+
+	// Neither delivery identity can raise an epoch or touch a tombstone.
+	reg := &loopruntimev1.EnvironmentRegistration{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop-production-a", Namespace: platformNamespace},
+		Spec: loopruntimev1.EnvironmentRegistrationSpec{
+			Identity: tenantA, CellID: "cell-0", Epoch: 1,
+			Namespaces:       []loopruntimev1.AuthorizedNamespace{{Name: nsA.Name, UID: string(nsA.UID), Role: loopruntimev1.NamespaceRoleApp}},
+			Tombstone:        &loopruntimev1.EnvironmentTombstone{DeletedUpToEpoch: 1},
+			ExecutionProfile: testProfile, Limits: testLimits, References: testReferences,
+		},
+	}
+	expectAllowed(t, "tenant controller writes the registration", c.registry.Create(ctx, reg))
+	for name, cl := range map[string]client.Client{"agent": c.agent, "operator": c.operator} {
+		pa := &loopruntimev1.CellEnvironment{}
+		if err := c.registry.Get(ctx, client.ObjectKey{Namespace: nsA.Name, Name: loopruntimev1.CellEnvironmentParameterName}, pa); err != nil {
+			t.Fatal(err)
+		}
+		pa.Spec.Epoch = 9
+		expectRBAC(t, name+" raises the authorized epoch", cl.Update(ctx, pa))
+		rg := &loopruntimev1.EnvironmentRegistration{}
+		if err := c.registry.Get(ctx, client.ObjectKeyFromObject(reg), rg); err != nil {
+			t.Fatal(err)
+		}
+		rg.Spec.Tombstone = nil
+		expectRBAC(t, name+" clears the tombstone", cl.Update(ctx, rg))
+		expectRBAC(t, name+" writes a parameter into a new namespace", cl.Create(ctx, param("policy-probe", "x", tenantA, 1, loopruntimev1.NamespaceRoleApp, nil)))
+	}
+}
+
+func TestMissingAdmissionParameterDeniesMutation(t *testing.T) {
+	c := startCell(t)
+	c.waitForPolicies(t)
+	ctx := context.Background()
+
+	ns := c.namespace(t, "shop-production-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
+	expectAllowed(t, "agent creates a release while the parameter exists", c.agent.Create(ctx, release(ns.Name, "r1", tenantA, 1, 1)))
+	expectAllowed(t, "operator creates a workload while the parameter exists", c.operator.Create(ctx, deployment(ns.Name, "api", tenantA, digestImage, nil)))
+
+	p := &loopruntimev1.CellEnvironment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: loopruntimev1.CellEnvironmentParameterName}}
+	if err := c.registry.Delete(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	c.awaitNoParameter(t, ns.Name)
+
+	expectPolicy(t, "agent CREATE without the parameter", c.agent.Create(ctx, release(ns.Name, "r2", tenantA, 1, 1)), releasePolicy, noParameter)
+	expectPolicy(t, "agent PATCH without the parameter",
+		c.agent.Patch(ctx, release(ns.Name, "r1", tenantA, 1, 1), client.RawPatch("application/merge-patch+json", []byte(`{"spec":{"revision":2}}`))), releasePolicy, noParameter)
+	expectPolicy(t, "agent DELETE without the parameter", c.agent.Delete(ctx, release(ns.Name, "r1", tenantA, 1, 1)), releasePolicy, noParameter)
+	expectPolicy(t, "operator CREATE without the parameter", c.operator.Create(ctx, deployment(ns.Name, "web", tenantA, digestImage, nil)), writesPolicy, noParameter)
+	expectPolicy(t, "operator PATCH without the parameter",
+		c.operator.Patch(ctx, deployment(ns.Name, "api", tenantA, digestImage, nil), client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"annotations":{"x":"y"}}}`))), writesPolicy, noParameter)
+	expectPolicy(t, "operator DELETE without the parameter", c.operator.Delete(ctx, deployment(ns.Name, "api", tenantA, digestImage, nil)), writesPolicy, noParameter)
+}
+
+func TestDeliveryIdentitiesHoldOnlyTheirAuthority(t *testing.T) {
+	c := startCell(t)
+	c.waitForPolicies(t)
+	ctx := context.Background()
+
+	ns := c.namespace(t, "shop-production-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
+	run := c.namespace(t, "shop-production-a-run", tenantA, 1, loopruntimev1.NamespaceRoleRun)
+	mustCreate(t, c.registry, &loopruntimev1.EnvironmentRegistration{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop-production-a", Namespace: platformNamespace},
+		Spec: loopruntimev1.EnvironmentRegistrationSpec{Identity: tenantA, CellID: "cell-0", Epoch: 1,
+			Namespaces:       []loopruntimev1.AuthorizedNamespace{{Name: ns.Name, UID: string(ns.UID), Role: loopruntimev1.NamespaceRoleApp}},
+			ExecutionProfile: testProfile, Limits: testLimits, References: testReferences},
+	})
+	get := func(name string) *loopruntimev1.EnvironmentRelease {
+		r := &loopruntimev1.EnvironmentRelease{}
+		if err := c.admin.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: name}, r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	getParam := func() *loopruntimev1.CellEnvironment {
+		p := &loopruntimev1.CellEnvironment{}
+		if err := c.admin.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: loopruntimev1.CellEnvironmentParameterName}, p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	getReg := func() *loopruntimev1.EnvironmentRegistration {
+		r := &loopruntimev1.EnvironmentRegistration{}
+		if err := c.admin.Get(ctx, client.ObjectKey{Namespace: platformNamespace, Name: "shop-production-a"}, r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+
+	// The delivery agent.
+	expectAllowed(t, "agent creates a release", c.agent.Create(ctx, release(ns.Name, "r1", tenantA, 1, 1)))
+	withFinalizer := release(ns.Name, "r0", tenantA, 1, 1)
+	withFinalizer.Finalizers = []string{finalizer}
+	expectPolicy(t, "agent creates a release with a finalizer", c.agent.Create(ctx, withFinalizer), releasePolicy, "does not set finalizers")
+	malformed := release(ns.Name, "malformed", tenantA, 1, 1)
+	malformed.Spec.Identity.TenantUID = "tenant-a"
+	expectStructural(t, "agent creates a release that names its tenant by name", c.agent.Create(ctx, malformed), "spec.identity.tenantUID")
+	expectStructural(t, "agent creates a release at revision 0", c.agent.Create(ctx, release(ns.Name, "zero", tenantA, 1, 0)), "spec.revision")
+	r := get("r1")
+	r.Spec.Revision = 2
+	expectAllowed(t, "agent raises the release revision", c.agent.Update(ctx, r))
+	r = get("r1")
+	r.Status.ObservedRevision = 2
+	expectRBAC(t, "agent writes the release status", c.agent.Status().Update(ctx, r))
+	r = get("r1")
+	r.Finalizers = []string{finalizer}
+	expectPolicy(t, "agent adds a finalizer", c.agent.Update(ctx, r), releasePolicy, "does not change finalizers")
+	expectRBAC(t, "agent creates a workload", c.agent.Create(ctx, deployment(ns.Name, "agent-made", tenantA, digestImage, nil)))
+	p := getParam()
+	p.Spec.Epoch = 2
+	expectRBAC(t, "agent raises the authorized epoch", c.agent.Update(ctx, p))
+	rg := getReg()
+	rg.Spec.Tombstone = &loopruntimev1.EnvironmentTombstone{DeletedUpToEpoch: 1}
+	expectRBAC(t, "agent writes a tombstone", c.agent.Update(ctx, rg))
+
+	// The cell operator.
+	expectRBAC(t, "operator creates a release", c.operator.Create(ctx, release(ns.Name, "op-made", tenantA, 1, 1)))
+	r = get("r1")
+	r.Spec.Revision = 5
+	expectPolicy(t, "operator changes a release spec", c.operator.Update(ctx, r), releasePolicy, "does not change a release spec")
+	r = get("r1")
+	r.Finalizers = []string{finalizer}
+	expectAllowed(t, "operator adds its finalizer", c.operator.Update(ctx, r))
+	r = get("r1")
+	r.Status.ObservedRevision = 2
+	expectAllowed(t, "operator writes the release status", c.operator.Status().Update(ctx, r))
+	r = get("r1")
+	r.Finalizers = nil
+	expectAllowed(t, "operator removes its finalizer", c.operator.Update(ctx, r))
+	expectAllowed(t, "operator creates a workload by digest", c.operator.Create(ctx, deployment(ns.Name, "api", tenantA, digestImage, nil)))
+	expectPolicy(t, "operator creates a workload by tag", c.operator.Create(ctx, deployment(ns.Name, "tagged", tenantA, "registry.example/app:1.0", nil)), writesPolicy, "referenced by digest")
+	expectPolicy(t, "operator creates another tenant's workload", c.operator.Create(ctx, deployment(ns.Name, "foreign", tenantB, digestImage, nil)), writesPolicy, "not labelled with the tenant, project and environment UIDs")
+	expectPolicy(t, "operator creates an unlabelled workload", c.operator.Create(ctx, deployment(ns.Name, "bare", tenantA, digestImage, func(d *appsv1.Deployment) { d.Labels = nil })), writesPolicy, "not labelled with the tenant, project and environment UIDs")
+	privileged := true
+	expectPolicy(t, "operator creates a privileged workload", c.operator.Create(ctx, deployment(ns.Name, "priv", tenantA, digestImage, func(d *appsv1.Deployment) {
+		d.Spec.Template.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{Privileged: &privileged}
+	})), writesPolicy, "without privilege")
+	expectPolicy(t, "operator creates a workload on the host network", c.operator.Create(ctx, deployment(ns.Name, "hostnet", tenantA, digestImage, func(d *appsv1.Deployment) {
+		d.Spec.Template.Spec.HostNetwork = true
+	})), writesPolicy, "shares nothing with its node")
+	expectPolicy(t, "operator creates a workload with a host path", c.operator.Create(ctx, deployment(ns.Name, "hostpath", tenantA, digestImage, func(d *appsv1.Deployment) {
+		d.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: "h", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}}}
+	})), writesPolicy, "shares nothing with its node")
+	// The registration's execution profile, limits and references.
+	profileMessage := "ServiceAccount of the environment's execution profile"
+	expectPolicy(t, "operator creates a workload as another ServiceAccount", c.operator.Create(ctx, deployment(ns.Name, "other-sa", tenantA, digestImage, func(d *appsv1.Deployment) {
+		d.Spec.Template.Spec.ServiceAccountName = "default"
+	})), writesPolicy, profileMessage)
+	expectPolicy(t, "operator creates a workload with no ServiceAccount", c.operator.Create(ctx, deployment(ns.Name, "no-sa", tenantA, digestImage, func(d *appsv1.Deployment) {
+		d.Spec.Template.Spec.ServiceAccountName = ""
+	})), writesPolicy, profileMessage)
+	expectPolicy(t, "operator creates a workload at another PriorityClass", c.operator.Create(ctx, deployment(ns.Name, "other-priority", tenantA, digestImage, func(d *appsv1.Deployment) {
+		d.Spec.Template.Spec.PriorityClassName = "system-cluster-critical"
+	})), writesPolicy, "PriorityClass of the environment's execution profile")
+	limitsMessage := "limits within the environment's limits"
+	expectPolicy(t, "operator creates a workload above the CPU limit", c.operator.Create(ctx, deployment(ns.Name, "cpu", tenantA, digestImage, func(d *appsv1.Deployment) {
+		d.Spec.Template.Spec.Containers[0].Resources.Limits[corev1.ResourceCPU] = resource.MustParse("1500m")
+	})), writesPolicy, limitsMessage)
+	expectPolicy(t, "operator creates a workload above the memory limit", c.operator.Create(ctx, deployment(ns.Name, "memory", tenantA, digestImage, func(d *appsv1.Deployment) {
+		d.Spec.Template.Spec.Containers[0].Resources.Limits[corev1.ResourceMemory] = resource.MustParse("2Gi")
+	})), writesPolicy, limitsMessage)
+	expectPolicy(t, "operator creates a workload with no ephemeral storage limit", c.operator.Create(ctx, deployment(ns.Name, "no-ephemeral", tenantA, digestImage, func(d *appsv1.Deployment) {
+		delete(d.Spec.Template.Spec.Containers[0].Resources.Limits, corev1.ResourceEphemeralStorage)
+	})), writesPolicy, limitsMessage)
+	expectAllowed(t, "operator creates a workload at the replica limit", c.operator.Create(ctx, deployment(ns.Name, "five", tenantA, digestImage, func(d *appsv1.Deployment) {
+		d.Spec.Replicas = ptr(testLimits.MaxReplicas)
+	})))
+	expectPolicy(t, "operator creates a workload above the replica limit", c.operator.Create(ctx, deployment(ns.Name, "six", tenantA, digestImage, func(d *appsv1.Deployment) {
+		d.Spec.Replicas = ptr(testLimits.MaxReplicas + 1)
+	})), writesPolicy, "above the environment's replica limit")
+	secretMessage := "loads only the Secrets the environment's registration authorizes"
+	expectPolicy(t, "operator creates a workload that loads an unlisted Secret", c.operator.Create(ctx, deployment(ns.Name, "other-secret", tenantA, digestImage, func(d *appsv1.Deployment) {
+		d.Spec.Template.Spec.Containers[0].EnvFrom[0].SecretRef.Name = "platform-credentials"
+	})), writesPolicy, secretMessage)
+	expectPolicy(t, "operator creates a workload that mounts an unlisted Secret", c.operator.Create(ctx, deployment(ns.Name, "secret-volume", tenantA, digestImage, func(d *appsv1.Deployment) {
+		d.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: "s", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "platform-credentials"}}}}
+	})), writesPolicy, secretMessage)
+	expectPolicy(t, "operator creates a workload that reads one key of an unlisted Secret", c.operator.Create(ctx, deployment(ns.Name, "secret-key", tenantA, digestImage, func(d *appsv1.Deployment) {
+		d.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "K", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "platform-credentials"}, Key: "k"}}}}
+	})), writesPolicy, secretMessage)
+
+	job := func(nsName, name string) *batchv1.Job {
+		return &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: nsName, Labels: map[string]string{
+				"runtime.getloopscale.com/tenant-uid": tenantA.TenantUID, "runtime.getloopscale.com/project-uid": tenantA.ProjectUID,
+				"runtime.getloopscale.com/environment-uid": tenantA.EnvironmentUID,
+			}},
+			Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: func() corev1.PodSpec {
+				p := podSpec(digestImage)
+				p.RestartPolicy = corev1.RestartPolicyNever
+				return p
+			}()}},
+		}
+	}
+	expectPolicy(t, "operator creates a Job in the App namespace", c.operator.Create(ctx, job(ns.Name, "j1")), writesPolicy, "Jobs go to the environment's Run namespace")
+	expectAllowed(t, "operator creates a Job in the Run namespace", c.operator.Create(ctx, job(run.Name, "j1")))
+	expectPolicy(t, "operator creates a workload in the Run namespace", c.operator.Create(ctx, deployment(run.Name, "api", tenantA, digestImage, nil)), writesPolicy, "Jobs go to the environment's Run namespace")
+	expectRBAC(t, "operator writes a parameter", c.operator.Update(ctx, getParam()))
+	rg = getReg()
+	rg.Spec.Epoch = 2
+	expectRBAC(t, "operator raises the registration's epoch", c.operator.Update(ctx, rg))
+	expectRBAC(t, "operator creates a Secret", c.operator.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: ns.Name}}))
+	expectAllowed(t, "operator deletes its workload", c.operator.Delete(ctx, deployment(ns.Name, "api", tenantA, digestImage, nil)))
+
+	// The tenant controller.
+	expectRBAC(t, "tenant controller creates a release", c.registry.Create(ctx, release(ns.Name, "tc-made", tenantA, 1, 1)))
+	expectRBAC(t, "tenant controller creates a workload", c.registry.Create(ctx, deployment(ns.Name, "tc-made", tenantA, digestImage, nil)))
+	p = getParam()
+	p.Spec.Epoch = 2
+	expectAllowed(t, "tenant controller authorizes epoch 2", c.registry.Update(ctx, p))
+	c.awaitParameter(t, ns.Name, tenantA, 2)
+	expectAllowed(t, "agent creates a release at the newly authorized epoch", c.agent.Create(ctx, release(ns.Name, "r-epoch2", tenantA, 2, 1)))
+
+	// Every other namespace keeps working for everyone but the operator.
+	other := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "monitoring"}}
+	mustCreate(t, c.admin, other)
+	expectAllowed(t, "an admin creates a Deployment where no environment lives", c.admin.Create(ctx, deployment(other.Name, "prometheus", tenantA, "registry.example/prometheus:v3", func(d *appsv1.Deployment) { d.Labels = nil })))
+	expectAllowed(t, "an admin creates a Service where no environment lives", c.admin.Create(ctx, &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "prometheus", Namespace: other.Name},
+		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 9090}}},
+	}))
+	expectAllowed(t, "an admin deletes a Deployment where no environment lives", c.admin.Delete(ctx, deployment(other.Name, "prometheus", tenantA, digestImage, nil)))
+	expectPolicy(t, "operator creates a workload where no environment lives", c.operator.Create(ctx, deployment(other.Name, "op", tenantA, digestImage, nil)), namespacesPolicy, "writes only into the delivery namespaces")
+
+	// The agent deletes a release it wrote.
+	expectAllowed(t, "agent deletes a release", c.agent.Delete(ctx, get("r1")))
+}
+
+// A namespace that goes away takes its releases with it, but the API server
+// resolves the parameter before it looks at who is asking: once the
+// CellEnvironment is gone, even the namespace controller is denied. The tenant
+// controller therefore holds the parameter with a finalizer until the
+// namespace is empty; while it does, the namespace controller deletes the
+// release and the operator removes its finalizer.
+func TestNamespaceTeardownNeedsTheParameterHeld(t *testing.T) {
+	c := startCell(t)
+	c.waitForPolicies(t)
+	ctx := context.Background()
+	namespaceController := c.as("system:serviceaccount:kube-system:namespace-controller")
+	const paramFinalizer = "runtime.getloopscale.com/cell-environment"
+
+	for _, held := range []bool{true, false} {
+		name := fmt.Sprintf("teardown-held-%t", held)
+		// Without the finalizer the parameter is gone, and the release policy refuses
+		// the namespace controller for want of it.
+		expectTeardown := func(what string, err error) {
+			t.Helper()
+			if held {
+				expectAllowed(t, what, err)
+			} else {
+				expectPolicy(t, what, err, releasePolicy, noParameter)
+			}
+		}
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{deliveryLabel: "true"}}}
+		mustCreate(t, c.admin, ns)
+		p := param(name, string(ns.UID), tenantA, 1, loopruntimev1.NamespaceRoleApp, nil)
+		if held {
+			p.Finalizers = []string{paramFinalizer}
+		}
+		mustCreate(t, c.registry, p)
+		c.awaitParameter(t, name, tenantA, 1)
+		expectAllowed(t, name+": agent creates a release", c.agent.Create(ctx, release(name, "r1", tenantA, 1, 1)))
+		r := &loopruntimev1.EnvironmentRelease{}
+		if err := c.operator.Get(ctx, client.ObjectKey{Namespace: name, Name: "r1"}, r); err != nil {
+			t.Fatal(err)
+		}
+		r.Finalizers = []string{finalizer}
+		expectAllowed(t, name+": operator adds its finalizer", c.operator.Update(ctx, r))
+
+		// The namespace controller empties the namespace, the parameter first.
+		expectAllowed(t, name+": namespace controller deletes the parameter",
+			namespaceController.Delete(ctx, &loopruntimev1.CellEnvironment{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: loopruntimev1.CellEnvironmentParameterName}}))
+		if held {
+			c.awaitParameter(t, name, tenantA, 1)
+		} else {
+			c.awaitNoParameter(t, name)
+		}
+		expectTeardown(name+": namespace controller deletes the release", namespaceController.Delete(ctx, release(name, "r1", tenantA, 1, 1)))
+
+		r = &loopruntimev1.EnvironmentRelease{}
+		if err := c.operator.Get(ctx, client.ObjectKey{Namespace: name, Name: "r1"}, r); err != nil {
+			t.Fatal(err)
+		}
+		r.Finalizers = nil
+		expectTeardown(name+": operator removes its finalizer while the namespace terminates", c.operator.Update(ctx, r))
+	}
+}

@@ -126,6 +126,16 @@ systemActorExemptions:
   platformNetworkpolicyWriters:
     - loop-runtime-ctrl-runtime
 
+# The ServiceAccounts in loop-runtime-system of cell delivery (vaps.cellDelivery).
+cellDelivery:
+  agentServiceAccount: loop-runtime-delivery-agent
+  operatorServiceAccount: loop-runtime-delivery-operator
+  # The tenant controller: the only writer of EnvironmentRegistrations and CellEnvironments.
+  registryWriterServiceAccount: loop-runtime-tenant-operator
+  # The label the tenant controller sets to "true" on every namespace it creates for
+  # delivery. The cell operator writes nowhere else.
+  namespaceLabel: runtime.getloopscale.com/delivery-namespace
+
 # Per-policy toggles. All VAP templates read .Values.vaps.<name> (boolean).
 vaps:
   # D4 / plan d4-vap-delete-guardrail — protect boundary resources (Application,
@@ -158,6 +168,10 @@ vaps:
   # coverage. Turned ON in values-mgmt.yaml, where the Tenants live (B-077, ADR
   # 2026-08-13-tenant-cr-fence-placement).
   tenantCrShape: false
+  # The delivery contract of a cell (#1066): the EnvironmentRelease and cell operator
+  # policies (vap-cell-delivery.yaml) and the identities they check
+  # (rbac-cell-delivery.yaml). On for cells, off on core (values-mgmt.yaml).
+  cellDelivery: true
 
   disallowLatestTag: true
   restrictRegistries: true

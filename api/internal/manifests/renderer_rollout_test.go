@@ -97,8 +97,8 @@ func TestBuildRollout_ProPlanWithAnalysis(t *testing.T) {
 		t.Errorf("pro step 2 should be analysis (Prometheus configured)")
 	} else if len(steps[2].Analysis.Templates) != 1 {
 		t.Errorf("pro step 2 should reference 1 template, got %d", len(steps[2].Analysis.Templates))
-	} else if steps[2].Analysis.Templates[0].TemplateName != "loop-runtime-canary-analysis" {
-		t.Errorf("template name = %q, want loop-runtime-canary-analysis", steps[2].Analysis.Templates[0].TemplateName)
+	} else if steps[2].Analysis.Templates[0].TemplateName != "webapp-api-canary-analysis" {
+		t.Errorf("template name = %q, want the app's own webapp-api-canary-analysis", steps[2].Analysis.Templates[0].TemplateName)
 	}
 	// Step 3: setWeight 50
 	if steps[3].SetWeight == nil || *steps[3].SetWeight != 50 {
@@ -217,7 +217,7 @@ func TestBuildTraefikService_InitialWeights(t *testing.T) {
 func TestBuildAnalysisTemplate_PrometheusQuery(t *testing.T) {
 	input := rolloutBaseInput()
 	input.PrometheusAddress = "http://prom.example:9090"
-	at := buildAnalysisTemplate(scopeFor(t, input), input.Apps[0])
+	at := buildAnalysisTemplate(scopeFor(t, input), input.Apps[0], input.Apps[0].Port)
 
 	if at.APIVersion != "argoproj.io/v1alpha1" {
 		t.Errorf("APIVersion = %q, want argoproj.io/v1alpha1", at.APIVersion)
@@ -225,8 +225,8 @@ func TestBuildAnalysisTemplate_PrometheusQuery(t *testing.T) {
 	if at.Kind != "AnalysisTemplate" {
 		t.Errorf("Kind = %q, want AnalysisTemplate", at.Kind)
 	}
-	if at.Metadata.Name != "loop-runtime-canary-analysis" {
-		t.Errorf("name = %q, want loop-runtime-canary-analysis", at.Metadata.Name)
+	if at.Metadata.Name != "webapp-api-canary-analysis" {
+		t.Errorf("name = %q, want the app's own webapp-api-canary-analysis", at.Metadata.Name)
 	}
 	if len(at.Spec.Metrics) != 1 {
 		t.Fatalf("should have 1 metric, got %d", len(at.Spec.Metrics))

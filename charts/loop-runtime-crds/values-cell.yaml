@@ -1,0 +1,31 @@
+# The CRDs a cell installs: the cell delivery contract (#1066). The tenant controller
+# writes EnvironmentRegistration and CellEnvironment on the cell, the delivery agent
+# writes EnvironmentRelease there, and the cell's admission policies take CellEnvironment
+# as their parameter. The CRDs of core's controllers stay on core.
+crds:
+  tenants:
+    enabled: false
+  loopruntimeapplications:
+    enabled: false
+  environments:
+    enabled: false
+  previewenvironments:
+    enabled: false
+  exposedroutes:
+    enabled: false
+  gitrepositorybindings:
+    enabled: false
+  platformbootstraps:
+    enabled: false
+  clustercredentials:
+    enabled: false
+  databaserestores:
+    enabled: false
+  postgresparametergrants:
+    enabled: false
+  environmentregistrations:
+    enabled: true
+  cellenvironments:
+    enabled: true
+  environmentreleases:
+    enabled: true

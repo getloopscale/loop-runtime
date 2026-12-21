@@ -621,6 +621,62 @@ jobs:
           /tmp/loop-runtime-ops quality dangling-script-refs --base-ref "$BASE_REF" --head-ref HEAD
           /tmp/loop-runtime-ops quality dangling-data-refs --base-ref "$BASE_REF" --head-ref HEAD
 
+  # The admission contract of cell delivery (#1066) against a real API server: the
+  # ValidatingAdmissionPolicies and RBAC of charts/loop-runtime-admission-policies,
+  # exercised by impersonating each identity, on the envtest binaries of the Kubernetes
+  # version the cells run (staging cell-0 runs v1.34.11; 1.34.1 is the newest 1.34
+  # envtest release). setup-envtest verifies every binary against the release index.
+  # No secret: it runs on a fork too.
+  operator-admission:
+    name: Operator admission (envtest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      GOWORK: "off"
+      ENVTEST_K8S_VERSION: 1.34.1
+      # controller-runtime v0.24.1, the version operators/go.mod requires.
+      SETUP_ENVTEST_REF: 3be3f1bf2b2fcc6b5c9510d55c6a9972294653d0
+      # The envtest index at the controller-tools commit that published 1.34.1. Its
+      # entries carry the SHA-512 setup-envtest checks the archive against; the
+      # default index is the one at HEAD, which moves.
+      ENVTEST_INDEX: https://raw.githubusercontent.com/kubernetes-sigs/controller-tools/4ce4f2c70fbd01c6a816c2dd62764f777474c56a/envtest-releases.yaml
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+          path: loop-runtime
+
+      - id: go
+        uses: ./loop-runtime/.github/actions/setup-go-cached
+        with:
+          go-version-file: operators/go.mod
+          # Restore only: public-checks owns this scope and builds operators with GOWORK=off too.
+          scope: public
+
+      - name: helm (from infra/tools/tools.lock, SHA-256 verified)
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/helm.lock"
+          grep -P '^helm\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+          "${RUNNER_TEMP}/tools/helm" version --short
+
+      - name: envtest binaries
+        run: |
+          set -euo pipefail
+          GOBIN="${RUNNER_TEMP}/bin" go install "sigs.k8s.io/controller-runtime/tools/setup-envtest@${SETUP_ENVTEST_REF}"
+          assets="$("${RUNNER_TEMP}/bin/setup-envtest" use "${ENVTEST_K8S_VERSION}" --index "${ENVTEST_INDEX}" --bin-dir "${RUNNER_TEMP}/envtest" -p path)"
+          test -x "${assets}/kube-apiserver" && test -x "${assets}/etcd"
+          echo "KUBEBUILDER_ASSETS=${assets}" >>"${GITHUB_ENV}"
+
+      - name: Admission tests
+        working-directory: loop-runtime/operators
+        run: go test -count=1 -v ./internal/deliveryadmission/ ./internal/celldelivery/
+
   # The k6 load test scripts: a type check against the k6 0.52 API (@types/k6) and a lint,
   # so a script that calls a function the library no longer exports, or reads a field
   # that is not there, fails here instead of in a run against staging (#527). No load
@@ -655,7 +711,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, preprod-pins, operator-apply-kind]
+    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, preprod-pins, operator-admission, operator-apply-kind]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -672,6 +728,7 @@ jobs:
           TENANT: ${{ needs.tenant-isolation.result }}
           PUBLIC: ${{ needs.public-checks.result }}
           K6_SCRIPTS: ${{ needs.k6-scripts.result }}
+          OPERATOR_ADMISSION: ${{ needs.operator-admission.result }}
           PINS_CHANGED: ${{ needs.changes.outputs.preprod_pins }}
           PREPROD_PINS: ${{ needs.preprod-pins.result }}
           OPERATOR_APPLY_KIND: ${{ needs.operator-apply-kind.result }}
@@ -684,6 +741,8 @@ jobs:
           [ "$PUBLIC" = success ] || bad "public-checks is $PUBLIC"
           # k6-scripts depends on no secret either.
           [ "$K6_SCRIPTS" = success ] || bad "k6-scripts is $K6_SCRIPTS"
+          # Nor does operator-admission.
+          [ "$OPERATOR_ADMISSION" = success ] || bad "operator-admission is $OPERATOR_ADMISSION"
           # operator-apply-kind depends on no secret either.
           [ "$OPERATOR_APPLY_KIND" = success ] || bad "operator-apply-kind is $OPERATOR_APPLY_KIND"
 
