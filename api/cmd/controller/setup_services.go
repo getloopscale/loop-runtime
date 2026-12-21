@@ -122,6 +122,9 @@ func setupServices(cfg config.Config, dbAdapter *db.PgxAdapter, logger *slog.Log
 		return nil, err
 	}
 	deps.ImageSizeCap = imageSizeCap
+	if err := withSourceCollection(cfg, &deps); err != nil {
+		return nil, err
+	}
 	return backgroundloops.Build(cfg, deps, logger), nil
 }
 

@@ -162,21 +162,13 @@ func setupSecretStore(dbAdapter db.DBTX, encKeyHex string, transit vault.Transit
 // pair when one is configured, with the AWS credential chain when the pod has
 // an IRSA role and no key, and none otherwise (dev without an object store).
 func setupObjectUploader(cfg config.Config, logger *slog.Logger) (sourceroutes.ObjectUploader, error) {
-	switch {
-	case cfg.MinIOEndpoint != "" && cfg.MinIOAccessKey != "" && cfg.MinIOSecretKey != "":
-		objStore, err := objectstore.NewS3Store(cfg.MinIOEndpoint, cfg.MinIOAccessKey, cfg.MinIOSecretKey)
-		if err != nil {
-			return nil, fmt.Errorf("object store: %w", err)
-		}
-		logger.Info("s3 uploader enabled", "endpoint", objStore.Endpoint(), "credentials", "static")
-		return objStore, nil
-	case cfg.ObjectStoreAWSCredentials:
-		objStore, err := objectstore.NewAWSS3Store(cfg.MinIOEndpoint)
-		if err != nil {
-			return nil, fmt.Errorf("object store: %w", err)
-		}
-		logger.Info("s3 uploader enabled", "endpoint", objStore.Endpoint(), "credentials", "aws-credential-chain")
-		return objStore, nil
+	objStore, err := objectstore.FromConfig(cfg.MinIOEndpoint, cfg.MinIOAccessKey, cfg.MinIOSecretKey, cfg.ObjectStoreAWSCredentials)
+	if err != nil {
+		return nil, fmt.Errorf("object store: %w", err)
 	}
-	return nil, nil
+	if objStore == nil {
+		return nil, nil // a nil *S3Store in the interface would read as configured
+	}
+	logger.Info("s3 uploader enabled", "endpoint", objStore.Endpoint(), "aws_credential_chain", cfg.ObjectStoreAWSCredentials)
+	return objStore, nil
 }

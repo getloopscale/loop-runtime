@@ -233,3 +233,17 @@ func (s *S3Store) DeletePrefix(ctx context.Context, bucket, prefix string) error
 	}
 	return removeErr
 }
+
+// FromConfig is the object store the platform's source archives live in, built the
+// one way every binary builds it: a static key when the endpoint, access key and secret
+// key are all set, else the AWS credential chain when awsCredentials is set, else none
+// (nil, nil).
+func FromConfig(endpoint, accessKey, secretKey string, awsCredentials bool) (*S3Store, error) {
+	switch {
+	case endpoint != "" && accessKey != "" && secretKey != "":
+		return NewS3Store(endpoint, accessKey, secretKey)
+	case awsCredentials:
+		return NewAWSS3Store(endpoint)
+	}
+	return nil, nil
+}
