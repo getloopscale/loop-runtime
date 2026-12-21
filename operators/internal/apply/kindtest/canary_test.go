@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -250,13 +252,16 @@ func distributionProbe(t *testing.T, tr *traffic, canaryText string) func(contex
 	}
 }
 
-// observeSafe records the distribution in force as the last safe one, as the controller does
-// on every reconcile of a canary, and fails unless it was consistent.
-func observeSafe(t *testing.T, e *env, s server) {
+// observeSafe proves the distribution in force, traffic measured included, and records it as
+// the last safe one, as the controller does on every reconcile of a canary.
+func observeSafe(t *testing.T, e *env, s server, probe func(context.Context, map[string]int64) error) {
 	t.Helper()
-	waitFor(t, 2*time.Minute, "a consistent distribution to record", func() (bool, error) {
-		ok, err := e.applier.ObserveWeights(context.Background(), s.weightedRoutes(nil))
-		return ok, err
+	waitFor(t, 3*time.Minute, "a distribution proven and recorded", func() (bool, error) {
+		proven, why, err := e.applier.ObserveWeights(context.Background(), s.weightedRoutes(probe))
+		if err != nil {
+			return false, err
+		}
+		return proven, errors.New(why)
 	})
 }
 
@@ -302,13 +307,33 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	}
 	waitStep(t, e.raw, e.ns, 1)
 	checkStep(t, e, tr, 20, "v2")
-	observeSafe(t, e, s)
 	probe := distributionProbe(t, tr, "v2")
+	observeSafe(t, e, s, probe)
 	// Operations whose Begin was stored and whose request was never sent: nothing may end them
 	// on their own (plan section 4.3, neverSent), and nothing else may stay open.
 	unsent := map[string]bool{}
 
-	recoverOnce := func(label string, failAt int) (int, string) {
+	// finish calls the recovery again while it waits for a proven return, as the controller
+	// does on its next reconciles.
+	finish := func(label string, steps []apply.RecoveryStep, err error) ([]apply.RecoveryStep, error) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Minute)
+		for errors.Is(err, apply.ErrAwaitingReturn) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: no proven return in four minutes: %v", label, err)
+			}
+			t.Logf("%s: %v", label, err)
+			time.Sleep(2 * time.Second)
+			var more []apply.RecoveryStep
+			more, err = e.applier.RecoverWeightedService(ctx, s.weightedRoutes(probe))
+			steps = append(steps, more...)
+		}
+		return steps, err
+	}
+	// recoverOnce deletes the weighted service and recovers it. With awaiting, the recovery
+	// must stop open after resuming (nothing can prove the return yet), and the caller
+	// finishes it.
+	recoverOnce := func(label string, failAt int, awaiting bool) (int, string) {
 		t.Helper()
 		before := time.Now()
 		if err := e.raw.Delete(ctx, object(gvkTraefikService, e.ns, "web", nil)); err != nil {
@@ -318,7 +343,15 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 		steps, err := e.applier.RecoverWeightedService(ctx, s.weightedRoutes(probe))
 		injected, sent := e.writer.Injected()
 		writes := e.writer.Writes()
-		if failAt > 0 {
+		switch {
+		case awaiting:
+			if !errors.Is(err, apply.ErrAwaitingReturn) || len(steps) == 0 || steps[len(steps)-1] != apply.StepResumed {
+				t.Fatalf("%s: steps %v err %v, want resumed and awaiting a proven return", label, steps, err)
+			}
+			if _, open, jerr := e.applier.Journal.Value(ctx, recoveryKey); jerr != nil || !open {
+				t.Fatalf("%s: the recovery was closed before a proven return (%v)", label, jerr)
+			}
+		case failAt > 0:
 			if injected == "" {
 				t.Fatalf("%s: the recovery took %d writes, fewer than %d (steps %v, err %v)", label, writes, failAt, steps, err)
 			}
@@ -327,21 +360,25 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 			}
 			e.restart(2, 0, false)
 			more, err := e.applier.RecoverWeightedService(ctx, s.weightedRoutes(probe))
+			more, err = finish(label, more, err)
 			if err != nil {
 				t.Fatalf("%s at %s: the next process did not finish the recovery: %v (steps %v)", label, injected, err, more)
 			}
-			// A process that died on the journal write clearing the finished recovery leaves
+			// A process that died on the journal write closing the finished recovery leaves
 			// nothing to resume: the next one must find no state and do nothing.
 			_, pending, jerr := e.applier.Journal.Value(ctx, recoveryKey)
 			if jerr != nil {
 				t.Fatal(jerr)
 			}
 			finished := len(more) == 0 && !pending
-			if !finished && (len(more) == 0 || more[len(more)-1] != apply.StepResumed) {
-				t.Fatalf("%s at %s: the next process ran %v, want the steps up to %s", label, injected, more, apply.StepResumed)
+			if !finished && (len(more) == 0 || more[len(more)-1] != apply.StepReturned) {
+				t.Fatalf("%s at %s: the next process ran %v, want the steps up to %s", label, injected, more, apply.StepReturned)
 			}
-		} else if err != nil || len(steps) == 0 || steps[len(steps)-1] != apply.StepResumed {
-			t.Fatalf("%s: steps %v err %v, want the steps up to %s", label, steps, err, apply.StepResumed)
+		default:
+			steps, err = finish(label, steps, err)
+			if err != nil || len(steps) == 0 || steps[len(steps)-1] != apply.StepReturned {
+				t.Fatalf("%s: steps %v err %v, want the steps up to %s", label, steps, err, apply.StepReturned)
+			}
 		}
 		for _, o := range e.drain(t) {
 			if unsent[o.ID] {
@@ -362,15 +399,15 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 		}
 		return writes, injected
 	}
-	// backToStep waits for Argo Rollouts to write the 20% step again on the recreated weighted
-	// service, then records it as safe; no request may fail on the way.
+	// backToStep proves the 20% step again, measured through the host, and checks no request
+	// failed on the way.
 	backToStep := func(label string, since time.Time) {
 		t.Helper()
 		waitFor(t, 3*time.Minute, label+": Argo Rollouts to set the step weight again", func() (bool, error) {
 			got := weights(t, e.raw, e.ns)
 			return got["web-canary"] == 20, fmt.Errorf("weights %v", got)
 		})
-		observeSafe(t, e, s)
+		observeSafe(t, e, s, probe)
 		if failed, first := failuresFrom(tr, since); failed != 0 {
 			t.Errorf("%s: %d requests failed through the return to 20%%; first: %s", label, failed, first)
 		}
@@ -381,7 +418,7 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	}
 
 	start := time.Now()
-	writes, _ := recoverOnce("clean recovery", 0)
+	writes, _ := recoverOnce("clean recovery", 0, false)
 	backToStep("clean recovery", start)
 	if pausedNow() {
 		t.Error("the Rollout is still paused after the recovery")
@@ -390,14 +427,15 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	for at := 1; at <= writes; at++ {
 		label := fmt.Sprintf("operator dies after write %d", at)
 		start := time.Now()
-		recoverOnce(label, at)
+		recoverOnce(label, at, false)
 		backToStep(label, start)
 		if pausedNow() {
 			t.Errorf("write %d: the Rollout is still paused after the recovery", at)
 		}
 	}
 
-	// A pause that was there before the loss stays.
+	// A pause that was there before the loss stays, and the recovery stays open while the
+	// paused Rollout keeps the recreated service at 100/0.
 	setPaused := func(paused bool) {
 		t.Helper()
 		r := get(t, e.raw, gvkRollout, e.ns, "web")
@@ -408,11 +446,10 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	}
 	setPaused(true)
 	start = time.Now()
-	recoverOnce("recovery of a paused Rollout", 0)
+	recoverOnce("recovery of a paused Rollout", 0, true)
 	if !pausedNow() {
 		t.Error("the recovery resumed a Rollout that was paused before the loss")
 	}
-	// Paused, Argo Rollouts leaves the recreated service at 100/0: the stable path serves.
 	if got := weights(t, e.raw, e.ns); got["web-canary"] != 0 || got["web-stable"] != 100 {
 		t.Errorf("the paused Rollout's weighted service reads %v, want 100/0", got)
 	}
@@ -420,34 +457,97 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 		t.Errorf("paused after the recovery: %v", err)
 	}
 	setPaused(false)
+	if steps, err := finish("recovery of a paused Rollout", nil, apply.ErrAwaitingReturn); err != nil || steps[len(steps)-1] != apply.StepReturned {
+		t.Fatalf("recovery of a paused Rollout: steps %v err %v after the pause was lifted", steps, err)
+	}
 	backToStep("recovery of a paused Rollout", start)
 
-	// Argo Rollouts writes the next weight and dies before its status says so: the weighted
-	// service reads 50/50 while the Rollout is at its 20% step.
-	ts := get(t, e.raw, gvkTraefikService, e.ns, "web")
-	torn := `{"spec":{"weighted":{"services":[{"name":"web-stable","port":80,"weight":50},{"name":"web-canary","port":80,"weight":50}]}}}`
-	if err := e.raw.Patch(ctx, ts, client.RawPatch(types.MergePatchType, []byte(torn)), client.FieldOwner("argo-rollouts")); err != nil {
-		t.Fatal(err)
+	// A torn write of Argo Rollouts itself: promoted, it writes 50/50 on the weighted service,
+	// and the status naming that step is refused, as a crash between the two writes would
+	// leave it. The 50% step is recorded as desired and never as safe.
+	barrier := startStatusBarrier(t, e.ns, 50)
+	promote(t, e.raw, e.ns)
+	waitFor(t, 3*time.Minute, "Argo Rollouts to write 50/50 on the weighted service", func() (bool, error) {
+		got := weights(t, e.raw, e.ns)
+		return got["web-canary"] == 50 && barrier.refused.Load() > 0, fmt.Errorf("weights %v, status writes refused %d", got, barrier.refused.Load())
+	})
+	rollout := get(t, e.raw, gvkRollout, e.ns, "web")
+	if w, _, _ := unstructured.NestedInt64(rollout.Object, "status", "canary", "weights", "canary", "weight"); w == 50 {
+		t.Fatalf("the Rollout's status names the canary at %d: the torn state was not held", w)
 	}
-	if ok, err := e.applier.ObserveWeights(ctx, s.weightedRoutes(nil)); err != nil {
-		t.Fatal(err)
+	if proven, why, err := e.applier.ObserveWeights(ctx, s.weightedRoutes(probe)); err != nil || proven {
+		t.Fatalf("the torn state was proven (%v, %s, %v)", proven, why, err)
 	} else {
-		t.Logf("observation of the torn write: consistent=%v (Argo Rollouts may have written 20%% back already)", ok)
+		t.Logf("torn state, not proven: %s", why)
 	}
 	if raw, _, err := e.applier.Journal.Value(ctx, "safe."+e.ns+".web"); err != nil || !strings.Contains(raw, `"web-canary":20`) {
 		t.Fatalf("the safe distribution after a torn write is %s (%v), want the 20%% step", raw, err)
 	}
+	if raw, _, err := e.applier.Journal.Value(ctx, "desired."+e.ns+".web"); err != nil || !strings.Contains(raw, `"canaryWeight":50`) {
+		t.Errorf("the desired step after a torn write is %s (%v), want the 50%% step", raw, err)
+	}
+	// The controller stops in the torn state and the weighted service is lost: the recovery
+	// targets the 20% step, serves 100/0 and stays open until Argo Rollouts is back.
+	scaleArgoRollouts(t, e.raw, 0)
 	start = time.Now()
-	recoverOnce("recovery after a torn weight write", 0)
-	backToStep("recovery after a torn weight write", start)
-
-	checkStep(t, e, tr, 20, "v2")
+	recoverOnce("recovery after a torn write, controller down", 0, true)
+	barrier.closed.Store(false)
+	scaleArgoRollouts(t, e.raw, 1)
+	steps, err := finish("recovery after a torn write", nil, apply.ErrAwaitingReturn)
+	if err != nil || steps[len(steps)-1] != apply.StepReturned {
+		t.Fatalf("recovery after a torn write: steps %v err %v", steps, err)
+	}
+	if failed, first := failuresFrom(tr, start); failed != 0 {
+		t.Errorf("recovery after a torn write: %d requests failed; first: %s", failed, first)
+	}
+	waitStep(t, e.raw, e.ns, 3)
+	checkStep(t, e, tr, 50, "v2")
 	for _, o := range e.drain(t) {
 		if !unsent[o.ID] {
 			t.Errorf("operation left open: %s", o)
 		}
 	}
 	t.Logf("operations never sent, left open: %d", len(unsent))
+}
+
+// scaleArgoRollouts sets the replicas of the Argo Rollouts controller and waits for that
+// many ready pods. A test that stops it starts it again when it ends.
+func scaleArgoRollouts(t *testing.T, c client.Client, replicas int32) {
+	t.Helper()
+	ctx := context.Background()
+	list := &appsv1.DeploymentList{}
+	if err := c.List(ctx, list, client.InNamespace("argo-rollouts")); err != nil || len(list.Items) != 1 {
+		t.Fatalf("the Argo Rollouts controller: %d deployments, err %v", len(list.Items), err)
+	}
+	d := &list.Items[0]
+	set := func(n int32) error {
+		patch := fmt.Sprintf(`{"spec":{"replicas":%d}}`, n)
+		return c.Patch(ctx, d, client.RawPatch(types.MergePatchType, []byte(patch)))
+	}
+	if err := set(replicas); err != nil {
+		t.Fatal(err)
+	}
+	if replicas == 0 {
+		t.Cleanup(func() { _ = set(1) })
+	}
+	waitFor(t, 3*time.Minute, fmt.Sprintf("%d Argo Rollouts pods", replicas), func() (bool, error) {
+		pods := &corev1.PodList{}
+		if err := c.List(ctx, pods, client.InNamespace("argo-rollouts")); err != nil {
+			return false, err
+		}
+		ready := 0
+		for _, p := range pods.Items {
+			for _, cond := range p.Status.Conditions {
+				if cond.Type == corev1.PodReady && cond.Status == corev1.ConditionTrue && p.DeletionTimestamp == nil {
+					ready++
+				}
+			}
+		}
+		if replicas == 0 {
+			return len(pods.Items) == 0, fmt.Errorf("%d pods left", len(pods.Items))
+		}
+		return ready == int(replicas), fmt.Errorf("%d ready", ready)
+	})
 }
 
 // TestFailureBeforePromotionKeepsTrafficOnStable: the candidate never becomes ready (its
