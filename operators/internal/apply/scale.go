@@ -113,7 +113,9 @@ func (h *ScaleHandoff) ToManual(ctx context.Context, workload Desired, writers [
 
 	ref := RefOf(workload.Object)
 	for {
-		scale := &autoscalingv1.Scale{}
+		// The unstructured client reads a subresource into an unstructured object only.
+		scale := &unstructured.Unstructured{}
+		scale.SetGroupVersionKind(autoscalingv1.SchemeGroupVersion.WithKind("Scale"))
 		target := &unstructured.Unstructured{}
 		target.SetGroupVersionKind(ref.GVK)
 		target.SetNamespace(ref.Namespace)
@@ -130,7 +132,7 @@ func (h *ScaleHandoff) ToManual(ctx context.Context, workload Desired, writers [
 			}
 		}
 		take := declarative(a.stamp(workload.Object), workload.CreateOnly)
-		take.SetResourceVersion(scale.ResourceVersion)
+		take.SetResourceVersion(scale.GetResourceVersion())
 		err := a.onlyReplicasConflict(ctx, take, ref)
 		if err == nil {
 			err = a.applyDeclarative(ctx, take, ref, true)

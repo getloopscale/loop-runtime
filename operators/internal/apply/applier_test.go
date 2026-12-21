@@ -193,3 +193,44 @@ func TestDeleteRequiresTheIdentityThatWasRead(t *testing.T) {
 func asError[T error](err error, target *T) bool {
 	return errors.As(err, target)
 }
+
+// After a CREATE, the create manager owns every field it sent. Left that way, the first
+// declarative apply that changes one of them (a revision label, a field the API server
+// defaulted inside an atomic list) conflicts with it, as the kind tests showed. The create
+// manager keeps only the create-only paths.
+func TestCreateManagerKeepsOnlyTheCreateOnlyPaths(t *testing.T) {
+	fields := `{"f:metadata":{"f:labels":{"f:app":{}}},"f:spec":{"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{".":{},"f:port":{}}},"f:selector":{}}}`
+	entries := []metav1.ManagedFieldsEntry{
+		{Manager: ManagerCreate, Operation: metav1.ManagedFieldsOperationUpdate, APIVersion: "v1",
+			FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(fields)}},
+		{Manager: "argo-rollouts", Operation: metav1.ManagedFieldsOperationUpdate, APIVersion: "v1",
+			FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:annotations":{}}}`)}},
+	}
+
+	got, changed, err := releaseCreateOwnership(entries, [][]string{{"spec", "selector"}})
+	if err != nil || !changed {
+		t.Fatalf("changed=%v err=%v, want a change", changed, err)
+	}
+	if len(got) != 2 || got[0].Manager != ManagerCreate || got[1].Manager != "argo-rollouts" {
+		t.Fatalf("entries %+v, want the create manager and argo-rollouts", got)
+	}
+	if string(got[0].FieldsV1.Raw) != `{"f:spec":{"f:selector":{}}}` {
+		t.Errorf("the create manager owns %s, want only spec.selector", got[0].FieldsV1.Raw)
+	}
+	if string(got[1].FieldsV1.Raw) != `{"f:metadata":{"f:annotations":{}}}` {
+		t.Errorf("another manager's fields changed to %s", got[1].FieldsV1.Raw)
+	}
+
+	again, changed, err := releaseCreateOwnership(got, [][]string{{"spec", "selector"}})
+	if err != nil || changed || len(again) != 2 {
+		t.Errorf("a second release changed=%v err=%v entries=%d, want no change", changed, err, len(again))
+	}
+
+	none, changed, err := releaseCreateOwnership(entries[:1], nil)
+	if err != nil || !changed {
+		t.Fatalf("changed=%v err=%v, want a change", changed, err)
+	}
+	if len(none) != 1 || none[0].Manager != "" {
+		t.Errorf("with no create-only paths the create manager keeps %+v, want the one empty entry that clears the list", none)
+	}
+}

@@ -206,6 +206,9 @@ func (a *Applier) Apply(ctx context.Context, d Desired) (Outcome, error) {
 	if d.Mode == ModeCreateOnly {
 		return outcome(created, false), nil
 	}
+	if live, err = a.releaseCreateFields(ctx, live, d.CreateOnly); err != nil {
+		return Unchanged, err
+	}
 
 	cfg := declarative(obj, d.CreateOnly)
 	cfg.SetResourceVersion(live.GetResourceVersion())

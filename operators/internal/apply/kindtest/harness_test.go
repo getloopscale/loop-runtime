@@ -40,7 +40,7 @@ import (
 )
 
 // echoImage answers every request with the text of its -text argument.
-const echoImage = "hashicorp/http-echo:1.0@sha256:fcb75f691c8b0414d670ae570240cbf95502cc18a9ba57e982ecac589760a186"
+const echoImage = "mirror.gcr.io/hashicorp/http-echo:1.0@sha256:fcb75f691c8b0414d670ae570240cbf95502cc18a9ba57e982ecac589760a186"
 
 const (
 	trafficAddr = "127.0.0.1:30443"
