@@ -241,10 +241,6 @@ func TestBuildAnalysisTemplate_PrometheusQuery(t *testing.T) {
 	if !strings.Contains(m.Provider.Prometheus.Query, "traefik_service_requests_total") {
 		t.Errorf("query should reference traefik_service_requests_total, got %q", m.Provider.Prometheus.Query)
 	}
-	// EC-3: NaN inconclusive
-	if m.Inconclusive == "" {
-		t.Errorf("EC-3: Inconclusive should be set (isNaN result[0])")
-	}
 	// EC-7: consecutiveErrorLimit
 	if m.ConsecutiveErrorLimit < 1 {
 		t.Errorf("EC-7: ConsecutiveErrorLimit should be > 0, got %d", m.ConsecutiveErrorLimit)

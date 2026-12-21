@@ -336,8 +336,13 @@ func buildTraefikService(ri renderScope, app AppManifestInput, port int) traefik
 
 // buildAnalysisTemplate creates the app's AnalysisTemplate (D3). It queries
 // the Traefik request rate of the app's canary Service, comparing successful
-// responses (non-5xx) against total. EC-3 fix: NaN inconclusive auto-promotes
-// first deploy. EC-7 fix: consecutiveErrorLimit handles Prometheus outages
+// responses (non-5xx) against total. No sample is no evidence: an empty
+// result (no request series yet) or NaN (series without traffic) satisfies
+// neither condition, so the measurement is Inconclusive and the rollout
+// pauses; it never promotes. The numerator counts as zero when only error
+// series exist, so a canary that answers only with errors scores 0 instead
+// of an empty result. failureLimit 0 fails the run at the first measurement
+// below 90%. EC-7 fix: consecutiveErrorLimit handles Prometheus outages
 // gracefully. Both operands select the canary by its full Traefik service
 // name, <namespace>-<service>-<port>@kubernetescrd (the provider names a
 // TraefikService backend that way), so another app whose name starts with
@@ -367,16 +372,15 @@ func buildAnalysisTemplate(ri renderScope, app AppManifestInput, port int) analy
 					Interval:              "30s",
 					InitialDelay:          "30s",
 					Count:                 3,
-					SuccessCondition:      "result[0] >= 0.95",
-					FailureCondition:      "result[0] < 0.90",
-					Inconclusive:          "isNaN(result[0])", // EC-3
-					FailureLimit:          3,
-					ConsecutiveErrorLimit: 4, // EC-7
+					SuccessCondition:      "len(result) > 0 && !isNaN(result[0]) && result[0] >= 0.95",
+					FailureCondition:      "len(result) > 0 && !isNaN(result[0]) && result[0] < 0.90",
+					FailureLimit:          new(int32), // 0: Rollouts fails the metric when failed > failureLimit
+					ConsecutiveErrorLimit: 4,          // EC-7
 					Provider: analysisTemplateProvider{
 						Prometheus: &analysisPrometheus{
 							Address: ri.PrometheusAddress,
 							Query: fmt.Sprintf(
-								`sum(rate(traefik_service_requests_total{service="%s",code!~"5.."}[2m])) / sum(rate(traefik_service_requests_total{service="%s"}[2m]))`,
+								`(sum(rate(traefik_service_requests_total{service="%s",code!~"5.."}[2m])) or vector(0)) / sum(rate(traefik_service_requests_total{service="%s"}[2m]))`,
 								canaryService, canaryService,
 							),
 						},

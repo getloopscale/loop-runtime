@@ -50,6 +50,12 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&DatabaseRestoreList{},
 		&PostgresParameterGrant{},
 		&PostgresParameterGrantList{},
+		&EnvironmentRegistration{},
+		&EnvironmentRegistrationList{},
+		&CellEnvironment{},
+		&CellEnvironmentList{},
+		&EnvironmentRelease{},
+		&EnvironmentReleaseList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil

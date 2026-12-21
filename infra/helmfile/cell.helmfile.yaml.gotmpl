@@ -488,6 +488,16 @@ releases:
         leasescleanup:
           priorityClass: {{ $platformPriorityClass }}
 
+  # The cell delivery contract (#1066): EnvironmentRegistration, CellEnvironment and
+  # EnvironmentRelease. The admission policies below take CellEnvironment as their
+  # parameter, so they wait for these CRDs. Only these three: the CRDs of core's
+  # controllers stay on core (values-cell.yaml).
+  - name: loop-runtime-delivery-crds
+    namespace: loop-runtime-system
+    chart: ../../charts/loop-runtime-crds
+    values:
+      - ../../charts/loop-runtime-crds/values-cell.yaml
+
   # B16 — ClusterImagePolicy (loop-runtime-images-warn) shipped as Helm chart per T0.1.
   #
   # The published chart, installed directly: there is one admission-policies chart
@@ -498,6 +508,7 @@ releases:
     chart: ../../charts/loop-runtime-admission-policies
     needs:
       - kube-system/platform-priority-class
+      - loop-runtime-system/loop-runtime-delivery-crds
       - cosign-system/policy-controller
     values:
       - ../../charts/loop-runtime-admission-policies/values.yaml
