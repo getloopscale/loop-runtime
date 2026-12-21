@@ -334,20 +334,24 @@ func buildTraefikService(ri renderScope, app AppManifestInput, port int) traefik
 	}
 }
 
-// buildAnalysisTemplate creates the per-namespace AnalysisTemplate (D3).
-// Queries Traefik service request rate on the canary service, comparing
-// successful responses (non-5xx) against total. EC-3 fix: NaN inconclusive
-// auto-promotes first deploy. EC-7 fix: consecutiveErrorLimit handles
-// Prometheus outages gracefully. EC-14 fix: query targets canary svc name.
+// buildAnalysisTemplate creates the app's AnalysisTemplate (D3). It queries
+// the Traefik request rate of the app's canary Service, comparing successful
+// responses (non-5xx) against total. EC-3 fix: NaN inconclusive auto-promotes
+// first deploy. EC-7 fix: consecutiveErrorLimit handles Prometheus outages
+// gracefully. Both operands select the canary by its full Traefik service
+// name, <namespace>-<service>-<port>@kubernetescrd (the provider names a
+// TraefikService backend that way), so another app whose name starts with
+// this one's never enters the ratio (#1070).
 //
-// Returns the template OR a zero-valued struct if PrometheusAddress is
-// empty (caller checks before emitting). The renderer skips emission of
-// the template doc in that case.
-func buildAnalysisTemplate(ri renderScope, app AppManifestInput) analysisTemplate {
+// The caller emits it only when PrometheusAddress is set.
+func buildAnalysisTemplate(ri renderScope, app AppManifestInput, port int) analysisTemplate {
 	ns := ri.ns
 	labels := commonLabels(ri, app)
 	resName := resourceName(ri.ProjectID, app.Name)
-	canarySvcPattern := fmt.Sprintf("%s-%s-canary.*", ns, resName)
+	if port == 0 {
+		port = DefaultAppPort
+	}
+	canaryService := fmt.Sprintf("%s-%s-canary-%d@kubernetescrd", ns, resName, port)
 	return analysisTemplate{
 		APIVersion: "argoproj.io/v1alpha1",
 		Kind:       "AnalysisTemplate",
@@ -372,8 +376,8 @@ func buildAnalysisTemplate(ri renderScope, app AppManifestInput) analysisTemplat
 						Prometheus: &analysisPrometheus{
 							Address: ri.PrometheusAddress,
 							Query: fmt.Sprintf(
-								`sum(rate(traefik_service_requests_total{service=~"%s",code!~"5.."}[2m])) / sum(rate(traefik_service_requests_total{service=~"%s"}[2m]))`,
-								canarySvcPattern, canarySvcPattern,
+								`sum(rate(traefik_service_requests_total{service="%s",code!~"5.."}[2m])) / sum(rate(traefik_service_requests_total{service="%s"}[2m]))`,
+								canaryService, canaryService,
 							),
 						},
 					},

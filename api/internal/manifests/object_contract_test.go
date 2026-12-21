@@ -379,10 +379,10 @@ func TestHealthRulesUseWhatTheKindReports(t *testing.T) {
 		}
 	}
 	want := map[HealthRule][]HealthEvidence{
-		HealthScaledObjectReady: {EvidenceReadyCondition, EvidenceNoScalerError, EvidenceTargetMatchesSpec,
-			EvidenceDerivedScalerMatchesSpec, EvidenceActivityMatchesSource},
-		HealthHTTPScaledObjectReady: {EvidenceReadyCondition, EvidenceTargetMatchesSpec, EvidenceDerivedScalerMatchesSpec,
-			EvidenceInterceptorRoutesHosts, EvidenceFunctionalRequest},
+		HealthScaledObjectReady: {EvidenceReadyCondition, EvidenceNoScalerError, EvidenceAppliedSpecMatches, EvidenceTargetMatchesSpec,
+			EvidenceHPAProjectionMatches, EvidenceActivityMatchesSource},
+		HealthHTTPScaledObjectReady: {EvidenceReadyCondition, EvidenceAppliedSpecMatches, EvidenceTargetMatchesSpec,
+			EvidenceAddOnScaledObjectMatches, EvidenceInterceptorRoutesHosts, EvidenceFunctionalRequest},
 	}
 	for rule, evidence := range want {
 		if got := HealthEvidenceFor(rule); !slices.Equal(got, evidence) {
@@ -439,15 +439,19 @@ func TestProducerDecidesTheContract(t *testing.T) {
 	}
 }
 
-// In one render with two canary apps, each Rollout runs its own app's
-// analysis, and that analysis measures only its own canary Service.
+// In one render with canary apps whose names prefix each other, each Rollout
+// runs its own app's analysis, and every service selector of every metric of
+// that analysis names exactly its own canary Service, by the full Traefik
+// identifier <namespace>-<service>-<port>@kubernetescrd.
 func TestEachRolloutAnalysesItsOwnCanaryService(t *testing.T) {
 	input := renderCombinations()[0].input
 	input.ProgressiveDelivery = true
 	input.PrometheusAddress = "http://prometheus.monitoring:9090"
 	input.Apps = []AppManifestInput{
 		{Name: "api", Type: ServiceTypeServer, Port: 8080, ImageRef: "registry.example/api@sha256:aa"},
-		{Name: "web", Type: ServiceTypeServer, Port: 3000, ImageRef: "registry.example/web@sha256:bb"},
+		{Name: "api-canary", Type: ServiceTypeServer, Port: 8080, ImageRef: "registry.example/c@sha256:bb"},
+		{Name: "api-canary-extra", Type: ServiceTypeServer, ImageRef: "registry.example/e@sha256:cc"}, // default port
+		{Name: "web", Type: ServiceTypeServer, Port: 3001, ImageRef: "registry.example/web@sha256:dd"},
 	}
 	docs, err := RenderDocs(input)
 	if err != nil {
@@ -472,15 +476,21 @@ func TestEachRolloutAnalysesItsOwnCanaryService(t *testing.T) {
 		}
 		byKind[d.Kind][d.Name] = o
 	}
-	if len(byKind["Rollout"]) != 2 {
-		t.Fatalf("rendered %d Rollouts, want 2", len(byKind["Rollout"]))
+	traefikID := func(svcName string) string {
+		svc, ok := byKind["Service"][svcName]
+		if !ok {
+			t.Fatalf("Service %q was not rendered", svcName)
+		}
+		port := svc.Spec["ports"].([]any)[0].(map[string]any)["port"]
+		return fmt.Sprintf("%s-%s-%v@kubernetescrd", svc.Metadata.Namespace, svcName, port)
 	}
+	if len(byKind["Rollout"]) != len(input.Apps) {
+		t.Fatalf("rendered %d Rollouts, want %d", len(byKind["Rollout"]), len(input.Apps))
+	}
+	selector := regexp.MustCompile(`service\s*(=~|!~|!=|=)\s*"([^"]*)"`)
 	for name, ro := range byKind["Rollout"] {
 		canary := ro.Spec["strategy"].(map[string]any)["canary"].(map[string]any)
-		canarySvc := canary["canaryService"].(string)
-		if _, ok := byKind["Service"][canarySvc]; !ok {
-			t.Errorf("Rollout %s names canary Service %q, which was not rendered", name, canarySvc)
-		}
+		want := traefikID(canary["canaryService"].(string))
 		var templates []string
 		for _, step := range canary["steps"].([]any) {
 			if a, ok := step.(map[string]any)["analysis"]; ok {
@@ -501,18 +511,17 @@ func TestEachRolloutAnalysesItsOwnCanaryService(t *testing.T) {
 			if tpl.Metadata.Labels["app"] != app {
 				t.Errorf("Rollout %s (app %s) runs the analysis of app %s", name, app, tpl.Metadata.Labels["app"])
 			}
-			query := tpl.Spec["metrics"].([]any)[0].(map[string]any)["provider"].(map[string]any)["prometheus"].(map[string]any)["query"].(string)
-			selector := regexp.MustCompile(`service=~"([^"]+)"`).FindStringSubmatch(query)
-			if selector == nil {
-				t.Fatalf("AnalysisTemplate %s query has no service selector: %s", tplName, query)
-			}
-			re := regexp.MustCompile("^(?:" + selector[1] + ")$")
-			for svcName, svc := range byKind["Service"] {
-				port := svc.Spec["ports"].([]any)[0].(map[string]any)["port"]
-				// Traefik names a Kubernetes service backend <namespace>-<service>-<port>@kubernetescrd.
-				label := fmt.Sprintf("%s-%s-%v@kubernetescrd", svc.Metadata.Namespace, svcName, port)
-				if want := svcName == canarySvc; re.MatchString(label) != want {
-					t.Errorf("AnalysisTemplate %s selects %s: %t, want %t", tplName, label, !want, want)
+			for _, m := range tpl.Spec["metrics"].([]any) {
+				metric := m.(map[string]any)
+				query := metric["provider"].(map[string]any)["prometheus"].(map[string]any)["query"].(string)
+				found := selector.FindAllStringSubmatch(query, -1)
+				if len(found) < 2 {
+					t.Errorf("%s/%s: the success ratio needs a service selector in both operands: %s", tplName, metric["name"], query)
+				}
+				for _, sel := range found {
+					if sel[1] != "=" || sel[2] != want {
+						t.Errorf("%s/%s: selector service%s%q, want service=%q", tplName, metric["name"], sel[1], sel[2], want)
+					}
 				}
 			}
 		}

@@ -217,7 +217,7 @@ func TestBuildTraefikService_InitialWeights(t *testing.T) {
 func TestBuildAnalysisTemplate_PrometheusQuery(t *testing.T) {
 	input := rolloutBaseInput()
 	input.PrometheusAddress = "http://prom.example:9090"
-	at := buildAnalysisTemplate(scopeFor(t, input), input.Apps[0])
+	at := buildAnalysisTemplate(scopeFor(t, input), input.Apps[0], input.Apps[0].Port)
 
 	if at.APIVersion != "argoproj.io/v1alpha1" {
 		t.Errorf("APIVersion = %q, want argoproj.io/v1alpha1", at.APIVersion)
