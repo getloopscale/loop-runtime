@@ -332,6 +332,7 @@ releases:
 {{- end }}
     values:
       - ../helm/traefik/values.yaml
+      - ../helm/traefik/values-spread.yaml.gotmpl
 {{- if .Values.profile.awsLoadBalancerController }}
       - ../helm/traefik/values-alb.yaml.gotmpl
 {{- end }}

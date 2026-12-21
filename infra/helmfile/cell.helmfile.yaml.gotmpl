@@ -200,6 +200,7 @@ releases:
 {{- end }}
     values:
       - ../helm/traefik/values.yaml
+      - ../helm/traefik/values-spread.yaml.gotmpl
       - priorityClassName: {{ $platformPriorityClass }}
 {{- if .Values.profile.awsLoadBalancerController }}
       - ../helm/traefik/values-alb.yaml.gotmpl
