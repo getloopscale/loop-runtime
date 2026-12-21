@@ -179,14 +179,16 @@ apps:
 		return "", 0, err
 	}
 
-	// bundle field — minimal valid git bundle header
-	bundlePart, err := writer.CreateFormFile("bundle", "source.bundle")
+	// bundle field: the hello-server fixture as the tar.gz the upload takes
+	archive, err := PrepareFixtureArchive("../../e2e/fixtures/hello-server")
 	if err != nil {
 		return "", 0, err
 	}
-	// Git bundle v2 header (minimal — enough to pass upload validation)
-	bundleHeader := "# v2 git bundle\n-0000000000000000000000000000000000000000 HEAD\n\n"
-	if _, err := bundlePart.Write([]byte(bundleHeader)); err != nil {
+	bundlePart, err := writer.CreateFormFile("bundle", "source.tar.gz")
+	if err != nil {
+		return "", 0, err
+	}
+	if _, err := bundlePart.Write(archive); err != nil {
 		return "", 0, err
 	}
 	writer.Close()

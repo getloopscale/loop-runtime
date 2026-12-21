@@ -8,7 +8,7 @@
 // DeploySimulator with a harness that exercises the FULL pipeline:
 //
 //	tenant provisioned via API (not SQL) →
-//	real git bundle from fixtures →
+//	tar.gz of the fixture uploaded as the source →
 //	Argo Workflow builds a real image →
 //	ArgoCD syncs manifests →
 //	pod runs on runtime cluster →
@@ -19,12 +19,15 @@
 package load
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -34,7 +37,7 @@ import (
 )
 
 // RealDeployHarness exercises the complete LoopRuntime deploy pipeline using
-// real git bundles built from fixture directories. Unlike DeploySimulator
+// tar.gz sources packed from fixture directories. Unlike DeploySimulator
 // which uploads a fake git header (builds always fail), this harness
 // produces REAL running apps that respond to HTTP requests.
 type RealDeployHarness struct {
@@ -43,7 +46,7 @@ type RealDeployHarness struct {
 	serviceAuth     string
 	bootstrapSecret string
 	client          *http.Client
-	bundleBytes     []byte       // pre-built git bundle from fixture
+	bundleBytes     []byte       // tar.gz of the fixture, packed once
 	apps            []fixtureApp // parsed from fixture's loopzero.yaml
 }
 
@@ -91,7 +94,7 @@ type RealDeployConfig struct {
 // this, multi-app fixtures (dogfood-monorepo, multi-app) would only
 // build their first app, breaking L3-realistic verification.
 func NewRealDeployHarness(cfg RealDeployConfig) (*RealDeployHarness, error) {
-	bundle, err := PrepareFixtureBundle(cfg.FixturePath)
+	bundle, err := PrepareFixtureArchive(cfg.FixturePath)
 	if err != nil {
 		return nil, fmt.Errorf("prepare fixture bundle from %s: %w", cfg.FixturePath, err)
 	}
@@ -207,15 +210,12 @@ func parseFixtureApps(fixturePath string) ([]fixtureApp, error) {
 	return out, nil
 }
 
-// PrepareFixtureBundle creates a real git bundle from a fixture directory.
-// This runs ONCE before the load test, not per-tenant.
-//
-// Steps:
-//  1. Copy fixture to a temp dir (so we don't pollute the fixture)
-//  2. git init + git add + git commit
-//  3. git bundle create bundle.bin HEAD
-//  4. Return bundle bytes
-func PrepareFixtureBundle(fixturePath string) ([]byte, error) {
+// PrepareFixtureArchive packs a fixture directory as the tar.gz the source
+// upload takes: the project's files at the root of the archive, without any
+// repository data. It runs once before the load test, not per tenant. The API
+// repacks what it receives into its canonical form, so the order and metadata
+// of the entries here do not matter.
+func PrepareFixtureArchive(fixturePath string) ([]byte, error) {
 	abs, err := filepath.Abs(fixturePath)
 	if err != nil {
 		return nil, fmt.Errorf("resolve path: %w", err)
@@ -223,46 +223,67 @@ func PrepareFixtureBundle(fixturePath string) ([]byte, error) {
 	if _, err := os.Stat(abs); err != nil {
 		return nil, fmt.Errorf("fixture not found at %s: %w", abs, err)
 	}
-
-	tmpDir, err := os.MkdirTemp("", "loop-runtime-fixture-*")
-	if err != nil {
-		return nil, fmt.Errorf("create temp dir: %w", err)
-	}
-	defer os.RemoveAll(tmpDir)
-
-	// Copy fixture to temp dir
-	if err := copyDir(abs, tmpDir); err != nil {
-		return nil, fmt.Errorf("copy fixture: %w", err)
-	}
-
-	// Remove any existing .git (fixture should not have one)
-	os.RemoveAll(filepath.Join(tmpDir, ".git"))
-
-	// git init + add + commit
-	cmds := [][]string{
-		{"git", "init", "-q", "."},
-		{"git", "config", "user.email", "loadtest@loop-runtime.test"},
-		{"git", "config", "user.name", "Load Test"},
-		{"git", "add", "-A"},
-		{"git", "commit", "-q", "-m", "load test fixture"},
-	}
-	for _, args := range cmds {
-		cmd := exec.Command(args[0], args[1:]...)
-		cmd.Dir = tmpDir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("git %s: %w: %s", args[1], err, string(out))
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	err = filepath.WalkDir(abs, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
+		rel, err := filepath.Rel(abs, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		if d.Name() == ".git" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() && !info.IsDir() {
+			return fmt.Errorf("fixture entry %s is neither a file nor a directory", rel)
+		}
+		hdr, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return fmt.Errorf("header for %s: %w", rel, err)
+		}
+		hdr.Name = filepath.ToSlash(rel)
+		if info.IsDir() {
+			hdr.Name += "/"
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return fmt.Errorf("write header for %s: %w", rel, err)
+		}
+		if info.IsDir() {
+			return nil
+		}
+		f, err := os.Open(path) //nolint:gosec // a path inside the fixture
+		if err != nil {
+			return err
+		}
+		defer f.Close() //nolint:errcheck // read-only
+		if _, err := io.Copy(tw, f); err != nil {
+			return fmt.Errorf("write %s: %w", rel, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("pack fixture %s: %w", abs, err)
 	}
-
-	// git bundle create
-	bundlePath := filepath.Join(tmpDir, "bundle.bin")
-	cmd := exec.Command("git", "bundle", "create", bundlePath, "HEAD")
-	cmd.Dir = tmpDir
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("git bundle create: %w: %s", err, string(out))
+	if err := tw.Close(); err != nil {
+		return nil, fmt.Errorf("close tar: %w", err)
 	}
-
-	return os.ReadFile(bundlePath)
+	if err := gz.Close(); err != nil {
+		return nil, fmt.Errorf("close gzip: %w", err)
+	}
+	return buf.Bytes(), nil
 }
 
 // TenantIdentity represents a synthetic tenant for load testing.
@@ -637,34 +658,3 @@ func (h *RealDeployHarness) appURLForApp(t TenantIdentity, appName string) strin
 }
 
 // --- Helpers ---
-
-func copyDir(src, dst string) error {
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		srcPath := filepath.Join(src, entry.Name())
-		dstPath := filepath.Join(dst, entry.Name())
-		if entry.Name() == ".git" {
-			continue
-		}
-		if entry.IsDir() {
-			if err := os.MkdirAll(dstPath, 0755); err != nil {
-				return err
-			}
-			if err := copyDir(srcPath, dstPath); err != nil {
-				return err
-			}
-		} else {
-			data, err := os.ReadFile(srcPath)
-			if err != nil {
-				return err
-			}
-			if err := os.WriteFile(dstPath, data, 0644); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}

@@ -178,7 +178,7 @@ func UploadSource(ctx context.Context, client *http.Client, apiURL string, auth 
 	if err := writer.WriteField("loop_runtime_yaml", loopRuntimeYAML); err != nil {
 		return "", fmt.Errorf("write loop_runtime_yaml field: %w", err)
 	}
-	bundlePart, err := writer.CreateFormFile("bundle", "source.bundle")
+	bundlePart, err := writer.CreateFormFile("bundle", "source.tar.gz")
 	if err != nil {
 		return "", fmt.Errorf("create bundle part: %w", err)
 	}
