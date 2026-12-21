@@ -163,12 +163,12 @@ func TestJournalKeepsAnOperationUntilItCompletes(t *testing.T) {
 	if len(pending) != 1 || pending[0].ID != "b" {
 		t.Fatalf("after completing a, pending = %+v", pending)
 	}
-	created, err := j.CreatedNames(ctx)
+	created, err := j.Created(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !created["a"] || created["b"] {
-		t.Errorf("created = %v, want only the CREATE a", created)
+	if created["a"] != (ObjectRef{Name: "web"}).String() || created["b"] != "" {
+		t.Errorf("created = %v, want only the CREATE a, with its object", created)
 	}
 }
 
@@ -241,14 +241,19 @@ func TestCreateManagerKeepsOnlyTheCreateOnlyPaths(t *testing.T) {
 	}
 }
 
-// KEDA copies the labels of a ScaledObject to the HPA it makes, the owner label included. A
-// label alone does not make an object ours: Prune deleted that HPA on every reconcile in the
-// kind tests. An object is ours when it carries the owner label and the create manager's
-// entry, or when it carries the annotation of a CREATE in the journal.
+// KEDA copies the labels and annotations of a ScaledObject to the HPA it makes, the owner
+// label and the operation annotation included. Neither alone makes an object ours: Prune
+// deleted that HPA on every reconcile in the kind tests. An object is ours when it carries
+// the owner label and the create manager's entry, or the annotation of a CREATE the journal
+// recorded for that very object.
 func TestOnlyWhatTheOperatorCreatedIsOwned(t *testing.T) {
 	a := &Applier{Owner: Owner{UID: "owner-1", Revision: 1}}
-	object := func(labelled bool, manager, operation string) *unstructured.Unstructured {
+	object := func(kind, name string, labelled bool, manager, operation string) *unstructured.Unstructured {
 		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("v1")
+		u.SetKind(kind)
+		u.SetNamespace("ns")
+		u.SetName(name)
 		if labelled {
 			u.SetLabels(map[string]string{LabelOwnerUID: "owner-1"})
 		}
@@ -260,16 +265,17 @@ func TestOnlyWhatTheOperatorCreatedIsOwned(t *testing.T) {
 		}
 		return u
 	}
-	created := map[string]bool{"op-1": true}
+	scaledObject := object("ScaledObject", "web", false, "", "")
+	created := map[string]string{"op-1": RefOf(scaledObject).String()}
 	cases := []struct {
 		name string
 		obj  *unstructured.Unstructured
 		want bool
 	}{
-		{"created by the operator", object(true, ManagerCreate, "op-0"), true},
-		{"label copied by another controller", object(true, "keda", ""), false},
-		{"label lost, CREATE in the journal", object(false, ManagerCreate, "op-1"), true},
-		{"no label, unknown operation", object(false, ManagerCreate, "op-9"), false},
+		{"created by the operator", object("ScaledObject", "web", true, ManagerCreate, "op-0"), true},
+		{"label and annotation copied by another controller", object("HorizontalPodAutoscaler", "keda-hpa-web", true, "keda", "op-1"), false},
+		{"label lost, CREATE in the journal", object("ScaledObject", "web", false, ManagerCreate, "op-1"), true},
+		{"no label, unknown operation", object("ScaledObject", "web", false, ManagerCreate, "op-9"), false},
 	}
 	for _, c := range cases {
 		if got := a.owns(c.obj, created); got != c.want {

@@ -42,9 +42,10 @@ type Journal interface {
 	Begin(ctx context.Context, op Operation) error
 	Complete(ctx context.Context, id string) error
 	Pending(ctx context.Context) ([]Operation, error)
-	// CreatedNames returns the IDs of every CREATE this journal ever recorded, so an object
-	// that lost its labels is still recognised by the operation annotation.
-	CreatedNames(ctx context.Context) (map[string]bool, error)
+	// Created returns every CREATE this journal ever recorded, operation ID to the object it
+	// created (ObjectRef.String), so an object that lost its labels is still recognised by
+	// its operation annotation, and a copy of that annotation on another object is not.
+	Created(ctx context.Context) (map[string]string, error)
 }
 
 // ConfigMapJournal keeps the journal in one ConfigMap, written with optimistic concurrency.
@@ -104,16 +105,16 @@ func (j *ConfigMapJournal) Pending(ctx context.Context) ([]Operation, error) {
 	return out, nil
 }
 
-// CreatedNames returns the IDs of every recorded CREATE.
-func (j *ConfigMapJournal) CreatedNames(ctx context.Context) (map[string]bool, error) {
+// Created returns every recorded CREATE, operation ID to object.
+func (j *ConfigMapJournal) Created(ctx context.Context) (map[string]string, error) {
 	cm, err := j.read(ctx)
 	if err != nil || cm == nil {
-		return map[string]bool{}, err
+		return map[string]string{}, err
 	}
-	out := map[string]bool{}
-	for k := range cm.Data {
+	out := map[string]string{}
+	for k, v := range cm.Data {
 		if len(k) > len(journalCreatedPrefix) && k[:len(journalCreatedPrefix)] == journalCreatedPrefix {
-			out[k[len(journalCreatedPrefix):]] = true
+			out[k[len(journalCreatedPrefix):]] = v
 		}
 	}
 	return out, nil

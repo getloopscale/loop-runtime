@@ -438,7 +438,7 @@ func key(gvk schema.GroupVersionKind, name string) string {
 // listOwned reads every object of kind in namespace that belongs to this owner, page by page,
 // straight from the API server.
 func (a *Applier) listOwned(ctx context.Context, namespace string, kind schema.GroupVersionKind) ([]unstructured.Unstructured, error) {
-	created, err := a.Journal.CreatedNames(ctx)
+	created, err := a.Journal.Created(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -538,12 +538,13 @@ func (a *Applier) newOperation(kind OpKind, ref ObjectRef) Operation {
 	return Operation{ID: newOperationID(), Kind: kind, Ref: ref, Revision: a.Owner.Revision, Started: time.Now()}
 }
 
-// owns reports whether obj was created by this owner. The owner label alone is not enough:
-// other controllers copy labels to what they make (KEDA to the HPA of a ScaledObject). An
-// object counts when it carries the owner label and the create manager's entry, or the
-// annotation of a CREATE in the journal, so losing the label does not hide it either.
-func (a *Applier) owns(obj *unstructured.Unstructured, created map[string]bool) bool {
-	if created[obj.GetAnnotations()[AnnotationOperation]] {
+// owns reports whether obj was created by this owner. Labels and annotations alone are not
+// enough: other controllers copy both to what they make (KEDA to the HPA of a ScaledObject).
+// An object counts when it carries the owner label and the create manager's entry, or the
+// annotation of a CREATE the journal recorded for this very object, so losing the label does
+// not hide it either.
+func (a *Applier) owns(obj *unstructured.Unstructured, created map[string]string) bool {
+	if ref, ok := created[obj.GetAnnotations()[AnnotationOperation]]; ok && ref == RefOf(obj).String() {
 		return true
 	}
 	if obj.GetLabels()[LabelOwnerUID] != a.Owner.UID {
