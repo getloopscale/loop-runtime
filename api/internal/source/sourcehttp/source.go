@@ -39,6 +39,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/archive"
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
 
 	auth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
@@ -47,8 +48,9 @@ import (
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 )
 
-// maxBundleSize is the maximum allowed bundle size (500MB).
-const maxBundleSize int64 = 500 * 1024 * 1024
+// maxBundleSize is the maximum allowed bundle size, the bound every source
+// archive has as it arrives.
+const maxBundleSize = sourcearchive.MaxArchiveBytes
 
 // maxServicesJSONSize caps the services_json part (Plan v1.2 T6.1, EC-4):
 // 256 KB is realistic for 20+ services × 50 env vars, and a per-field cap
@@ -82,6 +84,9 @@ type SourceHandler struct {
 	// zero value enforces (fail-closed); WithEnvBlocklistMode sets it from
 	// config.Config.EnvBlocklistMode.
 	envBlocklist source.EnvBlocklistMode
+	// treeLimits tightens what an archive may expand to
+	// (archive.DefaultLimits when zero).
+	treeLimits archive.Limits
 }
 
 // NewSourceHandler creates a new SourceHandler. Both stores are required: an
@@ -99,6 +104,13 @@ func NewSourceHandler(objects ObjectUploader, archives sourcearchive.Registry, o
 func WithEnvBlocklistMode(mode source.EnvBlocklistMode) func(*SourceHandler) {
 	return func(h *SourceHandler) {
 		h.envBlocklist = mode
+	}
+}
+
+// WithTreeLimits tightens what an uploaded archive may expand to.
+func WithTreeLimits(limits archive.Limits) func(*SourceHandler) {
+	return func(h *SourceHandler) {
+		h.treeLimits = limits
 	}
 }
 
@@ -149,7 +161,7 @@ func (h *SourceHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer form.close()
 
-	publisher := bundlePublisher{objects: h.objects, archives: h.archives, bucket: h.sourceBucket}
+	publisher := bundlePublisher{objects: h.objects, archives: h.archives, bucket: h.sourceBucket, limits: h.treeLimits}
 	sourceID, staged, perr := publisher.publish(ctx, uc.TenantID, form.bundle)
 	if perr != nil {
 		httpio.WriteLoopRuntimeError(w, perr)

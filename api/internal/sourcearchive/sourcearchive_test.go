@@ -65,12 +65,12 @@ func tarGz(t *testing.T, entries ...entry) []byte {
 
 func pack(t *testing.T, raw []byte, strip int) (string, sourcearchive.Archive) {
 	t.Helper()
-	path, got, cleanup, err := sourcearchive.Pack(bytes.NewReader(raw), strip)
+	packed, err := sourcearchive.Pack(bytes.NewReader(raw), strip, archive.Limits{})
 	if err != nil {
 		t.Fatalf("Pack: %v", err)
 	}
-	t.Cleanup(cleanup)
-	return path, got
+	t.Cleanup(packed.Close)
+	return packed.Path, packed.Archive
 }
 
 func sha(t *testing.T, path string) (string, int64) {
@@ -119,12 +119,15 @@ func TestPackRefusesUnsafeEntries(t *testing.T) {
 		"hardlink":      tarGz(t, entry{name: "link", typeflag: tar.TypeLink, linkname: "a"}),
 		"not gzip":      []byte("# v2 git bundle\n"),
 		"truncated":     tarGz(t, entry{name: "main.go", body: strings.Repeat("package main\n", 512)})[:64],
+		"fifo":          tarGz(t, entry{name: "pipe", typeflag: tar.TypeFifo}),
+		"bad trailer":   badGzipTrailer(t),
+		"past a limit":  tarGz(t, entry{name: "a", body: "a"}, entry{name: "b", body: "b"}, entry{name: "c", body: "c"}),
 	}
 	for name, raw := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, _, cleanup, err := sourcearchive.Pack(bytes.NewReader(raw), 0)
+			packed, err := sourcearchive.Pack(bytes.NewReader(raw), 0, archive.Limits{Entries: 2})
 			if err == nil {
-				cleanup()
+				packed.Close()
 				t.Fatal("Pack accepted an unsafe archive")
 			}
 			// The caller sent it, so the caller is told: this is not a fault
@@ -134,6 +137,15 @@ func TestPackRefusesUnsafeEntries(t *testing.T) {
 			}
 		})
 	}
+}
+
+// badGzipTrailer is a valid archive whose gzip checksum is wrong: every tar
+// entry reads, and only the end of the stream tells the bytes apart.
+func badGzipTrailer(t *testing.T) []byte {
+	t.Helper()
+	raw := tarGz(t, entry{name: "main.go", body: "package main"})
+	raw[len(raw)-8] ^= 0xff
+	return raw
 }
 
 // A fault of the platform, such as a full disk or a failed upload, is not the
@@ -150,10 +162,10 @@ func TestRefusedIsOnlyAboutTheArchive(t *testing.T) {
 }
 
 func TestPackRefusesAnEmptyTree(t *testing.T) {
-	_, _, cleanup, err := sourcearchive.Pack(bytes.NewReader(tarGz(t, entry{name: "d/", typeflag: tar.TypeDir})), 0)
+	packed, err := sourcearchive.Pack(bytes.NewReader(tarGz(t, entry{name: "d/", typeflag: tar.TypeDir})), 0, archive.Limits{})
 	if !errors.Is(err, sourcearchive.ErrEmptySource) {
 		if err == nil {
-			cleanup()
+			packed.Close()
 		}
 		t.Fatalf("err = %v, want ErrEmptySource", err)
 	}

@@ -21,6 +21,9 @@ const (
 	maxDecompressedSize int64 = 5 * 1024 * 1024 * 1024 // 5GB
 	maxFileCount              = 100_000
 	maxSingleFileSize   int64 = 1 * 1024 * 1024 * 1024 // 1GB
+	// maxStreamSize bounds the decompressed tar stream: the file bytes plus
+	// headers, padding and anything after the end of the archive.
+	maxStreamSize int64 = maxDecompressedSize + 1*1024*1024*1024
 )
 
 // Errors returned by SafeExtractTarGz.
@@ -29,7 +32,48 @@ var (
 	ErrSymlinkInArchive   = errors.New("tar entry contains symlink or hardlink")
 	ErrDecompressionLimit = errors.New("tar archive exceeds decompression size limit")
 	ErrFileCountLimit     = errors.New("tar archive exceeds file count limit")
+	// ErrUnsupportedEntry is an entry that is neither a file nor a directory,
+	// such as a device or a FIFO. A source tree has no use for one.
+	ErrUnsupportedEntry = errors.New("tar entry is neither a regular file nor a directory")
 )
+
+// Limits bounds what one archive may expand to. A zero field takes its
+// default (DefaultLimits), so a caller sets only the bounds it tightens.
+type Limits struct {
+	// Entries counts every entry, whatever its type.
+	Entries int
+	// FileBytes bounds one regular file.
+	FileBytes int64
+	// TotalBytes bounds the regular files together.
+	TotalBytes int64
+	// StreamBytes bounds the decompressed stream: files, headers, padding and
+	// whatever follows the end of the tar.
+	StreamBytes int64
+}
+
+// DefaultLimits are the bounds of an extraction that sets none.
+var DefaultLimits = Limits{
+	Entries:     maxFileCount,
+	FileBytes:   maxSingleFileSize,
+	TotalBytes:  maxDecompressedSize,
+	StreamBytes: maxStreamSize,
+}
+
+func (l Limits) withDefaults() Limits {
+	if l.Entries <= 0 {
+		l.Entries = DefaultLimits.Entries
+	}
+	if l.FileBytes <= 0 {
+		l.FileBytes = DefaultLimits.FileBytes
+	}
+	if l.TotalBytes <= 0 {
+		l.TotalBytes = DefaultLimits.TotalBytes
+	}
+	if l.StreamBytes <= 0 {
+		l.StreamBytes = DefaultLimits.StreamBytes
+	}
+	return l
+}
 
 // ExtractOpts configures extraction behavior.
 type ExtractOpts struct {
@@ -37,15 +81,16 @@ type ExtractOpts struct {
 	// Equivalent to tar --strip-components=N. GitHub tarballs use 1
 	// to remove the "owner-repo-sha/" prefix.
 	StripComponents int
+	// Limits tightens the bounds of DefaultLimits.
+	Limits Limits
 }
 
 // SafeExtractTarGz extracts a gzip-compressed tar archive into targetDir
 // with strict security validation:
-//   - No symlinks or hardlinks
+//   - Only regular files and directories: links, devices and FIFOs are refused
 //   - No path traversal
-//   - Decompressed size limit (5GB)
-//   - File count limit (100k)
-//   - Single file size limit (1GB)
+//   - Every bound of Limits (DefaultLimits unless opts tightens them)
+//   - The gzip stream must end intact: its checksum and length are verified
 //
 // Returns the number of files extracted.
 func SafeExtractTarGz(archivePath, targetDir string, opts *ExtractOpts) (int, error) {
@@ -60,12 +105,14 @@ func SafeExtractTarGz(archivePath, targetDir string, opts *ExtractOpts) (int, er
 
 // SafeExtractTarGzReader extracts from an io.Reader instead of a file path.
 func SafeExtractTarGzReader(r io.Reader, targetDir string, opts *ExtractOpts) (int, error) {
-	return extractTarGz(r, targetDir, opts, defaultLimits)
+	var o ExtractOpts
+	if opts != nil {
+		o = *opts
+	}
+	return extractTarGz(r, targetDir, o.StripComponents, o.Limits.withDefaults())
 }
 
-// extractTarGz is SafeExtractTarGzReader with the limits injected, so tests
-// can exercise every limit without producing gigabytes.
-func extractTarGz(r io.Reader, targetDir string, opts *ExtractOpts, limits extractionLimits) (int, error) {
+func extractTarGz(r io.Reader, targetDir string, stripN int, limits Limits) (int, error) {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return 0, fmt.Errorf("gzip reader: %w", err)
@@ -76,17 +123,14 @@ func extractTarGz(r io.Reader, targetDir string, opts *ExtractOpts, limits extra
 	if err != nil {
 		return 0, fmt.Errorf("resolve target dir: %w", err)
 	}
-	stripN := 0
-	if opts != nil {
-		stripN = opts.StripComponents
-	}
 
-	tr := tar.NewReader(gz)
+	stream := &boundedReader{r: gz, left: limits.StreamBytes}
+	tr := tar.NewReader(stream)
 	budget := extractionBudget{limits: limits}
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
-			return budget.files, nil
+			break
 		}
 		if err != nil {
 			return budget.files, fmt.Errorf("read tar header: %w", err)
@@ -95,14 +139,51 @@ func extractTarGz(r io.Reader, targetDir string, opts *ExtractOpts, limits extra
 			return budget.files, err
 		}
 	}
+	// The tar ends before the gzip stream does: the checksum and length in
+	// the gzip trailer are verified only when the stream is read to its end,
+	// and what lies past the tar still counts against the stream bound.
+	if _, err := io.Copy(io.Discard, stream); err != nil {
+		return budget.files, fmt.Errorf("read past the end of the tar: %w", err)
+	}
+	return budget.files, nil
 }
 
-// extractEntry validates one entry and materialises it when it is a
-// directory or a regular file; every other type is skipped.
+// boundedReader fails once more than left bytes have been read through it.
+type boundedReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (b *boundedReader) Read(p []byte) (int, error) {
+	if b.left < 0 {
+		return 0, fmt.Errorf("%w: the decompressed stream is larger than allowed", ErrDecompressionLimit)
+	}
+	if int64(len(p)) > b.left+1 {
+		p = p[:b.left+1]
+	}
+	n, err := b.r.Read(p)
+	b.left -= int64(n)
+	if b.left < 0 {
+		return n, fmt.Errorf("%w: the decompressed stream is larger than allowed", ErrDecompressionLimit)
+	}
+	return n, err
+}
+
+// extractEntry charges one entry to the budget, refuses every type but a
+// directory or a regular file, and materialises it.
 func extractEntry(tr io.Reader, hdr *tar.Header, absTarget string, stripN int, budget *extractionBudget) error {
-	// Reject symlinks/hardlinks unconditionally.
-	if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink {
+	if err := budget.admitEntry(); err != nil {
+		return err
+	}
+	switch hdr.Typeflag {
+	case tar.TypeXGlobalHeader:
+		// Archive-wide metadata (GitHub records the commit in it), not a path.
+		return nil
+	case tar.TypeSymlink, tar.TypeLink:
 		return fmt.Errorf("%w: %s", ErrSymlinkInArchive, hdr.Name)
+	case tar.TypeDir, tar.TypeReg:
+	default:
+		return fmt.Errorf("%w: %s has type %q", ErrUnsupportedEntry, hdr.Name, hdr.Typeflag)
 	}
 	name := hdr.Name
 	if stripN > 0 {
@@ -114,18 +195,16 @@ func extractEntry(tr io.Reader, hdr *tar.Header, absTarget string, stripN int, b
 	if err != nil {
 		return err
 	}
-	switch hdr.Typeflag {
-	case tar.TypeDir:
+	if hdr.Typeflag == tar.TypeDir {
 		if err := os.MkdirAll(destPath, 0o750); err != nil {
 			return fmt.Errorf("mkdir %s: %w", rel, err)
 		}
-	case tar.TypeReg:
-		if err := budget.admit(rel, hdr.Size); err != nil {
-			return err
-		}
-		return writeRegularFile(tr, destPath, rel, hdr)
+		return nil
 	}
-	return nil
+	if err := budget.admitFile(rel, hdr.Size); err != nil {
+		return err
+	}
+	return writeRegularFile(tr, destPath, rel, hdr)
 }
 
 // resolveEntryPath maps an entry name to a path inside absTarget, rejecting
@@ -167,39 +246,33 @@ func writeRegularFile(tr io.Reader, destPath, rel string, hdr *tar.Header) error
 	return nil
 }
 
-// extractionLimits bounds what one archive may expand to.
-type extractionLimits struct {
-	maxTotalBytes int64
-	maxFiles      int
-	maxFileBytes  int64
-}
-
-var defaultLimits = extractionLimits{
-	maxTotalBytes: maxDecompressedSize,
-	maxFiles:      maxFileCount,
-	maxFileBytes:  maxSingleFileSize,
-}
-
 // extractionBudget tracks what an extraction has consumed against its limits.
 type extractionBudget struct {
-	limits     extractionLimits
+	limits     Limits
+	entries    int
 	files      int
 	totalBytes int64
 }
 
-// admit charges one regular file of the declared size to the budget, before
-// any of its bytes are written.
-func (b *extractionBudget) admit(rel string, size int64) error {
-	b.files++
-	if b.files > b.limits.maxFiles {
-		return fmt.Errorf("%w: exceeded %d files", ErrFileCountLimit, b.limits.maxFiles)
+// admitEntry charges one entry of any type, before it is looked at.
+func (b *extractionBudget) admitEntry() error {
+	b.entries++
+	if b.entries > b.limits.Entries {
+		return fmt.Errorf("%w: exceeded %d entries", ErrFileCountLimit, b.limits.Entries)
 	}
-	if size > b.limits.maxFileBytes {
-		return fmt.Errorf("%w: file %s is %d bytes (max %d)", ErrDecompressionLimit, rel, size, b.limits.maxFileBytes)
+	return nil
+}
+
+// admitFile charges one regular file of the declared size, before any of its
+// bytes are written.
+func (b *extractionBudget) admitFile(rel string, size int64) error {
+	b.files++
+	if size > b.limits.FileBytes {
+		return fmt.Errorf("%w: file %s is %d bytes (max %d)", ErrDecompressionLimit, rel, size, b.limits.FileBytes)
 	}
 	b.totalBytes += size
-	if b.totalBytes > b.limits.maxTotalBytes {
-		return fmt.Errorf("%w: total size exceeds %d bytes", ErrDecompressionLimit, b.limits.maxTotalBytes)
+	if b.totalBytes > b.limits.TotalBytes {
+		return fmt.Errorf("%w: total size exceeds %d bytes", ErrDecompressionLimit, b.limits.TotalBytes)
 	}
 	return nil
 }

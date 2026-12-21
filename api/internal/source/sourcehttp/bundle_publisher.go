@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/getloopscale/loop-runtime/api/internal/archive"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 )
@@ -21,12 +22,13 @@ type bundlePublisher struct {
 	objects  ObjectUploader
 	archives sourcearchive.Registry
 	bucket   string
+	limits   archive.Limits
 }
 
 // publish returns the source id the client deploys ("ch-" and the digest of the
 // canonical archive, so one tree always answers one id) and the archive itself.
 func (p bundlePublisher) publish(ctx context.Context, tenantID string, bundle *os.File) (string, sourcearchive.Archive, *loopruntimeerrors.LoopRuntimeError) {
-	got, err := sourcearchive.Stage(ctx, p.objects, p.bucket, tenantID, bundle, 0)
+	got, err := sourcearchive.Stage(ctx, p.objects, p.bucket, tenantID, bundle, 0, p.limits)
 	if err != nil {
 		if sourcearchive.Refused(err) {
 			slog.Info("source upload refused", "team_id", tenantID, "error", err)

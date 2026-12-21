@@ -4,18 +4,17 @@
 package github
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
-	"slices"
-	"strings"
+	"path/filepath"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/archive"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
@@ -47,7 +46,12 @@ type AutoDeployConfig struct {
 	SourceArchives sourcearchive.Registry
 	BuildSubmitter BuildSubmitter
 	SourceBucket   string // S3 bucket for source archives (default: "loop-runtime-builds")
-	Logger         *slog.Logger
+	// SourceDownloadBytes bounds the GitHub tarball as it is downloaded
+	// (sourcearchive.MaxArchiveBytes when zero), and SourceTreeLimits what it
+	// may expand to (archive.DefaultLimits when zero).
+	SourceDownloadBytes int64
+	SourceTreeLimits    archive.Limits
+	Logger              *slog.Logger
 	// BusyRetryEvery and BusyWait bound how a push waits for an environment
 	// that is deploying: one submit attempt per BusyRetryEvery, for at most
 	// BusyWait. Zero takes the defaults (15 seconds, 20 minutes).
@@ -154,15 +158,15 @@ func (d *AutoDeployer) HandlePush(ctx context.Context, req PushRequest) error {
 	if refused {
 		return nil
 	}
-	src, err := d.downloadSource(ctx, req.InstallationID, owner, repo, req.CommitSHA)
+	src, err := d.packSource(ctx, req.InstallationID, owner, repo, req.CommitSHA)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return fmt.Errorf("auto-deploy: %w", err)
 	}
-	defer src.close()
+	defer src.Close()
 
-	loopRuntimeYaml, err := src.deployDescriptor()
+	loopRuntimeYaml, err := deployDescriptorIn(src.Tree)
 	if err != nil {
 		// Not deployable by the same rule Connect applies: nothing to build.
 		log.Warn("auto-deploy: repository is not deployable, skipping", "error", err)
@@ -343,13 +347,13 @@ func (d *AutoDeployer) PrepareSourceBundle(ctx context.Context, repoFullName, co
 		return nil, err
 	}
 	log.Info("prepare-source-bundle: downloading tarball")
-	src, err := d.downloadSource(ctx, installationID, owner, repo, commitSHA)
+	src, err := d.packSource(ctx, installationID, owner, repo, commitSHA)
 	if err != nil {
 		return nil, fmt.Errorf("prepare-source-bundle: %w", err)
 	}
-	defer src.close()
+	defer src.Close()
 
-	loopRuntimeYaml, descriptorErr := src.deployDescriptor()
+	loopRuntimeYaml, descriptorErr := deployDescriptorIn(src.Tree)
 	if descriptorErr != nil {
 		log.Warn("prepare-source-bundle: repository is not deployable; the preview falls back to the last build's apps", "error", descriptorErr)
 		loopRuntimeYaml = nil
@@ -371,13 +375,12 @@ func splitRepoFullName(repoFullName string) (owner, repo string, err error) {
 	return owner, repo, nil
 }
 
-// sourceTarball is a downloaded GitHub tarball kept in a temp file, because
-// it is read twice: once for the deploy descriptor, once to pack the archive.
-type sourceTarball struct {
-	file *os.File
-}
-
-func (d *AutoDeployer) downloadSource(ctx context.Context, installationID int64, owner, repo, commitSHA string) (*sourceTarball, error) {
+// packSource downloads the GitHub tarball of a commit, bounded by
+// SourceDownloadBytes, and packs it (its entries sit under one
+// "owner-repo-sha/" directory, stripped here) into the canonical archive. The
+// deploy descriptor is then read from the validated tree, never from the raw
+// tarball.
+func (d *AutoDeployer) packSource(ctx context.Context, installationID int64, owner, repo, commitSHA string) (*sourcearchive.Packed, error) {
 	body, err := d.cfg.AppClient.DownloadSource(ctx, installationID, owner, repo, commitSHA)
 	if err != nil {
 		return nil, fmt.Errorf("download source: %w", err)
@@ -388,61 +391,51 @@ func (d *AutoDeployer) downloadSource(ctx context.Context, installationID int64,
 	if err != nil {
 		return nil, fmt.Errorf("create temp file: %w", err)
 	}
-	src := &sourceTarball{file: f}
-	if _, err := io.Copy(f, body); err != nil {
-		src.close()
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+	}()
+	limit := d.cfg.SourceDownloadBytes
+	if limit <= 0 {
+		limit = sourcearchive.MaxArchiveBytes
+	}
+	n, err := io.Copy(f, io.LimitReader(body, limit+1))
+	if err != nil {
 		return nil, fmt.Errorf("save tarball: %w", err)
 	}
-	return src, nil
-}
-
-func (s *sourceTarball) rewound() (io.Reader, error) {
-	if _, err := s.file.Seek(0, io.SeekStart); err != nil {
+	if n > limit {
+		return nil, fmt.Errorf("%w: the tarball of %s is past %d bytes", sourcearchive.ErrArchiveTooLarge, commitSHA, limit)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("rewind tarball: %w", err)
 	}
-	return s.file, nil
-}
-
-func (s *sourceTarball) deployDescriptor() (*LoopRuntimeYamlMinimal, error) {
-	r, err := s.rewound()
+	packed, err := sourcearchive.Pack(f, 1, d.cfg.SourceTreeLimits)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("pack source of %s: %w", commitSHA, err)
 	}
-	return extractLoopRuntimeYaml(r)
+	return packed, nil
 }
 
-func (s *sourceTarball) close() {
-	_ = s.file.Close()
-	_ = os.Remove(s.file.Name())
-}
-
-// stageSource packs the GitHub tarball (its entries sit under one
-// "owner-repo-sha/" directory, stripped here) into the canonical source
-// archive, stores it under its digest and records it under the commit. No Git
-// runs: the archive is the whole of what a build of this commit receives, and
-// the commit is kept as provenance.
-func (d *AutoDeployer) stageSource(ctx context.Context, src *sourceTarball, tenantID, commitSHA string) error {
+// stageSource stores the packed archive under its digest and records it under
+// the commit. No Git runs: the archive is the whole of what a build of this
+// commit receives, and the commit is kept as provenance.
+func (d *AutoDeployer) stageSource(ctx context.Context, src *sourcearchive.Packed, tenantID, commitSHA string) error {
 	if d.cfg.ObjectStore == nil || d.cfg.SourceArchives == nil {
 		return errors.New("stage source: object storage and the source registry are both required")
-	}
-	r, err := src.rewound()
-	if err != nil {
-		return err
 	}
 	bucket := d.cfg.SourceBucket
 	if bucket == "" {
 		bucket = defaultSourceBucket
 	}
-	got, err := sourcearchive.Stage(ctx, d.cfg.ObjectStore, bucket, tenantID, r, 1)
-	if err != nil {
+	if err := src.Upload(ctx, d.cfg.ObjectStore, bucket, tenantID); err != nil {
 		return fmt.Errorf("stage source of %s: %w", commitSHA, err)
 	}
-	rec := sourcearchive.Record{Archive: got, Origin: sourcearchive.OriginGitHub, CommitSHA: commitSHA}
+	rec := sourcearchive.Record{Archive: src.Archive, Origin: sourcearchive.OriginGitHub, CommitSHA: commitSHA}
 	if err := d.cfg.SourceArchives.Record(ctx, tenantID, commitSHA, rec); err != nil {
 		return fmt.Errorf("record source of %s: %w", commitSHA, err)
 	}
 	d.cfg.Logger.Info("source archive staged", "bucket", bucket,
-		"key", sourcearchive.ObjectKey(tenantID, got.Digest), "sha", commitSHA, "bytes", got.Size)
+		"key", sourcearchive.ObjectKey(tenantID, src.Digest), "sha", commitSHA, "bytes", src.Size)
 	return nil
 }
 
@@ -453,44 +446,34 @@ type LoopRuntimeYamlMinimal struct {
 	Apps    map[string]map[string]interface{} `yaml:"apps"`
 }
 
-// extractLoopRuntimeYaml reads the deploy descriptor from a GitHub tarball (.tar.gz)
-// and applies ParseDeployDescriptor to it. GitHub tarballs have a top-level
-// directory like "owner-repo-sha/".
-func extractLoopRuntimeYaml(r io.Reader) (*LoopRuntimeYamlMinimal, error) {
-	gz, err := gzip.NewReader(r)
-	if err != nil {
-		return nil, fmt.Errorf("gzip: %w", err)
-	}
-	defer func() { _ = gz.Close() }()
+// maxDescriptorBytes bounds the deploy descriptor. A real one is a few
+// hundred bytes; one past this bound is not read.
+const maxDescriptorBytes = 1 << 20
 
-	// A repository may carry more than one of the names; which one is read must
-	// not depend on the order of the archive.
-	found := make(map[string][]byte, len(DeployDescriptorPaths))
-	tr := tar.NewReader(gz)
-	for {
-		header, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("tar: %w", err)
-		}
-
-		// GitHub tarball: the repository root is the "owner-repo-sha/" directory.
-		parts := strings.Split(header.Name, "/")
-		if len(parts) != 2 || !slices.Contains(DeployDescriptorPaths, parts[1]) {
+// deployDescriptorIn reads the deploy descriptor at the root of a validated
+// tree and applies ParseDeployDescriptor to it. A repository may carry more
+// than one of the names; the first in DeployDescriptorPaths wins.
+func deployDescriptorIn(tree string) (*LoopRuntimeYamlMinimal, error) {
+	for _, name := range DeployDescriptorPaths {
+		path := filepath.Join(tree, name)
+		info, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		data, err := io.ReadAll(tr)
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", parts[1], err)
+			return nil, fmt.Errorf("stat %s: %w", name, err)
 		}
-		found[parts[1]] = data
-	}
-	for _, path := range DeployDescriptorPaths {
-		if data, ok := found[path]; ok {
-			return ParseDeployDescriptorFile(path, data)
+		if !info.Mode().IsRegular() {
+			return nil, &InvalidDeployDescriptorError{Path: name, Reason: "must be a regular file."}
 		}
+		if info.Size() > maxDescriptorBytes {
+			return nil, &InvalidDeployDescriptorError{Path: name, Reason: fmt.Sprintf("is %d bytes, past the %d bytes a descriptor may have.", info.Size(), maxDescriptorBytes)}
+		}
+		data, err := os.ReadFile(path) //nolint:gosec // G304: path is a fixed name inside the validated tree
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", name, err)
+		}
+		return ParseDeployDescriptorFile(name, data)
 	}
 	return nil, fmt.Errorf("%s not found in tarball", DeployDescriptorPath)
 }

@@ -44,7 +44,16 @@ var (
 	ErrSizeMismatch = errors.New("source archive size differs from the recorded size")
 	// ErrDigestMismatch is an archive whose bytes differ from the recorded digest.
 	ErrDigestMismatch = errors.New("source archive digest differs from the recorded digest")
+	// ErrArchiveTooLarge is a compressed archive past MaxArchiveBytes.
+	ErrArchiveTooLarge = errors.New("source archive is larger than allowed")
+	// ErrWorkspaceCollision is an archive entry whose name the workspace
+	// already holds: an unpack never overwrites or merges into it.
+	ErrWorkspaceCollision = errors.New("source archive entry already exists in the workspace")
 )
+
+// MaxArchiveBytes bounds a compressed source archive as it arrives, whether
+// uploaded or downloaded from GitHub.
+const MaxArchiveBytes int64 = 500 * 1024 * 1024
 
 // Refused reports whether err is the archive itself being refused (not gzip,
 // truncated, corrupt, unsafe, past a limit or empty), as opposed to a fault of
@@ -53,6 +62,8 @@ var (
 func Refused(err error) bool {
 	var corrupt flate.CorruptInputError
 	return errors.Is(err, ErrEmptySource) ||
+		errors.Is(err, ErrArchiveTooLarge) ||
+		errors.Is(err, archive.ErrUnsupportedEntry) ||
 		errors.Is(err, archive.ErrPathTraversal) ||
 		errors.Is(err, archive.ErrSymlinkInArchive) ||
 		errors.Is(err, archive.ErrDecompressionLimit) ||
@@ -90,39 +101,64 @@ func ObjectKey(tenantID, digest string) string {
 // depends on the tree alone.
 var canonicalTime = time.Unix(0, 0).UTC()
 
+// Packed is a canonical archive on disk, with the validated tree it was
+// written from. Close removes both.
+type Packed struct {
+	Archive
+	// Path is the canonical archive.
+	Path string
+	// Tree is the extracted tree: every entry passed the safe extractor, so a
+	// caller reads a file of the project from it, never from the raw input.
+	Tree string
+	work string
+}
+
+// Close removes the archive and its tree.
+func (p *Packed) Close() { _ = os.RemoveAll(p.work) }
+
 // Pack reads a tar.gz, drops strip leading path components from each entry
 // (1 for a GitHub tarball, whose entries sit under "owner-repo-sha/"), and
-// writes the canonical archive to a private temporary file. The caller removes
-// it with cleanup, which is nil when err is not.
-func Pack(r io.Reader, strip int) (path string, got Archive, cleanup func(), err error) {
+// writes the canonical archive to a private temporary directory. limits
+// tightens archive.DefaultLimits; the zero value keeps them.
+func Pack(r io.Reader, strip int, limits archive.Limits) (*Packed, error) {
 	work, err := os.MkdirTemp("", "loop-runtime-source-*")
 	if err != nil {
-		return "", Archive{}, nil, fmt.Errorf("create work dir: %w", err)
+		return nil, fmt.Errorf("create work dir: %w", err)
 	}
-	remove := func() { _ = os.RemoveAll(work) }
+	p := &Packed{Tree: filepath.Join(work, "tree"), Path: filepath.Join(work, "source.tar.gz"), work: work}
+	if err := p.fill(r, strip, limits); err != nil {
+		p.Close()
+		return nil, err
+	}
+	return p, nil
+}
 
-	tree := filepath.Join(work, "tree")
-	if err := os.Mkdir(tree, 0o700); err != nil {
-		remove()
-		return "", Archive{}, nil, fmt.Errorf("create tree dir: %w", err)
+func (p *Packed) fill(r io.Reader, strip int, limits archive.Limits) error {
+	if err := os.Mkdir(p.Tree, 0o700); err != nil {
+		return fmt.Errorf("create tree dir: %w", err)
 	}
-	files, err := archive.SafeExtractTarGzReader(r, tree, &archive.ExtractOpts{StripComponents: strip})
+	files, err := archive.SafeExtractTarGzReader(r, p.Tree, &archive.ExtractOpts{StripComponents: strip, Limits: limits})
 	if err != nil {
-		remove()
-		return "", Archive{}, nil, fmt.Errorf("read source archive: %w", err)
+		return fmt.Errorf("read source archive: %w", err)
 	}
 	if files == 0 {
-		remove()
-		return "", Archive{}, nil, ErrEmptySource
+		return ErrEmptySource
 	}
+	p.Archive, err = writeCanonical(p.Tree, p.Path)
+	return err
+}
 
-	path = filepath.Join(work, "source.tar.gz")
-	got, err = writeCanonical(tree, path)
+// Upload stores the canonical archive under the tenant's key.
+func (p *Packed) Upload(ctx context.Context, up Uploader, bucket, tenantID string) error {
+	f, err := os.Open(p.Path)
 	if err != nil {
-		remove()
-		return "", Archive{}, nil, err
+		return fmt.Errorf("open archive: %w", err)
 	}
-	return path, got, remove, nil
+	defer func() { _ = f.Close() }()
+	if err := up.Upload(ctx, bucket, ObjectKey(tenantID, p.Digest), f); err != nil {
+		return fmt.Errorf("upload source archive: %w", err)
+	}
+	return nil
 }
 
 // writeCanonical writes the tree under root as a tar.gz with entries in lexical
@@ -209,33 +245,33 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 }
 
 // Stage packs a tar.gz and uploads the canonical archive under the tenant's key.
-func Stage(ctx context.Context, up Uploader, bucket, tenantID string, r io.Reader, strip int) (Archive, error) {
-	path, got, cleanup, err := Pack(r, strip)
+func Stage(ctx context.Context, up Uploader, bucket, tenantID string, r io.Reader, strip int, limits archive.Limits) (Archive, error) {
+	p, err := Pack(r, strip, limits)
 	if err != nil {
 		return Archive{}, err
 	}
-	defer cleanup()
-	f, err := os.Open(path) //nolint:gosec // G304: path is inside Pack's private work dir
-	if err != nil {
-		return Archive{}, fmt.Errorf("open archive: %w", err)
+	defer p.Close()
+	if err := p.Upload(ctx, up, bucket, tenantID); err != nil {
+		return Archive{}, err
 	}
-	defer func() { _ = f.Close() }()
-	if err := up.Upload(ctx, bucket, ObjectKey(tenantID, got.Digest), f); err != nil {
-		return Archive{}, fmt.Errorf("upload source archive: %w", err)
-	}
-	return got, nil
+	return p.Archive, nil
 }
 
 // Verify checks that the file at path has the recorded size and digest.
 func Verify(path, digest string, size int64) error {
-	if !ValidDigest(digest) {
-		return fmt.Errorf("%w: %q", ErrInvalidDigest, digest)
-	}
 	f, err := os.Open(path) //nolint:gosec // G304: the caller names the archive it downloaded
 	if err != nil {
 		return fmt.Errorf("open archive: %w", err)
 	}
 	defer func() { _ = f.Close() }()
+	return verifyOpen(f, digest, size)
+}
+
+// verifyOpen checks the size and digest of an open file, from its start.
+func verifyOpen(f *os.File, digest string, size int64) error {
+	if !ValidDigest(digest) {
+		return fmt.Errorf("%w: %q", ErrInvalidDigest, digest)
+	}
 	info, err := f.Stat()
 	if err != nil {
 		return fmt.Errorf("stat archive: %w", err)
@@ -244,7 +280,7 @@ func Verify(path, digest string, size int64) error {
 		return fmt.Errorf("%w: %d bytes, recorded %d", ErrSizeMismatch, info.Size(), size)
 	}
 	hash := sha256.New()
-	if _, err := io.Copy(hash, f); err != nil {
+	if _, err := io.Copy(hash, io.NewSectionReader(f, 0, size)); err != nil {
 		return fmt.Errorf("read archive: %w", err)
 	}
 	if got := hex.EncodeToString(hash.Sum(nil)); got != digest {
@@ -253,15 +289,52 @@ func Verify(path, digest string, size int64) error {
 	return nil
 }
 
-// Unpack verifies the archive at path against the recorded digest and size, then
-// extracts it into dest through the safe extractor. It returns the file count.
+// Unpack verifies the archive at path against the recorded digest and size and
+// extracts it into dest. The bytes verified are the bytes extracted: one
+// descriptor is opened, hashed and then read from its start, so the file
+// cannot change between the two. Extraction happens in a private directory
+// inside dest and is moved into place only once it succeeded, so a refused
+// archive leaves dest as it was. dest may hold entries the archive does not
+// name (a fresh volume has lost+found); an entry the archive also names is
+// refused, never overwritten.
 func Unpack(path, digest string, size int64, dest string) (int, error) {
-	if err := Verify(path, digest, size); err != nil {
+	f, err := os.Open(path) //nolint:gosec // G304: the caller names the archive it downloaded
+	if err != nil {
+		return 0, fmt.Errorf("open archive: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := verifyOpen(f, digest, size); err != nil {
 		return 0, err
 	}
-	files, err := archive.SafeExtractTarGz(path, dest, nil)
+	private, err := os.MkdirTemp(dest, ".source-unpack-*")
 	if err != nil {
-		return files, fmt.Errorf("extract source archive: %w", err)
+		return 0, fmt.Errorf("create private unpack dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(private) }()
+	files, err := archive.SafeExtractTarGzReader(io.NewSectionReader(f, 0, size), private, nil)
+	if err != nil {
+		return 0, fmt.Errorf("extract source archive: %w", err)
+	}
+	if err := moveEntries(private, dest); err != nil {
+		return 0, err
 	}
 	return files, nil
+}
+
+func moveEntries(from, to string) error {
+	entries, err := os.ReadDir(from)
+	if err != nil {
+		return fmt.Errorf("read unpacked tree: %w", err)
+	}
+	for _, e := range entries {
+		if _, err := os.Lstat(filepath.Join(to, e.Name())); !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %s", ErrWorkspaceCollision, e.Name())
+		}
+	}
+	for _, e := range entries {
+		if err := os.Rename(filepath.Join(from, e.Name()), filepath.Join(to, e.Name())); err != nil {
+			return fmt.Errorf("move %s into the workspace: %w", e.Name(), err)
+		}
+	}
+	return nil
 }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getloopscale/loop-runtime/api/internal/archive"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 )
 
@@ -34,12 +35,12 @@ func packedArchive(t *testing.T) (string, sourcearchive.Archive) {
 	if err := gz.Close(); err != nil {
 		t.Fatal(err)
 	}
-	packed, got, cleanup, err := sourcearchive.Pack(&buf, 0)
+	packed, err := sourcearchive.Pack(&buf, 0, archive.Limits{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(cleanup)
-	return packed, got
+	t.Cleanup(packed.Close)
+	return packed.Path, packed.Archive
 }
 
 func TestUnpackWritesTheVerifiedTree(t *testing.T) {

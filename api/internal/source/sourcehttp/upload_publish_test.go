@@ -20,6 +20,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/getloopscale/loop-runtime/api/internal/archive"
 	"github.com/getloopscale/loop-runtime/api/internal/routestest"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 )
@@ -210,6 +211,9 @@ func TestUploadRefusesABundleThatIsNotASafeSourceArchive(t *testing.T) {
 		"parent path": sourceTarGz(t, tarEntry{name: "../escape.js", body: "x"}),
 		"symlink":     sourceTarGz(t, tarEntry{name: "key", typeflag: tar.TypeSymlink, linkname: "/etc/passwd"}),
 		"no file":     sourceTarGz(t),
+		"bad trailer": badGzipChecksum(projectTarGz(t)),
+		"cut trailer": func() []byte { b := projectTarGz(t); return b[:len(b)-4] }(),
+		"fifo":        sourceTarGz(t, tarEntry{name: "pipe", typeflag: tar.TypeFifo}),
 	}
 	for name, bundle := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -225,6 +229,29 @@ func TestUploadRefusesABundleThatIsNotASafeSourceArchive(t *testing.T) {
 				t.Fatalf("a refused bundle left %d objects and %d records", len(objects.objects), len(archives.records))
 			}
 		})
+	}
+}
+
+// badGzipChecksum flips a bit of the CRC-32 in the gzip trailer: every tar
+// entry still reads, only the end of the stream tells the bytes apart.
+func badGzipChecksum(b []byte) []byte {
+	b[len(b)-8] ^= 0xff
+	return b
+}
+
+// What an archive may expand to is bounded on every path; the upload refuses
+// one past the bound it was given before anything is stored.
+func TestUploadRefusesAnArchivePastTheTreeLimits(t *testing.T) {
+	objects, archives := newMemoryObjects(), newMemoryArchives()
+	h := NewSourceHandler(objects, archives, WithTreeLimits(archive.Limits{Entries: 1}))
+
+	code, body := upload(t, h, sourceTarGz(t, tarEntry{name: "a.js", body: "a"}, tarEntry{name: "b.js", body: "b"}))
+
+	if code != http.StatusBadRequest || body["code"] != "SOURCE_ARCHIVE_REJECTED" {
+		t.Fatalf("want 400 SOURCE_ARCHIVE_REJECTED, got %d %v", code, body)
+	}
+	if len(objects.objects) != 0 || len(archives.records) != 0 {
+		t.Fatalf("a refused bundle left %d objects and %d records", len(objects.objects), len(archives.records))
 	}
 }
 
