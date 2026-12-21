@@ -17,7 +17,8 @@
 #   Three revisions with two epochs is in no profile: TLC does not finish it
 #   (over 22 million distinct states without an end on 12 cores).
 #
-# FORMAL_LOG_DIR keeps every TLC log (default: a temporary directory, removed on
+# FORMAL_WORKERS sets TLC's worker count (default: one per processor); a shared
+# host passes fewer. FORMAL_LOG_DIR keeps every TLC log (default: a temporary directory, removed on
 # success). TLC is downloaded at a pinned version and checked against its SHA-256.
 set -euo pipefail
 
@@ -60,7 +61,7 @@ check() {
   local log="$logs/${config}.log" status=0 started=$SECONDS
   (cd "$here" && timeout --kill-after=30 "${minutes}m" \
     java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
-    -workers auto -noGenerateSpecTE -metadir "$work/${config}.states" \
+    -workers "${FORMAL_WORKERS:-auto}" -noGenerateSpecTE -metadir "$work/${config}.states" \
     -config "${config}.cfg" "${module}.tla") > "$log" 2>&1 || status=$?
   local took=$((SECONDS - started))
 
