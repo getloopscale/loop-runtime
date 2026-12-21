@@ -103,20 +103,29 @@ func (a *Applier) Prune(ctx context.Context, namespace string, desired []Desired
 	if err != nil {
 		return nil, err
 	}
-	derived, err := a.observeDerived(ctx, l, inv)
+	issuances, err := a.observeIssuances(ctx, namespace, l, inv)
 	if err != nil {
 		return nil, err
 	}
 	var residues []Residue
-	for i := len(l.items) - 1; i >= 0; i-- {
-		item := &l.items[i]
-		if d, ok := derived[item.GetUID()]; ok {
-			if _, parentLives := l.byUID[d.Parent]; parentLives {
-				continue // goes once its Certificate is gone
-			}
-			if err := a.deleteIssued(ctx, item, d); err != nil {
+	issuedSecrets := map[types.UID]bool{}
+	for _, st := range issuances {
+		if st.secret == nil {
+			continue
+		}
+		issuedSecrets[st.secret.GetUID()] = true
+		switch {
+		case st.remove:
+			if err := a.deleteIssued(ctx, st); err != nil {
 				return residues, err
 			}
+		case st.residue != "":
+			residues = append(residues, Residue{Ref: RefOf(st.secret), Reason: st.residue})
+		}
+	}
+	for i := len(l.items) - 1; i >= 0; i-- {
+		item := &l.items[i]
+		if issuedSecrets[item.GetUID()] {
 			continue
 		}
 		if !a.marked(item, inv, creates) || keep[IdentityOf(item)] {
@@ -139,85 +148,166 @@ func (a *Applier) Prune(ctx context.Context, namespace string, desired []Desired
 	return residues, nil
 }
 
-// observeDerived records the derived objects the operator deletes itself and whose link to
-// the owner's object can be lost: the Secret cert-manager issues for a Certificate (no owner
-// reference). It is recorded while the Certificate, recorded for this owner, names it in
-// spec.secretName and the Secret carries that Certificate's annotation. It returns every
-// recorded derived object.
-func (a *Applier) observeDerived(ctx context.Context, l *listing, inv map[types.UID]Record) (map[types.UID]Derived, error) {
-	known, err := a.Journal.DerivedObjects(ctx)
+// issuanceState is what a recorded issuance is now.
+type issuanceState struct {
+	iss    Issuance
+	secret *unstructured.Unstructured
+	// residue is why the Secret is left and keeps absence unconfirmed; empty when nothing
+	// is left or the Secret is deleted.
+	residue string
+	// remove: the Secret is proven issued for a Certificate of the owner that is gone, and
+	// nothing else claims it.
+	remove bool
+	// done: nothing is left of the issuance; its record is dropped.
+	done bool
+}
+
+// observeIssuances brings the recorded issuances of namespace up to date with what is
+// listed. A Certificate of the owner still listed gets its issuance recorded (Apply records
+// it before; this covers one written by an earlier version). A Secret is bound to an issuance
+// only on evidence independent of anything a copy carries: cert-manager's issuing field
+// manager in its managed fields, the Certificate's annotation, no other owner's mark or
+// reference, and no other live Certificate naming it. Without that evidence, a Secret whose
+// Certificate is gone is a residue of indeterminate identity, never deleted.
+func (a *Applier) observeIssuances(ctx context.Context, namespace string, l *listing, inv map[types.UID]Record) ([]issuanceState, error) {
+	secrets := map[string]*unstructured.Unstructured{}
+	namers := map[string][]*unstructured.Unstructured{}
+	for i := range l.items {
+		item := &l.items[i]
+		switch item.GroupVersionKind().GroupKind() {
+		case schema.GroupKind{Kind: "Secret"}:
+			secrets[item.GetName()] = item
+		case gkCertificate:
+			name, _, _ := unstructured.NestedString(item.Object, "spec", "secretName")
+			namers[name] = append(namers[name], item)
+			if rec, ok := inv[item.GetUID()]; ok && rec.OwnerUID == a.Owner.UID && name != "" {
+				if err := a.Journal.ExpectIssuance(ctx, issuanceOf(item, name)); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	recorded, err := a.Journal.Issuances(ctx, namespace)
 	if err != nil {
 		return nil, err
 	}
-	secrets := map[string]*unstructured.Unstructured{}
-	for i := range l.items {
-		if l.items[i].GroupVersionKind().GroupKind() == (schema.GroupKind{Kind: "Secret"}) {
-			secrets[l.items[i].GetName()] = &l.items[i]
+	var out []issuanceState
+	var done []Issuance
+	for _, iss := range recorded {
+		st := issuanceState{iss: iss, secret: secrets[iss.SecretName]}
+		_, certLives := l.byUID[iss.CertificateUID]
+		switch {
+		case st.secret == nil && !certLives:
+			st.done = true
+		case st.secret == nil:
+		default:
+			reason := a.issuedEvidence(st.secret, iss, namers[iss.SecretName])
+			if reason != "" && iss.SecretUID != "" && st.secret.GetUID() != iss.SecretUID && l.byUID[iss.SecretUID] == nil && !certLives {
+				// The Secret bound to it is gone, and the one of that name now is not proven
+				// to come from this Certificate: nothing of the issuance is left.
+				st.done = true
+				done = append(done, iss)
+				out = append(out, issuanceState{iss: iss, done: true})
+				continue
+			}
+			switch {
+			case reason == "" && iss.SecretUID == "":
+				if err := a.Journal.BindIssuance(ctx, iss, "", st.secret.GetUID()); err != nil {
+					return nil, err
+				}
+				st.iss.SecretUID = st.secret.GetUID()
+			case reason == "" && iss.SecretUID != st.secret.GetUID():
+				if l.byUID[iss.SecretUID] != nil {
+					reason = fmt.Sprintf("the issuance is bound to Secret UID %s, and %s is another object", iss.SecretUID, st.secret.GetUID())
+				} else if err := a.Journal.BindIssuance(ctx, iss, iss.SecretUID, st.secret.GetUID()); err != nil {
+					// cert-manager issued it again after the bound Secret went.
+					return nil, err
+				} else {
+					st.iss.SecretUID = st.secret.GetUID()
+				}
+			}
+			switch {
+			case reason != "" && !certLives:
+				st.residue = "identity indeterminate: " + reason
+			case reason != "":
+				// The Certificate lives: nothing is deleted yet, and the Certificate itself
+				// keeps absence unconfirmed.
+			case certLives:
+			case st.secret.GetDeletionTimestamp() != nil:
+				st.residue = "being deleted"
+			default:
+				st.remove = true
+			}
 		}
+		if st.done {
+			done = append(done, iss)
+		}
+		out = append(out, st)
 	}
-	var fresh []Derived
-	for i := range l.items {
-		cert := &l.items[i]
-		if cert.GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "cert-manager.io", Kind: "Certificate"}) {
-			continue
-		}
-		if rec, ok := inv[cert.GetUID()]; !ok || rec.OwnerUID != a.Owner.UID {
-			continue
-		}
-		name, _, _ := unstructured.NestedString(cert.Object, "spec", "secretName")
-		secret, ok := secrets[name]
-		if !ok || secret.GetAnnotations()[annotationCertificateName] != cert.GetName() {
-			continue
-		}
-		if _, ok := known[secret.GetUID()]; ok {
-			continue
-		}
-		d := Derived{Ref: RefOf(secret), Parent: cert.GetUID()}
-		d.Ref.ResourceVersion = ""
-		fresh = append(fresh, d)
-		known[secret.GetUID()] = d
-	}
-	if len(fresh) > 0 {
-		if err := a.Journal.RecordDerived(ctx, fresh); err != nil {
+	if len(done) > 0 {
+		if err := a.Journal.ForgetIssuances(ctx, namespace, done); err != nil {
 			return nil, err
 		}
 	}
-	var gone []types.UID
-	for uid := range known {
-		if _, ok := l.byUID[uid]; !ok {
-			gone = append(gone, uid)
-			delete(known, uid)
+	return out, nil
+}
+
+var gkCertificate = schema.GroupKind{Group: "cert-manager.io", Kind: "Certificate"}
+
+func issuanceOf(cert *unstructured.Unstructured, secretName string) Issuance {
+	return Issuance{Namespace: cert.GetNamespace(), Certificate: cert.GetName(), CertificateUID: cert.GetUID(), SecretName: secretName}
+}
+
+// ManagerCertManagerIssuing is the field manager cert-manager v1.21.4's issuing controller
+// writes the Secret of a Certificate with. A copy of the Secret's labels and annotations does
+// not carry it.
+const ManagerCertManagerIssuing = "cert-manager-certificates-issuing"
+
+// issuedEvidence returns why secret is not proven to be the one cert-manager issued for iss,
+// or "" when it is.
+func (a *Applier) issuedEvidence(secret *unstructured.Unstructured, iss Issuance, namers []*unstructured.Unstructured) string {
+	if got := secret.GetAnnotations()[annotationCertificateName]; got != iss.Certificate {
+		return fmt.Sprintf("its %s annotation is %q, not %q", annotationCertificateName, got, iss.Certificate)
+	}
+	issued := false
+	for _, e := range secret.GetManagedFields() {
+		issued = issued || e.Manager == ManagerCertManagerIssuing
+	}
+	if !issued {
+		return "cert-manager's issuing controller never wrote it"
+	}
+	if owner, ok := secret.GetLabels()[LabelOwnerUID]; ok && owner != a.Owner.UID {
+		return "it carries the mark of owner " + owner
+	}
+	for _, ref := range secret.GetOwnerReferences() {
+		if ref.UID != iss.CertificateUID {
+			return fmt.Sprintf("it has an owner reference to %s %s", ref.Kind, ref.Name)
 		}
 	}
-	if len(gone) > 0 {
-		if err := a.Journal.ForgetDerived(ctx, gone); err != nil {
-			return nil, err
+	for _, c := range namers {
+		if c.GetUID() != iss.CertificateUID {
+			return fmt.Sprintf("Certificate %s (UID %s) names it too", c.GetName(), c.GetUID())
 		}
 	}
-	return known, nil
+	return ""
 }
 
 // annotationCertificateName is the annotation cert-manager v1.21.4 sets on the Secret it
 // issues for a Certificate.
 const annotationCertificateName = "cert-manager.io/certificate-name"
 
-// deleteIssued deletes a Secret cert-manager issued for a Certificate of the owner that is
-// gone, on condition that it is still the UID recorded and the resourceVersion read. Once
-// gone, its record is dropped.
-func (a *Applier) deleteIssued(ctx context.Context, secret *unstructured.Unstructured, d Derived) error {
-	c, err := objectcontract.ResolveProducer(secret.GroupVersionKind().GroupKind(), objectcontract.ProducerEvidence{IssuedForCertificate: true})
+// deleteIssued deletes the Secret of an issuance whose Certificate is gone, on the UID and
+// resourceVersion of the reading that proved it: if anything changed it since, the API server
+// refuses.
+func (a *Applier) deleteIssued(ctx context.Context, st issuanceState) error {
+	c, err := objectcontract.ResolveProducer(st.secret.GroupVersionKind().GroupKind(), objectcontract.ProducerEvidence{IssuedForCertificate: true})
 	if err != nil {
 		return err
 	}
 	if c.Deletion != objectcontract.DeleteAfterCertificate {
-		return fmt.Errorf("the type matrix deletes %s %s, not after its Certificate", RefOf(secret), c.Deletion)
+		return fmt.Errorf("the type matrix deletes %s %s, not after its Certificate", RefOf(st.secret), c.Deletion)
 	}
-	if secret.GetDeletionTimestamp() == nil {
-		if err := a.Delete(ctx, RefOf(secret), metav1.DeletePropagationBackground); err != nil {
-			return err
-		}
-	}
-	return nil
+	return a.Delete(ctx, RefOf(st.secret), metav1.DeletePropagationBackground)
 }
 
 // marked reports whether obj carries any mark of this owner. A mark is never authority: it
@@ -324,7 +414,7 @@ func (a *Applier) ConfirmAbsence(ctx context.Context, namespace string) (bool, [
 	if err != nil {
 		return false, nil, err
 	}
-	derived, err := a.observeDerived(ctx, l, inv)
+	issuances, err := a.observeIssuances(ctx, namespace, l, inv)
 	if err != nil {
 		return false, nil, err
 	}
@@ -336,8 +426,14 @@ func (a *Applier) ConfirmAbsence(ctx context.Context, namespace string) (bool, [
 			ours[uid] = "recorded by the journal"
 		}
 	}
-	for uid := range derived {
-		ours[uid] = "recorded as derived from an object of the owner"
+	for _, st := range issuances {
+		switch {
+		case st.secret == nil:
+		case st.residue != "":
+			ours[st.secret.GetUID()] = st.residue
+		case st.iss.SecretUID == st.secret.GetUID():
+			ours[st.secret.GetUID()] = "issued by cert-manager for Certificate " + st.iss.Certificate + " of the owner"
+		}
 	}
 	all := l.items
 	for i := range all {

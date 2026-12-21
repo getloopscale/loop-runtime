@@ -293,6 +293,15 @@ func (a *Applier) Apply(ctx context.Context, d Desired) (Outcome, error) {
 	if err != nil {
 		return Unchanged, err
 	}
+	// The Secret cert-manager will issue for a Certificate has no owner reference: the link
+	// is recorded now, before anything could clean it up.
+	if live.GroupVersionKind().GroupKind() == gkCertificate {
+		if name, _, _ := unstructured.NestedString(obj.Object, "spec", "secretName"); name != "" {
+			if err := a.Journal.ExpectIssuance(ctx, issuanceOf(live, name)); err != nil {
+				return Unchanged, err
+			}
+		}
+	}
 	if live.GetDeletionTimestamp() != nil {
 		// A write now would land on an object about to disappear. The next reconcile
 		// creates it again once it is gone.

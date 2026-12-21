@@ -17,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -825,4 +826,50 @@ func TestDeleteAndProtectionNeverOverlap(t *testing.T) {
 	for _, o := range e.drain(t) {
 		t.Errorf("operation left open: %s", o)
 	}
+}
+
+// TestIssuedSecretGoesAfterItsCertificate: cert-manager issues the Secret of a Certificate the
+// operator applied. The issuance is bound to that Secret on the evidence cert-manager's own
+// write leaves (its issuing field manager), kept while the Certificate lives, and the Secret
+// is deleted by its bound UID once the Certificate is gone; absence is then confirmed.
+func TestIssuedSecretGoesAfterItsCertificate(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "issued-secret")
+	platformObjects(t, e)
+	if err := e.applyAll(ctx, []apply.Desired{certificate(e.ns)}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Minute, "the Certificate to be ready", func() (bool, error) {
+		return conditionTrue(get(t, e.raw, gvkCertificate, e.ns, "web-tls"), "Ready"), nil
+	})
+	secret := get(t, e.raw, schema.GroupVersionKind{Version: "v1", Kind: "Secret"}, e.ns, "web-tls")
+	var managers []string
+	for _, m := range secret.GetManagedFields() {
+		managers = append(managers, m.Manager+"/"+string(m.Operation))
+	}
+	t.Logf("managers of the issued Secret: %v", managers)
+
+	if _, err := e.applier.Prune(ctx, e.ns, []apply.Desired{certificate(e.ns)}); err != nil {
+		t.Fatal(err)
+	}
+	iss, err := e.applier.Journal.Issuances(ctx, e.ns)
+	if err != nil || len(iss) != 1 || iss[0].SecretUID != secret.GetUID() {
+		t.Fatalf("issuances %+v (err %v), want the Secret %s bound", iss, err, secret.GetUID())
+	}
+
+	waitFor(t, 2*time.Minute, "the Certificate and then its Secret to be gone", func() (bool, error) {
+		residues, err := e.applier.Prune(ctx, e.ns, nil)
+		if err != nil {
+			return false, err
+		}
+		gone := apierrors.IsNotFound(e.raw.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "web-tls"}, object(schema.GroupVersionKind{Version: "v1", Kind: "Secret"}, e.ns, "web-tls", nil)))
+		return gone, fmt.Errorf("residues %v", residues)
+	})
+	if err := (&apply.ConfigMapJournal{Client: e.raw, Reader: e.raw, Namespace: platformNamespace, Name: e.journal}).Close(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 2*time.Minute, "absence to be confirmed", func() (bool, error) {
+		absent, residues, err := e.applier.ConfirmAbsence(ctx, e.ns)
+		return absent, fmt.Errorf("residues %v, err %v", residues, err)
+	})
 }

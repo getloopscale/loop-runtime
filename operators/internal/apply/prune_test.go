@@ -66,9 +66,12 @@ func record(gvk schema.GroupVersionKind, resource, name, uid string, revision in
 }
 
 func pruneFixture(t *testing.T, children []child, records []*Record) (*Applier, client.Client) {
+	return pruneFixtureWith(t, fake.NewClientBuilder().Build(), children, records)
+}
+
+func pruneFixtureWith(t *testing.T, c client.Client, children []child, records []*Record) (*Applier, client.Client) {
 	t.Helper()
 	ctx := context.Background()
-	c := fake.NewClientBuilder().Build()
 	for _, ch := range children {
 		if err := c.Create(ctx, ch.object()); err != nil {
 			t.Fatal(err)

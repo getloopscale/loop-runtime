@@ -397,55 +397,114 @@ func revisionOf(data map[string]string) (int64, error) {
 	return rev, nil
 }
 
-// Derived is an object a controller produced from one of the owner's objects, recorded
-// while the link between them could be read, so it is still known after the link is gone
-// (the Secret cert-manager issued for a Certificate, which carries no owner reference).
-type Derived struct {
-	Ref    ObjectRef `json:"ref"`
-	Parent types.UID `json:"parent"`
+// Issuance is what the owner expects cert-manager to issue for one of its Certificates: the
+// Secret spec.secretName names. It is recorded when the operator applies the Certificate,
+// before anything could be cleaned up, so the link outlives the Certificate. SecretUID is
+// set once a Secret of that name is proven issued by cert-manager for this Certificate.
+type Issuance struct {
+	Namespace      string    `json:"namespace"`
+	Certificate    string    `json:"certificate"`
+	CertificateUID types.UID `json:"certificateUID"`
+	SecretName     string    `json:"secretName"`
+	SecretUID      types.UID `json:"secretUID,omitempty"`
 }
 
-// RecordDerived records derived objects not yet recorded.
-func (j *ConfigMapJournal) RecordDerived(ctx context.Context, derived []Derived) error {
+// ErrIssuanceConflict: the Secret of an issuance was already bound to another UID.
+var ErrIssuanceConflict = errors.New("the issuance is bound to another Secret")
+
+func (i Issuance) key() string {
+	return prefixDerived + string(i.CertificateUID) + "." + i.SecretName
+}
+
+// ExpectIssuance records iss unless it is recorded already. It writes nothing when it is.
+func (j *ConfigMapJournal) ExpectIssuance(ctx context.Context, iss Issuance) error {
+	iss.SecretUID = ""
+	cm, err := j.read(ctx)
+	if err != nil {
+		return err
+	}
+	if _, ok := cm.Data[iss.key()]; ok {
+		return nil
+	}
+	raw, err := json.Marshal(iss)
+	if err != nil {
+		return fmt.Errorf("journal: encode the issuance of %s: %w", iss.Certificate, err)
+	}
 	return j.mutate(ctx, func(data map[string]string) error {
-		for _, d := range derived {
-			raw, err := json.Marshal(d)
-			if err != nil {
-				return fmt.Errorf("journal: encode %s: %w", d.Ref, err)
+		if _, ok := data[iss.key()]; !ok {
+			data[iss.key()] = string(raw)
+		}
+		return nil
+	})
+}
+
+// BindIssuance records the UID of the Secret proven issued for iss, on condition that the
+// issuance is still bound to from (empty for the first binding): a concurrent binding is a
+// conflict, never overwritten.
+func (j *ConfigMapJournal) BindIssuance(ctx context.Context, iss Issuance, from, secret types.UID) error {
+	return j.mutate(ctx, func(data map[string]string) error {
+		raw, ok := data[iss.key()]
+		if !ok {
+			return fmt.Errorf("journal: no issuance of %s/%s for Certificate %s", iss.Namespace, iss.SecretName, iss.Certificate)
+		}
+		var cur Issuance
+		if err := json.Unmarshal([]byte(raw), &cur); err != nil {
+			return fmt.Errorf("journal: decode %s: %w", iss.key(), err)
+		}
+		if cur.SecretUID != from {
+			return fmt.Errorf("%w: %s/%s is bound to %q, expected %q to bind %s", ErrIssuanceConflict, iss.Namespace, iss.SecretName, cur.SecretUID, from, secret)
+		}
+		cur.SecretUID = secret
+		out, err := json.Marshal(cur)
+		if err != nil {
+			return err
+		}
+		data[iss.key()] = string(out)
+		return nil
+	})
+}
+
+// ForgetIssuances drops issuances of namespace that are done; issuances of any other
+// namespace are never touched, whatever the caller passes.
+func (j *ConfigMapJournal) ForgetIssuances(ctx context.Context, namespace string, done []Issuance) error {
+	return j.mutate(ctx, func(data map[string]string) error {
+		for _, iss := range done {
+			raw, ok := data[iss.key()]
+			if !ok {
+				continue
 			}
-			data[prefixDerived+string(d.Ref.UID)] = string(raw)
+			var cur Issuance
+			if err := json.Unmarshal([]byte(raw), &cur); err != nil {
+				return fmt.Errorf("journal: decode %s: %w", iss.key(), err)
+			}
+			if cur.Namespace == namespace {
+				delete(data, iss.key())
+			}
 		}
 		return nil
 	})
 }
 
-// ForgetDerived removes the records of derived objects confirmed gone.
-func (j *ConfigMapJournal) ForgetDerived(ctx context.Context, uids []types.UID) error {
-	return j.mutate(ctx, func(data map[string]string) error {
-		for _, uid := range uids {
-			delete(data, prefixDerived+string(uid))
-		}
-		return nil
-	})
-}
-
-// DerivedObjects returns the recorded derived objects, by UID.
-func (j *ConfigMapJournal) DerivedObjects(ctx context.Context) (map[types.UID]Derived, error) {
+// Issuances returns the recorded issuances of namespace.
+func (j *ConfigMapJournal) Issuances(ctx context.Context, namespace string) ([]Issuance, error) {
 	cm, err := j.read(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := map[types.UID]Derived{}
+	var out []Issuance
 	for k, v := range cm.Data {
 		if !strings.HasPrefix(k, prefixDerived) {
 			continue
 		}
-		var d Derived
-		if err := json.Unmarshal([]byte(v), &d); err != nil {
+		var iss Issuance
+		if err := json.Unmarshal([]byte(v), &iss); err != nil {
 			return nil, fmt.Errorf("journal: decode %s: %w", k, err)
 		}
-		out[d.Ref.UID] = d
+		if iss.Namespace == namespace {
+			out = append(out, iss)
+		}
 	}
+	sort.Slice(out, func(a, b int) bool { return out[a].key() < out[b].key() })
 	return out, nil
 }
 
