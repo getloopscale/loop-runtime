@@ -12,7 +12,6 @@ import (
 	"time"
 
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -79,11 +78,22 @@ func (h *ScaleHandoff) ToAutoscaler(ctx context.Context, workload, autoscaler De
 		if err != nil {
 			return err
 		}
-		if err := requireOwners(live, []string{ManagerDeclarative + "/Apply"}, nil); err != nil {
+		// Only the autoscaler this transfer applies may already scale the workload: an
+		// earlier process got that far before it stopped.
+		if err := h.requireOnlyWriter(ctx, ref, &autoscaler); err != nil {
 			return err
 		}
-		if err := h.requireNoWriters(ctx, ref); err != nil {
+		owners, err := ownersOf(live, pathReplicas)
+		if err != nil {
 			return err
+		}
+		if !slices.Contains(owners, ManagerDeclarative+"/Apply") {
+			// The declarative configuration already dropped the count: an earlier process
+			// finished the transfer up to its last apply. What owns the count now must hold it.
+			if len(owners) == 0 {
+				return fmt.Errorf("%w: %s on %s has no owner", ErrNotOwner, pathReplicas, ref)
+			}
+			break
 		}
 		replicas, found, err := unstructured.NestedInt64(live.Object, "spec", "replicas")
 		if err != nil || !found {
@@ -96,14 +106,14 @@ func (h *ScaleHandoff) ToAutoscaler(ctx context.Context, workload, autoscaler De
 		if err != nil {
 			return fmt.Errorf("scale handoff: hold the count of %s: %w", ref, err)
 		}
+		held, err := a.get(ctx, ref)
+		if err != nil {
+			return err
+		}
+		if err := requireOwners(held, []string{ManagerDeclarative + "/Apply", ManagerScaleHandoff + "/Apply"}, nil); err != nil {
+			return err
+		}
 		break
-	}
-	held, err := a.get(ctx, ref)
-	if err != nil {
-		return err
-	}
-	if err := requireOwners(held, []string{ManagerDeclarative + "/Apply", ManagerScaleHandoff + "/Apply"}, nil); err != nil {
-		return err
 	}
 	if err := h.applyStep(ctx, autoscaler); err != nil {
 		return fmt.Errorf("scale handoff: autoscaler: %w", err)
@@ -115,7 +125,20 @@ func (h *ScaleHandoff) ToAutoscaler(ctx context.Context, workload, autoscaler De
 	if err != nil {
 		return err
 	}
-	return requireOwners(after, []string{ManagerScaleHandoff + "/Apply"}, []string{ManagerDeclarative + "/Apply"})
+	return requireHeld(after)
+}
+
+// requireHeld checks the count is held by someone other than the declarative configuration:
+// the handoff manager, or the autoscaler, which takes it on its first write through /scale.
+func requireHeld(live *unstructured.Unstructured) error {
+	owners, err := ownersOf(live, pathReplicas)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(owners, ManagerDeclarative+"/Apply") || len(owners) == 0 {
+		return fmt.Errorf("%w: %s on %s is owned by %v, want the handoff manager or the autoscaler alone", ErrNotOwner, pathReplicas, RefOf(live), owners)
+	}
+	return nil
 }
 
 // ToManual hands spec.replicas from autoscalers back to the declarative configuration.
@@ -147,7 +170,7 @@ func (h *ScaleHandoff) ToManual(ctx context.Context, workload Desired, writers [
 			return err
 		}
 	}
-	if err := h.awaitNoWriters(ctx, ref); err != nil {
+	if err := h.awaitNoWriters(ctx, ref, nil); err != nil {
 		return err
 	}
 	if err := h.holdCurrent(ctx, ref); err != nil {
@@ -216,7 +239,7 @@ func (h *ScaleHandoff) SwitchAutoscaler(ctx context.Context, workload Desired, f
 			return err
 		}
 	}
-	if err := h.awaitNoWriters(ctx, ref); err != nil {
+	if err := h.awaitNoWriters(ctx, ref, &to); err != nil {
 		return err
 	}
 	if err := h.applyStep(ctx, to); err != nil {
@@ -381,9 +404,6 @@ func (a *Applier) writersOf(ctx context.Context, target ObjectRef) ([]unstructur
 	var out []unstructured.Unstructured
 	for _, kind := range []schema.GroupVersionKind{gvkHPA, gvkScaledObject} {
 		items, err := a.listAll(ctx, target.Namespace, kind)
-		if meta.IsNoMatchError(err) {
-			continue
-		}
 		if err != nil {
 			return nil, err
 		}
@@ -411,14 +431,22 @@ func (a *Applier) writersOf(ctx context.Context, target ObjectRef) ([]unstructur
 	return out, nil
 }
 
-func (h *ScaleHandoff) requireNoWriters(ctx context.Context, target ObjectRef) error {
+// requireOnlyWriter fails when anything but the desired autoscaler (or what it derives)
+// scales the workload.
+func (h *ScaleHandoff) requireOnlyWriter(ctx context.Context, target ObjectRef, desired *Desired) error {
 	writers, err := h.Applier.writersOf(ctx, target)
 	if err != nil {
 		return err
 	}
 	var names []string
-	for _, w := range writers {
-		names = append(names, w.GetKind()+"/"+w.GetName())
+	for i := range writers {
+		ok, err := h.Applier.isDesiredWriter(ctx, &writers[i], desired)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			names = append(names, writers[i].GetKind()+"/"+writers[i].GetName())
+		}
 	}
 	if len(names) > 0 {
 		return fmt.Errorf("%w: %s is scaled by %s", ErrWriterRemains, target, strings.Join(names, ", "))
@@ -426,16 +454,66 @@ func (h *ScaleHandoff) requireNoWriters(ctx context.Context, target ObjectRef) e
 	return nil
 }
 
+// isDesiredWriter reports whether w is the desired autoscaler, recorded for this owner
+// under the same identity, or derived from it (the HPA KEDA makes for a ScaledObject, its
+// controller reference matching the recorded UID).
+func (a *Applier) isDesiredWriter(ctx context.Context, w *unstructured.Unstructured, desired *Desired) (bool, error) {
+	if desired == nil {
+		return false, nil
+	}
+	want := desired.Object
+	same := func(u *unstructured.Unstructured) (bool, error) {
+		if u.GroupVersionKind().GroupKind() != want.GroupVersionKind().GroupKind() || u.GetName() != want.GetName() || u.GetNamespace() != want.GetNamespace() {
+			return false, nil
+		}
+		if _, err := a.authorize(ctx, u); err != nil {
+			if errors.Is(err, ErrForeignObject) || errors.Is(err, ErrStaleRevision) {
+				return false, nil
+			}
+			return false, err
+		}
+		return true, nil
+	}
+	if ok, err := same(w); ok || err != nil {
+		return ok, err
+	}
+	ctrl := metav1.GetControllerOfNoCopy(w)
+	if ctrl == nil {
+		return false, nil
+	}
+	gv, err := schema.ParseGroupVersion(ctrl.APIVersion)
+	if err != nil {
+		return false, err
+	}
+	owner, err := a.get(ctx, ObjectRef{GVK: gv.WithKind(ctrl.Kind), Namespace: w.GetNamespace(), Name: ctrl.Name})
+	if err != nil || owner == nil || owner.GetUID() != ctrl.UID {
+		return false, err
+	}
+	return same(owner)
+}
+
 // awaitNoWriters reads every autoscaler of the namespace until none scales the workload. A
 // writer that is not derived from another object, or whose controller still exists, ends the
 // wait with ErrWriterRemains: only a derived writer whose owner is gone is waited for, because
 // the garbage collector removes it.
-func (h *ScaleHandoff) awaitNoWriters(ctx context.Context, target ObjectRef) error {
+func (h *ScaleHandoff) awaitNoWriters(ctx context.Context, target ObjectRef, desired *Desired) error {
 	a := h.Applier
 	return h.poll(ctx, "every writer of "+target.String()+" to be gone", func() (bool, error) {
-		writers, err := a.writersOf(ctx, target)
+		all, err := a.writersOf(ctx, target)
 		if err != nil {
 			return false, err
+		}
+		// The autoscaler the transfer applies, already there after an earlier process
+		// stopped, is not a writer to retire.
+		var writers []unstructured.Unstructured
+		for i := range all {
+			ok, err := a.isDesiredWriter(ctx, &all[i], desired)
+			if err != nil {
+				return false, err
+			}
+			if !ok {
+				writers = append(writers, all[i])
+			}
 		}
 		for i := range writers {
 			w := &writers[i]

@@ -4,10 +4,14 @@
 package apply
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func weightedService(entries ...map[string]any) *unstructured.Unstructured {
@@ -51,5 +55,88 @@ func TestRecoveredWeightsAreTheBootstrapOrTheStepWeight(t *testing.T) {
 		if !c.ok && !errors.Is(err, ErrRecoveryMismatch) {
 			t.Errorf("%s: err = %v, want ErrRecoveryMismatch", c.name, err)
 		}
+	}
+}
+
+// Codex on #1074: the recovery took its target step from the Rollout's status after the loss,
+// and a crash of Argo Rollouts between its weight write and its status update leaves the two
+// apart. Only a distribution read consistent (the weights of the Rollout's current step on
+// the recorded ReplicaSets) is recorded as safe; a torn one leaves the previous record.
+func TestOnlyAConsistentDistributionIsRecordedAsSafe(t *testing.T) {
+	ctx := context.Background()
+	gvkRollout := schema.GroupVersionKind{Group: "argoproj.io", Version: "v1alpha1", Kind: "Rollout"}
+	rollout := child{gvk: gvkRollout, name: "web", uid: "u-rollout", labelled: true, revision: "1"}.object()
+	rollout.Object["spec"] = map[string]any{"strategy": map[string]any{"canary": map[string]any{"steps": []any{
+		map[string]any{"setWeight": int64(20)}, map[string]any{"pause": map[string]any{}},
+		map[string]any{"setWeight": int64(50)}, map[string]any{"pause": map[string]any{}},
+	}}}}
+	rollout.Object["status"] = map[string]any{"stableRS": "h1", "currentPodHash": "h2", "currentStepIndex": int64(1)}
+	ts := child{gvk: gvkTraefikSvcTest, name: "web", uid: "u-ts", labelled: true, revision: "1"}.object()
+	ts.Object["spec"] = map[string]any{"weighted": map[string]any{"services": []any{entry("web-stable", 80, 80), entry("web-canary", 80, 20)}}}
+	stable := child{gvk: gvkServiceTest, name: "web-stable", uid: "u-stable", labelled: true, revision: "1"}.object()
+	canary := child{gvk: gvkServiceTest, name: "web-canary", uid: "u-canary", labelled: true, revision: "1"}.object()
+	a, c := pruneFixture(t, nil, []*Record{
+		record(gvkRollout, "rollouts", "web", "u-rollout", 1), record(gvkTraefikSvcTest, "traefikservices", "web", "u-ts", 1),
+		record(gvkServiceTest, "services", "web-stable", "u-stable", 1), record(gvkServiceTest, "services", "web-canary", "u-canary", 1),
+	})
+	for _, u := range []*unstructured.Unstructured{rollout, ts, stable, canary} {
+		if err := c.Create(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := WeightedRoute{
+		Rollout:       RefOf(rollout),
+		Weighted:      Desired{Object: weightedService(entry("web-stable", 80, 100), entry("web-canary", 80, 0))},
+		StableService: "web-stable", CanaryService: "web-canary",
+	}
+	w.Weighted.Object.SetNamespace("env")
+	w.Weighted.Object.SetName("web")
+	safe := func() SafeDistribution {
+		raw, ok, err := a.Journal.Value(ctx, safeKey(RefOf(ts)))
+		if err != nil || !ok {
+			t.Fatalf("no safe distribution recorded (%v)", err)
+		}
+		var d SafeDistribution
+		if err := json.Unmarshal([]byte(raw), &d); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	if ok, err := a.ObserveWeights(ctx, w); err != nil || !ok {
+		t.Fatalf("80/20 at step 1: consistent=%v err=%v", ok, err)
+	}
+	if d := safe(); d.Weights["web-canary"] != 20 || d.StableHash != "h1" || d.CanaryHash != "h2" || d.StepIndex != 1 {
+		t.Fatalf("recorded %+v", d)
+	}
+
+	// Argo Rollouts wrote the next step's weight and died before its status update.
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(gvkTraefikSvcTest)
+	if err := c.Get(ctx, client.ObjectKeyFromObject(ts), live); err != nil {
+		t.Fatal(err)
+	}
+	live.Object["spec"] = map[string]any{"weighted": map[string]any{"services": []any{entry("web-stable", 80, 50), entry("web-canary", 80, 50)}}}
+	if err := c.Update(ctx, live); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := a.ObserveWeights(ctx, w); err != nil || ok {
+		t.Fatalf("50/50 at step 1: consistent=%v err=%v, want inconsistent", ok, err)
+	}
+	if d := safe(); d.Weights["web-canary"] != 20 {
+		t.Errorf("a torn distribution replaced the safe one: %+v", d)
+	}
+	// The weighted service at 100/0 while the Rollout is at a 20% step is not consistent either.
+	if err := c.Get(ctx, client.ObjectKeyFromObject(ts), live); err != nil {
+		t.Fatal(err)
+	}
+	live.Object["spec"] = map[string]any{"weighted": map[string]any{"services": []any{entry("web-stable", 80, 100), entry("web-canary", 80, 0)}}}
+	if err := c.Update(ctx, live); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := a.ObserveWeights(ctx, w); err != nil || ok {
+		t.Fatalf("100/0 at step 1: consistent=%v err=%v, want inconsistent", ok, err)
+	}
+	if d := safe(); d.Weights["web-canary"] != 20 {
+		t.Errorf("a distribution off the step replaced the safe one: %+v", d)
 	}
 }

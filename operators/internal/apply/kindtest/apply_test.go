@@ -17,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/apply"
@@ -270,12 +271,96 @@ func declaredIn(want, got any) bool {
 	}
 }
 
+// namespaceState is an independent reading of the namespace: every object of the audited
+// kinds, with no selector, traced through controller references to the object at its root.
+type namespaceState struct {
+	// roots counts, per root (Kind/name), the objects under it, the root included.
+	roots map[string]int
+	// terminating names the objects being deleted. dangling and foreign name, among the
+	// others, the objects whose controller is gone and the ones whose root is outside the
+	// release: orphans, unless the garbage collector is about to act on them.
+	terminating, dangling, foreign []string
+}
+
+func readNamespace(t *testing.T, e *env, desired []apply.Desired) namespaceState {
+	t.Helper()
+	want := map[string]bool{"ConfigMap/kube-root-ca.crt": true}
+	for _, d := range desired {
+		want[d.Object.GetKind()+"/"+d.Object.GetName()] = true
+	}
+	byUID := map[types.UID]*unstructured.Unstructured{}
+	var all []*unstructured.Unstructured
+	for _, kind := range auditedKinds {
+		list := &unstructured.UnstructuredList{}
+		list.SetGroupVersionKind(kind.GroupVersion().WithKind(kind.Kind + "List"))
+		if err := e.raw.List(context.Background(), list, client.InNamespace(e.ns)); err != nil {
+			t.Fatal(err)
+		}
+		for i := range list.Items {
+			item := &list.Items[i]
+			byUID[item.GetUID()] = item
+			all = append(all, item)
+		}
+	}
+	st := namespaceState{roots: map[string]int{}}
+	for _, item := range all {
+		name := item.GetKind() + "/" + item.GetName()
+		if item.GetDeletionTimestamp() != nil {
+			st.terminating = append(st.terminating, name)
+			continue
+		}
+		root := item
+		for {
+			ctrl := metav1.GetControllerOfNoCopy(root)
+			if ctrl == nil {
+				break
+			}
+			parent, ok := byUID[ctrl.UID]
+			if !ok {
+				st.dangling = append(st.dangling, name+" (controller "+ctrl.Kind+"/"+ctrl.Name+" gone)")
+				root = nil
+				break
+			}
+			root = parent
+		}
+		if root == nil {
+			continue
+		}
+		rootName := root.GetKind() + "/" + root.GetName()
+		st.roots[rootName]++
+		if !want[rootName] {
+			st.foreign = append(st.foreign, name+" under "+rootName)
+		}
+	}
+	sort.Strings(st.terminating)
+	sort.Strings(st.dangling)
+	sort.Strings(st.foreign)
+	return st
+}
+
+// waitNamespaceMatches waits, on repeated independent readings, until every object that is
+// not being deleted keeps its controller and traces back to the release (the garbage
+// collector gets to act on what a deletion left behind); then it checks the release's own
+// objects as checkConverged does. Objects being deleted may remain between rounds; the
+// final reading of the test requires them gone.
+func waitNamespaceMatches(t *testing.T, e *env, desired []apply.Desired, revision int64, label string) {
+	t.Helper()
+	waitFor(t, 2*time.Minute, label+": the namespace to match the release", func() (bool, error) {
+		st := readNamespace(t, e, desired)
+		return len(st.dangling) == 0 && len(st.foreign) == 0, fmt.Errorf("dangling %v, outside the release %v", st.dangling, st.foreign)
+	})
+	checkConverged(t, e, desired, revision, label)
+}
+
 // TestInterruptedApplyConvergesWithoutOrphans: a real release change (the server's pods move
-// from v1 to v2, a worker is replaced, a Middleware changes) is interrupted at every write,
-// the journal's included, once before the write is sent and once after the API server
-// accepted it with the answer lost. A new operator process on the same journal converges to
-// exactly the desired set, every operation with evidence of its end is closed, and the
-// server answers every request throughout.
+// from v1 to v2, a worker is replaced, a Middleware changes) is interrupted at every write of
+// a clean change, the journal's included, each named by what it writes, once before the
+// write is sent and once after the API server accepted it with the answer lost. A point the
+// run does not reach is run again, and fails the test if it never is. A new operator process
+// on the same journal converges; an independent reading of the namespace then finds nothing
+// being deleted, nothing without its controller (derived objects included) and nothing outside
+// the release. The only operations left open are the CREATEs the fault kept from being sent,
+// and none is closed by hand. The server answers every request throughout.
 func TestInterruptedApplyConvergesWithoutOrphans(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, "apply-interrupted")
@@ -293,69 +378,99 @@ func TestInterruptedApplyConvergesWithoutOrphans(t *testing.T) {
 	tr := startTraffic(t, host(e.ns))
 	waitServing(t, tr, "v1")
 
-	// The writes of one clean change, v1 to v2.
+	// The writes of one clean change, v1 to v2, named.
 	revision++
 	e.restart(revision, 0, false)
 	if err := e.applyAll(ctx, v2); err != nil {
 		t.Fatal(err)
 	}
-	steps := e.writer.Writes()
-	if steps == 0 {
+	points := pointsOf(e.writer.Written())
+	if len(points) == 0 {
 		t.Fatal("the change from v1 to v2 sent no write")
 	}
-	t.Logf("a clean change from v1 to v2 takes %d writes: %v", steps, e.writer.Written())
+	t.Logf("a clean change from v1 to v2 takes %d writes: %v", len(points), points)
+	waitNamespaceMatches(t, e, v2, revision, "clean change")
 	base, _ := tr.failuresSince()
 
-	runs, unsent := 0, 0
+	unsent := map[string]bool{}
+	runs := 0
 	for _, lose := range []bool{false, true} {
-		for at := 1; at <= steps; at++ {
-			label := fmt.Sprintf("write %d (lost answer %v)", at, lose)
-			// Back to v1, then v2 with the operator dying at write `at`.
-			revision++
-			e.restart(revision, 0, false)
-			if err := e.applyAll(ctx, v1); err != nil {
-				t.Fatalf("%s: back to v1: %v", label, err)
-			}
-			revision++
-			e.restart(revision, at, lose)
-			err := e.applyAll(ctx, v2)
-			injected, sent := e.writer.Injected()
-			if injected == "" {
-				// The change took fewer writes this time (an object Argo Rollouts had not yet
-				// touched needed no ownership release): nothing to interrupt.
-				if err != nil {
-					t.Fatalf("%s: %v", label, err)
+		for _, p := range points {
+			label := fmt.Sprintf("%s (lost answer %v)", p, lose)
+			reached := false
+			for try := 1; try <= 3 && !reached; try++ {
+				// Back to v1, then v2 with the operator dying at p.
+				revision++
+				e.restart(revision, 0, false)
+				if err := e.applyAll(ctx, v1); err != nil {
+					t.Fatalf("%s: back to v1: %v", label, err)
 				}
-				continue
-			}
-			if !errors.Is(err, errCrash) {
-				t.Fatalf("%s at %s: err = %v, want the injected crash", label, injected, err)
-			}
-			e.restart(revision, 0, false)
-			if err := e.applyAll(ctx, v2); err != nil {
-				t.Fatalf("%s at %s: the next process did not converge: %v", label, injected, err)
-			}
-			checkConverged(t, e, v2, revision, label)
-			// Every operation with evidence closes. The only one allowed to stay open is a
-			// CREATE whose request never reached the API server: nothing can prove that it
-			// never will (plan section 4.3), so it stays for the deletion barrier.
-			for _, o := range e.drain(t) {
-				neverSent := o.Kind == apply.OpCreate && (strings.HasPrefix(injected, "create ") && !sent ||
-					strings.HasPrefix(injected, "update ConfigMap/journal-"))
-				if !neverSent {
-					t.Errorf("%s at %s (sent %v): operation left open: %s", label, injected, sent, o)
+				waitNamespaceMatches(t, e, v1, revision, label+": back to v1")
+				revision++
+				e.restartOn(revision, p, lose)
+				err := e.applyAll(ctx, v2)
+				injected, sent := e.writer.Injected()
+				if injected == "" {
+					// This run took another path (an object a controller had not touched yet
+					// needed no ownership release): the point is run again.
+					if err != nil {
+						t.Fatalf("%s: %v", label, err)
+					}
+					t.Logf("%s: not reached on try %d", label, try)
 					continue
 				}
-				unsent++
-				t.Logf("%s at %s: open, as it must stay: %s", label, injected, o)
-				// Settle it for the next round, as the deletion barrier would after the audit
-				// source: the test knows this request never left the process.
-				if err := e.applier.Journal.Complete(ctx, o.ID, nil); err != nil {
-					t.Fatal(err)
+				reached = true
+				if !errors.Is(err, errCrash) {
+					t.Fatalf("%s: err = %v, want the injected crash", label, err)
 				}
+				e.restart(revision, 0, false)
+				if err := e.applyAll(ctx, v2); err != nil {
+					t.Fatalf("%s: the next process did not converge: %v", label, err)
+				}
+				waitNamespaceMatches(t, e, v2, revision, label)
+				for _, o := range e.drain(t) {
+					if unsent[o.ID] {
+						continue
+					}
+					if !neverSent(o, injected, sent) {
+						t.Errorf("%s: operation left open: %s", label, o)
+						continue
+					}
+					unsent[o.ID] = true
+					t.Logf("%s: open, as it must stay: %s", label, o)
+				}
+				runs++
 			}
-			runs++
+			if !reached {
+				t.Errorf("%s: never reached in 3 runs", label)
+			}
 		}
+	}
+
+	// The final reading, independent of what the operator recorded: once the deletions the
+	// rounds started have finished, nothing is left over.
+	var st namespaceState
+	waitFor(t, 3*time.Minute, "the deletions to finish", func() (bool, error) {
+		st = readNamespace(t, e, v2)
+		ok := len(st.terminating) == 0 && len(st.dangling) == 0 && len(st.foreign) == 0
+		return ok, fmt.Errorf("terminating %v, dangling %v, outside the release %v", st.terminating, st.dangling, st.foreign)
+	})
+	for _, d := range v2 {
+		if st.roots[d.Object.GetKind()+"/"+d.Object.GetName()] == 0 {
+			t.Errorf("final reading: %s/%s is missing", d.Object.GetKind(), d.Object.GetName())
+		}
+	}
+	pending, err := e.applier.Journal.Pending(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range pending {
+		if !unsent[o.ID] {
+			t.Errorf("final reading: the journal holds %s %s %s, which is not a CREATE the fault kept from being sent", o.Kind, o.Ref, o.ID)
+		}
+	}
+	if len(pending) != len(unsent) {
+		t.Errorf("final reading: %d operations pending, %d CREATEs never sent", len(pending), len(unsent))
 	}
 	all, first := tr.failuresSince()
 	if all != base {
@@ -367,8 +482,8 @@ func TestInterruptedApplyConvergesWithoutOrphans(t *testing.T) {
 			t.Errorf("the server answered %q", text)
 		}
 	}
-	t.Logf("interruptions: %d over %d writes, before and after the answer; CREATEs never sent, left open: %d; requests: %d, failed: %d",
-		runs, steps, unsent, w.total(), all-base)
+	t.Logf("interruptions: %d over %d named writes, before and after the answer; CREATEs never sent, left open: %d; requests: %d, failed: %d; objects per root: %v",
+		runs, len(points), len(unsent), w.total(), all-base, st.roots)
 }
 
 // faultyAudit plays an audit source that is late, down or loses events, over the real one.

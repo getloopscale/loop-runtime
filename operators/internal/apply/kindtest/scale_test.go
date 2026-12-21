@@ -7,6 +7,7 @@ package kindtest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -249,6 +251,11 @@ func TestReplicaHandoffWhenHPANeverWrites(t *testing.T) {
 	if fmt.Sprint(counts) != "[3]" {
 		t.Errorf("spec.replicas took the values %v during the handoff, want only [3]", counts)
 	}
+	// The watch shows values and owners, not requests: the audit log shows the HPA
+	// controller never wrote the Deployment, through /scale or otherwise.
+	if writes := auditedWrites(t, e.ns, "deployments", "api", "horizontal-pod-autoscaler"); len(writes) != 0 {
+		t.Errorf("the HPA controller wrote the Deployment: %v", writes)
+	}
 	op, hand := apply.ManagerDeclarative+"/Apply", apply.ManagerScaleHandoff+"/Apply"
 	both := strings.Join([]string{op, hand}, ",")
 	if both > strings.Join([]string{hand, op}, ",") {
@@ -256,6 +263,23 @@ func TestReplicaHandoffWhenHPANeverWrites(t *testing.T) {
 	}
 	if want := []string{op, both, hand}; fmt.Sprint(owners) != fmt.Sprint(want) {
 		t.Errorf("owners of spec.replicas went %q, want %q", owners, want)
+	}
+}
+
+// TestHPAWritesAreSeenInTheAuditLog proves auditedWrites can see an HPA controller write,
+// so its empty answer above means something: an HPA whose minimum is above the count scales
+// the workload through /scale.
+func TestHPAWritesAreSeenInTheAuditLog(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "scale-audit-sees")
+	if err := e.applyAll(ctx, []apply.Desired{deployment(e.ns, "api", 0), hpa(e.ns, "api", 2, 2)}); err != nil {
+		t.Fatal(err)
+	}
+	waitSettled(t, e.raw, e.ns, "api", 2)
+	if writes := auditedWrites(t, e.ns, "deployments", "api", "horizontal-pod-autoscaler"); len(writes) == 0 {
+		t.Error("the audit log shows no write of the HPA controller, which scaled the Deployment from 1 to 2")
+	} else {
+		t.Logf("the HPA controller's writes: %v", writes)
 	}
 }
 
@@ -471,4 +495,122 @@ func TestAutoscalerSwitchHPAToKEDAAndBack(t *testing.T) {
 		}
 	}
 	t.Logf("owners of spec.replicas: %q; HPAs: %q", owners, sets)
+}
+
+// transfer is one of the three handoffs of spec.replicas. prepare reads what it retires
+// before the first attempt, and returns the transfer a fresh process runs.
+type transfer struct {
+	name    string
+	prepare func() func(h *apply.ScaleHandoff) error
+}
+
+// TestHandoffsResumeAfterACrashAfterEachWrite: a workload goes from a manual count of 3 to an
+// HPA, from the HPA to a KEDA ScaledObject, and back to manual, all holding 3. For each of the
+// three transfers and each of its writes (the journal's included), the process dies right
+// after the write landed, with the answer lost, and a new process runs the same transfer
+// again: it must finish it. Watches from the start see 3 replicas at every version, spec.replicas
+// always owned, and never two HPAs at once (codex review of #1074).
+func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "scale-resume")
+	if err := e.applyAll(ctx, []apply.Desired{deployment(e.ns, "api", 3)}); err != nil {
+		t.Fatal(err)
+	}
+	waitSettled(t, e.raw, e.ns, "api", 3)
+	replicas := watchReplicas(t, e.ns, "api")
+	hpas := watchHPAs(t, e.ns)
+	uid := func(gvk schema.GroupVersionKind, name string) apply.ObjectRef {
+		return apply.ObjectRef{GVK: gvk, Namespace: e.ns, Name: name, UID: get(t, e.raw, gvk, e.ns, name).GetUID()}
+	}
+	transfers := []transfer{
+		{"manual to HPA", func() func(h *apply.ScaleHandoff) error {
+			return func(h *apply.ScaleHandoff) error {
+				return h.ToAutoscaler(ctx, deployment(e.ns, "api", 0), hpa(e.ns, "api", 3, 3))
+			}
+		}},
+		{"HPA to KEDA", func() func(h *apply.ScaleHandoff) error {
+			from := []apply.ObjectRef{uid(gvkHPA, "api")}
+			return func(h *apply.ScaleHandoff) error {
+				return h.SwitchAutoscaler(ctx, deployment(e.ns, "api", 0), from, kedaScaler(e.ns, "api", 3, 3, 3))
+			}
+		}},
+		{"KEDA to manual", func() func(h *apply.ScaleHandoff) error {
+			from := []apply.ObjectRef{uid(gvkScaledObject, "api")}
+			return func(h *apply.ScaleHandoff) error {
+				return h.ToManual(ctx, deployment(e.ns, "api", 3), from)
+			}
+		}},
+	}
+	unsent := map[string]bool{}
+	// cycle runs the three transfers; the one at index crash dies after its write at.
+	cycle := func(crash, at int) []int {
+		var writes []int
+		for i, tf := range transfers {
+			failAt := 0
+			if i == crash {
+				failAt = at
+			}
+			run := tf.prepare()
+			e.restart(2, failAt, true)
+			err := run(&apply.ScaleHandoff{Applier: e.applier})
+			writes = append(writes, e.writer.Writes())
+			label := fmt.Sprintf("%s, crash after write %d", tf.name, failAt)
+			if failAt > 0 {
+				injected, sent := e.writer.Injected()
+				if injected == "" {
+					t.Fatalf("%s: the transfer took %d writes, fewer than %d (err %v)", label, e.writer.Writes(), failAt, err)
+				}
+				if !errors.Is(err, errCrash) {
+					t.Fatalf("%s at %s: err = %v, want the injected crash", label, injected, err)
+				}
+				e.restart(2, 0, false)
+				if err := run(&apply.ScaleHandoff{Applier: e.applier}); err != nil {
+					t.Fatalf("%s at %s: the next process did not finish the transfer: %v", label, injected, err)
+				}
+				for _, o := range e.drain(t) {
+					if unsent[o.ID] {
+						continue
+					}
+					if !neverSent(o, injected, sent) {
+						t.Fatalf("%s at %s: operation left open: %s", label, injected, o)
+					}
+					unsent[o.ID] = true
+				}
+			} else if err != nil {
+				t.Fatalf("%s: %v", label, err)
+			}
+			if tf.name == "HPA to KEDA" {
+				waitFor(t, 2*time.Minute, "KEDA to derive its HPA", func() (bool, error) {
+					so := get(t, e.raw, gvkScaledObject, e.ns, "api")
+					return conditionTrue(so, "Ready"), nil
+				})
+			}
+		}
+		waitSettled(t, e.raw, e.ns, "api", 3)
+		return writes
+	}
+	clean := cycle(-1, 0)
+	t.Logf("writes of a clean cycle, per transfer: %v", clean)
+	for i := range transfers {
+		for at := 1; at <= clean[i]; at++ {
+			cycle(i, at)
+		}
+	}
+	replicas.Stop()
+	hpas.Stop()
+	counts, owners := replicas.Values(t)
+	if fmt.Sprint(counts) != "[3]" {
+		t.Errorf("spec.replicas took the values %v, want only [3]", counts)
+	}
+	for _, o := range owners {
+		if o == "" {
+			t.Errorf("spec.replicas had no owner at some version (history %q)", owners)
+		}
+	}
+	for _, s := range hpas.Sets(t) {
+		if strings.Contains(s, ",") {
+			t.Errorf("two HPAs at once: %s", s)
+		}
+	}
+	t.Logf("cycles: %d; CREATEs never sent, left open: %d", 1+clean[0]+clean[1]+clean[2], len(unsent))
 }

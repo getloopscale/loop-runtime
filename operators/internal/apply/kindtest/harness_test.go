@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -96,9 +97,11 @@ func TestMain(m *testing.M) {
 // returns its real error, never the injected one.
 type countingClient struct {
 	client.Client
-	mu           sync.Mutex
-	writes       int
-	failAt       int
+	mu     sync.Mutex
+	writes int
+	failAt int
+	// failOn, when set, makes the write it names fail instead of the one numbered failAt.
+	failOn       writePoint
 	loseResponse bool
 	written      []string
 	// injected names the write the fault hit, and whether it reached the API server.
@@ -120,7 +123,35 @@ func (c *countingClient) count(dry bool, name string) bool {
 	defer c.mu.Unlock()
 	c.writes++
 	c.written = append(c.written, name)
+	if c.failOn.name != "" {
+		occ := 0
+		for _, w := range c.written {
+			if w == name {
+				occ++
+			}
+		}
+		return name == c.failOn.name && occ == c.failOn.occurrence
+	}
 	return c.failAt > 0 && c.writes == c.failAt
+}
+
+// writePoint names one write of a run: what it writes, and which occurrence of that it is.
+type writePoint struct {
+	name       string
+	occurrence int
+}
+
+func (p writePoint) String() string { return fmt.Sprintf("%s (#%d)", p.name, p.occurrence) }
+
+// pointsOf names every write of a run by what it writes and its occurrence.
+func pointsOf(written []string) []writePoint {
+	seen := map[string]int{}
+	var out []writePoint
+	for _, w := range written {
+		seen[w]++
+		out = append(out, writePoint{name: w, occurrence: seen[w]})
+	}
+	return out
 }
 
 // holdWrite suspends the next write named name, after its journal Begin and before it is
@@ -197,7 +228,53 @@ func (c *countingClient) Patch(ctx context.Context, obj client.Object, p client.
 }
 
 func (c *countingClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
-	return c.write(false, "update "+objectName(obj), func() error { return c.Client.Update(ctx, obj, opts...) })
+	name := "update " + objectName(obj)
+	if cm, ok := obj.(*corev1.ConfigMap); ok && strings.HasPrefix(cm.Name, "journal-") {
+		name = c.journalChange(ctx, cm)
+	}
+	return c.write(false, name, func() error { return c.Client.Update(ctx, obj, opts...) })
+}
+
+// journalChange names a write of the journal by what it changes: the operation it begins or
+// completes, or the value it sets.
+func (c *countingClient) journalChange(ctx context.Context, next *corev1.ConfigMap) string {
+	prev := &corev1.ConfigMap{}
+	if err := c.Client.Get(ctx, client.ObjectKeyFromObject(next), prev); err != nil {
+		return "journal ?"
+	}
+	describe := func(raw string) string {
+		var op apply.Operation
+		if json.Unmarshal([]byte(raw), &op) != nil {
+			return "?"
+		}
+		return fmt.Sprintf("%s %s/%s", op.Kind, op.Ref.GVK.Kind, op.Ref.Name)
+	}
+	var parts []string
+	for k, v := range next.Data {
+		if _, had := prev.Data[k]; !had && strings.HasPrefix(k, "pending.") {
+			parts = append(parts, "begin "+describe(v))
+		}
+	}
+	for k, v := range prev.Data {
+		if _, has := next.Data[k]; !has && strings.HasPrefix(k, "pending.") {
+			parts = append(parts, "complete "+describe(v))
+		}
+	}
+	for k, v := range next.Data {
+		if (strings.HasPrefix(k, "state.") || strings.HasPrefix(k, "derived.") || strings.HasPrefix(k, "served.")) && prev.Data[k] != v {
+			parts = append(parts, "set "+k)
+		}
+	}
+	for k := range prev.Data {
+		if _, has := next.Data[k]; !has && !strings.HasPrefix(k, "pending.") {
+			parts = append(parts, "drop "+k)
+		}
+	}
+	sort.Strings(parts)
+	if len(parts) == 0 {
+		return "journal (no change)"
+	}
+	return "journal " + strings.Join(parts, "; ")
 }
 
 func (c *countingClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
@@ -279,7 +356,16 @@ const ownerUID = "5f0c3c1e-0000-4000-8000-00000000e001"
 // restart builds a fresh applier on the same journal, as a new operator process would, with
 // the next write numbered failAt failing (the journal's writes count too).
 func (e *env) restart(revision int64, failAt int, loseResponse bool) {
-	e.writer = &countingClient{Client: e.raw, failAt: failAt, loseResponse: loseResponse}
+	e.restartAt(revision, failAt, writePoint{}, loseResponse)
+}
+
+// restartOn is restart with the write named by p failing.
+func (e *env) restartOn(revision int64, p writePoint, loseResponse bool) {
+	e.restartAt(revision, 0, p, loseResponse)
+}
+
+func (e *env) restartAt(revision int64, failAt int, p writePoint, loseResponse bool) {
+	e.writer = &countingClient{Client: e.raw, failAt: failAt, failOn: p, loseResponse: loseResponse}
 	e.applier = &apply.Applier{
 		Writer:     e.writer,
 		Reader:     e.raw,
@@ -434,12 +520,25 @@ func route(ns, name string, target map[string]any) apply.Desired {
 	})}
 }
 
-func (s server) weightedRoute() apply.Desired {
-	return route(s.ns, "web", map[string]any{"name": "web", "kind": "TraefikService"})
+// withPriority sets the priority of the route's only rule.
+func withPriority(d apply.Desired, priority int64) apply.Desired {
+	routes := d.Object.Object["spec"].(map[string]any)["routes"].([]any)
+	routes[0].(map[string]any)["priority"] = priority
+	return d
 }
 
-func (s server) fallbackRoute() apply.Desired {
-	return route(s.ns, "web", map[string]any{"name": "web-stable", "port": int64(80)})
+// weightedRoute sends the host to the weighted TraefikService, at a priority above the stable
+// route's, so it serves whenever the TraefikService exists.
+func (s server) weightedRoute() apply.Desired {
+	return withPriority(route(s.ns, "web", map[string]any{"name": "web", "kind": "TraefikService"}), 100)
+}
+
+// stableRoute sends the same host straight to the stable Service, at a lower priority. While
+// the TraefikService exists, it never matches first; when the TraefikService is gone, Traefik
+// drops the weighted router and this one serves alone, so the stable path never depends on
+// the weighted object.
+func (s server) stableRoute() apply.Desired {
+	return withPriority(route(s.ns, "web-stable", map[string]any{"name": "web-stable", "port": int64(80)}), 1)
 }
 
 func podTemplate(app, text string, listen, ready int64) map[string]any {
@@ -507,7 +606,7 @@ func (s server) rollout() apply.Desired {
 func (s server) desired() []apply.Desired {
 	out := []apply.Desired{middleware(s.ns, "web-headers", s.text)}
 	out = append(out, s.services()...)
-	out = append(out, s.weighted(), s.rollout(), s.weightedRoute())
+	out = append(out, s.weighted(), s.rollout(), s.stableRoute(), s.weightedRoute())
 	return out
 }
 
@@ -866,4 +965,62 @@ func (auditLog) Events(ctx context.Context, auditID string) ([]apply.AuditEvent,
 		})
 	}
 	return events, sc.Err()
+}
+
+// auditedWrites returns, from the API server audit log, every completed UPDATE or PATCH of
+// one object (its subresources included) by a user whose name contains who, as
+// "verb resource/subresource by user". The policy logs every write, so an empty answer is
+// evidence that no such write reached the API server.
+func auditedWrites(t *testing.T, ns, resource, name, who string) []string {
+	t.Helper()
+	out, err := exec.Command("docker", "exec", kindNode, "cat", "/var/log/kubernetes/audit/audit.log").Output()
+	if err != nil {
+		t.Fatalf("read the audit log: %v", err)
+	}
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	var writes []string
+	for sc.Scan() {
+		line := sc.Bytes()
+		if !bytes.Contains(line, []byte(`"namespace":"`+ns+`"`)) {
+			continue
+		}
+		var ev struct {
+			Stage string `json:"stage"`
+			Verb  string `json:"verb"`
+			User  struct {
+				Username string `json:"username"`
+			} `json:"user"`
+			ObjectRef struct {
+				Resource    string `json:"resource"`
+				Subresource string `json:"subresource"`
+				Namespace   string `json:"namespace"`
+				Name        string `json:"name"`
+			} `json:"objectRef"`
+		}
+		if err := json.Unmarshal(line, &ev); err != nil {
+			t.Fatalf("audit line: %v", err)
+		}
+		if ev.Stage != "ResponseComplete" || (ev.Verb != "update" && ev.Verb != "patch") || ev.ObjectRef.Namespace != ns ||
+			ev.ObjectRef.Resource != resource || ev.ObjectRef.Name != name || !strings.Contains(ev.User.Username, who) {
+			continue
+		}
+		writes = append(writes, fmt.Sprintf("%s %s/%s by %s", ev.Verb, ev.ObjectRef.Resource, ev.ObjectRef.Subresource, ev.User.Username))
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return writes
+}
+
+// neverSent reports whether o is a CREATE whose request the injected fault kept from being
+// sent: the process died right after the journal stored its Begin, or right before the
+// CREATE itself. Nothing can prove such a request will never arrive, so it stays open (plan
+// section 4.3); every other operation must find evidence of its end.
+func neverSent(o apply.OpenOperation, injected string, sent bool) bool {
+	if o.Kind != apply.OpCreate {
+		return false
+	}
+	target := o.Ref.GVK.Kind + "/" + o.Ref.Name
+	return (injected == "journal begin create "+target && sent) || (injected == "create "+target && !sent)
 }
