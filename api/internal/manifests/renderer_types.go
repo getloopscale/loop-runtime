@@ -513,8 +513,8 @@ type traefikServiceWeight struct {
 // --- AnalysisTemplate types (Prometheus-driven canary validation) ---
 //
 // argo-rollouts-progressive-delivery-plan T1.1 (D3, D6).
-// AnalysisTemplate is per-namespace (D3). EC-3: NaN inconclusive
-// for first deploy. EC-7: consecutiveErrorLimit handles Prometheus
+// AnalysisTemplate is per-namespace (D3). EC-3: a canary with no
+// traffic yet passes. EC-7: consecutiveErrorLimit handles Prometheus
 // outage. EC-14: query targets canary service name pattern.
 
 type analysisTemplate struct {
@@ -541,7 +541,6 @@ type analysisTemplateMetric struct {
 	Count                 int                      `json:"count,omitempty"`
 	SuccessCondition      string                   `json:"successCondition,omitempty"`
 	FailureCondition      string                   `json:"failureCondition,omitempty"`
-	Inconclusive          string                   `json:"inconclusive,omitempty"` // EC-3
 	FailureLimit          int                      `json:"failureLimit,omitempty"`
 	ConsecutiveErrorLimit int                      `json:"consecutiveErrorLimit,omitempty"` // EC-7
 	Provider              analysisTemplateProvider `json:"provider"`

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
@@ -47,6 +49,58 @@ func splitDocuments(t *testing.T, data []byte) [][]byte {
 			docs = append(docs, doc)
 		}
 	}
+}
+
+// missingFields lists the paths of want that got lost or changed in got.
+// Defaults the API server adds to got are not a loss.
+func missingFields(want, got any, path string) []string {
+	switch w := want.(type) {
+	case map[string]any:
+		g, ok := got.(map[string]any)
+		if !ok {
+			return []string{path}
+		}
+		var lost []string
+		for k, v := range w {
+			lost = append(lost, missingFields(v, g[k], path+"."+k)...)
+		}
+		return lost
+	case []any:
+		g, ok := got.([]any)
+		if !ok || len(g) != len(w) {
+			return []string{path}
+		}
+		var lost []string
+		for i := range w {
+			lost = append(lost, missingFields(w[i], g[i], fmt.Sprintf("%s[%d]", path, i))...)
+		}
+		return lost
+	case nil:
+		return nil
+	}
+	if wn, ok := number(want); ok {
+		if gn, ok := number(got); ok && wn == gn {
+			return nil
+		}
+	}
+	if fmt.Sprint(want) != fmt.Sprint(got) {
+		return []string{fmt.Sprintf("%s=%v (stored %v)", path, want, got)}
+	}
+	return nil
+}
+
+// number reads a decoded JSON or YAML number, which one decoder gives as
+// float64 and another as int64.
+func number(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int64:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	}
+	return 0, false
 }
 
 // The whole path a release takes on a cell, for every modality of the type
@@ -119,7 +173,18 @@ func TestRenderedReleasesAreAdmittedAfterPreparation(t *testing.T) {
 				if err != nil {
 					t.Fatalf("prepare %s: %v", what, err)
 				}
-				expectAllowed(t, "operator writes the prepared "+what, c.operator.Create(ctx, prepared))
+				// Strict field validation turns a field the CRD does not know into a
+				// refusal instead of a warning and a silent prune.
+				want := prepared.DeepCopy()
+				expectAllowed(t, "operator writes the prepared "+what, c.operator.Create(ctx, prepared, client.FieldValidation("Strict")))
+				stored := &unstructured.Unstructured{}
+				stored.SetGroupVersionKind(want.GroupVersionKind())
+				if err := c.admin.Get(ctx, client.ObjectKeyFromObject(want), stored); err != nil {
+					t.Fatalf("read back %s: %v", what, err)
+				}
+				if lost := missingFields(want.Object["spec"], stored.Object["spec"], "spec"); len(lost) > 0 {
+					t.Errorf("%s lost what the operator wrote: %v", what, lost)
+				}
 			}
 		})
 	}

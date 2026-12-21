@@ -4,6 +4,7 @@ go 1.26.12
 
 require (
 	github.com/alicebob/miniredis/v2 v2.38.0
+	github.com/antonmedv/expr v1.15.5
 	github.com/aws/aws-sdk-go-v2 v1.49.0
 	github.com/aws/aws-sdk-go-v2/config v1.33.21
 	github.com/aws/aws-sdk-go-v2/service/cloudfrontkeyvaluestore v1.23.0
