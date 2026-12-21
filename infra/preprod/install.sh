@@ -187,7 +187,7 @@ for stage in "${stages[@]}"; do
     secrets) stage_secrets ;;
     # The runner the build sync will select must unpack the sources the API publishes,
     # checked before the core sync upgrades the API.
-    core) bash infra/helmfile/scripts/clone-runner-check.sh build infra/helmfile/environments/preprod.yaml
+    core) bash "$scripts/clone-runner-check.sh" build infra/helmfile/environments/preprod.yaml
       service_auth_keys; bash infra/preprod/sync.sh "$stage" ;;
     build | cell-0 | cell-1) service_auth_keys; bash infra/preprod/sync.sh "$stage" ;;
     middlewares) stage_middlewares ;;
