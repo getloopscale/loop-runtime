@@ -4,6 +4,7 @@
 package apply
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 var gvkServiceTest = schema.GroupVersionKind{Version: "v1", Kind: "Service"}
@@ -161,5 +163,70 @@ func TestOpenOperationsNameWhatIsMissing(t *testing.T) {
 	err := indeterminate([]OpenOperation{{Operation: createOp(), Missing: "no object evidence and no terminal audit event"}})
 	if !errors.Is(err, ErrIndeterminate) || !strings.Contains(err.Error(), "op-create") || !strings.Contains(err.Error(), "no terminal audit event") {
 		t.Errorf("diagnostic %q does not name the operation and what it lacks", err)
+	}
+}
+
+// Codex on #1074: a CREATE whose answer was lost, whose object was then deleted and replaced
+// by a clone carrying the copied operation annotation, was recorded as the clone's UID, and
+// the next prune could delete the clone. Only the UID the audit log shows the CREATE stored
+// binds an object to it.
+func TestCreateIsBoundOnlyToTheUIDTheAuditLogShowsItStored(t *testing.T) {
+	op := createOp()
+	created := func(uid string) []AuditEvent {
+		ev := event(op, StageResponseComplete, 201)
+		ev.ObjectUID = typesUID(uid)
+		return []AuditEvent{ev}
+	}
+	live := liveService("u-live", "3", op.ID)
+	cases := []struct {
+		name   string
+		events []AuditEvent
+		ended  bool
+		bound  string
+	}{
+		{"annotation alone", nil, false, ""},
+		{"audit shows the live UID", created("u-live"), true, "u-live"},
+		{"audit shows another UID: the live object is a clone", created("u-original"), true, "u-original"},
+		{"audit without the response body", created(""), true, ""},
+	}
+	for _, c := range cases {
+		j, err := judge(op, live, c.events)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.ended != c.ended || string(j.bound) != c.bound {
+			t.Errorf("%s: ended=%v bound=%q, want %v and %q (%s%s)", c.name, j.ended, j.bound, c.ended, c.bound, j.reason, j.missing)
+		}
+	}
+
+	// Through Resolve: the clone is never recorded.
+	ctx := context.Background()
+	a, c := pruneFixture(t, []child{{gvk: gvkServiceTest, name: "web", uid: "u-clone", labelled: true, revision: "1", op: op.ID}}, nil)
+	op.Generation = 1
+	if err := a.Journal.Begin(ctx, op); err != nil {
+		t.Fatal(err)
+	}
+	a.Audit = staticAudit{op.ID: created("u-original")}
+	if _, err := a.Resolve(ctx); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := a.Journal.Inventory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inv) != 0 {
+		t.Errorf("the recovery recorded %v for a clone", inv)
+	}
+	residues, err := a.Prune(ctx, "env", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(residues) != 1 {
+		t.Errorf("residues %v, want the clone", residues)
+	}
+	still := &unstructured.Unstructured{}
+	still.SetGroupVersionKind(gvkServiceTest)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "env", Name: "web"}, still); err != nil {
+		t.Errorf("the clone was deleted: %v", err)
 	}
 }

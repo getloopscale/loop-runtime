@@ -306,6 +306,7 @@ func (a *Applier) Apply(ctx context.Context, d Desired) (Outcome, error) {
 	}
 
 	cfg := declarative(obj, p.createOnly)
+	cfg.SetUID(live.GetUID())
 	cfg.SetResourceVersion(live.GetResourceVersion())
 	needed, err := a.needsApply(ctx, cfg, live)
 	if err != nil {
@@ -496,6 +497,9 @@ func (a *Applier) authorizeWith(inv map[types.UID]Record, live *unstructured.Uns
 // the API server for a dry run, so the comparison sees the same defaulting, admission and
 // ownership the real write would.
 func (a *Applier) needsApply(ctx context.Context, cfg, live *unstructured.Unstructured) (bool, error) {
+	if err := conditionalApply(cfg, RefOf(live)); err != nil {
+		return false, err
+	}
 	dry := cfg.DeepCopy()
 	err := a.Writer.Apply(ctx, client.ApplyConfigurationFromUnstructured(dry),
 		client.FieldOwner(ManagerDeclarative), client.DryRunAll)
@@ -509,12 +513,17 @@ func (a *Applier) needsApply(ctx context.Context, cfg, live *unstructured.Unstru
 	return !same || !sameContent(dry, live), nil
 }
 
-// applyAs sends an apply configuration as manager, journaled and conditional on the
+// applyAs sends an apply configuration as manager, journaled and conditional on the UID and
 // resourceVersion in ref. force is set only for a transfer the type matrix authorizes. rec,
 // when set, is recorded once the apply is confirmed.
+//
+// An apply is also a create: sent to a name that no longer exists, it stores a new object.
+// Only the UID in the configuration makes the API server refuse it then (the resourceVersion
+// is compared on the update path alone), so a request delayed past the object's deletion
+// can never bring it back, and its end can be read from the object being gone.
 func (a *Applier) applyAs(ctx context.Context, cfg *unstructured.Unstructured, ref ObjectRef, manager string, force bool, rec *Record) error {
-	if cfg.GetResourceVersion() != ref.ResourceVersion {
-		return fmt.Errorf("apply %s: configuration carries resourceVersion %q, the read was %q", ref, cfg.GetResourceVersion(), ref.ResourceVersion)
+	if err := conditionalApply(cfg, ref); err != nil {
+		return err
 	}
 	op, err := a.begin(ctx, OpApply, ref, "")
 	if err != nil {
@@ -529,6 +538,19 @@ func (a *Applier) applyAs(ctx context.Context, cfg *unstructured.Unstructured, r
 		err = a.writeError(ref, err)
 	}
 	return a.finish(ctx, op, err, rec)
+}
+
+// conditionalApply checks that an apply configuration names the object it was read from: its
+// UID and resourceVersion, both required.
+func conditionalApply(cfg *unstructured.Unstructured, ref ObjectRef) error {
+	if ref.UID == "" || ref.ResourceVersion == "" {
+		return fmt.Errorf("apply %s: the UID and resourceVersion read are required", ref)
+	}
+	if cfg.GetUID() != ref.UID || cfg.GetResourceVersion() != ref.ResourceVersion {
+		return fmt.Errorf("apply %s: configuration carries UID %q and resourceVersion %q, the read was %q and %q",
+			ref, cfg.GetUID(), cfg.GetResourceVersion(), ref.UID, ref.ResourceVersion)
+	}
+	return nil
 }
 
 // patchAs sends a merge patch as manager, journaled; the patch must carry the resourceVersion

@@ -121,6 +121,15 @@ helm install keda "$work/keda.tgz" --namespace keda --create-namespace \
   --set image.webhooks.tag="$(pinned ghcr.io/kedacore/keda-admission-webhooks)" \
   --wait --timeout 5m
 
+# The HTTPScaledObject kind of keda-add-ons-http 0.8.0, which the type matrix lists: the
+# absence check walks every kind of the matrix and reads a kind the cluster does not serve as
+# indeterminate. Only its CRD is installed; no test creates one.
+fetch httpscaledobjects.yaml \
+  "https://raw.githubusercontent.com/kedacore/http-add-on/v0.8.0/config/crd/bases/http.keda.sh_httpscaledobjects.yaml" \
+  f310bd57b1fd4199ed11ea34c5add0dbdf29c7f504777b4535554a7fd635fd94
+kubectl apply --server-side -f "$work/httpscaledobjects.yaml"
+kubectl wait --for condition=established --timeout=60s crd/httpscaledobjects.http.keda.sh
+
 # The platform's wrapper chart, with the dependency its Chart.lock names. The package digest
 # is the one argo-helm's index.yaml publishes for argo-rollouts 2.38.1 (Argo Rollouts 1.7.2).
 rollouts_version=$(yq -e '.dependencies[] | select(.name == "argo-rollouts") | .version' "$repo/infra/helm/argo-rollouts/Chart.lock")

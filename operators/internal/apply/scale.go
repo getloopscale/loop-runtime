@@ -163,6 +163,7 @@ func (h *ScaleHandoff) ToManual(ctx context.Context, workload Desired, writers [
 			return err
 		}
 		take := declarative(a.stamp(workload.Object), nil)
+		take.SetUID(live.GetUID())
 		take.SetResourceVersion(live.GetResourceVersion())
 		err = a.onlyReplicasConflict(ctx, take, RefOf(live))
 		if err == nil {
@@ -270,6 +271,11 @@ func (h *ScaleHandoff) holdCurrent(ctx context.Context, ref ObjectRef) error {
 		if err := a.Writer.SubResource("scale").Get(ctx, live, scale); err != nil {
 			return fmt.Errorf("scale handoff: read /scale of %s: %w", ref, err)
 		}
+		if scale.GetUID() != live.GetUID() {
+			// The workload was replaced between the two reads: the count belongs to another object.
+			h.Restarts++
+			continue
+		}
 		current, found, err := unstructured.NestedInt64(scale.Object, "spec", "replicas")
 		if err != nil || !found {
 			return fmt.Errorf("scale handoff: /scale of %s has no spec.replicas (found %v): %v", ref, found, err)
@@ -331,11 +337,15 @@ func (a *Applier) ownedWorkload(ctx context.Context, ref ObjectRef) (*unstructur
 	return live, nil
 }
 
+// identityOnly is the identity of live, its UID and resourceVersion included, so an apply of
+// it is conditional on that very object.
 func identityOnly(live *unstructured.Unstructured) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(live.GroupVersionKind())
 	u.SetNamespace(live.GetNamespace())
 	u.SetName(live.GetName())
+	u.SetUID(live.GetUID())
+	u.SetResourceVersion(live.GetResourceVersion())
 	return u
 }
 

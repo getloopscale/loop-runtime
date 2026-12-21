@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -328,7 +329,7 @@ func (e *env) reconcileOnce(ctx context.Context, desired []apply.Desired) error 
 			return err
 		}
 	}
-	_, err := e.applier.Prune(ctx, e.ns, ownedKinds, desired, nil)
+	_, err := e.applier.Prune(ctx, e.ns, desired)
 	return err
 }
 
@@ -845,6 +846,11 @@ func (auditLog) Events(ctx context.Context, auditID string) ([]apply.AuditEvent,
 			ResponseStatus struct {
 				Code int `json:"code"`
 			} `json:"responseStatus"`
+			ResponseObject struct {
+				Metadata struct {
+					UID types.UID `json:"uid"`
+				} `json:"metadata"`
+			} `json:"responseObject"`
 		}
 		if err := json.Unmarshal(line, &ev); err != nil {
 			return nil, fmt.Errorf("audit line: %w", err)
@@ -856,6 +862,7 @@ func (auditLog) Events(ctx context.Context, auditID string) ([]apply.AuditEvent,
 			AuditID: ev.AuditID, Stage: ev.Stage, Verb: ev.Verb, APIGroup: ev.ObjectRef.APIGroup,
 			Resource: ev.ObjectRef.Resource, Subresource: ev.ObjectRef.Subresource,
 			Namespace: ev.ObjectRef.Namespace, Name: ev.ObjectRef.Name, Code: ev.ResponseStatus.Code,
+			ObjectUID: ev.ResponseObject.Metadata.UID,
 		})
 	}
 	return events, sc.Err()

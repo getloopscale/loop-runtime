@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // ErrContradictoryEvidence: the audit log holds an event for an operation's Audit-ID that
@@ -32,15 +33,19 @@ type judgement struct {
 	ended bool
 	// stored: a CREATE reached storage (the object carried its annotation, or the audit log
 	// shows a 2xx).
-	stored  bool
+	stored bool
+	// bound is the UID the audit log shows the CREATE stored. Only this binds an object to the
+	// operation: its annotation and labels can be copied onto another object.
+	bound   types.UID
 	reason  string
 	missing string
 }
 
 // judge decides from positive evidence only whether an operation can still change anything.
 //
-//   - A conditional write (APPLY, PATCH, DELETE) names the resourceVersion it read, and the
-//     API server refuses it once the object is past that version. It has ended when the
+//   - A conditional write (APPLY, PATCH, DELETE) names the UID and resourceVersion it read,
+//     and the API server refuses it once the object is past that version or gone (an apply
+//     sent without the UID would create the object again). It has ended when the
 //     object is gone, has another UID, or has another resourceVersion; or when the audit log
 //     shows its request ended with a definite answer.
 //   - A CREATE is unconditional: an admitted request may reach storage at any later moment,
@@ -58,9 +63,30 @@ func judge(op Operation, live *unstructured.Unstructured, events []AuditEvent) (
 	switch op.Kind {
 	case OpCreate:
 		if live != nil && live.GetAnnotations()[AnnotationOperation] == op.ID {
-			return judgement{ended: true, stored: true, reason: "the object carries the operation annotation"}, nil
+			// The annotation proves the CREATE was stored (whoever copied it read the stored
+			// object), but not which UID it stored: the object may be a clone.
+			j := judgement{ended: true, stored: true, reason: "the object carries the operation annotation"}
+			if end != nil && end.Code >= 200 && end.Code < 300 {
+				j.bound = end.ObjectUID
+			}
+			if j.bound == "" {
+				j.ended = false
+				j.missing = "the object carries the operation annotation, but no audit event binds its UID to the CREATE (the annotation can be copied)"
+				if end != nil && end.Code >= 200 && end.Code < 300 {
+					// The audit source answered without the response body: nothing will ever
+					// bind it. The CREATE has ended; its object stays unadopted.
+					j.ended, j.missing = true, ""
+					j.reason = fmt.Sprintf("the audit log shows HTTP %d without the stored object's UID; the object is never adopted", end.Code)
+				}
+			}
+			return j, nil
 		}
 	case OpApply, OpPatch, OpDelete:
+		if op.Ref.UID == "" || op.Ref.ResourceVersion == "" {
+			// Without both preconditions the object's state proves nothing: an apply
+			// without a UID may still create the object again.
+			break
+		}
 		switch {
 		case live == nil:
 			return judgement{ended: true, reason: "the object is gone, so the precondition can no longer hold"}, nil
@@ -80,7 +106,11 @@ func judge(op Operation, live *unstructured.Unstructured, events []AuditEvent) (
 	}
 	switch {
 	case end.Code >= 200 && end.Code < 300:
-		return judgement{ended: true, stored: op.Kind == OpCreate, reason: fmt.Sprintf("the audit log shows HTTP %d", end.Code)}, nil
+		j := judgement{ended: true, stored: op.Kind == OpCreate, reason: fmt.Sprintf("the audit log shows HTTP %d", end.Code)}
+		if op.Kind == OpCreate {
+			j.bound = end.ObjectUID
+		}
+		return j, nil
 	case end.Code >= 400 && end.Code < 500:
 		return judgement{ended: true, reason: fmt.Sprintf("the audit log shows HTTP %d", end.Code)}, nil
 	default:
@@ -151,7 +181,7 @@ func (a *Applier) Resolve(ctx context.Context) ([]OpenOperation, error) {
 			continue
 		}
 		var rec *Record
-		if op.Kind == OpCreate && live != nil && live.GetAnnotations()[AnnotationOperation] == op.ID {
+		if op.Kind == OpCreate && live != nil && j.bound != "" && live.GetUID() == j.bound {
 			r := a.record(live, op.ID)
 			rec = &r
 		}

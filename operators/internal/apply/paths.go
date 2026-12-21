@@ -10,7 +10,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -33,8 +32,6 @@ type PathChange struct {
 	// Desired is the whole new release; what the old path had and it does not is pruned
 	// after the probe.
 	Desired []Desired
-	// Kinds are the kinds Prune walks.
-	Kinds []schema.GroupVersionKind
 }
 
 // Path change steps, kept in the journal.
@@ -89,7 +86,7 @@ func (a *Applier) ChangePath(ctx context.Context, pc PathChange) error {
 			return err
 		}
 	}
-	if _, err := a.Prune(ctx, pc.Route.Object.GetNamespace(), pc.Kinds, pc.Desired, nil); err != nil {
+	if _, err := a.Prune(ctx, pc.Route.Object.GetNamespace(), pc.Desired); err != nil {
 		return err
 	}
 	return a.Journal.SetValue(ctx, key, "")

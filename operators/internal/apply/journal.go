@@ -94,6 +94,9 @@ var (
 	ErrGenerationClosed = errors.New("the generation is closing")
 	// ErrStaleGeneration: the operation belongs to a generation the journal no longer admits.
 	ErrStaleGeneration = errors.New("the operation's generation is not the journal's")
+	// ErrProtected: a DELETE of an object that a revision still served holds in its
+	// inventory.
+	ErrProtected = errors.New("the object is in the inventory of a revision still served")
 )
 
 // ConfigMapJournal keeps the journal of one environment in one ConfigMap of a platform
@@ -114,6 +117,9 @@ const (
 	prefixCreate     = "create."
 	prefixObject     = "object."
 	prefixState      = "state."
+	prefixServed     = "served."
+	prefixDerived    = "derived."
+	keyRevision      = "revision"
 	journalConflicts = 10
 )
 
@@ -196,12 +202,148 @@ func (j *ConfigMapJournal) Begin(ctx context.Context, op Operation) error {
 		if st.Phase != PhaseOpen && op.Kind != OpDelete {
 			return fmt.Errorf("%w: generation %d refuses a %s of %s", ErrGenerationClosed, st.Generation, op.Kind, op.Ref)
 		}
+		// The newest revision that began an operation is the one in force: a writer of an
+		// older one is refused, whatever it writes.
+		current, err := revisionOf(data)
+		if err != nil {
+			return err
+		}
+		if op.Revision < current {
+			return fmt.Errorf("%w: a %s of %s by revision %d, the journal is at %d", ErrStaleRevision, op.Kind, op.Ref, op.Revision, current)
+		}
+		if op.Kind == OpDelete {
+			served, err := servedOf(data)
+			if err != nil {
+				return err
+			}
+			if rev, ok := served[op.Ref.UID]; ok {
+				return fmt.Errorf("%w: %s (UID %s) is served by revision %d", ErrProtected, op.Ref, op.Ref.UID, rev)
+			}
+		}
+		data[keyRevision] = strconv.FormatInt(max(current, op.Revision), 10)
 		data[prefixPending+op.ID] = string(raw)
 		if op.Kind == OpCreate {
 			data[prefixCreate+op.ID] = string(raw)
 		}
 		return nil
 	})
+}
+
+// Serve records the inventory of a revision that serves traffic: the UIDs of the objects it
+// needs. While it is recorded, Begin refuses a DELETE of any of them, by any writer, in the
+// same conditional update that admits the DELETE. The controller records it before a newer
+// revision starts writing, and removes it (Retire) once that revision no longer serves.
+func (j *ConfigMapJournal) Serve(ctx context.Context, revision int64, uids []types.UID) error {
+	raw, err := json.Marshal(uids)
+	if err != nil {
+		return fmt.Errorf("journal: encode the inventory of revision %d: %w", revision, err)
+	}
+	return j.mutate(ctx, func(data map[string]string) error {
+		data[prefixServed+strconv.FormatInt(revision, 10)] = string(raw)
+		return nil
+	})
+}
+
+// Retire removes the inventory of a revision that no longer serves.
+func (j *ConfigMapJournal) Retire(ctx context.Context, revision int64) error {
+	return j.mutate(ctx, func(data map[string]string) error {
+		delete(data, prefixServed+strconv.FormatInt(revision, 10))
+		return nil
+	})
+}
+
+// Served returns the union of the inventories of the revisions still served, by UID.
+func (j *ConfigMapJournal) Served(ctx context.Context) (map[types.UID]int64, error) {
+	cm, err := j.read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return servedOf(cm.Data)
+}
+
+func servedOf(data map[string]string) (map[types.UID]int64, error) {
+	out := map[types.UID]int64{}
+	for k, v := range data {
+		if !strings.HasPrefix(k, prefixServed) {
+			continue
+		}
+		rev, err := strconv.ParseInt(strings.TrimPrefix(k, prefixServed), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("journal: %s: %w", k, err)
+		}
+		var uids []types.UID
+		if err := json.Unmarshal([]byte(v), &uids); err != nil {
+			return nil, fmt.Errorf("journal: decode %s: %w", k, err)
+		}
+		for _, uid := range uids {
+			out[uid] = rev
+		}
+	}
+	return out, nil
+}
+
+func revisionOf(data map[string]string) (int64, error) {
+	v, ok := data[keyRevision]
+	if !ok {
+		return 0, nil
+	}
+	rev, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("journal: revision %q: %w", v, err)
+	}
+	return rev, nil
+}
+
+// Derived is an object a controller produced from one of the owner's objects, recorded
+// while the link between them could be read, so it is still known after the link is gone
+// (the Secret cert-manager issued for a Certificate, which carries no owner reference).
+type Derived struct {
+	Ref    ObjectRef `json:"ref"`
+	Parent types.UID `json:"parent"`
+}
+
+// RecordDerived records derived objects not yet recorded.
+func (j *ConfigMapJournal) RecordDerived(ctx context.Context, derived []Derived) error {
+	return j.mutate(ctx, func(data map[string]string) error {
+		for _, d := range derived {
+			raw, err := json.Marshal(d)
+			if err != nil {
+				return fmt.Errorf("journal: encode %s: %w", d.Ref, err)
+			}
+			data[prefixDerived+string(d.Ref.UID)] = string(raw)
+		}
+		return nil
+	})
+}
+
+// ForgetDerived removes the records of derived objects confirmed gone.
+func (j *ConfigMapJournal) ForgetDerived(ctx context.Context, uids []types.UID) error {
+	return j.mutate(ctx, func(data map[string]string) error {
+		for _, uid := range uids {
+			delete(data, prefixDerived+string(uid))
+		}
+		return nil
+	})
+}
+
+// DerivedObjects returns the recorded derived objects, by UID.
+func (j *ConfigMapJournal) DerivedObjects(ctx context.Context) (map[types.UID]Derived, error) {
+	cm, err := j.read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[types.UID]Derived{}
+	for k, v := range cm.Data {
+		if !strings.HasPrefix(k, prefixDerived) {
+			continue
+		}
+		var d Derived
+		if err := json.Unmarshal([]byte(v), &d); err != nil {
+			return nil, fmt.Errorf("journal: decode %s: %w", k, err)
+		}
+		out[d.Ref.UID] = d
+	}
+	return out, nil
 }
 
 // Complete removes the pending record of id and, when rec is set, records the confirmed

@@ -418,7 +418,7 @@ func TestCleanupWaitsForAHeldCreateAndRemovesWhatItStored(t *testing.T) {
 	}
 	for i := 0; i < 3; i++ {
 		e.restart(1, 0, false)
-		absent, _, err := e.applier.ConfirmAbsence(ctx, e.ns, auditedKinds)
+		absent, _, err := e.applier.ConfirmAbsence(ctx, e.ns)
 		if absent || !errors.Is(err, apply.ErrIndeterminate) {
 			t.Fatalf("absence while a CREATE is held (try %d): absent=%v err=%v, want indeterminate", i+1, absent, err)
 		}
@@ -431,15 +431,15 @@ func TestCleanupWaitsForAHeldCreateAndRemovesWhatItStored(t *testing.T) {
 	}
 	stored := get(t, e.raw, gvkMiddleware, e.ns, "held-settings")
 	e.restart(1, 0, false)
-	absent, residues, err := e.applier.ConfirmAbsence(ctx, e.ns, auditedKinds)
+	absent, residues, err := e.applier.ConfirmAbsence(ctx, e.ns)
 	if err != nil || absent || len(residues) != 1 || residues[0].Ref.UID != stored.GetUID() {
 		t.Fatalf("after the CREATE stored: absent=%v residues=%v err=%v, want the stored object", absent, residues, err)
 	}
-	if _, err := e.applier.Prune(ctx, e.ns, ownedKinds, nil, nil); err != nil {
+	if _, err := e.applier.Prune(ctx, e.ns, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Minute, "absence confirmed", func() (bool, error) {
-		absent, residues, err := e.applier.ConfirmAbsence(ctx, e.ns, auditedKinds)
+		absent, residues, err := e.applier.ConfirmAbsence(ctx, e.ns)
 		return absent, fmt.Errorf("residues %v, err %v", residues, err)
 	})
 }
@@ -475,7 +475,7 @@ func TestCreateWhoseObjectVanishedEndsOnlyOnAuditEvidence(t *testing.T) {
 		source.mode = mode
 		for i := 0; i < 2; i++ {
 			e.restart(1, 0, false)
-			absent, _, err := e.applier.ConfirmAbsence(ctx, e.ns, auditedKinds)
+			absent, _, err := e.applier.ConfirmAbsence(ctx, e.ns)
 			if absent {
 				t.Fatalf("absence confirmed with the audit source %s", mode)
 			}
@@ -490,7 +490,7 @@ func TestCreateWhoseObjectVanishedEndsOnlyOnAuditEvidence(t *testing.T) {
 	}
 	source.mode = ""
 	e.restart(1, 0, false)
-	absent, residues, err := e.applier.ConfirmAbsence(ctx, e.ns, auditedKinds)
+	absent, residues, err := e.applier.ConfirmAbsence(ctx, e.ns)
 	if err != nil || !absent {
 		t.Fatalf("with the audit event delivered: absent=%v residues=%v err=%v, want absence confirmed", absent, residues, err)
 	}
@@ -523,7 +523,7 @@ func TestPruneLeavesWhatItCannotProveItCreated(t *testing.T) {
 	}
 
 	e.restart(1, 0, false)
-	residues, err := e.applier.Prune(ctx, e.ns, ownedKinds, nil, nil)
+	residues, err := e.applier.Prune(ctx, e.ns, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -577,7 +577,7 @@ func TestDelayedApplyNeverBringsBackADeletedObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.restart(2, 0, false)
-	absent, residues, err := e.applier.ConfirmAbsence(ctx, e.ns, auditedKinds)
+	absent, residues, err := e.applier.ConfirmAbsence(ctx, e.ns)
 	t.Logf("before the stalled apply is sent: absent=%v residues=%v err=%v", absent, residues, err)
 
 	close(release)
@@ -590,7 +590,7 @@ func TestDelayedApplyNeverBringsBackADeletedObject(t *testing.T) {
 	if !apierrors.IsNotFound(getErr) {
 		t.Fatalf("the delayed apply brought the object back (get: %v)", getErr)
 	}
-	absent, residues, err = e.applier.ConfirmAbsence(ctx, e.ns, auditedKinds)
+	absent, residues, err = e.applier.ConfirmAbsence(ctx, e.ns)
 	if err != nil || !absent {
 		t.Fatalf("after the delayed apply: absent=%v residues=%v err=%v, want absence confirmed", absent, residues, err)
 	}
@@ -638,7 +638,7 @@ func TestRecoveredCreateNeverAdoptsAClone(t *testing.T) {
 	if _, err := e.applier.Apply(ctx, middleware(e.ns, "copied", "b")); !errors.Is(err, apply.ErrForeignObject) {
 		t.Errorf("apply on the clone: err = %v, want ErrForeignObject", err)
 	}
-	if _, err := e.applier.Prune(ctx, e.ns, ownedKinds, nil, nil); err != nil {
+	if _, err := e.applier.Prune(ctx, e.ns, nil); err != nil {
 		t.Fatal(err)
 	}
 	if live := get(t, e.raw, gvkMiddleware, e.ns, "copied"); live.GetUID() != clone.GetUID() {

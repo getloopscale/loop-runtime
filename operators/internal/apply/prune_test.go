@@ -14,15 +14,17 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-
-	"github.com/getloopscale/loop-runtime/operators/api/objectcontract"
 )
 
 const testOwner = "owner-1"
 
-var gvkConfigMapTest = schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}
+var (
+	gvkConfigMapTest  = schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}
+	gvkMiddlewareTest = schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "Middleware"}
+)
 
 type child struct {
 	gvk      schema.GroupVersionKind
@@ -110,9 +112,12 @@ func TestPruneDeletesOnlyWhatTheJournalProvesThisOwnerCreated(t *testing.T) {
 	}
 	a, c := pruneFixture(t, children, records)
 	desired := []Desired{{Object: child{gvk: gvkServiceTest, name: "desired"}.object()}}
-	protected := []objectcontract.ObjectIdentity{{Resource: "services", Kind: "Service", Namespace: "env", Name: "protected"}}
+	// Revision 9 still serves: its inventory protects "protected" from every writer.
+	if err := a.Journal.Serve(ctx, 9, []types.UID{"u-protected"}); err != nil {
+		t.Fatal(err)
+	}
 
-	residues, err := a.Prune(ctx, "env", []schema.GroupVersionKind{gvkConfigMapTest, gvkServiceTest}, desired, protected)
+	residues, err := a.Prune(ctx, "env", desired)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +147,7 @@ func TestPruneDeletesOnlyWhatTheJournalProvesThisOwnerCreated(t *testing.T) {
 		got = append(got, r.Ref.Name)
 	}
 	sort.Strings(got)
-	if want := []string{"derived", "newer", "platform", "replaced"}; strings.Join(got, ",") != strings.Join(want, ",") {
+	if want := []string{"derived", "newer", "platform", "protected", "replaced"}; strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("residues %v, want %v (%v)", got, want, residues)
 	}
 	for _, r := range residues {
@@ -153,7 +158,7 @@ func TestPruneDeletesOnlyWhatTheJournalProvesThisOwnerCreated(t *testing.T) {
 func TestAbsenceIsConfirmedOnlyForAClosingGeneration(t *testing.T) {
 	ctx := context.Background()
 	a, _ := pruneFixture(t, nil, nil)
-	if _, _, err := a.ConfirmAbsence(ctx, "env", []schema.GroupVersionKind{gvkServiceTest}); !errors.Is(err, ErrNotClosing) {
+	if _, _, err := a.ConfirmAbsence(ctx, "env"); !errors.Is(err, ErrNotClosing) {
 		t.Errorf("absence of an open generation: err = %v, want ErrNotClosing", err)
 	}
 }
@@ -172,13 +177,13 @@ func TestAbsenceWaitsForACreateWithoutEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Audit = staticAudit{}
-	absent, _, err := a.ConfirmAbsence(ctx, "env", []schema.GroupVersionKind{gvkServiceTest})
+	absent, _, err := a.ConfirmAbsence(ctx, "env")
 	if absent || !errors.Is(err, ErrIndeterminate) {
 		t.Fatalf("absent=%v err=%v, want unconfirmed and indeterminate", absent, err)
 	}
 	// The audit log shows the request refused: now absence holds.
 	a.Audit = staticAudit{pending.ID: {event(pending, StageResponseComplete, 403)}}
-	absent, residues, err := a.ConfirmAbsence(ctx, "env", []schema.GroupVersionKind{gvkServiceTest})
+	absent, residues, err := a.ConfirmAbsence(ctx, "env")
 	if err != nil || !absent {
 		t.Fatalf("absent=%v residues=%v err=%v, want absence confirmed", absent, residues, err)
 	}
@@ -206,8 +211,7 @@ func TestAbsenceCountsWhatIsDerivedFromTheOwnersObjects(t *testing.T) {
 	if err := a.Journal.Close(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
-	absent, residues, err := a.ConfirmAbsence(ctx, "env", []schema.GroupVersionKind{
-		{Group: "apps", Version: "v1", Kind: "Deployment"}, {Group: "apps", Version: "v1", Kind: "ReplicaSet"}, {Version: "v1", Kind: "Pod"}})
+	absent, residues, err := a.ConfirmAbsence(ctx, "env")
 	if err != nil {
 		t.Fatal(err)
 	}

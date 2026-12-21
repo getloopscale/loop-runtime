@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 )
 
@@ -25,6 +26,11 @@ type AuditEvent struct {
 	Namespace   string
 	Name        string
 	Code        int
+	// ObjectUID is the UID of the object in the response, when the audit policy logs the
+	// response body of the request (level RequestResponse). The API server assigns it, so
+	// nothing a client writes into an object can forge it: it is what binds a CREATE to the
+	// object it stored.
+	ObjectUID types.UID
 }
 
 // Audit stages that end a request.

@@ -485,7 +485,6 @@ func TestPortChangeKeepsPreviousPathUntilVerified(t *testing.T) {
 				return fmt.Errorf("the route did not serve only the new path within a minute")
 			},
 			Desired: append(next, routeTo("web-5679")),
-			Kinds:   ownedKinds,
 		}
 	}
 
