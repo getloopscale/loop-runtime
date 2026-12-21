@@ -190,6 +190,9 @@ type Report struct {
 	Cleanup          CleanupResult `json:"cleanup"`
 	// Baseline is the clusters before the first deploy.
 	Baseline *Sample `json:"baseline,omitempty"`
+	// NodePools is the Karpenter NodePools of every cluster when the run began, as the
+	// clusters hold them; nil when the sampler cannot read them.
+	NodePools []ClusterNodePools `json:"node_pools"`
 }
 
 // Ledger is what the run created, written as it creates it, so what a lost run left can
@@ -243,6 +246,11 @@ func Run(ctx context.Context, cfg Config, deps Deps) Report {
 	}
 	r := &run{cfg: cfg, deps: deps, meter: NewCostMeter(cfg.Prices, cfg.DefaultNodeUSDPerHour, cfg.ControlPlaneUSDPerHour), started: deps.Clock()}
 	report := Report{StartedAt: r.started, Config: cfg}
+	if np, ok := deps.Sampler.(NodePoolSampler); ok {
+		poolCtx, cancel := context.WithTimeout(ctx, sampleRetryTimeout)
+		report.NodePools = np.NodePools(poolCtx)
+		cancel()
+	}
 
 	report.StopReason = r.ramp(ctx, &report)
 	for _, step := range report.Steps {

@@ -22,7 +22,7 @@ func WriteReport(dir string, report Report) error {
 	raw, err := json.MarshalIndent(struct {
 		Report
 		Model []Limit `json:"capacity_model"`
-	}{report, CapacityModel()}, "", "  ")
+	}{report, CapacityModel(report.NodePools)}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode the report: %w", err)
 	}
@@ -127,7 +127,7 @@ func RenderSummary(r Report) string {
 	line("")
 	line("| tier | limit | value | bounds | source | label |")
 	line("| --- | --- | --- | --- | --- | --- |")
-	for _, l := range CapacityModel() {
+	for _, l := range CapacityModel(r.NodePools) {
 		line("| %s | %s | %s | %s | %s | %s |", l.Tier, l.Limit, l.Value, l.Bound, l.Source, l.Label)
 	}
 	return b.String()
