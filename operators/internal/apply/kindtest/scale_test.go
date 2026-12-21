@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
@@ -63,6 +64,19 @@ func kedaScaler(ns, name string, min, max int64, want int) apply.Desired {
 	})}
 }
 
+// watchClient has no client timeout: the harness's 20 s timeout would end a watch in the
+// middle of an operation.
+func watchClient(t *testing.T) client.WithWatch {
+	t.Helper()
+	cfg := rest.CopyConfig(restConfig)
+	cfg.Timeout = 0
+	wc, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wc
+}
+
 // sample is one state of spec.replicas a watch saw, with the managers that owned it.
 type sample struct {
 	replicas int32
@@ -97,10 +111,7 @@ func replicaOwners(d *appsv1.Deployment) string {
 
 func watchReplicas(t *testing.T, ns, name string) *replicaWatch {
 	t.Helper()
-	wc, err := client.NewWithWatch(restConfig, client.Options{Scheme: scheme})
-	if err != nil {
-		t.Fatal(err)
-	}
+	wc := watchClient(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	start := &appsv1.Deployment{}
 	if err := wc.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, start); err != nil {
@@ -312,16 +323,14 @@ type hpaWatch struct {
 	mu   sync.Mutex
 	sets []string
 	live map[string]bool
+	err  error
 	stop context.CancelFunc
 	done chan struct{}
 }
 
 func watchHPAs(t *testing.T, ns string) *hpaWatch {
 	t.Helper()
-	wc, err := client.NewWithWatch(restConfig, client.Options{Scheme: scheme})
-	if err != nil {
-		t.Fatal(err)
-	}
+	wc := watchClient(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(gvkHPA.GroupVersion().WithKind("HorizontalPodAutoscalerList"))
@@ -341,6 +350,12 @@ func watchHPAs(t *testing.T, ns string) *hpaWatch {
 		defer close(h.done)
 		defer stream.Stop()
 		for ev := range stream.ResultChan() {
+			if ev.Type == watch.Error {
+				h.mu.Lock()
+				h.err = fmt.Errorf("watch error: %v", ev.Object)
+				h.mu.Unlock()
+				return
+			}
 			u, ok := ev.Object.(*unstructured.Unstructured)
 			if !ok {
 				continue
@@ -354,6 +369,11 @@ func watchHPAs(t *testing.T, ns string) *hpaWatch {
 			h.mu.Unlock()
 			h.snapshot()
 		}
+		h.mu.Lock()
+		if ctx.Err() == nil {
+			h.err = fmt.Errorf("the HPA watch closed before the test ended")
+		}
+		h.mu.Unlock()
 	}()
 	t.Cleanup(h.Stop)
 	return h
@@ -378,9 +398,13 @@ func (h *hpaWatch) Stop() {
 	<-h.done
 }
 
-func (h *hpaWatch) Sets() []string {
+func (h *hpaWatch) Sets(t *testing.T) []string {
+	t.Helper()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.err != nil {
+		t.Fatal(h.err)
+	}
 	return append([]string(nil), h.sets...)
 }
 
@@ -426,7 +450,7 @@ func TestAutoscalerSwitchHPAToKEDAAndBack(t *testing.T) {
 	if fmt.Sprint(counts) != "[3]" {
 		t.Errorf("spec.replicas took the values %v through both switches, want only [3]", counts)
 	}
-	sets := hpas.Sets()
+	sets := hpas.Sets(t)
 	for _, s := range sets {
 		if strings.Contains(s, ",") {
 			t.Errorf("two HPAs at once: %s (history %q)", s, sets)

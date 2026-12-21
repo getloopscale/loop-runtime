@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -291,6 +292,18 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 			finished := len(more) == 0 && !pending
 			if !finished && (len(more) == 0 || more[len(more)-1] != apply.StepResumed) {
 				t.Fatalf("%s at %s: the next process ran %v, want the steps up to %s", label, injected, more, apply.StepResumed)
+			}
+			// A CREATE whose Begin was stored and whose request was never sent (the process
+			// died on the journal write) has no evidence and stays open, as it must (plan
+			// section 4.3); anything else must have closed.
+			for _, o := range e.drain(t) {
+				if o.Kind != apply.OpCreate || !strings.HasPrefix(injected, "update ConfigMap/journal-") {
+					t.Fatalf("%s at %s: operation left open: %s", label, injected, o)
+				}
+				t.Logf("%s at %s: open, as it must stay: %s", label, injected, o)
+				if err := e.applier.Journal.Complete(ctx, o.ID, nil); err != nil {
+					t.Fatal(err)
+				}
 			}
 		} else {
 			want := []apply.RecoveryStep{apply.StepPaused, apply.StepFallbackRoute, apply.StepStableVerified,
