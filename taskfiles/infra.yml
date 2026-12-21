@@ -119,11 +119,26 @@ tasks:
             env PGPASSWORD="$PG_ADMIN_PASS" psql -U postgres -c "CREATE DATABASE $DB OWNER {{.PG_USER}}"
           echo "$DB database: ensured"
         done
-      # Post-sync: MinIO lifecycle rules (Job spec immutable — delete-and-recreate)
-      - kubectl --context {{.CORE_CONTEXT}} delete job minio-lifecycle-setup -n loop-runtime-system --ignore-not-found 2>/dev/null
-      - kubectl --context {{.CORE_CONTEXT}} apply -f infra/helm/minio/lifecycle-job.yaml
-      # Wait for it: a lifecycle that was not applied must fail the install, not pass it.
+      # Post-sync: MinIO lifecycle rules, only where the environment runs the in-cluster
+      # MinIO (elsewhere the buckets are managed S3 and the job would wait for a MinIO that
+      # does not exist). The Job spec is immutable: delete and recreate. Wait for it: a
+      # lifecycle that was not applied must fail the install, not pass it.
       - |
+        HELMFILE_ENV="${LOOP_RUNTIME_HELMFILE_ENV:-standalone-multi}"
+        in_cluster=$(yq '.profile.inClusterObjectStore' "infra/helmfile/environments/$HELMFILE_ENV.yaml")
+        case "$in_cluster" in
+          true) ;;
+          false)
+            echo "[infra:install:core] $HELMFILE_ENV runs no in-cluster MinIO: no lifecycle job"
+            exit 0
+            ;;
+          *)
+            echo "infra/helmfile/environments/$HELMFILE_ENV.yaml does not say whether it runs the in-cluster MinIO (profile.inClusterObjectStore: $in_cluster)" >&2
+            exit 1
+            ;;
+        esac
+        kubectl --context {{.CORE_CONTEXT}} delete job minio-lifecycle-setup -n loop-runtime-system --ignore-not-found
+        kubectl --context {{.CORE_CONTEXT}} apply -f infra/helm/minio/lifecycle-job.yaml
         if ! kubectl --context {{.CORE_CONTEXT}} -n loop-runtime-system wait --for=condition=complete --timeout=300s job/minio-lifecycle-setup; then
           kubectl --context {{.CORE_CONTEXT}} -n loop-runtime-system logs job/minio-lifecycle-setup --all-containers
           echo "the MinIO lifecycle job did not complete" >&2
