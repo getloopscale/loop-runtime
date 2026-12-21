@@ -137,14 +137,16 @@ func TestWorkflowSubmitter_SubmitCreatesWorkflow(t *testing.T) {
 		{Name: "api", Type: "server", Port: 3000},
 	}
 	workflowID, err := submitter.Submit(ctx, deploycontracts.WorkflowSpec{
-		BuildID:     "test-build-001",
-		TenantID:    "acme",
-		ProjectID:   "my-app",
-		Environment: "production",
-		CommitSHA:   "abc123def456",
-		Namespace:   "build-acme",
-		Apps:        apps,
-		Plan:        planFromApps(apps),
+		BuildID:      "test-build-001",
+		TenantID:     "acme",
+		SourceDigest: testSourceDigest,
+		SourceSize:   testSourceSize,
+		ProjectID:    "my-app",
+		Environment:  "production",
+		CommitSHA:    "abc123def456",
+		Namespace:    "build-acme",
+		Apps:         apps,
+		Plan:         planFromApps(apps),
 	})
 	if err != nil {
 		t.Fatalf("Submit failed: %v", err)
@@ -177,14 +179,16 @@ func TestWorkflowSubmitter_CancelWorkflow(t *testing.T) {
 		{Name: "api", Type: "server", Port: 3000},
 	}
 	workflowID, err := submitter.Submit(ctx, deploycontracts.WorkflowSpec{
-		BuildID:     "test-cancel-001",
-		TenantID:    "acme",
-		ProjectID:   "my-app",
-		Environment: "staging",
-		CommitSHA:   "def456",
-		Namespace:   "build-acme",
-		Apps:        apps,
-		Plan:        planFromApps(apps),
+		BuildID:      "test-cancel-001",
+		TenantID:     "acme",
+		SourceDigest: testSourceDigest,
+		SourceSize:   testSourceSize,
+		ProjectID:    "my-app",
+		Environment:  "staging",
+		CommitSHA:    "def456",
+		Namespace:    "build-acme",
+		Apps:         apps,
+		Plan:         planFromApps(apps),
 	})
 	if err != nil {
 		t.Fatalf("Submit failed: %v", err)
@@ -214,14 +218,16 @@ func TestWorkflowSubmitter_SubmitWithMultipleApps(t *testing.T) {
 		{Name: "worker", Type: "worker", Port: 0},
 	}
 	workflowID, err := submitter.Submit(ctx, deploycontracts.WorkflowSpec{
-		BuildID:     "test-multi-001",
-		TenantID:    "acme",
-		ProjectID:   "monorepo",
-		Environment: "production",
-		CommitSHA:   "789abc",
-		Namespace:   "build-acme",
-		Apps:        apps,
-		Plan:        planFromApps(apps),
+		BuildID:      "test-multi-001",
+		TenantID:     "acme",
+		SourceDigest: testSourceDigest,
+		SourceSize:   testSourceSize,
+		ProjectID:    "monorepo",
+		Environment:  "production",
+		CommitSHA:    "789abc",
+		Namespace:    "build-acme",
+		Apps:         apps,
+		Plan:         planFromApps(apps),
 	})
 	if err != nil {
 		t.Fatalf("Submit failed: %v", err)

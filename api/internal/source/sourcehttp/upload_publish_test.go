@@ -4,113 +4,248 @@
 package sourcehttp
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
-	"github.com/getloopscale/loop-runtime/api/internal/source"
+	"github.com/getloopscale/loop-runtime/api/internal/routestest"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 )
 
-// Basis paths of the publish half of Upload: what reaches object storage,
-// and how each failure after validation is answered.
+// What an upload leaves behind: one canonical archive in object storage under
+// its digest, recorded under the id the client deploys, and nothing at all when
+// the bundle is refused.
 
-// pushingStore returns a fixed result from PushBundle.
-type pushingStore struct {
-	result source.PushResult
+// memoryObjects is object storage in memory.
+type memoryObjects struct {
+	mu      sync.Mutex
+	objects map[string][]byte // "bucket/key"
+	err     error
 }
 
-func (p *pushingStore) PushBundle(_ context.Context, _, _ string, bundle io.Reader) (source.PushResult, error) {
-	_, _ = io.Copy(io.Discard, bundle)
-	return p.result, nil
+func newMemoryObjects() *memoryObjects { return &memoryObjects{objects: map[string][]byte{}} }
+
+func (m *memoryObjects) Upload(_ context.Context, bucket, key string, data io.Reader) error {
+	if m.err != nil {
+		return m.err
+	}
+	b, err := io.ReadAll(data)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.objects[bucket+"/"+key] = b
+	return nil
 }
 
-type recordingUploader struct {
-	bucket, objectName, body string
-	err                      error
+// memoryArchives is the source registry in memory.
+type memoryArchives struct {
+	mu      sync.Mutex
+	records map[string]sourcearchive.Record // "tenant/ref"
+	err     error
 }
 
-func (u *recordingUploader) Upload(_ context.Context, bucket, objectName string, data io.Reader) error {
-	b, _ := io.ReadAll(data)
-	u.bucket, u.objectName, u.body = bucket, objectName, string(b)
-	return u.err
+func newMemoryArchives() *memoryArchives {
+	return &memoryArchives{records: map[string]sourcearchive.Record{}}
 }
 
-func uploadCode(t *testing.T, h *SourceHandler) (int, map[string]any) {
+func (m *memoryArchives) Record(_ context.Context, tenantID, ref string, rec sourcearchive.Record) error {
+	if m.err != nil {
+		return m.err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.records[tenantID+"/"+ref] = rec
+	return nil
+}
+
+func (m *memoryArchives) Lookup(_ context.Context, tenantID, ref string) (sourcearchive.Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.records[tenantID+"/"+ref]
+	if !ok {
+		return sourcearchive.Record{}, sourcearchive.ErrNotRecorded
+	}
+	return rec, nil
+}
+
+type tarEntry struct {
+	name, body, linkname string
+	typeflag             byte
+}
+
+// sourceTarGz is a tar.gz of the given entries, as the CLI sends it.
+func sourceTarGz(t *testing.T, entries ...tarEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, e := range entries {
+		hdr := &tar.Header{Name: e.name, Mode: 0o644, Typeflag: e.typeflag, Linkname: e.linkname}
+		if hdr.Typeflag == 0 {
+			hdr.Typeflag = tar.TypeReg
+			hdr.Size = int64(len(e.body))
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(e.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func projectTarGz(t *testing.T) []byte {
+	t.Helper()
+	return sourceTarGz(t, tarEntry{name: "server.js", body: "require('http').createServer().listen(3000)\n"})
+}
+
+const validServicesJSON = `{"version":2,"project":"my-api","services":[{` +
+	`"name":"web","runtime":"node","port":3000,` +
+	`"proxy":"/api","dev":"npm run dev","start":"node server.js",` +
+	`"healthcheck":"/health","cors":false,"passSetCookie":false}]}`
+
+// uploadRequest is an authenticated upload of the given bundle bytes.
+func uploadRequest(t *testing.T, servicesJSON string, bundle []byte) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	if err := w.WriteField("services_json", servicesJSON); err != nil {
+		t.Fatal(err)
+	}
+	part, err := w.CreateFormFile("bundle", "bundle.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(bundle); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/source/upload", &body)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	return routestest.WithAuth(req, routestest.DefaultUserContext())
+}
+
+func upload(t *testing.T, h *SourceHandler, bundle []byte) (int, map[string]any) {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	h.Upload(rec, buildValidUploadRequest(t))
+	h.Upload(rec, uploadRequest(t, validServicesJSON, bundle))
 	var body map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
 	return rec.Code, body
 }
 
-func TestUpload_UntypedPushFailureAnswersSourceUploadFailed(t *testing.T) {
-	h := NewSourceHandler(&fakeFixedErrSourceStore{err: errors.New("disk full")})
-	code, body := uploadCode(t, h)
-	if code != http.StatusInternalServerError || body["code"] != "SOURCE_UPLOAD_FAILED" {
-		t.Fatalf("want 500 SOURCE_UPLOAD_FAILED, got %d %v", code, body)
-	}
-}
+func TestUploadStoresTheCanonicalArchiveAndRecordsTheIdItAnswers(t *testing.T) {
+	objects, archives := newMemoryObjects(), newMemoryArchives()
+	h := NewSourceHandler(objects, archives, WithSourceBucket("bkt"))
 
-func TestUpload_WithoutObjectStoreAnswersTheCommitAndApps(t *testing.T) {
-	h := NewSourceHandler(&pushingStore{result: source.PushResult{SourceID: "sha-1"}})
-	code, body := uploadCode(t, h)
-	if code != http.StatusOK || body["commit_sha"] != "sha-1" {
-		t.Fatalf("want 200 with commit sha-1, got %d %v", code, body)
-	}
-}
-
-func TestUpload_GitBundleUploadsTheOriginalBundleUnderTheTenantPath(t *testing.T) {
-	up := &recordingUploader{}
-	h := NewSourceHandler(&pushingStore{result: source.PushResult{SourceID: "sha-1"}},
-		WithObjectUploader(up), WithSourceBucket("bkt"))
-	code, _ := uploadCode(t, h)
+	code, body := upload(t, h, projectTarGz(t))
 	if code != http.StatusOK {
-		t.Fatalf("want 200, got %d", code)
+		t.Fatalf("status %d: %v", code, body)
 	}
-	if up.bucket != "bkt" || up.objectName != "tn-test-123/source/sha-1.bundle" || up.body == "" {
-		t.Fatalf("unexpected object store write: bucket=%q object=%q bytes=%d", up.bucket, up.objectName, len(up.body))
+	digest, _ := body["source_digest"].(string)
+	if !sourcearchive.ValidDigest(digest) || body["commit_sha"] != sourcearchive.UploadRef(digest) {
+		t.Fatalf("answer %v: want commit_sha ch-<digest> and a SHA-256 source_digest", body)
+	}
+
+	tenant := routestest.DefaultUserContext().TenantID
+	stored, ok := objects.objects["bkt/"+sourcearchive.ObjectKey(tenant, digest)]
+	if !ok {
+		t.Fatalf("no object under %s; objects: %d", sourcearchive.ObjectKey(tenant, digest), len(objects.objects))
+	}
+	sum := sha256.Sum256(stored)
+	if hex.EncodeToString(sum[:]) != digest || float64(len(stored)) != body["source_size"] {
+		t.Fatalf("stored object is not the archive the answer names")
+	}
+	rec, err := archives.Lookup(context.Background(), tenant, sourcearchive.UploadRef(digest))
+	if err != nil || rec.Digest != digest || rec.Size != int64(len(stored)) || rec.Origin != sourcearchive.OriginUpload {
+		t.Fatalf("recorded %+v, %v", rec, err)
+	}
+	if apps, _ := body["apps"].([]any); len(apps) != 1 || apps[0] != "web" {
+		t.Fatalf("apps = %v, want [web]", body["apps"])
 	}
 }
 
-func TestUpload_TarGzUploadsTheGitBundleThePushProduced(t *testing.T) {
-	dir := t.TempDir()
-	bundlePath := filepath.Join(dir, "converted.bundle")
-	if err := os.WriteFile(bundlePath, []byte("GIT-BUNDLE"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	up := &recordingUploader{}
-	h := NewSourceHandler(&pushingStore{result: source.PushResult{SourceID: "ch-9", GitBundlePath: bundlePath}},
-		WithObjectUploader(up))
-	code, _ := uploadCode(t, h)
-	if code != http.StatusOK || up.body != "GIT-BUNDLE" {
-		t.Fatalf("want 200 and the converted bundle uploaded, got %d body=%q", code, up.body)
-	}
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatalf("the converted bundle's directory must be cleaned up, stat err=%v", err)
+func TestUploadOfTheSameTreeAnswersTheSameId(t *testing.T) {
+	h := NewSourceHandler(newMemoryObjects(), newMemoryArchives())
+	tree := []tarEntry{{name: "a.js", body: "a"}, {name: "b/c.js", body: "c"}}
+	reordered := []tarEntry{{name: "b/c.js", body: "c"}, {name: "a.js", body: "a"}}
+
+	_, first := upload(t, h, sourceTarGz(t, tree...))
+	_, second := upload(t, h, sourceTarGz(t, reordered...))
+	if first["commit_sha"] == nil || first["commit_sha"] != second["commit_sha"] {
+		t.Fatalf("the same tree answered %v and %v", first["commit_sha"], second["commit_sha"])
 	}
 }
 
-func TestUpload_MissingConvertedBundleAnswersInternalError(t *testing.T) {
-	h := NewSourceHandler(&pushingStore{result: source.PushResult{SourceID: "ch-9",
-		GitBundlePath: filepath.Join(t.TempDir(), "gone", "x.bundle")}}, WithObjectUploader(&recordingUploader{}))
-	code, body := uploadCode(t, h)
-	if code != http.StatusInternalServerError || body["code"] != "INTERNAL_ERROR" {
-		t.Fatalf("want 500 INTERNAL_ERROR, got %d %v", code, body)
+// A bundle the build could not use safely is refused before anything is
+// stored: a Git bundle (the platform no longer runs Git), corrupt bytes, links,
+// paths that leave the project, and a tree with no file.
+func TestUploadRefusesABundleThatIsNotASafeSourceArchive(t *testing.T) {
+	cases := map[string][]byte{
+		"git bundle":  []byte("# v2 git bundle\n0123456789abcdef0123456789abcdef01234567 refs/heads/main\n"),
+		"corrupt":     projectTarGz(t)[:20],
+		"parent path": sourceTarGz(t, tarEntry{name: "../escape.js", body: "x"}),
+		"symlink":     sourceTarGz(t, tarEntry{name: "key", typeflag: tar.TypeSymlink, linkname: "/etc/passwd"}),
+		"no file":     sourceTarGz(t),
+	}
+	for name, bundle := range cases {
+		t.Run(name, func(t *testing.T) {
+			objects, archives := newMemoryObjects(), newMemoryArchives()
+			code, body := upload(t, NewSourceHandler(objects, archives), bundle)
+			if code != http.StatusBadRequest || body["code"] != "SOURCE_ARCHIVE_REJECTED" {
+				t.Fatalf("want 400 SOURCE_ARCHIVE_REJECTED, got %d %v", code, body)
+			}
+			if msg, _ := body["message"].(string); !strings.Contains(msg, "gzip-compressed tar") {
+				t.Fatalf("message %q does not say what the platform accepts", msg)
+			}
+			if len(objects.objects) != 0 || len(archives.records) != 0 {
+				t.Fatalf("a refused bundle left %d objects and %d records", len(objects.objects), len(archives.records))
+			}
+		})
 	}
 }
 
-func TestUpload_ObjectStoreFailureAnswersSourceUploadFailed(t *testing.T) {
-	h := NewSourceHandler(&pushingStore{result: source.PushResult{SourceID: "sha-1"}},
-		WithObjectUploader(&recordingUploader{err: errors.New("503")}))
-	code, body := uploadCode(t, h)
-	if code != http.StatusInternalServerError || body["code"] != "SOURCE_UPLOAD_FAILED" {
-		t.Fatalf("want 500 SOURCE_UPLOAD_FAILED, got %d %v", code, body)
-	}
+func TestUploadAnswersSourceUploadFailedWhenThePlatformFails(t *testing.T) {
+	t.Run("object storage", func(t *testing.T) {
+		objects, archives := newMemoryObjects(), newMemoryArchives()
+		objects.err = errors.New("503 slow down")
+		code, body := upload(t, NewSourceHandler(objects, archives), projectTarGz(t))
+		if code != http.StatusInternalServerError || body["code"] != "SOURCE_UPLOAD_FAILED" {
+			t.Fatalf("want 500 SOURCE_UPLOAD_FAILED, got %d %v", code, body)
+		}
+		if len(archives.records) != 0 {
+			t.Fatal("recorded an archive object storage does not hold")
+		}
+	})
+	t.Run("registry", func(t *testing.T) {
+		archives := newMemoryArchives()
+		archives.err = errors.New("connection reset")
+		code, body := upload(t, NewSourceHandler(newMemoryObjects(), archives), projectTarGz(t))
+		if code != http.StatusInternalServerError || body["code"] != "SOURCE_UPLOAD_FAILED" {
+			t.Fatalf("want 500 SOURCE_UPLOAD_FAILED, got %d %v", code, body)
+		}
+	})
 }

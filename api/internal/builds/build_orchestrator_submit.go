@@ -5,6 +5,7 @@ package builds
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/events"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 
@@ -49,13 +51,20 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		))
 	defer span.End()
 
+	// The archive the build downloads, resolved before anything is reserved: a
+	// reference with no archive is refused with no build row behind it.
+	source, err := o.resolveSource(ctx, req.TenantID, req.CommitSHA)
+	if err != nil {
+		return nil, err
+	}
+
 	// Phase 1 (INSIDE lock): reserve build slot as QUEUED
 	var buildID string
 	// reusedImages holds, per app, the signed image an earlier build of this
 	// commit already pushed; those apps are not rebuilt.
 	var reusedImages map[string]db.ReusedImage
 
-	err := o.locker.WithLock(ctx, req.TenantID, req.ProjectID, req.Environment, func(tx db.DBTX) error {
+	err = o.locker.WithLock(ctx, req.TenantID, req.ProjectID, req.Environment, func(tx db.DBTX) error {
 		// Step 1: a build that started after a deletion stopped the deploys would put back
 		// what the deletion removes (#1011). Inside the lock, which the deletion also takes.
 		if o.deletions != nil {
@@ -222,6 +231,8 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		ProjectID:     req.ProjectID,
 		Environment:   req.Environment,
 		CommitSHA:     req.CommitSHA,
+		SourceDigest:  source.Digest,
+		SourceSize:    source.Size,
 		NoCache:       req.NoCache,
 		Apps:          req.Apps,
 		Plan:          &plan,
@@ -413,4 +424,21 @@ func (o *BuildOrchestrator) failQueuedBuild(ctx context.Context, buildID, tenant
 		slog.Error("submit build: failed to emit build.failed SSE event",
 			"build_id", buildID, "error", err)
 	}
+}
+
+// resolveSource finds the archive the build of a source reference downloads. A
+// reference with no archive is the caller's mistake (nothing was uploaded or
+// staged under it) and is refused before a build exists.
+func (o *BuildOrchestrator) resolveSource(ctx context.Context, tenantID, ref string) (sourcearchive.Archive, error) {
+	if o.sources == nil {
+		return sourcearchive.Archive{}, errors.New("submit build: the orchestrator has no source registry")
+	}
+	rec, err := o.sources.Lookup(ctx, tenantID, ref)
+	if errors.Is(err, sourcearchive.ErrNotRecorded) {
+		return sourcearchive.Archive{}, loopruntimeerrors.ErrSourceNotFound
+	}
+	if err != nil {
+		return sourcearchive.Archive{}, fmt.Errorf("submit build: resolve source %s: %w", ref, err)
+	}
+	return rec.Archive, nil
 }

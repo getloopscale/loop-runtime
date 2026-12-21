@@ -566,6 +566,7 @@ type orchestratorFakes struct {
 	sync           *fakeSyncClient
 	locker         *fakeEnvironmentLocker
 	gitops         *fakeGitOpsPusher
+	sources        *fakeSourceRegistry
 }
 
 func newOrchestratorFakes() *orchestratorFakes {
@@ -578,11 +579,13 @@ func newOrchestratorFakes() *orchestratorFakes {
 		sync:           &fakeSyncClient{},
 		locker:         &fakeEnvironmentLocker{},
 		gitops:         &fakeGitOpsPusher{},
+		sources:        newFakeSourceRegistry(),
 	}
 }
 
 func (f *orchestratorFakes) buildOrchestrator() *builds.BuildOrchestrator {
 	return builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		Sources:        f.sources,
 		BuildStore:     f.buildStore,
 		ReleaseStore:   f.releaseStore,
 		EnvTargetStore: f.envTargetStore,
@@ -1866,6 +1869,7 @@ func TestBuildOrchestrator_SubmitBuild_LockReleasedBeforeWorkflowSubmit(t *testi
 	fakes := newOrchestratorFakes()
 	// Build orchestrator directly with tracking deps
 	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		Sources:        newFakeSourceRegistry(),
 		BuildStore:     fakes.buildStore,
 		ReleaseStore:   fakes.releaseStore,
 		EnvTargetStore: fakes.envTargetStore,

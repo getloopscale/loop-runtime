@@ -336,11 +336,9 @@ func (c *AppClient) GetFileContent(ctx context.Context, installationID int64, ow
 	return decoded, nil
 }
 
-// HeadCommitInfo carries the minimal metadata the auto-deploy path needs to
-// synthesize a git bundle from a tarball: SHA + commit message + author login.
-// Per autodeploy.tarballToGitBundle signature (commitSHA + commitMessage +
-// author), these three fields are sufficient to reproduce a deterministic
-// bundle without an extra commits API round-trip.
+// HeadCommitInfo is the head commit of a branch as the auto-deploy path records
+// it on the build: SHA, commit message and author login, read without an extra
+// commits API round-trip.
 type HeadCommitInfo struct {
 	SHA           string
 	CommitMessage string

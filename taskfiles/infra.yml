@@ -937,7 +937,7 @@ tasks:
         # Pinned Tilt env vars to :v0.1.0; the build must publish BOTH
         # :latest AND :v0.1.0 so api/internal/builds/argo/cosign.go can resolve
         # via LOOP_RUNTIME_CLONE_IMAGE env var.
-        docker build -t localhost:5000/loop-runtime-clone-runner:latest infra/images/clone-runner/
+        docker build -t localhost:5000/loop-runtime-clone-runner:latest -f infra/images/clone-runner/Dockerfile .
         docker tag  localhost:5000/loop-runtime-clone-runner:latest localhost:5000/loop-runtime-clone-runner:v0.1.0
         docker push localhost:5000/loop-runtime-clone-runner:latest
         docker push localhost:5000/loop-runtime-clone-runner:v0.1.0

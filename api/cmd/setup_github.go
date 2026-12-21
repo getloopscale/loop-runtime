@@ -30,6 +30,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/integrations/integrationshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/repositories/repositoriesadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/repositories/repositorieshttp"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 )
 
@@ -137,7 +138,7 @@ func setupGitHub(
 	}
 	var autoDeployer *github.AutoDeployer
 	if ghAppClient != nil && buildSub != nil {
-		autoDeployer = github.NewAutoDeployer(autoDeployConfig(cfg, ghAppClient, stores.ObjUploader, buildSub, buildQuota, logger))
+		autoDeployer = github.NewAutoDeployer(autoDeployConfig(cfg, ghAppClient, stores.ObjUploader, stores.SourceArchives, buildSub, buildQuota, logger))
 		// Wire connect-then-deploy onto the RepositoryHandler so POST
 		// /api/v1/projects/{name}/connect dispatches an immediate HEAD
 		// deploy after a successful link.
@@ -258,12 +259,14 @@ func newRepositoryStore(crossTenant db.DBTX) *store.PostgresRepositoryStore {
 	return &store.PostgresRepositoryStore{DB: crossTenant}
 }
 
-// autoDeployConfig is the push deploy's configuration. It uploads source bundles to
-// cfg.SourceBucket, the bucket a CLI upload uses, instead of the auto-deployer's default.
-func autoDeployConfig(cfg config.Config, app *github.AppClient, objects github.ObjectUploader, builds github.BuildSubmitter, quota github.BuildQuota, logger *slog.Logger) github.AutoDeployConfig {
+// autoDeployConfig is the push deploy's configuration. It stores source archives in
+// cfg.SourceBucket, the bucket a CLI upload uses, instead of the auto-deployer's default,
+// and records them in the registry builds resolve through.
+func autoDeployConfig(cfg config.Config, app *github.AppClient, objects github.ObjectUploader, sources sourcearchive.Registry, builds github.BuildSubmitter, quota github.BuildQuota, logger *slog.Logger) github.AutoDeployConfig {
 	return github.AutoDeployConfig{
 		AppClient:      app,
 		ObjectStore:    objects,
+		SourceArchives: sources,
 		BuildSubmitter: builds,
 		BuildQuota:     quota,
 		SourceBucket:   cfg.SourceBucket,

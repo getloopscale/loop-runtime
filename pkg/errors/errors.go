@@ -357,6 +357,23 @@ var (
 		Message: "The source upload failed. Please retry; if the issue persists, contact support.",
 	}
 
+	// ErrSourceArchiveRejected is an uploaded bundle the platform will not build:
+	// not a gzip-compressed tar, truncated or corrupt, holding a link, an
+	// absolute path or a path that leaves the project, past the size or file
+	// limits, or with no file at all. A Git bundle is refused the same way.
+	ErrSourceArchiveRejected = &LoopRuntimeError{
+		Code:    "SOURCE_ARCHIVE_REJECTED",
+		Message: "The source bundle must be a gzip-compressed tar of the project with at least one file, no links, no absolute paths and no path leaving the project, within the size limits. Git bundles are not accepted: upgrade the loopscale CLI and deploy again.",
+	}
+
+	// ErrSourceNotFound is a build whose source reference resolves to no
+	// archive of the tenant: nothing was uploaded or staged under it, so there
+	// is nothing to build. The deploy is refused before a build exists.
+	ErrSourceNotFound = &LoopRuntimeError{
+		Code:    "SOURCE_NOT_FOUND",
+		Message: "No uploaded source matches this commit_sha. Upload the source again, then deploy the id the upload answers with.",
+	}
+
 	// ErrInvalidTenantOrProject is returned when tenantID or projectID fails
 	// DNS-1123 validation (Plan v1.2 T1.2). The detailed message is filled in
 	// at the call site via NewLoopRuntimeError to surface which field + why.

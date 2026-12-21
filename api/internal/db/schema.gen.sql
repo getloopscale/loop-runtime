@@ -107,18 +107,6 @@ BEGIN
 END;
 $$;
 
--- Name: deploy_events_append(); Type: FUNCTION; Schema: public; Owner: -
-
-CREATE FUNCTION public.deploy_events_append() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    INSERT INTO platform_events (source, idempotency_key, event_type, tenant_id, correlation_id, payload)
-    VALUES ('loop-runtime-api', NEW.transition_id, NEW.event_type, NEW.tenant_id, NEW.correlation_id, NEW.payload);
-    RETURN NEW;
-END
-$$;
-
 -- Name: metering_cost(bigint, interval); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.metering_cost(req_millicore bigint, dur interval) RETURNS bigint
@@ -456,42 +444,6 @@ CREATE TABLE public.custom_domains (
 
 ALTER TABLE ONLY public.custom_domains FORCE ROW LEVEL SECURITY;
 
--- Name: platform_events; Type: TABLE; Schema: public; Owner: -
-
-CREATE TABLE public.platform_events (
-    id bigint NOT NULL,
-    idempotency_key text NOT NULL,
-    event_type text NOT NULL,
-    tenant_id text NOT NULL,
-    correlation_id text,
-    payload jsonb NOT NULL,
-    occurred_at timestamp with time zone DEFAULT now() NOT NULL,
-    drained_at timestamp with time zone,
-    source text NOT NULL,
-    CONSTRAINT platform_events_event_type_check CHECK ((event_type ~ '^[a-z][a-z_]*(\.[a-z][a-z_]*)+$'::text)),
-    CONSTRAINT platform_events_idempotency_key_check CHECK (((length(idempotency_key) >= 1) AND (length(idempotency_key) <= 200))),
-    CONSTRAINT platform_events_payload_check CHECK ((jsonb_typeof(payload) = 'object'::text)),
-    CONSTRAINT platform_events_source_check CHECK (((length(source) >= 1) AND (length(source) <= 253)))
-);
-
-ALTER TABLE ONLY public.platform_events FORCE ROW LEVEL SECURITY;
-
--- Name: deploy_events; Type: VIEW; Schema: public; Owner: -
-
-CREATE VIEW public.deploy_events WITH (security_invoker='true') AS
- SELECT id,
-    idempotency_key AS transition_id,
-    event_type,
-    tenant_id,
-    COALESCE((payload ->> 'project'::text), ''::text) AS project_id,
-    COALESCE((payload ->> 'deploy_id'::text), ''::text) AS deploy_id,
-    correlation_id,
-    payload,
-    occurred_at,
-    drained_at
-   FROM public.platform_events
-  WHERE ((source = 'loop-runtime-api'::text) AND (event_type = ANY (ARRAY['deploy.succeeded'::text, 'deploy.failed'::text])));
-
 -- Name: early_access_grants; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.early_access_grants (
@@ -814,6 +766,26 @@ CREATE TABLE public.plan_limits (
     soft_limit integer
 );
 
+-- Name: platform_events; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.platform_events (
+    id bigint NOT NULL,
+    idempotency_key text NOT NULL,
+    event_type text NOT NULL,
+    tenant_id text NOT NULL,
+    correlation_id text,
+    payload jsonb NOT NULL,
+    occurred_at timestamp with time zone DEFAULT now() NOT NULL,
+    drained_at timestamp with time zone,
+    source text NOT NULL,
+    CONSTRAINT platform_events_event_type_check CHECK ((event_type ~ '^[a-z][a-z_]*(\.[a-z][a-z_]*)+$'::text)),
+    CONSTRAINT platform_events_idempotency_key_check CHECK (((length(idempotency_key) >= 1) AND (length(idempotency_key) <= 200))),
+    CONSTRAINT platform_events_payload_check CHECK ((jsonb_typeof(payload) = 'object'::text)),
+    CONSTRAINT platform_events_source_check CHECK (((length(source) >= 1) AND (length(source) <= 253)))
+);
+
+ALTER TABLE ONLY public.platform_events FORCE ROW LEVEL SECURITY;
+
 -- Name: platform_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 
 CREATE SEQUENCE public.platform_events_id_seq
@@ -1059,6 +1031,24 @@ CREATE TABLE public.secrets (
 );
 
 ALTER TABLE ONLY public.secrets FORCE ROW LEVEL SECURITY;
+
+-- Name: source_archives; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.source_archives (
+    tenant_id text NOT NULL,
+    source_ref text NOT NULL,
+    digest text NOT NULL,
+    size_bytes bigint NOT NULL,
+    origin text NOT NULL,
+    commit_sha text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_archives_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT source_archives_origin_check CHECK ((origin = ANY (ARRAY['upload'::text, 'github'::text]))),
+    CONSTRAINT source_archives_size_bytes_check CHECK ((size_bytes > 0)),
+    CONSTRAINT source_archives_source_ref_check CHECK ((source_ref <> ''::text))
+);
+
+ALTER TABLE ONLY public.source_archives FORCE ROW LEVEL SECURITY;
 
 -- Name: sse_events; Type: TABLE; Schema: public; Owner: -
 
@@ -1596,6 +1586,11 @@ ALTER TABLE ONLY public.secrets
 ALTER TABLE ONLY public.secrets
     ADD CONSTRAINT secrets_tenant_id_project_id_environment_app_name_key UNIQUE (tenant_id, project_id, environment, app, name);
 
+-- Name: source_archives source_archives_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.source_archives
+    ADD CONSTRAINT source_archives_pkey PRIMARY KEY (tenant_id, source_ref);
+
 -- Name: sse_events sse_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.sse_events
@@ -2094,10 +2089,6 @@ CREATE UNIQUE INDEX uq_project_deletions_active ON public.project_deletions USIN
 
 CREATE TRIGGER accounts_add_owner_member AFTER INSERT ON public.accounts FOR EACH ROW EXECUTE FUNCTION public.account_members_add_owner();
 
--- Name: deploy_events deploy_events_append; Type: TRIGGER; Schema: public; Owner: -
-
-CREATE TRIGGER deploy_events_append INSTEAD OF INSERT ON public.deploy_events FOR EACH ROW EXECUTE FUNCTION public.deploy_events_append();
-
 -- Name: releases releases_attestation_url_audit; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER releases_attestation_url_audit AFTER INSERT ON public.releases FOR EACH ROW EXECUTE FUNCTION public.audit_attestation_url_set();
@@ -2359,6 +2350,11 @@ ALTER TABLE ONLY public.rollbacks
 
 ALTER TABLE ONLY public.scale_sync_queue
     ADD CONSTRAINT scale_sync_queue_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+-- Name: source_archives source_archives_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.source_archives
+    ADD CONSTRAINT source_archives_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
 -- Name: subscriptions subscriptions_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -2851,6 +2847,18 @@ CREATE POLICY secrets_tenant_isolation ON public.secrets USING ((tenant_id = cur
 -- Name: secrets secrets_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY secrets_worker_cross_tenant ON public.secrets TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: source_archives; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.source_archives ENABLE ROW LEVEL SECURITY;
+
+-- Name: source_archives source_archives_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY source_archives_tenant_isolation ON public.source_archives USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: source_archives source_archives_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY source_archives_worker_cross_tenant ON public.source_archives TO loop_runtime_worker USING (true) WITH CHECK (true);
 
 -- Name: subscriptions; Type: ROW SECURITY; Schema: public; Owner: -
 

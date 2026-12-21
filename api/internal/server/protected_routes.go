@@ -177,20 +177,18 @@ func registerProtectedRoutes(r chi.Router, cfg Config, ch routeChains) {
 }
 
 func registerSourceRoutes(r chi.Router, cfg Config, ch routeChains) {
-	if !surfaces.Recorded(cfg.Surfaces, surfaces.SourceUpload, cfg.SourceStore != nil,
-		"no database — the SourceStore comes from `stores` (setup_server.go), which requires `dbAdapter`. "+
-			"Without it the first step of every deploy — uploading the bundle — disappears") {
+	if !surfaces.Recorded(cfg.Surfaces, surfaces.SourceUpload,
+		cfg.ObjectUploader != nil && cfg.SourceArchives != nil,
+		"no object storage or no database: an upload is stored in object storage and recorded in the "+
+			"database (setup_server.go), and without either the first step of every deploy disappears") {
 		return
 	}
 	var opts []func(*sourcehttp.SourceHandler)
-	if cfg.ObjectUploader != nil {
-		opts = append(opts, sourcehttp.WithObjectUploader(cfg.ObjectUploader))
-	}
 	if cfg.SourceBucket != "" {
 		opts = append(opts, sourcehttp.WithSourceBucket(cfg.SourceBucket))
 	}
 	opts = append(opts, sourcehttp.WithEnvBlocklistMode(cfg.EnvBlocklistMode))
-	h := sourcehttp.NewSourceHandler(cfg.SourceStore, opts...)
+	h := sourcehttp.NewSourceHandler(cfg.ObjectUploader, cfg.SourceArchives, opts...)
 	// Rate limited, not idempotent: a 500 MB body is not hashed for replay.
 	r.With(ch.limited(audited("source.uploaded", "source"))...).Post("/api/v1/source/upload", h.Upload)
 }

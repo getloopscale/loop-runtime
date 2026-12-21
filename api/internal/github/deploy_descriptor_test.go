@@ -58,7 +58,7 @@ func TestParseDeployDescriptor_RefusesWhatNoDeployCouldBuild(t *testing.T) {
 func TestHandlePush_DescriptorWithoutAppsSubmitsNoBuild(t *testing.T) {
 	submitter := &fakeBuildSubmitter{}
 	d := newTestDeployer(t, "project: my-app\n", AutoDeployConfig{
-		ObjectStore: &fakeObjectUploader{}, BuildSubmitter: submitter,
+		ObjectStore: &fakeObjectUploader{}, SourceArchives: newMemorySources(), BuildSubmitter: submitter,
 	})
 
 	err := d.HandlePush(context.Background(), PushRequest{
@@ -77,7 +77,7 @@ func TestHandlePush_DescriptorWithoutAppsSubmitsNoBuild(t *testing.T) {
 func TestHandlePush_EmptyDescriptorSubmitsNoBuild(t *testing.T) {
 	submitter := &fakeBuildSubmitter{}
 	d := newTestDeployer(t, "\n", AutoDeployConfig{
-		ObjectStore: &fakeObjectUploader{}, BuildSubmitter: submitter,
+		ObjectStore: &fakeObjectUploader{}, SourceArchives: newMemorySources(), BuildSubmitter: submitter,
 	})
 
 	if err := d.HandlePush(context.Background(), PushRequest{
@@ -92,17 +92,16 @@ func TestHandlePush_EmptyDescriptorSubmitsNoBuild(t *testing.T) {
 }
 
 func TestPrepareSourceBundle_DescriptorWithoutAppsReturnsNoDescriptor(t *testing.T) {
-	uploader := &fakeObjectUploader{}
-	d := newTestDeployer(t, "project: my-app\n", AutoDeployConfig{ObjectStore: uploader})
+	sources := newMemorySources()
+	d := newTestDeployer(t, "project: my-app\n", AutoDeployConfig{ObjectStore: &fakeObjectUploader{}, SourceArchives: sources})
 
 	y, err := d.PrepareSourceBundle(context.Background(), "owner/repo", "sha4", 1, "tenant-1")
 
 	if err != nil || y != nil {
 		t.Fatalf("PrepareSourceBundle = (%+v, %v), want (nil, nil)", y, err)
 	}
-	if uploader.uploadedKey != "tenant-1/source/sha4.bundle" {
-		t.Errorf("the bundle must still be staged; uploaded key = %q", uploader.uploadedKey)
-	}
+	// The archive must still be staged.
+	sources.recorded(t, "sha4")
 }
 
 // Every app is built by the canonical Dockerfile, which needs a runtime on the

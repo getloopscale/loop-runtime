@@ -277,6 +277,8 @@ func setupOrchestrator(
 	// to a project or environment being deleted.
 	projectDeletionStore := &store.PostgresProjectDeletionStore{DB: dbAdapter}
 	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		// A build resolves its source reference to the archive it downloads.
+		Sources:           stores.SourceArchives,
 		Deletions:         projectDeletionStore,
 		BuildStore:        stores.BuildStore,
 		ReleaseStore:      stores.ReleaseStore,

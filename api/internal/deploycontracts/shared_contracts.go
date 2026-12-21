@@ -92,6 +92,11 @@ type WorkflowSpec struct {
 	ProjectID   string
 	Environment string
 	CommitSHA   string
+	// SourceDigest and SourceSize name the canonical source archive the build
+	// downloads (api/internal/sourcearchive): the clone step refuses an object
+	// whose SHA-256 or length differs before it writes a single file.
+	SourceDigest string
+	SourceSize   int64
 	// NoCache carries the user's INTENT — rebuild from scratch, reusing no earlier
 	// work — not the mechanism that realises it. The previous comment said "Skip
 	// BuildKit layer cache", naming in the domain contract a tool that exists only

@@ -12,6 +12,7 @@ import (
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 
 	"github.com/getloopscale/loop-runtime/api/internal/scaling"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
@@ -118,6 +119,10 @@ type BuildOrchestratorDeps struct {
 	// built and signed, so SubmitBuild reuses them instead of rebuilding an
 	// immutable tag. Nil disables reuse: every app is built.
 	SignedImages SignedImageFinder
+	// Sources resolves the source reference of a submission (the commit of a
+	// push or preview, the id of an upload) to the archive the build downloads.
+	// Required: a submission whose reference has no archive is refused.
+	Sources sourcearchive.Registry
 }
 
 // DeployTimelineSpawner is the canonical callback the orchestrator
@@ -161,6 +166,7 @@ type BuildOrchestrator struct {
 	// when the build workflow reports FAILED. Nil-safe (emit skipped).
 	deployEventStore store.DeployEventStore
 	signedImages     SignedImageFinder // nil = every app is built
+	sources          sourcearchive.Registry
 }
 
 // defaultArgocdSyncTimeout is used when no timeout is configured.
@@ -198,6 +204,7 @@ func NewBuildOrchestrator(deps BuildOrchestratorDeps) *BuildOrchestrator {
 		deployTimelineSpawn: deps.DeployTimelineSpawn, // plan T5.1: nil = no-op
 		deployEventStore:    deps.DeployEventStore,    // J-16 slice 3: nil = no emit
 		signedImages:        deps.SignedImages,
+		sources:             deps.Sources,
 	}
 }
 

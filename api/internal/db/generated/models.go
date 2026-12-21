@@ -165,19 +165,6 @@ type CustomDomain struct {
 	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
 }
 
-type DeployEvent struct {
-	ID            int64              `json:"id"`
-	TransitionID  string             `json:"transition_id"`
-	EventType     string             `json:"event_type"`
-	TenantID      string             `json:"tenant_id"`
-	ProjectID     interface{}        `json:"project_id"`
-	DeployID      interface{}        `json:"deploy_id"`
-	CorrelationID *string            `json:"correlation_id"`
-	Payload       []byte             `json:"payload"`
-	OccurredAt    pgtype.Timestamptz `json:"occurred_at"`
-	DrainedAt     pgtype.Timestamptz `json:"drained_at"`
-}
-
 type EarlyAccessGrant struct {
 	EmailSha256 string             `json:"email_sha256"`
 	Wave        string             `json:"wave"`
@@ -583,6 +570,16 @@ type Secret struct {
 	EncryptedValue []byte             `json:"encrypted_value"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+type SourceArchive struct {
+	TenantID  string             `json:"tenant_id"`
+	SourceRef string             `json:"source_ref"`
+	Digest    string             `json:"digest"`
+	SizeBytes int64              `json:"size_bytes"`
+	Origin    string             `json:"origin"`
+	CommitSha string             `json:"commit_sha"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 type SseEvent struct {

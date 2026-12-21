@@ -31,7 +31,7 @@ import (
 	policy "github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
 	"github.com/getloopscale/loop-runtime/api/internal/repositories/repositorieshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/server"
-	"github.com/getloopscale/loop-runtime/api/internal/source"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	"github.com/getloopscale/loop-runtime/api/internal/sse"
 )
 
@@ -83,11 +83,23 @@ func (s *stubTenantCRManager) EnsureTenant(_ context.Context, _ string, _ ports.
 	return nil
 }
 
-// stubSourceStore implements source.SourceStore.
-type stubSourceStore struct{}
+// stubSourceObjects implements sourcehttp.ObjectUploader.
+type stubSourceObjects struct{}
 
-func (s *stubSourceStore) PushBundle(_ context.Context, _, _ string, _ io.Reader) (source.PushResult, error) {
-	return source.PushResult{}, nil
+func (s *stubSourceObjects) Upload(_ context.Context, _, _ string, data io.Reader) error {
+	_, err := io.Copy(io.Discard, data)
+	return err
+}
+
+// stubSourceArchives implements sourcearchive.Registry.
+type stubSourceArchives struct{}
+
+func (stubSourceArchives) Record(context.Context, string, string, sourcearchive.Record) error {
+	return nil
+}
+
+func (stubSourceArchives) Lookup(context.Context, string, string) (sourcearchive.Record, error) {
+	return sourcearchive.Record{}, sourcearchive.ErrNotRecorded
 }
 
 // stubEventStore implements sse.EventStore.
@@ -211,7 +223,8 @@ func TestRouter_AllRoutesRegistered(t *testing.T) {
 		MemberStore:               &stubMemberStore{},
 		ProjectStore:              &stubProjectStore{},
 		TenantCRMgr:               &stubTenantCRManager{},
-		SourceStore:               &stubSourceStore{},
+		ObjectUploader:            &stubSourceObjects{},
+		SourceArchives:            stubSourceArchives{},
 		EventStore:                &stubEventStore{},
 		BuildStoreReader:          &stubBuildReader{},
 		BootstrapStore:            &stubBootstrapStore{},

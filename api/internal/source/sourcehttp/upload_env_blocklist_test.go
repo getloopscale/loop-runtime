@@ -5,8 +5,6 @@ package sourcehttp
 
 import (
 	"bytes"
-	"context"
-	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -15,15 +13,6 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/routestest"
 	"github.com/getloopscale/loop-runtime/api/internal/source"
 )
-
-// countingStore records whether validation let the upload reach PushBundle.
-type countingStore struct{ pushes int }
-
-func (c *countingStore) PushBundle(_ context.Context, _, _ string, bundle io.Reader) (source.PushResult, error) {
-	_, _ = io.Copy(io.Discard, bundle)
-	c.pushes++
-	return source.PushResult{SourceID: "sha-1"}, nil
-}
 
 func uploadWithReservedEnvKey(t *testing.T, h *SourceHandler) *httptest.ResponseRecorder {
 	t.Helper()
@@ -36,7 +25,7 @@ func uploadWithReservedEnvKey(t *testing.T, h *SourceHandler) *httptest.Response
 	w := multipart.NewWriter(&body)
 	_ = w.WriteField("services_json", servicesJSON)
 	bundlePart, _ := w.CreateFormFile("bundle", "bundle.tar.gz")
-	_, _ = bundlePart.Write([]byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00})
+	_, _ = bundlePart.Write(projectTarGz(t))
 	_ = w.Close()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/source/upload", &body)
 	req.Header.Set("Content-Type", w.FormDataContentType())
@@ -53,22 +42,22 @@ func TestUploadEnforcesTheReservedEnvBlocklistUnlessConfiguredToWarn(t *testing.
 	t.Setenv("LOOP_RUNTIME_ENV_BLOCKLIST_MODE", "warn")
 
 	t.Run("default handler refuses", func(t *testing.T) {
-		store := &countingStore{}
+		objects := newMemoryObjects()
 
-		rec := uploadWithReservedEnvKey(t, NewSourceHandler(store))
+		rec := uploadWithReservedEnvKey(t, NewSourceHandler(objects, newMemoryArchives()))
 
-		if rec.Code != http.StatusUnprocessableEntity || store.pushes != 0 {
-			t.Fatalf("want 422 and no push, got %d with %d push(es): %s", rec.Code, store.pushes, rec.Body.String())
+		if rec.Code != http.StatusUnprocessableEntity || len(objects.objects) != 0 {
+			t.Fatalf("want 422 and nothing stored, got %d with %d object(s): %s", rec.Code, len(objects.objects), rec.Body.String())
 		}
 	})
 
 	t.Run("warn handler accepts", func(t *testing.T) {
-		store := &countingStore{}
+		objects := newMemoryObjects()
 
-		rec := uploadWithReservedEnvKey(t, NewSourceHandler(store, WithEnvBlocklistMode(source.EnvBlocklistWarn)))
+		rec := uploadWithReservedEnvKey(t, NewSourceHandler(objects, newMemoryArchives(), WithEnvBlocklistMode(source.EnvBlocklistWarn)))
 
-		if store.pushes != 1 {
-			t.Fatalf("warn mode did not reach the push, got %d: %s", rec.Code, rec.Body.String())
+		if len(objects.objects) != 1 {
+			t.Fatalf("warn mode did not store the archive, got %d: %s", rec.Code, rec.Body.String())
 		}
 	})
 }

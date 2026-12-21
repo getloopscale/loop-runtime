@@ -13,8 +13,10 @@ spec:
         parameters:
           - name: tenant-id
             description: "Tenant identifier for isolation"
-          - name: build-id
-            description: "Build identifier — maps to the source bundle path in MinIO"
+          - name: source-digest
+            description: "SHA-256 of the canonical source archive, in hexadecimal; also its object name"
+          - name: source-size
+            description: "Length in bytes the API recorded for the archive"
       retryStrategy:
         limit: "2"
         retryPolicy: "OnFailure"
@@ -23,7 +25,7 @@ spec:
           factor: "2"
           maxDuration: "30s"
       container:
-        # SEC-004: Custom image with mc + git baked in (no runtime downloads).
+        # SEC-004: Custom image with mc + source-unpack baked in (no runtime downloads, no Git).
         # Built from: infra/images/clone-runner/Dockerfile
         # CI builds via build-images.yml, local via task images:build.
         image: {{ .Values.images.cloneRunner | default "registry.digitalocean.com/loop-runtime-system/loop-runtime-clone-runner:v0.1.0" }}
@@ -55,8 +57,14 @@ spec:
             # lines its Logs tab is empty.
             echo '::loop-runtime:: phase=clone step=clone-repo level=info msg="Fetch source starting"'
 
-            BUNDLE_PATH="{{ "{{inputs.parameters.tenant-id}}" }}/source/{{ "{{inputs.parameters.build-id}}" }}.bundle"
-            echo "Downloading source bundle: ${BUNDLE_PATH}"
+            # The archive is named by its digest, and source-unpack refuses it unless
+            # its SHA-256 and length match what the API recorded, before it writes a
+            # single file. Its extraction refuses links, absolute paths, paths that
+            # leave /workspace and archives past the size and file-count limits.
+            DIGEST="{{ "{{inputs.parameters.source-digest}}" }}"
+            SIZE="{{ "{{inputs.parameters.source-size}}" }}"
+            ARCHIVE_KEY="{{ "{{inputs.parameters.tenant-id}}" }}/source/sha256/${DIGEST}.tar.gz"
+            echo "Downloading source archive: ${ARCHIVE_KEY} (${SIZE} bytes)"
 
             {{- include "loop-runtime-build-cwts.mcAlias" . | trim | nindent 12 }}
 
@@ -64,23 +72,19 @@ spec:
               {{- if .Values.minio.insecure }}
               --insecure \
               {{- end }}
-              "storage/{{ .Values.sourceBucket }}/${BUNDLE_PATH}" /tmp/source.bundle 2>&1 || {
-              echo "ERROR: Failed to download source bundle"
+              "storage/{{ .Values.sourceBucket }}/${ARCHIVE_KEY}" /tmp/source.tar.gz 2>&1 || {
+              echo "ERROR: Failed to download source archive"
               echo '::loop-runtime:: phase=clone step=clone-repo level=error msg="The source of this build could not be downloaded"'
               exit 1
             }
 
-            BUNDLE_BYTES=$(stat -c%s /tmp/source.bundle)
-            echo "Bundle downloaded: ${BUNDLE_BYTES} bytes"
+            source-unpack --archive /tmp/source.tar.gz --digest "${DIGEST}" --size "${SIZE}" --dest /workspace || {
+              echo '::loop-runtime:: phase=clone step=clone-repo level=error msg="The source of this build failed its integrity check and was not built"'
+              exit 1
+            }
+            rm -f /tmp/source.tar.gz
 
-            # Clone from bundle into temp dir, then copy contents to workspace
-            # Use cp -r (not cp -a) because non-root cannot preserve ownership/timestamps
-            git clone /tmp/source.bundle /tmp/repo
-            cp -r /tmp/repo/. /workspace/
-            rm -rf /tmp/repo /tmp/source.bundle
-
-            echo "Source unpacked into /workspace"
-            echo "::loop-runtime:: phase=clone step=clone-repo level=info msg=\"Source fetched: ${BUNDLE_BYTES} bytes\""
+            echo "::loop-runtime:: phase=clone step=clone-repo level=info msg=\"Source fetched and verified: ${SIZE} bytes\""
             ls -la /workspace
         volumeMounts:
           - name: workspace

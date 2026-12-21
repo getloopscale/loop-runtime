@@ -16,10 +16,12 @@ package integration
 import (
 	"bytes"
 	"context"
+	"strings"
 	"encoding/json"
 	"fmt"
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/lock"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -238,6 +240,7 @@ func setupIntegrationTest(t *testing.T) *testIntegrationSetup {
 
 	// Create real orchestrator with fake external services
 	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		Sources:        everySourceRecorded{},
 		BuildStore:     buildStore,
 		ReleaseStore:   releaseStore,
 		EnvTargetStore: envTargetStore,
@@ -757,4 +760,19 @@ func TestLockReleasedAfterBuildCompletes(t *testing.T) {
 	if activeBuilds != 1 {
 		t.Fatalf("expected 1 active build, got %d", activeBuilds)
 	}
+}
+
+// everySourceRecorded resolves every source reference to one archive: this test
+// is about concurrent submissions, not about where their source comes from.
+type everySourceRecorded struct{}
+
+func (everySourceRecorded) Record(context.Context, string, string, sourcearchive.Record) error {
+	return nil
+}
+
+func (everySourceRecorded) Lookup(context.Context, string, string) (sourcearchive.Record, error) {
+	return sourcearchive.Record{
+		Archive: sourcearchive.Archive{Digest: strings.Repeat("f", 64), Size: 2048},
+		Origin:  sourcearchive.OriginUpload,
+	}, nil
 }

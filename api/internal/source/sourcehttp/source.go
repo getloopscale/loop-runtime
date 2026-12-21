@@ -41,9 +41,9 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
 
-	"github.com/getloopscale/loop-runtime/api/internal/correlation"
 	auth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
 	"github.com/getloopscale/loop-runtime/api/internal/source"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 )
 
@@ -57,9 +57,15 @@ const maxBundleSize int64 = 500 * 1024 * 1024
 const maxServicesJSONSize int64 = 256 * 1024
 
 // SourceUploadResponse is the JSON response for a successful source upload.
+// CommitSHA is the source id a deploy names ("ch-" and the archive digest); the
+// field keeps its name because the deploy request carries the same id in its
+// commit_sha. SourceDigest and SourceSize identify the archive the build
+// downloads and verifies.
 type SourceUploadResponse struct {
-	CommitSHA string   `json:"commit_sha"`
-	Apps      []string `json:"apps"`
+	CommitSHA    string   `json:"commit_sha"`
+	SourceDigest string   `json:"source_digest"`
+	SourceSize   int64    `json:"source_size"`
+	Apps         []string `json:"apps"`
 }
 
 // ObjectUploader uploads objects to S3-compatible storage (Spaces/MinIO).
@@ -69,18 +75,19 @@ type ObjectUploader interface {
 
 // SourceHandler provides HTTP handlers for source upload operations.
 type SourceHandler struct {
-	store        source.SourceStore
-	objStore     ObjectUploader // optional: upload bundle to object storage for build cluster access
-	sourceBucket string         // S3 bucket for source bundles (default: "loop-runtime-builds")
+	objects      ObjectUploader         // where the build cluster downloads archives from
+	archives     sourcearchive.Registry // what a deploy of an upload id resolves to
+	sourceBucket string                 // S3 bucket for source archives (default: "loop-runtime-builds")
 	// envBlocklist is how a reserved services.json env key is handled. The
 	// zero value enforces (fail-closed); WithEnvBlocklistMode sets it from
 	// config.Config.EnvBlocklistMode.
 	envBlocklist source.EnvBlocklistMode
 }
 
-// NewSourceHandler creates a new SourceHandler.
-func NewSourceHandler(store source.SourceStore, opts ...func(*SourceHandler)) *SourceHandler {
-	h := &SourceHandler{store: store, sourceBucket: "loop-runtime-builds"}
+// NewSourceHandler creates a new SourceHandler. Both stores are required: an
+// upload that is not in object storage and recorded cannot be built.
+func NewSourceHandler(objects ObjectUploader, archives sourcearchive.Registry, opts ...func(*SourceHandler)) *SourceHandler {
+	h := &SourceHandler{objects: objects, archives: archives, sourceBucket: "loop-runtime-builds"}
 	for _, opt := range opts {
 		opt(h)
 	}
@@ -101,14 +108,6 @@ func WithSourceBucket(bucket string) func(*SourceHandler) {
 		if bucket != "" {
 			h.sourceBucket = bucket
 		}
-	}
-}
-
-// WithObjectUploader sets an optional object store for uploading bundles
-// to S3-compatible storage (Spaces/MinIO) for build cluster access.
-func WithObjectUploader(u ObjectUploader) func(*SourceHandler) {
-	return func(h *SourceHandler) {
-		h.objStore = u
 	}
 }
 
@@ -150,9 +149,8 @@ func (h *SourceHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer form.close()
 
-	publisher := bundlePublisher{store: h.store, objects: h.objStore, bucket: h.sourceBucket}
-	projectName := source.ProjectNameFromManifest(form.manifest)
-	sourceID, perr := publisher.publish(ctx, uc.TenantID, projectName, form.bundle, correlation.Read(r))
+	publisher := bundlePublisher{objects: h.objects, archives: h.archives, bucket: h.sourceBucket}
+	sourceID, staged, perr := publisher.publish(ctx, uc.TenantID, form.bundle)
 	if perr != nil {
 		httpio.WriteLoopRuntimeError(w, perr)
 		return
@@ -160,5 +158,7 @@ func (h *SourceHandler) Upload(w http.ResponseWriter, r *http.Request) {
 
 	appNames := source.AppNamesFromManifest(form.manifest)
 	sort.Strings(appNames)
-	httpio.WriteJSON(w, http.StatusOK, SourceUploadResponse{CommitSHA: sourceID, Apps: appNames})
+	httpio.WriteJSON(w, http.StatusOK, SourceUploadResponse{
+		CommitSHA: sourceID, SourceDigest: staged.Digest, SourceSize: staged.Size, Apps: appNames,
+	})
 }

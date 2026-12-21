@@ -12,13 +12,11 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/getloopscale/loop-runtime/api/internal/archive"
-	"github.com/getloopscale/loop-runtime/api/internal/gitclient"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"go.opentelemetry.io/otel"
@@ -41,11 +39,14 @@ import (
 // gate_c11.
 type AutoDeployConfig struct {
 	AppClient      *AppClient
-	SourceStore    SourcePusher
 	BuildCanceller BuildCanceller
+	// ObjectStore and SourceArchives are required: a commit's source is the
+	// canonical archive stored under its digest and recorded under the commit,
+	// which is what the build of that commit downloads and verifies.
 	ObjectStore    ObjectUploader
+	SourceArchives sourcearchive.Registry
 	BuildSubmitter BuildSubmitter
-	SourceBucket   string // S3 bucket for source bundles (default: "loop-runtime-builds")
+	SourceBucket   string // S3 bucket for source archives (default: "loop-runtime-builds")
 	Logger         *slog.Logger
 	// BusyRetryEvery and BusyWait bound how a push waits for an environment
 	// that is deploying: one submit attempt per BusyRetryEvery, for at most
@@ -64,11 +65,6 @@ const (
 	defaultBusyRetryEvery = 15 * time.Second
 	defaultBusyWait       = 20 * time.Minute
 )
-
-// SourcePusher pushes source bundles (DIP — subset of source.SourceStore).
-type SourcePusher interface {
-	PushTarball(ctx context.Context, tenantID, projectName string, tarball io.Reader) (sourceID string, err error)
-}
 
 // ObjectUploader uploads objects to S3 (DIP — same as routes.ObjectUploader).
 type ObjectUploader interface {
@@ -175,7 +171,7 @@ func (d *AutoDeployer) HandlePush(ctx context.Context, req PushRequest) error {
 	}
 	log.Info("auto-deploy: deploy descriptor found", "project_in_yaml", loopRuntimeYaml.Project, "apps", len(loopRuntimeYaml.Apps))
 
-	if err := d.stageBundle(ctx, src, req.TenantID, req.CommitSHA, req.CommitMessage, req.SenderLogin); err != nil {
+	if err := d.stageSource(ctx, src, req.TenantID, req.CommitSHA); err != nil {
 		return fmt.Errorf("auto-deploy: %w", err)
 	}
 
@@ -326,15 +322,13 @@ func (d *AutoDeployer) markCommitUndeployable(log *slog.Logger, req PushRequest,
 	log.Info("auto-deploy: commit marked as failure, the repository is not deployable")
 }
 
-// PrepareSourceBundle downloads the repo tarball at the given commit,
-// converts it to a git bundle, and uploads to S3 under
-// `<tenantID>/source/<commit>.bundle`. Idempotent: re-running for the
-// same commit overwrites the bundle (safe — bundle is the same artifact).
+// PrepareSourceBundle downloads the repo tarball at the given commit and
+// stages it as the commit's canonical source archive (stageSource).
+// Idempotent: the same commit packs to the same digest and object.
 //
 // Shared between push auto-deploy and PR preview deploy (called by
-// PreviewDeployer before triggering CreatePreview). Without this, the build
-// clone-repo step fails with "Object does not exist" trying to fetch the
-// bundle from S3 (LIVE catch 2026-06-07 J-23).
+// PreviewDeployer before triggering CreatePreview). Without this, the build of
+// the preview has no archive to resolve its commit to and is refused.
 //
 // It also returns the deploy descriptor (ParseDeployDescriptor) — preview
 // deploy uses it to populate apps with framework/path/build so
@@ -363,7 +357,7 @@ func (d *AutoDeployer) PrepareSourceBundle(ctx context.Context, repoFullName, co
 		log.Info("prepare-source-bundle: deploy descriptor parsed", "apps", len(loopRuntimeYaml.Apps))
 	}
 
-	if err := d.stageBundle(ctx, src, tenantID, commitSHA, "preview build", "loop-runtime-preview-service"); err != nil {
+	if err := d.stageSource(ctx, src, tenantID, commitSHA); err != nil {
 		return nil, fmt.Errorf("prepare-source-bundle: %w", err)
 	}
 	return loopRuntimeYaml, nil
@@ -378,8 +372,7 @@ func splitRepoFullName(repoFullName string) (owner, repo string, err error) {
 }
 
 // sourceTarball is a downloaded GitHub tarball kept in a temp file, because
-// it is read twice: once for the deploy descriptor, once for the bundle
-// conversion.
+// it is read twice: once for the deploy descriptor, once to pack the archive.
 type sourceTarball struct {
 	file *os.File
 }
@@ -423,40 +416,33 @@ func (s *sourceTarball) close() {
 	_ = os.Remove(s.file.Name())
 }
 
-// stageBundle converts the tarball to a git bundle (the loop-runtime-clone step
-// expects bundle format) and uploads it to `<tenantID>/source/<sha>.bundle`.
-// With no object store configured the upload is skipped with a warning.
-func (d *AutoDeployer) stageBundle(ctx context.Context, src *sourceTarball, tenantID, commitSHA, commitMessage, author string) error {
+// stageSource packs the GitHub tarball (its entries sit under one
+// "owner-repo-sha/" directory, stripped here) into the canonical source
+// archive, stores it under its digest and records it under the commit. No Git
+// runs: the archive is the whole of what a build of this commit receives, and
+// the commit is kept as provenance.
+func (d *AutoDeployer) stageSource(ctx context.Context, src *sourceTarball, tenantID, commitSHA string) error {
+	if d.cfg.ObjectStore == nil || d.cfg.SourceArchives == nil {
+		return errors.New("stage source: object storage and the source registry are both required")
+	}
 	r, err := src.rewound()
 	if err != nil {
 		return err
 	}
-	bundlePath, cleanup, err := tarballToGitBundle(ctx, r, commitSHA, commitMessage, author)
-	if err != nil {
-		return fmt.Errorf("convert to git bundle: %w", err)
-	}
-	defer cleanup()
-
-	if d.cfg.ObjectStore == nil {
-		d.cfg.Logger.Warn("source bundle: no object store configured — upload skipped (the build will fail at clone-repo)",
-			"tenant", tenantID, "sha", commitSHA)
-		return nil
-	}
-	bundle, err := os.Open(bundlePath) //nolint:gosec // G304 false positive: bundlePath is inside tarballToGitBundle's private temp dir
-	if err != nil {
-		return fmt.Errorf("open bundle: %w", err)
-	}
-	defer func() { _ = bundle.Close() }()
-
 	bucket := d.cfg.SourceBucket
 	if bucket == "" {
 		bucket = defaultSourceBucket
 	}
-	key := fmt.Sprintf("%s/source/%s.bundle", tenantID, commitSHA)
-	if err := d.cfg.ObjectStore.Upload(ctx, bucket, key, bundle); err != nil {
-		return fmt.Errorf("S3 upload: %w", err)
+	got, err := sourcearchive.Stage(ctx, d.cfg.ObjectStore, bucket, tenantID, r, 1)
+	if err != nil {
+		return fmt.Errorf("stage source of %s: %w", commitSHA, err)
 	}
-	d.cfg.Logger.Info("source bundle uploaded", "bucket", bucket, "key", key)
+	rec := sourcearchive.Record{Archive: got, Origin: sourcearchive.OriginGitHub, CommitSHA: commitSHA}
+	if err := d.cfg.SourceArchives.Record(ctx, tenantID, commitSHA, rec); err != nil {
+		return fmt.Errorf("record source of %s: %w", commitSHA, err)
+	}
+	d.cfg.Logger.Info("source archive staged", "bucket", bucket,
+		"key", sourcearchive.ObjectKey(tenantID, got.Digest), "sha", commitSHA, "bytes", got.Size)
 	return nil
 }
 
@@ -465,104 +451,6 @@ func (d *AutoDeployer) stageBundle(ctx context.Context, src *sourceTarball, tena
 type LoopRuntimeYamlMinimal struct {
 	Project string                            `yaml:"project"`
 	Apps    map[string]map[string]interface{} `yaml:"apps"`
-}
-
-// tarballToGitBundle converts a GitHub tarball (.tar.gz) into a git bundle.
-// The loop-runtime-clone CWT expects git bundle format, not raw tarballs.
-// Process: safe extract tarball (StripComponents=1) → git init → git add → git commit → git bundle create.
-//
-// SEC: Uses archive.SafeExtractTarGz with symlink rejection, path traversal
-// protection, and decompression size limits. Uses gitclient.GitRunner with
-// context propagation for cancellation support.
-//
-// The bundle is written inside the conversion's private temp dir and the
-// returned cleanup removes that dir: two conversions of the same commit (a
-// push and a PR preview, or two tenants deploying one upstream commit) must
-// never share, and delete, one another's bundle.
-func tarballToGitBundle(ctx context.Context, tarball io.Reader, commitSHA, commitMessage, author string) (string, func(), error) {
-	tmpDir, err := os.MkdirTemp("", "loop-runtime-github-bundle-*")
-	if err != nil {
-		return "", nil, fmt.Errorf("create temp dir: %w", err)
-	}
-	cleanup := func() { _ = os.RemoveAll(tmpDir) }
-
-	// Write tarball to disk for SafeExtractTarGz (needs seekable file).
-	// G304 false positive: tarPath is constructed from os.MkdirTemp +
-	// hardcoded suffix "source.tar.gz" — no user input on the path.
-	tarPath := filepath.Join(tmpDir, "source.tar.gz")
-	tarFile, err := os.Create(tarPath) //nolint:gosec // G304 false positive: tmpdir + literal filename
-	if err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("create tar file: %w", err)
-	}
-	if _, err := io.Copy(tarFile, tarball); err != nil {
-		_ = tarFile.Close()
-		cleanup()
-		return "", nil, fmt.Errorf("write tar file: %w", err)
-	}
-	_ = tarFile.Close()
-
-	// SEC: Safe extraction with all protections + StripComponents=1
-	// to remove the GitHub "owner-repo-sha/" prefix directory.
-	repoDir := filepath.Join(tmpDir, "repo")
-	if err := os.MkdirAll(repoDir, 0o750); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("mkdir repo: %w", err)
-	}
-	if _, err := archive.SafeExtractTarGz(tarPath, repoDir, &archive.ExtractOpts{StripComponents: 1}); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("extract tarball: %w", err)
-	}
-
-	// CANONICAL FIX 2026-06-15 (FAANG SEM WORKAROUND): defense-in-depth
-	// fallback when the upstream author identity is empty. Caught LIVE
-	// dev-public connect-then-deploy 2026-06-15 — git rejected with
-	// "fatal: empty ident name (for <@users.noreply.github.com>) not
-	// allowed" because the GitHub HEAD commit author was empty (the
-	// canonical-fixture repo's last commit had no author.login surfaced
-	// by GetHeadCommit). The author param is purely informational at
-	// bundle level (the deploy chain ultimately credits the real SHA);
-	// substituting a canonical LoopRuntime author preserves the audit trail
-	// without blocking the deploy. See repositories.go:461 + the LIVE
-	// log line "connect-then-deploy: HandlePush failed: ... empty ident".
-	authorName := author
-	authorEmail := author + "@users.noreply.github.com"
-	if authorName == "" {
-		authorName = "LoopRuntime Platform"
-		authorEmail = "noreply@getloopscale.com"
-	}
-	// Create git repo and bundle using GitRunner (with context for cancellation).
-	git := gitclient.NewGitRunner("", gitclient.WithEnv(
-		"GIT_AUTHOR_NAME="+authorName,
-		"GIT_AUTHOR_EMAIL="+authorEmail,
-		"GIT_COMMITTER_NAME=LoopRuntime Platform",
-		"GIT_COMMITTER_EMAIL=noreply@getloopscale.com",
-	))
-
-	if err := git.Run(ctx, repoDir, "init"); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("git init: %w", err)
-	}
-	if err := git.Run(ctx, repoDir, "add", "."); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("git add: %w", err)
-	}
-
-	msg := commitMessage
-	if msg == "" {
-		msg = "Auto-deploy from GitHub push"
-	}
-	if err := git.Run(ctx, repoDir, "commit", "-m", msg, "--allow-empty"); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("git commit: %w", err)
-	}
-
-	bundlePath := filepath.Join(tmpDir, "source.bundle")
-	if err := git.Run(ctx, repoDir, "bundle", "create", bundlePath, "HEAD"); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("git bundle create: %w", err)
-	}
-	return bundlePath, cleanup, nil
 }
 
 // extractLoopRuntimeYaml reads the deploy descriptor from a GitHub tarball (.tar.gz)

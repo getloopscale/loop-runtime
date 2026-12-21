@@ -16,7 +16,6 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/objectstore"
 	"github.com/getloopscale/loop-runtime/api/internal/secrets/secretshttp"
-	"github.com/getloopscale/loop-runtime/api/internal/source"
 	sourceroutes "github.com/getloopscale/loop-runtime/api/internal/source/sourcehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/sse"
 	"github.com/getloopscale/loop-runtime/pkg/vault"
@@ -44,9 +43,11 @@ type StoreDeps struct {
 	PgSecretStore *store.PostgresSecretStore
 	DomainStore   *store.PostgresDomainStore
 	CellStore     *store.PostgresCellStore
-	SourceStore   source.SourceStore
-	ObjUploader   sourceroutes.ObjectUploader
-	Locker        *lock.PoolEnvironmentLocker
+	// SourceArchives records which canonical source archive each upload id,
+	// pushed commit and preview commit names; builds resolve through it.
+	SourceArchives *store.PostgresSourceArchiveStore
+	ObjUploader    sourceroutes.ObjectUploader
+	Locker         *lock.PoolEnvironmentLocker
 
 	// SSE adapter
 	BuildStoreReader sse.BuildStoreReader
@@ -88,16 +89,6 @@ func setupStores(dbAdapter *db.PgxAdapter, cfg config.Config, transit vault.Tran
 		return nil, err
 	}
 
-	// Source store — Gitea source repo
-	giteaSourceStore, err := source.NewGiteaSourceStore(source.GiteaSourceStoreConfig{
-		BaseURL: cfg.GiteaURL,
-		Token:   cfg.GiteaToken,
-		OrgName: cfg.GiteaOrg, // B77: was hardcoded "loop-runtime"
-	})
-	if err != nil {
-		return nil, err
-	}
-
 	// S3 uploader for source bundles — build cluster reads from Spaces.
 	objUploader, err := setupObjectUploader(cfg, logger)
 	if err != nil {
@@ -115,7 +106,7 @@ func setupStores(dbAdapter *db.PgxAdapter, cfg config.Config, transit vault.Tran
 		PgSecretStore:    secretStore,
 		DomainStore:      &store.PostgresDomainStore{DB: dbAdapter},
 		CellStore:        &store.PostgresCellStore{DB: dbAdapter},
-		SourceStore:      giteaSourceStore,
+		SourceArchives:   &store.PostgresSourceArchiveStore{DB: dbAdapter},
 		ObjUploader:      objUploader,
 		Locker:           &lock.PoolEnvironmentLocker{Pool: dbAdapter.Pool},
 		BuildStoreReader: &sse.BuildStoreReaderAdapter{Store: buildStore},
