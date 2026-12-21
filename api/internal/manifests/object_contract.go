@@ -225,11 +225,18 @@ const (
 	// EvidenceTargetMatchesSpec: the scaler's resolved target (KEDA
 	// status.scaleTargetGVKR, the add-on's scaleTargetRef) is the applied one.
 	EvidenceTargetMatchesSpec HealthEvidence = "target-matches-spec"
-	// EvidenceDerivedScalerMatchesSpec: the object the scaler derives (KEDA's
-	// HPA named in status.hpaName, the add-on's ScaledObject) carries the
-	// applied bounds and triggers. A Ready condition left from an older spec
-	// fails here, so no generation is needed.
-	EvidenceDerivedScalerMatchesSpec HealthEvidence = "derived-scaler-matches-spec"
+	// EvidenceAppliedSpecMatches: the scaler object holds the spec the
+	// operator applied (read back, compared field by field).
+	EvidenceAppliedSpecMatches HealthEvidence = "applied-spec-matches"
+	// EvidenceHPAProjectionMatches: the HPA KEDA derives (status.hpaName)
+	// matches ProjectScaledObject of the applied spec. The projection loses
+	// information (a minimum of zero becomes one, a cron trigger's
+	// desiredReplicas never reaches the HPA), so this proves the bounds and
+	// metrics, not that KEDA processed every field.
+	EvidenceHPAProjectionMatches HealthEvidence = "hpa-projection-matches"
+	// EvidenceAddOnScaledObjectMatches: the ScaledObject the HTTP add-on
+	// derives targets the applied workload with the applied bounds.
+	EvidenceAddOnScaledObjectMatches HealthEvidence = "add-on-scaledobject-matches"
 	// EvidenceActivityMatchesSource: zero replicas only while the trigger is
 	// inactive; when active, ready pods at the desired scale (plan B28).
 	EvidenceActivityMatchesSource HealthEvidence = "activity-matches-source"
@@ -247,10 +254,14 @@ var healthEvidence = map[HealthRule][]HealthEvidence{
 	HealthRolloutHealthy:      {EvidenceObservedGeneration, EvidenceRolloutPhase},
 	HealthDeploymentAvailable: {EvidenceObservedGeneration, EvidenceUpdatedAvailable},
 	HealthExists:              {EvidenceContentApplied},
-	HealthScaledObjectReady: {EvidenceReadyCondition, EvidenceNoScalerError, EvidenceTargetMatchesSpec,
-		EvidenceDerivedScalerMatchesSpec, EvidenceActivityMatchesSource},
-	HealthHTTPScaledObjectReady: {EvidenceReadyCondition, EvidenceTargetMatchesSpec, EvidenceDerivedScalerMatchesSpec,
-		EvidenceInterceptorRoutesHosts, EvidenceFunctionalRequest},
+	// No scaler reports observedGeneration, and the derived objects lose
+	// information, so each piece of the configuration is checked where it
+	// lands: the applied spec on the object, the bounds and metrics on the
+	// derived HPA or ScaledObject, and the triggers through the activity.
+	HealthScaledObjectReady: {EvidenceReadyCondition, EvidenceNoScalerError, EvidenceAppliedSpecMatches, EvidenceTargetMatchesSpec,
+		EvidenceHPAProjectionMatches, EvidenceActivityMatchesSource},
+	HealthHTTPScaledObjectReady: {EvidenceReadyCondition, EvidenceAppliedSpecMatches, EvidenceTargetMatchesSpec,
+		EvidenceAddOnScaledObjectMatches, EvidenceInterceptorRoutesHosts, EvidenceFunctionalRequest},
 	HealthCertificateReady: {EvidenceObservedGeneration, EvidenceReadyCondition, EvidenceCertificateHosts},
 	HealthJobTerminal:      {EvidenceJobTerminal},
 	HealthNotChecked:       nil,
