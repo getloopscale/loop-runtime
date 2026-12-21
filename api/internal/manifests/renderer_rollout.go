@@ -336,8 +336,11 @@ func buildTraefikService(ri renderScope, app AppManifestInput, port int) traefik
 
 // buildAnalysisTemplate creates the app's AnalysisTemplate (D3). It queries
 // the Traefik request rate of the app's canary Service, comparing successful
-// responses (non-5xx) against total. EC-3 fix: NaN inconclusive auto-promotes
-// first deploy. EC-7 fix: consecutiveErrorLimit handles Prometheus outages
+// responses (non-5xx) against total. EC-3: a canary that has served no
+// request passes; Prometheus then answers an empty vector (no series yet) or
+// NaN (0/0), and the conditions say so with the functions Argo Rollouts gives
+// them. Between 90% and 95% neither condition holds and the measurement is
+// Inconclusive. EC-7 fix: consecutiveErrorLimit handles Prometheus outages
 // gracefully. Both operands select the canary by its full Traefik service
 // name, <namespace>-<service>-<port>@kubernetescrd (the provider names a
 // TraefikService backend that way), so another app whose name starts with
@@ -367,9 +370,8 @@ func buildAnalysisTemplate(ri renderScope, app AppManifestInput, port int) analy
 					Interval:              "30s",
 					InitialDelay:          "30s",
 					Count:                 3,
-					SuccessCondition:      "result[0] >= 0.95",
-					FailureCondition:      "result[0] < 0.90",
-					Inconclusive:          "isNaN(result[0])", // EC-3
+					SuccessCondition:      "len(result) == 0 || isNaN(result[0]) || result[0] >= 0.95",
+					FailureCondition:      "len(result) > 0 && !isNaN(result[0]) && result[0] < 0.90",
 					FailureLimit:          3,
 					ConsecutiveErrorLimit: 4, // EC-7
 					Provider: analysisTemplateProvider{

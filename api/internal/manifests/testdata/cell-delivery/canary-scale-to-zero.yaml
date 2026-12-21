@@ -238,9 +238,8 @@ spec:
   metrics:
   - consecutiveErrorLimit: 4
     count: 3
-    failureCondition: result[0] < 0.90
+    failureCondition: len(result) > 0 && !isNaN(result[0]) && result[0] < 0.90
     failureLimit: 3
-    inconclusive: isNaN(result[0])
     initialDelay: 30s
     interval: 30s
     name: success-rate
@@ -249,7 +248,7 @@ spec:
         address: http://prometheus.monitoring:9090
         query: sum(rate(traefik_service_requests_total{service="loop-runtime-tenant-a-shop-canary-zero-shop-api-canary-8080@kubernetescrd",code!~"5.."}[2m]))
           / sum(rate(traefik_service_requests_total{service="loop-runtime-tenant-a-shop-canary-zero-shop-api-canary-8080@kubernetescrd"}[2m]))
-    successCondition: result[0] >= 0.95
+    successCondition: len(result) == 0 || isNaN(result[0]) || result[0] >= 0.95
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate

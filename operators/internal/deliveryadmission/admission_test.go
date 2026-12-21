@@ -356,27 +356,43 @@ func objectOf(t *testing.T, list client.ObjectList) client.Object {
 	return nil
 }
 
-// waitForPolicies blocks until the API server enforces the policies: a
-// release for another tenant is refused in a namespace whose parameter names
-// tenant A. The policies take effect once the API server's informers see them.
+// waitForPolicies blocks until the API server enforces each of the three
+// delivery policies, each proven by a dry-run write it alone refuses, with its
+// own message: a release for another tenant (the release policy), another
+// tenant's workload by the operator (the operator-writes policy), and an
+// operator write into a namespace without the delivery label (the
+// operator-namespaces policy). The policies take effect once the API server's
+// informers see them, and each may arrive on its own.
 func (c *cell) waitForPolicies(t *testing.T) {
 	t.Helper()
+	ctx := context.Background()
 	c.namespace(t, "policy-probe", tenantA, 1, loopruntimev1.NamespaceRoleApp)
-	deadline := time.Now().Add(60 * time.Second)
+	mustCreate(t, c.admin, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-unlabelled"}})
+	c.awaitRefusal(t, "the release policy", func() error {
+		return c.agent.Create(ctx, release("policy-probe", "probe", tenantB, 1, 1), client.DryRunAll)
+	}, releasePolicy, "The release names another tenant")
+	c.awaitRefusal(t, "the operator-writes policy", func() error {
+		return c.operator.Create(ctx, deployment("policy-probe", "probe", tenantB, digestImage, nil), client.DryRunAll)
+	}, writesPolicy, "not labelled with the tenant, project and environment UIDs")
+	c.awaitRefusal(t, "the operator-namespaces policy", func() error {
+		return c.operator.Create(ctx, deployment("policy-probe-unlabelled", "probe", tenantA, digestImage, nil), client.DryRunAll)
+	}, namespacesPolicy, "writes only into the delivery namespaces")
+}
+
+// awaitRefusal repeats a dry-run write until the named policy refuses it with
+// the expected message, and fails with the last answer at the deadline.
+func (c *cell) awaitRefusal(t *testing.T, state string, probe func() error, policy, detail string) {
+	t.Helper()
+	deadline := time.Now().Add(propagationDeadline)
 	for {
-		err := c.agent.Create(context.Background(), release("policy-probe", "probe", tenantB, 1, 1))
-		if v := classify(err); v.policy == releasePolicy {
+		v := classify(probe())
+		if v.policy == policy && strings.Contains(v.detail, detail) {
 			return
 		}
-		if err == nil {
-			if derr := c.admin.Delete(context.Background(), release("policy-probe", "probe", tenantB, 1, 1)); derr != nil {
-				t.Fatal(derr)
-			}
-		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the delivery policies were not enforced within 60s; last answer: %v", err)
+			t.Fatalf("%s did not refuse its probe within %s; last answer: %s", state, propagationDeadline, v)
 		}
-		time.Sleep(250 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 
@@ -545,6 +561,11 @@ func TestAdmissionBindsNamespaceOwnerAndEpoch(t *testing.T) {
 	if err := c.admin.Update(ctx, unlabelled); err != nil {
 		t.Fatal(err)
 	}
+	// The policy reads the namespace's labels from the API server's namespace
+	// cache, which sees the update a moment later.
+	c.awaitRefusal(t, "the operator-namespaces policy on "+nsA.Name, func() error {
+		return c.operator.Create(ctx, deployment(nsA.Name, "label-probe", tenantA, digestImage, nil), client.DryRunAll)
+	}, namespacesPolicy, "writes only into the delivery namespaces")
 	expectPolicy(t, "operator creates tenant A's workload once A's namespace lost its delivery label", c.operator.Create(ctx, deployment(nsA.Name, "unlabelled-ns", tenantA, digestImage, nil)), namespacesPolicy, "writes only into the delivery namespaces")
 
 	// A namespace deleted and created again under the same name starts with
