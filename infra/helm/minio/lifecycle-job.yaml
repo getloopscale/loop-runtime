@@ -84,21 +84,57 @@ spec:
               mc mb --ignore-existing local/loop-runtime-static-assets
               mc mb --ignore-existing local/loop-runtime-build-cache
 
+              # rules_of prints the lifecycle rules of a bucket as mc lists them,
+              # nothing when the bucket has no lifecycle configuration, and fails on
+              # any other error: an unreadable configuration is not an absent one.
+              rules_of() {
+                if out=$(mc ilm rule ls --json "$1" 2>&1); then
+                  printf '%s' "$out"
+                  return 0
+                fi
+                case "$out" in
+                  *NoSuchLifecycleConfiguration*) return 0 ;;
+                esac
+                echo "cannot read the lifecycle rules of $1: $out" >&2
+                return 1
+              }
+
               # Build sources never expire by age: a redeploy of a retained build
               # downloads its source again, and the API collects the archives no
               # build references (sourcearchive.Collector). Drop the age rule an
-              # earlier version of this job left on the bucket.
-              if mc ilm rule ls local/loop-runtime-builds >/dev/null 2>&1; then
+              # earlier version of this job left on the bucket, then check it is gone.
+              rules=$(rules_of local/loop-runtime-builds)
+              if [ -n "$rules" ]; then
                 mc ilm rule rm --all --force local/loop-runtime-builds
               fi
+              rules=$(rules_of local/loop-runtime-builds)
+              if [ -n "$rules" ]; then
+                echo "loop-runtime-builds still has lifecycle rules: $rules" >&2
+                exit 1
+              fi
 
-              # The dependency cache has a bucket of its own so it can expire:
-              # each lockfile version writes a new key, and old keys are never read.
-              mc ilm rule add local/loop-runtime-build-cache --expire-days 30 \
-                || echo "Lifecycle rule already exists on loop-runtime-build-cache"
+              # The dependency cache has a bucket of its own so it can expire: each
+              # lockfile version writes a new key, and old keys are never read. One
+              # rule, replaced on every run, then checked.
+              rules=$(rules_of local/loop-runtime-build-cache)
+              if [ -n "$rules" ]; then
+                mc ilm rule rm --all --force local/loop-runtime-build-cache
+              fi
+              mc ilm rule add local/loop-runtime-build-cache --expire-days 30
+              rules=$(rules_of local/loop-runtime-build-cache)
+              case "$rules" in
+                *'"Days":30'*) ;;
+                *)
+                  echo "loop-runtime-build-cache does not expire at 30 days: $rules" >&2
+                  exit 1
+                  ;;
+              esac
+              if [ "$(printf '%s' "$rules" | grep -o '"Expiration"' | wc -l)" -ne 1 ]; then
+                echo "loop-runtime-build-cache has more than one expiry rule: $rules" >&2
+                exit 1
+              fi
 
-              echo "MinIO lifecycle rules configured successfully"
-              mc ilm rule ls local/loop-runtime-build-cache
+              echo "MinIO lifecycle rules configured and checked"
           env:
             - name: HOME
               value: /tmp

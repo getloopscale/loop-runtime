@@ -122,6 +122,13 @@ tasks:
       # Post-sync: MinIO lifecycle rules (Job spec immutable — delete-and-recreate)
       - kubectl --context {{.CORE_CONTEXT}} delete job minio-lifecycle-setup -n loop-runtime-system --ignore-not-found 2>/dev/null
       - kubectl --context {{.CORE_CONTEXT}} apply -f infra/helm/minio/lifecycle-job.yaml
+      # Wait for it: a lifecycle that was not applied must fail the install, not pass it.
+      - |
+        if ! kubectl --context {{.CORE_CONTEXT}} -n loop-runtime-system wait --for=condition=complete --timeout=300s job/minio-lifecycle-setup; then
+          kubectl --context {{.CORE_CONTEXT}} -n loop-runtime-system logs job/minio-lifecycle-setup --all-containers
+          echo "the MinIO lifecycle job did not complete" >&2
+          exit 1
+        fi
       # Post-sync: the Ory edge NodePorts. infra/k3d/core-cluster.yaml reserves host
       # ports 14433/14444 for them and the Caddyfile logs in through them; only
       # `task cloud:setup` used to apply these, and setup never called it, so a
