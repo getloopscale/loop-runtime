@@ -104,7 +104,7 @@ func buildRollout(ri renderScope, app AppManifestInput, port int) k8sRollout {
 					WeightedTraefikServiceName: resName,
 				},
 			},
-			Steps: canaryStepsForPlan(ri.Plan, ri.PrometheusAddress != ""),
+			Steps: canaryStepsForPlan(ri.Plan, canaryAnalysisTemplateFor(ri, app)),
 		}
 	}
 
@@ -177,19 +177,19 @@ func buildRollout(ri renderScope, app AppManifestInput, port int) k8sRollout {
 }
 
 // canaryStepsForPlan returns the canary step sequence for a tenant plan (D2).
-// withAnalysis indicates whether Prometheus is configured; when false, the
-// Analysis steps are replaced with extra Pause steps (still validates via
-// pod health but skips Prometheus probe).
+// analysisTemplate names the app's AnalysisTemplate, empty when Prometheus is
+// not configured; then the Analysis steps are replaced with extra Pause steps
+// (still validates via pod health but skips Prometheus probe).
 //
 // Empty plan defaults to "starter" (most conservative — single 50/100 split).
-func canaryStepsForPlan(plan string, withAnalysis bool) []k8sCanaryStep {
+func canaryStepsForPlan(plan, analysisTemplate string) []k8sCanaryStep {
 	switch plan {
 	case "pro":
 		steps := []k8sCanaryStep{
 			intStep(20),
 			pauseStep("30s"),
 		}
-		steps = append(steps, analysisOrPause(withAnalysis, "60s")...)
+		steps = append(steps, analysisOrPause(analysisTemplate, "60s")...)
 		steps = append(steps, intStep(50), pauseStep("30s"))
 		return steps
 	case "team", "enterprise":
@@ -197,7 +197,7 @@ func canaryStepsForPlan(plan string, withAnalysis bool) []k8sCanaryStep {
 			intStep(10),
 			pauseStep("30s"),
 		}
-		steps = append(steps, analysisOrPause(withAnalysis, "60s")...)
+		steps = append(steps, analysisOrPause(analysisTemplate, "60s")...)
 		steps = append(steps, intStep(30), pauseStep("30s"))
 		steps = append(steps, intStep(60), pauseStep("30s"))
 		return steps
@@ -226,12 +226,12 @@ func pauseStep(duration string) k8sCanaryStep {
 	return k8sCanaryStep{Pause: &k8sCanaryPause{Duration: duration}}
 }
 
-func analysisOrPause(withAnalysis bool, fallbackPause string) []k8sCanaryStep {
-	if withAnalysis {
+func analysisOrPause(analysisTemplate, fallbackPause string) []k8sCanaryStep {
+	if analysisTemplate != "" {
 		return []k8sCanaryStep{
 			{Analysis: &k8sStepAnalysis{
 				Templates: []k8sAnalysisTemplateRef{
-					{TemplateName: canaryAnalysisTemplateName},
+					{TemplateName: analysisTemplate},
 				},
 				Args: []k8sAnalysisArg{},
 			}},
@@ -240,10 +240,21 @@ func analysisOrPause(withAnalysis bool, fallbackPause string) []k8sCanaryStep {
 	return []k8sCanaryStep{pauseStep(fallbackPause)}
 }
 
-// canaryAnalysisTemplateName is the AnalysisTemplate name referenced by
-// Rollout canary steps. Per D3, the template is per-namespace, so this
-// name is constant within each tenant env namespace.
-const canaryAnalysisTemplateName = "loop-runtime-canary-analysis"
+// canaryAnalysisTemplateName is the name of an app's AnalysisTemplate. Each
+// server app has its own: the template queries that app's canary Service, and
+// one shared name made every server of a namespace overwrite the others'.
+func canaryAnalysisTemplateName(projectID, appName string) string {
+	return resourceName(projectID, appName) + "-canary-analysis"
+}
+
+// canaryAnalysisTemplateFor is the AnalysisTemplate the app's canary steps
+// run, or empty when Prometheus is not configured.
+func canaryAnalysisTemplateFor(ri renderScope, app AppManifestInput) string {
+	if ri.PrometheusAddress == "" {
+		return ""
+	}
+	return canaryAnalysisTemplateName(ri.ProjectID, app.Name)
+}
 
 // buildStableService creates the stable Service for canary traffic split.
 // Argo Rollouts manages spec.selector.rollouts-pod-template-hash to mark
@@ -323,25 +334,29 @@ func buildTraefikService(ri renderScope, app AppManifestInput, port int) traefik
 	}
 }
 
-// buildAnalysisTemplate creates the per-namespace AnalysisTemplate (D3).
-// Queries Traefik service request rate on the canary service, comparing
-// successful responses (non-5xx) against total. EC-3 fix: NaN inconclusive
-// auto-promotes first deploy. EC-7 fix: consecutiveErrorLimit handles
-// Prometheus outages gracefully. EC-14 fix: query targets canary svc name.
+// buildAnalysisTemplate creates the app's AnalysisTemplate (D3). It queries
+// the Traefik request rate of the app's canary Service, comparing successful
+// responses (non-5xx) against total. EC-3 fix: NaN inconclusive auto-promotes
+// first deploy. EC-7 fix: consecutiveErrorLimit handles Prometheus outages
+// gracefully. Both operands select the canary by its full Traefik service
+// name, <namespace>-<service>-<port>@kubernetescrd (the provider names a
+// TraefikService backend that way), so another app whose name starts with
+// this one's never enters the ratio (#1070).
 //
-// Returns the template OR a zero-valued struct if PrometheusAddress is
-// empty (caller checks before emitting). The renderer skips emission of
-// the template doc in that case.
-func buildAnalysisTemplate(ri renderScope, app AppManifestInput) analysisTemplate {
+// The caller emits it only when PrometheusAddress is set.
+func buildAnalysisTemplate(ri renderScope, app AppManifestInput, port int) analysisTemplate {
 	ns := ri.ns
 	labels := commonLabels(ri, app)
 	resName := resourceName(ri.ProjectID, app.Name)
-	canarySvcPattern := fmt.Sprintf("%s-%s-canary.*", ns, resName)
+	if port == 0 {
+		port = DefaultAppPort
+	}
+	canaryService := fmt.Sprintf("%s-%s-canary-%d@kubernetescrd", ns, resName, port)
 	return analysisTemplate{
 		APIVersion: "argoproj.io/v1alpha1",
 		Kind:       "AnalysisTemplate",
 		Metadata: k8sMetadata{
-			Name:      canaryAnalysisTemplateName,
+			Name:      canaryAnalysisTemplateName(ri.ProjectID, app.Name),
 			Namespace: ns,
 			Labels:    labels,
 		},
@@ -361,8 +376,8 @@ func buildAnalysisTemplate(ri renderScope, app AppManifestInput) analysisTemplat
 						Prometheus: &analysisPrometheus{
 							Address: ri.PrometheusAddress,
 							Query: fmt.Sprintf(
-								`sum(rate(traefik_service_requests_total{service=~"%s",code!~"5.."}[2m])) / sum(rate(traefik_service_requests_total{service=~"%s"}[2m]))`,
-								canarySvcPattern, canarySvcPattern,
+								`sum(rate(traefik_service_requests_total{service="%s",code!~"5.."}[2m])) / sum(rate(traefik_service_requests_total{service="%s"}[2m]))`,
+								canaryService, canaryService,
 							),
 						},
 					},
