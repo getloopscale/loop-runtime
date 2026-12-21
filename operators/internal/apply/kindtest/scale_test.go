@@ -542,42 +542,50 @@ func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
 		}},
 	}
 	unsent := map[string]bool{}
-	// cycle runs the three transfers; the one at index crash dies after its write at.
-	cycle := func(crash, at int) []int {
-		var writes []int
+	// cycle runs the three transfers; the one at index crash dies at the write named p. It
+	// returns the writes of each transfer, named, and whether p was reached.
+	cycle := func(crash int, p writePoint) ([][]writePoint, bool) {
+		var writes [][]writePoint
+		reached := crash < 0
 		for i, tf := range transfers {
-			failAt := 0
-			if i == crash {
-				failAt = at
-			}
 			run := tf.prepare()
-			e.restart(2, failAt, true)
+			if i == crash {
+				e.restartOn(2, p, true)
+			} else {
+				e.restart(2, 0, false)
+			}
 			err := run(&apply.ScaleHandoff{Applier: e.applier})
-			writes = append(writes, e.writer.Writes())
-			label := fmt.Sprintf("%s, crash after write %d", tf.name, failAt)
-			if failAt > 0 {
-				injected, sent := e.writer.Injected()
-				if injected == "" {
-					t.Fatalf("%s: the transfer took %d writes, fewer than %d (err %v)", label, e.writer.Writes(), failAt, err)
-				}
+			writes = append(writes, pointsOf(e.writer.Written()))
+			label := tf.name
+			if i == crash {
+				label = fmt.Sprintf("%s, crash at %s", tf.name, p)
+			}
+			injected, sent := e.writer.Injected()
+			switch {
+			case i == crash && injected != "":
+				reached = true
 				if !errors.Is(err, errCrash) {
-					t.Fatalf("%s at %s: err = %v, want the injected crash", label, injected, err)
+					t.Fatalf("%s: err = %v, want the injected crash", label, err)
 				}
 				e.restart(2, 0, false)
 				if err := run(&apply.ScaleHandoff{Applier: e.applier}); err != nil {
-					t.Fatalf("%s at %s: the next process did not finish the transfer: %v", label, injected, err)
+					t.Fatalf("%s: the next process did not finish the transfer: %v", label, err)
 				}
 				for _, o := range e.drain(t) {
 					if unsent[o.ID] {
 						continue
 					}
 					if !neverSent(o, injected, sent) {
-						t.Fatalf("%s at %s: operation left open: %s", label, injected, o)
+						t.Fatalf("%s: operation left open: %s", label, o)
 					}
 					unsent[o.ID] = true
 				}
-			} else if err != nil {
+			case err != nil:
 				t.Fatalf("%s: %v", label, err)
+			case i == crash:
+				// This run took another path (KEDA wrote the ScaledObject between a read and
+				// a write, say, and the step started again): the point is run again.
+				t.Logf("%s: not reached", label)
 			}
 			if tf.name == "HPA to KEDA" {
 				waitFor(t, 2*time.Minute, "KEDA to derive its HPA", func() (bool, error) {
@@ -587,13 +595,21 @@ func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
 			}
 		}
 		waitSettled(t, e.raw, e.ns, "api", 3)
-		return writes
+		return writes, reached
 	}
-	clean := cycle(-1, 0)
+	clean, _ := cycle(-1, writePoint{})
 	t.Logf("writes of a clean cycle, per transfer: %v", clean)
+	cycles := 1
 	for i := range transfers {
-		for at := 1; at <= clean[i]; at++ {
-			cycle(i, at)
+		for _, p := range clean[i] {
+			reached := false
+			for try := 0; try < 3 && !reached; try++ {
+				_, reached = cycle(i, p)
+				cycles++
+			}
+			if !reached {
+				t.Errorf("%s, crash at %s: never reached in 3 runs", transfers[i].name, p)
+			}
 		}
 	}
 	replicas.Stop()
@@ -612,5 +628,5 @@ func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
 			t.Errorf("two HPAs at once: %s", s)
 		}
 	}
-	t.Logf("cycles: %d; operations never sent, left open: %d", 1+clean[0]+clean[1]+clean[2], len(unsent))
+	t.Logf("cycles: %d; operations never sent, left open: %d", cycles, len(unsent))
 }
