@@ -80,3 +80,19 @@ func TestUnpackRefusesMissingArguments(t *testing.T) {
 		t.Fatal("exit 0 with no digest, size or destination")
 	}
 }
+
+// The release of the build templates runs this in the selected runner image
+// before it applies them: a runner without a working source-unpack stops the
+// release instead of every build.
+func TestSelfCheckUnpacksAnArchiveItWrote(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	code := run([]string{"--self-check"}, &stdout, &stderr)
+
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "self-check passed") {
+		t.Fatalf("stdout %q does not report the check", stdout.String())
+	}
+}

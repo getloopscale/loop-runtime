@@ -1,0 +1,40 @@
+# helm-unittest: the clone step needs source-unpack in the runner image it names.
+# A release whose runner lacks it must not apply the clone template.
+
+suite: the selected clone runner is checked before the clone template is applied
+templates:
+  - cwt-clone.yaml
+  - runner-check-hook.yaml
+set:
+  images:
+    cloneRunner: registry.example.test/loopruntime-clone-runner:sha-new
+
+tests:
+  - it: runs a hook before install and upgrade, so a failed check stops the release
+    template: runner-check-hook.yaml
+    asserts:
+      - isKind:
+          of: Job
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-install,pre-upgrade
+      - equal:
+          path: spec.backoffLimit
+          value: 0
+
+  - it: checks the same image the clone template runs
+    template: runner-check-hook.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example.test/loopruntime-clone-runner:sha-new
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value: ["source-unpack", "--self-check"]
+
+  - it: the clone template runs that image
+    template: cwt-clone.yaml
+    asserts:
+      - equal:
+          path: spec.templates[0].container.image
+          value: registry.example.test/loopruntime-clone-runner:sha-new

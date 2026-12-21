@@ -1,0 +1,70 @@
+{{- /*
+The clone template runs `source-unpack` from the runner image (cwt-clone.yaml), and
+that image no longer carries Git. A template applied with a runner that lacks the
+command would fail every build; a runner without Git under the previous template
+would too. So before this release applies or upgrades anything, it runs the selected
+runner image once with `source-unpack --self-check`, which packs, verifies and unpacks
+a small archive. A failed check fails the release, and the templates already in the
+cluster stay as they were, in step with the runner they were applied with.
+*/ -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: loop-runtime-clone-runner-check
+  # The build pods run in argo (serviceaccount.yaml), and so does the check.
+  namespace: argo
+  labels:
+    app.kubernetes.io/name: loop-runtime-build
+    app.kubernetes.io/component: clone-runner-check
+    app.kubernetes.io/part-of: loop-runtime
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: loop-runtime-build
+        app.kubernetes.io/component: clone-runner-check
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      # The pull secret the build pods use (serviceaccount.yaml); the ServiceAccount
+      # itself may not exist yet on a first install.
+      imagePullSecrets:
+        - name: loop-runtime-system
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: check
+          image: {{ include "loop-runtime-build-cwts.cloneRunnerImage" . }}
+          command: ["source-unpack", "--self-check"]
+          env:
+            - name: TMPDIR
+              value: /tmp
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

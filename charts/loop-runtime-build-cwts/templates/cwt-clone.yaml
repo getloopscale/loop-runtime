@@ -28,7 +28,7 @@ spec:
         # SEC-004: Custom image with mc + source-unpack baked in (no runtime downloads, no Git).
         # Built from: infra/images/clone-runner/Dockerfile
         # CI builds via build-images.yml, local via task images:build.
-        image: {{ .Values.images.cloneRunner | default "registry.digitalocean.com/loop-runtime-system/loop-runtime-clone-runner:v0.1.0" }}
+        image: {{ include "loop-runtime-build-cwts.cloneRunnerImage" . }}
         env:
           - name: HOME
             value: /tmp
