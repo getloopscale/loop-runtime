@@ -137,3 +137,30 @@ func TestDecodeLastJSONLineReadsTheResultLine(t *testing.T) {
 		t.Error("a line that is not JSON decoded without error")
 	}
 }
+
+// A deploy that exited 0 with no status failed step 7 of the staging journey on
+// 2026-12-21, and the failure showed nothing the CLI had printed. The report a
+// failed assertion carries holds the exit code and the end of both streams.
+func TestCLIResultReportShowsTheExitCodeAndBothStreams(t *testing.T) {
+	result := CLIResult{
+		Stdout:   strings.Repeat("x", 5000) + "\n{\"code\":\"STREAM_CLOSED\",\"exit_code\":3}",
+		Stderr:   "Deploy stream closed before completion",
+		ExitCode: 0,
+	}
+	report := result.Report()
+	for _, want := range []string{"exit code 0", `"code":"STREAM_CLOSED"`, "Deploy stream closed before completion"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report %q does not contain %q", report, want)
+		}
+	}
+	if len(report) > 3000 {
+		t.Errorf("report is %d bytes, want the streams cut to their ends", len(report))
+	}
+}
+
+func TestCLIResultReportNamesAnEmptyStream(t *testing.T) {
+	report := CLIResult{ExitCode: 3}.Report()
+	if !strings.Contains(report, "stdout: (empty)") || !strings.Contains(report, "stderr: (empty)") {
+		t.Errorf("report %q does not say both streams were empty", report)
+	}
+}

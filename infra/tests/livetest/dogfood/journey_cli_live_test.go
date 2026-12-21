@@ -106,12 +106,16 @@ var _ = Describe("CLI", Ordered, Label("live", "dogfood", "cli"), func() {
 		Fail(fmt.Sprintf("%s: %v", step, err))
 	}
 
-	// run runs the CLI with its own deadline and decodes its JSON answer.
-	run := func(step string, timeout time.Duration, out any, args ...string) {
+	// run runs the CLI with its own deadline and decodes its JSON answer. The
+	// result's Report goes in the message of any assertion on that answer, so a
+	// failed step shows what the CLI printed.
+	run := func(step string, timeout time.Duration, out any, args ...string) CLIResult {
 		GinkgoHelper()
 		runCtx, cancelRun := context.WithTimeout(ctx, timeout)
 		defer cancelRun()
-		must(step, cli.LoopscaleJSON(runCtx, out, args...))
+		result, err := cli.LoopscaleJSON(runCtx, out, args...)
+		must(step, err)
+		return result
 	}
 
 	status := func(step string) cliStatus {
@@ -240,9 +244,9 @@ var _ = Describe("CLI", Ordered, Label("live", "dogfood", "cli"), func() {
 				URL    string `json:"url"`
 			} `json:"apps"`
 		}
-		run("step 4: loopscale deploy --json", cliDeployTimeout, &deployed, "deploy", "--json")
-		Expect(deployed.Status).To(Equal("success"), "step 4: the deploy succeeds")
-		Expect(deployed.Apps).To(HaveLen(1), "step 4: the deploy reports the one app")
+		result := run("step 4: loopscale deploy --json", cliDeployTimeout, &deployed, "deploy", "--json")
+		Expect(deployed.Status).To(Equal("success"), "step 4: the deploy succeeds\n%s", result.Report())
+		Expect(deployed.Apps).To(HaveLen(1), "step 4: the deploy reports the one app\n%s", result.Report())
 		Expect(deployed.Apps[0].Name).To(Equal(ProbeApp))
 		Expect(deployed.Apps[0].Status).To(Equal("deployed"))
 		appURL = deployed.Apps[0].URL
@@ -308,8 +312,8 @@ var _ = Describe("CLI", Ordered, Label("live", "dogfood", "cli"), func() {
 		// A deploy of an unchanged source reuses the active release, so the second
 		// deploy changes the source. The revision is fixed, so later runs reuse its image.
 		must("step 7: change the source", WriteCLIProject(cli.Dir, CLIProject, "second release"))
-		run("step 7: loopscale deploy --json", cliDeployTimeout, &deployed, "deploy", "--json")
-		Expect(deployed.Status).To(Equal("success"), "step 7: the second deploy succeeds")
+		result := run("step 7: loopscale deploy --json", cliDeployTimeout, &deployed, "deploy", "--json")
+		Expect(deployed.Status).To(Equal("success"), "step 7: the second deploy succeeds\n%s", result.Report())
 		read := status("step 7")
 		Expect(read.ActiveRelease).ToNot(BeNil(), "step 7: `status` shows an active release")
 		release2 = read.ActiveRelease.ID
