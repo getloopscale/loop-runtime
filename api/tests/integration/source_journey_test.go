@@ -23,6 +23,7 @@ import (
 	"time"
 
 	forge "github.com/getloopscale/argo-workflows-go"
+	"github.com/getloopscale/argo-workflows-go/model"
 	"sigs.k8s.io/yaml"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds"
@@ -109,6 +110,42 @@ func apiRequestPool(t *testing.T) *loopruntimedb.PgxAdapter {
 	}
 	t.Cleanup(adapter.Close)
 	return adapter
+}
+
+// sameSizeOtherArchive is a valid tar.gz of another tree, exactly size bytes
+// long: the gzip header's comment takes up the difference.
+func sameSizeOtherArchive(t *testing.T, size int) []byte {
+	t.Helper()
+	pack := func(comment string) []byte {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		gz.Comment = comment
+		tw := tar.NewWriter(gz)
+		body := "module.exports = 'not the uploaded project'\n"
+		if err := tw.WriteHeader(&tar.Header{Name: "server.js", Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	// A comment adds its bytes and a terminating zero to the header.
+	pad := size - len(pack("")) - 1
+	if pad < 0 {
+		t.Fatalf("the other tree packs to more than %d bytes", size)
+	}
+	out := pack(strings.Repeat("x", pad))
+	if len(out) != size {
+		t.Fatalf("the other archive is %d bytes, want %d", len(out), size)
+	}
+	return out
 }
 
 func journeyTarGz(t *testing.T) []byte {
@@ -255,26 +292,73 @@ func taskArguments(t *testing.T, wf *forge.Workflow, name string) map[string]str
 	return nil
 }
 
-// dependsOn reports whether task waits, directly or through other tasks, for
-// target.
-func dependsOn(tasks map[string]*forge.Task, task, target string, seen map[string]bool) bool {
+// successDependencies are the tasks whose success task needs before it runs.
+// A `dependencies` entry means success in Argo; in a `depends` expression only
+// a top-level `<task>.Succeeded` term does, since a bare name also lets a
+// skipped task through and any `||` can let a failure through.
+func successDependencies(task *forge.Task) []string {
+	deps := append([]string(nil), task.Dependencies...)
+	expr := strings.TrimSpace(task.Depends)
+	if expr == "" || strings.Contains(expr, "||") || strings.ContainsAny(expr, "()!") {
+		return deps
+	}
+	for _, term := range strings.Split(expr, "&&") {
+		if name, ok := strings.CutSuffix(strings.TrimSpace(term), ".Succeeded"); ok {
+			deps = append(deps, name)
+		}
+	}
+	return deps
+}
+
+// waitsForSuccessOf reports whether task runs only after target succeeded,
+// directly or through tasks that each need the success of the next. A target
+// that continues on failure lets its dependents run after it failed.
+func waitsForSuccessOf(tasks map[string]*forge.Task, task, target string, seen map[string]bool) bool {
+	if t := tasks[target]; t == nil || (t.ContinueOn != nil && (t.ContinueOn.Failed || t.ContinueOn.Error)) {
+		return false
+	}
 	if seen[task] {
 		return false
 	}
 	seen[task] = true
-	t := tasks[task]
-	deps := append([]string(nil), t.Dependencies...)
-	for name := range tasks {
-		if t.Depends != "" && strings.Contains(t.Depends, name) {
-			deps = append(deps, name)
-		}
-	}
-	for _, d := range deps {
-		if d == target || dependsOn(tasks, d, target, seen) {
+	for _, d := range successDependencies(tasks[task]) {
+		if d == target || (tasks[d] != nil && waitsForSuccessOf(tasks, d, target, seen)) {
 			return true
 		}
 	}
 	return false
+}
+
+// The check above refuses the DAGs that let a task run after a failed clone.
+func TestTheJourneysDAGCheckRefusesARunAfterAFailedClone(t *testing.T) {
+	clone := &forge.Task{Name: "clone-repo"}
+	cases := map[string]map[string]*forge.Task{
+		"a failure condition":   {"build": {Name: "build", Depends: "clone-repo.Failed"}},
+		"success or failure":    {"build": {Name: "build", Depends: "clone-repo.Succeeded || clone-repo.Failed"}},
+		"any completion":        {"build": {Name: "build", Depends: "clone-repo"}},
+		"a name in another one": {"build": {Name: "build", Depends: "validate.Succeeded"}, "validate": {Name: "validate", Depends: "clone-repo.Failed"}},
+	}
+	for name, tasks := range cases {
+		tasks["clone-repo"] = clone
+		if waitsForSuccessOf(tasks, "build", "clone-repo", map[string]bool{}) {
+			t.Errorf("%s: the check accepted a build that runs after a failed clone", name)
+		}
+	}
+	continued := map[string]*forge.Task{
+		"clone-repo": {Name: "clone-repo", ContinueOn: &model.ContinueOn{Failed: true}},
+		"build":      {Name: "build", Dependencies: []string{"clone-repo"}},
+	}
+	if waitsForSuccessOf(continued, "build", "clone-repo", map[string]bool{}) {
+		t.Error("the check accepted a clone that continues on failure")
+	}
+	ok := map[string]*forge.Task{
+		"clone-repo": clone,
+		"validate":   {Name: "validate", Dependencies: []string{"clone-repo"}},
+		"build":      {Name: "build", Depends: "validate.Succeeded && cache.Succeeded"},
+	}
+	if !waitsForSuccessOf(ok, "build", "clone-repo", map[string]bool{}) {
+		t.Error("the check refused a build that waits for a successful clone")
+	}
 }
 
 // repoRoot is the root of the loop-runtime repository.
@@ -443,7 +527,11 @@ func TestASourceTravelsFromUploadToTheRenderedCloneStep(t *testing.T) {
 	const owner, acct, tenant, other = "source-journey-uid", "acct-source-journey", "tn-source-journey-a", "tn-source-journey-b"
 	forgetBuilds(t, tenant, other)
 	projectCapSeed(t, seed, owner, acct, tenant, other, "starter")
-	t.Cleanup(func() { forgetBuilds(t, tenant, other); projectCapCleanup(t, seed, owner); forgetSources(t, tenant, other) })
+	t.Cleanup(func() {
+		forgetBuilds(t, tenant, other)
+		projectCapCleanup(t, seed, owner)
+		forgetSources(t, tenant, other)
+	})
 	ctx := dbtx.WithTenantScope(context.Background(), tenant)
 
 	adapter := tenantScopedRequestPool(t, 4)
@@ -481,8 +569,8 @@ func TestASourceTravelsFromUploadToTheRenderedCloneStep(t *testing.T) {
 		tasks[task.Name] = task
 	}
 	for name := range tasks {
-		if name != "clone-repo" && !dependsOn(tasks, name, "clone-repo", map[string]bool{}) {
-			t.Errorf("task %s does not wait for clone-repo: it could start after a failed integrity check", name)
+		if name != "clone-repo" && !waitsForSuccessOf(tasks, name, "clone-repo", map[string]bool{}) {
+			t.Errorf("task %s does not wait for clone-repo to succeed: it could start after a failed integrity check", name)
 		}
 	}
 
@@ -517,6 +605,18 @@ func TestASourceTravelsFromUploadToTheRenderedCloneStep(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(corrupt.workspace); len(entries) != 0 {
 		t.Fatalf("the corrupted archive left %d entries in the workspace", len(entries))
+	}
+	// Another valid archive of exactly the same size: only the digest tells it
+	// apart, so this is what proves the clone step checks the digest.
+	if err := os.WriteFile(key, sameSizeOtherArchive(t, len(good)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	swapped := runCloneStep(t, script, unpack, objects, params)
+	if swapped.err == nil || !strings.Contains(swapped.out, `msg="The source of this build failed its integrity check and was not built"`) {
+		t.Fatalf("the clone step took another valid archive of the same size (err=%v):\n%s", swapped.err, swapped.out)
+	}
+	if entries, _ := os.ReadDir(swapped.workspace); len(entries) != 0 {
+		t.Fatalf("the swapped archive left %d entries in the workspace", len(entries))
 	}
 	if err := os.WriteFile(key, good, 0o600); err != nil {
 		t.Fatal(err)
@@ -562,7 +662,11 @@ func TestSourceCollectorKeepsTheSourceOfARetainedBuild(t *testing.T) {
 	const owner, acct, tenant, other = "source-gc-uid", "acct-source-gc", "tn-source-gc-a", "tn-source-gc-b"
 	forgetBuilds(t, tenant, other)
 	projectCapSeed(t, seed, owner, acct, tenant, other, "starter")
-	t.Cleanup(func() { forgetBuilds(t, tenant, other); projectCapCleanup(t, seed, owner); forgetSources(t, tenant, other) })
+	t.Cleanup(func() {
+		forgetBuilds(t, tenant, other)
+		projectCapCleanup(t, seed, owner)
+		forgetSources(t, tenant, other)
+	})
 	worker := &loopruntimedb.PgxAdapter{Pool: workerPool(t)}
 	sources := &store.PostgresSourceArchiveStore{DB: worker}
 	objects := &dirObjects{root: t.TempDir()}
