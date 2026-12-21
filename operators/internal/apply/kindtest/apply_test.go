@@ -82,6 +82,9 @@ func TestUnchangedApplyWritesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitHealthy(t, e.raw, e.ns)
+	// The resourceVersions below are compared across the unchanged applies, so every
+	// controller must be done with what it writes: the worker's Deployment controller too.
+	waitSettled(t, e.raw, e.ns, "jobs", 1)
 	waitFor(t, 3*time.Minute, "ExternalSecret and Certificate ready", func() (bool, error) {
 		es := get(t, e.raw, gvkExternalSecret, e.ns, "web-env")
 		cert := get(t, e.raw, gvkCertificate, e.ns, "web-tls")
