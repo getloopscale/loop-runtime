@@ -247,11 +247,23 @@ func TestABuildReusesTheSignedImagesOfItsCommitAndRebuildsThemFromTheSourceOnceL
 	if reused.Plan.Apps[0].ReusedDigest != digest {
 		t.Fatalf("the build of a signed commit planned %q, want the signed %s", reused.Plan.Apps[0].ReusedDigest, digest)
 	}
+	// It still fetches and verifies its source: the clone step is what a redeploy logs,
+	// and it opens the archive the build names, digest and size checked.
+	if reused.SourceDigest != answer.SourceDigest || reused.SourceSize != answer.SourceSize {
+		t.Fatalf("the reusing build names source %s (%d bytes), want the upload's %s (%d bytes)",
+			reused.SourceDigest, reused.SourceSize, answer.SourceDigest, answer.SourceSize)
+	}
+	cloned := false
 	for _, task := range dagTasks(t, renderedWorkflow(t, reused)) {
 		if strings.Contains(task.Name, "build") || strings.Contains(task.Name, "push") || strings.Contains(task.Name, "install") {
 			t.Errorf("a build that reuses every image runs %s", task.Name)
 		}
+		cloned = cloned || task.Name == "clone-repo"
 	}
+	if !cloned {
+		t.Fatal("a build that reuses every image does not run clone-repo")
+	}
+	r.cloneOf(t, objects)
 	r.finish(t)
 
 	// The registry lost the image, and the API restarted: a new process

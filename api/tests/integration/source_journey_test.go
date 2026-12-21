@@ -450,6 +450,17 @@ func runCloneStep(t *testing.T, script, unpack string, objects *dirObjects, para
 	if err := os.Symlink(unpack, filepath.Join(bin, "source-unpack")); err != nil {
 		t.Fatal(err)
 	}
+	// The PATH holds only what the runner image has and the step uses: the host's git, or
+	// any tool of the host, cannot stand in for the archive the step downloads.
+	for _, tool := range []string{"sh", "bash", "rm", "ls", "cp", "cat"} {
+		host, err := exec.LookPath(tool)
+		if err != nil {
+			t.Fatalf("the clone step needs %s: %v", tool, err)
+		}
+		if err := os.Symlink(host, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	tools := map[string]string{
 		"sleep": "exit 0",
 		// mc cp storage/<bucket>/<key> <dest>; any other subcommand (alias) succeeds.
@@ -467,9 +478,15 @@ func runCloneStep(t *testing.T, script, unpack string, objects *dirObjects, para
 	if strings.Contains(rendered, "{{inputs.parameters.") {
 		t.Fatalf("the clone script names a parameter the workflow does not pass:\n%s", rendered)
 	}
-	cmd := exec.Command("bash", "-c", rendered)
-	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_OBJECTS="+objects.root,
-		"MINIO_ENDPOINT=http://store.invalid", "AWS_ACCESS_KEY_ID=k", "AWS_SECRET_ACCESS_KEY=s")
+	env := []string{"PATH=" + bin, "HOME=" + root, "FAKE_OBJECTS=" + objects.root,
+		"MINIO_ENDPOINT=http://store.invalid", "AWS_ACCESS_KEY_ID=k", "AWS_SECRET_ACCESS_KEY=s"}
+	probe := exec.Command(filepath.Join(bin, "bash"), "-c", "command -v git")
+	probe.Env = env
+	if out, err := probe.CombinedOutput(); err == nil {
+		t.Fatalf("git is on the clone step's PATH (%s): the step must build from the archive alone", strings.TrimSpace(string(out)))
+	}
+	cmd := exec.Command(filepath.Join(bin, "bash"), "-c", rendered)
+	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	return cloneRun{out: string(out), err: err, workspace: filepath.Join(root, "workspace")}
 }
