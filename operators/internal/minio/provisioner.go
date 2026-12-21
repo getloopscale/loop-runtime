@@ -105,7 +105,8 @@ func adminEndpoint(endpoint string) (host string, secure bool, err error) {
 }
 
 // EnsureTenantCredentials creates a MinIO user for the tenant with a policy
-// that restricts access to loop-runtime-builds/{tenantID}/* only.
+// that restricts access to {tenantID}/* in loop-runtime-builds and
+// loop-runtime-build-cache.
 //
 // The user is named "loop-runtime-build-{tenantID}" with a randomly generated secret key.
 // If the user already exists, the existing credentials are preserved.
@@ -118,7 +119,9 @@ func adminEndpoint(endpoint string) (host string, secure bool, err error) {
 //	    "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"],
 //	    "Resource": [
 //	      "arn:aws:s3:::loop-runtime-builds/{tenantID}/*",
-//	      "arn:aws:s3:::loop-runtime-builds"
+//	      "arn:aws:s3:::loop-runtime-build-cache/{tenantID}/*",
+//	      "arn:aws:s3:::loop-runtime-builds",
+//	      "arn:aws:s3:::loop-runtime-build-cache"
 //	    ],
 //	    "Condition": {
 //	      "StringLike": {"s3:prefix": ["{tenantID}/*"]}
@@ -214,7 +217,18 @@ func (p *AdminProvisioner) userExists(ctx context.Context, accessKey string) (bo
 	}
 }
 
-// ensurePolicy creates or updates a MinIO canned policy scoped to the tenant prefix.
+// The buckets a tenant's builds reach, each under the tenant's own prefix: the
+// sources the API publishes, and the dependency cache, which the in-cluster
+// MinIO keeps in a bucket of its own so it can expire
+// (infra/helm/minio/lifecycle-job.yaml).
+const (
+	sourcesBucket    = "loop-runtime-builds"
+	buildCacheBucket = "loop-runtime-build-cache"
+)
+
+// ensurePolicy creates or updates a MinIO canned policy scoped to the tenant
+// prefix. It runs on every reconcile, existing users included, so a change
+// here reaches tenants provisioned before it.
 func (p *AdminProvisioner) ensurePolicy(ctx context.Context, policyName, tenantID string) error {
 	policy := map[string]interface{}{
 		"Version": "2012-10-17",
@@ -227,7 +241,8 @@ func (p *AdminProvisioner) ensurePolicy(ctx context.Context, policyName, tenantI
 					"s3:DeleteObject",
 				},
 				"Resource": []string{
-					fmt.Sprintf("arn:aws:s3:::loop-runtime-builds/%s/*", tenantID),
+					fmt.Sprintf("arn:aws:s3:::%s/%s/*", sourcesBucket, tenantID),
+					fmt.Sprintf("arn:aws:s3:::%s/%s/*", buildCacheBucket, tenantID),
 				},
 			},
 			{
@@ -236,7 +251,8 @@ func (p *AdminProvisioner) ensurePolicy(ctx context.Context, policyName, tenantI
 					"s3:ListBucket",
 				},
 				"Resource": []string{
-					"arn:aws:s3:::loop-runtime-builds",
+					"arn:aws:s3:::" + sourcesBucket,
+					"arn:aws:s3:::" + buildCacheBucket,
 				},
 				"Condition": map[string]interface{}{
 					"StringLike": map[string]string{
