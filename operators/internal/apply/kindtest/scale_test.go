@@ -142,7 +142,9 @@ func watchReplicas(t *testing.T, ns, name string) *replicaWatch {
 				}
 				if ev.Type == watch.Error {
 					w.mu.Lock()
-					w.err = fmt.Errorf("watch error: %v", ev.Object)
+					if ctx.Err() == nil { // Stop cancels the stream, which ends in an error event
+						w.err = fmt.Errorf("watch error: %v", ev.Object)
+					}
 					w.mu.Unlock()
 					return
 				}
@@ -352,7 +354,9 @@ func watchHPAs(t *testing.T, ns string) *hpaWatch {
 		for ev := range stream.ResultChan() {
 			if ev.Type == watch.Error {
 				h.mu.Lock()
-				h.err = fmt.Errorf("watch error: %v", ev.Object)
+				if ctx.Err() == nil { // Stop cancels the stream, which ends in an error event
+					h.err = fmt.Errorf("watch error: %v", ev.Object)
+				}
 				h.mu.Unlock()
 				return
 			}
