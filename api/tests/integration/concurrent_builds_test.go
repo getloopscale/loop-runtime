@@ -16,7 +16,6 @@ package integration
 import (
 	"bytes"
 	"context"
-	"strings"
 	"encoding/json"
 	"fmt"
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
@@ -25,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
