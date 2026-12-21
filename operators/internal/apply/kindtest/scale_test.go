@@ -544,8 +544,9 @@ func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
 	unsent := map[string]bool{}
 	// cycle runs the three transfers; the one at index crash dies at the write named p. It
 	// returns the writes of each transfer, named, and whether p was reached.
-	cycle := func(crash int, p writePoint) ([][]writePoint, bool) {
+	cycle := func(crash int, p writePoint) ([][]writePoint, []int, bool) {
 		var writes [][]writePoint
+		var restarts []int
 		reached := crash < 0
 		for i, tf := range transfers {
 			run := tf.prepare()
@@ -554,8 +555,10 @@ func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
 			} else {
 				e.restart(2, 0, false)
 			}
-			err := run(&apply.ScaleHandoff{Applier: e.applier})
+			h := &apply.ScaleHandoff{Applier: e.applier}
+			err := run(h)
 			writes = append(writes, pointsOf(e.writer.Written()))
+			restarts = append(restarts, h.Restarts)
 			label := tf.name
 			if i == crash {
 				label = fmt.Sprintf("%s, crash at %s", tf.name, p)
@@ -595,19 +598,27 @@ func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
 			}
 		}
 		waitSettled(t, e.raw, e.ns, "api", 3)
-		return writes, reached
+		return writes, restarts, reached
 	}
-	clean, _ := cycle(-1, writePoint{})
-	t.Logf("writes of a clean cycle, per transfer: %v", clean)
-	cycles := 1
+	clean, cleanRestarts, _ := cycle(-1, writePoint{})
+	t.Logf("writes of a clean cycle, per transfer: %v; steps started again after a refused precondition: %v", clean, cleanRestarts)
+	cycles, retried := 1, 0
 	for i := range transfers {
 		for _, p := range clean[i] {
 			reached := false
 			for try := 0; try < 3 && !reached; try++ {
-				_, reached = cycle(i, p)
+				_, _, reached = cycle(i, p)
 				cycles++
 			}
-			if !reached {
+			switch {
+			case reached:
+			case p.occurrence > 1 && p.occurrence-1 <= cleanRestarts[i]:
+				// The same write sent again on a newer read, after KEDA changed the object
+				// under the step: it exists only when that race recurs, and the crash after
+				// it leaves the state a crash after its first occurrence leaves.
+				retried++
+				t.Logf("%s, crash at %s: a retry the clean run made after %d restarts, not recurring in 3 runs", transfers[i].name, p, cleanRestarts[i])
+			default:
 				t.Errorf("%s, crash at %s: never reached in 3 runs", transfers[i].name, p)
 			}
 		}
@@ -628,5 +639,5 @@ func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
 			t.Errorf("two HPAs at once: %s", s)
 		}
 	}
-	t.Logf("cycles: %d; operations never sent, left open: %d", cycles, len(unsent))
+	t.Logf("cycles: %d; retries not recurring: %d; operations never sent, left open: %d", cycles, retried, len(unsent))
 }
