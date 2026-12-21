@@ -1038,7 +1038,6 @@ CREATE TABLE public.source_archive_deletions (
     tenant_id text NOT NULL,
     digest text NOT NULL,
     requested_at timestamp with time zone DEFAULT now() NOT NULL,
-    not_before timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT source_archive_deletions_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT source_archive_deletions_tenant_id_check CHECK ((tenant_id <> ''::text))
 );
@@ -1064,6 +1063,19 @@ CREATE TABLE public.source_archives (
 );
 
 ALTER TABLE ONLY public.source_archives FORCE ROW LEVEL SECURITY;
+
+-- Name: source_publications; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.source_publications (
+    publication_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    source_ref text NOT NULL,
+    digest text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_publications_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text))
+);
+
+ALTER TABLE ONLY public.source_publications FORCE ROW LEVEL SECURITY;
 
 -- Name: source_uploads; Type: TABLE; Schema: public; Owner: -
 
@@ -1642,6 +1654,11 @@ ALTER TABLE ONLY public.source_archive_deletions
 ALTER TABLE ONLY public.source_archives
     ADD CONSTRAINT source_archives_pkey PRIMARY KEY (tenant_id, source_ref);
 
+-- Name: source_publications source_publications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.source_publications
+    ADD CONSTRAINT source_publications_pkey PRIMARY KEY (publication_id);
+
 -- Name: source_uploads source_uploads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.source_uploads
@@ -2033,6 +2050,14 @@ CREATE INDEX idx_secrets_tenant_project_env ON public.secrets USING btree (tenan
 
 CREATE INDEX idx_source_archives_digest ON public.source_archives USING btree (tenant_id, digest);
 
+-- Name: idx_source_publications_created; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_source_publications_created ON public.source_publications USING btree (created_at);
+
+-- Name: idx_source_publications_digest; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_source_publications_digest ON public.source_publications USING btree (tenant_id, digest);
+
 -- Name: idx_source_uploads_ref; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_source_uploads_ref ON public.source_uploads USING btree (tenant_id, source_ref, uploaded_at DESC);
@@ -2423,6 +2448,11 @@ ALTER TABLE ONLY public.scale_sync_queue
 
 ALTER TABLE ONLY public.source_archives
     ADD CONSTRAINT source_archives_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+-- Name: source_publications source_publications_tenant_id_source_ref_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.source_publications
+    ADD CONSTRAINT source_publications_tenant_id_source_ref_fkey FOREIGN KEY (tenant_id, source_ref) REFERENCES public.source_archives(tenant_id, source_ref) ON DELETE CASCADE;
 
 -- Name: source_uploads source_uploads_tenant_id_source_ref_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -2944,6 +2974,18 @@ CREATE POLICY source_archives_tenant_isolation ON public.source_archives USING (
 -- Name: source_archives source_archives_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY source_archives_worker_cross_tenant ON public.source_archives TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: source_publications; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.source_publications ENABLE ROW LEVEL SECURITY;
+
+-- Name: source_publications source_publications_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY source_publications_tenant_isolation ON public.source_publications USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: source_publications source_publications_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY source_publications_worker_cross_tenant ON public.source_publications TO loop_runtime_worker USING (true) WITH CHECK (true);
 
 -- Name: source_uploads; Type: ROW SECURITY; Schema: public; Owner: -
 

@@ -98,7 +98,7 @@ type Deps struct {
 	// SourceObjects removes the source archives the collector deletes from
 	// SourceBucket. Nil runs no collector, which is right only where no source
 	// archive is ever stored.
-	SourceObjects sourcearchive.ObjectRemover
+	SourceObjects sourcearchive.ObjectLister
 	SourceBucket  string
 
 	// CellID scopes the build/release loops to one cell (the controller's
@@ -130,6 +130,11 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 			Bucket: d.SourceBucket, Logger: logger,
 		}
 		loops = append(loops, Loop{"source-archive-collector", collector.Start})
+		reconciler := &sourcearchive.Reconciler{
+			Store: &store.PostgresSourceArchiveStore{DB: d.WorkerPool}, Objects: d.SourceObjects,
+			Bucket: d.SourceBucket, Logger: logger,
+		}
+		loops = append(loops, Loop{"source-archive-reconciler", reconciler.Start})
 	}
 	if d.CellLister != nil {
 		loops = append(loops, Loop{"orphan-detector", placement.NewOrphanDetector(d.CellLister, d.CellStore, logger, 60*time.Second).Start})

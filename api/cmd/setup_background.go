@@ -178,9 +178,9 @@ func startLeaderLoops(
 		deps.Capacity = capacity
 	}
 	if stores.ObjUploader != nil {
-		remover, ok := stores.ObjUploader.(sourcearchive.ObjectRemover)
+		remover, ok := stores.ObjUploader.(sourcearchive.ObjectLister)
 		if !ok {
-			logger.Error("the object store cannot remove objects; source archives will not be collected", "type", fmt.Sprintf("%T", stores.ObjUploader))
+			logger.Error("the object store cannot list and remove objects; source archives will not be collected", "type", fmt.Sprintf("%T", stores.ObjUploader))
 		} else {
 			deps.SourceObjects, deps.SourceBucket = remover, cfg.SourceBucket
 		}

@@ -198,6 +198,21 @@ func (s *S3Store) Remove(ctx context.Context, bucket, key string) error {
 	return nil
 }
 
+// List returns the key of every object in bucket whose key starts with prefix.
+func (s *S3Store) List(ctx context.Context, bucket, prefix string) ([]string, error) {
+	if bucket == "" {
+		return nil, fmt.Errorf("objectstore: list needs a bucket")
+	}
+	var keys []string
+	for object := range s.client.ListObjects(ctx, bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
+		if object.Err != nil {
+			return nil, fmt.Errorf("objectstore: list %s/%s: %w", bucket, prefix, object.Err)
+		}
+		keys = append(keys, object.Key)
+	}
+	return keys, nil
+}
+
 // DeletePrefix removes every object whose key starts with prefix. The prefix
 // must end in "/" so it names a directory: "artifacts/acme/art-1" would also
 // match the objects of "artifacts/acme/art-10".

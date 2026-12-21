@@ -588,7 +588,14 @@ type SourceArchiveDeletion struct {
 	TenantID    string             `json:"tenant_id"`
 	Digest      string             `json:"digest"`
 	RequestedAt pgtype.Timestamptz `json:"requested_at"`
-	NotBefore   pgtype.Timestamptz `json:"not_before"`
+}
+
+type SourcePublication struct {
+	PublicationID pgtype.UUID        `json:"publication_id"`
+	TenantID      string             `json:"tenant_id"`
+	SourceRef     string             `json:"source_ref"`
+	Digest        string             `json:"digest"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
 type SourceUpload struct {

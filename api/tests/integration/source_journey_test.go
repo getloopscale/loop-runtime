@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -89,6 +90,31 @@ func (d *dirObjects) Remove(_ context.Context, bucket, key string) error {
 		return err
 	}
 	return nil
+}
+
+// List returns the keys under prefix in bucket.
+func (d *dirObjects) List(_ context.Context, bucket, prefix string) ([]string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	base := filepath.Join(d.root, bucket)
+	var keys []string
+	err := filepath.WalkDir(base, func(p string, e fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil || e.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(base, p)
+		if err != nil {
+			return err
+		}
+		if key := filepath.ToSlash(rel); strings.HasPrefix(key, prefix) {
+			keys = append(keys, key)
+		}
+		return nil
+	})
+	return keys, err
 }
 
 func (d *dirObjects) has(bucket, key string) bool {

@@ -28,27 +28,22 @@ import (
 // The collector runs on the worker pool, across tenants.
 type PostgresSourceArchiveStore struct {
 	DB *db.PgxAdapter
-	// PublishWindow bounds a publish: the removal it intends before it stores its
-	// object falls due once the window has passed, and the store step is cancelled at
-	// half of it, so the object is written well before the collector may remove it.
-	// Zero is DefaultPublishWindow.
-	PublishWindow time.Duration
+	// StoreTimeout bounds the store step of a publish, which runs inside the
+	// write transaction with its locks held. Zero is DefaultStoreTimeout.
+	StoreTimeout time.Duration
 }
 
-// DefaultPublishWindow is the PublishWindow of a store that sets none: an upload of
-// the largest archive the platform accepts fits in half of it.
-const DefaultPublishWindow = time.Hour
+// DefaultStoreTimeout is the StoreTimeout of a store that sets none.
+const DefaultStoreTimeout = 30 * time.Minute
 
-func (s *PostgresSourceArchiveStore) publishWindow() time.Duration {
-	if s.PublishWindow > 0 {
-		return s.PublishWindow
-	}
-	return DefaultPublishWindow
-}
+// ErrPublicationAbandoned is a publish whose tenant, reference or attempt was gone
+// when it came to store its object: it stored nothing.
+var ErrPublicationAbandoned = errors.New("source archive store: the publish was abandoned before its object was stored")
 
 var (
 	_ sourcearchive.Registry         = (*PostgresSourceArchiveStore)(nil)
 	_ sourcearchive.CollectableStore = (*PostgresSourceArchiveStore)(nil)
+	_ sourcearchive.ReconcileStore   = (*PostgresSourceArchiveStore)(nil)
 )
 
 // inTx runs fn in one transaction of the store's pool.
@@ -77,21 +72,50 @@ func (s *PostgresSourceArchiveStore) lock(ctx context.Context, tx generated.DBTX
 	return nil
 }
 
-// Publish records ref as not resolvable together with a removal of the object
-// due at the end of the publish window, runs storeObject, then makes ref
-// resolvable, deletes that removal and keeps an upload's provenance. Both
-// transactions hold the archive's lock; the object is stored between them, so a
-// long upload holds no connection. A publish that cannot confirm (its tenant was
-// deleted meanwhile) or never returns leaves the removal, and the collector
-// deletes what it stored once the window has passed.
+func (s *PostgresSourceArchiveStore) lockTenant(ctx context.Context, tx generated.DBTX, tenantID string) error {
+	_, err := generated.New().LockTenantForSourcePublication(ctx, tx, tenantID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: tenant %s is gone", ErrPublicationAbandoned, tenantID)
+	}
+	if err != nil {
+		return fmt.Errorf("source archive store: lock tenant %s: %w", tenantID, err)
+	}
+	return nil
+}
+
+func uuidOf(id string) (pgtype.UUID, error) {
+	var u pgtype.UUID
+	if err := u.Scan(id); err != nil {
+		return u, fmt.Errorf("source archive store: publication id %q: %w", id, err)
+	}
+	return u, nil
+}
+
+// Publish reserves ref, then writes its object and makes it resolvable: Reserve
+// and then Write.
 func (s *PostgresSourceArchiveStore) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, storeObject func(context.Context) error) error {
+	publication, err := s.Reserve(ctx, tenantID, ref, rec)
+	if err != nil {
+		return err
+	}
+	return s.Write(ctx, tenantID, ref, publication, rec, storeObject)
+}
+
+// Reserve records ref as not resolvable and one attempt to publish it, under
+// the tenant's key share lock and then the archive's lock, and returns the
+// attempt's id. A reference already recorded with other bytes is refused.
+func (s *PostgresSourceArchiveStore) Reserve(ctx context.Context, tenantID, ref string, rec sourcearchive.Record) (string, error) {
 	ctx = dbtx.WithTenantScope(ctx, tenantID)
 	archiveCommit := rec.CommitSHA
 	if rec.Origin == sourcearchive.OriginUpload {
 		archiveCommit = ""
 	}
 	q := generated.New()
+	var publication string
 	err := s.inTx(ctx, func(tx generated.DBTX) error {
+		if err := s.lockTenant(ctx, tx, tenantID); err != nil {
+			return err
+		}
 		if err := s.lock(ctx, tx, tenantID, rec.Digest); err != nil {
 			return err
 		}
@@ -106,32 +130,67 @@ func (s *PostgresSourceArchiveStore) Publish(ctx context.Context, tenantID, ref 
 			return fmt.Errorf("%w: %s of %s is %s (%d bytes), not %s (%d bytes)",
 				sourcearchive.ErrReferenceConflict, ref, tenantID, kept.Digest, kept.SizeBytes, rec.Digest, rec.Size)
 		}
-		if err := q.IntendSourcePublication(ctx, tx, generated.IntendSourcePublicationParams{
-			TenantID: tenantID, Digest: rec.Digest, WindowSeconds: s.publishWindow().Seconds(),
-		}); err != nil {
-			return fmt.Errorf("source archive store: record the publish of %s for %s: %w", rec.Digest, tenantID, err)
+		publication, err = q.InsertSourcePublication(ctx, tx, generated.InsertSourcePublicationParams{
+			TenantID: tenantID, SourceRef: ref, Digest: rec.Digest,
+		})
+		if err != nil {
+			return fmt.Errorf("source archive store: record the publish of %s for %s: %w", ref, tenantID, err)
 		}
 		return nil
 	})
+	return publication, err
+}
+
+// Write stores the object of a reserved publish and makes its reference
+// resolvable, in one transaction that takes the tenant's key share lock and the
+// archive's lock, in that order, and holds both through the store and the
+// confirmation. It first checks that the tenant, the reference and this attempt
+// are still there; when one is gone it stores nothing and returns
+// ErrPublicationAbandoned. It deletes only this attempt's row. A store that
+// fails, or a connection lost while it runs, rolls everything back and leaves
+// the attempt for the reconciler.
+func (s *PostgresSourceArchiveStore) Write(ctx context.Context, tenantID, ref, publication string, rec sourcearchive.Record, storeObject func(context.Context) error) error {
+	ctx = dbtx.WithTenantScope(ctx, tenantID)
+	id, err := uuidOf(publication)
 	if err != nil {
 		return err
 	}
-	storeCtx, cancel := context.WithTimeout(ctx, s.publishWindow()/2)
-	err = storeObject(storeCtx)
-	cancel()
-	if err != nil {
-		return fmt.Errorf("source archive store: store the object of %s for %s: %w", ref, tenantID, err)
-	}
+	q := generated.New()
 	return s.inTx(ctx, func(tx generated.DBTX) error {
+		if err := s.lockTenant(ctx, tx, tenantID); err != nil {
+			return err
+		}
 		if err := s.lock(ctx, tx, tenantID, rec.Digest); err != nil {
 			return err
+		}
+		live, err := q.SourcePublicationLive(ctx, tx, generated.SourcePublicationLiveParams{
+			PublicationID: id, TenantID: tenantID, SourceRef: ref, Digest: rec.Digest, SizeBytes: rec.Size,
+		})
+		if err != nil {
+			return fmt.Errorf("source archive store: check the publish of %s for %s: %w", ref, tenantID, err)
+		}
+		if !live {
+			return fmt.Errorf("%w: the reservation of %s for %s is gone", ErrPublicationAbandoned, ref, tenantID)
+		}
+		timeout := s.StoreTimeout
+		if timeout <= 0 {
+			timeout = DefaultStoreTimeout
+		}
+		storeCtx, cancel := context.WithTimeout(ctx, timeout)
+		err = storeObject(storeCtx)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("source archive store: store the object of %s for %s: %w", ref, tenantID, err)
 		}
 		n, err := q.ConfirmSourceArchive(ctx, tx, generated.ConfirmSourceArchiveParams{TenantID: tenantID, SourceRef: ref, Digest: rec.Digest})
 		if err != nil {
 			return fmt.Errorf("source archive store: confirm %s of %s: %w", ref, tenantID, err)
 		}
 		if n == 0 {
-			return fmt.Errorf("source archive store: %s of %s was deleted while its object was stored; its removal stays queued", ref, tenantID)
+			return fmt.Errorf("source archive store: %s of %s vanished under its locks", ref, tenantID)
+		}
+		if err := q.DeleteSourcePublication(ctx, tx, id); err != nil {
+			return fmt.Errorf("source archive store: finish the publish of %s for %s: %w", ref, tenantID, err)
 		}
 		if err := q.CancelSourceDeletion(ctx, tx, generated.CancelSourceDeletionParams{TenantID: tenantID, Digest: rec.Digest}); err != nil {
 			return fmt.Errorf("source archive store: cancel the removal of %s for %s: %w", rec.Digest, tenantID, err)
@@ -267,7 +326,8 @@ func (s *PostgresSourceArchiveStore) QueuedRemovals(ctx context.Context, maxDige
 
 // FinishRemoval removes the object of a queued archive and then its queue row,
 // under the archive's lock. A removal a publish cancelled, or an archive a
-// reference names again, is dropped from the queue with the object kept. When
+// reference or a publish in flight names again, is dropped from the queue with
+// the object kept. When
 // removeObject fails, or the commit after it does, the row stays and the next
 // run removes the object again.
 func (s *PostgresSourceArchiveStore) FinishRemoval(ctx context.Context, st sourcearchive.Stored, removeObject func(context.Context) error) (bool, error) {
@@ -284,7 +344,10 @@ func (s *PostgresSourceArchiveStore) FinishRemoval(ctx context.Context, st sourc
 		if !held.Queued {
 			return nil
 		}
-		if !held.Referenced {
+		if held.Referenced == nil {
+			return fmt.Errorf("source archive store: read the removal of %s for %s: no answer", st.Digest, st.TenantID)
+		}
+		if !*held.Referenced {
 			if err := removeObject(ctx); err != nil {
 				return fmt.Errorf("source archive store: remove the object of %s for %s: %w", st.Digest, st.TenantID, err)
 			}
@@ -299,4 +362,80 @@ func (s *PostgresSourceArchiveStore) FinishRemoval(ctx context.Context, st sourc
 		return false, err
 	}
 	return removed, nil
+}
+
+// StalePublications lists at most maxRows publishes, across tenants, that
+// started before startedBefore and never finished.
+func (s *PostgresSourceArchiveStore) StalePublications(ctx context.Context, startedBefore time.Time, maxRows int) ([]sourcearchive.Publication, error) {
+	rows, err := generated.New().ListStaleSourcePublications(ctx, db.Generated(s.DB), generated.ListStaleSourcePublicationsParams{
+		StartedBefore: timestamptz(startedBefore), MaxRows: int32(min(maxRows, 1<<20)), //nolint:gosec // bounded above
+	})
+	if err != nil {
+		return nil, fmt.Errorf("source archive store: list unfinished publishes: %w", err)
+	}
+	out := make([]sourcearchive.Publication, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, sourcearchive.Publication{ID: r.PublicationID, TenantID: r.TenantID, Ref: r.SourceRef, Digest: r.Digest})
+	}
+	return out, nil
+}
+
+// AbandonPublication drops one unfinished publish, under the archive's lock,
+// and the reference it reserved when that is still not ready and no other
+// publish of it is in flight. A write of the publish that comes later finds it
+// gone and stores nothing.
+func (s *PostgresSourceArchiveStore) AbandonPublication(ctx context.Context, p sourcearchive.Publication) error {
+	id, err := uuidOf(p.ID)
+	if err != nil {
+		return err
+	}
+	return s.inTx(ctx, func(tx generated.DBTX) error {
+		if err := s.lock(ctx, tx, p.TenantID, p.Digest); err != nil {
+			return err
+		}
+		if _, err := generated.New().AbandonSourcePublication(ctx, tx, id); err != nil {
+			return fmt.Errorf("source archive store: abandon the publish %s of %s: %w", p.ID, p.TenantID, err)
+		}
+		return nil
+	})
+}
+
+func (s *PostgresSourceArchiveStore) accounted(ctx context.Context, tx generated.DBTX, st sourcearchive.Stored) (bool, error) {
+	accounted, err := generated.New().SourceObjectAccounted(ctx, tx, generated.SourceObjectAccountedParams{TenantID: st.TenantID, Digest: st.Digest})
+	if err != nil {
+		return false, fmt.Errorf("source archive store: account for %s of %s: %w", st.Digest, st.TenantID, err)
+	}
+	if accounted == nil {
+		return false, fmt.Errorf("source archive store: account for %s of %s: no answer", st.Digest, st.TenantID)
+	}
+	return *accounted, nil
+}
+
+// ObjectAccounted reports whether a reference, a publish in flight or a queued
+// removal accounts for an archive object, without its lock: a cheap first look
+// that RemoveOrphan repeats under the lock.
+func (s *PostgresSourceArchiveStore) ObjectAccounted(ctx context.Context, st sourcearchive.Stored) (bool, error) {
+	return s.accounted(ctx, db.Generated(s.DB), st)
+}
+
+// RemoveOrphan runs removeObject for an archive object nothing accounts for,
+// under the archive's lock, after checking again that nothing does. A publish
+// of the archive waits for the lock and then stores the object anew.
+func (s *PostgresSourceArchiveStore) RemoveOrphan(ctx context.Context, st sourcearchive.Stored, removeObject func(context.Context) error) (bool, error) {
+	removed := false
+	err := s.inTx(ctx, func(tx generated.DBTX) error {
+		if err := s.lock(ctx, tx, st.TenantID, st.Digest); err != nil {
+			return err
+		}
+		accounted, err := s.accounted(ctx, tx, st)
+		if err != nil || accounted {
+			return err
+		}
+		if err := removeObject(ctx); err != nil {
+			return fmt.Errorf("source archive store: remove the orphan %s of %s: %w", st.Digest, st.TenantID, err)
+		}
+		removed = true
+		return nil
+	})
+	return removed, err
 }

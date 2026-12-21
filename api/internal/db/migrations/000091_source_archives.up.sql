@@ -20,10 +20,11 @@
 -- holds them has no expiry rule, so a retained build can be redeployed however old it is.
 --
 -- A reference is written before its object and is not resolvable (ready = false) until
--- the object is stored: a failed or interrupted upload leaves nothing a build can name,
--- and the pending row keeps the collector away from the object while it is uploaded.
+-- the object is stored: a failed or interrupted upload leaves nothing a build can name.
 -- Publishing, resolving and collecting one archive take the same transaction-scoped
--- advisory lock on (tenant, digest).
+-- advisory lock on (tenant, digest); a publish takes a key share lock on its tenant row
+-- first, so a team deletion, which locks the rows for update, runs before or after the
+-- publish's steps, never between them. source_publications below has the protocol.
 
 BEGIN;
 
@@ -94,22 +95,58 @@ BEGIN
 END
 $$;
 
--- source_archive_deletions: the archives whose object is to be removed. The collector
--- deletes an archive's references and queues its removal in one transaction, then removes
--- the object and the queue row in another, both under the archive's lock: a crash or a
--- failed removal leaves the row, and the next run removes the object again (removing a
--- missing object succeeds). Deleting a tenant queues all of its archives in the eviction
--- transaction. No foreign key to tenants: the queue outlives the tenant it empties.
+-- source_publications: the publishes in flight, one row per attempt. A publish runs in
+-- two transactions, each under the tenant's key share lock and then the archive's lock:
 --
--- A publish writes a row too, before it stores its object, due once the publish's
--- window has passed (not_before), and deletes it when it confirms the reference: a
--- publish whose reference was deleted meanwhile (its tenant went) or that never finished
--- leaves a removal of whatever it stored. The collector takes only due rows.
+--   reserve  records the reference as not ready and this row, and commits;
+--   write    checks the tenant, the reference and this row again, stores the object
+--            with both locks held, makes the reference ready and deletes this row
+--            (only this one), in one transaction.
+--
+-- A write whose tenant or row is gone stores nothing. A write that fails, or whose
+-- connection drops while the store still runs, leaves this row: the reconciler
+-- (sourcearchive.Reconciler) drops a row older than its window together with its
+-- reservation, and removes, under the archive's lock, any object of the bucket that no
+-- reference and no publish accounts for, the objects of deleted tenants included. The
+-- window only schedules that recovery: a write that resumes after it finds its row gone.
+CREATE TABLE source_publications (
+    publication_id UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id      TEXT        NOT NULL,
+    source_ref     TEXT        NOT NULL,
+    digest         TEXT        NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    FOREIGN KEY (tenant_id, source_ref) REFERENCES source_archives (tenant_id, source_ref) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_source_publications_digest ON source_publications (tenant_id, digest);
+CREATE INDEX idx_source_publications_created ON source_publications (created_at);
+
+ALTER TABLE source_publications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE source_publications FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY source_publications_tenant_isolation ON source_publications
+    USING      (tenant_id = current_setting('app.tenant_id', true))
+    WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'loop_runtime_worker') THEN
+        EXECUTE 'CREATE POLICY source_publications_worker_cross_tenant ON source_publications TO loop_runtime_worker USING (true) WITH CHECK (true)';
+    END IF;
+END
+$$;
+
+-- source_archive_deletions: the archives whose object is to be removed, and nothing else.
+-- The collector deletes an archive's references and queues its removal in one
+-- transaction, then removes the object and the queue row in another, both under the
+-- archive's lock: a crash or a failed removal leaves the row, and the next run removes
+-- the object again (removing a missing object succeeds). Deleting a tenant queues all of
+-- its archives, and the ones its publishes reserved, in the eviction transaction. No
+-- foreign key to tenants: the queue outlives the tenant it empties.
 CREATE TABLE source_archive_deletions (
     tenant_id    TEXT        NOT NULL CHECK (tenant_id <> ''),
     digest       TEXT        NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
     requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    not_before   TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant_id, digest)
 );
 
@@ -132,7 +169,8 @@ $$;
 -- derives from the code.
 GRANT SELECT, INSERT, UPDATE, DELETE ON source_archives TO loop_runtime_worker;
 GRANT SELECT, INSERT ON source_uploads TO loop_runtime_worker;
-GRANT SELECT, INSERT, UPDATE, DELETE ON source_archive_deletions TO loop_runtime_worker;
+GRANT SELECT, INSERT, DELETE ON source_archive_deletions TO loop_runtime_worker;
+GRANT SELECT, INSERT, DELETE ON source_publications TO loop_runtime_worker;
 GRANT USAGE, SELECT ON SEQUENCE source_uploads_id_seq TO loop_runtime_worker;
 
 COMMIT;

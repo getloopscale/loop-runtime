@@ -117,6 +117,8 @@ type stubObjectRemover struct{}
 
 func (stubObjectRemover) Remove(context.Context, string, string) error { return nil }
 
+func (stubObjectRemover) List(context.Context, string, string) ([]string, error) { return nil, nil }
+
 // Source archives are collected by reference only where an object store is
 // wired to remove them; nothing else expires them.
 func TestBuildAddsTheSourceCollectorOnlyWithAnObjectRemover(t *testing.T) {
@@ -126,7 +128,10 @@ func TestBuildAddsTheSourceCollectorOnlyWithAnObjectRemover(t *testing.T) {
 	if slices.Contains(without, "source-archive-collector") {
 		t.Errorf("loops without an object store = %v, want no collector", without)
 	}
-	if !slices.Contains(with, "source-archive-collector") {
-		t.Errorf("loops with an object store = %v, want the source archive collector", with)
+	if !slices.Contains(with, "source-archive-collector") || !slices.Contains(with, "source-archive-reconciler") {
+		t.Errorf("loops with an object store = %v, want the source archive collector and reconciler", with)
+	}
+	if slices.Contains(without, "source-archive-reconciler") {
+		t.Errorf("loops without an object store = %v, want no reconciler", without)
 	}
 }
