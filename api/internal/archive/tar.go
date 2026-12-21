@@ -59,6 +59,10 @@ var DefaultLimits = Limits{
 	StreamBytes: maxStreamSize,
 }
 
+// Effective is the limits an extraction applies: every zero field takes its
+// default.
+func (l Limits) Effective() Limits { return l.withDefaults() }
+
 func (l Limits) withDefaults() Limits {
 	if l.Entries <= 0 {
 		l.Entries = DefaultLimits.Entries

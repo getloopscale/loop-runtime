@@ -144,7 +144,10 @@ func (p *Packed) fill(r io.Reader, strip int, limits archive.Limits) error {
 	if files == 0 {
 		return ErrEmptySource
 	}
-	p.Archive, err = writeCanonical(p.Tree, p.Path)
+	// The canonical archive also names the directories the upload only implied, and
+	// the runner extracts it with the default limits: it must fit both budgets.
+	maxEntries := min(limits.Effective().Entries, archive.DefaultLimits.Entries)
+	p.Archive, err = writeCanonical(p.Tree, p.Path, maxEntries)
 	return err
 }
 
@@ -163,8 +166,9 @@ func (p *Packed) Upload(ctx context.Context, up Uploader, bucket, tenantID strin
 
 // writeCanonical writes the tree under root as a tar.gz with entries in lexical
 // order, fixed ownership and time, and only the executable bit kept from the
-// mode; it returns the digest and size of what it wrote.
-func writeCanonical(root, path string) (Archive, error) {
+// mode; it returns the digest and size of what it wrote. A tree of more than
+// maxEntries entries, directories included, is refused.
+func writeCanonical(root, path string, maxEntries int) (Archive, error) {
 	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // G304: path is inside Pack's private work dir
 	if err != nil {
 		return Archive{}, fmt.Errorf("create archive: %w", err)
@@ -179,12 +183,16 @@ func writeCanonical(root, path string) (Archive, error) {
 	gz.ModTime = canonicalTime
 	tw := tar.NewWriter(gz)
 
+	entries := 0
 	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if p == root {
 			return nil
+		}
+		if entries++; entries > maxEntries {
+			return fmt.Errorf("%w: the canonical archive has more than %d entries", archive.ErrFileCountLimit, maxEntries)
 		}
 		return writeEntry(tw, root, p, d)
 	})

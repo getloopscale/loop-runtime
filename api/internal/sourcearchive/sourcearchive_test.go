@@ -130,6 +130,26 @@ func TestPackReadsEntriesNamedFromTheCurrentDirectory(t *testing.T) {
 	}
 }
 
+// The canonical archive names every directory the tree has, also those the
+// upload only implied by a file's path, and the runner counts them against the
+// same entry budget. Pack refuses a tree whose canonical archive is over it,
+// before any reference names it, rather than publish one the runner refuses.
+func TestPackRefusesATreeWhoseCanonicalArchiveIsOverTheEntryBudget(t *testing.T) {
+	upload := tarGz(t, entry{name: "a/b/c/run.js", body: "deep"})
+	_, err := sourcearchive.Pack(bytes.NewReader(upload), 0, archive.Limits{Entries: 3})
+	if !errors.Is(err, archive.ErrFileCountLimit) || !sourcearchive.Refused(err) {
+		t.Fatalf("Pack of one file under three implied directories with 3 entries allowed = %v; want a refusal over the entry limit", err)
+	}
+	packed, err := sourcearchive.Pack(bytes.NewReader(upload), 0, archive.Limits{Entries: 4})
+	if err != nil {
+		t.Fatalf("Pack with room for the canonical entries: %v", err)
+	}
+	t.Cleanup(packed.Close)
+	if _, err := sourcearchive.Unpack(packed.Path, packed.Digest, packed.Size, t.TempDir()); err != nil {
+		t.Fatalf("the runner refused what Pack published: %v", err)
+	}
+}
+
 func TestPackRefusesUnsafeEntries(t *testing.T) {
 	cases := map[string][]byte{
 		"parent path":   tarGz(t, entry{name: "../escape", body: "x"}),
