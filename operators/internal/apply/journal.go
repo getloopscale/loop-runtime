@@ -170,8 +170,8 @@ func (j *ConfigMapJournal) mutate(ctx context.Context, change func(map[string]st
 //     when the audit log shows the request finished with a refusal.
 //   - APPLY ended when the object holds the operation's revision or a newer one, or when the
 //     audit log shows the request finished.
-//   - DELETE ended when the object is gone or has another UID, or when the audit log shows the
-//     request was refused.
+//   - DELETE ended when the object is gone, has another UID or is being deleted, or when the
+//     audit log shows the request finished.
 //   - Any operation ended without effect when the audit log holds no record of it and it is
 //     older than NotReceivedAfter: no request of it can still reach the API server.
 //
@@ -215,10 +215,10 @@ func (a *Applier) ended(ctx context.Context, op Operation) (bool, error) {
 		}
 		return a.auditEnded(ctx, op, func(code int) bool { return code != 504 })
 	case OpDelete:
-		if live == nil || live.GetUID() != op.Ref.UID {
+		if live == nil || live.GetUID() != op.Ref.UID || live.GetDeletionTimestamp() != nil {
 			return true, nil
 		}
-		return a.auditEnded(ctx, op, func(code int) bool { return code >= 400 && code != 504 })
+		return a.auditEnded(ctx, op, func(code int) bool { return code != 504 })
 	}
 	return false, fmt.Errorf("journal: unknown operation kind %q", op.Kind)
 }

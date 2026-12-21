@@ -48,10 +48,65 @@ const (
 // it back, restores the route and lets the Rollout resume its last step. The Rollout's own
 // status never authorizes the rebuild alone.
 func (a *Applier) RecoverWeightedService(ctx context.Context, w WeightedRoute) ([]RecoveryStep, error) {
-	if _, err := a.Apply(ctx, w.Weighted); err != nil {
+	ref := RefOf(w.Weighted.Object)
+	live, err := a.get(ctx, ref)
+	if err != nil {
 		return nil, err
 	}
-	return []RecoveryStep{StepRecreated}, nil
+	if live != nil {
+		return nil, nil
+	}
+	var steps []RecoveryStep
+
+	if err := a.setRolloutPaused(ctx, w.Rollout, true); err != nil {
+		return steps, err
+	}
+	steps = append(steps, StepPaused)
+
+	if _, err := a.Apply(ctx, w.Fallback); err != nil {
+		return steps, fmt.Errorf("weighted recovery: fallback route: %w", err)
+	}
+	steps = append(steps, StepFallbackRoute)
+
+	if err := a.verifyStableEndpoints(ctx, w); err != nil {
+		return steps, err
+	}
+	steps = append(steps, StepStableVerified)
+
+	// Create only: once the object exists, Argo Rollouts may write the weights of the
+	// current step at any time, and a declarative write right after would race it.
+	recreate := w.Weighted
+	recreate.Mode = ModeCreateOnly
+	if _, err := a.Apply(ctx, recreate); err != nil {
+		return steps, fmt.Errorf("weighted recovery: recreate %s: %w", ref, err)
+	}
+	steps = append(steps, StepRecreated)
+
+	back, err := a.get(ctx, ref)
+	if err != nil {
+		return steps, err
+	}
+	if back == nil {
+		return steps, fmt.Errorf("weighted recovery: %s absent after its create", ref)
+	}
+	if err := a.checkIdentity(back); err != nil {
+		return steps, fmt.Errorf("weighted recovery: %w", err)
+	}
+	if err := sameBackends(w.Weighted.Object, back); err != nil {
+		return steps, fmt.Errorf("weighted recovery: %s: %w", ref, err)
+	}
+	steps = append(steps, StepWeightsRead)
+
+	if _, err := a.Apply(ctx, w.Route); err != nil {
+		return steps, fmt.Errorf("weighted recovery: restore route: %w", err)
+	}
+	steps = append(steps, StepRouteRestored)
+
+	if err := a.setRolloutPaused(ctx, w.Rollout, false); err != nil {
+		return steps, err
+	}
+	steps = append(steps, StepResumed)
+	return steps, nil
 }
 
 // setRolloutPaused sets spec.paused of the Rollout. spec.paused is the field Argo Rollouts
@@ -112,6 +167,48 @@ func (a *Applier) verifyStableEndpoints(ctx context.Context, w WeightedRoute) er
 	}
 	if ready == 0 {
 		return fmt.Errorf("weighted recovery: %s has no ready endpoint", w.StableService)
+	}
+	return nil
+}
+
+// sameBackends checks that the weighted service read back routes to exactly the services the
+// desired one names, with weights that add up to 100. The weights themselves may already be
+// the ones Argo Rollouts set for the current step.
+func sameBackends(desired, live *unstructured.Unstructured) error {
+	backends := func(u *unstructured.Unstructured) (map[string]int64, error) {
+		list, _, err := unstructured.NestedSlice(u.Object, "spec", "weighted", "services")
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]int64{}
+		for _, item := range list {
+			m, ok := item.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("weighted service entry %v is not an object", item)
+			}
+			name, _ := m["name"].(string)
+			weight, _ := m["weight"].(int64)
+			out[name] = weight
+		}
+		return out, nil
+	}
+	want, err := backends(desired)
+	if err != nil {
+		return fmt.Errorf("desired weights: %w", err)
+	}
+	got, err := backends(live)
+	if err != nil {
+		return fmt.Errorf("read weights: %w", err)
+	}
+	total := int64(0)
+	for name, weight := range got {
+		if _, ok := want[name]; !ok {
+			return fmt.Errorf("routes to %q, which the desired service does not name (%v)", name, got)
+		}
+		total += weight
+	}
+	if len(got) != len(want) || total != 100 {
+		return fmt.Errorf("holds %v, want the services of %v with weights adding up to 100", got, want)
 	}
 	return nil
 }

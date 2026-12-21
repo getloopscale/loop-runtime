@@ -181,12 +181,45 @@ func RefOf(u *unstructured.Unstructured) ObjectRef {
 // Apply writes one child and returns what it did.
 func (a *Applier) Apply(ctx context.Context, d Desired) (Outcome, error) {
 	obj := a.stamp(d.Object)
-	cfg := declarative(obj, nil)
-	if err := a.Writer.Apply(ctx, client.ApplyConfigurationFromUnstructured(cfg),
-		client.FieldOwner(ManagerDeclarative), client.ForceOwnership); err != nil {
-		return Unchanged, a.writeError(RefOf(obj), err)
+	ref := RefOf(obj)
+
+	live, err := a.get(ctx, ref)
+	if err != nil {
+		return Unchanged, err
 	}
-	return Applied, nil
+	created := false
+	if live == nil {
+		live, err = a.create(ctx, obj)
+		if err != nil {
+			return Unchanged, err
+		}
+		created = true
+	}
+	if err := a.checkIdentity(live); err != nil {
+		return Unchanged, err
+	}
+	if live.GetDeletionTimestamp() != nil {
+		// A write now would land on an object about to disappear. The next reconcile
+		// creates it again once it is gone.
+		return Unchanged, fmt.Errorf("%s: %w", ref, ErrTerminating)
+	}
+	if d.Mode == ModeCreateOnly {
+		return outcome(created, false), nil
+	}
+
+	cfg := declarative(obj, d.CreateOnly)
+	cfg.SetResourceVersion(live.GetResourceVersion())
+	needed, err := a.needsApply(ctx, cfg, live)
+	if err != nil {
+		return Unchanged, err
+	}
+	if !needed {
+		return outcome(created, false), nil
+	}
+	if err := a.applyDeclarative(ctx, cfg, ref, false); err != nil {
+		return Unchanged, err
+	}
+	return outcome(created, true), nil
 }
 
 func outcome(created, applied bool) Outcome {
@@ -352,7 +385,10 @@ func (a *Applier) Delete(ctx context.Context, ref ObjectRef) error {
 	obj.SetGroupVersionKind(ref.GVK)
 	obj.SetNamespace(ref.Namespace)
 	obj.SetName(ref.Name)
+	uid := ref.UID
+	rv := ref.ResourceVersion
 	err := a.Writer.Delete(WithAuditID(ctx, op.ID), obj,
+		client.Preconditions{UID: &uid, ResourceVersion: &rv},
 		client.PropagationPolicy(metav1.DeletePropagationForeground))
 	switch {
 	case apierrors.IsNotFound(err):
@@ -381,7 +417,7 @@ func (a *Applier) Prune(ctx context.Context, namespace string, kinds []schema.Gr
 			return err
 		}
 		for _, item := range items {
-			if want[key(kinds[i], item.GetName())] {
+			if want[key(kinds[i], item.GetName())] || item.GetDeletionTimestamp() != nil {
 				continue
 			}
 			if err := a.Delete(ctx, RefOf(&item)); err != nil {
@@ -428,6 +464,13 @@ func (a *Applier) listOwned(ctx context.Context, namespace string, kind schema.G
 // answer while a recorded operation has no evidence of its end: a CREATE the API server
 // admitted may still reach storage after the list.
 func (a *Applier) ConfirmAbsence(ctx context.Context, namespace string, kinds []schema.GroupVersionKind) (bool, error) {
+	open, err := a.Resolve(ctx)
+	if err != nil {
+		return false, err
+	}
+	if len(open) > 0 {
+		return false, fmt.Errorf("%w: %d open, first %s %s", ErrIndeterminate, len(open), open[0].Kind, open[0].Ref)
+	}
 	for _, kind := range kinds {
 		items, err := a.listOwned(ctx, namespace, kind)
 		if err != nil {
