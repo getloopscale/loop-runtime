@@ -111,6 +111,25 @@ func TestPackGivesOneDigestPerTree(t *testing.T) {
 	}
 }
 
+// The CLI names every entry ./<path>, since tar reads a name that starts with @
+// as another archive. Such an upload is the same tree as one without the
+// prefix, and an npm scope keeps its @.
+func TestPackReadsEntriesNamedFromTheCurrentDirectory(t *testing.T) {
+	dotted := tarGz(t,
+		entry{name: "./@scope/pkg/index.js", body: "scoped"},
+		entry{name: "./server.js", body: "app"},
+	)
+	plain := tarGz(t,
+		entry{name: "@scope/pkg/index.js", body: "scoped"},
+		entry{name: "server.js", body: "app"},
+	)
+	_, fromDotted := pack(t, dotted, 0)
+	_, fromPlain := pack(t, plain, 0)
+	if fromDotted != fromPlain {
+		t.Fatalf("./ named entries packed to %+v, plain ones to %+v", fromDotted, fromPlain)
+	}
+}
+
 func TestPackRefusesUnsafeEntries(t *testing.T) {
 	cases := map[string][]byte{
 		"parent path":   tarGz(t, entry{name: "../escape", body: "x"}),
