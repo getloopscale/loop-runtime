@@ -139,7 +139,7 @@ tasks:
         esac
         # The job runs mc from the image the release runs it from, whatever registry the
         # profile pulls from.
-        mc_image=$(helm --kube-context {{.CORE_CONTEXT}} -n loop-runtime-system get values minio --all -o json \
+        mc_image=$(HELM_KUBECONTEXT={{.CORE_CONTEXT}} helm -n loop-runtime-system get values minio --all -o json \
           | yq -p json -r '(.mcImage.repository // "") + ":" + (.mcImage.tag // "")')
         case "$mc_image" in
           :* | *:)

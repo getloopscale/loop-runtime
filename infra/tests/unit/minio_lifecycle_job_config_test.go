@@ -226,7 +226,8 @@ func TestTheLifecycleJobRunsTheMcImageOfTheMinioRelease(t *testing.T) {
 			applied := filepath.Join(dir, "applied")
 			stubs := map[string]string{
 				"kubectl": "#!/bin/sh\ncase \"$*\" in *'apply -f -'*) cat >" + applied + " ;; *'apply -f '*) cp \"$(echo \"$*\" | sed 's/.*apply -f //')\" " + applied + " ;; esac\nexit 0\n",
-				"helm":    "#!/bin/sh\ncase \"$*\" in *'get values minio'*) printf '%s' \"$VALUES\" ;; esac\nexit 0\n",
+				// The release is read in the core cluster, the one the job is applied to.
+				"helm": "#!/bin/sh\n[ \"$HELM_KUBECONTEXT\" = core ] || { echo \"helm ran in context '$HELM_KUBECONTEXT'\" >&2; exit 1; }\ncase \"$*\" in *'get values minio'*) printf '%s' \"$VALUES\" ;; esac\nexit 0\n",
 			}
 			for n, body := range stubs {
 				if err := os.WriteFile(filepath.Join(dir, n), []byte(body), 0o755); err != nil { //nolint:gosec // an executable stand-in
