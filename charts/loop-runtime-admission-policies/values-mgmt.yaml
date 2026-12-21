@@ -17,6 +17,8 @@
 # no policy-controller, producing orphaned resources.
 
 vaps:
+  # Cell delivery runs on cells only.
+  cellDelivery: false
   # The only policy this install exists for.
   protectPlatformDeletes: true
   # ADR D3 — Warn until T2.3 flips it, gated on the observation window.

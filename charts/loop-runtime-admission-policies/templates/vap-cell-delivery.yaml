@@ -1,0 +1,244 @@
+{{- if .Values.vaps.cellDelivery }}
+{{- $agent := printf "system:serviceaccount:loop-runtime-system:%s" .Values.cellDelivery.agentServiceAccount }}
+{{- $operator := printf "system:serviceaccount:loop-runtime-system:%s" .Values.cellDelivery.operatorServiceAccount }}
+# The delivery contract of a cell (#1066). Every write to an EnvironmentRelease,
+# and every write the cell operator makes to a tenant object, is checked against
+# the CellEnvironment named `environment` in the namespace of the request. The
+# tenant controller writes that parameter from the environment's registration.
+#
+# The bindings resolve the parameter in the request's namespace (paramRef.name
+# without a namespace) and deny when it is missing, for every identity. The
+# release binding selects every namespace: a release belongs nowhere else. The
+# binding of the operator's writes selects the delivery namespaces by the label
+# the tenant controller sets when it creates them, because it matches kinds
+# every other namespace holds too; a third policy, with no parameter, refuses
+# any operator write outside a namespace with that label, so removing the label
+# takes authority away and never adds it. Tenants have no write access to
+# namespaces.
+# The parameter lives in the namespace it authorizes, so it is deleted with it:
+# a namespace deleted and created again under the same name has no parameter,
+# and every write is denied until the tenant controller authorizes it again.
+# (CEL cannot compare the namespace UID: namespaceObject.metadata exposes no
+# uid. The operator checks spec.namespaceUID before it writes.)
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-environment-release
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: runtime.getloopscale.com/v1
+    kind: CellEnvironment
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["runtime.getloopscale.com"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["environmentreleases", "environmentreleases/status"]
+  # The API server resolves the parameter before it evaluates matchConditions
+  # (Observed on Kubernetes 1.34.1: a missing parameter denies even the
+  # namespace controller). So the in-tree actors below skip the validations
+  # only while the parameter exists, and namespace teardown depends on the
+  # tenant controller holding a finalizer on the CellEnvironment until no
+  # object these policies match is left in the namespace (B33).
+  matchConditions:
+    - name: exclude-in-tree-controllers
+      expression: >-
+        !request.userInfo.username.startsWith('system:serviceaccount:kube-system:')
+        && request.userInfo.username != 'system:kube-controller-manager'
+  variables:
+    - name: release
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: specChanged
+      expression: "request.operation == 'CREATE' || (request.operation == 'UPDATE' && object.spec != oldObject.spec)"
+    - name: finalizersChanged
+      expression: >-
+        request.operation == 'UPDATE' &&
+        (has(object.metadata.finalizers) ? object.metadata.finalizers : []) !=
+        (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : [])
+  validations:
+    - expression: "params.spec.role == 'App'"
+      message: "An EnvironmentRelease belongs in an App namespace of its environment."
+      reason: Forbidden
+    - expression: "variables.release.spec.identity == params.spec.identity"
+      message: "The release names another tenant, project or environment than the namespace's registration."
+      reason: Forbidden
+    - expression: "!variables.specChanged || object.spec.epoch == params.spec.epoch"
+      messageExpression: "'The release is for epoch ' + string(object.spec.epoch) + ' but the cell authorizes epoch ' + string(params.spec.epoch) + '.'"
+      reason: Forbidden
+    - expression: "request.operation != 'UPDATE' || !variables.specChanged || object.spec.revision > oldObject.spec.revision"
+      message: "A changed release spec must carry a higher revision."
+      reason: Invalid
+    - expression: "request.userInfo.username != '{{ $agent }}' || request.operation != 'CREATE' || !has(object.metadata.finalizers) || size(object.metadata.finalizers) == 0"
+      message: "The delivery agent does not set finalizers; the cell operator owns them."
+      reason: Forbidden
+    - expression: "request.userInfo.username != '{{ $agent }}' || !variables.finalizersChanged"
+      message: "The delivery agent does not change finalizers; the cell operator owns them."
+      reason: Forbidden
+    - expression: "request.userInfo.username != '{{ $operator }}' || !variables.specChanged"
+      message: "The cell operator does not change a release spec; the delivery agent owns it."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-environment-release
+spec:
+  policyName: loop-runtime-environment-release
+  validationActions: [Deny]
+  paramRef:
+    name: environment
+    parameterNotFoundAction: Deny
+---
+# What the cell operator writes into a tenant namespace. Only the operator's own
+# requests match: the controllers that derive objects from these (Rollouts,
+# KEDA, cert-manager) keep their own permissions.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-cell-operator-writes
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: runtime.getloopscale.com/v1
+    kind: CellEnvironment
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["services"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["deployments"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["jobs"]
+      - apiGroups: ["policy"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["poddisruptionbudgets"]
+      - apiGroups: ["autoscaling"]
+        apiVersions: ["v2", "v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["horizontalpodautoscalers"]
+      - apiGroups: ["argoproj.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["rollouts", "analysistemplates"]
+      - apiGroups: ["keda.sh"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["scaledobjects"]
+      - apiGroups: ["http.keda.sh"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["httpscaledobjects"]
+      - apiGroups: ["traefik.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["ingressroutes", "middlewares", "traefikservices"]
+      - apiGroups: ["cert-manager.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["certificates"]
+  matchConditions:
+    - name: cell-operator-only
+      expression: "request.userInfo.username == '{{ $operator }}'"
+  variables:
+    - name: obj
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: labels
+      expression: "has(variables.obj.metadata.labels) ? variables.obj.metadata.labels : {}"
+    - name: pod
+      expression: >-
+        request.operation == 'DELETE' ? null :
+        has(object.spec) && has(object.spec.template) && has(object.spec.template.spec) ? object.spec.template.spec : null
+    - name: containers
+      expression: >-
+        variables.pod == null ? [] :
+        variables.pod.containers + (has(variables.pod.initContainers) ? variables.pod.initContainers : [])
+  validations:
+    - expression: >-
+        variables.labels[?'runtime.getloopscale.com/tenant-uid'].orValue('') == params.spec.identity.tenantUID &&
+        variables.labels[?'runtime.getloopscale.com/project-uid'].orValue('') == params.spec.identity.projectUID &&
+        variables.labels[?'runtime.getloopscale.com/environment-uid'].orValue('') == params.spec.identity.environmentUID
+      message: "The object is not labelled with the tenant, project and environment UIDs of the namespace's registration."
+      reason: Forbidden
+    - expression: "(request.resource.resource == 'jobs') == (params.spec.role == 'Run')"
+      message: "Jobs go to the environment's Run namespace and nothing else does."
+      reason: Forbidden
+    - expression: "variables.containers.all(c, c.image.matches('@sha256:[0-9a-f]{64}$'))"
+      message: "Every container image is referenced by digest."
+      reason: Forbidden
+    - expression: >-
+        variables.pod == null || (
+          !(has(variables.pod.hostNetwork) && variables.pod.hostNetwork) &&
+          !(has(variables.pod.hostPID) && variables.pod.hostPID) &&
+          !(has(variables.pod.hostIPC) && variables.pod.hostIPC) &&
+          !(has(variables.pod.volumes) && variables.pod.volumes.exists(v, has(v.hostPath))))
+      message: "A tenant pod shares nothing with its node: no host network, PID, IPC or path."
+      reason: Forbidden
+    - expression: >-
+        variables.containers.all(c, !has(c.securityContext) || (
+          !(has(c.securityContext.privileged) && c.securityContext.privileged) &&
+          !(has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation) &&
+          !(has(c.securityContext.capabilities) && has(c.securityContext.capabilities.add) && size(c.securityContext.capabilities.add) > 0)))
+      message: "A tenant container runs without privilege, privilege escalation or added capabilities."
+      reason: Forbidden
+    - expression: >-
+        request.resource.resource != 'certificates' || request.operation == 'DELETE' ||
+        (has(object.spec.dnsNames) && object.spec.dnsNames.all(h, has(params.spec.hosts) && h in params.spec.hosts))
+      message: "A certificate asks only for hosts of the environment's registration."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-cell-operator-writes
+spec:
+  policyName: loop-runtime-cell-operator-writes
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        {{ .Values.cellDelivery.namespaceLabel }}: "true"
+  paramRef:
+    name: environment
+    parameterNotFoundAction: Deny
+---
+# The cell operator writes only into delivery namespaces. No parameter, so it
+# holds in every namespace, the ones without a CellEnvironment included.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-cell-operator-namespaces
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["", "apps", "batch", "policy", "autoscaling", "argoproj.io", "keda.sh", "http.keda.sh", "traefik.io", "cert-manager.io", "runtime.getloopscale.com"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["*"]
+        scope: Namespaced
+  matchConditions:
+    - name: cell-operator-only
+      expression: "request.userInfo.username == '{{ $operator }}'"
+  validations:
+    - expression: >-
+        has(namespaceObject.metadata.labels) &&
+        namespaceObject.metadata.labels[?'{{ .Values.cellDelivery.namespaceLabel }}'].orValue('') == 'true'
+      message: "The cell operator writes only into the delivery namespaces the tenant controller created."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-cell-operator-namespaces
+spec:
+  policyName: loop-runtime-cell-operator-namespaces
+  validationActions: [Deny]
+{{- end }}

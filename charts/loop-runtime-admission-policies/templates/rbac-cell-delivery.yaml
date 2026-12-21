@@ -1,0 +1,132 @@
+{{- if .Values.vaps.cellDelivery }}
+# The two identities of cell delivery (#1066) and what each may do. They are
+# separate ServiceAccounts even when one binary runs both, so neither can do
+# the other's part: the agent writes EnvironmentRelease specs, the operator
+# writes their status and finalizers and the tenant objects they describe.
+# Neither writes an EnvironmentRegistration or a CellEnvironment; the tenant
+# controller alone does, so neither can raise an epoch, widen a namespace's
+# authorization or clear a tombstone. vap-cell-delivery.yaml checks every
+# write they make against the namespace's registration.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.cellDelivery.agentServiceAccount }}
+  namespace: loop-runtime-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.cellDelivery.operatorServiceAccount }}
+  namespace: loop-runtime-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: loop-runtime-delivery-agent
+rules:
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["environmentreleases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: loop-runtime-delivery-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: loop-runtime-delivery-agent
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.cellDelivery.agentServiceAccount }}
+    namespace: loop-runtime-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: loop-runtime-delivery-operator
+rules:
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["environmentreleases"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["environmentreleases/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["cellenvironments"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["rollouts", "analysistemplates"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["keda.sh"]
+    resources: ["scaledobjects"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["http.keda.sh"]
+    resources: ["httpscaledobjects"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["traefik.io"]
+    resources: ["ingressroutes", "middlewares", "traefikservices"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Read only: health and diagnostics of what the rendered objects derive.
+  - apiGroups: [""]
+    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: loop-runtime-delivery-operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: loop-runtime-delivery-operator
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.cellDelivery.operatorServiceAccount }}
+    namespace: loop-runtime-system
+---
+# The tenant controller writes the registration and the parameters derived
+# from it, and nothing else of the delivery contract.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: loop-runtime-cell-registry-writer
+rules:
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["environmentregistrations", "cellenvironments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: loop-runtime-cell-registry-writer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: loop-runtime-cell-registry-writer
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.cellDelivery.registryWriterServiceAccount }}
+    namespace: loop-runtime-system
+{{- end }}
