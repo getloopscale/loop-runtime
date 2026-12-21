@@ -67,6 +67,26 @@ type CLIResult struct {
 	ExitCode int
 }
 
+// cliReportTail is how much of the end of each stream a report keeps: the
+// result and the error a command prints come last.
+const cliReportTail = 1200
+
+// Report is what a failed step shows of the command: its exit code and the end
+// of what it printed on stdout and stderr.
+func (r CLIResult) Report() string {
+	tail := func(s string) string {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return "(empty)"
+		}
+		if len(s) > cliReportTail {
+			s = "..." + s[len(s)-cliReportTail:]
+		}
+		return s
+	}
+	return fmt.Sprintf("exit code %d\nstdout: %s\nstderr: %s", r.ExitCode, tail(r.Stdout), tail(r.Stderr))
+}
+
 // DockerArgs are the arguments of `docker` that run command in the
 // container, from the project directory when inProject is set.
 func (r CLIRunner) DockerArgs(inProject bool, command ...string) []string {
@@ -127,16 +147,18 @@ func (r CLIRunner) Loopscale(ctx context.Context, args ...string) (CLIResult, er
 // LoopscaleJSON runs the CLI with args and decodes the last line it printed
 // on stdout into out. It fails on a non-zero exit, naming the command and
 // what it printed.
-func (r CLIRunner) LoopscaleJSON(ctx context.Context, out any, args ...string) error {
+func (r CLIRunner) LoopscaleJSON(ctx context.Context, out any, args ...string) (CLIResult, error) {
 	result, err := r.Loopscale(ctx, args...)
 	if err != nil {
-		return err
+		return result, err
 	}
 	if result.ExitCode != 0 {
-		return fmt.Errorf("loopscale %s exited %d: %s %s", strings.Join(args, " "), result.ExitCode,
-			truncate(strings.TrimSpace(result.Stdout), 400), truncate(strings.TrimSpace(result.Stderr), 400))
+		return result, fmt.Errorf("loopscale %s failed: %s", strings.Join(args, " "), result.Report())
 	}
-	return DecodeLastJSONLine(result.Stdout, out)
+	if err := DecodeLastJSONLine(result.Stdout, out); err != nil {
+		return result, fmt.Errorf("loopscale %s: %w\n%s", strings.Join(args, " "), err, result.Report())
+	}
+	return result, nil
 }
 
 // DecodeLastJSONLine decodes the last non-empty line of output into out: a
