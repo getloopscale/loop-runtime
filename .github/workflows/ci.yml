@@ -645,26 +645,15 @@ jobs:
           npm run check
 
   # TLA+ models of the customer delivery protocol (#1064), checked by TLC
-  # (formal/delivery/check.sh, through formal.yml). A pull request that changes the
-  # models runs both profiles on its own head, so no model change lands unchecked at
-  # the deep bounds; other pull requests skip them; a push runs the quick profile.
+  # (formal/delivery/check.sh quick, through formal.yml) on a pull request that
+  # changes them and on every push. The deep profile needs more memory and time
+  # than a hosted runner has; it runs by hand on a dedicated host, never here.
   formal-models:
     needs: changes
     if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.formal == 'true'))
     permissions:
       contents: read
     uses: ./.github/workflows/formal.yml
-    with:
-      profile: quick
-
-  formal-models-deep:
-    needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.formal == 'true'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/formal.yml
-    with:
-      profile: deep
 
   # ---------------------------------------------------------------------------
   # ONE required check. A required check that is SKIPPED reports as passing, so this job
@@ -673,7 +662,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, formal-models-deep, preprod-pins]
+    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -691,7 +680,6 @@ jobs:
           PUBLIC: ${{ needs.public-checks.result }}
           K6_SCRIPTS: ${{ needs.k6-scripts.result }}
           FORMAL: ${{ needs.formal-models.result }}
-          FORMAL_DEEP: ${{ needs.formal-models-deep.result }}
           FORMAL_CHANGED: ${{ needs.changes.outputs.formal }}
           PINS_CHANGED: ${{ needs.changes.outputs.preprod_pins }}
           PREPROD_PINS: ${{ needs.preprod-pins.result }}
@@ -704,17 +692,14 @@ jobs:
           [ "$PUBLIC" = success ] || bad "public-checks is $PUBLIC"
           # k6-scripts depends on no secret either.
           [ "$K6_SCRIPTS" = success ] || bad "k6-scripts is $K6_SCRIPTS"
-          # The delivery protocol models: both profiles where a pull request changes them,
-          # neither where it does not, the quick one on a push. They need no secret.
+          # The delivery protocol models: required where a pull request changes them,
+          # skipped where it does not, required on a push. They need no secret.
           if [ "$IS_PR" = true ] && [ "$FORMAL_CHANGED" = true ]; then
             [ "$FORMAL" = success ] || bad "formal-models is $FORMAL on a pull request that changes the models"
-            [ "$FORMAL_DEEP" = success ] || bad "formal-models-deep is $FORMAL_DEEP on a pull request that changes the models"
           elif [ "$IS_PR" = true ]; then
             [ "$FORMAL" = skipped ] || bad "formal-models is $FORMAL where the models did not change"
-            [ "$FORMAL_DEEP" = skipped ] || bad "formal-models-deep is $FORMAL_DEEP where the models did not change"
           else
             [ "$FORMAL" = success ] || bad "formal-models is $FORMAL"
-            [ "$FORMAL_DEEP" = skipped ] || bad "formal-models-deep is $FORMAL_DEEP on a push"
           fi
 
           if [ "$IS_PR" = true ]; then

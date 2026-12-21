@@ -24,16 +24,16 @@ func TestCIGateRequiresTheFormalModelsByChange(t *testing.T) {
 		formal  map[string]string
 		wantErr bool
 	}{
-		{"models changed, both green", pr, map[string]string{"FORMAL_CHANGED": "true", "FORMAL": "success", "FORMAL_DEEP": "success"}, false},
-		{"models changed, quick red", pr, map[string]string{"FORMAL_CHANGED": "true", "FORMAL": "failure", "FORMAL_DEEP": "success"}, true},
-		{"models changed, deep skipped", pr, map[string]string{"FORMAL_CHANGED": "true", "FORMAL": "success", "FORMAL_DEEP": "skipped"}, true},
-		{"models changed, deep cancelled", pr, map[string]string{"FORMAL_CHANGED": "true", "FORMAL": "success", "FORMAL_DEEP": "cancelled"}, true},
-		{"models changed, deep missing", pr, map[string]string{"FORMAL_CHANGED": "true", "FORMAL": "success", "FORMAL_DEEP": ""}, true},
-		{"models unchanged, both skipped", pr, map[string]string{"FORMAL_CHANGED": "false", "FORMAL": "skipped", "FORMAL_DEEP": "skipped"}, false},
-		{"models unchanged, quick ran red", pr, map[string]string{"FORMAL_CHANGED": "false", "FORMAL": "failure", "FORMAL_DEEP": "skipped"}, true},
-		{"push, quick green", push, map[string]string{"FORMAL": "success", "FORMAL_DEEP": "skipped"}, false},
-		{"push, quick red", push, map[string]string{"FORMAL": "failure", "FORMAL_DEEP": "skipped"}, true},
-		{"push, quick skipped", push, map[string]string{"FORMAL": "skipped", "FORMAL_DEEP": "skipped"}, true},
+		{"models changed, green", pr, map[string]string{"FORMAL_CHANGED": "true", "FORMAL": "success"}, false},
+		{"models changed, red", pr, map[string]string{"FORMAL_CHANGED": "true", "FORMAL": "failure"}, true},
+		{"models changed, skipped", pr, map[string]string{"FORMAL_CHANGED": "true", "FORMAL": "skipped"}, true},
+		{"models changed, cancelled", pr, map[string]string{"FORMAL_CHANGED": "true", "FORMAL": "cancelled"}, true},
+		{"models changed, missing", pr, map[string]string{"FORMAL_CHANGED": "true", "FORMAL": ""}, true},
+		{"models unchanged, skipped", pr, map[string]string{"FORMAL_CHANGED": "false", "FORMAL": "skipped"}, false},
+		{"models unchanged, ran red", pr, map[string]string{"FORMAL_CHANGED": "false", "FORMAL": "failure"}, true},
+		{"push, green", push, map[string]string{"FORMAL": "success"}, false},
+		{"push, red", push, map[string]string{"FORMAL": "failure"}, true},
+		{"push, skipped", push, map[string]string{"FORMAL": "skipped"}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -52,7 +52,7 @@ func TestCIGateRequiresTheFormalModelsByChange(t *testing.T) {
 	}
 }
 
-func TestCIRunsBothFormalProfilesWhenAPullRequestChangesTheModels(t *testing.T) {
+func TestCIRunsTheFormalModelsWhenAPullRequestChangesThem(t *testing.T) {
 	jobs := ciJobs(t, "ci.yml")
 	var filters string
 	for _, step := range jobs["changes"].Steps {
@@ -76,19 +76,14 @@ func TestCIRunsBothFormalProfilesWhenAPullRequestChangesTheModels(t *testing.T) 
 	if jobs["changes"].Outputs["formal"] == "" {
 		t.Error("the changes job has no formal output")
 	}
-	for name, profile := range map[string]string{"formal-models": "quick", "formal-models-deep": "deep"} {
-		job, ok := jobs[name]
-		if !ok {
-			t.Fatalf("ci.yml has no %s job", name)
-		}
-		if job.Uses != "./.github/workflows/formal.yml" || !strings.Contains(job.If, "needs.changes.outputs.formal == 'true'") {
-			t.Errorf("%s must call formal.yml when the models changed; uses %q, if %q", name, job.Uses, job.If)
-		}
-		if !regexp.MustCompile(`\b` + name + `\b`).MatchString(strings.Join(toStrings(jobs["ci-gate"].Needs), " ")) {
-			t.Errorf("CI gate does not need %s: %v", name, jobs["ci-gate"].Needs)
-		}
-		if job.With["profile"] != profile {
-			t.Errorf("%s must run the %s profile, not %v", name, profile, job.With["profile"])
-		}
+	job, ok := jobs["formal-models"]
+	if !ok {
+		t.Fatal("ci.yml has no formal-models job")
+	}
+	if job.Uses != "./.github/workflows/formal.yml" || !strings.Contains(job.If, "needs.changes.outputs.formal == 'true'") {
+		t.Errorf("formal-models must call formal.yml when the models changed; uses %q, if %q", job.Uses, job.If)
+	}
+	if !regexp.MustCompile(`\bformal-models\b`).MatchString(strings.Join(toStrings(jobs["ci-gate"].Needs), " ")) {
+		t.Errorf("CI gate does not need formal-models: %v", jobs["ci-gate"].Needs)
 	}
 }

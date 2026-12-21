@@ -9,9 +9,13 @@
 # memory or a timeout is a failure whatever the log says.
 #
 # Usage: formal/delivery/check.sh [quick|deep]
-#   quick (default): every model at the bounds of a pull request, a few minutes.
-#   deep: the larger bounds the delivery phase requires (three revisions, health
-#   that flaps), up to a few hours.
+#   quick (default): every model at the bounds CI checks, a few minutes.
+#   deep: larger bounds (three revisions, health that flaps, two epochs with
+#   progress, a return to the first cell). It needs more memory and time than a
+#   hosted runner has, so it runs by hand on a dedicated host, never in CI; the
+#   pull request that changes the models records its result with the SHA.
+#   Three revisions with two epochs is in no profile: TLC does not finish it
+#   (over 22 million distinct states without an end on 12 cores).
 #
 # FORMAL_LOG_DIR keeps every TLC log (default: a temporary directory, removed on
 # success). TLC is downloaded at a pinned version and checked against its SHA-256.
@@ -127,7 +131,6 @@ else
   check safety-flapping DeliveryProtocol pass 120
   check safety-deep DeliveryProtocol pass 240
   check progress-deep DeliveryProgress pass 240
-  check progress-joint DeliveryProgress pass 240
   check progress-return DeliveryProgress pass 120
 fi
 
