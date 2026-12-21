@@ -33,6 +33,17 @@ func reconcile(t *testing.T, e *env, revision int64, desired []apply.Desired, re
 			t.Fatalf("reconcile %d: %v", i+1, err)
 		}
 		writes += e.writer.Writes()
+		if e.writer.Writes() > 0 {
+			t.Logf("reconcile %d wrote %v", i+1, e.writer.Written())
+			for _, d := range desired {
+				live := get(t, e.raw, d.Object.GroupVersionKind(), e.ns, d.Object.GetName())
+				var managers []string
+				for _, m := range live.GetManagedFields() {
+					managers = append(managers, m.Manager+":"+string(m.Operation))
+				}
+				t.Logf("  %s/%s managers %v", d.Object.GetKind(), d.Object.GetName(), managers)
+			}
+		}
 	}
 	return writes
 }
@@ -84,7 +95,7 @@ func TestCanaryKeepsWeightsThroughReconciles(t *testing.T) {
 	if err := e.applyAll(ctx, s.desired()); err != nil {
 		t.Fatal(err)
 	}
-	failures := 0
+	base, _ := tr.failuresSince()
 	for _, step := range []struct {
 		index  int64
 		weight int64
@@ -93,17 +104,21 @@ func TestCanaryKeepsWeightsThroughReconciles(t *testing.T) {
 		if w := reconcile(t, e, 2, s.desired(), 5); w != 0 {
 			t.Errorf("five reconciles at weight %d sent %d writes, want 0", step.weight, w)
 		}
-		failures += checkStep(t, e, tr, step.weight, "v2").failures
+		checkStep(t, e, tr, step.weight, "v2")
 		promote(t, e.raw, e.ns)
 	}
 	waitHealthy(t, e.raw, e.ns)
+	// Traefik follows the stable Service's new selector a moment after the Rollout reports
+	// Healthy; the old pods keep answering, so the switch costs no request.
+	healthy := time.Now()
+	waitServing(t, tr, "v2")
+	t.Logf("only v2 answers %s after the Rollout reported Healthy", time.Since(healthy).Round(time.Millisecond))
 	w := tr.measure(t, 500)
-	failures += w.failures
 	if w.share("v2") != 1 {
 		t.Errorf("after the promotion the answers are %v, want only v2", w.answers)
 	}
-	if failures != 0 {
-		t.Errorf("%d requests failed during the canary", failures)
+	if all, first := tr.failuresSince(); all != base {
+		t.Errorf("%d requests failed from the v2 release through the promotion; first: %s", all-base, first)
 	}
 }
 
@@ -227,6 +242,13 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	}
 	t.Logf("the TraefikService was missing for %s until the route was restored", time.Since(lost).Round(time.Millisecond))
 
+	// Deleting the TraefikService took the route down; the outage lasts until Traefik loads
+	// the restored route.
+	outage := time.Since(lost) + waitAnswering(t, tr)
+	t.Logf("requests failed for %s after the TraefikService was deleted", outage.Round(time.Millisecond))
+	if outage > 30*time.Second {
+		t.Errorf("the route was down for %s after the recovery started, want under 30s", outage)
+	}
 	waitFor(t, 3*time.Minute, "Argo Rollouts to set the step weight again", func() (bool, error) {
 		got := weights(t, e.raw, e.ns)
 		return got["web-canary"] == 20, fmt.Errorf("weights %v", got)

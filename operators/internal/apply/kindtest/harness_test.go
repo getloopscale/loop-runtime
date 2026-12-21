@@ -84,22 +84,25 @@ type countingClient struct {
 	// after the API server accepted it (lost response).
 	failAt       int
 	loseResponse bool
+	// written names every object a write was sent for, as Kind/name.
+	written []string
 }
 
 var errCrash = fmt.Errorf("operator crashed (injected)")
 
-func (c *countingClient) count(dry bool) (int, bool) {
+func (c *countingClient) count(dry bool, name string) (int, bool) {
 	if dry {
 		return 0, false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.writes++
+	c.written = append(c.written, name)
 	return c.writes, c.failAt > 0 && c.writes == c.failAt
 }
 
-func (c *countingClient) write(dry bool, do func() error) error {
-	_, fail := c.count(dry)
+func (c *countingClient) write(dry bool, name string, do func() error) error {
+	_, fail := c.count(dry, name)
 	if fail && !c.loseResponse {
 		return errCrash
 	}
@@ -117,23 +120,41 @@ func isDryApply(opts []client.ApplyOption) bool {
 }
 
 func (c *countingClient) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-	return c.write(isDryApply(opts), func() error { return c.Client.Apply(ctx, obj, opts...) })
+	name := "?"
+	if u, ok := obj.(interface {
+		GetKind() string
+		GetName() string
+	}); ok {
+		name = u.GetKind() + "/" + u.GetName()
+	}
+	return c.write(isDryApply(opts), name, func() error { return c.Client.Apply(ctx, obj, opts...) })
 }
 
 func (c *countingClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
-	return c.write(false, func() error { return c.Client.Create(ctx, obj, opts...) })
+	return c.write(false, objectName(obj), func() error { return c.Client.Create(ctx, obj, opts...) })
 }
 
 func (c *countingClient) Patch(ctx context.Context, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
-	return c.write(false, func() error { return c.Client.Patch(ctx, obj, p, opts...) })
+	return c.write(false, objectName(obj), func() error { return c.Client.Patch(ctx, obj, p, opts...) })
 }
 
 func (c *countingClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
-	return c.write(false, func() error { return c.Client.Update(ctx, obj, opts...) })
+	return c.write(false, objectName(obj), func() error { return c.Client.Update(ctx, obj, opts...) })
 }
 
 func (c *countingClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
-	return c.write(false, func() error { return c.Client.Delete(ctx, obj, opts...) })
+	return c.write(false, objectName(obj), func() error { return c.Client.Delete(ctx, obj, opts...) })
+}
+
+func objectName(obj client.Object) string {
+	return obj.GetObjectKind().GroupVersionKind().Kind + "/" + obj.GetName()
+}
+
+// Written returns the objects the writes were sent for.
+func (c *countingClient) Written() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.written...)
 }
 
 func (c *countingClient) Writes() int {
@@ -392,8 +413,11 @@ type traffic struct {
 	answers  map[string]int
 	failures int
 	first    string
-	stop     context.CancelFunc
-	done     chan struct{}
+	// allFailures and firstEver count every failure since the start; reset leaves them.
+	allFailures int
+	firstEver   string
+	stop        context.CancelFunc
+	done        chan struct{}
 }
 
 func startTraffic(t *testing.T, host string) *traffic {
@@ -451,6 +475,10 @@ func (tr *traffic) fail(msg string) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	tr.failures++
+	tr.allFailures++
+	if tr.firstEver == "" {
+		tr.firstEver = time.Now().UTC().Format(time.RFC3339Nano) + " " + msg
+	}
 	if tr.first == "" {
 		tr.first = time.Now().UTC().Format(time.RFC3339Nano) + " " + msg
 	}
@@ -515,6 +543,24 @@ func (tr *traffic) measure(t *testing.T, n int) window {
 	}
 	t.Fatalf("fewer than %d answers in 2 minutes: %+v", n, tr.snapshot())
 	return window{}
+}
+
+// failuresSince returns the failures counted since the start, with the first of them.
+func (tr *traffic) failuresSince() (int, string) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return tr.allFailures, tr.firstEver
+}
+
+// waitAnswering waits until 50 requests in a row succeed and returns how long that took.
+func waitAnswering(t *testing.T, tr *traffic) time.Duration {
+	t.Helper()
+	start := time.Now()
+	waitFor(t, 3*time.Minute, "the route to answer again", func() (bool, error) {
+		w := tr.measure(t, 50)
+		return w.failures == 0, fmt.Errorf("%+v", w)
+	})
+	return time.Since(start)
 }
 
 // waitFor polls cond until it holds or the timeout passes.
