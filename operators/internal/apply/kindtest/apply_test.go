@@ -10,30 +10,30 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/apply"
 )
 
-// supporting returns the children of the other controllers a cell runs: an ExternalSecret
-// from a SecretStore (External Secrets' fake provider) and a Certificate from a self-signed
-// Issuer (cert-manager). Both controllers write status and derived Secrets the operator
-// never declares.
-func supporting(ns string) []apply.Desired {
-	return []apply.Desired{
-		{Object: object(gvkSecretStore, ns, "store", map[string]any{
+// platformObjects creates what the platform's own controllers put in a namespace before a
+// release (the secret sync's SecretStore and ExternalSecret, an Issuer): the matrix gives
+// them to those controllers, and the operator never writes them.
+func platformObjects(t *testing.T, e *env) {
+	t.Helper()
+	for _, u := range []*unstructured.Unstructured{
+		object(gvkSecretStore, e.ns, "store", map[string]any{
 			"provider": map[string]any{"fake": map[string]any{"data": []any{
 				map[string]any{"key": "/web/token", "value": "not-a-secret", "version": "v1"},
 			}}},
-		})},
-		{Object: object(gvkExternalSecret, ns, "web-env", map[string]any{
+		}),
+		object(gvkExternalSecret, e.ns, "web-env", map[string]any{
 			"refreshInterval": "1h",
 			"secretStoreRef":  map[string]any{"name": "store", "kind": "SecretStore"},
 			"target":          map[string]any{"name": "web-env", "creationPolicy": "Owner"},
@@ -41,14 +41,21 @@ func supporting(ns string) []apply.Desired {
 				"secretKey": "TOKEN",
 				"remoteRef": map[string]any{"key": "/web/token", "version": "v1"},
 			}},
-		})},
-		{Object: object(gvkIssuer, ns, "self", map[string]any{"selfSigned": map[string]any{}})},
-		{Object: object(gvkCertificate, ns, "web-tls", map[string]any{
-			"secretName": "web-tls",
-			"dnsNames":   []any{host(ns)},
-			"issuerRef":  map[string]any{"name": "self", "kind": "Issuer"},
-		})},
+		}),
+		object(gvkIssuer, e.ns, "self", map[string]any{"selfSigned": map[string]any{}}),
+	} {
+		if err := e.raw.Create(context.Background(), u); err != nil {
+			t.Fatalf("platform object %s: %v", u.GetName(), err)
+		}
 	}
+}
+
+func certificate(ns string) apply.Desired {
+	return apply.Desired{Object: object(gvkCertificate, ns, "web-tls", map[string]any{
+		"secretName": "web-tls",
+		"dnsNames":   []any{host(ns)},
+		"issuerRef":  map[string]any{"name": "self", "kind": "Issuer"},
+	})}
 }
 
 func conditionTrue(u *unstructured.Unstructured, kind string) bool {
@@ -63,12 +70,13 @@ func conditionTrue(u *unstructured.Unstructured, kind string) bool {
 }
 
 // TestUnchangedApplyWritesNothing: once the cell matches the release, applying the same
-// release again sends no write, even after Argo Rollouts, External Secrets and cert-manager
-// wrote status, annotations and derived objects of their own.
+// release again sends no write (journal included), even after Argo Rollouts, External
+// Secrets and cert-manager wrote status, annotations and derived objects of their own.
 func TestUnchangedApplyWritesNothing(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, "apply-unchanged")
-	desired := append(supporting(e.ns), server{ns: e.ns, text: "v1", replicas: 2}.desired()...)
+	platformObjects(t, e)
+	desired := append([]apply.Desired{certificate(e.ns)}, server{ns: e.ns, text: "v1", replicas: 2}.desired()...)
 	desired = append(desired, worker(e.ns, "jobs", "worker"))
 	if err := e.applyAll(ctx, desired); err != nil {
 		t.Fatal(err)
@@ -92,7 +100,7 @@ func TestUnchangedApplyWritesNothing(t *testing.T) {
 		}
 	}
 	if w := e.writer.Writes(); w != 0 {
-		t.Errorf("three applies of an unchanged release sent %d writes, want 0", w)
+		t.Errorf("three applies of an unchanged release sent %d writes, want 0: %v", w, e.writer.Written())
 	}
 	for _, d := range desired {
 		k := d.Object.GetKind() + "/" + d.Object.GetName()
@@ -108,71 +116,83 @@ func TestUnchangedApplyWritesNothing(t *testing.T) {
 func TestDeleteHonorsTheIdentityThatWasRead(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, "apply-delete")
-	if _, err := e.applier.Apply(ctx, configMap(e.ns, "target", "a")); err != nil {
+	if _, err := e.applier.Apply(ctx, middleware(e.ns, "target", "a")); err != nil {
 		t.Fatal(err)
 	}
-	read := apply.RefOf(get(t, e.raw, gvkConfigMap, e.ns, "target"))
+	read := apply.RefOf(get(t, e.raw, gvkMiddleware, e.ns, "target"))
 
 	// Someone changes it after the read.
-	changed := &corev1.ConfigMap{}
-	if err := e.raw.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "target"}, changed); err != nil {
+	changed := get(t, e.raw, gvkMiddleware, e.ns, "target")
+	if err := unstructured.SetNestedField(changed.Object, "b", "spec", "headers", "customRequestHeaders", "X-Release"); err != nil {
 		t.Fatal(err)
 	}
-	changed.Data["value"] = "b"
 	if err := e.raw.Update(ctx, changed); err != nil {
 		t.Fatal(err)
 	}
 	var pre *apply.PreconditionError
-	if err := e.applier.Delete(ctx, read); !errors.As(err, &pre) {
+	if err := e.applier.Delete(ctx, read, metav1.DeletePropagationBackground); !errors.As(err, &pre) {
 		t.Fatalf("delete on a stale resourceVersion: err = %v, want a precondition failure", err)
 	}
-	get(t, e.raw, gvkConfigMap, e.ns, "target")
+	get(t, e.raw, gvkMiddleware, e.ns, "target")
 
 	// A different object under the same name.
-	stale := apply.RefOf(get(t, e.raw, gvkConfigMap, e.ns, "target"))
+	stale := apply.RefOf(get(t, e.raw, gvkMiddleware, e.ns, "target"))
 	if err := e.raw.Delete(ctx, changed); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.applier.Apply(ctx, configMap(e.ns, "target", "c")); err != nil {
+	if _, err := e.applier.Apply(ctx, middleware(e.ns, "target", "c")); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.applier.Delete(ctx, stale); !errors.As(err, &pre) {
+	if err := e.applier.Delete(ctx, stale, metav1.DeletePropagationBackground); !errors.As(err, &pre) {
 		t.Fatalf("delete with the UID of a replaced object: err = %v, want a precondition failure", err)
 	}
-	replacement := get(t, e.raw, gvkConfigMap, e.ns, "target")
+	replacement := get(t, e.raw, gvkMiddleware, e.ns, "target")
 	if replacement.GetUID() == stale.UID {
 		t.Fatal("the replacement has the old UID")
 	}
 
-	if err := e.applier.Delete(ctx, apply.RefOf(replacement)); err != nil {
+	if err := e.applier.Delete(ctx, apply.RefOf(replacement), metav1.DeletePropagationBackground); err != nil {
 		t.Fatalf("delete with the identity just read: %v", err)
 	}
-	waitFor(t, time.Minute, "the ConfigMap to be gone", func() (bool, error) {
-		err := e.raw.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "target"}, &corev1.ConfigMap{})
+	waitFor(t, time.Minute, "the Middleware to be gone", func() (bool, error) {
+		err := e.raw.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "target"}, object(gvkMiddleware, e.ns, "target", nil))
 		return apierrors.IsNotFound(err), err
 	})
+	if open := e.drain(t); len(open) != 0 {
+		t.Errorf("operations left open: %v", open)
+	}
 }
 
-// ownedNames lists the children of the owner, as kind/name, from the API server.
-func ownedNames(t *testing.T, e *env) []string {
+// audit lists every object of the audited kinds in the namespace, with no label selector,
+// and returns, as Kind/name, the ones that carry a mark of the owner (its label or the
+// annotation of one of its operations) and are not being deleted, with the ones that are.
+func audit(t *testing.T, e *env) (live, terminating []string) {
 	t.Helper()
-	var out []string
-	for _, kind := range ownedKinds {
+	for _, kind := range auditedKinds {
 		list := &unstructured.UnstructuredList{}
 		list.SetGroupVersionKind(kind.GroupVersion().WithKind(kind.Kind + "List"))
-		if err := e.raw.List(context.Background(), list, client.InNamespace(e.ns),
-			client.MatchingLabels{apply.LabelOwnerUID: ownerUID}); err != nil {
+		if err := e.raw.List(context.Background(), list, client.InNamespace(e.ns)); err != nil {
 			t.Fatal(err)
 		}
 		for _, item := range list.Items {
-			if item.GetDeletionTimestamp() != nil {
+			_, annotated := item.GetAnnotations()[apply.AnnotationOperation]
+			if item.GetLabels()[apply.LabelOwnerUID] != ownerUID && !annotated {
 				continue
 			}
-			out = append(out, kind.Kind+"/"+item.GetName())
+			if metav1.GetControllerOfNoCopy(&item) != nil {
+				continue // derived: its controller owns it
+			}
+			name := kind.Kind + "/" + item.GetName()
+			if item.GetDeletionTimestamp() != nil {
+				terminating = append(terminating, name)
+			} else {
+				live = append(live, name)
+			}
 		}
 	}
-	sort.Strings(out)
-	return out
+	sort.Strings(live)
+	sort.Strings(terminating)
+	return live, terminating
 }
 
 func desiredNames(desired []apply.Desired) []string {
@@ -184,16 +204,83 @@ func desiredNames(desired []apply.Desired) []string {
 	return out
 }
 
-// TestInterruptedApplyConvergesWithoutOrphans: the operator dies at every write of a release
-// change, before the write is sent and after the API server accepted it with the answer
-// lost. A new operator process on the same journal converges to exactly the desired set,
-// and the server keeps answering through all of it.
+// checkConverged checks the cell holds exactly the desired set: every desired object exists
+// under a UID the journal confirmed for the owner, written by this revision, with the
+// declared content; nothing else of the owner lives in the namespace.
+func checkConverged(t *testing.T, e *env, desired []apply.Desired, revision int64, label string) {
+	t.Helper()
+	inv, err := e.applier.Journal.Inventory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range desired {
+		live := get(t, e.raw, d.Object.GroupVersionKind(), e.ns, d.Object.GetName())
+		name := d.Object.GetKind() + "/" + d.Object.GetName()
+		if live.GetLabels()[apply.LabelRevision] != fmt.Sprint(revision) {
+			t.Errorf("%s: %s holds revision %s, want %d", label, name, live.GetLabels()[apply.LabelRevision], revision)
+		}
+		if rec, ok := inv[live.GetUID()]; !ok || rec.OwnerUID != ownerUID || rec.Name != live.GetName() {
+			t.Errorf("%s: %s (UID %s) has no confirmed identity in the journal (%+v)", label, name, live.GetUID(), rec)
+		}
+		for _, path := range [][]string{{"spec", "headers"}, {"spec", "template", "spec", "containers"}} {
+			want, wok, _ := unstructured.NestedFieldNoCopy(d.Object.Object, path...)
+			got, gok, _ := unstructured.NestedFieldNoCopy(live.Object, path...)
+			if wok && (!gok || !declaredIn(want, got)) {
+				t.Errorf("%s: %s %s is %v, want %v", label, name, strings.Join(path, "."), got, want)
+			}
+		}
+	}
+	live, terminating := audit(t, e)
+	if want := desiredNames(desired); fmt.Sprint(live) != fmt.Sprint(want) {
+		t.Errorf("%s: the namespace holds %v of the owner, want %v (being deleted: %v)", label, live, want, terminating)
+	}
+}
+
+// declaredIn reports whether every field declared in want has the same value in got; the API
+// server adds defaults to got.
+func declaredIn(want, got any) bool {
+	switch w := want.(type) {
+	case map[string]any:
+		g, ok := got.(map[string]any)
+		if !ok {
+			return false
+		}
+		for k, v := range w {
+			if !declaredIn(v, g[k]) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		g, ok := got.([]any)
+		if !ok || len(g) != len(w) {
+			return false
+		}
+		for i := range w {
+			if !declaredIn(w[i], g[i]) {
+				return false
+			}
+		}
+		return true
+	default:
+		return fmt.Sprint(want) == fmt.Sprint(got)
+	}
+}
+
+// TestInterruptedApplyConvergesWithoutOrphans: a real release change (the server's pods move
+// from v1 to v2, a worker is replaced, a Middleware changes) is interrupted at every write,
+// the journal's included, once before the write is sent and once after the API server
+// accepted it with the answer lost. A new operator process on the same journal converges to
+// exactly the desired set, every operation with evidence of its end is closed, and the
+// server answers every request throughout.
 func TestInterruptedApplyConvergesWithoutOrphans(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, "apply-interrupted")
-	s := server{ns: e.ns, text: "v1", replicas: 2}
-	v1 := append(s.desired(), worker(e.ns, "jobs-a", "a"), configMap(e.ns, "settings", "one"))
-	v2 := append(s.desired(), worker(e.ns, "jobs-b", "b"), configMap(e.ns, "settings", "two"))
+	release := func(text, job, setting string) []apply.Desired {
+		s := server{ns: e.ns, text: text, replicas: 2}
+		return append(s.desired(), worker(e.ns, job, job), middleware(e.ns, "settings", setting))
+	}
+	v1, v2 := release("v1", "jobs-a", "one"), release("v2", "jobs-b", "two")
 
 	revision := int64(1)
 	if err := e.applyAll(ctx, v1); err != nil {
@@ -213,95 +300,240 @@ func TestInterruptedApplyConvergesWithoutOrphans(t *testing.T) {
 	if steps == 0 {
 		t.Fatal("the change from v1 to v2 sent no write")
 	}
-	t.Logf("a clean change from v1 to v2 takes %d writes", steps)
-	tr.reset()
+	t.Logf("a clean change from v1 to v2 takes %d writes: %v", steps, e.writer.Written())
+	base, _ := tr.failuresSince()
 
-	runs := 0
+	runs, unsent := 0, 0
 	for _, lose := range []bool{false, true} {
 		for at := 1; at <= steps; at++ {
+			label := fmt.Sprintf("write %d (lost answer %v)", at, lose)
 			// Back to v1, then v2 with the operator dying at write `at`.
 			revision++
 			e.restart(revision, 0, false)
 			if err := e.applyAll(ctx, v1); err != nil {
-				t.Fatalf("back to v1: %v", err)
+				t.Fatalf("%s: back to v1: %v", label, err)
 			}
 			revision++
 			e.restart(revision, at, lose)
-			if err := e.applyAll(ctx, v2); !errors.Is(err, errCrash) {
-				t.Fatalf("write %d (lost answer %v): err = %v, want the injected crash", at, lose, err)
+			err := e.applyAll(ctx, v2)
+			injected, sent := e.writer.Injected()
+			if injected == "" {
+				// The change took fewer writes this time (an object Argo Rollouts had not yet
+				// touched needed no ownership release): nothing to interrupt.
+				if err != nil {
+					t.Fatalf("%s: %v", label, err)
+				}
+				continue
+			}
+			if !errors.Is(err, errCrash) {
+				t.Fatalf("%s at %s: err = %v, want the injected crash", label, injected, err)
 			}
 			e.restart(revision, 0, false)
 			if err := e.applyAll(ctx, v2); err != nil {
-				t.Fatalf("write %d (lost answer %v): the next process did not converge: %v", at, lose, err)
+				t.Fatalf("%s at %s: the next process did not converge: %v", label, injected, err)
 			}
-			got, want := ownedNames(t, e), desiredNames(v2)
-			if fmt.Sprint(got) != fmt.Sprint(want) {
-				t.Errorf("write %d (lost answer %v): children %v, want %v", at, lose, got, want)
-			}
-			for _, d := range v2 {
-				live := get(t, e.raw, d.Object.GroupVersionKind(), e.ns, d.Object.GetName())
-				if live.GetLabels()[apply.LabelRevision] != fmt.Sprint(revision) {
-					t.Errorf("write %d (lost answer %v): %s/%s holds revision %s, want %d", at, lose,
-						d.Object.GetKind(), d.Object.GetName(), live.GetLabels()[apply.LabelRevision], revision)
+			checkConverged(t, e, v2, revision, label)
+			// Every operation with evidence closes. The only one allowed to stay open is a
+			// CREATE whose request never reached the API server: nothing can prove that it
+			// never will (plan section 4.3), so it stays for the deletion barrier.
+			for _, o := range e.drain(t) {
+				neverSent := o.Kind == apply.OpCreate && (strings.HasPrefix(injected, "create ") && !sent ||
+					strings.HasPrefix(injected, "update ConfigMap/journal-"))
+				if !neverSent {
+					t.Errorf("%s at %s (sent %v): operation left open: %s", label, injected, sent, o)
+					continue
+				}
+				unsent++
+				t.Logf("%s at %s: open, as it must stay: %s", label, injected, o)
+				// Settle it for the next round, as the deletion barrier would after the audit
+				// source: the test knows this request never left the process.
+				if err := e.applier.Journal.Complete(ctx, o.ID, nil); err != nil {
+					t.Fatal(err)
 				}
 			}
 			runs++
 		}
 	}
-	w := tr.reset()
-	if w.failures != 0 {
-		t.Errorf("%d requests failed while the operator died %d times; first: %s", w.failures, runs, w.first)
+	all, first := tr.failuresSince()
+	if all != base {
+		t.Errorf("%d requests failed while the operator died %d times; first: %s", all-base, runs, first)
 	}
-	if w.answers["v1"] == 0 || w.answers["v1"] != w.total() {
-		t.Errorf("answers %v, want only v1", w.answers)
+	w := tr.snapshot()
+	for text := range w.answers {
+		if text != "v1" && text != "v2" {
+			t.Errorf("the server answered %q", text)
+		}
 	}
-	t.Logf("interruptions: %d (%d writes, before and after the answer); requests: %d, failed: %d",
-		runs, steps, w.total(), w.failures)
+	t.Logf("interruptions: %d over %d writes, before and after the answer; CREATEs never sent, left open: %d; requests: %d, failed: %d",
+		runs, steps, unsent, w.total(), all-base)
 }
 
-// TestAdmittedCreateDelaysDeletionConfirmation: a CREATE the API server admitted and holds
-// (here, in a validating webhook) keeps the absence of the environment unconfirmed until the
-// audit log shows the request ended; then the object it created is found and removed.
-func TestAdmittedCreateDelaysDeletionConfirmation(t *testing.T) {
+// faultyAudit plays an audit source that is late, down or loses events, over the real one.
+type faultyAudit struct {
+	inner apply.AuditLog
+	mode  string // "late", "down", "lossy" or "" for the real source
+	calls int
+}
+
+func (f *faultyAudit) Events(ctx context.Context, id string) ([]apply.AuditEvent, error) {
+	f.calls++
+	switch f.mode {
+	case "late", "lossy":
+		return nil, nil
+	case "down":
+		return nil, errors.New("audit source unavailable (injected)")
+	}
+	return f.inner.Events(ctx, id)
+}
+
+// TestCleanupWaitsForAHeldCreateAndRemovesWhatItStored: a CREATE the API server admitted and
+// holds (a validating webhook) while its writer dies. The generation closes; no new CREATE
+// is admitted, and absence stays unconfirmed while the held one has no evidence of its end.
+// Released, it stores the object, which the cleanup then finds and deletes.
+func TestCleanupWaitsForAHeldCreateAndRemovesWhatItStored(t *testing.T) {
 	ctx := context.Background()
-	e := newEnv(t, "apply-admitted")
+	e := newEnv(t, "cleanup-held")
 	hold := startHoldingWebhook(t, e.ns)
 
+	// Write 1 is the journal's Begin, write 2 the CREATE: its answer is lost, and the
+	// process that sent it never completes the operation.
+	e.restart(1, 2, true)
 	created := make(chan error, 1)
 	go func() {
-		// The operator that sent it dies; nobody reads this answer.
-		_, err := e.applier.Apply(ctx, configMap(e.ns, "held-settings", "x"))
+		_, err := e.applier.Apply(ctx, middleware(e.ns, "held-settings", "x"))
 		created <- err
 	}()
 	hold.waitHeld(t)
 
-	// A new operator process sees no object, and one operation without an end.
-	e.restart(1, 0, false)
-	kinds := []schema.GroupVersionKind{gvkConfigMap}
-	if err := e.raw.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "held-settings"}, &corev1.ConfigMap{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("the held ConfigMap is already stored (err %v)", err)
+	tenant := &apply.ConfigMapJournal{Client: e.raw, Reader: e.raw, Namespace: platformNamespace, Name: e.journal}
+	if err := tenant.Close(ctx, 1); err != nil {
+		t.Fatal(err)
 	}
-	absent, err := e.applier.ConfirmAbsence(ctx, e.ns, kinds)
-	if absent || !errors.Is(err, apply.ErrIndeterminate) {
-		t.Fatalf("absence while a CREATE is held: absent=%v err=%v, want unconfirmed and indeterminate", absent, err)
+	e.restart(1, 0, false)
+	if _, err := e.applier.Apply(ctx, middleware(e.ns, "late", "y")); !errors.Is(err, apply.ErrGenerationClosed) {
+		t.Fatalf("a CREATE after the close: err = %v, want ErrGenerationClosed", err)
+	}
+	for i := 0; i < 3; i++ {
+		e.restart(1, 0, false)
+		absent, _, err := e.applier.ConfirmAbsence(ctx, e.ns, auditedKinds)
+		if absent || !errors.Is(err, apply.ErrIndeterminate) {
+			t.Fatalf("absence while a CREATE is held (try %d): absent=%v err=%v, want indeterminate", i+1, absent, err)
+		}
+		t.Logf("held, try %d: %v", i+1, err)
 	}
 
 	hold.release()
-	if err := <-created; err != nil {
-		t.Fatalf("the held CREATE: %v", err)
+	if err := <-created; !errors.Is(err, errCrash) {
+		t.Fatalf("the held CREATE: err = %v, want the lost answer", err)
 	}
-	cm := get(t, e.raw, gvkConfigMap, e.ns, "held-settings")
-	if _, err := e.applier.Resolve(ctx); err != nil {
-		t.Fatal(err)
+	stored := get(t, e.raw, gvkMiddleware, e.ns, "held-settings")
+	e.restart(1, 0, false)
+	absent, residues, err := e.applier.ConfirmAbsence(ctx, e.ns, auditedKinds)
+	if err != nil || absent || len(residues) != 1 || residues[0].Ref.UID != stored.GetUID() {
+		t.Fatalf("after the CREATE stored: absent=%v residues=%v err=%v, want the stored object", absent, residues, err)
 	}
-	if err := e.applier.Prune(ctx, e.ns, kinds, nil); err != nil {
+	if _, err := e.applier.Prune(ctx, e.ns, ownedKinds, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, time.Minute, "absence confirmed", func() (bool, error) {
-		absent, err := e.applier.ConfirmAbsence(ctx, e.ns, kinds)
-		return absent, err
+		absent, residues, err := e.applier.ConfirmAbsence(ctx, e.ns, auditedKinds)
+		return absent, fmt.Errorf("residues %v, err %v", residues, err)
 	})
-	if err := e.raw.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: cm.GetName()}, &corev1.ConfigMap{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("absence confirmed while %s exists (err %v)", cm.GetName(), err)
+}
+
+// TestCreateWhoseObjectVanishedEndsOnlyOnAuditEvidence: a CREATE is stored, its answer lost,
+// and the object deleted by someone else before any recovery reads it. Only the audit log
+// can end the operation now. While the source is late, down or has lost the event, absence
+// stays unconfirmed across process restarts, with a diagnostic naming the operation; once
+// the source delivers the 201, absence is confirmed.
+func TestCreateWhoseObjectVanishedEndsOnlyOnAuditEvidence(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "cleanup-vanished")
+	e.restart(1, 2, true)
+	if _, err := e.applier.Apply(ctx, middleware(e.ns, "vanishing", "x")); !errors.Is(err, errCrash) {
+		t.Fatalf("err = %v, want the lost answer", err)
+	}
+	pending, err := e.applier.Journal.Pending(ctx)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %v (err %v), want the CREATE", pending, err)
+	}
+	id := pending[0].ID
+	if err := e.raw.Delete(ctx, get(t, e.raw, gvkMiddleware, e.ns, "vanishing")); err != nil {
+		t.Fatal(err)
+	}
+	tenant := &apply.ConfigMapJournal{Client: e.raw, Reader: e.raw, Namespace: platformNamespace, Name: e.journal}
+	if err := tenant.Close(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	source := &faultyAudit{inner: auditLog{}}
+	e.audit = source
+	for _, mode := range []string{"late", "down", "lossy", "late"} {
+		source.mode = mode
+		for i := 0; i < 2; i++ {
+			e.restart(1, 0, false)
+			absent, _, err := e.applier.ConfirmAbsence(ctx, e.ns, auditedKinds)
+			if absent {
+				t.Fatalf("absence confirmed with the audit source %s", mode)
+			}
+			if mode == "down" && (err == nil || errors.Is(err, apply.ErrIndeterminate)) {
+				t.Fatalf("audit source down: err = %v, want the source's error", err)
+			}
+			if mode != "down" && (!errors.Is(err, apply.ErrIndeterminate) || !strings.Contains(err.Error(), id)) {
+				t.Fatalf("audit source %s: err = %v, want indeterminate naming %s", mode, err, id)
+			}
+			t.Logf("source %s, process %d: %v", mode, i+1, err)
+		}
+	}
+	source.mode = ""
+	e.restart(1, 0, false)
+	absent, residues, err := e.applier.ConfirmAbsence(ctx, e.ns, auditedKinds)
+	if err != nil || !absent {
+		t.Fatalf("with the audit event delivered: absent=%v residues=%v err=%v, want absence confirmed", absent, residues, err)
+	}
+	t.Logf("the audit source was asked %d times before it delivered", source.calls)
+}
+
+// TestPruneLeavesWhatItCannotProveItCreated: an object recreated by someone else under the
+// same name, with the owner's label and the old operation annotation copied, and an object a
+// newer revision wrote, are both left in place by a prune that no longer wants them.
+func TestPruneLeavesWhatItCannotProveItCreated(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "prune-foreign")
+	if _, err := e.applier.Apply(ctx, middleware(e.ns, "copied", "a")); err != nil {
+		t.Fatal(err)
+	}
+	original := get(t, e.raw, gvkMiddleware, e.ns, "copied")
+	if err := e.raw.Delete(ctx, original); err != nil {
+		t.Fatal(err)
+	}
+	clone := object(gvkMiddleware, e.ns, "copied", map[string]any{"headers": map[string]any{}})
+	clone.SetLabels(original.GetLabels())
+	clone.SetAnnotations(original.GetAnnotations())
+	if err := e.raw.Create(ctx, clone); err != nil {
+		t.Fatal(err)
+	}
+
+	e.restart(2, 0, false)
+	if _, err := e.applier.Apply(ctx, middleware(e.ns, "newer", "b")); err != nil {
+		t.Fatal(err)
+	}
+
+	e.restart(1, 0, false)
+	residues, err := e.applier.Prune(ctx, e.ns, ownedKinds, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"copied", "newer"} {
+		get(t, e.raw, gvkMiddleware, e.ns, name)
+	}
+	var got []string
+	for _, r := range residues {
+		got = append(got, r.Ref.Name)
+		t.Logf("left: %s", r)
+	}
+	sort.Strings(got)
+	if fmt.Sprint(got) != "[copied newer]" {
+		t.Errorf("residues %v, want the clone and the newer revision's object", got)
 	}
 }

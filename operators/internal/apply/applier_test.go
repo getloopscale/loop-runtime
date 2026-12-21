@@ -15,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func service() *unstructured.Unstructured {
@@ -66,21 +65,6 @@ func TestSameContentIgnoresOnlyWhatEveryWriteChanges(t *testing.T) {
 	}
 	if sameContent(a, b) {
 		t.Error("objects with different ports compare equal")
-	}
-}
-
-func TestHoldsApplyReadsOnlyApplyEntries(t *testing.T) {
-	obj := service()
-	obj.SetManagedFields([]metav1.ManagedFieldsEntry{
-		{Manager: ManagerDeclarative, Operation: metav1.ManagedFieldsOperationUpdate},
-	})
-	if HoldsApply(obj, ManagerDeclarative) {
-		t.Error("an Update entry counted as an Apply entry")
-	}
-	obj.SetManagedFields(append(obj.GetManagedFields(),
-		metav1.ManagedFieldsEntry{Manager: ManagerDeclarative, Operation: metav1.ManagedFieldsOperationApply}))
-	if !HoldsApply(obj, ManagerDeclarative) {
-		t.Error("the Apply entry was not found")
 	}
 }
 
@@ -135,57 +119,9 @@ func TestOperationIDsAreUUIDs(t *testing.T) {
 	}
 }
 
-func TestJournalKeepsAnOperationUntilItCompletes(t *testing.T) {
-	ctx := context.Background()
-	c := fake.NewClientBuilder().Build()
-	j := &ConfigMapJournal{Client: c, Reader: c, Namespace: "env", Name: "journal"}
-	op := Operation{ID: "a", Kind: OpCreate, Ref: ObjectRef{Name: "web"}, Revision: 2}
-	if err := j.Begin(ctx, op); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Begin(ctx, Operation{ID: "b", Kind: OpDelete, Ref: ObjectRef{Name: "old"}}); err != nil {
-		t.Fatal(err)
-	}
-	pending, err := j.Pending(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pending) != 2 || pending[0].ID != "a" || pending[0].Revision != 2 {
-		t.Fatalf("pending = %+v", pending)
-	}
-	if err := j.Complete(ctx, "a"); err != nil {
-		t.Fatal(err)
-	}
-	pending, err = j.Pending(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pending) != 1 || pending[0].ID != "b" {
-		t.Fatalf("after completing a, pending = %+v", pending)
-	}
-	created, err := j.Created(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if created["a"] != (ObjectRef{Name: "web"}).String() || created["b"] != "" {
-		t.Errorf("created = %v, want only the CREATE a, with its object", created)
-	}
-}
-
-func TestRevisionOfAnUnlabelledObjectIsNone(t *testing.T) {
-	if got := revisionOf(service()); got != -1 {
-		t.Errorf("revision = %d, want -1", got)
-	}
-	obj := service()
-	obj.SetLabels(map[string]string{LabelRevision: "4"})
-	if got := revisionOf(obj); got != 4 {
-		t.Errorf("revision = %d, want 4", got)
-	}
-}
-
 func TestDeleteRequiresTheIdentityThatWasRead(t *testing.T) {
 	a := &Applier{}
-	if err := a.Delete(context.Background(), ObjectRef{Name: "web"}); err == nil {
+	if err := a.Delete(context.Background(), ObjectRef{Name: "web"}, metav1.DeletePropagationBackground); err == nil {
 		t.Error("a delete without UID and resourceVersion was sent")
 	}
 }
@@ -238,48 +174,5 @@ func TestCreateManagerKeepsOnlyTheCreateOnlyPaths(t *testing.T) {
 
 	if _, _, err := releaseCreateOwnership([]metav1.ManagedFieldsEntry{entry(ManagerCreate, `{"f:data":{}}`)}, nil); err == nil {
 		t.Error("an entry left with nothing to own was emptied, want an error")
-	}
-}
-
-// KEDA copies the labels and annotations of a ScaledObject to the HPA it makes, the owner
-// label and the operation annotation included. Neither alone makes an object ours: Prune
-// deleted that HPA on every reconcile in the kind tests. An object is ours when it carries
-// the owner label and the create manager's entry, or the annotation of a CREATE the journal
-// recorded for that very object.
-func TestOnlyWhatTheOperatorCreatedIsOwned(t *testing.T) {
-	a := &Applier{Owner: Owner{UID: "owner-1", Revision: 1}}
-	object := func(kind, name string, labelled bool, manager, operation string) *unstructured.Unstructured {
-		u := &unstructured.Unstructured{}
-		u.SetAPIVersion("v1")
-		u.SetKind(kind)
-		u.SetNamespace("ns")
-		u.SetName(name)
-		if labelled {
-			u.SetLabels(map[string]string{LabelOwnerUID: "owner-1"})
-		}
-		if operation != "" {
-			u.SetAnnotations(map[string]string{AnnotationOperation: operation})
-		}
-		if manager != "" {
-			u.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: manager, Operation: metav1.ManagedFieldsOperationUpdate}})
-		}
-		return u
-	}
-	scaledObject := object("ScaledObject", "web", false, "", "")
-	created := map[string]string{"op-1": RefOf(scaledObject).String()}
-	cases := []struct {
-		name string
-		obj  *unstructured.Unstructured
-		want bool
-	}{
-		{"created by the operator", object("ScaledObject", "web", true, ManagerCreate, "op-0"), true},
-		{"label and annotation copied by another controller", object("HorizontalPodAutoscaler", "keda-hpa-web", true, "keda", "op-1"), false},
-		{"label lost, CREATE in the journal", object("ScaledObject", "web", false, ManagerCreate, "op-1"), true},
-		{"no label, unknown operation", object("ScaledObject", "web", false, ManagerCreate, "op-9"), false},
-	}
-	for _, c := range cases {
-		if got := a.owns(c.obj, created); got != c.want {
-			t.Errorf("%s: owns = %v, want %v", c.name, got, c.want)
-		}
 	}
 }

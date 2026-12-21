@@ -8,11 +8,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 )
 
@@ -33,9 +32,9 @@ func releaseCreateOwnership(entries []metav1.ManagedFieldsEntry, createOnly [][]
 			out = append(out, e)
 			continue
 		}
-		owned := &fieldpath.Set{}
-		if err := owned.FromJSON(bytes.NewReader(e.FieldsV1.Raw)); err != nil {
-			return nil, false, fmt.Errorf("managed fields of %s: %w", ManagerCreate, err)
+		owned, err := fieldSet(e)
+		if err != nil {
+			return nil, false, err
 		}
 		keep := fieldpath.NewSet()
 		kept := append([][]string{{"metadata", "annotations", AnnotationOperation}}, createOnly...)
@@ -65,6 +64,17 @@ func releaseCreateOwnership(entries []metav1.ManagedFieldsEntry, createOnly [][]
 	return out, changed, nil
 }
 
+func fieldSet(e metav1.ManagedFieldsEntry) (*fieldpath.Set, error) {
+	owned := &fieldpath.Set{}
+	if e.FieldsV1 == nil {
+		return fieldpath.NewSet(), nil
+	}
+	if err := owned.FromJSON(bytes.NewReader(e.FieldsV1.Raw)); err != nil {
+		return nil, fmt.Errorf("managed fields of %s: %w", e.Manager, err)
+	}
+	return owned, nil
+}
+
 // underPath reports whether p lies at or below the field path prefix.
 func underPath(p fieldpath.Path, prefix []string) bool {
 	if len(p) < len(prefix) {
@@ -78,10 +88,57 @@ func underPath(p fieldpath.Path, prefix []string) bool {
 	return true
 }
 
-// releaseCreateFields writes the cut-down managed fields of live, on condition that it is
-// still the resourceVersion read, and returns the object as stored. The write changes
-// ownership only. A lost one is redone by the next Apply, which finds the create manager
-// still owning more than the create-only paths.
+// appliedFields returns the fields manager owns through server side apply on obj.
+func appliedFields(obj *unstructured.Unstructured, manager string) (*fieldpath.Set, error) {
+	for _, e := range obj.GetManagedFields() {
+		if e.Manager == manager && e.Operation == metav1.ManagedFieldsOperationApply {
+			return fieldSet(e)
+		}
+	}
+	return fieldpath.NewSet(), nil
+}
+
+// sameOwnedFields reports whether manager owns, through apply, the same fields on a and b.
+func sameOwnedFields(a, b *unstructured.Unstructured, manager string) (bool, error) {
+	fa, err := appliedFields(a, manager)
+	if err != nil {
+		return false, err
+	}
+	fb, err := appliedFields(b, manager)
+	if err != nil {
+		return false, err
+	}
+	return fa.Equals(fb), nil
+}
+
+// ownersOf returns the managers, as manager/operation, that own the field at path on obj.
+func ownersOf(obj *unstructured.Unstructured, path string) ([]string, error) {
+	want := fieldpath.MakePathOrDie(toAny(strings.Split(path, "."))...)
+	var out []string
+	for _, e := range obj.GetManagedFields() {
+		set, err := fieldSet(e)
+		if err != nil {
+			return nil, err
+		}
+		if set.Has(want) {
+			out = append(out, e.Manager+"/"+string(e.Operation))
+		}
+	}
+	return out, nil
+}
+
+func toAny(parts []string) []any {
+	out := make([]any, len(parts))
+	for i, p := range parts {
+		out[i] = p
+	}
+	return out
+}
+
+// releaseCreateFields writes the cut-down managed fields of live, journaled and on condition
+// that it is still the resourceVersion read, and returns the object as stored. The write
+// changes ownership only. A lost one is redone by the next Apply, which finds the create
+// manager still owning more than the create-only paths.
 func (a *Applier) releaseCreateFields(ctx context.Context, live *unstructured.Unstructured, createOnly [][]string) (*unstructured.Unstructured, error) {
 	entries, changed, err := releaseCreateOwnership(live.GetManagedFields(), createOnly)
 	if err != nil || !changed {
@@ -96,9 +153,8 @@ func (a *Applier) releaseCreateFields(ctx context.Context, live *unstructured.Un
 		return nil, fmt.Errorf("release create fields of %s: %w", ref, err)
 	}
 	out := live.DeepCopy()
-	if err := a.Writer.Patch(ctx, out, client.RawPatch(types.MergePatchType, patch),
-		client.FieldOwner(ManagerCreate)); err != nil {
-		return nil, a.writeError(ref, err)
+	if err := a.patchAs(ctx, out, ref, patch, ManagerCreate); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

@@ -174,7 +174,12 @@ const (
 // Field managers of the cell operator.
 const (
 	ManagerCellOperator = "loop-cell-operator"
-	ManagerScaleHandoff = "loop-scale-handoff"
+	// ManagerCellOperatorCreate writes the CREATE, the WriteOnCreate fields included. It is
+	// not ManagerCellOperator: managed fields key an entry by manager and operation, and the
+	// operator's own server-side apply would conflict with an Update entry of the same name.
+	// After the CREATE it keeps only the WriteOnCreate fields, until their owner takes them.
+	ManagerCellOperatorCreate = "loop-cell-operator-create"
+	ManagerScaleHandoff       = "loop-scale-handoff"
 )
 
 const (

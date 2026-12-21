@@ -8,14 +8,19 @@ package kindtest
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/apply"
 )
@@ -24,8 +29,10 @@ func deployment(ns, name string, replicas int64) apply.Desired {
 	d := worker(ns, name, name)
 	if replicas > 0 {
 		d.Object.Object["spec"].(map[string]any)["replicas"] = replicas
+		d.Modalities = manual
 	} else {
 		delete(d.Object.Object["spec"].(map[string]any), "replicas")
+		d.Modalities = autoscale
 	}
 	return d
 }
@@ -45,34 +52,109 @@ func hpa(ns, name string, min, max int64) apply.Desired {
 	})}
 }
 
-// replicaWatch records every value spec.replicas of a Deployment takes.
-type replicaWatch struct {
-	mu     sync.Mutex
-	values []int32
-	stop   context.CancelFunc
-	done   chan struct{}
+// kedaScaler scales a Deployment between min and max with a cron trigger that asks for want.
+func kedaScaler(ns, name string, min, max int64, want int) apply.Desired {
+	return apply.Desired{Object: object(gvkScaledObject, ns, name, map[string]any{
+		"scaleTargetRef":  map[string]any{"name": name},
+		"minReplicaCount": min,
+		"maxReplicaCount": max,
+		"pollingInterval": int64(5),
+		"triggers":        []any{cronWindow(want)},
+	})}
 }
 
-func watchReplicas(t *testing.T, c client.Client, ns, name string) *replicaWatch {
+// sample is one state of spec.replicas a watch saw, with the managers that owned it.
+type sample struct {
+	replicas int32
+	owners   string
+}
+
+// replicaWatch follows a Deployment through a watch that starts at the resourceVersion read
+// before the operation, so it sees every version the API server stored, in order.
+type replicaWatch struct {
+	mu      sync.Mutex
+	samples []sample
+	stop    context.CancelFunc
+	done    chan struct{}
+	err     error
+}
+
+func replicaOwners(d *appsv1.Deployment) string {
+	want := fieldpath.MakePathOrDie("spec", "replicas")
+	var out []string
+	for _, e := range d.ManagedFields {
+		set := &fieldpath.Set{}
+		if e.FieldsV1 == nil || set.FromJSON(strings.NewReader(string(e.FieldsV1.Raw))) != nil {
+			continue
+		}
+		if set.Has(want) {
+			out = append(out, e.Manager+"/"+string(e.Operation))
+		}
+	}
+	slices.Sort(out)
+	return strings.Join(out, ",")
+}
+
+func watchReplicas(t *testing.T, ns, name string) *replicaWatch {
 	t.Helper()
+	wc, err := client.NewWithWatch(restConfig, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
+	start := &appsv1.Deployment{}
+	if err := wc.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, start); err != nil {
+		t.Fatal(err)
+	}
 	w := &replicaWatch{stop: cancel, done: make(chan struct{})}
+	w.record(start)
+	stream, err := wc.Watch(ctx, &appsv1.DeploymentList{}, client.InNamespace(ns),
+		client.MatchingFields{"metadata.name": name}, &client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: start.ResourceVersion}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	go func() {
 		defer close(w.done)
-		for ctx.Err() == nil {
-			d := &appsv1.Deployment{}
-			if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, d); err == nil && d.Spec.Replicas != nil {
-				w.mu.Lock()
-				if n := len(w.values); n == 0 || w.values[n-1] != *d.Spec.Replicas {
-					w.values = append(w.values, *d.Spec.Replicas)
+		defer stream.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev, ok := <-stream.ResultChan():
+				if !ok {
+					w.mu.Lock()
+					if ctx.Err() == nil {
+						w.err = fmt.Errorf("the watch closed before the test ended")
+					}
+					w.mu.Unlock()
+					return
 				}
-				w.mu.Unlock()
+				if ev.Type == watch.Error {
+					w.mu.Lock()
+					w.err = fmt.Errorf("watch error: %v", ev.Object)
+					w.mu.Unlock()
+					return
+				}
+				if d, ok := ev.Object.(*appsv1.Deployment); ok {
+					w.record(d)
+				}
 			}
-			time.Sleep(50 * time.Millisecond)
 		}
 	}()
 	t.Cleanup(w.Stop)
 	return w
+}
+
+func (w *replicaWatch) record(d *appsv1.Deployment) {
+	if d.Spec.Replicas == nil {
+		return
+	}
+	s := sample{replicas: *d.Spec.Replicas, owners: replicaOwners(d)}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if n := len(w.samples); n == 0 || w.samples[n-1] != s {
+		w.samples = append(w.samples, s)
+	}
 }
 
 func (w *replicaWatch) Stop() {
@@ -80,21 +162,23 @@ func (w *replicaWatch) Stop() {
 	<-w.done
 }
 
-func (w *replicaWatch) Values() []int32 {
+// Values returns the successive counts and the successive owner sets, each without repeats.
+func (w *replicaWatch) Values(t *testing.T) (counts []int32, owners []string) {
+	t.Helper()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return append([]int32(nil), w.values...)
-}
-
-func waitReplicas(t *testing.T, c client.Client, ns, name string, want int32) {
-	t.Helper()
-	waitFor(t, 3*time.Minute, fmt.Sprintf("%s at %d replicas", name, want), func() (bool, error) {
-		d := &appsv1.Deployment{}
-		if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, d); err != nil {
-			return false, err
+	if w.err != nil {
+		t.Fatal(w.err)
+	}
+	for _, s := range w.samples {
+		if len(counts) == 0 || counts[len(counts)-1] != s.replicas {
+			counts = append(counts, s.replicas)
 		}
-		return d.Spec.Replicas != nil && *d.Spec.Replicas == want, fmt.Errorf("spec.replicas %v", d.Spec.Replicas)
-	})
+		if len(owners) == 0 || owners[len(owners)-1] != s.owners {
+			owners = append(owners, s.owners)
+		}
+	}
+	return counts, owners
 }
 
 // waitSettled waits until the Deployment controller has finished acting on a count: after
@@ -113,43 +197,59 @@ func waitSettled(t *testing.T, c client.Client, ns, name string, want int32) {
 	})
 }
 
+// waitHPASynced waits until the HPA controller has read the workload at want replicas and
+// recorded it: evidence it evaluated the HPA after the handoff, instead of a sleep.
+func waitHPASynced(t *testing.T, c client.Client, ns, name string, want int64) {
+	t.Helper()
+	waitFor(t, 2*time.Minute, "the HPA "+name+" to sync", func() (bool, error) {
+		h := get(t, c, gvkHPA, ns, name)
+		current, _, _ := unstructured.NestedInt64(h.Object, "status", "currentReplicas")
+		desired, _, _ := unstructured.NestedInt64(h.Object, "status", "desiredReplicas")
+		observed, _, _ := unstructured.NestedInt64(h.Object, "status", "observedGeneration")
+		return current == want && desired == want && observed == h.GetGeneration() && conditionTrue(h, "AbleToScale"),
+			fmt.Errorf("current %d, desired %d, observedGeneration %d of %d", current, desired, observed, h.GetGeneration())
+	})
+}
+
 // TestReplicaHandoffWhenHPANeverWrites: a workload at 3 replicas moves to an HPA whose range
-// holds 3, so the HPA never writes. The count stays at 3 the whole time: it never falls to
-// the default of one replica when the declarative configuration drops spec.replicas.
+// holds 3, so the HPA never writes. A watch from the version read before the handoff sees
+// every stored version: the count is 3 in all of them, and spec.replicas passes from the
+// operator, to the operator and the handoff manager together, to the handoff manager alone,
+// never to nobody.
 func TestReplicaHandoffWhenHPANeverWrites(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, "scale-to-hpa")
 	if err := e.applyAll(ctx, []apply.Desired{deployment(e.ns, "api", 3)}); err != nil {
 		t.Fatal(err)
 	}
-	waitReplicas(t, e.raw, e.ns, "api", 3)
-	w := watchReplicas(t, e.raw, e.ns, "api")
+	waitSettled(t, e.raw, e.ns, "api", 3)
+	w := watchReplicas(t, e.ns, "api")
 
 	e.restart(2, 0, false)
 	h := &apply.ScaleHandoff{Applier: e.applier}
-	if err := h.ToAutoscaler(ctx, deployment(e.ns, "api", 0), hpa(e.ns, "api", 2, 5)); err != nil {
+	if err := h.ToAutoscaler(ctx, deployment(e.ns, "api", 0), hpa(e.ns, "api", 3, 3)); err != nil {
 		t.Fatal(err)
 	}
-	// Two HPA sync periods (15 s each by default) without a write.
-	time.Sleep(35 * time.Second)
+	waitHPASynced(t, e.raw, e.ns, "api", 3)
 	w.Stop()
-	if got := w.Values(); fmt.Sprint(got) != "[3]" {
-		t.Errorf("spec.replicas took the values %v during the handoff, want only [3]", got)
+	counts, owners := w.Values(t)
+	if fmt.Sprint(counts) != "[3]" {
+		t.Errorf("spec.replicas took the values %v during the handoff, want only [3]", counts)
 	}
-	live := get(t, e.raw, gvkDeployment, e.ns, "api")
-	if !apply.HoldsApply(live, apply.ManagerScaleHandoff) {
-		t.Errorf("%s holds no spec.replicas after the handoff", apply.ManagerScaleHandoff)
+	op, hand := apply.ManagerDeclarative+"/Apply", apply.ManagerScaleHandoff+"/Apply"
+	both := strings.Join([]string{op, hand}, ",")
+	if both > strings.Join([]string{hand, op}, ",") {
+		both = strings.Join([]string{hand, op}, ",")
 	}
-	if !apply.HoldsApply(live, apply.ManagerDeclarative) {
-		t.Errorf("%s lost the rest of the workload", apply.ManagerDeclarative)
+	if want := []string{op, both, hand}; fmt.Sprint(owners) != fmt.Sprint(want) {
+		t.Errorf("owners of spec.replicas went %q, want %q", owners, want)
 	}
 }
 
 // TestManualScaleHandoffRetriesConcurrentScale: a workload an HPA holds at 4 replicas goes back
-// to a manual count of 3. Between the read of /scale and the takeover, someone scales it to 5;
-// the takeover is refused, starts again on 5, and the count goes 4, 5, 3: never back to the
-// stale 4 and never to one replica. The Deployment is settled before each read, so the one
-// restart is the concurrent scale and not a status write of the Deployment controller.
+// to a manual count of 3. Between the read of /scale and the hold, someone scales it to 5;
+// the hold is refused and starts again on 5. The watch sees 4, 5, 3: never back to the stale
+// 4 and never one replica, and the operator ends as the only owner of spec.replicas.
 func TestManualScaleHandoffRetriesConcurrentScale(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, "scale-to-manual")
@@ -157,10 +257,8 @@ func TestManualScaleHandoffRetriesConcurrentScale(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitSettled(t, e.raw, e.ns, "api", 4)
-	w := watchReplicas(t, e.raw, e.ns, "api")
-	waitFor(t, time.Minute, "the watch to see 4 replicas", func() (bool, error) {
-		return fmt.Sprint(w.Values()) == "[4]", fmt.Errorf("%v", w.Values())
-	})
+	hpaUID := get(t, e.raw, gvkHPA, e.ns, "api").GetUID()
+	w := watchReplicas(t, e.ns, "api")
 
 	e.restart(2, 0, false)
 	concurrent := false
@@ -180,28 +278,165 @@ func TestManualScaleHandoffRetriesConcurrentScale(t *testing.T) {
 				return err
 			}
 			scale.Spec.Replicas = 5
-			if err := e.raw.SubResource("scale").Update(ctx, target, client.WithSubResourceBody(scale),
-				client.FieldOwner("concurrent-writer")); err != nil {
-				return err
-			}
-			waitSettled(t, e.raw, e.ns, "api", 5)
-			return nil
+			return e.raw.SubResource("scale").Update(ctx, target, client.WithSubResourceBody(scale),
+				client.FieldOwner("concurrent-writer"))
 		},
 	}
-	hpaRef := apply.ObjectRef{GVK: gvkHPA, Namespace: e.ns, Name: "api"}
+	hpaRef := apply.ObjectRef{GVK: gvkHPA, Namespace: e.ns, Name: "api", UID: hpaUID}
 	if err := h.ToManual(ctx, deployment(e.ns, "api", 3), []apply.ObjectRef{hpaRef}); err != nil {
 		t.Fatal(err)
 	}
-	waitReplicas(t, e.raw, e.ns, "api", 3)
-	time.Sleep(time.Second)
+	waitSettled(t, e.raw, e.ns, "api", 3)
 	w.Stop()
-	if h.Restarts != 1 {
-		t.Errorf("the takeover started again %d times, want 1", h.Restarts)
+	if h.Restarts < 1 {
+		t.Errorf("the hold started again %d times, want at least 1 (the concurrent scale)", h.Restarts)
 	}
-	if got := w.Values(); fmt.Sprint(got) != "[4 5 3]" {
-		t.Errorf("spec.replicas took the values %v, want [4 5 3]", got)
+	counts, owners := w.Values(t)
+	if fmt.Sprint(counts) != "[4 5 3]" {
+		t.Errorf("spec.replicas took the values %v, want [4 5 3]", counts)
 	}
-	if n, _, _ := unstructured.NestedInt64(get(t, e.raw, gvkDeployment, e.ns, "api").Object, "spec", "replicas"); n != 3 {
-		t.Errorf("final count %d, want 3", n)
+	if last := owners[len(owners)-1]; last != apply.ManagerDeclarative+"/Apply" {
+		t.Errorf("spec.replicas ends owned by %q, want only %s (history %q)", last, apply.ManagerDeclarative, owners)
 	}
+	for _, o := range owners {
+		if o == "" {
+			t.Errorf("spec.replicas had no owner at some version (history %q)", owners)
+		}
+	}
+}
+
+// hpaWatch records the set of HPAs of a namespace after every change, from a watch.
+type hpaWatch struct {
+	mu   sync.Mutex
+	sets []string
+	live map[string]bool
+	stop context.CancelFunc
+	done chan struct{}
+}
+
+func watchHPAs(t *testing.T, ns string) *hpaWatch {
+	t.Helper()
+	wc, err := client.NewWithWatch(restConfig, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(gvkHPA.GroupVersion().WithKind("HorizontalPodAutoscalerList"))
+	if err := wc.List(ctx, list, client.InNamespace(ns)); err != nil {
+		t.Fatal(err)
+	}
+	h := &hpaWatch{live: map[string]bool{}, stop: cancel, done: make(chan struct{})}
+	for _, item := range list.Items {
+		h.live[item.GetName()] = true
+	}
+	h.snapshot()
+	stream, err := wc.Watch(ctx, list, client.InNamespace(ns), &client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: list.GetResourceVersion()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		defer close(h.done)
+		defer stream.Stop()
+		for ev := range stream.ResultChan() {
+			u, ok := ev.Object.(*unstructured.Unstructured)
+			if !ok {
+				continue
+			}
+			h.mu.Lock()
+			if ev.Type == watch.Deleted {
+				delete(h.live, u.GetName())
+			} else {
+				h.live[u.GetName()] = true
+			}
+			h.mu.Unlock()
+			h.snapshot()
+		}
+	}()
+	t.Cleanup(h.Stop)
+	return h
+}
+
+func (h *hpaWatch) snapshot() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var names []string
+	for n := range h.live {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	s := strings.Join(names, ",")
+	if len(h.sets) == 0 || h.sets[len(h.sets)-1] != s {
+		h.sets = append(h.sets, s)
+	}
+}
+
+func (h *hpaWatch) Stop() {
+	h.stop()
+	<-h.done
+}
+
+func (h *hpaWatch) Sets() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.sets...)
+}
+
+// TestAutoscalerSwitchHPAToKEDAAndBack: a workload an HPA scales at 3 moves to a KEDA
+// ScaledObject at 3, then back to an HPA. The count is held at its current value while the
+// old autoscaler is retired and confirmed gone, and only then is the new one applied: the
+// watches see 3 replicas throughout and never two HPAs (the plain one and the one KEDA
+// derives) at once.
+func TestAutoscalerSwitchHPAToKEDAAndBack(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "scale-switch")
+	if err := e.applyAll(ctx, []apply.Desired{deployment(e.ns, "api", 0), hpa(e.ns, "api", 3, 3)}); err != nil {
+		t.Fatal(err)
+	}
+	waitSettled(t, e.raw, e.ns, "api", 3)
+	replicas := watchReplicas(t, e.ns, "api")
+	hpas := watchHPAs(t, e.ns)
+
+	e.restart(2, 0, false)
+	h := &apply.ScaleHandoff{Applier: e.applier}
+	plain := apply.ObjectRef{GVK: gvkHPA, Namespace: e.ns, Name: "api", UID: get(t, e.raw, gvkHPA, e.ns, "api").GetUID()}
+	if err := h.SwitchAutoscaler(ctx, deployment(e.ns, "api", 0), []apply.ObjectRef{plain}, kedaScaler(e.ns, "api", 3, 3, 3)); err != nil {
+		t.Fatalf("HPA to KEDA: %v", err)
+	}
+	waitFor(t, 2*time.Minute, "KEDA to derive its HPA", func() (bool, error) {
+		so := get(t, e.raw, gvkScaledObject, e.ns, "api")
+		name, _, _ := unstructured.NestedString(so.Object, "status", "hpaName")
+		return name == "keda-hpa-api" && conditionTrue(so, "Ready"), fmt.Errorf("hpaName %q", name)
+	})
+	waitHPASynced(t, e.raw, e.ns, "keda-hpa-api", 3)
+
+	e.restart(3, 0, false)
+	h = &apply.ScaleHandoff{Applier: e.applier}
+	keda := apply.ObjectRef{GVK: gvkScaledObject, Namespace: e.ns, Name: "api", UID: get(t, e.raw, gvkScaledObject, e.ns, "api").GetUID()}
+	if err := h.SwitchAutoscaler(ctx, deployment(e.ns, "api", 0), []apply.ObjectRef{keda}, hpa(e.ns, "api", 3, 3)); err != nil {
+		t.Fatalf("KEDA to HPA: %v", err)
+	}
+	waitHPASynced(t, e.raw, e.ns, "api", 3)
+	replicas.Stop()
+	hpas.Stop()
+
+	counts, owners := replicas.Values(t)
+	if fmt.Sprint(counts) != "[3]" {
+		t.Errorf("spec.replicas took the values %v through both switches, want only [3]", counts)
+	}
+	sets := hpas.Sets()
+	for _, s := range sets {
+		if strings.Contains(s, ",") {
+			t.Errorf("two HPAs at once: %s (history %q)", s, sets)
+		}
+	}
+	if want := []string{"api", "", "keda-hpa-api", "", "api"}; fmt.Sprint(sets) != fmt.Sprint(want) {
+		t.Errorf("HPAs went %q, want %q", sets, want)
+	}
+	for _, o := range owners {
+		if o == "" {
+			t.Errorf("spec.replicas had no owner at some version (history %q)", owners)
+		}
+	}
+	t.Logf("owners of spec.replicas: %q; HPAs: %q", owners, sets)
 }

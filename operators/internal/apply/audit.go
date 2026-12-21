@@ -5,30 +5,67 @@ package apply
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"sync/atomic"
 
 	"k8s.io/client-go/rest"
 )
 
-// AuditLog gives the outcome of a request the API server finished, by its Audit-ID.
-type AuditLog interface {
-	// Outcome returns the response code of the request and whether the API server logged
-	// its end (stage ResponseComplete).
-	Outcome(ctx context.Context, auditID string) (code int, found bool, err error)
+// AuditEvent is one event of the API server's audit log, reduced to what correlates it with
+// an operation.
+type AuditEvent struct {
+	AuditID     string
+	Stage       string
+	Verb        string
+	APIGroup    string
+	Resource    string
+	Subresource string
+	Namespace   string
+	Name        string
+	Code        int
 }
 
-type auditIDKey struct{}
+// Audit stages that end a request.
+const (
+	StageResponseComplete = "ResponseComplete"
+	StagePanic            = "Panic"
+)
 
-// WithAuditID returns a context whose requests carry id as their Audit-ID, so the API
-// server's audit log names the journal operation that sent them.
+// AuditLog returns the events the API server logged for one Audit-ID. An empty answer means
+// the log holds none yet: the source may be late (EKS delivers control plane logs to
+// CloudWatch minutes later, best effort), and that is never read as "the request did not
+// happen".
+type AuditLog interface {
+	Events(ctx context.Context, auditID string) ([]AuditEvent, error)
+}
+
+// ErrSecondAttempt is returned by the transport instead of sending a second request for one
+// operation. client-go sends a request again after a 429 or 5xx with Retry-After, and an
+// exec credential plugin after a 401; under one Audit-ID, the first answer would then hide a
+// later attempt that is still in flight.
+var ErrSecondAttempt = errors.New("the operation already sent its request")
+
+type attemptKey struct{}
+
+type attempt struct {
+	id   string
+	sent atomic.Bool
+}
+
+// WithAuditID returns a context whose requests carry id as their Audit-ID, and allows one
+// request for it.
 func WithAuditID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, auditIDKey{}, id)
+	return context.WithValue(ctx, attemptKey{}, &attempt{id: id})
 }
 
 // headerAuditID is the header the API server takes the audit ID of a request from.
 const headerAuditID = "Audit-ID"
 
-// SendAuditIDs makes every request of cfg carry the Audit-ID its context holds.
+// SendAuditIDs makes every request of cfg carry the Audit-ID its context holds, sends at most
+// one request per operation and removes Retry-After from the answers to operations, so
+// client-go returns the error instead of sending the request again.
 func SendAuditIDs(cfg *rest.Config) {
 	previous := cfg.WrapTransport
 	cfg.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
@@ -42,11 +79,18 @@ func SendAuditIDs(cfg *rest.Config) {
 type auditIDTransport struct{ next http.RoundTripper }
 
 func (t auditIDTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	id, ok := req.Context().Value(auditIDKey{}).(string)
-	if !ok || id == "" {
+	a, ok := req.Context().Value(attemptKey{}).(*attempt)
+	if !ok {
 		return t.next.RoundTrip(req)
 	}
+	if !a.sent.CompareAndSwap(false, true) {
+		return nil, fmt.Errorf("%w: operation %s, %s %s", ErrSecondAttempt, a.id, req.Method, req.URL.Path)
+	}
 	out := req.Clone(req.Context())
-	out.Header.Set(headerAuditID, id)
-	return t.next.RoundTrip(out)
+	out.Header.Set(headerAuditID, a.id)
+	resp, err := t.next.RoundTrip(out)
+	if resp != nil {
+		resp.Header.Del("Retry-After")
+	}
+	return resp, err
 }

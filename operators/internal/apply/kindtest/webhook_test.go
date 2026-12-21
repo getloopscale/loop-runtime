@@ -27,13 +27,12 @@ import (
 
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 )
 
 // holdingWebhook is a validating webhook, served by the test process, that admits every
-// ConfigMap of one namespace and holds the CREATE of a ConfigMap named held-* until released.
+// Middleware of one namespace and holds the CREATE of a Middleware named held-* until released.
 type holdingWebhook struct {
 	mu       sync.Mutex
 	seen     int
@@ -124,7 +123,7 @@ func startHoldingWebhook(t *testing.T, ns string) *holdingWebhook {
 			Rules: []admissionregistrationv1.RuleWithOperations{{
 				Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
 				Rule: admissionregistrationv1.Rule{
-					APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"configmaps"},
+					APIGroups: []string{"traefik.io"}, APIVersions: []string{"v1alpha1"}, Resources: []string{"middlewares"},
 				},
 			}},
 			NamespaceSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": ns}},
@@ -142,7 +141,8 @@ func startHoldingWebhook(t *testing.T, ns string) *holdingWebhook {
 	// The API server picks the configuration up asynchronously: wait until a probe CREATE
 	// passes through the webhook.
 	waitFor(t, time.Minute, "the webhook to see a CREATE", func() (bool, error) {
-		probe := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{GenerateName: "probe-", Namespace: ns}}
+		probe := object(gvkMiddleware, ns, "", map[string]any{"headers": map[string]any{}})
+		probe.SetGenerateName("probe-")
 		if err := c.Create(context.Background(), probe); err != nil {
 			return false, err
 		}

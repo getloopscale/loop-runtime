@@ -27,6 +27,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -36,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 
+	"github.com/getloopscale/loop-runtime/operators/api/objectcontract"
 	"github.com/getloopscale/loop-runtime/operators/internal/apply"
 )
 
@@ -45,6 +47,8 @@ const echoImage = "mirror.gcr.io/hashicorp/http-echo:1.0@sha256:fcb75f691c8b0414
 const (
 	trafficAddr = "127.0.0.1:30443"
 	echoPort    = 5678
+	// platformNamespace holds the journals, outside every namespace a test removes.
+	platformNamespace = "loop-runtime-system"
 )
 
 var (
@@ -72,45 +76,67 @@ func TestMain(m *testing.M) {
 	cfg.Timeout = 20 * time.Second
 	apply.SendAuditIDs(cfg)
 	restConfig = cfg
+	c, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platformNamespace}}
+	if err := c.Create(context.Background(), ns); err != nil && !apierrors.IsAlreadyExists(err) {
+		fmt.Fprintln(os.Stderr, "platform namespace:", err)
+		os.Exit(2)
+	}
 	os.Exit(m.Run())
 }
 
-// countingClient counts the writes that reach the API server; dry runs are not writes.
+// countingClient counts the writes that reach the API server, the journal's included; dry
+// runs are not writes. It can make one write fail: before it is sent (the operator crashed),
+// or after the API server accepted it (the answer was lost). A write the API server refused
+// returns its real error, never the injected one.
 type countingClient struct {
 	client.Client
-	mu     sync.Mutex
-	writes int
-	// failAt, when positive, makes the failAt-th write fail before it is sent (crash) or
-	// after the API server accepted it (lost response).
+	mu           sync.Mutex
+	writes       int
 	failAt       int
 	loseResponse bool
-	// written names every object a write was sent for, as Kind/name.
-	written []string
+	written      []string
+	// injected names the write the fault hit, and whether it reached the API server.
+	injected     string
+	injectedSent bool
 }
 
 var errCrash = fmt.Errorf("operator crashed (injected)")
 
-func (c *countingClient) count(dry bool, name string) (int, bool) {
+func (c *countingClient) count(dry bool, name string) bool {
 	if dry {
-		return 0, false
+		return false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.writes++
 	c.written = append(c.written, name)
-	return c.writes, c.failAt > 0 && c.writes == c.failAt
+	return c.failAt > 0 && c.writes == c.failAt
 }
 
 func (c *countingClient) write(dry bool, name string, do func() error) error {
-	_, fail := c.count(dry, name)
-	if fail && !c.loseResponse {
+	if !c.count(dry, name) {
+		return do()
+	}
+	if !c.loseResponse {
+		c.mark(name, false)
 		return errCrash
 	}
-	err := do()
-	if fail {
-		return errCrash
+	if err := do(); err != nil {
+		return err
 	}
-	return err
+	c.mark(name, true)
+	return errCrash
+}
+
+func (c *countingClient) mark(name string, sent bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.injected, c.injectedSent = name, sent
 }
 
 func isDryApply(opts []client.ApplyOption) bool {
@@ -127,30 +153,36 @@ func (c *countingClient) Apply(ctx context.Context, obj runtime.ApplyConfigurati
 	}); ok {
 		name = u.GetKind() + "/" + u.GetName()
 	}
-	return c.write(isDryApply(opts), name, func() error { return c.Client.Apply(ctx, obj, opts...) })
+	return c.write(isDryApply(opts), "apply "+name, func() error { return c.Client.Apply(ctx, obj, opts...) })
 }
 
 func (c *countingClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
-	return c.write(false, objectName(obj), func() error { return c.Client.Create(ctx, obj, opts...) })
+	return c.write(false, "create "+objectName(obj), func() error { return c.Client.Create(ctx, obj, opts...) })
 }
 
 func (c *countingClient) Patch(ctx context.Context, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
-	return c.write(false, objectName(obj), func() error { return c.Client.Patch(ctx, obj, p, opts...) })
+	return c.write(false, "patch "+objectName(obj), func() error { return c.Client.Patch(ctx, obj, p, opts...) })
 }
 
 func (c *countingClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
-	return c.write(false, objectName(obj), func() error { return c.Client.Update(ctx, obj, opts...) })
+	return c.write(false, "update "+objectName(obj), func() error { return c.Client.Update(ctx, obj, opts...) })
 }
 
 func (c *countingClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
-	return c.write(false, objectName(obj), func() error { return c.Client.Delete(ctx, obj, opts...) })
+	return c.write(false, "delete "+objectName(obj), func() error { return c.Client.Delete(ctx, obj, opts...) })
 }
 
 func objectName(obj client.Object) string {
-	return obj.GetObjectKind().GroupVersionKind().Kind + "/" + obj.GetName()
+	kind := obj.GetObjectKind().GroupVersionKind().Kind
+	if kind == "" {
+		if _, ok := obj.(*corev1.ConfigMap); ok {
+			kind = "ConfigMap"
+		}
+	}
+	return kind + "/" + obj.GetName()
 }
 
-// Written returns the objects the writes were sent for.
+// Written returns the writes sent, as "verb Kind/name".
 func (c *countingClient) Written() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -163,6 +195,12 @@ func (c *countingClient) Writes() int {
 	return c.writes
 }
 
+func (c *countingClient) Injected() (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.injected, c.injectedSent
+}
+
 func newClient(t *testing.T) client.Client {
 	t.Helper()
 	c, err := client.New(restConfig, client.Options{Scheme: scheme})
@@ -172,17 +210,21 @@ func newClient(t *testing.T) client.Client {
 	return c
 }
 
-// env is one environment namespace with an applier whose writes are counted.
+// env is one environment namespace, with its journal in the platform namespace and an
+// applier whose writes are counted.
 type env struct {
 	t       *testing.T
 	ns      string
 	raw     client.Client
 	writer  *countingClient
 	applier *apply.Applier
+	journal string
+	audit   apply.AuditLog
 }
 
-// newEnv creates a namespace and an applier for owner revision 1. The journal lives in the
-// namespace; a new applier built on it plays the operator after a restart.
+// newEnv creates a namespace, opens the journal of generation 1 and builds an applier for
+// owner revision 1. A new applier built on the same journal plays the operator after a
+// restart.
 func newEnv(t *testing.T, name string) *env {
 	t.Helper()
 	ctx := context.Background()
@@ -191,7 +233,11 @@ func newEnv(t *testing.T, name string) *env {
 	if err := raw.Create(ctx, ns); err != nil {
 		t.Fatalf("namespace %s: %v", name, err)
 	}
-	e := &env{t: t, ns: name, raw: raw}
+	e := &env{t: t, ns: name, raw: raw, journal: "journal-" + name, audit: auditLog{}}
+	j := &apply.ConfigMapJournal{Client: raw, Reader: raw, Namespace: platformNamespace, Name: e.journal}
+	if err := j.Open(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
 	e.restart(1, 0, false)
 	return e
 }
@@ -199,17 +245,16 @@ func newEnv(t *testing.T, name string) *env {
 const ownerUID = "5f0c3c1e-0000-4000-8000-00000000e001"
 
 // restart builds a fresh applier on the same journal, as a new operator process would, with
-// the next write numbered failAt failing.
+// the next write numbered failAt failing (the journal's writes count too).
 func (e *env) restart(revision int64, failAt int, loseResponse bool) {
 	e.writer = &countingClient{Client: e.raw, failAt: failAt, loseResponse: loseResponse}
 	e.applier = &apply.Applier{
-		Writer:  e.writer,
-		Reader:  e.raw,
-		Journal: &apply.ConfigMapJournal{Client: e.raw, Reader: e.raw, Namespace: e.ns, Name: "operator-journal"},
-		Audit:   auditLog{},
-		// The client times out at 20 s (TestMain) and kube-apiserver at its default 60 s.
-		NotReceivedAfter: 90 * time.Second,
-		Owner:            apply.Owner{UID: ownerUID, Revision: revision},
+		Writer:     e.writer,
+		Reader:     e.raw,
+		Journal:    &apply.ConfigMapJournal{Client: e.writer, Reader: e.raw, Namespace: platformNamespace, Name: e.journal},
+		Audit:      e.audit,
+		Owner:      apply.Owner{UID: ownerUID, Revision: revision},
+		Generation: 1,
 	}
 }
 
@@ -234,7 +279,8 @@ func (e *env) applyAll(ctx context.Context, desired []apply.Desired) error {
 	}
 }
 
-// reconcileOnce applies every desired child in order, then prunes what the owner no longer wants.
+// reconcileOnce resolves what earlier processes left open, applies every desired child in
+// order, then prunes what the owner no longer wants.
 func (e *env) reconcileOnce(ctx context.Context, desired []apply.Desired) error {
 	// Operations without evidence of their end stay in the journal; applying again is safe,
 	// because every write is conditional on what is read now.
@@ -246,16 +292,20 @@ func (e *env) reconcileOnce(ctx context.Context, desired []apply.Desired) error 
 			return err
 		}
 	}
-	return e.applier.Prune(ctx, e.ns, ownedKinds, desired)
+	_, err := e.applier.Prune(ctx, e.ns, ownedKinds, desired, nil)
+	return err
 }
 
 var (
 	gvkConfigMap      = schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}
 	gvkService        = schema.GroupVersionKind{Version: "v1", Kind: "Service"}
+	gvkPod            = schema.GroupVersionKind{Version: "v1", Kind: "Pod"}
 	gvkDeployment     = schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}
+	gvkReplicaSet     = schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "ReplicaSet"}
 	gvkRollout        = schema.GroupVersionKind{Group: "argoproj.io", Version: "v1alpha1", Kind: "Rollout"}
 	gvkTraefikService = schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "TraefikService"}
 	gvkIngressRoute   = schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "IngressRoute"}
+	gvkMiddleware     = schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "Middleware"}
 	gvkHPA            = schema.GroupVersionKind{Group: "autoscaling", Version: "v2", Kind: "HorizontalPodAutoscaler"}
 	gvkScaledObject   = schema.GroupVersionKind{Group: "keda.sh", Version: "v1alpha1", Kind: "ScaledObject"}
 	gvkSecretStore    = schema.GroupVersionKind{Group: "external-secrets.io", Version: "v1", Kind: "SecretStore"}
@@ -264,11 +314,15 @@ var (
 	gvkCertificate    = schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"}
 )
 
-// ownedKinds is the dependency order of the children; Prune walks it backwards.
+// ownedKinds is the dependency order of the kinds the operator writes; Prune walks it
+// backwards.
 var ownedKinds = []schema.GroupVersionKind{
-	gvkConfigMap, gvkSecretStore, gvkExternalSecret, gvkIssuer, gvkCertificate,
-	gvkService, gvkTraefikService, gvkRollout, gvkDeployment, gvkHPA, gvkScaledObject, gvkIngressRoute,
+	gvkMiddleware, gvkCertificate, gvkService, gvkTraefikService, gvkRollout, gvkDeployment, gvkHPA, gvkScaledObject, gvkIngressRoute,
 }
+
+// auditedKinds is every kind an environment's absence is checked on: what the operator writes
+// and what controllers derive from it.
+var auditedKinds = append(append([]schema.GroupVersionKind{}, ownedKinds...), gvkConfigMap, gvkReplicaSet, gvkPod)
 
 func object(gvk schema.GroupVersionKind, ns, name string, spec map[string]any) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{Object: map[string]any{}}
@@ -283,6 +337,13 @@ func object(gvk schema.GroupVersionKind, ns, name string, spec map[string]any) *
 
 func host(ns string) string { return "web." + ns + ".test" }
 
+var (
+	canary    = []objectcontract.Modality{objectcontract.DeliveryCanary}
+	direct    = []objectcontract.Modality{objectcontract.DeliveryDirect}
+	manual    = []objectcontract.Modality{objectcontract.ScalingManual}
+	autoscale = []objectcontract.Modality{objectcontract.ScalingAutoscaled}
+)
+
 // server is the desired set of one server with a canary, in the shape the renderer emits
 // (api/internal/manifests/renderer_rollout.go): stable and canary Services, the weighted
 // TraefikService Argo Rollouts drives, the Rollout and the IngressRoute.
@@ -290,6 +351,12 @@ type server struct {
 	ns       string
 	text     string // what the pods answer
 	replicas int64  // 0 leaves spec.replicas to an autoscaler
+	// steps replaces the default canary steps (20, pause, 50, pause).
+	steps []any
+	// readyPort, when set, is the port the readiness probe checks instead of the serving one.
+	readyPort int64
+	// progressDeadline, when set, aborts the canary that does not progress in that many seconds.
+	progressDeadline int64
 }
 
 func (s server) services() []apply.Desired {
@@ -300,8 +367,7 @@ func (s server) services() []apply.Desired {
 				"selector": map[string]any{"app": "web"},
 				"ports":    []any{map[string]any{"name": "http", "port": int64(80), "targetPort": int64(echoPort), "protocol": "TCP"}},
 			}),
-			// Argo Rollouts adds its template hash to the selector, an atomic map.
-			CreateOnly: [][]string{{"spec", "selector"}},
+			Modalities: canary,
 		})
 	}
 	return out
@@ -315,16 +381,15 @@ func (s server) weighted() apply.Desired {
 				map[string]any{"name": "web-canary", "port": int64(80), "weight": int64(0)},
 			}},
 		}),
-		// Argo Rollouts writes the weights in this list, which server side apply treats as atomic.
-		CreateOnly: [][]string{{"spec", "weighted", "services"}},
+		Modalities: canary,
 	}
 }
 
-func (s server) route(target map[string]any) apply.Desired {
-	return apply.Desired{Object: object(gvkIngressRoute, s.ns, "web", map[string]any{
+func route(ns, name string, target map[string]any) apply.Desired {
+	return apply.Desired{Object: object(gvkIngressRoute, ns, name, map[string]any{
 		"entryPoints": []any{"websecure"},
 		"routes": []any{map[string]any{
-			"match":    "Host(`" + host(s.ns) + "`)",
+			"match":    "Host(`" + host(ns) + "`)",
 			"kind":     "Rule",
 			"services": []any{target},
 		}},
@@ -333,27 +398,30 @@ func (s server) route(target map[string]any) apply.Desired {
 }
 
 func (s server) weightedRoute() apply.Desired {
-	return s.route(map[string]any{"name": "web", "kind": "TraefikService"})
+	return route(s.ns, "web", map[string]any{"name": "web", "kind": "TraefikService"})
 }
 
 func (s server) fallbackRoute() apply.Desired {
-	return s.route(map[string]any{"name": "web-stable", "port": int64(80)})
+	return route(s.ns, "web", map[string]any{"name": "web-stable", "port": int64(80)})
 }
 
-func podTemplate(app, text string) map[string]any {
+func podTemplate(app, text string, listen, ready int64) map[string]any {
 	return map[string]any{
 		"metadata": map[string]any{"labels": map[string]any{"app": app}},
 		"spec": map[string]any{
-			"terminationGracePeriodSeconds": int64(5),
+			"terminationGracePeriodSeconds": int64(15),
 			"containers": []any{map[string]any{
 				"name":  "echo",
 				"image": echoImage,
-				"args":  []any{"-text=" + text, fmt.Sprintf("-listen=:%d", echoPort)},
-				"ports": []any{map[string]any{"containerPort": int64(echoPort), "name": "http"}},
+				"args":  []any{"-text=" + text, fmt.Sprintf("-listen=:%d", listen)},
+				"ports": []any{map[string]any{"containerPort": listen, "name": "http"}},
 				"readinessProbe": map[string]any{
-					"httpGet":       map[string]any{"path": "/", "port": int64(echoPort)},
+					"httpGet":       map[string]any{"path": "/", "port": ready},
 					"periodSeconds": int64(1),
 				},
+				// Traefik drops an endpoint a moment after the pod stops being ready; the pod
+				// keeps serving meanwhile (Kubernetes 1.34 sleep action, no binary needed).
+				"lifecycle": map[string]any{"preStop": map[string]any{"sleep": map[string]any{"seconds": int64(8)}}},
 				"resources": map[string]any{"requests": map[string]any{"cpu": "10m", "memory": "16Mi"}},
 			}},
 		},
@@ -361,49 +429,75 @@ func podTemplate(app, text string) map[string]any {
 }
 
 func (s server) rollout() apply.Desired {
+	steps := s.steps
+	if steps == nil {
+		steps = []any{
+			map[string]any{"setWeight": int64(20)},
+			map[string]any{"pause": map[string]any{}},
+			map[string]any{"setWeight": int64(50)},
+			map[string]any{"pause": map[string]any{}},
+		}
+	}
+	ready := int64(echoPort)
+	if s.readyPort != 0 {
+		ready = s.readyPort
+	}
 	spec := map[string]any{
 		"revisionHistoryLimit": int64(3),
 		"selector":             map[string]any{"matchLabels": map[string]any{"app": "web"}},
-		"template":             podTemplate("web", s.text),
+		"template":             podTemplate("web", s.text, echoPort, ready),
 		"strategy": map[string]any{"canary": map[string]any{
 			"stableService":         "web-stable",
 			"canaryService":         "web-canary",
 			"scaleDownDelaySeconds": int64(30),
 			"trafficRouting":        map[string]any{"traefik": map[string]any{"weightedTraefikServiceName": "web"}},
-			"steps": []any{
-				map[string]any{"setWeight": int64(20)},
-				map[string]any{"pause": map[string]any{}},
-				map[string]any{"setWeight": int64(50)},
-				map[string]any{"pause": map[string]any{}},
-			},
+			"steps":                 steps,
 		}},
 	}
+	if s.progressDeadline > 0 {
+		spec["progressDeadlineSeconds"] = s.progressDeadline
+		spec["progressDeadlineAbort"] = true
+	}
+	modalities := autoscale
 	if s.replicas > 0 {
 		spec["replicas"] = s.replicas
+		modalities = manual
 	}
-	return apply.Desired{Object: object(gvkRollout, s.ns, "web", spec)}
+	return apply.Desired{Object: object(gvkRollout, s.ns, "web", spec), Modalities: modalities}
 }
 
 // desired returns the server in dependency order.
 func (s server) desired() []apply.Desired {
-	out := []apply.Desired{configMap(s.ns, "web-config", s.text)}
+	out := []apply.Desired{middleware(s.ns, "web-headers", s.text)}
 	out = append(out, s.services()...)
 	out = append(out, s.weighted(), s.rollout(), s.weightedRoute())
 	return out
 }
 
-func configMap(ns, name, value string) apply.Desired {
-	cm := object(gvkConfigMap, ns, name, nil)
-	cm.Object["data"] = map[string]any{"value": value}
-	return apply.Desired{Object: cm}
+// middleware is a child with no field another controller owns, whose content a release
+// changes.
+func middleware(ns, name, value string) apply.Desired {
+	return apply.Desired{Object: object(gvkMiddleware, ns, name, map[string]any{
+		"headers": map[string]any{"customRequestHeaders": map[string]any{"X-Release": value}},
+	})}
 }
 
 func worker(ns, name, text string) apply.Desired {
 	return apply.Desired{Object: object(gvkDeployment, ns, name, map[string]any{
 		"replicas": int64(1),
 		"selector": map[string]any{"matchLabels": map[string]any{"app": name}},
-		"template": podTemplate(name, text),
-	})}
+		"template": podTemplate(name, text, echoPort, echoPort),
+	}), Modalities: manual}
+}
+
+// drain resolves the journal and returns the operations that stay open.
+func (e *env) drain(t *testing.T) []apply.OpenOperation {
+	t.Helper()
+	open, err := e.applier.Resolve(context.Background())
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	return open
 }
 
 // traffic sends requests through Traefik and counts the answers.
@@ -416,8 +510,10 @@ type traffic struct {
 	// allFailures and firstEver count every failure since the start; reset leaves them.
 	allFailures int
 	firstEver   string
-	stop        context.CancelFunc
-	done        chan struct{}
+	// log holds every request's end, in order, for the windows a test cuts afterwards.
+	log  []trafficEvent
+	stop context.CancelFunc
+	done chan struct{}
 }
 
 func startTraffic(t *testing.T, host string) *traffic {
@@ -462,8 +558,10 @@ func startTraffic(t *testing.T, host string) *traffic {
 				tr.fail(fmt.Sprintf("HTTP %d %q", resp.StatusCode, strings.TrimSpace(string(body))))
 				continue
 			}
+			text := strings.TrimSpace(string(body))
 			tr.mu.Lock()
-			tr.answers[strings.TrimSpace(string(body))]++
+			tr.answers[text]++
+			tr.log = append(tr.log, trafficEvent{at: time.Now(), ok: true, text: text})
 			tr.mu.Unlock()
 		}
 	}()
@@ -476,12 +574,33 @@ func (tr *traffic) fail(msg string) {
 	defer tr.mu.Unlock()
 	tr.failures++
 	tr.allFailures++
+	tr.log = append(tr.log, trafficEvent{at: time.Now(), detail: msg})
 	if tr.firstEver == "" {
 		tr.firstEver = time.Now().UTC().Format(time.RFC3339Nano) + " " + msg
 	}
 	if tr.first == "" {
 		tr.first = time.Now().UTC().Format(time.RFC3339Nano) + " " + msg
 	}
+}
+
+type trafficEvent struct {
+	at     time.Time
+	ok     bool
+	text   string
+	detail string
+}
+
+// since returns the requests that ended after t, in order.
+func (tr *traffic) since(t time.Time) []trafficEvent {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	var out []trafficEvent
+	for _, ev := range tr.log {
+		if ev.at.After(t) {
+			out = append(out, ev)
+		}
+	}
+	return out
 }
 
 func (tr *traffic) Stop() {
@@ -659,34 +778,49 @@ func waitStep(t *testing.T, c client.Client, ns string, index int64) {
 	})
 }
 
-// auditLog reads the API server audit log from the kind node.
+// auditLog reads the API server audit log from the kind node. kube-apiserver writes it in
+// blocking mode, but an empty answer is still read as "no event yet", never as "no request".
 type auditLog struct{}
 
-func (auditLog) Outcome(ctx context.Context, auditID string) (int, bool, error) {
+func (auditLog) Events(ctx context.Context, auditID string) ([]apply.AuditEvent, error) {
 	out, err := exec.CommandContext(ctx, "docker", "exec", kindNode, "cat", "/var/log/kubernetes/audit/audit.log").Output()
 	if err != nil {
-		return 0, false, fmt.Errorf("read the audit log: %w", err)
+		return nil, fmt.Errorf("read the audit log: %w", err)
 	}
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	var events []apply.AuditEvent
 	for sc.Scan() {
 		line := sc.Bytes()
 		if !bytes.Contains(line, []byte(auditID)) {
 			continue
 		}
 		var ev struct {
-			AuditID        string `json:"auditID"`
-			Stage          string `json:"stage"`
+			AuditID   string `json:"auditID"`
+			Stage     string `json:"stage"`
+			Verb      string `json:"verb"`
+			ObjectRef struct {
+				APIGroup    string `json:"apiGroup"`
+				Resource    string `json:"resource"`
+				Subresource string `json:"subresource"`
+				Namespace   string `json:"namespace"`
+				Name        string `json:"name"`
+			} `json:"objectRef"`
 			ResponseStatus struct {
 				Code int `json:"code"`
 			} `json:"responseStatus"`
 		}
 		if err := json.Unmarshal(line, &ev); err != nil {
-			return 0, false, fmt.Errorf("audit line: %w", err)
+			return nil, fmt.Errorf("audit line: %w", err)
 		}
-		if ev.AuditID == auditID && ev.Stage == "ResponseComplete" {
-			return ev.ResponseStatus.Code, true, nil
+		if ev.AuditID != auditID {
+			continue
 		}
+		events = append(events, apply.AuditEvent{
+			AuditID: ev.AuditID, Stage: ev.Stage, Verb: ev.Verb, APIGroup: ev.ObjectRef.APIGroup,
+			Resource: ev.ObjectRef.Resource, Subresource: ev.ObjectRef.Subresource,
+			Namespace: ev.ObjectRef.Namespace, Name: ev.ObjectRef.Name, Code: ev.ResponseStatus.Code,
+		})
 	}
-	return 0, false, sc.Err()
+	return events, sc.Err()
 }

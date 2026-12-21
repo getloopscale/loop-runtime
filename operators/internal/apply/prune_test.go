@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package apply
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"strings"
+	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/getloopscale/loop-runtime/operators/api/objectcontract"
+)
+
+const testOwner = "owner-1"
+
+var gvkConfigMapTest = schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}
+
+type child struct {
+	gvk      schema.GroupVersionKind
+	name     string
+	uid      string
+	labelled bool
+	revision string
+	op       string
+	ctrl     bool
+}
+
+func (c child) object() *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{}}
+	u.SetGroupVersionKind(c.gvk)
+	u.SetNamespace("env")
+	u.SetName(c.name)
+	u.SetUID(typesUID(c.uid))
+	labels := map[string]string{}
+	if c.labelled {
+		labels[LabelOwnerUID] = testOwner
+	}
+	if c.revision != "" {
+		labels[LabelRevision] = c.revision
+	}
+	u.SetLabels(labels)
+	if c.op != "" {
+		u.SetAnnotations(map[string]string{AnnotationOperation: c.op})
+	}
+	if c.ctrl {
+		yes := true
+		u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "rs", UID: "u-rs", Controller: &yes}})
+	}
+	return u
+}
+
+func record(gvk schema.GroupVersionKind, resource, name, uid string, revision int64) *Record {
+	return &Record{Group: gvk.Group, Version: gvk.Version, Kind: gvk.Kind, Resource: resource, Namespace: "env", Name: name,
+		UID: typesUID(uid), OwnerUID: testOwner, Revision: revision, Operation: "op-" + name}
+}
+
+func pruneFixture(t *testing.T, children []child, records []*Record) (*Applier, client.Client) {
+	t.Helper()
+	ctx := context.Background()
+	c := fake.NewClientBuilder().Build()
+	for _, ch := range children {
+		if err := c.Create(ctx, ch.object()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j := newJournal(t, c)
+	for i, rec := range records {
+		if err := j.Complete(ctx, "rec-"+string(rune('a'+i)), rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &Applier{Writer: c, Reader: c, Journal: j, Owner: Owner{UID: testOwner, Revision: 10}, Generation: 1}, c
+}
+
+// Codex on #1074: the old prune took an annotation or a label for ownership and deleted by
+// the UID read at that moment, so an object recreated under the same name (with the old
+// marks copied), a child a newer revision wrote, a derived object or a platform object could
+// be deleted. Only a recorded UID of this owner, under the same REST identity, written by no
+// newer revision, with a contract that lets the operator delete it, is deleted.
+func TestPruneDeletesOnlyWhatTheJournalProvesThisOwnerCreated(t *testing.T) {
+	ctx := context.Background()
+	children := []child{
+		{gvk: gvkServiceTest, name: "retired", uid: "u-retired", labelled: true, revision: "9", op: "op-retired"},
+		{gvk: gvkServiceTest, name: "replaced", uid: "u-replacement", labelled: true, revision: "9", op: "op-replaced"},
+		{gvk: gvkServiceTest, name: "newer", uid: "u-newer", labelled: true, revision: "11", op: "op-newer"},
+		{gvk: gvkServiceTest, name: "derived", uid: "u-derived", labelled: true, revision: "9", ctrl: true},
+		{gvk: gvkServiceTest, name: "protected", uid: "u-protected", labelled: true, revision: "9"},
+		{gvk: gvkServiceTest, name: "desired", uid: "u-desired", labelled: true, revision: "10"},
+		{gvk: gvkServiceTest, name: "foreign", uid: "u-foreign"},
+		{gvk: gvkConfigMapTest, name: "platform", uid: "u-platform", labelled: true, revision: "9"},
+	}
+	records := []*Record{
+		record(gvkServiceTest, "services", "retired", "u-retired", 9),
+		// The journal confirmed the object that was replaced, not its replacement.
+		record(gvkServiceTest, "services", "replaced", "u-original", 9),
+		record(gvkServiceTest, "services", "newer", "u-newer", 11),
+		record(gvkServiceTest, "services", "derived", "u-derived", 9),
+		record(gvkServiceTest, "services", "protected", "u-protected", 9),
+		record(gvkServiceTest, "services", "desired", "u-desired", 10),
+		record(gvkConfigMapTest, "configmaps", "platform", "u-platform", 9),
+	}
+	a, c := pruneFixture(t, children, records)
+	desired := []Desired{{Object: child{gvk: gvkServiceTest, name: "desired"}.object()}}
+	protected := []objectcontract.ObjectIdentity{{Resource: "services", Kind: "Service", Namespace: "env", Name: "protected"}}
+
+	residues, err := a.Prune(ctx, "env", []schema.GroupVersionKind{gvkConfigMapTest, gvkServiceTest}, desired, protected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exists := func(gvk schema.GroupVersionKind, name string) bool {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(gvk)
+		err := c.Get(ctx, client.ObjectKey{Namespace: "env", Name: name}, u)
+		if err != nil && !apierrors.IsNotFound(err) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	if exists(gvkServiceTest, "retired") {
+		t.Error("the retired child, recorded for this owner, was not deleted")
+	}
+	for _, name := range []string{"replaced", "newer", "derived", "protected", "desired", "foreign"} {
+		if !exists(gvkServiceTest, name) {
+			t.Errorf("Service %s was deleted", name)
+		}
+	}
+	if !exists(gvkConfigMapTest, "platform") {
+		t.Error("the platform ConfigMap (ApplyNone) was deleted")
+	}
+
+	var got []string
+	for _, r := range residues {
+		got = append(got, r.Ref.Name)
+	}
+	sort.Strings(got)
+	if want := []string{"derived", "newer", "platform", "replaced"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("residues %v, want %v (%v)", got, want, residues)
+	}
+	for _, r := range residues {
+		t.Logf("kept %s", r)
+	}
+}
+
+func TestAbsenceIsConfirmedOnlyForAClosingGeneration(t *testing.T) {
+	ctx := context.Background()
+	a, _ := pruneFixture(t, nil, nil)
+	if _, _, err := a.ConfirmAbsence(ctx, "env", []schema.GroupVersionKind{gvkServiceTest}); !errors.Is(err, ErrNotClosing) {
+		t.Errorf("absence of an open generation: err = %v, want ErrNotClosing", err)
+	}
+}
+
+// A CREATE recorded before the generation closed, with the object absent and no audit event,
+// keeps absence unconfirmed however long ago it started.
+func TestAbsenceWaitsForACreateWithoutEvidence(t *testing.T) {
+	ctx := context.Background()
+	a, _ := pruneFixture(t, nil, nil)
+	pending := createOp()
+	pending.Generation = 1
+	if err := a.Journal.Begin(ctx, pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Journal.Close(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	a.Audit = staticAudit{}
+	absent, _, err := a.ConfirmAbsence(ctx, "env", []schema.GroupVersionKind{gvkServiceTest})
+	if absent || !errors.Is(err, ErrIndeterminate) {
+		t.Fatalf("absent=%v err=%v, want unconfirmed and indeterminate", absent, err)
+	}
+	// The audit log shows the request refused: now absence holds.
+	a.Audit = staticAudit{pending.ID: {event(pending, StageResponseComplete, 403)}}
+	absent, residues, err := a.ConfirmAbsence(ctx, "env", []schema.GroupVersionKind{gvkServiceTest})
+	if err != nil || !absent {
+		t.Fatalf("absent=%v residues=%v err=%v, want absence confirmed", absent, residues, err)
+	}
+}
+
+// A Pod of a ReplicaSet of a Deployment the owner created keeps absence unconfirmed, though
+// neither carries a mark of the owner.
+func TestAbsenceCountsWhatIsDerivedFromTheOwnersObjects(t *testing.T) {
+	ctx := context.Background()
+	yes := true
+	deploy := child{gvk: schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}, name: "web", uid: "u-deploy"}
+	a, c := pruneFixture(t, []child{deploy}, []*Record{record(deploy.gvk, "deployments", "web", "u-deploy", 1)})
+	rs := child{gvk: schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "ReplicaSet"}, name: "web-1", uid: "u-rs"}.object()
+	rs.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "web", UID: "u-deploy", Controller: &yes}})
+	pod := child{gvk: schema.GroupVersionKind{Version: "v1", Kind: "Pod"}, name: "web-1-a", uid: "u-pod"}.object()
+	pod.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "web-1", UID: "u-rs", Controller: &yes}})
+	if err := c.Delete(ctx, deploy.object()); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []*unstructured.Unstructured{rs, pod} {
+		if err := c.Create(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.Journal.Close(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	absent, residues, err := a.ConfirmAbsence(ctx, "env", []schema.GroupVersionKind{
+		{Group: "apps", Version: "v1", Kind: "Deployment"}, {Group: "apps", Version: "v1", Kind: "ReplicaSet"}, {Version: "v1", Kind: "Pod"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if absent || len(residues) != 2 {
+		t.Errorf("absent=%v residues=%v, want the ReplicaSet and the Pod", absent, residues)
+	}
+}
+
+type staticAudit map[string][]AuditEvent
+
+func (s staticAudit) Events(_ context.Context, id string) ([]AuditEvent, error) { return s[id], nil }
