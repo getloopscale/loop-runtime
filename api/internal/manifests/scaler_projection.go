@@ -82,8 +82,18 @@ func ProjectScaledObject(body []byte) (HPAProjection, error) {
 			if tz == "" || start == "" || end == "" {
 				return HPAProjection{}, fmt.Errorf("manifests: ScaledObject trigger %d (cron) needs timezone, start and end", i)
 			}
+			// KEDA's GetMetricTargetType: AverageValue when metricType is absent,
+			// Utilization refused; the HPA takes Value or AverageValue.
+			targetType := tr.MetricType
+			switch targetType {
+			case "":
+				targetType = "AverageValue"
+			case "AverageValue", "Value":
+			default:
+				return HPAProjection{}, fmt.Errorf("manifests: ScaledObject trigger %d (cron): metricType %q, want Value or AverageValue", i, tr.MetricType)
+			}
 			name := kedaNormalize(fmt.Sprintf("cron-%s-%s-%s", tz, cronTimeFormat(start), cronTimeFormat(end)))
-			p.Metrics = append(p.Metrics, ProjectedMetric{Source: "External", Name: fmt.Sprintf("s%d-%s", i, name), TargetType: "AverageValue", Target: "1"})
+			p.Metrics = append(p.Metrics, ProjectedMetric{Source: "External", Name: fmt.Sprintf("s%d-%s", i, name), TargetType: targetType, Target: "1"})
 		default:
 			return HPAProjection{}, fmt.Errorf("manifests: ScaledObject trigger %d: no known HPA projection for type %q", i, tr.Type)
 		}
