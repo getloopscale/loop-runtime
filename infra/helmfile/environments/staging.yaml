@@ -603,3 +603,6 @@ snapshotAgentEnabled: true
 # gateways kube-proxy hands some of those connections from (#393, #416).
 traefik:
   forwardedHeadersTrustedIPs: ["10.40.0.0/16", "100.64.0.0/16"]
+  # Each staging cluster has one node, so the Traefik replicas share it: spreading them across
+  # nodes is preferred here, not required (helm/traefik/values-spread.yaml.gotmpl).
+  nodeSpread: preferred
