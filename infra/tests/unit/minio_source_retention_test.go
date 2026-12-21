@@ -166,7 +166,10 @@ func TestTheCoreInstallWaitsForTheMinioLifecycleJob(t *testing.T) {
 	applied := false
 	for _, c := range tf.Tasks["infra:install:core"].Cmds {
 		cmd, _ := c.(string)
-		at := strings.Index(cmd, "apply -f infra/helm/minio/lifecycle-job.yaml")
+		at := -1
+		if strings.Contains(cmd, "infra/helm/minio/lifecycle-job.yaml") {
+			at = strings.Index(cmd, "apply -f")
+		}
 		if at >= 0 {
 			applied = true
 		} else if !applied {

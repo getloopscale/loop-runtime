@@ -137,8 +137,19 @@ tasks:
             exit 1
             ;;
         esac
+        # The job runs mc from the image the release runs it from, whatever registry the
+        # profile pulls from.
+        mc_image=$(helm --kube-context {{.CORE_CONTEXT}} -n loop-runtime-system get values minio --all -o json \
+          | yq -p json -r '(.mcImage.repository // "") + ":" + (.mcImage.tag // "")')
+        case "$mc_image" in
+          :* | *:)
+            echo "the minio release in loop-runtime-system has no mcImage (got '$mc_image'): no image for the lifecycle job" >&2
+            exit 1
+            ;;
+        esac
         kubectl --context {{.CORE_CONTEXT}} delete job minio-lifecycle-setup -n loop-runtime-system --ignore-not-found
-        kubectl --context {{.CORE_CONTEXT}} apply -f infra/helm/minio/lifecycle-job.yaml
+        MC_IMAGE="$mc_image" yq '.spec.template.spec.containers[0].image = strenv(MC_IMAGE)' infra/helm/minio/lifecycle-job.yaml \
+          | kubectl --context {{.CORE_CONTEXT}} apply -f -
         if ! kubectl --context {{.CORE_CONTEXT}} -n loop-runtime-system wait --for=condition=complete --timeout=300s job/minio-lifecycle-setup; then
           kubectl --context {{.CORE_CONTEXT}} -n loop-runtime-system logs job/minio-lifecycle-setup --all-containers
           echo "the MinIO lifecycle job did not complete" >&2

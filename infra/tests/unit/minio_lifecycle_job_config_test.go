@@ -169,8 +169,11 @@ func TestTheCoreInstallAppliesTheLifecycleJobOnlyWithTheInClusterMinio(t *testin
 			dir := t.TempDir()
 			calls := filepath.Join(dir, "calls")
 			kubectl := "#!/bin/sh\necho \"$*\" >>" + calls + "\nexit 0\n"
-			if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(kubectl), 0o755); err != nil { //nolint:gosec // an executable stand-in
-				t.Fatal(err)
+			helm := "#!/bin/sh\nprintf '%s' '{\"mcImage\":{\"repository\":\"r/mc\",\"tag\":\"t\"}}'\n"
+			for name, body := range map[string]string{"kubectl": kubectl, "helm": helm} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil { //nolint:gosec // an executable stand-in
+					t.Fatal(err)
+				}
 			}
 			run := exec.Command("bash", "-ec", script)
 			run.Dir = repoRoot()
@@ -179,9 +182,92 @@ func TestTheCoreInstallAppliesTheLifecycleJobOnlyWithTheInClusterMinio(t *testin
 				t.Fatalf("the lifecycle step failed: %v\n%s", err, out)
 			}
 			b, _ := os.ReadFile(calls) //nolint:gosec // inside the test's directory
-			applied := strings.Contains(string(b), "apply -f infra/helm/minio/lifecycle-job.yaml")
+			applied := strings.Contains(string(b), "apply -f")
 			if applied != tc.applied {
 				t.Fatalf("in %s the lifecycle job applied = %v, want %v (kubectl calls: %q)", tc.env, applied, tc.applied, b)
+			}
+		})
+	}
+}
+
+// The lifecycle job runs mc from the image the MinIO release itself runs it from
+// (the release's effective mcImage): each profile pulls it from its own registry,
+// and a pin the job cannot pull would fail the install. The install reads it
+// from the installed release and refuses to apply the job without one.
+func TestTheLifecycleJobRunsTheMcImageOfTheMinioRelease(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(), "taskfiles", "infra.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tf struct {
+		Tasks map[string]struct {
+			Cmds []any `json:"cmds"`
+		} `json:"tasks"`
+	}
+	if err := yaml.Unmarshal(raw, &tf); err != nil {
+		t.Fatal(err)
+	}
+	var script string
+	for _, c := range tf.Tasks["infra:install:core"].Cmds {
+		cmd, _ := c.(string)
+		if strings.Contains(cmd, "lifecycle-job.yaml") || strings.Contains(cmd, "minio-lifecycle-setup") {
+			script += strings.ReplaceAll(cmd, "{{.CORE_CONTEXT}}", "core") + "\n"
+		}
+	}
+	for name, tc := range map[string]struct {
+		values, want string
+	}{
+		"platform registry": {`{"mcImage":{"repository":"ghcr.io/acme/loopruntime-clone-runner","tag":"develop-abc1234"}}`, "ghcr.io/acme/loopruntime-clone-runner:develop-abc1234"},
+		"bare self-host":    {`{"mcImage":{"repository":"loopruntime-clone-runner","tag":"v0.1.0"}}`, "loopruntime-clone-runner:v0.1.0"},
+		"no mcImage":        {`{}`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			applied := filepath.Join(dir, "applied")
+			stubs := map[string]string{
+				"kubectl": "#!/bin/sh\ncase \"$*\" in *'apply -f -'*) cat >" + applied + " ;; *'apply -f '*) cp \"$(echo \"$*\" | sed 's/.*apply -f //')\" " + applied + " ;; esac\nexit 0\n",
+				"helm":    "#!/bin/sh\ncase \"$*\" in *'get values minio'*) printf '%s' \"$VALUES\" ;; esac\nexit 0\n",
+			}
+			for n, body := range stubs {
+				if err := os.WriteFile(filepath.Join(dir, n), []byte(body), 0o755); err != nil { //nolint:gosec // an executable stand-in
+					t.Fatal(err)
+				}
+			}
+			run := exec.Command("bash", "-ec", script)
+			run.Dir = repoRoot()
+			run.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "LOOP_RUNTIME_HELMFILE_ENV=standalone-multi", "VALUES="+tc.values)
+			out, err := run.CombinedOutput()
+			got, _ := os.ReadFile(applied) //nolint:gosec // inside the test's directory
+			if tc.want == "" {
+				if err == nil || len(got) > 0 {
+					t.Fatalf("with no mcImage on the release the step applied the job (err=%v):\n%s", err, out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the lifecycle step failed: %v\n%s", err, out)
+			}
+			var job struct {
+				Spec struct {
+					Template struct {
+						Spec struct {
+							InitContainers []struct{ Image string } `json:"initContainers"`
+							Containers     []struct{ Image string } `json:"containers"`
+						} `json:"spec"`
+					} `json:"template"`
+				} `json:"spec"`
+			}
+			if err := yaml.Unmarshal(got, &job); err != nil {
+				t.Fatalf("the applied job does not parse: %v\n%s", err, got)
+			}
+			pod := job.Spec.Template.Spec
+			if len(pod.Containers) != 1 || pod.Containers[0].Image != tc.want {
+				t.Fatalf("the job runs %+v, want %s", pod.Containers, tc.want)
+			}
+			for _, c := range pod.InitContainers {
+				if c.Image != tc.want {
+					t.Fatalf("an init container pulls %s, an image the release does not use", c.Image)
+				}
 			}
 		})
 	}
