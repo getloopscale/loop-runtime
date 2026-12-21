@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -174,9 +175,22 @@ func renderDeliveryContract(t *testing.T) []*unstructured.Unstructured {
 	return objs
 }
 
+// chartDependenciesBuilt records the charts whose dependencies this test
+// binary already built.
+var chartDependenciesBuilt sync.Map
+
 // helmTemplate renders a chart with helm, as the helmfile release does.
 func helmTemplate(t *testing.T, release, chart string, args ...string) []*unstructured.Unstructured {
 	t.Helper()
+	// A fresh checkout has no charts/ directory for a chart's file:// dependencies
+	// (loop-runtime-common), and helm template refuses to render without it.
+	if _, built := chartDependenciesBuilt.LoadOrStore(chart, true); !built {
+		build := exec.Command("helm", "dependency", "build", chart)
+		if out, err := build.CombinedOutput(); err != nil {
+			chartDependenciesBuilt.Delete(chart)
+			t.Fatalf("helm dependency build %s: %v: %s", chart, err, out)
+		}
+	}
 	cmd := exec.Command("helm", append([]string{"template", release, chart, "--namespace", platformNamespace}, args...)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
