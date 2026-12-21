@@ -57,8 +57,8 @@ import (
 
 	"github.com/getloopscale/loop-runtime/pkg/logging"
 
+	"github.com/getloopscale/loop-runtime/api/internal/backgroundloops"
 	"github.com/getloopscale/loop-runtime/api/internal/config"
-	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/leader"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 )
@@ -91,22 +91,11 @@ func main() {
 	defer cancel()
 
 	// ---- Database ----
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		logger.Error("DATABASE_URL is required — controller cannot run without PG")
-		os.Exit(1)
-	}
-	dbAdapter, err := db.NewPool(context.Background(), dbURL, db.PoolConfig{
-		MaxConns:          cfg.DBMaxConns,
-		MinConns:          cfg.DBMinConns,
-		MaxConnIdleTime:   cfg.DBMaxConnIdleTime,
-		MaxConnLifetime:   cfg.DBMaxConnLifetime,
-		HealthCheckPeriod: cfg.DBHealthCheckTime,
-		ConnectTimeout:    cfg.DBConnectTimeout,
-		StatementTimeout:  cfg.DBStatementTimeout,
-	})
+	// Everything the controller runs is background work across tenants: it opens
+	// the background pool as the API does, and refuses one that cannot cross them.
+	dbAdapter, err := backgroundloops.OpenDatabase(context.Background(), cfg, logger)
 	if err != nil {
-		logger.Error("failed to connect to database", "error", err)
+		logger.Error("failed to open the background database pool", "error", err)
 		os.Exit(1)
 	}
 	defer dbAdapter.Close()
