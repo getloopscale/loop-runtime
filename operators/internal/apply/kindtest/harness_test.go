@@ -189,9 +189,9 @@ func (c *countingClient) write(dry bool, name string, do func() error) error {
 		c.mark(name, false)
 		return errCrash
 	}
-	if err := do(); err != nil {
-		return err
-	}
+	// The request is sent and the process dies before it reads the answer, whatever the
+	// answer is: a refused write (a conflict, say) is lost the same way.
+	_ = do()
 	c.mark(name, true)
 	return errCrash
 }

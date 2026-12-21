@@ -66,6 +66,11 @@ type ScaleHandoff struct {
 //     until the autoscaler writes another one and takes it.
 func (h *ScaleHandoff) ToAutoscaler(ctx context.Context, workload, autoscaler Desired) error {
 	a := h.Applier
+	// A CREATE an earlier process sent (the autoscaler, say) may have stored its object:
+	// its identity is recorded before the transfer decides who the writers are.
+	if _, err := a.Resolve(ctx); err != nil {
+		return fmt.Errorf("scale handoff: %w", err)
+	}
 	if !slices.Contains(workload.Modalities, objectcontract.ScalingAutoscaled) {
 		return fmt.Errorf("%w: the workload handed to an autoscaler is applied under %s", ErrContractViolation, objectcontract.ScalingAutoscaled)
 	}
@@ -155,6 +160,11 @@ func requireHeld(live *unstructured.Unstructured) error {
 //  4. ManagerScaleHandoff releases the field; the declarative manager alone owns it.
 func (h *ScaleHandoff) ToManual(ctx context.Context, workload Desired, writers []ObjectRef) error {
 	a := h.Applier
+	// A CREATE an earlier process sent (the autoscaler, say) may have stored its object:
+	// its identity is recorded before the transfer decides who the writers are.
+	if _, err := a.Resolve(ctx); err != nil {
+		return fmt.Errorf("scale handoff: %w", err)
+	}
 	if !slices.Contains(workload.Modalities, objectcontract.ScalingManual) {
 		return fmt.Errorf("%w: the workload taken back is applied under %s", ErrContractViolation, objectcontract.ScalingManual)
 	}
@@ -217,6 +227,11 @@ func (h *ScaleHandoff) ToManual(ctx context.Context, workload Desired, writers [
 // scale the workload at once and the count never falls to a default.
 func (h *ScaleHandoff) SwitchAutoscaler(ctx context.Context, workload Desired, from []ObjectRef, to Desired) error {
 	a := h.Applier
+	// A CREATE an earlier process sent (the autoscaler, say) may have stored its object:
+	// its identity is recorded before the transfer decides who the writers are.
+	if _, err := a.Resolve(ctx); err != nil {
+		return fmt.Errorf("scale handoff: %w", err)
+	}
 	if !slices.Contains(workload.Modalities, objectcontract.ScalingAutoscaled) {
 		return fmt.Errorf("%w: the workload is applied under %s", ErrContractViolation, objectcontract.ScalingAutoscaled)
 	}

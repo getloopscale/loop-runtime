@@ -220,23 +220,33 @@ func (s server) weightedRoutes(probe func(context.Context, map[string]int64) err
 	}
 }
 
-// probeTolerance is how far the measured canary share of 400 requests may be from the weight
-// read back: about four standard deviations at a 20% weight.
+// probeTolerance is how far the measured canary share of a window may be from the weight read
+// back: about four standard deviations at a 20% weight over 400 requests.
 const probeTolerance = 0.08
 
-// distributionProbe measures 400 requests through the host: none may fail, and the share of
-// the canary (the answers canaryText) must match the canary weight read back.
+// distributionProbe measures windows of 400 requests through the host until one matches the
+// canary weight read back. Traefik applies a changed TraefikService some seconds after the
+// API server stores it, so earlier windows may still show the distribution before; they
+// are logged, and one minute without a matching window fails. Any failed request fails at
+// once.
 func distributionProbe(t *testing.T, tr *traffic, canaryText string) func(context.Context, map[string]int64) error {
 	return func(ctx context.Context, weights map[string]int64) error {
-		w := tr.measure(t, 400)
-		if w.failures != 0 {
-			return fmt.Errorf("%d of %d requests failed; first: %s", w.failures, w.total()+w.failures, w.first)
-		}
 		want := float64(weights["web-canary"]) / 100
-		if share := w.share(canaryText); math.Abs(share-want) > probeTolerance {
-			return fmt.Errorf("canary share %.3f over %d answers, the weights read back are %v", share, w.total(), weights)
+		deadline := time.Now().Add(time.Minute)
+		for {
+			w := tr.measure(t, 400)
+			if w.failures != 0 {
+				return fmt.Errorf("%d requests failed; first: %s", w.failures, w.first)
+			}
+			share := w.share(canaryText)
+			if math.Abs(share-want) <= probeTolerance {
+				return nil
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("canary share %.3f over %d answers a minute after the weights %v were read back", share, w.total(), weights)
+			}
+			t.Logf("canary share %.3f, the weights read back are %v: Traefik has not applied them yet", share, weights)
 		}
-		return nil
 	}
 }
 
