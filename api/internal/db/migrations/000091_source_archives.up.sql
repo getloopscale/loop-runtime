@@ -86,7 +86,7 @@ CREATE TABLE source_uploads (
     FOREIGN KEY (tenant_id, source_ref) REFERENCES source_archives (tenant_id, source_ref) ON DELETE CASCADE
 );
 
-CREATE INDEX idx_source_uploads_ref ON source_uploads (tenant_id, source_ref, uploaded_at DESC);
+CREATE INDEX idx_source_uploads_ref ON source_uploads (tenant_id, source_ref, id DESC);
 
 ALTER TABLE source_uploads ENABLE ROW LEVEL SECURITY;
 ALTER TABLE source_uploads FORCE ROW LEVEL SECURITY;

@@ -227,7 +227,8 @@ DELETE FROM source_archive_deletions WHERE tenant_id = @tenant_id AND object_id 
 -- apart, and uploads from A, then B, then A again record three rows whether the last
 -- is a resend or a new deploy (the CLI never resends an upload by itself). It is not
 -- one row per request. The caller holds the archive's lock, so no other upload of the
--- reference runs.
+-- reference runs, and the latest row is the one with the greatest id: uploaded_at is the
+-- start of a transaction, and one that began earlier can record later.
 INSERT INTO source_uploads (tenant_id, source_ref, commit_sha, tree_modified)
 SELECT sqlc.arg(tenant_id)::text, sqlc.arg(source_ref)::text, sqlc.arg(commit_sha)::text, sqlc.arg(tree_modified)::boolean
 WHERE NOT EXISTS (
@@ -236,14 +237,17 @@ WHERE NOT EXISTS (
         SELECT su.commit_sha, su.tree_modified
         FROM source_uploads su
         WHERE su.tenant_id = sqlc.arg(tenant_id)::text AND su.source_ref = sqlc.arg(source_ref)::text
-        ORDER BY su.uploaded_at DESC, su.id DESC
+        ORDER BY su.id DESC
         LIMIT 1
     ) latest
     WHERE latest.commit_sha = sqlc.arg(commit_sha)::text AND latest.tree_modified = sqlc.arg(tree_modified)::boolean
 );
 
 -- name: ListSourceUploads :many
+-- Newest first in the order the uploads were recorded: id grows with each insert,
+-- and the archive's lock orders the inserts. uploaded_at is the start of the
+-- recording transaction, which a later record can precede.
 SELECT commit_sha, tree_modified, uploaded_at
 FROM source_uploads
 WHERE tenant_id = $1 AND source_ref = $2
-ORDER BY uploaded_at DESC, id DESC;
+ORDER BY id DESC;
