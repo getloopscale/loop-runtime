@@ -28,6 +28,19 @@ bucket=""; for a in "$@"; do case "$a" in local/*) bucket="${a#local/}" ;; esac;
 case "$1 $2 $3" in
   "ilm rule ls")
     if [ -n "$FAKE_LS_ERROR" ]; then echo "mc: <ERROR> $FAKE_LS_ERROR"; exit 1; fi
+    # FAKE_LS_JSON=<bucket> <answer>: mc answers that for the bucket.
+    if [ -n "$FAKE_LS_JSON" ] && [ "${FAKE_LS_JSON%% *}" = "$bucket" ]; then echo "${FAKE_LS_JSON#* }"; exit 0; fi
+    # FAKE_WRITE_AFTER_LS=<bucket> <rule>: another writer adds the rule to that
+    # bucket right after the first read of it.
+    if [ -n "$FAKE_WRITE_AFTER_LS" ] && [ "${FAKE_WRITE_AFTER_LS%% *}" = "$bucket" ] && [ ! -e "$state/.wrote" ]; then
+      touch "$state/.wrote"
+      out=$( [ -s "$state/$bucket" ] && printf '{"status":"success","config":{"Rules":[%s]}}' "$(paste -sd, "$state/$bucket")" )
+      { [ -s "$state/$bucket" ] && cat "$state/$bucket" && echo; printf '%s\n' "${FAKE_WRITE_AFTER_LS#* }"; } | grep -v '^$' >"$state/.next"
+      mv "$state/.next" "$state/$bucket"
+      if [ -n "$out" ]; then echo "$out"; exit 0; fi
+      echo '{"status":"error","error":{"cause":{"error":{"Code":"NoSuchLifecycleConfiguration","Message":"The lifecycle configuration does not exist"}}}}'
+      exit 1
+    fi
     if [ -s "$state/$bucket" ]; then
       printf '{"status":"success","config":{"Rules":[%s]}}\n' "$(paste -sd, "$state/$bucket")"; exit 0
     fi
@@ -44,6 +57,7 @@ case "$1 $2" in
     [ -n "$FAKE_IMPORT_NOOP" ] && exit 0
     cfg=$(cat)
     [ -n "$FAKE_IMPORT_DAYS" ] && cfg=$(printf '%s' "$cfg" | sed "s/\"Days\":30/\"Days\":$FAKE_IMPORT_DAYS/")
+    [ -n "$FAKE_IMPORT_ALTER_FOREIGN" ] && cfg=$(printf '%s' "$cfg" | sed 's/"DaysAfterInitiation":7/"DaysAfterInitiation":1/')
     printf '%s' "$cfg" | jq -c '.Rules[]' >"$state/$bucket"
     exit 0 ;;
   "alias set"|"mb --ignore-existing") exit 0 ;;
@@ -125,6 +139,89 @@ const cacheRule = `{"Expiration":{"Days":30},"Filter":{"Prefix":""},"ID":"loop-r
 // foreignAbortRule is a rule the runtime does not manage, such as one an operator
 // set to clean incomplete uploads: the job keeps it.
 const foreignAbortRule = `{"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7},"Filter":{"Prefix":""},"ID":"abort-incomplete-multipart-uploads","Status":"Enabled"}`
+
+// adminSizeRule is an operator's rule that expires large objects after 30 days. It
+// has the fields of the rule an earlier job added, and a filter of its own.
+const adminSizeRule = `{"Expiration":{"Days":30},"Filter":{"ObjectSizeGreaterThan":1048576},"ID":"admin-large-objects","Status":"Enabled"}`
+
+// The job manages the rules it names and the exact rule an earlier job added; every
+// other rule, however close, is someone else's.
+func TestTheMinioLifecycleManagesOnlyTheRulesItNames(t *testing.T) {
+	t.Run("keeps an operator rule on the cache bucket that resembles the old one", func(t *testing.T) {
+		r := runLifecycle(t, map[string]string{"loop-runtime-build-cache": adminSizeRule})
+		if r.err != nil {
+			t.Fatalf("lifecycle job: %v\n%s", r.err, r.out)
+		}
+		if want := adminSizeRule + "\n" + cacheRule; r.rules["loop-runtime-build-cache"] != want {
+			t.Fatalf("loop-runtime-build-cache has %q, want %q", r.rules["loop-runtime-build-cache"], want)
+		}
+	})
+	t.Run("keeps an operator rule whose id starts like the job's", func(t *testing.T) {
+		named := `{"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":3},"Filter":{"Prefix":""},"ID":"loop-runtime-operator-abort","Status":"Enabled"}`
+		r := runLifecycle(t, map[string]string{"loop-runtime-build-cache": named, "loop-runtime-builds": named})
+		if r.err != nil {
+			t.Fatalf("lifecycle job: %v\n%s", r.err, r.out)
+		}
+		if r.rules["loop-runtime-builds"] != named {
+			t.Fatalf("loop-runtime-builds has %q, want %s", r.rules["loop-runtime-builds"], named)
+		}
+		if want := named + "\n" + cacheRule; r.rules["loop-runtime-build-cache"] != want {
+			t.Fatalf("loop-runtime-build-cache has %q, want %q", r.rules["loop-runtime-build-cache"], want)
+		}
+	})
+	t.Run("refuses, and leaves, an operator rule that expires part of the sources", func(t *testing.T) {
+		r := runLifecycle(t, map[string]string{"loop-runtime-builds": adminSizeRule})
+		if r.err == nil || !strings.Contains(r.out, "admin-large-objects") {
+			t.Fatalf("the job accepted a rule that expires sources: %v\n%s", r.err, r.out)
+		}
+		if r.rules["loop-runtime-builds"] != adminSizeRule {
+			t.Fatalf("loop-runtime-builds has %q, want the operator's rule left", r.rules["loop-runtime-builds"])
+		}
+	})
+}
+
+// The configuration is written whole, so a rule another writer adds while the job
+// runs would be lost: the job refuses to write over a configuration that changed
+// since it read it.
+func TestTheMinioLifecycleRefusesAConfigurationThatChangedWhileItRan(t *testing.T) {
+	for _, bucket := range []string{"loop-runtime-builds", "loop-runtime-build-cache"} {
+		t.Run(bucket, func(t *testing.T) {
+			r := runLifecycle(t, map[string]string{"loop-runtime-builds": oldSourceRule},
+				"FAKE_WRITE_AFTER_LS="+bucket+" "+foreignAbortRule)
+			if r.err == nil {
+				t.Fatalf("the job wrote over a configuration that changed:\n%s", r.out)
+			}
+			if !strings.Contains(r.rules[bucket], "abort-incomplete-multipart-uploads") {
+				t.Fatalf("%s lost the rule another writer added: %q", bucket, r.rules[bucket])
+			}
+		})
+	}
+}
+
+// A kept rule is checked field by field, not by id: one that comes back changed
+// under the same id fails the job.
+func TestTheMinioLifecycleChecksTheKeptRulesWhole(t *testing.T) {
+	r := runLifecycle(t, map[string]string{"loop-runtime-build-cache": foreignAbortRule}, "FAKE_IMPORT_ALTER_FOREIGN=1")
+	if r.err == nil {
+		t.Fatalf("the job passed with a kept rule changed under its id:\n%s", r.out)
+	}
+}
+
+// A successful answer that does not hold the rules is not an empty configuration.
+func TestTheMinioLifecycleRefusesAnAnswerWithoutRules(t *testing.T) {
+	for name, answer := range map[string]string{
+		"no config":        `{"status":"success"}`,
+		"rules not a list": `{"status":"success","config":{"Rules":{}}}`,
+		"not success":      `{"status":"error","config":{"Rules":[]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := runLifecycle(t, nil, "FAKE_LS_JSON=loop-runtime-builds "+answer)
+			if r.err == nil || !strings.Contains(r.out, "loop-runtime-builds") {
+				t.Fatalf("the job read %s as a configuration:\n%s", answer, r.out)
+			}
+		})
+	}
+}
 
 func TestTheMinioLifecycleNeverExpiresBuildSources(t *testing.T) {
 	t.Run("removes the age rule an earlier job left on the sources", func(t *testing.T) {
