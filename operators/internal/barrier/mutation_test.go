@@ -23,6 +23,8 @@ type mutant struct {
 }
 
 var mutants = []mutant{
+	{"a controller's update that adds an owner passes", []edit{{"webhook.go", "if !known {\n\t\t\treturn true", "if !known && false {\n\t\t\treturn true"}},
+		[]string{"TestControllerWriteThatAddsNoDependentPasses"}},
 	{"a deletion is not evidence", []edit{{"webhook.go", "if cfg.Evidence == nil || (req.DryRun != nil && *req.DryRun) {", "if true {"}},
 		[]string{"TestDeletionOfTheObjectEndsItsCreate"}},
 	{"a controller's writes pass the barrier", []edit{{"webhook.go",

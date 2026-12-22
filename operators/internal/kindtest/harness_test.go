@@ -208,8 +208,10 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	namespaced := admissionregistrationv1.NamespacedScope
 	thisRun := &metav1.LabelSelector{MatchLabels: map[string]string{runLabel: runID}}
 	certManager := []admissionregistrationv1.MatchCondition{{Name: "cert-manager", Expression: fmt.Sprintf("request.userInfo.username == %q", certManagerUser)}}
+	// The holds take cert-manager's CREATEs of Secrets: a renewal starts with the Secret of
+	// the next private key, which names the Certificate as owner.
 	secretWrites := []admissionregistrationv1.RuleWithOperations{{
-		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
+		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
 		Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}, Scope: &namespaced},
 	}}
 	// cert-manager is fenced as barrier.Webhooks registers a controller, in a configuration

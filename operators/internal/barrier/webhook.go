@@ -115,6 +115,16 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig, fenced []strin
 		})
 	}
 	ignore, deletionTimeout := admissionregistrationv1.Ignore, int32(5)
+	var outside []admissionregistrationv1.MatchCondition
+	if len(platform) > 0 {
+		names := make([]string, 0, len(platform))
+		for _, ns := range platform {
+			names = append(names, strconv.Quote(ns))
+		}
+		outside = append(outside, admissionregistrationv1.MatchCondition{
+			Name: "outside-the-platform", Expression: "!(request.namespace in [" + strings.Join(names, ", ") + "])",
+		})
+	}
 	every := admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}
 	return []admissionregistrationv1.ValidatingWebhook{{
 		Name:         WebhookName,
@@ -137,7 +147,12 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig, fenced []strin
 			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Delete},
 			Rule:       every,
 		}},
-		NamespaceSelector: selector,
+		// No namespace selector: the API server reads the namespace to match one, and answers
+		// 404 to a DELETE in a namespace that is gone, before any failure policy applies. The
+		// orphans a gone namespace keeps could then never be deleted. The platform namespaces
+		// are left out by name instead.
+		NamespaceSelector: &metav1.LabelSelector{},
+		MatchConditions:   outside,
 		FailurePolicy:     &ignore, SideEffects: &side, TimeoutSeconds: &deletionTimeout, AdmissionReviewVersions: []string{"v1"},
 	}}
 }
@@ -291,9 +306,11 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	if err != nil {
 		return deny(req, err.Error())
 	}
-	if controller && len(a.Owners) == 0 {
-		// A controller's write that names no owner adds no dependent to the environment's
-		// roots (cert-manager's Events, which expire without a DELETE).
+	if controller && !addsDependent(req, a) {
+		// Only a write that adds a dependent can leave one behind a retired root. A write
+		// that names no owner (cert-manager's Events, which expire without a DELETE) adds
+		// none, nor does an update of a dependent that keeps its owners: once the owner goes,
+		// the garbage collector deletes the object and an update in flight cannot store it.
 		return resp
 	}
 	if err := cfg.Record.Admit(ctx, env, a); err != nil {
@@ -302,6 +319,31 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	// The audit event of the request then names the attempt the webhook recorded for it.
 	resp.AuditAnnotations = map[string]string{auditAnnotationKey: a.ID}
 	return resp
+}
+
+// addsDependent reports whether a write names an owner its object did not name before: a
+// CREATE that names one, or an update that adds one.
+func addsDependent(req *admissionv1.AdmissionRequest, a Attempt) bool {
+	if a.Verb != VerbUpdate {
+		return len(a.Owners) > 0
+	}
+	var old struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+	}
+	if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil {
+		// An update whose old object cannot be read is taken to add its owners.
+		return len(a.Owners) > 0
+	}
+	for _, ref := range a.Owners {
+		known := false
+		for _, prev := range old.Metadata.OwnerReferences {
+			known = known || (prev.APIVersion == ref.APIVersion && prev.Name == ref.Name && prev.UID == ref.UID)
+		}
+		if !known {
+			return true
+		}
+	}
+	return false
 }
 
 // observeDeletion ends the pending CREATEs of the object a DELETE carries: the API server

@@ -40,6 +40,10 @@ var mutants = []mutationtest.Mutant{
 		{File: "../roots/owners.go", From: "if root.State == StatePreparing || root.State == StateRetained {", To: "if true {"}},
 		CaughtBy: []string{"TestRenewalDuringRetirementNeverOutlivesItsRoot"},
 		Cause:    "naming the gone root"},
+	{Name: "the deletions webhook selects namespaces by their labels", Edits: []mutationtest.Edit{
+		{File: "../barrier/webhook.go", From: "NamespaceSelector: &metav1.LabelSelector{},\n\t\tMatchConditions:   outside,", To: "NamespaceSelector: selector,\n\t\tMatchConditions:   outside,"}},
+		CaughtBy: []string{"TestAnalysisRunNeverOutlivesDeletion"},
+		Cause:    "not found"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

@@ -87,16 +87,51 @@ func noEnvironment(t *testing.T) string {
 	return ns.Name
 }
 
-// A controller's write that names no owner (cert-manager's Events) is not fenced: it adds no
-// dependent to a root, and an Event expires without a DELETE, which would leave its attempt
-// pending for good.
-func TestControllerWriteWithoutOwnerPasses(t *testing.T) {
+// Only a controller's write that adds a dependent is fenced: a CREATE that names an owner, or
+// an update that names an owner its object did not. A write that names no owner (cert-manager's
+// Events, which expire without a DELETE) passes, and so does an update of a dependent that
+// keeps its owners: an apply that changes nothing moves no resourceVersion, so no read could
+// ever end it, and once the owner goes the garbage collector deletes the object, which an
+// update in flight can then no longer store.
+func TestControllerWriteThatAddsNoDependentPasses(t *testing.T) {
 	env := environment(t, "ownerless")
-	if err := controllerClient(t).Create(context.Background(), configMap(env, "event")); err != nil {
+	ctx := context.Background()
+	c := controllerClient(t)
+	if err := c.Create(ctx, configMap(env, "event")); err != nil {
 		t.Fatalf("the controller's write without an owner: %v", err)
 	}
 	if pending := record(t, env).Pending; len(pending) != 0 {
 		t.Fatalf("the controller's write without an owner is on record: %+v", pending)
+	}
+	owned := configMap(env, "owned")
+	owned.OwnerReferences = []metav1.OwnerReference{{APIVersion: "cert-manager.io/v1", Kind: "Certificate", Name: "tls-r1", UID: "certificate-uid"}}
+	if err := c.Create(ctx, owned); err != nil {
+		t.Fatal(err)
+	}
+	ev, ok := barrier.FromRead(pendingFor(t, env, "owned")[0], owned)
+	if !ok {
+		t.Fatal("the stored object does not end its CREATE")
+	}
+	if err := (&barrier.Store{Client: admin, Namespace: platformNamespace}).Resolve(ctx, env, ev); err != nil {
+		t.Fatal(err)
+	}
+	owned.Data = map[string]string{"renewed": "true"}
+	if err := c.Update(ctx, owned); err != nil {
+		t.Fatalf("the controller's update that keeps the owners: %v", err)
+	}
+	if pending := record(t, env).Pending; len(pending) != 0 {
+		t.Fatalf("the controller's update that keeps the owners is on record: %+v", pending)
+	}
+	event := &corev1.ConfigMap{}
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: env, Name: "event"}, event); err != nil {
+		t.Fatal(err)
+	}
+	event.OwnerReferences = owned.OwnerReferences
+	if err := c.Update(ctx, event); err != nil {
+		t.Fatalf("the controller's update that adds an owner: %v", err)
+	}
+	if len(pendingFor(t, env, "event")) != 1 {
+		t.Fatalf("the controller's update that adds an owner is not on record: %+v", record(t, env).Pending)
 	}
 }
 
