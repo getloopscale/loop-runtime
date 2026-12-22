@@ -17,6 +17,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/createuid"
 )
 
 // OpKind is the kind of effect an operation has.
@@ -102,6 +104,12 @@ var (
 	ErrDeletePending = errors.New("a DELETE of the object is in flight")
 	// ErrUnauthorizedRevision: the revision was not authorized by the controller.
 	ErrUnauthorizedRevision = errors.New("the revision is not the one the controller authorized")
+	// ErrNotOpen: the admission of a CREATE whose operation is not open (never begun,
+	// aborted, ended, or admitted for another request), or that names another object.
+	ErrNotOpen = errors.New("the CREATE's operation is not open")
+	// ErrAdmitted: an abort of a CREATE the admission webhook already let through. The
+	// operation stays open until the request's terminal evidence.
+	ErrAdmitted = errors.New("the CREATE was admitted")
 )
 
 // ConfigMapJournal keeps the journal of one environment in one ConfigMap of a platform
@@ -125,6 +133,7 @@ const (
 	prefixServed     = "protect."
 	prefixDerived    = "derived."
 	prefixDiagnosis  = "diagnosis."
+	prefixAdmitted   = "admitted."
 	keyRevision      = "revision"
 	journalConflicts = 10
 )
@@ -422,6 +431,85 @@ func (j *ConfigMapJournal) SetDiagnosis(ctx context.Context, id, diagnosis strin
 	})
 }
 
+// Admission is a CREATE request as the admission webhook sees it.
+type Admission = createuid.Request
+
+// Admit is the fence the admission webhook runs before it lets a CREATE through: one
+// conditional update that moves the operation from open to admitted. It refuses (ErrNotOpen)
+// an operation that is not pending, is not a CREATE, names another object, or was admitted
+// for another object UID. The API server may call the webhook again for the same request,
+// with the same object, so a second admission of the same UID is accepted.
+//
+// Admit and Abort race on the journal's resourceVersion: of the two, exactly one wins.
+func (j *ConfigMapJournal) Admit(ctx context.Context, req Admission) error {
+	return j.mutate(ctx, func(data map[string]string) error {
+		raw, ok := data[prefixPending+req.Operation]
+		if !ok {
+			return fmt.Errorf("%w: operation %s is not pending", ErrNotOpen, req.Operation)
+		}
+		var op Operation
+		if err := json.Unmarshal([]byte(raw), &op); err != nil {
+			return fmt.Errorf("journal: decode %s: %w", req.Operation, err)
+		}
+		if op.Kind != OpCreate {
+			return fmt.Errorf("%w: operation %s is a %s", ErrNotOpen, op.ID, op.Kind)
+		}
+		if op.Ref.GVK.Group != req.Group || op.Resource != req.Resource || op.Ref.Namespace != req.Namespace || op.Ref.Name != req.Name {
+			return fmt.Errorf("%w: operation %s creates %s, the request creates %s %s/%s", ErrNotOpen, op.ID, op.Ref, req.Resource, req.Namespace, req.Name)
+		}
+		if req.UID == "" {
+			return fmt.Errorf("%w: the request of operation %s names no object UID", ErrNotOpen, op.ID)
+		}
+		if prev, admitted := data[prefixAdmitted+op.ID]; admitted {
+			if prev == string(req.UID) {
+				return nil
+			}
+			return fmt.Errorf("%w: operation %s was admitted for object UID %s", ErrNotOpen, op.ID, prev)
+		}
+		data[prefixAdmitted+op.ID] = string(req.UID)
+		return nil
+	})
+}
+
+// Admitted reports whether the admission webhook let the CREATE of operation id through, and
+// for which object UID.
+func (j *ConfigMapJournal) Admitted(ctx context.Context, id string) (types.UID, bool, error) {
+	cm, err := j.read(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	v, ok := cm.Data[prefixAdmitted+id]
+	return types.UID(v), ok, nil
+}
+
+// Abort closes a pending CREATE as never applied, on condition that the admission webhook has
+// not let it through: in the same conditional update that removes it, it checks the
+// operation is not admitted (ErrAdmitted). Once aborted, a late request of the operation is
+// refused at admission, so nothing it would store can appear. An operation no longer pending
+// is left alone.
+func (j *ConfigMapJournal) Abort(ctx context.Context, id string) error {
+	return j.mutate(ctx, func(data map[string]string) error {
+		raw, ok := data[prefixPending+id]
+		if !ok {
+			return nil
+		}
+		var op Operation
+		if err := json.Unmarshal([]byte(raw), &op); err != nil {
+			return fmt.Errorf("journal: decode %s: %w", id, err)
+		}
+		if op.Kind != OpCreate {
+			return fmt.Errorf("journal: abort operation %s: only a CREATE is aborted, it is a %s", id, op.Kind)
+		}
+		if uid, admitted := data[prefixAdmitted+id]; admitted {
+			return fmt.Errorf("%w: operation %s, object UID %s", ErrAdmitted, id, uid)
+		}
+		delete(data, prefixPending+id)
+		delete(data, prefixCreate+id)
+		delete(data, prefixDiagnosis+id)
+		return nil
+	})
+}
+
 // Issuance is what the owner expects cert-manager to issue for one of its Certificates: the
 // Secret spec.secretName names. It is recorded when the operator applies the Certificate,
 // before anything could be cleaned up, so the link outlives the Certificate. SecretUID is
@@ -546,6 +634,7 @@ func (j *ConfigMapJournal) Complete(ctx context.Context, id string, rec *Record)
 	return j.mutate(ctx, func(data map[string]string) error {
 		delete(data, prefixPending+id)
 		delete(data, prefixDiagnosis+id)
+		delete(data, prefixAdmitted+id)
 		if rec != nil {
 			data[prefixObject+string(rec.UID)] = string(raw)
 		}

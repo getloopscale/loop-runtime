@@ -127,14 +127,19 @@ func TestEveryWriterOfAHandoffIsCheckedBeforeAnyWrite(t *testing.T) {
 }
 
 // Codex on #1074, third review: an autoscaler CREATE whose outcome is unknown may have stored
-// a writer of the workload. No handoff starts while one is in flight in the namespace, unless
-// it is the autoscaler the handoff applies.
+// a writer of the workload. No handoff starts while one the create-uid webhook admitted is in
+// flight in the namespace, unless it is the autoscaler the handoff applies. One it never
+// admitted is aborted, so it cannot store anything later, and the handoff goes on.
 func TestAHandoffWaitsForAnAutoscalerCreateInFlight(t *testing.T) {
 	ctx := context.Background()
 	h, writes := handoffFixture(t)
 	op := Operation{ID: "op-pending-hpa", Kind: OpCreate, Ref: ObjectRef{GVK: gvkHPA, Namespace: "env", Name: "other"},
 		Resource: "horizontalpodautoscalers", Generation: 1, Revision: 10}
 	if err := h.Applier.Journal.Begin(ctx, op); err != nil {
+		t.Fatal(err)
+	}
+	admitted := Admission{Operation: op.ID, Group: "autoscaling", Resource: "horizontalpodautoscalers", Namespace: "env", Name: "other", UID: "u-other"}
+	if err := h.Applier.Journal.Admit(ctx, admitted); err != nil {
 		t.Fatal(err)
 	}
 	hpaRef := ObjectRef{GVK: gvkHPA, Namespace: "env", Name: "web", UID: "u-hpa"}
@@ -146,6 +151,21 @@ func TestAHandoffWaitsForAnAutoscalerCreateInFlight(t *testing.T) {
 	manual := desiredObject(gvkDeploymentTest, map[string]any{"replicas": int64(3)}, objectcontract.ScalingManual)
 	if err := h.ToManual(ctx, manual, []ObjectRef{hpaRef}); !errors.Is(err, ErrWriterPending) || *writes != 0 {
 		t.Errorf("to manual: err = %v after %d writes, want ErrWriterPending before any write", err, *writes)
+	}
+
+	unsent := op
+	unsent.ID, unsent.Ref.Name = "op-unsent-hpa", "unsent"
+	if err := h.Applier.Journal.Complete(ctx, op.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Applier.Journal.Begin(ctx, unsent); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SwitchAutoscaler(ctx, scaledWorkload(), []ObjectRef{hpaRef}, keda); errors.Is(err, ErrWriterPending) {
+		t.Errorf("switch with an unadmitted CREATE: err = %v, want it aborted and the handoff going on", err)
+	}
+	if pending, err := h.Applier.Journal.Pending(ctx); err != nil || len(pending) != 0 {
+		t.Errorf("pending %+v err %v, want the unadmitted CREATE aborted", pending, err)
 	}
 }
 

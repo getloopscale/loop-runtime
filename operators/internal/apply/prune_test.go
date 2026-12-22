@@ -167,14 +167,23 @@ func TestAbsenceIsConfirmedOnlyForAClosingGeneration(t *testing.T) {
 	}
 }
 
-// A CREATE recorded before the generation closed, with the object absent and no audit event,
-// keeps absence unconfirmed however long ago it started.
-func TestAbsenceWaitsForACreateWithoutEvidence(t *testing.T) {
+// A CREATE recorded before the generation closed, admitted by the create-uid webhook, with
+// the object absent and no audit event, keeps absence unconfirmed however long ago it
+// started. One the webhook never admitted is aborted: no request of it can be admitted after
+// that, so absence holds.
+func TestAbsenceWaitsForAnAdmittedCreateWithoutEvidence(t *testing.T) {
 	ctx := context.Background()
 	a, _ := pruneFixture(t, nil, nil)
 	pending := createOp()
 	pending.Generation, pending.Revision = 1, 10
-	if err := a.Journal.Begin(ctx, pending); err != nil {
+	unsent := createOp()
+	unsent.ID, unsent.Ref.Name, unsent.Generation, unsent.Revision = "op-unsent", "unsent", 1, 10
+	for _, o := range []Operation{pending, unsent} {
+		if err := a.Journal.Begin(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.Journal.Admit(ctx, Admission{Operation: pending.ID, Resource: "services", Namespace: "env", Name: "web", UID: "u-stored-maybe"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.Journal.Close(ctx, 1); err != nil {
@@ -184,6 +193,13 @@ func TestAbsenceWaitsForACreateWithoutEvidence(t *testing.T) {
 	absent, _, err := a.ConfirmAbsence(ctx, "env")
 	if absent || !errors.Is(err, ErrIndeterminate) {
 		t.Fatalf("absent=%v err=%v, want unconfirmed and indeterminate", absent, err)
+	}
+	open, err := a.Journal.Pending(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 1 || open[0].ID != pending.ID {
+		t.Fatalf("pending %+v, want only the admitted CREATE (the unsent one aborted)", open)
 	}
 	// The audit log shows the request refused: now absence holds.
 	a.Audit = staticAudit{pending.ID: {event(pending, StageResponseComplete, 403)}}

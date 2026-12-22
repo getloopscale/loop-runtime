@@ -44,6 +44,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/api/objectcontract"
+	"github.com/getloopscale/loop-runtime/operators/internal/createuid"
 )
 
 // Labels and annotations that give a child its structural identity.
@@ -53,7 +54,7 @@ const (
 	// LabelRevision holds the revision of the release that last wrote the child.
 	LabelRevision = "runtime.getloopscale.com/revision"
 	// AnnotationOperation holds the journal operation that created the child.
-	AnnotationOperation = "runtime.getloopscale.com/operation"
+	AnnotationOperation = createuid.OperationAnnotation
 )
 
 // Field managers, from the type matrix.

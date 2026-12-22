@@ -195,6 +195,16 @@ func (a *Applier) Resolve(ctx context.Context) ([]OpenOperation, error) {
 				return nil, err
 			}
 		}
+		if !j.ended && op.Kind == OpCreate {
+			closed, missing, err := a.abortUnproven(ctx, op, live)
+			if err != nil {
+				return nil, err
+			}
+			if closed {
+				continue
+			}
+			j.missing += missing
+		}
 		if !j.ended {
 			if a.Audit == nil {
 				j.missing += "; no audit source is configured"
@@ -226,4 +236,27 @@ func indeterminate(open []OpenOperation) error {
 		lines = append(lines, o.String())
 	}
 	return fmt.Errorf("%w: %d open: %s", ErrIndeterminate, len(open), strings.Join(lines, "; "))
+}
+
+// abortUnproven closes a CREATE that has no proof of its end by the conditional update from
+// open to aborted (ConfigMapJournal.Abort). It wins only while the create-uid webhook has not
+// admitted the request; from then on no request of the operation passes admission, so
+// nothing it would store can appear, and the CREATE ends as never applied. When the webhook
+// admitted it first, the CREATE stays open until its terminal evidence.
+//
+// An object that carries the operation's annotation is never aborted under: it was stored by
+// a request the fence did not see (a webhook configuration that misses the kind), and its
+// identity is still to be proven.
+func (a *Applier) abortUnproven(ctx context.Context, op Operation, live *unstructured.Unstructured) (bool, string, error) {
+	if live != nil && live.GetAnnotations()[AnnotationOperation] == op.ID {
+		return false, "; an object carrying the operation exists, its identity is still to be proven", nil
+	}
+	err := a.Journal.Abort(ctx, op.ID)
+	if errors.Is(err, ErrAdmitted) {
+		return false, "; the create-uid webhook admitted the request, its terminal evidence decides", nil
+	}
+	if err != nil {
+		return false, "", fmt.Errorf("abort the CREATE of operation %s: %w", op.ID, err)
+	}
+	return true, "", nil
 }
