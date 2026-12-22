@@ -842,7 +842,7 @@ func TestStagingDeployInstallsTheCommitsHostScripts(t *testing.T) {
 	h := newDeployHarness(t)
 	// github-token.sh is new to a host whose copies predate the staging GitHub App: the
 	// installed alarm.sh calls it from beside itself.
-	hostScripts := []string{"github-token.sh", "rebuild.sh", "alarm.sh"}
+	hostScripts := []string{"github-token.sh", "rebuild.sh", "alarm.sh", "validate-deployed.sh"}
 	installed := t.TempDir()
 	for _, name := range []string{"rebuild.sh", "alarm.sh"} {
 		if err := os.WriteFile(filepath.Join(installed, name), []byte("#!/usr/bin/env bash\n# installed by hand\n"), 0o755); err != nil {
@@ -990,5 +990,58 @@ func TestStagingDeployTimesEveryLineOfItsLog(t *testing.T) {
 	}
 	if !strings.Contains(string(data), " Release \"loop-runtime-api\" has been upgraded.") {
 		t.Errorf("the platform's output is missing from the deploy log:\n%s", data)
+	}
+}
+
+// The validation runs in a unit of its own, with a time limit of its own (#1123): a deploy that
+// succeeded hands its commit over and starts that unit, and no timer starts it, so no commit is
+// validated without its deploy.
+func TestStagingDeployHandsItsCommitToTheValidationUnit(t *testing.T) {
+	h := newDeployHarness(t)
+	if err := os.MkdirAll(filepath.Join(h.remote, "infra/staging"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.remote, "infra/staging/validate.sh"), []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sha := h.commit(stagingPins + "# change\n")
+	h.artifactsRun("completed", "success")
+	started := filepath.Join(t.TempDir(), "systemctl")
+	systemctl := filepath.Join(t.TempDir(), "fake-systemctl")
+	if err := os.WriteFile(systemctl, []byte(fmt.Sprintf("#!/usr/bin/env bash\necho \"$*\" >> %q\n", started)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.extraEnv = append(h.extraEnv, "DEPLOY_VALIDATE_CMD=", "DEPLOY_SYSTEMCTL="+systemctl)
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+
+	if got := strings.TrimSpace(readOrEmpty(started)); got != "start --no-block loop-runtime-staging-validate.service" {
+		t.Errorf("systemctl was called with %q, want the validation unit started without waiting", got)
+	}
+	if got := strings.TrimSpace(readOrEmpty(filepath.Join(h.state, "validate-next"))); got != sha {
+		t.Errorf("the commit handed to the validation is %q, want the deployed %s", got, sha)
+	}
+	if got := h.validatedCommits(); len(got) != 0 {
+		t.Errorf("the deploy validated %v itself", got)
+	}
+}
+
+func TestStagingDeployHandsNothingOverWhenThePlatformFails(t *testing.T) {
+	h := newDeployHarness(t)
+	h.commit(stagingPins + "# change\n")
+	h.artifactsRun("completed", "success")
+	h.exitCode = "3"
+	systemctl := filepath.Join(t.TempDir(), "fake-systemctl")
+	if err := os.WriteFile(systemctl, []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.extraEnv = append(h.extraEnv, "DEPLOY_VALIDATE_CMD=", "DEPLOY_SYSTEMCTL="+systemctl)
+
+	_, _ = h.deploy()
+
+	if _, err := os.Stat(filepath.Join(h.state, "validate-next")); !os.IsNotExist(err) {
+		t.Errorf("a failed deploy handed a commit to the validation: %v", err)
 	}
 }
