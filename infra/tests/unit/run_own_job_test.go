@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"sigs.k8s.io/yaml"
 )
 
 // fakeJobAPI is a kubectl that keeps each Job of the namespace in a file of
@@ -200,36 +198,4 @@ func TestARunRefusesToStartWhileAPodOfTheJobStillRuns(t *testing.T) {
 			t.Fatalf("run-own-job: %v\n%s", r.err, r.out)
 		}
 	})
-}
-
-// The lifecycle job runs its pod once: a retry or a restart in place would run
-// the script a second time while the installer may already run another.
-func TestTheMinioLifecycleJobRunsItsPodOnce(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "helm", "minio", "lifecycle-job.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var job struct {
-		Spec struct {
-			BackoffLimit *int `json:"backoffLimit"`
-			Parallelism  *int `json:"parallelism"`
-			Template     struct {
-				Spec struct {
-					RestartPolicy string `json:"restartPolicy"`
-				} `json:"spec"`
-			} `json:"template"`
-		} `json:"spec"`
-	}
-	if err := yaml.Unmarshal(raw, &job); err != nil {
-		t.Fatal(err)
-	}
-	if job.Spec.BackoffLimit == nil || *job.Spec.BackoffLimit != 0 {
-		t.Fatalf("backoffLimit is %v, want 0", job.Spec.BackoffLimit)
-	}
-	if job.Spec.Parallelism == nil || *job.Spec.Parallelism != 1 {
-		t.Fatalf("parallelism is %v, want 1", job.Spec.Parallelism)
-	}
-	if job.Spec.Template.Spec.RestartPolicy != "Never" {
-		t.Fatalf("restartPolicy is %q, want Never", job.Spec.Template.Spec.RestartPolicy)
-	}
 }

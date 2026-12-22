@@ -119,43 +119,9 @@ tasks:
             env PGPASSWORD="$PG_ADMIN_PASS" psql -U postgres -c "CREATE DATABASE $DB OWNER {{.PG_USER}}"
           echo "$DB database: ensured"
         done
-      # Post-sync: MinIO lifecycle rules, only where the environment runs the in-cluster
-      # MinIO (elsewhere the buckets are managed S3 and the job would wait for a MinIO that
-      # does not exist). Each install runs a Job of its own and waits for it: a lifecycle
-      # that was not applied must fail the install, not pass it.
-      - |
-        set -euo pipefail
-        HELMFILE_ENV="${LOOP_RUNTIME_HELMFILE_ENV:-standalone-multi}"
-        in_cluster=$(yq '.profile.inClusterObjectStore' "infra/helmfile/environments/$HELMFILE_ENV.yaml")
-        case "$in_cluster" in
-          true) ;;
-          false)
-            echo "[infra:install:core] $HELMFILE_ENV runs no in-cluster MinIO: no lifecycle job"
-            exit 0
-            ;;
-          *)
-            echo "infra/helmfile/environments/$HELMFILE_ENV.yaml does not say whether it runs the in-cluster MinIO (profile.inClusterObjectStore: $in_cluster)" >&2
-            exit 1
-            ;;
-        esac
-        # The job runs mc from the image the release runs it from, whatever registry the
-        # profile pulls from. A helm that fails stops the step whatever it printed, and a
-        # read that yields nothing is no image.
-        mc_image=$(HELM_KUBECONTEXT={{.CORE_CONTEXT}} helm -n loop-runtime-system get values minio --all -o json \
-          | yq -p json -r '(.mcImage.repository // "") + ":" + (.mcImage.tag // "")')
-        case "$mc_image" in
-          "" | :* | *:)
-            echo "the minio release in loop-runtime-system has no mcImage (got '$mc_image'): no image for the lifecycle job" >&2
-            exit 1
-            ;;
-        esac
-        # A Job of this install alone (run-own-job.sh): created under a name of its own,
-        # read back by its UID and image, and refused while another lifecycle Job runs.
-        if ! MC_IMAGE="$mc_image" yq '.spec.template.spec.containers[0].image = strenv(MC_IMAGE)' infra/helm/minio/lifecycle-job.yaml \
-          | OWN_JOB_ATTEMPTS=60 bash infra/helmfile/scripts/run-own-job.sh {{.CORE_CONTEXT}} loop-runtime-system "$mc_image"; then
-          echo "the MinIO lifecycle job did not complete" >&2
-          exit 1
-        fi
+      # No MinIO lifecycle job: the sources in loop-runtime-builds are collected by
+      # reference and never expire by age, and the dependency cache in
+      # loop-runtime-build-cache has no expiry yet (#1095).
       # Post-sync: the Ory edge NodePorts. infra/k3d/core-cluster.yaml reserves host
       # ports 14433/14444 for them and the Caddyfile logs in through them; only
       # `task cloud:setup` used to apply these, and setup never called it, so a

@@ -207,8 +207,8 @@ func (p *AdminProvisioner) userExists(ctx context.Context, accessKey string) (bo
 
 // The buckets a tenant's builds reach, each under the tenant's own prefix: the
 // sources the API publishes, and the dependency cache, which the in-cluster
-// MinIO keeps in a bucket of its own so it can expire
-// (infra/helm/minio/lifecycle-job.yaml).
+// MinIO keeps in a bucket of its own, apart from the sources, which never
+// expire by age.
 const (
 	sourcesBucket    = "loop-runtime-builds"
 	buildCacheBucket = "loop-runtime-build-cache"
