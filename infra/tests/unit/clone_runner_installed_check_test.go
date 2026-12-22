@@ -99,14 +99,15 @@ func TestTheInstalledCloneTemplatesRunThePinnedRunner(t *testing.T) {
 func TestTheInstalledCloneStepMatchesTheChartsContract(t *testing.T) {
 	step := `(.spec.templates[] | select(.name == "clone-repo"))`
 	for name, edit := range map[string]string{
-		"a parameter missing":        step + `.inputs.parameters |= map(select(.name != "source-size"))`,
-		"a parameter renamed":        step + `.inputs.parameters |= map(if .name == "source-object" then .name = "source-key" else . end)`,
-		"no source-unpack":           step + `.container.command[2] |= sub("source-unpack --archive"; "tar -xzf")`,
-		"source-unpack without size": step + `.container.command[2] |= sub(" --size \"\\$\\{SIZE\\}\""; "")`,
-		"another destination":        step + `.container.command[2] |= sub("--dest /volume/source"; "--dest /volume/src")`,
-		"the workspace on a subPath": step + `.container.volumeMounts[0].subPath = "source"`,
-		"the workspace elsewhere":    step + `.container.volumeMounts[0].mountPath = "/workspace"`,
-		"another shell":              step + `.container.command[0] = "bash"`,
+		"a parameter missing":                    step + `.inputs.parameters |= map(select(.name != "source-size"))`,
+		"a parameter renamed":                    step + `.inputs.parameters |= map(if .name == "source-object" then .name = "source-key" else . end)`,
+		"no source-unpack":                       step + `.container.command[2] |= sub("source-unpack --archive"; "tar -xzf")`,
+		"source-unpack without size":             step + `.container.command[2] |= sub(" --size \"\\$\\{SIZE\\}\""; "")`,
+		"another destination":                    step + `.container.command[2] |= sub("--dest /volume/source"; "--dest /volume/src")`,
+		"the digest read from another parameter": step + `.container.command[2] |= sub("DIGEST=\"\\{\\{inputs.parameters.source-digest"; "DIGEST=\"{{inputs.parameters.source-object")`,
+		"the workspace on a subPath":             step + `.container.volumeMounts[0].subPath = "source"`,
+		"the workspace elsewhere":                step + `.container.volumeMounts[0].mountPath = "/workspace"`,
+		"another shell":                          step + `.container.command[0] = "bash"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := installedCheck(t, false, "deployed", pinnedRunner, pinnedRunner, edit, "")
