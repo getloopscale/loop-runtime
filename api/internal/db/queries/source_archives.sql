@@ -220,10 +220,14 @@ FROM source_publications;
 DELETE FROM source_archive_deletions WHERE tenant_id = @tenant_id AND object_id = @object_id::uuid;
 
 -- name: RecordSourceUpload :exec
--- Keeps where one upload came from, beside the archive its reference resolves to.
--- A request sent again after its answer was lost is the same upload: it adds no
--- row when the latest upload of the reference has the same provenance. The
--- caller holds the archive's lock, so no other upload of the reference runs.
+-- Keeps where uploads of a reference came from, beside the archive it resolves to, as
+-- a history of distinct consecutive provenances: an upload with the provenance of the
+-- latest one adds no row. That covers a request sent again after its answer was lost
+-- and a deploy run again from the same commit alike; the history does not tell them
+-- apart, and uploads from A, then B, then A again record three rows whether the last
+-- is a resend or a new deploy (the CLI never resends an upload by itself). It is not
+-- one row per request. The caller holds the archive's lock, so no other upload of the
+-- reference runs.
 INSERT INTO source_uploads (tenant_id, source_ref, commit_sha, tree_modified)
 SELECT sqlc.arg(tenant_id)::text, sqlc.arg(source_ref)::text, sqlc.arg(commit_sha)::text, sqlc.arg(tree_modified)::boolean
 WHERE NOT EXISTS (

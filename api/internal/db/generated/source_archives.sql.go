@@ -474,10 +474,14 @@ type RecordSourceUploadParams struct {
 	TreeModified bool   `json:"tree_modified"`
 }
 
-// Keeps where one upload came from, beside the archive its reference resolves to.
-// A request sent again after its answer was lost is the same upload: it adds no
-// row when the latest upload of the reference has the same provenance. The
-// caller holds the archive's lock, so no other upload of the reference runs.
+// Keeps where uploads of a reference came from, beside the archive it resolves to, as
+// a history of distinct consecutive provenances: an upload with the provenance of the
+// latest one adds no row. That covers a request sent again after its answer was lost
+// and a deploy run again from the same commit alike; the history does not tell them
+// apart, and uploads from A, then B, then A again record three rows whether the last
+// is a resend or a new deploy (the CLI never resends an upload by itself). It is not
+// one row per request. The caller holds the archive's lock, so no other upload of the
+// reference runs.
 func (q *Queries) RecordSourceUpload(ctx context.Context, db DBTX, arg RecordSourceUploadParams) error {
 	_, err := db.Exec(ctx, recordSourceUpload,
 		arg.TenantID,
