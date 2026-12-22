@@ -108,12 +108,13 @@ FOR UPDATE;
 -- name: DeferDeliveryCommand :execrows
 -- The current claim gives the command back, to be taken again after retry_seconds. Runs
 -- after LockDeliveryCommandOfCell in the same transaction, which binds the row to the cell.
+-- A command that left pending has no claim (the guard trigger drops it), so the claim
+-- alone names a pending command.
 UPDATE delivery_commands
 SET claim_id = NULL, claim_expires_at = NULL,
     next_attempt_at = clock_timestamp() + make_interval(secs => sqlc.arg(retry_seconds)::float8),
     last_error = @last_error, updated_at = clock_timestamp()
-WHERE id = @id AND state = 'pending'
-  AND claim_id = @claim_id AND claim_expires_at > clock_timestamp();
+WHERE id = @id AND claim_id = @claim_id AND claim_expires_at > clock_timestamp();
 
 -- tenantpredicate:exempt
 -- name: FailDeliveryCommand :execrows
@@ -123,8 +124,7 @@ WHERE id = @id AND state = 'pending'
 UPDATE delivery_commands
 SET state = 'failed', last_error = @last_error, completed_at = clock_timestamp(),
     updated_at = clock_timestamp()
-WHERE id = @id AND state = 'pending'
-  AND claim_id = @claim_id AND claim_expires_at > clock_timestamp();
+WHERE id = @id AND claim_id = @claim_id AND claim_expires_at > clock_timestamp();
 
 -- tenantpredicate:exempt
 -- name: DropDeliveryClaim :exec
