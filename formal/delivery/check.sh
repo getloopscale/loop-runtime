@@ -121,6 +121,31 @@ check apply-protection-without-pending-check ApplyProtection invariant:NeverDele
 check apply-protection-unconditional-abort ApplyProtection invariant:NeverStoredAfterAbort 10
 check apply-protection-admit-without-check ApplyProtection invariant:NeverStoredAfterAbort 10
 
+# The whole apply protocol (#1071), one part at a time: each part alone with
+# every guard, then one configuration per finding of the fourth review with its
+# guard removed. A CREATE the webhook admitted and that has no terminal proof
+# stays pending under weak fairness: create-unprovable shows it.
+for part in create issuance issuance-owner-reference protection scale canary pause port; do
+  check "apply-protocol-${part}" ApplyProtocol pass 10
+done
+check apply-protocol-create-progress ApplyProtocol pass 10
+check apply-protocol-create-unprovable ApplyProtocol property:CreateEndsWithoutException 10
+check apply-protocol-read-before-evidence ApplyProtocol invariant:NoOrphanCreate 10
+check apply-protocol-unconditional-abort ApplyProtocol invariant:NeverStoredAfterAbort 10
+check apply-protocol-admit-without-check ApplyProtocol invariant:NeverStoredAfterAbort 10
+check apply-protocol-forged-manager ApplyProtocol invariant:NoForeignSecretDeleted 10
+check apply-protocol-rebound-issuance ApplyProtocol invariant:NoForeignSecretDeleted 10
+check apply-protocol-late-reference ApplyProtocol invariant:NoForeignSecretDeleted 10
+check apply-protocol-expect-after-create ApplyProtocol invariant:NoOrphanAfterAbsence 10
+check apply-protocol-forget-before-drain ApplyProtocol invariant:NoOrphanAfterAbsence 10
+check apply-protocol-serve-terminating ApplyProtocol invariant:ProtectedNeverDeleted 10
+check apply-protocol-stale-retire ApplyProtocol invariant:ProtectedNeverDeleted 10
+check apply-protocol-retargeted-writer ApplyProtocol invariant:NoForeignAutoscalerDeleted 10
+check apply-protocol-no-reservation ApplyProtocol invariant:SingleScaleWriter 10
+check apply-protocol-past-safe-step ApplyProtocol invariant:ReturnsToSafeStep 10
+check apply-protocol-pause-race ApplyProtocol invariant:NeverLiftsAnotherPause 10
+check apply-protocol-unkeyed-path ApplyProtocol invariant:ServedPathKept 10
+
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20
 check without-tomb DeliveryProtocol invariant:NoLeftoverAfterDelete 20
@@ -144,6 +169,8 @@ else
   check safety-deep DeliveryProtocol pass 240
   check progress-deep DeliveryProgress pass 240
   check progress-return DeliveryProgress pass 120
+  check apply-protocol-protection-deep ApplyProtocol pass 60
+  check apply-protocol-pause-deep ApplyProtocol pass 60
 fi
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then
