@@ -103,7 +103,7 @@ func TestTheReconcilerSettlesTheBucketOnePageAtATime(t *testing.T) {
 	removedBefore := testutil.ToFloat64(metrics.SourceReconcileOrphansRemoved)
 	runs := testutil.CollectAndCount(metrics.SourceReconcileDuration)
 	r := &sourcearchive.Reconciler{
-		Store: sources, Objects: bucket, Bucket: "b", Batch: 2,
+		Store: sources, Objects: bucket, Bucket: "b", Batch: 2, Metrics: metrics.SourceReconcile{},
 		Now:    func() time.Time { return now },
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}

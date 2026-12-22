@@ -9,9 +9,28 @@ import (
 	"log/slog"
 	"regexp"
 	"time"
-
-	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 )
+
+// ReconcileMetrics records what a reconciler run did. The package takes it as
+// an interface so that it, and the source-unpack command of the clone-runner
+// image, build from the standard library alone.
+type ReconcileMetrics interface {
+	// RunFinished records one run, its outcome ("ok" or "failed") and duration.
+	RunFinished(outcome string, took time.Duration)
+	// PublicationBacklog records the unfinished publishes and the age of the oldest.
+	PublicationBacklog(pending int, oldest time.Duration)
+	// ObjectsExamined records the source objects of one page.
+	ObjectsExamined(n int)
+	// OrphanRemoved records one object removed because nothing accounted for it.
+	OrphanRemoved()
+}
+
+type noReconcileMetrics struct{}
+
+func (noReconcileMetrics) RunFinished(string, time.Duration)     {}
+func (noReconcileMetrics) PublicationBacklog(int, time.Duration) {}
+func (noReconcileMetrics) ObjectsExamined(int)                   {}
+func (noReconcileMetrics) OrphanRemoved()                        {}
 
 // Publication is one publish in flight: the attempt a reserve recorded.
 type Publication struct {
@@ -93,6 +112,8 @@ type Reconciler struct {
 	Batch  int
 	Logger *slog.Logger
 	Now    func() time.Time
+	// Metrics records each run; nil records nothing.
+	Metrics ReconcileMetrics
 }
 
 // Defaults of a Reconciler field left zero.
@@ -101,6 +122,13 @@ const (
 	defaultReconcileInterval  = 6 * time.Hour
 	defaultReconcileBatchSize = 1000
 )
+
+func (r *Reconciler) metrics() ReconcileMetrics {
+	if r.Metrics == nil {
+		return noReconcileMetrics{}
+	}
+	return r.Metrics
+}
 
 func (r *Reconciler) settings() (stale, interval time.Duration, batch int, now func() time.Time, logger *slog.Logger) {
 	stale, interval, batch, now, logger = r.StaleAfter, r.Interval, r.Batch, r.Now, r.Logger
@@ -127,12 +155,13 @@ func (r *Reconciler) settings() (stale, interval time.Duration, batch int, now f
 // it removed. A key it cannot settle is left for the next run.
 func (r *Reconciler) RunOnce(ctx context.Context) (int, error) {
 	started := time.Now()
+	m := r.metrics()
 	removed, err := r.runOnce(ctx)
 	outcome := "ok"
 	if err != nil {
 		outcome = "failed"
 	}
-	metrics.SourceReconcileDuration.WithLabelValues(outcome).Observe(time.Since(started).Seconds())
+	m.RunFinished(outcome, time.Since(started))
 	return removed, err
 }
 
@@ -142,12 +171,11 @@ func (r *Reconciler) runOnce(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("source reconciler: count unfinished publishes: %w", err)
 	}
-	metrics.SourcePublicationsPending.Set(float64(backlog.Pending))
-	oldest := 0.0
+	var oldest time.Duration
 	if backlog.Pending > 0 {
-		oldest = max(now().Sub(backlog.Oldest).Seconds(), 0)
+		oldest = max(now().Sub(backlog.Oldest), 0)
 	}
-	metrics.SourcePublicationOldestAge.Set(oldest)
+	r.metrics().PublicationBacklog(backlog.Pending, oldest)
 
 	publications, err := r.Store.StalePublications(ctx, now().Add(-stale), batch)
 	if err != nil {
@@ -186,7 +214,7 @@ func (r *Reconciler) settlePage(ctx context.Context, keys []string, logger *slog
 			objects = append(objects, st)
 		}
 	}
-	metrics.SourceReconcileObjectsExamined.Add(float64(len(objects)))
+	r.metrics().ObjectsExamined(len(objects))
 	if len(objects) == 0 {
 		return 0, nil
 	}
@@ -206,7 +234,7 @@ func (r *Reconciler) settlePage(ctx context.Context, keys []string, logger *slog
 		}
 		if gone {
 			logger.Info("source reconciler: removed an object nothing accounts for", "key", key)
-			metrics.SourceReconcileOrphansRemoved.Inc()
+			r.metrics().OrphanRemoved()
 			removed++
 		}
 	}

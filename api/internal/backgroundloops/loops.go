@@ -23,6 +23,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/environments/environmentsadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/gitops"
 	"github.com/getloopscale/loop-runtime/api/internal/lock"
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
 	"github.com/getloopscale/loop-runtime/api/internal/orchestrationbreaker"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
@@ -132,7 +133,7 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 		loops = append(loops, Loop{"source-archive-collector", collector.Start})
 		reconciler := &sourcearchive.Reconciler{
 			Store: &store.PostgresSourceArchiveStore{DB: d.WorkerPool}, Objects: d.SourceObjects,
-			Bucket: d.SourceBucket, Logger: logger,
+			Bucket: d.SourceBucket, Logger: logger, Metrics: metrics.SourceReconcile{},
 		}
 		loops = append(loops, Loop{"source-archive-reconciler", reconciler.Start})
 	}

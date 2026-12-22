@@ -4,6 +4,8 @@
 package metrics
 
 import (
+	"time"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
@@ -44,3 +46,24 @@ var (
 		Help: "Seconds since the oldest unfinished source archive publish was reserved; 0 when none is.",
 	})
 )
+
+// SourceReconcile records the runs of the source archive reconciler in the
+// metrics above; it is the sourcearchive.ReconcileMetrics the loops wire in.
+type SourceReconcile struct{}
+
+// RunFinished observes one run's duration under its outcome.
+func (SourceReconcile) RunFinished(outcome string, took time.Duration) {
+	SourceReconcileDuration.WithLabelValues(outcome).Observe(took.Seconds())
+}
+
+// PublicationBacklog sets the unfinished publishes and the oldest one's age.
+func (SourceReconcile) PublicationBacklog(pending int, oldest time.Duration) {
+	SourcePublicationsPending.Set(float64(pending))
+	SourcePublicationOldestAge.Set(oldest.Seconds())
+}
+
+// ObjectsExamined adds the source objects of one page.
+func (SourceReconcile) ObjectsExamined(n int) { SourceReconcileObjectsExamined.Add(float64(n)) }
+
+// OrphanRemoved counts one removed orphan.
+func (SourceReconcile) OrphanRemoved() { SourceReconcileOrphansRemoved.Inc() }
