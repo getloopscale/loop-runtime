@@ -286,3 +286,39 @@ func mustSidecar(t testing.TB, image string, listen, appPort int32) corev1.Conta
 	}
 	return c
 }
+
+// The port name the Service targets must be where the sidecar listens: a sidecar that declares
+// http on the app's port sends the Service straight to the app.
+func TestSidecarWhosePortIsNotItsListenerIsNotDrained(t *testing.T) {
+	misnamed := appPod("r1-a", "srv-r1", "10.1.0.1")
+	for i := range misnamed.Spec.InitContainers[0].Ports {
+		if misnamed.Spec.InitContainers[0].Ports[i].Name == routes.SidecarPortName {
+			misnamed.Spec.InitContainers[0].Ports[i].ContainerPort = 8081
+		}
+	}
+	c, root, inflight := serving(t, misnamed)
+	inflight["r1-a"] = 0
+	notDrained(t, c.routers.Drained(context.Background(), appNamespace, root), "pod app/r1-a does not route port http through the sidecar")
+}
+
+// A stats port that redirects is not followed: the count must be the pod's own.
+func TestSidecarThatRedirectsIsAnError(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `envoy_http_downstream_rq_active{envoy_http_conn_manager_prefix="app"} 0`+"\n")
+	}))
+	defer other.Close()
+	redirect := httptest.NewServer(http.RedirectHandler(other.URL+routes.SidecarStatsPath, http.StatusFound))
+	defer redirect.Close()
+	if n, err := (routes.Routers{}).SidecarInFlight(context.Background(), sidecarPod(t, redirect)); err == nil {
+		t.Fatalf("the count of another stats port was taken: %d", n)
+	}
+}
+
+// The stats policy names the operator's pods: no labels would admit every pod of its namespace.
+func TestStatsPolicyNeedsTheOperatorsLabels(t *testing.T) {
+	for _, labels := range []map[string]string{nil, {}} {
+		if _, err := routes.SidecarStatsPolicy(appNamespace, "loop-runtime-system", labels); err == nil {
+			t.Errorf("a stats policy for the pods labelled %v was built", labels)
+		}
+	}
+}

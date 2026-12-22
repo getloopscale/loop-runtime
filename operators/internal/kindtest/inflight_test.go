@@ -445,7 +445,11 @@ func TestOnlyTheOperatorReadsTheSidecarStats(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: s.ns, Name: "deny-all"},
 		Spec:       networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}},
 	}
-	for _, np := range []client.Object{denyAll, routes.SidecarStatsPolicy(s.ns, readers, operatorLabels)} {
+	statsPolicy, err := routes.SidecarStatsPolicy(s.ns, readers, operatorLabels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, np := range []client.Object{denyAll, statsPolicy} {
 		if err := admin.Create(ctx, np); err != nil {
 			t.Fatal(err)
 		}

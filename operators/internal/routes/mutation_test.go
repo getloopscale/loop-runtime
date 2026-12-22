@@ -111,7 +111,7 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "error status: read 0 requests in flight"},
 	{Name: "a read of the stats has no deadline", Edits: []mutationtest.Edit{
 		{File: "sidecar.go", From: "ctx, cancel := context.WithTimeout(ctx, SidecarReadTimeout)", To: "ctx, cancel := context.WithCancel(ctx)"},
-		{File: "sidecar.go", From: "c = &http.Client{Timeout: SidecarReadTimeout}", To: "c = &http.Client{}"}},
+		{File: "sidecar.go", From: "c := http.Client{Timeout: SidecarReadTimeout}", To: "c := http.Client{}"}},
 		CaughtBy: []string{"TestSidecarThatCannotBeReadIsAnError"},
 		Cause:    "never answers: read 0 requests in flight"},
 	{Name: "a Service port that bypasses the sidecar is taken for idle", Edits: []mutationtest.Edit{
@@ -126,6 +126,18 @@ var mutants = []mutationtest.Mutant{
 		{File: "sidecar.go", From: "if listen == held || appPort == held {", To: "if false && (listen == held || appPort == held) {"}},
 		CaughtBy: []string{"TestSidecarRefusesThePortsItHolds"},
 		Cause:    "in front of an app on 9090 was built"},
+	{Name: "the sidecar's port name is taken for its listener", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "(c.Name == SidecarName && listensOn(c, p.ContainerPort))", To: "c.Name == SidecarName"}},
+		CaughtBy: []string{"TestSidecarWhosePortIsNotItsListenerIsNotDrained"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "a redirect of the stats port is followed", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }", To: "c.CheckRedirect = nil"}},
+		CaughtBy: []string{"TestSidecarThatRedirectsIsAnError"},
+		Cause:    "the count of another stats port was taken"},
+	{Name: "the stats policy is built without the operator's labels", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "if len(readerPods) == 0 {", To: "if false {"}},
+		CaughtBy: []string{"TestStatsPolicyNeedsTheOperatorsLabels"},
+		Cause:    "a stats policy for the pods labelled"},
 	{Name: "a cell with no router pod to read is drained", Edits: []mutationtest.Edit{
 		{File: "drain.go", From: "if read == 0 {", To: "if read == 0 && false {"}},
 		CaughtBy: []string{"TestNoRouterPodToReadIsNotDrained"},

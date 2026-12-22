@@ -193,7 +193,10 @@ static_resources:
 // SidecarStatsPolicy lets the pods labelled readerPods in readerNamespace, the operator's, read
 // the stats port of every pod in namespace, and adds nothing else. It is an allow on top of the
 // namespace's deny-all ingress policy (tenantpolicy), which every delivery namespace has.
-func SidecarStatsPolicy(namespace, readerNamespace string, readerPods map[string]string) *networkingv1.NetworkPolicy {
+func SidecarStatsPolicy(namespace, readerNamespace string, readerPods map[string]string) (*networkingv1.NetworkPolicy, error) {
+	if len(readerPods) == 0 {
+		return nil, errors.New("routes: the stats policy needs the operator's pod labels: without them it admits every pod of its namespace")
+	}
 	tcp := corev1.ProtocolTCP
 	port := intstr.FromInt32(SidecarStatsPort)
 	return &networkingv1.NetworkPolicy{
@@ -210,7 +213,7 @@ func SidecarStatsPolicy(namespace, readerNamespace string, readerPods map[string
 				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &port}},
 			}},
 		},
-	}
+	}, nil
 }
 
 // SidecarInFlight reads the requests in flight on a pod from its sidecar's stats port, at the
@@ -231,10 +234,12 @@ func (r Routers) SidecarInFlight(ctx context.Context, pod corev1.Pod) (int64, er
 	if err != nil {
 		return 0, err
 	}
-	c := r.Pods
-	if c == nil {
-		c = &http.Client{Timeout: SidecarReadTimeout}
+	c := http.Client{Timeout: SidecarReadTimeout}
+	if r.Pods != nil {
+		c = *r.Pods
 	}
+	// The count must be the pod's own: a redirect is an answer, and not a 200.
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := c.Do(req)
 	if err != nil {
 		return 0, err
@@ -340,9 +345,20 @@ func sidecarHoldsPort(pod corev1.Pod) bool {
 		for _, p := range c.Ports {
 			if p.Name == SidecarPortName {
 				holders++
-				sidecar = sidecar || c.Name == SidecarName
+				sidecar = sidecar || (c.Name == SidecarName && listensOn(c, p.ContainerPort))
 			}
 		}
 	}
 	return holders == 1 && sidecar
+}
+
+// listensOn tells whether the sidecar's proxy listener, the one in front of the app, is on port.
+func listensOn(c corev1.Container, port int32) bool {
+	listener := fmt.Sprintf("- name: app\n      address: {socket_address: {address: 0.0.0.0, port_value: %d}}\n", port)
+	for i, arg := range c.Args {
+		if arg == "--config-yaml" && i+1 < len(c.Args) {
+			return strings.Contains(c.Args[i+1], listener)
+		}
+	}
+	return false
 }
