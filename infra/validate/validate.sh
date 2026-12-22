@@ -832,6 +832,8 @@ run_suite() {
   export LOOP_RUNTIME_DOGFOOD_CLUSTER_CONTEXTS="$CLUSTER_CONTEXTS"
   # The journeys that sign up grant their addresses on this cluster first (GrantEarlyAccess).
   export LOOP_RUNTIME_DOGFOOD_CORE_CONTEXT=core
+  # The app lifecycle journey reads which source archive a build downloaded from its Workflow.
+  export LOOP_RUNTIME_DOGFOOD_BUILD_CONTEXT=build
   export DOGFOOD_SUITE="$STATE_DIR/validate/dogfood.test"
   (cd infra/tests && GOWORK=off go test -c -tags=live -o "$DOGFOOD_SUITE" ./livetest/dogfood/) || return 1
   export -f run_group identity_dir
