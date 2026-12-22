@@ -2033,10 +2033,30 @@ ALTER TABLE ONLY public.cost_counters
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_pkey PRIMARY KEY (id);
 
+-- Name: delivery_cell_states delivery_cell_states_bound_uid_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_cell_states
+    ADD CONSTRAINT delivery_cell_states_bound_uid_length CHECK ((octet_length(bound_uid) <= 128)) NOT VALID;
+
 -- Name: delivery_cell_states delivery_cell_states_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_cell_states
     ADD CONSTRAINT delivery_cell_states_pkey PRIMARY KEY (environment_uid, cell_id);
+
+-- Name: delivery_cell_states delivery_cell_states_status_uid_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_cell_states
+    ADD CONSTRAINT delivery_cell_states_status_uid_length CHECK ((octet_length(status_uid) <= 128)) NOT VALID;
+
+-- Name: delivery_commands delivery_commands_acked_replaces_uid_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_commands
+    ADD CONSTRAINT delivery_commands_acked_replaces_uid_length CHECK ((octet_length(acked_replaces_uid) <= 128)) NOT VALID;
+
+-- Name: delivery_commands delivery_commands_acked_resource_uid_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_commands
+    ADD CONSTRAINT delivery_commands_acked_resource_uid_length CHECK ((octet_length(acked_resource_uid) <= 128)) NOT VALID;
 
 -- Name: delivery_commands delivery_commands_key; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -2062,6 +2082,11 @@ ALTER TABLE ONLY public.delivery_environments
 
 ALTER TABLE ONLY public.delivery_retired_uids
     ADD CONSTRAINT delivery_retired_uids_pkey PRIMARY KEY (environment_uid, cell_id, resource_uid);
+
+-- Name: delivery_retired_uids delivery_retired_uids_resource_uid_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_retired_uids
+    ADD CONSTRAINT delivery_retired_uids_resource_uid_length CHECK ((octet_length(resource_uid) <= 128)) NOT VALID;
 
 -- Name: delivery_revisions delivery_revisions_command_key; Type: CONSTRAINT; Schema: public; Owner: -
 

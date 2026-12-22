@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,6 +41,56 @@ func (r registry) CellStatus(_ context.Context, cellID string) (string, error) {
 type recordingOutbox struct {
 	mu    sync.Mutex
 	cells []string
+	// calls are the replies the outbox was asked to act on, in order.
+	calls []any
+	// refuse is what every reply gets back.
+	refuse error
+}
+
+func (o *recordingOutbox) record(call any) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, call)
+	return o.refuse
+}
+
+func (o *recordingOutbox) Acknowledge(_ context.Context, ack ports.DeliveryAck) error {
+	return o.record(ack)
+}
+
+type deferCall struct {
+	claim      ports.DeliveryClaim
+	retryAfter time.Duration
+	reason     string
+}
+
+func (o *recordingOutbox) Defer(_ context.Context, claim ports.DeliveryClaim, retryAfter time.Duration, reason string) error {
+	return o.record(deferCall{claim, retryAfter, reason})
+}
+
+type failCall struct {
+	claim  ports.DeliveryClaim
+	reason string
+}
+
+func (o *recordingOutbox) Fail(_ context.Context, claim ports.DeliveryClaim, reason string) error {
+	return o.record(failCall{claim, reason})
+}
+
+func (o *recordingOutbox) ReportStatus(_ context.Context, st ports.DeliveryStatus) error {
+	return o.record(st)
+}
+
+func (o *recordingOutbox) recorded() []any {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]any(nil), o.calls...)
+}
+
+func (o *recordingOutbox) refuseWith(err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.refuse = err
 }
 
 func (o *recordingOutbox) Claim(_ context.Context, cellID string, lease time.Duration, batch int32) ([]ports.ClaimedDeliveryCommand, error) {
@@ -62,11 +113,25 @@ type gateway struct {
 	cellCA   *cellgatewaytest.CA
 	dir      string
 	outbox   *recordingOutbox
+	clock    *clock
 }
+
+// clock is the gateway's clock in a test: fixed at its start, moved only by advance.
+type clock struct {
+	start  time.Time
+	offset atomic.Int64
+}
+
+func (c *clock) Now() time.Time { return c.start.Add(time.Duration(c.offset.Load())) }
+
+func (c *clock) advance(d time.Duration) { c.offset.Add(int64(d)) }
+
+// testMaxConnectionAge is the gateway's maximum connection age in these tests.
+const testMaxConnectionAge = 10 * time.Minute
 
 func startGateway(t *testing.T, reg registry) *gateway {
 	t.Helper()
-	g := &gateway{serverCA: cellgatewaytest.NewCA(t, "server"), cellCA: cellgatewaytest.NewCA(t, "cells"), dir: t.TempDir(), outbox: &recordingOutbox{}}
+	g := &gateway{serverCA: cellgatewaytest.NewCA(t, "server"), cellCA: cellgatewaytest.NewCA(t, "cells"), dir: t.TempDir(), outbox: &recordingOutbox{}, clock: &clock{start: time.Now()}}
 	_, certPEM, keyPEM := g.serverCA.Issue(t, cellgatewaytest.ServerLeaf())
 	creds := &cellgateway.FileCredentials{
 		CertFile:     cellgatewaytest.WriteFile(t, g.dir, "tls.crt", certPEM),
@@ -76,14 +141,16 @@ func startGateway(t *testing.T, reg registry) *gateway {
 	if err := creds.Load(); err != nil {
 		t.Fatal(err)
 	}
-	h, err := cellgateway.NewHandler(cellgateway.Config{
-		TrustDomain: trustDomain, Registry: reg, Outbox: g.outbox, Lease: time.Minute, MaxBatch: 8,
+	server, err := cellgateway.NewServer(cellgateway.Config{
+		TrustDomain: trustDomain, ClientCAs: creds.ClientCAs, MaxConnectionAge: testMaxConnectionAge, Now: g.clock.Now,
+		Registry: reg, Outbox: g.outbox, Lease: time.Minute, MaxBatch: 8,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewUnstartedServer(h)
+	srv := httptest.NewUnstartedServer(server.Handler)
+	srv.Config = server
 	srv.TLS = creds.TLSConfig()
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
@@ -104,7 +171,12 @@ func (g *gateway) client(cert *tls.Certificate) *http.Client {
 
 func (g *gateway) claim(t *testing.T, c *http.Client, body string) (int, []byte, error) {
 	t.Helper()
-	resp, err := c.Post(g.url+"/v1/cell/commands/claim", "application/json", strings.NewReader(body))
+	return g.post(t, c, "/v1/cell/commands/claim", body)
+}
+
+func (g *gateway) post(t *testing.T, c *http.Client, path, body string) (int, []byte, error) {
+	t.Helper()
+	resp, err := c.Post(g.url+path, "application/json", strings.NewReader(body))
 	if err != nil {
 		return 0, nil, err
 	}

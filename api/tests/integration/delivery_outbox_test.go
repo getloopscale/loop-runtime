@@ -1742,7 +1742,7 @@ func TestDeliveryInvalidRequestsAreRefused(t *testing.T) {
 		}
 	}
 	unknown := ports.DeliveryClaim{CellID: "cell-0", CommandID: uuid.NewString(), ClaimID: uuid.NewString()}
-	if err := f.dispatch.Defer(context.Background(), unknown, -time.Second, "x"); err == nil || errors.As(err, &pgErr) || !strings.Contains(err.Error(), "negative retry delay") {
+	if err := f.dispatch.Defer(context.Background(), unknown, -time.Second, "x"); !errors.Is(err, ports.ErrDeliveryInvalidRequest) || errors.As(err, &pgErr) || !strings.Contains(err.Error(), "negative retry delay") {
 		t.Errorf("defer with a negative delay: %v, want the outbox's refusal", err)
 	}
 	for name, mutate := range map[string]func(*ports.DeliveryClaim){
@@ -1752,7 +1752,7 @@ func TestDeliveryInvalidRequestsAreRefused(t *testing.T) {
 	} {
 		c := unknown
 		mutate(&c)
-		if err := f.dispatch.Fail(context.Background(), c, "x"); err == nil || !strings.Contains(err.Error(), "canonical") {
+		if err := f.dispatch.Fail(context.Background(), c, "x"); !errors.Is(err, ports.ErrDeliveryInvalidRequest) || !strings.Contains(err.Error(), "canonical") {
 			t.Errorf("fail with a %s: %v, want a refusal of the ID", name, err)
 		}
 	}

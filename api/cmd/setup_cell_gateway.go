@@ -31,12 +31,13 @@ func startCellGateway(ctx context.Context, cfg config.Config, workerPool *db.Pgx
 	addr, stopped, err := cellgateway.Start(ctx, g.Addr,
 		&cellgateway.FileCredentials{CertFile: g.CertFile, KeyFile: g.KeyFile, ClientCAFile: g.ClientCAFile},
 		cellgateway.Config{
-			TrustDomain: g.TrustDomain,
-			Registry:    &store.PostgresCellRegistry{DB: workerPool},
-			Outbox:      &store.PostgresDeliveryOutbox{DB: workerPool},
-			Lease:       g.Lease,
-			MaxBatch:    int32(g.MaxBatch), //nolint:gosec // validated to 1..1000
-			Logger:      logger,
+			TrustDomain:      g.TrustDomain,
+			MaxConnectionAge: g.MaxConnectionAge,
+			Registry:         &store.PostgresCellRegistry{DB: workerPool},
+			Outbox:           &store.PostgresDeliveryOutbox{DB: workerPool},
+			Lease:            g.Lease,
+			MaxBatch:         int32(g.MaxBatch), //nolint:gosec // validated to 1..1000
+			Logger:           logger,
 		})
 	if err != nil {
 		return err
