@@ -118,6 +118,8 @@ check ack-without-lease AckAttempt property:AckSound 10
 check apply-protection ApplyProtection pass 10
 check apply-protection-without-begin-check ApplyProtection invariant:NeverDeletedWhileProtected 10
 check apply-protection-without-pending-check ApplyProtection invariant:NeverDeletedWhileProtected 10
+check apply-protection-unconditional-abort ApplyProtection invariant:NeverStoredAfterAbort 10
+check apply-protection-admit-without-check ApplyProtection invariant:NeverStoredAfterAbort 10
 
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20
