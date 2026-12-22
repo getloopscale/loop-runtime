@@ -169,13 +169,13 @@ func HelmTemplate(t testing.TB, release, chart string, args ...string) []*unstru
 	// A fresh checkout has no charts/ directory for a chart's file:// dependencies
 	// (loop-runtime-common), and helm template refuses to render without it.
 	if _, built := chartDependenciesBuilt.LoadOrStore(chart, true); !built {
-		build := exec.Command("helm", "dependency", "build", chart)
+		build := exec.Command("helm", "dependency", "build", chart) //nolint:gosec // G204: helm on PATH, run by a test on a chart of this repository
 		if out, err := build.CombinedOutput(); err != nil {
 			chartDependenciesBuilt.Delete(chart)
 			t.Fatalf("helm dependency build %s: %v: %s", chart, err, out)
 		}
 	}
-	cmd := exec.Command("helm", append([]string{"template", release, chart, "--namespace", PlatformNamespace}, args...)...)
+	cmd := exec.Command("helm", append([]string{"template", release, chart, "--namespace", PlatformNamespace}, args...)...) //nolint:gosec // G204: helm on PATH, run by a test on a chart of this repository
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

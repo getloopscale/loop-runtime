@@ -281,11 +281,22 @@ func (g *gateway) replies() []call {
 	return append([]call(nil), g.calls...)
 }
 
-// writer forwards the agent's applies, with hooks before and after each.
+// writer forwards the agent's creates and applies, with hooks before and after each.
 type writer struct {
 	client.Client
 	before func()
 	after  func(error) error
+}
+
+func (w *writer) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if w.before != nil {
+		w.before()
+	}
+	err := w.Client.Create(ctx, obj, opts...)
+	if w.after != nil {
+		return w.after(err)
+	}
+	return err
 }
 
 func (w *writer) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
