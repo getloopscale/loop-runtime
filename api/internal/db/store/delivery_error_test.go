@@ -21,7 +21,7 @@ func TestDeliveryErrorMarksWhatTheDatabaseRefusesForGood(t *testing.T) {
 		"22P02": true,  // invalid text representation
 		"22003": true,  // numeric value out of range
 		"23514": true,  // check violation
-		"54000": true,  // program limit exceeded: a key above the B-tree maximum
+		"54000": false, // program limit exceeded: also the wraparound guard, which passes later
 		"LD006": true,  // the functions' refusal of a malformed argument
 		"40001": false, // serialization failure
 		"40P01": false, // deadlock

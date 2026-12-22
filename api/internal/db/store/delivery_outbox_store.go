@@ -90,11 +90,13 @@ func deliveryError(what string, err error) error {
 
 // refusesTheArgumentsForGood is true for a SQLSTATE that the same arguments get on every
 // attempt: a data exception (class 22, such as a NUL character in text), a check violation
-// (23514), a program limit (class 54, such as a key above the B-tree maximum), or LD006,
-// the functions' own refusal of a malformed argument. A serialization failure, a deadlock,
-// a lost connection or a unique violation from a race is not one of them.
+// (23514), or LD006, the functions' own refusal of a malformed argument. A serialization
+// failure, a deadlock, a lost connection or a unique violation from a race is not one of
+// them, and neither is a program limit (class 54): 54000 is also what the database answers
+// while it refuses new transactions to avoid wraparound, which maintenance clears. The key
+// above the B-tree maximum that class 54 would have caught is prevented by the UID bound.
 func refusesTheArgumentsForGood(code string) bool {
-	return strings.HasPrefix(code, "22") || code == "23514" || strings.HasPrefix(code, "54") || code == "LD006"
+	return strings.HasPrefix(code, "22") || code == "23514" || code == "LD006"
 }
 
 // RegisterEnvironment gives the environment its UUID, or returns the live environment
