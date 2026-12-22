@@ -1,0 +1,151 @@
+"""Writes the TLC configurations of ApplyDesign.tla.
+
+Each scenario enables the mechanisms one interaction needs. Each mutant turns
+one guard off and names the property it must violate; each witness runs the
+monitor of one interleaving of section 11.3. Run it after changing a
+scenario, a guard or a property, and commit the configurations it writes.
+"""
+import os
+OUT = os.path.dirname(os.path.abspath(__file__))
+GUARDS = """GActivationIntent GCertCurrent GBarrierCAS GEvidenceSameAttempt GReadAfterStore GUpdateProof
+GResolveCAS GDrainPending GNo5xxProof GVerifyAbsence GExclusiveNamespace GExclusiveIssuer GNoIssuanceInFlight
+GSingleChain GChainTarget GCanonicalChain GScaleOrder GHttpZeroProven GPauseDrain
+GResumeExact GAnalysisCurrent GPublishBeforeAdvance GInvalidateOnLoss GSingleWeightWriter GIndependentPause
+GQueuePause GStableRoute GBackendReady GDrainInflight GDrainInstalled GAdmitLiveOwner GFreshIdentity GProtectClosure
+GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore""".split()
+SAFETY = """TypeOK NoForeignMutation NoResurrection NoStaleMutation NoFalseDeletion RetirementIsMonotonic
+NoLiveChildDeleted SingleScaleChain ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
+WeightsFollowCertification CompensationRestoresContent ActiveContentKept""".split()
+ACTION = "NoLateEffect NoLateDependent ExactSafeStepRecovery NoAdvanceBeforeRecert CertifiedIsCurrent PauseKept PauseRequestKept PauseAfterPromotion ActivationSound".split()
+
+SCEN = {
+ # name: (mechanisms, NRev, NSteps, MaxLosses, NAttempts, Feasible, AssumeEvidence)
+ 'activation':        (["revisions", "promote"], 3, 1, 0, 1, True, True),
+ 'activation-deep':   (["revisions", "promote", "worker", "canary", "loss"], 3, 1, 1, 1, True, True),
+ 'compensation':      (["revisions", "promote", "worker"], 2, 1, 0, 1, True, True),
+ 'compensation-deep': (["revisions", "promote", "worker", "leaders"], 3, 1, 0, 1, True, True),
+ 'traffic':           (["revisions", "promote", "traffic", "routers"], 2, 1, 0, 1, True, True),
+ 'traffic-deep':      (["revisions", "promote", "traffic", "routers"], 3, 1, 0, 1, True, True),
+ 'barrier':           (["b9", "deletion"], 2, 1, 0, 2, True, True),
+ 'barrier-deep':      (["b9", "deletion", "leaders", "promote"], 2, 1, 0, 2, True, True),
+ 'backend':           (["b9", "promote"], 2, 1, 0, 1, True, True),
+ 'update':            (["update", "deletion", "leaders"], 1, 1, 0, 2, True, True),
+ 'issuance':          (["issuance", "promote"], 2, 1, 0, 1, True, True),
+ 'issuance-deletion': (["issuance", "deletion"], 2, 1, 0, 1, True, True),
+ 'issuance-deep':     (["issuance", "deletion", "b9", "promote"], 2, 1, 0, 2, True, True),
+ 'scale':             (["scale", "pause", "traffic", "routers"], 1, 1, 0, 1, True, True),
+ 'canary':            (["promote", "canary", "loss", "analysis"], 2, 2, 2, 1, True, True),
+ 'canary-deep':       (["promote", "canary", "loss", "analysis", "routers"], 2, 3, 2, 1, True, True),
+ 'leaders':           (["revisions", "promote", "leaders"], 2, 1, 0, 1, True, True),
+ 'pause':             (["promote", "canary", "pause", "loss"], 2, 1, 1, 1, True, True),
+ 'recovery':          (["revisions", "promote", "canary", "loss"], 3, 1, 1, 1, True, True),
+ 'progress':          (["promote", "worker"], 2, 1, 0, 1, True, True),
+ 'progress-clean':    (["revisions", "promote"], 3, 1, 0, 1, True, True),
+ 'scale-two':         (["scale"], 2, 1, 0, 1, True, True),
+ 'progress-deletion': (["b9", "deletion"], 2, 1, 0, 1, True, True),
+}
+
+CHECKS = []
+
+def cfg(name, scen, off=(), invs=None, props=None, spec='Spec', witness=0, feasible=None, evidence=None,
+        comment='', expect='pass'):
+    mech, nrev, nsteps, ml, na, fe, ev = SCEN[scen]
+    sb = 1 if scen == 'scale-two' else 4
+    if feasible is not None: fe = feasible
+    if evidence is not None: ev = evidence
+    L = ['\\* ' + l for l in comment.strip().split('\n')] + ['CONSTANTS',
+         f'  NRev = {nrev}', f'  NSteps = {nsteps}', f'  MaxLosses = {ml}', f'  NAttempts = {na}', f'  ScaleBudget = {sb}',
+         '  Mechanisms = {' + ', '.join(f'"{m}"' for m in mech) + '}',
+         f'  Feasible = {"TRUE" if fe else "FALSE"}', f'  AssumeEvidence = {"TRUE" if ev else "FALSE"}',
+         f'  Witness = {witness}']
+    L += [f'  {g} = {"FALSE" if g in off else "TRUE"}' for g in GUARDS]
+    L.append(f'SPECIFICATION {spec}')
+    if spec == 'Spec': L.append('VIEW View')
+    if invs: L.append('INVARIANTS ' + ' '.join(invs))
+    if props: L.append('PROPERTIES ' + ' '.join(props))
+    L.append('CHECK_DEADLOCK FALSE')
+    open(os.path.join(OUT, f'apply-design-{name}.cfg'), 'w').write('\n'.join(L) + '\n')
+    CHECKS.append((name, scen, expect))
+
+
+# Mutants: guard off -> (scenario, kind, name). kind inv = invariant, prop = property.
+MUTANTS = [
+ ('GActivationIntent', 'activation', 'prop', 'ActivationSound', 'activation of a stale revision'),
+ ('GCertCurrent', 'activation', 'prop', 'ActivationSound', 'activation on a certification of an older request'),
+ ('GBarrierCAS', 'barrier', 'inv', 'NoResurrection', 'admission on a phase read before closing'),
+ ('GEvidenceSameAttempt', 'barrier', 'inv', 'NoResurrection', 'evidence of another attempt ends a pending one'),
+ ('GReadAfterStore', 'barrier', 'inv', 'NoResurrection', 'absence read before the storage ends a creation'),
+ ('GUpdateProof', 'update', 'inv', 'NoStaleMutation', 'a preexisting UID taken as proof of an update'),
+ ('GResolveCAS', 'barrier', 'inv', 'NoResurrection', 'conclusion written without a conditional update'),
+ ('GDrainPending', 'barrier', 'inv', 'NoFalseDeletion', 'Deleted with a pending admission'),
+ ('GNo5xxProof', 'barrier', 'inv', 'NoResurrection', 'a 5xx taken as proof'),
+ ('GVerifyAbsence', 'barrier', 'inv', 'NoFalseDeletion', 'finalization after a partial listing'),
+ ('GExclusiveNamespace', 'barrier', 'inv', 'NoForeignMutation', 'namespace shared with another owner'),
+ ('GExclusiveIssuer', 'issuance', 'inv', 'NoForeignMutation', 'one Secret for two Certificates'),
+ ('GNoIssuanceInFlight', 'issuance', 'prop', 'NoLateDependent', 'retirement with an issuance in flight'),
+ ('GSingleChain', 'scale', 'inv', 'SingleScaleChain', 'a second chain on one workload'),
+ ('GChainTarget', 'scale-two', 'inv', 'SingleScaleChain', 'autoscaler target redirected'),
+ ('GCanonicalChain', 'scale', 'inv', 'SingleScaleChain', 'mode change without the canonical controller'),
+ ('GScaleOrder', 'scale', 'inv', 'ScaleCapacity', 'floor raised before the capacity is there'),
+ ('GHttpZeroProven', 'scale', 'inv', 'ScaleCapacity', 'zero without the interceptor proven'),
+ ('GScaleObserved', 'scale', 'inv', 'ScaleCapacity', 'floor raised with an older write in flight'),
+ ('GPauseDrain', 'scale', 'inv', 'ScaleTransitionSafe', 'pause certified with a write in flight'),
+ ('GQueuePause', 'pause', 'prop', 'PauseAfterPromotion', 'pause applied during a promotion'),
+ ('GIndependentPause', 'pause', 'prop', 'PauseRequestKept', 'recovery consumes the pause'),
+ ('GResumeExact', 'canary', 'prop', 'ExactSafeStepRecovery', 'resume without exact equality'),
+ ('GAnalysisCurrent', 'canary', 'prop', 'CertifiedIsCurrent', 'old AnalysisRun certifies a step'),
+ ('GPublishBeforeAdvance', 'canary', 'prop', 'NoAdvanceBeforeRecert', 'advance without publication of the certified step'),
+ ('GInvalidateOnLoss', 'canary', 'prop', 'CertifiedIsCurrent', 'evidence of the lost object survives'),
+ ('GSingleWeightWriter', 'canary', 'inv', 'WeightsFollowCertification', 'a second writer of the weights'),
+ ('GStableRoute', 'canary', 'inv', 'StablePathAvailable', 'stable route missing during the canary'),
+ ('GBackendReady', 'backend', 'inv', 'StablePathAvailable', 'backend not ready receives traffic'),
+ ('GDrainInflight', 'traffic', 'inv', 'NoTrafficCut', 'retirement with a request in flight'),
+ ('GDrainInstalled', 'compensation', 'inv', 'NoLiveChildDeleted', 'retirement before the routers install the roll forward'),
+ ('GAdmitLiveOwner', 'issuance', 'prop', 'NoLateDependent', 'a dependent admitted for a retiring owner'),
+ ('GFreshIdentity', 'activation', 'inv', 'RetirementIsMonotonic', 'reuse of a retiring root'),
+ ('GProtectClosure', 'activation', 'inv', 'NoLiveChildDeleted', 'protection without the transitive closure'),
+ ('GProtectedCheck', 'traffic', 'inv', 'NoLiveChildDeleted', 'retirement of a protected root'),
+ ('GDecisionVersion', 'activation', 'inv', 'RetirementIsMonotonic', 'retirement written on a stale read'),
+ ('GPreserveBoth', 'compensation', 'inv', 'NoLiveChildDeleted', 'candidate dropped before the answer'),
+ ('GRequery', 'compensation', 'inv', 'NoLiveChildDeleted', 'lost answer taken as a rejection'),
+ ('GRestoreWorker', 'compensation', 'inv', 'CompensationRestoresContent', 'compensation leaves the candidate worker'),
+]
+WITNESSES = {1: 'barrier', 2: 'barrier', 3: 'issuance-deletion', 4: 'activation', 5: 'leaders', 6: 'scale',
+             7: 'canary', 8: 'traffic', 9: 'compensation', 10: 'recovery'}
+
+def emit_all():
+    for s in SCEN:
+        if not s.startswith('progress'):
+            cfg(f'{s}-safety', s, invs=SAFETY, props=ACTION,
+                comment=f'Every guarantee on, scenario {s}: the safety properties hold.')
+    for g, s, k, p, why in MUTANTS:
+        cfg(f'mutant-{g[1:].lower()}', s, off=(g,), invs=[p] if k == 'inv' else None,
+            props=[p] if k == 'prop' else None,
+            comment=f'Mutant: {why} ({g} = FALSE). Must violate {p}.',
+            expect=('invariant:' if k == 'inv' else 'property:') + p)
+    for w, s in WITNESSES.items():
+        cfg(f'witness-{w}', s, witness=w, invs=['WitnessUnreached'],
+            comment=f'Interleaving {w} of section 11.3: its monitor reaches the end (WitnessUnreached violated).',
+            expect='invariant:WitnessUnreached')
+    cfg('progress-converge', 'progress-clean', spec='FairSpec', props=['Converges', 'RetirementCompletes'],
+        comment='Executable intent without failures: converges for good and unprotected roots are retired.')
+    cfg('progress-resolve', 'progress', spec='FairSpec', props=['Resolves', 'RetirementCompletes'],
+        comment='A transient failure: the intent ends active or compensated, serving its content.')
+    cfg('progress-compensate', 'progress', spec='FairSpec', feasible=False, props=['CompensationCompletes'],
+        comment='Inexecutable intent: compensation completes with the confirmed content.')
+    cfg('progress-compensate-without-restore', 'progress', spec='FairSpec', feasible=False, off=('GRestore',),
+        props=['CompensationCompletes'], comment='Negative control: without restoration the compensation never completes.',
+        expect='property:CompensationCompletes')
+    cfg('progress-deletion', 'progress-deletion', spec='FairSpec', props=['DeletionCompletes'],
+        comment='Deletion with evidence ends acknowledged and empty.')
+    cfg('progress-deletion-without-evidence', 'progress-deletion', spec='FairSpec', evidence=False,
+        props=['DeletionCompletes'], comment='Negative control: without evidence of a crashed write the deletion does not end.',
+        expect='property:DeletionCompletes')
+    cfg('pending-without-evidence', 'progress-deletion', spec='FairSpec', evidence=False,
+        props=['LostStaysPending'], comment='Without evidence the deletion stays pending, reserve kept, no ACK.')
+
+emit_all()
+# The check.sh lines: deep scenarios run in the deep profile only.
+with open(os.path.join(OUT, 'apply-design-checks.txt'), 'w') as f:
+    for name, scen, expect in CHECKS:
+        f.write(f"{'deep' if scen.endswith('-deep') else 'quick'} apply-design-{name} {expect}\n")

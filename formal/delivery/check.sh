@@ -54,7 +54,8 @@ curl --fail --silent --show-error --location --retry 3 \
 echo "${TLA_SHA256}  ${jar}" | sha256sum --check --quiet
 
 java -version 2>&1 | head -1
-echo "TLC ${TLA_VERSION}, $(nproc) processors, profile ${profile}"
+echo "TLC ${TLA_VERSION}, $(nproc) processors, ${FORMAL_WORKERS:-auto} workers, profile ${profile}," \
+  "commit $(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
 failures=0
 
@@ -146,25 +147,18 @@ check apply-protocol-past-safe-step ApplyProtocol invariant:ReturnsToSafeStep 10
 check apply-protocol-pause-race ApplyProtocol invariant:NeverLiftsAnotherPause 10
 check apply-protocol-unkeyed-path ApplyProtocol invariant:ServedPathKept 10
 
-# The simplified apply design on shared state (#1071): one configuration per
-# structural guarantee or guard removed, each on the invariant it protects.
-for mutant in other-chain:SingleScaleChain reused-root:RetirementIsMonotonic \
-  shared-issuer:NoForeignMutation second-weight-writer:ExactSafeStepRecovery \
-  pause-consumed:IndependentPause shared-namespace:NoForeignMutation \
-  barrier-without-cas:NoResurrection decision-without-cas:NoStaleMutation \
-  drain-desired-only:StablePathAvailable 5xx-as-proof:NoResurrection \
-  compensate-on-unknown:ActivationMatchesDesired \
-  certify-before-drain:ScaleTransitionSafe retire-protected:NoLiveChildDeleted \
-  retire-protected-compensation:CompensationRestoresContent \
-  drain-without-pending:NoFalseDeletion; do
-  check "apply-design-${mutant%%:*}" ApplyDesign "invariant:${mutant#*:}" 20
-done
-
-# Each interleaving of section 11.3 is reachable: the witness property is
-# violated, and its counterexample is the trace.
-for witness in 1 2 3 4 5 6 7 8 9 10; do
-  check "apply-design-witness-${witness}" ApplyDesign "property:NeverW${witness}" 20
-done
+# The simplified apply design on shared state (#1071). apply_design_configs.py
+# writes one configuration per scenario, mutant, witness and progress profile
+# and lists each with its expected result in apply-design-checks.txt: a
+# mutant must violate the property its guard protects, a witness must reach
+# the end of its interleaving. Deep lines run in the deep profile only.
+while read -r scope config expected; do
+  if [ "$scope" = quick ]; then
+    check "$config" ApplyDesign "$expected" 20
+  elif [ "$profile" = deep ]; then
+    check "$config" ApplyDesign "$expected" 240
+  fi
+done < "$here/apply-design-checks.txt"
 
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20
@@ -184,11 +178,6 @@ if [ "$profile" = quick ]; then
   check progress DeliveryProgress pass 30
   check progress-broken DeliveryProgress pass 30
   check progress-cell-down DeliveryProgress property:DeletionCompletes 30
-  check apply-design-safety-quick ApplyDesign pass 20
-  check apply-design-progress-quick ApplyDesign pass 20
-  check apply-design-progress-promotion-quick ApplyDesign pass 20
-  check apply-design-pending-without-evidence-quick ApplyDesign pass 20
-  check apply-design-progress-without-evidence-quick ApplyDesign property:DeletionCompletes 20
 else
   check safety-flapping DeliveryProtocol pass 120
   check safety-deep DeliveryProtocol pass 240
@@ -196,14 +185,6 @@ else
   check progress-return DeliveryProgress pass 120
   check apply-protocol-protection-deep ApplyProtocol pass 60
   check apply-protocol-pause-deep ApplyProtocol pass 60
-  check apply-design-safety ApplyDesign pass 60
-  check apply-design-safety-no-evidence ApplyDesign pass 60
-  check apply-design-safety-double-loss ApplyDesign pass 30
-  check apply-design-safety-three-revisions ApplyDesign pass 60
-  check apply-design-progress ApplyDesign pass 240
-  check apply-design-progress-promotion ApplyDesign pass 240
-  check apply-design-pending-without-evidence ApplyDesign pass 240
-  check apply-design-progress-without-evidence ApplyDesign property:DeletionCompletes 60
 fi
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then
