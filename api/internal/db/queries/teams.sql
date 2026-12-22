@@ -74,3 +74,39 @@ FROM users WHERE username = $1;
 -- Principal lookup; JWT middleware authenticates upstream.
 SELECT id, username, COALESCE(email, '') AS email, COALESCE(display_name, '') AS display_name
 FROM users WHERE lower(email) = lower($1);
+
+-- name: CountSeatsInUse :one
+-- Plan enforcement: seats in use, gated against plan_limits.seats. A pending,
+-- unexpired invite holds its seat until it is accepted, revoked or expires
+-- (migration 000097).
+SELECT (
+    (SELECT COUNT(*) FROM tenant_members WHERE tenant_members.tenant_id = $1)
+  + (SELECT COUNT(*) FROM team_invites
+      WHERE team_invites.tenant_id = $1 AND accepted_at IS NULL AND expires_at > now())
+)::int AS seats;
+
+-- name: UpsertTeamInvite :one
+-- Inviting an address again refreshes its pending invite: new role, inviter
+-- and expiry.
+INSERT INTO team_invites (tenant_id, email, role, invited_by, expires_at)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (tenant_id, email) WHERE accepted_at IS NULL
+DO UPDATE SET role = EXCLUDED.role, invited_by = EXCLUDED.invited_by,
+              created_at = now(), expires_at = EXCLUDED.expires_at
+RETURNING id, email, role, created_at, expires_at;
+
+-- name: ListPendingTeamInvites :many
+-- Expired invites are listed too, so the team can see and revoke them.
+SELECT id, email, role, created_at, expires_at
+FROM team_invites
+WHERE tenant_id = $1 AND accepted_at IS NULL
+ORDER BY created_at, email;
+
+-- name: DeleteTeamInvite :execrows
+DELETE FROM team_invites
+WHERE tenant_id = $1 AND id = $2 AND accepted_at IS NULL;
+
+-- name: DeletePendingTeamInviteByEmail :exec
+-- A person added directly no longer needs the invite that held their seat.
+DELETE FROM team_invites
+WHERE tenant_id = $1 AND email = $2 AND accepted_at IS NULL;

@@ -388,6 +388,7 @@ func registerTeamRoutes(r chi.Router, cfg Config, ch routeChains) {
 	r.With(gatedBy("admin", ch.limited(audited("member.added", "member"), ch.seatQuota))...).Post("/api/v1/teams/members", cfg.TeamHandler.Add)
 	r.With(gatedBy("admin", ch.limited(audited("member.removed", "member")))...).Delete("/api/v1/teams/members/{username}", cfg.TeamHandler.Remove)
 	r.With(gatedBy("owner", ch.limited(audited("member.role_changed", "member")))...).Patch("/api/v1/teams/members/{username}", cfg.TeamHandler.UpdateRole)
+	r.With(gatedBy("admin", ch.limited(audited("invite.revoked", "invite")))...).Delete("/api/v1/teams/invites/{inviteID}", cfg.TeamHandler.RevokeInvite)
 }
 
 // registerTenantRoutes: the soft-deletion cycle (MEET-052).

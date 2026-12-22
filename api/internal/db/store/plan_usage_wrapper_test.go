@@ -94,8 +94,8 @@ func TestPlanUsageStore_CountsInsideAReadOnlyTransactionScopedToTheTenant(t *tes
 	if !pool.tx.rolledBack {
 		t.Error("the transaction must be closed")
 	}
-	if !strings.Contains(pool.tx.sql, "FROM tenant_members") {
-		t.Errorf("unexpected query %q", pool.tx.sql)
+	if !strings.Contains(pool.tx.sql, "FROM tenant_members") || !strings.Contains(pool.tx.sql, "FROM team_invites") {
+		t.Errorf("seats must count the members and the pending invites; query %q", pool.tx.sql)
 	}
 }
 

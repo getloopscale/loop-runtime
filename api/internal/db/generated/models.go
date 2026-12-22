@@ -740,6 +740,18 @@ type Subscription struct {
 	Currency                 *string            `json:"currency"`
 }
 
+type TeamInvite struct {
+	ID         pgtype.UUID        `json:"id"`
+	TenantID   string             `json:"tenant_id"`
+	Email      string             `json:"email"`
+	Role       string             `json:"role"`
+	InvitedBy  string             `json:"invited_by"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
+	AcceptedAt pgtype.Timestamptz `json:"accepted_at"`
+	AcceptedBy *string            `json:"accepted_by"`
+}
+
 type Tenant struct {
 	ID          string             `json:"id"`
 	DisplayName string             `json:"display_name"`

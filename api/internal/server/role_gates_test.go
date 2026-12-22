@@ -45,6 +45,7 @@ var roleGatedRoutes = map[string]string{
 	"DELETE /api/v1/domains/{domain}":                      "admin",
 	"GET /api/v1/audit":                                    "admin",
 	"POST /api/v1/teams/members":                           "admin",
+	"DELETE /api/v1/teams/invites/{inviteID}":              "admin",
 	"DELETE /api/v1/teams/members/{username}":              "admin",
 	"PATCH /api/v1/teams/members/{username}":               "owner",
 }

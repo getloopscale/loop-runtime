@@ -307,7 +307,8 @@ func wireDatabaseHandlers(sc *server.Config, w serverWiring) {
 	sc.BillingHandler = billingHandler
 	// One team store serves the team admin endpoints and the /whoami lookup.
 	teamStore := &store.PostgresTeamStore{DB: d}
-	sc.TeamHandler = teamshttp.NewTeamHandler(teamStore)
+	// An address with no user yet is invited (loop-console#880).
+	sc.TeamHandler = teamshttp.NewTeamHandler(teamStore).WithInvites(teamStore)
 	sc.AuthUserLookup = teamStore
 	sc.ActiveTeamStore = store.NewPostgresActiveTeamStore(d)
 	sc.AuditHandler = audithttp.NewAuditHandler(&store.PostgresAuditStore{DB: d})

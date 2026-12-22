@@ -386,22 +386,79 @@ paths:
   /api/v1/teams/members:
     get:
       tags: [teams]
-      summary: List team members
+      summary: List team members and the team's pending invites
       responses:
         "200":
-          description: member list
+          description: >-
+            The members, and the invites not yet accepted or revoked (expired ones included,
+            marked expired, so they can be revoked or sent again).
           content:
             application/json:
               schema:
-                type: array
-                items: {type: object, additionalProperties: true}
+                type: object
+                required: [members]
+                properties:
+                  members:
+                    type: array
+                    items: {type: object, additionalProperties: true}
+                  invites:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, email, role, invited_at, expires_at, expired]
+                      properties:
+                        id: {type: string}
+                        email: {type: string}
+                        role: {type: string}
+                        invited_at: {type: string, format: date-time}
+                        expires_at: {type: string, format: date-time}
+                        expired: {type: boolean}
     post:
       tags:
       - teams
-      summary: Add a team member
+      summary: Add a team member, or invite an address with no user yet
+      description: >-
+        Names the person by username or by e-mail address. An address with no user gets an
+        invite instead (202): it holds a seat for seven days, can be revoked, and turns into a
+        membership when that person first signs in with the address verified. A pending,
+        unexpired invite counts as a seat for the plan's seat limit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                username: {type: string}
+                email: {type: string}
+                role: {type: string, enum: [admin, member]}
       responses:
-        '200':
-          description: add a team member
+        "201":
+          description: the user was added to the team
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [username, role]
+                properties:
+                  username: {type: string}
+                  role: {type: string}
+        "202":
+          description: the address has no user yet and was invited
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, invite_id, email, role, expires_at]
+                properties:
+                  status: {type: string, enum: [invited]}
+                  invite_id: {type: string}
+                  email: {type: string}
+                  role: {type: string}
+                  expires_at: {type: string, format: date-time}
+        "402": {description: the plan's seat limit is reached}
+        "404": {description: no user with that username}
 
   /api/v1/audit:
     get:
@@ -740,6 +797,16 @@ paths:
       responses:
         '200':
           description: delete a preview environment
+
+  /api/v1/teams/invites/{inviteID}:
+    parameters:
+    - {name: inviteID, in: path, required: true, schema: {type: string}}
+    delete:
+      tags: [teams]
+      summary: Revoke a pending invite, which frees its seat
+      responses:
+        "204": {description: revoked}
+        "404": {description: the team has no pending invite with that id}
 
   /api/v1/teams/members/{username}:
     parameters:

@@ -8,6 +8,7 @@ package teams
 
 import (
 	"context"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
@@ -27,4 +28,21 @@ type TeamStore interface {
 	// even when the token has no email claim (OAuth2 client_credentials).
 	// Returns empty string if user not found.
 	GetUsernameByID(ctx context.Context, userID string) (string, error)
+}
+
+// InviteStore keeps the invites of a team for addresses with no user yet
+// (getloopscale/loop-console#880). loop-console accepts them when the invitee
+// first signs in with that address verified.
+type InviteStore interface {
+	// InviteMember writes the tenant's pending invite for email, or refreshes
+	// the one it has (role, inviter, expiry). email is already normalized.
+	InviteMember(ctx context.Context, tenantID, email, role, invitedBy string, expiresAt time.Time) (ports.TeamInviteInfo, error)
+	// ListInvites returns the tenant's pending invites, expired ones included.
+	ListInvites(ctx context.Context, tenantID string) ([]ports.TeamInviteInfo, error)
+	// RevokeInvite deletes a pending invite. false when the tenant has no
+	// pending invite with that id.
+	RevokeInvite(ctx context.Context, tenantID, inviteID string) (bool, error)
+	// ForgetInvite deletes the pending invite for email, if any: the person was
+	// added directly and no longer needs the seat it held.
+	ForgetInvite(ctx context.Context, tenantID, email string) error
 }

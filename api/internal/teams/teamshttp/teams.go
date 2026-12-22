@@ -45,11 +45,39 @@ type (
 // TeamHandler provides HTTP handlers for team member operations.
 type TeamHandler struct {
 	store TeamStore
+	// invites, when set, turns a request to add an address with no user into
+	// an invite (loop-console#880). Without it such a request is USER_NOT_FOUND.
+	invites teams.InviteStore
 }
+
+// InviteLifetime is how long an invite holds its seat and can be accepted.
+const InviteLifetime = 7 * 24 * time.Hour
 
 // NewTeamHandler creates a new TeamHandler.
 func NewTeamHandler(store TeamStore) *TeamHandler {
 	return &TeamHandler{store: store}
+}
+
+// WithInvites makes the handler invite an address that has no user yet.
+func (h *TeamHandler) WithInvites(invites teams.InviteStore) *TeamHandler {
+	h.invites = invites
+	return h
+}
+
+// normalizeEmail is the form an address is stored and compared in, by the
+// engine and by loop-console: trimmed and lowercased.
+func normalizeEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
+// validInviteEmail accepts one local part and one domain, no spaces, within
+// the length an address can have. The table's CHECK holds the same rule.
+func validInviteEmail(email string) bool {
+	if len(email) > 320 || strings.ContainsAny(email, " \t\r\n") {
+		return false
+	}
+	local, domain, ok := strings.Cut(email, "@")
+	return ok && local != "" && domain != "" && !strings.Contains(domain, "@")
 }
 
 // List handles GET /api/v1/teams/members.
@@ -74,10 +102,18 @@ func (h *TeamHandler) List(w http.ResponseWriter, r *http.Request) {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return
 	}
+	answer := map[string]interface{}{"members": members}
+	if h.invites != nil {
+		invites, err := h.invites.ListInvites(ctx, uc.TenantID)
+		if err != nil {
+			slog.Error("failed to list team invites", "tenant_id", uc.TenantID, "error", err.Error())
+			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+			return
+		}
+		answer["invites"] = invites
+	}
 
-	httpio.WriteJSON(w, http.StatusOK, map[string]interface{}{
-		"members": members,
-	})
+	httpio.WriteJSON(w, http.StatusOK, answer)
 }
 
 // addMemberRequest is the JSON request body for POST /api/v1/teams/members.
@@ -109,7 +145,7 @@ func (h *TeamHandler) Add(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate required fields
-	req.Email = strings.TrimSpace(req.Email)
+	req.Email = normalizeEmail(req.Email)
 	if req.Username == "" && req.Email == "" {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrMissingField.Wrap("username or email is required"))
 		return
@@ -138,6 +174,10 @@ func (h *TeamHandler) Add(w http.ResponseWriter, r *http.Request) {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return
 	}
+	if user == nil && req.Username == "" && h.invites != nil {
+		h.invite(ctx, w, uc, req)
+		return
+	}
 	if user == nil {
 		who := "user '" + req.Username + "'"
 		if req.Username == "" {
@@ -163,11 +203,74 @@ func (h *TeamHandler) Add(w http.ResponseWriter, r *http.Request) {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return
 	}
+	// Added by address: the invite that held this person's seat is done with.
+	// A retry after a failure here adds nothing twice (AddMember is idempotent).
+	if req.Email != "" && h.invites != nil {
+		if err := h.invites.ForgetInvite(ctx, uc.TenantID, req.Email); err != nil {
+			slog.Error("failed to forget the invite of an added member", "tenant_id", uc.TenantID, "username", req.Username, "error", err.Error())
+			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+			return
+		}
+	}
 
 	httpio.WriteJSON(w, http.StatusCreated, map[string]interface{}{
 		"username": req.Username,
 		"role":     req.Role,
 	})
+}
+
+// invite writes or refreshes the team's invite for an address with no user
+// and answers 202: the person joins when they first sign in with that address
+// verified (loop-console#880). The seat quota ran before, counting pending
+// invites as seats.
+func (h *TeamHandler) invite(ctx context.Context, w http.ResponseWriter, uc *auth.UserContext, req addMemberRequest) {
+	if !validInviteEmail(req.Email) {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInvalidRequest.Wrap("email must be one address, like name@example.com"))
+		return
+	}
+	inv, err := h.invites.InviteMember(ctx, uc.TenantID, req.Email, req.Role, uc.UserID, time.Now().Add(InviteLifetime))
+	if err != nil {
+		slog.Error("failed to invite to the team", "tenant_id", uc.TenantID, "error", err.Error())
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+		return
+	}
+	auditctx.SetResourceID(ctx, "invite:"+inv.ID)
+	httpio.WriteJSON(w, http.StatusAccepted, map[string]interface{}{
+		"status":     "invited",
+		"invite_id":  inv.ID,
+		"email":      inv.Email,
+		"role":       inv.Role,
+		"expires_at": inv.ExpiresAt,
+	})
+}
+
+// RevokeInvite handles DELETE /api/v1/teams/invites/{inviteID}: the pending
+// invite goes, and its seat with it. Admin or owner, gated at registration.
+func (h *TeamHandler) RevokeInvite(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+
+	uc := auth.GetUserContext(ctx)
+	if uc == nil {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrUnauthorized)
+		return
+	}
+	if h.invites == nil {
+		httpio.WriteLoopRuntimeError(w, &loopruntimeerrors.LoopRuntimeError{Code: "INVITE_NOT_FOUND", Message: "this server keeps no invites"})
+		return
+	}
+	inviteID := chi.URLParam(r, "inviteID")
+	revoked, err := h.invites.RevokeInvite(ctx, uc.TenantID, inviteID)
+	if err != nil {
+		slog.Error("failed to revoke a team invite", "tenant_id", uc.TenantID, "invite_id", inviteID, "error", err.Error())
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+		return
+	}
+	if !revoked {
+		httpio.WriteLoopRuntimeError(w, &loopruntimeerrors.LoopRuntimeError{Code: "INVITE_NOT_FOUND", Message: "no pending invite " + inviteID + " in this team"})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // lookUpNewMember finds the user an add request names: by username when it has one, else by
