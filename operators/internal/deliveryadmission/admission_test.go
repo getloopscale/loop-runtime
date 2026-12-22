@@ -125,6 +125,7 @@ func startCell(t *testing.T) *cell {
 
 	ctx := context.Background()
 	mustCreate(t, c.admin, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platformNamespace}})
+	mustCreate(t, c.admin, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: routerNamespace}})
 	for _, obj := range renderDeliveryContract(t) {
 		if err := c.admin.Create(ctx, obj); err != nil {
 			t.Fatalf("install %s %s: %v", obj.GetKind(), obj.GetName(), err)

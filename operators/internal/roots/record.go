@@ -114,6 +114,9 @@ const keyRoots = "roots"
 // a takeover or a close between a decision's read and its commit refuses the commit.
 type Store struct {
 	Writes *barrier.Store
+	// Drained, when set, tells whether anything still routes to a root of namespace (a router
+	// replica that installs it); PlanRetire refuses a root it does not answer nil for.
+	Drained func(ctx context.Context, namespace string, root Root) error
 }
 
 // Open adds the roots, living in namespace, to the barrier record of an environment. Roots

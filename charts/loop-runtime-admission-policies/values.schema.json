@@ -346,7 +346,8 @@
         "agentServiceAccount",
         "operatorServiceAccount",
         "registryWriterServiceAccount",
-        "namespaceLabel"
+        "namespaceLabel",
+        "routerNamespace"
       ],
       "properties": {
         "agentServiceAccount": {
@@ -362,6 +363,10 @@
           "minLength": 1
         },
         "namespaceLabel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "routerNamespace": {
           "type": "string",
           "minLength": 1
         }

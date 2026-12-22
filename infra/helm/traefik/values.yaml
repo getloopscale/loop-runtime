@@ -60,6 +60,16 @@ service:
   spec:
     type: LoadBalancer
 
+# The API on the internal entry point (port 9000, not in the Service), without the dashboard.
+# The cell operator reads each replica's /api/rawdata through the pods/proxy subresource
+# before it retires a Service, to know no replica still routes to it. The API is
+# unauthenticated: anything that reaches a router pod on 9000 reads the routing configuration
+# (hosts, services, middleware settings; no Secret content, the routes use no basicAuth).
+# Tenant pods cannot reach it: their egress is DNS, their own namespace, 80, 443 and Postgres.
+api:
+  dashboard: false
+  insecure: true
+
 providers:
   kubernetesIngress:
     enabled: true

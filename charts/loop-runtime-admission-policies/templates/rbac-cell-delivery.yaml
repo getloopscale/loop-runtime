@@ -106,6 +106,34 @@ subjects:
     name: {{ .Values.cellDelivery.operatorServiceAccount }}
     namespace: loop-runtime-system
 ---
+# The operator reads the runtime configuration of every router replica (Traefik's
+# /api/rawdata on its internal entry point) through the pods/proxy subresource, to
+# tell whether a root it retires is still routed. The read is scoped to the router
+# namespace; it cannot write to a router pod nor exec into one.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loop-runtime-delivery-operator-routers
+  namespace: {{ .Values.cellDelivery.routerNamespace }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods/proxy"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loop-runtime-delivery-operator-routers
+  namespace: {{ .Values.cellDelivery.routerNamespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: loop-runtime-delivery-operator-routers
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.cellDelivery.operatorServiceAccount }}
+    namespace: loop-runtime-system
+---
 # The tenant controller writes the registration and the parameters derived
 # from it, and nothing else of the delivery contract.
 apiVersion: rbac.authorization.k8s.io/v1

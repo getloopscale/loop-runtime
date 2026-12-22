@@ -12,6 +12,14 @@ import (
 // The negative controls: each mutant breaks one guard of the production code and names the
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	{Name: "a root is drained with a write of its namespace pending", Edits: []mutationtest.Edit{
+		{File: "retire.go", From: "\t\t\tif a.Namespace == r.Namespace {\n\t\t\t\treturn Plan{}, fmt.Errorf(\"%w: write %s to %s/%s is pending in the namespace", To: "\t\t\tif a.Namespace == r.Namespace && false {\n\t\t\t\treturn Plan{}, fmt.Errorf(\"%w: write %s to %s/%s is pending in the namespace"}},
+		CaughtBy: []string{"TestRetirementWaitsForThePendingWritesOfTheNamespace"},
+		Cause:    "with a write of its namespace pending"},
+	{Name: "a routed root is retired", Edits: []mutationtest.Edit{
+		{File: "retire.go", From: "if err := s.Drained(ctx, r.Namespace, root); err != nil {", To: "if err := s.Drained(ctx, r.Namespace, root); err != nil && false {"}},
+		CaughtBy: []string{"TestRetirementWaitsUntilTheRootIsDrained"},
+		Cause:    "srv-r1 was decided retirable while routed"},
 	{Name: "an owner of another namespace names a root", Edits: []mutationtest.Edit{
 		{File: "owners.go", From: "if namespace != rootNamespace {", To: "if namespace != rootNamespace && false {"}},
 		CaughtBy: []string{"TestDependentInAnotherNamespaceIsNotTheRoots"},
@@ -129,7 +137,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestRootsOutsideTheEnvironmentAreRefused"},
 		Cause:    "roots in"},
 	{Name: "a root is Gone with a write pending in its namespace", Edits: []mutationtest.Edit{
-		{File: "retire.go", From: "if a.Namespace == r.Namespace {", To: "if a.Namespace == r.Namespace && false {"}},
+		{File: "retire.go", From: "if a.Namespace == r.Namespace {\n\t\t\treturn d.mark(", To: "if a.Namespace == r.Namespace && false {\n\t\t\treturn d.mark("}},
 		CaughtBy: []string{"TestRootIsNotGoneWhileAWriteIsPending"},
 		Cause:    "is Gone with a write of a dependent pending"},
 }
