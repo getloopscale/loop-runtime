@@ -176,16 +176,23 @@ func TestTheGrantReplayReadsTheKnownWorkerGrants(t *testing.T) {
 	}
 	// 000092 grants the delivery tables SELECT only, and EXECUTE on the functions of the
 	// worker's part.
-	for _, table := range []string{"delivery_environments", "delivery_revisions", "delivery_commands"} {
+	for _, table := range []string{"delivery_environments", "delivery_revisions", "delivery_commands",
+		"delivery_cell_states", "delivery_retired_uids"} {
 		if !schema.tableGrants[table]["SELECT"] || schema.tableGrants[table]["INSERT"] || schema.tableGrants[table]["UPDATE"] ||
 			len(schema.columnGrants[table]["UPDATE"]) > 0 {
-			t.Errorf("replay read 000092's grants on %s as %v and columns %v; it grants SELECT only", table,
+			t.Errorf("replay read the grants on %s as %v and columns %v; 000092 and 000093 grant SELECT only", table,
 				schema.tableGrants[table], schema.columnGrants[table])
 		}
 	}
 	if !schema.functions["delivery_claim_commands"] || !schema.functionExecute["delivery_claim_commands"] ||
 		!schema.functionExecute["delivery_record_revision"] {
 		t.Error("replay lost 000092's EXECUTE grants to the worker")
+	}
+	for _, fn := range []string{"delivery_acknowledge_command", "delivery_report_status"} {
+		if !schema.functions[fn] || !schema.functionExecute[fn] || schema.functionPublic[fn] {
+			t.Errorf("replay read %s as created %v, worker EXECUTE %v, PUBLIC %v; 000093 grants it to the worker only",
+				fn, schema.functions[fn], schema.functionExecute[fn], schema.functionPublic[fn])
+		}
 	}
 	if !schema.functions["delivery_current_claim"] || schema.functionExecute["delivery_current_claim"] ||
 		schema.functionPublic["delivery_current_claim"] {

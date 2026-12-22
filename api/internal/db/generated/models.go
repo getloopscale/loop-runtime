@@ -167,25 +167,48 @@ type CustomDomain struct {
 	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
 }
 
+type DeliveryCellState struct {
+	EnvironmentUid           pgtype.UUID        `json:"environment_uid"`
+	CellID                   string             `json:"cell_id"`
+	TenantID                 string             `json:"tenant_id"`
+	BoundUid                 string             `json:"bound_uid"`
+	AckedEpoch               int64              `json:"acked_epoch"`
+	AckedRevision            int64              `json:"acked_revision"`
+	AcceptedSeq              int64              `json:"accepted_seq"`
+	StatusUid                *string            `json:"status_uid"`
+	StatusEpoch              *int64             `json:"status_epoch"`
+	StatusRevision           *int64             `json:"status_revision"`
+	StatusGeneration         *int64             `json:"status_generation"`
+	StatusObservedGeneration *int64             `json:"status_observed_generation"`
+	StatusReady              bool               `json:"status_ready"`
+	StatusDigest             *string            `json:"status_digest"`
+	StatusReceivedAt         pgtype.Timestamptz `json:"status_received_at"`
+	BoundAt                  pgtype.Timestamptz `json:"bound_at"`
+	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
+}
+
 type DeliveryCommand struct {
-	ID             pgtype.UUID        `json:"id"`
-	TenantID       string             `json:"tenant_id"`
-	EnvironmentUid pgtype.UUID        `json:"environment_uid"`
-	CellID         string             `json:"cell_id"`
-	PlacementEpoch int64              `json:"placement_epoch"`
-	Revision       int64              `json:"revision"`
-	RevisionCellID string             `json:"revision_cell_id"`
-	Kind           string             `json:"kind"`
-	SnapshotDigest string             `json:"snapshot_digest"`
-	State          string             `json:"state"`
-	ClaimID        pgtype.UUID        `json:"claim_id"`
-	ClaimExpiresAt pgtype.Timestamptz `json:"claim_expires_at"`
-	Attempts       int32              `json:"attempts"`
-	NextAttemptAt  pgtype.Timestamptz `json:"next_attempt_at"`
-	LastError      string             `json:"last_error"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	CompletedAt    pgtype.Timestamptz `json:"completed_at"`
+	ID               pgtype.UUID        `json:"id"`
+	TenantID         string             `json:"tenant_id"`
+	EnvironmentUid   pgtype.UUID        `json:"environment_uid"`
+	CellID           string             `json:"cell_id"`
+	PlacementEpoch   int64              `json:"placement_epoch"`
+	Revision         int64              `json:"revision"`
+	RevisionCellID   string             `json:"revision_cell_id"`
+	Kind             string             `json:"kind"`
+	SnapshotDigest   string             `json:"snapshot_digest"`
+	State            string             `json:"state"`
+	ClaimID          pgtype.UUID        `json:"claim_id"`
+	ClaimExpiresAt   pgtype.Timestamptz `json:"claim_expires_at"`
+	Attempts         int32              `json:"attempts"`
+	NextAttemptAt    pgtype.Timestamptz `json:"next_attempt_at"`
+	LastError        string             `json:"last_error"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	CompletedAt      pgtype.Timestamptz `json:"completed_at"`
+	AckedResourceUid *string            `json:"acked_resource_uid"`
+	AckedGeneration  *int64             `json:"acked_generation"`
+	AckedReplacesUid *string            `json:"acked_replaces_uid"`
 }
 
 type DeliveryEnvironment struct {
@@ -200,6 +223,14 @@ type DeliveryEnvironment struct {
 	InflightOperationKind *string            `json:"inflight_operation_kind"`
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	DeletedAt             pgtype.Timestamptz `json:"deleted_at"`
+}
+
+type DeliveryRetiredUid struct {
+	EnvironmentUid pgtype.UUID        `json:"environment_uid"`
+	CellID         string             `json:"cell_id"`
+	TenantID       string             `json:"tenant_id"`
+	ResourceUid    string             `json:"resource_uid"`
+	RetiredAt      pgtype.Timestamptz `json:"retired_at"`
 }
 
 type DeliveryRevision struct {
