@@ -218,7 +218,10 @@ func resolveEntryPath(absTarget, name, original string) (dest, rel string, err e
 	if filepath.IsAbs(rel) {
 		return "", "", fmt.Errorf("%w: absolute path %s", ErrPathTraversal, original)
 	}
-	if strings.HasPrefix(rel, "..") || strings.Contains(rel, string(filepath.Separator)+"..") {
+	// After Clean a ".." component can only lead the path; a name that merely
+	// starts with two dots ("..app") is an ordinary component. The check below
+	// confines the result to the target whatever the name.
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", "", fmt.Errorf("%w: %s", ErrPathTraversal, original)
 	}
 	dest = filepath.Join(absTarget, rel)

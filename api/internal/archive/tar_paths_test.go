@@ -185,3 +185,20 @@ func TestExtractionBudgetEnforcesEachLimit(t *testing.T) {
 		})
 	}
 }
+
+// A name component that only starts with two dots, such as "..app" or
+// "a/..config", is an ordinary name inside the target, not a parent.
+func TestExtractKeepsNamesThatOnlyStartWithTwoDots(t *testing.T) {
+	data := rawTarGz(t, []rawEntry{reg("..app/index.js", "app"), reg("src/..config", "config"), reg("...", "dots")})
+
+	dest, n, err := extract(t, data, nil)
+
+	if err != nil || n != 3 {
+		t.Fatalf("extract = (%d, %v), want 3 files and no error", n, err)
+	}
+	for name, want := range map[string]string{"..app/index.js": "app", "src/..config": "config", "...": "dots"} {
+		if b, _ := os.ReadFile(filepath.Join(dest, filepath.FromSlash(name))); string(b) != want {
+			t.Errorf("%s = %q, want %q", name, b, want)
+		}
+	}
+}
