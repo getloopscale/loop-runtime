@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
-// Package routes tells whether the routers of a cell still route to a root.
+// Package routes tells whether the routers of a cell still route to a root Service.
 //
-// Every router replica (a Traefik pod) installs the configuration on its own, so a root the
+// Every router replica (a Traefik pod) installs the configuration on its own, so a Service the
 // desired routes no longer name may still be installed on a replica whose provider lags. A root
 // is drained of routes only when no desired route names it and every replica has installed the
-// desired routes and nothing that names the root.
+// desired routes and nothing built from the root.
 package routes
 
 import (
@@ -14,67 +14,66 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
+	"io"
+	"net/http"
 	"strings"
 	"unicode"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/portforward"
+	"k8s.io/client-go/transport/spdy"
 
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 )
 
-// ErrRouted: a desired route or a router replica still routes to the root.
+// ErrRouted: a desired route or a router replica still routes to the root, or that cannot be
+// told now.
 var ErrRouted = errors.New("the root is still routed")
 
-// Routers reads the routes of one cell: the desired ones, from the Traefik objects of the
-// roots' namespace, and the installed ones, from the API of every router replica.
+// Routers reads the routes of a cell and the runtime configuration of its router replicas.
 type Routers struct {
-	// Kube lists the router pods and reaches their API through the pods/proxy subresource.
-	Kube kubernetes.Interface
-	// Dynamic reads the IngressRoutes and TraefikServices of the roots' namespace.
+	Kube    kubernetes.Interface
 	Dynamic dynamic.Interface
-	// Namespace and Selector find the router pods.
+	// Config is the operator's client configuration, for the port forwards to the replicas.
+	Config *rest.Config
+	// Namespace and Selector select the router pods.
 	Namespace string
 	Selector  string
-	// Port is the router's API port (Traefik's internal entry point).
+	// Port is the port of each router pod where its API listens, on the pod's loopback only
+	// (infra/helm/traefik/values.yaml).
 	Port string
-	// Fetch reads the runtime configuration of a router pod; nil reads /api/rawdata through
-	// the pods/proxy subresource.
+	// Fetch reads the runtime configuration of a router pod; nil reads Rawdata.
 	Fetch func(ctx context.Context, pod corev1.Pod) ([]byte, error)
 }
 
-var (
-	ingressRoutes   = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "ingressroutes"}
-	traefikServices = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "traefikservices"}
-)
+func gvr(resource string) schema.GroupVersionResource {
+	return schema.GroupVersionResource{Group: Group, Version: "v1alpha1", Resource: resource}
+}
 
-// Drained returns nil when no route reaches root, a root of the roots' namespace, and an error
-// that wraps ErrRouted otherwise. A root that is not a core Service is never routed.
+// Drained returns nil when nothing routes to root, a root of the roots' namespace, and an
+// error that wraps ErrRouted otherwise. A root that is not a core Service is never routed.
 //
-// The proof is, in this order: no IngressRoute or TraefikService of namespace names the root;
-// then every router pod that has an address answers, has installed every service the desired
-// IngressRoutes name, and installs no service or router that names the root. The second part
-// fails closed: a replica that has not installed the desired routes, or whose names the reader
-// does not recognize (another naming scheme), proves nothing about the root.
+// The proof is, in this order:
+//   - No IngressRoute, TraefikService or Middleware of any namespace names the root: the
+//     cell's Traefik follows references across namespaces.
+//   - At least one router pod answers, and every router pod with an address answers its
+//     runtime configuration, ready or not, terminating or not.
+//   - Each of them builds no service from the root, and builds services from exactly the
+//     Services of the namespace that the routes lead to: it has loaded the routes, so its
+//     provider does not lag behind a change that dropped the root.
+//
+// A replica tells which Kubernetes Service it built a service from in the service's metadata,
+// whatever Traefik named the service. Every read error, and a replica that builds a service of
+// a Kubernetes provider without that metadata, fails closed.
 func (r Routers) Drained(ctx context.Context, namespace string, root roots.Root) error {
 	if root.Group != "" || root.Resource != "services" {
 		return nil
-	}
-	svc, err := r.Kube.CoreV1().Services(namespace).Get(ctx, root.Name, metav1.GetOptions{})
-	if err != nil {
-		return fmt.Errorf("%w: the Service of %s cannot be read, so its routes cannot be told: %v", ErrRouted, root.Name, err)
-	}
-	rootNames := map[string]bool{normalize(namespace + "-" + root.Name): true}
-	for _, p := range svc.Spec.Ports {
-		rootNames[normalize(namespace+"-"+root.Name+"-"+strconv.Itoa(int(p.Port)))] = true
-		if p.Name != "" {
-			rootNames[normalize(namespace+"-"+root.Name+"-"+p.Name)] = true
-		}
 	}
 	desired, err := r.desired(ctx, namespace, root.Name)
 	if err != nil {
@@ -84,184 +83,228 @@ func (r Routers) Drained(ctx context.Context, namespace string, root roots.Root)
 	if err != nil {
 		return fmt.Errorf("%w: the router pods cannot be listed: %v", ErrRouted, err)
 	}
-	if len(pods.Items) == 0 {
-		return fmt.Errorf("%w: no router pod matches %s in %s", ErrRouted, r.Selector, r.Namespace)
-	}
+	read := 0
 	for _, pod := range pods.Items {
 		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
-		// A pod without an address has loaded no configuration and serves nothing; it will
-		// load the desired routes, which name no root being retired.
+		// A pod without an address serves nothing yet; it loads the configuration of when it
+		// starts, which no longer names the root.
 		if pod.Status.PodIP == "" {
 			continue
 		}
-		if err := r.replicaDrained(ctx, pod, root.Name, rootNames, desired); err != nil {
+		if err := r.replicaDrained(ctx, pod, namespace, root.Name, desired); err != nil {
 			return err
 		}
+		read++
+	}
+	if read == 0 {
+		return fmt.Errorf("%w: no router pod matching %s in %s has an address to read", ErrRouted, r.Selector, r.Namespace)
 	}
 	return nil
 }
 
-// desired returns the Traefik names of the services the IngressRoutes of namespace route to,
-// or an error wrapping ErrRouted when an IngressRoute or a TraefikService of any namespace
-// names the root: the cell's Traefik follows references across namespaces.
+// desired returns the Services of namespace that the cell's routes lead to, through
+// TraefikServices, or an error wrapping ErrRouted when a routing object names the root.
 func (r Routers) desired(ctx context.Context, namespace, root string) (map[string]bool, error) {
-	names := map[string]bool{}
-	routesList, err := r.Dynamic.Resource(ingressRoutes).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("%w: the IngressRoutes cannot be listed: %v", ErrRouted, err)
-	}
-	for _, ir := range routesList.Items {
-		parent := ir.GetNamespace()
-		list, _, _ := unstructured.NestedSlice(ir.Object, "spec", "routes")
-		for _, route := range list {
-			m, _ := route.(map[string]any)
-			services, _, _ := unstructured.NestedSlice(m, "services")
-			for _, ref := range services {
-				ref, _ := ref.(map[string]any)
-				name, kind, ns, port := reference(ref, parent)
-				if kind != "TraefikService" && ns == namespace && name == root {
-					return nil, fmt.Errorf("%w: IngressRoute %s/%s routes to %s", ErrRouted, parent, ir.GetName(), root)
-				}
-				// Only the roots' namespace's routes are required installed: a broken route
-				// of another namespace does not hold this namespace's retirements.
-				if parent != namespace {
-					continue
-				}
-				if kind == "TraefikService" {
-					names[normalize(ns+"-"+name)] = true
-					continue
-				}
-				if port == "" {
-					names[normalize(ns+"-"+name)] = true
-				} else {
-					names[normalize(ns+"-"+name+"-"+port)] = true
+	var routing [][]reference
+	traefikServices := map[barrier.ServiceRef][]reference{}
+	for _, resource := range []string{resourceIngressRoutes, resourceTraefikServices, resourceMiddlewares} {
+		list, err := r.Dynamic.Resource(gvr(resource)).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("%w: the %s cannot be listed: %v", ErrRouted, resource, err)
+		}
+		for i := range list.Items {
+			obj := &list.Items[i]
+			refs, err := references(resource, obj)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %s %s/%s cannot be read: %v", ErrRouted, resource, obj.GetNamespace(), obj.GetName(), err)
+			}
+			for _, ref := range refs {
+				if names(ref, namespace, root) {
+					return nil, fmt.Errorf("%w: %s %s/%s routes to %s", ErrRouted, obj.GetKind(), obj.GetNamespace(), obj.GetName(), root)
 				}
 			}
+			if resource == resourceTraefikServices {
+				// A TraefikService routes only once a route leads to it.
+				traefikServices[barrier.ServiceRef{Namespace: obj.GetNamespace(), Name: obj.GetName()}] = refs
+				continue
+			}
+			routing = append(routing, refs)
 		}
 	}
-	weighted, err := r.Dynamic.Resource(traefikServices).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("%w: the TraefikServices cannot be listed: %v", ErrRouted, err)
-	}
-	for _, ts := range weighted.Items {
-		var refs []any
-		w, _, _ := unstructured.NestedSlice(ts.Object, "spec", "weighted", "services")
-		refs = append(refs, w...)
-		if m, ok, _ := unstructured.NestedMap(ts.Object, "spec", "mirroring"); ok {
-			refs = append(refs, m)
-			mirrors, _, _ := unstructured.NestedSlice(m, "mirrors")
-			refs = append(refs, mirrors...)
-		}
+	leads := map[string]bool{}
+	var follow func(refs []reference, seen map[barrier.ServiceRef]bool)
+	follow = func(refs []reference, seen map[barrier.ServiceRef]bool) {
 		for _, ref := range refs {
-			ref, _ := ref.(map[string]any)
-			name, kind, ns, _ := reference(ref, ts.GetNamespace())
-			if kind != "TraefikService" && ns == namespace && name == root {
-				return nil, fmt.Errorf("%w: TraefikService %s/%s routes to %s", ErrRouted, ts.GetNamespace(), ts.GetName(), root)
+			switch {
+			case ref.Provider != "":
+			case ref.traefikService:
+				if !seen[ref.ServiceRef] {
+					seen[ref.ServiceRef] = true
+					follow(traefikServices[ref.ServiceRef], seen)
+				}
+			case ref.Namespace == namespace:
+				leads[ref.Name] = true
 			}
 		}
 	}
-	return names, nil
-}
-
-// reference reads a Traefik service reference: its name, kind, namespace (the parent's when
-// unset) and port, as Traefik prints it in a service name.
-func reference(ref map[string]any, parent string) (name, kind, namespace, port string) {
-	name, _, _ = unstructured.NestedString(ref, "name")
-	kind, _, _ = unstructured.NestedString(ref, "kind")
-	namespace, _, _ = unstructured.NestedString(ref, "namespace")
-	if namespace == "" {
-		namespace = parent
+	for _, refs := range routing {
+		follow(refs, map[barrier.ServiceRef]bool{})
 	}
-	switch p := ref["port"].(type) {
-	case string:
-		port = p
-	case int64:
-		port = strconv.FormatInt(p, 10)
-	case float64:
-		port = strconv.FormatInt(int64(p), 10)
+	return leads, nil
+}
+
+// names reports whether a reference may name root, a Service of namespace. A reference by name
+// to a service of the Kubernetes providers (namespace-name-port@kubernetescrd) is taken to
+// name it when its name starts with the namespace and the root's name.
+func names(ref reference, namespace, root string) bool {
+	if ref.traefikService {
+		return false
 	}
-	return name, kind, namespace, port
+	switch ref.Provider {
+	case "":
+		return ref.Namespace == namespace && ref.Name == root
+	case "kubernetescrd", "kubernetes":
+		prefix := normalize(namespace + "-" + root)
+		return ref.Name == prefix || strings.HasPrefix(ref.Name, prefix+"-")
+	default:
+		return false
+	}
 }
 
-// runtimeConfiguration is the part of Traefik's /api/rawdata the reader needs.
-type runtimeConfiguration struct {
-	Routers map[string]struct {
-		Service string `json:"service"`
-	} `json:"routers"`
-	Services map[string]struct {
-		Status   string `json:"status"`
-		Weighted *struct {
-			Services []struct {
-				Name string `json:"name"`
-			} `json:"services"`
-		} `json:"weighted"`
-	} `json:"services"`
+// configuration is the part of Traefik's /api/rawdata the reader needs: the services of every
+// protocol, with the Kubernetes objects each was built from.
+type configuration struct {
+	Services    map[string]builtService `json:"services"`
+	TCPServices map[string]builtService `json:"tcpServices"`
+	UDPServices map[string]builtService `json:"udpServices"`
 }
 
-// replicaDrained reads one router pod's runtime configuration and requires the desired services
-// in it and nothing that names the root.
-func (r Routers) replicaDrained(ctx context.Context, pod corev1.Pod, root string, rootNames, desired map[string]bool) error {
+type builtService struct {
+	Status       string          `json:"status"`
+	LoadBalancer json.RawMessage `json:"loadBalancer"`
+	Metadata     *struct {
+		Kubernetes *struct {
+			Sources []struct {
+				Group     string `json:"group"`
+				Kind      string `json:"kind"`
+				Namespace string `json:"namespace"`
+				Name      string `json:"name"`
+			} `json:"sources"`
+		} `json:"kubernetes"`
+	} `json:"metadata"`
+}
+
+// replicaDrained reads one router pod's runtime configuration: it builds no service from
+// root, and builds services from exactly the desired Services of namespace.
+func (r Routers) replicaDrained(ctx context.Context, pod corev1.Pod, namespace, root string, desired map[string]bool) error {
 	fetch := r.Fetch
 	if fetch == nil {
-		fetch = r.rawdata
+		fetch = r.Rawdata
 	}
 	raw, err := fetch(ctx, pod)
 	if err != nil {
 		return fmt.Errorf("%w: router pod %s/%s did not answer: %v", ErrRouted, pod.Namespace, pod.Name, err)
 	}
-	var rc runtimeConfiguration
-	if err := json.Unmarshal(raw, &rc); err != nil {
+	var c configuration
+	if err := json.Unmarshal(raw, &c); err != nil {
 		return fmt.Errorf("%w: router pod %s/%s answered an unreadable configuration: %v", ErrRouted, pod.Namespace, pod.Name, err)
 	}
-	installed := map[string]bool{}
-	for key, svc := range rc.Services {
-		name := local(key)
-		if rootNames[name] {
-			return fmt.Errorf("%w: router pod %s/%s installs %s (service %s)", ErrRouted, pod.Namespace, pod.Name, root, key)
-		}
-		if svc.Weighted != nil {
-			for _, child := range svc.Weighted.Services {
-				if rootNames[local(child.Name)] {
-					return fmt.Errorf("%w: router pod %s/%s installs %s (in service %s)", ErrRouted, pod.Namespace, pod.Name, root, key)
+	// present: the Services of namespace the replica built a service from, whatever its
+	// status; serving: those of a service that is not disabled.
+	present, serving := map[string]string{}, map[string]bool{}
+	for _, services := range []map[string]builtService{c.Services, c.TCPServices, c.UDPServices} {
+		for key, svc := range services {
+			if svc.Metadata == nil || svc.Metadata.Kubernetes == nil {
+				// A Kubernetes provider builds a balancer of servers from a Service and says
+				// which; one that does not cannot be told apart from the root's.
+				if len(svc.LoadBalancer) > 0 && kubernetesProvider(key) {
+					return fmt.Errorf("%w: router pod %s/%s does not say which Service it built service %s from", ErrRouted, pod.Namespace, pod.Name, key)
+				}
+				continue
+			}
+			for _, src := range svc.Metadata.Kubernetes.Sources {
+				if src.Group != "" || src.Kind != "Service" || src.Namespace != namespace {
+					continue
+				}
+				present[src.Name] = key
+				if svc.Status != "disabled" {
+					serving[src.Name] = true
 				}
 			}
 		}
-		if svc.Status != "disabled" {
-			installed[name] = true
-		}
-	}
-	for key, router := range rc.Routers {
-		if rootNames[local(router.Service)] {
-			return fmt.Errorf("%w: router pod %s/%s installs %s (router %s)", ErrRouted, pod.Namespace, pod.Name, root, key)
-		}
 	}
 	for name := range desired {
-		if !installed[name] {
-			return fmt.Errorf("%w: router pod %s/%s has not installed the desired service %s", ErrRouted, pod.Namespace, pod.Name, name)
+		if !serving[name] {
+			return fmt.Errorf("%w: router pod %s/%s has not installed the routes to Service %s/%s", ErrRouted, pod.Namespace, pod.Name, namespace, name)
 		}
+	}
+	// The root is never desired: a routing object that names it is refused before.
+	for name, key := range present {
+		if desired[name] {
+			continue
+		}
+		if name == root {
+			return fmt.Errorf("%w: router pod %s/%s installs %s (service %s)", ErrRouted, pod.Namespace, pod.Name, root, key)
+		}
+		return fmt.Errorf("%w: router pod %s/%s still installs Service %s/%s, which no route leads to: its routes lag", ErrRouted, pod.Namespace, pod.Name, namespace, name)
 	}
 	return nil
 }
 
-// rawdata reads a router pod's runtime configuration through the pods/proxy subresource.
-func (r Routers) rawdata(ctx context.Context, pod corev1.Pod) ([]byte, error) {
-	return r.Kube.CoreV1().Pods(pod.Namespace).ProxyGet("http", pod.Name, r.Port, "/api/rawdata", nil).DoRaw(ctx)
+func kubernetesProvider(key string) bool {
+	return strings.HasSuffix(key, "@kubernetescrd") || strings.HasSuffix(key, "@kubernetes")
 }
 
-// local strips the provider from a Traefik name (name@provider).
-func local(name string) string {
-	if i := strings.LastIndex(name, "@"); i >= 0 {
-		return name[:i]
+// Rawdata reads a router pod's runtime configuration (/api/rawdata) through a port forward to
+// its API port, which listens on the pod's loopback only.
+func (r Routers) Rawdata(ctx context.Context, pod corev1.Pod) ([]byte, error) {
+	if r.Config == nil {
+		return nil, errors.New("routes: no client configuration to forward a port with")
 	}
-	return name
+	transport, upgrader, err := spdy.RoundTripperFor(r.Config)
+	if err != nil {
+		return nil, err
+	}
+	url := r.Kube.CoreV1().RESTClient().Post().Resource("pods").Namespace(pod.Namespace).Name(pod.Name).SubResource("portforward").URL()
+	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, url)
+	stop, ready := make(chan struct{}), make(chan struct{})
+	defer close(stop)
+	forward, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, []string{"0:" + r.Port}, stop, ready, io.Discard, io.Discard)
+	if err != nil {
+		return nil, err
+	}
+	failed := make(chan error, 1)
+	go func() { failed <- forward.ForwardPorts() }()
+	select {
+	case <-ready:
+	case err := <-failed:
+		return nil, fmt.Errorf("port forward: %w", err)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	ports, err := forward.GetPorts()
+	if err != nil || len(ports) != 1 {
+		return nil, fmt.Errorf("port forward: no local port (%v)", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/api/rawdata", ports[0].Local), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("/api/rawdata answered %s", resp.Status)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 }
 
 // normalize is Traefik's provider.Normalize: every run of characters that are neither letters
-// nor digits becomes one dash. Traefik names a Service reference of the Kubernetes CRD provider
-// normalize(namespace-name-port), or normalize(namespace-name) without a port; with its
-// safeNaming option it hashes them instead, which the desired services' check then refuses.
+// nor digits becomes one dash.
 func normalize(name string) string {
 	return strings.Join(strings.FieldsFunc(name, func(c rune) bool {
 		return !unicode.IsLetter(c) && !unicode.IsNumber(c)

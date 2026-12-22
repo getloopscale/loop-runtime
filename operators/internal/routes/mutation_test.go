@@ -10,40 +10,49 @@ import (
 )
 
 // The negative controls: each mutant breaks one guard of the production code and names the
-// tests that must fail with it, and what they must say (see package mutationtest).
+// tests that must fail with it, and what they must say (see package mutationtest). A cause is
+// what the test prints only when the guard is gone: "(<nil>)" is srv-r1 taken for drained.
 var mutants = []mutationtest.Mutant{
-	{Name: "a replica that installs the root is drained", Edits: []mutationtest.Edit{
-		{File: "drain.go", From: "if rootNames[name] {", To: "if rootNames[name] && false {"}},
-		CaughtBy: []string{"TestRootInstalledOnOneReplicaIsStillRouted"},
-		Cause:    "want it routed: traefik-b"},
+	{Name: "a replica that installs a Service no route leads to is drained", Edits: []mutationtest.Edit{
+		{File: "drain.go", From: "\t\tif desired[name] {\n\t\t\tcontinue\n\t\t}", To: "\t\tif true {\n\t\t\tcontinue\n\t\t}"}},
+		CaughtBy: []string{"TestRootInstalledOnOneReplicaIsStillRouted", "TestReplicaWhoseRoutesLagIsNotDrained", "TestDisabledServiceOfTheRootIsStillInstalled"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "a disabled service is not counted as installed", Edits: []mutationtest.Edit{
+		{File: "drain.go", From: "present[src.Name] = key\n", To: "if svc.Status != \"disabled\" {\n\t\t\t\t\tpresent[src.Name] = key\n\t\t\t\t}\n"}},
+		CaughtBy: []string{"TestDisabledServiceOfTheRootIsStillInstalled"},
+		Cause:    "taken for drained (<nil>)"},
 	{Name: "a replica that has not installed the desired routes is drained", Edits: []mutationtest.Edit{
-		{File: "drain.go", From: "if !installed[name] {", To: "if !installed[name] && false {"}},
-		CaughtBy: []string{"TestReplicaWithoutTheDesiredRoutesIsNotDrained"},
-		Cause:    "want it routed: traefik-b has not installed"},
+		{File: "drain.go", From: "if !serving[name] {", To: "if !serving[name] && false {"}},
+		CaughtBy: []string{"TestReplicaWithoutTheDesiredRoutesIsNotDrained", "TestRouteThroughATraefikServiceIsRequiredInstalled"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "the routes through a TraefikService are not followed", Edits: []mutationtest.Edit{
+		{File: "drain.go", From: "follow(traefikServices[ref.ServiceRef], seen)", To: "_ = traefikServices"}},
+		CaughtBy: []string{"TestRouteThroughATraefikServiceIsRequiredInstalled"},
+		Cause:    "which no route leads to: its routes lag"},
 	{Name: "a replica that does not answer is drained", Edits: []mutationtest.Edit{
 		{File: "drain.go", From: "raw, err := fetch(ctx, pod)\n\tif err != nil {\n", To: "raw, err := fetch(ctx, pod)\n\tif err != nil {\n\t\treturn nil\n\t}\n\tif false {\n"}},
 		CaughtBy: []string{"TestReplicaThatDoesNotAnswerIsNotDrained"},
-		Cause:    "want it routed: traefik-b"},
-	{Name: "a desired route to the root is drained", Edits: []mutationtest.Edit{
-		{File: "drain.go", From: "if kind != \"TraefikService\" && ns == namespace && name == root {\n\t\t\t\t\treturn nil, fmt.Errorf(\"%w: IngressRoute", To: "if false {\n\t\t\t\t\treturn nil, fmt.Errorf(\"%w: IngressRoute"}},
-		CaughtBy: []string{"TestDesiredRouteToTheRootIsNotDrained", "TestCrossNamespaceRouteToTheRootIsNotDrained"},
-		Cause:    "want it routed: IngressRoute app/app"},
-	{Name: "a weighted service to the root is drained", Edits: []mutationtest.Edit{
-		{File: "drain.go", From: "if kind != \"TraefikService\" && ns == namespace && name == root {\n\t\t\t\treturn nil, fmt.Errorf(\"%w: TraefikService", To: "if kind != \"TraefikService\" && ns == namespace && name == root && false {\n\t\t\t\treturn nil, fmt.Errorf(\"%w: TraefikService"}},
-		CaughtBy: []string{"TestWeightedServiceToTheRootIsNotDrained"},
-		Cause:    "want it routed: TraefikService app/split"},
-	{Name: "a replica's router to the root is drained", Edits: []mutationtest.Edit{
-		{File: "drain.go", From: "if rootNames[local(router.Service)] {", To: "if rootNames[local(router.Service)] && false {"}},
-		CaughtBy: []string{"TestReplicaRouterToTheRootIsStillRouted"},
-		Cause:    "want it routed: traefik-b"},
-	{Name: "the root's names leave out its port names", Edits: []mutationtest.Edit{
-		{File: "drain.go", From: "if p.Name != \"\" {", To: "if p.Name != \"\" && false {"}},
-		CaughtBy: []string{"TestReplicaRouterToTheRootIsStillRouted"},
-		Cause:    "want it routed: traefik-b"},
-	{Name: "routes of other namespaces are required installed", Edits: []mutationtest.Edit{
-		{File: "drain.go", From: "if parent != namespace {\n\t\t\t\t\tcontinue", To: "if false {\n\t\t\t\t\tcontinue"}},
-		CaughtBy: []string{"TestOtherNamespacesRoutesAreNotRequiredInstalled"},
-		Cause:    "another namespace's route held srv-r1's retirement"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "a replica that does not name its services' Services is drained", Edits: []mutationtest.Edit{
+		{File: "drain.go", From: "if len(svc.LoadBalancer) > 0 && kubernetesProvider(key) {", To: "if len(svc.LoadBalancer) > 0 && kubernetesProvider(key) && false {"}},
+		CaughtBy: []string{"TestReplicaThatDoesNotNameItsServicesIsNotDrained"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "a routing object that names the root is not refused", Edits: []mutationtest.Edit{
+		{File: "drain.go", From: "if names(ref, namespace, root) {", To: "if names(ref, namespace, root) && false {"}},
+		CaughtBy: []string{"TestRoutingObjectToTheRootIsNotDrained"},
+		Cause:    "has not installed the routes to Service app/srv-r1"},
+	{Name: "a reference by Service does not name the root", Edits: []mutationtest.Edit{
+		{File: "drain.go", From: "return ref.Namespace == namespace && ref.Name == root", To: "return false"}},
+		CaughtBy: []string{"TestRoutingObjectToTheRootIsNotDrained"},
+		Cause:    "has not installed the routes to Service app/srv-r1"},
+	{Name: "a reference by provider name does not name the root", Edits: []mutationtest.Edit{
+		{File: "drain.go", From: "return ref.Name == prefix || strings.HasPrefix(ref.Name, prefix+\"-\")", To: "return false && ref.Name == prefix"}},
+		CaughtBy: []string{"TestRoutingObjectToTheRootIsNotDrained"},
+		Cause:    "TestRoutingObjectToTheRootIsNotDrained/provider_name"},
+	{Name: "a cell with no router pod to read is drained", Edits: []mutationtest.Edit{
+		{File: "drain.go", From: "if read == 0 {", To: "if read == 0 && false {"}},
+		CaughtBy: []string{"TestNoRouterPodToReadIsNotDrained"},
+		Cause:    "taken for drained (<nil>)"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

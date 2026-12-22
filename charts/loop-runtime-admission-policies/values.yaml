@@ -136,7 +136,7 @@ cellDelivery:
   # delivery. The cell operator writes nowhere else.
   namespaceLabel: runtime.getloopscale.com/delivery-namespace
   # Where the cell's Traefik runs: the operator reads each router replica's configuration
-  # there, and nowhere else.
+  # there, through a port forward, and nowhere else.
   routerNamespace: traefik
 
 # Per-policy toggles. All VAP templates read .Values.vaps.<name> (boolean).

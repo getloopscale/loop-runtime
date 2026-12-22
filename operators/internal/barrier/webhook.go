@@ -88,6 +88,10 @@ type WebhookConfig struct {
 	// Environment maps the namespace of an object to its environment: false when the
 	// namespace belongs to none, an error when that cannot be told now.
 	Environment func(ctx context.Context, namespace string) (string, bool, error)
+	// References, when set, reads the Services a written object routes to (Attempt.Routes):
+	// nil for an object that is not a route, an error for a route it cannot read, which the
+	// webhook refuses.
+	References func(resource metav1.GroupVersionResource, object []byte) ([]ServiceRef, error)
 }
 
 // Webhooks is the registration of the handler at client: CREATE and UPDATE of every
@@ -352,6 +356,15 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	a, err := attempt(req)
 	if err != nil {
 		return deny(req, err.Error())
+	}
+	if cfg.References != nil {
+		resource := req.Resource
+		if req.RequestResource != nil {
+			resource = *req.RequestResource
+		}
+		if a.Routes, err = cfg.References(resource, req.Object.Raw); err != nil {
+			return deny(req, fmt.Sprintf("the barrier cannot read the routes of %s %s/%s: %v", resource.Resource, a.Namespace, a.Name, err))
+		}
 	}
 	if controller && !addsDependent(req, a) {
 		// Only a write that adds a dependent can leave one behind a retired root. A write

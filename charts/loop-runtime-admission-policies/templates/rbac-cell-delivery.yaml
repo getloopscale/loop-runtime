@@ -133,9 +133,9 @@ subjects:
     namespace: loop-runtime-system
 ---
 # The operator reads the runtime configuration of every router replica (Traefik's
-# /api/rawdata on its internal entry point) through the pods/proxy subresource, to
-# tell whether a root it retires is still routed. The read is scoped to the router
-# namespace; it cannot write to a router pod nor exec into one.
+# /api/rawdata, which listens on the pod's loopback only) through a port forward, to
+# tell whether a root it retires is still routed. The grant is scoped to the router
+# namespace; it cannot proxy to a router pod, exec into one, or change one.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -143,8 +143,8 @@ metadata:
   namespace: {{ .Values.cellDelivery.routerNamespace }}
 rules:
   - apiGroups: [""]
-    resources: ["pods/proxy"]
-    verbs: ["get"]
+    resources: ["pods/portforward"]
+    verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

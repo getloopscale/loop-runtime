@@ -28,22 +28,17 @@ const (
 	selector     = "app.kubernetes.io/name=traefik"
 )
 
-var (
-	ingressRoutes   = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "ingressroutes"}
-	traefikServices = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "traefikservices"}
-)
-
-// cell is a cell with two router replicas, a and b, and the servers srv-r1 and srv-r2.
+// cell is a cell with two router replicas, traefik-a and traefik-b.
 type cell struct {
 	routers routes.Routers
 	// installed is what each replica answers, by pod name; a missing pod does not answer.
 	installed map[string]rawdata
-	objects   []runtime.Object
+	// fetches counts the reads of the replicas.
+	fetches int
 }
 
 type rawdata struct {
-	Routers  map[string]map[string]any `json:"routers,omitempty"`
-	Services map[string]map[string]any `json:"services,omitempty"`
+	Services map[string]any `json:"services"`
 }
 
 func routerPod(name, ip string) *corev1.Pod {
@@ -53,32 +48,52 @@ func routerPod(name, ip string) *corev1.Pod {
 	}
 }
 
-func server(name string) *corev1.Service {
-	return &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Namespace: appNamespace, Name: name},
-		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 80}}},
-	}
-}
-
-// ingressRoute routes app.example to the Service named backend, on port 80.
-func ingressRoute(backend string) *unstructured.Unstructured {
+func object(kind, namespace, name string, spec map[string]any) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "traefik.io/v1alpha1", "kind": "IngressRoute",
-		"metadata": map[string]any{"namespace": appNamespace, "name": "app"},
-		"spec": map[string]any{"routes": []any{map[string]any{
-			"match": "Host(`app.example`)", "kind": "Rule",
-			"services": []any{map[string]any{"name": backend, "port": int64(80)}},
-		}}},
+		"apiVersion": "traefik.io/v1alpha1", "kind": kind,
+		"metadata": map[string]any{"namespace": namespace, "name": name},
+		"spec":     spec,
 	}}
 }
 
-// installing is what a replica answers when it routes to the given servers, by Traefik's names.
-func installing(servers ...string) rawdata {
-	r := rawdata{Routers: map[string]map[string]any{}, Services: map[string]map[string]any{}}
-	for _, s := range servers {
-		name := appNamespace + "-" + s + "-80"
-		r.Routers[appNamespace+"-app-"+s+"@kubernetescrd"] = map[string]any{"service": name, "status": "enabled"}
-		r.Services[name+"@kubernetescrd"] = map[string]any{"status": "enabled"}
+func ref(name string, extra ...string) map[string]any {
+	m := map[string]any{"name": name, "port": int64(80)}
+	for i := 0; i+1 < len(extra); i += 2 {
+		m[extra[i]] = extra[i+1]
+	}
+	return m
+}
+
+// ingressRoute routes app.example in namespace to the services refs.
+func ingressRoute(namespace, name string, refs ...map[string]any) *unstructured.Unstructured {
+	services := make([]any, len(refs))
+	for i, r := range refs {
+		services[i] = r
+	}
+	return object("IngressRoute", namespace, name, map[string]any{"routes": []any{map[string]any{
+		"match": "Host(`app.example`)", "kind": "Rule", "services": services,
+	}}})
+}
+
+// built is a service a replica built from Services of the app namespace, under the key Traefik
+// gives it (the route's own name for a route with one service).
+func built(services ...string) map[string]any {
+	sources := []any{}
+	for _, s := range services {
+		sources = append(sources, map[string]any{"version": "v1", "kind": "Service", "namespace": appNamespace, "name": s, "path": "/spec/ports/0"})
+	}
+	return map[string]any{
+		"status":       "enabled",
+		"loadBalancer": map[string]any{"servers": []any{map[string]any{"url": "http://10.1.0.1:8080"}}},
+		"metadata":     map[string]any{"kubernetes": map[string]any{"sources": sources}},
+	}
+}
+
+// installing is what a replica answers when it built one service from each Service.
+func installing(services ...string) rawdata {
+	r := rawdata{Services: map[string]any{}}
+	for _, s := range services {
+		r.Services[appNamespace+"-app-"+s+"-0123456789abcdef@kubernetescrd"] = built(s)
 	}
 	return r
 }
@@ -86,20 +101,26 @@ func installing(servers ...string) rawdata {
 func newCell(t *testing.T, objects ...runtime.Object) *cell {
 	t.Helper()
 	c := &cell{installed: map[string]rawdata{}}
-	kube := fake.NewSimpleClientset(append([]runtime.Object{
-		routerPod("traefik-a", "10.0.0.1"), routerPod("traefik-b", "10.0.0.2"), server("srv-r1"), server("srv-r2"),
-	}, objects...)...)
+	kube := fake.NewSimpleClientset(routerPod("traefik-a", "10.0.0.1"), routerPod("traefik-b", "10.0.0.2"))
 	var dynObjects []runtime.Object
 	for _, o := range objects {
-		if u, ok := o.(*unstructured.Unstructured); ok {
-			dynObjects = append(dynObjects, u)
+		if p, ok := o.(*corev1.Pod); ok {
+			if _, err := kube.CoreV1().Pods(p.Namespace).Create(context.Background(), p, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			continue
 		}
+		dynObjects = append(dynObjects, o)
+	}
+	gvr := func(r string) schema.GroupVersionResource {
+		return schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: r}
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		ingressRoutes: "IngressRouteList", traefikServices: "TraefikServiceList",
+		gvr("ingressroutes"): "IngressRouteList", gvr("traefikservices"): "TraefikServiceList", gvr("middlewares"): "MiddlewareList",
 	}, dynObjects...)
-	c.routers = routes.Routers{Kube: kube, Dynamic: dyn, Namespace: routerNS, Selector: selector, Port: "9000",
+	c.routers = routes.Routers{Kube: kube, Dynamic: dyn, Namespace: routerNS, Selector: selector, Port: "9001",
 		Fetch: func(_ context.Context, pod corev1.Pod) ([]byte, error) {
+			c.fetches++
 			r, ok := c.installed[pod.Name]
 			if !ok {
 				return nil, errors.New("connection refused")
@@ -111,6 +132,8 @@ func newCell(t *testing.T, objects ...runtime.Object) *cell {
 
 var r1 = roots.Root{Name: "srv-r1", Version: "v1", Resource: "services", State: roots.StateRetained}
 
+func (c *cell) drained() error { return c.routers.Drained(context.Background(), appNamespace, r1) }
+
 func notDrained(t *testing.T, err error, why string) {
 	t.Helper()
 	if !errors.Is(err, routes.ErrRouted) || !strings.Contains(err.Error(), why) {
@@ -118,126 +141,166 @@ func notDrained(t *testing.T, err error, why string) {
 	}
 }
 
-// The desired route moved from srv-r1 to srv-r2. Replica a installed the move, replica b still
-// holds srv-r1's service: srv-r1 is still routed until b drops it, even with no router of b
-// naming it (the service of a weighted split, a router built later from it).
+// The desired route moved from srv-r1 to srv-r2. Replica a installed the move; replica b still
+// builds a service from srv-r1, under the route's own name, as Traefik names the service of a
+// route with one service. srv-r1 is routed until b drops it.
 func TestRootInstalledOnOneReplicaIsStillRouted(t *testing.T) {
-	c := newCell(t, ingressRoute("srv-r2"))
+	c := newCell(t, ingressRoute(appNamespace, "app", ref("srv-r2")))
 	c.installed["traefik-a"] = installing("srv-r2")
 	b := installing("srv-r2")
-	b.Services["app-srv-r1-80@kubernetescrd"] = map[string]any{"status": "enabled"}
+	b.Services["app-app-fedcba9876543210@kubernetescrd"] = built("srv-r1")
 	c.installed["traefik-b"] = b
-	notDrained(t, c.routers.Drained(context.Background(), appNamespace, r1), "traefik-b")
+	notDrained(t, c.drained(), "traefik/traefik-b installs srv-r1")
 	c.installed["traefik-b"] = installing("srv-r2")
-	if err := c.routers.Drained(context.Background(), appNamespace, r1); err != nil {
+	if err := c.drained(); err != nil {
 		t.Fatalf("srv-r1 once every replica installed the move: %v", err)
 	}
 }
 
-// A replica that answers without the desired routes has not installed the move, whatever it
-// lacks: its answer proves nothing about srv-r1.
+// A replica that answers without the desired routes has not loaded them: what it lacks proves
+// nothing about srv-r1.
 func TestReplicaWithoutTheDesiredRoutesIsNotDrained(t *testing.T) {
-	c := newCell(t, ingressRoute("srv-r2"))
+	c := newCell(t, ingressRoute(appNamespace, "app", ref("srv-r2")))
 	c.installed["traefik-a"] = installing("srv-r2")
 	c.installed["traefik-b"] = installing()
-	notDrained(t, c.routers.Drained(context.Background(), appNamespace, r1), "traefik-b has not installed")
+	notDrained(t, c.drained(), "traefik/traefik-b has not installed the routes to Service app/srv-r2")
+}
+
+// A replica that still builds a service from a Service no route leads to lags behind the routes,
+// and may yet install the ones between, srv-r1's among them.
+func TestReplicaWhoseRoutesLagIsNotDrained(t *testing.T) {
+	c := newCell(t, ingressRoute(appNamespace, "app", ref("srv-r2")))
+	c.installed["traefik-a"] = installing("srv-r2")
+	c.installed["traefik-b"] = installing("srv-r2", "srv-r0")
+	notDrained(t, c.drained(), "traefik/traefik-b still installs Service app/srv-r0")
+}
+
+// The routes lead to srv-r2 through TraefikService split. Replica b still has the split of an
+// earlier revision, to srv-r0: the TraefikService has the same name, but b has not installed
+// the Service it leads to now.
+func TestRouteThroughATraefikServiceIsRequiredInstalled(t *testing.T) {
+	split := object("TraefikService", appNamespace, "split", map[string]any{"weighted": map[string]any{"services": []any{ref("srv-r2")}}})
+	c := newCell(t, ingressRoute(appNamespace, "app", ref("split", "kind", "TraefikService")), split)
+	c.installed["traefik-a"] = installing("srv-r2")
+	c.installed["traefik-b"] = installing()
+	notDrained(t, c.drained(), "traefik/traefik-b has not installed the routes to Service app/srv-r2")
+	c.installed["traefik-b"] = installing("srv-r0")
+	notDrained(t, c.drained(), "traefik/traefik-b has not installed the routes to Service app/srv-r2")
+	c.installed["traefik-b"] = installing("srv-r2")
+	if err := c.drained(); err != nil {
+		t.Fatalf("srv-r1 once every replica installed the split to srv-r2: %v", err)
+	}
+}
+
+// A service built from srv-r1 counts whatever its status: a replica that disabled it may
+// enable it again once its endpoints change.
+func TestDisabledServiceOfTheRootIsStillInstalled(t *testing.T) {
+	c := newCell(t, ingressRoute(appNamespace, "app", ref("srv-r2")))
+	c.installed["traefik-a"] = installing("srv-r2")
+	b := installing("srv-r2")
+	old := built("srv-r1")
+	old["status"] = "disabled"
+	b.Services["app-app-fedcba9876543210@kubernetescrd"] = old
+	c.installed["traefik-b"] = b
+	notDrained(t, c.drained(), "traefik/traefik-b installs srv-r1")
 }
 
 // A replica that does not answer may still route to srv-r1.
 func TestReplicaThatDoesNotAnswerIsNotDrained(t *testing.T) {
-	c := newCell(t, ingressRoute("srv-r2"))
+	c := newCell(t, ingressRoute(appNamespace, "app", ref("srv-r2")))
 	c.installed["traefik-a"] = installing("srv-r2")
-	notDrained(t, c.routers.Drained(context.Background(), appNamespace, r1), "traefik-b")
+	notDrained(t, c.drained(), "router pod traefik/traefik-b did not answer")
 }
 
-// A desired route that still names srv-r1 routes to it, whatever the replicas installed.
-func TestDesiredRouteToTheRootIsNotDrained(t *testing.T) {
-	c := newCell(t, ingressRoute("srv-r1"))
-	c.installed["traefik-a"] = installing("srv-r2")
-	c.installed["traefik-b"] = installing("srv-r2")
-	notDrained(t, c.routers.Drained(context.Background(), appNamespace, r1), "IngressRoute app/app")
-}
-
-// A weighted TraefikService that names srv-r1 routes to it.
-func TestWeightedServiceToTheRootIsNotDrained(t *testing.T) {
-	weighted := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "traefik.io/v1alpha1", "kind": "TraefikService",
-		"metadata": map[string]any{"namespace": appNamespace, "name": "split"},
-		"spec": map[string]any{"weighted": map[string]any{"services": []any{
-			map[string]any{"name": "srv-r1", "port": int64(80), "weight": int64(1)},
-			map[string]any{"name": "srv-r2", "port": int64(80), "weight": int64(9)},
-		}}},
-	}}
-	c := newCell(t, ingressRoute("srv-r2"), weighted)
-	c.installed["traefik-a"] = installing("srv-r2")
-	c.installed["traefik-b"] = installing("srv-r2")
-	notDrained(t, c.routers.Drained(context.Background(), appNamespace, r1), "TraefikService app/split")
-}
-
-// A router replica's router that names srv-r1's service routes to it, even with the service
-// itself missing from the replica's answer.
-func TestReplicaRouterToTheRootIsStillRouted(t *testing.T) {
-	c := newCell(t, ingressRoute("srv-r2"))
+// A replica that builds a service of the Kubernetes provider without saying from which Service
+// cannot be told apart from one built from srv-r1.
+func TestReplicaThatDoesNotNameItsServicesIsNotDrained(t *testing.T) {
+	c := newCell(t, ingressRoute(appNamespace, "app", ref("srv-r2")))
 	c.installed["traefik-a"] = installing("srv-r2")
 	b := installing("srv-r2")
-	b.Routers["app-old@kubernetescrd"] = map[string]any{"service": "app-srv-r1-http", "status": "enabled"}
+	b.Services["app-app-fedcba9876543210@kubernetescrd"] = map[string]any{"status": "enabled", "loadBalancer": map[string]any{}}
 	c.installed["traefik-b"] = b
-	notDrained(t, c.routers.Drained(context.Background(), appNamespace, r1), "traefik-b")
+	notDrained(t, c.drained(), "does not say which Service it built service app-app-fedcba9876543210@kubernetescrd from")
 }
 
-// A router pod with no IP yet has not loaded a configuration: it will load the desired one.
+// Every way a routing object of any namespace can name srv-r1 holds it, before any replica is
+// read: the routing object itself routes to it.
+func TestRoutingObjectToTheRootIsNotDrained(t *testing.T) {
+	cross := ref("srv-r1", "namespace", appNamespace)
+	for _, tc := range []struct {
+		name string
+		obj  *unstructured.Unstructured
+		why  string
+	}{
+		{"IngressRoute", ingressRoute(appNamespace, "app", ref("srv-r1")), "IngressRoute app/app routes to srv-r1"},
+		{"IngressRoute of another namespace", ingressRoute("other", "borrowed", cross), "IngressRoute other/borrowed routes to srv-r1"},
+		{"weighted", object("TraefikService", appNamespace, "w", map[string]any{"weighted": map[string]any{"services": []any{ref("srv-r1")}}}), "TraefikService app/w routes"},
+		{"mirroring", object("TraefikService", appNamespace, "m", map[string]any{"mirroring": ref("srv-r1")}), "TraefikService app/m routes"},
+		{"mirror", object("TraefikService", appNamespace, "mm", map[string]any{"mirroring": map[string]any{"name": "srv-r2", "port": int64(80), "mirrors": []any{ref("srv-r1")}}}), "TraefikService app/mm routes"},
+		{"failover service", object("TraefikService", appNamespace, "fs", map[string]any{"failover": map[string]any{"service": ref("srv-r1"), "fallback": ref("srv-r2")}}), "TraefikService app/fs routes"},
+		{"failover fallback", object("TraefikService", appNamespace, "ff", map[string]any{"failover": map[string]any{"service": ref("srv-r2"), "fallback": ref("srv-r1")}}), "TraefikService app/ff routes"},
+		{"highest random weight", object("TraefikService", "other", "hrw", map[string]any{"highestRandomWeight": map[string]any{"services": []any{cross}}}), "TraefikService other/hrw routes"},
+		{"errors page", object("Middleware", appNamespace, "errors", map[string]any{"errors": map[string]any{"status": []any{"500"}, "service": ref("srv-r1")}}), "Middleware app/errors routes"},
+		{"provider name", ingressRoute("other", "byname", map[string]any{"name": "app-srv-r1-80@kubernetescrd"}), "IngressRoute other/byname routes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCell(t, tc.obj)
+			c.installed["traefik-a"] = installing()
+			c.installed["traefik-b"] = installing()
+			notDrained(t, c.drained(), tc.why)
+			if c.fetches != 0 {
+				t.Fatalf("the replicas were read %d times: the routing object alone holds srv-r1", c.fetches)
+			}
+		})
+	}
+}
+
+// Only the routes of every namespace that lead to the roots' namespace are required installed:
+// another namespace's route that the replicas have not installed (to a Service with no
+// endpoints, say) does not hold srv-r1.
+func TestOtherNamespacesRoutesAreNotRequiredInstalled(t *testing.T) {
+	c := newCell(t, ingressRoute(appNamespace, "app", ref("srv-r2")), ingressRoute("other", "broken", ref("web")))
+	c.installed["traefik-a"] = installing("srv-r2")
+	c.installed["traefik-b"] = installing("srv-r2")
+	if err := c.drained(); err != nil {
+		t.Fatalf("another namespace's route held srv-r1's retirement: %v", err)
+	}
+}
+
+// A router pod with no address yet serves nothing: it will load the routes of when it starts.
 func TestRouterPodWithoutAddressIsSkipped(t *testing.T) {
 	pending := routerPod("traefik-c", "")
 	pending.Status.Phase = corev1.PodPending
-	c := newCell(t, ingressRoute("srv-r2"), pending)
+	c := newCell(t, ingressRoute(appNamespace, "app", ref("srv-r2")), pending)
 	c.installed["traefik-a"] = installing("srv-r2")
 	c.installed["traefik-b"] = installing("srv-r2")
-	if err := c.routers.Drained(context.Background(), appNamespace, r1); err != nil {
+	if err := c.drained(); err != nil {
 		t.Fatalf("a router pod without an address held the retirement: %v", err)
 	}
 }
 
+// A cell whose router pods have no address to read has shown nothing: srv-r1 is not drained.
+func TestNoRouterPodToReadIsNotDrained(t *testing.T) {
+	c := newCell(t, ingressRoute(appNamespace, "app", ref("srv-r2")))
+	pods := c.routers.Kube.CoreV1().Pods(routerNS)
+	for _, name := range []string{"traefik-a", "traefik-b"} {
+		p, err := pods.Get(context.Background(), name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Status.PodIP = ""
+		if _, err := pods.UpdateStatus(context.Background(), p, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notDrained(t, c.drained(), "no router pod matching")
+}
+
 // Only a Service is routed to; another root kind is never routed.
 func TestRootThatIsNotAServiceIsNeverRouted(t *testing.T) {
-	c := newCell(t, ingressRoute("srv-r1"))
+	c := newCell(t, ingressRoute(appNamespace, "app", ref("srv-r1")))
 	crt := roots.Root{Name: "srv-r1", Group: "cert-manager.io", Version: "v1", Resource: "certificates", State: roots.StateRetained}
 	if err := c.routers.Drained(context.Background(), appNamespace, crt); err != nil {
 		t.Fatalf("a Certificate root was taken for routed: %v", err)
-	}
-}
-
-// Traefik follows references across namespaces in a cell (allowCrossNamespace): an
-// IngressRoute of another namespace that names srv-r1 in the roots' namespace routes to it.
-func TestCrossNamespaceRouteToTheRootIsNotDrained(t *testing.T) {
-	other := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "traefik.io/v1alpha1", "kind": "IngressRoute",
-		"metadata": map[string]any{"namespace": "other", "name": "borrowed"},
-		"spec": map[string]any{"routes": []any{map[string]any{
-			"match": "Host(`other.example`)", "kind": "Rule",
-			"services": []any{map[string]any{"name": "srv-r1", "namespace": appNamespace, "port": int64(80)}},
-		}}},
-	}}
-	c := newCell(t, ingressRoute("srv-r2"), other)
-	c.installed["traefik-a"] = installing("srv-r2")
-	c.installed["traefik-b"] = installing("srv-r2")
-	notDrained(t, c.routers.Drained(context.Background(), appNamespace, r1), "IngressRoute other/borrowed")
-}
-
-// Only the roots' namespace's routes are required installed: another namespace's route the
-// replicas have not installed (a Service with no endpoints, say) does not hold srv-r1.
-func TestOtherNamespacesRoutesAreNotRequiredInstalled(t *testing.T) {
-	other := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "traefik.io/v1alpha1", "kind": "IngressRoute",
-		"metadata": map[string]any{"namespace": "other", "name": "broken"},
-		"spec": map[string]any{"routes": []any{map[string]any{
-			"match": "Host(`other.example`)", "kind": "Rule",
-			"services": []any{map[string]any{"name": "web", "port": int64(80)}},
-		}}},
-	}}
-	c := newCell(t, ingressRoute("srv-r2"), other)
-	c.installed["traefik-a"] = installing("srv-r2")
-	c.installed["traefik-b"] = installing("srv-r2")
-	if err := c.routers.Drained(context.Background(), appNamespace, r1); err != nil {
-		t.Fatalf("another namespace's route held srv-r1's retirement: %v", err)
 	}
 }

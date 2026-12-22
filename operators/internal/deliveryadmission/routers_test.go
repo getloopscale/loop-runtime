@@ -13,9 +13,9 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/celltest"
 )
 
-// The cell operator reads the runtime configuration of every router replica, through the
-// pods/proxy subresource, to tell whether a root is still routed. It may do that in the
-// router namespace only, and may not change the router pods.
+// The cell operator reads the runtime configuration of every router replica, through a port
+// forward, to tell whether a root is still routed. It may do that in the router namespace only,
+// and may not proxy to, exec into or change the router pods.
 func TestOperatorReadsOnlyTheRouterReplicas(t *testing.T) {
 	c := startCell(t)
 	ctx := context.Background()
@@ -40,12 +40,14 @@ func TestOperatorReadsOnlyTheRouterReplicas(t *testing.T) {
 		allowed                                bool
 	}{
 		{celltest.RouterNamespace, "list", "pods", "", true},
-		{celltest.RouterNamespace, "get", "pods", "proxy", true},
+		{celltest.RouterNamespace, "create", "pods", "portforward", true},
+		{celltest.RouterNamespace, "get", "pods", "proxy", false},
 		{celltest.RouterNamespace, "create", "pods", "proxy", false},
 		{celltest.RouterNamespace, "delete", "pods", "", false},
 		{celltest.RouterNamespace, "create", "pods", "exec", false},
-		{platformNamespace, "get", "pods", "proxy", false},
-		{"shop-production-a", "get", "pods", "proxy", false},
+		{celltest.RouterNamespace, "create", "pods", "attach", false},
+		{platformNamespace, "create", "pods", "portforward", false},
+		{"shop-production-a", "create", "pods", "portforward", false},
 	} {
 		if got := can(want.namespace, want.verb, want.resource, want.subresource); got != want.allowed {
 			t.Errorf("the cell operator %s %s/%s in %s: allowed %v, want %v", want.verb, want.resource, want.subresource, want.namespace, got, want.allowed)

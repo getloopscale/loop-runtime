@@ -72,6 +72,10 @@ func (s *Store) PlanRetire(ctx context.Context, environment string, generation i
 	// admitted before the record was read may still be stored after that read, and route to
 	// the root: Drained is asked only once none is pending. A write admitted after the read,
 	// and a revision that takes the root back, change the record, which CommitRetire refuses.
+	routable := root.Group == "" && root.Resource == "services"
+	if routable && s.Drained == nil {
+		return Plan{}, fmt.Errorf("%w: %s is a Service and the store has no route check to tell that nothing routes to it", ErrNotRetirable, name)
+	}
 	if s.Drained != nil {
 		for _, a := range b.Pending {
 			if a.Namespace == r.Namespace {

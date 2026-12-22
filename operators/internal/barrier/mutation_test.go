@@ -23,6 +23,10 @@ type mutant struct {
 }
 
 var mutants = []mutant{
+	{"a copy of the record shares the routes of its writes", []edit{{"record.go", "a.Routes = slices.Clone(a.Routes)", "a.Routes = a.Routes[:len(a.Routes):len(a.Routes)]"}},
+		[]string{"TestExtraNeverWritesTheBarrierState"}},
+	{"the barrier does not read the routes of a write", []edit{{"webhook.go", "if cfg.References != nil {", "if false && cfg.References != nil {"}},
+		[]string{"TestRouteWritesCarryTheirServices"}},
 	{"a copy of the record shares the owners of its writes", []edit{{"record.go", "a.Owners = slices.Clone(a.Owners)", "a.Owners = a.Owners[:len(a.Owners):len(a.Owners)]"}},
 		[]string{"TestExtraNeverWritesTheBarrierState"}},
 	{"a controller's update that adds an owner passes", []edit{{"webhook.go", "if !known {\n\t\t\treturn true", "if !known && false {\n\t\t\treturn true"}},

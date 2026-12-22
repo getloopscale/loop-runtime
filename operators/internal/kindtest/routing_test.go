@@ -22,6 +22,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -37,14 +38,13 @@ import (
 const (
 	routerNamespace = "traefik"
 	routerSelector  = "app.kubernetes.io/name=traefik"
-	// routerAPIPort is Traefik's internal entry point, where infra/helm/traefik/values.yaml
-	// serves the API.
-	routerAPIPort = "9000"
+	// routerAPIPort is the loopback entry point where infra/helm/traefik/values.yaml serves
+	// the API.
+	routerAPIPort = "9001"
 )
 
 var (
-	ingressRoutes = schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "ingressroutes"}
-	services      = schema.GroupVersionResource{Version: "v1", Resource: "services"}
+	services = schema.GroupVersionResource{Version: "v1", Resource: "services"}
 )
 
 // gate holds what passes through it while it is shut.
@@ -215,46 +215,57 @@ func backend(t *testing.T, w *barrier.Writer, ns, name, image string) *unstructu
 	return svc
 }
 
-// ingressRoute routes app.example to the Service named backend.
-func ingressRoute(ns, backend string) *unstructured.Unstructured {
+// ingressRoute routes host-<run ID>.example to the Service named backend.
+func ingressRoute(ns, name, host, backend string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "traefik.io/v1alpha1", "kind": "IngressRoute",
-		"metadata": map[string]any{"namespace": ns, "name": "app"},
+		"metadata": map[string]any{"namespace": ns, "name": name},
 		"spec": map[string]any{"entryPoints": []any{"websecure"}, "routes": []any{map[string]any{
-			"match": "Host(`app-" + runID + ".example`)", "kind": "Rule",
+			"match": "Host(`" + host + "-" + runID + ".example`)", "kind": "Rule",
 			"services": []any{map[string]any{"name": backend, "port": int64(80)}},
 		}}},
 	}}
 }
 
-// installs tells whether a router pod's runtime configuration holds the service Traefik
-// names for name's port 80 in ns.
-func installs(ctx context.Context, kube kubernetes.Interface, pod, ns, name string) (bool, error) {
-	raw, err := kube.CoreV1().Pods(routerNamespace).ProxyGet("http", pod, routerAPIPort, "/api/rawdata", nil).DoRaw(ctx)
+// installs tells whether a router pod built a service from Service ns/name.
+func installs(ctx context.Context, r routes.Routers, pod corev1.Pod, ns, name string) (bool, error) {
+	raw, err := r.Rawdata(ctx, pod)
 	if err != nil {
 		return false, err
 	}
 	var rc struct {
-		Services map[string]json.RawMessage `json:"services"`
+		Services map[string]struct {
+			Metadata struct {
+				Kubernetes struct {
+					Sources []struct{ Kind, Namespace, Name string } `json:"sources"`
+				} `json:"kubernetes"`
+			} `json:"metadata"`
+		} `json:"services"`
 	}
 	if err := json.Unmarshal(raw, &rc); err != nil {
 		return false, err
 	}
-	_, ok := rc.Services[ns+"-"+name+"-80@kubernetescrd"]
-	return ok, nil
+	for _, svc := range rc.Services {
+		for _, src := range svc.Metadata.Kubernetes.Sources {
+			if src.Kind == "Service" && src.Namespace == ns && src.Name == name {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // waitInstalls waits until every router pod's installs of ns/name is want.
-func waitInstalls(t *testing.T, kube kubernetes.Interface, ns, name string, want bool, pods ...string) {
+func waitInstalls(t *testing.T, r routes.Routers, ns, name string, want bool, pods ...corev1.Pod) {
 	t.Helper()
 	ctx := context.Background()
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		var pending []string
 		for _, pod := range pods {
-			got, err := installs(ctx, kube, pod, ns, name)
+			got, err := installs(ctx, r, pod, ns, name)
 			if err != nil || got != want {
-				pending = append(pending, fmt.Sprintf("%s (%v)", pod, err))
+				pending = append(pending, fmt.Sprintf("%s (%v)", pod.Name, err))
 			}
 		}
 		if len(pending) == 0 {
@@ -269,27 +280,34 @@ func waitInstalls(t *testing.T, kube kubernetes.Interface, ns, name string, want
 
 // The routes of an environment move from srv-r1 to srv-r2 while one router replica's provider
 // lags, so that replica still routes to srv-r1. srv-r1 is not retired until that replica has
-// installed the move, whatever the other replicas installed.
+// installed the move, whatever the other replicas installed. The lagging replica has installed
+// srv-r2 already (a second route led to it), so only its install of srv-r1 holds the
+// retirement. Once srv-r1 is retiring, the barrier refuses a route back to it.
 func TestRetirementWaitsForEveryRouterInstall(t *testing.T) {
 	ctx := context.Background()
 	kube, err := kubernetes.NewForConfig(adminCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	reader := routes.Routers{Kube: kube, Dynamic: dyn, Config: adminCfg, Namespace: routerNamespace, Selector: routerSelector, Port: routerAPIPort}
 	endpoint, lag := apiProxy(t)
 	held := heldRouter(t, kube, endpoint)
 	list, err := kube.CoreV1().Pods(routerNamespace).List(ctx, metav1.ListOptions{LabelSelector: routerSelector})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var routers []string
+	var routers, others []corev1.Pod
 	for _, p := range list.Items {
-		if p.DeletionTimestamp == nil {
-			routers = append(routers, p.Name)
+		if p.DeletionTimestamp != nil {
+			continue
+		}
+		routers = append(routers, p)
+		if p.Name != held.Name {
+			others = append(others, p)
 		}
 	}
 	if len(routers) < 3 {
-		t.Fatalf("the cell runs router pods %v, want the two of the chart and the held one", routers)
+		t.Fatalf("the cell runs %d router pods, want the two of the chart and the held one", len(routers))
 	}
 	image := held.Spec.Containers[0].Image
 
@@ -302,9 +320,7 @@ func TestRetirementWaitsForEveryRouterInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := &barrier.Writer{Client: operatorClient(t), Dynamic: dyn, Record: writes(), Environment: env, Generation: 1}
-	rs := &roots.Store{Writes: writes(), Drained: routes.Routers{
-		Kube: kube, Dynamic: dyn, Namespace: routerNamespace, Selector: routerSelector, Port: routerAPIPort,
-	}.Drained}
+	rs := &roots.Store{Writes: writes(), Drained: reader.Drained}
 	if err := rs.Open(ctx, env, ns); err != nil {
 		t.Fatal(err)
 	}
@@ -325,50 +341,57 @@ func TestRetirementWaitsForEveryRouterInstall(t *testing.T) {
 		}
 		return snapshot["srv"]
 	}
+	setBackend := func(route *unstructured.Unstructured, to string) error {
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(route), route); err != nil {
+			t.Fatal(err)
+		}
+		list, _, _ := unstructured.NestedSlice(route.Object, "spec", "routes")
+		list[0].(map[string]any)["services"] = []any{map[string]any{"name": to, "port": int64(80)}}
+		if err := unstructured.SetNestedSlice(route.Object, list, "spec", "routes"); err != nil {
+			t.Fatal(err)
+		}
+		_, err := w.Update(ctx, route)
+		return err
+	}
 
 	r1 := revision(1, "a")
-	route := ingressRoute(ns, r1)
-	if _, err := w.Create(ctx, route); err != nil {
-		t.Fatalf("IngressRoute to %s: %v", r1, err)
-	}
-	waitInstalls(t, kube, ns, r1, true, routers...)
-
-	// The held replica's provider stops; the routes move to srv-r2.
-	lag.shut()
 	r2 := revision(2, "b")
-	if err := admin.Get(ctx, client.ObjectKeyFromObject(route), route); err != nil {
-		t.Fatal(err)
-	}
-	routesList, _, _ := unstructured.NestedSlice(route.Object, "spec", "routes")
-	first := routesList[0].(map[string]any)
-	first["services"] = []any{map[string]any{"name": r2, "port": int64(80)}}
-	if err := unstructured.SetNestedSlice(route.Object, routesList, "spec", "routes"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Update(ctx, route); err != nil {
-		t.Fatalf("IngressRoute to %s: %v", r2, err)
-	}
-	settle(t, w)
-	var others []string
-	for _, r := range routers {
-		if r != held.Name {
-			others = append(others, r)
+	app := ingressRoute(ns, "app", "app", r1)
+	next := ingressRoute(ns, "next", "next", r2)
+	for _, route := range []*unstructured.Unstructured{app, next} {
+		if _, err := w.Create(ctx, route); err != nil {
+			t.Fatalf("IngressRoute %s: %v", route.GetName(), err)
 		}
 	}
-	waitInstalls(t, kube, ns, r2, true, others...)
-	waitInstalls(t, kube, ns, r1, false, others...)
-	if ok, err := installs(ctx, kube, held.Name, ns, r1); err != nil || !ok {
-		t.Fatalf("the held router dropped %s while its provider was stopped (%v): the test proves nothing", r1, err)
+	settle(t, w)
+	waitInstalls(t, reader, ns, r1, true, routers...)
+	waitInstalls(t, reader, ns, r2, true, routers...)
+
+	// The held replica's provider stops; app moves to srv-r2 and next goes.
+	lag.shut()
+	if err := setBackend(app, r2); err != nil {
+		t.Fatalf("IngressRoute app to %s: %v", r2, err)
+	}
+	if err := operatorClient(t).Delete(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	settle(t, w)
+	waitInstalls(t, reader, ns, r1, false, others...)
+	waitInstalls(t, reader, ns, r2, true, others...)
+	for _, name := range []string{r1, r2} {
+		if ok, err := installs(ctx, reader, *held, ns, name); err != nil || !ok {
+			t.Fatalf("the held router does not install %s while its provider is stopped (%v): the test proves nothing", name, err)
+		}
 	}
 
 	_, err = rs.PlanRetire(ctx, env, 1, r1)
-	if !errors.Is(err, roots.ErrNotRetirable) || !strings.Contains(err.Error(), held.Name) {
+	if !errors.Is(err, roots.ErrNotRetirable) || !strings.Contains(err.Error(), held.Name+" installs "+r1) {
 		t.Fatalf("the retirement of %s was decided while router %s still routes to it: %v", r1, held.Name, err)
 	}
 
 	// The held replica's provider catches up: srv-r1 is retired.
 	lag.reopen()
-	waitInstalls(t, kube, ns, r1, false, held.Name)
+	waitInstalls(t, reader, ns, r1, false, *held)
 	deadline := time.Now().Add(time.Minute)
 	for {
 		plan, err := rs.PlanRetire(ctx, env, 1, r1)
@@ -376,11 +399,17 @@ func TestRetirementWaitsForEveryRouterInstall(t *testing.T) {
 			if err := rs.CommitRetire(ctx, plan); err != nil {
 				t.Fatalf("the retirement of %s: %v", r1, err)
 			}
-			return
+			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("%s is not retirable a minute after every router dropped it: %v", r1, err)
 		}
 		time.Sleep(time.Second)
+	}
+
+	// A route back to the retiring srv-r1 never lands.
+	err = setBackend(app, r1)
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), roots.ErrRouteNotLive.Error()) {
+		t.Fatalf("the barrier did not refuse a route to the retiring %s: %v", r1, err)
 	}
 }
