@@ -28,7 +28,9 @@
 #      $STATE_DIR/validate-next and starts loop-runtime-staging-validate.service, which runs
 #      infra/staging/validate.sh of the checkout under the same lock, with a time limit of its
 #      own (validate-deployed.sh, #1123). The validation reports staging/validate; the commit
-#      stays handled, so it is not validated again.
+#      stays handled, so it is not deployed again. A handled head whose deploy succeeded and
+#      that has no staging/validate at all is handed to its validation again
+#      (validation_missing).
 #
 # Everything outside the host is reached through variables, so a test can stand in for
 # GitHub, the registry and the platform task.
@@ -125,10 +127,50 @@ status() {
     || fail "could not post staging/deploy $2 on $1"
 }
 
+# start_validation <sha>: hands the deployed commit to the validation unit and starts it without
+# waiting. The unit waits for the lock this run holds, which it releases when it exits.
+start_validation() {
+  echo "$1" >"$STATE_DIR/validate-next.new"
+  mv -f "$STATE_DIR/validate-next.new" "$STATE_DIR/validate-next"
+  $SYSTEMCTL start --no-block "$VALIDATE_UNIT"
+  log "${1:0:7}: handed to $VALIDATE_UNIT"
+}
+
+# hand_to_validation <sha>: starts the validation of a deployed commit (VALIDATE_CMD, by default
+# start_validation). A commit whose checkout has no validate.sh is not validated.
+hand_to_validation() {
+  local cmd=$VALIDATE_CMD
+  if [[ -z "$cmd" ]]; then
+    if [[ ! -f "$CHECKOUT/infra/staging/validate.sh" ]]; then
+      log "${1:0:7} has no infra/staging/validate.sh; not validated"
+      return 0
+    fi
+    cmd=start_validation
+  fi
+  $cmd "$1" || fail "${1:0:7}: its validation could not be started (exit $?)"
+}
+
+# validation_missing <sha>: whether the commit's last staging/deploy is success and it has no
+# staging/validate at all. That is a deploy whose validation never started: the rebuild took the
+# lock before the validation unit, or the unit could not start. A validation that started posts
+# pending first, and failure on any exit, so a commit with any staging/validate is left alone.
+validation_missing() {
+  local statuses
+  statuses=$(github "$GITHUB_API/repos/$REPO/commits/$1/statuses?per_page=100") \
+    || fail "could not read the statuses of ${1:0:7}"
+  jq -e '(first(.[] | select(.context == "staging/deploy")) | .state) == "success"
+    and (any(.[]; .context == "staging/validate") | not)' >/dev/null <<<"$statuses"
+}
+
 sha=$(git ls-remote "$REMOTE" "refs/heads/$BRANCH" | cut -f1)
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "no head for $BRANCH on $REMOTE (got '$sha')"
 short=${sha:0:7}
 if [[ -f "$STATE_DIR/handled" && "$(<"$STATE_DIR/handled")" == "$sha" ]]; then
+  if validation_missing "$sha"; then
+    log "$short was deployed and has no staging/validate; handing it to its validation"
+    hand_to_validation "$sha"
+    exit 0
+  fi
   log "$short already handled"
   exit 0
 fi
@@ -259,15 +301,6 @@ stamp() {
   done
 }
 
-# start_validation <sha>: hands the deployed commit to the validation unit and starts it without
-# waiting. The unit waits for the lock this run holds, which it releases when it exits.
-start_validation() {
-  echo "$1" >"$STATE_DIR/validate-next.new"
-  mv -f "$STATE_DIR/validate-next.new" "$STATE_DIR/validate-next"
-  $SYSTEMCTL start --no-block "$VALIDATE_UNIT"
-  log "${1:0:7}: handed to $VALIDATE_UNIT"
-}
-
 deploy_log="$LOGS/$sha.log"
 # Created private before anything writes to it: systemd runs this with umask 022,
 # and the log holds the output of the whole bring-up (#633).
@@ -334,14 +367,7 @@ if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATF
   fi
   status "$sha" success "deployed $short"
   log "$short deployed"
-  if [[ -z "$VALIDATE_CMD" ]]; then
-    if [[ ! -f "$CHECKOUT/infra/staging/validate.sh" ]]; then
-      log "$short has no infra/staging/validate.sh; not validated"
-      exit 0
-    fi
-    VALIDATE_CMD=start_validation
-  fi
-  $VALIDATE_CMD "$sha" || fail "$short: its validation could not be started (exit $?)"
+  hand_to_validation "$sha"
 else
   code=$?
   echo "$sha" >"$STATE_DIR/handled"
