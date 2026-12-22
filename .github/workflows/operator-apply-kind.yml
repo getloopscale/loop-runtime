@@ -32,24 +32,17 @@ jobs:
           go-version-file: operators/go.mod
           scope: public
 
-      # helm and yq from infra/tools/tools.lock, SHA-256 verified, ahead of the runner's own
-      # copies on PATH. kubectl is pinned here to the minor of the kind node
-      # (infra/tests/kind/operator-apply/kind.yaml, v1.34.11): the lock's kubectl is three
-      # minors ahead of it, outside the skew kubectl supports (one minor).
+      # helm and yq from infra/tools/tools.lock, and kubectl from the kind cell's own lock
+      # (infra/tests/kind/operator-apply/kubectl.lock, the node's minor), SHA-256 verified by
+      # the same installer, ahead of the runner's own copies on PATH.
       - name: Tools from the lock
         working-directory: loop-runtime
-        env:
-          KUBECTL_VERSION: v1.34.11
-          KUBECTL_SHA256: 8efbb9435132a190920eb65a47a8c1ecf755ad85ab57a600c9bedbab460bb7a8
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/kind-tools.lock"
           grep -P '^(helm|yq)\t' infra/tools/tools.lock >"${lock}"
+          grep -P '^kubectl\t' infra/tests/kind/operator-apply/kubectl.lock >>"${lock}"
           bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
-          curl -sSfL --retry 3 -o "${RUNNER_TEMP}/tools/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
-          echo "${KUBECTL_SHA256}  ${RUNNER_TEMP}/tools/kubectl" | sha256sum --check
-          chmod +x "${RUNNER_TEMP}/tools/kubectl"
-          "${RUNNER_TEMP}/tools/kubectl" version --client | grep -q "${KUBECTL_VERSION}"
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
 
       # The kind release staging runs, with its SHA-256 (taskfiles/staging.yml).
