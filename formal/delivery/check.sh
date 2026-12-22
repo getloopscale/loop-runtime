@@ -114,8 +114,11 @@ check ack-without-uid AckAttempt property:AckSound 10
 check ack-without-digest AckAttempt property:AckSound 10
 check ack-without-lease AckAttempt property:AckSound 10
 
-# Status sequence and resource UID binding across a recreated resource.
+# Status sequence and resource UID binding across a recreated resource, a recreated
+# durable record and two emitters across a change of leader.
 check status-binding StatusBinding pass 10
+check status-without-conditional StatusBinding invariant:OneStatusPerSequence 10
+check status-without-record-binding StatusBinding invariant:BoundIncarnationAudible 10
 check status-without-durable-seq StatusBinding invariant:BoundIncarnationAudible 10
 check status-without-bound-uid StatusBinding invariant:AcceptedFromBound 10
 check status-without-retired StatusBinding invariant:NoRetiredAccepted 10
@@ -144,6 +147,7 @@ else
   check safety-deep DeliveryProtocol pass 240
   check progress-deep DeliveryProgress pass 240
   check progress-return DeliveryProgress pass 120
+  check status-binding-deep StatusBinding pass 120
 fi
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then
