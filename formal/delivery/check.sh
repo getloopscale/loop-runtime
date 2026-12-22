@@ -11,7 +11,8 @@
 # Usage: formal/delivery/check.sh [quick|deep]
 #   quick (default): every model at the bounds CI checks, a few minutes.
 #   deep: larger bounds (three revisions, health that flaps, two epochs with
-#   progress, a return to the first cell). It needs more memory and time than a
+#   progress, a return to the first cell, a status binding with three records
+#   and two resources). It needs more memory and time than a
 #   hosted runner has, so it runs by hand on a dedicated host, never in CI; the
 #   pull request that changes the models records its result with the SHA.
 #   Two combinations are in no profile, because TLC does not finish them on
@@ -114,12 +115,27 @@ check ack-without-uid AckAttempt property:AckSound 10
 check ack-without-digest AckAttempt property:AckSound 10
 check ack-without-lease AckAttempt property:AckSound 10
 
-# Status sequence and resource UID binding across a recreated resource.
+# Status emission: two emitters, a record and a resource that are created again.
+check status-emission StatusEmission pass 10
+check status-emission-without-durable-seq StatusEmission invariant:ReservationUnique 10
+check status-emission-without-conditional StatusEmission invariant:ReservationUnique 10
+check status-emission-without-validation StatusEmission invariant:ObservationOrder 10
+
+# Status binding: the API binds only through an acknowledged apply or rebind.
 check status-binding StatusBinding pass 10
+check status-binding-commands StatusBinding pass 10
+check status-binding-records StatusBinding pass 10
+check status-binding-liveness StatusBinding pass 10
+check status-binding-liveness-resource StatusBinding pass 10
+check status-binding-liveness-records StatusBinding pass 10
 check status-without-durable-seq StatusBinding invariant:BoundIncarnationAudible 10
-check status-without-bound-uid StatusBinding invariant:AcceptedFromBound 10
-check status-without-retired StatusBinding invariant:NoRetiredAccepted 10
-check status-without-invalidation StatusBinding invariant:AcceptedFromBound 10
+check status-without-bound-uid StatusBinding invariant:AcceptedFromBoundPair 10
+check status-without-record-match StatusBinding invariant:AcceptedFromBoundPair 10
+check status-without-invalidation StatusBinding invariant:AcceptedFromBoundPair 10
+check status-without-read-after-claim StatusBinding invariant:LiveNeverRetired 10
+check status-without-rebind-claim StatusBinding property:GenNeverRegresses 10
+check status-without-rebind-cell StatusBinding invariant:NoForeignBinding 10
+check status-without-rebind-request StatusBinding property:RecordAudible 10
 
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20
@@ -144,6 +160,8 @@ else
   check safety-deep DeliveryProtocol pass 240
   check progress-deep DeliveryProgress pass 240
   check progress-return DeliveryProgress pass 120
+  check status-binding-deep StatusBinding pass 240
+  check status-binding-liveness-deep StatusBinding pass 240
 fi
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then
