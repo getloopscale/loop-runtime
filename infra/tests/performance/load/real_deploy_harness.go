@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -34,6 +35,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/getloopscale/loop-runtime/pkg/sourceupload"
 )
 
 // RealDeployHarness exercises the complete LoopRuntime deploy pipeline using
@@ -46,25 +49,8 @@ type RealDeployHarness struct {
 	serviceAuth     string
 	bootstrapSecret string
 	client          *http.Client
-	bundleBytes     []byte       // tar.gz of the fixture, packed once
-	apps            []fixtureApp // parsed from fixture's loopzero.yaml
-}
-
-// fixtureApp captures one app entry from the fixture's loopzero.yaml so the
-// harness can build a faithful POST /v1/builds payload that matches what
-// the LoopRuntime API would receive from a real `loopscale deploy` command.
-//
-// CHG-002b 2026-04-27: previously the harness hardcoded apps=[{api,node,3000}]
-// which silently dropped 3 of 4 apps when the fixture was dogfood-monorepo.
-// This led to ArgoCD sync succeeding for `api` only and the verify URL
-// (gateway) timing out at 240s with a misleading "app never returned 200"
-// failure message that hid the underlying scoping bug.
-type fixtureApp struct {
-	Name      string
-	Type      string // server | worker | frontend
-	Framework string // node | nestjs | express | nextjs | ...
-	Path      string // monorepo subdir; empty for single-app
-	Port      int    // 0 for worker / non-server
+	bundleBytes     []byte                 // tar.gz of the fixture, packed once
+	apps            []sourceupload.Service // from the fixture's loopzero.yaml
 }
 
 // RealDeployConfig configures the harness.
@@ -98,7 +84,7 @@ func NewRealDeployHarness(cfg RealDeployConfig) (*RealDeployHarness, error) {
 	if err != nil {
 		return nil, fmt.Errorf("prepare fixture bundle from %s: %w", cfg.FixturePath, err)
 	}
-	apps, err := parseFixtureApps(cfg.FixturePath)
+	apps, err := FixtureServices(cfg.FixturePath)
 	if err != nil {
 		return nil, fmt.Errorf("parse fixture loopzero.yaml at %s: %w", cfg.FixturePath, err)
 	}
@@ -120,45 +106,20 @@ func NewRealDeployHarness(cfg RealDeployConfig) (*RealDeployHarness, error) {
 	}, nil
 }
 
-// buildAppsPayload converts parsed fixture apps into the JSON shape the
-// LoopRuntime /v1/builds endpoint expects. Render derives from app type:
-//   - server / frontend / nextjs => "server" (HTTP-fronted container)
-//   - worker => "worker" (no HTTP, no port mapping)
-//   - frontend with framework=nextjs is still "server" because Next runs
-//     as a Node server unless explicitly static-exported.
-func buildAppsPayload(apps []fixtureApp) []map[string]interface{} {
-	out := make([]map[string]interface{}, 0, len(apps))
-	for _, a := range apps {
-		render := "server"
-		if a.Type == "worker" {
-			render = "worker"
-		}
-		entry := map[string]interface{}{
-			"name":      a.Name,
-			"build":     "buildpack",
-			"framework": a.Framework,
-			"render":    render,
-		}
-		if render == "server" {
-			port := a.Port
-			if port == 0 {
-				port = 3000
-			}
-			entry["port"] = port
-		}
-		if a.Path != "" {
-			entry["path"] = a.Path
-		}
-		out = append(out, entry)
-	}
-	return out
-}
+// pythonFrameworks and nodeFrameworks name the frameworks a fixture may declare
+// for each runtime the API builds; services.json knows only node and python.
+var (
+	pythonFrameworks = map[string]bool{"python": true, "fastapi": true, "flask": true, "django": true}
+	nodeFrameworks   = map[string]bool{"node": true, "express": true, "nestjs": true, "nextjs": true}
+)
 
-// parseFixtureApps reads <fixture>/loopzero.yaml and produces a deterministic
-// app list ordered by name. We use a tolerant parser instead of pulling in
-// the production CLI types (cli/) because the load tests live in a Go
-// module that does not import TypeScript code.
-func parseFixtureApps(fixturePath string) ([]fixtureApp, error) {
+// FixtureServices reads <fixture>/loopzero.yaml and returns its apps, ordered
+// by name, as the services a real `loopscale deploy` declares: the runtime
+// comes from `runtime`, or else from the framework, and the start command from
+// `start`, or else from the start script of the app's package.json. A fixture
+// whose app has neither is refused, because the API builds no service without
+// them. A worker still declares a port, as services.json requires one.
+func FixtureServices(fixturePath string) ([]sourceupload.Service, error) {
 	abs, err := filepath.Abs(fixturePath)
 	if err != nil {
 		return nil, err
@@ -171,6 +132,8 @@ func parseFixtureApps(fixturePath string) ([]fixtureApp, error) {
 		Apps map[string]struct {
 			Type      string `yaml:"type"`
 			Framework string `yaml:"framework"`
+			Runtime   string `yaml:"runtime"`
+			Start     string `yaml:"start"`
 			Path      string `yaml:"path"`
 			Port      int    `yaml:"port"`
 		} `yaml:"apps"`
@@ -183,31 +146,57 @@ func parseFixtureApps(fixturePath string) ([]fixtureApp, error) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	out := make([]fixtureApp, 0, len(names))
+	out := make([]sourceupload.Service, 0, len(names))
 	for _, name := range names {
 		a := raw.Apps[name]
-		// LoopRuntime defaults to port 3000 for server/frontend when omitted.
-		port := a.Port
-		if port == 0 && (a.Type == "server" || a.Type == "frontend" || a.Type == "") {
-			port = 3000
+		svc := sourceupload.Service{Name: name, Runtime: a.Runtime, Start: a.Start, Path: a.Path, Port: a.Port}
+		if a.Type == "worker" {
+			svc.Type = "worker"
 		}
-		typ := a.Type
-		if typ == "" {
-			typ = "server"
+		if svc.Port == 0 {
+			svc.Port = 3000
 		}
 		framework := a.Framework
 		if framework == "" {
 			framework = "node"
 		}
-		out = append(out, fixtureApp{
-			Name:      name,
-			Type:      typ,
-			Framework: framework,
-			Path:      a.Path,
-			Port:      port,
-		})
+		if svc.Runtime == "" {
+			switch {
+			case nodeFrameworks[framework]:
+				svc.Runtime = "node"
+			case pythonFrameworks[framework]:
+				svc.Runtime = "python"
+			default:
+				return nil, fmt.Errorf("app %s: framework %q has no runtime the API builds (node or python); set runtime in loopzero.yaml", name, framework)
+			}
+		}
+		if svc.Start == "" {
+			start, err := packageStartScript(filepath.Join(abs, a.Path))
+			if err != nil {
+				return nil, fmt.Errorf("app %s: no start in loopzero.yaml and %w", name, err)
+			}
+			svc.Start = start
+		}
+		out = append(out, svc)
 	}
 	return out, nil
+}
+
+func packageStartScript(dir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "package.json"))
+	if err != nil {
+		return "", fmt.Errorf("no package.json to read a start script from: %w", err)
+	}
+	var pkg struct {
+		Scripts map[string]string `json:"scripts"`
+	}
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return "", fmt.Errorf("read %s: %w", filepath.Join(dir, "package.json"), err)
+	}
+	if pkg.Scripts["start"] == "" {
+		return "", fmt.Errorf("%s has no start script", filepath.Join(dir, "package.json"))
+	}
+	return pkg.Scripts["start"], nil
 }
 
 // PrepareFixtureArchive packs a fixture directory as the tar.gz the source
@@ -490,7 +479,7 @@ func (h *RealDeployHarness) RealDeploy(ctx context.Context, t TenantIdentity) Fu
 	totalStart := time.Now()
 
 	// Stage 1: Upload real bundle
-	commitSHA, uploadDur, err := h.uploadRealBundle(ctx, t)
+	commitSHA, uploadDur, err := h.UploadSource(ctx, t)
 	result.Stages.Upload = uploadDur
 	if err != nil {
 		result.Error = fmt.Sprintf("upload: %v", err)
@@ -561,18 +550,15 @@ func (h *RealDeployHarness) setAuth(req *http.Request, t TenantIdentity) {
 	ServiceAuthHeaders(h.serviceAuth, t)(req)
 }
 
-func (h *RealDeployHarness) uploadRealBundle(ctx context.Context, t TenantIdentity) (string, time.Duration, error) {
+// UploadSource uploads the fixture with its services.json as tenant t and
+// returns the commit SHA the API recorded.
+func (h *RealDeployHarness) UploadSource(ctx context.Context, t TenantIdentity) (string, time.Duration, error) {
 	start := time.Now()
-	loopRuntimeYAML := fmt.Sprintf(`version: 2
-project: %s
-apps:
-  api:
-    build: buildpack
-    framework: node
-    render: server
-    port: 3000
-`, t.ProjectName)
-	sha, err := UploadSource(ctx, h.client, h.apiURL, ServiceAuthHeaders(h.serviceAuth, t), loopRuntimeYAML, h.bundleBytes)
+	services, err := sourceupload.ServicesJSON(t.ProjectName, h.apps)
+	if err != nil {
+		return "", 0, err
+	}
+	sha, err := sourceupload.Upload(ctx, h.client, h.apiURL, ServiceAuthHeaders(h.serviceAuth, t), services, h.bundleBytes)
 	return sha, time.Since(start), err
 }
 
@@ -600,7 +586,7 @@ func (h *RealDeployHarness) SubmitBuild(ctx context.Context, t TenantIdentity, c
 		"project_id":  t.ProjectName,
 		"environment": "production",
 		"commit_sha":  commitSHA,
-		"apps":        buildAppsPayload(h.apps),
+		"apps":        sourceupload.BuildApps(h.apps),
 	}
 	key := fmt.Sprintf("lt-%s-%d", t.TenantID, time.Now().UnixNano())
 	id, err := h.buildsFor(t).SubmitBuild(ctx, payload, key)

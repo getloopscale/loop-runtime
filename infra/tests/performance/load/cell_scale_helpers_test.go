@@ -23,16 +23,16 @@ package load
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"math"
-	"mime/multipart"
 	"net/http"
 	"os"
 	"sort"
 	"testing"
 	"time"
+
+	"github.com/getloopscale/loop-runtime/pkg/sourceupload"
 )
 
 // ---------------------------------------------------------------------------
@@ -151,82 +151,39 @@ func (s *DeploySimulator) CreateProject(ctx context.Context, name string) error 
 	return nil
 }
 
-// UploadBundle uploads a minimal source bundle via POST /api/v1/source/upload.
-// Returns the commit SHA from the response.
+// simulatorFixture is the project every simulated deploy uploads and builds.
+const simulatorFixture = "../../e2e/fixtures/hello-server"
+
+// UploadBundle uploads the hello-server fixture via POST /api/v1/source/upload,
+// as `loopscale deploy` does, and returns the commit SHA the API recorded.
 func (s *DeploySimulator) UploadBundle(ctx context.Context, projectName string) (string, time.Duration, error) {
 	start := time.Now()
-
-	// Create minimal loopzero.yaml
-	loopRuntimeYAML := fmt.Sprintf(`version: "2"
-project: %s
-apps:
-  api:
-    build: buildpack
-    framework: node
-    render: server
-`, projectName)
-
-	// Create minimal bundle (empty tar.gz — the build will fail but we measure upload+queue latency)
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-
-	// loop_runtime_yaml field
-	yamlPart, err := writer.CreateFormFile("loop_runtime_yaml", "loopzero.yaml")
+	services, err := FixtureServices(simulatorFixture)
 	if err != nil {
 		return "", 0, err
 	}
-	if _, err := yamlPart.Write([]byte(loopRuntimeYAML)); err != nil {
-		return "", 0, err
-	}
-
-	// bundle field: the hello-server fixture as the tar.gz the upload takes
-	archive, err := PrepareFixtureArchive("../../e2e/fixtures/hello-server")
+	manifest, err := sourceupload.ServicesJSON(projectName, services)
 	if err != nil {
 		return "", 0, err
 	}
-	bundlePart, err := writer.CreateFormFile("bundle", "source.tar.gz")
+	archive, err := PrepareFixtureArchive(simulatorFixture)
 	if err != nil {
 		return "", 0, err
 	}
-	if _, err := bundlePart.Write(archive); err != nil {
-		return "", 0, err
-	}
-	writer.Close()
-
-	req, err := http.NewRequestWithContext(ctx, "POST",
-		s.apiURL+"/api/v1/source/upload",
-		&body)
+	sha, err := sourceupload.Upload(ctx, s.client, s.apiURL, s.setAuth, manifest, archive)
 	if err != nil {
-		return "", 0, err
+		return "", time.Since(start), fmt.Errorf("upload %s: %w", projectName, err)
 	}
-	s.setAuth(req)
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return "", time.Since(start), fmt.Errorf("upload: %w", err)
-	}
-	defer resp.Body.Close()
-	uploadLatency := time.Since(start)
-
-	if resp.StatusCode != 200 && resp.StatusCode != 201 {
-		respBody, _ := io.ReadAll(resp.Body)
-		return "", uploadLatency, fmt.Errorf("upload %s: HTTP %d: %s", projectName, resp.StatusCode, string(respBody))
-	}
-
-	var uploadResp struct {
-		CommitSHA string `json:"commit_sha"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&uploadResp); err != nil {
-		return "", uploadLatency, nil // Non-fatal — some endpoints don't return JSON
-	}
-
-	return uploadResp.CommitSHA, uploadLatency, nil
+	return sha, time.Since(start), nil
 }
 
 // CreateBuild triggers a build via POST /api/v1/builds and returns its id.
 func (s *DeploySimulator) CreateBuild(ctx context.Context, projectName, env, commitSHA string) (string, error) {
-	payload := map[string]string{"project_id": projectName, "environment": env, "commit_sha": commitSHA}
+	services, err := FixtureServices(simulatorFixture)
+	if err != nil {
+		return "", err
+	}
+	payload := map[string]any{"project_id": projectName, "environment": env, "commit_sha": commitSHA, "apps": sourceupload.BuildApps(services)}
 	key := fmt.Sprintf("load-test-%s-%s-%d", projectName, env, time.Now().UnixNano())
 	id, err := s.builds.SubmitBuild(ctx, payload, key)
 	if err != nil {

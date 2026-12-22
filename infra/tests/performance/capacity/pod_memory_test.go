@@ -56,19 +56,16 @@ func TestCapacityPodMemoryByFramework(t *testing.T) {
 		stacksRepo     = "https://github.com/getloopscale/loop-runtime-stacks.git"
 	)
 
-	// Frameworks to benchmark: template name → loopzero.yaml metadata.
+	// Frameworks to benchmark: the templates whose runtime the API builds.
+	// services.json declares node or python only, so the go, ruby and rust
+	// templates are not deployable through the source upload.
 	type frameworkSpec struct {
-		Template  string // directory name in loop-runtime-stacks/templates/
-		Framework string // framework field for submitBuild
-		Port      int
+		Template string // directory name in loop-runtime-stacks/templates/
 	}
 
 	frameworks := []frameworkSpec{
-		{Template: "go-api", Framework: "custom", Port: 8080},
-		{Template: "node-express", Framework: "express", Port: 3000},
-		{Template: "python-fastapi", Framework: "fastapi", Port: 8000},
-		{Template: "ruby-sinatra", Framework: "sinatra", Port: 4567},
-		{Template: "rust-axum", Framework: "axum", Port: 8080},
+		{Template: "node-express"},
+		{Template: "python-fastapi"},
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Minute)
@@ -125,44 +122,24 @@ func TestCapacityPodMemoryByFramework(t *testing.T) {
 			_ = harness.CleanupTenant(context.Background(), tn)
 		}(tenant)
 
-		// Prepare bundle from template directory.
-		bundle, err := load.PrepareFixtureArchive(templateDir)
-		if err != nil {
-			t.Logf("  ERROR preparing bundle: %v", err)
-			continue
-		}
-
-		// Upload with the correct loopzero.yaml for this framework.
-		loopRuntimeYAML := fmt.Sprintf("version: 2\nproject: %s\napps:\n  api:\n    build: dockerfile\n    framework: %s\n    render: server\n    port: %d\n",
-			projectName, fw.Framework, fw.Port)
-
-		auth := load.ServiceAuthHeaders(serviceAuth, tenant)
-		commitSHA, err := load.UploadSource(ctx, client, apiURL, auth, loopRuntimeYAML, bundle)
+		// Upload the template and build the apps its loopzero.yaml declares,
+		// as `loopscale deploy` would.
+		commitSHA, _, err := harness.UploadSource(ctx, tenant)
 		if err != nil {
 			t.Logf("  ERROR upload: %v", err)
 			continue
 		}
-
-		// Submit build.
-		builds := load.BuildAPI{
-			APIURL:       apiURL,
-			Client:       client,
-			Auth:         auth,
-			PollInterval: 10 * time.Second,
-			RetryBackoff: load.DefaultSubmitBackoff,
-		}
-		buildID, err := builds.SubmitBuild(ctx, map[string]any{
-			"project_id":  tenant.ProjectName,
-			"environment": "production",
-			"commit_sha":  commitSHA,
-			"apps": []map[string]any{{
-				"name": "api", "build": "dockerfile", "framework": fw.Framework,
-				"render": "server", "port": fw.Port,
-			}},
-		}, fmt.Sprintf("pm-%s-%d", tenant.TenantID, time.Now().UnixNano()))
+		buildID, _, err := harness.SubmitBuild(ctx, tenant, commitSHA)
 		if err != nil {
 			t.Logf("  ERROR submit: %v", err)
 			continue
+		}
+		builds := load.BuildAPI{
+			APIURL:       apiURL,
+			Client:       client,
+			Auth:         load.ServiceAuthHeaders(serviceAuth, tenant),
+			PollInterval: 10 * time.Second,
+			RetryBackoff: load.DefaultSubmitBackoff,
 		}
 		t.Logf("  build: %s", buildID)
 

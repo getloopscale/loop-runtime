@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"time"
 
@@ -168,51 +167,4 @@ func ServiceAuthHeaders(secret string, t TenantIdentity) func(*http.Request) {
 		req.Header.Set("X-Loop-Runtime-Tenant", t.TenantID)
 		req.Header.Set("X-Loop-Runtime-Email", t.Email)
 	}
-}
-
-// UploadSource posts a source bundle with its manifest to
-// POST /api/v1/source/upload and returns the commit SHA the API recorded.
-func UploadSource(ctx context.Context, client *http.Client, apiURL string, auth func(*http.Request), loopRuntimeYAML string, bundle []byte) (string, error) {
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	if err := writer.WriteField("loop_runtime_yaml", loopRuntimeYAML); err != nil {
-		return "", fmt.Errorf("write loop_runtime_yaml field: %w", err)
-	}
-	bundlePart, err := writer.CreateFormFile("bundle", "source.tar.gz")
-	if err != nil {
-		return "", fmt.Errorf("create bundle part: %w", err)
-	}
-	if _, err := bundlePart.Write(bundle); err != nil {
-		return "", fmt.Errorf("write bundle part: %w", err)
-	}
-	if err := writer.Close(); err != nil {
-		return "", fmt.Errorf("close multipart body: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL+"/api/v1/source/upload", &body)
-	if err != nil {
-		return "", err
-	}
-	auth(req)
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("upload: %w", err)
-	}
-	defer resp.Body.Close()
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("read upload response: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return "", fmt.Errorf("upload HTTP %d: %s", resp.StatusCode, respBody)
-	}
-	var uploadResp struct {
-		CommitSHA string `json:"commit_sha"`
-	}
-	if err := json.Unmarshal(respBody, &uploadResp); err != nil {
-		return "", fmt.Errorf("decode upload response %q: %w", respBody, err)
-	}
-	return uploadResp.CommitSHA, nil
 }

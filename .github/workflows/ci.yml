@@ -331,13 +331,13 @@ jobs:
         working-directory: loop-runtime/infra/tests
         run: go vet -tags live ./livetest/...
 
-      - name: Test the charts, the infra unit tests and the journeys' offline tests
+      - name: Test the charts, the infra unit tests, the load clients and the journeys' offline tests
         if: matrix.shard == 'infra'
         working-directory: loop-runtime/infra/tests
         run: |
           set -euo pipefail
           export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
-          go test -count=1 ./charts/ ./unit/ ./testimages/ ./livetest/dogfood/ ./livetest/platformcapacity/
+          go test -count=1 ./charts/ ./unit/ ./testimages/ ./livetest/dogfood/ ./livetest/platformcapacity/ ./performance/load/ ./performance/capacity/
 
       # Saved by the shard that owns the scope, after it compiled what it compiles. A run
       # that restored the exact key has nothing new to save.
