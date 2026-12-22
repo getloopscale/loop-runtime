@@ -2074,7 +2074,7 @@ CREATE INDEX idx_source_publications_digest ON public.source_publications USING 
 
 -- Name: idx_source_uploads_ref; Type: INDEX; Schema: public; Owner: -
 
-CREATE INDEX idx_source_uploads_ref ON public.source_uploads USING btree (tenant_id, source_ref, uploaded_at DESC);
+CREATE INDEX idx_source_uploads_ref ON public.source_uploads USING btree (tenant_id, source_ref, id DESC);
 
 -- Name: idx_sse_events_build; Type: INDEX; Schema: public; Owner: -
 
