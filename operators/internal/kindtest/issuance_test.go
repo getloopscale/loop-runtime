@@ -19,7 +19,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
@@ -193,9 +192,7 @@ func TestEachCertificateWritesItsOwnSecret(t *testing.T) {
 //     is not decided while it is pending;
 //   - before admission: tls-r1 is retired and deleted, its dependents collected and the root
 //     recorded Gone; the write then reaches the barrier, which refuses a dependent of a root
-//     that is not live.
-//
-// No Secret naming tls-r1 as owner is stored after tls-r1 is Gone.
+//     that is not live, so no Secret naming tls-r1 as owner is stored after tls-r1 is Gone.
 func TestRenewalDuringRetirementNeverOutlivesItsRoot(t *testing.T) {
 	ctx := context.Background()
 	w, ns := issuingEnvironment(t, "renewal")
@@ -263,33 +260,29 @@ func TestRenewalDuringRetirementNeverOutlivesItsRoot(t *testing.T) {
 	if err := rs.CommitRetire(ctx, plan); err != nil {
 		t.Fatalf("the retirement of %s: %v", r1, err)
 	}
+	decided := decisions.expect(ns, uids[r1])
 	deleteRoot(t, w, rs, r1, 20*time.Second)
+	releaseEarly()
+	var d decision
+	select {
+	case d = <-decided:
+	case <-time.After(time.Minute):
+		t.Fatalf("the barrier never answered cert-manager's held write naming %s", r1)
+	}
+	if d.Allowed {
+		t.Fatalf("the barrier admitted cert-manager's %s of Secret %s naming the gone root %s as owner", d.Operation, d.Name, r1)
+	}
+	if !strings.Contains(d.Message, roots.ErrOwnerNotLive.Error()) {
+		t.Fatalf("the barrier refused the write naming %s for another reason: %s", r1, d.Message)
+	}
+	// A refusal at admission stores nothing: no Secret names the gone root.
 	list, err := dyn.Resource(secrets).Namespace(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	watcher, err := dyn.Resource(secrets).Namespace(ns).Watch(ctx, metav1.ListOptions{ResourceVersion: list.GetResourceVersion()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer watcher.Stop()
-	releaseEarly()
-	quiet := time.After(20 * time.Second)
-	for {
-		select {
-		case ev, ok := <-watcher.ResultChan():
-			if !ok {
-				t.Fatal("the watch of the Secrets ended")
-			}
-			obj, isObject := ev.Object.(*unstructured.Unstructured)
-			if !isObject || (ev.Type != watch.Added && ev.Type != watch.Modified) {
-				continue
-			}
-			if namesOwner(obj.GetOwnerReferences(), uids[r1]) {
-				t.Fatalf("a Secret naming the gone root %s as owner was stored: %s %s", r1, ev.Type, obj.GetName())
-			}
-		case <-quiet:
-			return
+	for _, obj := range list.Items {
+		if namesOwner(obj.GetOwnerReferences(), uids[r1]) {
+			t.Fatalf("Secret %s names the gone root %s as owner", obj.GetName(), r1)
 		}
 	}
 }

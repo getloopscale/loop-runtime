@@ -15,6 +15,7 @@
 package kindtest
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -31,6 +32,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
@@ -38,11 +40,13 @@ import (
 	"testing"
 	"time"
 
+	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -79,6 +83,8 @@ var (
 	// it); earlyHolds holds one before admission, in a mutating webhook.
 	secretHolds = &holdPoint{}
 	earlyHolds  = &holdPoint{}
+	// decisions are the barrier's answers to the writes of cert-manager.
+	decisions = &decisionLog{}
 	// exclusiveIssuer is the name of this run's admission policy (package issuance).
 	exclusiveIssuer string
 )
@@ -184,7 +190,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/barrier", handler)
+	mux.Handle("/barrier", decisions.record(handler))
 	mux.HandleFunc("/hold", holds.serve)
 	mux.HandleFunc("/hold-secret", secretHolds.serve)
 	mux.HandleFunc("/hold-early", earlyHolds.serve)
@@ -426,6 +432,72 @@ func readReview(r *http.Request) (review, error) {
 	var rv review
 	err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&rv)
 	return rv, err
+}
+
+// decision is the barrier's answer to one write of cert-manager.
+type decision struct {
+	Allowed   bool
+	Message   string
+	Operation string
+	Name      string
+}
+
+// decisionLog hands the barrier's answer to the next write of cert-manager in a namespace that
+// names an owner to the test that waits for it.
+type decisionLog struct {
+	mu      sync.Mutex
+	ns      string
+	owner   types.UID
+	decided chan decision
+}
+
+// expect returns a channel that receives the barrier's answer to the next write of
+// cert-manager in ns whose object names owner.
+func (d *decisionLog) expect(ns string, owner types.UID) <-chan decision {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ns, d.owner, d.decided = ns, owner, make(chan decision, 1)
+	return d.decided
+}
+
+// record serves the barrier through next and keeps its answers to cert-manager.
+func (d *decisionLog) record(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		rec := httptest.NewRecorder()
+		next.ServeHTTP(rec, r)
+		for k, v := range rec.Header() {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
+
+		var req admissionv1.AdmissionReview
+		var resp admissionv1.AdmissionReview
+		if json.Unmarshal(body, &req) != nil || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || req.Request == nil || resp.Response == nil {
+			return
+		}
+		var obj struct {
+			Metadata metav1.ObjectMeta `json:"metadata"`
+		}
+		_ = json.Unmarshal(req.Request.Object.Raw, &obj)
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.decided == nil || req.Request.UserInfo.Username != certManagerUser || req.Request.Namespace != d.ns || !namesOwner(obj.Metadata.OwnerReferences, d.owner) {
+			return
+		}
+		out := decision{Allowed: resp.Response.Allowed, Operation: string(req.Request.Operation), Name: obj.Metadata.Name}
+		if resp.Response.Result != nil {
+			out.Message = resp.Response.Result.Message
+		}
+		d.decided <- out
+		d.decided = nil
+	})
 }
 
 func selfSigned(ip string) (tls.Certificate, []byte, error) {

@@ -39,7 +39,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the barrier admits a dependent of a root that is not live", Edits: []mutationtest.Edit{
 		{File: "../roots/owners.go", From: "if root.State == StatePreparing || root.State == StateRetained {", To: "if true {"}},
 		CaughtBy: []string{"TestRenewalDuringRetirementNeverOutlivesItsRoot"},
-		Cause:    "a Secret naming the gone root"},
+		Cause:    "naming the gone root"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {
