@@ -27,7 +27,9 @@ type Service struct {
 	Port    int
 	Start   string // the command the canonical image runs
 	Path    string // the app's directory in a monorepo; empty for the root
-	Build   string // optional build command
+	// Build is the build mode ("dockerfile", "buildpack" or "custom"), as
+	// services.json and the build request name it; empty leaves it to the API.
+	Build string
 	// Health is the path the pods probe; empty means /health.
 	Health string
 }

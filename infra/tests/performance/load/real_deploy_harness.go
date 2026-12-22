@@ -29,6 +29,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -84,7 +85,8 @@ func NewRealDeployHarness(cfg RealDeployConfig) (*RealDeployHarness, error) {
 	if err != nil {
 		return nil, fmt.Errorf("prepare fixture bundle from %s: %w", cfg.FixturePath, err)
 	}
-	apps, err := FixtureServices(cfg.FixturePath)
+	fixturePacked(cfg.FixturePath)
+	apps, err := ArchiveServices(bundle)
 	if err != nil {
 		return nil, fmt.Errorf("parse fixture loopzero.yaml at %s: %w", cfg.FixturePath, err)
 	}
@@ -106,6 +108,10 @@ func NewRealDeployHarness(cfg RealDeployConfig) (*RealDeployHarness, error) {
 	}, nil
 }
 
+// fixturePacked runs between packing the fixture and reading its services; a
+// test changes the fixture there, as an editor could while the bench starts.
+var fixturePacked = func(string) {}
+
 // pythonFrameworks and nodeFrameworks name the frameworks a fixture may declare
 // for each runtime the API builds; services.json knows only node and python.
 var (
@@ -113,29 +119,46 @@ var (
 	nodeFrameworks   = map[string]bool{"node": true, "express": true, "nestjs": true, "nextjs": true}
 )
 
-// FixtureServices reads <fixture>/loopzero.yaml and returns its apps, ordered
-// by name, as the services a real `loopscale deploy` declares: the runtime
-// comes from `runtime`, or else from the framework, and the start command from
-// `start`, or else from the start script of the app's package.json. A fixture
-// whose app has neither is refused, because the API builds no service without
-// them. A worker still declares a port, as services.json requires one.
+// FixtureServices packs the fixture and returns the services of the packed
+// archive, as ArchiveServices reads them.
 func FixtureServices(fixturePath string) ([]sourceupload.Service, error) {
-	abs, err := filepath.Abs(fixturePath)
+	bundle, err := PrepareFixtureArchive(fixturePath)
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(filepath.Join(abs, "loopzero.yaml"))
+	return ArchiveServices(bundle)
+}
+
+// ArchiveServices reads loopzero.yaml from the tar.gz the bench uploads and
+// returns its apps, ordered by name, as the services a real `loopscale deploy`
+// declares. It reads the archive, not the fixture directory, so the services
+// and the source the build receives come from one read. The runtime comes from
+// `runtime`, or else from the framework; the start command from `start`, or
+// else from the start script of the app's package.json in the archive; the
+// health path from `healthcheck`; the build mode from `build` when it names one
+// ("dockerfile"), as services.json does. A fixture whose app has no runtime or start
+// command is refused, because the API builds no service without them. A worker
+// still declares a port, as services.json requires one. A `build` written as
+// an object (a command and its output) is not a mode and is not carried.
+func ArchiveServices(bundle []byte) ([]sourceupload.Service, error) {
+	files, err := archiveFiles(bundle)
 	if err != nil {
 		return nil, err
+	}
+	data, ok := files["loopzero.yaml"]
+	if !ok {
+		return nil, fmt.Errorf("the archive holds no loopzero.yaml")
 	}
 	var raw struct {
 		Apps map[string]struct {
-			Type      string `yaml:"type"`
-			Framework string `yaml:"framework"`
-			Runtime   string `yaml:"runtime"`
-			Start     string `yaml:"start"`
-			Path      string `yaml:"path"`
-			Port      int    `yaml:"port"`
+			Type        string    `yaml:"type"`
+			Framework   string    `yaml:"framework"`
+			Runtime     string    `yaml:"runtime"`
+			Start       string    `yaml:"start"`
+			Path        string    `yaml:"path"`
+			Port        int       `yaml:"port"`
+			Healthcheck string    `yaml:"healthcheck"`
+			Build       yaml.Node `yaml:"build"`
 		} `yaml:"apps"`
 	}
 	if err := yaml.Unmarshal(data, &raw); err != nil {
@@ -149,7 +172,10 @@ func FixtureServices(fixturePath string) ([]sourceupload.Service, error) {
 	out := make([]sourceupload.Service, 0, len(names))
 	for _, name := range names {
 		a := raw.Apps[name]
-		svc := sourceupload.Service{Name: name, Runtime: a.Runtime, Start: a.Start, Path: a.Path, Port: a.Port}
+		svc := sourceupload.Service{Name: name, Runtime: a.Runtime, Start: a.Start, Path: a.Path, Port: a.Port, Health: a.Healthcheck}
+		if a.Build.Kind == yaml.ScalarNode {
+			svc.Build = a.Build.Value
+		}
 		if a.Type == "worker" {
 			svc.Type = "worker"
 		}
@@ -171,7 +197,7 @@ func FixtureServices(fixturePath string) ([]sourceupload.Service, error) {
 			}
 		}
 		if svc.Start == "" {
-			start, err := packageStartScript(filepath.Join(abs, a.Path))
+			start, err := packageStartScript(files, a.Path)
 			if err != nil {
 				return nil, fmt.Errorf("app %s: no start in loopzero.yaml and %w", name, err)
 			}
@@ -182,19 +208,47 @@ func FixtureServices(fixturePath string) ([]sourceupload.Service, error) {
 	return out, nil
 }
 
-func packageStartScript(dir string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(dir, "package.json"))
+// archiveFiles returns the regular files of a tar.gz by their cleaned path.
+func archiveFiles(bundle []byte) (map[string][]byte, error) {
+	gz, err := gzip.NewReader(bytes.NewReader(bundle))
 	if err != nil {
-		return "", fmt.Errorf("no package.json to read a start script from: %w", err)
+		return nil, fmt.Errorf("read the archive: %w", err)
+	}
+	tr := tar.NewReader(gz)
+	files := map[string][]byte{}
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return files, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read the archive: %w", err)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			return nil, fmt.Errorf("read %s from the archive: %w", hdr.Name, err)
+		}
+		files[path.Clean(hdr.Name)] = data
+	}
+}
+
+func packageStartScript(files map[string][]byte, dir string) (string, error) {
+	name := path.Join(dir, "package.json")
+	data, ok := files[name]
+	if !ok {
+		return "", fmt.Errorf("no %s to read a start script from", name)
 	}
 	var pkg struct {
 		Scripts map[string]string `json:"scripts"`
 	}
 	if err := json.Unmarshal(data, &pkg); err != nil {
-		return "", fmt.Errorf("read %s: %w", filepath.Join(dir, "package.json"), err)
+		return "", fmt.Errorf("read %s: %w", name, err)
 	}
 	if pkg.Scripts["start"] == "" {
-		return "", fmt.Errorf("%s has no start script", filepath.Join(dir, "package.json"))
+		return "", fmt.Errorf("%s has no start script", name)
 	}
 	return pkg.Scripts["start"], nil
 }
