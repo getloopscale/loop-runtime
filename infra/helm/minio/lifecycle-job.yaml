@@ -1,7 +1,7 @@
 # Post-install Job that configures MinIO lifecycle rules for automatic cache cleanup.
 # Its script waits for MinIO itself, so it needs no image besides the release's mc.
-# Applies ILM (Information Lifecycle Management) rules to the loop-runtime-builds bucket
-# so old cache entries expire automatically instead of growing unbounded.
+# Owns the lifecycle (ILM) configuration of loop-runtime-builds, which has none, and of
+# loop-runtime-build-cache, whose entries expire so the cache does not grow unbounded.
 #
 # Applied by: task infra:install:core (after MinIO is ready)
 apiVersion: batch/v1
@@ -33,12 +33,6 @@ spec:
       volumes:
         - name: mc-config
           emptyDir: {}
-        # The operators' rules for the two buckets, one JSON array per bucket
-        # (<bucket>.json). Optional: with no ConfigMap no rule is declared.
-        - name: lifecycle-rules
-          configMap:
-            name: minio-lifecycle-rules
-            optional: true
       containers:
         - name: lifecycle-setup
           # The mc image the MinIO release runs (its effective mcImage, which each
@@ -74,27 +68,25 @@ spec:
               mc mb --ignore-existing local/loop-runtime-static-assets
               mc mb --ignore-existing local/loop-runtime-build-cache
 
-              # This job is the one writer of the lifecycle configuration of the two
-              # buckets below. Rules of an operator are declared in the ConfigMap
-              # minio-lifecycle-rules, one JSON array per bucket (key <bucket>.json),
-              # and the job writes them with its own; a rule on a bucket that is
-              # neither the job's nor declared stops the job before it writes
-              # anything, so a rule added by hand is never removed in silence: declare
-              # it (or remove it) and run the job again. A configuration is written
-              # whole (mc ilm import), so no bucket is ever left between two.
+              # The two buckets below belong to the platform, and so does their
+              # lifecycle configuration: nobody else writes it, so there is no rule of
+              # anyone else to keep, and the job never decides whose a rule is.
+              #   loop-runtime-builds: no rule. Build sources never expire by age: a
+              #     redeploy of a retained build downloads its source again, the API
+              #     collects the archives no build references (sourcearchive.Collector)
+              #     and aborts the uploads a dead publish left (sourcearchive.Reconciler).
+              #     The job never writes this bucket's configuration.
+              #   loop-runtime-build-cache: exactly the rule below. Each lockfile version
+              #     writes a new key and old keys are never read, so they expire.
+              # Any other state stops the job before it writes, naming the rules it
+              # found: remove them (mc ilm rule rm --id <id>) and run the job again. A
+              # rule an earlier job added to loop-runtime-builds is one of those.
               # norm drops the empty fields: mc reads back {"Filter":{"Prefix":""}} as
               # no filter at all.
               NORM='def norm: walk(if type == "object"
                 then with_entries(select(.value != null and .value != "" and .value != {} and .value != [] and .value != false))
                 else . end);'
-              # A rule that removes or moves current objects.
-              EXPIRES='def expires: ((.Expiration // {}) | ((.Days // 0) > 0 or (.Date // "") != ""))
-                or .AllVersionsExpiration != null or .Transition != null;'
-              # The 30-day rule an earlier job added to loop-runtime-builds, and only
-              # there, with mc ilm rule add --expire-days 30 under an id mc made up:
-              # recognised by its whole content.
-              LEGACY="$NORM"'def legacy: (del(.ID) | norm) == {"Status": "Enabled", "Expiration": {"Days": 30}};'
-              CACHE_RULE='{"ID": "loop-runtime-cache-expiry", "Status": "Enabled", "Expiration": {"Days": 30}, "Filter": {"Prefix": ""}}'
+              CACHE_RULES='[{"ID": "loop-runtime-cache-expiry", "Status": "Enabled", "Expiration": {"Days": 30}, "Filter": {"Prefix": ""}}]'
 
               # rules_of prints the lifecycle rules of a bucket as one JSON array,
               # [] when the bucket has no lifecycle configuration, and fails on any
@@ -116,103 +108,41 @@ spec:
                 return 1
               }
 
-              # declared_of prints the rules declared for bucket $1, [] when none.
-              declared_of() {
-                file="${LIFECYCLE_RULES_DIR:-/lifecycle-rules}/$1.json"
-                if [ ! -s "$file" ]; then echo '[]'; return 0; fi
-                if ! jq -ce 'if type == "array" then . else error("not an array") end' "$file"; then
-                  echo "the declared rules of $1 ($file) are not a JSON array" >&2
-                  return 1
-                fi
+              # same exits 0 when the rule lists $1 and $2 hold the same rules.
+              same() {
+                jq -en --argjson a "$1" --argjson b "$2" "$NORM"'($a | map(norm) | sort) == ($b | map(norm) | sort)' >/dev/null
               }
 
-              # plan reads the rules of bucket $1 and checks that every one is a
-              # declared rule ($2), one of the job's own ($3, by id), or the earlier
-              # job's rule when $4 is "legacy"; it prints what it read. Both buckets
-              # are planned before either is written, so a stop leaves both as they
-              # were.
-              plan() {
-                bucket=$1 declared=$2 own=$3 migrate=$4
-                read=$(rules_of "local/$bucket")
-                legacy='[]'
-                if [ "$migrate" = legacy ]; then
-                  legacy=$(printf '%s' "$read" | jq -c "$LEGACY"' map(select(legacy))')
-                  if [ "$(printf '%s' "$legacy" | jq length)" -gt 1 ]; then
-                    echo "$bucket has more than one rule that looks like the 30-day rule an earlier job added:" \
-                      "$(printf '%s' "$legacy" | jq -r 'map(.ID // "no id") | join(" ")'); remove the ones that" \
-                      "are not the one an earlier job added with mc ilm rule rm --id <id>, and run the job again" >&2
-                    exit 1
-                  fi
-                fi
-                ownids=$(printf '%s' "$own" | jq -c 'map(.ID)')
-                stray=$(jq -rn --argjson read "$read" --argjson declared "$declared" --argjson own "$ownids" \
-                  --argjson legacy "$legacy" "$NORM"'[$read[] | . as $r
-                    | select(([$declared[] | norm] | index([$r | norm]) | not)
-                         and ((.ID // "") as $id | $own | index([$id]) | not)
-                         and ([$legacy[]] | index([$r]) | not))
-                    | (.ID // "no id")] | join(" ")')
-                if [ -n "$stray" ]; then
-                  echo "$bucket has rules this job does not own and nobody declared: $stray. Declare them in" \
-                    "the ConfigMap minio-lifecycle-rules (key $bucket.json), or remove them, and run the job again" >&2
-                  exit 1
-                fi
-                printf '%s' "$read"
-              }
-
-              # apply makes the rules of bucket $1 the declared ones ($2) plus the
-              # job's own ($3), from the rules plan read ($4). It writes only when
-              # they differ, refuses a configuration that changed since the plan,
-              # and checks the result whole.
-              apply() {
-                bucket=$1 declared=$2 own=$3 read=$4
-                want=$(jq -cn --argjson declared "$declared" --argjson own "$own" '$declared + $own')
-                if ! jq -en --argjson read "$read" --argjson want "$want" "$NORM"'($read | map(norm) | sort) == ($want | map(norm) | sort)' >/dev/null; then
-                  current=$(rules_of "local/$bucket")
-                  if ! jq -en --argjson now "$current" --argjson read "$read" '$now == $read' >/dev/null; then
-                    echo "the lifecycle rules of $bucket changed while the job ran, run it again: $current" >&2
-                    exit 1
-                  fi
-                  if [ "$(printf '%s' "$want" | jq length)" -eq 0 ]; then
-                    mc ilm rule rm --all --force "local/$bucket"
-                  else
-                    printf '%s' "$want" | jq -cS '{Rules: .}' | mc ilm import "local/$bucket"
-                  fi
-                fi
-                got=$(rules_of "local/$bucket")
-                if ! jq -en --argjson got "$got" --argjson want "$want" "$NORM"'($got | map(norm) | sort) == ($want | map(norm) | sort)' >/dev/null; then
-                  echo "$bucket does not hold the rules it was given: want $want, got $got" >&2
-                  exit 1
-                fi
-              }
-
-              # Build sources never expire by age: a redeploy of a retained build
-              # downloads its source again, and the API collects the archives no
-              # build references (sourcearchive.Collector), and aborts the uploads a
-              # dead publish left (sourcearchive.Reconciler). The job owns no rule
-              # there, drops the earlier job's rule and refuses a declared rule that
-              # expires objects.
-              declared=$(declared_of loop-runtime-builds)
-              expiring=$(printf '%s' "$declared" | jq -r "$EXPIRES"' map(select(expires) | (.ID // "no id")) | join(" ")')
-              if [ -n "$expiring" ]; then
-                echo "the rules declared for loop-runtime-builds expire build sources: $expiring" >&2
+              # Both buckets are read before either is written, so a stop leaves both
+              # as they were.
+              builds=$(rules_of local/loop-runtime-builds)
+              cache=$(rules_of local/loop-runtime-build-cache)
+              if [ "$builds" != "[]" ]; then
+                echo "loop-runtime-builds must have no lifecycle rule, and has:" \
+                  "$(printf '%s' "$builds" | jq -c 'map({ID, Status, Expiration, Filter})');" \
+                  "remove them with mc ilm rule rm --id <id> and run the job again" >&2
                 exit 1
               fi
-              declared_builds=$declared
-              read_builds=$(plan loop-runtime-builds "$declared_builds" '[]' legacy)
-
-              # The dependency cache has a bucket of its own so it can expire: each
-              # lockfile version writes a new key, and old keys are never read. The
-              # job owns one rule there, by its id.
-              declared=$(declared_of loop-runtime-build-cache)
-              if printf '%s' "$declared" | jq -e 'any(.[]; .ID == "loop-runtime-cache-expiry")' >/dev/null; then
-                echo "the rules declared for loop-runtime-build-cache use the job's id loop-runtime-cache-expiry" >&2
+              if [ "$cache" = "[]" ]; then
+                # The one write: the cache bucket's first configuration.
+                printf '%s' "$CACHE_RULES" | jq -cS '{Rules: .}' | mc ilm import local/loop-runtime-build-cache
+              elif ! same "$cache" "$CACHE_RULES"; then
+                echo "loop-runtime-build-cache must hold only the rule loop-runtime-cache-expiry, and has:" \
+                  "$cache; remove the others with mc ilm rule rm --id <id> and run the job again" >&2
                 exit 1
               fi
-              declared_cache=$declared
-              read_cache=$(plan loop-runtime-build-cache "$declared_cache" "[$CACHE_RULE]" none)
-
-              apply loop-runtime-builds "$declared_builds" '[]' "$read_builds"
-              apply loop-runtime-build-cache "$declared_cache" "[$CACHE_RULE]" "$read_cache"
+              # Read back whole: a write that did not land, or another writer's rule
+              # that landed after it, stops the job.
+              got=$(rules_of local/loop-runtime-build-cache)
+              if ! same "$got" "$CACHE_RULES"; then
+                echo "loop-runtime-build-cache does not hold the rule it was given: want $CACHE_RULES, got $got" >&2
+                exit 1
+              fi
+              got=$(rules_of local/loop-runtime-builds)
+              if [ "$got" != "[]" ]; then
+                echo "loop-runtime-builds gained lifecycle rules while the job ran: $got" >&2
+                exit 1
+              fi
 
               echo "MinIO lifecycle rules configured and checked"
           env:
@@ -244,9 +174,6 @@ spec:
           volumeMounts:
             - name: mc-config
               mountPath: /mc-home
-            - name: lifecycle-rules
-              mountPath: /lifecycle-rules
-              readOnly: true
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000
