@@ -65,6 +65,12 @@ func runCIGate(t *testing.T, env map[string]string) (string, error) {
 		"INTEGRATION_CHANGED": "true", "GO": "success", "RACE": "skipped", "TENANT": "success", "PUBLIC": "success",
 		"K6_SCRIPTS": "success", "FORMAL": "skipped", "FORMAL_CHANGED": "false",
 		"OPERATOR_ADMISSION": "success"}
+	// The clone runner image job is skipped on a pull request that does not change the
+	// image and runs on every push.
+	vars["CLONE_RUNNER_CHANGED"], vars["CLONE_RUNNER"] = "false", "skipped"
+	if env["IS_PR"] == "false" {
+		vars["CLONE_RUNNER"] = "success"
+	}
 	for k, v := range env {
 		vars[k] = v
 	}
@@ -194,4 +200,34 @@ func toStrings(v any) []string {
 		return out
 	}
 	return nil
+}
+
+// The clone runner image is built and run in CI (source-unpack --self-check as UID 1000)
+// on a pull request that changes it and on every push; the gate refuses a result that is
+// not that.
+func TestCIGateRequiresTheCloneRunnerImageJobWhereTheImageChanged(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		env     map[string]string
+		failure bool
+	}{
+		{"changed, green", map[string]string{"CLONE_RUNNER_CHANGED": "true", "CLONE_RUNNER": "success"}, false},
+		{"changed, red", map[string]string{"CLONE_RUNNER_CHANGED": "true", "CLONE_RUNNER": "failure"}, true},
+		{"changed, skipped", map[string]string{"CLONE_RUNNER_CHANGED": "true", "CLONE_RUNNER": "skipped"}, true},
+		{"unchanged, skipped", map[string]string{"CLONE_RUNNER_CHANGED": "false", "CLONE_RUNNER": "skipped"}, false},
+		{"unchanged, ran anyway", map[string]string{"CLONE_RUNNER_CHANGED": "false", "CLONE_RUNNER": "success"}, true},
+		{"push, skipped", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "FORMAL": "success", "CLONE_RUNNER": "skipped"}, true},
+		{"push, green", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "FORMAL": "success", "CLONE_RUNNER": "success"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			env := map[string]string{"PINS_CHANGED": "false", "PREPROD_PINS": "skipped"}
+			for k, v := range c.env {
+				env[k] = v
+			}
+			out, err := runCIGate(t, env)
+			if (err != nil) != c.failure {
+				t.Fatalf("err = %v, want failure %v:\n%s", err, c.failure, out)
+			}
+		})
+	}
 }
