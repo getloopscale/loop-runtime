@@ -580,6 +580,22 @@ func TestDeliveryIdentitiesHoldOnlyTheirAuthority(t *testing.T) {
 	}
 	expectAllowed(t, "agent takes its lease in the platform namespace", c.agent.Create(ctx, lease(platformNamespace)))
 	expectRBAC(t, "agent takes a lease in a tenant namespace", c.agent.Create(ctx, lease(ns.Name)))
+	// Its status records, in the platform namespace only, created and updated and never
+	// deleted: a deleted record starts its count again.
+	record := func(ns, name string) *loopruntimev1.EnvironmentStatusRecord {
+		return &loopruntimev1.EnvironmentStatusRecord{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec:       loopruntimev1.EnvironmentStatusRecordSpec{EnvironmentUID: name, CellID: "cell-a", Sequence: 1},
+		}
+	}
+	expectAllowed(t, "agent creates a status record in the platform namespace", c.agent.Create(ctx, record(platformNamespace, "status-record-rbac")))
+	expectRBAC(t, "agent creates a status record in a tenant namespace", c.agent.Create(ctx, record(ns.Name, "status-record-rbac")))
+	held := &loopruntimev1.EnvironmentStatusRecord{}
+	expectAllowed(t, "agent reads its status record", c.agent.Get(ctx, client.ObjectKey{Namespace: platformNamespace, Name: "status-record-rbac"}, held))
+	held.Spec.Sequence = 2
+	expectAllowed(t, "agent reserves a sequence", c.agent.Update(ctx, held))
+	expectRBAC(t, "agent deletes a status record", c.agent.Delete(ctx, held))
+	expectRBAC(t, "operator creates a status record", c.operator.Create(ctx, record(platformNamespace, "status-record-operator")))
 
 	// The cell operator.
 	expectRBAC(t, "operator creates a release", c.operator.Create(ctx, release(ns.Name, "op-made", tenantA, 1, 1)))
