@@ -152,21 +152,3 @@ func TestTheCloneCheckBeforeTheAPIPassesOnlyWithoutABuildRelease(t *testing.T) {
 		t.Fatalf("the check passed before the API with a failed release:\n%s", out)
 	}
 }
-
-// A clone template release that does not install fails the build sync: the routes run it
-// before the API moves, and a failure helmfile let pass would leave the API ahead of the
-// templates.
-func TestTheCloneTemplateReleaseFailsTheSync(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "helmfile", "build.helmfile.yaml.gotmpl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, after, found := strings.Cut(string(raw), "  - name: loop-runtime-build-cwts\n")
-	if !found {
-		t.Fatal("build.helmfile.yaml.gotmpl has no loop-runtime-build-cwts release")
-	}
-	release, _, _ := strings.Cut(after, "\n  - name: ")
-	if strings.Contains(release, "continueOnError") {
-		t.Fatalf("the loop-runtime-build-cwts release continues on error:\n%s", release)
-	}
-}

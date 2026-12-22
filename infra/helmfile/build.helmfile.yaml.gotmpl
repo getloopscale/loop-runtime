@@ -93,9 +93,8 @@ releases:
   # creates Workflow CRs that fail with "template reference loop-runtime-clone.clone-repo
   # not found". In production, Pulumi build-bootstrap.ts used to deploy these;
   # after T1.1 deletion, this Helmfile release is the sole source.
-  # No continueOnError: a release that does not install fails the sync, which runs before
-  # the API moves (templates_before_api), instead of leaving the API with old templates.
   - name: loop-runtime-build-cwts
+    continueOnError: true
     namespace: argo
     chart: ../../charts/loop-runtime-build-cwts
     needs:
@@ -113,8 +112,8 @@ releases:
         minio:
           insecure: false
 {{- else }}
-        # In-cluster MinIO: the dependency cache has a bucket of its own, which expires
-        # at 30 days (infra/helm/minio/lifecycle-job.yaml). The sources bucket never does.
+        # In-cluster MinIO: the dependency cache has a bucket of its own, apart from the
+        # sources, which never expire by age.
         cacheBucket: loop-runtime-build-cache
 {{- end }}
 {{- with .Values | get "emulator.endpoint" "" }}

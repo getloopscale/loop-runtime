@@ -68,7 +68,7 @@ func platformStub(t *testing.T, projectStatus int) (*httptest.Server, *atomic.In
 			w.WriteHeader(projectStatus)
 			_, _ = w.Write([]byte(`{"team":"t-1","code":"projects-exceed-plan"}`))
 		case "POST /engine/api/v1/source/upload":
-			_, _ = w.Write([]byte(`{"commit_sha":"src-1"}`))
+			_, _ = w.Write([]byte(`{"commit_sha":"ch-abababababababababababababababababababababababababababababababab","source_digest":"abababababababababababababababababababababababababababababababab","source_size":42,"apps":["web"]}`))
 		case "POST /engine/api/v1/builds":
 			_, _ = w.Write([]byte(`{"build_id":"b-1"}`))
 		case "GET /engine/api/v1/builds/b-1":
