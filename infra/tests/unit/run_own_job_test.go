@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
 // fakeJobAPI is a kubectl that keeps each Job of the namespace in a file of
@@ -30,6 +32,9 @@ case "$*" in
     n=$(ls "$jobs" | wc -l)
     echo "uid-new-$n $image ${FAKE_NEW_STATE:-Complete} 0" >"$jobs/$name"
     echo "uid-new-$n" ;;
+  *" get pods -l "*)
+    # FAKE_PODS is the JSON list of the pods the label selects.
+    printf '%s' "${FAKE_PODS:-"{\"items\":[]}"}" ;;
   *" get jobs -l "*)
     for f in "$jobs"/*; do
       [ -e "$f" ] || continue
@@ -165,5 +170,66 @@ func TestARunDeletesItsJobByItsUID(t *testing.T) {
 	}
 	if len(r.jobs) != 0 {
 		t.Fatalf("Jobs left: %v", r.jobs)
+	}
+}
+
+// A pod of the Job's name that has not ended still runs the script, even when
+// its Job is Failed or gone: one being deleted runs until its grace period
+// ends, and with backoffLimit 0 its Job is Failed meanwhile. A run refuses to
+// start beside it, and leaves the Jobs as they are.
+func TestARunRefusesToStartWhileAPodOfTheJobStillRuns(t *testing.T) {
+	terminating := `{"items":[{"metadata":{"name":"minio-lifecycle-setup-x","deletionTimestamp":"2026-12-22T00:00:00Z"},"status":{"phase":"Running"}}]}`
+	for name, existing := range map[string]map[string]string{
+		"its Job failed":  {"minio-lifecycle-setup": "uid-old img:1 Failed 0"},
+		"its Job is gone": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := runOwnJob(t, existing, "FAKE_PODS="+terminating)
+			if r.err == nil || !strings.Contains(r.out, "minio-lifecycle-setup-x") {
+				t.Fatalf("a run started beside a pod still running the job: %v\n%s", r.err, r.out)
+			}
+			if strings.Contains(r.calls, " create -f - ") || strings.Contains(r.calls, " delete --raw ") {
+				t.Fatalf("the run changed the Jobs:\n%s", r.calls)
+			}
+		})
+	}
+	t.Run("a pod that ended does not stop it", func(t *testing.T) {
+		ended := `{"items":[{"metadata":{"name":"minio-lifecycle-setup-y"},"status":{"phase":"Failed"}}]}`
+		r := runOwnJob(t, map[string]string{"minio-lifecycle-setup": "uid-old img:1 Failed 0"}, "FAKE_PODS="+ended)
+		if r.err != nil {
+			t.Fatalf("run-own-job: %v\n%s", r.err, r.out)
+		}
+	})
+}
+
+// The lifecycle job runs its pod once: a retry or a restart in place would run
+// the script a second time while the installer may already run another.
+func TestTheMinioLifecycleJobRunsItsPodOnce(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "helm", "minio", "lifecycle-job.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var job struct {
+		Spec struct {
+			BackoffLimit *int `json:"backoffLimit"`
+			Parallelism  *int `json:"parallelism"`
+			Template     struct {
+				Spec struct {
+					RestartPolicy string `json:"restartPolicy"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(raw, &job); err != nil {
+		t.Fatal(err)
+	}
+	if job.Spec.BackoffLimit == nil || *job.Spec.BackoffLimit != 0 {
+		t.Fatalf("backoffLimit is %v, want 0", job.Spec.BackoffLimit)
+	}
+	if job.Spec.Parallelism == nil || *job.Spec.Parallelism != 1 {
+		t.Fatalf("parallelism is %v, want 1", job.Spec.Parallelism)
+	}
+	if job.Spec.Template.Spec.RestartPolicy != "Never" {
+		t.Fatalf("restartPolicy is %q, want Never", job.Spec.Template.Spec.RestartPolicy)
 	}
 }

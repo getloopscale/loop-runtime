@@ -12,7 +12,8 @@
 # read back by the UID its creation returned and the image it runs: a run never takes the
 # result of another Job, or of the same name with another image, for its own. A Job of the
 # manifest's app.kubernetes.io/component label still active under another name (left by an
-# earlier version of this script) also refuses the run. The Job is deleted, with its UID as
+# earlier version of this script) also refuses the run, and so does a pod of the Job's
+# name that has not ended, whatever its Job's state. The Job is deleted, with its UID as
 # a precondition, when it completes; one that failed or never finished is left for its logs
 # until the next run or its own ttlSecondsAfterFinished.
 set -euo pipefail
@@ -36,6 +37,15 @@ running=$(kubectl --context "$context" -n "$namespace" get jobs -l "app.kubernet
 [[ -z "${running// /}" ]] || fail "a $component Job is still running in $namespace ($running); run again once it ends"
 
 job=$base
+
+# A pod of the Job's name that has not ended still runs the manifest's work, even
+# when its Job is Failed or already removed: a pod being deleted runs until its
+# grace period ends, and a Job that allows no retry is Failed meanwhile. The run
+# refuses to start beside it.
+alive=$(kubectl --context "$context" -n "$namespace" get pods -l "job-name=$job" -o json \
+  | yq -r '[.items[] | select(.status.phase != "Succeeded" and .status.phase != "Failed") | .metadata.name] | join(" ")')
+[[ -z "$alive" ]] || fail "pods of the Job $job still run in $namespace ($alive); run again once they end"
+
 errors=$(mktemp)
 trap 'rm -f "$errors"' EXIT
 

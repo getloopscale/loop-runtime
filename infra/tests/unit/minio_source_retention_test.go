@@ -144,21 +144,60 @@ const foreignAbortRule = `{"AbortIncompleteMultipartUpload":{"DaysAfterInitiatio
 // has the fields of the rule an earlier job added, and a filter of its own.
 const adminSizeRule = `{"Expiration":{"Days":30},"Filter":{"ObjectSizeGreaterThan":1048576},"ID":"admin-large-objects","Status":"Enabled"}`
 
-// The job manages the rules it names and the exact rule an earlier job added; every
-// other rule, however close, is someone else's.
+// declared writes the operators' rules of each bucket where the job reads the
+// ConfigMap minio-lifecycle-rules, and returns the setting that points it there.
+func declared(t *testing.T, rules map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for bucket, list := range rules {
+		if err := os.WriteFile(filepath.Join(dir, bucket+".json"), []byte(list), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return "LIFECYCLE_RULES_DIR=" + dir
+}
+
+// adminCacheExpiry is an operator's rule on the cache bucket with exactly the
+// content of the rule an earlier job added to the sources bucket, under an id of
+// its own.
+const adminCacheExpiry = `{"Expiration":{"Days":30},"ID":"admin-cache-30","Status":"Enabled"}`
+
+// The job is the one writer of the two buckets' rules: it writes its own and the
+// ones operators declared, and stops, writing nothing, on a rule that is neither.
+// It owns a rule by its id, never by its content.
 func TestTheMinioLifecycleManagesOnlyTheRulesItNames(t *testing.T) {
-	t.Run("keeps an operator rule on the cache bucket that resembles the old one", func(t *testing.T) {
-		r := runLifecycle(t, map[string]string{"loop-runtime-build-cache": adminSizeRule})
+	t.Run("keeps a declared rule on the cache bucket with the content of the old one", func(t *testing.T) {
+		r := runLifecycle(t, map[string]string{"loop-runtime-build-cache": adminCacheExpiry},
+			declared(t, map[string]string{"loop-runtime-build-cache": "[" + adminCacheExpiry + "]"}))
 		if r.err != nil {
 			t.Fatalf("lifecycle job: %v\n%s", r.err, r.out)
 		}
-		if want := adminSizeRule + "\n" + cacheRule; r.rules["loop-runtime-build-cache"] != want {
+		if want := adminCacheExpiry + "\n" + cacheRule; r.rules["loop-runtime-build-cache"] != want {
 			t.Fatalf("loop-runtime-build-cache has %q, want %q", r.rules["loop-runtime-build-cache"], want)
 		}
 	})
-	t.Run("keeps an operator rule whose id starts like the job's", func(t *testing.T) {
+	t.Run("stops on an undeclared rule with the content of the old one and leaves it", func(t *testing.T) {
+		r := runLifecycle(t, map[string]string{"loop-runtime-build-cache": adminCacheExpiry})
+		if r.err == nil || !strings.Contains(r.out, "admin-cache-30") || !strings.Contains(r.out, "minio-lifecycle-rules") {
+			t.Fatalf("the job did not stop on an undeclared rule: %v\n%s", r.err, r.out)
+		}
+		if r.rules["loop-runtime-build-cache"] != adminCacheExpiry {
+			t.Fatalf("loop-runtime-build-cache has %q, want the operator's rule left alone", r.rules["loop-runtime-build-cache"])
+		}
+	})
+	t.Run("writes neither bucket when the second one stops the job", func(t *testing.T) {
+		r := runLifecycle(t, map[string]string{"loop-runtime-builds": oldSourceRule, "loop-runtime-build-cache": adminCacheExpiry})
+		if r.err == nil {
+			t.Fatalf("the job passed with an undeclared rule on the cache:\n%s", r.out)
+		}
+		if r.rules["loop-runtime-builds"] != oldSourceRule {
+			t.Fatalf("loop-runtime-builds has %q, want it left as it was when the job stopped", r.rules["loop-runtime-builds"])
+		}
+	})
+	t.Run("keeps a declared rule whose id starts like the job's", func(t *testing.T) {
 		named := `{"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":3},"Filter":{"Prefix":""},"ID":"loop-runtime-operator-abort","Status":"Enabled"}`
-		r := runLifecycle(t, map[string]string{"loop-runtime-build-cache": named, "loop-runtime-builds": named})
+		r := runLifecycle(t, map[string]string{"loop-runtime-build-cache": named, "loop-runtime-builds": named},
+			declared(t, map[string]string{"loop-runtime-build-cache": "[" + named + "]", "loop-runtime-builds": "[" + named + "]"}))
 		if r.err != nil {
 			t.Fatalf("lifecycle job: %v\n%s", r.err, r.out)
 		}
@@ -169,8 +208,18 @@ func TestTheMinioLifecycleManagesOnlyTheRulesItNames(t *testing.T) {
 			t.Fatalf("loop-runtime-build-cache has %q, want %q", r.rules["loop-runtime-build-cache"], want)
 		}
 	})
-	t.Run("refuses, and leaves, an operator rule that expires part of the sources", func(t *testing.T) {
-		r := runLifecycle(t, map[string]string{"loop-runtime-builds": adminSizeRule})
+	t.Run("writes a declared rule that is not on the bucket yet", func(t *testing.T) {
+		r := runLifecycle(t, nil, declared(t, map[string]string{"loop-runtime-builds": "[" + foreignAbortRule + "]"}))
+		if r.err != nil {
+			t.Fatalf("lifecycle job: %v\n%s", r.err, r.out)
+		}
+		if r.rules["loop-runtime-builds"] != foreignAbortRule {
+			t.Fatalf("loop-runtime-builds has %q, want the declared %s", r.rules["loop-runtime-builds"], foreignAbortRule)
+		}
+	})
+	t.Run("refuses a declared rule that expires part of the sources", func(t *testing.T) {
+		r := runLifecycle(t, map[string]string{"loop-runtime-builds": adminSizeRule},
+			declared(t, map[string]string{"loop-runtime-builds": "[" + adminSizeRule + "]"}))
 		if r.err == nil || !strings.Contains(r.out, "admin-large-objects") {
 			t.Fatalf("the job accepted a rule that expires sources: %v\n%s", r.err, r.out)
 		}
@@ -178,6 +227,58 @@ func TestTheMinioLifecycleManagesOnlyTheRulesItNames(t *testing.T) {
 			t.Fatalf("loop-runtime-builds has %q, want the operator's rule left", r.rules["loop-runtime-builds"])
 		}
 	})
+	t.Run("stops on two rules on the sources bucket that look like the old one", func(t *testing.T) {
+		twin := `{"ID":"another-30-day-rule","Status":"Enabled","Expiration":{"Days":30}}`
+		r := runLifecycle(t, map[string]string{"loop-runtime-builds": oldSourceRule + "\n" + twin})
+		if r.err == nil || !strings.Contains(r.out, "another-30-day-rule") {
+			t.Fatalf("the job chose between two rules that look like the old one: %v\n%s", r.err, r.out)
+		}
+		if r.rules["loop-runtime-builds"] != oldSourceRule+"\n"+twin {
+			t.Fatalf("loop-runtime-builds has %q, want both rules left", r.rules["loop-runtime-builds"])
+		}
+	})
+}
+
+// Two runs of the job at once read the same rules and write the same
+// configuration: the second either finds it written or refuses a configuration
+// that changed under it. No declared rule is lost either way.
+func TestTwoMinioLifecycleRunsAtOnceLeaveTheDeclaredRules(t *testing.T) {
+	for range 5 {
+		dir := t.TempDir()
+		state := filepath.Join(dir, "state")
+		if err := os.MkdirAll(state, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(state, "loop-runtime-builds"), []byte(oldSourceRule), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range map[string]string{"mc": fakeMC, "sleep": "#!/bin/sh\nexit 0\n"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil { //nolint:gosec // an executable stand-in
+				t.Fatal(err)
+			}
+		}
+		decl := declared(t, map[string]string{"loop-runtime-build-cache": "[" + foreignAbortRule + "]"})
+		runs := make([]*exec.Cmd, 2)
+		for i := range runs {
+			runs[i] = exec.Command("bash", "-c", lifecycleScript(t))
+			runs[i].Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "HOME="+dir,
+				"FAKE_STATE="+state, "MINIO_ROOT_USER=u", "MINIO_ROOT_PASSWORD=p", decl)
+			if err := runs[i].Start(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, run := range runs {
+			_ = run.Wait() // one may refuse a configuration that changed under it
+		}
+		builds, _ := os.ReadFile(filepath.Join(state, "loop-runtime-builds"))     //nolint:gosec // inside the test's directory
+		cache, _ := os.ReadFile(filepath.Join(state, "loop-runtime-build-cache")) //nolint:gosec // inside the test's directory
+		if strings.TrimSpace(string(builds)) != "" {
+			t.Fatalf("loop-runtime-builds keeps %s after two runs", builds)
+		}
+		if !strings.Contains(string(cache), "abort-incomplete-multipart-uploads") {
+			t.Fatalf("loop-runtime-build-cache lost the declared rule after two runs: %s", cache)
+		}
+	}
 }
 
 // The configuration is written whole, so a rule another writer adds while the job
@@ -198,10 +299,11 @@ func TestTheMinioLifecycleRefusesAConfigurationThatChangedWhileItRan(t *testing.
 	}
 }
 
-// A kept rule is checked field by field, not by id: one that comes back changed
+// A declared rule is checked whole after the write: one that comes back changed
 // under the same id fails the job.
 func TestTheMinioLifecycleChecksTheKeptRulesWhole(t *testing.T) {
-	r := runLifecycle(t, map[string]string{"loop-runtime-build-cache": foreignAbortRule}, "FAKE_IMPORT_ALTER_FOREIGN=1")
+	r := runLifecycle(t, map[string]string{"loop-runtime-build-cache": foreignAbortRule}, "FAKE_IMPORT_ALTER_FOREIGN=1",
+		declared(t, map[string]string{"loop-runtime-build-cache": "[" + foreignAbortRule + "]"}))
 	if r.err == nil {
 		t.Fatalf("the job passed with a kept rule changed under its id:\n%s", r.out)
 	}
@@ -245,11 +347,13 @@ func TestTheMinioLifecycleNeverExpiresBuildSources(t *testing.T) {
 			t.Fatalf("loop-runtime-build-cache has %q after a rerun, want %s", r.rules["loop-runtime-build-cache"], cacheRule)
 		}
 	})
-	t.Run("keeps the rules it does not manage on both buckets", func(t *testing.T) {
+	t.Run("keeps the declared rules on both buckets", func(t *testing.T) {
 		r := runLifecycle(t, map[string]string{
 			"loop-runtime-builds":      foreignAbortRule + "\n" + oldSourceRule,
 			"loop-runtime-build-cache": foreignAbortRule + "\n" + `{"Expiration":{"Days":7},"Filter":{"Prefix":""},"ID":"loop-runtime-cache-expiry","Status":"Enabled"}`,
-		})
+		}, declared(t, map[string]string{
+			"loop-runtime-builds": "[" + foreignAbortRule + "]", "loop-runtime-build-cache": "[" + foreignAbortRule + "]",
+		}))
 		if r.err != nil {
 			t.Fatalf("lifecycle job: %v\n%s", r.err, r.out)
 		}
