@@ -12,7 +12,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -22,13 +22,15 @@ import (
 )
 
 // PostgresDeliveryOutbox stores delivery revisions and the commands that carry them to the
-// cells (migration 000092, #1094). RegisterEnvironment and CommandsOf run on the pool they
-// are given; RecordRevision and SettleOperation run in the caller's transaction. Claim,
-// Defer and Fail run only on the cross-tenant worker pool that serves the cells' agents,
-// bound to the cell the agent authenticated as, each in a transaction the outbox commits
-// itself: a claim taken, and a claim found expired and dropped, are durable before the
-// agent hears of them, so no caller's rollback brings an old claim back
-// (formal/delivery/AckAttempt.tla: Claim is atomic and Expire is never undone).
+// cells (migration 000092, #1094). Every write is a call to one of the migration's
+// functions, which hold the rules of each transition; the serving roles can only read the
+// tables. RegisterEnvironment and CommandsOf run on the pool they are given;
+// RecordRevision and SettleOperation run in the caller's transaction. Claim, Defer and Fail
+// run only on the cross-tenant worker pool that serves the cells' agents, bound to the cell
+// the agent authenticated as, each as one statement the database commits: a claim taken,
+// and a claim found expired and dropped, are durable before the agent hears of them, so no
+// caller's rollback brings an old claim back (formal/delivery/AckAttempt.tla: Claim is
+// atomic and Expire is never undone).
 //
 // Leases are measured on the database's clock, read after any lock is held. Time decides
 // only when a claim may be taken again and when a deferred command is due; it never
@@ -48,12 +50,34 @@ var (
 // environment's cell. Deletion and moves need retirement commands and a new epoch. A
 // compensation must restore the content that was ACTIVE before the operation it cancels
 // (the model's CommitCancel), which the outbox cannot know until activation is recorded.
+// delivery_record_revision refuses the same kinds.
 var supportedDeliveryOperations = map[ports.DeliveryOperationKind]bool{
 	ports.DeliveryOperationDeploy: true, ports.DeliveryOperationRollback: true,
 	ports.DeliveryOperationPromote: true, ports.DeliveryOperationScale: true,
 	ports.DeliveryOperationDomain: true, ports.DeliveryOperationPause: true,
 	ports.DeliveryOperationResume: true, ports.DeliveryOperationRemoveApp: true,
 	ports.DeliveryOperationRunDefinition: true,
+}
+
+// The errors the migration's functions raise, by SQLSTATE.
+var deliveryFunctionErrors = map[string]error{
+	"LD001": ports.ErrDeliveryEnvironmentNotFound,
+	"LD002": ports.ErrDeliveryOperationConflict,
+	"LD003": ports.ErrDeliveryOperationInFlight,
+	"LD004": ports.ErrDeliveryOperationNotInFlight,
+	"LD005": ports.ErrDeliveryOperationNotSupported,
+}
+
+// deliveryError wraps err with what failed, and with the outbox's own error when a
+// function raised one.
+func deliveryError(what string, err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		if domain, ok := deliveryFunctionErrors[pgErr.Code]; ok {
+			return fmt.Errorf("delivery outbox: %s: %s: %w", what, pgErr.Message, domain)
+		}
+	}
+	return fmt.Errorf("delivery outbox: %s: %w", what, err)
 }
 
 // RegisterEnvironment gives the environment its UUID, or returns the live environment
@@ -63,7 +87,7 @@ func (o *PostgresDeliveryOutbox) RegisterEnvironment(ctx context.Context, tenant
 		TenantID: tenantID, ProjectID: projectID, Environment: environment, CellID: cellID,
 	})
 	if err != nil {
-		return ports.DeliveryEnvironment{}, fmt.Errorf("delivery outbox: register environment %s/%s: %w", projectID, environment, err)
+		return ports.DeliveryEnvironment{}, deliveryError("register environment "+projectID+"/"+environment, err)
 	}
 	return deliveryEnvironmentFromRow(row), nil
 }
@@ -86,71 +110,19 @@ func (o *PostgresDeliveryOutbox) RecordRevision(ctx context.Context, tx *db.PgxT
 	if err != nil {
 		return ports.DeliveryRevision{}, err
 	}
-	q, g := generated.New(), tx.GeneratedDB()
-	env, err := q.LockDeliveryEnvironment(ctx, g, generated.LockDeliveryEnvironmentParams{
-		TenantID: in.TenantID, EnvironmentUid: envUID,
-	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ports.DeliveryRevision{}, fmt.Errorf("delivery outbox: environment %s: %w", in.EnvironmentUID, ports.ErrDeliveryEnvironmentNotFound)
-		}
-		return ports.DeliveryRevision{}, fmt.Errorf("delivery outbox: lock environment %s: %w", in.EnvironmentUID, err)
-	}
-
-	existing, err := q.DeliveryRevisionByOperation(ctx, g, generated.DeliveryRevisionByOperationParams{
+	row, err := generated.New().RecordDeliveryRevision(ctx, tx.GeneratedDB(), generated.RecordDeliveryRevisionParams{
 		TenantID: in.TenantID, EnvironmentUid: envUID, OperationID: opID,
-	})
-	switch {
-	case err == nil:
-		if existing.RequestDigest != in.RequestDigest {
-			return ports.DeliveryRevision{}, fmt.Errorf("delivery outbox: operation %s of environment %s recorded revision %d for another request digest: %w",
-				in.OperationID, in.EnvironmentUID, existing.Revision, ports.ErrDeliveryOperationConflict)
-		}
-		if existing.OperationKind != string(in.OperationKind) {
-			return ports.DeliveryRevision{}, fmt.Errorf("delivery outbox: operation %s of environment %s recorded revision %d as %s, not %s: %w",
-				in.OperationID, in.EnvironmentUID, existing.Revision, existing.OperationKind, in.OperationKind, ports.ErrDeliveryOperationConflict)
-		}
-		r := deliveryRevisionFromRow(existing)
-		r.Replayed = true
-		return r, nil
-	case !errors.Is(err, pgx.ErrNoRows):
-		return ports.DeliveryRevision{}, fmt.Errorf("delivery outbox: look up operation %s: %w", in.OperationID, err)
-	}
-
-	if env.InflightOperationID.Valid {
-		return ports.DeliveryRevision{}, fmt.Errorf("delivery outbox: environment %s runs operation %s: %w",
-			in.EnvironmentUID, pgtypeUUIDToString(env.InflightOperationID), ports.ErrDeliveryOperationInFlight)
-	}
-	env, err = q.StartDeliveryOperation(ctx, g, generated.StartDeliveryOperationParams{
-		OperationID: opID, OperationKind: string(in.OperationKind), TenantID: in.TenantID, EnvironmentUid: envUID,
+		OperationKind: string(in.OperationKind), RequestDigest: in.RequestDigest, Snapshot: in.Snapshot,
 	})
 	if err != nil {
-		return ports.DeliveryRevision{}, fmt.Errorf("delivery outbox: number the revision of environment %s: %w", in.EnvironmentUID, err)
+		return ports.DeliveryRevision{}, deliveryError(fmt.Sprintf("record operation %s of environment %s", in.OperationID, in.EnvironmentUID), err)
 	}
-	digest := SnapshotDigest(in.Snapshot)
-	rev, err := q.InsertDeliveryRevision(ctx, g, generated.InsertDeliveryRevisionParams{
-		EnvironmentUid: envUID, Revision: env.LastRevision, TenantID: in.TenantID,
-		PlacementEpoch: env.PlacementEpoch, CellID: env.CellID, OperationID: opID,
-		OperationKind: string(in.OperationKind), RequestDigest: in.RequestDigest,
-		Snapshot: in.Snapshot, SnapshotDigest: digest,
-	})
-	if err != nil {
-		return ports.DeliveryRevision{}, fmt.Errorf("delivery outbox: record revision %d of environment %s: %w", env.LastRevision, in.EnvironmentUID, err)
-	}
-	if _, err := q.SupersedeDeliveryCommands(ctx, g, generated.SupersedeDeliveryCommandsParams{
-		TenantID: in.TenantID, EnvironmentUid: envUID, CellID: env.CellID,
-		PlacementEpoch: env.PlacementEpoch, Revision: env.LastRevision,
-	}); err != nil {
-		return ports.DeliveryRevision{}, fmt.Errorf("delivery outbox: supersede the commands before revision %d: %w", env.LastRevision, err)
-	}
-	if _, err := q.InsertDeliveryCommand(ctx, g, generated.InsertDeliveryCommandParams{
-		TenantID: in.TenantID, EnvironmentUid: envUID, CellID: env.CellID,
-		PlacementEpoch: env.PlacementEpoch, Revision: env.LastRevision, RevisionCellID: env.CellID,
-		Kind: string(ports.DeliveryCommandApply), SnapshotDigest: digest,
-	}); err != nil {
-		return ports.DeliveryRevision{}, fmt.Errorf("delivery outbox: queue revision %d for cell %s: %w", env.LastRevision, env.CellID, err)
-	}
-	return deliveryRevisionFromRow(rev), nil
+	return ports.DeliveryRevision{
+		EnvironmentUID: pgtypeUUIDToString(row.EnvironmentUid), Revision: row.Revision,
+		PlacementEpoch: row.PlacementEpoch, CellID: row.CellID, OperationID: pgtypeUUIDToString(row.OperationID),
+		OperationKind: ports.DeliveryOperationKind(row.OperationKind), RequestDigest: row.RequestDigest,
+		SnapshotDigest: row.SnapshotDigest, Replayed: row.Replayed,
+	}, nil
 }
 
 // SettleOperation ends the operation in flight once its terminal decision is recorded in
@@ -168,14 +140,10 @@ func (o *PostgresDeliveryOutbox) SettleOperation(ctx context.Context, tx *db.Pgx
 	if err != nil {
 		return err
 	}
-	n, err := generated.New().SettleDeliveryOperation(ctx, tx.GeneratedDB(), generated.SettleDeliveryOperationParams{
+	if err := generated.New().SettleDeliveryOperation(ctx, tx.GeneratedDB(), generated.SettleDeliveryOperationParams{
 		TenantID: tenantID, EnvironmentUid: envUID, OperationID: opID,
-	})
-	if err != nil {
-		return fmt.Errorf("delivery outbox: settle operation %s: %w", operationID, err)
-	}
-	if n == 0 {
-		return fmt.Errorf("delivery outbox: settle operation %s of environment %s: %w", operationID, environmentUID, ports.ErrDeliveryOperationNotInFlight)
+	}); err != nil {
+		return deliveryError(fmt.Sprintf("settle operation %s of environment %s", operationID, environmentUID), err)
 	}
 	return nil
 }
@@ -211,7 +179,7 @@ func (o *PostgresDeliveryOutbox) Claim(ctx context.Context, cellID string, lease
 		return nil, err
 	}
 	rows, err := generated.New().ClaimDeliveryCommands(ctx, pool, generated.ClaimDeliveryCommandsParams{
-		LeaseSeconds: lease.Seconds(), CellID: cellID, Batch: batch,
+		CellID: cellID, LeaseSeconds: lease.Seconds(), Batch: batch,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("delivery outbox: claim the commands of cell %s: %w", cellID, err)
@@ -235,8 +203,9 @@ func (o *PostgresDeliveryOutbox) Claim(ctx context.Context, cellID string, lease
 }
 
 // Defer gives a claimed command back, to be taken again after retryAfter, and records why.
-// Only the current, unexpired claim may defer; any other gets ErrDeliveryClaimNotCurrent
-// and changes nothing, except that a claim found expired loses its identity for good.
+// Only the current, unexpired claim of a pending command may defer; any other gets
+// ErrDeliveryClaimNotCurrent and changes nothing, except that a claim found expired loses
+// its identity for good.
 func (o *PostgresDeliveryOutbox) Defer(ctx context.Context, claim ports.DeliveryClaim, retryAfter time.Duration, reason string) error {
 	id, claimID, err := parseClaim(claim)
 	if err != nil {
@@ -245,57 +214,46 @@ func (o *PostgresDeliveryOutbox) Defer(ctx context.Context, claim ports.Delivery
 	if retryAfter < 0 {
 		return fmt.Errorf("delivery outbox: defer command %s: negative retry delay %s", claim.CommandID, retryAfter)
 	}
-	return o.underClaim(ctx, "defer", claim, id, claimID, func(g generated.DBTX) (int64, error) {
+	return o.underClaim(ctx, "defer", claim, func(g generated.DBTX) (bool, error) {
 		return generated.New().DeferDeliveryCommand(ctx, g, generated.DeferDeliveryCommandParams{
-			RetrySeconds: retryAfter.Seconds(), LastError: reason, ID: id, ClaimID: claimID,
+			CellID: claim.CellID, ID: id, ClaimID: claimID, RetrySeconds: retryAfter.Seconds(), LastError: reason,
 		})
 	})
 }
 
 // Fail ends a claimed command with an error no retry can fix. Only the current, unexpired
-// claim may fail it; any other gets ErrDeliveryClaimNotCurrent and changes nothing, except
-// that a claim found expired loses its identity for good.
+// claim of a pending command may fail it; any other gets ErrDeliveryClaimNotCurrent and
+// changes nothing, except that a claim found expired loses its identity for good.
 func (o *PostgresDeliveryOutbox) Fail(ctx context.Context, claim ports.DeliveryClaim, reason string) error {
 	id, claimID, err := parseClaim(claim)
 	if err != nil {
 		return err
 	}
-	return o.underClaim(ctx, "fail", claim, id, claimID, func(g generated.DBTX) (int64, error) {
+	return o.underClaim(ctx, "fail", claim, func(g generated.DBTX) (bool, error) {
 		return generated.New().FailDeliveryCommand(ctx, g, generated.FailDeliveryCommandParams{
-			LastError: reason, ID: id, ClaimID: claimID,
+			CellID: claim.CellID, ID: id, ClaimID: claimID, LastError: reason,
 		})
 	})
 }
 
-// underClaim runs act on the claimed command in one transaction of its own: it locks the
-// cell's command first, so act reads the claim's expiry on the database's clock with the
-// row held. When act changes nothing the claim is not current: expired, replaced, or on a
-// command that is no longer pending. It is dropped, and the drop is committed before
-// ErrDeliveryClaimNotCurrent is returned, so a later read of an earlier clock cannot make
-// it current again.
-func (o *PostgresDeliveryOutbox) underClaim(ctx context.Context, action string, claim ports.DeliveryClaim, id, claimID pgtype.UUID, act func(generated.DBTX) (int64, error)) error {
-	return o.inTx(ctx, action+" command "+claim.CommandID, func(g generated.DBTX) error {
-		q := generated.New()
-		if _, err := q.LockDeliveryCommandOfCell(ctx, g, generated.LockDeliveryCommandOfCellParams{ID: id, CellID: claim.CellID}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("delivery outbox: %s command %s of cell %s: %w", action, claim.CommandID, claim.CellID, ports.ErrDeliveryClaimNotCurrent)
-			}
-			return fmt.Errorf("delivery outbox: %s command %s: lock it: %w", action, claim.CommandID, err)
-		}
-		n, err := act(g)
-		if err != nil {
-			return fmt.Errorf("delivery outbox: %s command %s: %w", action, claim.CommandID, err)
-		}
-		if n > 0 {
-			return nil
-		}
-		if err := q.DropDeliveryClaim(ctx, g, generated.DropDeliveryClaimParams{
-			ID: id, ClaimID: claimID,
-		}); err != nil {
-			return fmt.Errorf("delivery outbox: %s command %s: drop the expired claim %s: %w", action, claim.CommandID, claim.ClaimID, err)
-		}
-		return fmt.Errorf("delivery outbox: %s command %s under claim %s: %w", action, claim.CommandID, claim.ClaimID, ports.ErrDeliveryClaimNotCurrent)
-	}, ports.ErrDeliveryClaimNotCurrent)
+// underClaim runs act, one function call, as a statement of its own on the worker pool:
+// the function locks the cell's command before it judges the claim, and the drop of a
+// claim found expired commits with the statement, before ErrDeliveryClaimNotCurrent is
+// returned.
+func (o *PostgresDeliveryOutbox) underClaim(ctx context.Context, action string, claim ports.DeliveryClaim, act func(generated.DBTX) (bool, error)) error {
+	pool, err := o.ownPool(action)
+	if err != nil {
+		return err
+	}
+	acted, err := act(pool)
+	if err != nil {
+		return fmt.Errorf("delivery outbox: %s command %s: %w", action, claim.CommandID, err)
+	}
+	if !acted {
+		return fmt.Errorf("delivery outbox: %s command %s of cell %s under claim %s: %w",
+			action, claim.CommandID, claim.CellID, claim.ClaimID, ports.ErrDeliveryClaimNotCurrent)
+	}
+	return nil
 }
 
 // ownPool returns the pool the outbox acts on under a claim. A caller's transaction is
@@ -305,38 +263,7 @@ func (o *PostgresDeliveryOutbox) ownPool(what string) (*pgxpool.Pool, error) {
 	if d, ok := o.DB.(*db.PgxAdapter); ok && d.Pool != nil {
 		return d.Pool, nil
 	}
-	return nil, fmt.Errorf("delivery outbox: %s runs only on the worker pool, in a transaction the outbox commits, got DBTX %T", what, o.DB)
-}
-
-// inTx runs fn in a transaction of its own on the pool. It commits when fn succeeds or
-// returns one of the errors in keep, whose writes must stand (a dropped claim).
-func (o *PostgresDeliveryOutbox) inTx(ctx context.Context, what string, fn func(generated.DBTX) error, keep ...error) error {
-	pool, err := o.ownPool(what)
-	if err != nil {
-		return err
-	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return fmt.Errorf("delivery outbox: %s: begin: %w", what, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }() // no-op after a successful Commit
-	ferr := fn(tx)
-	if ferr != nil && !isAnyOf(ferr, keep) {
-		return ferr
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("delivery outbox: %s: commit: %w", what, err)
-	}
-	return ferr
-}
-
-func isAnyOf(err error, targets []error) bool {
-	for _, t := range targets {
-		if errors.Is(err, t) {
-			return true
-		}
-	}
-	return false
+	return nil, fmt.Errorf("delivery outbox: %s runs only on the worker pool, in a statement the database commits, got DBTX %T", what, o.DB)
 }
 
 // SnapshotDigest is the hex SHA-256 of a snapshot, as the outbox records it.
@@ -405,15 +332,6 @@ func deliveryEnvironmentFromRow(r generated.DeliveryEnvironment) ports.DeliveryE
 		UID: pgtypeUUIDToString(r.EnvironmentUid), TenantID: r.TenantID, ProjectID: r.ProjectID,
 		Environment: r.Environment, CellID: r.CellID, PlacementEpoch: r.PlacementEpoch,
 		LastRevision: r.LastRevision,
-	}
-}
-
-func deliveryRevisionFromRow(r generated.DeliveryRevision) ports.DeliveryRevision {
-	return ports.DeliveryRevision{
-		EnvironmentUID: pgtypeUUIDToString(r.EnvironmentUid), Revision: r.Revision,
-		PlacementEpoch: r.PlacementEpoch, CellID: r.CellID, OperationID: pgtypeUUIDToString(r.OperationID),
-		OperationKind: ports.DeliveryOperationKind(r.OperationKind), RequestDigest: r.RequestDigest,
-		SnapshotDigest: r.SnapshotDigest,
 	}
 }
 

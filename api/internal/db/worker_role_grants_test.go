@@ -62,7 +62,7 @@ type engineStatement struct {
 	sql    string
 }
 
-// A privilege one statement needs on one table.
+// A privilege one statement needs on one table, or EXECUTE on one function.
 type tableAccess struct {
 	table string
 	verb  string
@@ -78,8 +78,15 @@ func TestTheCrossTenantRoleHoldsEveryPrivilegeTheEngineSQLNeeds(t *testing.T) {
 
 	missing := map[string][]string{}
 	for _, st := range statements {
-		for _, a := range accessesOf(st.sql, schema.tables) {
+		for _, a := range accessesOf(st.sql, schema.tables, schema.functions) {
 			if _, onlyRequest := requestPoolOnly[a.table]; onlyRequest {
+				continue
+			}
+			if a.verb == "EXECUTE" {
+				if !schema.functionExecute[a.table] && !schema.functionPublic[a.table] {
+					key := "EXECUTE ON FUNCTION " + a.table
+					missing[key] = append(missing[key], st.origin)
+				}
 				continue
 			}
 			if schema.tableGrants[a.table][a.verb] {
@@ -92,6 +99,7 @@ func TestTheCrossTenantRoleHoldsEveryPrivilegeTheEngineSQLNeeds(t *testing.T) {
 				if len(set) == 0 {
 					set = []string{"<columns not found>"}
 				}
+				// A SET item the extractor cannot read stands for a column it did not see.
 				for _, c := range set {
 					if !cols[c] {
 						key := "UPDATE (" + c + ") ON " + a.table
@@ -128,7 +136,7 @@ func TestTheRequestOnlyTablesGrantTheCrossTenantRoleNothing(t *testing.T) {
 	schema := replayWorkerGrants(t, filepath.Join(apiRoot, "internal", "db", "migrations"))
 	queried := map[string]bool{}
 	for _, st := range engineStatements(t, apiRoot) {
-		for _, a := range accessesOf(st.sql, schema.tables) {
+		for _, a := range accessesOf(st.sql, schema.tables, schema.functions) {
 			queried[a.table] = true
 		}
 	}
@@ -141,6 +149,11 @@ func TestTheRequestOnlyTablesGrantTheCrossTenantRoleNothing(t *testing.T) {
 		}
 		if granted := sortedKeys(schema.tableGrants[table]); len(granted) > 0 {
 			t.Errorf("loop_runtime_worker holds %v on %q, declared request-only; revoke it in a new migration", granted, table)
+		}
+		for verb, cols := range schema.columnGrants[table] {
+			if len(cols) > 0 {
+				t.Errorf("loop_runtime_worker holds %s %v on %q, declared request-only; revoke it in a new migration", verb, sortedKeys(cols), table)
+			}
 		}
 	}
 }
@@ -161,16 +174,25 @@ func TestTheGrantReplayReadsTheKnownWorkerGrants(t *testing.T) {
 	if schema.tableGrants["metering_config"]["UPDATE"] {
 		t.Error("replay invented UPDATE on metering_config; 000046 grants SELECT only")
 	}
-	// 000092 grants UPDATE on some columns of delivery_commands, and nothing that rewrites a
-	// delivery revision or deletes a command.
-	if schema.tableGrants["delivery_commands"]["UPDATE"] {
-		t.Error("replay turned 000092's column UPDATE on delivery_commands into a table-wide one")
+	// 000092 grants the delivery tables SELECT only, and EXECUTE on the functions of the
+	// worker's part.
+	for _, table := range []string{"delivery_environments", "delivery_revisions", "delivery_commands"} {
+		if !schema.tableGrants[table]["SELECT"] || schema.tableGrants[table]["INSERT"] || schema.tableGrants[table]["UPDATE"] ||
+			len(schema.columnGrants[table]["UPDATE"]) > 0 {
+			t.Errorf("replay read 000092's grants on %s as %v and columns %v; it grants SELECT only", table,
+				schema.tableGrants[table], schema.columnGrants[table])
+		}
 	}
-	if cols := schema.columnGrants["delivery_commands"]["UPDATE"]; !cols["claim_id"] || cols["revision"] {
-		t.Errorf("replay read 000092's column UPDATE on delivery_commands as %v", cols)
+	if !schema.functions["delivery_claim_commands"] || !schema.functionExecute["delivery_claim_commands"] ||
+		!schema.functionExecute["delivery_record_revision"] {
+		t.Error("replay lost 000092's EXECUTE grants to the worker")
 	}
-	if schema.tableGrants["delivery_revisions"]["UPDATE"] || schema.tableGrants["delivery_commands"]["DELETE"] {
-		t.Error("replay invented UPDATE on delivery_revisions or DELETE on delivery_commands; 000092 grants neither")
+	if !schema.functions["delivery_current_claim"] || schema.functionExecute["delivery_current_claim"] ||
+		schema.functionPublic["delivery_current_claim"] {
+		t.Error("replay left EXECUTE on delivery_current_claim; 000092 revokes it from PUBLIC and grants it to no serving role")
+	}
+	if !schema.functionPublic["metering_period_of"] {
+		t.Error("replay lost the EXECUTE every new function gives PUBLIC")
 	}
 	if !schema.sequenceUsage["audit_log_id_seq"] {
 		t.Error("replay lost 000023's grant on the sequences that existed before it")
@@ -211,10 +233,13 @@ func TestTheAccessExtractorReadsTheVerbsOfEachStatementShape(t *testing.T) {
 			[]string{"INSERT builds", "SELECT builds"}},
 		{"function argument is not a table", "SELECT EXTRACT(EPOCH FROM now()) FROM builds",
 			[]string{"SELECT builds"}},
+		{"a migration's function call", "SELECT * FROM public.claim_jobs($1, 30) AS c(id)",
+			[]string{"EXECUTE claim_jobs"}},
 	}
+	functions := map[string]bool{"claim_jobs": true}
 	for _, c := range cases {
 		var got []string
-		for _, a := range accessesOf(c.sql, tables) {
+		for _, a := range accessesOf(c.sql, tables, functions) {
 			got = append(got, a.verb+" "+a.table)
 		}
 		sort.Strings(got)
@@ -224,11 +249,47 @@ func TestTheAccessExtractorReadsTheVerbsOfEachStatementShape(t *testing.T) {
 	}
 }
 
+// The column extractor reports a SET item it cannot read, so the column privilege check
+// cannot pass a statement whose columns it did not all see.
+func TestTheColumnExtractorReportsWhatItCannotRead(t *testing.T) {
+	for _, c := range []struct {
+		name, sql string
+		want      []string
+	}{
+		{"simple", "UPDATE tenants SET cell_id = $1, updated_at = now() WHERE id = $2", []string{"cell_id", "updated_at"}},
+		{"grouped after simple", "UPDATE tenants SET slug = $1, (cell_id, region) = ($2, $3) WHERE id = $4",
+			[]string{"slug", "<unread: (cell_id, region) = ($2, $3)>"}},
+		{"upsert", "INSERT INTO tenants (id) VALUES ($1) ON CONFLICT (id) DO UPDATE SET slug = EXCLUDED.slug", []string{"slug"}},
+	} {
+		if got := updatedColumns(c.sql, "tenants"); strings.Join(got, "|") != strings.Join(c.want, "|") {
+			t.Errorf("%s: columns = %v; want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A grant of column privileges to the cross-tenant role on a request-only table is a grant
+// all the same.
+func TestTheGrantReplayKeepsColumnGrantsOnEveryTable(t *testing.T) {
+	s := workerSchema{tables: map[string]bool{"preview_slot": true}, tableGrants: map[string]map[string]bool{},
+		columnGrants: map[string]map[string]map[string]bool{}, functions: map[string]bool{}, functionExecute: map[string]bool{},
+		functionPublic: map[string]bool{},
+		serialSequence: map[string]string{}, sequenceUsage: map[string]bool{}, defaultTableVerbs: map[string]bool{}}
+	s.applyGrant(true, "UPDATE (active_branch)", "preview_slot")
+	if !s.columnGrants["preview_slot"]["UPDATE"]["active_branch"] || s.tableGrants["preview_slot"]["UPDATE"] {
+		t.Fatalf("column grant replayed as table %v, columns %v", s.tableGrants["preview_slot"], s.columnGrants["preview_slot"])
+	}
+}
+
 // --- migrations ------------------------------------------------------------
 
 type workerSchema struct {
-	tables      map[string]bool
-	tableGrants map[string]map[string]bool
+	tables map[string]bool
+	// Functions the migrations create, those loop_runtime_worker may execute by its own
+	// grant, and those PUBLIC may execute (every new function, until revoked).
+	functions       map[string]bool
+	functionExecute map[string]bool
+	functionPublic  map[string]bool
+	tableGrants     map[string]map[string]bool
 	// Column privileges: table -> verb -> the columns it covers. A table-wide grant of the
 	// same verb is in tableGrants.
 	columnGrants   map[string]map[string]map[string]bool
@@ -240,10 +301,12 @@ type workerSchema struct {
 }
 
 var (
-	createTableRe = regexp.MustCompile(`(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s*\(`)
-	serialColRe   = regexp.MustCompile(`(?i)^\s*([a-z_][a-z0-9_]*)\s+(?:BIG|SMALL)?SERIAL\b`)
-	workerGrantRe = regexp.MustCompile(`(?is)\b(GRANT|REVOKE)\s+([a-z ,()_0-9\s]+?)\s+ON\s+([^;']+?)\s+(?:TO|FROM)\s+loop_runtime_worker\b`)
-	columnPrivRe  = regexp.MustCompile(`(?is)^\s*([a-z ]+?)\s*\(([^)]*)\)\s*$`)
+	createFunctionRe      = regexp.MustCompile(`(?i)\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?([a-z_][a-z0-9_]*)\s*\(`)
+	createTableRe         = regexp.MustCompile(`(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s*\(`)
+	serialColRe           = regexp.MustCompile(`(?i)^\s*([a-z_][a-z0-9_]*)\s+(?:BIG|SMALL)?SERIAL\b`)
+	workerGrantRe         = regexp.MustCompile(`(?is)\b(GRANT|REVOKE)\s+([a-z ,()_0-9\s]+?)\s+ON\s+([^;']+?)\s+(?:TO|FROM)\s+loop_runtime_worker\b`)
+	publicFunctionGrantRe = regexp.MustCompile(`(?is)\b(GRANT|REVOKE)\s+(?:ALL|EXECUTE)(?:\s+PRIVILEGES)?\s+ON\s+FUNCTION\s+([^;']+?)\s+(?:TO|FROM)\s+PUBLIC\b`)
+	columnPrivRe          = regexp.MustCompile(`(?is)^\s*([a-z ]+?)\s*\(([^)]*)\)\s*$`)
 	// A renamed table or sequence keeps its grants under the new name, as PostgreSQL does
 	// (000083 made platform_events out of deploy_events this way).
 	renameRe = regexp.MustCompile(`(?i)\bALTER\s+(TABLE|SEQUENCE)\s+(?:IF\s+EXISTS\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s+RENAME\s+TO\s+([a-z_][a-z0-9_]*)`)
@@ -263,6 +326,7 @@ func replayWorkerGrants(t *testing.T, dir string) workerSchema {
 	sort.Strings(files)
 	s := workerSchema{
 		tables: map[string]bool{}, tableGrants: map[string]map[string]bool{},
+		functions: map[string]bool{}, functionExecute: map[string]bool{}, functionPublic: map[string]bool{},
 		columnGrants:   map[string]map[string]map[string]bool{},
 		serialSequence: map[string]string{}, sequenceUsage: map[string]bool{},
 		defaultTableVerbs: map[string]bool{},
@@ -282,6 +346,19 @@ func replayWorkerGrants(t *testing.T, dir string) workerSchema {
 			table := strings.ToLower(sql[m[2]:m[3]])
 			body := parenthesized(sql[m[1]-1:])
 			events = append(events, event{m[0], func() { s.createTable(table, body) }})
+		}
+		for _, m := range createFunctionRe.FindAllStringSubmatchIndex(sql, -1) {
+			name := strings.ToLower(sql[m[2]:m[3]])
+			events = append(events, event{m[0], func() { s.functions[name], s.functionPublic[name] = true, true }})
+		}
+		for _, m := range publicFunctionGrantRe.FindAllStringSubmatchIndex(sql, -1) {
+			grant := strings.EqualFold(sql[m[2]:m[3]], "GRANT")
+			objects := sql[m[4]:m[5]]
+			events = append(events, event{m[0], func() {
+				for _, name := range functionNames(objects) {
+					s.functionPublic[name] = grant
+				}
+			}})
 		}
 		for _, m := range workerGrantRe.FindAllStringSubmatchIndex(sql, -1) {
 			grant := strings.EqualFold(sql[m[2]:m[3]], "GRANT")
@@ -357,7 +434,7 @@ func (s *workerSchema) applyGrant(grant bool, privs, objects string) {
 		}
 		p = strings.ToUpper(strings.TrimSpace(p))
 		if p == "ALL" || p == "ALL PRIVILEGES" {
-			for _, v := range append([]string{"USAGE"}, tableVerbs...) {
+			for _, v := range append([]string{"USAGE", "EXECUTE"}, tableVerbs...) {
 				verbs[v] = true
 			}
 			continue
@@ -367,6 +444,14 @@ func (s *workerSchema) applyGrant(grant bool, privs, objects string) {
 	switch {
 	case strings.HasPrefix(objects, "database"), strings.HasPrefix(objects, "schema"):
 		return
+	case strings.HasPrefix(objects, "function "):
+		// GRANT EXECUTE ON FUNCTION f(args), g(args): the names, without their signatures.
+		if !verbs["EXECUTE"] {
+			return
+		}
+		for _, name := range functionNames(strings.TrimPrefix(objects, "function ")) {
+			s.functionExecute[name] = grant
+		}
 	case objects == "tables": // ALTER DEFAULT PRIVILEGES ... ON TABLES
 		for _, v := range tableVerbs {
 			if verbs[v] {
@@ -411,6 +496,19 @@ func (s *workerSchema) setColumns(table string, grant bool, columns map[string][
 			}
 		}
 	}
+}
+
+// functionNames returns the names of a list of function signatures, f(args), g(args).
+func functionNames(list string) []string {
+	var out []string
+	for _, f := range topLevelList(strings.ToLower(list)) {
+		name := strings.TrimPrefix(strings.TrimSpace(f), "public.")
+		if i := strings.Index(name, "("); i >= 0 {
+			name = strings.TrimSpace(name[:i])
+		}
+		out = append(out, name)
+	}
+	return out
 }
 
 // topLevelList splits a comma list, keeping the commas inside parentheses.
@@ -463,9 +561,14 @@ func updatedColumns(sql, table string) []string {
 			clause = rest[:end[0]]
 		}
 		for _, item := range topLevelList(clause) {
-			if c := assignedColRe.FindStringSubmatch(item + " "); c != nil {
-				out = append(out, strings.ToLower(c[1]))
+			c := assignedColRe.FindStringSubmatch(item + " ")
+			if c == nil {
+				// A shape the extractor cannot read (a grouped (a, b) = (...)) is reported, so
+				// a column it hides cannot pass for granted.
+				out = append(out, "<unread: "+strings.Join(strings.Fields(item), " ")+">")
+				continue
 			}
+			out = append(out, strings.ToLower(c[1]))
 		}
 	}
 	return out
@@ -622,10 +725,11 @@ func sqlLiteralsIn(t *testing.T, apiRoot, path string) []engineStatement {
 var sqlTokenRe = regexp.MustCompile(`[a-z_][a-z0-9_.]*|\S`)
 
 // accessesOf returns the privileges one statement needs, restricted to the
-// tables the migrations create (CTE names and functions fall out of it).
+// tables the migrations create (CTE names fall out of it), plus EXECUTE on each
+// function the migrations create that the statement calls.
 // UPDATE and DELETE read the rows they filter, and RETURNING reads the rows
 // it returns, so both also need SELECT — as PostgreSQL requires.
-func accessesOf(sql string, tables map[string]bool) []tableAccess {
+func accessesOf(sql string, tables, functions map[string]bool) []tableAccess {
 	tokens := sqlTokenRe.FindAllString(strings.ToLower(sql), -1)
 	next := func(i int) string {
 		for j := i + 1; j < len(tokens); j++ {
@@ -650,6 +754,8 @@ func accessesOf(sql string, tables map[string]bool) []tableAccess {
 	var dmlTarget string
 	for i, tok := range tokens {
 		switch {
+		case functions[strings.TrimPrefix(tok, "public.")] && i+1 < len(tokens) && tokens[i+1] == "(":
+			seen[tableAccess{strings.TrimPrefix(tok, "public."), "EXECUTE"}] = true
 		case tok == "insert" && next(i) == "into":
 			dmlTarget = next(i + 1)
 			add(dmlTarget, "INSERT")

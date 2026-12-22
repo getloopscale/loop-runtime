@@ -1,64 +1,26 @@
--- queries/delivery_outbox.sql: the delivery outbox (migration 000092, #1094).
+-- queries/delivery_outbox.sql: the delivery outbox (migration 000092, #1094). Every write
+-- is a call to one of the migration's functions, which hold the rules of each transition;
+-- the serving roles may only read the tables.
 
 -- name: RegisterDeliveryEnvironment :one
--- Gives the environment its UUID, or returns the live one with the same name. The cell only
--- places a new environment; a live one keeps its own.
-INSERT INTO delivery_environments (tenant_id, project_id, environment, cell_id)
-VALUES (@tenant_id, @project_id, @environment, @cell_id)
-ON CONFLICT (tenant_id, project_id, environment) WHERE deleted_at IS NULL
-DO UPDATE SET last_revision = delivery_environments.last_revision
-RETURNING *;
+-- Gives the environment its UUID, or returns the live one with the same name.
+SELECT * FROM delivery_register_environment(@tenant_id::text, @project_id::text, @environment::text, @cell_id::text);
 
--- name: LockDeliveryEnvironment :one
--- Serializes every revision of the environment: the caller's transaction holds the row
--- until it commits.
-SELECT * FROM delivery_environments
-WHERE tenant_id = @tenant_id AND environment_uid = @environment_uid AND deleted_at IS NULL
-FOR UPDATE;
+-- name: RecordDeliveryRevision :one
+-- Records the next revision and its command, or returns the revision the operation
+-- already recorded. Raises LD001, LD002, LD003 or LD005.
+SELECT r.replayed::boolean AS replayed, r.environment_uid::uuid AS environment_uid,
+    r.revision::bigint AS revision, r.placement_epoch::bigint AS placement_epoch, r.cell_id::text AS cell_id,
+    r.operation_id::uuid AS operation_id, r.operation_kind::text AS operation_kind,
+    r.request_digest::text AS request_digest, r.snapshot_digest::text AS snapshot_digest
+FROM delivery_record_revision(@tenant_id::text, @environment_uid::uuid, @operation_id::uuid,
+    @operation_kind::text, @request_digest::text, @snapshot::bytea)
+    AS r(replayed, environment_uid, revision, placement_epoch, cell_id, operation_id, operation_kind,
+         request_digest, snapshot_digest);
 
--- name: DeliveryRevisionByOperation :one
-SELECT * FROM delivery_revisions
-WHERE tenant_id = @tenant_id AND environment_uid = @environment_uid AND operation_id = @operation_id;
-
--- name: StartDeliveryOperation :one
--- Numbers the revision and makes its operation the one in flight.
-UPDATE delivery_environments
-SET last_revision = last_revision + 1,
-    inflight_operation_id = @operation_id, inflight_operation_kind = @operation_kind::text
-WHERE tenant_id = @tenant_id AND environment_uid = @environment_uid AND deleted_at IS NULL
-RETURNING *;
-
--- name: SettleDeliveryOperation :execrows
--- The operation in flight reached its terminal decision.
-UPDATE delivery_environments
-SET inflight_operation_id = NULL, inflight_operation_kind = NULL
-WHERE tenant_id = @tenant_id AND environment_uid = @environment_uid
-  AND inflight_operation_id = @operation_id;
-
--- name: InsertDeliveryRevision :one
-INSERT INTO delivery_revisions (environment_uid, revision, tenant_id, placement_epoch, cell_id,
-    operation_id, operation_kind, request_digest, snapshot, snapshot_digest)
-VALUES (@environment_uid, @revision, @tenant_id, @placement_epoch, @cell_id,
-    @operation_id, @operation_kind, @request_digest, @snapshot, @snapshot_digest)
-RETURNING *;
-
--- name: SupersedeDeliveryCommands :execrows
--- The new revision ends the environment's pending command for the same cell when that
--- command's key is older: the cell must never be handed it again, and the guard trigger
--- drops its claim. A pending command with a key at or above the new one is left alone,
--- and the new command then collides with it on the one-pending index.
-UPDATE delivery_commands
-SET state = 'superseded', completed_at = clock_timestamp(), updated_at = clock_timestamp()
-WHERE tenant_id = @tenant_id AND environment_uid = @environment_uid AND cell_id = @cell_id
-  AND state = 'pending'
-  AND (placement_epoch, revision) < (@placement_epoch::bigint, @revision::bigint);
-
--- name: InsertDeliveryCommand :one
-INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
-    revision_cell_id, kind, snapshot_digest, next_attempt_at)
-VALUES (@tenant_id, @environment_uid, @cell_id, @placement_epoch, @revision,
-    @revision_cell_id, @kind, @snapshot_digest, clock_timestamp())
-RETURNING *;
+-- name: SettleDeliveryOperation :exec
+-- Raises LD004 when the operation is not the one in flight.
+SELECT delivery_settle_operation(@tenant_id::text, @environment_uid::uuid, @operation_id::uuid);
 
 -- name: DeliveryCommandsOfEnvironment :many
 SELECT * FROM delivery_commands
@@ -67,71 +29,22 @@ ORDER BY placement_epoch, revision, cell_id, kind;
 
 -- tenantpredicate:exempt
 -- name: ClaimDeliveryCommands :many
--- Worker pool, across tenants, bound to one cell: the agent of that cell takes its due
--- commands. A claim moves the command's next attempt to the claim's expiry, so a claimed
--- command is due again only once its claim has expired, and then behind the commands that
--- waited. Each claim gets a new identity; the previous one has no authority left. A
--- command another transaction holds is skipped, never waited for. The batch is chosen
--- once, as an array, so the statement never takes more than batch commands. Times are the
--- database's clock, read once: the claim expires exactly when the command is due again.
-UPDATE delivery_commands c
-SET claim_id = gen_random_uuid(),
-    claim_expires_at = t.expires_at,
-    next_attempt_at = t.expires_at,
-    attempts = c.attempts + 1,
-    updated_at = clock_timestamp()
-FROM delivery_revisions r,
-    (SELECT clock_timestamp() + make_interval(secs => sqlc.arg(lease_seconds)::float8) AS expires_at) t
-WHERE r.environment_uid = c.environment_uid AND r.revision = c.revision
-  AND c.id = ANY(ARRAY(
-    SELECT d.id FROM delivery_commands d
-    WHERE d.cell_id = @cell_id AND d.state = 'pending'
-      AND d.next_attempt_at <= clock_timestamp()
-    ORDER BY d.next_attempt_at, d.id
-    LIMIT @batch
-    FOR UPDATE SKIP LOCKED
-  ))
-RETURNING c.id, c.tenant_id, c.environment_uid, c.cell_id, c.placement_epoch, c.revision,
-    c.kind, c.snapshot_digest, c.claim_id, c.claim_expires_at, c.attempts,
-    r.operation_id, r.operation_kind, r.snapshot;
+-- Worker pool, across tenants, bound to one cell.
+SELECT c.id::uuid AS id, c.tenant_id::text AS tenant_id, c.environment_uid::uuid AS environment_uid,
+    c.cell_id::text AS cell_id, c.placement_epoch::bigint AS placement_epoch, c.revision::bigint AS revision,
+    c.kind::text AS kind, c.snapshot_digest::text AS snapshot_digest, c.claim_id::uuid AS claim_id,
+    c.claim_expires_at::timestamptz AS claim_expires_at, c.attempts::integer AS attempts,
+    c.operation_id::uuid AS operation_id, c.operation_kind::text AS operation_kind, c.snapshot::bytea AS snapshot
+FROM delivery_claim_commands(@cell_id::text, sqlc.arg(lease_seconds)::float8, sqlc.arg(batch)::integer)
+    AS c(id, tenant_id, environment_uid, cell_id, placement_epoch, revision, kind, snapshot_digest,
+         claim_id, claim_expires_at, attempts, operation_id, operation_kind, snapshot);
 
 -- tenantpredicate:exempt
--- name: LockDeliveryCommandOfCell :one
--- Locks the cell's command before its claim is judged: Defer and Fail read the claim's
--- expiry only after this lock is held, so a claim that expires while they wait for the row
--- has no authority when they get it.
-SELECT id FROM delivery_commands
-WHERE id = @id AND cell_id = @cell_id
-FOR UPDATE;
+-- name: DeferDeliveryCommand :one
+-- False when the claim is not the current claim of a pending command of the cell.
+SELECT delivery_defer_command(@cell_id::text, @id::uuid, @claim_id::uuid, sqlc.arg(retry_seconds)::float8, @last_error::text)::boolean AS acted;
 
 -- tenantpredicate:exempt
--- name: DeferDeliveryCommand :execrows
--- The current claim gives the command back, to be taken again after retry_seconds. Runs
--- after LockDeliveryCommandOfCell in the same transaction, which binds the row to the cell.
--- A command that left pending has no claim (the guard trigger drops it), so the claim
--- alone names a pending command.
-UPDATE delivery_commands
-SET claim_id = NULL, claim_expires_at = NULL,
-    next_attempt_at = clock_timestamp() + make_interval(secs => sqlc.arg(retry_seconds)::float8),
-    last_error = @last_error, updated_at = clock_timestamp()
-WHERE id = @id AND claim_id = @claim_id AND claim_expires_at > clock_timestamp();
-
--- tenantpredicate:exempt
--- name: FailDeliveryCommand :execrows
--- The current claim ends the command with an error no retry can fix; the guard trigger
--- drops the claim. Runs after
--- LockDeliveryCommandOfCell in the same transaction, which binds the row to the cell.
-UPDATE delivery_commands
-SET state = 'failed', last_error = @last_error, completed_at = clock_timestamp(),
-    updated_at = clock_timestamp()
-WHERE id = @id AND claim_id = @claim_id AND claim_expires_at > clock_timestamp();
-
--- tenantpredicate:exempt
--- name: DropDeliveryClaim :exec
--- A claim that could not act loses its identity for good, so no clock that reads earlier
--- later can make it current again. Runs after LockDeliveryCommandOfCell, in a transaction
--- the outbox commits itself. A command that left pending holds no claim (the guard trigger
--- drops it), so only a pending command matches.
-UPDATE delivery_commands
-SET claim_id = NULL, claim_expires_at = NULL, updated_at = clock_timestamp()
-WHERE id = @id AND claim_id = @claim_id;
+-- name: FailDeliveryCommand :one
+-- False when the claim is not the current claim of a pending command of the cell.
+SELECT delivery_fail_command(@cell_id::text, @id::uuid, @claim_id::uuid, @last_error::text)::boolean AS acted;
