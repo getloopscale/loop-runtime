@@ -29,6 +29,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/archive"
@@ -292,14 +294,24 @@ func verifyOpen(f *os.File, digest string, size int64) error {
 }
 
 // Unpack verifies the archive at path against the recorded digest and size and
-// extracts it into dest. The bytes verified are the bytes extracted: one
-// descriptor is opened, hashed and then read from its start, so the file
-// cannot change between the two. Extraction happens in a private directory
-// inside dest and is moved into place only once it succeeded, so a refused
-// archive leaves dest as it was. dest may hold entries the archive does not
-// name (a fresh volume has lost+found); an entry the archive also names is
-// refused, never overwritten.
+// publishes its tree as the directory dest, which must be missing or empty.
+// The bytes verified are the bytes extracted: one descriptor is opened, hashed
+// and then read from its start, so the file cannot change between the two.
+//
+// The tree appears whole or not at all. It is extracted into a private
+// directory beside dest and published by one rename, so a refused archive or a
+// crash leaves dest as it was. The archive's identity (digest, size, file
+// count) is recorded beside dest before the rename. A later attempt, after a
+// crash, removes the private directories of earlier attempts, and keeps a
+// dest already published from the same archive (returning its file count
+// without reading path); a dest that holds anything else is refused with
+// ErrWorkspaceCollision, never overwritten.
 func Unpack(path, digest string, size int64, dest string) (int, error) {
+	parent, name := filepath.Split(filepath.Clean(dest))
+	identityPath := filepath.Join(parent, "."+name+".identity")
+	if files, done, err := publishedEarlier(dest, identityPath, digest, size); err != nil || done {
+		return files, err
+	}
 	f, err := os.Open(path) //nolint:gosec // G304: the caller names the archive it downloaded
 	if err != nil {
 		return 0, fmt.Errorf("open archive: %w", err)
@@ -308,7 +320,16 @@ func Unpack(path, digest string, size int64, dest string) (int, error) {
 	if err := verifyOpen(f, digest, size); err != nil {
 		return 0, err
 	}
-	private, err := os.MkdirTemp(dest, ".source-unpack-*")
+	stale, err := filepath.Glob(filepath.Join(parent, ".source-unpack-*"))
+	if err != nil {
+		return 0, fmt.Errorf("list earlier unpack dirs: %w", err)
+	}
+	for _, dir := range stale {
+		if err := os.RemoveAll(dir); err != nil {
+			return 0, fmt.Errorf("remove the unpack dir of an earlier attempt: %w", err)
+		}
+	}
+	private, err := os.MkdirTemp(parent, ".source-unpack-*")
 	if err != nil {
 		return 0, fmt.Errorf("create private unpack dir: %w", err)
 	}
@@ -317,26 +338,54 @@ func Unpack(path, digest string, size int64, dest string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("extract source archive: %w", err)
 	}
-	if err := moveEntries(private, dest); err != nil {
+	if err := writeIdentity(identityPath, digest, size, files); err != nil {
 		return 0, err
+	}
+	// rename(2) replaces a missing or empty directory in one step; dest holding
+	// anything (a concurrent attempt published first) fails it. os.Rename
+	// refuses any existing directory, so the system call is used directly.
+	if err := syscall.Rename(private, dest); err != nil {
+		if files, done, perr := publishedEarlier(dest, identityPath, digest, size); perr == nil && done {
+			return files, nil
+		}
+		return 0, fmt.Errorf("%w: publish the source as %s: %w", ErrWorkspaceCollision, dest, err)
 	}
 	return files, nil
 }
 
-func moveEntries(from, to string) error {
-	entries, err := os.ReadDir(from)
+// publishedEarlier reports whether dest already holds the tree of this archive,
+// published by an earlier attempt, with its file count. A missing or empty dest
+// is not published; any other content is a collision.
+func publishedEarlier(dest, identityPath, digest string, size int64) (int, bool, error) {
+	entries, err := os.ReadDir(dest)
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && len(entries) == 0) {
+		return 0, false, nil
+	}
 	if err != nil {
-		return fmt.Errorf("read unpacked tree: %w", err)
+		return 0, false, fmt.Errorf("read %s: %w", dest, err)
 	}
-	for _, e := range entries {
-		if _, err := os.Lstat(filepath.Join(to, e.Name())); !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%w: %s", ErrWorkspaceCollision, e.Name())
-		}
+	raw, err := os.ReadFile(identityPath) //nolint:gosec // G304: beside the dest the caller names
+	if err != nil {
+		return 0, false, fmt.Errorf("%w: %s holds entries and no recorded archive", ErrWorkspaceCollision, dest)
 	}
-	for _, e := range entries {
-		if err := os.Rename(filepath.Join(from, e.Name()), filepath.Join(to, e.Name())); err != nil {
-			return fmt.Errorf("move %s into the workspace: %w", e.Name(), err)
-		}
+	var gotDigest string
+	var gotSize int64
+	var files int
+	if _, err := fmt.Sscanf(string(raw), "%s %d %d", &gotDigest, &gotSize, &files); err != nil || gotDigest != digest || gotSize != size {
+		return 0, false, fmt.Errorf("%w: %s holds the tree of another archive (%q)", ErrWorkspaceCollision, dest, strings.TrimSpace(string(raw)))
+	}
+	return files, true, nil
+}
+
+// writeIdentity records the archive whose tree is published at dest, through a
+// temporary file and a rename, so a reader sees all of it or none.
+func writeIdentity(identityPath, digest string, size int64, files int) error {
+	tmp := identityPath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(fmt.Sprintf("%s %d %d\n", digest, size, files)), 0o600); err != nil {
+		return fmt.Errorf("record the unpacked archive: %w", err)
+	}
+	if err := os.Rename(tmp, identityPath); err != nil {
+		return fmt.Errorf("record the unpacked archive: %w", err)
 	}
 	return nil
 }
