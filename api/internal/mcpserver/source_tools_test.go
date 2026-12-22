@@ -76,11 +76,51 @@ func uploadedParts(t *testing.T, call recordedCall) (manifest map[string]any, fi
 	return manifest, files, order
 }
 
+// The answer of an API that takes source archives: the source id is ch- and the
+// digest of the archive it stored.
+var (
+	sourceID     = "ch-" + strings.Repeat("ab", 32)
+	uploadAnswer = `{"commit_sha":"` + sourceID + `","source_digest":"` + strings.Repeat("ab", 32) + `","source_size":42,"apps":["app"]}`
+)
+
+// The tool submits no build from an upload answer that does not describe the
+// archive the API stored: one from an API before source archives, a reference
+// that is not ch-<source_digest>, no size or no apps.
+func TestDeployFromSourceSubmitsNoBuildFromAnAnswerThatDoesNotPinTheArchive(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	for name, answer := range map[string]string{
+		"a commit_sha alone":            `{"commit_sha":"src-123"}`,
+		"a reference of another digest": `{"commit_sha":"ch-` + strings.Repeat("cd", 32) + `","source_digest":"` + digest + `","source_size":42,"apps":["app"]}`,
+		"no size":                       `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","apps":["app"]}`,
+		"no apps":                       `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":42}`,
+		"an app that is null":           `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":42,"apps":[null]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.engine.on(http.MethodPost, "/api/v1/source/upload", http.StatusOK, answer)
+			h.engine.on(http.MethodPost, "/api/v1/builds", http.StatusAccepted, `{"build_id":"b-9"}`)
+			cs := h.connect(t, h.issuer.token(t, nil))
+
+			res, text := callTool(t, cs, "deploy_from_source", map[string]any{
+				"project": "web", "environment": "production", "manifest": probeManifest,
+				"files": []any{map[string]any{"path": "server.js", "content": "console.log('hi')"}},
+			})
+
+			if !res.IsError {
+				t.Fatalf("deploy_from_source accepted %s: %s", answer, text)
+			}
+			if calls := h.engine.all(); len(calls) != 1 {
+				t.Fatalf("engine calls = %v, want the upload alone", calls)
+			}
+		})
+	}
+}
+
 // An agent publishes code it holds in the conversation: the tool bundles the files with
 // the manifest, uploads them and builds the services the manifest declares.
 func TestDeployFromSourceUploadsTheFilesAndBuildsTheManifestsServices(t *testing.T) {
 	h := newHarness(t)
-	h.engine.on(http.MethodPost, "/api/v1/source/upload", http.StatusOK, `{"commit_sha":"src-123"}`)
+	h.engine.on(http.MethodPost, "/api/v1/source/upload", http.StatusOK, uploadAnswer)
 	h.engine.on(http.MethodPost, "/api/v1/builds", http.StatusAccepted, `{"build_id":"b-9","stream_url":"/api/v1/builds/b-9/stream"}`)
 	cs := h.connect(t, h.issuer.token(t, nil))
 
@@ -94,7 +134,7 @@ func TestDeployFromSourceUploadsTheFilesAndBuildsTheManifestsServices(t *testing
 	if res.IsError {
 		t.Fatalf("deploy_from_source failed: %s", text)
 	}
-	if !strings.Contains(text, `"build_id":"b-9"`) || !strings.Contains(text, "src-123") {
+	if !strings.Contains(text, `"build_id":"b-9"`) || !strings.Contains(text, sourceID) {
 		t.Errorf("result = %s, want the build id and the source id", text)
 	}
 
@@ -120,7 +160,7 @@ func TestDeployFromSourceUploadsTheFilesAndBuildsTheManifestsServices(t *testing
 	if err := json.Unmarshal(calls[1].Body, &build); err != nil {
 		t.Fatal(err)
 	}
-	if build["project_id"] != "web" || build["environment"] != "production" || build["commit_sha"] != "src-123" {
+	if build["project_id"] != "web" || build["environment"] != "production" || build["commit_sha"] != sourceID {
 		t.Errorf("build request = %v", build)
 	}
 	apps, _ := build["apps"].([]any)

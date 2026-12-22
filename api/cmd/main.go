@@ -16,6 +16,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/health/healthhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/secrets"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildsadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
@@ -42,6 +43,10 @@ import (
 )
 
 func main() {
+	// CI runs the source path inside the final image (sourcearchive.SelfCheck).
+	if code, handled := sourcearchive.RunSelfCheck("loop-runtime-api", os.Args[1:], os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
 	silenceKlog()
 
 	logger := logging.NewLogger("api")

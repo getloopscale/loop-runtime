@@ -2,22 +2,20 @@
 # admin-evict-tenants — bulk cleanup of load-test tenants.
 #
 # Replaces the kubectl workarounds used iteratively in the L3 v1-v7 load runs.
-# Idempotent, deletes in foreign-key order, handles finalizers, safe to re-run.
+# Idempotent, handles finalizers, safe to re-run.
 #
 # The Kubernetes steps are best-effort: a resource that is already gone is not
-# an error. The database step is authoritative: it runs in one transaction and
-# a failure there fails the whole run.
+# an error. The database step is authoritative: it is the API's eviction, one
+# transaction, and a failure there fails the whole run.
 #
 # Usage:
 #   tools/admin-evict-tenants.sh --pattern 'tn-lt-%'          # default: load-test tenants
 #   tools/admin-evict-tenants.sh --pattern 'tn-lt-l3-%'       # only the L3 tenants
-#   tools/admin-evict-tenants.sh --pattern '%'  --yes         # EVERY tenant, production included
 #
 # Plan: 50k-immediate-focus (T-02)
 set -euo pipefail
 
 PATTERN="${PATTERN:-tn-lt-%}"
-YES=0
 CTX_MGMT="${CTX_MGMT:-do-sfo3-loop-runtime-infra-dev-sfo3-mgmt}"
 CTX_RUNTIME="${CTX_RUNTIME:-do-sfo3-loop-runtime-infra-dev-sfo3-runtime}"
 CTX_BUILD="${CTX_BUILD:-do-sfo3-loop-runtime-infra-dev-sfo3-build}"
@@ -25,21 +23,18 @@ CTX_BUILD="${CTX_BUILD:-do-sfo3-loop-runtime-infra-dev-sfo3-build}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --pattern) PATTERN="$2"; shift 2 ;;
-    --yes) YES=1; shift ;;
     -h|--help)
-      echo "Usage: $0 [--pattern 'SQL-LIKE-pattern'] [--yes]"
-      echo "Env: CTX_MGMT, CTX_RUNTIME, CTX_BUILD (default: dev clusters)"
+      echo "Usage: $0 [--pattern 'tn-<prefix>%']"
+      echo "Env: CTX_MGMT, CTX_RUNTIME, CTX_BUILD (default: dev clusters), API_URL (in-cluster API)"
       exit 0
       ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
   esac
 done
 
-if [ "$PATTERN" = "%" ]; then
-  if [ "$YES" -ne 1 ]; then
-    echo "ERROR: pattern='%' matches ALL tenants (including production). Add --yes to confirm." >&2
-    exit 1
-  fi
+if [ "$PATTERN" = "%" ] || [ "$PATTERN" = "tn-%" ]; then
+  echo "ERROR: pattern '$PATTERN' matches every tenant; the API eviction refuses it. Name a narrower prefix." >&2
+  exit 1
 elif ! [[ "$PATTERN" =~ ^tn-[a-z0-9-]*%$ ]]; then
   echo "ERROR: --pattern must be a tenant-id prefix followed by % (e.g. 'tn-lt-%'), got '$PATTERN'" >&2
   exit 1
@@ -101,44 +96,39 @@ NS_PREFIX="loop-runtime-${RES_PREFIX}"
     | kubectl --context="$CTX_RUNTIME" replace --raw "/api/v1/namespaces/$ns/finalize" -f - 2>/dev/null || true
 done
 
-# ---- Step 6: Database cleanup (one transaction, foreign-key order) ----
-# psql runs in a pod that reads DATABASE_URL from the api Secret, so the
-# password never appears in the pod spec. The pattern reaches psql as a
-# variable (:'pattern'), never spliced into the SQL. ON_ERROR_STOP aborts the
-# transaction on the first failing statement, and the pod's exit code is the
-# exit code of this step.
-echo "[5/6] Database cleanup..."
-JOB="psql-evict-$(date +%s)" # unique name: concurrent runs do not collide
-POD_OVERRIDES=$(jq -cn --arg job "$JOB" --arg pattern "pattern=$PATTERN" '{
+# ---- Step 6: Database cleanup, through the API ----
+# The API's eviction (POST /api/v1/admin/tenants/evict) deletes the tenants in
+# one transaction that first locks them and queues what the database alone
+# would forget: the objects of their source archives and their image
+# repositories. A DELETE run here would leave those objects stored with
+# nothing to find them. The call runs in a pod that reads the admin service
+# secret from the api Secret, so it never appears in the pod spec, and the
+# pattern reaches it as JSON built by jq. The API refuses "%"; enumerate
+# instead. curl --fail-with-body makes any answer but 2xx the exit code of
+# this step. The API must run with LOOP_RUNTIME_ADMIN_API=true.
+echo "[5/6] Database cleanup (API eviction)..."
+API_URL="${API_URL:-http://loop-runtime-api.loop-runtime-system.svc:3001}"
+# A random suffix: two runs started in the same second must not share a pod name.
+JOB="api-evict-$(date +%s)-$(od -An -N4 -tx4 /dev/urandom | tr -d ' \n')"
+BODY=$(jq -cn --arg pattern "$PATTERN" '{pattern: $pattern}')
+POD_OVERRIDES=$(jq -cn --arg job "$JOB" --arg url "$API_URL/api/v1/admin/tenants/evict" --arg body "$BODY" '{
   spec: {
-    securityContext: {runAsNonRoot: true, runAsUser: 999, seccompProfile: {type: "RuntimeDefault"}},
+    securityContext: {runAsNonRoot: true, runAsUser: 100, seccompProfile: {type: "RuntimeDefault"}},
     containers: [{
       name: $job,
-      image: "postgres:16-alpine",
-      stdin: true,
-      env: [{name: "DATABASE_URL", valueFrom: {secretKeyRef: {name: "loop-runtime-api-secrets", key: "DATABASE_URL"}}}],
+      image: "curlimages/curl:8.11.1",
+      env: [{name: "ADMIN_SECRET", valueFrom: {secretKeyRef: {name: "loop-runtime-api-secrets", key: "LOOP_RUNTIME_ADMIN_SERVICE_AUTH_SECRET"}}}],
       command: ["sh", "-c",
-        "exec psql \"${DATABASE_URL%%\\?*}?sslmode=require\" -v ON_ERROR_STOP=1 -v \"$0\" -f -",
-        $pattern],
-      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}, readOnlyRootFilesystem: false}
+        "exec curl -sS --fail-with-body --max-time 600 -X POST -H \"X-Service-Auth: ${ADMIN_SECRET}\" -H \"Content-Type: application/json\" --data \"$1\" \"$0\"",
+        $url, $body],
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}, readOnlyRootFilesystem: true}
     }]
   }
 }')
 
 kubectl --context="$CTX_MGMT" -n loop-runtime-system run "$JOB" --rm -i --restart=Never \
-  --image=postgres:16-alpine --timeout=120s --overrides="$POD_OVERRIDES" <<'SQL'
-BEGIN;
-DELETE FROM environment_targets WHERE tenant_id LIKE :'pattern';
-DELETE FROM releases WHERE build_id IN (SELECT id FROM builds WHERE tenant_id LIKE :'pattern');
-DELETE FROM build_apps WHERE build_id IN (SELECT id FROM builds WHERE tenant_id LIKE :'pattern');
-DELETE FROM builds WHERE tenant_id LIKE :'pattern';
-DELETE FROM projects WHERE tenant_id LIKE :'pattern';
-DELETE FROM subscriptions WHERE tenant_id LIKE :'pattern';
-DELETE FROM tenant_members WHERE tenant_id LIKE :'pattern';
-DELETE FROM tenants WHERE id LIKE :'pattern';
-COMMIT;
-SELECT 'tenants_remaining', COUNT(*) FROM tenants WHERE id LIKE :'pattern';
-SQL
+  --image=curlimages/curl:8.11.1 --timeout=660s --overrides="$POD_OVERRIDES"
+echo
 
 # ---- Final verification ----
 echo "[6/6] Verification..."

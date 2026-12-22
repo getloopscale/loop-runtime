@@ -31,16 +31,26 @@ func testSpec() deploycontracts.WorkflowSpec {
 		{Name: "api", Type: "server", Port: 3000, Runtime: "node"},
 	}
 	return deploycontracts.WorkflowSpec{
-		BuildID:       "build-001",
-		TenantID:      "acme",
-		ProjectID:     "my-app",
-		Environment:   "production",
-		CommitSHA:     "abc123",
-		CorrelationID: "corr-001",
-		Apps:          apps,
-		Plan:          planFromApps(apps),
+		BuildID:        "build-001",
+		TenantID:       "acme",
+		ProjectID:      "my-app",
+		Environment:    "production",
+		CommitSHA:      "abc123",
+		SourceDigest:   testSourceDigest,
+		SourceSize:     testSourceSize,
+		SourceObjectID: testSourceObject,
+		CorrelationID:  "corr-001",
+		Apps:           apps,
+		Plan:           planFromApps(apps),
 	}
 }
+
+// The archive testSpec's build downloads.
+const (
+	testSourceDigest       = "5a1f0c7e9d3b2a4c6e8f0a1b3c5d7e9f1a2b3c4d5e6f708192a3b4c5d6e7f809"
+	testSourceSize   int64 = 73_216
+	testSourceObject       = "3c2b1a09-8f7e-4d6c-9b5a-4e3f2d1c0b9a"
+)
 
 // planFromApps invokes the production deploycontracts.CreateBuildPlan pipeline on a
 // list of AppSpecs so test inputs and production semantics stay aligned.
@@ -293,14 +303,25 @@ func TestWorkflowBuilder_Build_CloneTask_UsesCWTRef(t *testing.T) {
 		t.Error("templateRef.ClusterScope should be true")
 	}
 
-	// Clone passes tenant-id + project-id (for Gitea repo name) + build-id (for MinIO path).
+	// The clone step downloads the object its reference resolved to and refuses
+	// it when its digest or size differs: those four values are all it is given.
 	// Credentials come from K8s Secret (envFrom), not workflow params.
-	paramNames := taskParamNames(task)
-	for _, expected := range []string{"tenant-id", "project-id", "build-id"} {
-		if !paramNames[expected] {
-			t.Errorf("clone-repo missing parameter: %s", expected)
+	params := taskParams(task)
+	want := map[string]string{
+		"tenant-id":     "acme",
+		"source-digest": testSourceDigest,
+		"source-object": testSourceObject,
+		"source-size":   "73216",
+	}
+	if len(params) != len(want) {
+		t.Errorf("clone-repo parameters = %v, want exactly %v", params, want)
+	}
+	for name, value := range want {
+		if params[name] != value {
+			t.Errorf("clone-repo parameter %s = %q, want %q", name, params[name], value)
 		}
 	}
+	paramNames := taskParamNames(task)
 	// Credential parameters must NOT be in workflow params (security: visible in Workflow CR)
 	for _, forbidden := range []string{"gitea-url", "gitea-token", "minio-endpoint", "minio-access-key"} {
 		if paramNames[forbidden] {
@@ -696,6 +717,16 @@ func findContainer(t *testing.T, wf *forge.Workflow, name string) *forge.Contain
 	}
 	t.Fatalf("container template %q not found", name)
 	return nil
+}
+
+func taskParams(task *forge.Task) map[string]string {
+	params := make(map[string]string, len(task.Arguments))
+	for _, p := range task.Arguments {
+		if p.Value != nil {
+			params[p.Name] = *p.Value
+		}
+	}
+	return params
 }
 
 func taskParamNames(task *forge.Task) map[string]bool {
@@ -1288,6 +1319,28 @@ func TestWorkflowBuilder_Build_RejectsNilPlan(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "Plan") {
 		t.Errorf("expected error mentioning Plan, got: %v", err)
+	}
+}
+
+// A build with no verifiable archive has nothing to download: the builder
+// refuses it rather than emit a clone step that cannot check what it fetched.
+func TestWorkflowBuilder_Build_RejectsASpecWithoutAVerifiableSource(t *testing.T) {
+	builder := NewWorkflowBuilder(testInfraParams())
+	cases := map[string]func(*deploycontracts.WorkflowSpec){
+		"no digest":        func(s *deploycontracts.WorkflowSpec) { s.SourceDigest = "" },
+		"malformed digest": func(s *deploycontracts.WorkflowSpec) { s.SourceDigest = "../../acme/source/other" },
+		"no size":          func(s *deploycontracts.WorkflowSpec) { s.SourceSize = 0 },
+		"no object":        func(s *deploycontracts.WorkflowSpec) { s.SourceObjectID = "" },
+		"malformed object": func(s *deploycontracts.WorkflowSpec) { s.SourceObjectID = "../../other/source" },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			spec := testSpec()
+			mutate(&spec)
+			if _, err := builder.Build(spec); err == nil {
+				t.Fatal("Build accepted a spec whose source cannot be verified")
+			}
+		})
 	}
 }
 

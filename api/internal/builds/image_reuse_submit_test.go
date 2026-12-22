@@ -27,8 +27,8 @@ type fakeSignedImageFinder struct {
 	lookups  []string // "tenant/project/commit"
 }
 
-func (f *fakeSignedImageFinder) FindSignedImages(_ context.Context, _ db.DBTX, tenantID, projectID, commitSHA string) (map[string]db.ReusedImage, error) {
-	f.lookups = append(f.lookups, tenantID+"/"+projectID+"/"+commitSHA)
+func (f *fakeSignedImageFinder) FindSignedImages(_ context.Context, _ db.DBTX, tenantID, projectID, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error) {
+	f.lookups = append(f.lookups, tenantID+"/"+projectID+"/"+commitSHA+"/"+sourceDigest)
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -53,6 +53,7 @@ const (
 
 func orchestratorWithFinder(f *orchestratorFakes, finder builds.SignedImageFinder) *builds.BuildOrchestrator {
 	return builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		Sources:        f.sources,
 		BuildStore:     f.buildStore,
 		ReleaseStore:   f.releaseStore,
 		EnvTargetStore: f.envTargetStore,
@@ -183,7 +184,7 @@ func TestSubmitBuild_NewCommitStillBuildsItsImage(t *testing.T) {
 
 	buildID, spec, dag := submitAndBuildWorkflow(t, f, orchestratorWithFinder(f, finder), req)
 
-	want := req.TenantID + "/" + req.ProjectID + "/new"
+	want := req.TenantID + "/" + req.ProjectID + "/new/" + anyRecordedSource.Digest
 	if len(finder.lookups) != 1 || finder.lookups[0] != want {
 		t.Errorf("signed image lookups = %v, want [%s]", finder.lookups, want)
 	}

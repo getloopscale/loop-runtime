@@ -66,6 +66,7 @@ func TestReconcile_ReusedImageIsRecordedOnTheReleaseAndAttestation(t *testing.T)
 	attestations := &recordingAttestationStore{}
 	audit := &captureAuditLogger{}
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: buildStore, ReleaseStore: releases, EnvTargetStore: envTargets,
 		EventStore: events, Workflow: &fakeWorkflowRL{}, Sync: &fakeSyncContainer{},
 		Locker: &fakeLockerContainer{}, GitOps: &fakeGitOpsContainer{commitSHA: "gitops-sha"},

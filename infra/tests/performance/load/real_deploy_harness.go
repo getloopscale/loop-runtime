@@ -8,7 +8,7 @@
 // DeploySimulator with a harness that exercises the FULL pipeline:
 //
 //	tenant provisioned via API (not SQL) →
-//	real git bundle from fixtures →
+//	tar.gz of the fixture uploaded as the source →
 //	Argo Workflow builds a real image →
 //	ArgoCD syncs manifests →
 //	pod runs on runtime cluster →
@@ -19,22 +19,29 @@
 package load
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
-	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/getloopscale/loop-runtime/pkg/sourceupload"
 )
 
 // RealDeployHarness exercises the complete LoopRuntime deploy pipeline using
-// real git bundles built from fixture directories. Unlike DeploySimulator
+// tar.gz sources packed from fixture directories. Unlike DeploySimulator
 // which uploads a fake git header (builds always fail), this harness
 // produces REAL running apps that respond to HTTP requests.
 type RealDeployHarness struct {
@@ -43,25 +50,8 @@ type RealDeployHarness struct {
 	serviceAuth     string
 	bootstrapSecret string
 	client          *http.Client
-	bundleBytes     []byte       // pre-built git bundle from fixture
-	apps            []fixtureApp // parsed from fixture's loopzero.yaml
-}
-
-// fixtureApp captures one app entry from the fixture's loopzero.yaml so the
-// harness can build a faithful POST /v1/builds payload that matches what
-// the LoopRuntime API would receive from a real `loopscale deploy` command.
-//
-// CHG-002b 2026-04-27: previously the harness hardcoded apps=[{api,node,3000}]
-// which silently dropped 3 of 4 apps when the fixture was dogfood-monorepo.
-// This led to ArgoCD sync succeeding for `api` only and the verify URL
-// (gateway) timing out at 240s with a misleading "app never returned 200"
-// failure message that hid the underlying scoping bug.
-type fixtureApp struct {
-	Name      string
-	Type      string // server | worker | frontend
-	Framework string // node | nestjs | express | nextjs | ...
-	Path      string // monorepo subdir; empty for single-app
-	Port      int    // 0 for worker / non-server
+	bundleBytes     []byte                 // tar.gz of the fixture, packed once
+	apps            []sourceupload.Service // from the fixture's loopzero.yaml
 }
 
 // RealDeployConfig configures the harness.
@@ -91,11 +81,12 @@ type RealDeployConfig struct {
 // this, multi-app fixtures (dogfood-monorepo, multi-app) would only
 // build their first app, breaking L3-realistic verification.
 func NewRealDeployHarness(cfg RealDeployConfig) (*RealDeployHarness, error) {
-	bundle, err := PrepareFixtureBundle(cfg.FixturePath)
+	bundle, err := PrepareFixtureArchive(cfg.FixturePath)
 	if err != nil {
 		return nil, fmt.Errorf("prepare fixture bundle from %s: %w", cfg.FixturePath, err)
 	}
-	apps, err := parseFixtureApps(cfg.FixturePath)
+	fixturePacked(cfg.FixturePath)
+	apps, err := ArchiveServices(bundle)
 	if err != nil {
 		return nil, fmt.Errorf("parse fixture loopzero.yaml at %s: %w", cfg.FixturePath, err)
 	}
@@ -117,59 +108,57 @@ func NewRealDeployHarness(cfg RealDeployConfig) (*RealDeployHarness, error) {
 	}, nil
 }
 
-// buildAppsPayload converts parsed fixture apps into the JSON shape the
-// LoopRuntime /v1/builds endpoint expects. Render derives from app type:
-//   - server / frontend / nextjs => "server" (HTTP-fronted container)
-//   - worker => "worker" (no HTTP, no port mapping)
-//   - frontend with framework=nextjs is still "server" because Next runs
-//     as a Node server unless explicitly static-exported.
-func buildAppsPayload(apps []fixtureApp) []map[string]interface{} {
-	out := make([]map[string]interface{}, 0, len(apps))
-	for _, a := range apps {
-		render := "server"
-		if a.Type == "worker" {
-			render = "worker"
-		}
-		entry := map[string]interface{}{
-			"name":      a.Name,
-			"build":     "buildpack",
-			"framework": a.Framework,
-			"render":    render,
-		}
-		if render == "server" {
-			port := a.Port
-			if port == 0 {
-				port = 3000
-			}
-			entry["port"] = port
-		}
-		if a.Path != "" {
-			entry["path"] = a.Path
-		}
-		out = append(out, entry)
+// fixturePacked runs between packing the fixture and reading its services; a
+// test changes the fixture there, as an editor could while the bench starts.
+var fixturePacked = func(string) {}
+
+// pythonFrameworks and nodeFrameworks name the frameworks a fixture may declare
+// for each runtime the API builds; services.json knows only node and python.
+var (
+	pythonFrameworks = map[string]bool{"python": true, "fastapi": true, "flask": true, "django": true}
+	nodeFrameworks   = map[string]bool{"node": true, "express": true, "nestjs": true, "nextjs": true}
+)
+
+// FixtureServices packs the fixture and returns the services of the packed
+// archive, as ArchiveServices reads them.
+func FixtureServices(fixturePath string) ([]sourceupload.Service, error) {
+	bundle, err := PrepareFixtureArchive(fixturePath)
+	if err != nil {
+		return nil, err
 	}
-	return out
+	return ArchiveServices(bundle)
 }
 
-// parseFixtureApps reads <fixture>/loopzero.yaml and produces a deterministic
-// app list ordered by name. We use a tolerant parser instead of pulling in
-// the production CLI types (cli/) because the load tests live in a Go
-// module that does not import TypeScript code.
-func parseFixtureApps(fixturePath string) ([]fixtureApp, error) {
-	abs, err := filepath.Abs(fixturePath)
+// ArchiveServices reads loopzero.yaml from the tar.gz the bench uploads and
+// returns its apps, ordered by name, as the services a real `loopscale deploy`
+// declares. It reads the archive, not the fixture directory, so the services
+// and the source the build receives come from one read. The runtime comes from
+// `runtime`, or else from the framework; the start command from `start`, or
+// else from the start script of the app's package.json in the archive; the
+// health path from `healthcheck`; the build mode from `build` when it names one
+// ("dockerfile"), as services.json does. A fixture whose app has no runtime or start
+// command is refused, because the API builds no service without them. A worker
+// still declares a port, as services.json requires one. A `build` written as
+// an object (a command and its output) is not a mode and is not carried.
+func ArchiveServices(bundle []byte) ([]sourceupload.Service, error) {
+	files, err := archiveFiles(bundle, func(name string) bool { return name == "loopzero.yaml" })
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(filepath.Join(abs, "loopzero.yaml"))
-	if err != nil {
-		return nil, err
+	data, ok := files["loopzero.yaml"]
+	if !ok {
+		return nil, fmt.Errorf("the archive holds no loopzero.yaml")
 	}
 	var raw struct {
 		Apps map[string]struct {
-			Type      string `yaml:"type"`
-			Framework string `yaml:"framework"`
-			Path      string `yaml:"path"`
-			Port      int    `yaml:"port"`
+			Type        string    `yaml:"type"`
+			Framework   string    `yaml:"framework"`
+			Runtime     string    `yaml:"runtime"`
+			Start       string    `yaml:"start"`
+			Path        string    `yaml:"path"`
+			Port        int       `yaml:"port"`
+			Healthcheck string    `yaml:"healthcheck"`
+			Build       yaml.Node `yaml:"build"`
 		} `yaml:"apps"`
 	}
 	if err := yaml.Unmarshal(data, &raw); err != nil {
@@ -180,42 +169,114 @@ func parseFixtureApps(fixturePath string) ([]fixtureApp, error) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	out := make([]fixtureApp, 0, len(names))
+	// The package.json of each app without a start command, read in a second
+	// pass: the archive is read for those files only.
+	packages := map[string]bool{}
+	for _, name := range names {
+		if raw.Apps[name].Start == "" {
+			packages[path.Join(raw.Apps[name].Path, "package.json")] = true
+		}
+	}
+	if len(packages) > 0 {
+		more, err := archiveFiles(bundle, func(name string) bool { return packages[name] })
+		if err != nil {
+			return nil, err
+		}
+		for name, data := range more {
+			files[name] = data
+		}
+	}
+	out := make([]sourceupload.Service, 0, len(names))
 	for _, name := range names {
 		a := raw.Apps[name]
-		// LoopRuntime defaults to port 3000 for server/frontend when omitted.
-		port := a.Port
-		if port == 0 && (a.Type == "server" || a.Type == "frontend" || a.Type == "") {
-			port = 3000
+		svc := sourceupload.Service{Name: name, Runtime: a.Runtime, Start: a.Start, Path: a.Path, Port: a.Port, Health: a.Healthcheck}
+		if a.Build.Kind == yaml.ScalarNode {
+			svc.Build = a.Build.Value
 		}
-		typ := a.Type
-		if typ == "" {
-			typ = "server"
+		if a.Type == "worker" {
+			svc.Type = "worker"
+		}
+		if svc.Port == 0 {
+			svc.Port = 3000
 		}
 		framework := a.Framework
 		if framework == "" {
 			framework = "node"
 		}
-		out = append(out, fixtureApp{
-			Name:      name,
-			Type:      typ,
-			Framework: framework,
-			Path:      a.Path,
-			Port:      port,
-		})
+		if svc.Runtime == "" {
+			switch {
+			case nodeFrameworks[framework]:
+				svc.Runtime = "node"
+			case pythonFrameworks[framework]:
+				svc.Runtime = "python"
+			default:
+				return nil, fmt.Errorf("app %s: framework %q has no runtime the API builds (node or python); set runtime in loopzero.yaml", name, framework)
+			}
+		}
+		if svc.Start == "" {
+			start, err := packageStartScript(files, a.Path)
+			if err != nil {
+				return nil, fmt.Errorf("app %s: no start in loopzero.yaml and %w", name, err)
+			}
+			svc.Start = start
+		}
+		out = append(out, svc)
 	}
 	return out, nil
 }
 
-// PrepareFixtureBundle creates a real git bundle from a fixture directory.
-// This runs ONCE before the load test, not per-tenant.
-//
-// Steps:
-//  1. Copy fixture to a temp dir (so we don't pollute the fixture)
-//  2. git init + git add + git commit
-//  3. git bundle create bundle.bin HEAD
-//  4. Return bundle bytes
-func PrepareFixtureBundle(fixturePath string) ([]byte, error) {
+// archiveFiles returns the regular files of a tar.gz that want names, by their
+// cleaned path; the others are skipped without being held.
+func archiveFiles(bundle []byte, want func(name string) bool) (map[string][]byte, error) {
+	gz, err := gzip.NewReader(bytes.NewReader(bundle))
+	if err != nil {
+		return nil, fmt.Errorf("read the archive: %w", err)
+	}
+	tr := tar.NewReader(gz)
+	files := map[string][]byte{}
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return files, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read the archive: %w", err)
+		}
+		if hdr.Typeflag != tar.TypeReg || !want(path.Clean(hdr.Name)) {
+			continue
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			return nil, fmt.Errorf("read %s from the archive: %w", hdr.Name, err)
+		}
+		files[path.Clean(hdr.Name)] = data
+	}
+}
+
+func packageStartScript(files map[string][]byte, dir string) (string, error) {
+	name := path.Join(dir, "package.json")
+	data, ok := files[name]
+	if !ok {
+		return "", fmt.Errorf("no %s to read a start script from", name)
+	}
+	var pkg struct {
+		Scripts map[string]string `json:"scripts"`
+	}
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return "", fmt.Errorf("read %s: %w", name, err)
+	}
+	if pkg.Scripts["start"] == "" {
+		return "", fmt.Errorf("%s has no start script", name)
+	}
+	return pkg.Scripts["start"], nil
+}
+
+// PrepareFixtureArchive packs a fixture directory as the tar.gz the source
+// upload takes: the project's files at the root of the archive, without any
+// repository data. It runs once before the load test, not per tenant. The API
+// repacks what it receives into its canonical form, so the order and metadata
+// of the entries here do not matter.
+func PrepareFixtureArchive(fixturePath string) ([]byte, error) {
 	abs, err := filepath.Abs(fixturePath)
 	if err != nil {
 		return nil, fmt.Errorf("resolve path: %w", err)
@@ -223,46 +284,67 @@ func PrepareFixtureBundle(fixturePath string) ([]byte, error) {
 	if _, err := os.Stat(abs); err != nil {
 		return nil, fmt.Errorf("fixture not found at %s: %w", abs, err)
 	}
-
-	tmpDir, err := os.MkdirTemp("", "loop-runtime-fixture-*")
-	if err != nil {
-		return nil, fmt.Errorf("create temp dir: %w", err)
-	}
-	defer os.RemoveAll(tmpDir)
-
-	// Copy fixture to temp dir
-	if err := copyDir(abs, tmpDir); err != nil {
-		return nil, fmt.Errorf("copy fixture: %w", err)
-	}
-
-	// Remove any existing .git (fixture should not have one)
-	os.RemoveAll(filepath.Join(tmpDir, ".git"))
-
-	// git init + add + commit
-	cmds := [][]string{
-		{"git", "init", "-q", "."},
-		{"git", "config", "user.email", "loadtest@loop-runtime.test"},
-		{"git", "config", "user.name", "Load Test"},
-		{"git", "add", "-A"},
-		{"git", "commit", "-q", "-m", "load test fixture"},
-	}
-	for _, args := range cmds {
-		cmd := exec.Command(args[0], args[1:]...)
-		cmd.Dir = tmpDir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("git %s: %w: %s", args[1], err, string(out))
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	err = filepath.WalkDir(abs, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
+		rel, err := filepath.Rel(abs, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		if d.Name() == ".git" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() && !info.IsDir() {
+			return fmt.Errorf("fixture entry %s is neither a file nor a directory", rel)
+		}
+		hdr, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return fmt.Errorf("header for %s: %w", rel, err)
+		}
+		hdr.Name = filepath.ToSlash(rel)
+		if info.IsDir() {
+			hdr.Name += "/"
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return fmt.Errorf("write header for %s: %w", rel, err)
+		}
+		if info.IsDir() {
+			return nil
+		}
+		f, err := os.Open(path) //nolint:gosec // a path inside the fixture
+		if err != nil {
+			return err
+		}
+		defer f.Close() //nolint:errcheck // read-only
+		if _, err := io.Copy(tw, f); err != nil {
+			return fmt.Errorf("write %s: %w", rel, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("pack fixture %s: %w", abs, err)
 	}
-
-	// git bundle create
-	bundlePath := filepath.Join(tmpDir, "bundle.bin")
-	cmd := exec.Command("git", "bundle", "create", bundlePath, "HEAD")
-	cmd.Dir = tmpDir
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("git bundle create: %w: %s", err, string(out))
+	if err := tw.Close(); err != nil {
+		return nil, fmt.Errorf("close tar: %w", err)
 	}
-
-	return os.ReadFile(bundlePath)
+	if err := gz.Close(); err != nil {
+		return nil, fmt.Errorf("close gzip: %w", err)
+	}
+	return buf.Bytes(), nil
 }
 
 // TenantIdentity represents a synthetic tenant for load testing.
@@ -469,7 +551,7 @@ func (h *RealDeployHarness) RealDeploy(ctx context.Context, t TenantIdentity) Fu
 	totalStart := time.Now()
 
 	// Stage 1: Upload real bundle
-	commitSHA, uploadDur, err := h.uploadRealBundle(ctx, t)
+	commitSHA, uploadDur, err := h.UploadSource(ctx, t)
 	result.Stages.Upload = uploadDur
 	if err != nil {
 		result.Error = fmt.Sprintf("upload: %v", err)
@@ -540,18 +622,15 @@ func (h *RealDeployHarness) setAuth(req *http.Request, t TenantIdentity) {
 	ServiceAuthHeaders(h.serviceAuth, t)(req)
 }
 
-func (h *RealDeployHarness) uploadRealBundle(ctx context.Context, t TenantIdentity) (string, time.Duration, error) {
+// UploadSource uploads the fixture with its services.json as tenant t and
+// returns the commit SHA the API recorded.
+func (h *RealDeployHarness) UploadSource(ctx context.Context, t TenantIdentity) (string, time.Duration, error) {
 	start := time.Now()
-	loopRuntimeYAML := fmt.Sprintf(`version: 2
-project: %s
-apps:
-  api:
-    build: buildpack
-    framework: node
-    render: server
-    port: 3000
-`, t.ProjectName)
-	sha, err := UploadSource(ctx, h.client, h.apiURL, ServiceAuthHeaders(h.serviceAuth, t), loopRuntimeYAML, h.bundleBytes)
+	services, err := sourceupload.ServicesJSON(t.ProjectName, h.apps)
+	if err != nil {
+		return "", 0, err
+	}
+	sha, err := sourceupload.Upload(ctx, h.client, h.apiURL, ServiceAuthHeaders(h.serviceAuth, t), services, h.bundleBytes)
 	return sha, time.Since(start), err
 }
 
@@ -579,7 +658,7 @@ func (h *RealDeployHarness) SubmitBuild(ctx context.Context, t TenantIdentity, c
 		"project_id":  t.ProjectName,
 		"environment": "production",
 		"commit_sha":  commitSHA,
-		"apps":        buildAppsPayload(h.apps),
+		"apps":        sourceupload.BuildApps(h.apps),
 	}
 	key := fmt.Sprintf("lt-%s-%d", t.TenantID, time.Now().UnixNano())
 	id, err := h.buildsFor(t).SubmitBuild(ctx, payload, key)
@@ -637,34 +716,3 @@ func (h *RealDeployHarness) appURLForApp(t TenantIdentity, appName string) strin
 }
 
 // --- Helpers ---
-
-func copyDir(src, dst string) error {
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		srcPath := filepath.Join(src, entry.Name())
-		dstPath := filepath.Join(dst, entry.Name())
-		if entry.Name() == ".git" {
-			continue
-		}
-		if entry.IsDir() {
-			if err := os.MkdirAll(dstPath, 0755); err != nil {
-				return err
-			}
-			if err := copyDir(srcPath, dstPath); err != nil {
-				return err
-			}
-		} else {
-			data, err := os.ReadFile(srcPath)
-			if err != nil {
-				return err
-			}
-			if err := os.WriteFile(dstPath, data, 0644); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}

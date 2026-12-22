@@ -43,6 +43,7 @@ func (a *TenantDBDeleterAdapter) DeleteTenantsFKOrdered(ctx context.Context, ten
 		Tenants:              c.Tenants,
 		MeteringCursors:      c.MeteringCursors,
 		RegistryRepositories: c.RegistryRepositories,
+		SourceArchives:       c.SourceArchives,
 	}, nil
 }
 

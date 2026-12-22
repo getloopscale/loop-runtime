@@ -5,9 +5,12 @@ package minio
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -126,6 +129,131 @@ func TestAdminEndpoint_TakesTLSFromTheScheme(t *testing.T) {
 		host, secure, err := adminEndpoint(c.in)
 		if (err != nil) != c.wantsError || host != c.host || secure != c.secure {
 			t.Errorf("adminEndpoint(%q) = (%q, %v, %v), want (%q, %v, error=%v)", c.in, host, secure, err, c.host, c.secure, c.wantsError)
+		}
+	}
+}
+
+// policyServer answers the admin API for an existing user and keeps the canned
+// policy each reconcile writes.
+func policyServer(t *testing.T) (*AdminProvisioner, *atomic.Value) {
+	t.Helper()
+	var policy atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/user-info"):
+			_, _ = w.Write([]byte(`{"status":"enabled"}`))
+		case strings.HasSuffix(r.URL.Path, "/add-canned-policy"):
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read policy: %v", err)
+			}
+			policy.Store(body)
+		case strings.Contains(r.URL.Path, "/policy/attach"):
+			body, err := madmin.EncryptData("secret12345", []byte(`{}`))
+			if err != nil {
+				t.Errorf("encrypt attach response: %v", err)
+			}
+			_, _ = w.Write(body)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	p, err := NewAdminProvisioner(AdminConfig{Endpoint: srv.URL, AccessKey: "admin", SecretKey: "secret12345"})
+	if err != nil {
+		t.Fatalf("NewAdminProvisioner: %v", err)
+	}
+	return p, &policy
+}
+
+// allows reports whether a statement of the policy allows action on resource,
+// with a ListBucket prefix when one is given. It reads only the forms the
+// provisioner writes: exact actions, resources that are exact or end in "/*",
+// and a StringLike s3:prefix condition ending in "/*".
+func allows(t *testing.T, raw []byte, action, resource, prefix string) bool {
+	t.Helper()
+	var doc struct {
+		Statement []struct {
+			Effect    string
+			Action    []string
+			Resource  []string
+			Condition map[string]map[string]string
+		}
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("policy is not JSON: %v\n%s", err, raw)
+	}
+	match := func(pattern, value string) bool {
+		if strings.HasSuffix(pattern, "/*") {
+			return strings.HasPrefix(value, strings.TrimSuffix(pattern, "*"))
+		}
+		return pattern == value
+	}
+	for _, st := range doc.Statement {
+		if st.Effect != "Allow" || !slices.Contains(st.Action, action) {
+			continue
+		}
+		for _, r := range st.Resource {
+			if !match(r, resource) {
+				continue
+			}
+			if want, ok := st.Condition["StringLike"]["s3:prefix"]; ok && !match(want, prefix) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// The dependency cache of a build sits in loop-runtime-build-cache under the
+// tenant's prefix (cwt-cache-save/restore). The tenant's credentials must
+// reach it there, and only there; a reconcile of an existing user rewrites the
+// policy, so tenants provisioned before the cache bucket existed get it too.
+func TestTheTenantPolicyReachesItsOwnDependencyCache(t *testing.T) {
+	p, policy := policyServer(t)
+	if _, _, err := p.EnsureTenantCredentials(context.Background(), "acme"); err != nil {
+		t.Fatalf("EnsureTenantCredentials: %v", err)
+	}
+	raw, ok := policy.Load().([]byte)
+	if !ok {
+		t.Fatal("reconciling an existing user wrote no policy")
+	}
+	key := "arn:aws:s3:::loop-runtime-build-cache/acme/cache/deps/acme/shop/npm-1a2b3c.tar.gz"
+	for _, action := range []string{"s3:GetObject", "s3:PutObject"} {
+		if !allows(t, raw, action, key, "") {
+			t.Errorf("the policy does not allow %s on the tenant's cache entry\n%s", action, raw)
+		}
+	}
+	if !allows(t, raw, "s3:ListBucket", "arn:aws:s3:::loop-runtime-build-cache", "acme/cache/deps/") {
+		t.Errorf("the policy does not allow listing the tenant's cache prefix\n%s", raw)
+	}
+	other := "arn:aws:s3:::loop-runtime-build-cache/globex/cache/deps/globex/shop/npm-1a2b3c.tar.gz"
+	if allows(t, raw, "s3:GetObject", other, "") || allows(t, raw, "s3:ListBucket", "arn:aws:s3:::loop-runtime-build-cache", "globex/") {
+		t.Errorf("the policy reaches another tenant's cache\n%s", raw)
+	}
+	if !allows(t, raw, "s3:GetObject", "arn:aws:s3:::loop-runtime-builds/acme/source/sha256/x.tar.gz", "") {
+		t.Errorf("the policy lost the tenant's sources\n%s", raw)
+	}
+}
+
+// A build reads its tenant's sources and never writes them: only the API
+// publishes and removes sources, with its own credentials. The cache is the
+// one place a build writes.
+func TestTheTenantPolicyOnlyReadsItsSources(t *testing.T) {
+	p, policy := policyServer(t)
+	if _, _, err := p.EnsureTenantCredentials(context.Background(), "acme"); err != nil {
+		t.Fatalf("EnsureTenantCredentials: %v", err)
+	}
+	raw, ok := policy.Load().([]byte)
+	if !ok {
+		t.Fatal("reconciling an existing user wrote no policy")
+	}
+	source := "arn:aws:s3:::loop-runtime-builds/acme/source/sha256/" + strings.Repeat("a", 64) + "/00000000-0000-4000-8000-000000000001.tar.gz"
+	if !allows(t, raw, "s3:GetObject", source, "") {
+		t.Errorf("the policy does not let a build read its source\n%s", raw)
+	}
+	for _, action := range []string{"s3:PutObject", "s3:DeleteObject"} {
+		if allows(t, raw, action, source, "") {
+			t.Errorf("the policy lets a build %s its tenant's sources\n%s", action, raw)
 		}
 	}
 }

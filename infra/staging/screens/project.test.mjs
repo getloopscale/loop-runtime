@@ -34,10 +34,12 @@ function fakeClock() {
   return { now: () => ms, sleep: async (wait) => { ms += wait } }
 }
 
+const digest = 'ab'.repeat(32)
+const sourceID = `ch-${digest}`
 const statusPath = `/engine/api/v1/projects/${project}/status?env=production`
 const deployRoutes = (overrides = {}) => ({
   'POST /engine/api/v1/projects': { status: 201, json: { name: project, team: 'tn-x' } },
-  'POST /engine/api/v1/source/upload': { status: 201, json: { commit_sha: 'src-1' } },
+  'POST /engine/api/v1/source/upload': { status: 201, json: { commit_sha: sourceID, source_digest: digest, source_size: 42, apps: ['app'] } },
   'POST /engine/api/v1/builds': { status: 202, json: { build_id: 'b-1' } },
   'GET /engine/api/v1/builds/b-1': [{ status: 200, json: { status: 'BUILDING' } }, { status: 200, json: { status: 'SUCCEEDED' } }],
   [`GET ${statusPath}`]: [{ status: 200, json: { active_release: null } }, { status: 200, json: { active_release: { id: 'r-1', build_id: 'b-1', status: 'ACTIVE' } } }],
@@ -67,7 +69,7 @@ test('the pass creates its project and waits until the probe app is the active p
   const upload = engine.calls[1]
   assert.equal(upload.path, '/engine/api/v1/source/upload')
   assert.deepEqual(upload.files.map((f) => f.field), ['services_json', 'bundle'], 'the API refuses a bundle sent before its manifest')
-  assert.deepEqual(engine.calls[2].body, { project_id: project, environment: 'production', commit_sha: 'src-1', apps: source.apps })
+  assert.deepEqual(engine.calls[2].body, { project_id: project, environment: 'production', commit_sha: sourceID, apps: source.apps })
   assert.equal(engine.calls.at(-1).path, statusPath)
 })
 
@@ -90,6 +92,26 @@ test('a project this pass already made with no active release gets the probe app
   await setUpProject(engine.request, project, probeSource(probeDir, project), { ...fakeClock(), timeoutMs: 60_000, pollMs: 5_000 })
   assert.ok(engine.calls.some((c) => c.path === '/engine/api/v1/builds'), 'no build was submitted')
 })
+
+// The pass builds only a source the upload answer pins: ch- and the digest of the archive
+// the API stored, with its size and apps. Any other answer stops the setup with no build.
+for (const [name, answer] of Object.entries({
+  'a commit_sha alone': { commit_sha: 'src-1' },
+  'a reference of another digest': { commit_sha: `ch-${'cd'.repeat(32)}`, source_digest: digest, source_size: 42, apps: ['app'] },
+  'no size': { commit_sha: sourceID, source_digest: digest, apps: ['app'] },
+  'a size of zero': { commit_sha: sourceID, source_digest: digest, source_size: 0, apps: ['app'] },
+  'no apps': { commit_sha: sourceID, source_digest: digest, source_size: 42 },
+  'an app that is null': { commit_sha: sourceID, source_digest: digest, source_size: 42, apps: [null] },
+  'an app that is a number': { commit_sha: sourceID, source_digest: digest, source_size: 42, apps: [1] },
+  'a digest that is a list': { commit_sha: sourceID, source_digest: [digest], source_size: 42, apps: ['app'] },
+})) {
+  test(`an upload answer with ${name} stops the setup before a build`, async () => {
+    const engine = fakeEngine(deployRoutes({ 'POST /engine/api/v1/source/upload': { status: 200, json: answer } }))
+    await assert.rejects(setUpProject(engine.request, project, probeSource(probeDir, project), { ...fakeClock(), timeoutMs: 60_000, pollMs: 5_000 }),
+      /does not pin the archive the API stored/)
+    assert.ok(!engine.calls.some((c) => c.path === '/engine/api/v1/builds'), 'a build was submitted')
+  })
+}
 
 test('a failed build stops the setup with the build error', async () => {
   const engine = fakeEngine(deployRoutes({ 'GET /engine/api/v1/builds/b-1': { status: 200, json: { status: 'BUILD_FAILED', error: 'npm ci exited 1' } } }))

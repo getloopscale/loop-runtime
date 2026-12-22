@@ -27,6 +27,8 @@ import "context"
 // during a single call to DeleteTenantsFKOrdered. Exposed for auditing
 // and for the AdminEvictHandler response.
 type TenantDeletionCounts struct {
+	// SourceArchives counts the source archives queued for removal.
+	SourceArchives     int64 `json:"source_archives"`
 	EnvironmentTargets int64 `json:"environment_targets"`
 	Releases           int64 `json:"releases"`
 	BuildApps          int64 `json:"build_apps"`

@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 //
-// Plan v1.2 T1.2 (cutover-deep-review-hardening): integration test that
-// POST /api/v1/source/upload returns HTTP 400 with code
-// INVALID_TENANT_OR_PROJECT when the source store rejects tenant/project IDs
-// that fail DNS-1123 validation. Proves errors.Is wiring in
-// internal/routes/source.go is intact end-to-end through the chi router.
+// POST /api/v1/source/upload through the chi router refuses a Git bundle with
+// HTTP 400 SOURCE_ARCHIVE_REJECTED: the build runs no Git, so the only source
+// it accepts is a gzip-compressed tar, and nothing is stored for a refused one.
 
 package server_test
 
@@ -13,7 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/environments/environmentshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/logs/logshttp"
@@ -33,16 +31,36 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/domains/domainshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/repositories/repositorieshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/server"
-	"github.com/getloopscale/loop-runtime/api/internal/source"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 )
 
-// stubInvalidProjectSourceStore mimics what GiteaSourceStore returns when
-// sourceRepoName rejects the supplied tenant/project IDs.
-type stubInvalidProjectSourceStore struct{}
+// countingObjects counts what the route stored.
+type countingObjects struct{ uploads int }
 
-func (s *stubInvalidProjectSourceStore) PushBundle(_ context.Context, _, projectID string, _ io.Reader) (source.PushResult, error) {
-	return source.PushResult{}, fmt.Errorf("gitea source: %w: projectID must match DNS-1123 (got %q)",
-		source.ErrInvalidTenantOrProject, projectID)
+func (c *countingObjects) Upload(_ context.Context, _, _ string, data io.Reader) error {
+	_, _ = io.Copy(io.Discard, data)
+	c.uploads++
+	return nil
+}
+
+// emptySourceArchives records nothing and resolves nothing.
+type emptySourceArchives struct{}
+
+func (x emptySourceArchives) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context, string) error) error {
+	// A fake stores every archive under one object id.
+	rec.ObjectID = "00000000-0000-4000-8000-000000000001"
+	if err := store(ctx, sourcearchive.ObjectKey(tenantID, rec.Digest, rec.ObjectID)); err != nil {
+		return err
+	}
+	return x.recordArchive(ctx, tenantID, ref, rec)
+}
+
+func (emptySourceArchives) recordArchive(context.Context, string, string, sourcearchive.Record) error {
+	return errors.New("unexpected record of a refused upload")
+}
+
+func (emptySourceArchives) Lookup(context.Context, string, string) (sourcearchive.Record, error) {
+	return sourcearchive.Record{}, sourcearchive.ErrNotRecorded
 }
 
 func newValidSourceUploadReq(t *testing.T, projectName string) *http.Request {
@@ -87,11 +105,8 @@ func newValidSourceUploadReq(t *testing.T, projectName string) *http.Request {
 	return req
 }
 
-// TestSourceUpload_PathTraversalTenant_Returns400 — Plan v1.2 T1.2.
-// When the source store rejects tenant/project IDs that fail DNS-1123,
-// the route MUST return HTTP 400 with INVALID_TENANT_OR_PROJECT code so
-// the user sees an actionable validation error (not a generic 500).
-func TestSourceUpload_PathTraversalTenant_Returns400(t *testing.T) {
+func TestSourceUpload_GitBundleIsRejected_Returns400(t *testing.T) {
+	objects := &countingObjects{}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 
 	cfg := server.Config{
@@ -102,7 +117,8 @@ func TestSourceUpload_PathTraversalTenant_Returns400(t *testing.T) {
 		MemberStore:          &stubMemberStore{},
 		ProjectStore:         &stubProjectStore{},
 		TenantCRMgr:          &stubTenantCRManager{},
-		SourceStore:          &stubInvalidProjectSourceStore{},
+		ObjectUploader:       objects,
+		SourceArchives:       emptySourceArchives{},
 		EventStore:           &stubEventStore{},
 		BuildStoreReader:     &stubBuildReader{},
 		BootstrapStore:       &stubBootstrapStore{},
@@ -126,15 +142,15 @@ func TestSourceUpload_PathTraversalTenant_Returns400(t *testing.T) {
 	}
 
 	router := server.NewRouter(cfg)
-	// Project name that would survive services.json regex validation but be
-	// rejected at the source store boundary — proves the route-level guard
-	// fires regardless of upstream validators.
-	req := newValidSourceUploadReq(t, "proj-with-traversal")
+	req := newValidSourceUploadReq(t, "proj")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 (INVALID_TENANT_OR_PROJECT), got %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 400 (SOURCE_ARCHIVE_REJECTED), got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if objects.uploads != 0 {
+		t.Fatalf("a refused Git bundle stored %d objects", objects.uploads)
 	}
 
 	var body map[string]any
@@ -142,7 +158,7 @@ func TestSourceUpload_PathTraversalTenant_Returns400(t *testing.T) {
 		t.Fatalf("response body is not JSON: %v", err)
 	}
 	code, _ := body["code"].(string)
-	if code != "INVALID_TENANT_OR_PROJECT" {
-		t.Errorf("expected code INVALID_TENANT_OR_PROJECT, got %q (body=%v)", code, body)
+	if code != "SOURCE_ARCHIVE_REJECTED" {
+		t.Errorf("expected code SOURCE_ARCHIVE_REJECTED, got %q (body=%v)", code, body)
 	}
 }

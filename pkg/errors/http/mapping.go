@@ -74,20 +74,23 @@ func defaultStatusByCode() map[string]int {
 		"PROJECT_EXISTS":             http.StatusConflict, // 409
 		"RELEASE_IMAGE_NOT_RECORDED": http.StatusConflict, // 409
 		"SYNC_OPERATION_IN_PROGRESS": http.StatusConflict, // 409
+		"SOURCE_CHANGED":             http.StatusConflict, // 409
 		"CONCURRENT_ACTIVATION":      http.StatusConflict, // 409 — partial unique index idx_releases_active_unique (migration 000022)
 
-		"TENANT_NOT_FOUND":           http.StatusNotFound, // 404
-		"PROJECT_NOT_FOUND":          http.StatusNotFound, // 404
-		"PROJECT_DELETION_NOT_FOUND": http.StatusNotFound, // 404
-		"BUILD_NOT_FOUND":            http.StatusNotFound, // 404
-		"RELEASE_NOT_FOUND":          http.StatusNotFound, // 404
-		"PREVIEW_NOT_FOUND":          http.StatusNotFound, // 404
-		"ARTIFACT_NOT_FOUND":         http.StatusNotFound, // 404
-		"NO_ACTIVE_RELEASE":          http.StatusNotFound, // 404
-		"NO_PREVIOUS_RELEASE":        http.StatusNotFound, // 404
-		"DOMAIN_NOT_FOUND":           http.StatusNotFound, // 404
-		"REPOSITORY_NOT_LINKED":      http.StatusNotFound, // 404
-		"ENVIRONMENT_NOT_FOUND":      http.StatusNotFound, // 404
+		"TENANT_NOT_FOUND":           http.StatusNotFound,   // 404
+		"PROJECT_NOT_FOUND":          http.StatusNotFound,   // 404
+		"SOURCE_NOT_FOUND":           http.StatusNotFound,   // 404
+		"SOURCE_ARCHIVE_REJECTED":    http.StatusBadRequest, // 400
+		"PROJECT_DELETION_NOT_FOUND": http.StatusNotFound,   // 404
+		"BUILD_NOT_FOUND":            http.StatusNotFound,   // 404
+		"RELEASE_NOT_FOUND":          http.StatusNotFound,   // 404
+		"PREVIEW_NOT_FOUND":          http.StatusNotFound,   // 404
+		"ARTIFACT_NOT_FOUND":         http.StatusNotFound,   // 404
+		"NO_ACTIVE_RELEASE":          http.StatusNotFound,   // 404
+		"NO_PREVIOUS_RELEASE":        http.StatusNotFound,   // 404
+		"DOMAIN_NOT_FOUND":           http.StatusNotFound,   // 404
+		"REPOSITORY_NOT_LINKED":      http.StatusNotFound,   // 404
+		"ENVIRONMENT_NOT_FOUND":      http.StatusNotFound,   // 404
 
 		"INVALID_NAME":              http.StatusBadRequest,      // 400
 		"INVALID_REQUEST":           http.StatusBadRequest,      // 400

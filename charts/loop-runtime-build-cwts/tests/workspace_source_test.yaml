@@ -1,0 +1,43 @@
+# helm-unittest: the clone step publishes the source as the directory "source"
+# of the workspace volume, by one rename (source-unpack). The other steps mount
+# that directory, and only it, as /workspace, so none of them sees a tree being
+# extracted or the clone step's records beside it.
+
+suite: every step sees the published source as its workspace
+templates:
+  - cwt-clone.yaml
+  - cwt-cache-restore.yaml
+  - cwt-cache-save.yaml
+
+tests:
+  - it: unpacks into the source directory of the volume
+    template: cwt-clone.yaml
+    asserts:
+      - equal:
+          path: spec.templates[0].container.volumeMounts[0]
+          value:
+            name: workspace
+            mountPath: /volume
+      - matchRegex:
+          path: spec.templates[0].container.command[2]
+          pattern: --dest /volume/source \|\|
+
+  - it: restores the cache into the published source
+    template: cwt-cache-restore.yaml
+    asserts:
+      - equal:
+          path: spec.templates[0].container.volumeMounts[0]
+          value:
+            name: workspace
+            mountPath: /workspace
+            subPath: source
+
+  - it: saves the cache from the published source
+    template: cwt-cache-save.yaml
+    asserts:
+      - equal:
+          path: spec.templates[0].container.volumeMounts[0]
+          value:
+            name: workspace
+            mountPath: /workspace
+            subPath: source

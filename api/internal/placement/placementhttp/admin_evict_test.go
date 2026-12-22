@@ -21,12 +21,17 @@ type fakeEvictor struct {
 	matchErr  error
 	enqueueID string
 	enqErr    error
+	enqueued  int
 }
 
 func (f *fakeEvictor) MatchTenants(_ context.Context, _ string, _ []string) ([]string, error) {
 	return f.matched, f.matchErr
 }
-func (f *fakeEvictor) EnqueueEviction(_ context.Context, _ []string) (string, error) {
+func (f *fakeEvictor) EnqueueEviction(_ context.Context, ids []string) (string, error) {
+	f.enqueued++
+	if len(ids) == 0 {
+		return "", errors.New("no tenants to evict")
+	}
 	return f.enqueueID, f.enqErr
 }
 
@@ -266,4 +271,25 @@ func adminRoute(settings map[string]string, h http.Handler) http.Handler {
 		AdminServiceSecretPrevious: settings["LOOP_RUNTIME_ADMIN_SERVICE_AUTH_SECRET_PREVIOUS"],
 	})
 	return authn.RequireAdminService(h)
+}
+
+// A retry after a lost answer finds the tenants already gone: nothing matches,
+// which is the state the caller asked for, so the eviction succeeds with
+// nothing evicted instead of failing the retry.
+func TestAdminEvict_NothingLeftToEvictSucceeds(t *testing.T) {
+	ev := &fakeEvictor{}
+	w := doEvict(t, AdminEvictInput{Pattern: "tn-lt-%"}, ev,
+		map[string]string{"LOOP_RUNTIME_ADMIN_API": "true", "LOOP_RUNTIME_ADMIN_SERVICE_AUTH_SECRET": "s"},
+		map[string]string{"X-Service-Auth": "s"},
+	)
+	if w.Code != http.StatusOK {
+		t.Fatalf("want 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	var resp AdminEvictResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !resp.Accepted || resp.Queued != 0 || ev.enqueued != 0 {
+		t.Fatalf("response %+v after %d evictions, want accepted with nothing queued and no eviction run", resp, ev.enqueued)
+	}
 }

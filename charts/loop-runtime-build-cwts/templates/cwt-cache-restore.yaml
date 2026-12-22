@@ -75,6 +75,7 @@ spec:
         volumeMounts:
           - name: workspace
             mountPath: /workspace
+            subPath: source
         resources:
           requests:
             cpu: "100m"

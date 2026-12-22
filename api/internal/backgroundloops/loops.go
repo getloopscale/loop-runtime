@@ -23,6 +23,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/environments/environmentsadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/gitops"
 	"github.com/getloopscale/loop-runtime/api/internal/lock"
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
 	"github.com/getloopscale/loop-runtime/api/internal/orchestrationbreaker"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
@@ -30,6 +31,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/registrycleanup"
 	"github.com/getloopscale/loop-runtime/api/internal/release"
 	"github.com/getloopscale/loop-runtime/api/internal/scaling"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	"github.com/getloopscale/loop-runtime/api/internal/sse"
 	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 )
@@ -94,6 +96,12 @@ type Deps struct {
 	// registry is not ECR, which runs no registry cleanup.
 	TenantRepositories registrycleanup.Repositories
 
+	// SourceObjects removes the source archives the collector deletes from
+	// SourceBucket. Nil runs no collector, which is right only where no source
+	// archive is ever stored.
+	SourceObjects sourcearchive.ObjectLister
+	SourceBucket  string
+
 	// CellID scopes the build/release loops to one cell (the controller's
 	// LOOP_RUNTIME_CELL_ID). Empty means every cell, and no per-cell concurrency cap.
 	CellID string
@@ -116,6 +124,18 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 		{"audit-log-pruner", audit.NewAuditLogPruner(&store.PostgresAuditLogPruneStore{Pool: d.WorkerPool.Pool}, audit.AuditLogPrunerOpts{Logger: logger}).Start},
 		{"domain-provisioner", newDomainProvisioner(cfg, d, logger).Start},
 		{"domain-health-checker", newDomainHealthChecker(cfg, d, logger).Start},
+	}
+	if d.SourceObjects != nil {
+		collector := &sourcearchive.Collector{
+			Store: &store.PostgresSourceArchiveStore{DB: d.WorkerPool}, Objects: d.SourceObjects,
+			Bucket: d.SourceBucket, Logger: logger,
+		}
+		loops = append(loops, Loop{"source-archive-collector", collector.Start})
+		reconciler := &sourcearchive.Reconciler{
+			Store: &store.PostgresSourceArchiveStore{DB: d.WorkerPool}, Objects: d.SourceObjects,
+			Bucket: d.SourceBucket, Logger: logger, Metrics: metrics.SourceReconcile{},
+		}
+		loops = append(loops, Loop{"source-archive-reconciler", reconciler.Start})
 	}
 	if d.CellLister != nil {
 		loops = append(loops, Loop{"orphan-detector", placement.NewOrphanDetector(d.CellLister, d.CellStore, logger, 60*time.Second).Start})

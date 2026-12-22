@@ -21,6 +21,7 @@
 import http, { CookieJar } from 'k6/http';
 import { check, sleep } from 'k6';
 import { Counter, Trend, Rate } from 'k6/metrics';
+import { pinnedSourceID } from './source-answer.js';
 
 /* ------------------------------------------------------------------ */
 /* Configuration                                                       */
@@ -320,10 +321,12 @@ export function uploadSource(tenant, project, bundle) {
   uploadDuration.add(Date.now() - start);
   apiServerError.add(res.status >= 500 ? 1 : 0);
   const body = safeJSON(/** @type {string} */ (res.body));
-  const ok = (res.status === 200 || res.status === 201) && !!(body && body.commit_sha);
-  uploadSuccess.add(ok ? 1 : 0);
-  if (ok) {
-    return { sourceID: body.commit_sha, status: res.status };
+  // A build names only a source the answer pins: ch- and the digest of the
+  // archive the API stored, with its size and apps.
+  const sourceID = res.status === 200 || res.status === 201 ? pinnedSourceID(body) : '';
+  uploadSuccess.add(sourceID ? 1 : 0);
+  if (sourceID) {
+    return { sourceID, status: res.status };
   }
   console.error(`upload for ${project}: HTTP ${res.status} ${String(res.body).slice(0, 300)}`);
   return { sourceID: '', status: res.status };

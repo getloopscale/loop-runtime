@@ -72,3 +72,11 @@ else
 fi
 CACHE_PATH="storage/{{ .Values.cacheBucket | default .Values.sourceBucket }}/{{ "{{inputs.parameters.tenant-id}}" }}/cache/deps/${CACHE_KEY}.tar.gz"
 {{- end }}
+
+{{/*
+loop-runtime-build-cwts.cloneRunnerImage — the image of the clone step. The release
+checks this same image (runner-check-hook.yaml) before it applies the clone template.
+*/}}
+{{- define "loop-runtime-build-cwts.cloneRunnerImage" -}}
+{{ .Values.images.cloneRunner | default "registry.digitalocean.com/loop-runtime-system/loop-runtime-clone-runner:v0.1.0" }}
+{{- end }}
