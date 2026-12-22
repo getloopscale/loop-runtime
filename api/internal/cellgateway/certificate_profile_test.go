@@ -6,11 +6,16 @@ package cellgateway_test
 import (
 	"context"
 	"crypto/x509"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/cellgateway"
 	"github.com/getloopscale/loop-runtime/api/internal/cellgateway/cellgatewaytest"
 )
 
@@ -55,6 +60,12 @@ func TestGatewayRefusesACertificateOutsideTheCellProfile(t *testing.T) {
 	viaSub.Certificate = append(viaSub.Certificate, sub.Cert.Raw)
 	if status, _, err := g.claim(t, g.client(&viaSub), `{"batch":1}`); err == nil {
 		t.Errorf("through an intermediate: status %d, want the handshake refused", status)
+	}
+	// The client sends the bundle's CA after a leaf it issued: the leaf is not alone.
+	withRoot, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, "cell-0"))
+	withRoot.Certificate = append(withRoot.Certificate, g.cellCA.Cert.Raw)
+	if status, _, err := g.claim(t, g.client(&withRoot), `{"batch":1}`); err == nil {
+		t.Errorf("with the CA sent after the leaf: status %d, want the handshake refused", status)
 	}
 	if got := g.outbox.claimed(); len(got) != 1 {
 		t.Fatalf("the outbox was asked for %v, want the one certificate in the profile", got)
@@ -108,6 +119,100 @@ func TestGatewayServesOnlyTheCellStatusesItKnows(t *testing.T) {
 		cert, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, cellID))
 		if status, _, err := g.claim(t, g.client(&cert), `{"batch":1}`); err != nil || status != want {
 			t.Errorf("%s: %d, %v, want %d", cellID, status, err, want)
+		}
+	}
+}
+
+// A connection is served only while its certificate is valid: past its NotAfter, the next
+// request on a connection opened before is refused.
+func TestGatewayStopsServingAConnectionWhoseCertificateExpired(t *testing.T) {
+	g := startGateway(t, registry{"cell-0": "active"})
+	c, dials := g.countingClient(t, "cell-0")
+	if status, raw, err := g.claim(t, c, `{"batch":1}`); err != nil || status != http.StatusOK {
+		t.Fatalf("before the expiry: %d %s, %v", status, raw, err)
+	}
+	g.clock.advance(2 * time.Hour)
+	status, raw, err := g.claim(t, c, `{"batch":1}`)
+	if dials.Load() != 1 {
+		t.Fatalf("the client opened %d connections, want the first one reused", dials.Load())
+	}
+	if err != nil || status != http.StatusUnauthorized {
+		t.Fatalf("after the expiry: %d %s, %v, want 401 on the open connection", status, raw, err)
+	}
+}
+
+// The answer to the first request past the maximum connection age closes the connection,
+// and the next request opens a new one, with a new handshake.
+func TestGatewayClosesAConnectionPastItsMaximumAge(t *testing.T) {
+	g := startGateway(t, registry{"cell-0": "active"})
+	c, dials := g.countingClient(t, "cell-0")
+	// ask claims once and reports whether the gateway closed the connection after it.
+	ask := func() bool {
+		t.Helper()
+		resp, err := c.Post(g.url+"/v1/cell/commands/claim", "application/json", strings.NewReader(`{"batch":1}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+			t.Fatal(err)
+		}
+		if err := resp.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("claim: %d", resp.StatusCode)
+		}
+		return resp.Close
+	}
+	if ask() {
+		t.Fatal("a new connection was closed")
+	}
+	g.clock.advance(testMaxConnectionAge - time.Second)
+	if closed := ask(); closed || dials.Load() != 1 {
+		t.Fatalf("before the maximum age: close %v after %d connections, want the first one kept", closed, dials.Load())
+	}
+	g.clock.advance(time.Second)
+	if !ask() {
+		t.Fatal("at the maximum age the connection was kept")
+	}
+	if closed := ask(); closed || dials.Load() != 2 {
+		t.Fatalf("after the close: close %v after %d connections, want a second one kept", closed, dials.Load())
+	}
+}
+
+// A bundle that stops loading while a connection is open refuses that connection's next
+// request as unavailable, rather than serving it with the bundle it no longer has.
+func TestGatewayRefusesAnOpenConnectionWhenTheBundleDoesNotLoad(t *testing.T) {
+	g := startGateway(t, registry{"cell-0": "active"})
+	c, dials := g.countingClient(t, "cell-0")
+	if status, raw, err := g.claim(t, c, `{"batch":1}`); err != nil || status != http.StatusOK {
+		t.Fatalf("before: %d %s, %v", status, raw, err)
+	}
+	cellgatewaytest.WriteFile(t, g.dir, "ca.crt", []byte("not a bundle"))
+	status, raw, err := g.claim(t, c, `{"batch":1}`)
+	if err != nil || status != http.StatusServiceUnavailable || dials.Load() != 1 {
+		t.Fatalf("with a broken bundle: %d %s, %v after %d connections, want 503 on the open connection", status, raw, err, dials.Load())
+	}
+}
+
+// The gateway does not start without the bundle to verify each request against, or with
+// a maximum connection age below one second.
+func TestGatewayRefusesAConfigWithoutPerRequestChecks(t *testing.T) {
+	g := startGateway(t, registry{})
+	base := cellgateway.Config{
+		TrustDomain: trustDomain, ClientCAs: func() (*x509.CertPool, error) { return x509.NewCertPool(), nil },
+		MaxConnectionAge: time.Second, Registry: registry{}, Outbox: g.outbox, Lease: time.Second, MaxBatch: 1,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	if _, err := cellgateway.NewServer(base); err != nil {
+		t.Fatalf("a config with every check: %v", err)
+	}
+	noBundle, young := base, base
+	noBundle.ClientCAs = nil
+	young.MaxConnectionAge = time.Second - time.Nanosecond
+	for name, cfg := range map[string]cellgateway.Config{"no bundle": noBundle, "connections below one second": young} {
+		if _, err := cellgateway.NewServer(cfg); err == nil {
+			t.Errorf("%s: the server was built", name)
 		}
 	}
 }

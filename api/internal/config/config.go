@@ -675,13 +675,14 @@ func Load() Config {
 		PprofEnabled: pprofEnabled(os.Getenv("LOOP_RUNTIME_PPROF_ENABLED")),
 		PprofAddr:    envOr("LOOP_RUNTIME_PPROF_ADDR", ":6060"),
 		CellGateway: CellGatewayConfig{
-			Addr:         os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_ADDR"),
-			CertFile:     os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_CERT_FILE"),
-			KeyFile:      os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_KEY_FILE"),
-			ClientCAFile: os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_CLIENT_CA_FILE"),
-			TrustDomain:  os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_TRUST_DOMAIN"),
-			Lease:        l.duration("LOOP_RUNTIME_CELL_GATEWAY_LEASE", 60*time.Second),
-			MaxBatch:     l.int("LOOP_RUNTIME_CELL_GATEWAY_MAX_BATCH", 16),
+			Addr:             os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_ADDR"),
+			CertFile:         os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_CERT_FILE"),
+			KeyFile:          os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_KEY_FILE"),
+			ClientCAFile:     os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_CLIENT_CA_FILE"),
+			TrustDomain:      os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_TRUST_DOMAIN"),
+			Lease:            l.duration("LOOP_RUNTIME_CELL_GATEWAY_LEASE", 60*time.Second),
+			MaxBatch:         l.int("LOOP_RUNTIME_CELL_GATEWAY_MAX_BATCH", 16),
+			MaxConnectionAge: l.duration("LOOP_RUNTIME_CELL_GATEWAY_MAX_CONNECTION_AGE", 5*time.Minute),
 		},
 		EnvReadinessChecker:      os.Getenv("LOOP_RUNTIME_ENV_READINESS_CHECKER") == "true",
 		BrokerToken:              os.Getenv("LOOP_RUNTIME_BROKER_TOKEN"),
@@ -1332,6 +1333,9 @@ type CellGatewayConfig struct {
 	TrustDomain  string
 	Lease        time.Duration
 	MaxBatch     int
+	// MaxConnectionAge bounds how long one cell connection is served before the cell
+	// opens a new one.
+	MaxConnectionAge time.Duration
 }
 
 func (g CellGatewayConfig) validate() error {
@@ -1353,6 +1357,9 @@ func (g CellGatewayConfig) validate() error {
 	}
 	if g.Lease < time.Second || g.MaxBatch < 1 || g.MaxBatch > 1000 {
 		return fmt.Errorf("config: cell gateway lease %s must be at least 1s and max batch %d within 1 to 1000", g.Lease, g.MaxBatch)
+	}
+	if g.MaxConnectionAge < time.Second {
+		return fmt.Errorf("config: cell gateway max connection age %s must be at least 1s", g.MaxConnectionAge)
 	}
 	return nil
 }
