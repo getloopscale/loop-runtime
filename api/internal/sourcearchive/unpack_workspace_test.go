@@ -234,3 +234,32 @@ func TestUnpackRefusesADestinationInsideThePrivateSpace(t *testing.T) {
 		}
 	}
 }
+
+// A relative destination is judged by the path it resolves to: from a working
+// directory inside the private space, "<sha256 of source>-other" is a
+// destination inside it, refused, and never a tree a later unpack of source
+// removes as its leftover.
+func TestUnpackRefusesARelativeDestinationThatResolvesInsideThePrivateSpace(t *testing.T) {
+	path, got := pack(t, tarGz(t, entry{name: "main.go", body: "package main"}), 0)
+	volume := t.TempDir()
+	if _, err := sourcearchive.Unpack(path, got.Digest, got.Size, filepath.Join(volume, "seed")); err != nil {
+		t.Fatal(err)
+	}
+	space := filepath.Dir(sourcearchive.PrivateUnpackPrefix(filepath.Join(volume, "source")))
+	sum := sha256.Sum256([]byte("source"))
+	relative := hex.EncodeToString(sum[:]) + "-other"
+	t.Chdir(space)
+
+	_, err := sourcearchive.Unpack(path, got.Digest, got.Size, relative)
+
+	if err == nil {
+		if _, err := sourcearchive.Unpack(path, got.Digest, got.Size, filepath.Join(volume, "source")); err != nil {
+			t.Fatal(err)
+		}
+		_, statErr := os.Stat(filepath.Join(space, relative, "main.go"))
+		t.Fatalf("Unpack into %s from inside the private space was accepted; after an unpack of source the tree is %v", relative, statErr)
+	}
+	if !errors.Is(err, sourcearchive.ErrWorkspaceCollision) {
+		t.Fatalf("Unpack into %s from inside the private space = %v, want ErrWorkspaceCollision", relative, err)
+	}
+}

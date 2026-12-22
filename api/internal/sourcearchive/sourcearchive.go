@@ -314,7 +314,14 @@ func verifyOpen(f *os.File, digest string, size int64) error {
 // private directory of one that is still extracting: every private directory
 // it finds belongs to an attempt that died.
 func Unpack(path, digest string, size int64, dest string) (int, error) {
-	for _, part := range strings.Split(filepath.ToSlash(filepath.Clean(dest)), "/") {
+	// The path dest resolves to, from the working directory, is the one that
+	// is judged, locked and published: a relative name says nothing of where
+	// it lands.
+	dest, err := filepath.Abs(dest)
+	if err != nil {
+		return 0, fmt.Errorf("resolve the destination %s: %w", dest, err)
+	}
+	for _, part := range strings.Split(filepath.ToSlash(dest), "/") {
 		if part == privateSpace {
 			return 0, fmt.Errorf("%w: %s is inside %s, which holds only the private directories of unpacks", ErrWorkspaceCollision, dest, privateSpace)
 		}
