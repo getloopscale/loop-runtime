@@ -54,6 +54,9 @@ type Routers struct {
 	// ReadTimeout bounds each read of a replica (Rawdata), the port forward included; zero
 	// means DefaultReadTimeout.
 	ReadTimeout time.Duration
+	// InFlight reads the requests in flight on a pod of a root, from its sidecar; nil reads
+	// SidecarInFlight.
+	InFlight func(ctx context.Context, pod corev1.Pod) (int64, error)
 	// Fetch reads the runtime configuration of a router pod; nil reads Rawdata.
 	Fetch func(ctx context.Context, pod corev1.Pod) ([]byte, error)
 }
@@ -73,6 +76,9 @@ func gvr(resource string) schema.GroupVersionResource {
 //   - Each of them builds no service from the root, and builds services from exactly the
 //     Services of the namespace that the routes lead to: it has loaded the routes, so its
 //     provider does not lag behind a change that dropped the root.
+//   - No pod the root's Service selects has a request in flight, as its sidecar counts them
+//     (Sidecar): a request the routers sent before they dropped the root, a websocket among
+//     them, ends before the root and its pods go.
 //
 // A replica tells which Kubernetes Service it built a service from in the service's metadata,
 // whatever Traefik named the service. Every read error, and a replica that builds a service of
@@ -107,7 +113,8 @@ func (r Routers) Drained(ctx context.Context, namespace string, root roots.Root)
 	if read == 0 {
 		return fmt.Errorf("%w: no router pod matching %s in %s has an address to read", ErrRouted, r.Selector, r.Namespace)
 	}
-	return nil
+	// No router sends the root a new request any more: what is left is in flight.
+	return r.idle(ctx, namespace, root)
 }
 
 // desired returns the Services of namespace that the cell's routing objects lead to, or an
@@ -245,6 +252,12 @@ func kubernetesProvider(key string) bool {
 // Rawdata reads a router pod's runtime configuration (/api/rawdata) through a port forward to
 // its API port, which listens on the pod's loopback only.
 func (r Routers) Rawdata(ctx context.Context, pod corev1.Pod) ([]byte, error) {
+	return r.forwardGet(ctx, pod, r.Port, "/api/rawdata", 64<<20)
+}
+
+// forwardGet reads path on port of a pod's loopback through a port forward, at most limit
+// bytes, within the read's deadline (ReadTimeout).
+func (r Routers) forwardGet(ctx context.Context, pod corev1.Pod, port, path string, limit int64) ([]byte, error) {
 	if r.Config == nil {
 		return nil, errors.New("routes: no client configuration to forward a port with")
 	}
@@ -262,7 +275,7 @@ func (r Routers) Rawdata(ctx context.Context, pod corev1.Pod) ([]byte, error) {
 	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, url)
 	stop, ready := make(chan struct{}), make(chan struct{})
 	defer close(stop)
-	forward, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, []string{"0:" + r.Port}, stop, ready, io.Discard, io.Discard)
+	forward, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, []string{"0:" + port}, stop, ready, io.Discard, io.Discard)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +292,7 @@ func (r Routers) Rawdata(ctx context.Context, pod corev1.Pod) ([]byte, error) {
 	if err != nil || len(ports) != 1 {
 		return nil, fmt.Errorf("port forward: no local port (%v)", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/api/rawdata", ports[0].Local), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", ports[0].Local, path), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -289,9 +302,9 @@ func (r Routers) Rawdata(ctx context.Context, pod corev1.Pod) ([]byte, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("/api/rawdata answered %s", resp.Status)
+		return nil, fmt.Errorf("%s answered %s", path, resp.Status)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	return io.ReadAll(io.LimitReader(resp.Body, limit))
 }
 
 // DefaultReadTimeout bounds a read of a replica when Routers.ReadTimeout is zero.

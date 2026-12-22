@@ -113,11 +113,24 @@ helm install argo-rollouts "$work/argo-rollouts-wrapper" --namespace argo-rollou
   --set argo-rollouts.controller.image.tag="$(pinned quay.io/argoproj/argo-rollouts)" \
   --wait --timeout 5m
 
+# The in-flight sidecar of the backend pods, pulled by its pinned digest: a pod that prints its
+# version, so the check below sees the digest the node pulled.
+kubectl create namespace kind-images
+kubectl -n kind-images run envoy --restart=Never --image="mirror.gcr.io/envoyproxy/envoy:$(pinned mirror.gcr.io/envoyproxy/envoy)" -- --version
+kubectl -n kind-images wait --for=jsonpath='{.status.phase}'=Succeeded pod/envoy --timeout=180s
+
+# The app of the backend pods (operators/internal/kindtest/backend), built from this checkout.
+mkdir -p "$work/backend-image"
+(cd "$repo/operators" && CGO_ENABLED=0 GOWORK=off go build -trimpath -o "$work/backend-image/backend" ./internal/kindtest/backend)
+printf 'FROM scratch\nCOPY backend /backend\nUSER 65532\nENTRYPOINT ["/backend"]\n' >"$work/backend-image/Dockerfile"
+docker build -q -t loop-runtime-kind-backend:test "$work/backend-image"
+kind load docker-image loop-runtime-kind-backend:test --name "$cluster"
+
 # Every controller container, init containers included, runs one of the pinned images, by the
 # digest the node pulled, and every pinned image runs. The containers come from each pod's
 # spec, so a declared container the status does not report yet is listed with no imageID and
 # fails the check instead of going unseen.
-for ns in cert-manager traefik argo-rollouts; do
+for ns in cert-manager traefik argo-rollouts kind-images; do
   kubectl get pods -n "$ns" -o json | jq -r '
     .items[] | . as $pod
     | ((.status.initContainerStatuses // []) + (.status.containerStatuses // [])) as $statuses

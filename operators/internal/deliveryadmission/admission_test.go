@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
@@ -56,6 +57,8 @@ type cell struct {
 	registry  client.Client
 	// as returns a client that impersonates a ServiceAccount user name.
 	as func(user string) client.Client
+	// config is the administrator's client configuration.
+	config *rest.Config
 }
 
 func startCell(t *testing.T) *cell {
@@ -67,7 +70,7 @@ func startCell(t *testing.T) *cell {
 	}
 	as := func(user string) client.Client { return k.As(t, user) }
 	return &cell{
-		clientset: cs, admin: k.Admin, as: as,
+		clientset: cs, admin: k.Admin, as: as, config: k.Config,
 		agent:    as(celltest.ServiceAccount(agentSA)),
 		operator: as(celltest.ServiceAccount(operatorSA)),
 		registry: as(celltest.ServiceAccount(registrySA)),
@@ -269,6 +272,7 @@ const (
 	releasePolicy    = "loop-runtime-environment-release"
 	writesPolicy     = "loop-runtime-cell-operator-writes"
 	namespacesPolicy = "loop-runtime-cell-operator-namespaces"
+	connectsPolicy   = "loop-runtime-cell-operator-connects"
 )
 
 // noParameter is how the API server says the binding found no CellEnvironment.

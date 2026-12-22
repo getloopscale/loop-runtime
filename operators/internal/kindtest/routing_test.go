@@ -186,17 +186,20 @@ func heldRouter(t *testing.T, kube kubernetes.Interface, endpoint string) *corev
 }
 
 // backend starts a pod behind a Service of the root's name, so that the routers install the
-// Service (a Service without endpoints is not installed), and returns the Service.
-func backend(t *testing.T, w *barrier.Writer, ns, name, image string) *unstructured.Unstructured {
+// Service (a Service without endpoints is not installed), and returns the Service. The pod runs
+// the backend app behind the in-flight sidecar, whose named port the Service targets.
+func backend(t *testing.T, w *barrier.Writer, ns, name string) *unstructured.Unstructured {
 	t.Helper()
 	ctx := context.Background()
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{"backend": name}},
-		Spec: corev1.PodSpec{Containers: []corev1.Container{{
-			Name: "server", Image: image, ImagePullPolicy: corev1.PullIfNotPresent,
-			Args:  []string{"--entrypoints.web.address=:8080", "--ping=true", "--ping.entrypoint=web"},
-			Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: 8080}},
-		}}},
+		Spec: corev1.PodSpec{
+			InitContainers: []corev1.Container{routes.Sidecar(pinnedImage(t, "mirror.gcr.io/envoyproxy/envoy"), 8080, 8081)},
+			Containers: []corev1.Container{{
+				Name: "app", Image: backendImage, ImagePullPolicy: corev1.PullNever,
+				Args: []string{"-listen=127.0.0.1:8081"},
+			}},
+		},
 	}
 	if err := admin.Create(ctx, pod); err != nil {
 		t.Fatalf("backend pod %s: %v", name, err)
@@ -309,7 +312,6 @@ func TestRetirementWaitsForEveryRouterInstall(t *testing.T) {
 	if len(routers) < 3 {
 		t.Fatalf("the cell runs %d router pods, want the two of the chart and the held one", len(routers))
 	}
-	image := held.Spec.Containers[0].Image
 
 	env := "routing-" + runID
 	ns, err := namespace(ctx, "routing", env)
@@ -331,7 +333,7 @@ func TestRetirementWaitsForEveryRouterInstall(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, root := range fresh {
-			svc := backend(t, w, ns, root.Name, image)
+			svc := backend(t, w, ns, root.Name)
 			if err := rs.Ready(ctx, env, root.Name, svc.GetUID()); err != nil {
 				t.Fatal(err)
 			}

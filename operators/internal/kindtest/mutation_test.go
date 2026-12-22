@@ -55,6 +55,10 @@ var mutants = []mutationtest.Mutant{
 		{File: "../roots/owners.go", From: "return LiveRoutes(b, a)", To: "return nil"}},
 		CaughtBy: []string{"TestRetirementWaitsForEveryRouterInstall"},
 		Cause:    "the barrier did not refuse a route to the retiring"},
+	{Name: "a root is retired with a websocket to it open", Edits: []mutationtest.Edit{
+		{File: "../routes/drain.go", From: "return r.idle(ctx, namespace, root)", To: "return nil"}},
+		CaughtBy: []string{"TestRetirementWaitsForRequestsInFlight"},
+		Cause:    "was decided while a websocket to it is open"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

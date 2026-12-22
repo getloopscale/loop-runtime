@@ -143,6 +143,14 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "events"]
     verbs: ["get", "list", "watch"]
+  # Port forwards, to read what listens on a pod's loopback only: each router replica's runtime
+  # configuration, and the requests in flight a root's pods count in their sidecar, to tell
+  # whether a root it retires is still routed. The connects policy
+  # (vap-cell-delivery.yaml) admits them only to the router namespace and the delivery
+  # namespaces. No proxy, exec or attach.
+  - apiGroups: [""]
+    resources: ["pods/portforward"]
+    verbs: ["create"]
   - apiGroups: ["apps"]
     resources: ["replicasets"]
     verbs: ["get", "list", "watch"]
@@ -155,34 +163,6 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: loop-runtime-delivery-operator
-subjects:
-  - kind: ServiceAccount
-    name: {{ .Values.cellDelivery.operatorServiceAccount }}
-    namespace: loop-runtime-system
----
-# The operator reads the runtime configuration of every router replica (Traefik's
-# /api/rawdata, which listens on the pod's loopback only) through a port forward, to
-# tell whether a root it retires is still routed. The grant is scoped to the router
-# namespace; it cannot proxy to a router pod, exec into one, or change one.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: loop-runtime-delivery-operator-routers
-  namespace: {{ .Values.cellDelivery.routerNamespace }}
-rules:
-  - apiGroups: [""]
-    resources: ["pods/portforward"]
-    verbs: ["create"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: loop-runtime-delivery-operator-routers
-  namespace: {{ .Values.cellDelivery.routerNamespace }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: loop-runtime-delivery-operator-routers
 subjects:
   - kind: ServiceAccount
     name: {{ .Values.cellDelivery.operatorServiceAccount }}

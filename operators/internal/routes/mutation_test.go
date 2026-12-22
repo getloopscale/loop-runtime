@@ -65,6 +65,38 @@ var mutants = []mutationtest.Mutant{
 		{File: "drain.go", From: "return ref.Name == prefix || strings.HasPrefix(ref.Name, prefix+\"-\")", To: "return false && ref.Name == prefix"}},
 		CaughtBy: []string{"TestRoutingObjectToTheRootIsNotDrained"},
 		Cause:    "TestRoutingObjectToTheRootIsNotDrained/provider_name"},
+	{Name: "what is in flight on the root's pods is not read", Edits: []mutationtest.Edit{
+		{File: "drain.go", From: "return r.idle(ctx, namespace, root)", To: "return nil"}},
+		CaughtBy: []string{"TestRequestInFlightOnAPodOfTheRootIsStillRouted"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "a request in flight does not hold the root", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "if n != 0 {", To: "if n < 0 {"}},
+		CaughtBy: []string{"TestRequestInFlightOnAPodOfTheRootIsStillRouted", "TestTerminatingPodOfTheRootCountsItsRequests"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "a pod that does not report is taken for idle", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "return fmt.Errorf(\"%w: pod %s/%s did not report", To: "continue\n\t\t\t_ = fmt.Errorf(\"%w: pod %s/%s did not report"}},
+		CaughtBy: []string{"TestPodThatDoesNotReportItsRequestsIsNotDrained"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "a terminating pod is skipped", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "|| pod.Status.PodIP == \"\" {", To: "|| pod.Status.PodIP == \"\" || pod.DeletionTimestamp != nil {"}},
+		CaughtBy: []string{"TestTerminatingPodOfTheRootCountsItsRequests"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "another Service of the root's name is read", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "case root.UID != \"\" && svc.UID != root.UID:", To: "case false:"}},
+		CaughtBy: []string{"TestServiceThatIsNotTheRootsOwnIsNotDrained"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "a Service with no selector is taken for idle", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "case len(svc.Spec.Selector) == 0:", To: "case false:"}},
+		CaughtBy: []string{"TestServiceThatIsNotTheRootsOwnIsNotDrained"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "the pods of other Services are read", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "metav1.ListOptions{LabelSelector: labels.SelectorFromSet(svc.Spec.Selector).String()}", To: "metav1.ListOptions{LabelSelector: labels.Everything().String()}"}},
+		CaughtBy: []string{"TestOnlyThePodsOfTheRootAreRead"},
+		Cause:    "another revision's requests held srv-r1"},
+	{Name: "the gauge is read from a line of another stat", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "if !ok || name != inflightStat {", To: "if !ok || !strings.HasPrefix(name, inflightStat) {"}},
+		CaughtBy: []string{"TestInFlightIsReadFromTheGaugeLineOnly"},
+		Cause:    "upstream_rq_active_total: 9"},
 	{Name: "a cell with no router pod to read is drained", Edits: []mutationtest.Edit{
 		{File: "drain.go", From: "if read == 0 {", To: "if read == 0 && false {"}},
 		CaughtBy: []string{"TestNoRouterPodToReadIsNotDrained"},

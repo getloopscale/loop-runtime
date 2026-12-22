@@ -295,4 +295,40 @@ metadata:
 spec:
   policyName: loop-runtime-cell-operator-namespaces
   validationActions: [Deny]
+---
+# The cell operator forwards ports only to the router pods (each replica's runtime
+# configuration) and to the pods of the delivery namespaces (the requests in flight their
+# sidecars count). Authorization grants pods/portforward in every namespace; this policy is
+# what keeps it out of the platform's own pods.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-cell-operator-connects
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CONNECT"]
+        resources: ["pods/portforward"]
+        scope: Namespaced
+  matchConditions:
+    - name: cell-operator-only
+      expression: "request.userInfo.username == '{{ $operator }}'"
+  validations:
+    - expression: >-
+        request.namespace == '{{ .Values.cellDelivery.routerNamespace }}' ||
+        (has(namespaceObject.metadata.labels) &&
+        namespaceObject.metadata.labels[?'{{ .Values.cellDelivery.namespaceLabel }}'].orValue('') == 'true')
+      message: "The cell operator forwards ports only to the router pods and the delivery namespaces."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-cell-operator-connects
+spec:
+  policyName: loop-runtime-cell-operator-connects
+  validationActions: [Deny]
 {{- end }}
