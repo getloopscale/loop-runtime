@@ -38,6 +38,8 @@ type fakeBuildStoreOrch struct {
 	// failOnDoneContext makes the writes of a build fail on an ended context,
 	// as the database driver does.
 	failOnDoneContext bool
+	// readForTenantErr fails GetByIDForTenant, as a dropped connection does.
+	readForTenantErr error
 }
 
 func newFakeBuildStoreOrch() *fakeBuildStoreOrch {
@@ -75,6 +77,12 @@ func (f *fakeBuildStoreOrch) GetByID(ctx context.Context, id string) (*db.Build,
 // GetByIDForTenant — T0.4 of deep-review-2026-05-10-remediation-plan.
 // Emulates the production SQL filter for the unit-test scope.
 func (f *fakeBuildStoreOrch) GetByIDForTenant(ctx context.Context, tenantID, buildID string) (*db.Build, error) {
+	if f.failOnDoneContext && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if f.readForTenantErr != nil {
+		return nil, f.readForTenantErr
+	}
 	b, err := f.GetByID(ctx, buildID)
 	if err != nil || b == nil {
 		return b, err

@@ -134,3 +134,54 @@ func TestASubmissionCancelledDuringItsSecondResolutionStillFailsItsBuild(t *test
 		t.Fatalf("build = %s, want FAILED even though the request ended", status)
 	}
 }
+
+// The second resolution succeeded and the request ends before the build is
+// read back: the read fails, and the build it created is failed anyway, on a
+// context of its own, instead of holding the environment until the reaper.
+func TestASubmissionWhoseQueuedReadFailsStillFailsItsBuild(t *testing.T) {
+	fakes := newOrchestratorFakes()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fakes.buildStore.failOnDoneContext = true
+	fakes.sources.onLookup = func(n int) {
+		if n == 2 {
+			cancel()
+		}
+	}
+
+	_, err := fakes.buildOrchestrator().SubmitBuild(ctx, defaultSubmitReq())
+	if err == nil {
+		t.Fatal("SubmitBuild succeeded without reading its build back")
+	}
+	if len(fakes.workflow.submitted) != 0 {
+		t.Fatal("a workflow started for a build the submission could not read")
+	}
+	if _, status, _ := fakes.onlyBuild(t); status != "FAILED" {
+		t.Fatalf("build = %s, want FAILED", status)
+	}
+	if n := fakes.eventsOfType("build.failed"); n != 1 {
+		t.Fatalf("build.failed emitted %d times, want 1", n)
+	}
+}
+
+// The reaper ended the build and the read back then fails: the submission's
+// failure loses the transition, and the reaper's reason stands.
+func TestAFailedQueuedReadKeepsTheOutcomeOfTheActorThatEndedTheBuild(t *testing.T) {
+	fakes := newOrchestratorFakes()
+	fakes.sources.onLookup = func(n int) {
+		if n == 2 {
+			fakes.stopTheQueuedBuild("FAILED", "reaped")
+			fakes.buildStore.readForTenantErr = errors.New("connection reset")
+		}
+	}
+
+	if _, err := fakes.buildOrchestrator().SubmitBuild(context.Background(), defaultSubmitReq()); err == nil {
+		t.Fatal("SubmitBuild succeeded without reading its build back")
+	}
+	if _, status, reason := fakes.onlyBuild(t); status != "FAILED" || reason != "reaped" {
+		t.Fatalf("build = %s (%q), want FAILED with the reaper's reason", status, reason)
+	}
+	if n := fakes.eventsOfType("build.failed"); n != 0 {
+		t.Fatalf("the submission emitted build.failed %d times for a build it did not fail", n)
+	}
+}

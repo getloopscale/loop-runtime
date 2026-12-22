@@ -486,10 +486,14 @@ func (o *BuildOrchestrator) failQueuedBuild(parent context.Context, buildID, ten
 const failQueuedBuildTimeout = 10 * time.Second
 
 // requireStillQueued returns ErrBuildAlreadyCompleted, with the reason, when
-// the build is no longer QUEUED: another actor ended it.
+// the build is no longer QUEUED: another actor ended it. When the build cannot
+// be read (the request ended, the connection dropped), nothing says another
+// actor ended it, so this submission fails it, from QUEUED only: an actor that
+// ended it first keeps its outcome.
 func (o *BuildOrchestrator) requireStillQueued(ctx context.Context, buildID, tenantID string) error {
 	b, err := o.buildStore.GetByIDForTenant(ctx, tenantID, buildID)
 	if err != nil {
+		o.failQueuedBuild(ctx, buildID, tenantID, fmt.Sprintf("the build could not be read back before its workflow: %v", err))
 		return wrapSubmitBuildError(StageCreateBuild, fmt.Errorf("read build %s before its workflow: %w", buildID, err))
 	}
 	if b == nil || b.Status != string(statemachine.BPhQueued) {
