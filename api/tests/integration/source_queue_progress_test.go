@@ -71,8 +71,7 @@ func TestARemovalThatKeepsFailingDoesNotHoldBackTheQueue(t *testing.T) {
 		}
 		keys = append(keys, storedKey(t, sources, tenant, ref))
 	}
-	backdate(t, tenant, 400*24*time.Hour)
-	now := time.Now().Truncate(time.Microsecond) // as PostgreSQL stores it
+	now := laterBy(400 * 24 * time.Hour)() // the archives look 400 days unused
 	collector := &sourcearchive.Collector{
 		Store: sources, Objects: objects, Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour, Batch: 1,
 		Now: func() time.Time { return now }, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),

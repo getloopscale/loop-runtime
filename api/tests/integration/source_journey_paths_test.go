@@ -91,11 +91,11 @@ func (r *journeyRig) cloneOf(t *testing.T, objects *dirObjects) {
 	assertJourneyProject(t, run.workspace)
 }
 
-// finish marks every build of the tenant as SUCCEEDED long ago, as a retained
-// build is, so a redeploy is not refused as in progress.
+// finish marks every build of the tenant as SUCCEEDED, as a retained build
+// is, so a redeploy is not refused as in progress.
 func (r *journeyRig) finish(t *testing.T) {
 	t.Helper()
-	backdate(t, r.tenant, 60*24*time.Hour)
+	finishBuilds(t, r.tenant)
 }
 
 func postBuild(t *testing.T, h *buildshttp.BuildHandler, tenant string, body any) (int, map[string]any) {

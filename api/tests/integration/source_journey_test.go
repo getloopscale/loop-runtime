@@ -573,20 +573,22 @@ func assertJourneyProject(t *testing.T, workspace string) {
 	}
 }
 
-// backdate makes a build and every source reference of a tenant look as old
-// as age, through the cross-tenant pool the background loops use.
-func backdate(t *testing.T, tenantID string, age time.Duration) {
+// finishBuilds marks every build of a tenant SUCCEEDED, as a retained build
+// is, through the cross-tenant pool the background loops use, so a redeploy is
+// not refused as in progress. Time is not touched: a test that needs an
+// archive to look old runs the collector with a clock moved ahead (laterBy).
+func finishBuilds(t *testing.T, tenantID string) {
 	t.Helper()
-	worker := workerPool(t)
-	then := time.Now().Add(-age)
-	for _, q := range []string{
-		`UPDATE source_archives SET last_used_at = $2, created_at = $2 WHERE tenant_id = $1`,
-		`UPDATE builds SET created_at = $2, status = 'SUCCEEDED', finished_at = $2 WHERE tenant_id = $1`,
-	} {
-		if _, err := worker.Exec(context.Background(), q, tenantID, then); err != nil {
-			t.Fatalf("backdate %q: %v", q, err)
-		}
+	if _, err := workerPool(t).Exec(context.Background(),
+		`UPDATE builds SET status = 'SUCCEEDED', finished_at = now() WHERE tenant_id = $1`, tenantID); err != nil {
+		t.Fatalf("finish the builds of %s: %v", tenantID, err)
 	}
+}
+
+// laterBy is a clock that reads age past the real time, truncated as
+// PostgreSQL stores a timestamp.
+func laterBy(age time.Duration) func() time.Time {
+	return func() time.Time { return time.Now().Add(age).Truncate(time.Microsecond) }
 }
 
 // forgetBuilds removes the build history of the tenants, which does not
@@ -713,10 +715,10 @@ func TestASourceTravelsFromUploadToTheRenderedCloneStep(t *testing.T) {
 
 	// 6. Long after, the build is retained and its source is collected by
 	// reference only: a redeploy of the same reference needs no new upload.
-	backdate(t, tenant, 60*24*time.Hour)
+	finishBuilds(t, tenant)
 	collector := &sourcearchive.Collector{
 		Store: &store.PostgresSourceArchiveStore{DB: &loopruntimedb.PgxAdapter{Pool: workerPool(t)}}, Objects: objects,
-		Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour,
+		Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour, Now: laterBy(60 * 24 * time.Hour),
 	}
 	if _, err := collector.RunOnce(context.Background()); err != nil {
 		t.Fatalf("collector: %v", err)
@@ -786,9 +788,7 @@ func TestSourceCollectorKeepsTheSourceOfARetainedBuild(t *testing.T) {
 		tenant, owner, strings.Repeat("a", 40), retained); err != nil {
 		t.Fatalf("seed the retained build: %v", err)
 	}
-	backdate(t, tenant, 400*24*time.Hour)
-
-	collector := &sourcearchive.Collector{Store: sources, Objects: objects, Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour}
+	collector := &sourcearchive.Collector{Store: sources, Objects: objects, Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour, Now: laterBy(400 * 24 * time.Hour)}
 	deleted, err := collector.RunOnce(ctx)
 	if err != nil {
 		t.Fatalf("RunOnce: %v", err)
@@ -814,15 +814,14 @@ func TestSourceCollectorKeepsTheSourceOfARetainedBuild(t *testing.T) {
 	if _, err := worker.Pool.Exec(ctx, `DELETE FROM builds WHERE id = 'build-source-gc'`); err != nil {
 		t.Fatal(err)
 	}
-	backdate(t, tenant, 400*24*time.Hour)
-	failing := &sourcearchive.Collector{Store: sources, Objects: failingRemover{}, Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour}
+	failing := &sourcearchive.Collector{Store: sources, Objects: failingRemover{}, Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour, Now: laterBy(400 * 24 * time.Hour)}
 	if n, _ := failing.RunOnce(ctx); n != 0 {
 		t.Fatalf("a failed removal counted %d archives as deleted", n)
 	}
 	if !objects.has(journeyBucket, retainedKey) {
 		t.Fatal("a failed removal lost the object")
 	}
-	retryDue := func() time.Time { return time.Now().Add(time.Hour) }
+	retryDue := laterBy(400*24*time.Hour + time.Hour)
 	retry := &sourcearchive.Collector{Store: sources, Objects: objects, Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour, Now: retryDue}
 	if n, err := retry.RunOnce(ctx); err != nil || n != 1 || objects.has(journeyBucket, retainedKey) {
 		t.Fatalf("the next run after a failed removal = %d, %v; want the object removed", n, err)
