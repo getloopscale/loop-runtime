@@ -46,6 +46,8 @@ func (o *PostgresDeliveryOutbox) Acknowledge(ctx context.Context, ack ports.Deli
 		return fmt.Errorf("delivery outbox: acknowledge: read-back digest %q is not a hex SHA-256: %w", ack.SnapshotDigest, ports.ErrDeliveryInvalidRequest)
 	case ack.ReplacesUID != "" && ack.ReplacesUID == ack.ResourceUID:
 		return fmt.Errorf("delivery outbox: acknowledge: a resource cannot replace itself: %w", ports.ErrDeliveryInvalidRequest)
+	case len(ack.ResourceUID) > maxResourceUIDBytes || len(ack.ReplacesUID) > maxResourceUIDBytes:
+		return fmt.Errorf("delivery outbox: acknowledge: a resource UID is above %d bytes: %w", maxResourceUIDBytes, ports.ErrDeliveryInvalidRequest)
 	}
 	if err := errors.Join(textTheDatabaseHolds("resource UID", ack.ResourceUID), textTheDatabaseHolds("replaced UID", ack.ReplacesUID)); err != nil {
 		return err
@@ -83,6 +85,11 @@ func (o *PostgresDeliveryOutbox) Acknowledge(ctx context.Context, ack ports.Deli
 	return fmt.Errorf("delivery outbox: %s: unknown outcome %q", what, outcome)
 }
 
+// maxResourceUIDBytes bounds a resource UID (a Kubernetes UID is a 36-byte UUID), as
+// migration 000095 does: a longer one could be bound and never retired, because the key
+// of the retired UIDs holds it.
+const maxResourceUIDBytes = 128
+
 // ReportStatus accepts one status of an environment's EnvironmentRelease in the agent's
 // cell (migration 000093, delivery_report_status), only on the worker pool, as one
 // statement the database commits. It is accepted only from the bound UID, with a sequence
@@ -90,7 +97,9 @@ func (o *PostgresDeliveryOutbox) Acknowledge(ctx context.Context, ack ports.Deli
 // cell acknowledged under that UID with the status's digest. A status whose acknowledgement
 // can still come returns ErrDeliveryStatusAheadOfAck (the agent reports it again after the
 // acknowledgement); any other returns ErrDeliveryStatusStale. A status that is not accepted
-// changes nothing. The function itself refuses what this method refuses before it runs.
+// changes nothing. The function itself refuses what this method refuses before it runs,
+// except a UID above 128 bytes: no table can hold one (000095), so it was never bound, and
+// the function never accepts its status.
 func (o *PostgresDeliveryOutbox) ReportStatus(ctx context.Context, st ports.DeliveryStatus) error {
 	envUID, err := parseDeliveryUUID("environment", st.EnvironmentUID)
 	if err != nil {
@@ -103,6 +112,8 @@ func (o *PostgresDeliveryOutbox) ReportStatus(ctx context.Context, st ports.Deli
 		return fmt.Errorf("delivery outbox: report a status: sequence %d, epoch %d and revision %d must be positive: %w", st.Seq, st.PlacementEpoch, st.Revision, ports.ErrDeliveryInvalidRequest)
 	case !hexDigest.MatchString(st.SnapshotDigest):
 		return fmt.Errorf("delivery outbox: report a status: digest %q is not a hex SHA-256: %w", st.SnapshotDigest, ports.ErrDeliveryInvalidRequest)
+	case len(st.ResourceUID) > maxResourceUIDBytes:
+		return fmt.Errorf("delivery outbox: report a status: the resource UID is above %d bytes: %w", maxResourceUIDBytes, ports.ErrDeliveryInvalidRequest)
 	}
 	if err := errors.Join(textTheDatabaseHolds("cell", st.CellID), textTheDatabaseHolds("resource UID", st.ResourceUID)); err != nil {
 		return err

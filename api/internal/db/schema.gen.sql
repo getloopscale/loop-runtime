@@ -302,6 +302,8 @@ CREATE TABLE public.delivery_commands (
     acked_replaces_uid text,
     CONSTRAINT delivery_commands_acked CHECK (((state = 'acknowledged'::text) = ((acked_resource_uid IS NOT NULL) AND (acked_generation IS NOT NULL)))),
     CONSTRAINT delivery_commands_acked_by_claim CHECK (((state <> 'acknowledged'::text) OR (claim_id IS NOT NULL))),
+    CONSTRAINT delivery_commands_acked_replaces_uid_length CHECK ((octet_length(acked_replaces_uid) <= 128)),
+    CONSTRAINT delivery_commands_acked_resource_uid_length CHECK ((octet_length(acked_resource_uid) <= 128)),
     CONSTRAINT delivery_commands_apply_cell CHECK (((kind <> 'apply'::text) OR (cell_id = revision_cell_id))),
     CONSTRAINT delivery_commands_attempts_check CHECK ((attempts >= 0)),
     CONSTRAINT delivery_commands_claim_id_check CHECK ((claim_id <> '00000000-0000-0000-0000-000000000000'::uuid)),
@@ -980,7 +982,9 @@ CREATE TABLE public.delivery_cell_states (
     CONSTRAINT delivery_cell_states_acked_epoch_check CHECK ((acked_epoch >= 1)),
     CONSTRAINT delivery_cell_states_acked_revision_check CHECK ((acked_revision >= 1)),
     CONSTRAINT delivery_cell_states_bound_uid_check CHECK ((bound_uid <> ''::text)),
+    CONSTRAINT delivery_cell_states_bound_uid_length CHECK ((octet_length(bound_uid) <= 128)),
     CONSTRAINT delivery_cell_states_status_from_bound CHECK (((status_uid IS NULL) OR (status_uid = bound_uid))),
+    CONSTRAINT delivery_cell_states_status_uid_length CHECK ((octet_length(status_uid) <= 128)),
     CONSTRAINT delivery_cell_states_status_whole CHECK ((((status_uid IS NULL) = (status_epoch IS NULL)) AND ((status_uid IS NULL) = (status_revision IS NULL)) AND ((status_uid IS NULL) = (status_received_at IS NULL)) AND ((status_uid IS NOT NULL) OR (NOT status_ready))))
 );
 
@@ -994,7 +998,8 @@ CREATE TABLE public.delivery_retired_uids (
     tenant_id text NOT NULL,
     resource_uid text NOT NULL,
     retired_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT delivery_retired_uids_resource_uid_check CHECK ((resource_uid <> ''::text))
+    CONSTRAINT delivery_retired_uids_resource_uid_check CHECK ((resource_uid <> ''::text)),
+    CONSTRAINT delivery_retired_uids_resource_uid_length CHECK ((octet_length(resource_uid) <= 128))
 );
 
 ALTER TABLE ONLY public.delivery_retired_uids FORCE ROW LEVEL SECURITY;
