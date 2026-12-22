@@ -198,7 +198,8 @@ else
   check apply-protocol-pause-deep ApplyProtocol pass 60
   check apply-design-safety ApplyDesign pass 60
   check apply-design-safety-no-evidence ApplyDesign pass 60
-  check apply-design-safety-deep ApplyDesign pass 480
+  check apply-design-safety-double-loss ApplyDesign pass 30
+  check apply-design-safety-three-revisions ApplyDesign pass 60
   check apply-design-progress ApplyDesign pass 240
   check apply-design-progress-promotion ApplyDesign pass 240
   check apply-design-pending-without-evidence ApplyDesign pass 240
