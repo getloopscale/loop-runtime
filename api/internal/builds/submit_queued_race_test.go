@@ -185,3 +185,31 @@ func TestAFailedQueuedReadKeepsTheOutcomeOfTheActorThatEndedTheBuild(t *testing.
 		t.Fatalf("the submission emitted build.failed %d times for a build it did not fail", n)
 	}
 }
+
+// The request ends after the build was read back QUEUED and before its
+// workflow is created: the creation fails with the request's context, and
+// the build is failed on a context of its own instead of waiting QUEUED for
+// the reaper.
+func TestASubmissionCancelledBetweenTheGuardAndTheWorkflowFailsItsBuild(t *testing.T) {
+	fakes := newOrchestratorFakes()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fakes.buildStore.failOnDoneContext = true
+	fakes.workflow.onSubmit = func() {
+		cancel()
+		fakes.workflow.err = ctx.Err()
+	}
+
+	if _, err := fakes.buildOrchestrator().SubmitBuild(ctx, defaultSubmitReq()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SubmitBuild = %v, want the cancellation", err)
+	}
+	if len(fakes.workflow.submitted) != 0 {
+		t.Fatal("a workflow was recorded for a cancelled submission")
+	}
+	if _, status, _ := fakes.onlyBuild(t); status != "FAILED" {
+		t.Fatalf("build = %s, want FAILED", status)
+	}
+	if n := fakes.eventsOfType("build.failed"); n != 1 {
+		t.Fatalf("build.failed emitted %d times, want 1", n)
+	}
+}
