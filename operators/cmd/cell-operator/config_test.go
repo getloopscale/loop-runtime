@@ -59,7 +59,8 @@ func TestLoadConfigRefusesWhatTheControllerCannotRunWith(t *testing.T) {
 			}
 		})
 	}
-	if _, err := loadConfig([]string{"--controller=delivery-agent", "stray"}); err == nil {
-		t.Fatal("loadConfig accepted a stray argument")
+	stray := []string{"--controller=delivery-agent", "--cell-id=cell-0", "--gateway-url=https://cells.example", "--credentials-dir=/var/run/cell", "stray"}
+	if _, err := loadConfig(stray); !errors.Is(err, errInvalidSetting) || !strings.Contains(err.Error(), "unexpected arguments") {
+		t.Fatalf("loadConfig with a stray argument = %v, want it refused", err)
 	}
 }

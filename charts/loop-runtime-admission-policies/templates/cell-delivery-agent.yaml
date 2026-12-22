@@ -3,7 +3,7 @@
 {{- $sa := .Values.cellDelivery.agentServiceAccount }}
 {{- $cellID := required "cellDelivery.agent.cellID is required when the agent is enabled" $agent.cellID }}
 {{- $gatewayURL := required "cellDelivery.agent.gatewayURL is required when the agent is enabled" $agent.gatewayURL }}
-{{- $secret := required "cellDelivery.agent.credentialsSecret is required when the agent is enabled" $agent.credentialsSecret }}
+{{- $secret := $agent.credentialsSecret }}
 {{- $repository := $agent.image.repository }}
 {{- if $agent.image.registry }}
 {{- $repository = printf "%s/%s" ($agent.image.registry | trimSuffix "/") $agent.image.repository }}
