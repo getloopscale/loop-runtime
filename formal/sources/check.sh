@@ -8,14 +8,27 @@
 # class of the result and the property name all match; an evaluation error, a
 # crash, running out of memory or a timeout is a failure whatever the log says.
 #
-# Usage: formal/sources/check.sh
-#   One profile: the bounds CI checks (two references, three attempts), a few
-#   minutes on a hosted runner.
+# Usage: formal/sources/check.sh quick|deep
+#   quick: the mutants and the protocol with two references and two attempts
+#          (sources-quick.cfg), under a minute; CI runs it.
+#   deep:  the protocol with two references and three attempts (sources.cfg).
+#          It does not finish in 25 minutes on a hosted runner, so it runs by
+#          hand on a dedicated host, never in a workflow; on the staging host
+#          run it with nice and few workers.
 #
 # FORMAL_WORKERS sets TLC's worker count (default: one per processor).
 # FORMAL_LOG_DIR keeps every TLC log (default: a temporary directory). TLC is
 # downloaded at a pinned version and checked against its SHA-256.
 set -euo pipefail
+
+profile=${1:-}
+case "$profile" in
+  quick | deep) ;;
+  *)
+    echo "usage: $0 quick|deep" >&2
+    exit 2
+    ;;
+esac
 
 TLA_VERSION=v1.8.0
 TLA_SHA256=b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
@@ -78,11 +91,16 @@ check() {
   failures=$((failures + 1))
 }
 
-# One mutant per guard, then the protocol.
+if [ "$profile" = deep ]; then
+  check sources pass 600
+  exit "$failures"
+fi
+
+# One mutant per guard, then the protocol at the bounds CI checks.
 check key-per-digest invariant:ReferenceIntact 10
 check without-live-check invariant:QueuedNeverNamed 10
 check without-orphan-recheck invariant:QueueOwnsQueued 10
 check resolve-before-build invariant:WorkflowSourceIntact 10
-check sources pass 25
+check sources-quick pass 10
 
 exit "$failures"

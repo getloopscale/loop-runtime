@@ -1,8 +1,8 @@
 # TLA+ models checked by TLC: the customer delivery protocol (#1064) with
 # formal/delivery/check.sh quick, and the source archive objects (#1072) with
-# formal/sources/check.sh. ci.yml calls it for a pull request that changes the
-# models and for every push. The deep profile of the delivery models runs by
-# hand on a dedicated host (see its check.sh), never in a workflow.
+# formal/sources/check.sh quick. ci.yml calls it for a pull request that changes
+# the models and for every push. The deep profiles of both runs by hand on a
+# dedicated host (see each check.sh), never in a workflow.
 name: Formal models
 
 on:
@@ -37,7 +37,7 @@ jobs:
         timeout-minutes: 30
         env:
           FORMAL_LOG_DIR: ${{ runner.temp }}/formal-logs/sources
-        run: formal/sources/check.sh
+        run: formal/sources/check.sh quick
       - name: Keep the TLC logs of a failed run
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
