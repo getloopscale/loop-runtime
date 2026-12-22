@@ -137,7 +137,8 @@ func pendingInvites(ctx context.Context, env Env, token string) []string {
 	status, body, err := CurlJSON(ctx, env, http.MethodGet, env.CloudBaseURL+"/engine/api/v1/teams/members", token, nil)
 	Expect(err).ToNot(HaveOccurred())
 	Expect(status).To(Equal(http.StatusOK), "GET /engine/api/v1/teams/members: %v", body)
-	raw, _ := body["invites"].([]any)
+	raw, ok := body["invites"].([]any)
+	Expect(ok).To(BeTrue(), "the members list carries no invites: %v", body)
 	var emails []string
 	for _, entry := range raw {
 		invite, _ := entry.(map[string]any)
