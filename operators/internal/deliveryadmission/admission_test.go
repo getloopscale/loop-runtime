@@ -19,6 +19,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -573,6 +574,12 @@ func TestDeliveryIdentitiesHoldOnlyTheirAuthority(t *testing.T) {
 	expectRBAC(t, "agent lists registrations in a tenant namespace", c.agent.List(ctx, &regs, client.InNamespace(ns.Name)))
 	expectRBAC(t, "agent lists every registration", c.agent.List(ctx, &regs))
 	expectRBAC(t, "agent deletes a registration", c.agent.Delete(ctx, getReg()))
+	// Its leader election lease, in the platform namespace only.
+	lease := func(ns string) *coordinationv1.Lease {
+		return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "delivery-agent.runtime.getloopscale.com", Namespace: ns}}
+	}
+	expectAllowed(t, "agent takes its lease in the platform namespace", c.agent.Create(ctx, lease(platformNamespace)))
+	expectRBAC(t, "agent takes a lease in a tenant namespace", c.agent.Create(ctx, lease(ns.Name)))
 
 	// The cell operator.
 	expectRBAC(t, "operator creates a release", c.operator.Create(ctx, release(ns.Name, "op-made", tenantA, 1, 1)))

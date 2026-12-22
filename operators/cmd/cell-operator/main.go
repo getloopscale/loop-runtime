@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+// cell-operator runs in every cell. With --controller=delivery-agent it is the cell's
+// delivery agent: it claims the cell's commands from the API's cell gateway over mutual
+// TLS, as the cell its certificate names, and writes each revision as the environment's
+// EnvironmentRelease under the agent's ServiceAccount. The cell operator that applies the
+// releases is a second controller of this binary, run under its own ServiceAccount.
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/deliveryagent"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
+	"github.com/getloopscale/loop-runtime/pkg/healthcheck"
+)
+
+func main() {
+	if healthcheck.MaybeRunAndExit("http://127.0.0.1:8081/healthz") {
+		return
+	}
+	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zap.Options{Development: false})))
+	setupLog := ctrl.Log.WithName("setup")
+
+	cfg, err := loadConfig(os.Args[1:])
+	if err != nil {
+		setupLog.Error(err, "invalid configuration")
+		os.Exit(1)
+	}
+	if err := run(cfg); err != nil {
+		setupLog.Error(err, "cell-operator stopped", "controller", cfg.controller)
+		os.Exit(1)
+	}
+}
+
+func run(cfg config) error {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		return fmt.Errorf("register client-go scheme: %w", err)
+	}
+	if err := loopruntimev1.AddToScheme(scheme); err != nil {
+		return fmt.Errorf("register loop-runtime scheme: %w", err)
+	}
+
+	// The credentials are read at the start, so a pod without them fails at once, and
+	// again on every request after a change, so a rotation needs no restart.
+	creds := &cellapi.FileCredentials{CertFile: cfg.certFile(), KeyFile: cfg.keyFile(), ServerCAFile: cfg.serverCAFile()}
+	if err := creds.Load(); err != nil {
+		return fmt.Errorf("load the cell's credentials from %s: %w", cfg.credentialsDir, err)
+	}
+	gateway, err := cellapi.NewClient(cellapi.ClientConfig{
+		BaseURL: cfg.gatewayURL, Transport: creds, Timeout: cfg.requestTimeout, MaxClaimBytes: cfg.maxClaimBytes,
+	})
+	if err != nil {
+		return err
+	}
+
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+		Scheme:                  scheme,
+		Metrics:                 metricsserver.Options{BindAddress: cfg.metricsAddr},
+		HealthProbeBindAddress:  cfg.healthProbeAddr,
+		LeaderElection:          cfg.leaderElect,
+		LeaderElectionID:        "delivery-agent.runtime.getloopscale.com",
+		LeaderElectionNamespace: cfg.platformNamespace,
+		// The lease is the only fence between two agents: one that lost it stops before
+		// another starts.
+		LeaderElectionReleaseOnCancel: true,
+	})
+	if err != nil {
+		return fmt.Errorf("create manager: %w", err)
+	}
+	agent, err := deliveryagent.New(deliveryagent.Config{
+		CellID:            cfg.cellID,
+		PlatformNamespace: cfg.platformNamespace,
+		Gateway:           gateway,
+		// Reads go to the API server, never to an informer: the agent has no list or
+		// watch on releases to feed one, and a read-back must see the write.
+		Reader:        mgr.GetAPIReader(),
+		Writer:        mgr.GetClient(),
+		Batch:         int32(cfg.batch),
+		PollInterval:  cfg.pollInterval,
+		MaxBackoff:    cfg.maxBackoff,
+		ReplyAttempts: cfg.replyAttempts,
+		Log:           ctrl.Log.WithName("delivery-agent"),
+	})
+	if err != nil {
+		return err
+	}
+	if err := mgr.Add(agent); err != nil {
+		return fmt.Errorf("add the delivery agent: %w", err)
+	}
+	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+		return fmt.Errorf("add health check: %w", err)
+	}
+	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+		return fmt.Errorf("add ready check: %w", err)
+	}
+	ctrl.Log.WithName("setup").Info("starting cell-operator", "controller", cfg.controller, "cell", cfg.cellID,
+		"gateway", cfg.gatewayURL, "platformNamespace", cfg.platformNamespace)
+	return mgr.Start(ctrl.SetupSignalHandler())
+}

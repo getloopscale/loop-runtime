@@ -140,7 +140,7 @@ func TestArtifactsPlanBuildsWhatACancelledRunLeftBehind(t *testing.T) {
 	images, charts := r.selectSince(base)
 	expectImages(t, images, charts, []string{
 		"loopruntime-api", "loopruntime-app-operator", "loopruntime-platform-operator", "loopruntime-tenant-operator",
-		"loopruntime-preview-operator", "loopruntime-registry-token-minter", "loopruntime-ops",
+		"loopruntime-preview-operator", "loopruntime-registry-token-minter", "loopruntime-cell-operator", "loopruntime-ops",
 	}, "false")
 }
 

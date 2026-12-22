@@ -135,6 +135,33 @@ cellDelivery:
   # The label the tenant controller sets to "true" on every namespace it creates for
   # delivery. The cell operator writes nowhere else.
   namespaceLabel: runtime.getloopscale.com/delivery-namespace
+  # The cell's delivery agent (cell-operator --controller=delivery-agent). Off until the
+  # cell has its certificate: part (e) of #1094 issues it into credentialsSecret.
+  agent:
+    enabled: false
+    # The cell this release is installed in, as its certificate names it.
+    cellID: ""
+    # The https URL of the API's cell gateway, without a path.
+    gatewayURL: ""
+    # A Secret in loop-runtime-system holding tls.crt and tls.key (the cell's key pair)
+    # and ca.crt (the bundle of the CA that issues the gateway's certificate). It is
+    # mounted as a volume, so a rotation reaches the agent without a restart.
+    credentialsSecret: loop-runtime-cell-delivery-credentials
+    # Two pods, one leader: the standby takes the lease when the leader's pod goes.
+    replicas: 2
+    image:
+      registry: ""
+      repository: loopruntime-cell-operator
+      tag: ""
+      digest: ""
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
 
 # Per-policy toggles. All VAP templates read .Values.vaps.<name> (boolean).
 vaps:
