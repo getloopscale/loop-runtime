@@ -32,8 +32,10 @@ func admitting() *barrier.Store {
 	return s
 }
 
-// srv-r1 is retiring: a write that would add a dependent to it is refused at admission, by
-// the owner's UID or by its group and name, while a dependent of the live srv-r2 is admitted.
+// srv-r1 is retiring: a write that would add a dependent to it is refused at admission,
+// while a dependent of the live srv-r2 is admitted. Once the root's UID is on record, an owner
+// of the same group and name but another UID is another object (one recreated under the
+// name), and its dependent does not hang from srv-r1.
 func TestDependentOfARootThatIsNotLiveIsRefused(t *testing.T) {
 	env := environment(t, "owner")
 	ctx := context.Background()
@@ -44,16 +46,38 @@ func TestDependentOfARootThatIsNotLiveIsRefused(t *testing.T) {
 	if err := admitting().Admit(ctx, env, byUID); !errors.Is(err, roots.ErrOwnerNotLive) {
 		t.Fatalf("a dependent of the retiring srv-r1 was admitted: %v", err)
 	}
-	byName := dependent(t, env, "named-secret", "srv-r1")
-	byName.Owners[0].UID = "another-uid"
-	if err := admitting().Admit(ctx, env, byName); !errors.Is(err, roots.ErrOwnerNotLive) {
-		t.Fatalf("a dependent naming the retiring srv-r1 by name was admitted: %v", err)
-	}
 	if err := admitting().Admit(ctx, env, dependent(t, env, "live-secret", "srv-r2")); err != nil {
 		t.Fatalf("a dependent of the retained srv-r2: %v", err)
 	}
-	if pending := record(t, env).Pending; len(pending) != 1 {
-		t.Fatalf("the record holds %d pending writes, want the dependent of srv-r2 only: %+v", len(pending), pending)
+	other := dependent(t, env, "other-secret", "srv-r1")
+	other.Owners[0].UID = "another-uid"
+	if err := admitting().Admit(ctx, env, other); err != nil {
+		t.Fatalf("a dependent of another object named srv-r1 was refused: %v", err)
+	}
+	if pending := record(t, env).Pending; len(pending) != 2 {
+		t.Fatalf("the record holds %d pending writes, want the dependents of srv-r2 and of the other srv-r1: %+v", len(pending), pending)
+	}
+}
+
+// An owner reference names an object of the dependent's own namespace: a write in another
+// namespace of the environment does not hang from a root of the roots' namespace, even when
+// its owner has the root's group and name.
+func TestDependentInAnotherNamespaceIsNotTheRoots(t *testing.T) {
+	env := environment(t, "elsewhere")
+	confirmed(t, env, 1, 1, component("srv", "a"))
+	confirmed(t, env, 1, 2, component("srv", "b"))
+	retire(t, env, 1, "srv-r1")
+	// Even the root's UID names nothing outside its namespace: the garbage collector takes
+	// such a reference for one to an object that does not exist.
+	a := dependent(t, env, "exec-secret", "srv-r1")
+	a.Namespace = env + "-exec"
+	if err := roots.LiveOwners(record(t, env), a); err != nil {
+		t.Fatalf("a dependent in another namespace was refused: %v", err)
+	}
+	a.Namespace = env
+	a.Owners[0].UID = "another-uid"
+	if err := roots.LiveOwners(record(t, env), a); err != nil {
+		t.Fatalf("a dependent of another object named srv-r1 was refused: %v", err)
 	}
 }
 
@@ -105,5 +129,28 @@ func TestDependentInAnEnvironmentWithoutRootsIsAdmitted(t *testing.T) {
 		Owners: []barrier.OwnerRef{{APIVersion: "cert-manager.io/v1", Name: "a", UID: "uid-a"}}}
 	if err := admitting().Admit(ctx, ns.Name, a); err != nil {
 		t.Fatalf("a dependent in an environment without roots: %v", err)
+	}
+}
+
+// Revision 2 is abandoned before srv-r2 was ready, so its UID is not on record. A dependent
+// write naming srv-r2 by group and name is pending: srv-r2 is not retired until it ends.
+func TestRetirementWaitsForADependentOfARootWithoutUID(t *testing.T) {
+	env := environment(t, "unready")
+	ctx := context.Background()
+	confirmed(t, env, 1, 1, component("srv", "a"))
+	if _, _, err := store().Prepare(ctx, env, 1, 2, []roots.Component{component("srv", "b")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store().Abandon(ctx, env, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	a := dependent(t, env, "early-secret", "srv-r1")
+	a.Owners[0] = barrier.OwnerRef{APIVersion: rootsGVR.GroupVersion().String(), Name: "srv-r2", UID: "uid-not-on-record"}
+	if err := admitting().Admit(ctx, env, a); err != nil {
+		t.Fatal(err)
+	}
+	_, err := store().PlanRetire(ctx, env, 1, "srv-r2")
+	if !errors.Is(err, roots.ErrNotRetirable) {
+		t.Fatalf("srv-r2 was retired by name with a dependent write pending: %v", err)
 	}
 }

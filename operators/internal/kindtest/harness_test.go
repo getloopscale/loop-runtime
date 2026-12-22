@@ -82,7 +82,9 @@ var (
 	// secretHolds holds a write of cert-manager to a Secret after admission (the barrier saw
 	// it); earlyHolds holds one before admission, in a mutating webhook.
 	secretHolds = &holdPoint{}
-	earlyHolds  = &holdPoint{}
+	// earlyHolds is a mutating webhook: it marks the request it held, so that the barrier's
+	// answer to that very request can be told from its answers to other writes.
+	earlyHolds = &holdPoint{mark: true}
 	// decisions are the barrier's answers to the writes of cert-manager.
 	decisions = &decisionLog{}
 	// exclusiveIssuer is the name of this run's admission policy (package issuance).
@@ -214,11 +216,12 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
 		Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}, Scope: &namespaced},
 	}}
-	// cert-manager is fenced as barrier.Webhooks registers a controller, in a configuration
-	// of its own restricted to this run's namespaces: one left behind by a run that died
-	// fails closed for that run's namespaces only, not for every write of cert-manager.
-	fenced := barrier.Webhooks(url("/barrier"), []string{certManagerUser}, platformNamespace)[:1]
-	fenced[0].NamespaceSelector = thisRun
+	// cert-manager is fenced by production's registration, in a configuration of its own
+	// narrowed to this run's namespaces: one left behind by a run that died fails closed for
+	// that run's namespaces only.
+	controllers := barrier.ControllerWebhook(url("/barrier"), []string{certManagerUser})
+	controllers.NamespaceSelector.MatchLabels = map[string]string{runLabel: runID}
+	fenced := []admissionregistrationv1.ValidatingWebhook{controllers}
 	hooks = append(hooks, admissionregistrationv1.ValidatingWebhook{
 		Name: "hold-secret.kindtest.runtime.getloopscale.com", ClientConfig: url("/hold-secret"),
 		Rules: secretWrites, NamespaceSelector: thisRun, MatchConditions: certManager,
@@ -323,14 +326,14 @@ func probePolicy(ctx context.Context) error {
 }
 
 // environmentOf maps a namespace to its environment, the value of its environment label.
-func environmentOf(ns string) (string, bool) {
+func environmentOf(ctx context.Context, ns string) (string, bool, error) {
 	n := &corev1.Namespace{}
-	if err := admin.Get(context.Background(), client.ObjectKey{Name: ns}, n); err != nil {
-		return "", false
+	if err := admin.Get(ctx, client.ObjectKey{Name: ns}, n); err != nil {
+		return "", false, err
 	}
 	env, ok := n.Labels[barrier.EnvironmentLabel]
 	// The environments of another run are that run's to fence.
-	return env, ok && strings.HasSuffix(env, "-"+runID)
+	return env, ok && strings.HasSuffix(env, "-"+runID), nil
 }
 
 // namespace creates the namespace prefix-<run ID>, of environment env unless env is empty.
@@ -363,6 +366,8 @@ func verifier() *barrier.Verifier {
 
 // holdPoint holds the requests it is sent until the test releases them.
 type holdPoint struct {
+	// mark, for a mutating hold point, annotates the held request's object with heldMarker.
+	mark      bool
 	mu        sync.Mutex
 	namespace string
 	held      chan struct{}
@@ -370,11 +375,20 @@ type holdPoint struct {
 	request   heldRequest
 }
 
+// heldMarker is the annotation a mutating hold point sets on the object of the request it
+// held, to the request's UID.
+const heldMarker = "kindtest.runtime.getloopscale.com/held"
+
 // heldRequest is what a held request writes.
 type heldRequest struct {
 	Operation string
 	Name      string
-	Owners    []metav1.OwnerReference
+	// UID is the object's UID, set when the request was held after the API server gave it one
+	// (a validating hold point).
+	UID    types.UID
+	Owners []metav1.OwnerReference
+	// Marker is the value of heldMarker on the object, for a mutating hold point.
+	Marker string
 }
 
 // arm makes the next request in namespace (any namespace if empty) wait; held closes when it
@@ -405,17 +419,37 @@ func (h *holdPoint) serve(w http.ResponseWriter, r *http.Request) {
 	held, release := h.held, h.release
 	if held != nil && (h.namespace == "" || h.namespace == review.Request.Namespace) {
 		h.held, h.release = nil, nil
-		h.request = heldRequest{Operation: review.Request.Operation, Name: review.Request.Object.Metadata.Name, Owners: review.Request.Object.Metadata.OwnerReferences}
+		meta := review.Request.Object.Metadata
+		h.request = heldRequest{Operation: review.Request.Operation, Name: meta.Name, UID: meta.UID, Owners: meta.OwnerReferences}
+		if h.mark {
+			h.request.Marker = review.Request.UID
+		}
 	} else {
 		held = nil
 	}
+	mark := h.mark && held != nil
 	h.mu.Unlock()
 	if held != nil {
 		close(held)
 		<-release
 	}
+	resp := map[string]any{"uid": review.Request.UID, "allowed": true}
+	if mark {
+		var patch []map[string]any
+		if review.Request.Object.Metadata.Annotations == nil {
+			patch = []map[string]any{{"op": "add", "path": "/metadata/annotations", "value": map[string]string{heldMarker: review.Request.UID}}}
+		} else {
+			patch = []map[string]any{{"op": "add", "path": "/metadata/annotations/" + strings.ReplaceAll(heldMarker, "/", "~1"), "value": review.Request.UID}}
+		}
+		raw, err := json.Marshal(patch)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		resp["patchType"], resp["patch"] = "JSONPatch", raw
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = fmt.Fprintf(w, `{"apiVersion":%q,"kind":%q,"response":{"uid":%q,"allowed":true}}`, review.APIVersion, review.Kind, review.Request.UID)
+	_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": review.APIVersion, "kind": review.Kind, "response": resp})
 }
 
 type review struct {
@@ -443,23 +477,23 @@ type decision struct {
 	Message   string
 	Operation string
 	Name      string
+	Owners    []metav1.OwnerReference
 }
 
 // decisionLog hands the barrier's answer to the next write of cert-manager in a namespace that
 // names an owner to the test that waits for it.
 type decisionLog struct {
 	mu      sync.Mutex
-	ns      string
-	owner   types.UID
+	marker  string
 	decided chan decision
 }
 
-// expect returns a channel that receives the barrier's answer to the next write of
-// cert-manager in ns whose object names owner.
-func (d *decisionLog) expect(ns string, owner types.UID) <-chan decision {
+// expect returns a channel that receives the barrier's answer to the request a mutating hold
+// point marked with marker.
+func (d *decisionLog) expect(marker string) <-chan decision {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.ns, d.owner, d.decided = ns, owner, make(chan decision, 1)
+	d.marker, d.decided = marker, make(chan decision, 1)
 	return d.decided
 }
 
@@ -491,10 +525,10 @@ func (d *decisionLog) record(next http.Handler) http.Handler {
 		_ = json.Unmarshal(req.Request.Object.Raw, &obj)
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		if d.decided == nil || req.Request.UserInfo.Username != certManagerUser || req.Request.Namespace != d.ns || !namesOwner(obj.Metadata.OwnerReferences, d.owner) {
+		if d.decided == nil || d.marker == "" || obj.Metadata.Annotations[heldMarker] != d.marker {
 			return
 		}
-		out := decision{Allowed: resp.Response.Allowed, Operation: string(req.Request.Operation), Name: obj.Metadata.Name}
+		out := decision{Allowed: resp.Response.Allowed, Operation: string(req.Request.Operation), Name: obj.Metadata.Name, Owners: obj.Metadata.OwnerReferences}
 		if resp.Response.Result != nil {
 			out.Message = resp.Response.Result.Message
 		}

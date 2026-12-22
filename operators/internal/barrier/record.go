@@ -363,6 +363,10 @@ func (s *Store) CommitExtra(ctx context.Context, environment string, read Record
 func (r Record) copy() Record {
 	c := r
 	c.Pending = maps.Clone(r.Pending)
+	for id, a := range c.Pending {
+		a.Owners = slices.Clone(a.Owners)
+		c.Pending[id] = a
+	}
 	c.Namespaces = slices.Clone(r.Namespaces)
 	c.Resources = slices.Clone(r.Resources)
 	c.Extra = maps.Clone(r.Extra)

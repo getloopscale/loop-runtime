@@ -60,7 +60,12 @@ const (
 	controllerName    = "system:serviceaccount:cert-manager:cert-manager"
 	// noEnvironmentPrefix starts the name of a test namespace that belongs to no environment.
 	noEnvironmentPrefix = "noenv-"
-	testLabel           = "barrier.runtime.getloopscale.com/test"
+	// unknownEnvironmentPrefix starts the name of a test namespace whose environment the
+	// barrier cannot look up.
+	unknownEnvironmentPrefix = "unknownenv-"
+	// deadLabel marks the namespaces of a test that runs with the barrier down.
+	deadLabel = "barrier-test.runtime.getloopscale.com/down"
+	testLabel = "barrier.runtime.getloopscale.com/test"
 )
 
 var (
@@ -318,7 +323,12 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		Record:      routedRecord{plain: &barrier.Store{Client: admin, Namespace: platformNamespace}},
 		Evidence:    routedEvidence{plain: &barrier.Store{Client: admin, Namespace: platformNamespace}},
 		// A namespace of the tests is its own environment, unless it is named as one of none.
-		Environment: func(ns string) (string, bool) { return ns, !strings.HasPrefix(ns, noEnvironmentPrefix) },
+		Environment: func(_ context.Context, ns string) (string, bool, error) {
+			if strings.HasPrefix(ns, unknownEnvironmentPrefix) {
+				return "", false, errors.New("the namespace cannot be read now")
+			}
+			return ns, !strings.HasPrefix(ns, noEnvironmentPrefix), nil
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -339,7 +349,6 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	}
 	selector := &metav1.LabelSelector{MatchLabels: map[string]string{testLabel: "true"}}
 	operatorOnly := []admissionregistrationv1.MatchCondition{{Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == '%s'", operatorName)}}
-	fenced := []admissionregistrationv1.MatchCondition{{Name: "fenced", Expression: fmt.Sprintf("request.userInfo.username in ['%s', '%s']", operatorName, controllerName)}}
 	hook := func(name, path string, timeout int32, side admissionregistrationv1.SideEffectClass, match []admissionregistrationv1.MatchCondition) admissionregistrationv1.ValidatingWebhook {
 		url := fmt.Sprintf("https://%s%s", ln.Addr(), path)
 		return admissionregistrationv1.ValidatingWebhook{
@@ -349,6 +358,10 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			TimeoutSeconds: ptr.To(timeout), AdmissionReviewVersions: []string{"v1"},
 		}
 	}
+	// The controllers' registration is production's, narrowed to the test namespaces.
+	controllersURL := fmt.Sprintf("https://%s/barrier", ln.Addr())
+	controllers := barrier.ControllerWebhook(admissionregistrationv1.WebhookClientConfig{URL: &controllersURL, CABundle: caPEM}, []string{controllerName})
+	controllers.NamespaceSelector.MatchLabels = map[string]string{testLabel: "true"}
 	deletionsURL := fmt.Sprintf("https://%s/barrier", ln.Addr())
 	deletions := admissionregistrationv1.ValidatingWebhook{
 		Name: barrier.DeletionsWebhookName, ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &deletionsURL, CABundle: caPEM},
@@ -361,7 +374,8 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "barrier-test"},
 		Webhooks: []admissionregistrationv1.ValidatingWebhook{
-			hook(barrier.WebhookName, "/barrier", 10, admissionregistrationv1.SideEffectClassNoneOnDryRun, fenced),
+			hook(barrier.WebhookName, "/barrier", 10, admissionregistrationv1.SideEffectClassNoneOnDryRun, operatorOnly),
+			controllers,
 			hook("hold.runtime.getloopscale.com", "/hold", 30, admissionregistrationv1.SideEffectClassNone, operatorOnly),
 			deletions,
 		},
@@ -402,7 +416,7 @@ var namespaceSeq atomic.Int64
 // generation 1. The namespace is its own environment.
 func newNamespace(ctx context.Context, prefix string) (string, error) {
 	name := fmt.Sprintf("%s-%d", prefix, namespaceSeq.Add(1))
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{testLabel: "true"}}}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{testLabel: "true", barrier.EnvironmentLabel: name}}}
 	if err := admin.Create(ctx, ns); err != nil {
 		return "", err
 	}

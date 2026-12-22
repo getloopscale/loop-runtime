@@ -85,14 +85,14 @@ type WebhookConfig struct {
 	// cert-manager deletes the next private key Secret it created once the certificate is
 	// issued, and a read could then never end that CREATE.
 	Evidence Resolver
-	// Environment maps the namespace of an object to its environment; false refuses the
-	// write.
-	Environment func(namespace string) (string, bool)
+	// Environment maps the namespace of an object to its environment: false when the
+	// namespace belongs to none, an error when that cannot be told now.
+	Environment func(ctx context.Context, namespace string) (string, bool, error)
 }
 
 // Webhooks is the registration of the handler at client: CREATE and UPDATE of every
-// namespaced resource, in every version, for the requests of the fenced users (the operator
-// and the controllers of WebhookConfig), in every namespace but
+// namespaced resource, in every version, for the requests of the fenced users (the
+// operator; the controllers have ControllerWebhook), in every namespace but
 // the platform's (where the operator keeps its own records). No list of kinds can leave one
 // the operator writes out, an AnalysisRun as much as a ConfigMap. Nor does the selection read
 // a label of the namespace: a namespace without the environment label, or recreated under the
@@ -125,13 +125,14 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig, fenced []strin
 			Name: "outside-the-platform", Expression: "!(request.namespace in [" + strings.Join(names, ", ") + "])",
 		})
 	}
-	every := admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}
+	writes := admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}
+	deletions := admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}
 	return []admissionregistrationv1.ValidatingWebhook{{
 		Name:         WebhookName,
 		ClientConfig: client,
 		Rules: []admissionregistrationv1.RuleWithOperations{{
 			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
-			Rule:       every,
+			Rule:       writes,
 		}},
 		NamespaceSelector: selector,
 		MatchConditions: []admissionregistrationv1.MatchCondition{{
@@ -145,7 +146,7 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig, fenced []strin
 		ClientConfig: client,
 		Rules: []admissionregistrationv1.RuleWithOperations{{
 			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Delete},
-			Rule:       every,
+			Rule:       deletions,
 		}},
 		// No namespace selector: the API server reads the namespace to match one, and answers
 		// 404 to a DELETE in a namespace that is gone, before any failure policy applies. The
@@ -155,6 +156,48 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig, fenced []strin
 		MatchConditions:   outside,
 		FailurePolicy:     &ignore, SideEffects: &side, TimeoutSeconds: &deletionTimeout, AdmissionReviewVersions: []string{"v1"},
 	}}
+}
+
+// ControllersWebhookName is the webhook that sends the barrier the writes of the controllers
+// of WebhookConfig.
+const ControllersWebhookName = "controllers." + WebhookName
+
+// addsDependentCEL selects the writes that name an owner their object did not: a CREATE that
+// names one, an update that adds one. It matches addsDependent, which the handler checks again.
+const addsDependentCEL = `has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) > 0 && (` +
+	`request.operation == 'CREATE' || !has(oldObject.metadata.ownerReferences) || ` +
+	`object.metadata.ownerReferences.exists(r, !oldObject.metadata.ownerReferences.exists(o, ` +
+	`o.apiVersion == r.apiVersion && o.name == r.name && o.uid == r.uid)))`
+
+// ControllerWebhook is the registration of the handler at client for the writes of the
+// controllers (cert-manager in a cell). It selects, in the namespaces that carry the
+// environment label, only the writes that add a dependent, so that while the barrier is down
+// those fail closed and the controller's other writes (Events, updates that keep their owners,
+// writes outside the environments) go through. The handler still refuses a controller's write
+// in a labelled namespace whose environment it cannot tell.
+func ControllerWebhook(client admissionregistrationv1.WebhookClientConfig, controllers []string) admissionregistrationv1.ValidatingWebhook {
+	users := make([]string, 0, len(controllers))
+	for _, u := range controllers {
+		users = append(users, strconv.Quote(u))
+	}
+	fail, side, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNoneOnDryRun, int32(10)
+	namespaced := admissionregistrationv1.NamespacedScope
+	return admissionregistrationv1.ValidatingWebhook{
+		Name:         ControllersWebhookName,
+		ClientConfig: client,
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced},
+		}},
+		NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+			Key: EnvironmentLabel, Operator: metav1.LabelSelectorOpExists,
+		}}},
+		MatchConditions: []admissionregistrationv1.MatchCondition{
+			{Name: "controllers", Expression: "request.userInfo.username in [" + strings.Join(users, ", ") + "]"},
+			{Name: "adds-a-dependent", Expression: addsDependentCEL},
+		},
+		FailurePolicy: &fail, SideEffects: &side, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	}
 }
 
 // maxReview bounds the AdmissionReview body read: objects are at most 3 MiB (etcd's request
@@ -289,8 +332,12 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	if req.DryRun != nil && *req.DryRun {
 		return resp
 	}
-	env, ok := cfg.Environment(req.Namespace)
+	env, ok, err := cfg.Environment(ctx, req.Namespace)
 	switch {
+	case err != nil:
+		// The namespace may be an environment's: a write passed now could store a dependent
+		// of a root already retired.
+		return deny(req, fmt.Sprintf("the barrier cannot tell the environment of namespace %q: %v", req.Namespace, err))
 	case !ok && controller:
 		// A controller writes outside the environments too (its own namespace, the
 		// platform's certificates); those writes are not an environment's.
@@ -353,8 +400,8 @@ func (cfg WebhookConfig) observeDeletion(ctx context.Context, req *admissionv1.A
 	if cfg.Evidence == nil || (req.DryRun != nil && *req.DryRun) {
 		return
 	}
-	env, ok := cfg.Environment(req.Namespace)
-	if !ok {
+	env, ok, err := cfg.Environment(ctx, req.Namespace)
+	if err != nil || !ok {
 		return
 	}
 	var old struct {

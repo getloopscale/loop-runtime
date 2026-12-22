@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -67,8 +68,10 @@ func TestControllerWritesAreFencedInEnvironments(t *testing.T) {
 		t.Fatalf("the controller's write in a closed environment was not refused by the barrier: %v", err)
 	}
 
-	free := noEnvironment(t)
-	if err := controllerClient(t).Create(ctx, configMap(free, "outside")); err != nil {
+	free := noEnvironment(t, noEnvironmentPrefix)
+	outside := configMap(free, "outside")
+	outside.OwnerReferences = []metav1.OwnerReference{owner}
+	if err := controllerClient(t).Create(ctx, outside); err != nil {
 		t.Fatalf("the controller's write outside the environments: %v", err)
 	}
 	err = operatorClient(t).Create(ctx, configMap(free, "outside-operator"))
@@ -77,10 +80,26 @@ func TestControllerWritesAreFencedInEnvironments(t *testing.T) {
 	}
 }
 
-// noEnvironment creates a namespace the barrier fences that belongs to no environment.
-func noEnvironment(t *testing.T) string {
+// When the barrier cannot tell the environment of a namespace, the controller's write that
+// names an owner is refused: it may be an environment's, and passing it would let a dependent
+// of a retired root be stored.
+func TestControllerWriteIsRefusedWhenTheEnvironmentIsUnknown(t *testing.T) {
+	ns := noEnvironment(t, unknownEnvironmentPrefix)
+	cm := configMap(ns, "unknown")
+	cm.OwnerReferences = []metav1.OwnerReference{{APIVersion: "cert-manager.io/v1", Kind: "Certificate", Name: "tls-r1", UID: "certificate-uid"}}
+	err := controllerClient(t).Create(context.Background(), cm)
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "cannot tell the environment") {
+		t.Fatalf("the controller's write in a namespace of unknown environment was not refused: %v", err)
+	}
+}
+
+// noEnvironment creates a namespace the barrier fences, named from prefix, that belongs to
+// no environment.
+func noEnvironment(t *testing.T, prefix string) string {
 	t.Helper()
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: noEnvironmentPrefix, Labels: map[string]string{testLabel: "true"}}}
+	// It carries the environment label, so the controllers' writes reach the barrier, which
+	// finds no environment (or cannot tell one) for it.
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: prefix, Labels: map[string]string{testLabel: "true", barrier.EnvironmentLabel: "none"}}}
 	if err := admin.Create(context.Background(), ns); err != nil {
 		t.Fatal(err)
 	}
@@ -161,4 +180,76 @@ func TestDeletionOfTheObjectEndsItsCreate(t *testing.T) {
 	if len(pendingFor(t, env, "issued")) != 1 {
 		t.Fatalf("the DELETE of next-key ended the CREATE of another object: %+v", record(t, env).Pending)
 	}
+}
+
+// The registration of the controllers' webhook sends the barrier only the writes that add a
+// dependent in an environment's namespace. With the barrier down, those fail closed, and every
+// other write of the controller (an Event, an update that keeps its owners, a write outside the
+// environments) still goes through.
+func TestControllerWebhookSelectsOnlyWritesThatAddADependent(t *testing.T) {
+	ctx := context.Background()
+	dead := "https://127.0.0.1:1/barrier"
+	w := barrier.ControllerWebhook(admissionregistrationv1.WebhookClientConfig{URL: &dead}, []string{controllerName})
+	// Only this test's namespaces, on top of the selection under test: the barrier of the
+	// other tests is up.
+	w.NamespaceSelector.MatchLabels = map[string]string{deadLabel: "true"}
+	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{GenerateName: "barrier-down-"},
+		Webhooks:   []admissionregistrationv1.ValidatingWebhook{w},
+	}
+	if err := admin.Create(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Delete(context.Background(), cfg) })
+	inside := labelled(t, map[string]string{deadLabel: "true", barrier.EnvironmentLabel: "down"})
+	outside := labelled(t, map[string]string{deadLabel: "true"})
+	owner := metav1.OwnerReference{APIVersion: "cert-manager.io/v1", Kind: "Certificate", Name: "tls-r1", UID: "certificate-uid"}
+	c := controllerClient(t)
+
+	// The API server picks the configuration up asynchronously.
+	waitFor(t, "the controllers' webhook to fail a dependent's CREATE", func() bool {
+		cm := configMap(inside, "dependent")
+		cm.OwnerReferences = []metav1.OwnerReference{owner}
+		err := c.Create(ctx, cm)
+		if err == nil {
+			_ = admin.Delete(ctx, cm)
+		}
+		return err != nil && strings.Contains(err.Error(), barrier.ControllersWebhookName)
+	})
+
+	if err := c.Create(ctx, configMap(inside, "event")); err != nil {
+		t.Fatalf("a write naming no owner went to the barrier: %v", err)
+	}
+	away := configMap(outside, "away")
+	away.OwnerReferences = []metav1.OwnerReference{owner}
+	if err := c.Create(ctx, away); err != nil {
+		t.Fatalf("a write outside the environments went to the barrier: %v", err)
+	}
+	kept := configMap(inside, "kept")
+	kept.OwnerReferences = []metav1.OwnerReference{owner}
+	if err := admin.Create(ctx, kept); err != nil {
+		t.Fatal(err)
+	}
+	kept.Data = map[string]string{"renewed": "true"}
+	if err := c.Update(ctx, kept); err != nil {
+		t.Fatalf("an update that keeps its owners went to the barrier: %v", err)
+	}
+	event := &corev1.ConfigMap{}
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: inside, Name: "event"}, event); err != nil {
+		t.Fatal(err)
+	}
+	event.OwnerReferences = []metav1.OwnerReference{owner}
+	if err := c.Update(ctx, event); err == nil || !strings.Contains(err.Error(), barrier.ControllersWebhookName) {
+		t.Fatalf("an update that adds an owner did not go to the barrier: %v", err)
+	}
+}
+
+// labelled creates a namespace with labels and none of the barrier's test label.
+func labelled(t *testing.T, labels map[string]string) string {
+	t.Helper()
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "labelled-", Labels: labels}}
+	if err := admin.Create(context.Background(), ns); err != nil {
+		t.Fatal(err)
+	}
+	return ns.Name
 }

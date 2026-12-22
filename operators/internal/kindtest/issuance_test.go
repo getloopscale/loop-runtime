@@ -235,7 +235,11 @@ func TestRenewalDuringRetirementNeverOutlivesItsRoot(t *testing.T) {
 	defer release()
 	renew(t, ns, r1)
 	within(t, "cert-manager's Secret write for the renewal of "+r1, 2*time.Minute, held)
-	dependent, err := dependentPending(ctx, env, uids[r1], 15*time.Second)
+	req := secretHolds.last()
+	if !namesOwner(req.Owners, uids[r1]) || req.UID == "" {
+		t.Fatalf("the held %s of Secret %s does not name %s as owner, or has no UID: %+v", req.Operation, req.Name, r1, req)
+	}
+	dependent, err := dependentPending(ctx, env, req.UID, 15*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,8 +255,9 @@ func TestRenewalDuringRetirementNeverOutlivesItsRoot(t *testing.T) {
 	defer releaseEarly()
 	renew(t, ns, r1)
 	within(t, "cert-manager's Secret write for the second renewal of "+r1, 2*time.Minute, early)
-	if req := earlyHolds.last(); !namesOwner(req.Owners, uids[r1]) {
-		t.Fatalf("the held %s of Secret %s does not name %s as owner: %+v", req.Operation, req.Name, r1, req.Owners)
+	req = earlyHolds.last()
+	if !namesOwner(req.Owners, uids[r1]) || req.Marker == "" {
+		t.Fatalf("the held %s of Secret %s does not name %s as owner, or is not marked: %+v", req.Operation, req.Name, r1, req)
 	}
 	plan, err := rs.PlanRetire(ctx, env, 1, r1)
 	if err != nil {
@@ -261,7 +266,8 @@ func TestRenewalDuringRetirementNeverOutlivesItsRoot(t *testing.T) {
 	if err := rs.CommitRetire(ctx, plan); err != nil {
 		t.Fatalf("the retirement of %s: %v", r1, err)
 	}
-	decided := decisions.expect(ns, uids[r1])
+	// The barrier's answer to the held request itself, which the hold point marked.
+	decided := decisions.expect(req.Marker)
 	deleteRoot(t, w, rs, r1, 20*time.Second)
 	releaseEarly()
 	var d decision
@@ -269,6 +275,9 @@ func TestRenewalDuringRetirementNeverOutlivesItsRoot(t *testing.T) {
 	case d = <-decided:
 	case <-time.After(time.Minute):
 		t.Fatalf("the barrier never answered cert-manager's held write naming %s", r1)
+	}
+	if !namesOwner(d.Owners, uids[r1]) {
+		t.Fatalf("the marked write %s of Secret %s no longer names %s: %+v", d.Operation, d.Name, r1, d.Owners)
 	}
 	if d.Allowed {
 		t.Fatalf("the barrier admitted cert-manager's %s of Secret %s naming the gone root %s as owner", d.Operation, d.Name, r1)
@@ -297,9 +306,9 @@ func namesOwner(refs []metav1.OwnerReference, uid types.UID) bool {
 	return false
 }
 
-// dependentPending waits until the barrier's record holds a pending write of cert-manager
-// that names owner.
-func dependentPending(ctx context.Context, env string, owner types.UID, wait time.Duration) (barrier.Attempt, error) {
+// dependentPending waits until the barrier's record holds cert-manager's pending write of the
+// object with UID uid, the request a validating hold point holds.
+func dependentPending(ctx context.Context, env string, uid types.UID, wait time.Duration) (barrier.Attempt, error) {
 	deadline := time.Now().Add(wait)
 	for {
 		r, err := writes().Get(ctx, env)
@@ -307,15 +316,12 @@ func dependentPending(ctx context.Context, env string, owner types.UID, wait tim
 			return barrier.Attempt{}, err
 		}
 		for _, id := range r.PendingIDs() {
-			a := r.Pending[id]
-			for _, ref := range a.Owners {
-				if a.Controller && ref.UID == owner {
-					return a, nil
-				}
+			if a := r.Pending[id]; a.Controller && a.UID == uid {
+				return a, nil
 			}
 		}
 		if time.Now().After(deadline) {
-			return barrier.Attempt{}, fmt.Errorf("the barrier never put cert-manager's write of a dependent of %s on record", owner)
+			return barrier.Attempt{}, fmt.Errorf("the barrier never put cert-manager's write of the object %s on record", uid)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

@@ -32,7 +32,7 @@ func LiveOwners(b barrier.Record, a barrier.Attempt) error {
 			continue
 		}
 		for _, ref := range a.Owners {
-			if owns(root, ref) {
+			if owns(r.Namespace, root, a.Namespace, ref) {
 				return fmt.Errorf("%w: %s %s/%s names %s, which is %s", ErrOwnerNotLive, a.Verb, a.Namespace, a.Name, root.Name, root.State)
 			}
 		}
@@ -40,23 +40,29 @@ func LiveOwners(b barrier.Record, a barrier.Attempt) error {
 	return nil
 }
 
-// owns reports whether an owner reference names root: by the root's UID, or by its group and
-// name, since a dependent may be written before the root's UID is on record. A reference
-// whose API version does not parse is taken to name it.
-func owns(root Root, ref barrier.OwnerRef) bool {
-	if root.UID != "" && ref.UID == root.UID {
-		return true
+// owns reports whether the owner reference of a dependent in namespace names root, which
+// lives in rootNamespace. An owner reference names an object of the dependent's namespace.
+// Once the root's UID is on record, only that UID names it: an object of the same name with
+// another UID is another object. Before that, its group and name do, and a reference whose
+// API version does not parse is taken to name it.
+func owns(rootNamespace string, root Root, namespace string, ref barrier.OwnerRef) bool {
+	if namespace != rootNamespace {
+		return false
+	}
+	if root.UID != "" {
+		return ref.UID == root.UID
 	}
 	gv, err := schema.ParseGroupVersion(ref.APIVersion)
 	return err != nil || gv.Group == root.Group && ref.Name == root.Name
 }
 
-// dependentPending returns a pending write that names root among its owners, if any.
-func dependentPending(b barrier.Record, root Root) (barrier.Attempt, bool) {
+// dependentPending returns a pending write that names root, of the roots' namespace, among
+// its owners, if any.
+func dependentPending(b barrier.Record, namespace string, root Root) (barrier.Attempt, bool) {
 	for _, id := range b.PendingIDs() {
 		a := b.Pending[id]
 		for _, ref := range a.Owners {
-			if owns(root, ref) {
+			if owns(namespace, root, a.Namespace, ref) {
 				return a, true
 			}
 		}

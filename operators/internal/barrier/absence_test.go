@@ -65,7 +65,8 @@ func TestExtraNeverWritesTheBarrierState(t *testing.T) {
 	env := environment(t, "extra")
 	ctx := context.Background()
 	a := barrier.Attempt{ID: "pending", Writer: operatorName, Verb: barrier.VerbCreate, Version: "v1", Resource: "configmaps",
-		Namespace: env, Name: "x", Generation: 1, UID: "uid-x"}
+		Namespace: env, Name: "x", Generation: 1, UID: "uid-x",
+		Owners: []barrier.OwnerRef{{APIVersion: "cert-manager.io/v1", Name: "tls-r1", UID: "uid-tls-r1"}}}
 	if err := adminStore().Admit(ctx, env, a); err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +78,8 @@ func TestExtraNeverWritesTheBarrierState(t *testing.T) {
 	}
 	if err := adminStore().ChangeExtra(ctx, env, func(r barrier.Record, extra map[string]string) (bool, error) {
 		r.Phase = barrier.PhaseDeleted
+		owners := r.Pending[a.ID].Owners
+		owners[0] = barrier.OwnerRef{APIVersion: "v1", Name: "edited", UID: "uid-edited"}
 		delete(r.Pending, a.ID)
 		extra["note"] = "copy edited"
 		return true, nil
@@ -92,6 +95,9 @@ func TestExtraNeverWritesTheBarrierState(t *testing.T) {
 	r := record(t, env)
 	if r.Phase != barrier.PhaseOpen || len(r.Pending) != 1 {
 		t.Fatalf("the barrier state changed through the extra keys: %s with %d pending", r.Phase, len(r.Pending))
+	}
+	if got := r.Pending[a.ID].Owners; len(got) != 1 || got[0] != a.Owners[0] {
+		t.Fatalf("the owners of a pending write changed through the extra keys: %+v", got)
 	}
 	if r.Extra["note"] != "record edited" {
 		t.Fatalf("the extra key was not written: %v", r.Extra)

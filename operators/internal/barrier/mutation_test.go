@@ -23,6 +23,8 @@ type mutant struct {
 }
 
 var mutants = []mutant{
+	{"a copy of the record shares the owners of its writes", []edit{{"record.go", "a.Owners = slices.Clone(a.Owners)", "a.Owners = a.Owners[:len(a.Owners):len(a.Owners)]"}},
+		[]string{"TestExtraNeverWritesTheBarrierState"}},
 	{"a controller's update that adds an owner passes", []edit{{"webhook.go", "if !known {\n\t\t\treturn true", "if !known && false {\n\t\t\treturn true"}},
 		[]string{"TestControllerWriteThatAddsNoDependentPasses"}},
 	{"a deletion is not evidence", []edit{{"webhook.go", "if cfg.Evidence == nil || (req.DryRun != nil && *req.DryRun) {", "if true {"}},
@@ -30,8 +32,7 @@ var mutants = []mutant{
 	{"a controller's writes pass the barrier", []edit{{"webhook.go",
 		"controller := slices.Contains(cfg.Controllers, req.UserInfo.Username)", "controller := false && slices.Contains(cfg.Controllers, req.UserInfo.Username)"}},
 		[]string{"TestControllerWritesAreFencedInEnvironments"}},
-	{"the owners of a write are not recorded", []edit{{"webhook.go",
-		"a.Owners = append(a.Owners, OwnerRef{APIVersion: ref.APIVersion, Name: ref.Name, UID: ref.UID})", "_ = ref"}},
+	{"the owners of a write are not recorded", []edit{{"record.go", "r.Pending[a.ID] = a", "a.Owners = nil\n\t\tr.Pending[a.ID] = a"}},
 		[]string{"TestControllerWritesAreFencedInEnvironments"}},
 	{"a controller is refused outside the environments", []edit{{"webhook.go", "case !ok && controller:", "case !ok && false:"}},
 		[]string{"TestControllerWritesAreFencedInEnvironments"}},
