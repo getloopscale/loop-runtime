@@ -8,6 +8,8 @@ config:
   loopRuntimeEnv: development
   loopRuntimeDisableLegacyLoops: "true"
   buildKubeContext: build
+  # No loop-edge runs here; the API refuses to start without a choice (#991).
+  customDomainTLS: cell
 secrets:
   create: false
   existingSecret: loop-runtime-api-env
