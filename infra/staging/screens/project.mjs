@@ -102,7 +102,12 @@ export async function setUpProject(request, project, source, { sleep, now = Date
     { field: 'bundle', name: 'bundle.tar.gz', type: 'application/octet-stream', content: source.bundle },
   ]
   const uploaded = await json(request, 'POST', '/engine/api/v1/source/upload', undefined, [200, 201], files)
-  if (!uploaded.commit_sha) throw new Error('POST /engine/api/v1/source/upload answered no commit_sha')
+  // A build names only a source the answer pins: ch- and the digest of the archive the API
+  // stored, with its size and apps.
+  if (typeof uploaded !== 'object' || uploaded === null || typeof uploaded.source_digest !== 'string' || !/^[0-9a-f]{64}$/.test(uploaded.source_digest) || uploaded.commit_sha !== `ch-${uploaded.source_digest}` ||
+      !Number.isSafeInteger(uploaded.source_size) || uploaded.source_size <= 0 || !Array.isArray(uploaded.apps) || !uploaded.apps.every((app) => typeof app === 'string')) {
+    throw new Error(`POST /engine/api/v1/source/upload answered ${short(JSON.stringify(uploaded))}, which does not pin the archive the API stored`)
+  }
   const submitted = await json(request, 'POST', '/engine/api/v1/builds',
     { project_id: project, environment: 'production', commit_sha: uploaded.commit_sha, apps: source.apps }, [200, 201, 202])
   const build = submitted.build_id

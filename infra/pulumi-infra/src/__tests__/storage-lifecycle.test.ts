@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 // SD-15.8 (infrastructure system-design audit, 2026-09-07, as corrected).
 //
 // The audit first reported that source bundles were never expired. That was
-// false: infra/helm/minio/lifecycle-job.yaml expires the loop-runtime-builds bucket at
+// false at the time: a MinIO lifecycle job (since removed) expired the loop-runtime-builds bucket at
 // 30 days, applied by `task infra:install:core`.
 //
 // What survived the correction is narrower and real. That ILM rule is applied
@@ -55,17 +55,20 @@ describe("object storage lifecycle", () => {
     );
   });
 
-  it("the builds bucket declares a retention window", () => {
-    const index = read("index.ts");
-    const buildsBlock = index.slice(index.indexOf("const buildsBucket"));
-    const decl = buildsBlock.slice(0, buildsBlock.indexOf("});"));
-    assert.match(
-      decl,
-      /expireAfterDays:\s*\d+/,
-      "the builds bucket — one 500 MB bundle per commit — declares no expiry, " +
-        "so production retention exists only as an ILM rule applied by a Taskfile " +
-        "against the in-cluster MinIO, which is not where production objects live",
-    );
+  it("the builds bucket never expires a source by age", () => {
+    // A redeploy of a retained build downloads its source again, however old the
+    // build is. The API collects the archives no build references
+    // (sourcearchive.Collector); an age rule here would delete the source of a
+    // build the platform still offers to redeploy.
+    for (const file of ["index.ts", "components/infra.ts"]) {
+      const source = read(file);
+      const block = source.slice(source.indexOf("const buildsBucket"));
+      const decl = block.slice(0, block.indexOf("});"));
+      assert.ok(
+        !/expireAfterDays/.test(decl),
+        `${file}: the builds bucket declares an expiry, which deletes the source of retained builds`,
+      );
+    }
   });
 
   it("the artifacts bucket is left unexpired on purpose", () => {

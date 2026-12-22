@@ -31,9 +31,12 @@ INSERT INTO builds (
   correlation_id,
   created_by,
   commit_sha,
+  source_digest,
+  source_size,
   project_ref
 ) VALUES (
   $1, $2, $3, $4, $5, $6, $7, $8,
+  sqlc.narg(source_digest)::text, sqlc.narg(source_size)::bigint,
   (SELECT p.id FROM projects p WHERE p.tenant_id = $2 AND p.name = $3)
 )
 RETURNING *;

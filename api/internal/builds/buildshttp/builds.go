@@ -78,6 +78,9 @@ type SubmitBuildInput struct {
 	Apps          []AppInput
 	CreatedBy     string
 	CorrelationID string
+	// SourceDigest and SourceSize name the archive a redeploy must build.
+	SourceDigest string
+	SourceSize   int64
 }
 
 // SubmitBuildResult is returned after a build is successfully submitted.
@@ -115,6 +118,10 @@ type RedeploySource struct {
 	Environment string
 	CommitSHA   string
 	Apps        []AppInput
+	// SourceDigest and SourceSize are the archive the build was recorded with;
+	// both are empty for a build made before sources were stored.
+	SourceDigest string
+	SourceSize   int64
 }
 
 // BuildAppInfo describes a built app in a build status response.
@@ -309,6 +316,10 @@ type createBuildRequest struct {
 	// environment, commit_sha, and apps from it. The body's own
 	// ProjectID/Environment/CommitSHA/Apps are ignored.
 	RedeployOf string `json:"redeploy_of,omitempty"`
+	// The archive the build being redeployed was recorded with; never read
+	// from the body.
+	sourceDigest string
+	sourceSize   int64
 }
 
 // Create handles POST /api/v1/builds.
@@ -361,8 +372,13 @@ func (h *BuildHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Apps:          req.Apps,
 		CreatedBy:     uc.UserID,
 		CorrelationID: correlation.Read(r), //nolint:contextcheck // header from original request (T6.1 uniform read via helper)
+		SourceDigest:  req.sourceDigest,
+		SourceSize:    req.sourceSize,
 	})
 	if err != nil {
+		if req.RedeployOf != "" && errors.Is(err, loopruntimeerrors.ErrSourceNotFound) {
+			err = redeploySourceNotStored(req.RedeployOf)
+		}
 		mapBuildError(w, r, err)
 		return
 	}
@@ -386,7 +402,14 @@ func (h *BuildHandler) decodeBuildRequest(ctx context.Context, r *http.Request, 
 		if err != nil {
 			return req, err
 		}
+		// A build recorded with no source archive was made before sources were
+		// stored. Its commit may name an archive again later, from another
+		// upload or push, but not the bytes this build was made from.
+		if src.SourceDigest == "" {
+			return req, redeploySourceNotStored(req.RedeployOf)
+		}
 		req.ProjectID, req.Environment, req.CommitSHA, req.Apps = src.ProjectID, src.Environment, src.CommitSHA, src.Apps
+		req.sourceDigest, req.sourceSize = src.SourceDigest, src.SourceSize
 	}
 	if err := validateBuildRequest(req); err != nil {
 		return req, err
@@ -648,4 +671,15 @@ func mapBuildError(w http.ResponseWriter, r *http.Request, err error) {
 	// Sprint 6 narrowed the orchestrator surface so this only fires for
 	// errors that genuinely came from outside BuildOrchestrator.SubmitBuild.
 	httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+}
+
+// redeploySourceNotStored is the refusal of a redeploy whose build has no stored
+// source. The platform keeps the source of every build it records since sources
+// are stored as archives, and the collector never removes the archive of a
+// build it keeps; the builds made before that have none, and no migration
+// brings their sources back. The code is the one any unresolvable source gets.
+func redeploySourceNotStored(buildID string) *loopruntimeerrors.LoopRuntimeError {
+	return loopruntimeerrors.NewLoopRuntimeError(loopruntimeerrors.ErrSourceNotFound.Code, fmt.Sprintf(
+		"Build %s cannot be redeployed: its source is not stored. Builds made before the platform kept the source of each build have none. "+
+			"Deploy the project again with `loopscale deploy` (or push to the connected repository); later builds can be redeployed.", buildID))
 }

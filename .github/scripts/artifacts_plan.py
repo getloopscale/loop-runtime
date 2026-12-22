@@ -63,10 +63,17 @@ def parse_filters(text):
             raise ValueError(f"filter line not understood: {line!r}")
         patterns = [p.strip().strip("'\"") for p in match.group(2).split(",") if p.strip()]
         for pattern in patterns:
-            if not pattern.endswith("/**") or "*" in pattern[:-3]:
-                raise ValueError(f"only 'dir/**' patterns are supported, got {pattern!r}")
-        filters[match.group(1)] = [p[:-2] for p in patterns]
+            if "*" in (pattern[:-3] if pattern.endswith("/**") else pattern):
+                raise ValueError(f"only 'dir/**' and exact file patterns are supported, got {pattern!r}")
+        filters[match.group(1)] = patterns
     return filters
+
+
+def matches(path, pattern):
+    """A 'dir/**' pattern matches every path under dir/; any other names one file."""
+    if pattern.endswith("/**"):
+        return path.startswith(pattern[:-2])
+    return path == pattern
 
 
 def everything(images, why):
@@ -86,7 +93,7 @@ def select(images, filters, base_sha):
     if status != 0:
         return everything(images, f"git diff {base_sha} HEAD failed")
     changed = diff.split()
-    touched = {name for name, dirs in filters.items() if any(f.startswith(d) for f in changed for d in dirs)}
+    touched = {name for name, patterns in filters.items() if any(matches(f, p) for f in changed for p in patterns)}
     built_then = set(MATRIX_IMAGE.findall(old_workflow))
     chosen = [i for i in images if i["image"] in touched or i["image"] not in built_then]
     print(f"{len(changed)} files changed since {base_sha}; building {[i['image'] for i in chosen]}", file=sys.stderr)

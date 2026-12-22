@@ -41,6 +41,7 @@ func busyEnvironmentDeployer(t *testing.T, submitter BuildSubmitter, head func()
 		BuildSubmitter: submitter,
 		SourceBucket:   "test-bucket",
 		ObjectStore:    &fakeObjectUploader{},
+		SourceArchives: newMemorySources(),
 		Logger:         slog.Default(),
 		BusyRetryEvery: time.Millisecond,
 		BusyWait:       time.Second,

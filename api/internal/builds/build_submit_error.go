@@ -14,8 +14,7 @@ import (
 
 // SubmitBuildErrorReason discriminates failure modes returned by
 // BuildOrchestrator.SubmitBuild. Sprint 6 plan qa-sprint6-cleanup-2026-06-25
-// T1.1 (closes loop-console#34) — mirrors the Sprint 5 canonical typed-error
-// pattern (api/internal/source/pushbundle_error.go) applied to the build
+// T1.1 (closes loop-console#34) — a typed error applied to the build
 // trigger surface. Before Sprint 6 every untyped error fell through
 // routes/builds.go::mapBuildError to the generic ErrInternalError catchall;
 // the new discriminator names the actual stage that failed + composes the
@@ -121,9 +120,8 @@ func (e *SubmitBuildError) UserError(traceID string) *loopruntimeerrors.LoopRunt
 }
 
 // SubmitBuildError is the discriminated typed error returned by
-// BuildOrchestrator.SubmitBuild after Sprint 6. Mirrors the Sprint 5
-// canonical *PushBundleError so routes/builds.go::mapBuildError can dispatch
-// via AsSubmitBuildError to SubmitBuildError.UserError.
+// BuildOrchestrator.SubmitBuild after Sprint 6, so routes/builds.go::mapBuildError
+// can dispatch via AsSubmitBuildError to SubmitBuildError.UserError.
 type SubmitBuildError struct {
 	Reason SubmitBuildErrorReason
 	Stage  SubmitBuildStage

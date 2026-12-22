@@ -42,6 +42,8 @@ func (a *BuildOrchestratorAdapter) SubmitBuild(ctx context.Context, req buildsht
 		Apps:          apps,
 		CreatedBy:     req.CreatedBy,
 		CorrelationID: req.CorrelationID,
+		SourceDigest:  req.SourceDigest,
+		SourceSize:    req.SourceSize,
 	})
 	if err != nil {
 		return nil, err
@@ -160,6 +162,9 @@ func (a *BuildOrchestratorAdapter) GetRedeploySource(ctx context.Context, tenant
 		Environment: build.Environment,
 		CommitSHA:   build.CommitSHA,
 		Apps:        apps,
+		// Empty for a build made before sources were stored.
+		SourceDigest: build.SourceDigest,
+		SourceSize:   build.SourceSize,
 	}, nil
 }
 

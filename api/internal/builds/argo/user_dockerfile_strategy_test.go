@@ -69,11 +69,14 @@ func TestWorkflowBuilder_NodeApp_EmitsPacksNotLint(t *testing.T) {
 		{Name: "api", Path: ".", Runtime: "node", Build: "", Type: "server", Port: 3000},
 	}
 	spec := deploycontracts.WorkflowSpec{
-		BuildID:   "build-test",
-		TenantID:  "acme",
-		ProjectID: "myproj",
-		Apps:      apps,
-		Plan:      planFromApps(apps),
+		BuildID:        "build-test",
+		TenantID:       "acme",
+		SourceDigest:   testSourceDigest,
+		SourceSize:     testSourceSize,
+		SourceObjectID: testSourceObject,
+		ProjectID:      "myproj",
+		Apps:           apps,
+		Plan:           planFromApps(apps),
 	}
 
 	wf, err := b.Build(spec)

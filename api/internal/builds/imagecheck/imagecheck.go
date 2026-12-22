@@ -69,7 +69,7 @@ func (e ECR) Holds(ctx context.Context, repository, digest string) (bool, error)
 // SignedImageFinder is builds.SignedImageFinder, restated to keep this package free of the
 // orchestrator.
 type SignedImageFinder interface {
-	FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA string) (map[string]db.ReusedImage, error)
+	FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error)
 }
 
 // PresentImages wraps a SignedImageFinder and leaves out every image the registry no
@@ -83,8 +83,8 @@ type PresentImages struct {
 }
 
 // FindSignedImages satisfies builds.SignedImageFinder.
-func (p *PresentImages) FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA string) (map[string]db.ReusedImage, error) {
-	images, err := p.Finder.FindSignedImages(ctx, tx, tenantID, projectID, commitSHA)
+func (p *PresentImages) FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error) {
+	images, err := p.Finder.FindSignedImages(ctx, tx, tenantID, projectID, commitSHA, sourceDigest)
 	if err != nil {
 		return nil, err
 	}

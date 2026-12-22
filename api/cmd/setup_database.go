@@ -18,6 +18,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 
+	"github.com/getloopscale/loop-runtime/api/internal/backgroundloops"
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/health/healthhttp"
@@ -138,15 +139,7 @@ func requestPoolConfig(cfg config.Config) db.PoolConfig {
 // backgroundPoolConfig is the sizing both pools share. The background pool
 // uses it as is: its role crosses tenants through named policies.
 func backgroundPoolConfig(cfg config.Config) db.PoolConfig {
-	return db.PoolConfig{
-		MaxConns:          cfg.DBMaxConns,
-		MinConns:          cfg.DBMinConns,
-		MaxConnIdleTime:   cfg.DBMaxConnIdleTime,
-		MaxConnLifetime:   cfg.DBMaxConnLifetime,
-		HealthCheckPeriod: cfg.DBHealthCheckTime,
-		ConnectTimeout:    cfg.DBConnectTimeout,
-		StatementTimeout:  cfg.DBStatementTimeout,
-	}
+	return backgroundloops.PoolConfig(cfg)
 }
 
 // wireCrossTenantLookups builds the lookups authentication makes before a team

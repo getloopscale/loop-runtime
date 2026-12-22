@@ -100,6 +100,8 @@ func (a *BuildSubmitterAdapter) SubmitBuildFromWebhook(ctx context.Context, req 
 		Apps:          apps,
 		CreatedBy:     fmt.Sprintf("github-push:%s", req.SenderLogin),
 		CorrelationID: fmt.Sprintf("gh-push-%s-%s", req.RepoFullName, req.CommitSHA[:correlationSHAPrefixLen]),
+		SourceDigest:  req.SourceDigest,
+		SourceSize:    req.SourceSize,
 	})
 	if err != nil {
 		return fmt.Errorf("build submit failed: %w", err)

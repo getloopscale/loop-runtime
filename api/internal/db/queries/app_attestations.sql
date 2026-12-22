@@ -97,6 +97,10 @@ WHERE release_id = $4 AND app_name = $5;
 -- reuses these images instead of pushing a rebuild the registry refuses.
 -- Only rows with a signature and a signing time qualify: an unsigned image is
 -- never reused.
+-- Only builds recorded with the same source archive qualify: an image built from
+-- other bytes under the same reference is never reused. Such a rebuild cannot be
+-- pushed under the immutable tag either, so the build fails rather than deliver
+-- an image of another source.
 SELECT DISTINCT ON (raa.app_name)
        raa.app_name,
        raa.image_digest,
@@ -111,6 +115,7 @@ INNER JOIN builds b ON b.id = r.build_id AND b.tenant_id = r.tenant_id
 WHERE raa.tenant_id = $1
   AND b.project_id = $2
   AND b.commit_sha = $3
+  AND b.source_digest = sqlc.arg(source_digest)::text
   AND raa.image_signature IS NOT NULL
   AND raa.signed_at IS NOT NULL
 ORDER BY raa.app_name, raa.created_at DESC;

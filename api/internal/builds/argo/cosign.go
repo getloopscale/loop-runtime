@@ -174,7 +174,7 @@ echo "Image signed successfully"
 			forge.Env{Name: "DOCKER_CONFIG", Value: buildkitRegistryMount},
 		},
 		VolumeMounts: []forge.VolumeBuilder{
-			&forge.EmptyDirVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath}},
+			&forge.EmptyDirVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath, SubPath: workspaceSourceDir}},
 			&forge.SecretVolume{BaseVolume: forge.BaseVolume{
 				Name: secretRegistryConfig, MountPath: buildkitRegistryMount, ReadOnly: true,
 			}, SecretName: secretRegistryConfig},
@@ -363,7 +363,7 @@ echo "Image signed successfully (keyless)"
 //     The SA token reaches the cosign container at /var/run/secrets/sigstore/token.
 func signKeylessVolumeMounts() []forge.VolumeBuilder {
 	return []forge.VolumeBuilder{
-		&forge.PVCVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath}},
+		&forge.PVCVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath, SubPath: workspaceSourceDir}},
 		&forge.SecretVolume{BaseVolume: forge.BaseVolume{
 			Name: secretRegistryConfig, MountPath: buildkitRegistryMount, ReadOnly: true,
 		}, SecretName: secretRegistryConfig},

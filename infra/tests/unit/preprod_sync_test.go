@@ -52,12 +52,30 @@ case "$*" in
   *"apply -f -"*) cat >/dev/null ;;
   *"get secret cosign-signing-key"*) printf -- '-----BEGIN PUBLIC KEY-----' | base64 ;;
   *"get crd middlewares.traefik.io"*) printf boolean ;;
+  *"get namespace argo"*) [[ -z "${ARGO:-}" ]] || { echo "$ARGO" >&2; exit 1; }; printf namespace/argo ;;
+  *"get clusterworkflowtemplate "*) all="$*"; cwt="${all##*get clusterworkflowtemplate }"; cwt="${cwt%% *}"
+    helm template loop-runtime-build-cwts charts/loop-runtime-build-cwts -n argo \
+      --set-string "images.cloneRunner=$(bash infra/helmfile/scripts/clone-runner-image.sh infra/helmfile/environments/preprod.yaml)" \
+      | yq -o json -I0 "select(.kind == \"ClusterWorkflowTemplate\" and .metadata.name == \"$cwt\")" ;;
+  *"create -f -"*) cat > "`+bin+`/job.yaml"; printf uid-1 ;;
+  *"get jobs -l"*) ;;
+  *"get job loop-runtime-clone-runner-check"*) [[ -z "${RUNNER_CHECKS:-}" ]] || echo check >> "$RUNNER_CHECKS"
+    printf 'uid-1 %s %s' "$(yq -r '.spec.template.spec.containers[0].image' "`+bin+`/job.yaml")" "${RUNNER:-Complete}" ;;
 esac
 `)
 	// helm writes down the cell it installs the Traefik CRDs on (infra/staging/traefik-crds.sh),
 	// and every call in ORDER when a test asks for the order.
+	realHelm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Fatalf("helm is required: %v", err)
+	}
+	// The runner check renders the chart's hook Job with the real helm.
 	write("helm", `args=" $* "
 case "$args" in
+  " template clone-runner-check "* | " template loop-runtime-build-cwts "*) exec `+realHelm+` "$@" ;;
+  *" -n argo status loop-runtime-build-cwts -o json "*) printf '{"info":{"status":"%s"}}' "${CWTS:-deployed}"; exit 0 ;;
+  *" -n argo get values loop-runtime-build-cwts -o json "*)
+    printf '{"images":{"cloneRunner":"%s"}}' "$(bash infra/helmfile/scripts/clone-runner-image.sh infra/helmfile/environments/preprod.yaml)"; exit 0 ;;
   *" upgrade --install traefik-crds "*) ctx="${args##*--kube-context }"; echo "traefik-crds|${ctx%% *}" >> "$CALLS" ;;
 esac
 [[ -z "${ORDER:-}" ]] || echo "helm $*" >> "$ORDER"
@@ -95,12 +113,14 @@ func TestPreprodSyncsEachClusterAfterTheLoadBalancersItReads(t *testing.T) {
 		t.Fatalf("sync.sh platform: %v\n%s", err, out)
 	}
 	want := []string{
+		"build||name=loop-runtime-build-cwts|metrics=store.example.com loki=",
 		"traefik-crds|cell-0",
 		"traefik-crds|cell-1",
 		"core||name!=promtail,name!=loop-edge|metrics= loki=",
 		"build|||metrics=store.example.com loki=",
 		"cell|cell-0||metrics=store.example.com loki=loki.example.com",
 		"cell|cell-1||metrics=store.example.com loki=loki.example.com",
+		"build||name=loop-runtime-build-cwts|metrics=store.example.com loki=loki.example.com",
 		"core||name=promtail name=loop-runtime-api name=grafana name=loop-edge|metrics=store.example.com loki=loki.example.com",
 		"secrets||name=openbao-snapshot-agent name=promtail name=prometheus-agent|metrics=store.example.com loki=loki.example.com",
 	}
@@ -154,12 +174,14 @@ func TestPreprodSyncStagesRunAloneAndHandTheirLoadBalancersOn(t *testing.T) {
 		env   []string
 		want  []string
 	}{
-		{"core", nil, []string{"traefik-crds|cell-0", "traefik-crds|cell-1", "core||name!=promtail,name!=loop-edge|metrics= loki="}},
+		{"core", nil, []string{"build||name=loop-runtime-build-cwts|metrics=store.example.com loki=",
+			"traefik-crds|cell-0", "traefik-crds|cell-1", "core||name!=promtail,name!=loop-edge|metrics= loki="}},
 		{"build", nil, []string{"build|||metrics=store.example.com loki="}},
 		{"cell-1", []string{"LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME=given-store", "LOOP_RUNTIME_LOKI_ALB_DNS_NAME=given-loki"},
 			[]string{"cell|cell-1||metrics=given-store loki=given-loki"}},
 		{"cell-0", nil, []string{"cell|cell-0||metrics=store.example.com loki=loki.example.com"}},
 		{"middlewares", nil, []string{
+			"build||name=loop-runtime-build-cwts|metrics=store.example.com loki=loki.example.com",
 			"core||name=promtail name=loop-runtime-api name=grafana name=loop-edge|metrics=store.example.com loki=loki.example.com",
 			"secrets||name=openbao-snapshot-agent name=promtail name=prometheus-agent|metrics=store.example.com loki=loki.example.com",
 		}},
@@ -256,4 +278,86 @@ func TestPreprodSyncAddsTheRepositoriesOfLocalChartDependenciesFirst(t *testing.
 			t.Errorf("%s is not added before the first sync:\n%s", url, b)
 		}
 	}
+}
+
+// Every sync that moves loop-runtime-api, the core stage and the middlewares stage, first
+// runs the clone runner the build sync would select (clone-runner-check.sh): the API
+// publishes sources only a runner with source-unpack opens. A runner that fails the check
+// stops the stage before helmfile touches a cluster, whoever calls sync.sh.
+func TestPreprodSyncChecksTheRunnerBeforeEverySyncOfTheAPI(t *testing.T) {
+	for _, stage := range []string{"core", "middlewares", "platform"} {
+		t.Run(stage, func(t *testing.T) {
+			calls, out, err := preprodSyncWith(t, stage, "role secret", []string{"RUNNER=Failed"})
+			if err == nil {
+				t.Fatalf("sync.sh %s passed with a runner that cannot unpack sources:\n%s", stage, out)
+			}
+			for _, c := range calls {
+				if strings.HasPrefix(c, "core|") {
+					t.Fatalf("sync.sh %s synced core with a runner that cannot unpack sources: %v", stage, calls)
+				}
+			}
+			if !strings.Contains(out, "cannot unpack sources") {
+				t.Errorf("the refusal does not say the runner cannot unpack sources:\n%s", out)
+			}
+		})
+	}
+	for _, stage := range []string{"core", "middlewares"} {
+		checks := filepath.Join(t.TempDir(), "checks")
+		calls, out, err := preprodSyncWith(t, stage, "role secret", []string{"RUNNER_CHECKS=" + checks})
+		if err != nil {
+			t.Fatalf("sync.sh %s with a runner that passes: %v\n%s", stage, err, out)
+		}
+		if b, _ := os.ReadFile(checks); len(b) == 0 { //nolint:gosec // inside the test's directory
+			t.Errorf("sync.sh %s synced %v without checking the runner", stage, calls)
+		}
+	}
+}
+
+// Every stage that moves loop-runtime-api syncs the clone templates alone first and
+// proves them installed. A template release that did not deploy stops the stage before
+// core is synced: the API never runs ahead of templates that cannot open its sources.
+func TestPreprodSyncInstallsTheCloneTemplatesBeforeEverySyncOfTheAPI(t *testing.T) {
+	for _, stage := range []string{"core", "middlewares", "platform"} {
+		t.Run(stage, func(t *testing.T) {
+			calls, out, err := preprodSyncWith(t, stage, "role secret", []string{"CWTS=failed"})
+			if err == nil {
+				t.Fatalf("sync.sh %s passed with a template release that failed:\n%s", stage, out)
+			}
+			if len(calls) == 0 || calls[0] != "build||name=loop-runtime-build-cwts|metrics=store.example.com loki=" &&
+				calls[0] != "build||name=loop-runtime-build-cwts|metrics=store.example.com loki=loki.example.com" {
+				t.Fatalf("sync.sh %s did not sync the clone templates first: %v", stage, calls)
+			}
+			for _, c := range calls {
+				if strings.HasPrefix(c, "core|") {
+					t.Fatalf("sync.sh %s synced core with templates that did not install: %v", stage, calls)
+				}
+			}
+			if !strings.Contains(out, "loop-runtime-build-cwts") {
+				t.Errorf("the refusal does not name the template release:\n%s", out)
+			}
+		})
+	}
+	t.Run("a build cluster with no release yet", func(t *testing.T) {
+		calls, out, err := preprodSyncWith(t, "core", "role secret",
+			[]string{`ARGO=Error from server (NotFound): namespaces "argo" not found`})
+		if err != nil {
+			t.Fatalf("sync.sh core on a new build cluster: %v\n%s", err, out)
+		}
+		for _, c := range calls {
+			if strings.HasPrefix(c, "build|") {
+				t.Fatalf("sync.sh core synced templates on a build cluster with no release: %v", calls)
+			}
+		}
+	})
+	t.Run("a build cluster that cannot be read", func(t *testing.T) {
+		calls, out, err := preprodSyncWith(t, "core", "role secret", []string{"ARGO=Unable to connect to the server"})
+		if err == nil {
+			t.Fatalf("sync.sh core passed with a build cluster it could not read:\n%s", out)
+		}
+		for _, c := range calls {
+			if strings.HasPrefix(c, "core|") {
+				t.Fatalf("sync.sh core synced core with a build cluster it could not read: %v", calls)
+			}
+		}
+	})
 }

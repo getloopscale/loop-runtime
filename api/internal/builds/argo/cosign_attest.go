@@ -238,7 +238,7 @@ echo "Attestation complete; Rekor entry: ${REKOR_ENTRY_URL:-<none>}"
 func attestVolumeMounts(keyless bool) []forge.VolumeBuilder {
 	mounts := []forge.VolumeBuilder{
 		// Shared /workspace PVC with syft step (SBOM file source via PVC).
-		&forge.PVCVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath}},
+		&forge.PVCVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath, SubPath: workspaceSourceDir}},
 		&forge.SecretVolume{BaseVolume: forge.BaseVolume{
 			Name: secretRegistryConfig, MountPath: buildkitRegistryMount, ReadOnly: true,
 		}, SecretName: secretRegistryConfig},

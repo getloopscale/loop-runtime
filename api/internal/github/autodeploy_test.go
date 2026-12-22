@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 )
 
 // --- Helpers to build in-memory tarballs for testing ---
@@ -330,12 +332,14 @@ apps:
 	appClient.httpClient = redirectingClient(server.URL)
 
 	uploader := &fakeObjectUploader{}
+	sources := newMemorySources()
 	submitter := &fakeBuildSubmitter{}
 	canceller := &fakeBuildCanceller{cancelled: 0}
 
 	deployer := NewAutoDeployer(AutoDeployConfig{
 		AppClient:      appClient,
 		ObjectStore:    uploader,
+		SourceArchives: sources,
 		BuildSubmitter: submitter,
 		BuildCanceller: canceller,
 		SourceBucket:   "test-bucket",
@@ -357,7 +361,8 @@ apps:
 	if uploader.uploadedBucket != "test-bucket" {
 		t.Errorf("expected bucket 'test-bucket', got %q", uploader.uploadedBucket)
 	}
-	expectedKey := "tenant-1/source/abc123def456.bundle"
+	staged := sources.recorded(t, "abc123def456")
+	expectedKey := sourcearchive.ObjectKey("tenant-1", staged.Digest, staged.ObjectID)
 	if uploader.uploadedKey != expectedKey {
 		t.Errorf("expected key %q, got %q", expectedKey, uploader.uploadedKey)
 	}
@@ -492,6 +497,7 @@ apps:
 		BuildSubmitter: submitter,
 		SourceBucket:   "test-bucket",
 		ObjectStore:    &fakeObjectUploader{},
+		SourceArchives: newMemorySources(),
 		Logger:         slog.Default(),
 	})
 
@@ -530,6 +536,7 @@ apps:
 		BuildCanceller: canceller,
 		BuildSubmitter: submitter,
 		ObjectStore:    &fakeObjectUploader{},
+		SourceArchives: newMemorySources(),
 		SourceBucket:   "test-bucket",
 		Logger:         slog.Default(),
 	})
@@ -588,6 +595,7 @@ apps:
 	deployer := NewAutoDeployer(AutoDeployConfig{
 		AppClient:      appClient,
 		ObjectStore:    uploader,
+		SourceArchives: newMemorySources(),
 		BuildSubmitter: &fakeBuildSubmitter{},
 		SourceBucket:   "", // empty — should default
 		Logger:         slog.Default(),
@@ -623,10 +631,11 @@ apps:
 
 	uploader := &fakeObjectUploader{err: fmt.Errorf("S3 unreachable")}
 	deployer := NewAutoDeployer(AutoDeployConfig{
-		AppClient:    appClient,
-		ObjectStore:  uploader,
-		SourceBucket: "test-bucket",
-		Logger:       slog.Default(),
+		AppClient:      appClient,
+		ObjectStore:    uploader,
+		SourceArchives: newMemorySources(),
+		SourceBucket:   "test-bucket",
+		Logger:         slog.Default(),
 	})
 
 	// Act
@@ -639,7 +648,7 @@ apps:
 	if err == nil {
 		t.Fatal("expected error when S3 upload fails, got nil")
 	}
-	if !strings.Contains(err.Error(), "S3 upload") {
-		t.Errorf("expected 'S3 upload' in error, got: %v", err)
+	if !strings.Contains(err.Error(), "S3 unreachable") {
+		t.Errorf("expected the object storage failure in the error, got: %v", err)
 	}
 }
