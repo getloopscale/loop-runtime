@@ -167,6 +167,55 @@ type CustomDomain struct {
 	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
 }
 
+type DeliveryCommand struct {
+	ID             pgtype.UUID        `json:"id"`
+	TenantID       string             `json:"tenant_id"`
+	EnvironmentUid pgtype.UUID        `json:"environment_uid"`
+	CellID         string             `json:"cell_id"`
+	PlacementEpoch int64              `json:"placement_epoch"`
+	Revision       int64              `json:"revision"`
+	RevisionCellID string             `json:"revision_cell_id"`
+	Kind           string             `json:"kind"`
+	SnapshotDigest string             `json:"snapshot_digest"`
+	State          string             `json:"state"`
+	ClaimID        pgtype.UUID        `json:"claim_id"`
+	ClaimExpiresAt pgtype.Timestamptz `json:"claim_expires_at"`
+	Attempts       int32              `json:"attempts"`
+	NextAttemptAt  pgtype.Timestamptz `json:"next_attempt_at"`
+	LastError      string             `json:"last_error"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	CompletedAt    pgtype.Timestamptz `json:"completed_at"`
+}
+
+type DeliveryEnvironment struct {
+	EnvironmentUid        pgtype.UUID        `json:"environment_uid"`
+	TenantID              string             `json:"tenant_id"`
+	ProjectID             string             `json:"project_id"`
+	Environment           string             `json:"environment"`
+	CellID                string             `json:"cell_id"`
+	PlacementEpoch        int64              `json:"placement_epoch"`
+	LastRevision          int64              `json:"last_revision"`
+	InflightOperationID   pgtype.UUID        `json:"inflight_operation_id"`
+	InflightOperationKind *string            `json:"inflight_operation_kind"`
+	CreatedAt             pgtype.Timestamptz `json:"created_at"`
+	DeletedAt             pgtype.Timestamptz `json:"deleted_at"`
+}
+
+type DeliveryRevision struct {
+	EnvironmentUid pgtype.UUID        `json:"environment_uid"`
+	Revision       int64              `json:"revision"`
+	TenantID       string             `json:"tenant_id"`
+	PlacementEpoch int64              `json:"placement_epoch"`
+	CellID         string             `json:"cell_id"`
+	OperationID    pgtype.UUID        `json:"operation_id"`
+	OperationKind  string             `json:"operation_kind"`
+	RequestDigest  string             `json:"request_digest"`
+	Snapshot       []byte             `json:"snapshot"`
+	SnapshotDigest string             `json:"snapshot_digest"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
 type EarlyAccessGrant struct {
 	EmailSha256 string             `json:"email_sha256"`
 	Wave        string             `json:"wave"`
