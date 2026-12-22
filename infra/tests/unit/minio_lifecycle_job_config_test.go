@@ -168,7 +168,7 @@ func TestTheCoreInstallAppliesTheLifecycleJobOnlyWithTheInClusterMinio(t *testin
 		t.Run(tc.env, func(t *testing.T) {
 			dir := t.TempDir()
 			calls := filepath.Join(dir, "calls")
-			kubectl := "#!/bin/sh\necho \"$*\" >>" + calls + "\ncase \"$*\" in *'apply -f -'*) cat >/dev/null ;; esac\nexit 0\n"
+			kubectl := lifecycleKubectl(calls, filepath.Join(dir, "applied"))
 			helm := "#!/bin/sh\nprintf '%s' '{\"mcImage\":{\"repository\":\"r/mc\",\"tag\":\"t\"}}'\n"
 			for name, body := range map[string]string{"kubectl": kubectl, "helm": helm} {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil { //nolint:gosec // an executable stand-in
@@ -182,7 +182,7 @@ func TestTheCoreInstallAppliesTheLifecycleJobOnlyWithTheInClusterMinio(t *testin
 				t.Fatalf("the lifecycle step failed: %v\n%s", err, out)
 			}
 			b, _ := os.ReadFile(calls) //nolint:gosec // inside the test's directory
-			applied := strings.Contains(string(b), "apply -f")
+			applied := strings.Contains(string(b), "create -f")
 			if applied != tc.applied {
 				t.Fatalf("in %s the lifecycle job applied = %v, want %v (kubectl calls: %q)", tc.env, applied, tc.applied, b)
 			}
@@ -230,7 +230,7 @@ func TestTheLifecycleJobRunsTheMcImageOfTheMinioRelease(t *testing.T) {
 			dir := t.TempDir()
 			applied := filepath.Join(dir, "applied")
 			stubs := map[string]string{
-				"kubectl": "#!/bin/sh\ncase \"$*\" in *'apply -f -'*) cat >" + applied + " ;; *'apply -f '*) cp \"$(echo \"$*\" | sed 's/.*apply -f //')\" " + applied + " ;; esac\nexit 0\n",
+				"kubectl": lifecycleKubectl(filepath.Join(dir, "calls"), applied),
 				// The release is read in the core cluster, the one the job is applied to.
 				"helm": "#!/bin/sh\n[ \"$HELM_KUBECONTEXT\" = core ] || { echo \"helm ran in context '$HELM_KUBECONTEXT'\" >&2; exit 1; }\ncase \"$*\" in *'get values minio'*) printf '%s' \"$VALUES\"; exit \"$HELM_EXIT\" ;; esac\nexit 0\n",
 			}
@@ -284,4 +284,17 @@ func TestTheLifecycleJobRunsTheMcImageOfTheMinioRelease(t *testing.T) {
 			}
 		})
 	}
+}
+
+// lifecycleKubectl is a stand-in kubectl for the lifecycle step: it records its
+// calls, keeps the Job it is asked to create and answers for that Job, by the
+// UID it returned and the image the Job names, with the state in FAKE_JOB
+// (Complete when unset).
+func lifecycleKubectl(calls, applied string) string {
+	return "#!/bin/sh\necho \"$*\" >>" + calls + "\n" +
+		"case \"$*\" in\n" +
+		"  *'create -f -'*) cat >" + applied + "; echo uid-1 ;;\n" +
+		"  *'get jobs -l'*) ;;\n" +
+		"  *'get job '*) echo \"uid-1 $(yq -r '.spec.template.spec.containers[0].image' " + applied + ") ${FAKE_JOB:-Complete}\" ;;\n" +
+		"esac\nexit 0\n"
 }

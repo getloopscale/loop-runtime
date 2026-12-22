@@ -163,22 +163,31 @@ func TestTheCoreInstallWaitsForTheMinioLifecycleJob(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &tf); err != nil {
 		t.Fatal(err)
 	}
-	applied := false
+	var script string
 	for _, c := range tf.Tasks["infra:install:core"].Cmds {
-		cmd, _ := c.(string)
-		at := -1
-		if strings.Contains(cmd, "infra/helm/minio/lifecycle-job.yaml") {
-			at = strings.Index(cmd, "apply -f")
-		}
-		if at >= 0 {
-			applied = true
-		} else if !applied {
-			continue
-		}
-		rest := cmd[max(at, 0):]
-		if strings.Contains(rest, "wait --for=condition=complete") && strings.Contains(rest, "job/minio-lifecycle-setup") {
-			return
+		if cmd, _ := c.(string); strings.Contains(cmd, "lifecycle-job.yaml") {
+			script += strings.ReplaceAll(cmd, "{{.CORE_CONTEXT}}", "core") + "\n"
 		}
 	}
-	t.Fatalf("infra:install:core applies the MinIO lifecycle job (%v) and never waits for it to complete", applied)
+	for state, wantOK := range map[string]bool{"Complete": true, "Failed": false} {
+		t.Run(state, func(t *testing.T) {
+			dir := t.TempDir()
+			stubs := map[string]string{
+				"kubectl": lifecycleKubectl(filepath.Join(dir, "calls"), filepath.Join(dir, "applied")),
+				"helm":    "#!/bin/sh\nprintf '%s' '{\"mcImage\":{\"repository\":\"r/mc\",\"tag\":\"t\"}}'\n",
+			}
+			for n, body := range stubs {
+				if err := os.WriteFile(filepath.Join(dir, n), []byte(body), 0o755); err != nil { //nolint:gosec // an executable stand-in
+					t.Fatal(err)
+				}
+			}
+			run := exec.Command("bash", "-c", script)
+			run.Dir = repoRoot()
+			run.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "LOOP_RUNTIME_HELMFILE_ENV=standalone-multi", "FAKE_JOB="+state)
+			out, err := run.CombinedOutput()
+			if (err == nil) != wantOK {
+				t.Fatalf("with the lifecycle Job %s the install step returned %v, want success %v\n%s", state, err, wantOK, out)
+			}
+		})
+	}
 }

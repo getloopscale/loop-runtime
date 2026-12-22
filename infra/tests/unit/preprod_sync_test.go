@@ -53,13 +53,22 @@ case "$*" in
   *"get secret cosign-signing-key"*) printf -- '-----BEGIN PUBLIC KEY-----' | base64 ;;
   *"get crd middlewares.traefik.io"*) printf boolean ;;
   *"get namespace argo"*) printf namespace/argo ;;
-  *"get job loop-runtime-clone-runner-check"*) [[ -z "${RUNNER_CHECKS:-}" ]] || echo check >> "$RUNNER_CHECKS"; printf '%s' "${RUNNER:-Complete}" ;;
+  *"create -f -"*) cat > "`+bin+`/job.yaml"; printf uid-1 ;;
+  *"get jobs -l"*) ;;
+  *"get job loop-runtime-clone-runner-check"*) [[ -z "${RUNNER_CHECKS:-}" ]] || echo check >> "$RUNNER_CHECKS"
+    printf 'uid-1 %s %s' "$(yq -r '.spec.template.spec.containers[0].image' "`+bin+`/job.yaml")" "${RUNNER:-Complete}" ;;
 esac
 `)
 	// helm writes down the cell it installs the Traefik CRDs on (infra/staging/traefik-crds.sh),
 	// and every call in ORDER when a test asks for the order.
+	realHelm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Fatalf("helm is required: %v", err)
+	}
+	// The runner check renders the chart's hook Job with the real helm.
 	write("helm", `args=" $* "
 case "$args" in
+  " template clone-runner-check "*) exec `+realHelm+` "$@" ;;
   *" upgrade --install traefik-crds "*) ctx="${args##*--kube-context }"; echo "traefik-crds|${ctx%% *}" >> "$CALLS" ;;
 esac
 [[ -z "${ORDER:-}" ]] || echo "helm $*" >> "$ORDER"

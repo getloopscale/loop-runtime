@@ -30,8 +30,13 @@ case "$*" in
       other-notfound) echo 'Error from server (NotFound): the server could not find the requested resource' >&2; exit 1 ;;
       *) echo 'Unable to connect to the server: dial tcp: i/o timeout' >&2; exit 1 ;;
     esac ;;
-  *"apply -f -"*) cat >"$FAKE_DIR/applied"; exit 0 ;;
-  *"get job loop-runtime-clone-runner-check"*) echo "$FAKE_JOB"; exit 0 ;;
+  *"apply -f -"*|*"create -f -"*)
+    cat >"$FAKE_DIR/applied"
+    yq -r '.metadata.name' "$FAKE_DIR/applied" >>"$FAKE_DIR/names"
+    echo "${FAKE_UID:-uid-1}"; exit 0 ;;
+  *"get job loop-runtime-clone-runner-check"*)
+    image=$(yq -r '.spec.template.spec.containers[0].image' "$FAKE_DIR/applied")
+    echo "${FAKE_SEEN_UID:-uid-1} ${FAKE_SEEN_IMAGE:-$image} $FAKE_JOB"; exit 0 ;;
 esac
 exit 0
 `
@@ -41,6 +46,7 @@ type runnerCheck struct {
 	err     error
 	calls   string
 	applied string
+	names   string
 }
 
 func runRunnerCheck(t *testing.T, stateValues string, env ...string) runnerCheck {
@@ -77,7 +83,7 @@ func runRunnerCheck(t *testing.T, stateValues string, env ...string) runnerCheck
 		b, _ := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // inside the test's directory
 		return string(b)
 	}
-	return runnerCheck{out: string(out), err: err, calls: read("calls"), applied: read("applied")}
+	return runnerCheck{out: string(out), err: err, calls: read("calls"), applied: read("applied"), names: read("names")}
 }
 
 func TestTheRunnerIsCheckedBeforeThePlatformMoves(t *testing.T) {
@@ -113,6 +119,35 @@ func TestTheRunnerIsCheckedBeforeThePlatformMoves(t *testing.T) {
 		}
 		if !strings.Contains(r.calls, "--context build") {
 			t.Fatalf("the check did not run on the build cluster:\n%s", r.calls)
+		}
+	})
+	t.Run("creates a Job of its own on every run", func(t *testing.T) {
+		first := runRunnerCheck(t, pinned, "FAKE_NAMESPACE=present", "FAKE_JOB=Complete")
+		second := runRunnerCheck(t, pinned, "FAKE_NAMESPACE=present", "FAKE_JOB=Complete")
+		if first.err != nil || second.err != nil {
+			t.Fatalf("check: %v, %v\n%s\n%s", first.err, second.err, first.out, second.out)
+		}
+		a, b := strings.TrimSpace(first.names), strings.TrimSpace(second.names)
+		if a == b || !strings.HasPrefix(a, "loop-runtime-clone-runner-check-") || !strings.HasPrefix(b, "loop-runtime-clone-runner-check-") {
+			t.Fatalf("two runs named their Jobs %q and %q; want a name of their own each", a, b)
+		}
+		if !strings.Contains(first.calls, "create -f -") || strings.Contains(first.calls, "apply -f -") {
+			t.Fatalf("the Job must be created, so a Job of the same name is never taken over:\n%s", first.calls)
+		}
+		if strings.Contains(first.calls, "delete job loop-runtime-clone-runner-check --") {
+			t.Fatalf("the check deleted a Job by a fixed name that another run may hold:\n%s", first.calls)
+		}
+	})
+	t.Run("fails when the Job it reads is not the one it created", func(t *testing.T) {
+		r := runRunnerCheck(t, pinned, "FAKE_NAMESPACE=present", "FAKE_JOB=Complete", "FAKE_SEEN_UID=uid-2")
+		if r.err == nil {
+			t.Fatalf("the check passed on the result of another Job:\n%s", r.out)
+		}
+	})
+	t.Run("fails when the Job runs another image", func(t *testing.T) {
+		r := runRunnerCheck(t, pinned, "FAKE_NAMESPACE=present", "FAKE_JOB=Complete", "FAKE_SEEN_IMAGE=ghcr.io/getloopscale/loopruntime-clone-runner:old")
+		if r.err == nil {
+			t.Fatalf("the check passed on a Job that ran another image:\n%s", r.out)
 		}
 	})
 	t.Run("falls back to the environment's pin", func(t *testing.T) {

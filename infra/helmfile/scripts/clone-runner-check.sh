@@ -23,7 +23,6 @@ context=${1:?usage: clone-runner-check.sh <build context> <environment file> [st
 env_file=${2:?usage: clone-runner-check.sh <build context> <environment file> [state values file]}
 state_values=${3:-}
 attempts=${CLONE_RUNNER_CHECK_ATTEMPTS:-72}
-job=loop-runtime-clone-runner-check
 
 log() { printf 'clone-runner-check: %s\n' "$*" >&2; }
 fail() { log "$*"; exit 1; }
@@ -45,26 +44,12 @@ if ! out=$(kubectl --context "$context" get namespace argo -o name 2>&1); then
   fail "cannot read the build cluster $context: $out"
 fi
 
-manifest=$(helm template clone-runner-check charts/loop-runtime-build-cwts \
-  --show-only templates/runner-check-hook.yaml --set-string "images.cloneRunner=$image")
-kubectl --context "$context" -n argo delete job "$job" --ignore-not-found --wait >/dev/null
-printf '%s\n' "$manifest" | kubectl --context "$context" apply -f - >/dev/null
+# The chart's own hook Job, run as a Job of this check alone (run-own-job.sh): two deploys
+# checking at once each read their own result, and a Job left by an earlier check is never
+# read as this one.
 log "checking $image on $context"
-
-for (( attempt = 1; attempt <= attempts; attempt++ )); do
-  state=$(kubectl --context "$context" -n argo get job "$job" \
-    -o jsonpath='{.status.conditions[?(@.status=="True")].type}')
-  case " $state " in
-    *" Complete "*)
-      kubectl --context "$context" -n argo delete job "$job" --ignore-not-found >/dev/null
-      log "$image unpacks sources"
-      exit 0
-      ;;
-    *" Failed "*)
-      kubectl --context "$context" -n argo logs "job/$job" --all-containers >&2 || log "the check left no logs"
-      fail "$image cannot unpack sources: pin a runner with source-unpack before the platform moves"
-      ;;
-  esac
-  sleep 5
-done
-fail "the check of $image did not finish after $attempts polls"
+helm template clone-runner-check charts/loop-runtime-build-cwts \
+  --show-only templates/runner-check-hook.yaml --set-string "images.cloneRunner=$image" \
+  | OWN_JOB_ATTEMPTS="$attempts" "$(dirname "$0")/run-own-job.sh" "$context" argo "$image" \
+  || fail "$image cannot unpack sources: pin a runner with source-unpack before the platform moves"
+log "$image unpacks sources"

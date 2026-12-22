@@ -121,8 +121,8 @@ tasks:
         done
       # Post-sync: MinIO lifecycle rules, only where the environment runs the in-cluster
       # MinIO (elsewhere the buckets are managed S3 and the job would wait for a MinIO that
-      # does not exist). The Job spec is immutable: delete and recreate. Wait for it: a
-      # lifecycle that was not applied must fail the install, not pass it.
+      # does not exist). Each install runs a Job of its own and waits for it: a lifecycle
+      # that was not applied must fail the install, not pass it.
       - |
         set -euo pipefail
         HELMFILE_ENV="${LOOP_RUNTIME_HELMFILE_ENV:-standalone-multi}"
@@ -149,11 +149,10 @@ tasks:
             exit 1
             ;;
         esac
-        kubectl --context {{.CORE_CONTEXT}} delete job minio-lifecycle-setup -n loop-runtime-system --ignore-not-found
-        MC_IMAGE="$mc_image" yq '.spec.template.spec.containers[0].image = strenv(MC_IMAGE)' infra/helm/minio/lifecycle-job.yaml \
-          | kubectl --context {{.CORE_CONTEXT}} apply -f -
-        if ! kubectl --context {{.CORE_CONTEXT}} -n loop-runtime-system wait --for=condition=complete --timeout=300s job/minio-lifecycle-setup; then
-          kubectl --context {{.CORE_CONTEXT}} -n loop-runtime-system logs job/minio-lifecycle-setup --all-containers
+        # A Job of this install alone (run-own-job.sh): created under a name of its own,
+        # read back by its UID and image, and refused while another lifecycle Job runs.
+        if ! MC_IMAGE="$mc_image" yq '.spec.template.spec.containers[0].image = strenv(MC_IMAGE)' infra/helm/minio/lifecycle-job.yaml \
+          | OWN_JOB_ATTEMPTS=60 bash infra/helmfile/scripts/run-own-job.sh {{.CORE_CONTEXT}} loop-runtime-system "$mc_image"; then
           echo "the MinIO lifecycle job did not complete" >&2
           exit 1
         fi

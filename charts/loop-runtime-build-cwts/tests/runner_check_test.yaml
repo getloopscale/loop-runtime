@@ -38,3 +38,12 @@ tests:
       - equal:
           path: spec.templates[0].container.image
           value: registry.example.test/loopruntime-clone-runner:sha-new
+
+  - it: names the check after the release revision, so two revisions never share a Job
+    template: runner-check-hook.yaml
+    release:
+      revision: 7
+    asserts:
+      - equal:
+          path: metadata.name
+          value: loop-runtime-clone-runner-check-r7

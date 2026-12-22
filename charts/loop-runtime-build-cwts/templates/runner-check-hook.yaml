@@ -10,7 +10,9 @@ cluster stay as they were, in step with the runner they were applied with.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: loop-runtime-clone-runner-check
+  # One Job per release revision: a check of one revision never reads or replaces the
+  # Job of another.
+  name: loop-runtime-clone-runner-check-r{{ .Release.Revision }}
   # The build pods run in argo (serviceaccount.yaml), and so does the check.
   namespace: argo
   labels:
