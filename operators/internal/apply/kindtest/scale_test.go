@@ -641,8 +641,9 @@ func handoffsResumeAfterACrash(t *testing.T, conflicts int) {
 			err := run(h)
 			writes = append(writes, e.writer.Points())
 			restarts = append(restarts, h.Restarts)
-			if left := e.writer.ConflictsLeft(); left != 0 {
-				t.Fatalf("%s: %d of %d programmed conflicts were never injected", tf.name, left, conflicts)
+			// A run the fault stopped may end before the writes the conflicts go to.
+			if injected, _ := e.writer.Injected(); injected == "" && e.writer.ConflictsLeft() != 0 {
+				t.Fatalf("%s: %d of %d programmed conflicts were never injected", tf.name, e.writer.ConflictsLeft(), conflicts)
 			}
 			label := tf.name
 			if i == crash {
