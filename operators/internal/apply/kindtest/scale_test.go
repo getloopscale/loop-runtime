@@ -20,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -510,25 +511,50 @@ type transfer struct {
 // after the write landed, with the answer lost, and a new process runs the same transfer
 // again: it must finish it. Watches from the start see 3 replicas at every version, spec.replicas
 // always owned, and never two HPAs at once (codex review of #1074).
+//
+// The runs are deterministic, so every point is required: while a transfer runs, a webhook
+// refuses every write of KEDA and the HPA controller to the autoscalers (but the removal of a
+// finalizer), and the only conflicts are injected, conflicts times, by changing the Deployment
+// right before the handoff writes it. Each point is a write named by what it writes, its
+// attempt and the API server's answer, and the crash run must hit the same one. The test runs
+// with 0 and with 4 injected conflicts. TestAutoscalerSwitchHPAToKEDAAndBack keeps KEDA free.
 func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
+	for _, conflicts := range []int{0, 4} {
+		t.Run(fmt.Sprintf("%d injected conflicts", conflicts), func(t *testing.T) {
+			handoffsResumeAfterACrash(t, conflicts)
+		})
+	}
+}
+
+func handoffsResumeAfterACrash(t *testing.T, conflicts int) {
 	ctx := context.Background()
-	e := newEnv(t, "scale-resume")
+	e := newEnv(t, fmt.Sprintf("scale-resume-%d", conflicts))
 	if err := e.applyAll(ctx, []apply.Desired{deployment(e.ns, "api", 3)}); err != nil {
 		t.Fatal(err)
 	}
 	waitSettled(t, e.raw, e.ns, "api", 3)
+	barrier := startWriterBarrier(t, e.ns)
 	replicas := watchReplicas(t, e.ns, "api")
 	hpas := watchHPAs(t, e.ns)
 	uid := func(gvk schema.GroupVersionKind, name string) apply.ObjectRef {
 		return apply.ObjectRef{GVK: gvk, Namespace: e.ns, Name: name, UID: get(t, e.raw, gvk, e.ns, name).GetUID()}
 	}
+	bumps := 0
+	bump := func() error {
+		bumps++
+		d := object(gvkDeployment, e.ns, "api", nil)
+		patch := fmt.Sprintf(`{"metadata":{"annotations":{"test.loopscale.dev/conflict":"%d"}}}`, bumps)
+		return e.raw.Patch(ctx, d, client.RawPatch(types.MergePatchType, []byte(patch)), client.FieldOwner("conflict-injector"))
+	}
+	// The conflicts go to the switch from the HPA to KEDA, the transfer KEDA raced with.
+	const conflicted = "HPA to KEDA"
 	transfers := []transfer{
 		{"manual to HPA", func() func(h *apply.ScaleHandoff) error {
 			return func(h *apply.ScaleHandoff) error {
 				return h.ToAutoscaler(ctx, deployment(e.ns, "api", 0), hpa(e.ns, "api", 3, 3))
 			}
 		}},
-		{"HPA to KEDA", func() func(h *apply.ScaleHandoff) error {
+		{conflicted, func() func(h *apply.ScaleHandoff) error {
 			from := []apply.ObjectRef{uid(gvkHPA, "api")}
 			return func(h *apply.ScaleHandoff) error {
 				return h.SwitchAutoscaler(ctx, deployment(e.ns, "api", 0), from, kedaScaler(e.ns, "api", 3, 3, 3))
@@ -543,11 +569,12 @@ func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
 	}
 	unsent := map[string]bool{}
 	// cycle runs the three transfers; the one at index crash dies at the write named p. It
-	// returns the writes of each transfer, named, and whether p was reached.
-	cycle := func(crash int, p writePoint) ([][]writePoint, []int, bool) {
+	// returns the writes of each transfer, the steps each started again, and the write the
+	// crash hit, with its answer.
+	cycle := func(crash int, p writePoint) ([][]writePoint, []int, writePoint) {
 		var writes [][]writePoint
 		var restarts []int
-		reached := crash < 0
+		var hit writePoint
 		for i, tf := range transfers {
 			run := tf.prepare()
 			if i == crash {
@@ -555,10 +582,17 @@ func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
 			} else {
 				e.restart(2, 0, false)
 			}
+			if tf.name == conflicted && conflicts > 0 {
+				e.writer.conflictOn, e.writer.conflicts, e.writer.bump = "apply Deployment/api", conflicts, bump
+			}
+			barrier.closed.Store(true)
 			h := &apply.ScaleHandoff{Applier: e.applier}
 			err := run(h)
-			writes = append(writes, pointsOf(e.writer.Written()))
+			writes = append(writes, e.writer.Points())
 			restarts = append(restarts, h.Restarts)
+			if left := e.writer.ConflictsLeft(); left != 0 {
+				t.Fatalf("%s: %d of %d programmed conflicts were never injected", tf.name, left, conflicts)
+			}
 			label := tf.name
 			if i == crash {
 				label = fmt.Sprintf("%s, crash at %s", tf.name, p)
@@ -566,7 +600,7 @@ func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
 			injected, sent := e.writer.Injected()
 			switch {
 			case i == crash && injected != "":
-				reached = true
+				hit = writePoint{name: injected, occurrence: p.occurrence, outcome: e.writer.InjectedOutcome()}
 				if !errors.Is(err, errCrash) {
 					t.Fatalf("%s: err = %v, want the injected crash", label, err)
 				}
@@ -585,12 +619,9 @@ func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
 				}
 			case err != nil:
 				t.Fatalf("%s: %v", label, err)
-			case i == crash:
-				// This run took another path (KEDA wrote the ScaledObject between a read and
-				// a write, say, and the step started again): the point is run again.
-				t.Logf("%s: not reached", label)
 			}
-			if tf.name == "HPA to KEDA" {
+			barrier.closed.Store(false)
+			if tf.name == conflicted {
 				waitFor(t, 2*time.Minute, "KEDA to derive its HPA", func() (bool, error) {
 					so := get(t, e.raw, gvkScaledObject, e.ns, "api")
 					return conditionTrue(so, "Ready"), nil
@@ -598,31 +629,32 @@ func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
 			}
 		}
 		waitSettled(t, e.raw, e.ns, "api", 3)
-		return writes, restarts, reached
+		return writes, restarts, hit
 	}
 	clean, cleanRestarts, _ := cycle(-1, writePoint{})
-	t.Logf("writes of a clean cycle, per transfer: %v; steps started again after a refused precondition: %v", clean, cleanRestarts)
-	cycles, retried := 1, 0
-	for i := range transfers {
-		for _, p := range clean[i] {
-			reached := false
-			for try := 0; try < 3 && !reached; try++ {
-				_, _, reached = cycle(i, p)
-				cycles++
-			}
-			switch {
-			case reached:
-			case p.occurrence > 1 && p.occurrence-1 <= cleanRestarts[i]:
-				// The same write sent again on a newer read, after KEDA changed the object
-				// under the step: it exists only when that race recurs, and the crash after
-				// it leaves the state a crash after its first occurrence leaves.
-				retried++
-				t.Logf("%s, crash at %s: a retry the clean run made after %d restarts, not recurring in 3 runs", transfers[i].name, p, cleanRestarts[i])
-			default:
-				t.Errorf("%s, crash at %s: never reached in 3 runs", transfers[i].name, p)
-			}
+	t.Logf("writes of a clean cycle, per transfer: %v", clean)
+	for i, tf := range transfers {
+		want := 0
+		if tf.name == conflicted {
+			want = conflicts
+		}
+		if cleanRestarts[i] != want {
+			t.Errorf("%s: %d steps started again after a refused precondition, want exactly the %d injected", tf.name, cleanRestarts[i], want)
 		}
 	}
+	points, reached := 0, 0
+	for i := range transfers {
+		for _, p := range clean[i] {
+			points++
+			_, _, hit := cycle(i, p)
+			if hit != p {
+				t.Errorf("%s: the crash meant for %s hit %+v", transfers[i].name, p, hit)
+				continue
+			}
+			reached++
+		}
+	}
+	t.Logf("crash points reached: %d of %d; refused autoscaler writes: %d", reached, points, barrier.refused.Load())
 	replicas.Stop()
 	hpas.Stop()
 	counts, owners := replicas.Values(t)
@@ -639,5 +671,5 @@ func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
 			t.Errorf("two HPAs at once: %s", s)
 		}
 	}
-	t.Logf("cycles: %d; retries not recurring: %d; operations never sent, left open: %d", cycles, retried, len(unsent))
+	t.Logf("operations never sent, left open: %d", len(unsent))
 }

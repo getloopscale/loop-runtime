@@ -409,3 +409,81 @@ func (b *statusBarrier) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(review)
 }
+
+// writerBarrier is a validating webhook, served by the test process, that refuses while
+// closed every UPDATE of an autoscaler (HPA or ScaledObject, status included) of one
+// namespace by anyone but the tests' own identity, unless the object is being deleted (a
+// finalizer goes on). KEDA and the HPA controller then write nothing the handoff reads
+// between its read and its write: the only conflicts a run sees are those the test injects.
+type writerBarrier struct {
+	closed  atomic.Bool
+	refused atomic.Int64
+}
+
+func startWriterBarrier(t *testing.T, ns string) *writerBarrier {
+	t.Helper()
+	b := &writerBarrier{}
+	gw := kindGateway(t)
+	pair, caPEM := selfSigned(t, gw)
+	ln, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{
+		Handler:           http.HandlerFunc(b.serve),
+		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12},
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() { _ = srv.ServeTLS(ln, "", "") }()
+	t.Cleanup(func() { _ = srv.Close() })
+	c := newClient(t)
+	url := fmt.Sprintf("https://%s:%d/validate", gw, ln.Addr().(*net.TCPAddr).Port)
+	rule := func(group, version string, resources ...string) admissionregistrationv1.RuleWithOperations {
+		return admissionregistrationv1.RuleWithOperations{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{group}, APIVersions: []string{version}, Resources: resources},
+		}
+	}
+	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "writer-barrier-" + ns},
+		Webhooks: []admissionregistrationv1.ValidatingWebhook{{
+			Name:         "writer-barrier.kindtest.getloopscale.com",
+			ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &url, CABundle: caPEM},
+			Rules: []admissionregistrationv1.RuleWithOperations{
+				rule("keda.sh", "*", "scaledobjects", "scaledobjects/status"),
+				rule("autoscaling", "*", "horizontalpodautoscalers", "horizontalpodautoscalers/status"),
+			},
+			NamespaceSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": ns}},
+			FailurePolicy:           ptr.To(admissionregistrationv1.Fail),
+			SideEffects:             ptr.To(admissionregistrationv1.SideEffectClassNone),
+			TimeoutSeconds:          ptr.To[int32](10),
+			AdmissionReviewVersions: []string{"v1"},
+		}},
+	}
+	if err := c.Create(context.Background(), cfg); err != nil {
+		t.Fatalf("writer barrier configuration: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Delete(context.Background(), cfg) })
+	return b
+}
+
+func (b *writerBarrier) serve(w http.ResponseWriter, r *http.Request) {
+	review := &admissionv1.AdmissionReview{}
+	if err := json.NewDecoder(r.Body).Decode(review); err != nil || review.Request == nil {
+		http.Error(w, "bad review", http.StatusBadRequest)
+		return
+	}
+	resp := &admissionv1.AdmissionResponse{UID: review.Request.UID, Allowed: true}
+	var old struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+	}
+	deleting := json.Unmarshal(review.Request.OldObject.Raw, &old) == nil && old.Metadata.DeletionTimestamp != nil
+	if b.closed.Load() && review.Request.UserInfo.Username != operatorIdentity && !deleting {
+		b.refused.Add(1)
+		resp.Allowed = false
+		resp.Result = &metav1.Status{Message: "held by the test: autoscalers are written by the handoff alone", Code: http.StatusConflict}
+	}
+	review.Response, review.Request = resp, nil
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(review)
+}

@@ -29,6 +29,7 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -124,9 +125,19 @@ type countingClient struct {
 	failOn       writePoint
 	loseResponse bool
 	written      []string
+	// outcomes holds, for each write in written, what the API server answered: ok,
+	// conflict, error, or "not sent" for the one the fault stopped before sending.
+	outcomes []string
 	// injected names the write the fault hit, and whether it reached the API server.
-	injected     string
-	injectedSent bool
+	injected        string
+	injectedSent    bool
+	injectedOutcome string
+	// conflictOn, conflicts and bump inject conflicts deterministically: before each of the
+	// next conflicts writes named conflictOn is sent, bump changes the object it writes, so
+	// the write's precondition fails.
+	conflictOn string
+	conflicts  int
+	bump       func() error
 	// holdName, held and release suspend one write (holdWrite).
 	holdName string
 	held     chan struct{}
@@ -135,14 +146,15 @@ type countingClient struct {
 
 var errCrash = fmt.Errorf("operator crashed (injected)")
 
-func (c *countingClient) count(dry bool, name string) bool {
-	if dry {
-		return false
-	}
+// count records a write about to be sent and returns its index, and whether the fault hits
+// it. Writes may run concurrently: each answer is recorded at its own index.
+func (c *countingClient) count(name string) (int, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.writes++
 	c.written = append(c.written, name)
+	c.outcomes = append(c.outcomes, "")
+	idx := len(c.written) - 1
 	if c.failOn.name != "" {
 		occ := 0
 		for _, w := range c.written {
@@ -150,26 +162,34 @@ func (c *countingClient) count(dry bool, name string) bool {
 				occ++
 			}
 		}
-		return name == c.failOn.name && occ == c.failOn.occurrence
+		return idx, name == c.failOn.name && occ == c.failOn.occurrence
 	}
-	return c.failAt > 0 && c.writes == c.failAt
+	return idx, c.failAt > 0 && c.writes == c.failAt
 }
 
-// writePoint names one write of a run: what it writes, and which occurrence of that it is.
+// writePoint names one write of a run: what it writes, which attempt of that it is, and
+// what the API server answered it.
 type writePoint struct {
 	name       string
 	occurrence int
+	outcome    string
 }
 
-func (p writePoint) String() string { return fmt.Sprintf("%s (#%d)", p.name, p.occurrence) }
+func (p writePoint) String() string {
+	return fmt.Sprintf("%s (attempt %d, %s)", p.name, p.occurrence, p.outcome)
+}
 
-// pointsOf names every write of a run by what it writes and its occurrence.
-func pointsOf(written []string) []writePoint {
+// pointsOf names every write of a run by what it writes, its attempt and its answer.
+func pointsOf(written, outcomes []string) []writePoint {
 	seen := map[string]int{}
 	var out []writePoint
-	for _, w := range written {
+	for i, w := range written {
 		seen[w]++
-		out = append(out, writePoint{name: w, occurrence: seen[w]})
+		p := writePoint{name: w, occurrence: seen[w]}
+		if i < len(outcomes) {
+			p.outcome = outcomes[i]
+		}
+		out = append(out, p)
 	}
 	return out
 }
@@ -202,24 +222,78 @@ func (c *countingClient) waitIfHeld(dry bool, name string) {
 
 func (c *countingClient) write(dry bool, name string, do func() error) error {
 	c.waitIfHeld(dry, name)
-	if !c.count(dry, name) {
+	if dry {
 		return do()
 	}
+	if err := c.injectConflict(name); err != nil {
+		return err
+	}
+	idx, fail := c.count(name)
+	if !fail {
+		err := do()
+		c.outcome(idx, outcomeOf(err))
+		return err
+	}
 	if !c.loseResponse {
-		c.mark(name, false)
+		c.outcome(idx, "not sent")
+		c.mark(name, false, "not sent")
 		return errCrash
 	}
 	// The request is sent and the process dies before it reads the answer, whatever the
-	// answer is: a refused write (a conflict, say) is lost the same way.
-	_ = do()
-	c.mark(name, true)
+	// answer is: a refused write (a conflict, say) is lost the same way. What it answered
+	// is recorded, for the test to compare with the run it reproduces.
+	result := outcomeOf(do())
+	c.outcome(idx, result)
+	c.mark(name, true, result)
 	return errCrash
 }
 
-func (c *countingClient) mark(name string, sent bool) {
+// injectConflict changes the object before the write named name is sent, while conflicts
+// remain to inject.
+func (c *countingClient) injectConflict(name string) error {
+	c.mu.Lock()
+	inject := c.conflicts > 0 && name == c.conflictOn
+	if inject {
+		c.conflicts--
+	}
+	c.mu.Unlock()
+	if !inject {
+		return nil
+	}
+	if err := c.bump(); err != nil {
+		return fmt.Errorf("inject a conflict before %s: %w", name, err)
+	}
+	return nil
+}
+
+// ConflictsLeft returns the programmed conflicts no write consumed.
+func (c *countingClient) ConflictsLeft() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.injected, c.injectedSent = name, sent
+	return c.conflicts
+}
+
+func outcomeOf(err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case apierrors.IsConflict(err):
+		return "conflict"
+	default:
+		return "error"
+	}
+}
+
+func (c *countingClient) outcome(idx int, o string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.outcomes[idx] = o
+}
+
+func (c *countingClient) mark(name string, sent bool, outcome string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.injected, c.injectedSent, c.injectedOutcome = name, sent, outcome
 }
 
 func isDryApply(opts []client.ApplyOption) bool {
@@ -281,7 +355,8 @@ func (c *countingClient) journalChange(ctx context.Context, next *corev1.ConfigM
 		}
 	}
 	for k, v := range next.Data {
-		if (strings.HasPrefix(k, "state.") || strings.HasPrefix(k, "derived.") || strings.HasPrefix(k, "served.")) && prev.Data[k] != v {
+		if (strings.HasPrefix(k, "state.") || strings.HasPrefix(k, "derived.") || strings.HasPrefix(k, "protect.") ||
+			strings.HasPrefix(k, "diagnosis.") || strings.HasPrefix(k, "revision")) && prev.Data[k] != v {
 			parts = append(parts, "set "+k)
 		}
 	}
@@ -316,6 +391,21 @@ func (c *countingClient) Written() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]string(nil), c.written...)
+}
+
+// Points returns the writes of the run, named with their attempt and answer.
+func (c *countingClient) Points() []writePoint {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return pointsOf(c.written, c.outcomes)
+}
+
+// InjectedOutcome is what the API server answered the write the fault hit ("not sent"
+// when it never reached it).
+func (c *countingClient) InjectedOutcome() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.injectedOutcome
 }
 
 func (c *countingClient) Writes() int {
@@ -470,9 +560,40 @@ var ownedKinds = []schema.GroupVersionKind{
 	gvkMiddleware, gvkCertificate, gvkService, gvkTraefikService, gvkRollout, gvkDeployment, gvkHPA, gvkScaledObject, gvkIngressRoute,
 }
 
-// auditedKinds is every kind an environment's absence is checked on: what the operator writes
-// and what controllers derive from it.
-var auditedKinds = append(append([]schema.GroupVersionKind{}, ownedKinds...), gvkConfigMap, gvkReplicaSet, gvkPod)
+// auditedKinds is every kind an environment's absence is checked on: every namespaced kind
+// of the type matrix, what the operator writes and what controllers derive from it.
+var auditedKinds = func() []schema.GroupVersionKind {
+	var out []schema.GroupVersionKind
+	for _, k := range objectcontract.Kinds() {
+		if k.Namespaced {
+			out = append(out, schema.GroupVersionKind{Group: k.Group, Version: k.Version, Kind: k.Kind})
+		}
+	}
+	return out
+}()
+
+// platformRoots are the objects the cluster itself creates in every namespace, by
+// Kind/name, with who creates them. A final audit counts them as the platform's, never as
+// what a release left behind.
+var platformRoots = map[string]string{
+	"ConfigMap/kube-root-ca.crt": "kube-controller-manager (root-ca-cert-publisher)",
+}
+
+// listKind lists every object of kind in the namespace, with no label selector. A kind the
+// API server does not serve can hold no object: it is reported as not served, and the caller
+// logs it.
+func listKind(t *testing.T, c client.Client, ns string, kind schema.GroupVersionKind) ([]unstructured.Unstructured, bool) {
+	t.Helper()
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(kind.GroupVersion().WithKind(kind.Kind + "List"))
+	if err := c.List(context.Background(), list, client.InNamespace(ns)); err != nil {
+		if meta.IsNoMatchError(err) {
+			return nil, false
+		}
+		t.Fatalf("list %s in %s: %v", kind.Kind, ns, err)
+	}
+	return list.Items, true
+}
 
 func object(gvk schema.GroupVersionKind, ns, name string, spec map[string]any) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{Object: map[string]any{}}

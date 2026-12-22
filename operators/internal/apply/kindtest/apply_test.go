@@ -174,12 +174,11 @@ func TestDeleteHonorsTheIdentityThatWasRead(t *testing.T) {
 func audit(t *testing.T, e *env) (live, terminating []string) {
 	t.Helper()
 	for _, kind := range auditedKinds {
-		list := &unstructured.UnstructuredList{}
-		list.SetGroupVersionKind(kind.GroupVersion().WithKind(kind.Kind + "List"))
-		if err := e.raw.List(context.Background(), list, client.InNamespace(e.ns)); err != nil {
-			t.Fatal(err)
+		items, served := listKind(t, e.raw, e.ns, kind)
+		if !served {
+			t.Logf("audit: %s is not served by this cluster, so no object of it exists", kind)
 		}
-		for _, item := range list.Items {
+		for _, item := range items {
 			_, annotated := item.GetAnnotations()[apply.AnnotationOperation]
 			if item.GetLabels()[apply.LabelOwnerUID] != ownerUID && !annotated {
 				continue
@@ -285,20 +284,19 @@ type namespaceState struct {
 
 func readNamespace(t *testing.T, e *env, desired []apply.Desired) namespaceState {
 	t.Helper()
-	want := map[string]bool{"ConfigMap/kube-root-ca.crt": true}
+	want := map[string]bool{}
+	for root := range platformRoots {
+		want[root] = true
+	}
 	for _, d := range desired {
 		want[d.Object.GetKind()+"/"+d.Object.GetName()] = true
 	}
 	byUID := map[types.UID]*unstructured.Unstructured{}
 	var all []*unstructured.Unstructured
 	for _, kind := range auditedKinds {
-		list := &unstructured.UnstructuredList{}
-		list.SetGroupVersionKind(kind.GroupVersion().WithKind(kind.Kind + "List"))
-		if err := e.raw.List(context.Background(), list, client.InNamespace(e.ns)); err != nil {
-			t.Fatal(err)
-		}
-		for i := range list.Items {
-			item := &list.Items[i]
+		items, _ := listKind(t, e.raw, e.ns, kind)
+		for i := range items {
+			item := &items[i]
 			byUID[item.GetUID()] = item
 			all = append(all, item)
 		}
@@ -328,6 +326,11 @@ func readNamespace(t *testing.T, e *env, desired []apply.Desired) namespaceState
 			continue
 		}
 		rootName := root.GetKind() + "/" + root.GetName()
+		// cert-manager writes the Secret of a Certificate without an owner reference unless
+		// told to: its root is the Certificate it names.
+		if cert := root.GetAnnotations()["cert-manager.io/certificate-name"]; root.GetKind() == "Secret" && cert != "" {
+			rootName = "Certificate/" + cert
+		}
 		st.roots[rootName]++
 		if !want[rootName] {
 			st.foreign = append(st.foreign, name+" under "+rootName)
@@ -385,7 +388,7 @@ func TestInterruptedApplyConvergesWithoutOrphans(t *testing.T) {
 	if err := e.applyAll(ctx, v2); err != nil {
 		t.Fatal(err)
 	}
-	points := pointsOf(e.writer.Written())
+	points := e.writer.Points()
 	if len(points) == 0 {
 		t.Fatal("the change from v1 to v2 sent no write")
 	}
