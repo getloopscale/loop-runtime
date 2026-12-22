@@ -126,16 +126,14 @@ spec:
               if [ "$cache" = "[]" ]; then
                 # The one write: the cache bucket's first configuration.
                 printf '%s' "$CACHE_RULES" | jq -cS '{Rules: .}' | mc ilm import local/loop-runtime-build-cache
-              elif ! same "$cache" "$CACHE_RULES"; then
-                echo "loop-runtime-build-cache must hold only the rule loop-runtime-cache-expiry, and has:" \
-                  "$cache; remove the others with mc ilm rule rm --id <id> and run the job again" >&2
-                exit 1
               fi
-              # Read back whole: a write that did not land, or another writer's rule
-              # that landed after it, stops the job.
+              # Read back whole: a cache bucket that held other rules, a write that
+              # did not land, or another writer's rule that landed after it stops
+              # the job.
               got=$(rules_of local/loop-runtime-build-cache)
               if ! same "$got" "$CACHE_RULES"; then
-                echo "loop-runtime-build-cache does not hold the rule it was given: want $CACHE_RULES, got $got" >&2
+                echo "loop-runtime-build-cache must hold only the rule loop-runtime-cache-expiry, and has:" \
+                  "$got; remove the others with mc ilm rule rm --id <id> and run the job again" >&2
                 exit 1
               fi
               got=$(rules_of local/loop-runtime-builds)
