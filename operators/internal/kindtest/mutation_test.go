@@ -55,6 +55,23 @@ var mutants = []mutationtest.Mutant{
 		{File: "../roots/owners.go", From: "return LiveRoutes(b, a)", To: "return nil"}},
 		CaughtBy: []string{"TestRetirementWaitsForEveryRouterInstall"},
 		Cause:    "the barrier did not refuse a route to the retiring"},
+	{Name: "a root is retired with a websocket to it open", Edits: []mutationtest.Edit{
+		{File: "../routes/drain.go", From: "return r.idle(ctx, namespace, root)", To: "return nil"}},
+		CaughtBy: []string{"TestRetirementWaitsForRequestsInFlight"},
+		Cause:    "was decided while a websocket to it is open"},
+	{Name: "the stats policy admits every pod of the operator's namespace", Edits: []mutationtest.Edit{
+		{File: "../routes/sidecar.go", From: "PodSelector:       &metav1.LabelSelector{MatchLabels: readerPods},", To: "PodSelector:       &metav1.LabelSelector{},"}},
+		CaughtBy: []string{"TestOnlyTheOperatorReadsTheSidecarStats"},
+		Cause:    "without the operator's labels still reads"},
+	{Name: "the stats policy admits every port", Edits: []mutationtest.Edit{
+		{File: "../routes/sidecar.go", From: "Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &port}},", To: "Ports: nil,"},
+		{File: "../routes/sidecar.go", From: "port := intstr.FromInt32(SidecarStatsPort)", To: "_, _ = tcp, intstr.FromInt32(SidecarStatsPort)"}},
+		CaughtBy: []string{"TestOnlyTheOperatorReadsTheSidecarStats"},
+		Cause:    "the policy admits more than the stats port"},
+	{Name: "the stats port passes every path to the admin", Edits: []mutationtest.Edit{
+		{File: "../routes/sidecar.go", From: "                            path: %[5]s\n", To: "                            prefix: \"/\" # %[5]s\n"}},
+		CaughtBy: []string{"TestOnlyTheOperatorReadsTheSidecarStats"},
+		Cause:    "the admin is reachable from the pod network"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

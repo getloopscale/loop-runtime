@@ -1,9 +1,12 @@
 # The controller images of the kind cell, by the index digest each registry served for the tag
 # the chart installs (docker buildx imagetools inspect, 2026-12-21). install.sh pins every chart
 # to these digests and then checks the imageID of every controller container against them.
+# Envoy is the in-flight sidecar of the backend pods (routes.Sidecar, Apache-2.0), by the index
+# digest Docker Hub and mirror.gcr.io served on 2026-12-22.
 # repository	tag	digest
 quay.io/jetstack/cert-manager-controller	v1.21.4	sha256:797e6681925f16de9db1661c1aa59404ee47588e0a0a2ab2223a5747bc81a287
 quay.io/jetstack/cert-manager-webhook	v1.21.4	sha256:28d1af89de94754473c10924624a9089cf6eaaf5881e119ec2ea89a53ce71924
 quay.io/jetstack/cert-manager-cainjector	v1.21.4	sha256:453ca3e493397081a3331ae22109eda02c37cda0f6798d6117c2645f3127f520
 mirror.gcr.io/library/traefik	v3.8.2	sha256:941d9c397e4e3a22376d0c7d188c441375f42ff6314330a67ab9ea5a21c32968
 quay.io/argoproj/argo-rollouts	v1.7.2	sha256:5fe1681a5ee91c98a204c4efe5b47cbd95f9442dd861c544d9278ba77d85a98a
+mirror.gcr.io/envoyproxy/envoy	distroless-v1.40.2	sha256:09ca6f2140a61ad8df11779a4a30d52b48433d444466328494f9188c9c35eded

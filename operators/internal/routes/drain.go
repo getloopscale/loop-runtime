@@ -54,6 +54,12 @@ type Routers struct {
 	// ReadTimeout bounds each read of a replica (Rawdata), the port forward included; zero
 	// means DefaultReadTimeout.
 	ReadTimeout time.Duration
+	// InFlight reads the requests in flight on a pod of a root, from its sidecar; nil reads
+	// SidecarInFlight.
+	InFlight func(ctx context.Context, pod corev1.Pod) (int64, error)
+	// Pods is the client that reads the sidecars, over the pod network; nil is a client
+	// whose reads end after SidecarReadTimeout.
+	Pods *http.Client
 	// Fetch reads the runtime configuration of a router pod; nil reads Rawdata.
 	Fetch func(ctx context.Context, pod corev1.Pod) ([]byte, error)
 }
@@ -73,6 +79,9 @@ func gvr(resource string) schema.GroupVersionResource {
 //   - Each of them builds no service from the root, and builds services from exactly the
 //     Services of the namespace that the routes lead to: it has loaded the routes, so its
 //     provider does not lag behind a change that dropped the root.
+//   - No pod the root's Service selects has a request in flight, as its sidecar counts them
+//     (Sidecar): a request the routers sent before they dropped the root, a websocket among
+//     them, ends before the root and its pods go.
 //
 // A replica tells which Kubernetes Service it built a service from in the service's metadata,
 // whatever Traefik named the service. Every read error, and a replica that builds a service of
@@ -107,7 +116,8 @@ func (r Routers) Drained(ctx context.Context, namespace string, root roots.Root)
 	if read == 0 {
 		return fmt.Errorf("%w: no router pod matching %s in %s has an address to read", ErrRouted, r.Selector, r.Namespace)
 	}
-	return nil
+	// No router sends the root a new request any more: what is left is in flight.
+	return r.idle(ctx, namespace, root)
 }
 
 // desired returns the Services of namespace that the cell's routing objects lead to, or an

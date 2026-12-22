@@ -65,6 +65,79 @@ var mutants = []mutationtest.Mutant{
 		{File: "drain.go", From: "return ref.Name == prefix || strings.HasPrefix(ref.Name, prefix+\"-\")", To: "return false && ref.Name == prefix"}},
 		CaughtBy: []string{"TestRoutingObjectToTheRootIsNotDrained"},
 		Cause:    "TestRoutingObjectToTheRootIsNotDrained/provider_name"},
+	{Name: "what is in flight on the root's pods is not read", Edits: []mutationtest.Edit{
+		{File: "drain.go", From: "return r.idle(ctx, namespace, root)", To: "return nil"}},
+		CaughtBy: []string{"TestRequestInFlightOnAPodOfTheRootIsStillRouted"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "a request in flight does not hold the root", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "if n != 0 {", To: "if n < 0 {"}},
+		CaughtBy: []string{"TestRequestInFlightOnAPodOfTheRootIsStillRouted", "TestTerminatingPodOfTheRootCountsItsRequests"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "a pod that does not report is taken for idle", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "return fmt.Errorf(\"%w: pod %s/%s did not report", To: "continue\n\t\t\t_ = fmt.Errorf(\"%w: pod %s/%s did not report"}},
+		CaughtBy: []string{"TestPodThatDoesNotReportItsRequestsIsNotDrained"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "a terminating pod is skipped", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "pod.Status.Phase == corev1.PodFailed {", To: "pod.Status.Phase == corev1.PodFailed || pod.DeletionTimestamp != nil {"}},
+		CaughtBy: []string{"TestTerminatingPodOfTheRootCountsItsRequests"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "another Service of the root's name is read", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "case root.UID != \"\" && svc.UID != root.UID:", To: "case false:"}},
+		CaughtBy: []string{"TestServiceThatIsNotTheRootsOwnIsNotDrained"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "a Service with no selector is taken for idle", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "case len(svc.Spec.Selector) == 0:", To: "case false:"}},
+		CaughtBy: []string{"TestServiceThatIsNotTheRootsOwnIsNotDrained"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "the pods of other Services are read", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "metav1.ListOptions{LabelSelector: labels.SelectorFromSet(svc.Spec.Selector).String()}", To: "metav1.ListOptions{LabelSelector: labels.Everything().String()}"}},
+		CaughtBy: []string{"TestOnlyThePodsOfTheRootAreRead"},
+		Cause:    "another revision's requests held srv-r1"},
+	{Name: "the gauge is read from the sample of another listener or metric", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "if !ok || sample != inflightSample {", To: "if !ok || !strings.HasPrefix(sample, \"envoy_http_downstream_rq_active\") {"}},
+		CaughtBy: []string{"TestInFlightIsReadFromTheGaugeSampleOnly"},
+		Cause:    "parseInFlight("},
+	{Name: "a pod without an address is skipped", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "if pod.Status.PodIP == \"\" {\n\t\t\treturn fmt.Errorf(", To: "if pod.Status.PodIP == \"\" {\n\t\t\tcontinue\n\t\t\treturn fmt.Errorf("}},
+		CaughtBy: []string{"TestPodWithoutAnAddressIsNotDrained"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "the stats are read at another port of the sidecar", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "if p.Name == SidecarStatsPortName {", To: "if p.Name != \"\" {"}},
+		CaughtBy: []string{"TestSidecarIsReadAtThePodsAddress"},
+		Cause:    "SidecarInFlight = 0"},
+	{Name: "an error status of the stats port is read as stats", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "if resp.StatusCode != http.StatusOK {", To: "if false {"}},
+		CaughtBy: []string{"TestSidecarThatCannotBeReadIsAnError"},
+		Cause:    "error status: read 0 requests in flight"},
+	{Name: "a read of the stats has no deadline", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "ctx, cancel := context.WithTimeout(ctx, SidecarReadTimeout)", To: "ctx, cancel := context.WithCancel(ctx)"},
+		{File: "sidecar.go", From: "c := http.Client{Timeout: SidecarReadTimeout}", To: "c := http.Client{}"}},
+		CaughtBy: []string{"TestSidecarThatCannotBeReadIsAnError"},
+		Cause:    "never answers: read 0 requests in flight"},
+	{Name: "a Service port that bypasses the sidecar is taken for idle", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "if p.TargetPort.Type != intstr.String || p.TargetPort.StrVal != SidecarPortName {", To: "if false {"}},
+		CaughtBy: []string{"TestServiceThatBypassesTheSidecarIsNotDrained"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "a port name the app also holds is taken for the sidecar's", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "return holders == 1 && sidecar", To: "return sidecar"}},
+		CaughtBy: []string{"TestPodWhoseAppHoldsTheSidecarsPortNameIsNotDrained"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "the sidecar is built on a port it holds", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "if listen == held || appPort == held {", To: "if false && (listen == held || appPort == held) {"}},
+		CaughtBy: []string{"TestSidecarRefusesThePortsItHolds"},
+		Cause:    "in front of an app on 9090 was built"},
+	{Name: "the sidecar's port name is taken for its listener", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "(c.Name == SidecarName && listensOn(c, p.ContainerPort))", To: "c.Name == SidecarName"}},
+		CaughtBy: []string{"TestSidecarWhosePortIsNotItsListenerIsNotDrained"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "a redirect of the stats port is followed", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }", To: "c.CheckRedirect = nil"}},
+		CaughtBy: []string{"TestSidecarThatRedirectsIsAnError"},
+		Cause:    "the count of another stats port was taken"},
+	{Name: "the stats policy is built without the operator's labels", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "if len(readerPods) == 0 {", To: "if false {"}},
+		CaughtBy: []string{"TestStatsPolicyNeedsTheOperatorsLabels"},
+		Cause:    "a stats policy for the pods labelled"},
 	{Name: "a cell with no router pod to read is drained", Edits: []mutationtest.Edit{
 		{File: "drain.go", From: "if read == 0 {", To: "if read == 0 && false {"}},
 		CaughtBy: []string{"TestNoRouterPodToReadIsNotDrained"},

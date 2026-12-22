@@ -53,6 +53,14 @@ fetch() {
 
 kind create cluster --name "$cluster" --config "$here/kind.yaml" --wait 120s
 
+# The tests read the in-flight sidecars as the operator does, at the pods' addresses, but they
+# run on the runner: route the node's pod range through the node. A route the host already has
+# to that range is not replaced: the install stops instead.
+node_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$node")
+pod_cidr=$(kubectl get node "$node" -o jsonpath='{.spec.podCIDR}')
+[ -n "$node_ip" ] && [ -n "$pod_cidr" ] || { echo "no address or pod range for $node" >&2; exit 1; }
+sudo ip route add "$pod_cidr" via "$node_ip"
+
 # Audit log. kubeadm's API differs between versions, so the flags go into the static pod
 # manifest directly; the kubelet restarts the API server with them.
 docker exec "$node" mkdir -p /etc/kubernetes/audit /var/log/kubernetes/audit
@@ -113,11 +121,29 @@ helm install argo-rollouts "$work/argo-rollouts-wrapper" --namespace argo-rollou
   --set argo-rollouts.controller.image.tag="$(pinned quay.io/argoproj/argo-rollouts)" \
   --wait --timeout 5m
 
+# The in-flight sidecar of the backend pods, pulled by its pinned digest: a pod that prints its
+# version, so the check below sees the digest the node pulled.
+kubectl create namespace kind-images
+kubectl -n kind-images run envoy --restart=Never --image="mirror.gcr.io/envoyproxy/envoy:$(pinned mirror.gcr.io/envoyproxy/envoy)" -- --version
+kubectl -n kind-images wait --for=jsonpath='{.status.phase}'=Succeeded pod/envoy --timeout=180s
+
+# The app of the backend pods (operators/internal/kindtest/backend), built from this checkout and
+# loaded into the node, never pulled. Its tag is the binary's SHA-256, and the tests read the
+# reference from KIND_BACKEND_IMAGE, as the awsemulator tests read the API image they build.
+mkdir -p "$work/backend-image"
+(cd "$repo/operators" && CGO_ENABLED=0 GOWORK=off go build -trimpath -o "$work/backend-image/backend" ./internal/kindtest/backend)
+printf 'FROM scratch\nCOPY backend /backend\nUSER 65532\nENTRYPOINT ["/backend"]\n' >"$work/backend-image/Dockerfile"
+backend_image="localhost/loop-runtime-kind-backend:$(sha256sum "$work/backend-image/backend" | cut -c1-16)"
+docker build -q -t "$backend_image" "$work/backend-image"
+kind load docker-image "$backend_image" --name "$cluster"
+echo "KIND_BACKEND_IMAGE=$backend_image"
+if [ -n "${GITHUB_ENV:-}" ]; then echo "KIND_BACKEND_IMAGE=$backend_image" >>"$GITHUB_ENV"; fi
+
 # Every controller container, init containers included, runs one of the pinned images, by the
 # digest the node pulled, and every pinned image runs. The containers come from each pod's
 # spec, so a declared container the status does not report yet is listed with no imageID and
 # fails the check instead of going unseen.
-for ns in cert-manager traefik argo-rollouts; do
+for ns in cert-manager traefik argo-rollouts kind-images; do
   kubectl get pods -n "$ns" -o json | jq -r '
     .items[] | . as $pod
     | ((.status.initContainerStatuses // []) + (.status.containerStatuses // [])) as $statuses
