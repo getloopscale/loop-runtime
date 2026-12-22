@@ -55,7 +55,7 @@ func marshalTemplate(t *testing.T, tpl interface{}) string {
 }
 
 func TestScriptMigration_SyftSBOM_EmitsScriptBlock(t *testing.T) {
-	s := syftScanTemplate("tn-1", "proj-1", "abc1234", "api",
+	s := syftScanTemplate("tn-1", "proj-1", "abc1234", "build-0123456789abcdef", "api",
 		"registry.example.com/tn-1/api:abc1234", false, "", objectStore{})
 	tpl, err := s.BuildTemplate()
 	if err != nil {

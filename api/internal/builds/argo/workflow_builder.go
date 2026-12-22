@@ -325,7 +325,7 @@ func (b *WorkflowBuilder) appDeliveryTemplates(spec deploycontracts.WorkflowSpec
 			InsecureSkipSCT:  b.infraParams.CosignInsecureSkipSCT, // T1.2 CR-1 fix
 			SignerImage:      b.infraParams.CosignImage,
 		}),
-		syftScanTemplate(spec.TenantID, spec.ProjectID, spec.CommitSHA,
+		syftScanTemplate(spec.TenantID, spec.ProjectID, spec.CommitSHA, spec.BuildID,
 			appPlan.AppName, appPlan.ImageTag, b.infraParams.RegistryInsecure, b.infraParams.SyftImage,
 			b.infraParams.objectStore()),
 	}

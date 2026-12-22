@@ -110,8 +110,8 @@ func BuildManifestApps(ctx context.Context, input BuildManifestAppsInput) ([]man
 
 // BuildAppRelease constructs an AppRelease for the build callback.
 // Used only by BuildReconcileLoop (not by DomainProvisioner).
-func BuildAppRelease(registryURL, tenantID, projectID, appName, commitSHA, environment, baseDomain, appType, rendering string) AppRelease {
-	imageRef := naming.ImageTag(registryURL, tenantID, projectID, appName, commitSHA)
+func BuildAppRelease(registryURL, tenantID, projectID, appName, commitSHA, buildID, environment, baseDomain, appType, rendering string) AppRelease {
+	imageRef := naming.ImageTag(registryURL, tenantID, projectID, appName, naming.BuildImageTag(commitSHA, buildID))
 	url := ""
 	if appType == "server" {
 		url = naming.AppURL(tenantID, projectID, appName, environment, baseDomain)

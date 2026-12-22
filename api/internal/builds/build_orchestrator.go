@@ -115,9 +115,10 @@ type BuildOrchestratorDeps struct {
 	// J-16 slice 3 (MEET-2026-07-04-001): deploy.failed outbox writer for the
 	// build-completed FAILED path. May be nil (emit skipped).
 	DeployEventStore store.DeployEventStore
-	// SignedImages finds the images earlier builds of the same commit already
-	// built and signed, so SubmitBuild reuses them instead of rebuilding an
-	// immutable tag. Nil disables reuse: every app is built.
+	// SignedImages finds the images earlier builds of the same commit and
+	// source archive already built and signed, so SubmitBuild reuses them by
+	// digest instead of building them again. Nil disables reuse: every app is
+	// built, each under a tag of its own build.
 	SignedImages SignedImageFinder
 	// Sources resolves the source reference of a submission (the commit of a
 	// push or preview, the id of an upload) to the archive the build downloads.
