@@ -216,8 +216,15 @@ func TestTheValidateUnitAllowsTheBudgetOfTheRecordedDurations(t *testing.T) {
 		t.Fatalf("journey-plan.sh budget failed: %v\n%s", err, out)
 	}
 	budget, _ := strconv.Atoi(strings.TrimSpace(out))
-	if want := (budget + 59) / 60; m[1] != strconv.Itoa(want) {
-		t.Errorf("TimeoutStartSec=%smin, but the recorded durations give a budget of %ds: want %dmin", m[1], budget, want)
+	// systemd counts the wait for the platform lock in the time limit; the round's deadline
+	// starts once the lock is held.
+	wait := regexp.MustCompile(`flock --wait (\d+) `).FindStringSubmatch(unit)
+	if wait == nil {
+		t.Fatalf("the validation unit waits for the lock without a bound:\n%s", unit)
+	}
+	lockWait, _ := strconv.Atoi(wait[1])
+	if want := (budget + lockWait + 59) / 60; m[1] != strconv.Itoa(want) {
+		t.Errorf("TimeoutStartSec=%smin, but the recorded durations give a budget of %ds and the lock wait is %ds: want %dmin", m[1], budget, lockWait, want)
 	}
 }
 
@@ -226,4 +233,24 @@ func boolInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// A durations file that no longer describes the round fails the validation with its status, as
+// any other step that fails: the commit is not left without staging/validate.
+func TestStagingValidateReportsFailureWhenTheRoundCannotBePlanned(t *testing.T) {
+	h := newValidateHarness(t)
+	stale := writeDurations(t, map[string]int{"gone: old": 100}, 0, 0)
+	h.extraEnv = append(h.extraEnv, "VALIDATE_JOURNEY_DURATIONS="+stale)
+
+	out, err := h.validate(validatedSHA)
+
+	if err == nil {
+		t.Fatalf("a round planned from a stale file passed:\n%s", out)
+	}
+	if got := h.validateStatuses(); len(got) == 0 || got[len(got)-1] != "staging/validate=failure" {
+		t.Errorf("statuses %v, want staging/validate failure", got)
+	}
+	if !strings.Contains(out, "gone: old") {
+		t.Errorf("the failure does not name the stale entry:\n%s", out)
+	}
 }

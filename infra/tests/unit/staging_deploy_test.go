@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -68,14 +69,31 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": f.runs})
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/"+deployRepo+"/commits/") && strings.HasSuffix(r.URL.Path, "/statuses"):
 		// The statuses of one commit, newest first, as GitHub lists them.
+		// A page holds per_page of them (30 by default), as GitHub pages it.
 		sha := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/repos/"+deployRepo+"/commits/"), "/statuses")
+		perPage := 30
+		if n, err := strconv.Atoi(r.URL.Query().Get("per_page")); err == nil {
+			perPage = min(n, 100)
+		}
 		list := []map[string]string{}
-		for i := len(f.statuses) - 1; i >= 0; i-- {
+		for i := len(f.statuses) - 1; i >= 0 && len(list) < perPage; i-- {
 			if f.statuses[i]["sha"] == sha {
 				list = append(list, f.statuses[i])
 			}
 		}
 		_ = json.NewEncoder(w).Encode(list)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/"+deployRepo+"/commits/") && strings.HasSuffix(r.URL.Path, "/status"):
+		// The combined status: the newest status of each context, as GitHub answers it.
+		sha := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/repos/"+deployRepo+"/commits/"), "/status")
+		seen := map[string]bool{}
+		latest := []map[string]string{}
+		for i := len(f.statuses) - 1; i >= 0; i-- {
+			if st := f.statuses[i]; st["sha"] == sha && !seen[st["context"]] {
+				seen[st["context"]] = true
+				latest = append(latest, st)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"sha": sha, "statuses": latest, "total_count": len(latest)})
 	case strings.HasPrefix(r.URL.Path, "/repos/"+deployRepo+"/commits/"):
 		_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]any{"committer": map[string]any{"date": f.committed.UTC().Format(time.RFC3339)}}})
 	case r.URL.Path == "/token" && f.registryLogin == "":
@@ -1117,5 +1135,90 @@ func TestStagingDeployDoesNotValidateAHeadWhoseDeployFailed(t *testing.T) {
 
 	if got := h.validatedCommits(); len(got) != 0 {
 		t.Errorf("validated %v, a commit whose deploy failed", got)
+	}
+}
+
+// A commit with more statuses than one page holds still has its staging/validate seen: it is not
+// handed to its validation a second time.
+func TestStagingDeploySeesTheValidateStatusBehindManyOthers(t *testing.T) {
+	h := newDeployHarness(t)
+	sha := h.commit(stagingPins + "# change\n")
+	h.artifactsRun("completed", "success")
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	h.github.post(sha, "staging/validate", "success")
+	for i := range 120 {
+		h.github.post(sha, fmt.Sprintf("other/%d", i), "success")
+	}
+	// A staging/deploy newer than all of them, as a deploy re-run by hand posts.
+	h.github.post(sha, "staging/deploy", "success")
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("second run failed: %v\n%s", err, out)
+	}
+
+	if got := h.validatedCommits(); len(got) != 1 {
+		t.Errorf("validated %d times, want once: the staging/validate status was not seen", len(got))
+	}
+}
+
+// A validation unit that does not start fails the run, saying so: the commit would otherwise wait
+// for a validation nobody runs.
+func TestStagingDeployFailsWhenTheValidationUnitDoesNotStart(t *testing.T) {
+	h := newDeployHarness(t)
+	if err := os.MkdirAll(filepath.Join(h.remote, "infra/staging"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.remote, "infra/staging/validate.sh"), []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.commit(stagingPins + "# change\n")
+	h.artifactsRun("completed", "success")
+	systemctl := filepath.Join(t.TempDir(), "fake-systemctl")
+	if err := os.WriteFile(systemctl, []byte("#!/usr/bin/env bash\necho 'Failed to start unit' >&2\nexit 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.extraEnv = append(h.extraEnv, "DEPLOY_VALIDATE_CMD=", "DEPLOY_SYSTEMCTL="+systemctl)
+
+	out, err := h.deploy()
+
+	if err == nil {
+		t.Fatalf("a validation unit that did not start left the run green:\n%s", out)
+	}
+	if strings.Contains(out, "handed to loop-runtime-staging-validate.service") {
+		t.Errorf("the run says the commit was handed over:\n%s", out)
+	}
+}
+
+// The timer runs the copy of deploy.sh installed on the host, and that copy checks a handled
+// head for a missing validation before it hands over to the commit's own script. A deploy
+// installs the commit's deploy.sh, so the next run of the timer has that check.
+func TestStagingDeployInstallsTheCommitsOwnDeployScript(t *testing.T) {
+	h := newDeployHarness(t)
+	installed := t.TempDir()
+	if err := os.WriteFile(filepath.Join(installed, "deploy.sh"), []byte("#!/usr/bin/env bash\n# an older copy\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(h.remote, "infra/staging"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	own, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/deploy.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.remote, "infra/staging/deploy.sh"), own, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.commit(stagingPins + "# change\n")
+	h.artifactsRun("completed", "success")
+	h.extraEnv = append(h.extraEnv, "DEPLOY_HOST_SCRIPTS_DIR="+installed)
+
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+
+	if got := readOrEmpty(filepath.Join(installed, "deploy.sh")); got != string(own) {
+		t.Errorf("the installed deploy.sh is not the commit's:\n%s", got)
 	}
 }
