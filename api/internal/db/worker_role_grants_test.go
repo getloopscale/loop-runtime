@@ -82,7 +82,25 @@ func TestTheCrossTenantRoleHoldsEveryPrivilegeTheEngineSQLNeeds(t *testing.T) {
 			if _, onlyRequest := requestPoolOnly[a.table]; onlyRequest {
 				continue
 			}
-			if !schema.tableGrants[a.table][a.verb] {
+			if schema.tableGrants[a.table][a.verb] {
+				continue
+			}
+			if cols, ok := schema.columnGrants[a.table][a.verb]; ok && a.verb == "UPDATE" {
+				// A column privilege covers a statement only if it covers every column the
+				// statement sets.
+				set := updatedColumns(st.sql, a.table)
+				if len(set) == 0 {
+					set = []string{"<columns not found>"}
+				}
+				for _, c := range set {
+					if !cols[c] {
+						key := "UPDATE (" + c + ") ON " + a.table
+						missing[key] = append(missing[key], st.origin)
+					}
+				}
+				continue
+			}
+			{
 				key := a.verb + " ON " + a.table
 				missing[key] = append(missing[key], st.origin)
 			}
@@ -145,8 +163,11 @@ func TestTheGrantReplayReadsTheKnownWorkerGrants(t *testing.T) {
 	}
 	// 000092 grants UPDATE on some columns of delivery_commands, and nothing that rewrites a
 	// delivery revision or deletes a command.
-	if !schema.tableGrants["delivery_commands"]["UPDATE"] {
-		t.Error("replay lost 000092's column UPDATE on delivery_commands")
+	if schema.tableGrants["delivery_commands"]["UPDATE"] {
+		t.Error("replay turned 000092's column UPDATE on delivery_commands into a table-wide one")
+	}
+	if cols := schema.columnGrants["delivery_commands"]["UPDATE"]; !cols["claim_id"] || cols["revision"] {
+		t.Errorf("replay read 000092's column UPDATE on delivery_commands as %v", cols)
 	}
 	if schema.tableGrants["delivery_revisions"]["UPDATE"] || schema.tableGrants["delivery_commands"]["DELETE"] {
 		t.Error("replay invented UPDATE on delivery_revisions or DELETE on delivery_commands; 000092 grants neither")
@@ -206,8 +227,11 @@ func TestTheAccessExtractorReadsTheVerbsOfEachStatementShape(t *testing.T) {
 // --- migrations ------------------------------------------------------------
 
 type workerSchema struct {
-	tables         map[string]bool
-	tableGrants    map[string]map[string]bool
+	tables      map[string]bool
+	tableGrants map[string]map[string]bool
+	// Column privileges: table -> verb -> the columns it covers. A table-wide grant of the
+	// same verb is in tableGrants.
+	columnGrants   map[string]map[string]map[string]bool
 	serialSequence map[string]string // table -> its SERIAL/BIGSERIAL sequence
 	sequenceUsage  map[string]bool
 	// Grants ALTER DEFAULT PRIVILEGES gives tables and sequences created later.
@@ -219,7 +243,7 @@ var (
 	createTableRe = regexp.MustCompile(`(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s*\(`)
 	serialColRe   = regexp.MustCompile(`(?i)^\s*([a-z_][a-z0-9_]*)\s+(?:BIG|SMALL)?SERIAL\b`)
 	workerGrantRe = regexp.MustCompile(`(?is)\b(GRANT|REVOKE)\s+([a-z ,()_0-9\s]+?)\s+ON\s+([^;']+?)\s+(?:TO|FROM)\s+loop_runtime_worker\b`)
-	columnListRe  = regexp.MustCompile(`\([^)]*\)`)
+	columnPrivRe  = regexp.MustCompile(`(?is)^\s*([a-z ]+?)\s*\(([^)]*)\)\s*$`)
 	// A renamed table or sequence keeps its grants under the new name, as PostgreSQL does
 	// (000083 made platform_events out of deploy_events this way).
 	renameRe = regexp.MustCompile(`(?i)\bALTER\s+(TABLE|SEQUENCE)\s+(?:IF\s+EXISTS\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s+RENAME\s+TO\s+([a-z_][a-z0-9_]*)`)
@@ -239,6 +263,7 @@ func replayWorkerGrants(t *testing.T, dir string) workerSchema {
 	sort.Strings(files)
 	s := workerSchema{
 		tables: map[string]bool{}, tableGrants: map[string]map[string]bool{},
+		columnGrants:   map[string]map[string]map[string]bool{},
 		serialSequence: map[string]string{}, sequenceUsage: map[string]bool{},
 		defaultTableVerbs: map[string]bool{},
 	}
@@ -318,11 +343,18 @@ func (s *workerSchema) rename(kind, from, to string) {
 
 func (s *workerSchema) applyGrant(grant bool, privs, objects string) {
 	objects = strings.ToLower(strings.Join(strings.Fields(objects), " "))
-	// A column privilege (UPDATE (a, b)) grants the verb on those columns; the statements
-	// are not checked column by column, so it counts as the verb.
-	privs = columnListRe.ReplaceAllString(privs, "")
+	// A column privilege (UPDATE (a, b)) grants the verb on those columns only; it is kept
+	// apart from table-wide verbs.
 	verbs := map[string]bool{}
-	for _, p := range strings.Split(privs, ",") {
+	columns := map[string][]string{}
+	for _, p := range topLevelList(privs) {
+		if m := columnPrivRe.FindStringSubmatch(p); m != nil {
+			verb := strings.ToUpper(strings.TrimSpace(m[1]))
+			for _, c := range strings.Split(m[2], ",") {
+				columns[verb] = append(columns[verb], strings.ToLower(strings.TrimSpace(c)))
+			}
+			continue
+		}
 		p = strings.ToUpper(strings.TrimSpace(p))
 		if p == "ALL" || p == "ALL PRIVILEGES" {
 			for _, v := range append([]string{"USAGE"}, tableVerbs...) {
@@ -358,8 +390,85 @@ func (s *workerSchema) applyGrant(grant bool, privs, objects string) {
 	default:
 		for _, table := range objectList(strings.TrimPrefix(objects, "table ")) {
 			s.setTable(table, grant, verbs)
+			s.setColumns(table, grant, columns)
 		}
 	}
+}
+
+func (s *workerSchema) setColumns(table string, grant bool, columns map[string][]string) {
+	for verb, cols := range columns {
+		if s.columnGrants[table] == nil {
+			s.columnGrants[table] = map[string]map[string]bool{}
+		}
+		if s.columnGrants[table][verb] == nil {
+			s.columnGrants[table][verb] = map[string]bool{}
+		}
+		for _, c := range cols {
+			if grant {
+				s.columnGrants[table][verb][c] = true
+			} else {
+				delete(s.columnGrants[table][verb], c)
+			}
+		}
+	}
+}
+
+// topLevelList splits a comma list, keeping the commas inside parentheses.
+func topLevelList(s string) []string {
+	var out []string
+	depth, start := 0, 0
+	for i, r := range s {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ',':
+			if depth == 0 {
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(out, s[start:])
+}
+
+var (
+	updateSetRe   = regexp.MustCompile(`(?is)\bUPDATE\s+(?:public\.)?([a-z_][a-z0-9_]*)(?:\s+(?:AS\s+)?([a-z_][a-z0-9_]*))?\s+SET\s`)
+	insertIntoRe  = regexp.MustCompile(`(?is)\bINSERT\s+INTO\s+(?:public\.)?([a-z_][a-z0-9_]*)`)
+	doUpdateSetRe = regexp.MustCompile(`(?is)\bDO\s+UPDATE\s+SET\s`)
+	setClauseEnd  = regexp.MustCompile(`(?is)\b(FROM|WHERE|RETURNING)\b|;`)
+	assignedColRe = regexp.MustCompile(`(?is)^\s*(?:[a-z_][a-z0-9_]*\.)?([a-z_][a-z0-9_]*)\s*=[^>]`)
+)
+
+// updatedColumns returns the columns an UPDATE of table sets in sql, including the
+// DO UPDATE SET of an INSERT into table.
+func updatedColumns(sql, table string) []string {
+	var starts []int
+	for _, m := range updateSetRe.FindAllStringSubmatchIndex(sql, -1) {
+		if strings.ToLower(sql[m[2]:m[3]]) == table {
+			starts = append(starts, m[1])
+		}
+	}
+	if m := insertIntoRe.FindStringSubmatch(sql); m != nil && strings.ToLower(m[1]) == table {
+		for _, d := range doUpdateSetRe.FindAllStringIndex(sql, -1) {
+			starts = append(starts, d[1])
+		}
+	}
+	var out []string
+	for _, start := range starts {
+		rest := sql[start:]
+		clause := rest
+		if end := setClauseEnd.FindStringIndex(rest); end != nil {
+			clause = rest[:end[0]]
+		}
+		for _, item := range topLevelList(clause) {
+			if c := assignedColRe.FindStringSubmatch(item + " "); c != nil {
+				out = append(out, strings.ToLower(c[1]))
+			}
+		}
+	}
+	return out
 }
 
 func (s *workerSchema) setSequence(seq string, grant bool, verbs map[string]bool) {
@@ -380,6 +489,8 @@ func (s *workerSchema) setTable(table string, grant bool, verbs map[string]bool)
 			s.tableGrants[table][v] = true
 		} else {
 			delete(s.tableGrants[table], v)
+			// Revoking a verb from the table revokes its column privileges too.
+			delete(s.columnGrants[table], v)
 		}
 	}
 }

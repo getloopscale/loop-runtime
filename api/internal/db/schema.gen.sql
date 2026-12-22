@@ -107,6 +107,54 @@ BEGIN
 END;
 $$;
 
+-- Name: delivery_commands_guard(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_commands_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF OLD.state <> 'pending' THEN
+        RAISE EXCEPTION 'delivery command % is % and never changes again', OLD.id, OLD.state
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF (NEW.id, NEW.tenant_id, NEW.environment_uid, NEW.cell_id, NEW.placement_epoch, NEW.revision,
+        NEW.revision_cell_id, NEW.kind, NEW.snapshot_digest)
+       IS DISTINCT FROM
+       (OLD.id, OLD.tenant_id, OLD.environment_uid, OLD.cell_id, OLD.placement_epoch, OLD.revision,
+        OLD.revision_cell_id, OLD.kind, OLD.snapshot_digest) THEN
+        RAISE EXCEPTION 'delivery command % keeps its identity and key', OLD.id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.attempts < OLD.attempts THEN
+        RAISE EXCEPTION 'delivery command % attempts only grow (% to %)', OLD.id, OLD.attempts, NEW.attempts
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.state IN ('superseded', 'failed') THEN
+        NEW.claim_id := NULL;
+        NEW.claim_expires_at := NULL;
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+-- Name: delivery_environments_guard(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_environments_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF NEW.last_revision < OLD.last_revision THEN
+        RAISE EXCEPTION 'delivery environment % revision counter only grows (% to %)',
+            OLD.environment_uid, OLD.last_revision, NEW.last_revision USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.placement_epoch < OLD.placement_epoch THEN
+        RAISE EXCEPTION 'delivery environment % placement epoch only grows (% to %)',
+            OLD.environment_uid, OLD.placement_epoch, NEW.placement_epoch USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
 -- Name: deploy_events_append(); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.deploy_events_append() RETURNS trigger
@@ -2274,6 +2322,14 @@ CREATE UNIQUE INDEX uq_project_deletions_active ON public.project_deletions USIN
 -- Name: accounts accounts_add_owner_member; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER accounts_add_owner_member AFTER INSERT ON public.accounts FOR EACH ROW EXECUTE FUNCTION public.account_members_add_owner();
+
+-- Name: delivery_commands delivery_commands_guard; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER delivery_commands_guard BEFORE UPDATE ON public.delivery_commands FOR EACH ROW EXECUTE FUNCTION public.delivery_commands_guard();
+
+-- Name: delivery_environments delivery_environments_guard; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER delivery_environments_guard BEFORE UPDATE ON public.delivery_environments FOR EACH ROW EXECUTE FUNCTION public.delivery_environments_guard();
 
 -- Name: deploy_events deploy_events_append; Type: TRIGGER; Schema: public; Owner: -
 
