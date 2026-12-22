@@ -179,7 +179,7 @@ func spoolBundle(mr *multipart.Reader) (*os.File, provenance, *uploadRejection) 
 			}
 			continue
 		}
-		file, rej := copyToTempFile(part)
+		file, rej := copyToTempFile(part, maxBundleSize)
 		_ = part.Close()
 		return file, prov, rej
 	}
@@ -211,7 +211,9 @@ func readProvenancePart(part *multipart.Part, prov *provenance) *uploadRejection
 	return nil
 }
 
-func copyToTempFile(part io.Reader) (*os.File, *uploadRejection) {
+// copyToTempFile spools the archive part to a temp file and refuses one past
+// limit bytes, whatever room the body cap leaves around it.
+func copyToTempFile(part io.Reader, limit int64) (*os.File, *uploadRejection) {
 	file, err := os.CreateTemp("", "loop-runtime-bundle-*.tar.gz")
 	if err != nil {
 		slog.Error("source upload: failed to create temp file", "error", err)
@@ -221,7 +223,12 @@ func copyToTempFile(part io.Reader) (*os.File, *uploadRejection) {
 		_ = file.Close()
 		_ = os.Remove(file.Name())
 	}
-	if _, err := io.Copy(file, part); err != nil {
+	written, err := io.Copy(file, io.LimitReader(part, limit+1))
+	if err == nil && written > limit {
+		discard()
+		return nil, &uploadRejection{err: loopruntimeerrors.ErrPayloadTooLarge}
+	}
+	if err != nil {
 		discard()
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {

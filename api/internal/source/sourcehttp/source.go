@@ -52,6 +52,17 @@ import (
 // archive has as it arrives.
 const maxBundleSize = sourcearchive.MaxArchiveBytes
 
+// maxUploadBodySize bounds the whole body of an upload: an archive at
+// maxBundleSize, services.json at maxServicesJSONSize, the two provenance
+// fields and the multipart framing around them (uploadEnvelopeOverhead), so an
+// archive the CLI accepts is never refused for the envelope around it. The
+// archive part alone is still bounded by maxBundleSize (copyToTempFile).
+const maxUploadBodySize = maxBundleSize + maxServicesJSONSize + 2*maxProvenanceFieldSize + uploadEnvelopeOverhead
+
+// uploadEnvelopeOverhead is the room left for multipart boundaries and part
+// headers.
+const uploadEnvelopeOverhead int64 = 64 * 1024
+
 // maxServicesJSONSize caps the services_json part (Plan v1.2 T6.1, EC-4):
 // 256 KB is realistic for 20+ services × 50 env vars, and a per-field cap
 // under the body cap gives the client a specific code rather than a generic
@@ -144,13 +155,13 @@ func (h *SourceHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Check Content-Length before parsing body (fast reject for oversized requests).
-	if r.ContentLength > maxBundleSize {
+	if r.ContentLength > maxUploadBodySize {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrPayloadTooLarge)
 		return
 	}
 
-	// Limit the request body to maxBundleSize to prevent reading oversized payloads.
-	r.Body = http.MaxBytesReader(w, r.Body, maxBundleSize)
+	// Limit the request body to maxUploadBodySize to prevent reading oversized payloads.
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBodySize)
 
 	// The wire contract (field order, per-field caps, schema) is enforced
 	// while streaming, before the bundle is read: see readUploadForm.
