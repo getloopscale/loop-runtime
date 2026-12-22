@@ -143,6 +143,14 @@ func TestTheGrantReplayReadsTheKnownWorkerGrants(t *testing.T) {
 	if schema.tableGrants["metering_config"]["UPDATE"] {
 		t.Error("replay invented UPDATE on metering_config; 000046 grants SELECT only")
 	}
+	// 000092 grants UPDATE on some columns of delivery_commands, and nothing that rewrites a
+	// delivery revision or deletes a command.
+	if !schema.tableGrants["delivery_commands"]["UPDATE"] {
+		t.Error("replay lost 000092's column UPDATE on delivery_commands")
+	}
+	if schema.tableGrants["delivery_revisions"]["UPDATE"] || schema.tableGrants["delivery_commands"]["DELETE"] {
+		t.Error("replay invented UPDATE on delivery_revisions or DELETE on delivery_commands; 000092 grants neither")
+	}
 	if !schema.sequenceUsage["audit_log_id_seq"] {
 		t.Error("replay lost 000023's grant on the sequences that existed before it")
 	}
@@ -210,7 +218,8 @@ type workerSchema struct {
 var (
 	createTableRe = regexp.MustCompile(`(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s*\(`)
 	serialColRe   = regexp.MustCompile(`(?i)^\s*([a-z_][a-z0-9_]*)\s+(?:BIG|SMALL)?SERIAL\b`)
-	workerGrantRe = regexp.MustCompile(`(?is)\b(GRANT|REVOKE)\s+([a-z ,]+?)\s+ON\s+([^;']+?)\s+(?:TO|FROM)\s+loop_runtime_worker\b`)
+	workerGrantRe = regexp.MustCompile(`(?is)\b(GRANT|REVOKE)\s+([a-z ,()_0-9\s]+?)\s+ON\s+([^;']+?)\s+(?:TO|FROM)\s+loop_runtime_worker\b`)
+	columnListRe  = regexp.MustCompile(`\([^)]*\)`)
 	// A renamed table or sequence keeps its grants under the new name, as PostgreSQL does
 	// (000083 made platform_events out of deploy_events this way).
 	renameRe = regexp.MustCompile(`(?i)\bALTER\s+(TABLE|SEQUENCE)\s+(?:IF\s+EXISTS\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s+RENAME\s+TO\s+([a-z_][a-z0-9_]*)`)
@@ -309,6 +318,9 @@ func (s *workerSchema) rename(kind, from, to string) {
 
 func (s *workerSchema) applyGrant(grant bool, privs, objects string) {
 	objects = strings.ToLower(strings.Join(strings.Fields(objects), " "))
+	// A column privilege (UPDATE (a, b)) grants the verb on those columns; the statements
+	// are not checked column by column, so it counts as the verb.
+	privs = columnListRe.ReplaceAllString(privs, "")
 	verbs := map[string]bool{}
 	for _, p := range strings.Split(privs, ",") {
 		p = strings.ToUpper(strings.TrimSpace(p))

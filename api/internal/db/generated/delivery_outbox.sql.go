@@ -11,60 +11,32 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const advanceDeliveryRevision = `-- name: AdvanceDeliveryRevision :one
-UPDATE delivery_environments SET last_revision = last_revision + 1
-WHERE tenant_id = $1 AND environment_uid = $2 AND deleted_at IS NULL
-RETURNING environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, created_at, deleted_at
-`
-
-type AdvanceDeliveryRevisionParams struct {
-	TenantID       string      `json:"tenant_id"`
-	EnvironmentUid pgtype.UUID `json:"environment_uid"`
-}
-
-func (q *Queries) AdvanceDeliveryRevision(ctx context.Context, db DBTX, arg AdvanceDeliveryRevisionParams) (DeliveryEnvironment, error) {
-	row := db.QueryRow(ctx, advanceDeliveryRevision, arg.TenantID, arg.EnvironmentUid)
-	var i DeliveryEnvironment
-	err := row.Scan(
-		&i.EnvironmentUid,
-		&i.TenantID,
-		&i.ProjectID,
-		&i.Environment,
-		&i.CellID,
-		&i.PlacementEpoch,
-		&i.LastRevision,
-		&i.CreatedAt,
-		&i.DeletedAt,
-	)
-	return i, err
-}
-
 const claimDeliveryCommands = `-- name: ClaimDeliveryCommands :many
 UPDATE delivery_commands c
 SET claim_id = gen_random_uuid(),
-    claim_expires_at = $1::timestamptz + make_interval(secs => $2::float8),
+    claim_expires_at = clock_timestamp() + make_interval(secs => $1::float8),
+    next_attempt_at = clock_timestamp() + make_interval(secs => $1::float8),
     attempts = c.attempts + 1,
-    updated_at = $1::timestamptz
+    updated_at = clock_timestamp()
 FROM delivery_revisions r
 WHERE r.environment_uid = c.environment_uid AND r.revision = c.revision
-  AND c.id IN (
+  AND c.id = ANY(ARRAY(
     SELECT d.id FROM delivery_commands d
-    WHERE d.cell_id = $3 AND d.state = 'pending'
-      AND d.next_attempt_at <= $1::timestamptz
-      AND (d.claim_expires_at IS NULL OR d.claim_expires_at <= $1::timestamptz)
+    WHERE d.cell_id = $2 AND d.state = 'pending'
+      AND d.next_attempt_at <= clock_timestamp()
     ORDER BY d.next_attempt_at, d.id
-    LIMIT $4
+    LIMIT $3
     FOR UPDATE SKIP LOCKED
-  )
+  ))
 RETURNING c.id, c.tenant_id, c.environment_uid, c.cell_id, c.placement_epoch, c.revision,
-    c.kind, c.snapshot_digest, c.claim_id, c.claim_expires_at, c.attempts, r.snapshot
+    c.kind, c.snapshot_digest, c.claim_id, c.claim_expires_at, c.attempts,
+    r.operation_id, r.operation_kind, r.snapshot
 `
 
 type ClaimDeliveryCommandsParams struct {
-	Now          pgtype.Timestamptz `json:"now"`
-	LeaseSeconds float64            `json:"lease_seconds"`
-	CellID       string             `json:"cell_id"`
-	Batch        int32              `json:"batch"`
+	LeaseSeconds float64 `json:"lease_seconds"`
+	CellID       string  `json:"cell_id"`
+	Batch        int32   `json:"batch"`
 }
 
 type ClaimDeliveryCommandsRow struct {
@@ -79,21 +51,21 @@ type ClaimDeliveryCommandsRow struct {
 	ClaimID        pgtype.UUID        `json:"claim_id"`
 	ClaimExpiresAt pgtype.Timestamptz `json:"claim_expires_at"`
 	Attempts       int32              `json:"attempts"`
+	OperationID    pgtype.UUID        `json:"operation_id"`
+	OperationKind  string             `json:"operation_kind"`
 	Snapshot       []byte             `json:"snapshot"`
 }
 
 // tenantpredicate:exempt
 // Worker pool, across tenants, bound to one cell: the agent of that cell takes its due
-// commands no current claim holds. Each claim gets a new identity; the previous one, if
-// it expired, has no authority left. A command another transaction holds is skipped, never
-// waited for.
+// commands. A claim moves the command's next attempt to the claim's expiry, so a claimed
+// command is due again only once its claim has expired, and then behind the commands that
+// waited. Each claim gets a new identity; the previous one has no authority left. A
+// command another transaction holds is skipped, never waited for. The batch is chosen
+// once, as an array, so the statement never takes more than batch commands. Times are the
+// database's clock.
 func (q *Queries) ClaimDeliveryCommands(ctx context.Context, db DBTX, arg ClaimDeliveryCommandsParams) ([]ClaimDeliveryCommandsRow, error) {
-	rows, err := db.Query(ctx, claimDeliveryCommands,
-		arg.Now,
-		arg.LeaseSeconds,
-		arg.CellID,
-		arg.Batch,
-	)
+	rows, err := db.Query(ctx, claimDeliveryCommands, arg.LeaseSeconds, arg.CellID, arg.Batch)
 	if err != nil {
 		return nil, err
 	}
@@ -113,6 +85,8 @@ func (q *Queries) ClaimDeliveryCommands(ctx context.Context, db DBTX, arg ClaimD
 			&i.ClaimID,
 			&i.ClaimExpiresAt,
 			&i.Attempts,
+			&i.OperationID,
+			&i.OperationKind,
 			&i.Snapshot,
 		); err != nil {
 			return nil, err
@@ -127,30 +101,28 @@ func (q *Queries) ClaimDeliveryCommands(ctx context.Context, db DBTX, arg ClaimD
 
 const deferDeliveryCommand = `-- name: DeferDeliveryCommand :execrows
 UPDATE delivery_commands
-SET claim_id = NULL, claim_expires_at = NULL, next_attempt_at = $1,
-    last_error = $2, updated_at = $3::timestamptz
-WHERE id = $4 AND cell_id = $5 AND state = 'pending'
-  AND claim_id = $6 AND claim_expires_at > $3::timestamptz
+SET claim_id = NULL, claim_expires_at = NULL,
+    next_attempt_at = clock_timestamp() + make_interval(secs => $1::float8),
+    last_error = $2, updated_at = clock_timestamp()
+WHERE id = $3 AND state = 'pending'
+  AND claim_id = $4 AND claim_expires_at > clock_timestamp()
 `
 
 type DeferDeliveryCommandParams struct {
-	RetryAt   pgtype.Timestamptz `json:"retry_at"`
-	LastError string             `json:"last_error"`
-	Now       pgtype.Timestamptz `json:"now"`
-	ID        pgtype.UUID        `json:"id"`
-	CellID    string             `json:"cell_id"`
-	ClaimID   pgtype.UUID        `json:"claim_id"`
+	RetrySeconds float64     `json:"retry_seconds"`
+	LastError    string      `json:"last_error"`
+	ID           pgtype.UUID `json:"id"`
+	ClaimID      pgtype.UUID `json:"claim_id"`
 }
 
 // tenantpredicate:exempt
-// The current claim gives the command back, to be taken again at retry_at.
+// The current claim gives the command back, to be taken again after retry_seconds. Runs
+// after LockDeliveryCommandOfCell in the same transaction, which binds the row to the cell.
 func (q *Queries) DeferDeliveryCommand(ctx context.Context, db DBTX, arg DeferDeliveryCommandParams) (int64, error) {
 	result, err := db.Exec(ctx, deferDeliveryCommand,
-		arg.RetryAt,
+		arg.RetrySeconds,
 		arg.LastError,
-		arg.Now,
 		arg.ID,
-		arg.CellID,
 		arg.ClaimID,
 	)
 	if err != nil {
@@ -160,7 +132,7 @@ func (q *Queries) DeferDeliveryCommand(ctx context.Context, db DBTX, arg DeferDe
 }
 
 const deliveryCommandsOfEnvironment = `-- name: DeliveryCommandsOfEnvironment :many
-SELECT id, tenant_id, environment_uid, cell_id, placement_epoch, revision, kind, snapshot_digest, state, claim_id, claim_expires_at, attempts, next_attempt_at, last_error, created_at, updated_at, completed_at FROM delivery_commands
+SELECT id, tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest, state, claim_id, claim_expires_at, attempts, next_attempt_at, last_error, created_at, updated_at, completed_at FROM delivery_commands
 WHERE tenant_id = $1 AND environment_uid = $2
 ORDER BY placement_epoch, revision, cell_id, kind
 `
@@ -186,6 +158,7 @@ func (q *Queries) DeliveryCommandsOfEnvironment(ctx context.Context, db DBTX, ar
 			&i.CellID,
 			&i.PlacementEpoch,
 			&i.Revision,
+			&i.RevisionCellID,
 			&i.Kind,
 			&i.SnapshotDigest,
 			&i.State,
@@ -238,32 +211,44 @@ func (q *Queries) DeliveryRevisionByOperation(ctx context.Context, db DBTX, arg 
 	return i, err
 }
 
-const failDeliveryCommand = `-- name: FailDeliveryCommand :execrows
+const dropDeliveryClaim = `-- name: DropDeliveryClaim :exec
 UPDATE delivery_commands
-SET state = 'failed', last_error = $1, completed_at = $2::timestamptz,
-    updated_at = $2::timestamptz
-WHERE id = $3 AND cell_id = $4 AND state = 'pending'
-  AND claim_id = $5 AND claim_expires_at > $2::timestamptz
+SET claim_id = NULL, claim_expires_at = NULL, updated_at = clock_timestamp()
+WHERE id = $1 AND claim_id = $2
 `
 
-type FailDeliveryCommandParams struct {
-	LastError string             `json:"last_error"`
-	Now       pgtype.Timestamptz `json:"now"`
-	ID        pgtype.UUID        `json:"id"`
-	CellID    string             `json:"cell_id"`
-	ClaimID   pgtype.UUID        `json:"claim_id"`
+type DropDeliveryClaimParams struct {
+	ID      pgtype.UUID `json:"id"`
+	ClaimID pgtype.UUID `json:"claim_id"`
 }
 
 // tenantpredicate:exempt
-// The current claim ends the command with an error no retry can fix.
+// A claim that could not act loses its identity for good, so no clock that reads earlier
+// later can make it current again. Runs after LockDeliveryCommandOfCell.
+func (q *Queries) DropDeliveryClaim(ctx context.Context, db DBTX, arg DropDeliveryClaimParams) error {
+	_, err := db.Exec(ctx, dropDeliveryClaim, arg.ID, arg.ClaimID)
+	return err
+}
+
+const failDeliveryCommand = `-- name: FailDeliveryCommand :execrows
+UPDATE delivery_commands
+SET state = 'failed', last_error = $1, completed_at = clock_timestamp(),
+    updated_at = clock_timestamp()
+WHERE id = $2 AND state = 'pending'
+  AND claim_id = $3 AND claim_expires_at > clock_timestamp()
+`
+
+type FailDeliveryCommandParams struct {
+	LastError string      `json:"last_error"`
+	ID        pgtype.UUID `json:"id"`
+	ClaimID   pgtype.UUID `json:"claim_id"`
+}
+
+// tenantpredicate:exempt
+// The current claim ends the command with an error no retry can fix. Runs after
+// LockDeliveryCommandOfCell in the same transaction, which binds the row to the cell.
 func (q *Queries) FailDeliveryCommand(ctx context.Context, db DBTX, arg FailDeliveryCommandParams) (int64, error) {
-	result, err := db.Exec(ctx, failDeliveryCommand,
-		arg.LastError,
-		arg.Now,
-		arg.ID,
-		arg.CellID,
-		arg.ClaimID,
-	)
+	result, err := db.Exec(ctx, failDeliveryCommand, arg.LastError, arg.ID, arg.ClaimID)
 	if err != nil {
 		return 0, err
 	}
@@ -272,21 +257,21 @@ func (q *Queries) FailDeliveryCommand(ctx context.Context, db DBTX, arg FailDeli
 
 const insertDeliveryCommand = `-- name: InsertDeliveryCommand :one
 INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
-    kind, snapshot_digest, next_attempt_at, created_at, updated_at)
+    revision_cell_id, kind, snapshot_digest, next_attempt_at)
 VALUES ($1, $2, $3, $4, $5,
-    $6, $7, $8, $8, $8)
-RETURNING id, tenant_id, environment_uid, cell_id, placement_epoch, revision, kind, snapshot_digest, state, claim_id, claim_expires_at, attempts, next_attempt_at, last_error, created_at, updated_at, completed_at
+    $6, $7, $8, clock_timestamp())
+RETURNING id, tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest, state, claim_id, claim_expires_at, attempts, next_attempt_at, last_error, created_at, updated_at, completed_at
 `
 
 type InsertDeliveryCommandParams struct {
-	TenantID       string             `json:"tenant_id"`
-	EnvironmentUid pgtype.UUID        `json:"environment_uid"`
-	CellID         string             `json:"cell_id"`
-	PlacementEpoch int64              `json:"placement_epoch"`
-	Revision       int64              `json:"revision"`
-	Kind           string             `json:"kind"`
-	SnapshotDigest string             `json:"snapshot_digest"`
-	Now            pgtype.Timestamptz `json:"now"`
+	TenantID       string      `json:"tenant_id"`
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+	CellID         string      `json:"cell_id"`
+	PlacementEpoch int64       `json:"placement_epoch"`
+	Revision       int64       `json:"revision"`
+	RevisionCellID string      `json:"revision_cell_id"`
+	Kind           string      `json:"kind"`
+	SnapshotDigest string      `json:"snapshot_digest"`
 }
 
 func (q *Queries) InsertDeliveryCommand(ctx context.Context, db DBTX, arg InsertDeliveryCommandParams) (DeliveryCommand, error) {
@@ -296,9 +281,9 @@ func (q *Queries) InsertDeliveryCommand(ctx context.Context, db DBTX, arg Insert
 		arg.CellID,
 		arg.PlacementEpoch,
 		arg.Revision,
+		arg.RevisionCellID,
 		arg.Kind,
 		arg.SnapshotDigest,
-		arg.Now,
 	)
 	var i DeliveryCommand
 	err := row.Scan(
@@ -308,6 +293,7 @@ func (q *Queries) InsertDeliveryCommand(ctx context.Context, db DBTX, arg Insert
 		&i.CellID,
 		&i.PlacementEpoch,
 		&i.Revision,
+		&i.RevisionCellID,
 		&i.Kind,
 		&i.SnapshotDigest,
 		&i.State,
@@ -374,8 +360,30 @@ func (q *Queries) InsertDeliveryRevision(ctx context.Context, db DBTX, arg Inser
 	return i, err
 }
 
+const lockDeliveryCommandOfCell = `-- name: LockDeliveryCommandOfCell :one
+SELECT id FROM delivery_commands
+WHERE id = $1 AND cell_id = $2
+FOR UPDATE
+`
+
+type LockDeliveryCommandOfCellParams struct {
+	ID     pgtype.UUID `json:"id"`
+	CellID string      `json:"cell_id"`
+}
+
+// tenantpredicate:exempt
+// Locks the cell's command before its claim is judged: Defer and Fail read the claim's
+// expiry only after this lock is held, so a claim that expires while they wait for the row
+// has no authority when they get it.
+func (q *Queries) LockDeliveryCommandOfCell(ctx context.Context, db DBTX, arg LockDeliveryCommandOfCellParams) (pgtype.UUID, error) {
+	row := db.QueryRow(ctx, lockDeliveryCommandOfCell, arg.ID, arg.CellID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const lockDeliveryEnvironment = `-- name: LockDeliveryEnvironment :one
-SELECT environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, created_at, deleted_at FROM delivery_environments
+SELECT environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, inflight_operation_id, inflight_operation_kind, created_at, deleted_at FROM delivery_environments
 WHERE tenant_id = $1 AND environment_uid = $2 AND deleted_at IS NULL
 FOR UPDATE
 `
@@ -398,6 +406,8 @@ func (q *Queries) LockDeliveryEnvironment(ctx context.Context, db DBTX, arg Lock
 		&i.CellID,
 		&i.PlacementEpoch,
 		&i.LastRevision,
+		&i.InflightOperationID,
+		&i.InflightOperationKind,
 		&i.CreatedAt,
 		&i.DeletedAt,
 	)
@@ -409,8 +419,8 @@ const registerDeliveryEnvironment = `-- name: RegisterDeliveryEnvironment :one
 INSERT INTO delivery_environments (tenant_id, project_id, environment, cell_id)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (tenant_id, project_id, environment) WHERE deleted_at IS NULL
-DO UPDATE SET tenant_id = delivery_environments.tenant_id
-RETURNING environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, created_at, deleted_at
+DO UPDATE SET last_revision = delivery_environments.last_revision
+RETURNING environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, inflight_operation_id, inflight_operation_kind, created_at, deleted_at
 `
 
 type RegisterDeliveryEnvironmentParams struct {
@@ -421,8 +431,8 @@ type RegisterDeliveryEnvironmentParams struct {
 }
 
 // queries/delivery_outbox.sql: the delivery outbox (migration 000092, #1094).
-// Request pool, tenant scoped. Gives the environment its UUID, or returns the live one with
-// the same name. The cell only places a new environment; a live one keeps its own.
+// Gives the environment its UUID, or returns the live one with the same name. The cell only
+// places a new environment; a live one keeps its own.
 func (q *Queries) RegisterDeliveryEnvironment(ctx context.Context, db DBTX, arg RegisterDeliveryEnvironmentParams) (DeliveryEnvironment, error) {
 	row := db.QueryRow(ctx, registerDeliveryEnvironment,
 		arg.TenantID,
@@ -439,6 +449,70 @@ func (q *Queries) RegisterDeliveryEnvironment(ctx context.Context, db DBTX, arg 
 		&i.CellID,
 		&i.PlacementEpoch,
 		&i.LastRevision,
+		&i.InflightOperationID,
+		&i.InflightOperationKind,
+		&i.CreatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const settleDeliveryOperation = `-- name: SettleDeliveryOperation :execrows
+UPDATE delivery_environments
+SET inflight_operation_id = NULL, inflight_operation_kind = NULL
+WHERE tenant_id = $1 AND environment_uid = $2
+  AND inflight_operation_id = $3
+`
+
+type SettleDeliveryOperationParams struct {
+	TenantID       string      `json:"tenant_id"`
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+	OperationID    pgtype.UUID `json:"operation_id"`
+}
+
+// The operation in flight reached its terminal decision.
+func (q *Queries) SettleDeliveryOperation(ctx context.Context, db DBTX, arg SettleDeliveryOperationParams) (int64, error) {
+	result, err := db.Exec(ctx, settleDeliveryOperation, arg.TenantID, arg.EnvironmentUid, arg.OperationID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const startDeliveryOperation = `-- name: StartDeliveryOperation :one
+UPDATE delivery_environments
+SET last_revision = last_revision + 1,
+    inflight_operation_id = $1, inflight_operation_kind = $2::text
+WHERE tenant_id = $3 AND environment_uid = $4 AND deleted_at IS NULL
+RETURNING environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, inflight_operation_id, inflight_operation_kind, created_at, deleted_at
+`
+
+type StartDeliveryOperationParams struct {
+	OperationID    pgtype.UUID `json:"operation_id"`
+	OperationKind  string      `json:"operation_kind"`
+	TenantID       string      `json:"tenant_id"`
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+}
+
+// Numbers the revision and makes its operation the one in flight.
+func (q *Queries) StartDeliveryOperation(ctx context.Context, db DBTX, arg StartDeliveryOperationParams) (DeliveryEnvironment, error) {
+	row := db.QueryRow(ctx, startDeliveryOperation,
+		arg.OperationID,
+		arg.OperationKind,
+		arg.TenantID,
+		arg.EnvironmentUid,
+	)
+	var i DeliveryEnvironment
+	err := row.Scan(
+		&i.EnvironmentUid,
+		&i.TenantID,
+		&i.ProjectID,
+		&i.Environment,
+		&i.CellID,
+		&i.PlacementEpoch,
+		&i.LastRevision,
+		&i.InflightOperationID,
+		&i.InflightOperationKind,
 		&i.CreatedAt,
 		&i.DeletedAt,
 	)
@@ -447,32 +521,22 @@ func (q *Queries) RegisterDeliveryEnvironment(ctx context.Context, db DBTX, arg 
 
 const supersedeDeliveryCommands = `-- name: SupersedeDeliveryCommands :execrows
 UPDATE delivery_commands
-SET state = 'superseded', completed_at = $1, updated_at = $1
-WHERE tenant_id = $2 AND environment_uid = $3 AND cell_id = $4
+SET state = 'superseded', completed_at = clock_timestamp(), updated_at = clock_timestamp()
+WHERE tenant_id = $1 AND environment_uid = $2 AND cell_id = $3
   AND state = 'pending'
-  AND (placement_epoch, revision) < ($5::bigint, $6::bigint)
 `
 
 type SupersedeDeliveryCommandsParams struct {
-	Now            pgtype.Timestamptz `json:"now"`
-	TenantID       string             `json:"tenant_id"`
-	EnvironmentUid pgtype.UUID        `json:"environment_uid"`
-	CellID         string             `json:"cell_id"`
-	PlacementEpoch int64              `json:"placement_epoch"`
-	Revision       int64              `json:"revision"`
+	TenantID       string      `json:"tenant_id"`
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+	CellID         string      `json:"cell_id"`
 }
 
-// A newer key for the same environment and cell ends the pending command: the cell must
-// never be handed it again, and its claim loses its authority with it.
+// The new revision ends the environment's pending command for the same cell: the cell must
+// never be handed it again, and its claim loses its authority with it. The revision
+// counter grows under the environment's lock, so the pending command is older.
 func (q *Queries) SupersedeDeliveryCommands(ctx context.Context, db DBTX, arg SupersedeDeliveryCommandsParams) (int64, error) {
-	result, err := db.Exec(ctx, supersedeDeliveryCommands,
-		arg.Now,
-		arg.TenantID,
-		arg.EnvironmentUid,
-		arg.CellID,
-		arg.PlacementEpoch,
-		arg.Revision,
-	)
+	result, err := db.Exec(ctx, supersedeDeliveryCommands, arg.TenantID, arg.EnvironmentUid, arg.CellID)
 	if err != nil {
 		return 0, err
 	}
