@@ -13,7 +13,8 @@ GSingleChain GChainTarget GCanonicalChain GScaleOrder GHttpZeroProven GPauseDrai
 GResumeExact GAnalysisCurrent GPublishBeforeAdvance GInvalidateOnLoss GSingleWeightWriter GIndependentPause
 GQueuePause GStableRoute GBackendReady GDrainInflight GDrainInstalled GAdmitLiveOwner GFreshIdentity
 GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GProtectClosure
-GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore""".split()
+GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore
+GScaleAdmit GAttemptRV""".split()
 SAFETY = """TypeOK NoForeignMutation NoResurrection NoStaleMutation NoFalseDeletion RetirementIsMonotonic
 NoLiveChildDeleted SingleScaleChain ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
 WeightsFollowCertification CompensationRestoresContent ActiveContentKept""".split()
@@ -94,7 +95,9 @@ MUTANTS = [
  ('GScaleOrder', 'scale', 'inv', 'ScaleCapacity', 'floor raised before the capacity is there'),
  ('GHttpZeroProven', 'scale', 'inv', 'ScaleCapacity', 'zero without the interceptor proven'),
  ('GScaleObserved', 'scale', 'inv', 'ScaleCapacity', 'floor raised with an older write in flight'),
- ('GPauseDrain', 'scale', 'inv', 'ScaleTransitionSafe', 'pause certified with a write in flight'),
+ ('GPauseDrain', 'scale', 'inv', 'ScaleTransitionSafe', 'pause certified without the conditional write on the zero it read'),
+ ('GScaleAdmit', 'scale', 'inv', 'ScaleTransitionSafe', 'an autoscaler write off the paused count admitted during the pause'),
+ ('GAttemptRV', 'scale', 'inv', 'ScaleTransitionSafe', 'a write stored without the resourceVersion its attempt carries'),
  ('GQueuePause', 'pause', 'prop', 'PauseAfterPromotion', 'pause applied during a promotion'),
  ('GIndependentPause', 'pause', 'prop', 'PauseRequestKept', 'recovery consumes the pause'),
  ('GResumeExact', 'canary', 'prop', 'ExactSafeStepRecovery', 'resume without exact equality'),

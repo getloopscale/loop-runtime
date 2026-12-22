@@ -37,7 +37,10 @@ CONSTANTS
   GBackendReady, GDrainInflight, GDrainInstalled, GAdmitLiveOwner, GFreshIdentity,
   GAnalysisBarrier, GRecoverInitial, GResultBound, GCreatePaused, GScaleObserved,
   GProtectClosure, GProtectedCheck, GDecisionVersion,
-  GPreserveBoth, GRequery, GRestoreWorker, GRestore
+  GPreserveBoth, GRequery, GRestoreWorker, GRestore,
+  GScaleAdmit,   \* the admission refuses an autoscaler's /scale write off the paused count
+  GAttemptRV     \* environment: the API server stores a write only on the resourceVersion
+                 \* its attempt carries (FALSE is a mutant of the environment, not of ours)
 
 On(m) == m \in Mechanisms
 \* "revisions"  the agent delivers B and C
@@ -269,6 +272,7 @@ Init ==
   /\ inflight = {}
   /\ sc = [u \in Units |-> [rep |-> IF u[1] = 1 THEN 2 ELSE 0, mode |-> "manual",
                             kd |-> -1, hd |-> -1, gen |-> 0, kdg |-> 0, hdg |-> 0, srv |-> 0, kdv |-> 0, hdv |-> 0,
+                            ka |-> -1, ha |-> -1, hr |-> FALSE,
                             floor |-> IF u[1] = 1 THEN 2 ELSE 0,
                             chains |-> IF u[1] = 1 THEN 1 ELSE 0,
                             target |-> u, icpt |-> FALSE]]
@@ -1130,21 +1134,49 @@ HpaDecide(u, n) ==
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
 
-\* A late write of /scale lands on any live target: the design does not rely
-\* on a resourceVersion precondition of the autoscalers. The pause drain and
-\* RaiseFloor wait for the writes in flight instead.
+\* A write of /scale is an attempt the admission sees and the API server then
+\* stores. Each attempt carries a resourceVersion and is stored only on it
+\* (GAttemptRV): KEDA reads the scale right before its write, so its attempt
+\* carries the current version, and on a conflict it gives up; the HPA's first
+\* attempt carries the version its decision read, and on a conflict it reads
+\* the scale again and retries with the same decision (RetryOnConflict in the
+\* HPA controller). The resourceVersion orders an attempt after every write it
+\* read, and does not bind the decision to the read it was made on: a decision
+\* made before the pause can be stored after it. The admission refuses an
+\* autoscaler's write off the paused count while the ScaledObject is paused
+\* (GScaleAdmit); a refused attempt drops the decision.
 CanLand(u, v) == Live(st[u]) /\ st[u] # "Terminating"
+Refused(n) == GScaleAdmit /\ pz.eff /\ n # 0
+Stores(u, rv) == ~GAttemptRV \/ rv = sc[u].srv
+
+KedaAdmit(u) ==
+  /\ sc[u].kd # -1 /\ sc[u].ka = -1
+  /\ sc' = [sc EXCEPT ![u] = IF Refused(sc[u].kd) THEN [@ EXCEPT !.kd = -1] ELSE [@ EXCEPT !.ka = sc[u].srv]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
 KedaLand(u) ==
-  /\ sc[u].kd # -1
-  /\ sc' = [sc EXCEPT ![u] = [@ EXCEPT !.rep = IF CanLand(u, sc[u].kdv) THEN sc[u].kd ELSE @,
-                                       !.srv = IF CanLand(u, sc[u].kdv) THEN @ + 1 ELSE @, !.kd = -1]]
+  /\ sc[u].ka # -1
+  /\ sc' = [sc EXCEPT ![u] = IF Stores(u, sc[u].ka) /\ CanLand(u, sc[u].kdv)
+                               THEN [@ EXCEPT !.rep = sc[u].kd, !.srv = @ + 1, !.kd = -1, !.ka = -1]
+                               ELSE [@ EXCEPT !.kd = -1, !.ka = -1]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+HpaAdmit(u) ==
+  /\ sc[u].hd # -1 /\ sc[u].ha = -1
+  /\ sc' = [sc EXCEPT ![u] = IF Refused(sc[u].hd) THEN [@ EXCEPT !.hd = -1, !.hr = FALSE]
+                               ELSE [@ EXCEPT !.ha = IF sc[u].hr THEN sc[u].srv ELSE sc[u].hdv]]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
 
 HpaLand(u) ==
-  /\ sc[u].hd # -1
-  /\ sc' = [sc EXCEPT ![u] = [@ EXCEPT !.rep = IF CanLand(u, sc[u].hdv) THEN sc[u].hd ELSE @,
-                                       !.srv = IF CanLand(u, sc[u].hdv) THEN @ + 1 ELSE @, !.hd = -1]]
+  /\ sc[u].ha # -1
+  /\ sc' = [sc EXCEPT ![u] = IF Stores(u, sc[u].ha)
+                               THEN IF CanLand(u, sc[u].hdv)
+                                      THEN [@ EXCEPT !.rep = sc[u].hd, !.srv = @ + 1, !.hd = -1, !.ha = -1, !.hr = FALSE]
+                                      ELSE [@ EXCEPT !.hd = -1, !.ha = -1, !.hr = FALSE]
+                               ELSE [@ EXCEPT !.ha = -1, !.hr = TRUE]]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
 
@@ -1182,13 +1214,18 @@ ApplyPause ==
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, barVars, worldVars>>
   /\ Mon
 
+\* The operator sees the workloads, not the autoscalers' decisions in flight.
+\* It certifies on zero replicas observed, with a conditional write on that
+\* read (GPauseDrain): an attempt admitted before the pause carries an older
+\* resourceVersion, conflicts, and is admitted again under the pause.
 CertifyPause ==
   /\ pz.eff /\ ~pz.cert
-  /\ \A u \in Units : (u[2] = "srv" /\ Live(st[u])) =>
-        /\ sc[u].rep = 0
-        /\ GPauseDrain => (sc[u].kd = -1 /\ sc[u].hd = -1)
+  /\ \A u \in Units : (u[2] = "srv" /\ Live(st[u])) => sc[u].rep = 0
   /\ pz' = [pz EXCEPT !.cert = TRUE]
-  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, sc, barVars, worldVars>>
+  /\ sc' = IF GPauseDrain
+            THEN [u \in Units |-> IF u[2] = "srv" /\ Live(st[u]) THEN [sc[u] EXCEPT !.srv = @ + 1] ELSE sc[u]]
+            ELSE sc
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, barVars, worldVars>>
   /\ Mon
 
 Unpause ==
@@ -1308,8 +1345,8 @@ Next ==
   \/ ResolveWrite \/ SendUpdate
   \/ \E u \in Units : CleanupPatch(u) \/ Issue(u) \/ CollectSecret(u) \/ RootReady(u)
                       \/ DeleteRoot(u) \/ FinalizeRoot(u) \/ WorkerHeal(u)
-                      \/ RecreateChain(u) \/ KedaDecide(u) \/ HpaDecide(u, 1) \/ HpaDecide(u, 2) \/ KedaLand(u)
-                      \/ HpaLand(u) \/ ProveInterceptor(u) \/ DropInterceptor(u) \/ RaiseFloor(u)
+                      \/ RecreateChain(u) \/ KedaDecide(u) \/ HpaDecide(u, 1) \/ HpaDecide(u, 2) \/ KedaAdmit(u)
+                      \/ KedaLand(u) \/ HpaAdmit(u) \/ HpaLand(u) \/ ProveInterceptor(u) \/ DropInterceptor(u) \/ RaiseFloor(u)
                       \/ \E m \in {"manual", "hpa", "http0"} : SetMode(u, m)
                       \/ \E v \in Units : Retarget(u, v)
   \/ Prepare \/ Takeover \/ GenReady
@@ -1346,6 +1383,7 @@ TypeOK ==
   /\ dec.phase \in {"idle", "preparing", "promoting", "compensating", "compensated", "abandoned"}
   /\ dec.ab \in 0..NRev
   /\ \A u \in Units : st[u] \in UnitStates /\ sc[u].rep \in 0..2 /\ sc[u].chains \in 0..2 /\ sc[u].floor \in 0..2
+                      /\ sc[u].ka >= -1 /\ sc[u].ha >= -1 /\ sc[u].hr \in BOOLEAN
   /\ retired \subseteq Units
   /\ \A r \in Revs : \A c \in Comps : snap[r][c] \in UnitsOrNone
   /\ cn.pub \in Steps /\ cn.vstep \in -1..NSteps /\ cn.frozen \in -1..NSteps
@@ -1456,7 +1494,7 @@ Fairness ==
   /\ WF_vars(ResolveWrite)
   /\ \A u \in Units : /\ WF_vars(CollectSecret(u)) /\ WF_vars(RootReady(u)) /\ WF_vars(DeleteRoot(u))
                       /\ WF_vars(FinalizeRoot(u)) /\ WF_vars(WorkerHeal(u)) /\ WF_vars(KedaLand(u))
-                      /\ WF_vars(HpaLand(u)) /\ WF_vars(Issue(u)) /\ WF_vars(CleanupPatch(u))
+                      /\ WF_vars(HpaLand(u)) /\ WF_vars(KedaAdmit(u)) /\ WF_vars(HpaAdmit(u)) /\ WF_vars(Issue(u)) /\ WF_vars(CleanupPatch(u))
   /\ WF_vars(Close) /\ WF_vars(Drain) /\ WF_vars(DeleteAppNs) /\ WF_vars(ListApp(AppObjects))
   /\ WF_vars(DeleteListed) /\ WF_vars(FinalizeApp) /\ WF_vars(DeleteExecNs)
   /\ WF_vars(VerifyAbsence) /\ WF_vars(MarkDeleted) /\ WF_vars(Acknowledge) /\ WF_vars(GenReady)
