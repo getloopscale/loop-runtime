@@ -4,9 +4,6 @@
 {{- $cellID := required "cellDelivery.agent.cellID is required when the agent is enabled" $agent.cellID }}
 {{- $gatewayURL := required "cellDelivery.agent.gatewayURL is required when the agent is enabled" $agent.gatewayURL }}
 {{- $secret := required "cellDelivery.agent.credentialsSecret is required when the agent is enabled" $agent.credentialsSecret }}
-{{- if not (hasPrefix "https://" $gatewayURL) }}
-{{- fail "cellDelivery.agent.gatewayURL must be an https URL" }}
-{{- end }}
 {{- $repository := $agent.image.repository }}
 {{- if $agent.image.registry }}
 {{- $repository = printf "%s/%s" ($agent.image.registry | trimSuffix "/") $agent.image.repository }}
