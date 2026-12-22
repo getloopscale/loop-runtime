@@ -33,6 +33,7 @@ CONSTANTS
     KeyPerAttempt,  \* an object key per attempt (FALSE: one key per digest)
     LiveCheck,      \* a write checks that its attempt and reference are still there
     RecheckOrphan,  \* the reconciler checks a candidate again under the archive's lock
+    OrphanLocksTenant, \* the reconciler's removal takes the tenant's key share lock first
     ResolveAfterBuild \* a submit resolves the reference again once its build row exists
 
 None == "none"
@@ -56,15 +57,18 @@ VARIABLES
     lost,       \* objects ever written by a lost PUT: only the reconciler accounts for them
     failed,     \* objects stored by a write whose transaction failed after its PUT
     candidates, \* objects the reconciler read as unaccounted, not yet removed
-    orphanTook, \* objects the reconciler removed while their removal was queued
+    orphanTook, \* objects the reconciler decided to remove while a team deletion queued them
+    orphanFlight, \* the objects of delFlight whose DELETE the reconciler sent
+    lateOnQueued, \* objects a lost reconciler DELETE removed after their removal was queued
     submit,     \* submit[r]: the object a build submission of r resolved, or None
     builds,     \* references a build names; the collector keeps their archive
     workflows   \* objects a submitted workflow downloads
 
 vars == <<tenant, deleting, teamQueue, ref, pubs, used, bound, queue, store, putFlight, delFlight, lost,
-          failed, candidates, orphanTook, submit, builds, workflows>>
+          failed, candidates, orphanTook, orphanFlight, lateOnQueued, submit, builds, workflows>>
 \* What the reconciler's and the team deletion's own steps leave alone.
-rec == <<deleting, teamQueue, bound, failed, candidates, orphanTook>>
+rec == <<deleting, teamQueue, bound, failed, candidates, orphanTook, orphanFlight, lateOnQueued>>
+late == <<orphanFlight, lateOnQueued>>
 sub == <<submit, builds, workflows>>
 
 Ready(r) == ref[r] \in Objects
@@ -79,7 +83,7 @@ Init ==
     /\ pubs = [a \in {} |-> None]
     /\ used = {} /\ bound = [a \in {} |-> None]
     /\ queue = {} /\ store = {} /\ putFlight = {} /\ delFlight = {} /\ lost = {}
-    /\ failed = {} /\ candidates = {} /\ orphanTook = {}
+    /\ failed = {} /\ candidates = {} /\ orphanTook = {} /\ orphanFlight = {} /\ lateOnQueued = {}
     /\ submit = [r \in Refs |-> None] /\ builds = {} /\ workflows = {}
 
 Drop(f, a) == [x \in DOMAIN f \ {a} |-> f[x]]
@@ -92,7 +96,7 @@ Reserve(r, a) ==
     /\ used' = used \cup {a}
     /\ bound' = bound @@ (a :> r)
     /\ UNCHANGED <<tenant, deleting, teamQueue, queue, store, putFlight, delFlight, lost, failed, candidates, orphanTook>>
-    /\ UNCHANGED sub
+    /\ UNCHANGED sub /\ UNCHANGED late
 
 \* A write takes the tenant's lock, so it waits for a team deletion. The write
 \* of an attempt whose row is gone is what LiveCheck stops. Its reference is
@@ -131,7 +135,7 @@ WriteFailsAfterPut(a) ==
     /\ store' = store \cup {Obj(a)}
     /\ failed' = failed \cup {Obj(a)}
     /\ UNCHANGED <<tenant, deleting, teamQueue, ref, pubs, used, bound, queue, putFlight, delFlight, lost, candidates, orphanTook>>
-    /\ UNCHANGED sub
+    /\ UNCHANGED sub /\ UNCHANGED late
 
 \* Write whose connection drops with the PUT in flight: everything rolls back.
 WriteLost(a) ==
@@ -188,7 +192,7 @@ DeleteTeamBegin ==
     /\ deleting' = TRUE
     /\ teamQueue' = {ref[r] : r \in {s \in Refs : Ready(s)}} \cup {Obj(a) : a \in Pending}
     /\ UNCHANGED <<tenant, ref, pubs, used, bound, queue, store, putFlight, delFlight, lost, failed, candidates, orphanTook>>
-    /\ UNCHANGED sub
+    /\ UNCHANGED sub /\ UNCHANGED late
 
 \* It commits: its queue rows appear, and the tenant, its references and
 \* attempts are gone.
@@ -199,7 +203,7 @@ DeleteTeamCommit ==
     /\ ref' = [r \in Refs |-> None]
     /\ queue' = queue \cup teamQueue
     /\ pubs' = [a \in {} |-> None]
-    /\ UNCHANGED <<used, bound, store, putFlight, delFlight, lost, failed, candidates, orphanTook>> /\ UNCHANGED sub
+    /\ UNCHANGED <<used, bound, store, putFlight, delFlight, lost, failed, candidates, orphanTook>> /\ UNCHANGED sub /\ UNCHANGED late
 
 \* The collector finishes a queued removal: the object is removed and the queue
 \* row deleted. A queued object that a reference or an attempt names is refused,
@@ -233,38 +237,52 @@ OrphanCandidate(o) ==
     /\ o \in store /\ ~Accounted(o) /\ o \notin candidates
     /\ candidates' = candidates \cup {o}
     /\ UNCHANGED <<tenant, deleting, teamQueue, ref, pubs, used, bound, queue, store, putFlight, delFlight, lost, failed, orphanTook>>
-    /\ UNCHANGED sub
+    /\ UNCHANGED sub /\ UNCHANGED late
 
 \* Under the archive's lock it checks a candidate again (RecheckOrphan) and
 \* removes it if nothing accounts for it; a candidate something accounts for
 \* now is left alone.
 OrphanStillFree(o) == RecheckOrphan => ~Accounted(o)
+\* With OrphanLocksTenant the removal first takes the tenant's key share lock,
+\* which waits for a team deletion holding the tenant's update lock: it never
+\* decides while a deletion's queue rows are uncommitted. Without it, it can
+\* remove an object such a deletion is queuing.
+OrphanMayDecide(o) == (OrphanLocksTenant => ~deleting)
+TakenFromQueue(o) == IF o \in queue \cup teamQueue THEN orphanTook \cup {o} ELSE orphanTook
 RemoveOrphan(o) ==
-    /\ o \in candidates /\ OrphanStillFree(o)
+    /\ o \in candidates /\ OrphanStillFree(o) /\ OrphanMayDecide(o)
     /\ store' = store \ {o}
     /\ candidates' = candidates \ {o}
-    /\ orphanTook' = IF o \in queue THEN orphanTook \cup {o} ELSE orphanTook
+    /\ orphanTook' = TakenFromQueue(o)
     /\ UNCHANGED <<tenant, deleting, teamQueue, ref, pubs, used, bound, queue, putFlight, delFlight, lost, failed>>
-    /\ UNCHANGED sub
+    /\ UNCHANGED sub /\ UNCHANGED late
 
+\* The removal's transaction is lost with its DELETE in flight: the locks go,
+\* and the DELETE lands later (DeleteLands), maybe after a deletion queued it.
 RemoveOrphanLost(o) ==
-    /\ o \in candidates /\ OrphanStillFree(o)
-    /\ delFlight' = delFlight \cup {o}
+    /\ o \in candidates /\ OrphanStillFree(o) /\ OrphanMayDecide(o)
+    /\ delFlight' = delFlight \cup {o} /\ orphanFlight' = orphanFlight \cup {o}
     /\ candidates' = candidates \ {o}
-    /\ orphanTook' = IF o \in queue THEN orphanTook \cup {o} ELSE orphanTook
+    /\ orphanTook' = TakenFromQueue(o)
     /\ UNCHANGED <<tenant, deleting, teamQueue, ref, pubs, used, bound, queue, store, putFlight, lost, failed>>
-    /\ UNCHANGED sub
+    /\ UNCHANGED sub /\ UNCHANGED lateOnQueued
 
 KeepCandidate(o) ==
     /\ o \in candidates /\ ~OrphanStillFree(o)
     /\ candidates' = candidates \ {o}
     /\ UNCHANGED <<tenant, deleting, teamQueue, ref, pubs, used, bound, queue, store, putFlight, delFlight, lost, failed, orphanTook>>
-    /\ UNCHANGED sub
+    /\ UNCHANGED sub /\ UNCHANGED late
 
+\* A lost DELETE lands, with no lock held. One the reconciler sent that lands
+\* on an object a deletion queued since is recorded in lateOnQueued, which
+\* LateDeleteNeverOnQueue says stays empty.
 DeleteLands(o) ==
     /\ o \in delFlight
     /\ store' = store \ {o} /\ delFlight' = delFlight \ {o}
-    /\ UNCHANGED <<tenant, ref, pubs, used, queue, putFlight, lost>> /\ UNCHANGED rec /\ UNCHANGED sub
+    /\ orphanFlight' = orphanFlight \ {o}
+    /\ lateOnQueued' = IF o \in orphanFlight /\ o \in queue THEN lateOnQueued \cup {o} ELSE lateOnQueued
+    /\ UNCHANGED <<deleting, teamQueue, bound, failed, candidates, orphanTook>>
+    /\ UNCHANGED <<tenant, ref, pubs, used, queue, putFlight, lost>> /\ UNCHANGED sub
 
 Next ==
     \/ \E r \in Refs, a \in Attempts : Reserve(r, a)
@@ -301,8 +319,12 @@ QueuedNeverNamed == \A o \in queue : ~Named(o)
 \* thing that finds it.
 OnlyLostWritesUnaccounted == \A o \in store : Accounted(o) \/ o \in lost \/ o \in failed
 
-\* A queued removal is the queue's to finish: the reconciler never removes an
-\* object whose removal is queued, even one it read as unaccounted before a
-\* team deletion committed the queue row.
+\* A queued removal is the queue's to finish: the reconciler never decides to
+\* remove an object whose removal is queued or being queued, even one it read
+\* as unaccounted before a team deletion committed the queue row.
 QueueOwnsQueued == orphanTook = {}
+\* Nor does a DELETE it decided and lost land on an object queued after the
+\* decision: a team deletion queues only objects a reference or an attempt
+\* names, and nothing names an orphan again.
+LateDeleteNeverOnQueue == lateOnQueued = {}
 =============================================================================

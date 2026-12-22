@@ -100,6 +100,7 @@ fi
 check key-per-digest invariant:ReferenceIntact 10
 check without-live-check invariant:QueuedNeverNamed 10
 check without-orphan-recheck invariant:QueueOwnsQueued 10
+check without-orphan-tenant-lock invariant:QueueOwnsQueued 10
 check resolve-before-build invariant:WorkflowSourceIntact 10
 check sources-quick pass 10
 
