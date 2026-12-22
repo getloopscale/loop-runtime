@@ -244,8 +244,16 @@ func (h *TeamHandler) addMember(ctx context.Context, tenantID string, user *port
 	return h.invites.AddMemberTakingSeat(ctx, tenantID, user.ID, normalizeEmail(user.Email), role, h.seats)
 }
 
-// writeSeatLimit answers 402 when err is the plan's seat limit.
+// writeSeatLimit answers 402 when err is the plan's seat limit, and 503
+// PLATFORM_DEGRADED when the limit could not be read, as the plan limit
+// middleware does.
 func (h *TeamHandler) writeSeatLimit(w http.ResponseWriter, tenantID string, err error) bool {
+	var unreadable *loopruntimeerrors.LoopRuntimeError
+	if errors.As(err, &unreadable) && unreadable.Code == loopruntimeerrors.ErrPlatformDegraded.Code {
+		slog.Error("seat limit check failed; refusing the request", "tenant_id", tenantID, "error", err.Error())
+		httpio.WriteLoopRuntimeError(w, unreadable)
+		return true
+	}
 	var limit *teams.SeatLimitError
 	if !errors.As(err, &limit) {
 		return false
@@ -267,6 +275,13 @@ func (h *TeamHandler) invite(ctx context.Context, w http.ResponseWriter, uc *aut
 	inv, err := h.invites.InviteMember(ctx, uc.TenantID, req.Email, req.Role, uc.UserID, time.Now().Add(InviteLifetime), h.seats)
 	if err != nil {
 		if h.writeSeatLimit(w, uc.TenantID, err) {
+			return
+		}
+		if errors.Is(err, teams.ErrAlreadyMember) {
+			httpio.WriteLoopRuntimeError(w, &loopruntimeerrors.LoopRuntimeError{
+				Code:    "ALREADY_MEMBER",
+				Message: "'" + req.Email + "' belongs to a member of this team: they signed in and joined",
+			})
 			return
 		}
 		slog.Error("failed to invite to the team", "tenant_id", uc.TenantID, "error", err.Error())

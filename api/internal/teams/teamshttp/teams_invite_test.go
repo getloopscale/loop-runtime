@@ -8,8 +8,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -211,6 +214,41 @@ func TestTeams_Add_FailsWhenTheInviteCannotBeWritten(t *testing.T) {
 
 	if w := postMember(t, h, `{"email":"new@example.com","role":"member"}`); w.Code != http.StatusInternalServerError {
 		t.Fatalf("want 500, got %d", w.Code)
+	}
+}
+
+// A seat check that cannot read the plan answers 503 PLATFORM_DEGRADED, as the plan limit
+// middleware did before the check moved into the store's transaction.
+func TestTeams_Add_Answers503WhenTheSeatLimitCannotBeRead(t *testing.T) {
+	degraded := fmt.Errorf("team store: %w", &loopruntimeerrors.LoopRuntimeError{
+		Code:    loopruntimeerrors.ErrPlatformDegraded.Code,
+		Message: "plan limits cannot be verified right now; retry shortly",
+	})
+	user := &TeamUserInfo{ID: "kratos-known", Username: "known", Email: "known@example.com"}
+	for name, c := range map[string]struct {
+		store *fakeInviteStore
+		body  string
+	}{
+		"invite":   {&fakeInviteStore{inviteErr: degraded}, `{"email":"new@example.com","role":"member"}`},
+		"addition": {&fakeInviteStore{addErr: degraded}, `{"username":"known","role":"member"}`},
+	} {
+		h := NewTeamHandler(&fakeTeamStore{user: user}).WithInvites(c.store)
+
+		w := postMember(t, h, c.body)
+
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "PLATFORM_DEGRADED") {
+			t.Fatalf("%s: want 503 PLATFORM_DEGRADED, got %d %s", name, w.Code, w.Body.String())
+		}
+	}
+}
+
+// The person signed in and joined while the request ran: the address is a member's now.
+func TestTeams_Add_AnswersConflictWhenTheAddressJoinedMeanwhile(t *testing.T) {
+	h := NewTeamHandler(&fakeTeamStore{}).WithInvites(&fakeInviteStore{inviteErr: fmt.Errorf("invite: %w", teams.ErrAlreadyMember)})
+
+	w := postMember(t, h, `{"email":"new@example.com","role":"member"}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"ALREADY_MEMBER"`) {
+		t.Fatalf("want 409 ALREADY_MEMBER, got %d %s", w.Code, w.Body.String())
 	}
 }
 

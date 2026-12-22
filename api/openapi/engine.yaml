@@ -432,8 +432,8 @@ paths:
               description: Names the person by exactly one of username and email.
               required: [role]
               properties:
-                username: {type: string}
-                email: {type: string}
+                username: {type: string, pattern: '\S'}
+                email: {type: string, pattern: '^\s*[^@\s]+@[^@\s]+\s*$', maxLength: 320}
                 role: {type: string, enum: [admin, member]}
               oneOf:
               - required: [username]
@@ -466,6 +466,8 @@ paths:
                   expires_at: {type: string, format: date-time}
         "400": {description: "no identifier or both, an unknown role, or an address that is not one"}
         "402": {description: "the plan's seat limit is reached: members and pending invites fill every seat"}
+        "409": {description: "ALREADY_MEMBER: the address became a member's while the request ran (the person signed in and accepted the invite)"}
+        "503": {description: "PLATFORM_DEGRADED: the plan's seat limit cannot be read right now"}
         "404": {description: no user with that username}
 
   /api/v1/audit:

@@ -194,26 +194,6 @@ func (q *Queries) GetUsernameByUserID(ctx context.Context, db DBTX, id string) (
 	return username, err
 }
 
-const hasPendingTeamInvite = `-- name: HasPendingTeamInvite :one
-SELECT EXISTS (
-    SELECT 1 FROM team_invites
-    WHERE tenant_id = $1 AND email = $2 AND accepted_at IS NULL AND expires_at > now()
-) AS pending
-`
-
-type HasPendingTeamInviteParams struct {
-	TenantID string `json:"tenant_id"`
-	Email    string `json:"email"`
-}
-
-// Whether the address holds a seat through a pending, unexpired invite.
-func (q *Queries) HasPendingTeamInvite(ctx context.Context, db DBTX, arg HasPendingTeamInviteParams) (bool, error) {
-	row := db.QueryRow(ctx, hasPendingTeamInvite, arg.TenantID, arg.Email)
-	var pending bool
-	err := row.Scan(&pending)
-	return pending, err
-}
-
 const isTenantMember = `-- name: IsTenantMember :one
 SELECT EXISTS (
     SELECT 1 FROM tenant_members WHERE tenant_id = $1 AND user_id = $2
@@ -227,6 +207,27 @@ type IsTenantMemberParams struct {
 
 func (q *Queries) IsTenantMember(ctx context.Context, db DBTX, arg IsTenantMemberParams) (bool, error) {
 	row := db.QueryRow(ctx, isTenantMember, arg.TenantID, arg.UserID)
+	var member bool
+	err := row.Scan(&member)
+	return member, err
+}
+
+const isTenantMemberByEmail = `-- name: IsTenantMemberByEmail :one
+SELECT EXISTS (
+    SELECT 1 FROM tenant_members m JOIN users u ON u.id = m.user_id
+    WHERE m.tenant_id = $1 AND lower(btrim(u.email)) = $2::text
+) AS member
+`
+
+type IsTenantMemberByEmailParams struct {
+	TenantID string `json:"tenant_id"`
+	Email    string `json:"email"`
+}
+
+// Whether the address belongs to a member of the tenant; addresses are compared
+// in their normalized form.
+func (q *Queries) IsTenantMemberByEmail(ctx context.Context, db DBTX, arg IsTenantMemberByEmailParams) (bool, error) {
+	row := db.QueryRow(ctx, isTenantMemberByEmail, arg.TenantID, arg.Email)
 	var member bool
 	err := row.Scan(&member)
 	return member, err
@@ -321,6 +322,42 @@ func (q *Queries) ListTenantMembers(ctx context.Context, db DBTX, tenantID strin
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockPendingTeamInvite = `-- name: LockPendingTeamInvite :many
+SELECT id FROM team_invites
+WHERE tenant_id = $1 AND email = $2 AND accepted_at IS NULL AND expires_at > now()
+FOR UPDATE
+`
+
+type LockPendingTeamInviteParams struct {
+	TenantID string `json:"tenant_id"`
+	Email    string `json:"email"`
+}
+
+// The address's pending, unexpired invite, which holds a seat, locked for the
+// rest of the transaction. loop-console locks the same row to accept it, so an
+// acceptance and a refresh or an addition never both act on it: the second one
+// reads the row again once the first commits, and no longer finds it if it
+// was accepted.
+func (q *Queries) LockPendingTeamInvite(ctx context.Context, db DBTX, arg LockPendingTeamInviteParams) ([]pgtype.UUID, error) {
+	rows, err := db.Query(ctx, lockPendingTeamInvite, arg.TenantID, arg.Email)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

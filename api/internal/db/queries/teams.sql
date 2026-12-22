@@ -106,12 +106,23 @@ ORDER BY created_at, email;
 DELETE FROM team_invites
 WHERE tenant_id = $1 AND id = $2 AND accepted_at IS NULL;
 
--- name: HasPendingTeamInvite :one
--- Whether the address holds a seat through a pending, unexpired invite.
+-- name: LockPendingTeamInvite :many
+-- The address's pending, unexpired invite, which holds a seat, locked for the
+-- rest of the transaction. loop-console locks the same row to accept it, so an
+-- acceptance and a refresh or an addition never both act on it: the second one
+-- reads the row again once the first commits, and no longer finds it if it
+-- was accepted.
+SELECT id FROM team_invites
+WHERE tenant_id = $1 AND email = $2 AND accepted_at IS NULL AND expires_at > now()
+FOR UPDATE;
+
+-- name: IsTenantMemberByEmail :one
+-- Whether the address belongs to a member of the tenant; addresses are compared
+-- in their normalized form.
 SELECT EXISTS (
-    SELECT 1 FROM team_invites
-    WHERE tenant_id = $1 AND email = $2 AND accepted_at IS NULL AND expires_at > now()
-) AS pending;
+    SELECT 1 FROM tenant_members m JOIN users u ON u.id = m.user_id
+    WHERE m.tenant_id = sqlc.arg(tenant_id) AND lower(btrim(u.email)) = sqlc.arg(email)::text
+) AS member;
 
 -- name: IsTenantMember :one
 SELECT EXISTS (

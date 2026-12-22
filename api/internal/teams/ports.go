@@ -8,6 +8,7 @@ package teams
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -44,6 +45,10 @@ type SeatLimitError struct {
 func (e *SeatLimitError) Error() string {
 	return fmt.Sprintf("team %s: %d of %d seats in use", e.Result.Metric, e.Result.Current, e.Result.Limit)
 }
+
+// ErrAlreadyMember refuses an invite to an address that belongs to a member of
+// the team: the person signed in and joined while the request ran.
+var ErrAlreadyMember = errors.New("the address belongs to a member of the team")
 
 // InviteStore keeps the invites of a team for addresses with no user yet
 // (getloopscale/loop-console#880), and takes seats for them and for members in

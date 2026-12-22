@@ -326,6 +326,102 @@ func TestTheSeatLimitCountsInvitesAndLetsAnInviteBeRefreshedOrUsed(t *testing.T)
 	}
 }
 
+// The person an invite is for signs in, and loop-console accepts the invite, while the
+// team invites the same address again. Both lock the invite's row: the refresh waits for
+// the acceptance, sees the address is now a member's, and takes no second seat. The
+// acceptance here is the console's transaction (lock the pending invite, write the member,
+// mark the invite accepted), held open until the refresh is waiting on it.
+func TestARefreshRacingTheAcceptanceOfItsInviteTakesNoSecondSeat(t *testing.T) {
+	teamStore, usage := inviteFixture(t)
+	h := seatLimited(t, teamStore)
+	fullTeam(t, teamStore)
+	const third = "inv-uid-third-race"
+	t.Cleanup(func() {
+		if _, err := workerPool(t).Exec(context.Background(), `DELETE FROM tenant_members WHERE user_id = $1`, third); err != nil {
+			t.Errorf("cleanup membership: %v", err)
+		}
+		if err := execAsSchemaOwner(t, `DELETE FROM users WHERE id = $1`, third); err != nil {
+			t.Errorf("cleanup user: %v", err)
+		}
+	})
+
+	ctx := context.Background()
+	owner, err := pgxpool.New(ctx, dbURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	accept, err := owner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = accept.Rollback(ctx) }()
+	var inviteID string
+	for _, step := range []struct {
+		query string
+		args  []any
+	}{
+		{`SELECT set_config('app.tenant_id', $1, true)`, []any{inviteTn1}},
+		{`INSERT INTO users (id, email, display_name, username) VALUES ($1, 'third@example.com', 'T', $1)`, []any{third}},
+		{`INSERT INTO tenant_members (tenant_id, user_id, role) VALUES ($1, $2, 'member')`, []any{inviteTn1, third}},
+	} {
+		if _, err := accept.Exec(ctx, step.query, step.args...); err != nil {
+			t.Fatalf("acceptance: %v", err)
+		}
+	}
+	if err := accept.QueryRow(ctx, `SELECT id::text FROM team_invites
+		WHERE tenant_id = $1 AND email = 'third@example.com' AND accepted_at IS NULL FOR UPDATE`, inviteTn1).Scan(&inviteID); err != nil {
+		t.Fatalf("acceptance: lock the invite: %v", err)
+	}
+	if _, err := accept.Exec(ctx, `UPDATE team_invites SET accepted_at = now(), accepted_by = $2 WHERE id = $1`, inviteID, third); err != nil {
+		t.Fatalf("acceptance: %v", err)
+	}
+
+	refreshed := make(chan *httptest.ResponseRecorder, 1)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/teams/members", bytes.NewBufferString(`{"email":"third@example.com","role":"member"}`))
+	req = routestest.WithAuth(req.WithContext(asTenant(inviteTn1)), &auth.UserContext{UserID: inviteOwner, TenantID: inviteTn1, Role: "owner"})
+	go func() {
+		w := httptest.NewRecorder()
+		h.Add(w, req)
+		refreshed <- w
+	}()
+
+	// The refresh is waiting on the acceptance's row lock.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var waiting int
+		if err := owner.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE wait_event_type = 'Lock' AND query ILIKE '%team_invites%'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the refresh never waited on the invite the acceptance holds")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := accept.Commit(ctx); err != nil {
+		t.Fatalf("acceptance: commit: %v", err)
+	}
+
+	w := <-refreshed
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "ALREADY_MEMBER") {
+		t.Fatalf("refreshing an invite just accepted: want 409 ALREADY_MEMBER, got %d %s", w.Code, w.Body.String())
+	}
+	if got := seats(t, usage, inviteTn1); got != 3 {
+		t.Fatalf("seats = %d, want 3: the member holds the invite's seat", got)
+	}
+	invites, err := teamStore.ListInvites(asTenant(inviteTn1), inviteTn1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(invites) != 1 || invites[0].Email != "second@example.com" {
+		t.Fatalf("invites = %+v; want only second@example.com pending", invites)
+	}
+}
+
 // Two requests racing for the last seat: one gets it, the other the plan limit. The seat
 // check runs between the count and the write, and here it waits for the other request to
 // reach it too (up to half a second): without the team's seat lock both would count the

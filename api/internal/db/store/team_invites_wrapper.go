@@ -81,17 +81,36 @@ func takeSeat(ctx context.Context, tx generated.DBTX, tenantID string, check tea
 	return nil
 }
 
+// lockPendingInvite locks the address's pending, unexpired invite and says
+// whether there is one.
+func lockPendingInvite(ctx context.Context, tx generated.DBTX, tenantID, email string) (bool, error) {
+	ids, err := generated.New().LockPendingTeamInvite(ctx, tx, generated.LockPendingTeamInviteParams{TenantID: tenantID, Email: email})
+	if err != nil {
+		return false, fmt.Errorf("team store: lock the invite: %w", err)
+	}
+	return len(ids) > 0, nil
+}
+
 // InviteMember writes or refreshes the tenant's pending invite for email. A
-// new invite takes a seat; a refresh keeps the one it holds.
+// new invite takes a seat; a refresh keeps the one it holds. An address that
+// became a member's while the request ran (loop-console accepted its invite)
+// is teams.ErrAlreadyMember.
 func (s *PostgresTeamStore) InviteMember(ctx context.Context, tenantID, email, role, invitedBy string, expiresAt time.Time, check teams.SeatCheck) (ports.TeamInviteInfo, error) {
 	var info ports.TeamInviteInfo
 	err := s.seatTx(ctx, tenantID, func(tx generated.DBTX) error {
 		q := generated.New()
-		holds, err := q.HasPendingTeamInvite(ctx, tx, generated.HasPendingTeamInviteParams{TenantID: tenantID, Email: email})
+		holds, err := lockPendingInvite(ctx, tx, tenantID, email)
 		if err != nil {
-			return fmt.Errorf("team store: look up the invite: %w", err)
+			return err
 		}
 		if !holds {
+			member, err := q.IsTenantMemberByEmail(ctx, tx, generated.IsTenantMemberByEmailParams{TenantID: tenantID, Email: email})
+			if err != nil {
+				return fmt.Errorf("team store: look up the address among members: %w", err)
+			}
+			if member {
+				return teams.ErrAlreadyMember
+			}
 			if err := takeSeat(ctx, tx, tenantID, check); err != nil {
 				return err
 			}
@@ -127,8 +146,8 @@ func (s *PostgresTeamStore) AddMemberTakingSeat(ctx context.Context, tenantID, u
 		}
 		holds := false
 		if email != "" {
-			if holds, err = q.HasPendingTeamInvite(ctx, tx, generated.HasPendingTeamInviteParams{TenantID: tenantID, Email: email}); err != nil {
-				return fmt.Errorf("team store: look up the invite: %w", err)
+			if holds, err = lockPendingInvite(ctx, tx, tenantID, email); err != nil {
+				return err
 			}
 		}
 		if !holds {
