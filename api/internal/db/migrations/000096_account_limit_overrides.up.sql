@@ -37,15 +37,23 @@ CREATE TABLE IF NOT EXISTS account_limit_overrides (
     PRIMARY KEY (account_id, metric)
 );
 
--- 000063 gives loop_console default privileges on new tables; the explicit
--- grant keeps the access readable here, as in 000076. The engine only reads.
+-- Least privilege, as 000092 does for the delivery tables: the default
+-- privileges of 000062 (and of the test roles) would give the request role and
+-- the worker write access to a table without row level security. Only
+-- loop_console writes; the worker only reads; the request role gets nothing.
+REVOKE ALL ON account_limit_overrides FROM PUBLIC;
+REVOKE ALL ON account_limit_overrides FROM loop_runtime_worker;
+GRANT SELECT ON account_limit_overrides TO loop_runtime_worker;
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'loop_console') THEN
+        EXECUTE 'REVOKE ALL ON account_limit_overrides FROM loop_console';
         EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON account_limit_overrides TO loop_console';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'loop_runtime_api') THEN
+        EXECUTE 'REVOKE ALL ON account_limit_overrides FROM loop_runtime_api';
     END IF;
 END
 $$;
-GRANT SELECT ON account_limit_overrides TO loop_runtime_worker;
 
 COMMIT;

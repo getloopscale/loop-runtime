@@ -25,8 +25,9 @@ import (
 
 // A limit granted to one Account above its plan (account_limit_overrides, migration 000096,
 // getloopscale/loop-console#879), read the way the engine reads it: through the real
-// PlanLimitsStore on the cross-tenant worker pool. The overrides are written as the table's
-// owner, standing in for loop-console, which holds the write grant.
+// PlanLimitsStore on the cross-tenant worker pool. The overrides are written as the schema's
+// owner (DATABASE_URL), standing in for loop-console, which holds the write grant: the worker
+// only reads them.
 
 const (
 	overrideOwner = "ovr-uid"
@@ -43,13 +44,26 @@ func grantOverride(t *testing.T, metric string, limit int, expiresIn string) {
 	if expiresIn != "" {
 		expires = "now() + interval '" + expiresIn + "'"
 	}
-	if err := execAsAccountsOwner(context.Background(),
+	if err := execAsSchemaOwner(t,
 		`INSERT INTO account_limit_overrides (account_id, metric, hard_limit, reason, source, granted_by, granted_at, expires_at)
 		 VALUES ($1, $2, $3, 'integration test', 'wave:it', 'integration', now() - interval '2 days', `+expires+`)
 		 ON CONFLICT (account_id, metric) DO UPDATE SET hard_limit = EXCLUDED.hard_limit, expires_at = EXCLUDED.expires_at`,
 		overrideAcct, metric, limit); err != nil {
 		t.Fatalf("grant %s override: %v", metric, err)
 	}
+}
+
+// execAsSchemaOwner runs one statement as the owner of the schema, the role the migrations
+// run as in CI (DATABASE_URL).
+func execAsSchemaOwner(t *testing.T, query string, args ...any) error {
+	t.Helper()
+	pool, err := pgxpool.New(context.Background(), dbURL())
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	_, err = pool.Exec(context.Background(), query, args...)
+	return err
 }
 
 // overrideFixture seeds a starter Account with two tenants and returns the project store
@@ -81,7 +95,7 @@ func TestProjectCapAppliesTheAccountOverride(t *testing.T) {
 func TestProjectCapIgnoresAnExpiredOverride(t *testing.T) {
 	projects, _, _, _ := overrideFixture(t)
 	grantOverride(t, "projects", 2, "1 day")
-	if err := execAsAccountsOwner(context.Background(),
+	if err := execAsSchemaOwner(t,
 		`UPDATE account_limit_overrides SET expires_at = now() - interval '1 second' WHERE account_id = $1`, overrideAcct); err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +174,7 @@ func TestAccountLimitOverridesRefuseWhatNoReaderHandles(t *testing.T) {
 		"limit":  `'seats', 0, 'operator'`,
 		"source": `'seats', 5, 'friend'`,
 	} {
-		err := execAsAccountsOwner(context.Background(),
+		err := execAsSchemaOwner(t,
 			`INSERT INTO account_limit_overrides (account_id, metric, hard_limit, source, reason, granted_by)
 			 VALUES ($1, `+values+`, 'r', 'g')`, overrideAcct)
 		if err == nil || !strings.Contains(err.Error(), "23514") {
@@ -173,7 +187,7 @@ func TestAccountLimitOverridesRefuseWhatNoReaderHandles(t *testing.T) {
 func TestAccountLimitOverridesMigrationRevertsAndApplies(t *testing.T) {
 	overrideFixture(t)
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, ownerDBURL())
+	pool, err := pgxpool.New(ctx, dbURL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,12 +217,66 @@ func TestAccountLimitOverridesMigrationRevertsAndApplies(t *testing.T) {
 	if !exists() {
 		t.Fatal("the table is missing after the up migration")
 	}
-	var grants int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM information_schema.role_table_grants
-		WHERE table_name = 'account_limit_overrides' AND grantee = 'loop_runtime_worker' AND privilege_type = 'SELECT'`).Scan(&grants); err != nil {
-		t.Fatal(err)
+	privileges := func(role string) []string {
+		var held []string
+		for _, privilege := range []string{"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"} {
+			var has bool
+			if err := tx.QueryRow(ctx, `SELECT has_table_privilege($1, 'account_limit_overrides', $2)`, role, privilege).Scan(&has); err != nil {
+				t.Fatal(err)
+			}
+			if has {
+				held = append(held, privilege)
+			}
+		}
+		return held
 	}
-	if grants != 1 {
-		t.Fatalf("loop_runtime_worker SELECT grants = %d, want 1", grants)
+	for role, want := range map[string]string{
+		"loop_runtime_worker": "SELECT",
+		"loop_runtime_api":    "",
+		"loop_console":        "SELECT,INSERT,UPDATE,DELETE",
+	} {
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, role).Scan(&exists); err != nil {
+			t.Fatal(err)
+		}
+		if !exists {
+			t.Fatalf("role %s is missing from the test database", role)
+		}
+		if got := strings.Join(privileges(role), ","); got != want {
+			t.Errorf("%s holds %q on account_limit_overrides, want %q", role, got, want)
+		}
+	}
+}
+
+// An override that has not expired yet applies.
+func TestProjectCapAppliesAnOverrideThatExpiresLater(t *testing.T) {
+	projects, _, _, _ := overrideFixture(t)
+	grantOverride(t, "projects", 2, "1 day")
+
+	for _, name := range []string{"first", "second"} {
+		if err := mustCreate(t, projects, overrideTn1, name, overrideOwner); err != nil {
+			t.Fatalf("%s project under an override that expires tomorrow: %v", name, err)
+		}
+	}
+}
+
+// An override belongs to one Account: another Account on the same plan keeps the plan.
+func TestAnOverrideNeverReachesAnotherAccount(t *testing.T) {
+	projects, limiter, _, std := overrideFixture(t)
+	grantOverride(t, "projects", 2, "")
+	grantOverride(t, "seats", 4, "")
+	const owner, acct, tn1, tn2 = "ovr-other-uid", "acct-ovr-other", "tn-ovr-other-a", "tn-ovr-other-b"
+	projectCapSeed(t, std, owner, acct, tn1, tn2, "starter")
+	t.Cleanup(func() { projectCapCleanup(t, std, owner) })
+
+	if err := mustCreate(t, projects, tn1, "first", owner); err != nil {
+		t.Fatalf("1st project of the other account: %v", err)
+	}
+	if err := mustCreate(t, projects, tn1, "second", owner); !isCapError(err) {
+		t.Fatalf("2nd project of the other account: %v, want PROJECTS_EXCEED_PLAN at starter's 1", err)
+	}
+	got, err := limiter.CheckLimit(context.Background(), tn2, "seats", 3)
+	if err != nil || got.Allowed || got.Limit != 3 {
+		t.Fatalf("seats of the other account: %+v, %v; want denied at starter's 3", got, err)
 	}
 }

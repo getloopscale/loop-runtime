@@ -102,18 +102,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // larger, the rule of enforcement.EffectiveHardLimit: an unlimited (nil) limit stays
 // unlimited, and an override of a metric the plan has no row for is the limit.
 func applyOverrides(limits map[string]Limit, overrides map[string]int64) map[string]Limit {
+	effective := make(map[string]Limit, len(limits)+len(overrides))
+	for metric, limit := range limits {
+		effective[metric] = limit
+	}
 	for metric, override := range overrides {
-		limit, planned := limits[metric]
+		limit, planned := effective[metric]
 		if planned && limit.Hard == nil {
 			continue
 		}
 		if !planned || override > *limit.Hard {
 			raised := override
 			limit.Hard = &raised
-			limits[metric] = limit
+			effective[metric] = limit
 		}
 	}
-	return limits
+	return effective
 }
 
 func (h *Handler) fail(w http.ResponseWriter, tenantID, what string, err error) {
