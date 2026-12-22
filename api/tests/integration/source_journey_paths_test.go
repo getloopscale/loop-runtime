@@ -398,3 +398,86 @@ func TestAPreviewBuildsTheSourceOfItsPullRequest(t *testing.T) {
 		t.Fatalf("another tenant resolved the preview's commit: %v", err)
 	}
 }
+
+// resolvingRegistry runs between the two resolutions of a submission: after
+// the first Lookup it runs afterFirst, and at the second it records whether
+// the build row was already committed, as another session sees it.
+type resolvingRegistry struct {
+	sourcearchive.Registry
+	t          *testing.T
+	tenant     string
+	lookups    int
+	afterFirst func(sourcearchive.Record)
+	rowsAtNext int
+}
+
+func (r *resolvingRegistry) Lookup(ctx context.Context, tenantID, ref string) (sourcearchive.Record, error) {
+	r.lookups++
+	if r.lookups == 2 {
+		if err := workerPool(r.t).QueryRow(context.Background(),
+			`SELECT count(*) FROM builds WHERE tenant_id = $1`, r.tenant).Scan(&r.rowsAtNext); err != nil {
+			r.t.Errorf("read the builds from another session: %v", err)
+		}
+	}
+	rec, err := r.Registry.Lookup(ctx, tenantID, ref)
+	if r.lookups == 1 && err == nil {
+		r.afterFirst(rec)
+	}
+	return rec, err
+}
+
+// The collector's real QueueRemoval runs between the two resolutions of a
+// submission, on PostgreSQL. The second resolution starts only once the build
+// row is committed, which is what keeps an archive from the collector, and it
+// finds the reference gone: the build fails and no workflow is submitted.
+func TestASourceCollectedBetweenTheTwoResolutionsFailsTheBuildRecordedFirst(t *testing.T) {
+	requireTheWorkerRolesOwnPrivileges(t)
+	const owner, acct, tenant, other = "source-collect-submit-uid", "acct-source-collect-submit", "tn-source-collect-submit-a", "tn-source-collect-submit-b"
+	journeyCleanup(t, owner, acct, tenant, other)
+	r := newJourneyRig(t, tenant, nil)
+	objects := &dirObjects{root: t.TempDir()}
+	answer := uploadAs(t, sourcehttp.NewSourceHandler(objects, r.sources), tenant, strings.Repeat("e1", 20))
+	collector := &store.PostgresSourceArchiveStore{DB: &loopruntimedb.PgxAdapter{Pool: workerPool(t)}}
+	registry := &resolvingRegistry{Registry: r.sources, t: t, tenant: tenant, afterFirst: func(rec sourcearchive.Record) {
+		ok, err := collector.QueueRemoval(context.Background(), sourcearchive.Stored{TenantID: tenant, Digest: rec.Digest}, unused())
+		if err != nil || !ok {
+			t.Errorf("QueueRemoval between the resolutions = %v, %v; want the archive collected", ok, err)
+		}
+	}}
+	r.orch = builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		Sources:        registry,
+		BuildStore:     store.NewBuildStoreSqlc(r.adapter),
+		ReleaseStore:   store.NewReleaseStoreSqlc(r.adapter),
+		EnvTargetStore: store.NewPostgresEnvironmentTargetStore(r.adapter, r.adapter),
+		EventStore:     store.NewPostgresEventStore(r.adapter, r.adapter),
+		Workflow:       r.workflows,
+		Sync:           &fakeSyncClient{},
+		Locker:         &lock.PoolEnvironmentLocker{Pool: r.adapter.Pool},
+		GitOps:         &fakeGitOpsPusher{},
+	})
+
+	_, err := r.orch.SubmitBuild(r.ctx, deploycontracts.SubmitBuildRequest{
+		TenantID: tenant, ProjectID: "shop", Environment: "production", CommitSHA: answer.CommitSHA,
+		Apps: journeyApps(), CreatedBy: owner,
+	})
+
+	if registry.lookups != 2 {
+		t.Fatalf("the submission resolved its source %d times, want twice", registry.lookups)
+	}
+	if registry.rowsAtNext != 1 {
+		t.Fatalf("another session saw %d build rows at the second resolution, want the committed one", registry.rowsAtNext)
+	}
+	if err == nil {
+		t.Fatal("a build whose source was collected before its second resolution was submitted")
+	}
+	if len(r.workflows.specs) != 0 {
+		t.Fatalf("%d workflows submitted for a source that is gone", len(r.workflows.specs))
+	}
+	var status string
+	if err := workerPool(t).QueryRow(context.Background(), `SELECT status FROM builds WHERE tenant_id = $1`, tenant).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "FAILED" {
+		t.Fatalf("the build is %s, want FAILED", status)
+	}
+}
