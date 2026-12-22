@@ -513,6 +513,28 @@ func TestStagingValidateSelectsTheTeamRolesJourney(t *testing.T) {
 	}
 }
 
+// The early access waves journey runs on every validation: it is the one that proves the
+// first wave's limits and the team invites on the deployed console and engine.
+func TestStagingValidateSelectsTheEarlyAccessWavesJourney(t *testing.T) {
+	_, journeys := journeyGroupFilters(t)
+	if !slices.Contains(journeys, "early-access-waves") {
+		t.Errorf("JOURNEYS %v does not select early-access-waves", journeys)
+	}
+	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/journey_early_access_waves_live_test.go"))
+	if err != nil {
+		t.Fatalf("no spec for the early access waves journey: %v", err)
+	}
+	if !regexp.MustCompile(`Label\([^)]*"early-access-waves"`).Match(spec) {
+		t.Error("journey_early_access_waves_live_test.go carries no early-access-waves label: the filter would select nothing of it")
+	}
+	if !strings.Contains(string(spec), "//go:build live") {
+		t.Error("journey_early_access_waves_live_test.go is not gated by the live build tag")
+	}
+	if regexp.MustCompile(`\bSkip\(`).Match(spec) {
+		t.Error("the early access waves journey calls Skip: a step that cannot run must fail, not pass as skipped")
+	}
+}
+
 // journeyGroup is one line of JOURNEY_GROUPS: the identity it acts as and its labels.
 type journeyGroup struct {
 	identity string
