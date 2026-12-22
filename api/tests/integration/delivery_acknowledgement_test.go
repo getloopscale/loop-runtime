@@ -868,13 +868,15 @@ func TestDeliveryInvalidAcknowledgementsAndStatusesAreRefused(t *testing.T) {
 		"claim not a UUID": func(a *ports.DeliveryAck) { a.Claim.ClaimID = "c" },
 		"claim of no cell": func(a *ports.DeliveryAck) { a.Claim.CellID = "" },
 		"command not UUID": func(a *ports.DeliveryAck) { a.Claim.CommandID = "c" },
+		"UID not UTF-8":    func(a *ports.DeliveryAck) { a.ResourceUID = "uid-\xff" },
+		"cell with a NUL":  func(a *ports.DeliveryAck) { a.Claim.CellID = "cell-0\x00" },
 	}
 	for name, mutate := range acks {
 		ack := ackOf(held, "uid-1", 1)
 		mutate(&ack)
 		err := f.dispatch.Acknowledge(context.Background(), ack)
 		var pgErr *pgconn.PgError
-		if err == nil || errors.As(err, &pgErr) || errors.Is(err, ports.ErrDeliveryClaimNotCurrent) || errors.Is(err, ports.ErrDeliveryDigestDiverged) {
+		if !errors.Is(err, ports.ErrDeliveryInvalidRequest) || errors.As(err, &pgErr) || errors.Is(err, ports.ErrDeliveryClaimNotCurrent) || errors.Is(err, ports.ErrDeliveryDigestDiverged) {
 			t.Errorf("%s: err = %v, want a refusal before the claim is read", name, err)
 		}
 	}
@@ -889,13 +891,15 @@ func TestDeliveryInvalidAcknowledgementsAndStatusesAreRefused(t *testing.T) {
 		"no revision":      func(s *ports.DeliveryStatus) { s.Revision = 0 },
 		"digest not hex":   func(s *ports.DeliveryStatus) { s.SnapshotDigest = "x" },
 		"environment UUID": func(s *ports.DeliveryStatus) { s.EnvironmentUID = "e" },
+		"cell with a NUL":  func(s *ports.DeliveryStatus) { s.CellID = "cell-0\x00" },
+		"UID not UTF-8":    func(s *ports.DeliveryStatus) { s.ResourceUID = "uid-\xff" },
 	}
 	for name, mutate := range statuses {
 		st := f.status(t, env, "uid-1", 1, 1, true)
 		mutate(&st)
 		err := f.dispatch.ReportStatus(context.Background(), st)
 		var pgErr *pgconn.PgError
-		if err == nil || errors.As(err, &pgErr) || errors.Is(err, ports.ErrDeliveryStatusStale) || errors.Is(err, ports.ErrDeliveryStatusAheadOfAck) {
+		if !errors.Is(err, ports.ErrDeliveryInvalidRequest) || errors.As(err, &pgErr) || errors.Is(err, ports.ErrDeliveryStatusStale) || errors.Is(err, ports.ErrDeliveryStatusAheadOfAck) {
 			t.Errorf("status with %s: err = %v, want a refusal before the cell state is read", name, err)
 		}
 	}

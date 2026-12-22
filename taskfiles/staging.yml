@@ -37,9 +37,9 @@ vars:
   # EMULATOR_SHA256, KIND_VERSION and KIND_SHA256 from here, so CI runs the release staging
   # runs (#957).
   EMULATOR_REPOSITORY: paulohenriquevn/aws-emulator
-  EMULATOR_VERSION: v0.5.2
-  EMULATOR_SHA256: b610225ef1cac37e9f4bb2901f763f505f1a08c32160fe7f2042a0017bc34568
-  PROVISIONER_SHA256: 126d242fca551008545f043fb2ab00d97c5897f14fe1600d2a03e253cf8080f0
+  EMULATOR_VERSION: v0.5.3
+  EMULATOR_SHA256: 61e9647c0af6763340519e885ae97d07123532462360ad2758c6cec353946190
+  PROVISIONER_SHA256: 2caa3675e0278fa26fe61910a3442daf74401d53908f1a96fdef431f525e3354
   EMULATOR_DIR: /opt/aws-emulator/{{.EMULATOR_VERSION}}
   # Tool versions of the host alone. kubectl, helm, helmfile, cosign, yq, jq and the AWS CLI
   # come from infra/tools/tools.lock, the preprod runner's as well (#647). kind is the release
