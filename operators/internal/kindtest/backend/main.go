@@ -9,7 +9,8 @@
 //	/ws     a websocket (RFC 6455) that echoes every message until the client closes it
 //
 // With -get it is a probe instead: it sends one GET to the URL and exits 0 when the answer's
-// status is -want, 1 otherwise, a connection that fails or does not answer within 3 s included.
+// status is -want, 1 when it answers another status, and 2 when it does not answer: refused,
+// reset, or silent for 3 s.
 package main
 
 import (
@@ -74,7 +75,7 @@ func probe(url string, want int) int {
 	resp, err := (&http.Client{Timeout: 3 * time.Second}).Get(url)
 	if err != nil {
 		fmt.Println(err)
-		return 1
+		return 2
 	}
 	_ = resp.Body.Close()
 	fmt.Println(resp.Status)

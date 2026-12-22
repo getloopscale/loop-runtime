@@ -17,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 	"github.com/getloopscale/loop-runtime/operators/internal/routes"
@@ -34,7 +35,10 @@ func serving(t *testing.T, pods ...*corev1.Pod) (*cell, roots.Root, map[string]i
 	ctx := context.Background()
 	svc := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Namespace: appNamespace, Name: "srv-r1", UID: types.UID("uid-srv-r1")},
-		Spec:       corev1.ServiceSpec{Selector: map[string]string{"backend": "srv-r1"}},
+		Spec: corev1.ServiceSpec{
+			Selector: map[string]string{"backend": "srv-r1"},
+			Ports:    []corev1.ServicePort{{Name: "http", Port: 80, TargetPort: intstr.FromString(routes.SidecarPortName)}},
+		},
 	}
 	if _, err := c.routers.Kube.CoreV1().Services(appNamespace).Create(ctx, svc, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
@@ -57,10 +61,15 @@ func serving(t *testing.T, pods ...*corev1.Pod) (*cell, roots.Root, map[string]i
 	return c, root, inflight
 }
 
+// appPod is a pod of the backend's Service whose app runs behind the in-flight sidecar.
 func appPod(name, backend, ip string) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Namespace: appNamespace, Name: name, Labels: map[string]string{"backend": backend}},
-		Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: ip},
+		Spec: corev1.PodSpec{
+			InitContainers: []corev1.Container{mustSidecar(nil, "envoy@sha256:0", 8080, 8081)},
+			Containers:     []corev1.Container{{Name: "app", Image: "app@sha256:0"}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: ip},
 	}
 }
 
@@ -148,7 +157,7 @@ func sidecarPod(t *testing.T, stats *httptest.Server) corev1.Pod {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sidecar := routes.Sidecar("envoy@sha256:0", 8080, 8081)
+	sidecar := mustSidecar(t, "envoy@sha256:0", 8080, 8081)
 	for i := range sidecar.Ports {
 		if sidecar.Ports[i].Name == routes.SidecarStatsPortName {
 			sidecar.Ports[i].ContainerPort = int32(n)
@@ -226,4 +235,54 @@ func TestSidecarThatCannotBeReadIsAnError(t *testing.T) {
 			t.Errorf("%s: the read took %s, past SidecarReadTimeout", name, took)
 		}
 	}
+}
+
+// Traffic that reaches the app without the sidecar is not counted, so a root whose Service can
+// send it that way is not drained: a Service port that targets a number, or a port name that a
+// container other than the sidecar also holds.
+func TestServiceThatBypassesTheSidecarIsNotDrained(t *testing.T) {
+	c, root, inflight := serving(t, appPod("r1-a", "srv-r1", "10.1.0.1"))
+	inflight["r1-a"] = 0
+	svcs := c.routers.Kube.CoreV1().Services(appNamespace)
+	svc, err := svcs.Get(context.Background(), "srv-r1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: "direct", Port: 81, TargetPort: intstr.FromInt32(8081)})
+	if _, err := svcs.Update(context.Background(), svc, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	notDrained(t, c.routers.Drained(context.Background(), appNamespace, root), "port direct of Service app/srv-r1 does not target the sidecar")
+}
+
+func TestPodWhoseAppHoldsTheSidecarsPortNameIsNotDrained(t *testing.T) {
+	shadow := appPod("r1-a", "srv-r1", "10.1.0.1")
+	shadow.Spec.Containers[0].Ports = []corev1.ContainerPort{{Name: routes.SidecarPortName, ContainerPort: 8081}}
+	c, root, inflight := serving(t, shadow)
+	inflight["r1-a"] = 0
+	notDrained(t, c.routers.Drained(context.Background(), appNamespace, root), "pod app/r1-a does not route port http through the sidecar")
+}
+
+// The sidecar's own ports are not free for the app: a sidecar that would share one is refused.
+func TestSidecarRefusesThePortsItHolds(t *testing.T) {
+	for _, ports := range [][2]int32{{8080, routes.SidecarStatsPort}, {8080, 9901}, {routes.SidecarStatsPort, 8081}, {8080, 8080}} {
+		if _, err := routes.NewSidecar("envoy@sha256:0", ports[0], ports[1]); err == nil {
+			t.Errorf("a sidecar on %d in front of an app on %d was built", ports[0], ports[1])
+		}
+	}
+	if _, err := routes.NewSidecar("envoy@sha256:0", 8080, 8081); err != nil {
+		t.Errorf("a sidecar on 8080 in front of an app on 8081: %v", err)
+	}
+}
+
+// mustSidecar is the in-flight sidecar of NewSidecar; t nil panics on an error.
+func mustSidecar(t testing.TB, image string, listen, appPort int32) corev1.Container {
+	c, err := routes.NewSidecar(image, listen, appPort)
+	if err != nil {
+		if t == nil {
+			panic(err)
+		}
+		t.Fatal(err)
+	}
+	return c
 }

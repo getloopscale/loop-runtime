@@ -54,11 +54,12 @@ fetch() {
 kind create cluster --name "$cluster" --config "$here/kind.yaml" --wait 120s
 
 # The tests read the in-flight sidecars as the operator does, at the pods' addresses, but they
-# run on the runner: route the node's pod range through the node.
+# run on the runner: route the node's pod range through the node. A route the host already has
+# to that range is not replaced: the install stops instead.
 node_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$node")
 pod_cidr=$(kubectl get node "$node" -o jsonpath='{.spec.podCIDR}')
 [ -n "$node_ip" ] && [ -n "$pod_cidr" ] || { echo "no address or pod range for $node" >&2; exit 1; }
-sudo ip route replace "$pod_cidr" via "$node_ip"
+sudo ip route add "$pod_cidr" via "$node_ip"
 
 # Audit log. kubeadm's API differs between versions, so the flags go into the static pod
 # manifest directly; the kubelet restarts the API server with them.
@@ -126,12 +127,17 @@ kubectl create namespace kind-images
 kubectl -n kind-images run envoy --restart=Never --image="mirror.gcr.io/envoyproxy/envoy:$(pinned mirror.gcr.io/envoyproxy/envoy)" -- --version
 kubectl -n kind-images wait --for=jsonpath='{.status.phase}'=Succeeded pod/envoy --timeout=180s
 
-# The app of the backend pods (operators/internal/kindtest/backend), built from this checkout.
+# The app of the backend pods (operators/internal/kindtest/backend), built from this checkout and
+# loaded into the node, never pulled. Its tag is the binary's SHA-256, and the tests read the
+# reference from KIND_BACKEND_IMAGE, as the awsemulator tests read the API image they build.
 mkdir -p "$work/backend-image"
 (cd "$repo/operators" && CGO_ENABLED=0 GOWORK=off go build -trimpath -o "$work/backend-image/backend" ./internal/kindtest/backend)
 printf 'FROM scratch\nCOPY backend /backend\nUSER 65532\nENTRYPOINT ["/backend"]\n' >"$work/backend-image/Dockerfile"
-docker build -q -t loop-runtime-kind-backend:test "$work/backend-image"
-kind load docker-image loop-runtime-kind-backend:test --name "$cluster"
+backend_image="localhost/loop-runtime-kind-backend:$(sha256sum "$work/backend-image/backend" | cut -c1-16)"
+docker build -q -t "$backend_image" "$work/backend-image"
+kind load docker-image "$backend_image" --name "$cluster"
+echo "KIND_BACKEND_IMAGE=$backend_image"
+if [ -n "${GITHUB_ENV:-}" ]; then echo "KIND_BACKEND_IMAGE=$backend_image" >>"$GITHUB_ENV"; fi
 
 # Every controller container, init containers included, runs one of the pinned images, by the
 # digest the node pulled, and every pinned image runs. The containers come from each pod's

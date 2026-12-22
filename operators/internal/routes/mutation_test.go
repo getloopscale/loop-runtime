@@ -114,6 +114,18 @@ var mutants = []mutationtest.Mutant{
 		{File: "sidecar.go", From: "c = &http.Client{Timeout: SidecarReadTimeout}", To: "c = &http.Client{}"}},
 		CaughtBy: []string{"TestSidecarThatCannotBeReadIsAnError"},
 		Cause:    "never answers: read 0 requests in flight"},
+	{Name: "a Service port that bypasses the sidecar is taken for idle", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "if p.TargetPort.Type != intstr.String || p.TargetPort.StrVal != SidecarPortName {", To: "if false {"}},
+		CaughtBy: []string{"TestServiceThatBypassesTheSidecarIsNotDrained"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "a port name the app also holds is taken for the sidecar's", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "return holders == 1 && sidecar", To: "return sidecar"}},
+		CaughtBy: []string{"TestPodWhoseAppHoldsTheSidecarsPortNameIsNotDrained"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "the sidecar is built on a port it holds", Edits: []mutationtest.Edit{
+		{File: "sidecar.go", From: "if listen == held || appPort == held {", To: "if false && (listen == held || appPort == held) {"}},
+		CaughtBy: []string{"TestSidecarRefusesThePortsItHolds"},
+		Cause:    "in front of an app on 9090 was built"},
 	{Name: "a cell with no router pod to read is drained", Edits: []mutationtest.Edit{
 		{File: "drain.go", From: "if read == 0 {", To: "if read == 0 && false {"}},
 		CaughtBy: []string{"TestNoRouterPodToReadIsNotDrained"},

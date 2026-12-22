@@ -34,9 +34,16 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/routes"
 )
 
-// backendImage is the backend app (backend/main.go), which install.sh builds and loads into the
-// node.
-const backendImage = "loop-runtime-kind-backend:test"
+// backendImage is the backend app (backend/main.go), which install.sh builds, loads into the node
+// and names in KIND_BACKEND_IMAGE. Pods run it with PullNever: it is never pulled.
+func backendImage(t *testing.T) string {
+	t.Helper()
+	ref := os.Getenv("KIND_BACKEND_IMAGE")
+	if ref == "" {
+		t.Fatal("KIND_BACKEND_IMAGE is not set: run infra/tests/kind/operator-apply/install.sh first")
+	}
+	return ref
+}
 
 // websecure is where kind.yaml publishes Traefik's websecure entry point on the runner.
 const websecure = "127.0.0.1:30443"
@@ -152,16 +159,6 @@ func (s *served) route(t *testing.T, route *unstructured.Unstructured, to string
 	}
 }
 
-// podOf is the backend pod of the Service root name.
-func (s *served) podOf(t *testing.T, name string) corev1.Pod {
-	t.Helper()
-	pod, err := s.reader.Kube.CoreV1().Pods(s.ns).Get(context.Background(), name, metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return *pod
-}
-
 // inFlight is what the sidecar of pod counts.
 func (s *served) inFlight(t *testing.T, pod corev1.Pod) int64 {
 	t.Helper()
@@ -230,7 +227,7 @@ func TestRetirementWaitsForRequestsInFlight(t *testing.T) {
 	conn := dialWebsocket(t, "inflight")
 	defer func() { _ = conn.Close() }()
 	echo(t, conn, "opened")
-	p1, p2 := s.podOf(t, r1), s.podOf(t, r2)
+	p1, p2 := readyPod(t, s.ns, r1), readyPod(t, s.ns, r2)
 	// The websocket counts while it idles and while it carries messages.
 	for i, step := range []func(){
 		func() {},
@@ -358,9 +355,16 @@ func TestSidecarCarriesTheProtocols(t *testing.T) {
 	}
 }
 
-// probePod runs the backend image as a probe pod in ns, labelled podLabels, that GETs url and wants
-// status; it tells whether the probe got it.
-func probePod(t *testing.T, ns, name string, podLabels map[string]string, url string, status int) bool {
+// The outcomes of a probe pod (backend -get).
+const (
+	answered      = iota // the GET got the status it wanted
+	answeredOther        // the GET got an answer, with another status
+	unreached            // the GET got no answer: refused, reset or timed out
+)
+
+// probePod runs the backend image as a probe pod in ns, labelled podLabels, that GETs url and
+// wants status; it returns the probe's outcome.
+func probePod(t *testing.T, ns, name string, podLabels map[string]string, url string, status int) int {
 	t.Helper()
 	ctx := context.Background()
 	no, yes := false, true
@@ -369,7 +373,7 @@ func probePod(t *testing.T, ns, name string, podLabels map[string]string, url st
 		Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever,
 			Containers: []corev1.Container{{
-				Name: "probe", Image: backendImage, ImagePullPolicy: corev1.PullNever,
+				Name: "probe", Image: backendImage(t), ImagePullPolicy: corev1.PullNever,
 				Args: []string{"-get=" + url, fmt.Sprintf("-want=%d", status)},
 				SecurityContext: &corev1.SecurityContext{
 					RunAsNonRoot: &yes, AllowPrivilegeEscalation: &no,
@@ -386,11 +390,12 @@ func probePod(t *testing.T, ns, name string, podLabels map[string]string, url st
 		if err := admin.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
 			t.Fatal(err)
 		}
-		switch pod.Status.Phase {
-		case corev1.PodSucceeded:
-			return true
-		case corev1.PodFailed:
-			return false
+		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			for _, c := range pod.Status.ContainerStatuses {
+				if c.State.Terminated != nil {
+					return int(c.State.Terminated.ExitCode)
+				}
+			}
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("probe %s/%s did not end within 90s (%s)", ns, name, pod.Status.Phase)
@@ -449,7 +454,7 @@ func TestOnlyTheOperatorReadsTheSidecarStats(t *testing.T) {
 
 	// The CNI enforces the policies: an unlabelled pod of the operator's namespace is refused.
 	for i := 0; ; i++ {
-		if !probePod(t, readers, fmt.Sprintf("unlabelled-%d", i), nil, stats, 200) {
+		if probePod(t, readers, fmt.Sprintf("unlabelled-%d", i), nil, stats, 200) == unreached {
 			break
 		}
 		if i == 5 {
@@ -457,18 +462,18 @@ func TestOnlyTheOperatorReadsTheSidecarStats(t *testing.T) {
 		}
 		time.Sleep(5 * time.Second)
 	}
-	if probePod(t, others, "operator-elsewhere", operatorLabels, stats, 200) {
-		t.Errorf("a pod with the operator's labels in %s read %s", others, stats)
+	if got := probePod(t, others, "operator-elsewhere", operatorLabels, stats, 200); got != unreached {
+		t.Errorf("a pod with the operator's labels in %s reached %s (outcome %d)", others, stats, got)
 	}
-	if !probePod(t, readers, "operator-stats", operatorLabels, stats, 200) {
+	if probePod(t, readers, "operator-stats", operatorLabels, stats, 200) != answered {
 		t.Errorf("the operator's pod did not read %s", stats)
 	}
 	app := fmt.Sprintf("http://%s/", net.JoinHostPort(pod.Status.PodIP, "8080"))
-	if probePod(t, readers, "operator-app", operatorLabels, app, 200) {
+	if got := probePod(t, readers, "operator-app", operatorLabels, app, 200); got != unreached {
 		t.Errorf("the operator's pod reached the app at %s: the policy admits more than the stats port", app)
 	}
 	adminURL := fmt.Sprintf("http://%s/config_dump", net.JoinHostPort(pod.Status.PodIP, fmt.Sprint(routes.SidecarStatsPort)))
-	if !probePod(t, readers, "operator-admin", operatorLabels, adminURL, 404) {
+	if probePod(t, readers, "operator-admin", operatorLabels, adminURL, 404) != answered {
 		t.Errorf("the stats port did not answer 404 to %s: the admin is reachable from the pod network", adminURL)
 	}
 }

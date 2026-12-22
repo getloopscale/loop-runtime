@@ -63,12 +63,21 @@ const (
 	SidecarStatsPolicyName = "loop-runtime-inflight-stats"
 )
 
-// Sidecar is the in-flight sidecar of a pod whose app listens on appPort, on the pod's loopback
-// or on all addresses: it holds listen, named SidecarPortName, and proxies HTTP/1.1, h2c (as
-// HTTP/2 to the app) and websocket upgrades to the app with no timeout of its own, so a long
-// request or a websocket lives as long as the app and the client keep it. image is Envoy, by
-// digest.
-func Sidecar(image string, listen, appPort int32) corev1.Container {
+// NewSidecar is the in-flight sidecar of a pod whose app listens on appPort, on the pod's
+// loopback or on all addresses: it holds listen, named SidecarPortName, and proxies HTTP/1.1,
+// h2c (as HTTP/2 to the app) and websocket upgrades to the app with no timeout of its own, so a
+// long request or a websocket lives as long as the app and the client keep it. image is Envoy,
+// by digest. The sidecar also holds SidecarStatsPort and its admin port, so neither listen nor
+// appPort may be one of them, and they may not be the same port.
+func NewSidecar(image string, listen, appPort int32) (corev1.Container, error) {
+	for _, held := range []int32{SidecarStatsPort, sidecarAdminPort} {
+		if listen == held || appPort == held {
+			return corev1.Container{}, fmt.Errorf("routes: port %d is the in-flight sidecar's own, so neither the sidecar's listen port nor the app's may be it", held)
+		}
+	}
+	if listen == appPort {
+		return corev1.Container{}, fmt.Errorf("routes: the in-flight sidecar and the app cannot both listen on %d", listen)
+	}
 	always := corev1.ContainerRestartPolicyAlways
 	no, yes := false, true
 	return corev1.Container{
@@ -104,7 +113,7 @@ func Sidecar(image string, listen, appPort int32) corev1.Container {
 			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 			SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 		},
-	}
+	}, nil
 }
 
 // sidecarConfig is the sidecar's Envoy bootstrap. The listener on listen proxies to the app on
@@ -285,6 +294,13 @@ func (r Routers) idle(ctx context.Context, namespace string, root roots.Root) er
 	case len(svc.Spec.Selector) == 0:
 		return fmt.Errorf("%w: Service %s/%s selects no pods, so what is in flight to it cannot be read", ErrRouted, namespace, root.Name)
 	}
+	// What reaches the app past the sidecar is not counted: every port of the Service goes
+	// through the sidecar's named port.
+	for _, p := range svc.Spec.Ports {
+		if p.TargetPort.Type != intstr.String || p.TargetPort.StrVal != SidecarPortName {
+			return fmt.Errorf("%w: port %s of Service %s/%s does not target the sidecar (it targets %s), so what is in flight to it cannot be read", ErrRouted, p.Name, namespace, root.Name, p.TargetPort.String())
+		}
+	}
 	pods, err := r.Kube.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: labels.SelectorFromSet(svc.Spec.Selector).String()})
 	if err != nil {
 		return fmt.Errorf("%w: the pods of Service %s/%s cannot be listed: %v", ErrRouted, namespace, root.Name, err)
@@ -299,6 +315,9 @@ func (r Routers) idle(ctx context.Context, namespace string, root roots.Root) er
 		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
+		if !sidecarHoldsPort(pod) {
+			return fmt.Errorf("%w: pod %s/%s does not route port %s through the sidecar, so what is in flight on it cannot be read", ErrRouted, pod.Namespace, pod.Name, SidecarPortName)
+		}
 		if pod.Status.PodIP == "" {
 			return fmt.Errorf("%w: pod %s/%s has no address, so what is in flight on it cannot be read", ErrRouted, pod.Namespace, pod.Name)
 		}
@@ -311,4 +330,19 @@ func (r Routers) idle(ctx context.Context, namespace string, root roots.Root) er
 		}
 	}
 	return nil
+}
+
+// sidecarHoldsPort tells whether the pod's port named SidecarPortName, the one the root's
+// Service targets, is the in-flight sidecar's and no other container's.
+func sidecarHoldsPort(pod corev1.Pod) bool {
+	holders, sidecar := 0, false
+	for _, c := range append(append([]corev1.Container{}, pod.Spec.InitContainers...), pod.Spec.Containers...) {
+		for _, p := range c.Ports {
+			if p.Name == SidecarPortName {
+				holders++
+				sidecar = sidecar || c.Name == SidecarName
+			}
+		}
+	}
+	return holders == 1 && sidecar
 }

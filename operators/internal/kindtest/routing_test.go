@@ -194,9 +194,9 @@ func backend(t *testing.T, w *barrier.Writer, ns, name string) *unstructured.Uns
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: map[string]string{"backend": name}},
 		Spec: corev1.PodSpec{
-			InitContainers: []corev1.Container{routes.Sidecar(pinnedImage(t, "mirror.gcr.io/envoyproxy/envoy"), 8080, 8081)},
+			InitContainers: []corev1.Container{mustSidecar(t, pinnedImage(t, "mirror.gcr.io/envoyproxy/envoy"), 8080, 8081)},
 			Containers: []corev1.Container{{
-				Name: "app", Image: backendImage, ImagePullPolicy: corev1.PullNever,
+				Name: "app", Image: backendImage(t), ImagePullPolicy: corev1.PullNever,
 				Args: []string{"-listen=127.0.0.1:8081"},
 			}},
 		},
@@ -428,4 +428,14 @@ func TestRetirementWaitsForEveryRouterInstall(t *testing.T) {
 			t.Fatalf("the barrier did not refuse a Middleware that taps the %s to the retiring %s: %v", side, r1, err)
 		}
 	}
+}
+
+// mustSidecar is the in-flight sidecar of routes.NewSidecar.
+func mustSidecar(t *testing.T, image string, listen, appPort int32) corev1.Container {
+	t.Helper()
+	c, err := routes.NewSidecar(image, listen, appPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
