@@ -105,14 +105,7 @@ func TestCellGatewayHandsEachCellOnlyItsOwnCommands(t *testing.T) {
 	}
 	// Both cells claim at once: a transaction holds the commands table, both claims wait
 	// behind it in the database, and it lets them through together.
-	hold, err := f.admin.Begin(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var holder int32
-	if err := hold.QueryRow(context.Background(), `SELECT pg_backend_pid()`).Scan(&holder); err != nil {
-		t.Fatal(err)
-	}
+	hold, holder := f.beginAdmin(t)
 	if _, err := hold.Exec(context.Background(), `LOCK TABLE delivery_commands IN EXCLUSIVE MODE`); err != nil {
 		t.Fatal(err)
 	}

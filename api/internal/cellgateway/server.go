@@ -138,8 +138,12 @@ func (cfg Config) claim(w http.ResponseWriter, r *http.Request) {
 		cfg.writeError(w, http.StatusBadRequest, "the body is not a claim request: "+err.Error())
 		return
 	}
-	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	switch err := dec.Decode(&struct{}{}); {
+	case err == nil:
 		cfg.writeError(w, http.StatusBadRequest, "the body holds more than one claim request")
+		return
+	case !errors.Is(err, io.EOF):
+		cfg.writeError(w, http.StatusBadRequest, "the body does not end after the claim request: "+err.Error())
 		return
 	}
 	if req.Batch < 1 || req.Batch > cfg.MaxBatch {

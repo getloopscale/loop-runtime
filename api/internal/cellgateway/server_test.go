@@ -202,7 +202,7 @@ func TestGatewayAdmitsOnlyARegisteredCellThatIsNotRetired(t *testing.T) {
 func TestGatewayRefusesAMalformedClaimRequest(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active"})
 	cell0, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, "cell-0"))
-	for _, body := range []string{``, `{}`, `{"batch":0}`, `{"batch":9}`, `{"batch":-1}`, `not json`, `{"batch":1}{"batch":1}x`, `{"batch":"1"}`} {
+	for _, body := range []string{``, `{}`, `{"batch":0}`, `{"batch":9}`, `{"batch":-1}`, `not json`, `{"batch":1}{"batch":1}x`, `{"batch":1}x`, `{"batch":"1"}`} {
 		if status, _, err := g.claim(t, g.client(&cell0), body); err != nil || status != http.StatusBadRequest {
 			t.Errorf("body %q: %d, %v, want 400", body, status, err)
 		}
