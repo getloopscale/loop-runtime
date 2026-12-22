@@ -358,17 +358,23 @@ export SCREENS_IDENTITY SCREENS_GROUPS
 # longest first, and journey-groups.sh does not start a group that would end past the deadline.
 # The budget is the time limit of loop-runtime-staging-validate.service, which a unit test keeps
 # equal to it. A round that names its own journeys runs as before, with no deadline.
+# A file that no longer describes the round fails the run once its status can be posted
+# (plan_problem below), as any other failed step does.
 round_start=$(date +%s)
-round_budget=""
+round_budget="" plan_problem=""
 if [[ -n "${JOURNEY_DURATIONS:-}" && -z "${VALIDATE_JOURNEYS:-}" && -z "$ONLY_JOURNEY" ]]; then
-  JOURNEY_GROUPS_DURATIONS="$VALIDATE_DIR/environments/$JOURNEY_DURATIONS"
+  JOURNEY_GROUPS_DURATIONS="${VALIDATE_JOURNEY_DURATIONS:-$VALIDATE_DIR/environments/$JOURNEY_DURATIONS}"
   JOURNEY_PLAN="$VALIDATE_DIR/../staging/journey-plan.sh"
-  ordered=$(bash "$JOURNEY_PLAN" order "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_GROUPS[@]}") || exit 2
-  mapfile -t JOURNEY_GROUPS <<<"$ordered"
-  round_budget=$(bash "$JOURNEY_PLAN" budget "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_GROUPS_MAX_PARALLEL:-${#JOURNEY_GROUPS[@]}}" \
-    "$SCREENS_IDENTITY" "${JOURNEY_GROUPS[@]}") || exit 2
-  JOURNEY_GROUPS_DEADLINE=$(( round_start + round_budget ))
-  export JOURNEY_GROUPS_DURATIONS JOURNEY_GROUPS_DEADLINE
+  if ! ordered=$(bash "$JOURNEY_PLAN" order "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_GROUPS[@]}" 2>&1); then
+    plan_problem=$ordered
+  elif ! round_budget=$(bash "$JOURNEY_PLAN" budget "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_GROUPS_MAX_PARALLEL:-${#JOURNEY_GROUPS[@]}}" \
+    "$SCREENS_IDENTITY" "${JOURNEY_GROUPS[@]}" 2>&1); then
+    plan_problem=$round_budget round_budget=""
+  else
+    mapfile -t JOURNEY_GROUPS <<<"$ordered"
+    JOURNEY_GROUPS_DEADLINE=$(( round_start + round_budget ))
+    export JOURNEY_GROUPS_DURATIONS JOURNEY_GROUPS_DEADLINE
+  fi
 fi
 
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
@@ -450,6 +456,8 @@ keep_partial_output() {
     for i in "${!JOURNEY_GROUPS[@]}"; do
       filter="${JOURNEY_GROUPS[i]}"
       if [[ ! -e "$JOURNEY_GROUPS_WORK_DIR/$i.out" ]]; then never+="${never:+; }$filter"; continue; fi
+      # Refused for the round's deadline: its output says why, and it never ran.
+      if [[ -e "$JOURNEY_GROUPS_WORK_DIR/$i.refused" ]]; then never+="${never:+; }$filter"; cat "$JOURNEY_GROUPS_WORK_DIR/$i.out"; continue; fi
       if [[ -s "$JOURNEY_GROUPS_WORK_DIR/$i.result" ]]; then ended+="${ended:+; }$filter"; else cut+="${cut:+; }$filter"; fi
       echo "=== journey group $((i + 1)): $filter"
       cat "$JOURNEY_GROUPS_WORK_DIR/$i.out"
@@ -978,6 +986,12 @@ log "validating $short (log: $log_file)"
 : >"$log_file"
 chmod 600 "$log_file"
 for entry in "${LEFT_OUT[@]}"; do echo "left out on $ENVIRONMENT: $entry"; done | tee -a "$log_file"
+if [[ -n "$plan_problem" ]]; then
+  echo "$plan_problem" | tee -a "$log_file"
+  reported=yes
+  status failure "the journey groups of $short could not be planned from $JOURNEY_DURATIONS; see $LOG_PLACE"
+  fail "$short: the journey groups could not be planned from $JOURNEY_GROUPS_DURATIONS"
+fi
 if [[ -n "$round_budget" ]]; then
   echo "the journey groups start longest first by $JOURNEY_DURATIONS; the round is given ${round_budget}s, until $(date -u -d "@$JOURNEY_GROUPS_DEADLINE" +%FT%TZ)" | tee -a "$log_file"
 fi

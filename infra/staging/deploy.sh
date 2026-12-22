@@ -129,10 +129,11 @@ status() {
 
 # start_validation <sha>: hands the deployed commit to the validation unit and starts it without
 # waiting. The unit waits for the lock this run holds, which it releases when it exits.
+# Each step returns its own failure: the caller's || turns off set -e inside the function.
 start_validation() {
-  echo "$1" >"$STATE_DIR/validate-next.new"
-  mv -f "$STATE_DIR/validate-next.new" "$STATE_DIR/validate-next"
-  $SYSTEMCTL start --no-block "$VALIDATE_UNIT"
+  echo "$1" >"$STATE_DIR/validate-next.new" || return 1
+  mv -f "$STATE_DIR/validate-next.new" "$STATE_DIR/validate-next" || return 1
+  $SYSTEMCTL start --no-block "$VALIDATE_UNIT" || return 1
   log "${1:0:7}: handed to $VALIDATE_UNIT"
 }
 
@@ -151,15 +152,16 @@ hand_to_validation() {
 }
 
 # validation_missing <sha>: whether the commit's last staging/deploy is success and it has no
-# staging/validate at all. That is a deploy whose validation never started: the rebuild took the
+# staging/validate at all, by the combined status, which holds the newest status of each context
+# however many statuses the commit has. That is a deploy whose validation never started: the rebuild took the
 # lock before the validation unit, or the unit could not start. A validation that started posts
 # pending first, and failure on any exit, so a commit with any staging/validate is left alone.
 validation_missing() {
   local statuses
-  statuses=$(github "$GITHUB_API/repos/$REPO/commits/$1/statuses?per_page=100") \
+  statuses=$(github "$GITHUB_API/repos/$REPO/commits/$1/status?per_page=100") \
     || fail "could not read the statuses of ${1:0:7}"
-  jq -e '(first(.[] | select(.context == "staging/deploy")) | .state) == "success"
-    and (any(.[]; .context == "staging/validate") | not)' >/dev/null <<<"$statuses"
+  jq -e '(first(.statuses[] | select(.context == "staging/deploy")) | .state) == "success"
+    and (any(.statuses[]; .context == "staging/validate") | not)' >/dev/null <<<"$statuses"
 }
 
 sha=$(git ls-remote "$REMOTE" "refs/heads/$BRANCH" | cut -f1)
@@ -229,7 +231,9 @@ fi
 # Each is replaced through a temporary file in the same directory, so a run that starts
 # meanwhile reads either the old copy or the new one.
 if [[ -d "$HOST_SCRIPTS_DIR" ]]; then
-  for script in github-token.sh rebuild.sh alarm.sh validate-deployed.sh; do
+  # deploy.sh too: the copy the timer runs checks a handled head for a missing validation
+  # before it hands over to the commit's own script (validation_missing).
+  for script in github-token.sh rebuild.sh alarm.sh validate-deployed.sh deploy.sh; do
     from="$CHECKOUT/infra/staging/$script"
     to="$HOST_SCRIPTS_DIR/$script"
     [[ -f "$from" ]] || continue

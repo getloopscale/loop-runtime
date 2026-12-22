@@ -18,7 +18,7 @@
 # JOURNEY_GROUPS_DURATIONS names the file that records how long each group takes
 # (journey-plan.sh), and JOURNEY_GROUPS_DEADLINE the time, in seconds since the epoch, by which
 # the round must end. A group whose recorded time would take it past the deadline is not started:
-# its output says so and it counts as failed (exit 124), where the unit's time limit used to cut
+# its output says so, <n>.refused marks it in JOURNEY_GROUPS_WORK_DIR, and it counts as failed (exit 124), where the unit's time limit used to cut
 # it halfway (#1123). Once every group ended, a group that took more than 20% over its recorded
 # time is named in a warning, so the file does not age without anyone noticing.
 #
@@ -64,11 +64,13 @@ for i in "${!filters[@]}"; do
     now=$(date +%s)
     if [[ -z "$expected" ]]; then
       echo "journey group $((i + 1)) (${filters[$i]}) not started: $durations records no duration for it" >"$work/$i.out"
+      touch "$work/$i.refused"
       echo "124 0" >"$work/$i.result"
       continue
     fi
     if (( now + expected > deadline )); then
       echo "journey group $((i + 1)) (${filters[$i]}) not started: it takes about ${expected}s by $durations and would end at $(clock $((now + expected))), past the round's deadline $(clock "$deadline")" >"$work/$i.out"
+      touch "$work/$i.refused"
       echo "124 0" >"$work/$i.result"
       continue
     fi
