@@ -53,10 +53,10 @@ case "$*" in
   *"get secret cosign-signing-key"*) printf -- '-----BEGIN PUBLIC KEY-----' | base64 ;;
   *"get crd middlewares.traefik.io"*) printf boolean ;;
   *"get namespace argo"*) [[ -z "${ARGO:-}" ]] || { echo "$ARGO" >&2; exit 1; }; printf namespace/argo ;;
-  *"get clusterworkflowtemplate loop-runtime-clone "*) helm template x charts/loop-runtime-build-cwts --show-only templates/cwt-clone.yaml \
-    --set-string "images.cloneRunner=$(bash infra/helmfile/scripts/clone-runner-image.sh infra/helmfile/environments/preprod.yaml)" | yq -o json ;;
-  *"get clusterworkflowtemplate"*) printf '{"spec":{"templates":[{"container":{"image":"%s"}}]}}' \
-    "$(bash infra/helmfile/scripts/clone-runner-image.sh infra/helmfile/environments/preprod.yaml)" ;;
+  *"get clusterworkflowtemplate "*) all="$*"; cwt="${all##*get clusterworkflowtemplate }"; cwt="${cwt%% *}"
+    helm template loop-runtime-build-cwts charts/loop-runtime-build-cwts -n argo \
+      --set-string "images.cloneRunner=$(bash infra/helmfile/scripts/clone-runner-image.sh infra/helmfile/environments/preprod.yaml)" \
+      | yq -o json -I0 "select(.kind == \"ClusterWorkflowTemplate\" and .metadata.name == \"$cwt\")" ;;
   *"create -f -"*) cat > "`+bin+`/job.yaml"; printf uid-1 ;;
   *"get jobs -l"*) ;;
   *"get job loop-runtime-clone-runner-check"*) [[ -z "${RUNNER_CHECKS:-}" ]] || echo check >> "$RUNNER_CHECKS"
@@ -72,8 +72,10 @@ esac
 	// The runner check renders the chart's hook Job with the real helm.
 	write("helm", `args=" $* "
 case "$args" in
-  " template clone-runner-check "* | " template clone-runner-installed-check "* | " template x "*) exec `+realHelm+` "$@" ;;
+  " template clone-runner-check "* | " template loop-runtime-build-cwts "*) exec `+realHelm+` "$@" ;;
   *" -n argo status loop-runtime-build-cwts -o json "*) printf '{"info":{"status":"%s"}}' "${CWTS:-deployed}"; exit 0 ;;
+  *" -n argo get values loop-runtime-build-cwts -o json "*)
+    printf '{"images":{"cloneRunner":"%s"}}' "$(bash infra/helmfile/scripts/clone-runner-image.sh infra/helmfile/environments/preprod.yaml)"; exit 0 ;;
   *" upgrade --install traefik-crds "*) ctx="${args##*--kube-context }"; echo "traefik-crds|${ctx%% *}" >> "$CALLS" ;;
 esac
 [[ -z "${ORDER:-}" ]] || echo "helm $*" >> "$ORDER"
