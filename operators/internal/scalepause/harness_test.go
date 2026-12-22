@@ -4,6 +4,7 @@
 package scalepause_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -19,6 +20,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -68,7 +70,15 @@ var (
 	dyn         dynamic.Interface
 	namespaceSq atomic.Int64
 	holds       = &holdPoint{}
+	// guardHooks are the guard's webhooks as this run registers them.
+	guardHooks []admissionregistrationv1.ValidatingWebhook
+	// answers are the guard's answers, by writeKey.
+	answers = &answerLog{answers: map[string]bool{}}
 )
+
+// restoreLabel marks a namespace where a mutating webhook turns the operator's updates of
+// Deployments into no-ops: it restores the stored annotations and managed fields.
+const restoreLabel = "scalepause.test/restore"
 
 func TestMain(m *testing.M) {
 	code, err := run(m)
@@ -168,11 +178,15 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	}
 	var sawGuard atomic.Bool
 	mux := http.NewServeMux()
-	mux.Handle("/guard", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	served := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawGuard.Store(true)
-		guard.ServeHTTP(w, r)
-	}))
+		answers.record(guard).ServeHTTP(w, r)
+	})
+	// The guard also answers under /guard/, the address of a registration the tests move.
+	mux.Handle("/guard", served)
+	mux.Handle("/guard/", served)
 	mux.HandleFunc("/hold", holds.serve)
+	mux.HandleFunc("/restore", restore)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
@@ -194,15 +208,31 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			FailurePolicy:   &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 		}},
 	}
+	guardHooks = scalepause.Webhooks(url("/guard"))
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
-		ObjectMeta: metav1.ObjectMeta{Name: registration}, Webhooks: scalepause.Webhooks(url("/guard")),
+		ObjectMeta: metav1.ObjectMeta{Name: registration}, Webhooks: guardHooks,
+	}
+	never := admissionregistrationv1.NeverReinvocationPolicy
+	restoring := &admissionregistrationv1.MutatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "scalepause-test-restore"},
+		Webhooks: []admissionregistrationv1.MutatingWebhook{{
+			Name: "restore.scalepause.test", ClientConfig: url("/restore"),
+			Rules: []admissionregistrationv1.RuleWithOperations{{
+				Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+				Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments"}, Scope: &namespaced},
+			}},
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{restoreLabel: "true"}},
+			MatchConditions:   []admissionregistrationv1.MatchCondition{{Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == %q", operatorName)}},
+			FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, ReinvocationPolicy: &never, AdmissionReviewVersions: []string{"v1"},
+		}},
 	}
 	stop := func() {
 		_ = admin.Delete(context.Background(), cfg)
 		_ = admin.Delete(context.Background(), hold)
+		_ = admin.Delete(context.Background(), restoring)
 		_ = srv.Close()
 	}
-	for _, obj := range []client.Object{cfg, hold} {
+	for _, obj := range []client.Object{cfg, hold, restoring} {
 		if err := admin.Create(ctx, obj); err != nil {
 			stop()
 			return nil, fmt.Errorf("register %s: %w", obj.GetName(), err)
@@ -242,8 +272,21 @@ func startWebhooks(ctx context.Context) (func(), error) {
 // newEnvironment creates the namespace of an environment, labelled as the operator labels it,
 // and opens its barrier record.
 func newEnvironment(ctx context.Context, prefix string) (string, error) {
+	return newNamespace(ctx, prefix, map[string]string{barrier.EnvironmentLabel: ""})
+}
+
+// newNamespace creates a namespace with labels, the environment label set to its name when
+// labels name it, and opens its barrier record.
+func newNamespace(ctx context.Context, prefix string, labels map[string]string) (string, error) {
 	name := fmt.Sprintf("%s-%d", prefix, namespaceSq.Add(1))
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{barrier.EnvironmentLabel: name}}}
+	set := map[string]string{}
+	for k, v := range labels {
+		set[k] = v
+	}
+	if _, ok := set[barrier.EnvironmentLabel]; ok {
+		set[barrier.EnvironmentLabel] = name
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: set}}
 	if err := admin.Create(ctx, ns); err != nil {
 		return "", err
 	}
@@ -252,7 +295,12 @@ func newEnvironment(ctx context.Context, prefix string) (string, error) {
 
 func environment(t *testing.T, prefix string) string {
 	t.Helper()
-	ns, err := newEnvironment(context.Background(), prefix)
+	return namespaceWith(t, prefix, map[string]string{barrier.EnvironmentLabel: ""})
+}
+
+func namespaceWith(t *testing.T, prefix string, labels map[string]string) string {
+	t.Helper()
+	ns, err := newNamespace(context.Background(), prefix, labels)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +320,7 @@ func writer(t *testing.T, env string) *barrier.Writer {
 
 func pause(t *testing.T, env string) scalepause.Pause {
 	t.Helper()
-	return scalepause.Pause{Writer: writer(t, env), Reader: admin, Registration: registration}
+	return scalepause.Pause{Writer: writer(t, env), Reader: admin, Registration: registration, Guard: guardHooks}
 }
 
 func deployment(ns, name string, replicas int32) *appsv1.Deployment {
@@ -349,6 +397,30 @@ type holdPoint struct {
 	namespace string
 	held      chan struct{}
 	release   chan struct{}
+	// key is the writeKey of the request held last.
+	key string
+}
+
+// heldKey is the writeKey of the request the hold point held last.
+func (h *holdPoint) heldKey() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.key
+}
+
+// writeKey names a write of /scale in the reviews of every webhook it is sent to: the API
+// server gives each webhook call a request UID of its own.
+func writeKey(req *admissionv1.AdmissionRequest) string {
+	var scale struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+		Spec     struct {
+			Replicas int32 `json:"replicas"`
+		} `json:"spec"`
+	}
+	old := scale
+	_ = json.Unmarshal(req.Object.Raw, &scale)
+	_ = json.Unmarshal(req.OldObject.Raw, &old)
+	return fmt.Sprintf("%s/%s %s/%s from %s to %d", req.UserInfo.Username, req.SubResource, req.Namespace, req.Name, old.Metadata.ResourceVersion, scale.Spec.Replicas)
 }
 
 func (h *holdPoint) arm(namespace string) (held <-chan struct{}, release func()) {
@@ -373,7 +445,7 @@ func (h *holdPoint) serve(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	held, release := h.held, h.release
 	if held != nil && h.namespace == review.Request.Namespace {
-		h.held, h.release = nil, nil
+		h.held, h.release, h.key = nil, nil, writeKey(review.Request)
 	} else {
 		held = nil
 	}
@@ -440,4 +512,96 @@ func (failingReader) Get(context.Context, client.ObjectKey, client.Object, ...cl
 
 func (failingReader) List(context.Context, client.ObjectList, ...client.ListOption) error {
 	return apierrors.NewServiceUnavailable("the API server is unavailable")
+}
+
+// answerLog keeps the guard's answers by request UID.
+type answerLog struct {
+	mu      sync.Mutex
+	answers map[string]bool
+}
+
+// answer is the guard's answer to the write named key, and whether it gave one.
+func (l *answerLog) answer(key string) (allowed, ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	allowed, ok = l.answers[key]
+	return allowed, ok
+}
+
+func (l *answerLog) record(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		rec := httptest.NewRecorder()
+		next.ServeHTTP(rec, r)
+		for k, v := range rec.Header() {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
+		var req, resp admissionv1.AdmissionReview
+		if json.Unmarshal(body, &req) != nil || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || req.Request == nil || resp.Response == nil {
+			return
+		}
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.answers[writeKey(req.Request)] = resp.Response.Allowed
+	})
+}
+
+// restore answers the operator's update of a Deployment with a patch back to the stored
+// annotations and managed fields, so that the update changes nothing.
+func restore(w http.ResponseWriter, r *http.Request) {
+	review := &admissionv1.AdmissionReview{}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+	if err == nil {
+		err = json.Unmarshal(body, review)
+	}
+	if err != nil || review.Request == nil {
+		http.Error(w, fmt.Sprintf("decode the review: %v", err), http.StatusBadRequest)
+		return
+	}
+	var old struct {
+		Metadata struct {
+			Annotations   map[string]string `json:"annotations"`
+			ManagedFields json.RawMessage   `json:"managedFields"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(review.Request.OldObject.Raw, &old); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	annotations := map[string]string{}
+	for k, v := range old.Metadata.Annotations {
+		annotations[k] = v
+	}
+	patch := []map[string]any{
+		{"op": "add", "path": "/metadata/annotations", "value": annotations},
+		{"op": "add", "path": "/metadata/managedFields", "value": old.Metadata.ManagedFields},
+	}
+	raw, err := json.Marshal(patch)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	pt := admissionv1.PatchTypeJSONPatch
+	out := &admissionv1.AdmissionReview{TypeMeta: review.TypeMeta,
+		Response: &admissionv1.AdmissionResponse{UID: review.Request.UID, Allowed: true, PatchType: &pt, Patch: raw}}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// notFoundReader answers every read with a 404.
+type notFoundReader struct{}
+
+func (notFoundReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	return apierrors.NewNotFound(scalepause.ScaledObjectGVK.GroupVersion().WithResource("scaledobjects").GroupResource(), "")
+}
+
+func (notFoundReader) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	return apierrors.NewNotFound(scalepause.ScaledObjectGVK.GroupVersion().WithResource("scaledobjects").GroupResource(), "")
 }

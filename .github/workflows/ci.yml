@@ -110,6 +110,7 @@ jobs:
               - 'infra/helm/traefik/**'
               - 'infra/helm/traefik-crds/**'
               - 'infra/helm/argo-rollouts/**'
+              - 'infra/helm/keda/**'
               - 'infra/helmfile/cell.helmfile.yaml.gotmpl'
               - 'infra/helmfile/environments/preprod.charts.lock'
               - 'taskfiles/staging.yml'

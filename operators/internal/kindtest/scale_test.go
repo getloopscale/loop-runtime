@@ -103,7 +103,7 @@ func (s *scaled) scaledObject(target string, minReplicas int64) *unstructured.Un
 }
 
 func (s *scaled) pause() scalepause.Pause {
-	return scalepause.Pause{Writer: s.w, Reader: admin, Registration: scaleGuard}
+	return scalepause.Pause{Writer: s.w, Reader: admin, Registration: scaleGuard, Guard: guardHooks}
 }
 
 func backendDeployment(t *testing.T, ns, name string, replicas int32) *appsv1.Deployment {
@@ -198,6 +198,16 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 		t.Fatal("the HPA never wrote /scale for the load")
 	}
 	heldAt := time.Now()
+	// The API server calls the validating webhooks in parallel: the write is admitted before
+	// the pause only once the guard has answered it.
+	key := scaleHolds.heldKey()
+	eventually(t, "the guard admits the held write", 20*time.Second, func() bool {
+		allowed, ok := scaleRefusals.answer(key)
+		if ok && !allowed {
+			t.Fatalf("the guard refused the held write %s before the pause", key)
+		}
+		return ok
+	})
 
 	if err := s.pause().Apply(ctx, s.ns, "web"); err != nil {
 		t.Fatal(err)
@@ -210,8 +220,14 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	}
 	release()
 
+	// The retry carries the resourceVersion of the read after the conflict, not the held one.
 	eventually(t, "the guard refuses the HPA's retry", 30*time.Second, func() bool {
-		return len(scaleRefusals.of(s.ns, autoscalerUser)) > 0
+		for _, r := range scaleRefusals.of(s.ns, autoscalerUser) {
+			if r.Key != key {
+				return true
+			}
+		}
+		return false
 	})
 	// The guard refused the retry, and refuses every later change off 0 while the pause holds.
 	if n := replicasOf(t, s.ns, "web"); n != 0 {
@@ -234,14 +250,8 @@ func TestRootCreatedDuringThePauseNeverStarts(t *testing.T) {
 	s := scaledEnvironment(t, "scalecreate")
 	s.setLoad(t, 10)
 	dep, so := backendDeployment(t, s.ns, "web", 1), s.scaledObject("web", 1)
-	if err := scalepause.AtCreate(dep, so, true); err != nil {
+	if err := s.pause().CreateRoot(ctx, dep, so, true); err != nil {
 		t.Fatal(err)
-	}
-	// The Deployment first: KEDA's admission checks the target of a ScaledObject.
-	for _, obj := range []client.Object{dep, so} {
-		if _, err := s.w.Create(ctx, obj); err != nil {
-			t.Fatal(err)
-		}
 	}
 	// KEDA reports the pause once it has read the ScaledObject; from then on it runs no scale
 	// loop for it, and the guard refuses any change off 0. Without the pause, KEDA activates
@@ -263,7 +273,13 @@ func TestRootCreatedDuringThePauseNeverStarts(t *testing.T) {
 		}
 		return false
 	})
-	if n := replicasOf(t, s.ns, "web"); n != 0 {
-		t.Fatalf("the root created during the pause has %d replicas", n)
+	// Every change of a Deployment's spec moves its generation: at 1, its replicas never left
+	// the 0 it was created with, whatever a sampled read could have missed.
+	stored := &appsv1.Deployment{}
+	if err := admin.Get(ctx, client.ObjectKeyFromObject(dep), stored); err != nil {
+		t.Fatal(err)
+	}
+	if *stored.Spec.Replicas != 0 || stored.Generation != 1 {
+		t.Fatalf("the root created during the pause has %d replicas at generation %d", *stored.Spec.Replicas, stored.Generation)
 	}
 }

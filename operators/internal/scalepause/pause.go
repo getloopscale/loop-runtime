@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,16 +41,23 @@ type Pause struct {
 	Writer *barrier.Writer
 	// Reader reads from the API server, never from a cache.
 	Reader client.Reader
-	// Registration is the ValidatingWebhookConfiguration that holds Webhooks.
+	// Registration is the ValidatingWebhookConfiguration that holds the guard, and Guard the
+	// webhooks it must hold: Webhooks at the operator's address.
 	Registration string
+	Guard        []admissionregistrationv1.ValidatingWebhook
 }
 
 // Apply pauses the workload named target at zero replicas through its canonical ScaledObject.
 func (p Pause) Apply(ctx context.Context, namespace, target string) error {
-	so := &unstructured.Unstructured{}
-	so.SetGroupVersionKind(ScaledObjectGVK)
-	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ScaledObjectName(target)}, so); err != nil {
-		return fmt.Errorf("scalepause: read ScaledObject of %s/%s: %w", namespace, target, err)
+	so, err := ScaledObjectOf(ctx, p.Reader, namespace, target)
+	if err != nil {
+		return fmt.Errorf("scalepause: %w", err)
+	}
+	if so == nil {
+		return fmt.Errorf("scalepause: deployment %s/%s has no ScaledObject %s", namespace, target, ScaledObjectName(target))
+	}
+	if err := targets(so, target); err != nil {
+		return err
 	}
 	annotations := so.GetAnnotations()
 	if annotations[PausedReplicasAnnotation] == "0" {
@@ -64,30 +74,40 @@ func (p Pause) Apply(ctx context.Context, namespace, target string) error {
 	return nil
 }
 
-// Certify certifies the pause of the workload named target: the guard is registered, the
-// ScaledObject is paused at zero and KEDA reports Paused=True, and the Deployment's replicas
-// are zero. It then writes the Deployment conditional on the read that saw zero: an autoscaler
-// write admitted before the pause carries an older resourceVersion, conflicts, and its retry
-// goes through the guard, which refuses it. A NotPausedError means a condition does not hold
-// yet.
+// Certify certifies the pause of the workload named target:
+//   - the guard is registered as Guard describes, and refuses a change of the Deployment's
+//     replicas off zero (a dry run), so it answers for that namespace;
+//   - one read of the ScaledObject shows it targets the Deployment, paused at zero, and KEDA
+//     reports Paused=True;
+//   - the Deployment's replicas are zero.
+//
+// It then writes the Deployment conditional on the read that saw zero, and checks the write
+// moved its resourceVersion: an autoscaler write admitted before the pause carries an older
+// one, conflicts, and its retry goes through the guard, which refuses it. A NotPausedError
+// means a condition does not hold yet.
 func (p Pause) Certify(ctx context.Context, namespace, target string) error {
-	if err := Installed(ctx, p.Reader, p.Registration); err != nil {
+	if err := Installed(ctx, p.Reader, p.Registration, p.Guard); err != nil {
 		return err
 	}
 	notYet := func(format string, args ...any) error {
 		return &NotPausedError{Namespace: namespace, Target: target, Reason: fmt.Sprintf(format, args...)}
 	}
-	count, paused, err := PausedCount(ctx, p.Reader, namespace, target)
+	so, err := ScaledObjectOf(ctx, p.Reader, namespace, target)
 	if err != nil {
+		return fmt.Errorf("scalepause: %w", err)
+	}
+	if so == nil {
+		return notYet("there is no ScaledObject %s", ScaledObjectName(target))
+	}
+	if err := targets(so, target); err != nil {
 		return err
 	}
-	if !paused || count != 0 {
-		return notYet("ScaledObject %s is not paused at zero", ScaledObjectName(target))
+	count, paused, err := pausedCount(so)
+	if err != nil {
+		return fmt.Errorf("scalepause: %w", err)
 	}
-	so := &unstructured.Unstructured{}
-	so.SetGroupVersionKind(ScaledObjectGVK)
-	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ScaledObjectName(target)}, so); err != nil {
-		return fmt.Errorf("scalepause: read ScaledObject of %s/%s: %w", namespace, target, err)
+	if !paused || count != 0 {
+		return notYet("ScaledObject %s is not paused at zero", so.GetName())
 	}
 	if ok, err := pausedCondition(so); err != nil {
 		return err
@@ -101,14 +121,44 @@ func (p Pause) Certify(ctx context.Context, namespace, target string) error {
 	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0 {
 		return notYet("deployment %s has %s replicas", target, show(dep.Spec.Replicas))
 	}
+	if err := p.guarded(ctx, dep); err != nil {
+		return err
+	}
+	read, uid := dep.ResourceVersion, dep.UID
 	if dep.Annotations == nil {
 		dep.Annotations = map[string]string{}
 	}
-	dep.Annotations[CertifiedAnnotation] = dep.ResourceVersion
+	dep.Annotations[CertifiedAnnotation] = read
 	if _, err := p.Writer.Update(ctx, dep); err != nil {
+		if apierrors.IsConflict(err) {
+			return notYet("deployment %s moved after the read that saw zero replicas", target)
+		}
 		return fmt.Errorf("scalepause: certify the pause of deployment %s/%s: %w", namespace, target, err)
 	}
+	// An update that changes nothing is answered without a write, at the same resourceVersion,
+	// and would leave an attempt admitted before the pause storable.
+	if dep.UID != uid || dep.ResourceVersion == "" || dep.ResourceVersion == read {
+		return fmt.Errorf("scalepause: the certifying write of deployment %s/%s did not move its resourceVersion %s", namespace, target, read)
+	}
 	return nil
+}
+
+// guarded checks that the guard answers for dep's namespace: a dry-run change of its replicas
+// off the paused count must be refused by the guard, and by nothing else.
+func (p Pause) guarded(ctx context.Context, dep *appsv1.Deployment) error {
+	scale := &autoscalingv1.Scale{}
+	if err := p.Writer.Client.SubResource("scale").Get(ctx, dep, scale); err != nil {
+		return fmt.Errorf("scalepause: read the scale of deployment %s/%s: %w", dep.Namespace, dep.Name, err)
+	}
+	scale.Spec.Replicas = 1
+	err := p.Writer.Client.SubResource("scale").Update(ctx, dep, client.WithSubResourceBody(scale), client.DryRunAll)
+	if apierrors.IsForbidden(err) && strings.Contains(err.Error(), WebhookName) {
+		return nil
+	}
+	if apierrors.IsConflict(err) {
+		return &NotPausedError{Namespace: dep.Namespace, Target: dep.Name, Reason: "the scale moved during the guard's probe"}
+	}
+	return fmt.Errorf("scalepause: the guard does not answer for deployment %s/%s: a dry-run write of 1 replica got %v", dep.Namespace, dep.Name, err)
 }
 
 func show(n *int32) string {
@@ -133,36 +183,66 @@ func pausedCondition(so *unstructured.Unstructured) (bool, error) {
 	return false, nil
 }
 
-// Installed checks that the configuration named registration holds the guard as Webhooks
-// registers it: the same rules, the same namespaces, failing closed.
-func Installed(ctx context.Context, reader client.Reader, registration string) error {
-	if registration == "" {
+// targets checks that so scales the Deployment named target.
+func targets(so *unstructured.Unstructured, target string) error {
+	ref, _, err := unstructured.NestedStringMap(so.Object, "spec", "scaleTargetRef")
+	if err != nil || ref["name"] != target ||
+		(ref["kind"] != "" && ref["kind"] != "Deployment") || (ref["apiVersion"] != "" && ref["apiVersion"] != "apps/v1") {
+		return fmt.Errorf("scalepause: ScaledObject %s/%s does not target deployment %s", so.GetNamespace(), so.GetName(), target)
+	}
+	return nil
+}
+
+// Installed checks that the configuration named registration holds the webhooks of want as
+// they are: the same address, rules, namespaces and conditions, failing closed. The CA bundle
+// is left out: it rotates with the operator's serving certificate.
+func Installed(ctx context.Context, reader client.Reader, registration string, want []admissionregistrationv1.ValidatingWebhook) error {
+	if registration == "" || len(want) == 0 {
 		return errors.New("scalepause: no registration of the guard is configured")
 	}
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{}
 	if err := reader.Get(ctx, client.ObjectKey{Name: registration}, cfg); err != nil {
 		return fmt.Errorf("scalepause: read the guard's registration %s: %w", registration, err)
 	}
-	for _, want := range Webhooks(admissionregistrationv1.WebhookClientConfig{}) {
+	for _, w := range want {
 		found := false
 		for _, got := range cfg.Webhooks {
-			if got.Name != want.Name {
+			if got.Name != w.Name {
 				continue
 			}
 			found = true
 			if got.FailurePolicy == nil || *got.FailurePolicy != admissionregistrationv1.Fail {
-				return fmt.Errorf("scalepause: webhook %s of %s does not fail closed", want.Name, registration)
+				return fmt.Errorf("scalepause: webhook %s of %s does not fail closed", w.Name, registration)
 			}
-			if !equality.Semantic.DeepEqual(got.Rules, want.Rules) || !equality.Semantic.DeepEqual(got.NamespaceSelector, want.NamespaceSelector) {
-				return fmt.Errorf("scalepause: webhook %s of %s does not select what the guard needs", want.Name, registration)
+			if !equality.Semantic.DeepEqual(got.Rules, w.Rules) || !equality.Semantic.DeepEqual(got.NamespaceSelector, w.NamespaceSelector) {
+				return fmt.Errorf("scalepause: webhook %s of %s does not select what the guard needs", w.Name, registration)
 			}
 			if len(got.MatchConditions) > 0 || (got.ObjectSelector != nil && (len(got.ObjectSelector.MatchLabels) > 0 || len(got.ObjectSelector.MatchExpressions) > 0)) {
-				return fmt.Errorf("scalepause: webhook %s of %s narrows the writes it sees", want.Name, registration)
+				return fmt.Errorf("scalepause: webhook %s of %s narrows the writes it sees", w.Name, registration)
+			}
+			if !equality.Semantic.DeepEqual(got.ClientConfig.URL, w.ClientConfig.URL) || !equality.Semantic.DeepEqual(got.ClientConfig.Service, w.ClientConfig.Service) {
+				return fmt.Errorf("scalepause: webhook %s of %s sends its requests elsewhere than the guard", w.Name, registration)
 			}
 		}
 		if !found {
-			return fmt.Errorf("scalepause: %s does not register webhook %s", registration, want.Name)
+			return fmt.Errorf("scalepause: %s does not register webhook %s", registration, w.Name)
 		}
+	}
+	return nil
+}
+
+// CreateRoot creates a root's Deployment and its canonical ScaledObject, through AtCreate. The
+// ScaledObject goes first: while the environment is paused, the Deployment then exists only
+// under a paused ScaledObject, and the guard admits it only at zero replicas.
+func (p Pause) CreateRoot(ctx context.Context, dep *appsv1.Deployment, so *unstructured.Unstructured, paused bool) error {
+	if err := AtCreate(dep, so, paused); err != nil {
+		return err
+	}
+	if _, err := p.Writer.Create(ctx, so); err != nil {
+		return fmt.Errorf("scalepause: create ScaledObject %s/%s: %w", so.GetNamespace(), so.GetName(), err)
+	}
+	if _, err := p.Writer.Create(ctx, dep); err != nil {
+		return fmt.Errorf("scalepause: create deployment %s/%s: %w", dep.Namespace, dep.Name, err)
 	}
 	return nil
 }
@@ -177,9 +257,8 @@ func AtCreate(dep *appsv1.Deployment, so *unstructured.Unstructured, paused bool
 		return fmt.Errorf("scalepause: %s %s/%s is not the canonical ScaledObject of deployment %s/%s",
 			so.GetKind(), so.GetNamespace(), so.GetName(), dep.Namespace, dep.Name)
 	}
-	target, _, err := unstructured.NestedString(so.Object, "spec", "scaleTargetRef", "name")
-	if err != nil || target != dep.Name {
-		return fmt.Errorf("scalepause: ScaledObject %s/%s does not target deployment %s", so.GetNamespace(), so.GetName(), dep.Name)
+	if err := targets(so, dep.Name); err != nil {
+		return err
 	}
 	if !paused {
 		return nil

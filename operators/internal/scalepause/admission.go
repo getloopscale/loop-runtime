@@ -13,8 +13,8 @@
 // after it, whatever resourceVersion it carried.
 //
 // The admission webhook closes that gap: while the canonical ScaledObject of a Deployment
-// carries PausedReplicasAnnotation, it admits a change of the Deployment's replicas, through
-// the Deployment or its scale subresource, only to the paused count, whoever writes it. An
+// carries PausedReplicasAnnotation, it admits a Deployment created, or its replicas changed
+// through the Deployment or its scale subresource, only at the paused count, whoever writes it. An
 // attempt refused there drops its decision. An attempt admitted before the pause still carries
 // the resourceVersion it read, so Pause.Certify ends those with a conditional write before it
 // certifies the pause.
@@ -31,9 +31,9 @@ import (
 
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -93,16 +93,17 @@ func (a Admission) Handler() (http.Handler, error) {
 	}), nil
 }
 
-// Webhooks are the registrations of the handler at client: UPDATE of Deployments and of their
-// scale subresource (a PATCH reaches admission as an UPDATE) in the namespaces of the
-// environments. They fail closed: while the handler is down, no replicas change there.
+// Webhooks are the registrations of the handler at client: CREATE and UPDATE of Deployments,
+// and UPDATE of their scale subresource (a PATCH reaches admission as an UPDATE), in the
+// namespaces of the environments. They fail closed: while the handler is down, no Deployment
+// is created there and no replicas change.
 func Webhooks(client admissionregistrationv1.WebhookClientConfig) []admissionregistrationv1.ValidatingWebhook {
 	fail, none, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNone, int32(10)
 	namespaced := admissionregistrationv1.NamespacedScope
 	return []admissionregistrationv1.ValidatingWebhook{{
 		Name: WebhookName, ClientConfig: client,
 		Rules: []admissionregistrationv1.RuleWithOperations{{
-			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
 			Rule: admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"},
 				Resources: []string{"deployments", "deployments/scale"}, Scope: &namespaced},
 		}},
@@ -124,21 +125,28 @@ func (a Admission) Decide(ctx context.Context, req *admissionv1.AdmissionRequest
 		return &admissionv1.AdmissionResponse{UID: req.UID, Allowed: false,
 			Result: &metav1.Status{Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: msg}}
 	}
-	if req.Operation != admissionv1.Update || req.Resource.Group != "apps" || req.Resource.Resource != "deployments" {
+	if req.Resource.Group != "apps" || req.Resource.Resource != "deployments" {
 		return allow
 	}
 	if req.SubResource != "" && req.SubResource != "scale" {
 		return allow
 	}
-	before, err := replicas(req.OldObject.Raw)
-	if err != nil {
-		return deny("the replicas of deployment %s/%s before the write are unreadable: %v", req.Namespace, req.Name, err)
-	}
 	after, err := replicas(req.Object.Raw)
 	if err != nil {
 		return deny("the replicas of deployment %s/%s are unreadable: %v", req.Namespace, req.Name, err)
 	}
-	if before == after {
+	switch req.Operation {
+	case admissionv1.Create:
+		// A Deployment created while its ScaledObject is paused, a recreated one included.
+	case admissionv1.Update:
+		before, err := replicas(req.OldObject.Raw)
+		if err != nil {
+			return deny("the replicas of deployment %s/%s before the write are unreadable: %v", req.Namespace, req.Name, err)
+		}
+		if before == after {
+			return allow
+		}
+	default:
 		return allow
 	}
 	paused, ok, err := PausedCount(ctx, a.Reader, req.Namespace, req.Name)
@@ -155,14 +163,40 @@ func (a Admission) Decide(ctx context.Context, req *admissionv1.AdmissionRequest
 // PausedCount reads the paused count of the workload named target from its canonical
 // ScaledObject. ok is false when the ScaledObject does not exist or is not paused by count.
 func PausedCount(ctx context.Context, reader client.Reader, namespace, target string) (count int32, ok bool, err error) {
-	so := &unstructured.Unstructured{}
-	so.SetGroupVersionKind(ScaledObjectGVK)
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ScaledObjectName(target)}, so); err != nil {
-		if apierrors.IsNotFound(err) {
-			return 0, false, nil
-		}
-		return 0, false, fmt.Errorf("read ScaledObject %s/%s: %w", namespace, ScaledObjectName(target), err)
+	so, err := ScaledObjectOf(ctx, reader, namespace, target)
+	if err != nil || so == nil {
+		return 0, false, err
 	}
+	return pausedCount(so)
+}
+
+// ScaledObjectOf reads the canonical ScaledObject of the workload named target, or nil when
+// there is none. Absence is only concluded from a listing that succeeded and came back empty:
+// a 404, which is also the answer of a version the API no longer serves, says nothing.
+func ScaledObjectOf(ctx context.Context, reader client.Reader, namespace, target string) (*unstructured.Unstructured, error) {
+	name := ScaledObjectName(target)
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(ScaledObjectGVK.GroupVersion().WithKind(ScaledObjectGVK.Kind + "List"))
+	err := reader.List(ctx, list, client.InNamespace(namespace),
+		client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector("metadata.name", name)})
+	if err != nil {
+		return nil, fmt.Errorf("list ScaledObject %s/%s: %w", namespace, name, err)
+	}
+	switch len(list.Items) {
+	case 0:
+		return nil, nil
+	case 1:
+		if list.Items[0].GetName() != name {
+			return nil, fmt.Errorf("the listing of ScaledObject %s/%s by name returned %s", namespace, name, list.Items[0].GetName())
+		}
+		return &list.Items[0], nil
+	default:
+		return nil, fmt.Errorf("the listing of ScaledObject %s/%s by name returned %d objects", namespace, name, len(list.Items))
+	}
+}
+
+// pausedCount reads PausedReplicasAnnotation of a ScaledObject.
+func pausedCount(so *unstructured.Unstructured) (int32, bool, error) {
 	value, found := so.GetAnnotations()[PausedReplicasAnnotation]
 	if !found {
 		return 0, false, nil
@@ -170,7 +204,7 @@ func PausedCount(ctx context.Context, reader client.Reader, namespace, target st
 	n, err := strconv.ParseInt(value, 10, 32)
 	if err != nil || n < 0 {
 		return 0, false, fmt.Errorf("ScaledObject %s/%s: annotation %s is %q, not a replica count",
-			namespace, so.GetName(), PausedReplicasAnnotation, value)
+			so.GetNamespace(), so.GetName(), PausedReplicasAnnotation, value)
 	}
 	return int32(n), true, nil
 }

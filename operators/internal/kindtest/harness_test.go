@@ -96,8 +96,10 @@ var (
 	scaleHolds = &holdPoint{}
 	// scaleRefusals are the guard's refusals.
 	scaleRefusals = &refusalLog{}
-	// scaleGuard is the name of the configuration that registers the guard.
+	// scaleGuard is the name of the configuration that registers the guard, and guardHooks
+	// its webhooks.
 	scaleGuard string
+	guardHooks []admissionregistrationv1.ValidatingWebhook
 	// exclusiveIssuer is the name of this run's admission policy (package issuance).
 	exclusiveIssuer string
 )
@@ -270,9 +272,15 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		ObjectMeta: metav1.ObjectMeta{Name: "kindtest-" + runID}, Webhooks: hooks,
 	}
 	// The guard, registered as production registers it.
+	// The guard, registered as production registers it, narrowed to this run's namespaces: a
+	// mutant's run, in a process of its own, meets its own guard and not this one.
 	scaleGuard = "kindtest-scale-guard-" + runID
+	guardHooks = scalepause.Webhooks(url("/scale-guard"))
+	for i := range guardHooks {
+		guardHooks[i].NamespaceSelector.MatchLabels = map[string]string{runLabel: runID}
+	}
 	guardCfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
-		ObjectMeta: metav1.ObjectMeta{Name: scaleGuard}, Webhooks: scalepause.Webhooks(url("/scale-guard")),
+		ObjectMeta: metav1.ObjectMeta{Name: scaleGuard}, Webhooks: guardHooks,
 	}
 	cmCfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "kindtest-cert-manager-" + runID}, Webhooks: fenced,
@@ -408,6 +416,8 @@ type holdPoint struct {
 	held      chan struct{}
 	release   chan struct{}
 	request   heldRequest
+	// key is the writeKey of the request held last.
+	key string
 }
 
 // heldMarker is the annotation a mutating hold point sets on the object of the request it
@@ -424,6 +434,28 @@ type heldRequest struct {
 	Owners []metav1.OwnerReference
 	// Marker is the value of heldMarker on the object, for a mutating hold point.
 	Marker string
+}
+
+// heldKey is the writeKey of the request the hold point held last.
+func (h *holdPoint) heldKey() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.key
+}
+
+// writeKey names a write of /scale in the reviews of every webhook it is sent to: the API
+// server gives each webhook call a request UID of its own.
+func writeKey(req *admissionv1.AdmissionRequest) string {
+	var scale struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+		Spec     struct {
+			Replicas int32 `json:"replicas"`
+		} `json:"spec"`
+	}
+	old := scale
+	_ = json.Unmarshal(req.Object.Raw, &scale)
+	_ = json.Unmarshal(req.OldObject.Raw, &old)
+	return fmt.Sprintf("%s/%s %s/%s from %s to %d", req.UserInfo.Username, req.SubResource, req.Namespace, req.Name, old.Metadata.ResourceVersion, scale.Spec.Replicas)
 }
 
 // arm makes the next request in namespace (any namespace if empty) wait; held closes when it
@@ -445,15 +477,26 @@ func (h *holdPoint) last() heldRequest {
 }
 
 func (h *holdPoint) serve(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
 	review, err := readReview(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	var full admissionv1.AdmissionReview
+	_ = json.Unmarshal(body, &full)
 	h.mu.Lock()
 	held, release := h.held, h.release
 	if held != nil && (h.namespace == "" || h.namespace == review.Request.Namespace) {
 		h.held, h.release = nil, nil
+		if full.Request != nil {
+			h.key = writeKey(full.Request)
+		}
 		meta := review.Request.Object.Metadata
 		h.request = heldRequest{Operation: review.Request.Operation, Name: meta.Name, UID: meta.UID, Owners: meta.OwnerReferences}
 		if h.mark {
@@ -598,13 +641,23 @@ func selfSigned(ip string) (tls.Certificate, []byte, error) {
 
 // scaleRefusal is one write the guard refused.
 type scaleRefusal struct {
-	Namespace, User, Message string
+	Namespace, User, Message, Key string
 }
 
 // refusalLog keeps the guard's refusals.
 type refusalLog struct {
 	mu      sync.Mutex
 	refused []scaleRefusal
+	// answers are the guard's answers by writeKey.
+	answers map[string]bool
+}
+
+// answer is the guard's answer to the write named key, and whether it gave one.
+func (l *refusalLog) answer(key string) (allowed, ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	allowed, ok = l.answers[key]
+	return allowed, ok
 }
 
 // of returns the refusals of user's writes in namespace.
@@ -638,10 +691,19 @@ func (l *refusalLog) record(next http.Handler) http.Handler {
 		_, _ = w.Write(rec.Body.Bytes())
 
 		var req, resp admissionv1.AdmissionReview
-		if json.Unmarshal(body, &req) != nil || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || req.Request == nil || resp.Response == nil || resp.Response.Allowed {
+		if json.Unmarshal(body, &req) != nil || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || req.Request == nil || resp.Response == nil {
 			return
 		}
-		out := scaleRefusal{Namespace: req.Request.Namespace, User: req.Request.UserInfo.Username}
+		l.mu.Lock()
+		if l.answers == nil {
+			l.answers = map[string]bool{}
+		}
+		l.answers[writeKey(req.Request)] = resp.Response.Allowed
+		l.mu.Unlock()
+		if resp.Response.Allowed {
+			return
+		}
+		out := scaleRefusal{Namespace: req.Request.Namespace, User: req.Request.UserInfo.Username, Key: writeKey(req.Request)}
 		if resp.Response.Result != nil {
 			out.Message = resp.Response.Result.Message
 		}
