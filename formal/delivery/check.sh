@@ -117,14 +117,17 @@ check ack-without-lease AckAttempt property:AckSound 10
 # Status sequence and the binding of resource and record: a recreated resource, a
 # recreated record and two emitters across a change of leader.
 check status-binding StatusBinding pass 10
-check status-binding-records StatusBinding pass 15
+check status-binding-records StatusBinding pass 10
+check status-binding-liveness StatusBinding pass 10
 check status-without-durable-seq StatusBinding invariant:ReservationUnique 10
 check status-without-conditional StatusBinding invariant:ReservationUnique 10
 check status-without-validation StatusBinding invariant:NoRegressAccepted 10
 check status-without-bound-uid StatusBinding invariant:AcceptedFromBoundPair 10
 check status-without-record-binding StatusBinding invariant:BoundIncarnationAudible 10
 check status-without-record-match StatusBinding invariant:AcceptedFromBoundPair 10
-check status-without-record-recovery StatusBinding invariant:RecordRecoverable 10
+check status-without-record-recovery StatusBinding property:RecordAudible 10
+check status-without-replaces StatusBinding invariant:NoRegressAccepted 10
+check status-without-learn-first StatusBinding invariant:LiveNeverRetired 10
 check status-without-gone StatusBinding invariant:LiveNeverRetired 10
 check status-without-retired StatusBinding invariant:NoRetiredRebound 10
 check status-without-invalidation StatusBinding invariant:AcceptedFromBoundPair 10
@@ -153,6 +156,7 @@ else
   check progress-deep DeliveryProgress pass 240
   check progress-return DeliveryProgress pass 120
   check status-binding-deep StatusBinding pass 120
+  check status-binding-records-deep StatusBinding pass 120
 fi
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then
