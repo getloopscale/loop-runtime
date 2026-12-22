@@ -172,6 +172,7 @@ type DeliveryCommand struct {
 	CellID         string             `json:"cell_id"`
 	PlacementEpoch int64              `json:"placement_epoch"`
 	Revision       int64              `json:"revision"`
+	RevisionCellID string             `json:"revision_cell_id"`
 	Kind           string             `json:"kind"`
 	SnapshotDigest string             `json:"snapshot_digest"`
 	State          string             `json:"state"`
@@ -186,15 +187,17 @@ type DeliveryCommand struct {
 }
 
 type DeliveryEnvironment struct {
-	EnvironmentUid pgtype.UUID        `json:"environment_uid"`
-	TenantID       string             `json:"tenant_id"`
-	ProjectID      string             `json:"project_id"`
-	Environment    string             `json:"environment"`
-	CellID         string             `json:"cell_id"`
-	PlacementEpoch int64              `json:"placement_epoch"`
-	LastRevision   int64              `json:"last_revision"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
+	EnvironmentUid        pgtype.UUID        `json:"environment_uid"`
+	TenantID              string             `json:"tenant_id"`
+	ProjectID             string             `json:"project_id"`
+	Environment           string             `json:"environment"`
+	CellID                string             `json:"cell_id"`
+	PlacementEpoch        int64              `json:"placement_epoch"`
+	LastRevision          int64              `json:"last_revision"`
+	InflightOperationID   pgtype.UUID        `json:"inflight_operation_id"`
+	InflightOperationKind *string            `json:"inflight_operation_kind"`
+	CreatedAt             pgtype.Timestamptz `json:"created_at"`
+	DeletedAt             pgtype.Timestamptz `json:"deleted_at"`
 }
 
 type DeliveryRevision struct {

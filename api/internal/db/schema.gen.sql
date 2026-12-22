@@ -465,6 +465,7 @@ CREATE TABLE public.delivery_commands (
     cell_id text NOT NULL,
     placement_epoch bigint NOT NULL,
     revision bigint NOT NULL,
+    revision_cell_id text NOT NULL,
     kind text NOT NULL,
     snapshot_digest text NOT NULL,
     state text DEFAULT 'pending'::text NOT NULL,
@@ -476,13 +477,13 @@ CREATE TABLE public.delivery_commands (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     completed_at timestamp with time zone,
+    CONSTRAINT delivery_commands_apply_cell CHECK (((kind <> 'apply'::text) OR (cell_id = revision_cell_id))),
     CONSTRAINT delivery_commands_attempts_check CHECK ((attempts >= 0)),
-    CONSTRAINT delivery_commands_check CHECK (((claim_id IS NULL) = (claim_expires_at IS NULL))),
-    CONSTRAINT delivery_commands_check1 CHECK (((state = 'pending'::text) = (completed_at IS NULL))),
+    CONSTRAINT delivery_commands_claim_pair CHECK (((claim_id IS NULL) = (claim_expires_at IS NULL))),
+    CONSTRAINT delivery_commands_completed CHECK (((state = 'pending'::text) = (completed_at IS NULL))),
     CONSTRAINT delivery_commands_kind_check CHECK ((kind = ANY (ARRAY['apply'::text, 'retire'::text]))),
     CONSTRAINT delivery_commands_placement_epoch_check CHECK ((placement_epoch >= 1)),
     CONSTRAINT delivery_commands_revision_check CHECK ((revision >= 1)),
-    CONSTRAINT delivery_commands_snapshot_digest_check CHECK ((snapshot_digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT delivery_commands_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'acknowledged'::text, 'superseded'::text, 'failed'::text])))
 );
 
@@ -498,8 +499,11 @@ CREATE TABLE public.delivery_environments (
     cell_id text NOT NULL,
     placement_epoch bigint DEFAULT 1 NOT NULL,
     last_revision bigint DEFAULT 0 NOT NULL,
+    inflight_operation_id uuid,
+    inflight_operation_kind text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     deleted_at timestamp with time zone,
+    CONSTRAINT delivery_environments_inflight_pair CHECK (((inflight_operation_id IS NULL) = (inflight_operation_kind IS NULL))),
     CONSTRAINT delivery_environments_last_revision_check CHECK ((last_revision >= 0)),
     CONSTRAINT delivery_environments_placement_epoch_check CHECK ((placement_epoch >= 1))
 );
@@ -520,11 +524,11 @@ CREATE TABLE public.delivery_revisions (
     snapshot bytea NOT NULL,
     snapshot_digest text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT delivery_revisions_check CHECK ((snapshot_digest = encode(sha256(snapshot), 'hex'::text))),
     CONSTRAINT delivery_revisions_operation_kind_check CHECK ((operation_kind = ANY (ARRAY['deploy'::text, 'rollback'::text, 'promote'::text, 'scale'::text, 'domain'::text, 'pause'::text, 'resume'::text, 'remove_app'::text, 'compensation'::text, 'move'::text, 'delete'::text, 'run_definition'::text]))),
     CONSTRAINT delivery_revisions_placement_epoch_check CHECK ((placement_epoch >= 1)),
     CONSTRAINT delivery_revisions_request_digest_check CHECK ((request_digest ~ '^[0-9a-f]{64}$'::text)),
-    CONSTRAINT delivery_revisions_revision_check CHECK ((revision >= 1))
+    CONSTRAINT delivery_revisions_revision_check CHECK ((revision >= 1)),
+    CONSTRAINT delivery_revisions_snapshot_digest CHECK ((snapshot_digest = encode(sha256(snapshot), 'hex'::text)))
 );
 
 ALTER TABLE ONLY public.delivery_revisions FORCE ROW LEVEL SECURITY;
@@ -1474,10 +1478,10 @@ ALTER TABLE ONLY public.cost_counters
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_pkey PRIMARY KEY (id);
 
--- Name: delivery_commands delivery_commands_environment_uid_cell_id_placement_epoch_r_key; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: delivery_commands delivery_commands_key; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_commands
-    ADD CONSTRAINT delivery_commands_environment_uid_cell_id_placement_epoch_r_key UNIQUE (environment_uid, cell_id, placement_epoch, revision, kind);
+    ADD CONSTRAINT delivery_commands_key UNIQUE (environment_uid, cell_id, placement_epoch, revision, kind);
 
 -- Name: delivery_commands delivery_commands_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -1489,10 +1493,20 @@ ALTER TABLE ONLY public.delivery_commands
 ALTER TABLE ONLY public.delivery_environments
     ADD CONSTRAINT delivery_environments_pkey PRIMARY KEY (environment_uid);
 
--- Name: delivery_revisions delivery_revisions_environment_uid_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: delivery_environments delivery_environments_uid_tenant; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_environments
+    ADD CONSTRAINT delivery_environments_uid_tenant UNIQUE (environment_uid, tenant_id);
+
+-- Name: delivery_revisions delivery_revisions_command_key; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_revisions
-    ADD CONSTRAINT delivery_revisions_environment_uid_operation_id_key UNIQUE (environment_uid, operation_id);
+    ADD CONSTRAINT delivery_revisions_command_key UNIQUE (environment_uid, revision, tenant_id, placement_epoch, cell_id, snapshot_digest);
+
+-- Name: delivery_revisions delivery_revisions_operation; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_revisions
+    ADD CONSTRAINT delivery_revisions_operation UNIQUE (environment_uid, operation_id);
 
 -- Name: delivery_revisions delivery_revisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -2310,20 +2324,25 @@ ALTER TABLE ONLY public.cost_counters
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT;
 
--- Name: delivery_commands delivery_commands_environment_uid_revision_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: delivery_commands delivery_commands_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_commands
-    ADD CONSTRAINT delivery_commands_environment_uid_revision_fkey FOREIGN KEY (environment_uid, revision) REFERENCES public.delivery_revisions(environment_uid, revision) ON DELETE RESTRICT;
+    ADD CONSTRAINT delivery_commands_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
+
+-- Name: delivery_commands delivery_commands_revision; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_commands
+    ADD CONSTRAINT delivery_commands_revision FOREIGN KEY (environment_uid, revision, tenant_id, placement_epoch, revision_cell_id, snapshot_digest) REFERENCES public.delivery_revisions(environment_uid, revision, tenant_id, placement_epoch, cell_id, snapshot_digest) ON DELETE RESTRICT;
 
 -- Name: delivery_environments delivery_environments_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_environments
     ADD CONSTRAINT delivery_environments_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
 
--- Name: delivery_revisions delivery_revisions_environment_uid_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: delivery_revisions delivery_revisions_environment; Type: FK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_revisions
-    ADD CONSTRAINT delivery_revisions_environment_uid_fkey FOREIGN KEY (environment_uid) REFERENCES public.delivery_environments(environment_uid) ON DELETE RESTRICT;
+    ADD CONSTRAINT delivery_revisions_environment FOREIGN KEY (environment_uid, tenant_id) REFERENCES public.delivery_environments(environment_uid, tenant_id) ON DELETE RESTRICT;
 
 -- Name: environment_demands environment_demands_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
