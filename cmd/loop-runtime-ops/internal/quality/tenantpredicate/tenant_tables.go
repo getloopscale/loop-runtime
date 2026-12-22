@@ -63,6 +63,9 @@ var TenantOwnedTables = []string{
 	"project_deletions",             // 000088: project deletions the worker carries out (#1011)
 	"registry_repository_deletions", // 000088: tenant image repositories to delete (#1018)
 	"environment_demands",           // 000089: CPU and memory admitted per environment (#1027)
+	"delivery_environments",         // 000092: environment UUIDs and delivery counters (#1094)
+	"delivery_revisions",            // 000092: delivery revisions and their snapshots (#1094)
+	"delivery_commands",             // 000092: the delivery outbox (#1094)
 }
 
 // TenantSelfTable is the table that IS the tenant identity. Queries on

@@ -456,6 +456,79 @@ CREATE TABLE public.custom_domains (
 
 ALTER TABLE ONLY public.custom_domains FORCE ROW LEVEL SECURITY;
 
+-- Name: delivery_commands; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_commands (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    environment_uid uuid NOT NULL,
+    cell_id text NOT NULL,
+    placement_epoch bigint NOT NULL,
+    revision bigint NOT NULL,
+    kind text NOT NULL,
+    snapshot_digest text NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    claim_id uuid,
+    claim_expires_at timestamp with time zone,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_error text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    completed_at timestamp with time zone,
+    CONSTRAINT delivery_commands_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT delivery_commands_check CHECK (((claim_id IS NULL) = (claim_expires_at IS NULL))),
+    CONSTRAINT delivery_commands_check1 CHECK (((state = 'pending'::text) = (completed_at IS NULL))),
+    CONSTRAINT delivery_commands_kind_check CHECK ((kind = ANY (ARRAY['apply'::text, 'retire'::text]))),
+    CONSTRAINT delivery_commands_placement_epoch_check CHECK ((placement_epoch >= 1)),
+    CONSTRAINT delivery_commands_revision_check CHECK ((revision >= 1)),
+    CONSTRAINT delivery_commands_snapshot_digest_check CHECK ((snapshot_digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT delivery_commands_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'acknowledged'::text, 'superseded'::text, 'failed'::text])))
+);
+
+ALTER TABLE ONLY public.delivery_commands FORCE ROW LEVEL SECURITY;
+
+-- Name: delivery_environments; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_environments (
+    environment_uid uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    project_id text NOT NULL,
+    environment text NOT NULL,
+    cell_id text NOT NULL,
+    placement_epoch bigint DEFAULT 1 NOT NULL,
+    last_revision bigint DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    deleted_at timestamp with time zone,
+    CONSTRAINT delivery_environments_last_revision_check CHECK ((last_revision >= 0)),
+    CONSTRAINT delivery_environments_placement_epoch_check CHECK ((placement_epoch >= 1))
+);
+
+ALTER TABLE ONLY public.delivery_environments FORCE ROW LEVEL SECURITY;
+
+-- Name: delivery_revisions; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_revisions (
+    environment_uid uuid NOT NULL,
+    revision bigint NOT NULL,
+    tenant_id text NOT NULL,
+    placement_epoch bigint NOT NULL,
+    cell_id text NOT NULL,
+    operation_id uuid NOT NULL,
+    operation_kind text NOT NULL,
+    request_digest text NOT NULL,
+    snapshot bytea NOT NULL,
+    snapshot_digest text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT delivery_revisions_check CHECK ((snapshot_digest = encode(sha256(snapshot), 'hex'::text))),
+    CONSTRAINT delivery_revisions_operation_kind_check CHECK ((operation_kind = ANY (ARRAY['deploy'::text, 'rollback'::text, 'promote'::text, 'scale'::text, 'domain'::text, 'pause'::text, 'resume'::text, 'remove_app'::text, 'compensation'::text, 'move'::text, 'delete'::text, 'run_definition'::text]))),
+    CONSTRAINT delivery_revisions_placement_epoch_check CHECK ((placement_epoch >= 1)),
+    CONSTRAINT delivery_revisions_request_digest_check CHECK ((request_digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT delivery_revisions_revision_check CHECK ((revision >= 1))
+);
+
+ALTER TABLE ONLY public.delivery_revisions FORCE ROW LEVEL SECURITY;
+
 -- Name: platform_events; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.platform_events (
@@ -1401,6 +1474,31 @@ ALTER TABLE ONLY public.cost_counters
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_pkey PRIMARY KEY (id);
 
+-- Name: delivery_commands delivery_commands_environment_uid_cell_id_placement_epoch_r_key; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_commands
+    ADD CONSTRAINT delivery_commands_environment_uid_cell_id_placement_epoch_r_key UNIQUE (environment_uid, cell_id, placement_epoch, revision, kind);
+
+-- Name: delivery_commands delivery_commands_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_commands
+    ADD CONSTRAINT delivery_commands_pkey PRIMARY KEY (id);
+
+-- Name: delivery_environments delivery_environments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_environments
+    ADD CONSTRAINT delivery_environments_pkey PRIMARY KEY (environment_uid);
+
+-- Name: delivery_revisions delivery_revisions_environment_uid_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_revisions
+    ADD CONSTRAINT delivery_revisions_environment_uid_operation_id_key UNIQUE (environment_uid, operation_id);
+
+-- Name: delivery_revisions delivery_revisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_revisions
+    ADD CONSTRAINT delivery_revisions_pkey PRIMARY KEY (environment_uid, revision);
+
 -- Name: early_access_grants early_access_grants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.early_access_grants
@@ -1762,6 +1860,10 @@ CREATE INDEX idx_custom_domains_status ON public.custom_domains USING btree (sta
 
 CREATE INDEX idx_custom_domains_tenant_project_app_env ON public.custom_domains USING btree (tenant_id, project_name, app_name, environment);
 
+-- Name: idx_delivery_commands_due; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_delivery_commands_due ON public.delivery_commands USING btree (cell_id, next_attempt_at) WHERE (state = 'pending'::text);
+
 -- Name: idx_env_targets_last_replicas_ready_at; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_env_targets_last_replicas_ready_at ON public.environment_targets USING btree (last_replicas_ready_at DESC) WHERE (last_replicas_ready_at IS NOT NULL);
@@ -2082,6 +2184,14 @@ CREATE INDEX storage_objects_tenant_usage ON public.storage_objects USING btree 
 
 CREATE UNIQUE INDEX uniq_preview_active_per_pr ON public.preview_environments USING btree (tenant_id, project_id, pr_number) WHERE (deleted_at IS NULL);
 
+-- Name: uq_delivery_commands_pending; Type: INDEX; Schema: public; Owner: -
+
+CREATE UNIQUE INDEX uq_delivery_commands_pending ON public.delivery_commands USING btree (environment_uid, cell_id) WHERE (state = 'pending'::text);
+
+-- Name: uq_delivery_environments_live; Type: INDEX; Schema: public; Owner: -
+
+CREATE UNIQUE INDEX uq_delivery_environments_live ON public.delivery_environments USING btree (tenant_id, project_id, environment) WHERE (deleted_at IS NULL);
+
 -- Name: uq_lens_fired_alerts_transition; Type: INDEX; Schema: public; Owner: -
 
 CREATE UNIQUE INDEX uq_lens_fired_alerts_transition ON public.lens_fired_alerts USING btree (rule_id, transition_id);
@@ -2199,6 +2309,21 @@ ALTER TABLE ONLY public.cost_counters
 
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT;
+
+-- Name: delivery_commands delivery_commands_environment_uid_revision_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_commands
+    ADD CONSTRAINT delivery_commands_environment_uid_revision_fkey FOREIGN KEY (environment_uid, revision) REFERENCES public.delivery_revisions(environment_uid, revision) ON DELETE RESTRICT;
+
+-- Name: delivery_environments delivery_environments_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_environments
+    ADD CONSTRAINT delivery_environments_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
+
+-- Name: delivery_revisions delivery_revisions_environment_uid_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_revisions
+    ADD CONSTRAINT delivery_revisions_environment_uid_fkey FOREIGN KEY (environment_uid) REFERENCES public.delivery_environments(environment_uid) ON DELETE RESTRICT;
 
 -- Name: environment_demands environment_demands_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -2523,6 +2648,42 @@ CREATE POLICY custom_domains_tenant_isolation ON public.custom_domains USING ((t
 -- Name: custom_domains custom_domains_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY custom_domains_worker_cross_tenant ON public.custom_domains TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: delivery_commands; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_commands ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_commands delivery_commands_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_commands_tenant_isolation ON public.delivery_commands USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_commands delivery_commands_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_commands_worker_cross_tenant ON public.delivery_commands TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: delivery_environments; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_environments ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_environments delivery_environments_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_environments_tenant_isolation ON public.delivery_environments USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_environments delivery_environments_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_environments_worker_cross_tenant ON public.delivery_environments TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: delivery_revisions; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_revisions ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_revisions delivery_revisions_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_revisions_tenant_isolation ON public.delivery_revisions USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_revisions delivery_revisions_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_revisions_worker_cross_tenant ON public.delivery_revisions TO loop_runtime_worker USING (true) WITH CHECK (true);
 
 -- Name: environment_demands; Type: ROW SECURITY; Schema: public; Owner: -
 
