@@ -27,7 +27,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the barrier fences the platform namespace", Edits: []mutationtest.Edit{
 		{File: "../barrier/webhook.go", From: "if len(platform) > 0 {", To: "if len(platform) > 0 && false {"}},
 		CaughtBy: []string{"TestEveryOperatorWriteReachesTheBarrier"},
-		Cause:    "the operator's write in the platform namespace"},
+		Cause:    "the barrier refused the operator's write in the platform namespace"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

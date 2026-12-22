@@ -114,9 +114,16 @@ helm install argo-rollouts "$work/argo-rollouts-wrapper" --namespace argo-rollou
   --wait --timeout 5m
 
 # Every controller container, init containers included, runs one of the pinned images, by the
-# digest the node pulled, and every pinned image runs.
+# digest the node pulled, and every pinned image runs. The containers come from each pod's
+# spec, so a declared container the status does not report yet is listed with no imageID and
+# fails the check instead of going unseen.
 for ns in cert-manager traefik argo-rollouts; do
-  kubectl get pods -n "$ns" -o jsonpath='{range .items[*].status.initContainerStatuses[*]}{.name}{"\t"}{.imageID}{"\n"}{end}{range .items[*].status.containerStatuses[*]}{.name}{"\t"}{.imageID}{"\n"}{end}'
+  kubectl get pods -n "$ns" -o json | jq -r '
+    .items[] | . as $pod
+    | ((.status.initContainerStatuses // []) + (.status.containerStatuses // [])) as $statuses
+    | ((.spec.initContainers // []) + .spec.containers)[] | .name as $name
+    | [$pod.metadata.name + "/" + $name, ([$statuses[] | select(.name == $name) | .imageID][0] // "")]
+    | @tsv'
 done | bash "$here/check-images.sh" "$images"
 
 # Two Traefik replicas, each ready: the routing tests tell one router from the other.

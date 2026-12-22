@@ -23,6 +23,9 @@ type mutant struct {
 }
 
 var mutants = []mutant{
+	{"an environment may hold the platform namespace", []edit{{"record.go",
+		"if slices.Contains(namespaces, s.Namespace) {", "if slices.Contains(namespaces, s.Namespace) && false {"}},
+		[]string{"TestPlatformNamespaceIsNeverAnEnvironmentNamespace"}},
 	{"a 5xx is a definite answer", []edit{{"evidence.go",
 		"return (code >= 200 && code < 300) || (code >= 400 && code < 500 && code != 408)", "return code >= 200"}},
 		[]string{"TestTimeoutIsNotProof", "TestAuditEvidenceNeedsOneDefiniteEndOfThisAttempt"}},

@@ -84,9 +84,17 @@ func TestArgoControllerRunsAnalysisRuns(t *testing.T) {
 // refusedByBarrier fails unless err is the barrier webhook's refusal.
 func refusedByBarrier(t *testing.T, what string, err error) {
 	t.Helper()
-	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), barrier.WebhookName) {
-		t.Errorf("%s was not refused by the barrier: %v", what, err)
+	switch {
+	case err == nil:
+		t.Errorf("%s was not refused by the barrier", what)
+	case !refusal(err):
+		t.Errorf("%s failed, but not by the barrier's refusal: %v", what, err)
 	}
+}
+
+// refusal tells whether the barrier's webhook refused a write.
+func refusal(err error) bool {
+	return apierrors.IsForbidden(err) && strings.Contains(err.Error(), barrier.WebhookName)
 }
 
 // Every write of the operator outside the platform namespace reaches the barrier: an
@@ -114,8 +122,11 @@ func TestEveryOperatorWriteReachesTheBarrier(t *testing.T) {
 	_, err = w.Create(ctx, analysisRun(unlabeled, "unlabeled"))
 	refusedByBarrier(t, "an AnalysisRun in a namespace without the environment label", err)
 	platform := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: "reach-" + runID}}
-	if err := op.Create(ctx, platform); err != nil {
-		t.Errorf("the operator's write in the platform namespace: %v", err)
+	switch err := op.Create(ctx, platform); {
+	case refusal(err):
+		t.Errorf("the barrier refused the operator's write in the platform namespace: %v", err)
+	case err != nil:
+		t.Errorf("the operator's write in the platform namespace failed: %v", err)
 	}
 }
 
@@ -168,9 +179,11 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 	if err := verifier().Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotDrained) {
 		t.Fatalf("the environment ended with the AnalysisRun CREATE held: %v", err)
 	}
-	// The namespace controller finalizes the empty namespace while the CREATE is held. The
-	// hold point answers within the webhook's 30 seconds.
+	// The namespace controller finalizes the empty namespaces while the CREATE is held. The
+	// hold point answers within the webhook's 30 seconds. With app gone too, only the stored
+	// AnalysisRun can keep the environment from being absent.
 	waitGone(t, exec, 20*time.Second)
+	waitGone(t, app, 5*time.Second)
 
 	release()
 	within(t, "the end of the held CREATE", time.Minute, created)
@@ -191,7 +204,7 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 	if orphan.GetUID() != attempt.UID {
 		t.Fatalf("the AnalysisRun in %s has UID %s, the attempt stored %s", exec, orphan.GetUID(), attempt.UID)
 	}
-	if err := verifier().Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotAbsent) {
+	if err := verifier().Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotAbsent) || !strings.Contains(err.Error(), "namespace "+exec+" holds") {
 		t.Fatalf("the environment ended with the AnalysisRun %s left in its gone namespace: %v", orphan.GetUID(), err)
 	}
 	// An administrator removes the orphan, by its UID.
