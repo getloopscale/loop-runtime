@@ -333,13 +333,18 @@ func Unpack(path, digest string, size int64, dest string) (int, error) {
 	}
 	// The private directories of this destination only: another destination
 	// in the same parent has its own lock, and its attempt may still run.
-	privatePrefix := "." + name + ".source-unpack-"
-	stale, err := filepath.Glob(filepath.Join(parent, privatePrefix+"*"))
+	// A prefix compared as a string, never a glob: a name can hold pattern
+	// characters.
+	privatePrefix := privateUnpackPrefix(name)
+	entries, err := os.ReadDir(filepath.Join(parent, "."))
 	if err != nil {
 		return 0, fmt.Errorf("list earlier unpack dirs: %w", err)
 	}
-	for _, dir := range stale {
-		if err := os.RemoveAll(dir); err != nil {
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), privatePrefix) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(parent, e.Name())); err != nil {
 			return 0, fmt.Errorf("remove the unpack dir of an earlier attempt: %w", err)
 		}
 	}
@@ -447,4 +452,12 @@ func writeIdentity(identityPath, digest string, size int64, files int) error {
 		return fmt.Errorf("record the unpacked archive: %w", err)
 	}
 	return nil
+}
+
+// privateUnpackPrefix names the private directories of the destination name:
+// the hash of the name, fixed in length, so no other destination's prefix
+// starts with it, whatever the two names hold.
+func privateUnpackPrefix(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return ".source-unpack-" + hex.EncodeToString(sum[:]) + "-"
 }

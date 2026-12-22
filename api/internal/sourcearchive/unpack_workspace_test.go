@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
@@ -64,7 +65,7 @@ func TestUnpackPublishesTheTreeByOneRenameAndResumesAfterACrash(t *testing.T) {
 	dest := filepath.Join(volume, "source")
 
 	t.Run("a crash before the rename", func(t *testing.T) {
-		crashed := filepath.Join(volume, ".source.source-unpack-123")
+		crashed := filepath.Join(volume, sourcearchive.PrivateUnpackPrefix(dest)+"123")
 		if err := os.MkdirAll(filepath.Join(crashed, "lib"), 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -83,7 +84,7 @@ func TestUnpackPublishesTheTreeByOneRenameAndResumesAfterACrash(t *testing.T) {
 		if b, _ := os.ReadFile(filepath.Join(dest, "main.go")); string(b) != "package main" {
 			t.Fatalf("main.go = %q", b)
 		}
-		if leftovers, _ := filepath.Glob(filepath.Join(volume, ".source.source-unpack-*")); len(leftovers) != 0 {
+		if leftovers := privateDirs(t, volume, dest); len(leftovers) != 0 {
 			t.Fatalf("private directories left on the volume: %v", leftovers)
 		}
 	})
@@ -131,25 +132,61 @@ func TestARefusedUnpackLeavesTheWorkspaceEmpty(t *testing.T) {
 	}
 }
 
+// privateDirs lists the private unpack directories of dest in volume.
+func privateDirs(t *testing.T, volume, dest string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(volume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dirs []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), sourcearchive.PrivateUnpackPrefix(dest)) {
+			dirs = append(dirs, e.Name())
+		}
+	}
+	return dirs
+}
+
 // Each destination has its own lock, so an attempt for one must not touch the
 // private directory of an attempt for another destination in the same parent,
-// which may still be extracting.
+// which may still be extracting, whatever the two names: one that extends the
+// other's private prefix, or names a glob would read as a pattern. And an
+// attempt removes the private directories of its own destination whatever its
+// name.
 func TestUnpackRemovesOnlyThePrivateDirectoriesOfItsOwnDestination(t *testing.T) {
 	path, got := pack(t, tarGz(t, entry{name: "main.go", body: "package main"}), 0)
-	volume := t.TempDir()
-	other := filepath.Join(volume, ".other.source-unpack-7")
-	if err := os.MkdirAll(other, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(other, "half.go"), []byte("half"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	for _, pair := range [][2]string{
+		{"source", "other"},
+		{"source", "source.source-unpack-other"},
+		{"src[1]", "src1"},
+		{"s*", "source"},
+		{"a?c", "abc"},
+	} {
+		t.Run(pair[0]+" beside "+pair[1], func(t *testing.T) {
+			volume := t.TempDir()
+			dest, other := filepath.Join(volume, pair[0]), filepath.Join(volume, pair[1])
+			running := filepath.Join(volume, sourcearchive.PrivateUnpackPrefix(other)+"7")
+			crashed := filepath.Join(volume, sourcearchive.PrivateUnpackPrefix(dest)+"9")
+			for _, dir := range []string{running, crashed} {
+				if err := os.MkdirAll(dir, 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "half.go"), []byte("half"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 
-	if _, err := sourcearchive.Unpack(path, got.Digest, got.Size, filepath.Join(volume, "source")); err != nil {
-		t.Fatal(err)
-	}
+			if _, err := sourcearchive.Unpack(path, got.Digest, got.Size, dest); err != nil {
+				t.Fatal(err)
+			}
 
-	if b, err := os.ReadFile(filepath.Join(other, "half.go")); err != nil || string(b) != "half" {
-		t.Fatalf("the private directory of another destination was touched: %q, %v", b, err)
+			if b, err := os.ReadFile(filepath.Join(running, "half.go")); err != nil || string(b) != "half" {
+				t.Fatalf("the private directory of %s was touched: %q, %v", pair[1], b, err)
+			}
+			if leftovers := privateDirs(t, volume, dest); len(leftovers) != 0 {
+				t.Fatalf("the private directories of %s were left: %v", pair[0], leftovers)
+			}
+		})
 	}
 }
