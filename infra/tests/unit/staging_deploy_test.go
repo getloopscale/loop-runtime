@@ -66,6 +66,16 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("{}"))
 	case r.URL.Path == "/repos/"+deployRepo+"/actions/runs":
 		_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": f.runs})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/"+deployRepo+"/commits/") && strings.HasSuffix(r.URL.Path, "/statuses"):
+		// The statuses of one commit, newest first, as GitHub lists them.
+		sha := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/repos/"+deployRepo+"/commits/"), "/statuses")
+		list := []map[string]string{}
+		for i := len(f.statuses) - 1; i >= 0; i-- {
+			if f.statuses[i]["sha"] == sha {
+				list = append(list, f.statuses[i])
+			}
+		}
+		_ = json.NewEncoder(w).Encode(list)
 	case strings.HasPrefix(r.URL.Path, "/repos/"+deployRepo+"/commits/"):
 		_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]any{"committer": map[string]any{"date": f.committed.UTC().Format(time.RFC3339)}}})
 	case r.URL.Path == "/token" && f.registryLogin == "":
@@ -90,6 +100,13 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "unexpected "+r.Method+" "+r.URL.String(), http.StatusTeapot)
 	}
+}
+
+// post records a status on a commit, as the validation posts its own.
+func (f *fakeGitHub) post(sha, context, state string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statuses = append(f.statuses, map[string]string{"sha": sha, "context": context, "state": state})
 }
 
 func (f *fakeGitHub) contexts() []string {
@@ -319,7 +336,7 @@ func TestStagingDeployDoesNotValidateACommitThatFailedToDeploy(t *testing.T) {
 
 func TestStagingDeployFailsWhenTheValidationFails(t *testing.T) {
 	h := newDeployHarness(t)
-	h.commit(stagingPins + "# change\n")
+	sha := h.commit(stagingPins + "# change\n")
 	h.artifactsRun("completed", "success")
 	h.validateExit = "1"
 
@@ -331,7 +348,8 @@ func TestStagingDeployFailsWhenTheValidationFails(t *testing.T) {
 	if got := strings.Join(h.github.contexts(), ","); got != "staging/deploy=pending,staging/deploy=success" {
 		t.Errorf("statuses %s: the deploy itself succeeded, the validation reports its own", got)
 	}
-	// The commit stays handled: a failed validation is not retried every five minutes.
+	// The commit stays handled: a validation that reported its failure is not retried.
+	h.github.post(sha, "staging/validate", "failure")
 	if out, err := h.deploy(); err != nil {
 		t.Fatalf("second run failed: %v\n%s", err, out)
 	}
@@ -1043,5 +1061,61 @@ func TestStagingDeployHandsNothingOverWhenThePlatformFails(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(h.state, "validate-next")); !os.IsNotExist(err) {
 		t.Errorf("a failed deploy handed a commit to the validation: %v", err)
+	}
+}
+
+// A deployed head whose validation never posted staging/validate (the rebuild took the lock
+// before the validation unit, or the unit could not start) is not left that way in silence: the
+// next run of the timer hands it to its validation again, without deploying it again (#1123).
+func TestStagingDeployStartsTheMissingValidationOfTheDeployedHead(t *testing.T) {
+	h := newDeployHarness(t)
+	sha := h.commit(stagingPins + "# change\n")
+	h.artifactsRun("completed", "success")
+
+	for range 2 {
+		if out, err := h.deploy(); err != nil {
+			t.Fatalf("deploy failed: %v\n%s", err, out)
+		}
+	}
+
+	if got := h.validatedCommits(); len(got) != 2 || got[1] != sha {
+		t.Errorf("validated %v, want %s handed over again by the second run", got, sha)
+	}
+	if calls := h.deployedTags(); len(calls) != 1 {
+		t.Errorf("the platform ran %d times, want 1: only the validation was missing", len(calls))
+	}
+}
+
+func TestStagingDeployLeavesAHeadWithAValidateStatusAlone(t *testing.T) {
+	for _, state := range []string{"pending", "success", "failure", "error"} {
+		h := newDeployHarness(t)
+		sha := h.commit(stagingPins + "# change\n")
+		h.artifactsRun("completed", "success")
+		if out, err := h.deploy(); err != nil {
+			t.Fatalf("deploy failed: %v\n%s", err, out)
+		}
+		h.github.post(sha, "staging/validate", state)
+
+		if out, err := h.deploy(); err != nil {
+			t.Fatalf("second run failed: %v\n%s", err, out)
+		}
+
+		if got := h.validatedCommits(); len(got) != 1 {
+			t.Errorf("staging/validate %s: validated %d times, want once", state, len(got))
+		}
+	}
+}
+
+func TestStagingDeployDoesNotValidateAHeadWhoseDeployFailed(t *testing.T) {
+	h := newDeployHarness(t)
+	h.commit(stagingPins + "# change\n")
+	h.artifactsRun("completed", "success")
+	h.exitCode = "3"
+	_, _ = h.deploy()
+
+	_, _ = h.deploy()
+
+	if got := h.validatedCommits(); len(got) != 0 {
+		t.Errorf("validated %v, a commit whose deploy failed", got)
 	}
 }
