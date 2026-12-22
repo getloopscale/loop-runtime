@@ -20,8 +20,9 @@
 #              carry OpenBao's audit trail. Ends with network-check.sh. Refuses without both halves of the AppRole.
 #
 # The core and middlewares stages, which upgrade loop-runtime-api, first check the clone runner
-# the build sync would select (infra/helmfile/scripts/clone-runner-check.sh) and stop when it
-# cannot unpack the sources the API publishes.
+# the build sync would select (infra/helmfile/scripts/clone-runner-check.sh), then sync the
+# clone templates alone and prove them installed (clone-runner-installed-check.sh), and stop
+# before the API moves when either fails.
 #
 # The platform phase is also five stages a pipeline can run one at a time and retry alone:
 # `core`, `build`, `cell-0`, `cell-1` and `middlewares` (the second core sync, the secrets
@@ -127,16 +128,29 @@ require_platform() {
   fi
 }
 
-# runner_check: the clone runner the build sync would select must unpack the sources
-# loop-runtime-api publishes. Every sync that moves the API runs it first, so no caller of
-# this script can upgrade the API ahead of a runner that cannot open its sources.
-runner_check() {
+# templates_before_api: every sync that moves loop-runtime-api runs it first. The clone
+# runner the build sync would select must unpack the sources the API publishes; then, on a
+# build cluster that has a build release, the clone templates are synced alone and proved
+# installed (release deployed, pinned runner, the chart's clone step), so the API never runs
+# ahead of templates that cannot open its sources. A template that did not install stops the
+# stage, and this script, before the API moves.
+templates_before_api() {
   bash infra/helmfile/scripts/clone-runner-check.sh build infra/helmfile/environments/preprod.yaml
+  # In a subshell: the address read for this sync is not handed to the stage, which reads
+  # it from the clusters it syncs.
+  if [[ "$(bash infra/helmfile/scripts/build-release-present.sh build)" == yes ]]; then
+    (
+      unset LOOP_RUNTIME_CELL_CONTEXT
+      known metrics-store
+      sync build --selector name=loop-runtime-build-cwts
+    )
+  fi
+  bash infra/helmfile/scripts/clone-runner-installed-check.sh --before-api build infra/helmfile/environments/preprod.yaml
 }
 
 stage_core() {
   unset LOOP_RUNTIME_CELL_CONTEXT
-  runner_check
+  templates_before_api
   # The cells' Traefik CRDs before the API that renders body caps with disableResponseBuffer,
   # which an older CRD drops without an error (#678).
   bash infra/staging/traefik-crds.sh "${cells[@]}"
@@ -149,7 +163,7 @@ stage_build() {
   unset LOOP_RUNTIME_CELL_CONTEXT
   known metrics-store
   sync build
-  # The clone templates the build sync installed run the runner runner_check checked.
+  # The clone templates the build sync installed are the ones the API needs.
   bash infra/helmfile/scripts/clone-runner-installed-check.sh build infra/helmfile/environments/preprod.yaml
   address loki
   output LOOP_RUNTIME_LOKI_ALB_DNS_NAME
@@ -168,7 +182,7 @@ stage_middlewares() {
   unset LOOP_RUNTIME_CELL_CONTEXT
   known metrics-store
   known loki
-  runner_check
+  templates_before_api
   sync core --selector name=promtail --selector name=loop-runtime-api --selector name=grafana --selector name=loop-edge
   sync secrets --kube-context secrets --selector name=openbao-snapshot-agent --selector name=promtail --selector name=prometheus-agent
   # Traefik disables a route whose middleware does not exist, and these are in no release.

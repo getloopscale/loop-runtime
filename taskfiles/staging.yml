@@ -475,8 +475,14 @@ tasks:
         # disableResponseBuffer, which an older CRD drops without an error (#678).
         bash infra/staging/traefik-crds.sh cell-0 cell-1
         # The runner the build sync will select must unpack the sources the API publishes,
-        # checked before the core sync upgrades the API.
+        # checked before the core sync upgrades the API. Then the clone templates go first,
+        # alone, and are proved installed: the API never runs ahead of templates that cannot
+        # open its sources, and a template that did not install stops the deploy here.
         bash infra/helmfile/scripts/clone-runner-check.sh build infra/helmfile/environments/staging.yaml ${STAGING_STATE_VALUES:+"$STAGING_STATE_VALUES"}
+        if [ "$(bash infra/helmfile/scripts/build-release-present.sh build)" = yes ]; then
+          bash infra/staging/retry.sh helmfile --selector name=loop-runtime-build-cwts -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        fi
+        bash infra/helmfile/scripts/clone-runner-installed-check.sh --before-api build infra/helmfile/environments/staging.yaml ${STAGING_STATE_VALUES:+"$STAGING_STATE_VALUES"}
         bash infra/staging/retry.sh helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         bash infra/staging/retry.sh helmfile -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         # The clone templates the build sync installed run the runner checked above.

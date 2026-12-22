@@ -29,12 +29,10 @@ fail() { log "$*"; exit 1; }
 
 image=$("$(dirname "$0")/clone-runner-image.sh" "$env_file" "$state_values")
 
-if ! out=$(kubectl --context "$context" get namespace argo -o name 2>&1); then
-  if [[ "$out" == *'namespaces "argo" not found'* ]]; then
-    log "no build release on $context yet; its release hook checks $image"
-    exit 0
-  fi
-  fail "cannot read the build cluster $context: $out"
+present=$("$(dirname "$0")/build-release-present.sh" "$context") || fail "cannot tell whether $context has a build release"
+if [[ "$present" == no ]]; then
+  log "no build release on $context yet; its release hook checks $image"
+  exit 0
 fi
 
 # The chart's own hook Job, run as a Job of this check alone (run-own-job.sh): two deploys
