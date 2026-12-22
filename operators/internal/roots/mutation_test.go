@@ -104,6 +104,10 @@ var mutants = []mutationtest.Mutant{
 		{File: "record.go", From: "if !slices.Contains(b.Namespaces, namespace) {", To: "if !slices.Contains(b.Namespaces, namespace) && false {"}},
 		CaughtBy: []string{"TestRootsOutsideTheEnvironmentAreRefused"},
 		Cause:    "roots in"},
+	{Name: "a root is Gone with a write pending in its namespace", Edits: []mutationtest.Edit{
+		{File: "retire.go", From: "if a.Namespace == r.Namespace {", To: "if a.Namespace == r.Namespace && false {"}},
+		CaughtBy: []string{"TestRootIsNotGoneWhileAWriteIsPending"},
+		Cause:    "is Gone with a write of a dependent pending"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

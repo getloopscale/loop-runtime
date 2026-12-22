@@ -117,7 +117,8 @@ type Deleter struct {
 //
 // Every state Delete records is a decision on the record it read first: it is written on
 // condition that the record is still at that version, and a change in between (a UID
-// recorded, a root admitted) returns ErrChanged without writing.
+// recorded, a write admitted) returns ErrStaleDecision without writing; a DELETE already sent
+// stands, and the next call lists again.
 func (d *Deleter) Delete(ctx context.Context, environment, name string) (State, error) {
 	b, err := d.Store.Writes.Get(ctx, environment)
 	if err != nil {
@@ -176,8 +177,16 @@ func (d *Deleter) Delete(ctx context.Context, environment, name string) (State, 
 }
 
 // gone records a root whose object is gone as Gone once nothing names it as owner; until then
-// it stays Terminating. A root without a recorded UID is looked up by group and name.
+// it stays Terminating. A root without a recorded UID is looked up by group and name. A write
+// pending in the namespace on the record read may store a dependent after the listing without
+// changing the record, so the root stays Terminating until the barrier has none; a write
+// admitted after the read changes the record and refuses the decision.
 func (d *Deleter) gone(ctx context.Context, environment string, b barrier.Record, r Record, root Root) (State, error) {
+	for _, a := range b.Pending {
+		if a.Namespace == r.Namespace {
+			return d.mark(ctx, environment, b, r, root.Name, StateTerminating)
+		}
+	}
 	owner := barrier.Owner{UID: root.UID, Group: root.Group, Name: root.Name}
 	owned, err := d.Dependents.Owned(ctx, r.Namespace, owner, b.GVRs())
 	if err != nil {
@@ -204,7 +213,7 @@ func (d *Deleter) mark(ctx context.Context, environment string, b barrier.Record
 	}
 	err := d.Store.Writes.CommitExtra(ctx, environment, b, extra)
 	if apierrors.IsConflict(err) {
-		return "", fmt.Errorf("%w: the record of %s changed while %s was decided %s", ErrChanged, environment, name, state)
+		return "", fmt.Errorf("%w: the record of %s changed while %s was decided %s", ErrStaleDecision, environment, name, state)
 	}
 	if err != nil {
 		return "", err

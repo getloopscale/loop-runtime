@@ -432,8 +432,8 @@ func (r recording) Owned(ctx context.Context, namespace string, owner barrier.Ow
 }
 
 // The decision that a root is gone holds only for the record it was taken on. The UID is
-// recorded while the dependents are listed: nothing is written, and the next call decides on
-// the UID.
+// recorded while the dependents are listed: nothing is written (ErrStaleDecision, not
+// ErrChanged, which says a DELETE was refused), and the next call decides on the UID.
 func TestGoneIsDecidedOnTheRecordItRead(t *testing.T) {
 	env := environment(t, "decided")
 	uid := unrecordedRoot(t, env)
@@ -445,7 +445,7 @@ func TestGoneIsDecidedOnTheRecordItRead(t *testing.T) {
 	gadgetChild(t, env, "srv-r2-other", metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "renamed", UID: uid})
 	d := deleter()
 	d.Dependents = recording{Dependents: d.Dependents, env: env, name: "srv-r2", uid: uid}
-	if st, err := d.Delete(context.Background(), env, "srv-r2"); !errors.Is(err, roots.ErrChanged) {
+	if st, err := d.Delete(context.Background(), env, "srv-r2"); !errors.Is(err, roots.ErrStaleDecision) {
 		t.Fatalf("a decision on an older record was written: state %s, %v", st, err)
 	}
 	if st := state(t, env, "srv-r2"); st != roots.StateRetiring {
@@ -485,6 +485,10 @@ func TestDependentOfARecordedResourceIsFound(t *testing.T) {
 		Group: gadgetsGVR.Group, Version: gadgetsGVR.Version, Resource: gadgetsGVR.Resource, Namespace: env, Name: "srv-r1-child", Generation: 1}); err != nil {
 		t.Fatal(err)
 	}
+	// The write ended (its answer arrived): the resource stays on record, nothing is pending.
+	if err := writes().Resolve(ctx, env, barrier.Evidence{Attempt: "gadget", Kind: barrier.EvidenceAnswer, Code: 201}); err != nil {
+		t.Fatal(err)
+	}
 	if err := admin.Delete(ctx, root); err != nil {
 		t.Fatal(err)
 	}
@@ -507,5 +511,45 @@ func TestRootsOutsideTheEnvironmentAreRefused(t *testing.T) {
 	}
 	if err := store().Open(context.Background(), ns.Name, env); !errors.Is(err, barrier.ErrOutsideEnvironment) {
 		t.Fatalf("roots in %s for the environment %s: %v", env, ns.Name, err)
+	}
+}
+
+// landing stores a dependent after the dependents were listed, as a CREATE admitted at the
+// barrier whose answer was lost lands late: the record does not change.
+type landing struct {
+	roots.Dependents
+	land func()
+}
+
+func (l landing) Owned(ctx context.Context, namespace string, owner barrier.Owner, recorded []schema.GroupVersionResource) ([]string, error) {
+	owned, err := l.Dependents.Owned(ctx, namespace, owner, recorded)
+	l.land()
+	return owned, err
+}
+
+// A CREATE of a dependent is pending at the barrier when the root's object is gone. The
+// dependent is stored after the listing, without changing the record: the root is not Gone
+// while a write that can store a dependent is pending.
+func TestRootIsNotGoneWhileAWriteIsPending(t *testing.T) {
+	env := environment(t, "landing")
+	ctx := context.Background()
+	confirmed(t, env, 1, 1, component("srv", "a"))
+	confirmed(t, env, 1, 2, component("srv", "b"))
+	retire(t, env, 1, "srv-r1")
+	root := object(t, env, "srv-r1")
+	if err := writes().Admit(ctx, env, barrier.Attempt{ID: "child", Writer: "loop-runtime-operator", Verb: barrier.VerbCreate,
+		Group: gadgetsGVR.Group, Version: gadgetsGVR.Version, Resource: gadgetsGVR.Resource, Namespace: env, Name: "srv-r1-late", Generation: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	d := deleter()
+	d.Dependents = landing{Dependents: d.Dependents, land: func() {
+		gadgetChild(t, env, "srv-r1-late", metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: root.Name, UID: root.UID})
+	}}
+	st, err := d.Delete(ctx, env, "srv-r1")
+	if st == roots.StateGone || state(t, env, "srv-r1") == roots.StateGone {
+		t.Fatalf("srv-r1 is Gone with a write of a dependent pending (%v)", err)
 	}
 }
