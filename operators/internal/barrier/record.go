@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+// Package barrier keeps the writes of the cell operator from outliving the decision that sent
+// them (B9 in the operator deploy design).
+//
+// Each environment has one administrative record: the generation of the operator allowed to
+// write, the phase of the environment (Open, Closing, Deleted) and the writes admitted and not
+// yet resolved. The admission webhook adds a write to the record in the same conditional
+// update that reads the phase and the generation, so a write is admitted only while the
+// environment is open and for the current generation, and once admitted it is on record.
+// A pending write leaves the record only with evidence of that same attempt delivered to the
+// operator (a terminal answer, a read of the UID it stored, a moved precondition or an audit
+// event), again by a conditional update. An environment is deleted only once it is closing
+// and no write is pending.
+//
+// The record is a ConfigMap of the platform namespace. Every write to it carries the
+// resourceVersion it read, so two writers never overwrite each other.
+package barrier
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// Phase is the lifecycle phase of an environment.
+type Phase string
+
+const (
+	// PhaseOpen admits writes of the current generation.
+	PhaseOpen Phase = "Open"
+	// PhaseClosing admits nothing; the environment waits for its pending writes.
+	PhaseClosing Phase = "Closing"
+	// PhaseDeleted is final: the environment was closed with nothing pending.
+	PhaseDeleted Phase = "Deleted"
+)
+
+// Verb is what an admitted write does.
+type Verb string
+
+const (
+	VerbCreate Verb = "create"
+	VerbUpdate Verb = "update"
+)
+
+// Attempt is one request of the operator, as the webhook admits it. The operator gives every
+// request its own ID: it is the request's Audit-ID and the value of AttemptAnnotation on the
+// object, so a retry of the same object is another attempt.
+type Attempt struct {
+	ID         string `json:"id"`
+	Writer     string `json:"writer"`
+	Verb       Verb   `json:"verb"`
+	Group      string `json:"group"`
+	Resource   string `json:"resource"`
+	Namespace  string `json:"namespace"`
+	Name       string `json:"name"`
+	Generation int64  `json:"generation"`
+	// UID is, for a CREATE, the UID the API server gave the object before admission: only the
+	// object this attempt stores carries it. For an update, the UID of the object it changes.
+	UID types.UID `json:"uid"`
+	// ResourceVersion is, for an update, the version of the object the write is conditional
+	// on. Empty for a CREATE.
+	ResourceVersion string `json:"resourceVersion,omitempty"`
+}
+
+// Record is the state of one environment.
+type Record struct {
+	Generation int64
+	Phase      Phase
+	// Pending holds the admitted writes without evidence of their end, by attempt ID.
+	Pending map[string]Attempt
+	// version is the resourceVersion the record was read at.
+	version string
+}
+
+// Drained reports whether the environment is closing with nothing pending.
+func (r Record) Drained() bool { return r.Phase == PhaseClosing && len(r.Pending) == 0 }
+
+// PendingIDs returns the IDs of the pending writes, sorted.
+func (r Record) PendingIDs() []string {
+	ids := make([]string, 0, len(r.Pending))
+	for id := range r.Pending {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// Errors of the record. Each one refuses what was asked and changes nothing.
+var (
+	// ErrClosed: the environment is not open.
+	ErrClosed = errors.New("the environment is not open")
+	// ErrStaleGeneration: the attempt was sent by a generation that is no longer current.
+	ErrStaleGeneration = errors.New("the attempt's generation is not the current one")
+	// ErrEvidenceMismatch: the evidence is not about the pending attempt.
+	ErrEvidenceMismatch = errors.New("the evidence is not about this attempt")
+	// ErrNotDrained: the environment still has pending writes, or is not closing.
+	ErrNotDrained = errors.New("the environment is not drained")
+)
+
+const (
+	keyGeneration = "generation"
+	keyPhase      = "phase"
+	pendingPrefix = "pending."
+)
+
+// Store keeps the records of the environments as ConfigMaps of one namespace. Reads go to the
+// API server, never to a cache: a decision taken on a stale record would not be conditional
+// on what it read.
+type Store struct {
+	Client    client.Client
+	Namespace string
+}
+
+// Name is the ConfigMap that holds the record of an environment.
+func Name(environment string) string { return "barrier-" + environment }
+
+// Open creates the record of an environment for generation, open. An existing record is left
+// as it is.
+func (s *Store) Open(ctx context.Context, environment string, generation int64) error {
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: Name(environment)},
+		Data:       map[string]string{keyGeneration: strconv.FormatInt(generation, 10), keyPhase: string(PhaseOpen)},
+	}
+	if err := s.Client.Create(ctx, cm); err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("open the record of %s: %w", environment, err)
+	}
+	return nil
+}
+
+// Get reads the record of an environment.
+func (s *Store) Get(ctx context.Context, environment string) (Record, error) {
+	cm := &corev1.ConfigMap{}
+	if err := s.Client.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: Name(environment)}, cm); err != nil {
+		return Record{}, fmt.Errorf("read the record of %s: %w", environment, err)
+	}
+	return decode(cm)
+}
+
+func decode(cm *corev1.ConfigMap) (Record, error) {
+	gen, err := strconv.ParseInt(cm.Data[keyGeneration], 10, 64)
+	if err != nil {
+		return Record{}, fmt.Errorf("record %s: generation %q: %w", cm.Name, cm.Data[keyGeneration], err)
+	}
+	r := Record{Generation: gen, Phase: Phase(cm.Data[keyPhase]), Pending: map[string]Attempt{}, version: cm.ResourceVersion}
+	switch r.Phase {
+	case PhaseOpen, PhaseClosing, PhaseDeleted:
+	default:
+		return Record{}, fmt.Errorf("record %s: unknown phase %q", cm.Name, r.Phase)
+	}
+	for k, v := range cm.Data {
+		id, ok := strings.CutPrefix(k, pendingPrefix)
+		if !ok {
+			continue
+		}
+		var a Attempt
+		if err := json.Unmarshal([]byte(v), &a); err != nil {
+			return Record{}, fmt.Errorf("record %s: pending %s: %w", cm.Name, id, err)
+		}
+		if a.ID != id {
+			return Record{}, fmt.Errorf("record %s: pending key %s holds attempt %s", cm.Name, id, a.ID)
+		}
+		r.Pending[id] = a
+	}
+	return r, nil
+}
+
+// write stores r on condition that the record is still at the version r was read at. A
+// conflict returns an error apierrors.IsConflict recognizes.
+func (s *Store) write(ctx context.Context, environment string, r Record) error {
+	data := map[string]string{keyGeneration: strconv.FormatInt(r.Generation, 10), keyPhase: string(r.Phase)}
+	for id, a := range r.Pending {
+		b, err := json.Marshal(a)
+		if err != nil {
+			return err
+		}
+		data[pendingPrefix+id] = string(b)
+	}
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: Name(environment), ResourceVersion: r.version},
+		Data:       data,
+	}
+	if r.version == "" {
+		return errors.New("barrier: a record is written only after it was read")
+	}
+	return s.Client.Update(ctx, cm)
+}
+
+// change reads the record, lets decide compute the next one from it, and writes it on
+// condition that nothing changed since the read. On a conflict it reads again and decides
+// again, so every decision is taken on the record it replaces. decide returning an error
+// stops without writing.
+func (s *Store) change(ctx context.Context, environment string, decide func(*Record) (bool, error)) error {
+	for {
+		r, err := s.Get(ctx, environment)
+		if err != nil {
+			return err
+		}
+		write, err := decide(&r)
+		if err != nil || !write {
+			return err
+		}
+		err = s.write(ctx, environment, r)
+		if apierrors.IsConflict(err) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("write the record of %s: %w", environment, err)
+		}
+		return nil
+	}
+}
+
+// Admit puts the attempt on record, on condition that the environment is open and the
+// attempt's generation is the current one, both read in the update that adds it.
+func (s *Store) Admit(ctx context.Context, environment string, a Attempt) error {
+	if a.ID == "" {
+		return errors.New("barrier: an attempt needs an ID")
+	}
+	return s.change(ctx, environment, func(r *Record) (bool, error) {
+		if r.Phase != PhaseOpen {
+			return false, fmt.Errorf("%w: %s is %s", ErrClosed, environment, r.Phase)
+		}
+		if a.Generation != r.Generation {
+			return false, fmt.Errorf("%w: attempt of generation %d, current %d", ErrStaleGeneration, a.Generation, r.Generation)
+		}
+		if prev, ok := r.Pending[a.ID]; ok {
+			if prev == a {
+				return false, nil
+			}
+			return false, fmt.Errorf("barrier: attempt %s is already on record for another request", a.ID)
+		}
+		r.Pending[a.ID] = a
+		return true, nil
+	})
+}
+
+// Advance makes generation the current one: attempts of older generations are refused from
+// the moment the update lands.
+func (s *Store) Advance(ctx context.Context, environment string, generation int64) error {
+	return s.change(ctx, environment, func(r *Record) (bool, error) {
+		if generation <= r.Generation {
+			return false, fmt.Errorf("barrier: generation %d is not after %d", generation, r.Generation)
+		}
+		r.Generation = generation
+		return true, nil
+	})
+}
+
+// Close moves the environment from Open to Closing. From the moment the update lands, the
+// webhook admits nothing more for it. Closing a closing environment changes nothing.
+func (s *Store) Close(ctx context.Context, environment string) error {
+	return s.change(ctx, environment, func(r *Record) (bool, error) {
+		switch r.Phase {
+		case PhaseOpen:
+			r.Phase = PhaseClosing
+			return true, nil
+		case PhaseClosing:
+			return false, nil
+		default:
+			return false, fmt.Errorf("%w: %s is %s", ErrClosed, environment, r.Phase)
+		}
+	})
+}
+
+// MarkDeleted moves a drained environment to Deleted.
+func (s *Store) MarkDeleted(ctx context.Context, environment string) error {
+	return s.change(ctx, environment, func(r *Record) (bool, error) {
+		if r.Phase == PhaseDeleted {
+			return false, nil
+		}
+		if !r.Drained() {
+			return false, fmt.Errorf("%w: %s is %s with %d pending (%s)", ErrNotDrained, environment, r.Phase, len(r.Pending), strings.Join(r.PendingIDs(), ", "))
+		}
+		r.Phase = PhaseDeleted
+		return true, nil
+	})
+}
+
+// Resolve removes a pending attempt from the record, on evidence of that same attempt's end.
+// An attempt no longer on record (resolved before, or never admitted) changes nothing.
+func (s *Store) Resolve(ctx context.Context, environment string, ev Evidence) error {
+	return s.change(ctx, environment, func(r *Record) (bool, error) {
+		a, ok := r.Pending[ev.Attempt]
+		if !ok {
+			return false, nil
+		}
+		if err := ev.about(a); err != nil {
+			return false, err
+		}
+		delete(r.Pending, ev.Attempt)
+		return true, nil
+	})
+}
