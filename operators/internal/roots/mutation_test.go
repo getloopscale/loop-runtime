@@ -32,6 +32,14 @@ var mutants = []mutationtest.Mutant{
 		{File: "owners.go", From: "\t\tdefault:\n\t\t\treturn fmt.Errorf(", To: "\t\tdefault:\n\t\t\tcontinue\n\t\t\treturn fmt.Errorf("}},
 		CaughtBy: []string{"TestRouteToARootThatIsNotLiveIsRefused"},
 		Cause:    "a route to a service of the Kubernetes provider by name was admitted"},
+	{Name: "every Service of the platform's namespace is admitted", Edits: []mutationtest.Edit{
+		{File: "owners.go", From: "if PlatformServices[ref] {", To: "if ref.Namespace == \"keda\" {"}},
+		CaughtBy: []string{"TestRouteToARootThatIsNotLiveIsRefused"},
+		Cause:    "a route to another Service of the interceptor's namespace was admitted"},
+	{Name: "a platform Service is admitted by its name alone", Edits: []mutationtest.Edit{
+		{File: "owners.go", From: "if PlatformServices[ref] {", To: "if PlatformServices[barrier.ServiceRef{Namespace: \"keda\", Name: ref.Name}] {"}},
+		CaughtBy: []string{"TestRouteToARootThatIsNotLiveIsRefused"},
+		Cause:    "a route to a Service named as the interceptor in another namespace was admitted"},
 	{Name: "the barrier's admission of the roots leaves the routes out", Edits: []mutationtest.Edit{
 		{File: "owners.go", From: "return LiveRoutes(b, a)", To: "return nil"}},
 		CaughtBy: []string{"TestRouteToARootThatIsNotLiveIsRefused"},

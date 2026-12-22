@@ -158,6 +158,8 @@ func TestRouteToARootThatIsNotLiveIsRefused(t *testing.T) {
 		{"a Service of another namespace", barrier.ServiceRef{Namespace: env + "-other", Name: "web"}},
 		{"a TraefikService of another namespace", barrier.ServiceRef{Namespace: env + "-other", Name: "split", Provider: "TraefikService"}},
 		{"a service of the Kubernetes provider by name", barrier.ServiceRef{Name: env + "-srv-r1-80", Provider: "kubernetescrd"}},
+		{"another Service of the interceptor's namespace", barrier.ServiceRef{Namespace: "keda", Name: "keda-operator"}},
+		{"a Service named as the interceptor in another namespace", barrier.ServiceRef{Namespace: env + "-other", Name: "keda-add-ons-http-interceptor-proxy"}},
 	} {
 		err := s.Writes.Admit(ctx, env, route(env, "to-"+strings.ReplaceAll(refused.what, " ", "-"), refused.ref))
 		if !errors.Is(err, roots.ErrRouteNotLive) {
@@ -168,6 +170,9 @@ func TestRouteToARootThatIsNotLiveIsRefused(t *testing.T) {
 		{Namespace: env, Name: "srv-r2"},
 		{Namespace: env, Name: "split", Provider: "TraefikService"},
 		{Name: "noop", Provider: "internal"},
+		// The scale-to-zero interceptor, a platform Service that the renderer routes to
+		// (api/internal/manifests/renderer_ingress.go); it is never a root.
+		{Namespace: "keda", Name: "keda-add-ons-http-interceptor-proxy"},
 	} {
 		if err := s.Writes.Admit(ctx, env, route(env, "to-"+admitted.Name, admitted)); err != nil {
 			t.Errorf("a route to %+v was refused: %v", admitted, err)

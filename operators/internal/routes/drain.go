@@ -11,24 +11,27 @@ package routes
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
+	"time"
 	"unicode"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	httpstreamspdy "k8s.io/apimachinery/pkg/util/httpstream/spdy"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/transport/spdy"
 
-	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 )
 
@@ -48,6 +51,9 @@ type Routers struct {
 	// Port is the port of each router pod where its API listens, on the pod's loopback only
 	// (infra/helm/traefik/values.yaml).
 	Port string
+	// ReadTimeout bounds each read of a replica (Rawdata), the port forward included; zero
+	// means DefaultReadTimeout.
+	ReadTimeout time.Duration
 	// Fetch reads the runtime configuration of a router pod; nil reads Rawdata.
 	Fetch func(ctx context.Context, pod corev1.Pod) ([]byte, error)
 }
@@ -104,11 +110,12 @@ func (r Routers) Drained(ctx context.Context, namespace string, root roots.Root)
 	return nil
 }
 
-// desired returns the Services of namespace that the cell's routes lead to, through
-// TraefikServices, or an error wrapping ErrRouted when a routing object names the root.
+// desired returns the Services of namespace that the cell's routing objects lead to, or an
+// error wrapping ErrRouted when a routing object names the root. Traefik builds every routing
+// object, a TraefikService no route leads to included (pkg/provider/kubernetes/crd/kubernetes.go
+// in v3.8.2), so the Services each one names are installed, whatever leads to it.
 func (r Routers) desired(ctx context.Context, namespace, root string) (map[string]bool, error) {
-	var routing [][]reference
-	traefikServices := map[barrier.ServiceRef][]reference{}
+	leads := map[string]bool{}
 	for _, resource := range []string{resourceIngressRoutes, resourceTraefikServices, resourceMiddlewares} {
 		list, err := r.Dynamic.Resource(gvr(resource)).List(ctx, metav1.ListOptions{})
 		if err != nil {
@@ -124,33 +131,11 @@ func (r Routers) desired(ctx context.Context, namespace, root string) (map[strin
 				if names(ref, namespace, root) {
 					return nil, fmt.Errorf("%w: %s %s/%s routes to %s", ErrRouted, obj.GetKind(), obj.GetNamespace(), obj.GetName(), root)
 				}
-			}
-			if resource == resourceTraefikServices {
-				// A TraefikService routes only once a route leads to it.
-				traefikServices[barrier.ServiceRef{Namespace: obj.GetNamespace(), Name: obj.GetName()}] = refs
-				continue
-			}
-			routing = append(routing, refs)
-		}
-	}
-	leads := map[string]bool{}
-	var follow func(refs []reference, seen map[barrier.ServiceRef]bool)
-	follow = func(refs []reference, seen map[barrier.ServiceRef]bool) {
-		for _, ref := range refs {
-			switch {
-			case ref.Provider != "":
-			case ref.traefikService:
-				if !seen[ref.ServiceRef] {
-					seen[ref.ServiceRef] = true
-					follow(traefikServices[ref.ServiceRef], seen)
+				if ref.Provider == "" && !ref.traefikService && ref.Namespace == namespace {
+					leads[ref.Name] = true
 				}
-			case ref.Namespace == namespace:
-				leads[ref.Name] = true
 			}
 		}
-	}
-	for _, refs := range routing {
-		follow(refs, map[barrier.ServiceRef]bool{})
 	}
 	return leads, nil
 }
@@ -216,7 +201,7 @@ func (r Routers) replicaDrained(ctx context.Context, pod corev1.Pod, namespace, 
 	present, serving := map[string]string{}, map[string]bool{}
 	for _, services := range []map[string]builtService{c.Services, c.TCPServices, c.UDPServices} {
 		for key, svc := range services {
-			if svc.Metadata == nil || svc.Metadata.Kubernetes == nil {
+			if svc.Metadata == nil || svc.Metadata.Kubernetes == nil || len(svc.Metadata.Kubernetes.Sources) == 0 {
 				// A Kubernetes provider builds a balancer of servers from a Service and says
 				// which; one that does not cannot be told apart from the root's.
 				if len(svc.LoadBalancer) > 0 && kubernetesProvider(key) {
@@ -263,7 +248,13 @@ func (r Routers) Rawdata(ctx context.Context, pod corev1.Pod) ([]byte, error) {
 	if r.Config == nil {
 		return nil, errors.New("routes: no client configuration to forward a port with")
 	}
-	transport, upgrader, err := spdy.RoundTripperFor(r.Config)
+	timeout := r.ReadTimeout
+	if timeout <= 0 {
+		timeout = DefaultReadTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	transport, upgrader, err := forwardTransport(ctx, r.Config)
 	if err != nil {
 		return nil, err
 	}
@@ -301,6 +292,47 @@ func (r Routers) Rawdata(ctx context.Context, pod corev1.Pod) ([]byte, error) {
 		return nil, fmt.Errorf("/api/rawdata answered %s", resp.Status)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+}
+
+// DefaultReadTimeout bounds a read of a replica when Routers.ReadTimeout is zero.
+const DefaultReadTimeout = 30 * time.Second
+
+// forwardTransport is spdy.RoundTripperFor(config) with every connection it opens closed when
+// ctx ends. client-go neither sends the upgrade request with a context nor sets a deadline on
+// reading its answer, so an API server that accepts the request and never answers would hold
+// the read, and its connection, for good. The connections go straight to the API server, with
+// no proxy: the operator runs in the cluster.
+func forwardTransport(ctx context.Context, config *rest.Config) (http.RoundTripper, spdy.Upgrader, error) {
+	tlsConfig, err := rest.TLSConfigFor(config)
+	if err != nil {
+		return nil, nil, err
+	}
+	if tlsConfig == nil {
+		// With no TLS configuration of its own, the SPDY dialer would skip verification of
+		// an https server; verify it against the system roots instead.
+		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	dial := func(_ context.Context, network, address string) (net.Conn, error) {
+		var d net.Dialer
+		conn, err := d.DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		context.AfterFunc(ctx, func() { _ = conn.Close() })
+		return conn, nil
+	}
+	upgrader, err := httpstreamspdy.NewRoundTripperWithConfig(httpstreamspdy.RoundTripperConfig{
+		PingPeriod:       5 * time.Second,
+		UpgradeTransport: &http.Transport{TLSClientConfig: tlsConfig, DialContext: dial},
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	transport, err := rest.HTTPWrappersForConfig(config, upgrader)
+	if err != nil {
+		return nil, nil, err
+	}
+	return transport, upgrader, nil
 }
 
 // normalize is Traefik's provider.Normalize: every run of characters that are neither letters

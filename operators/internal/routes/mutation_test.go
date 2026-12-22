@@ -25,10 +25,26 @@ var mutants = []mutationtest.Mutant{
 		{File: "drain.go", From: "if !serving[name] {", To: "if !serving[name] && false {"}},
 		CaughtBy: []string{"TestReplicaWithoutTheDesiredRoutesIsNotDrained", "TestRouteThroughATraefikServiceIsRequiredInstalled"},
 		Cause:    "taken for drained (<nil>)"},
-	{Name: "the routes through a TraefikService are not followed", Edits: []mutationtest.Edit{
-		{File: "drain.go", From: "follow(traefikServices[ref.ServiceRef], seen)", To: "_ = traefikServices"}},
-		CaughtBy: []string{"TestRouteThroughATraefikServiceIsRequiredInstalled"},
+	{Name: "the Services of a TraefikService are not required installed", Edits: []mutationtest.Edit{
+		{File: "drain.go", From: "if ref.Provider == \"\" && !ref.traefikService && ref.Namespace == namespace {", To: "if ref.Provider == \"\" && !ref.traefikService && ref.Namespace == namespace && resource != resourceTraefikServices {"}},
+		CaughtBy: []string{"TestRouteThroughATraefikServiceIsRequiredInstalled", "TestUnroutedTraefikServiceIsRequiredInstalled"},
 		Cause:    "which no route leads to: its routes lag"},
+	{Name: "a service with no source is told apart from the root's", Edits: []mutationtest.Edit{
+		{File: "drain.go", From: " || len(svc.Metadata.Kubernetes.Sources) == 0 {", To: " {"}},
+		CaughtBy: []string{"TestReplicaWithEmptySourcesIsNotDrained"},
+		Cause:    "taken for drained (<nil>)"},
+	{Name: "the tap destinations of a Middleware are not read", Edits: []mutationtest.Edit{
+		{File: "references.go", From: ", {\"spec\", \"tap\", \"request\", \"service\"}, {\"spec\", \"tap\", \"response\", \"service\"}}", To: "}"}},
+		CaughtBy: []string{"TestReferencesReadEveryServiceOfARoutingObject", "TestRoutingObjectToTheRootIsNotDrained"},
+		Cause:    "TestRoutingObjectToTheRootIsNotDrained/tap_request"},
+	{Name: "a stalled read keeps its connection", Edits: []mutationtest.Edit{
+		{File: "drain.go", From: "context.AfterFunc(ctx, func() { _ = conn.Close() })", To: "_ = conn"}},
+		CaughtBy: []string{"TestStalledPortForwardIsClosedWithTheRead"},
+		Cause:    "the close of the stalled connection did not happen"},
+	{Name: "a read with no deadline of its own is unbounded", Edits: []mutationtest.Edit{
+		{File: "drain.go", From: "ctx, cancel := context.WithTimeout(ctx, timeout)", To: "ctx, cancel := context.WithCancel(ctx)\n\t_ = timeout"}},
+		CaughtBy: []string{"TestStalledPortForwardIsClosedWithTheRead"},
+		Cause:    "the end of a read with no deadline of its own did not happen"},
 	{Name: "a replica that does not answer is drained", Edits: []mutationtest.Edit{
 		{File: "drain.go", From: "raw, err := fetch(ctx, pod)\n\tif err != nil {\n", To: "raw, err := fetch(ctx, pod)\n\tif err != nil {\n\t\treturn nil\n\t}\n\tif false {\n"}},
 		CaughtBy: []string{"TestReplicaThatDoesNotAnswerIsNotDrained"},

@@ -85,10 +85,13 @@ func references(resource string, obj *unstructured.Unstructured) ([]reference, e
 			}
 		}
 	case resourceMiddlewares:
-		if m, ok, err := unstructured.NestedMap(obj.Object, "spec", "errors", "service"); err != nil {
-			return nil, err
-		} else if ok {
-			refs = append(refs, m)
+		// The error pages and the tap destinations of a request and of its response.
+		for _, path := range [][]string{{"spec", "errors", "service"}, {"spec", "tap", "request", "service"}, {"spec", "tap", "response", "service"}} {
+			if m, ok, err := unstructured.NestedMap(obj.Object, path...); err != nil {
+				return nil, err
+			} else if ok {
+				refs = append(refs, m)
+			}
 		}
 	default:
 		return nil, nil

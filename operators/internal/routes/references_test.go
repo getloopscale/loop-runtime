@@ -42,6 +42,10 @@ func TestReferencesReadEveryServiceOfARoutingObject(t *testing.T) {
 			{Namespace: "app", Name: "d"}, {Namespace: "app", Name: "e"}, {Namespace: "app", Name: "f"},
 		}},
 		{"middlewares", map[string]any{"errors": map[string]any{"service": ref("pages")}}, []barrier.ServiceRef{{Namespace: "app", Name: "pages"}}},
+		{"middlewares", map[string]any{"tap": map[string]any{
+			"request":  map[string]any{"service": ref("recorder")},
+			"response": map[string]any{"service": ref("audit", "namespace", "other")},
+		}}, []barrier.ServiceRef{{Namespace: "app", Name: "recorder"}, {Namespace: "other", Name: "audit"}}},
 		{"middlewares", map[string]any{"headers": map[string]any{}}, []barrier.ServiceRef{}},
 	} {
 		raw, err := json.Marshal(object("X", "app", "x", tc.spec).Object)

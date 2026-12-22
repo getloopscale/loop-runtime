@@ -241,6 +241,8 @@ func TestRoutingObjectToTheRootIsNotDrained(t *testing.T) {
 		{"failover fallback", object("TraefikService", appNamespace, "ff", map[string]any{"failover": map[string]any{"service": ref("srv-r2"), "fallback": ref("srv-r1")}}), "TraefikService app/ff routes"},
 		{"highest random weight", object("TraefikService", "other", "hrw", map[string]any{"highestRandomWeight": map[string]any{"services": []any{cross}}}), "TraefikService other/hrw routes"},
 		{"errors page", object("Middleware", appNamespace, "errors", map[string]any{"errors": map[string]any{"status": []any{"500"}, "service": ref("srv-r1")}}), "Middleware app/errors routes"},
+		{"tap request", object("Middleware", appNamespace, "tapreq", map[string]any{"tap": map[string]any{"request": map[string]any{"service": ref("srv-r1")}}}), "Middleware app/tapreq routes"},
+		{"tap response", object("Middleware", "other", "tapres", map[string]any{"tap": map[string]any{"response": map[string]any{"service": cross}}}), "Middleware other/tapres routes"},
 		{"provider name", ingressRoute("other", "byname", map[string]any{"name": "app-srv-r1-80@kubernetescrd"}), "IngressRoute other/byname routes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -303,4 +305,30 @@ func TestRootThatIsNotAServiceIsNeverRouted(t *testing.T) {
 	if err := c.routers.Drained(context.Background(), appNamespace, crt); err != nil {
 		t.Fatalf("a Certificate root was taken for routed: %v", err)
 	}
+}
+
+// Traefik builds every TraefikService, whether a route leads to it or not: a split the routes
+// moved away from (to the scale-to-zero interceptor, say) keeps its Services installed. A replica
+// that installs them has converged, and does not hold srv-r1.
+func TestUnroutedTraefikServiceIsRequiredInstalled(t *testing.T) {
+	split := object("TraefikService", appNamespace, "split", map[string]any{"weighted": map[string]any{"services": []any{ref("stable"), ref("canary")}}})
+	c := newCell(t, ingressRoute(appNamespace, "app", ref("interceptor", "namespace", "keda")), split)
+	c.installed["traefik-a"] = installing("stable", "canary")
+	c.installed["traefik-b"] = installing("stable", "canary")
+	if err := c.drained(); err != nil {
+		t.Fatalf("srv-r1 once every replica installed the unrouted split: %v", err)
+	}
+	c.installed["traefik-b"] = installing("stable")
+	notDrained(t, c.drained(), "traefik/traefik-b has not installed the routes to Service app/canary")
+}
+
+// A service of the Kubernetes provider whose metadata names no source cannot be told apart from
+// one built from srv-r1.
+func TestReplicaWithEmptySourcesIsNotDrained(t *testing.T) {
+	c := newCell(t, ingressRoute(appNamespace, "app", ref("srv-r2")))
+	c.installed["traefik-a"] = installing("srv-r2")
+	b := installing("srv-r2")
+	b.Services["app-app-fedcba9876543210@kubernetescrd"] = built()
+	c.installed["traefik-b"] = b
+	notDrained(t, c.drained(), "does not say which Service it built service app-app-fedcba9876543210@kubernetescrd from")
 }

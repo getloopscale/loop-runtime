@@ -412,4 +412,18 @@ func TestRetirementWaitsForEveryRouterInstall(t *testing.T) {
 	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), roots.ErrRouteNotLive.Error()) {
 		t.Fatalf("the barrier did not refuse a route to the retiring %s: %v", r1, err)
 	}
+	// Nor does a Middleware that taps a request or a response to it.
+	for _, side := range []string{"request", "response"} {
+		tap := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
+			"metadata": map[string]any{"namespace": ns, "name": "tap-" + side},
+			"spec": map[string]any{"tap": map[string]any{side: map[string]any{
+				"service": map[string]any{"name": r1, "port": int64(80)},
+			}}},
+		}}
+		_, err := w.Create(ctx, tap)
+		if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), roots.ErrRouteNotLive.Error()) {
+			t.Fatalf("the barrier did not refuse a Middleware that taps the %s to the retiring %s: %v", side, r1, err)
+		}
+	}
 }

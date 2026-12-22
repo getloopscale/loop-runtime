@@ -43,8 +43,8 @@ func LiveOwners(b barrier.Record, a barrier.Attempt) error {
 // LiveRoutes is the barrier's admission check of the routes (barrier.Store.Admissible): a
 // write of a route is admitted only when every Service it leads to is of its own namespace and
 // is not a root that is retiring or gone. Once a root is Retiring, no route to it can land, so
-// a decision that it is drained stays true until its deletion. A reference the check cannot
-// resolve to a Service of the namespace (another namespace's TraefikService, another
+// a decision that it is drained stays true until its deletion. The PlatformServices are
+// admitted. Any other reference the check cannot resolve to a Service of the namespace (another namespace's TraefikService, another
 // provider's service by name) is refused; Traefik's own services (name@internal) and the
 // TraefikServices of the namespace, whose objects are routes checked at their own writes,
 // are not Services.
@@ -72,6 +72,9 @@ func LiveRoutes(b barrier.Record, a barrier.Attempt) error {
 		default:
 			return fmt.Errorf("%w: %s %s/%s names service %s@%s, which cannot be told apart from a root", ErrRouteNotLive, a.Verb, a.Namespace, a.Name, ref.Name, ref.Provider)
 		}
+		if PlatformServices[ref] {
+			continue
+		}
 		if ref.Namespace != a.Namespace {
 			return fmt.Errorf("%w: %s %s/%s leads to Service %s/%s, outside its namespace", ErrRouteNotLive, a.Verb, a.Namespace, a.Name, ref.Namespace, ref.Name)
 		}
@@ -92,6 +95,15 @@ func Admissible(b barrier.Record, a barrier.Attempt) error {
 		return err
 	}
 	return LiveRoutes(b, a)
+}
+
+// PlatformServices are the Services of the platform that the routes of every environment may
+// lead to. None is a root: the roots of an environment are Services of its own namespace. The
+// scale-to-zero interceptor is the one the renderer routes to
+// (api/internal/manifests/renderer_ingress.go); it proxies to the environment's stable
+// Service, which is never retired.
+var PlatformServices = map[barrier.ServiceRef]bool{
+	{Namespace: "keda", Name: "keda-add-ons-http-interceptor-proxy"}: true,
 }
 
 // kindTraefikService marks a route's reference to a TraefikService (routes.References).
