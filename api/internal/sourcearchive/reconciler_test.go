@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package sourcearchive_test
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
+)
+
+// pagedBucket lists its keys page by page and records every page asked for.
+type pagedBucket struct {
+	keys    []string
+	pages   []string // the startAfter of each ListPage
+	removed []string
+}
+
+func (b *pagedBucket) ListPage(_ context.Context, _, prefix, startAfter string, maxKeys int) ([]string, error) {
+	b.pages = append(b.pages, startAfter)
+	sort.Strings(b.keys)
+	var page []string
+	for _, k := range b.keys {
+		if strings.HasPrefix(k, prefix) && k > startAfter && len(page) < maxKeys {
+			page = append(page, k)
+		}
+	}
+	return page, nil
+}
+
+func (b *pagedBucket) Remove(_ context.Context, _, key string) error {
+	b.removed = append(b.removed, key)
+	return nil
+}
+
+// accountingStore accounts for every object except the orphans, and records
+// how it was asked.
+type accountingStore struct {
+	orphans    map[string]bool // object ids
+	batches    [][]sourcearchive.Stored
+	rechecked  []string
+	backlog    sourcearchive.Backlog
+	staleAsked time.Time
+}
+
+func (s *accountingStore) PublicationBacklog(context.Context) (sourcearchive.Backlog, error) {
+	return s.backlog, nil
+}
+
+func (s *accountingStore) StalePublications(_ context.Context, startedBefore time.Time, _ int) ([]sourcearchive.Publication, error) {
+	s.staleAsked = startedBefore
+	return nil, nil
+}
+
+func (s *accountingStore) AbandonPublication(context.Context, sourcearchive.Publication) error {
+	return nil
+}
+
+func (s *accountingStore) UnaccountedObjects(_ context.Context, objects []sourcearchive.Stored) ([]sourcearchive.Stored, error) {
+	s.batches = append(s.batches, objects)
+	var out []sourcearchive.Stored
+	for _, o := range objects {
+		if s.orphans[o.ObjectID] {
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
+
+func (s *accountingStore) RemoveOrphan(ctx context.Context, st sourcearchive.Stored, removeObject func(context.Context) error) (bool, error) {
+	s.rechecked = append(s.rechecked, st.ObjectID)
+	return true, removeObject(ctx)
+}
+
+func objectID(n int) string {
+	return strings.Replace("00000000-0000-4000-8000-00000000000x", "x", string(rune('0'+n)), 1)
+}
+
+// The reconciler goes through the bucket one page at a time, accounts for each
+// page in one call, checks each candidate again on its own before removing it,
+// and reports what it saw.
+func TestTheReconcilerSettlesTheBucketOnePageAtATime(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	bucket := &pagedBucket{keys: []string{"team-1/cache/not-a-source"}}
+	for i := 1; i <= 5; i++ {
+		bucket.keys = append(bucket.keys, sourcearchive.ObjectKey("team-1", digest, objectID(i)))
+	}
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	sources := &accountingStore{
+		orphans: map[string]bool{objectID(2): true, objectID(5): true},
+		backlog: sourcearchive.Backlog{Pending: 3, Oldest: now.Add(-90 * time.Minute)},
+	}
+	examined := testutil.ToFloat64(metrics.SourceReconcileObjectsExamined)
+	removedBefore := testutil.ToFloat64(metrics.SourceReconcileOrphansRemoved)
+	runs := testutil.CollectAndCount(metrics.SourceReconcileDuration)
+	r := &sourcearchive.Reconciler{
+		Store: sources, Objects: bucket, Bucket: "b", Batch: 2,
+		Now:    func() time.Time { return now },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	removed, err := r.RunOnce(context.Background())
+
+	if err != nil || removed != 2 {
+		t.Fatalf("RunOnce = %d, %v; want the 2 orphans removed", removed, err)
+	}
+	if want := []string{"", bucket.keys[1], bucket.keys[3], bucket.keys[5]}; !equalStrings(bucket.pages, want) {
+		t.Errorf("pages asked after %q, want %q", bucket.pages, want)
+	}
+	if len(sources.batches) != 3 {
+		t.Fatalf("accounted in %d calls, want one per page with a source key: %v", len(sources.batches), sources.batches)
+	}
+	for _, b := range sources.batches {
+		if len(b) > 2 {
+			t.Errorf("one accounting call carried %d objects, more than a page", len(b))
+		}
+	}
+	if !equalStrings(sources.rechecked, []string{objectID(2), objectID(5)}) {
+		t.Errorf("rechecked %v under the lock, want only the two candidates", sources.rechecked)
+	}
+	if !equalStrings(bucket.removed, []string{
+		sourcearchive.ObjectKey("team-1", digest, objectID(2)), sourcearchive.ObjectKey("team-1", digest, objectID(5)),
+	}) {
+		t.Errorf("removed %v", bucket.removed)
+	}
+	if !sources.staleAsked.Equal(now.Add(-2 * time.Hour)) {
+		t.Errorf("asked for publishes started before %v, want two hours before the reconciler's clock", sources.staleAsked)
+	}
+	if got := testutil.ToFloat64(metrics.SourceReconcileObjectsExamined) - examined; got != 5 {
+		t.Errorf("objects examined grew by %v, want the 5 source keys", got)
+	}
+	if got := testutil.ToFloat64(metrics.SourceReconcileOrphansRemoved) - removedBefore; got != 2 {
+		t.Errorf("orphans removed grew by %v, want 2", got)
+	}
+	if got := testutil.ToFloat64(metrics.SourcePublicationsPending); got != 3 {
+		t.Errorf("pending publishes = %v, want 3", got)
+	}
+	if got := testutil.ToFloat64(metrics.SourcePublicationOldestAge); got != 90*60 {
+		t.Errorf("oldest pending publish age = %v s, want 5400", got)
+	}
+	if testutil.CollectAndCount(metrics.SourceReconcileDuration) < max(runs, 1) {
+		t.Error("the run's duration was not observed")
+	}
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
