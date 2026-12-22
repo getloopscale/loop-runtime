@@ -128,11 +128,14 @@ func TestDeliveryAcknowledgementSentAgainIsRecognised(t *testing.T) {
 	otherClaim.Claim.ClaimID = uuid.NewString()
 	anotherDigest := ackOf(held, "uid-1", 1)
 	anotherDigest.SnapshotDigest = store.SnapshotDigest([]byte("other manifests"))
+	anotherCell := ackOf(held, "uid-1", 1)
+	anotherCell.Claim.CellID = "cell-1"
 	for name, ack := range map[string]ports.DeliveryAck{
 		"another UID":        ackOf(held, "uid-2", 1),
 		"another generation": ackOf(held, "uid-1", 2),
 		"another claim":      otherClaim,
 		"another digest":     anotherDigest,
+		"another cell":       anotherCell,
 	} {
 		if err := f.dispatch.Acknowledge(context.Background(), ack); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
 			t.Errorf("%s under the acknowledging claim: err = %v, want ErrDeliveryClaimNotCurrent", name, err)

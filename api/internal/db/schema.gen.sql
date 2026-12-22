@@ -3261,10 +3261,6 @@ ALTER TABLE public.delivery_cell_states ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY delivery_cell_states_tenant_isolation ON public.delivery_cell_states USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
 
--- Name: delivery_cell_states delivery_cell_states_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
-
-CREATE POLICY delivery_cell_states_worker_cross_tenant ON public.delivery_cell_states FOR SELECT TO loop_runtime_worker USING (true);
-
 -- Name: delivery_cell_states delivery_cell_states_worker_functions; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY delivery_cell_states_worker_functions ON public.delivery_cell_states TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
@@ -3308,10 +3304,6 @@ ALTER TABLE public.delivery_retired_uids ENABLE ROW LEVEL SECURITY;
 -- Name: delivery_retired_uids delivery_retired_uids_tenant_isolation; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY delivery_retired_uids_tenant_isolation ON public.delivery_retired_uids USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
-
--- Name: delivery_retired_uids delivery_retired_uids_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
-
-CREATE POLICY delivery_retired_uids_worker_cross_tenant ON public.delivery_retired_uids FOR SELECT TO loop_runtime_worker USING (true);
 
 -- Name: delivery_retired_uids delivery_retired_uids_worker_functions; Type: POLICY; Schema: public; Owner: -
 
