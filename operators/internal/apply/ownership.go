@@ -127,6 +127,22 @@ func ownersOf(obj *unstructured.Unstructured, path string) ([]string, error) {
 	return out, nil
 }
 
+// ownerEntries returns the managed fields entries that own path.
+func ownerEntries(obj *unstructured.Unstructured, path string) ([]metav1.ManagedFieldsEntry, error) {
+	want := fieldpath.MakePathOrDie(toAny(strings.Split(path, "."))...)
+	var out []metav1.ManagedFieldsEntry
+	for _, e := range obj.GetManagedFields() {
+		set, err := fieldSet(e)
+		if err != nil {
+			return nil, err
+		}
+		if set.Has(want) {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
 func toAny(parts []string) []any {
 	out := make([]any, len(parts))
 	for i, p := range parts {

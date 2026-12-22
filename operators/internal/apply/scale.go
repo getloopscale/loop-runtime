@@ -26,6 +26,12 @@ var (
 	ErrWriterReplaced = errors.New("the retired writer was replaced by another object")
 	// ErrWriterRemains: something still scales the workload.
 	ErrWriterRemains = errors.New("another writer still scales the workload")
+	// ErrWriterUnverified: a writer named to a handoff, or the autoscaler it applies, is not
+	// an autoscaler of this owner targeting the workload under the identity recorded.
+	ErrWriterUnverified = errors.New("scale handoff writer is not verified")
+	// ErrWriterPending: an autoscaler CREATE in the workload's namespace has no known outcome,
+	// so a writer of the workload may exist that no read shows yet.
+	ErrWriterPending = errors.New("an autoscaler create is in flight")
 	// ErrNotOwner: spec.replicas is not owned the way the transfer starts from.
 	ErrNotOwner = errors.New("spec.replicas is not owned as the transfer requires")
 )
@@ -78,6 +84,9 @@ func (h *ScaleHandoff) ToAutoscaler(ctx context.Context, workload, autoscaler De
 		return err
 	}
 	ref := RefOf(workload.Object)
+	if err := h.preflight(ctx, ref, nil, &autoscaler); err != nil {
+		return err
+	}
 	for {
 		live, err := a.ownedWorkload(ctx, ref)
 		if err != nil {
@@ -136,14 +145,116 @@ func (h *ScaleHandoff) ToAutoscaler(ctx context.Context, workload, autoscaler De
 // requireHeld checks the count is held by someone other than the declarative configuration:
 // the handoff manager, or the autoscaler, which takes it on its first write through /scale.
 func requireHeld(live *unstructured.Unstructured) error {
-	owners, err := ownersOf(live, pathReplicas)
+	entries, err := ownerEntries(live, pathReplicas)
 	if err != nil {
 		return err
 	}
-	if slices.Contains(owners, ManagerDeclarative+"/Apply") || len(owners) == 0 {
-		return fmt.Errorf("%w: %s on %s is owned by %v, want the handoff manager or the autoscaler alone", ErrNotOwner, pathReplicas, RefOf(live), owners)
+	held := len(entries) > 0
+	var owners []string
+	for _, e := range entries {
+		owners = append(owners, e.Manager+"/"+string(e.Operation)+"/"+e.Subresource)
+		handoff := e.Manager == ManagerScaleHandoff && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == ""
+		// The HPA controller (for an HPA, or the one KEDA makes) writes through /scale.
+		scaler := e.Manager == ManagerHPAController && e.Operation == metav1.ManagedFieldsOperationUpdate && e.Subresource == "scale"
+		if !handoff && !scaler {
+			held = false
+		}
+	}
+	if !held {
+		return fmt.Errorf("%w: %s on %s is owned by %v, want only the handoff manager or the HPA controller through /scale", ErrNotOwner, pathReplicas, RefOf(live), owners)
 	}
 	return nil
+}
+
+// ManagerHPAController is the field manager of the HPA controller's writes through /scale.
+const ManagerHPAController = "kube-controller-manager"
+
+// preflight checks, before any write of a handoff, that no autoscaler CREATE is in flight
+// in the namespace (but the one applying to), that every writer to retire is an autoscaler
+// this owner recorded under its UID, targeting the workload and derived from nothing, and
+// that the autoscaler to apply targets the workload.
+func (h *ScaleHandoff) preflight(ctx context.Context, target ObjectRef, from []ObjectRef, to *Desired) error {
+	a := h.Applier
+	pending, err := a.Journal.Pending(ctx)
+	if err != nil {
+		return err
+	}
+	for _, op := range pending {
+		gk := op.Ref.GVK.GroupKind()
+		if op.Kind != OpCreate || op.Ref.Namespace != target.Namespace || (gk != gvkHPA.GroupKind() && gk != gvkScaledObject.GroupKind()) {
+			continue
+		}
+		if to != nil && gk == to.Object.GroupVersionKind().GroupKind() && op.Ref.Name == to.Object.GetName() {
+			continue
+		}
+		return fmt.Errorf("%w: %s of %s has no known outcome", ErrWriterPending, op.ID, op.Ref)
+	}
+	if to != nil {
+		d := to.Object
+		if !isAutoscaler(d.GroupVersionKind()) || d.GetNamespace() != target.Namespace {
+			return fmt.Errorf("%w: the autoscaler to apply is %s %s/%s", ErrWriterUnverified, d.GetKind(), d.GetNamespace(), d.GetName())
+		}
+		if ok, err := targets(d, target); err != nil || !ok {
+			return fmt.Errorf("%w: %s %s does not target %s (%v)", ErrWriterUnverified, d.GetKind(), d.GetName(), target, err)
+		}
+	}
+	if len(from) == 0 {
+		return nil
+	}
+	inv, err := a.Journal.Inventory(ctx)
+	if err != nil {
+		return err
+	}
+	for _, w := range from {
+		if !isAutoscaler(w.GVK) || w.UID == "" || w.Namespace != target.Namespace {
+			return fmt.Errorf("%w: %s (UID %q) is not an identified autoscaler of %s", ErrWriterUnverified, w, w.UID, target.Namespace)
+		}
+		rec, ok := inv[w.UID]
+		if !ok || rec.OwnerUID != a.Owner.UID || rec.Group != w.GVK.Group || rec.Kind != w.GVK.Kind || rec.Namespace != w.Namespace || rec.Name != w.Name {
+			return fmt.Errorf("%w: UID %s of %s is not recorded for this owner", ErrWriterUnverified, w.UID, w)
+		}
+		live, err := a.get(ctx, w)
+		if err != nil {
+			return err
+		}
+		if live == nil {
+			continue // already gone
+		}
+		if live.GetUID() != w.UID {
+			return fmt.Errorf("%w: %s is UID %s, the recorded writer was %s", ErrWriterReplaced, w, live.GetUID(), w.UID)
+		}
+		if ctrl := metav1.GetControllerOfNoCopy(live); ctrl != nil {
+			return fmt.Errorf("%w: %s is derived from %s %s; retire its owner instead", ErrWriterUnverified, w, ctrl.Kind, ctrl.Name)
+		}
+		if ok, err := targets(live, target); err != nil || !ok {
+			return fmt.Errorf("%w: %s does not target %s (%v)", ErrWriterUnverified, w, target, err)
+		}
+	}
+	return nil
+}
+
+func isAutoscaler(gvk schema.GroupVersionKind) bool {
+	return gvk.GroupKind() == gvkHPA.GroupKind() || gvk.GroupKind() == gvkScaledObject.GroupKind()
+}
+
+// targets reports whether an autoscaler's scaleTargetRef names the workload.
+func targets(item *unstructured.Unstructured, target ObjectRef) (bool, error) {
+	ref, _, _ := unstructured.NestedStringMap(item.Object, "spec", "scaleTargetRef")
+	apiVersion, kindName := ref["apiVersion"], ref["kind"]
+	if item.GroupVersionKind().GroupKind() == gvkScaledObject.GroupKind() {
+		// KEDA's defaults (apis/keda/v1alpha1/scaledobject_types.go).
+		if apiVersion == "" {
+			apiVersion = "apps/v1"
+		}
+		if kindName == "" {
+			kindName = "Deployment"
+		}
+	}
+	gv, err := schema.ParseGroupVersion(apiVersion)
+	if err != nil {
+		return false, fmt.Errorf("scale handoff: %s %s targets apiVersion %q: %w", item.GetKind(), item.GetName(), apiVersion, err)
+	}
+	return gv.Group == target.GVK.Group && kindName == target.GVK.Kind && ref["name"] == target.Name, nil
 }
 
 // ToManual hands spec.replicas from autoscalers back to the declarative configuration.
@@ -173,6 +284,9 @@ func (h *ScaleHandoff) ToManual(ctx context.Context, workload Desired, writers [
 	}
 	ref := RefOf(workload.Object)
 	if _, err := a.ownedWorkload(ctx, ref); err != nil {
+		return err
+	}
+	if err := h.preflight(ctx, ref, writers, nil); err != nil {
 		return err
 	}
 	for _, w := range writers {
@@ -244,6 +358,9 @@ func (h *ScaleHandoff) SwitchAutoscaler(ctx context.Context, workload Desired, f
 		return err
 	}
 	if err := requireOwners(live, nil, []string{ManagerDeclarative + "/Apply"}); err != nil {
+		return err
+	}
+	if err := h.preflight(ctx, ref, from, &to); err != nil {
 		return err
 	}
 	if err := h.holdCurrent(ctx, ref); err != nil {
@@ -423,22 +540,12 @@ func (a *Applier) writersOf(ctx context.Context, target ObjectRef) ([]unstructur
 			return nil, err
 		}
 		for _, item := range items {
-			ref, _, _ := unstructured.NestedStringMap(item.Object, "spec", "scaleTargetRef")
-			apiVersion, kindName := ref["apiVersion"], ref["kind"]
-			if kind == gvkScaledObject {
-				// KEDA's defaults (apis/keda/v1alpha1/scaledobject_types.go).
-				if apiVersion == "" {
-					apiVersion = "apps/v1"
-				}
-				if kindName == "" {
-					kindName = "Deployment"
-				}
-			}
-			gv, err := schema.ParseGroupVersion(apiVersion)
+			item.SetGroupVersionKind(kind)
+			ok, err := targets(&item, target)
 			if err != nil {
-				return nil, fmt.Errorf("scale handoff: %s %s targets apiVersion %q: %w", kind.Kind, item.GetName(), apiVersion, err)
+				return nil, err
 			}
-			if gv.Group == target.GVK.Group && kindName == target.GVK.Kind && ref["name"] == target.Name {
+			if ok {
 				out = append(out, item)
 			}
 		}
@@ -499,6 +606,10 @@ func (a *Applier) isDesiredWriter(ctx context.Context, w *unstructured.Unstructu
 	gv, err := schema.ParseGroupVersion(ctrl.APIVersion)
 	if err != nil {
 		return false, err
+	}
+	// The only derivation a handoff accepts: the HPA KEDA makes for a ScaledObject.
+	if w.GroupVersionKind().GroupKind() != gvkHPA.GroupKind() || gv.WithKind(ctrl.Kind).GroupKind() != gvkScaledObject.GroupKind() {
+		return false, nil
 	}
 	owner, err := a.get(ctx, ObjectRef{GVK: gv.WithKind(ctrl.Kind), Namespace: w.GetNamespace(), Name: ctrl.Name})
 	if err != nil || owner == nil || owner.GetUID() != ctrl.UID {
@@ -564,7 +675,10 @@ func (h *ScaleHandoff) retire(ctx context.Context, w ObjectRef) error {
 	if live == nil {
 		return nil
 	}
-	if w.UID != "" && live.GetUID() != w.UID {
+	if w.UID == "" {
+		return fmt.Errorf("%w: retire %s without the UID recorded for it", ErrWriterUnverified, w)
+	}
+	if live.GetUID() != w.UID {
 		return fmt.Errorf("%w: %s is UID %s, the recorded writer was %s", ErrWriterReplaced, w, live.GetUID(), w.UID)
 	}
 	if ctrl := metav1.GetControllerOfNoCopy(live); ctrl != nil {
