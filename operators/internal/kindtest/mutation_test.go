@@ -28,10 +28,13 @@ var mutants = []mutationtest.Mutant{
 		{File: "../barrier/webhook.go", From: "if len(platform) > 0 {", To: "if len(platform) > 0 && false {"}},
 		CaughtBy: []string{"TestEveryOperatorWriteReachesTheBarrier"},
 		Cause:    "the barrier refused the operator's write in the platform namespace"},
-	{Name: "the exclusive issuer policy accepts any Secret", Edits: []mutationtest.Edit{
-		{File: "../issuance/policy.go", From: `Expression: "object.spec.secretName == object.metadata.name",`, To: `Expression: "true",`}},
+	// A policy that accepts every Certificate is never proven loaded, so the harness stops at
+	// its probe; this mutant keeps refusing the probe and lets a Secret's name prefix through.
+	{Name: "the exclusive issuer policy matches the Secret by prefix", Edits: []mutationtest.Edit{
+		{File: "../issuance/policy.go", From: `Expression: "object.spec.secretName == object.metadata.name",`,
+			To: `Expression: "object.metadata.name.startsWith(object.spec.secretName)",`}},
 		CaughtBy: []string{"TestEachCertificateWritesItsOwnSecret"},
-		Cause:    "Secret a was overwritten by Certificate b"},
+		Cause:    "Secret web was overwritten by Certificate web-copy"},
 	{Name: "a root is retired with a dependent write pending", Edits: []mutationtest.Edit{
 		{File: "../roots/retire.go", From: "if a, ok := dependentPending(b, root); ok {", To: "if a, ok := dependentPending(b, root); ok && false {"}},
 		CaughtBy: []string{"TestRenewalDuringRetirementNeverOutlivesItsRoot"},

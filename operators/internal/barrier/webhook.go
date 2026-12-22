@@ -116,11 +116,11 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig, fenced []strin
 	}
 	ignore, deletionTimeout := admissionregistrationv1.Ignore, int32(5)
 	var outside []admissionregistrationv1.MatchCondition
-	if len(platform) > 0 {
-		names := make([]string, 0, len(platform))
-		for _, ns := range platform {
-			names = append(names, strconv.Quote(ns))
-		}
+	names := make([]string, 0, len(platform))
+	for _, ns := range platform {
+		names = append(names, strconv.Quote(ns))
+	}
+	if len(names) > 0 {
 		outside = append(outside, admissionregistrationv1.MatchCondition{
 			Name: "outside-the-platform", Expression: "!(request.namespace in [" + strings.Join(names, ", ") + "])",
 		})

@@ -154,33 +154,34 @@ func settle(t *testing.T, w *barrier.Writer) {
 	}
 }
 
-// Certificate a of an environment holds Secret a. The operator then writes Certificate b
-// naming Secret a too, and asks cert-manager to issue it, which cert-manager does without
-// looking for another Certificate of the Secret. The exclusive issuer policy refuses b, so
-// Secret a never holds another Certificate's certificate.
+// Certificate web of an environment holds Secret web. The operator then writes Certificate
+// web-copy naming Secret web too, and asks cert-manager to issue it, which cert-manager does
+// without looking for another Certificate of the Secret. The exclusive issuer policy refuses
+// web-copy, so Secret web never holds another Certificate's certificate. The second name
+// starts with the first, so a policy that matched the Secret by prefix would let it through.
 func TestEachCertificateWritesItsOwnSecret(t *testing.T) {
 	ctx := context.Background()
 	w, ns := issuingEnvironment(t, "issuer")
-	if _, err := w.Create(ctx, certificate(ns, "a", "a")); err != nil {
-		t.Fatalf("Certificate a: %v", err)
+	if _, err := w.Create(ctx, certificate(ns, "web", "web")); err != nil {
+		t.Fatalf("Certificate web: %v", err)
 	}
-	waitIssued(t, ns, "a", "a")
-	_, errB := w.Create(ctx, certificate(ns, "b", "a"))
-	if errB == nil {
-		renew(t, ns, "b")
+	waitIssued(t, ns, "web", "web")
+	_, errCopy := w.Create(ctx, certificate(ns, "web-copy", "web"))
+	if errCopy == nil {
+		renew(t, ns, "web-copy")
 		deadline := time.Now().Add(90 * time.Second)
 		for time.Now().Before(deadline) {
-			if got := issuedTo(t, ns, "a"); got != "a" && got != "" {
-				t.Fatalf("Secret a was overwritten by Certificate %s, which names it too", got)
+			if got := issuedTo(t, ns, "web"); got != "web" && got != "" {
+				t.Fatalf("Secret web was overwritten by Certificate %s, which names it too", got)
 			}
 			time.Sleep(time.Second)
 		}
 	}
-	if !apierrors.IsInvalid(errB) || !strings.Contains(errB.Error(), exclusiveIssuer) {
-		t.Fatalf("a Certificate naming the Secret of another was not refused by the exclusive issuer policy: %v", errB)
+	if !apierrors.IsInvalid(errCopy) || !strings.Contains(errCopy.Error(), exclusiveIssuer) {
+		t.Fatalf("a Certificate naming the Secret of another was not refused by the exclusive issuer policy: %v", errCopy)
 	}
-	if got := issuedTo(t, ns, "a"); got != "a" {
-		t.Fatalf("Secret a holds the certificate of %q", got)
+	if got := issuedTo(t, ns, "web"); got != "web" {
+		t.Fatalf("Secret web holds the certificate of %q", got)
 	}
 }
 
