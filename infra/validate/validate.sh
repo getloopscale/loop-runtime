@@ -146,6 +146,14 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     the member switches to it, its next token acts there, and it is refused
 #     POST /api/v1/teams/members, a route only an admin may call. The member is removed
 #     at the end.
+#   early-access-waves: registers an account granted in the console's first wave
+#     (EARLY_ACCESS_FIRST_WAVE) and one granted in `validate`; the first has more teams and
+#     seats than the plan gives the second, both read from GET /v1/billing. The first creates
+#     teams up to its limit and gets 402 with that max on the next, the second gets 402 at
+#     the plan's. The first's owner invites an address on no wave, which registers, is
+#     refused while unverified, and joins the inviting team alone once verified; the team
+#     then takes invites up to the account's seat limit. Its teams and identities are
+#     deleted at the end.
 #   s3-edge: the S3 host the browser reaches workspace files at refuses, with 404 and no
 #     credential, the other AWS APIs of the emulator, object requests with no presigned
 #     signature or an Authorization header, other buckets and other methods; a forged
@@ -272,7 +280,7 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     no deployed environment has (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || image-size-cap || every-cell || alert-signals || admission-limits || policy-probes || networkpolicy-guard || plan-limits}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || image-size-cap || every-cell || alert-signals || admission-limits || policy-probes || networkpolicy-guard || plan-limits || early-access-waves}"
 # JOURNEYS split into groups that run side by side (infra/staging/journey-groups.sh), one
 # per line as "<identity>: <label filter>"; the journeys of a group run one after another,
 # as the whole suite used to. One after another the journeys took 23 minutes, most of it
@@ -303,7 +311,7 @@ JOURNEY_GROUPS=(
 "sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25"
 "pair: gitops-pair"
 "validate: app-lifecycle || j10 || j11 || j14"
-"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || policy-probes || networkpolicy-guard || plan-limits"
+"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || policy-probes || networkpolicy-guard || plan-limits || early-access-waves"
 "webhooks: webhooks"
 "cli: cli"
 "mcp: mcp-platform"
@@ -602,7 +610,7 @@ seed_token() {
   # The console account too: the rebuild empties the list, and without a grant the account
   # gets no team and the console-admin journey is refused (#706).
   [[ -z "$LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE" ]] || granted+=("$LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL")
-  bash infra/staging/grant-early-access.sh core "${granted[@]}" >/dev/null || { echo "the identities were not granted early access" >&2; return 1; }
+  bash infra/staging/grant-early-access.sh core validate "${granted[@]}" >/dev/null || { echo "the identities were not granted early access" >&2; return 1; }
   mkdir -p "$(dirname "$MEMBER_SESSION")" && chmod 700 "$(dirname "$MEMBER_SESSION")" || return 1
   seed_identity "$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL" "$MEMBER_SESSION" || return 1
   mkdir -p "$(dirname "$PEER_SESSION")" && chmod 700 "$(dirname "$PEER_SESSION")" || return 1
@@ -967,7 +975,7 @@ run_screens() {
   local run
   run=$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')
   kube_env
-  bash "$CHECKOUT/infra/staging/grant-early-access.sh" core "delivered+screens-$run@resend.dev" >/dev/null ||
+  bash "$CHECKOUT/infra/staging/grant-early-access.sh" core validate "delivered+screens-$run@resend.dev" >/dev/null ||
     { echo "the screen pass's registration address was not granted early access" >&2; return 1; }
   docker run --rm --init --ipc=host --network host \
     --user "$(id -u):$(id -g)" -e HOME=/work \

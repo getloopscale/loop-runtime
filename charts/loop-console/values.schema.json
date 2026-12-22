@@ -325,6 +325,11 @@
           "type": "string",
           "enum": ["", "true", "false"],
           "description": "EARLY_ACCESS_GATE: \"true\" lets only addresses in early_access_grants create an account. Empty or \"false\" leaves signup open."
+        },
+        "earlyAccessFirstWave": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9][a-z0-9-]{0,62}$",
+          "description": "EARLY_ACCESS_FIRST_WAVE: the early access wave whose new accounts get the first wave's limits. Empty grants none."
         }
       }
     },

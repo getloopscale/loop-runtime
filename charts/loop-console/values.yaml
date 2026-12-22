@@ -127,6 +127,10 @@ config:
   # user with no team create one only when their address is in early_access_grants, which an
   # operator fills with `cloud-api grant-early-access <wave>`. Empty leaves signup open.
   earlyAccessGate: ""
+  # The wave whose new accounts get the first wave's limits, above their plan's, in
+  # account_limit_overrides (EARLY_ACCESS_FIRST_WAVE, getloopscale/loop-console#879). The
+  # limits themselves are the console's. Empty grants no override.
+  earlyAccessFirstWave: ""
 
 # Secrets this chart does not create, provisioned by ESO, a bootstrap task or an
 # operator. Rendered after the chart's own envFrom sources and existingSecret.

@@ -70,12 +70,24 @@ func SinkAddress(label string, at time.Time) string {
 	return fmt.Sprintf("delivered+%s-%d@resend.dev", label, at.UnixNano())
 }
 
-// SignUp grants the address early access, registers a new identity through the
-// browser registration flow and returns the browser that holds its session.
+// SignUp grants the address early access in the validation's wave, registers a new
+// identity through the browser registration flow and returns the browser that holds its
+// session.
 func SignUp(ctx context.Context, env Env, email, password string) (*Browser, Response, error) {
-	if err := GrantEarlyAccess(ctx, email); err != nil {
+	return SignUpInWave(ctx, env, ValidationWave, email, password)
+}
+
+// SignUpInWave is SignUp with the address granted in wave.
+func SignUpInWave(ctx context.Context, env Env, wave, email, password string) (*Browser, Response, error) {
+	if err := GrantEarlyAccess(ctx, wave, email); err != nil {
 		return nil, Response{}, err
 	}
+	return Register(ctx, env, email, password)
+}
+
+// Register registers a new identity through the browser registration flow, with no early
+// access grant, and returns the browser that holds its session.
+func Register(ctx context.Context, env Env, email, password string) (*Browser, Response, error) {
 	browser, err := NewBrowser(env, "")
 	if err != nil {
 		return nil, Response{}, err
