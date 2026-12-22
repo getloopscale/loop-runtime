@@ -114,6 +114,11 @@ check ack-without-uid AckAttempt property:AckSound 10
 check ack-without-digest AckAttempt property:AckSound 10
 check ack-without-lease AckAttempt property:AckSound 10
 
+# Protection and DELETE of one object on the apply journal (#1071).
+check apply-protection ApplyProtection pass 10
+check apply-protection-without-begin-check ApplyProtection invariant:NeverDeletedWhileProtected 10
+check apply-protection-without-pending-check ApplyProtection invariant:NeverDeletedWhileProtected 10
+
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20
 check without-tomb DeliveryProtocol invariant:NoLeftoverAfterDelete 20
