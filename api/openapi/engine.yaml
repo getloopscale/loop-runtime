@@ -421,7 +421,7 @@ paths:
   /api/v1/source/upload:
     post:
       tags: [source]
-      summary: Upload a source bundle (multipart)
+      summary: Upload a source archive (multipart)
       requestBody:
         required: true
         content:
@@ -431,10 +431,33 @@ paths:
               additionalProperties: true
       responses:
         "200":
-          description: upload accepted
+          description: >-
+            The archive the platform stored, in canonical form. commit_sha is
+            ch-<source_digest>, the reference a build names; clients start no
+            build from an answer where it is not.
           content:
             application/json:
-              schema: {type: object, additionalProperties: true}
+              schema:
+                type: object
+                required: [commit_sha, source_digest, source_size, apps]
+                properties:
+                  commit_sha:
+                    type: string
+                    pattern: "^ch-[0-9a-f]{64}$"
+                  source_digest:
+                    type: string
+                    pattern: "^[0-9a-f]{64}$"
+                  source_size:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                  source_commit:
+                    type: string
+                  source_tree_modified:
+                    type: boolean
+                  apps:
+                    type: array
+                    items: {type: string}
         "400": {$ref: "#/components/responses/BadRequest"}
 
   /api/v1/admin/tenants/evict:
