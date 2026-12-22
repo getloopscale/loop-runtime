@@ -168,14 +168,14 @@ func TestTheCoreInstallAppliesTheLifecycleJobOnlyWithTheInClusterMinio(t *testin
 		t.Run(tc.env, func(t *testing.T) {
 			dir := t.TempDir()
 			calls := filepath.Join(dir, "calls")
-			kubectl := "#!/bin/sh\necho \"$*\" >>" + calls + "\nexit 0\n"
+			kubectl := "#!/bin/sh\necho \"$*\" >>" + calls + "\ncase \"$*\" in *'apply -f -'*) cat >/dev/null ;; esac\nexit 0\n"
 			helm := "#!/bin/sh\nprintf '%s' '{\"mcImage\":{\"repository\":\"r/mc\",\"tag\":\"t\"}}'\n"
 			for name, body := range map[string]string{"kubectl": kubectl, "helm": helm} {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil { //nolint:gosec // an executable stand-in
 					t.Fatal(err)
 				}
 			}
-			run := exec.Command("bash", "-ec", script)
+			run := exec.Command("bash", "-c", script) // as Task runs a command: no errexit unless the script sets it
 			run.Dir = repoRoot()
 			run.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "LOOP_RUNTIME_HELMFILE_ENV="+tc.env)
 			if out, err := run.CombinedOutput(); err != nil {
@@ -215,11 +215,16 @@ func TestTheLifecycleJobRunsTheMcImageOfTheMinioRelease(t *testing.T) {
 		}
 	}
 	for name, tc := range map[string]struct {
-		values, want string
+		values, want, helmExit string
+		readsNothing           bool // the read of the image succeeds and prints nothing
 	}{
-		"platform registry": {`{"mcImage":{"repository":"ghcr.io/acme/loopruntime-clone-runner","tag":"develop-abc1234"}}`, "ghcr.io/acme/loopruntime-clone-runner:develop-abc1234"},
-		"bare self-host":    {`{"mcImage":{"repository":"loopruntime-clone-runner","tag":"v0.1.0"}}`, "loopruntime-clone-runner:v0.1.0"},
-		"no mcImage":        {`{}`, ""},
+		"platform registry": {values: `{"mcImage":{"repository":"ghcr.io/acme/loopruntime-clone-runner","tag":"develop-abc1234"}}`, want: "ghcr.io/acme/loopruntime-clone-runner:develop-abc1234", helmExit: "0"},
+		"bare self-host":    {values: `{"mcImage":{"repository":"loopruntime-clone-runner","tag":"v0.1.0"}}`, want: "loopruntime-clone-runner:v0.1.0", helmExit: "0"},
+		"no mcImage":        {values: `{}`, helmExit: "0"},
+		// helm prints values and then fails: what it printed is not the release's.
+		"helm fails after printing values": {values: `{"mcImage":{"repository":"r/mc","tag":"t"}}`, helmExit: "1"},
+		// The read succeeds with no output at all: no image, not an empty one.
+		"the read prints nothing": {values: `{"mcImage":{"repository":"r/mc","tag":"t"}}`, helmExit: "0", readsNothing: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -227,21 +232,28 @@ func TestTheLifecycleJobRunsTheMcImageOfTheMinioRelease(t *testing.T) {
 			stubs := map[string]string{
 				"kubectl": "#!/bin/sh\ncase \"$*\" in *'apply -f -'*) cat >" + applied + " ;; *'apply -f '*) cp \"$(echo \"$*\" | sed 's/.*apply -f //')\" " + applied + " ;; esac\nexit 0\n",
 				// The release is read in the core cluster, the one the job is applied to.
-				"helm": "#!/bin/sh\n[ \"$HELM_KUBECONTEXT\" = core ] || { echo \"helm ran in context '$HELM_KUBECONTEXT'\" >&2; exit 1; }\ncase \"$*\" in *'get values minio'*) printf '%s' \"$VALUES\" ;; esac\nexit 0\n",
+				"helm": "#!/bin/sh\n[ \"$HELM_KUBECONTEXT\" = core ] || { echo \"helm ran in context '$HELM_KUBECONTEXT'\" >&2; exit 1; }\ncase \"$*\" in *'get values minio'*) printf '%s' \"$VALUES\"; exit \"$HELM_EXIT\" ;; esac\nexit 0\n",
+			}
+			if tc.readsNothing {
+				yq, err := exec.LookPath("yq")
+				if err != nil {
+					t.Fatal(err)
+				}
+				stubs["yq"] = "#!/bin/sh\ncase \"$*\" in *mcImage.repository*) cat >/dev/null; exit 0 ;; esac\nexec " + yq + " \"$@\"\n"
 			}
 			for n, body := range stubs {
 				if err := os.WriteFile(filepath.Join(dir, n), []byte(body), 0o755); err != nil { //nolint:gosec // an executable stand-in
 					t.Fatal(err)
 				}
 			}
-			run := exec.Command("bash", "-ec", script)
+			run := exec.Command("bash", "-c", script) // as Task runs a command: no errexit unless the script sets it
 			run.Dir = repoRoot()
-			run.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "LOOP_RUNTIME_HELMFILE_ENV=standalone-multi", "VALUES="+tc.values)
+			run.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "LOOP_RUNTIME_HELMFILE_ENV=standalone-multi", "VALUES="+tc.values, "HELM_EXIT="+tc.helmExit)
 			out, err := run.CombinedOutput()
 			got, _ := os.ReadFile(applied) //nolint:gosec // inside the test's directory
 			if tc.want == "" {
 				if err == nil || len(got) > 0 {
-					t.Fatalf("with no mcImage on the release the step applied the job (err=%v):\n%s", err, out)
+					t.Fatalf("with no mcImage read from the release the step applied the job (err=%v):\n%s", err, out)
 				}
 				return
 			}

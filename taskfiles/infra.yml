@@ -124,6 +124,7 @@ tasks:
       # does not exist). The Job spec is immutable: delete and recreate. Wait for it: a
       # lifecycle that was not applied must fail the install, not pass it.
       - |
+        set -euo pipefail
         HELMFILE_ENV="${LOOP_RUNTIME_HELMFILE_ENV:-standalone-multi}"
         in_cluster=$(yq '.profile.inClusterObjectStore' "infra/helmfile/environments/$HELMFILE_ENV.yaml")
         case "$in_cluster" in
@@ -138,11 +139,12 @@ tasks:
             ;;
         esac
         # The job runs mc from the image the release runs it from, whatever registry the
-        # profile pulls from.
+        # profile pulls from. A helm that fails stops the step whatever it printed, and a
+        # read that yields nothing is no image.
         mc_image=$(HELM_KUBECONTEXT={{.CORE_CONTEXT}} helm -n loop-runtime-system get values minio --all -o json \
           | yq -p json -r '(.mcImage.repository // "") + ":" + (.mcImage.tag // "")')
         case "$mc_image" in
-          :* | *:)
+          "" | :* | *:)
             echo "the minio release in loop-runtime-system has no mcImage (got '$mc_image'): no image for the lifecycle job" >&2
             exit 1
             ;;
