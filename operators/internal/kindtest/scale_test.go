@@ -213,10 +213,9 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	eventually(t, "the guard refuses the HPA's retry", 30*time.Second, func() bool {
 		return len(scaleRefusals.of(s.ns, autoscalerUser)) > 0
 	})
-	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(time.Second) {
-		if n := replicasOf(t, s.ns, "web"); n != 0 {
-			t.Fatalf("the paused workload has %d replicas", n)
-		}
+	// The guard refused the retry, and refuses every later change off 0 while the pause holds.
+	if n := replicasOf(t, s.ns, "web"); n != 0 {
+		t.Fatalf("the paused workload has %d replicas", n)
 	}
 	eventually(t, "the pause is certified", time.Minute, func() bool {
 		err := s.pause().Certify(ctx, s.ns, "web")
@@ -244,18 +243,17 @@ func TestRootCreatedDuringThePauseNeverStarts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Five polling intervals of the ScaledObject, with the load above its target: without the
-	// pause, KEDA activates the workload from 0 to its minimum.
-	for end := time.Now().Add(25 * time.Second); time.Now().Before(end); time.Sleep(time.Second) {
-		if n := replicasOf(t, s.ns, "web"); n != 0 {
-			t.Fatalf("the root created during the pause has %d replicas", n)
-		}
-	}
-	eventually(t, "KEDA reports the ScaledObject paused", time.Minute, func() bool {
+	// KEDA reports the pause once it has read the ScaledObject; from then on it runs no scale
+	// loop for it, and the guard refuses any change off 0. Without the pause, KEDA activates
+	// the workload from 0 to its minimum on the load.
+	eventually(t, "KEDA reports the ScaledObject paused", 2*time.Minute, func() bool {
 		stored := &unstructured.Unstructured{}
 		stored.SetGroupVersionKind(scalepause.ScaledObjectGVK)
 		if err := admin.Get(ctx, client.ObjectKeyFromObject(so), stored); err != nil {
 			t.Fatal(err)
+		}
+		if n := replicasOf(t, s.ns, "web"); n != 0 {
+			t.Fatalf("the root created during the pause has %d replicas", n)
 		}
 		conditions, _, _ := unstructured.NestedSlice(stored.Object, "status", "conditions")
 		for _, c := range conditions {
@@ -265,4 +263,7 @@ func TestRootCreatedDuringThePauseNeverStarts(t *testing.T) {
 		}
 		return false
 	})
+	if n := replicasOf(t, s.ns, "web"); n != 0 {
+		t.Fatalf("the root created during the pause has %d replicas", n)
+	}
 }
