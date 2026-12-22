@@ -213,7 +213,7 @@ func (o *PostgresDeliveryOutbox) Defer(ctx context.Context, claim ports.Delivery
 		return err
 	}
 	if retryAfter < 0 {
-		return fmt.Errorf("delivery outbox: defer command %s: negative retry delay %s", claim.CommandID, retryAfter)
+		return fmt.Errorf("delivery outbox: defer command %s: negative retry delay %s: %w", claim.CommandID, retryAfter, ports.ErrDeliveryInvalidRequest)
 	}
 	return o.underClaim(ctx, "defer", claim, func(g generated.DBTX) (bool, error) {
 		return generated.New().DeferDeliveryCommand(ctx, g, generated.DeferDeliveryCommandParams{
@@ -307,7 +307,7 @@ func validateClaimRequest(cellID string, lease time.Duration, batch int32) error
 
 func parseClaim(c ports.DeliveryClaim) (pgtype.UUID, pgtype.UUID, error) {
 	if c.CellID == "" {
-		return pgtype.UUID{}, pgtype.UUID{}, errors.New("delivery outbox: the claim names no cell")
+		return pgtype.UUID{}, pgtype.UUID{}, fmt.Errorf("delivery outbox: the claim names no cell: %w", ports.ErrDeliveryInvalidRequest)
 	}
 	id, err := parseDeliveryUUID("command", c.CommandID)
 	if err != nil {
@@ -320,10 +320,10 @@ func parseClaim(c ports.DeliveryClaim) (pgtype.UUID, pgtype.UUID, error) {
 func parseDeliveryUUID(what, s string) (pgtype.UUID, error) {
 	var u pgtype.UUID
 	if !canonicalUUID.MatchString(s) || s == "00000000-0000-0000-0000-000000000000" {
-		return u, fmt.Errorf("delivery outbox: %s id %q is not a canonical, non-nil UUID", what, s)
+		return u, fmt.Errorf("delivery outbox: %s id %q is not a canonical, non-nil UUID: %w", what, s, ports.ErrDeliveryInvalidRequest)
 	}
 	if err := u.Scan(s); err != nil {
-		return u, fmt.Errorf("delivery outbox: %s id %q is not a UUID: %w", what, s, err)
+		return u, fmt.Errorf("delivery outbox: %s id %q is not a UUID: %w", what, s, errors.Join(ports.ErrDeliveryInvalidRequest, err))
 	}
 	return u, nil
 }

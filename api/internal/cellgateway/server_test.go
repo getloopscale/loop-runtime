@@ -40,6 +40,56 @@ func (r registry) CellStatus(_ context.Context, cellID string) (string, error) {
 type recordingOutbox struct {
 	mu    sync.Mutex
 	cells []string
+	// calls are the replies the outbox was asked to act on, in order.
+	calls []any
+	// refuse is what every reply gets back.
+	refuse error
+}
+
+func (o *recordingOutbox) record(call any) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, call)
+	return o.refuse
+}
+
+func (o *recordingOutbox) Acknowledge(_ context.Context, ack ports.DeliveryAck) error {
+	return o.record(ack)
+}
+
+type deferCall struct {
+	claim      ports.DeliveryClaim
+	retryAfter time.Duration
+	reason     string
+}
+
+func (o *recordingOutbox) Defer(_ context.Context, claim ports.DeliveryClaim, retryAfter time.Duration, reason string) error {
+	return o.record(deferCall{claim, retryAfter, reason})
+}
+
+type failCall struct {
+	claim  ports.DeliveryClaim
+	reason string
+}
+
+func (o *recordingOutbox) Fail(_ context.Context, claim ports.DeliveryClaim, reason string) error {
+	return o.record(failCall{claim, reason})
+}
+
+func (o *recordingOutbox) ReportStatus(_ context.Context, st ports.DeliveryStatus) error {
+	return o.record(st)
+}
+
+func (o *recordingOutbox) recorded() []any {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]any(nil), o.calls...)
+}
+
+func (o *recordingOutbox) refuseWith(err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.refuse = err
 }
 
 func (o *recordingOutbox) Claim(_ context.Context, cellID string, lease time.Duration, batch int32) ([]ports.ClaimedDeliveryCommand, error) {
@@ -104,7 +154,12 @@ func (g *gateway) client(cert *tls.Certificate) *http.Client {
 
 func (g *gateway) claim(t *testing.T, c *http.Client, body string) (int, []byte, error) {
 	t.Helper()
-	resp, err := c.Post(g.url+"/v1/cell/commands/claim", "application/json", strings.NewReader(body))
+	return g.post(t, c, "/v1/cell/commands/claim", body)
+}
+
+func (g *gateway) post(t *testing.T, c *http.Client, path, body string) (int, []byte, error) {
+	t.Helper()
+	resp, err := c.Post(g.url+path, "application/json", strings.NewReader(body))
 	if err != nil {
 		return 0, nil, err
 	}

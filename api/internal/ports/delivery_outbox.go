@@ -94,6 +94,11 @@ var (
 	// still pending with that digest, from a UID that is not retired: the acknowledgement can
 	// still come. The agent keeps it and reports it again after the acknowledgement.
 	ErrDeliveryStatusAheadOfAck = errors.New("the status is for a key the cell has not acknowledged")
+	// ErrDeliveryInvalidRequest is returned for a claim, acknowledgement or status the
+	// outbox refuses before any statement: an ID that is not a canonical UUID, an empty
+	// cell or UID, a number below its floor, a digest that is not a hex SHA-256, a resource
+	// replacing itself or a negative delay. Sending it again cannot succeed.
+	ErrDeliveryInvalidRequest = errors.New("the delivery request is malformed")
 )
 
 // DeliveryEnvironment is an environment as the delivery path names it.

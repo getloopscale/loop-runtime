@@ -5,7 +5,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
@@ -39,13 +38,13 @@ func (o *PostgresDeliveryOutbox) Acknowledge(ctx context.Context, ack ports.Deli
 	}
 	switch {
 	case ack.ResourceUID == "":
-		return errors.New("delivery outbox: acknowledge: the resource UID is empty")
+		return fmt.Errorf("delivery outbox: acknowledge: the resource UID is empty: %w", ports.ErrDeliveryInvalidRequest)
 	case ack.Generation < 1:
-		return fmt.Errorf("delivery outbox: acknowledge: generation %d is not a written resource's", ack.Generation)
+		return fmt.Errorf("delivery outbox: acknowledge: generation %d is not a written resource's: %w", ack.Generation, ports.ErrDeliveryInvalidRequest)
 	case !hexDigest.MatchString(ack.SnapshotDigest):
-		return fmt.Errorf("delivery outbox: acknowledge: read-back digest %q is not a hex SHA-256", ack.SnapshotDigest)
+		return fmt.Errorf("delivery outbox: acknowledge: read-back digest %q is not a hex SHA-256: %w", ack.SnapshotDigest, ports.ErrDeliveryInvalidRequest)
 	case ack.ReplacesUID != "" && ack.ReplacesUID == ack.ResourceUID:
-		return errors.New("delivery outbox: acknowledge: a resource cannot replace itself")
+		return fmt.Errorf("delivery outbox: acknowledge: a resource cannot replace itself: %w", ports.ErrDeliveryInvalidRequest)
 	}
 	pool, err := o.ownPool("acknowledge")
 	if err != nil {
@@ -95,11 +94,11 @@ func (o *PostgresDeliveryOutbox) ReportStatus(ctx context.Context, st ports.Deli
 	}
 	switch {
 	case st.CellID == "" || st.ResourceUID == "":
-		return errors.New("delivery outbox: report a status: the cell or the resource UID is empty")
+		return fmt.Errorf("delivery outbox: report a status: the cell or the resource UID is empty: %w", ports.ErrDeliveryInvalidRequest)
 	case st.Seq < 1 || st.PlacementEpoch < 1 || st.Revision < 1:
-		return fmt.Errorf("delivery outbox: report a status: sequence %d, epoch %d and revision %d must be positive", st.Seq, st.PlacementEpoch, st.Revision)
+		return fmt.Errorf("delivery outbox: report a status: sequence %d, epoch %d and revision %d must be positive: %w", st.Seq, st.PlacementEpoch, st.Revision, ports.ErrDeliveryInvalidRequest)
 	case !hexDigest.MatchString(st.SnapshotDigest):
-		return fmt.Errorf("delivery outbox: report a status: digest %q is not a hex SHA-256", st.SnapshotDigest)
+		return fmt.Errorf("delivery outbox: report a status: digest %q is not a hex SHA-256: %w", st.SnapshotDigest, ports.ErrDeliveryInvalidRequest)
 	}
 	pool, err := o.ownPool("report a status")
 	if err != nil {

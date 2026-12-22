@@ -16,10 +16,21 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
 
-// Outbox is what the gateway asks of the delivery outbox for a cell.
+// Outbox is what the gateway asks of the delivery outbox for a cell. Every call names the
+// cell the request was authenticated as, never one the request names.
 type Outbox interface {
 	Claim(ctx context.Context, cellID string, lease time.Duration, batch int32) ([]ports.ClaimedDeliveryCommand, error)
+	Acknowledge(ctx context.Context, ack ports.DeliveryAck) error
+	Defer(ctx context.Context, claim ports.DeliveryClaim, retryAfter time.Duration, reason string) error
+	Fail(ctx context.Context, claim ports.DeliveryClaim, reason string) error
+	ReportStatus(ctx context.Context, status ports.DeliveryStatus) error
 }
+
+// MaxRetryAfter bounds how long a cell may give a command back for.
+const MaxRetryAfter = time.Hour
+
+// maxReasonBytes bounds the reason a cell gives for deferring or failing a command.
+const maxReasonBytes = 1024
 
 // CellRegistry answers whether a cell is registered and in which status.
 type CellRegistry interface {
@@ -73,31 +84,35 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/cell/commands/claim", cfg.claim)
+	mux.HandleFunc("POST /v1/cell/commands/{id}/acknowledge", cfg.acknowledge)
+	mux.HandleFunc("POST /v1/cell/commands/{id}/defer", cfg.deferCommand)
+	mux.HandleFunc("POST /v1/cell/commands/{id}/fail", cfg.fail)
+	mux.HandleFunc("POST /v1/cell/statuses", cfg.reportStatus)
 	return cfg.authenticate(mux), nil
 }
 
 func (cfg Config) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
-			cfg.writeError(w, http.StatusUnauthorized, "a verified client certificate is required")
+			cfg.writeError(w, http.StatusUnauthorized, codeUnauthenticated, "a verified client certificate is required")
 			return
 		}
 		id, err := CellIdentityOf(r.TLS.VerifiedChains[0][0], cfg.TrustDomain)
 		if err != nil {
-			cfg.writeError(w, http.StatusUnauthorized, err.Error())
+			cfg.writeError(w, http.StatusUnauthorized, codeUnauthenticated, err.Error())
 			return
 		}
 		status, err := cfg.Registry.CellStatus(r.Context(), id.CellID)
 		switch {
 		case errors.Is(err, ErrCellNotServed):
-			cfg.writeError(w, http.StatusForbidden, fmt.Sprintf("cell %s is not registered", id.CellID))
+			cfg.writeError(w, http.StatusForbidden, codeForbidden, fmt.Sprintf("cell %s is not registered", id.CellID))
 			return
 		case err != nil:
 			cfg.Logger.Error("cell gateway: read the cell registry", "cell_id", id.CellID, "error", err)
-			cfg.writeError(w, http.StatusServiceUnavailable, "the cell registry is unavailable")
+			cfg.writeError(w, http.StatusServiceUnavailable, codeUnavailable, "the cell registry is unavailable")
 			return
 		case status == "retired":
-			cfg.writeError(w, http.StatusForbidden, fmt.Sprintf("cell %s is retired", id.CellID))
+			cfg.writeError(w, http.StatusForbidden, codeForbidden, fmt.Sprintf("cell %s is retired", id.CellID))
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))
@@ -132,28 +147,17 @@ type claimResponse struct {
 func (cfg Config) claim(w http.ResponseWriter, r *http.Request) {
 	id, _ := IdentityFrom(r.Context())
 	var req claimRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		cfg.writeError(w, http.StatusBadRequest, "the body is not a claim request: "+err.Error())
-		return
-	}
-	switch err := dec.Decode(&struct{}{}); {
-	case err == nil:
-		cfg.writeError(w, http.StatusBadRequest, "the body holds more than one claim request")
-		return
-	case !errors.Is(err, io.EOF):
-		cfg.writeError(w, http.StatusBadRequest, "the body does not end after the claim request: "+err.Error())
+	if !cfg.decode(w, r, "claim request", &req) {
 		return
 	}
 	if req.Batch < 1 || req.Batch > cfg.MaxBatch {
-		cfg.writeError(w, http.StatusBadRequest, fmt.Sprintf("batch %d is outside 1 to %d", req.Batch, cfg.MaxBatch))
+		cfg.writeError(w, http.StatusBadRequest, codeInvalidRequest, fmt.Sprintf("batch %d is outside 1 to %d", req.Batch, cfg.MaxBatch))
 		return
 	}
 	got, err := cfg.Outbox.Claim(r.Context(), id.CellID, cfg.Lease, req.Batch)
 	if err != nil {
 		cfg.Logger.Error("cell gateway: claim", "cell_id", id.CellID, "error", err)
-		cfg.writeError(w, http.StatusServiceUnavailable, "the outbox is unavailable")
+		cfg.writeError(w, http.StatusServiceUnavailable, codeUnavailable, "the outbox is unavailable")
 		return
 	}
 	out := claimResponse{Commands: make([]claimedCommand, 0, len(got))}
@@ -168,6 +172,26 @@ func (cfg Config) claim(w http.ResponseWriter, r *http.Request) {
 	cfg.writeJSON(w, http.StatusOK, out)
 }
 
+// decode reads the body as exactly one JSON object of v's fields, at most maxBodyBytes, or
+// answers 400 and returns false.
+func (cfg Config) decode(w http.ResponseWriter, r *http.Request, what string, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		cfg.writeError(w, http.StatusBadRequest, codeInvalidRequest, "the body is not a "+what+": "+err.Error())
+		return false
+	}
+	switch err := dec.Decode(&struct{}{}); {
+	case err == nil:
+		cfg.writeError(w, http.StatusBadRequest, codeInvalidRequest, "the body holds more than one "+what)
+		return false
+	case !errors.Is(err, io.EOF):
+		cfg.writeError(w, http.StatusBadRequest, codeInvalidRequest, "the body does not end after the "+what+": "+err.Error())
+		return false
+	}
+	return true
+}
+
 func (cfg Config) writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -177,6 +201,12 @@ func (cfg Config) writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
-func (cfg Config) writeError(w http.ResponseWriter, status int, message string) {
-	cfg.writeJSON(w, status, map[string]string{"error": message})
+// errorResponse is every refusal: code is what the agent acts on, error is for people.
+type errorResponse struct {
+	Code  string `json:"code"`
+	Error string `json:"error"`
+}
+
+func (cfg Config) writeError(w http.ResponseWriter, status int, code, message string) {
+	cfg.writeJSON(w, status, errorResponse{Code: code, Error: message})
 }
