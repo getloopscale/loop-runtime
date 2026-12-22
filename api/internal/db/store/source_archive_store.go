@@ -318,11 +318,22 @@ func (s *PostgresSourceArchiveStore) CollectableDigests(ctx context.Context, unu
 
 // QueueRemoval deletes every reference of one archive, with their publishes
 // in flight, and queues the removal of every object they name, in one
-// transaction under the archive's lock, if the archive is still collectable.
+// transaction under the tenant's key share lock and the archive's lock, if the
+// archive is still collectable; a tenant already gone collects nothing.
 // No object is touched here.
 func (s *PostgresSourceArchiveStore) QueueRemoval(ctx context.Context, st sourcearchive.Stored, unusedSince time.Time) (bool, error) {
 	deleted := false
 	err := s.inTx(ctx, func(tx generated.DBTX) error {
+		// The tenant first, as a publish takes it: a team deletion locks the
+		// tenant and queues the same objects, so a collection that took only the
+		// archive's lock waited on the deletion's queue row while the deletion's
+		// cascade waited on the collection's deleted reference. A tenant already
+		// gone was queued whole by its deletion; there is nothing to collect.
+		if _, err := generated.New().LockTenantForSourcePublication(ctx, tx, st.TenantID); errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return fmt.Errorf("source archive store: lock tenant %s: %w", st.TenantID, err)
+		}
 		if err := s.lock(ctx, tx, st.TenantID, st.Digest); err != nil {
 			return err
 		}

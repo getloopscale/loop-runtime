@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1154,5 +1155,173 @@ func TestAReserveBehindATeamDeletionIsAbandoned(t *testing.T) {
 	var rows int
 	if err := f.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM source_archives WHERE tenant_id = $1) + (SELECT count(*) FROM source_publications WHERE tenant_id = $1)`, f.tenant).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("the refused reservation left %d rows (%v)", rows, err)
+	}
+}
+
+// noDeadlock fails on SQLSTATE 40P01: two transactions that waited for each
+// other, one of which PostgreSQL aborted.
+func noDeadlock(t *testing.T, step string, err error) {
+	t.Helper()
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "40P01" {
+		t.Fatalf("%s was aborted as a deadlock: %v", step, err)
+	}
+	if err != nil {
+		t.Fatalf("%s: %v", step, err)
+	}
+}
+
+// queueRows counts the queued removals of one object of the tenant.
+func (f consistencyFixture) queueRows(t *testing.T, objectID string) int {
+	t.Helper()
+	var n int
+	if err := f.db.QueryRow(context.Background(),
+		`SELECT count(*) FROM source_archive_deletions WHERE tenant_id = $1 AND object_id = $2::uuid`, f.tenant, objectID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// The team deletion holds the tenant and has queued the object; a collection
+// of the same archive waits for the tenant, then finds it gone. Neither is
+// aborted, and the object is queued once.
+func TestACollectionBehindATeamDeletionWaitsForItWithoutADeadlock(t *testing.T) {
+	f := newConsistencyFixture(t, "src-collect-behind-delete")
+	ctx := context.Background()
+	digest := strings.Repeat("3", 64)
+	ref := sourcearchive.UploadRef(digest)
+	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject()); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.resolvesIntact(t, ref)
+	deletion, _, commitBlocker, deleted := f.parkTeamDeletion(t)
+
+	collector := f.session(t)
+	collected := make(chan error, 1)
+	go func() {
+		_, err := collector.sources.QueueRemoval(ctx, sourcearchive.Stored{TenantID: f.tenant, Digest: digest}, unused())
+		collected <- err
+	}()
+	f.awaitBlockedBy(t, collector, deletion)
+	commitBlocker()
+	noDeadlock(t, "the team deletion", <-deleted)
+	noDeadlock(t, "the collection behind it", <-collected)
+	if n := f.queueRows(t, rec.ObjectID); n != 1 {
+		t.Fatalf("the object is queued %d times, want once", n)
+	}
+}
+
+// The collection holds the tenant first, waiting for the archive's lock; the
+// team deletion waits for the collection, then queues what is left. Neither
+// is aborted, and the object is queued once.
+func TestATeamDeletionBehindACollectionWaitsForItWithoutADeadlock(t *testing.T) {
+	f := newConsistencyFixture(t, "src-delete-behind-collect")
+	ctx := context.Background()
+	digest := strings.Repeat("2", 64)
+	ref := sourcearchive.UploadRef(digest)
+	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject()); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.resolvesIntact(t, ref)
+
+	holder := f.session(t)
+	tx, err := holder.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1 || '/' || $2, 0))`, f.tenant, digest); err != nil {
+		t.Fatal(err)
+	}
+	collector := f.session(t)
+	collected := make(chan error, 1)
+	go func() {
+		_, err := collector.sources.QueueRemoval(ctx, sourcearchive.Stored{TenantID: f.tenant, Digest: digest}, unused())
+		collected <- err
+	}()
+	f.awaitBlockedBy(t, collector, holder)
+
+	deletion := f.session(t)
+	// Clean-ups run last first: the holder's lock goes before the pools of the
+	// sessions waiting on it close.
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	deleted := make(chan error, 1)
+	go func() { deleted <- f.deleteTenantOn(ctx, deletion.pool) }()
+	f.awaitBlockedBy(t, deletion, collector)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	noDeadlock(t, "the collection", <-collected)
+	noDeadlock(t, "the team deletion behind it", <-deleted)
+	if n := f.queueRows(t, rec.ObjectID); n != 1 {
+		t.Fatalf("the object is queued %d times, want once", n)
+	}
+}
+
+// A write stored its object and failed to confirm it, so only its attempt
+// accounts for the object. A team deletion queues the attempt's object and
+// waits; the reconciler drops the attempt and reads a page in which the
+// object looks unaccounted, because the queue row is not committed yet. Once
+// the deletion commits, the reconciler's check under the archive's lock finds
+// the queued removal and deletes nothing: the queue owns the object.
+func TestAnOrphanQueuedAfterThePageWasReadIsLeftToItsQueue(t *testing.T) {
+	f := newConsistencyFixture(t, "src-orphan-late-queue")
+	ctx := context.Background()
+	digest := strings.Repeat("1", 64)
+	ref := sourcearchive.UploadRef(digest)
+	publication, err := f.sources.Reserve(ctx, f.tenant, ref, f.record(digest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeThenFail := func(ctx context.Context, key string) error {
+		if err := f.storeObject()(ctx, key); err != nil {
+			return err
+		}
+		return errors.New("the confirmation never ran")
+	}
+	if err := f.sources.Write(ctx, f.tenant, ref, publication, f.record(digest), storeThenFail); err == nil {
+		t.Fatal("the write whose confirmation failed reported success")
+	}
+	object := sourcearchive.Stored{TenantID: f.tenant, Digest: digest, ObjectID: publication}
+
+	_, _, commitBlocker, deleted := f.parkTeamDeletion(t)
+	if err := f.sources.AbandonPublication(ctx, sourcearchive.Publication{ID: publication, TenantID: f.tenant, Ref: ref, Digest: digest}); err != nil {
+		t.Fatalf("drop the attempt: %v", err)
+	}
+	candidates, err := f.sources.UnaccountedObjects(ctx, []sourcearchive.Stored{object})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 1 {
+		t.Fatalf("the page before the deletion commits = %v, want the object as a candidate", candidates)
+	}
+	commitBlocker()
+	if err := <-deleted; err != nil {
+		t.Fatalf("delete the team: %v", err)
+	}
+
+	var deletes atomic.Int32
+	gone, err := f.sources.RemoveOrphan(ctx, object, func(context.Context) error {
+		deletes.Add(1)
+		return f.objects.Remove(ctx, journeyBucket, object.Key())
+	})
+	if err != nil || gone || deletes.Load() != 0 {
+		t.Fatalf("RemoveOrphan of a queued object = %v, %v with %d deletes, want false, nil and none", gone, err, deletes.Load())
+	}
+	if !f.queuedObject(t, publication) {
+		t.Fatal("the queued removal of the object is gone")
+	}
+	if !slices.ContainsFunc(f.tenantObjects(t), func(st sourcearchive.Stored) bool { return st.ObjectID == publication }) {
+		t.Fatal("the object its queue owns was removed")
+	}
+
+	// The other order: the page read after the deletion committed already
+	// leaves the object out.
+	candidates, err = f.sources.UnaccountedObjects(ctx, []sourcearchive.Stored{object})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 0 {
+		t.Fatalf("the page after the deletion committed = %v, want no candidate", candidates)
 	}
 }
