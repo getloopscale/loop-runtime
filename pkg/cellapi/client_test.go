@@ -360,3 +360,34 @@ func TestClientBoundsTheAnswerToAClaimToTheByte(t *testing.T) {
 		t.Fatalf("Claim of %d bytes = %v, want ErrUnavailable", limit+1, err)
 	}
 }
+
+// The same while the answer is being read: the gateway sent the status and part of the
+// body when the context is cancelled with an earlier refusal as its cause.
+func TestClientUnknownOutcomeInFlightCarriesNoCode(t *testing.T) {
+	p := newPKI(t, "cell-0")
+	g := p.startGateway(t, nil)
+	c := p.client(t, g, 1<<20)
+	earlier := &cellapi.RefusalError{StatusCode: http.StatusConflict, Code: cellapi.CodeClaimNotCurrent, Message: "expired"}
+	sent, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) }) // runs before the server's Close
+	g.mu.Lock()
+	g.answers[ackPath] = func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"outcome":`)
+		w.(http.Flusher).Flush()
+		close(sent)
+		<-release // the rest of the answer never comes before the test ends
+	}
+	g.mu.Unlock()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	go func() {
+		<-sent
+		cancel(earlier)
+	}()
+	err := c.Acknowledge(ctx, commandID, cellapi.Acknowledgement{ClaimID: claimID})
+	var refusal *cellapi.RefusalError
+	if !errors.Is(err, cellapi.ErrUnavailable) || cellapi.CodeOf(err) != "" || errors.As(err, &refusal) {
+		t.Fatalf("reply cancelled while its answer was read: %v, code %q, want ErrUnavailable and no code", err, cellapi.CodeOf(err))
+	}
+}
