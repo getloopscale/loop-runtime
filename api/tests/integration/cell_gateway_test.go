@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -44,36 +45,10 @@ func TestCellGatewayHandsEachCellOnlyItsOwnCommands(t *testing.T) {
 	f.record(t, doutTenant, deliveryRequest(doutTenant, env0, uuid.NewString(), "a"))
 	f.record(t, doutTenant, deliveryRequest(doutTenant, env1, uuid.NewString(), "b"))
 
-	serverCA, cellCA := cellgatewaytest.NewCA(t, "server"), cellgatewaytest.NewCA(t, "cells")
-	_, certPEM, keyPEM := serverCA.Issue(t, cellgatewaytest.ServerLeaf())
-	dir := t.TempDir()
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	worker := &db.PgxAdapter{Pool: f.worker}
-	addr, stopped, err := cellgateway.Start(ctx, "127.0.0.1:0", &cellgateway.FileCredentials{
-		CertFile:     cellgatewaytest.WriteFile(t, dir, "tls.crt", certPEM),
-		KeyFile:      cellgatewaytest.WriteFile(t, dir, "tls.key", keyPEM),
-		ClientCAFile: cellgatewaytest.WriteFile(t, dir, "ca.crt", cellCA.PEM),
-	}, cellgateway.Config{
-		TrustDomain: "cells.test", MaxConnectionAge: time.Minute, Registry: &store.PostgresCellRegistry{DB: worker},
-		Outbox: &store.PostgresDeliveryOutbox{DB: worker}, Lease: doutLease, MaxBatch: 8,
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	roots := x509.NewCertPool()
-	roots.AddCert(serverCA.Cert)
-	certs := map[string]tls.Certificate{}
-	for _, cellID := range []string{"cell-0", "cell-1", retired, "cell-not-registered"} {
-		certs[cellID], _, _ = cellCA.Issue(t, cellgatewaytest.CellLeaf("cells.test", cellID))
-	}
+	gw := startCellGatewayOn(t, f, "cell-0", "cell-1", retired, "cell-not-registered")
 	// claimAs runs in goroutines too: it reports a failure as a status of 0.
 	claimAs := func(cellID string) (int, []string) {
-		c := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
-			RootCAs: roots, Certificates: []tls.Certificate{certs[cellID]}, MinVersion: tls.VersionTLS13,
-		}}}
-		resp, err := c.Post("https://"+addr.String()+"/v1/cell/commands/claim", "application/json", strings.NewReader(`{"batch":8}`))
+		resp, err := gw.client(cellID).Post(gw.url+"/v1/cell/commands/claim", "application/json", strings.NewReader(`{"batch":8}`))
 		if err != nil {
 			t.Errorf("claim as %s: %v", cellID, err)
 			return 0, nil
@@ -137,8 +112,76 @@ func TestCellGatewayHandsEachCellOnlyItsOwnCommands(t *testing.T) {
 			t.Fatalf("%s: status %d, want 403", cellID, status)
 		}
 	}
-	cancel()
-	if err, ok := <-stopped; ok {
+	gw.stop(t)
+}
+
+// cellGatewayOn is a cell gateway started as the API starts it, on the worker pool of an
+// outbox fixture, with a certificate for each of its cells.
+type cellGatewayOn struct {
+	url     string
+	roots   *x509.CertPool
+	certs   map[string]tls.Certificate
+	cancel  context.CancelFunc
+	stopped <-chan error
+}
+
+func startCellGatewayOn(t *testing.T, f deliveryOutboxFixture, cells ...string) *cellGatewayOn {
+	t.Helper()
+	serverCA, cellCA := cellgatewaytest.NewCA(t, "server"), cellgatewaytest.NewCA(t, "cells")
+	_, certPEM, keyPEM := serverCA.Issue(t, cellgatewaytest.ServerLeaf())
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	worker := &db.PgxAdapter{Pool: f.worker}
+	addr, stopped, err := cellgateway.Start(ctx, "127.0.0.1:0", &cellgateway.FileCredentials{
+		CertFile:     cellgatewaytest.WriteFile(t, dir, "tls.crt", certPEM),
+		KeyFile:      cellgatewaytest.WriteFile(t, dir, "tls.key", keyPEM),
+		ClientCAFile: cellgatewaytest.WriteFile(t, dir, "ca.crt", cellCA.PEM),
+	}, cellgateway.Config{
+		TrustDomain: "cells.test", MaxConnectionAge: time.Minute, Registry: &store.PostgresCellRegistry{DB: worker},
+		Outbox: &store.PostgresDeliveryOutbox{DB: worker}, Lease: doutLease, MaxBatch: 8,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := &cellGatewayOn{url: "https://" + addr.String(), roots: x509.NewCertPool(), certs: map[string]tls.Certificate{}, cancel: cancel, stopped: stopped}
+	gw.roots.AddCert(serverCA.Cert)
+	for _, cellID := range cells {
+		gw.certs[cellID], _, _ = cellCA.Issue(t, cellgatewaytest.CellLeaf("cells.test", cellID))
+	}
+	return gw
+}
+
+// client presents the cell's certificate; it is safe to call from any goroutine.
+func (gw *cellGatewayOn) client(cellID string) *http.Client {
+	return &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: gw.roots, Certificates: []tls.Certificate{gw.certs[cellID]}, MinVersion: tls.VersionTLS13,
+	}}}
+}
+
+// post sends body as the cell and decodes the answer into out.
+func (gw *cellGatewayOn) post(t *testing.T, cellID, path string, body, out any) int {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := gw.client(cellID).Post(gw.url+path, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("%s %s: %v", cellID, path, err)
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		t.Fatalf("%s %s: answer %d: %v", cellID, path, resp.StatusCode, err)
+	}
+	return resp.StatusCode
+}
+
+func (gw *cellGatewayOn) stop(t *testing.T) {
+	t.Helper()
+	gw.cancel()
+	if err, ok := <-gw.stopped; ok {
 		t.Fatalf("the gateway stopped with %v, want a clean shutdown", err)
 	}
 }
