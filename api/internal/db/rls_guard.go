@@ -235,8 +235,9 @@ var backgroundSweptTables = []struct {
 // row (USING and WITH CHECK) for that command, or a restrictive policy that
 // applies to the role narrows it (restrictive policies are AND-ed with the
 // permissive ones). A policy applies to the role when it names public, the
-// role, or any role the role is a member of, directly or through others, as
-// PostgreSQL applies it.
+// role, or a role whose privileges the role inherits, directly or through
+// others: pg_has_role(..., 'USAGE'), the test PostgreSQL's row security makes
+// (check_role_for_policy). A membership without inheritance does not apply it.
 func assertCommandReach(ctx context.Context, pool *pgxpool.Pool, table, command string) error {
 	var granted, admitted bool
 	var narrowing string
@@ -255,7 +256,7 @@ func assertCommandReach(ctx context.Context, pool *pgxpool.Pool, table, command 
 		                     AND EXISTS (SELECT 1 FROM unnest(roles) AS r(name)
 		                                  WHERE r.name = 'public'
 		                                     OR (EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r.name)
-		                                         AND pg_has_role(current_user, r.name, 'MEMBER')))
+		                                         AND pg_has_role(current_user, r.name, 'USAGE')))
 		                     AND cmd IN ('ALL', $2)
 		                     AND NOT (COALESCE(qual, 'true') = 'true' AND COALESCE(with_check, 'true') = 'true')), '')`,
 		table, command,

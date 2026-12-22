@@ -47,6 +47,18 @@ func TestBackgroundPoolReach_RoleThatCannotSeeEveryBuildRefused(t *testing.T) {
 			},
 			want: "builds",
 		},
+		// PostgreSQL applies a policy to the members of its role that inherit its
+		// privileges, as pg_has_role(..., 'USAGE') says: a membership without
+		// inheritance leaves the policy out, and the worker sees every build.
+		"a restrictive policy of a group role it belongs to without inheriting": {
+			setup: []string{
+				`CREATE POLICY builds_blind_worker ON builds TO ` + role + ` USING (true) WITH CHECK (true)`,
+				`CREATE ROLE ` + group + ` NOLOGIN`,
+				`GRANT ` + group + ` TO ` + role + ` WITH INHERIT FALSE`,
+				`CREATE POLICY builds_blind_worker_hide ON builds AS RESTRICTIVE TO ` + group + ` USING (status <> 'FAILED')`,
+			},
+			want: "",
+		},
 		"no right to queue the removal of an object": {
 			setup: []string{
 				`CREATE POLICY builds_blind_worker ON builds TO ` + role + ` USING (true) WITH CHECK (true)`,
@@ -136,6 +148,12 @@ func TestBackgroundPoolReach_RoleThatCannotSeeEveryBuildRefused(t *testing.T) {
 			dsn.User = url.UserPassword(role, password)
 			err = loopruntimedb.AssertBackgroundPoolCrossTenant(ctx, poolFor(t, dsn.String()))
 
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("the background pool was refused with %s: %v", name, err)
+				}
+				return
+			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("the background pool was accepted with %s: %v", name, err)
 			}
