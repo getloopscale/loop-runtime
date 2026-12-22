@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/cellgateway"
-	"github.com/getloopscale/loop-runtime/api/internal/cellgateway/cellgatewaytest"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi/cellapitest"
 )
 
 // A cell certificate is a leaf the bundle's CA issued directly, for client authentication
@@ -25,21 +25,21 @@ import (
 // client sent could name any cell, and is refused.
 func TestGatewayRefusesACertificateOutsideTheCellProfile(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active"})
-	leaf := func(edit func(*cellgatewaytest.Leaf)) cellgatewaytest.Leaf {
-		l := cellgatewaytest.CellLeaf(trustDomain, "cell-0")
+	leaf := func(edit func(*cellapitest.Leaf)) cellapitest.Leaf {
+		l := cellapitest.CellLeaf(trustDomain, "cell-0")
 		edit(&l)
 		return l
 	}
-	for name, l := range map[string]cellgatewaytest.Leaf{
-		"a CA": leaf(func(l *cellgatewaytest.Leaf) {
+	for name, l := range map[string]cellapitest.Leaf{
+		"a CA": leaf(func(l *cellapitest.Leaf) {
 			l.IsCA, l.KeyUsage = true, x509.KeyUsageCertSign|x509.KeyUsageDigitalSignature
 		}),
-		"a CA without key usages":  leaf(func(l *cellgatewaytest.Leaf) { l.IsCA = true }),
-		"able to sign":             leaf(func(l *cellgatewaytest.Leaf) { l.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature }),
-		"able to sign CRLs":        leaf(func(l *cellgatewaytest.Leaf) { l.KeyUsage = x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature }),
-		"without extended usages":  leaf(func(l *cellgatewaytest.Leaf) { l.Usage = nil }),
-		"for any extended usage":   leaf(func(l *cellgatewaytest.Leaf) { l.Usage = []x509.ExtKeyUsage{x509.ExtKeyUsageAny} }),
-		"for clientAuth and other": leaf(func(l *cellgatewaytest.Leaf) { l.Usage = append(l.Usage, x509.ExtKeyUsageServerAuth) }),
+		"a CA without key usages":  leaf(func(l *cellapitest.Leaf) { l.IsCA = true }),
+		"able to sign":             leaf(func(l *cellapitest.Leaf) { l.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature }),
+		"able to sign CRLs":        leaf(func(l *cellapitest.Leaf) { l.KeyUsage = x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature }),
+		"without extended usages":  leaf(func(l *cellapitest.Leaf) { l.Usage = nil }),
+		"for any extended usage":   leaf(func(l *cellapitest.Leaf) { l.Usage = []x509.ExtKeyUsage{x509.ExtKeyUsageAny} }),
+		"for clientAuth and other": leaf(func(l *cellapitest.Leaf) { l.Usage = append(l.Usage, x509.ExtKeyUsageServerAuth) }),
 	} {
 		cert, _, _ := g.cellCA.Issue(t, l)
 		status, _, err := g.claim(t, g.client(&cert), `{"batch":1}`)
@@ -56,13 +56,13 @@ func TestGatewayRefusesACertificateOutsideTheCellProfile(t *testing.T) {
 	// An intermediate under the bundle's CA signs a certificate for the cell, and the
 	// client sends the intermediate with it.
 	sub := g.cellCA.Intermediate(t, "sub")
-	viaSub, _, _ := sub.Issue(t, cellgatewaytest.CellLeaf(trustDomain, "cell-0"))
+	viaSub, _, _ := sub.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
 	viaSub.Certificate = append(viaSub.Certificate, sub.Cert.Raw)
 	if status, _, err := g.claim(t, g.client(&viaSub), `{"batch":1}`); err == nil {
 		t.Errorf("through an intermediate: status %d, want the handshake refused", status)
 	}
 	// The client sends the bundle's CA after a leaf it issued: the leaf is not alone.
-	withRoot, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, "cell-0"))
+	withRoot, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
 	withRoot.Certificate = append(withRoot.Certificate, g.cellCA.Cert.Raw)
 	if status, _, err := g.claim(t, g.client(&withRoot), `{"batch":1}`); err == nil {
 		t.Errorf("with the CA sent after the leaf: status %d, want the handshake refused", status)
@@ -75,7 +75,7 @@ func TestGatewayRefusesACertificateOutsideTheCellProfile(t *testing.T) {
 // countingClient is a client of the gateway that counts the connections it opens.
 func (g *gateway) countingClient(t *testing.T, cellID string) (*http.Client, *atomic.Int32) {
 	t.Helper()
-	cert, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, cellID))
+	cert, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, cellID))
 	c := g.client(&cert)
 	dials := &atomic.Int32{}
 	tr := c.Transport.(*http.Transport)
@@ -95,7 +95,7 @@ func TestGatewayStopsServingAConnectionWhoseCALeftTheBundle(t *testing.T) {
 	if status, raw, err := g.claim(t, c, `{"batch":1}`); err != nil || status != http.StatusOK {
 		t.Fatalf("before the rotation: %d %s, %v", status, raw, err)
 	}
-	cellgatewaytest.WriteFile(t, g.dir, "ca.crt", cellgatewaytest.NewCA(t, "next").PEM)
+	cellapitest.WriteFile(t, g.dir, "ca.crt", cellapitest.NewCA(t, "next").PEM)
 	status, raw, err := g.claim(t, c, `{"batch":1}`)
 	if dials.Load() != 1 {
 		t.Fatalf("the client opened %d connections, want the first one reused", dials.Load())
@@ -116,7 +116,7 @@ func TestGatewayServesOnlyTheCellStatusesItKnows(t *testing.T) {
 	for cellID, want := range map[string]int{
 		"cell-maintenance": http.StatusOK, "cell-new-status": http.StatusForbidden, "cell-empty": http.StatusForbidden,
 	} {
-		cert, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, cellID))
+		cert, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, cellID))
 		if status, _, err := g.claim(t, g.client(&cert), `{"batch":1}`); err != nil || status != want {
 			t.Errorf("%s: %d, %v, want %d", cellID, status, err, want)
 		}
@@ -188,7 +188,7 @@ func TestGatewayRefusesAnOpenConnectionWhenTheBundleDoesNotLoad(t *testing.T) {
 	if status, raw, err := g.claim(t, c, `{"batch":1}`); err != nil || status != http.StatusOK {
 		t.Fatalf("before: %d %s, %v", status, raw, err)
 	}
-	cellgatewaytest.WriteFile(t, g.dir, "ca.crt", []byte("not a bundle"))
+	cellapitest.WriteFile(t, g.dir, "ca.crt", []byte("not a bundle"))
 	status, raw, err := g.claim(t, c, `{"batch":1}`)
 	if err != nil || status != http.StatusServiceUnavailable || dials.Load() != 1 {
 		t.Fatalf("with a broken bundle: %d %s, %v after %d connections, want 503 on the open connection", status, raw, err, dials.Load())

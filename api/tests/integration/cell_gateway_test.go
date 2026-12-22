@@ -20,9 +20,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/getloopscale/loop-runtime/api/internal/cellgateway"
-	"github.com/getloopscale/loop-runtime/api/internal/cellgateway/cellgatewaytest"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi/cellapitest"
 )
 
 // The cell gateway as the API starts it, on the worker pool, over real mutual TLS and the
@@ -118,25 +118,27 @@ func TestCellGatewayHandsEachCellOnlyItsOwnCommands(t *testing.T) {
 // cellGatewayOn is a cell gateway started as the API starts it, on the worker pool of an
 // outbox fixture, with a certificate for each of its cells.
 type cellGatewayOn struct {
-	url     string
-	roots   *x509.CertPool
-	certs   map[string]tls.Certificate
-	cancel  context.CancelFunc
-	stopped <-chan error
+	url         string
+	roots       *x509.CertPool
+	serverCAPEM []byte
+	cellCA      *cellapitest.CA
+	certs       map[string]tls.Certificate
+	cancel      context.CancelFunc
+	stopped     <-chan error
 }
 
 func startCellGatewayOn(t *testing.T, f deliveryOutboxFixture, cells ...string) *cellGatewayOn {
 	t.Helper()
-	serverCA, cellCA := cellgatewaytest.NewCA(t, "server"), cellgatewaytest.NewCA(t, "cells")
-	_, certPEM, keyPEM := serverCA.Issue(t, cellgatewaytest.ServerLeaf())
+	serverCA, cellCA := cellapitest.NewCA(t, "server"), cellapitest.NewCA(t, "cells")
+	_, certPEM, keyPEM := serverCA.Issue(t, cellapitest.ServerLeaf())
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	worker := &db.PgxAdapter{Pool: f.worker}
 	addr, stopped, err := cellgateway.Start(ctx, "127.0.0.1:0", &cellgateway.FileCredentials{
-		CertFile:     cellgatewaytest.WriteFile(t, dir, "tls.crt", certPEM),
-		KeyFile:      cellgatewaytest.WriteFile(t, dir, "tls.key", keyPEM),
-		ClientCAFile: cellgatewaytest.WriteFile(t, dir, "ca.crt", cellCA.PEM),
+		CertFile:     cellapitest.WriteFile(t, dir, "tls.crt", certPEM),
+		KeyFile:      cellapitest.WriteFile(t, dir, "tls.key", keyPEM),
+		ClientCAFile: cellapitest.WriteFile(t, dir, "ca.crt", cellCA.PEM),
 	}, cellgateway.Config{
 		TrustDomain: "cells.test", MaxConnectionAge: time.Minute, Registry: &store.PostgresCellRegistry{DB: worker},
 		Outbox: &store.PostgresDeliveryOutbox{DB: worker}, Lease: doutLease, MaxBatch: 8,
@@ -145,10 +147,13 @@ func startCellGatewayOn(t *testing.T, f deliveryOutboxFixture, cells ...string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	gw := &cellGatewayOn{url: "https://" + addr.String(), roots: x509.NewCertPool(), certs: map[string]tls.Certificate{}, cancel: cancel, stopped: stopped}
+	gw := &cellGatewayOn{
+		url: "https://" + addr.String(), roots: x509.NewCertPool(), serverCAPEM: serverCA.PEM, cellCA: cellCA,
+		certs: map[string]tls.Certificate{}, cancel: cancel, stopped: stopped,
+	}
 	gw.roots.AddCert(serverCA.Cert)
 	for _, cellID := range cells {
-		gw.certs[cellID], _, _ = cellCA.Issue(t, cellgatewaytest.CellLeaf("cells.test", cellID))
+		gw.certs[cellID], _, _ = cellCA.Issue(t, cellapitest.CellLeaf("cells.test", cellID))
 	}
 	return gw
 }

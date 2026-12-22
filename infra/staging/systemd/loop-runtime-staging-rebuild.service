@@ -8,8 +8,9 @@ Wants=network-online.target
 Type=oneshot
 Environment=HOME=/root
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/local/go/bin:/usr/sbin:/usr/bin:/sbin:/bin
-# The lock a deploy takes too: the rebuild waits up to an hour for a running deploy.
-ExecStart=/usr/bin/flock --wait 3600 /run/loop-runtime-staging-platform.lock /usr/local/lib/loop-runtime-staging/rebuild.sh
+# The lock a deploy and a validation take too: the rebuild waits for a running deploy (60
+# minutes at most) and the validation it hands over (62 minutes at most).
+ExecStart=/usr/bin/flock --wait 7320 /run/loop-runtime-staging-platform.lock /usr/local/lib/loop-runtime-staging/rebuild.sh
 # Runs however the rebuild stopped: a rebuild that was killed raised no alarm.
 ExecStopPost=/usr/local/lib/loop-runtime-staging/rebuild.sh stopped
 # The emulator, four clusters, the infrastructure and the platform, from nothing.

@@ -718,6 +718,25 @@ BEGIN
 END;
 $$;
 
+-- Name: account_limit_overrides; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.account_limit_overrides (
+    account_id text NOT NULL,
+    metric text NOT NULL,
+    hard_limit integer NOT NULL,
+    reason text NOT NULL,
+    source text NOT NULL,
+    granted_by text NOT NULL,
+    granted_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone,
+    CONSTRAINT account_limit_overrides_check CHECK (((expires_at IS NULL) OR (expires_at > granted_at))),
+    CONSTRAINT account_limit_overrides_granted_by_check CHECK (((length(btrim(granted_by)) >= 1) AND (length(btrim(granted_by)) <= 200))),
+    CONSTRAINT account_limit_overrides_hard_limit_check CHECK ((hard_limit > 0)),
+    CONSTRAINT account_limit_overrides_metric_check CHECK ((metric = ANY (ARRAY['tenants'::text, 'projects'::text, 'environments'::text, 'seats'::text]))),
+    CONSTRAINT account_limit_overrides_reason_check CHECK (((length(btrim(reason)) >= 1) AND (length(btrim(reason)) <= 500))),
+    CONSTRAINT account_limit_overrides_source_check CHECK ((source ~ '^(operator|wave:[a-z0-9][a-z0-9-]{0,62})$'::text))
+);
+
 -- Name: account_members; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.account_members (
@@ -1958,6 +1977,11 @@ ALTER TABLE ONLY public.sse_events ALTER COLUMN id SET DEFAULT nextval('public.s
 
 ALTER TABLE ONLY public.work_queue ALTER COLUMN id SET DEFAULT nextval('public.work_queue_id_seq'::regclass);
 
+-- Name: account_limit_overrides account_limit_overrides_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.account_limit_overrides
+    ADD CONSTRAINT account_limit_overrides_pkey PRIMARY KEY (account_id, metric);
+
 -- Name: account_members account_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.account_members
@@ -2911,6 +2935,11 @@ CREATE CONSTRAINT TRIGGER trg_secrets_audit AFTER INSERT OR DELETE OR UPDATE ON 
 -- Name: tenant_members trg_tenant_members_audit; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE CONSTRAINT TRIGGER trg_tenant_members_audit AFTER INSERT OR DELETE OR UPDATE ON public.tenant_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.audit_sensitive_mutation();
+
+-- Name: account_limit_overrides account_limit_overrides_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.account_limit_overrides
+    ADD CONSTRAINT account_limit_overrides_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE CASCADE;
 
 -- Name: account_members account_members_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 

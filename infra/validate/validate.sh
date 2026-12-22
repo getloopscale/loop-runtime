@@ -295,9 +295,9 @@ JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || 
 # the rest. Side by side, the first deploy of each team took 3 to 4 minutes instead of 40
 # seconds, so each deploying journey has a group of its own.
 #
-# At most JOURNEY_GROUPS_MAX_PARALLEL groups run at a time, in this order: the two longest
-# first (sample 700 s and pair 730 s on e87b88f and b3a890a), then the two of the validation
-# identity, whose end starts the screen pass, then the rest as places free up.
+# At most JOURNEY_GROUPS_MAX_PARALLEL groups run at a time. Where the environment records how
+# long each group takes (JOURNEY_DURATIONS), they start longest first by it and the round has a
+# deadline of its own (plan_round below); elsewhere they start in this order.
 export JOURNEY_GROUPS_MAX_PARALLEL
 JOURNEY_GROUPS=(
 "sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25"
@@ -352,6 +352,30 @@ for group in "${JOURNEY_GROUPS[@]}"; do
   [[ "${group%%:*}" == "$SCREENS_IDENTITY" ]] && SCREENS_GROUPS=$(( SCREENS_GROUPS + 1 ))
 done
 export SCREENS_IDENTITY SCREENS_GROUPS
+
+# When the round started, and the seconds it is given. A round of the declared groups, in an
+# environment that records their durations, is planned from that file (#1123): the groups start
+# longest first, and journey-groups.sh does not start a group that would end past the deadline.
+# The budget is the time limit of loop-runtime-staging-validate.service, which a unit test keeps
+# equal to it. A round that names its own journeys runs as before, with no deadline.
+# A file that no longer describes the round fails the run once its status can be posted
+# (plan_problem below), as any other failed step does.
+round_start=$(date +%s)
+round_budget="" plan_problem=""
+if [[ -n "${JOURNEY_DURATIONS:-}" && -z "${VALIDATE_JOURNEYS:-}" && -z "$ONLY_JOURNEY" ]]; then
+  JOURNEY_GROUPS_DURATIONS="${VALIDATE_JOURNEY_DURATIONS:-$VALIDATE_DIR/environments/$JOURNEY_DURATIONS}"
+  JOURNEY_PLAN="$VALIDATE_DIR/../staging/journey-plan.sh"
+  if ! ordered=$(bash "$JOURNEY_PLAN" order "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_GROUPS[@]}" 2>&1); then
+    plan_problem=$ordered
+  elif ! round_budget=$(bash "$JOURNEY_PLAN" budget "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_GROUPS_MAX_PARALLEL:-${#JOURNEY_GROUPS[@]}}" \
+    "$SCREENS_IDENTITY" "${JOURNEY_GROUPS[@]}" 2>&1); then
+    plan_problem=$round_budget round_budget=""
+  else
+    mapfile -t JOURNEY_GROUPS <<<"$ordered"
+    JOURNEY_GROUPS_DEADLINE=$(( round_start + round_budget ))
+    export JOURNEY_GROUPS_DURATIONS JOURNEY_GROUPS_DEADLINE
+  fi
+fi
 
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. The journey writes the TXT value of each run at VERIFY_RECORD in
@@ -432,6 +456,8 @@ keep_partial_output() {
     for i in "${!JOURNEY_GROUPS[@]}"; do
       filter="${JOURNEY_GROUPS[i]}"
       if [[ ! -e "$JOURNEY_GROUPS_WORK_DIR/$i.out" ]]; then never+="${never:+; }$filter"; continue; fi
+      # Refused for the round's deadline: its output says why, and it never ran.
+      if [[ -e "$JOURNEY_GROUPS_WORK_DIR/$i.refused" ]]; then never+="${never:+; }$filter"; cat "$JOURNEY_GROUPS_WORK_DIR/$i.out"; continue; fi
       if [[ -s "$JOURNEY_GROUPS_WORK_DIR/$i.result" ]]; then ended+="${ended:+; }$filter"; else cut+="${cut:+; }$filter"; fi
       echo "=== journey group $((i + 1)): $filter"
       cat "$JOURNEY_GROUPS_WORK_DIR/$i.out"
@@ -960,6 +986,15 @@ log "validating $short (log: $log_file)"
 : >"$log_file"
 chmod 600 "$log_file"
 for entry in "${LEFT_OUT[@]}"; do echo "left out on $ENVIRONMENT: $entry"; done | tee -a "$log_file"
+if [[ -n "$plan_problem" ]]; then
+  echo "$plan_problem" | tee -a "$log_file"
+  reported=yes
+  status failure "the journey groups of $short could not be planned from $JOURNEY_DURATIONS; see $LOG_PLACE"
+  fail "$short: the journey groups could not be planned from $JOURNEY_GROUPS_DURATIONS"
+fi
+if [[ -n "$round_budget" ]]; then
+  echo "the journey groups start longest first by $JOURNEY_DURATIONS; the round is given ${round_budget}s, until $(date -u -d "@$JOURNEY_GROUPS_DEADLINE" +%FT%TZ)" | tee -a "$log_file"
+fi
 prepare || fail "$short: $ENVIRONMENT is not ready to be validated"
 
 if ! (cd "$CHECKOUT" && $TOKEN_CMD) >>"$log_file" 2>&1; then

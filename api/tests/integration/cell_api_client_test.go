@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package integration
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"sort"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi/cellapitest"
+)
+
+// cellAPIClient is the agent's client of the gateway, with the cell's credentials in
+// files as the agent reads them.
+func (gw *cellGatewayOn) cellAPIClient(t *testing.T, cellID string) *cellapi.Client {
+	t.Helper()
+	_, certPEM, keyPEM := gw.cellCA.Issue(t, cellapitest.CellLeaf("cells.test", cellID))
+	dir := t.TempDir()
+	creds := &cellapi.FileCredentials{
+		CertFile:     cellapitest.WriteFile(t, dir, "tls.crt", certPEM),
+		KeyFile:      cellapitest.WriteFile(t, dir, "tls.key", keyPEM),
+		ServerCAFile: cellapitest.WriteFile(t, dir, "ca.crt", gw.serverCAPEM),
+	}
+	if err := creds.Load(); err != nil {
+		t.Fatal(err)
+	}
+	c, err := cellapi.NewClient(cellapi.ClientConfig{BaseURL: gw.url, Transport: creds, Timeout: 30 * time.Second, MaxClaimBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// The agent's client against the gateway as the API serves it, over mutual TLS and the
+// outbox in PostgreSQL: every route of the contract, read by the gateway and answered
+// back, with the code the agent acts on. Both sides use the types of pkg/cellapi; the
+// literal bodies of the gateway's own tests pin the wire form.
+func TestCellAPIClientSpeaksTheGatewayContract(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	envs := map[string]ports.DeliveryEnvironment{}
+	for _, name := range []string{"client-ack", "client-defer", "client-fail"} {
+		env := f.environment(t, doutTenant, name, "cell-0")
+		f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), name))
+		envs[env.UID] = env
+	}
+	gw := startCellGatewayOn(t, f)
+	client := gw.cellAPIClient(t, "cell-0")
+	ctx := context.Background()
+
+	claimed, err := client.Claim(ctx, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 3 {
+		t.Fatalf("claimed %d commands, want 3", len(claimed))
+	}
+	byName := map[string]cellapi.Command{}
+	for _, c := range claimed {
+		env, ok := envs[c.EnvironmentUID]
+		sum := sha256.Sum256(c.Snapshot)
+		if !ok || c.Kind != cellapi.CommandApply || c.TenantID != doutTenant || c.ClaimID == "" ||
+			c.PlacementEpoch != env.PlacementEpoch || c.Revision < 1 || hex.EncodeToString(sum[:]) != c.SnapshotDigest {
+			t.Fatalf("claimed %+v, want an apply command of one of the three environments with its snapshot's digest", c)
+		}
+		byName[env.Environment] = c
+	}
+	ack, deferred, failed := byName["client-ack"], byName["client-defer"], byName["client-fail"]
+
+	reply := cellapi.Acknowledgement{ClaimID: ack.ClaimID, ResourceUID: "uid-a", Generation: 1, SnapshotDigest: ack.SnapshotDigest}
+	if err := client.Acknowledge(ctx, ack.ID, reply); err != nil {
+		t.Fatalf("acknowledge: %v", err)
+	}
+	// The same reply after its answer was lost.
+	if err := client.Acknowledge(ctx, ack.ID, reply); err != nil {
+		t.Fatalf("acknowledge again: %v", err)
+	}
+	status := cellapi.Status{
+		EnvironmentUID: ack.EnvironmentUID, ResourceUID: "uid-a", Seq: 1, PlacementEpoch: ack.PlacementEpoch,
+		Revision: ack.Revision, Generation: 1, ObservedGeneration: 1, Ready: true, SnapshotDigest: ack.SnapshotDigest,
+	}
+	if err := client.ReportStatus(ctx, status); err != nil {
+		t.Fatalf("report a status: %v", err)
+	}
+	if got := cellapi.CodeOf(client.ReportStatus(ctx, status)); got != cellapi.CodeStatusStale {
+		t.Fatalf("the same status again: code %q, want %s", got, cellapi.CodeStatusStale)
+	}
+
+	if err := client.Defer(ctx, deferred.ID, cellapi.Deferral{ClaimID: deferred.ClaimID, RetryAfterSeconds: 30, Reason: "cell busy"}); err != nil {
+		t.Fatalf("defer: %v", err)
+	}
+	if got := cellapi.CodeOf(client.Acknowledge(ctx, deferred.ID, cellapi.Acknowledgement{
+		ClaimID: deferred.ClaimID, ResourceUID: "uid-d", Generation: 1, SnapshotDigest: deferred.SnapshotDigest,
+	})); got != cellapi.CodeClaimNotCurrent {
+		t.Fatalf("acknowledge a deferred command: code %q, want %s", got, cellapi.CodeClaimNotCurrent)
+	}
+	if got := cellapi.CodeOf(client.Fail(ctx, failed.ID, cellapi.Failure{ClaimID: "not-a-claim", Reason: "bad manifest"})); got != cellapi.CodeInvalidRequest {
+		t.Fatalf("fail under a malformed claim: code %q, want %s", got, cellapi.CodeInvalidRequest)
+	}
+	if err := client.Fail(ctx, failed.ID, cellapi.Failure{ClaimID: failed.ClaimID, Reason: "bad manifest"}); err != nil {
+		t.Fatalf("fail: %v", err)
+	}
+
+	var states []string
+	for _, c := range []cellapi.Command{ack, deferred, failed} {
+		got := f.commandState(t, envs[c.EnvironmentUID], c.ID)
+		states = append(states, string(got.State)+" "+got.LastError)
+	}
+	sort.Strings(states)
+	want := []string{"acknowledged ", "failed bad manifest", "pending cell busy"}
+	for i := range want {
+		if states[i] != want[i] {
+			t.Fatalf("commands are %q, want %q", states, want)
+		}
+	}
+	if st := f.cellState(t, envs[ack.EnvironmentUID]); st.BoundUID != "uid-a" || st.AcceptedSeq != 1 {
+		t.Fatalf("cell state = %+v, want uid-a bound and status 1 accepted", st)
+	}
+
+	gw.stop(t)
+	if _, err := client.Claim(ctx, 8); !errors.Is(err, cellapi.ErrUnavailable) {
+		t.Fatalf("claim from a stopped gateway: %v, want ErrUnavailable", err)
+	}
+}

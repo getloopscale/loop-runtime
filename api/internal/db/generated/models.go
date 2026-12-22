@@ -17,6 +17,17 @@ type Account struct {
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
+type AccountLimitOverride struct {
+	AccountID string             `json:"account_id"`
+	Metric    string             `json:"metric"`
+	HardLimit int32              `json:"hard_limit"`
+	Reason    string             `json:"reason"`
+	Source    string             `json:"source"`
+	GrantedBy string             `json:"granted_by"`
+	GrantedAt pgtype.Timestamptz `json:"granted_at"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+}
+
 type AccountMember struct {
 	AccountID string             `json:"account_id"`
 	UserID    string             `json:"user_id"`

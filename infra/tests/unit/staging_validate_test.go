@@ -267,15 +267,15 @@ func TestStagingValidateFailsAJourneyFilterThatSelectsNothing(t *testing.T) {
 	}
 }
 
-func TestStagingDeployUnitLeavesTimeForTheValidation(t *testing.T) {
+func TestStagingDeployUnitLeavesTimeForThePlatformSync(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/systemd/loop-runtime-staging-deploy.service"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A platform sync takes about ten minutes and the suite may take up to its 30 minute
-	// go test timeout, so the unit allows an hour.
+	// A platform sync took up to 2049 s from 2026-12-19 to 2026-12-22; the validation has a unit
+	// of its own (#1123).
 	if !strings.Contains(string(data), "TimeoutStartSec=60min") {
-		t.Errorf("loop-runtime-staging-deploy.service does not allow 60 minutes for a deploy and its validation")
+		t.Errorf("loop-runtime-staging-deploy.service does not allow 60 minutes for a platform sync")
 	}
 }
 
