@@ -161,7 +161,7 @@ func TestARedeployThroughTheRouteBuildsTheSourceOfTheBuildItNames(t *testing.T) 
 	r.finish(t)
 	collector := &sourcearchive.Collector{
 		Store: &store.PostgresSourceArchiveStore{DB: &loopruntimedb.PgxAdapter{Pool: workerPool(t)}}, Objects: objects,
-		Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour,
+		Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour, Now: laterBy(60 * 24 * time.Hour),
 	}
 	if _, err := collector.RunOnce(context.Background()); err != nil {
 		t.Fatalf("collector: %v", err)
