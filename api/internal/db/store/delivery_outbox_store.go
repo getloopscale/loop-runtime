@@ -59,13 +59,14 @@ var supportedDeliveryOperations = map[ports.DeliveryOperationKind]bool{
 	ports.DeliveryOperationRunDefinition: true,
 }
 
-// The errors the migration's functions raise, by SQLSTATE.
+// The errors the migration's functions raise, by SQLSTATE. LD005 (a kind the outbox does
+// not carry) and LD006 (a claim without a lease or batch, a negative delay) are refused by
+// the outbox before any statement; the functions refuse them again for a direct call.
 var deliveryFunctionErrors = map[string]error{
 	"LD001": ports.ErrDeliveryEnvironmentNotFound,
 	"LD002": ports.ErrDeliveryOperationConflict,
 	"LD003": ports.ErrDeliveryOperationInFlight,
 	"LD004": ports.ErrDeliveryOperationNotInFlight,
-	"LD005": ports.ErrDeliveryOperationNotSupported,
 }
 
 // deliveryError wraps err with what failed, and with the outbox's own error when a

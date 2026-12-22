@@ -861,13 +861,13 @@ func TestDeliveryCommandsAreBoundToTheirCell(t *testing.T) {
 // Defer and Fail act on the command their claim names, and on no other.
 func TestDeliveryClaimActsOnlyOnItsCommand(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
-	a := f.environment(t, doutTenant, "ident-a", "cell-0")
-	b := f.environment(t, doutTenant, "ident-b", "cell-0")
-	f.record(t, doutTenant, deliveryRequest(doutTenant, a, uuid.NewString(), "a"))
-	f.record(t, doutTenant, deliveryRequest(doutTenant, b, uuid.NewString(), "b"))
+	for _, name := range []string{"ident-a", "ident-b", "ident-c"} {
+		env := f.environment(t, doutTenant, name, "cell-0")
+		f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), name))
+	}
 	held := f.claim(t, "cell-0")
-	if len(held) != 2 {
-		t.Fatalf("claimed %+v, want two commands", held)
+	if len(held) != 3 {
+		t.Fatalf("claimed %+v, want three commands", held)
 	}
 	crossed := ports.DeliveryClaim{CellID: "cell-0", CommandID: held[0].ID, ClaimID: held[1].ClaimID}
 	if err := f.dispatch.Fail(context.Background(), crossed, "x"); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
@@ -876,19 +876,23 @@ func TestDeliveryClaimActsOnlyOnItsCommand(t *testing.T) {
 	if err := f.dispatch.Defer(context.Background(), crossed, 0, "x"); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
 		t.Fatalf("defer with another command's claim = %v, want ErrDeliveryClaimNotCurrent", err)
 	}
+	if err := f.dispatch.Defer(context.Background(), claimOf(held[1]), time.Hour, "later"); err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []ports.ClaimedDeliveryCommand{held[0], held[2]} {
+		if got := f.claimIDOf(t, other.ID); got != other.ClaimID {
+			t.Fatalf("deferring one command took another's claim: %q, want %s", got, other.ClaimID)
+		}
+	}
 	if err := f.dispatch.Fail(context.Background(), claimOf(held[0]), "x"); err != nil {
 		t.Fatal(err)
 	}
-	for _, env := range []ports.DeliveryEnvironment{a, b} {
-		for _, c := range f.commands(t, doutTenant, env) {
-			want := ports.DeliveryCommandPending
-			if c.ID == held[0].ID {
-				want = ports.DeliveryCommandFailed
-			}
-			if c.State != want {
-				t.Fatalf("command %s state = %s, want %s", c.ID, c.State, want)
-			}
-		}
+	var state string
+	if err := f.admin.QueryRow(context.Background(), `SELECT state FROM delivery_commands WHERE id = $1`, held[2].ID).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != string(ports.DeliveryCommandPending) || f.claimIDOf(t, held[2].ID) != held[2].ClaimID {
+		t.Fatalf("failing one command changed another: %s, claim %q", state, f.claimIDOf(t, held[2].ID))
 	}
 }
 
@@ -1123,8 +1127,9 @@ func TestDeliveryServingRolesWriteOnlyThroughTheFunctions(t *testing.T) {
 				t.Errorf("%s ran %q: %v, want permission denied", role, q, err)
 			}
 		}
-		if err := exec(`SELECT delivery_current_claim('cell-0', gen_random_uuid(), gen_random_uuid())`); err == nil || !strings.Contains(err.Error(), "permission denied") {
-			t.Errorf("%s judged a claim on its own: %v, want permission denied", role, err)
+		// Refused at the function itself, not only by the table privileges it would run under.
+		if err := exec(`SELECT delivery_current_claim('cell-0', gen_random_uuid(), gen_random_uuid())`); err == nil || !strings.Contains(err.Error(), "permission denied for function delivery_current_claim") {
+			t.Errorf("%s judged a claim on its own: %v, want permission denied for the function", role, err)
 		}
 	}
 	for _, q := range []string{
@@ -1242,8 +1247,15 @@ func TestDeliveryCommandMustMatchItsRevision(t *testing.T) {
 	foreign := f.environment(t, doutOther, "match", "cell-0")
 	rev := f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
 	// A retirement of revision 1 to cell-1 is a valid command; each case changes one field.
+	// Each case runs in a transaction of its own that rolls back, so one case's row never
+	// decides another's.
 	insert := func(args ...any) error {
-		_, err := f.admin.Exec(context.Background(), `INSERT INTO delivery_commands
+		tx, err := f.admin.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		_, err = tx.Exec(context.Background(), `INSERT INTO delivery_commands
 			(tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest, state, completed_at)
 			VALUES ($1, $2, $3, $4, 1, $5, $6, $7, 'superseded', now())`, args...)
 		return err
@@ -1547,18 +1559,22 @@ func TestDeliveryInvalidRequestsAreRefused(t *testing.T) {
 		"nil operation":             func(in *ports.DeliveryRevisionRequest) { in.OperationID = uuid.Nil.String() },
 		"operation in braces":       func(in *ports.DeliveryRevisionRequest) { in.OperationID = "{" + in.OperationID + "}" },
 	}
-	// Refused by the outbox's own checks: neither by the database nor by the in-flight rule.
+	// Refused by the outbox's own checks, before any statement: the transaction they are
+	// given is already closed, so a request that reached the database fails on it.
 	var pgErr *pgconn.PgError
 	for name, mutate := range cases {
 		in := valid()
 		mutate(&in)
-		_, err := f.tryRecord(t, doutTenant, in)
+		tx, _ := f.begin(t, doutTenant)
+		if err := tx.Tx.Rollback(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		_, err := f.outbox.RecordRevision(asTenant(doutTenant), tx, in)
 		switch {
 		case err == nil:
 			t.Errorf("%s: recorded", name)
-		case errors.As(err, &pgErr), errors.Is(err, ports.ErrDeliveryEnvironmentNotFound),
-			errors.Is(err, ports.ErrDeliveryOperationInFlight), errors.Is(err, ports.ErrDeliveryOperationNotInFlight):
-			t.Errorf("%s: refused past validation: %v", name, err)
+		case errors.Is(err, pgx.ErrTxClosed):
+			t.Errorf("%s: refused past validation, it reached the database: %v", name, err)
 		}
 	}
 	if cmds := f.commands(t, doutTenant, env); len(cmds) != 0 {
@@ -1574,13 +1590,13 @@ func TestDeliveryInvalidRequestsAreRefused(t *testing.T) {
 		"no lease": {"cell-0", 0, 1, "positive lease"},
 		"no batch": {"cell-0", doutLease, 0, "positive batch"},
 	} {
-		if _, err := f.dispatch.Claim(context.Background(), c.cell, c.lease, c.batch); err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("claim with %s: %v, want %q", name, err, c.want)
+		if _, err := f.dispatch.Claim(context.Background(), c.cell, c.lease, c.batch); err == nil || errors.As(err, &pgErr) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("claim with %s: %v, want the outbox's %q", name, err, c.want)
 		}
 	}
 	unknown := ports.DeliveryClaim{CellID: "cell-0", CommandID: uuid.NewString(), ClaimID: uuid.NewString()}
-	if err := f.dispatch.Defer(context.Background(), unknown, -time.Second, "x"); err == nil || errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
-		t.Errorf("defer with a negative delay: %v", err)
+	if err := f.dispatch.Defer(context.Background(), unknown, -time.Second, "x"); err == nil || errors.As(err, &pgErr) || !strings.Contains(err.Error(), "negative retry delay") {
+		t.Errorf("defer with a negative delay: %v, want the outbox's refusal", err)
 	}
 	for name, mutate := range map[string]func(*ports.DeliveryClaim){
 		"command with another separator": func(c *ports.DeliveryClaim) { c.CommandID = strings.ReplaceAll(c.CommandID, "-", "_") },
@@ -1640,6 +1656,15 @@ func TestDeliveryWorkerRoleRecordsAndSettles(t *testing.T) {
 	cmds := f.commands(t, doutTenant, env)
 	if len(cmds) != 2 || cmds[0].State != ports.DeliveryCommandSuperseded || cmds[1].State != ports.DeliveryCommandPending {
 		t.Fatalf("commands = %+v, want revision 1 superseded and revision 2 pending", cmds)
+	}
+	// Across tenants, the request still names the environment's own tenant.
+	tx, err := f.worker.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := f.dispatch.RecordRevision(context.Background(), &db.PgxTxAdapter{Tx: tx}, deliveryRequest(doutOther, env, uuid.NewString(), "c")); !errors.Is(err, ports.ErrDeliveryEnvironmentNotFound) {
+		t.Fatalf("the worker recorded naming another tenant: %v, want ErrDeliveryEnvironmentNotFound", err)
 	}
 }
 
