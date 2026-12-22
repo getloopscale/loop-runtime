@@ -480,6 +480,9 @@ tasks:
         # open its sources, and a template that did not install stops the deploy here.
         bash infra/helmfile/scripts/clone-runner-check.sh build infra/helmfile/environments/staging.yaml ${STAGING_STATE_VALUES:+"$STAGING_STATE_VALUES"}
         if [ "$(bash infra/helmfile/scripts/build-release-present.sh build)" = yes ]; then
+          # Templates of another contract change only once no build of that contract can
+          # start or still runs (the deploy timer's syncs included).
+          bash infra/helmfile/scripts/build-contract-drain.sh build
           bash infra/staging/retry.sh helmfile --selector name=loop-runtime-build-cwts -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         fi
         bash infra/helmfile/scripts/clone-runner-installed-check.sh --before-api build infra/helmfile/environments/staging.yaml ${STAGING_STATE_VALUES:+"$STAGING_STATE_VALUES"}

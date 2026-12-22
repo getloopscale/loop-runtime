@@ -122,6 +122,16 @@ const (
 	labelEnvironment = "runtime.getloopscale.com/environment"
 	labelBuildID     = "runtime.getloopscale.com/build-id"
 	labelLanguage    = "runtime.getloopscale.com/language"
+
+	// labelBuildContract carries buildContract on every build workflow. The
+	// build-contract policy of charts/loop-runtime-build-cwts refuses a build
+	// workflow whose contract is not the one the installed templates speak.
+	labelBuildContract = "runtime.getloopscale.com/build-contract"
+	// buildContract is the contract this API's workflows need from the build
+	// templates: the source archive parameters (source-digest, source-object,
+	// source-size) and the workspace under /volume/source. It must equal
+	// loop-runtime-build-cwts.contract in the chart.
+	buildContract = "2"
 )
 
 // Disk of the BuildKit step on the build node (getloopscale/loop-runtime#671). The
