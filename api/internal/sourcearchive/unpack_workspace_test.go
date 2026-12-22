@@ -4,6 +4,8 @@
 package sourcearchive_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
@@ -65,7 +67,7 @@ func TestUnpackPublishesTheTreeByOneRenameAndResumesAfterACrash(t *testing.T) {
 	dest := filepath.Join(volume, "source")
 
 	t.Run("a crash before the rename", func(t *testing.T) {
-		crashed := filepath.Join(volume, sourcearchive.PrivateUnpackPrefix(dest)+"123")
+		crashed := sourcearchive.PrivateUnpackPrefix(dest) + "123"
 		if err := os.MkdirAll(filepath.Join(crashed, "lib"), 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -132,16 +134,20 @@ func TestARefusedUnpackLeavesTheWorkspaceEmpty(t *testing.T) {
 	}
 }
 
-// privateDirs lists the private unpack directories of dest in volume.
-func privateDirs(t *testing.T, volume, dest string) []string {
+// privateDirs lists the private unpack directories of dest.
+func privateDirs(t *testing.T, _ string, dest string) []string {
 	t.Helper()
-	entries, err := os.ReadDir(volume)
+	prefix := sourcearchive.PrivateUnpackPrefix(dest)
+	entries, err := os.ReadDir(filepath.Dir(prefix))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	var dirs []string
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), sourcearchive.PrivateUnpackPrefix(dest)) {
+		if strings.HasPrefix(e.Name(), filepath.Base(prefix)) {
 			dirs = append(dirs, e.Name())
 		}
 	}
@@ -166,8 +172,8 @@ func TestUnpackRemovesOnlyThePrivateDirectoriesOfItsOwnDestination(t *testing.T)
 		t.Run(pair[0]+" beside "+pair[1], func(t *testing.T) {
 			volume := t.TempDir()
 			dest, other := filepath.Join(volume, pair[0]), filepath.Join(volume, pair[1])
-			running := filepath.Join(volume, sourcearchive.PrivateUnpackPrefix(other)+"7")
-			crashed := filepath.Join(volume, sourcearchive.PrivateUnpackPrefix(dest)+"9")
+			running := sourcearchive.PrivateUnpackPrefix(other) + "7"
+			crashed := sourcearchive.PrivateUnpackPrefix(dest) + "9"
 			for _, dir := range []string{running, crashed} {
 				if err := os.MkdirAll(dir, 0o750); err != nil {
 					t.Fatal(err)
@@ -188,5 +194,43 @@ func TestUnpackRemovesOnlyThePrivateDirectoriesOfItsOwnDestination(t *testing.T)
 				t.Fatalf("the private directories of %s were left: %v", pair[0], leftovers)
 			}
 		})
+	}
+}
+
+// A published destination is never an attempt's leftover, whatever its name:
+// one named like the private directories of another destination, as
+// .source-unpack-<sha256 of "source">-other is for source, keeps its tree when
+// source is unpacked beside it.
+func TestUnpackNeverRemovesAnotherPublishedDestination(t *testing.T) {
+	path, got := pack(t, tarGz(t, entry{name: "main.go", body: "package main"}), 0)
+	volume := t.TempDir()
+	sum := sha256.Sum256([]byte("source"))
+	for _, name := range []string{".source-unpack-" + hex.EncodeToString(sum[:]) + "-other", ".source.source-unpack-other"} {
+		if _, err := sourcearchive.Unpack(path, got.Digest, got.Size, filepath.Join(volume, name)); err != nil {
+			t.Fatalf("Unpack into %s: %v", name, err)
+		}
+	}
+
+	if _, err := sourcearchive.Unpack(path, got.Digest, got.Size, filepath.Join(volume, "source")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{".source-unpack-" + hex.EncodeToString(sum[:]) + "-other", ".source.source-unpack-other"} {
+		if b, err := os.ReadFile(filepath.Join(volume, name, "main.go")); err != nil || string(b) != "package main" {
+			t.Fatalf("the published tree of %s was removed: %q, %v", name, b, err)
+		}
+	}
+}
+
+// The private directories live in a directory of their own, which no
+// destination may be or sit in.
+func TestUnpackRefusesADestinationInsideThePrivateSpace(t *testing.T) {
+	path, got := pack(t, tarGz(t, entry{name: "main.go", body: "package main"}), 0)
+	volume := t.TempDir()
+	private := filepath.Dir(sourcearchive.PrivateUnpackPrefix(filepath.Join(volume, "source")))
+	for _, dest := range []string{private, filepath.Join(private, "x")} {
+		if _, err := sourcearchive.Unpack(path, got.Digest, got.Size, dest); err == nil {
+			t.Fatalf("Unpack into %s, inside the private space, was accepted", dest)
+		}
 	}
 }

@@ -3,10 +3,7 @@
 
 package sourcearchive
 
-import (
-	"io"
-	"path/filepath"
-)
+import "io"
 
 // SetExtractReader replaces the reader Unpack extracts from until the returned
 // function restores it.
@@ -25,9 +22,8 @@ func SetLockWait(hook func()) (restore func()) {
 	return func() { lockWait = old }
 }
 
-// PrivateUnpackPrefix is the name prefix of the private directories Unpack
-// extracts into for dest, beside it.
+// PrivateUnpackPrefix is the path prefix of the private directories Unpack
+// extracts into for dest: a path that, followed by any suffix, names one.
 func PrivateUnpackPrefix(dest string) string {
-	_, name := filepath.Split(filepath.Clean(dest))
-	return privateUnpackPrefix(name)
+	return privateUnpackPath(dest)
 }

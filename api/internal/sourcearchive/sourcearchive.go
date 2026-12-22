@@ -299,7 +299,8 @@ func verifyOpen(f *os.File, digest string, size int64) error {
 // and then read from its start, so the file cannot change between the two.
 //
 // The tree appears whole or not at all. It is extracted into a private
-// directory beside dest and published by one rename, so a refused archive or a
+// directory in .source-unpack beside dest, a directory no destination may be
+// or sit in, and published by one rename, so a refused archive or a
 // crash leaves dest as it was. The archive's identity (digest, size, file
 // count) is recorded beside dest before the rename. A later attempt, after a
 // crash, removes the private directories of earlier attempts, and keeps a
@@ -313,6 +314,11 @@ func verifyOpen(f *os.File, digest string, size int64) error {
 // private directory of one that is still extracting: every private directory
 // it finds belongs to an attempt that died.
 func Unpack(path, digest string, size int64, dest string) (int, error) {
+	for _, part := range strings.Split(filepath.ToSlash(filepath.Clean(dest)), "/") {
+		if part == privateSpace {
+			return 0, fmt.Errorf("%w: %s is inside %s, which holds only the private directories of unpacks", ErrWorkspaceCollision, dest, privateSpace)
+		}
+	}
 	parent, name := filepath.Split(filepath.Clean(dest))
 	unlock, err := lockWorkspace(filepath.Join(parent, "."+name+".lock"))
 	if err != nil {
@@ -331,12 +337,16 @@ func Unpack(path, digest string, size int64, dest string) (int, error) {
 	if err := verifyOpen(f, digest, size); err != nil {
 		return 0, err
 	}
-	// The private directories of this destination only: another destination
-	// in the same parent has its own lock, and its attempt may still run.
-	// A prefix compared as a string, never a glob: a name can hold pattern
-	// characters.
+	// The private directories of this destination only, in the space that
+	// holds nothing else: another destination has its own lock, and its
+	// attempt may still run. A prefix compared as a string, never a glob: a
+	// name can hold pattern characters.
+	space := filepath.Join(parent, privateSpace)
+	if err := os.MkdirAll(space, 0o750); err != nil {
+		return 0, fmt.Errorf("create the private unpack space: %w", err)
+	}
 	privatePrefix := privateUnpackPrefix(name)
-	entries, err := os.ReadDir(filepath.Join(parent, "."))
+	entries, err := os.ReadDir(space)
 	if err != nil {
 		return 0, fmt.Errorf("list earlier unpack dirs: %w", err)
 	}
@@ -344,11 +354,11 @@ func Unpack(path, digest string, size int64, dest string) (int, error) {
 		if !strings.HasPrefix(e.Name(), privatePrefix) {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(parent, e.Name())); err != nil {
+		if err := os.RemoveAll(filepath.Join(space, e.Name())); err != nil {
 			return 0, fmt.Errorf("remove the unpack dir of an earlier attempt: %w", err)
 		}
 	}
-	private, err := os.MkdirTemp(parent, privatePrefix+"*")
+	private, err := os.MkdirTemp(space, privatePrefix+"*")
 	if err != nil {
 		return 0, fmt.Errorf("create private unpack dir: %w", err)
 	}
@@ -454,10 +464,22 @@ func writeIdentity(identityPath, digest string, size int64, files int) error {
 	return nil
 }
 
-// privateUnpackPrefix names the private directories of the destination name:
-// the hash of the name, fixed in length, so no other destination's prefix
-// starts with it, whatever the two names hold.
+// privateSpace is the directory, beside every destination, that holds the
+// private directories of the attempts and nothing else: no destination may be
+// it or sit in it, so a published tree is never taken for an attempt's
+// leftover.
+const privateSpace = ".source-unpack"
+
+// privateUnpackPrefix names the private directories of the destination name
+// inside privateSpace: the hash of the name, fixed in length, so no other
+// destination's prefix starts with it, whatever the two names hold.
 func privateUnpackPrefix(name string) string {
 	sum := sha256.Sum256([]byte(name))
-	return ".source-unpack-" + hex.EncodeToString(sum[:]) + "-"
+	return hex.EncodeToString(sum[:]) + "-"
+}
+
+// privateUnpackPath is the path prefix of the private directories of dest.
+func privateUnpackPath(dest string) string {
+	parent, name := filepath.Split(filepath.Clean(dest))
+	return filepath.Join(parent, privateSpace, privateUnpackPrefix(name))
 }
