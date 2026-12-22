@@ -106,10 +106,22 @@ func TestDeliveryAcknowledgementBindsTheResource(t *testing.T) {
 func TestDeliveryAcknowledgementSentAgainIsRecognised(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "ack-again", "cell-0")
-	held := f.deliver(t, env, uuid.NewString(), "a")
+	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
+	claimed, err := f.dispatch.Claim(context.Background(), "cell-0", 2*time.Second, 1)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim = %+v, %v", claimed, err)
+	}
+	held := claimed[0]
 	f.acknowledge(t, ackOf(held, "uid-1", 1))
 	f.acknowledge(t, ackOf(held, "uid-1", 1))
-	f.expire(t, held.ID)
+	// An acknowledged command never changes, so its claim expires only as the database's
+	// clock passes it.
+	for expired := false; !expired; {
+		if err := f.admin.QueryRow(context.Background(),
+			`SELECT clock_timestamp() > claim_expires_at FROM delivery_commands WHERE id = $1`, held.ID).Scan(&expired); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f.acknowledge(t, ackOf(held, "uid-1", 1))
 
 	otherClaim := ackOf(held, "uid-1", 1)
@@ -167,14 +179,16 @@ func TestDeliveryConcurrentAcknowledgementsOfACommandAgree(t *testing.T) {
 	}
 }
 
-// waitBlockedCount returns once n backends wait for a lock the holder has.
+// waitBlockedCount returns once n worker backends wait for a lock: the first behind the
+// holder, the next ones behind the holder or in the row's queue behind the first.
 func (f deliveryOutboxFixture) waitBlockedCount(t *testing.T, holder int32, n int) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	for {
 		var got int
-		if err := f.worker.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))`, holder).Scan(&got); err != nil {
+		if err := f.worker.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE usename = 'loop_runtime_worker' AND pid <> $1::int AND cardinality(pg_blocking_pids(pid)) > 0`, holder).Scan(&got); err != nil {
 			t.Fatalf("pg_blocking_pids behind %d: %v", holder, err)
 		}
 		if got >= n {
@@ -313,6 +327,7 @@ func TestDeliveryDivergentDigestBlocksTheCommand(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "ack-digest", "cell-0")
 	held := f.deliver(t, env, uuid.NewString(), "a")
+	f.makeDue(t, held.ID) // due, so only its state keeps it from being claimed again
 	ack := ackOf(held, "uid-1", 1)
 	ack.SnapshotDigest = store.SnapshotDigest([]byte("other manifests"))
 	for i := 0; i < 2; i++ {
@@ -329,7 +344,6 @@ func TestDeliveryDivergentDigestBlocksTheCommand(t *testing.T) {
 	if states, _ := f.outbox.CellStates(asTenant(doutTenant), doutTenant, env.UID); len(states) != 0 {
 		t.Fatalf("a divergent digest bound a UID: %+v", states)
 	}
-	f.makeDue(t, held.ID)
 	if got := f.claim(t, "cell-0"); len(got) != 0 {
 		t.Fatalf("a blocked command was claimed: %+v", got)
 	}
@@ -745,8 +759,14 @@ func TestDeliveryCellStateConstraints(t *testing.T) {
 		"a status from another UID": {`UPDATE delivery_cell_states SET status_uid = 'uid-9', status_epoch = 1, status_revision = 1,
 			status_received_at = now() WHERE environment_uid = $1`, "delivery_cell_states_status_from_bound"},
 		"half a status": {`UPDATE delivery_cell_states SET status_uid = 'uid-1' WHERE environment_uid = $1`, "delivery_cell_states_status_whole"},
-		"an acknowledgement without its read-back": {`UPDATE delivery_commands SET acked_resource_uid = NULL WHERE environment_uid = $1`, "delivery_commands_acked"},
-		"an acknowledgement without its claim":     {`UPDATE delivery_commands SET claim_id = NULL, claim_expires_at = NULL WHERE environment_uid = $1`, "delivery_commands_acked_by_claim"},
+		"an acknowledgement without its read-back": {`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
+			revision_cell_id, kind, snapshot_digest, state, completed_at, claim_id, claim_expires_at)
+			SELECT tenant_id, environment_uid, 'cell-1', placement_epoch, revision, cell_id, 'retire', snapshot_digest,
+			'acknowledged', now(), gen_random_uuid(), now() FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_acked"},
+		"an acknowledgement without its claim": {`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
+			revision_cell_id, kind, snapshot_digest, state, completed_at, acked_resource_uid, acked_generation)
+			SELECT tenant_id, environment_uid, 'cell-1', placement_epoch, revision, cell_id, 'retire', snapshot_digest,
+			'acknowledged', now(), 'uid-9', 1 FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_acked_by_claim"},
 	}
 	for name, c := range cases {
 		if _, err := f.worker.Exec(context.Background(), c.sql, env.UID); err == nil || !strings.Contains(err.Error(), c.want) {
