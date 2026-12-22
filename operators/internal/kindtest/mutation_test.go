@@ -20,8 +20,8 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestEveryOperatorWriteReachesTheBarrier", "TestAnalysisRunNeverOutlivesDeletion"},
 		Cause:    "an AnalysisRun without an attempt was not refused by the barrier"},
 	{Name: "the barrier selects namespaces by the environment label", Edits: []mutationtest.Edit{
-		{File: "../barrier/webhook.go", From: "NamespaceSelector: &metav1.LabelSelector{},",
-			To: "NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: EnvironmentLabel, Operator: metav1.LabelSelectorOpExists}}},"}},
+		{File: "../barrier/webhook.go", From: "selector := &metav1.LabelSelector{}",
+			To: "selector := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: EnvironmentLabel, Operator: metav1.LabelSelectorOpExists}}}"}},
 		CaughtBy: []string{"TestEveryOperatorWriteReachesTheBarrier"},
 		Cause:    "in a namespace without the environment label was not refused by the barrier"},
 	{Name: "the barrier fences the platform namespace", Edits: []mutationtest.Edit{
