@@ -37,11 +37,12 @@ case "$*" in
       if [ "$4" -gt 0 ]; then printf '%s ' "$(basename "$f")"; fi
     done ;;
   *" get job "*)
-    name=$(printf '%s' "$*" | sed 's/.* get job \([^ ]*\) .*/\1/')
+    args="$*"
+    name=$(printf '%s' "$args" | sed 's/.* get job \([^ ]*\) .*/\1/')
     [ -e "$jobs/$name" ] || { echo "Error from server (NotFound): jobs.batch \"$name\" not found" >&2; exit 1; }
     set -- $(cat "$jobs/$name")
     state=$3; [ "$state" = none ] && state=""
-    case "$*" in
+    case "$args" in
       *"containers[0].image"*) echo "$1 $2 $state" ;;
       *) echo "$1 $state" ;;
     esac ;;
