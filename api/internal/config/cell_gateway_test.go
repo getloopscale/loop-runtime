@@ -12,18 +12,19 @@ import (
 // A cell gateway with an address must name every credential file and the trust domain,
 // and a lease and batch it can serve; without an address it is off and asks for nothing.
 func TestValidateRefusesACellGatewayItCannotServe(t *testing.T) {
-	full := CellGatewayConfig{Addr: ":8443", CertFile: "c", KeyFile: "k", ClientCAFile: "ca", TrustDomain: "cells.test", Lease: time.Minute, MaxBatch: 16}
+	full := CellGatewayConfig{Addr: ":8443", CertFile: "c", KeyFile: "k", ClientCAFile: "ca", TrustDomain: "cells.test", Lease: time.Minute, MaxBatch: 16, MaxConnectionAge: time.Minute}
 	cases := map[string]struct {
 		mutate func(*CellGatewayConfig)
 		want   string
 	}{
-		"no key file":     {func(g *CellGatewayConfig) { g.KeyFile = "" }, "LOOP_RUNTIME_CELL_GATEWAY_KEY_FILE"},
-		"no client CA":    {func(g *CellGatewayConfig) { g.ClientCAFile = "" }, "LOOP_RUNTIME_CELL_GATEWAY_CLIENT_CA_FILE"},
-		"no cert file":    {func(g *CellGatewayConfig) { g.CertFile = "" }, "LOOP_RUNTIME_CELL_GATEWAY_CERT_FILE"},
-		"no trust domain": {func(g *CellGatewayConfig) { g.TrustDomain = "" }, "LOOP_RUNTIME_CELL_GATEWAY_TRUST_DOMAIN"},
-		"short lease":     {func(g *CellGatewayConfig) { g.Lease = 500 * time.Millisecond }, "lease"},
-		"no batch":        {func(g *CellGatewayConfig) { g.MaxBatch = 0 }, "max batch"},
-		"huge batch":      {func(g *CellGatewayConfig) { g.MaxBatch = 1001 }, "max batch"},
+		"no key file":       {func(g *CellGatewayConfig) { g.KeyFile = "" }, "LOOP_RUNTIME_CELL_GATEWAY_KEY_FILE"},
+		"no client CA":      {func(g *CellGatewayConfig) { g.ClientCAFile = "" }, "LOOP_RUNTIME_CELL_GATEWAY_CLIENT_CA_FILE"},
+		"no cert file":      {func(g *CellGatewayConfig) { g.CertFile = "" }, "LOOP_RUNTIME_CELL_GATEWAY_CERT_FILE"},
+		"no trust domain":   {func(g *CellGatewayConfig) { g.TrustDomain = "" }, "LOOP_RUNTIME_CELL_GATEWAY_TRUST_DOMAIN"},
+		"short lease":       {func(g *CellGatewayConfig) { g.Lease = 500 * time.Millisecond }, "lease"},
+		"no batch":          {func(g *CellGatewayConfig) { g.MaxBatch = 0 }, "max batch"},
+		"huge batch":        {func(g *CellGatewayConfig) { g.MaxBatch = 1001 }, "max batch"},
+		"short connections": {func(g *CellGatewayConfig) { g.MaxConnectionAge = 500 * time.Millisecond }, "max connection age"},
 	}
 	for name, c := range cases {
 		g := full
@@ -44,8 +45,9 @@ func TestLoadReadsTheCellGateway(t *testing.T) {
 	t.Setenv("LOOP_RUNTIME_CELL_GATEWAY_ADDR", ":8443")
 	t.Setenv("LOOP_RUNTIME_CELL_GATEWAY_LEASE", "45s")
 	t.Setenv("LOOP_RUNTIME_CELL_GATEWAY_MAX_BATCH", "4")
+	t.Setenv("LOOP_RUNTIME_CELL_GATEWAY_MAX_CONNECTION_AGE", "90s")
 	g := Load().CellGateway
-	if g.Addr != ":8443" || g.Lease != 45*time.Second || g.MaxBatch != 4 {
+	if g.Addr != ":8443" || g.Lease != 45*time.Second || g.MaxBatch != 4 || g.MaxConnectionAge != 90*time.Second {
 		t.Fatalf("CellGateway = %+v", g)
 	}
 }

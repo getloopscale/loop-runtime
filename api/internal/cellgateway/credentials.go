@@ -85,12 +85,27 @@ func (c *FileCredentials) current() (*tls.Config, error) {
 		Certificates: []tls.Certificate{pair},
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 		ClientCAs:    pool,
+		// The handshake has verified the chain the client sent, intermediates included;
+		// this holds it to the cell profile. Each request checks it again.
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			return verifyCellCertificate(cs.PeerCertificates, pool, time.Now())
+		},
 		// A resumed session would carry a certificate verified against an older bundle,
 		// or one that expired since: every connection verifies its certificate anew.
 		SessionTicketsDisabled: true,
 	}
 	c.stamps = stamps
 	return c.config, nil
+}
+
+// ClientCAs is the bundle on disk now, reloaded when its file changed; the gateway
+// verifies each request's certificate against it.
+func (c *FileCredentials) ClientCAs() (*x509.CertPool, error) {
+	cfg, err := c.current()
+	if err != nil {
+		return nil, err
+	}
+	return cfg.ClientCAs, nil
 }
 
 var errNoCA = errors.New("no PEM certificate in the client CA bundle")
