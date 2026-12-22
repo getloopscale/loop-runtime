@@ -61,9 +61,14 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/leader"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 )
 
 func main() {
+	// CI runs the source path inside the final image (sourcearchive.SelfCheck).
+	if code, handled := sourcearchive.RunSelfCheck("loop-runtime-controller", os.Args[1:], os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
 	silenceKlog()
 
 	_ = flag.CommandLine.Parse(os.Args[1:])

@@ -68,8 +68,10 @@ func runCIGate(t *testing.T, env map[string]string) (string, error) {
 	// The clone runner image job is skipped on a pull request that does not change the
 	// image and runs on every push.
 	vars["CLONE_RUNNER_CHANGED"], vars["CLONE_RUNNER"] = "false", "skipped"
+	vars["SOURCE_IMAGES_CHANGED"], vars["SOURCE_IMAGES"] = "false", "skipped"
 	if env["IS_PR"] == "false" {
 		vars["CLONE_RUNNER"] = "success"
+		vars["SOURCE_IMAGES"] = "success"
 	}
 	for k, v := range env {
 		vars[k] = v
@@ -229,5 +231,64 @@ func TestCIGateRequiresTheCloneRunnerImageJobWhereTheImageChanged(t *testing.T) 
 				t.Fatalf("err = %v, want failure %v:\n%s", err, c.failure, out)
 			}
 		})
+	}
+}
+
+// The final images of the API, the controller and the tenant operator are built and
+// run in CI on a pull request that changes their code and on every push; a fork pull
+// request, which receives no secret for the private module, may skip them.
+func TestCIGateRequiresTheSourceImagesJobWhereTheirCodeChanged(t *testing.T) {
+	push := map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "FORMAL": "success"}
+	for _, c := range []struct {
+		name    string
+		base    map[string]string
+		env     map[string]string
+		failure bool
+	}{
+		{"changed, green", nil, map[string]string{"SOURCE_IMAGES_CHANGED": "true", "SOURCE_IMAGES": "success"}, false},
+		{"changed, red", nil, map[string]string{"SOURCE_IMAGES_CHANGED": "true", "SOURCE_IMAGES": "failure"}, true},
+		{"changed, skipped", nil, map[string]string{"SOURCE_IMAGES_CHANGED": "true", "SOURCE_IMAGES": "skipped"}, true},
+		{"changed, skipped on a fork", nil, map[string]string{"SOURCE_IMAGES_CHANGED": "true", "SOURCE_IMAGES": "skipped", "IS_FORK": "true", "GO": "skipped", "TENANT": "skipped"}, false},
+		{"unchanged, skipped", nil, map[string]string{"SOURCE_IMAGES_CHANGED": "false", "SOURCE_IMAGES": "skipped"}, false},
+		{"unchanged, ran anyway", nil, map[string]string{"SOURCE_IMAGES_CHANGED": "false", "SOURCE_IMAGES": "success"}, true},
+		{"push, skipped", push, map[string]string{"SOURCE_IMAGES": "skipped"}, true},
+		{"push, red", push, map[string]string{"SOURCE_IMAGES": "failure"}, true},
+		{"push, green", push, map[string]string{"SOURCE_IMAGES": "success"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			env := map[string]string{"PINS_CHANGED": "false", "PREPROD_PINS": "skipped"}
+			for k, v := range c.base {
+				env[k] = v
+			}
+			for k, v := range c.env {
+				env[k] = v
+			}
+			out, err := runCIGate(t, env)
+			if (err != nil) != c.failure {
+				t.Fatalf("err = %v, want failure %v:\n%s", err, c.failure, out)
+			}
+		})
+	}
+}
+
+// The job runs both binaries of the API image with the source self-check, as the
+// API pod runs (UID 1000, read-only root, writable /tmp), and starts the tenant
+// operator image.
+func TestCIRunsTheSourcePathInTheFinalAPIImage(t *testing.T) {
+	job, ok := ciJobs(t, "ci.yml")["source-images"]
+	if !ok {
+		t.Fatal("ci.yml has no source-images job")
+	}
+	var script strings.Builder
+	for _, step := range job.Steps {
+		script.WriteString(step.Run)
+	}
+	for _, want := range []string{
+		"-f api/Dockerfile", "/loop-runtime-api /loop-runtime-controller", "--user 1000", "--read-only", "--tmpfs /tmp",
+		"--source-self-check", "-f operators/Dockerfile.tenant-operator", "loop-runtime-tenant-operator:ci --help",
+	} {
+		if !strings.Contains(script.String(), want) {
+			t.Errorf("the source-images job does not run %q:\n%s", want, script.String())
+		}
 	}
 }

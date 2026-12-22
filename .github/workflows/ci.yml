@@ -66,6 +66,7 @@ jobs:
       preprod_pins: ${{ steps.filter.outputs.preprod_pins }}
       formal: ${{ steps.filter.outputs.formal }}
       clone_runner: ${{ steps.filter.outputs.clone_runner }}
+      source_images: ${{ steps.filter.outputs.source_images }}
     steps:
       - id: filter
         uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3 (SHA-pin; issue #233)
@@ -95,6 +96,11 @@ jobs:
               - 'api/go.sum'
               - 'pkg/go.mod'
               - 'operators/api/go.mod'
+              - '.github/workflows/ci.yml'
+            source_images:
+              - 'api/**'
+              - 'pkg/**'
+              - 'operators/**'
               - '.github/workflows/ci.yml'
 
   # A pull request that changes preprod's image pins: each public image exists and this
@@ -736,6 +742,42 @@ jobs:
           # The MinIO lifecycle job runs its jq in this image.
           docker run --rm --user 1000 --entrypoint jq clone-runner:ci --version
 
+  # The final images of the API (with the controller) and of the tenant operator,
+  # built from their Dockerfiles as the release builds them and run as their pods
+  # run them: the API and the controller run the source path (pack, verify,
+  # unpack) as UID 1000 on a read-only root with a writable /tmp, and the tenant
+  # operator starts and answers --help. A fork pull request receives no secret
+  # for the private module and skips it.
+  source-images:
+    needs: changes
+    if: >-
+      always() && (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.changes.result == 'success' && needs.changes.outputs.source_images == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+      - name: Build the API image and run the source path in it
+        env:
+          GOMOD_SSH_KEY: ${{ secrets.GOMOD_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          docker buildx build -f api/Dockerfile --secret id=gomod_ssh_key,env=GOMOD_SSH_KEY -t loop-runtime-api:ci --load .
+          for binary in /loop-runtime-api /loop-runtime-controller; do
+            docker run --rm --user 1000 --read-only --tmpfs /tmp:uid=1000,mode=0700 \
+              --entrypoint "$binary" loop-runtime-api:ci --source-self-check
+          done
+      - name: Build the tenant operator image and start it
+        run: |
+          set -euo pipefail
+          docker buildx build -f operators/Dockerfile.tenant-operator -t loop-runtime-tenant-operator:ci --load .
+          docker run --rm --read-only loop-runtime-tenant-operator:ci --help
+
   # TLA+ models of the customer delivery protocol (#1064) and of the source
   # archive objects (#1072), checked by TLC through formal.yml on a pull request
   # that changes them and on every push. The deep profile of the delivery models
@@ -755,7 +797,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, clone-runner-image]
+    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, clone-runner-image, source-images]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -776,6 +818,8 @@ jobs:
           FORMAL_CHANGED: ${{ needs.changes.outputs.formal }}
           CLONE_RUNNER: ${{ needs.clone-runner-image.result }}
           CLONE_RUNNER_CHANGED: ${{ needs.changes.outputs.clone_runner }}
+          SOURCE_IMAGES: ${{ needs.source-images.result }}
+          SOURCE_IMAGES_CHANGED: ${{ needs.changes.outputs.source_images }}
           OPERATOR_ADMISSION: ${{ needs.operator-admission.result }}
           PINS_CHANGED: ${{ needs.changes.outputs.preprod_pins }}
           PREPROD_PINS: ${{ needs.preprod-pins.result }}
@@ -805,6 +849,20 @@ jobs:
             [ "$CLONE_RUNNER" = skipped ] || bad "clone-runner-image is $CLONE_RUNNER where the image did not change"
           else
             [ "$CLONE_RUNNER" = success ] || bad "clone-runner-image is $CLONE_RUNNER"
+          fi
+          # The final images of the API, the controller and the tenant operator:
+          # required where a pull request changes their code, skipped where it does
+          # not or on a fork (no secret for the private module), required on a push.
+          if [ "$IS_PR" = true ] && [ "$SOURCE_IMAGES_CHANGED" = true ]; then
+            if [ "$SOURCE_IMAGES" = skipped ] && [ "$IS_FORK" = true ]; then
+              echo "::notice::source-images skipped: a fork pull request receives no secret for the private module"
+            else
+              [ "$SOURCE_IMAGES" = success ] || bad "source-images is $SOURCE_IMAGES on a pull request that changes the images"
+            fi
+          elif [ "$IS_PR" = true ]; then
+            [ "$SOURCE_IMAGES" = skipped ] || bad "source-images is $SOURCE_IMAGES where the images did not change"
+          else
+            [ "$SOURCE_IMAGES" = success ] || bad "source-images is $SOURCE_IMAGES"
           fi
           # Nor does operator-admission.
           [ "$OPERATOR_ADMISSION" = success ] || bad "operator-admission is $OPERATOR_ADMISSION"
