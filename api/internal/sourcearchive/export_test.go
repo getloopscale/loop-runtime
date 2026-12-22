@@ -12,3 +12,12 @@ func SetExtractReader(wrap func(io.Reader) io.Reader) (restore func()) {
 	extractReader = wrap
 	return func() { extractReader = old }
 }
+
+// SetLockWait sets what Unpack calls when the workspace lock is held by
+// another attempt, just before it waits for it, until the returned function
+// restores it.
+func SetLockWait(hook func()) (restore func()) {
+	old := lockWait
+	lockWait = hook
+	return func() { lockWait = old }
+}

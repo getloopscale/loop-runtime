@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 )
@@ -71,6 +70,10 @@ func TestAConcurrentAttemptNeverPublishesATreeMissingAFile(t *testing.T) {
 		return p
 	})()
 
+	waiting := make(chan struct{})
+	var waitOnce sync.Once
+	defer sourcearchive.SetLockWait(func() { waitOnce.Do(func() { close(waiting) }) })()
+
 	errs := make(chan error, 2)
 	go func() {
 		_, err := sourcearchive.Unpack(path, got.Digest, got.Size, dest)
@@ -81,11 +84,12 @@ func TestAConcurrentAttemptNeverPublishesATreeMissingAFile(t *testing.T) {
 		_, err := sourcearchive.Unpack(path, got.Digest, got.Size, dest)
 		errs <- err
 	}()
-	// The second attempt either waits for the first or, unguarded, clears the
-	// unpack dirs and stops at its own extraction.
+	// The second attempt either finds the lock held and waits for the first,
+	// or, unguarded, clears the unpack dirs and stops at its own extraction.
+	// Each is a point the second reaches; no clock decides which one it was.
 	select {
+	case <-waiting:
 	case <-second.reached:
-	case <-time.After(2 * time.Second):
 	}
 	close(first.release)
 	firstErr := <-errs

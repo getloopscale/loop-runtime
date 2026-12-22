@@ -64,7 +64,7 @@ func TestUnpackPublishesTheTreeByOneRenameAndResumesAfterACrash(t *testing.T) {
 	dest := filepath.Join(volume, "source")
 
 	t.Run("a crash before the rename", func(t *testing.T) {
-		crashed := filepath.Join(volume, ".source-unpack-123")
+		crashed := filepath.Join(volume, ".source.source-unpack-123")
 		if err := os.MkdirAll(filepath.Join(crashed, "lib"), 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -83,7 +83,7 @@ func TestUnpackPublishesTheTreeByOneRenameAndResumesAfterACrash(t *testing.T) {
 		if b, _ := os.ReadFile(filepath.Join(dest, "main.go")); string(b) != "package main" {
 			t.Fatalf("main.go = %q", b)
 		}
-		if leftovers, _ := filepath.Glob(filepath.Join(volume, ".source-unpack-*")); len(leftovers) != 0 {
+		if leftovers, _ := filepath.Glob(filepath.Join(volume, ".source.source-unpack-*")); len(leftovers) != 0 {
 			t.Fatalf("private directories left on the volume: %v", leftovers)
 		}
 	})
@@ -128,5 +128,28 @@ func TestARefusedUnpackLeavesTheWorkspaceEmpty(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(dest); len(entries) != 0 {
 		t.Fatalf("the refused archive left %d entries in the workspace", len(entries))
+	}
+}
+
+// Each destination has its own lock, so an attempt for one must not touch the
+// private directory of an attempt for another destination in the same parent,
+// which may still be extracting.
+func TestUnpackRemovesOnlyThePrivateDirectoriesOfItsOwnDestination(t *testing.T) {
+	path, got := pack(t, tarGz(t, entry{name: "main.go", body: "package main"}), 0)
+	volume := t.TempDir()
+	other := filepath.Join(volume, ".other.source-unpack-7")
+	if err := os.MkdirAll(other, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "half.go"), []byte("half"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := sourcearchive.Unpack(path, got.Digest, got.Size, filepath.Join(volume, "source")); err != nil {
+		t.Fatal(err)
+	}
+
+	if b, err := os.ReadFile(filepath.Join(other, "half.go")); err != nil || string(b) != "half" {
+		t.Fatalf("the private directory of another destination was touched: %q, %v", b, err)
 	}
 }

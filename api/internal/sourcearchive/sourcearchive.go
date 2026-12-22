@@ -331,7 +331,10 @@ func Unpack(path, digest string, size int64, dest string) (int, error) {
 	if err := verifyOpen(f, digest, size); err != nil {
 		return 0, err
 	}
-	stale, err := filepath.Glob(filepath.Join(parent, ".source-unpack-*"))
+	// The private directories of this destination only: another destination
+	// in the same parent has its own lock, and its attempt may still run.
+	privatePrefix := "." + name + ".source-unpack-"
+	stale, err := filepath.Glob(filepath.Join(parent, privatePrefix+"*"))
 	if err != nil {
 		return 0, fmt.Errorf("list earlier unpack dirs: %w", err)
 	}
@@ -340,7 +343,7 @@ func Unpack(path, digest string, size int64, dest string) (int, error) {
 			return 0, fmt.Errorf("remove the unpack dir of an earlier attempt: %w", err)
 		}
 	}
-	private, err := os.MkdirTemp(parent, ".source-unpack-*")
+	private, err := os.MkdirTemp(parent, privatePrefix+"*")
 	if err != nil {
 		return 0, fmt.Errorf("create private unpack dir: %w", err)
 	}
@@ -367,6 +370,10 @@ func Unpack(path, digest string, size int64, dest string) (int, error) {
 // extractReader wraps the reader Unpack extracts from; tests replace it to pause
 // an extraction halfway.
 var extractReader = func(r io.Reader) io.Reader { return r }
+
+// lockWait runs when the workspace lock is held by another attempt, just
+// before Unpack waits for it; tests replace it to know the wait began.
+var lockWait = func() {}
 
 // publishedEarlier reports whether dest already holds the tree of this archive,
 // published by an earlier attempt, with its file count. A missing or empty dest
@@ -401,10 +408,20 @@ func lockWorkspace(path string) (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("open the workspace lock: %w", err)
 	}
+	// Try first without waiting, so a held lock is seen as such (lockWait).
 	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if !errors.Is(err, syscall.EINTR) {
 			break
+		}
+	}
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		lockWait()
+		for {
+			err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+			if !errors.Is(err, syscall.EINTR) {
+				break
+			}
 		}
 	}
 	if err != nil {
