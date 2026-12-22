@@ -159,7 +159,7 @@ echo "SBOM generated and uploaded successfully"
 		},
 		Env: syftEnv(store),
 		VolumeMounts: []forge.VolumeBuilder{
-			&forge.EmptyDirVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath}},
+			&forge.EmptyDirVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath, SubPath: workspaceSourceDir}},
 			&forge.SecretVolume{BaseVolume: forge.BaseVolume{
 				Name: secretRegistryConfig, MountPath: buildkitRegistryMount, ReadOnly: true,
 			}, SecretName: secretRegistryConfig},

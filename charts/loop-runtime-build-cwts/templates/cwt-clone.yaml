@@ -63,7 +63,10 @@ spec:
             # build's reference resolved to, and source-unpack refuses it unless its
             # SHA-256 and length match what the API recorded, before it writes a
             # single file. Its extraction refuses links, absolute paths, paths that
-            # leave /workspace and archives past the size and file-count limits.
+            # leave the tree and archives past the size and file-count limits. It
+            # publishes the tree as /volume/source by one rename, so a retry after a
+            # crash finds either nothing or the whole tree, which it keeps. Every
+            # later step mounts that directory, and only it, as /workspace.
             DIGEST="{{ "{{inputs.parameters.source-digest}}" }}"
             OBJECT="{{ "{{inputs.parameters.source-object}}" }}"
             SIZE="{{ "{{inputs.parameters.source-size}}" }}"
@@ -88,17 +91,17 @@ spec:
               exit 1
             }
 
-            source-unpack --archive /tmp/source.tar.gz --digest "${DIGEST}" --size "${SIZE}" --dest /workspace || {
+            source-unpack --archive /tmp/source.tar.gz --digest "${DIGEST}" --size "${SIZE}" --dest /volume/source || {
               echo '::loop-runtime:: phase=clone step=clone-repo level=error msg="The source of this build failed its integrity check and was not built"'
               exit 1
             }
             rm -f /tmp/source.tar.gz
 
             echo "::loop-runtime:: phase=clone step=clone-repo level=info msg=\"Source fetched and verified: ${SIZE} bytes\""
-            ls -la /workspace
+            ls -la /volume/source
         volumeMounts:
           - name: workspace
-            mountPath: /workspace
+            mountPath: /volume
         resources:
           requests:
             cpu: "100m"

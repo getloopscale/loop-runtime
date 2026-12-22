@@ -77,9 +77,13 @@ const (
 // ---------------------------------------------------------------------------
 
 const (
-	volumeWorkspace      = "workspace"
-	workspacePVCSize     = "5Gi"
-	workspaceMountPath   = "/workspace"
+	volumeWorkspace    = "workspace"
+	workspacePVCSize   = "12Gi"
+	workspaceMountPath = "/workspace"
+	// workspaceSourceDir is the directory of the workspace volume the clone step
+	// publishes the source as (source-unpack); every other step mounts it as
+	// workspaceMountPath.
+	workspaceSourceDir   = "source"
 	secretRegistryConfig = "buildkit-registry-config"       //nolint:gosec // G101 false positive: Secret resource NAME, not credential value
 	secretMinIOCreds     = "loop-runtime-minio-credentials" //nolint:gosec // G101 false positive: Secret resource NAME, not credential value
 	secretCosignKey      = "cosign-signing-key"
