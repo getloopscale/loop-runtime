@@ -7,6 +7,9 @@
 //	/       200, with the protocol that reached it in X-Proto
 //	/sse    five server-sent events, 200 ms apart, each flushed on its own
 //	/ws     a websocket (RFC 6455) that echoes every message until the client closes it
+//
+// With -get it is a probe instead: it sends one GET to the URL and exits 0 when the answer's
+// status is -want, 1 otherwise, a connection that fails or does not answer within 3 s included.
 package main
 
 import (
@@ -15,6 +18,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -22,7 +26,12 @@ import (
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:8081", "address to listen on")
+	get := flag.String("get", "", "probe: the URL to GET")
+	want := flag.Int("want", http.StatusOK, "probe: the status the GET must answer")
 	flag.Parse()
+	if *get != "" {
+		os.Exit(probe(*get, *want))
+	}
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -59,4 +68,18 @@ func main() {
 	protocols.SetUnencryptedHTTP2(true)
 	server := &http.Server{Addr: *listen, Handler: mux, Protocols: protocols, ReadHeaderTimeout: 10 * time.Second}
 	log.Fatal(server.ListenAndServe())
+}
+
+func probe(url string, want int) int {
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Get(url)
+	if err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	_ = resp.Body.Close()
+	fmt.Println(resp.Status)
+	if resp.StatusCode != want {
+		return 1
+	}
+	return 0
 }

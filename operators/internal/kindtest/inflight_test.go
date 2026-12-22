@@ -22,6 +22,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
@@ -321,12 +322,13 @@ func TestSidecarCarriesTheProtocols(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 	}
-	for _, host := range []string{"protocols", "protocols-h2c"} {
+	// The app answers with the protocol that reached it: the sidecar keeps the one Traefik spoke.
+	for host, proto := range map[string]string{"protocols": "HTTP/1.1", "protocols-h2c": "HTTP/2.0"} {
 		resp := get(host, "/")
 		_, _ = io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
-		if resp.Header.Get("X-Proto") == "" {
-			t.Errorf("%s: the app did not answer through the sidecar", host)
+		if got := resp.Header.Get("X-Proto"); got != proto {
+			t.Errorf("%s: the app was reached in %q through the sidecar, want %s", host, got, proto)
 		}
 	}
 
@@ -353,5 +355,120 @@ func TestSidecarCarriesTheProtocols(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 	for _, msg := range []string{"one", "two", strings.Repeat("x", 70000)} {
 		echo(t, conn, msg)
+	}
+}
+
+// probePod runs the backend image as a probe pod in ns, labelled podLabels, that GETs url and wants
+// status; it tells whether the probe got it.
+func probePod(t *testing.T, ns, name string, podLabels map[string]string, url string, status int) bool {
+	t.Helper()
+	ctx := context.Background()
+	no, yes := false, true
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: podLabels},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever,
+			Containers: []corev1.Container{{
+				Name: "probe", Image: backendImage, ImagePullPolicy: corev1.PullNever,
+				Args: []string{"-get=" + url, fmt.Sprintf("-want=%d", status)},
+				SecurityContext: &corev1.SecurityContext{
+					RunAsNonRoot: &yes, AllowPrivilegeEscalation: &no,
+					Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+				},
+			}},
+		},
+	}
+	if err := admin.Create(ctx, pod); err != nil {
+		t.Fatalf("probe %s/%s: %v", ns, name, err)
+	}
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
+			t.Fatal(err)
+		}
+		switch pod.Status.Phase {
+		case corev1.PodSucceeded:
+			return true
+		case corev1.PodFailed:
+			return false
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("probe %s/%s did not end within 90s (%s)", ns, name, pod.Status.Phase)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// readyPod waits until pod ns/name is ready and returns it.
+func readyPod(t *testing.T, ns, name string) corev1.Pod {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		pod := &corev1.Pod{}
+		if err := admin.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, pod); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range pod.Status.Conditions {
+			if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue && pod.Status.PodIP != "" {
+				return *pod
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pod %s/%s is not ready within 2 minutes", ns, name)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// In a namespace that denies ingress, SidecarStatsPolicy lets the operator's pods, and only
+// them, reach the sidecars' stats port, and only that port; the stats port answers the stats
+// and nothing else of the admin. A pod of another namespace with the operator's labels, or of
+// the operator's namespace without them, is refused.
+func TestOnlyTheOperatorReadsTheSidecarStats(t *testing.T) {
+	ctx := context.Background()
+	s := serve(t, "stats")
+	r1 := s.revision(t, 1, "a")
+	pod := readyPod(t, s.ns, r1)
+	operatorLabels := map[string]string{"app.kubernetes.io/name": "loop-runtime-delivery-operator"}
+	readers, others := "stats-reader-"+runID, "stats-other-"+runID
+	for _, name := range []string{readers, others} {
+		if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runLabel: runID}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	denyAll := &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: s.ns, Name: "deny-all"},
+		Spec:       networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}},
+	}
+	for _, np := range []client.Object{denyAll, routes.SidecarStatsPolicy(s.ns, readers, operatorLabels)} {
+		if err := admin.Create(ctx, np); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats := fmt.Sprintf("http://%s/stats/prometheus", net.JoinHostPort(pod.Status.PodIP, fmt.Sprint(routes.SidecarStatsPort)))
+
+	// The CNI enforces the policies: an unlabelled pod of the operator's namespace is refused.
+	for i := 0; ; i++ {
+		if !probePod(t, readers, fmt.Sprintf("unlabelled-%d", i), nil, stats, 200) {
+			break
+		}
+		if i == 5 {
+			t.Fatalf("a pod of %s without the operator's labels still reads %s: the cell does not enforce NetworkPolicy", readers, stats)
+		}
+		time.Sleep(5 * time.Second)
+	}
+	if probePod(t, others, "operator-elsewhere", operatorLabels, stats, 200) {
+		t.Errorf("a pod with the operator's labels in %s read %s", others, stats)
+	}
+	if !probePod(t, readers, "operator-stats", operatorLabels, stats, 200) {
+		t.Errorf("the operator's pod did not read %s", stats)
+	}
+	app := fmt.Sprintf("http://%s/", net.JoinHostPort(pod.Status.PodIP, "8080"))
+	if probePod(t, readers, "operator-app", operatorLabels, app, 200) {
+		t.Errorf("the operator's pod reached the app at %s: the policy admits more than the stats port", app)
+	}
+	adminURL := fmt.Sprintf("http://%s/config_dump", net.JoinHostPort(pod.Status.PodIP, fmt.Sprint(routes.SidecarStatsPort)))
+	if !probePod(t, readers, "operator-admin", operatorLabels, adminURL, 404) {
+		t.Errorf("the stats port did not answer 404 to %s: the admin is reachable from the pod network", adminURL)
 	}
 }

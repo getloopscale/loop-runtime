@@ -53,6 +53,13 @@ fetch() {
 
 kind create cluster --name "$cluster" --config "$here/kind.yaml" --wait 120s
 
+# The tests read the in-flight sidecars as the operator does, at the pods' addresses, but they
+# run on the runner: route the node's pod range through the node.
+node_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$node")
+pod_cidr=$(kubectl get node "$node" -o jsonpath='{.spec.podCIDR}')
+[ -n "$node_ip" ] && [ -n "$pod_cidr" ] || { echo "no address or pod range for $node" >&2; exit 1; }
+sudo ip route replace "$pod_cidr" via "$node_ip"
+
 # Audit log. kubeadm's API differs between versions, so the flags go into the static pod
 # manifest directly; the kubelet restarts the API server with them.
 docker exec "$node" mkdir -p /etc/kubernetes/audit /var/log/kubernetes/audit

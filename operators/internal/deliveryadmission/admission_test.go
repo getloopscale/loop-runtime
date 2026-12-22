@@ -25,11 +25,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/celltest"
+	"github.com/getloopscale/loop-runtime/operators/internal/routes"
 )
 
 const (
@@ -40,6 +40,7 @@ const (
 	finalizer         = "runtime.getloopscale.com/environment-release"
 	deliveryLabel     = "runtime.getloopscale.com/delivery-namespace"
 	digestImage       = "registry.example/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	envoyDigestImage  = "registry.example/envoy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
 
 var (
@@ -57,8 +58,6 @@ type cell struct {
 	registry  client.Client
 	// as returns a client that impersonates a ServiceAccount user name.
 	as func(user string) client.Client
-	// config is the administrator's client configuration.
-	config *rest.Config
 }
 
 func startCell(t *testing.T) *cell {
@@ -70,7 +69,7 @@ func startCell(t *testing.T) *cell {
 	}
 	as := func(user string) client.Client { return k.As(t, user) }
 	return &cell{
-		clientset: cs, admin: k.Admin, as: as, config: k.Config,
+		clientset: cs, admin: k.Admin, as: as,
 		agent:    as(celltest.ServiceAccount(agentSA)),
 		operator: as(celltest.ServiceAccount(operatorSA)),
 		registry: as(celltest.ServiceAccount(registrySA)),
@@ -272,7 +271,6 @@ const (
 	releasePolicy    = "loop-runtime-environment-release"
 	writesPolicy     = "loop-runtime-cell-operator-writes"
 	namespacesPolicy = "loop-runtime-cell-operator-namespaces"
-	connectsPolicy   = "loop-runtime-cell-operator-connects"
 )
 
 // noParameter is how the API server says the binding found no CellEnvironment.
@@ -600,6 +598,10 @@ func TestDeliveryIdentitiesHoldOnlyTheirAuthority(t *testing.T) {
 	r.Finalizers = nil
 	expectAllowed(t, "operator removes its finalizer", c.operator.Update(ctx, r))
 	expectAllowed(t, "operator creates a workload by digest", c.operator.Create(ctx, deployment(ns.Name, "api", tenantA, digestImage, nil)))
+	// The in-flight sidecar the drain check reads fits the cell's rules for every container.
+	expectAllowed(t, "operator creates a workload behind the in-flight sidecar", c.operator.Create(ctx, deployment(ns.Name, "api-inflight", tenantA, digestImage, func(d *appsv1.Deployment) {
+		d.Spec.Template.Spec.InitContainers = []corev1.Container{routes.Sidecar(envoyDigestImage, 8080, 8081)}
+	})))
 	expectPolicy(t, "operator creates a workload by tag", c.operator.Create(ctx, deployment(ns.Name, "tagged", tenantA, "registry.example/app:1.0", nil)), writesPolicy, "referenced by digest")
 	expectPolicy(t, "operator creates another tenant's workload", c.operator.Create(ctx, deployment(ns.Name, "foreign", tenantB, digestImage, nil)), writesPolicy, "not labelled with the tenant, project and environment UIDs")
 	expectPolicy(t, "operator creates an unlabelled workload", c.operator.Create(ctx, deployment(ns.Name, "bare", tenantA, digestImage, func(d *appsv1.Deployment) { d.Labels = nil })), writesPolicy, "not labelled with the tenant, project and environment UIDs")
