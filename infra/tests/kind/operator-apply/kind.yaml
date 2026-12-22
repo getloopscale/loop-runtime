@@ -1,0 +1,14 @@
+# The kind cluster of the operator apply tests: one node at the Kubernetes version of the
+# cells (v1.34.11, staging cell-0 on 2026-12-21), pinned by digest from the kind v0.33.0 release
+# notes. Traefik's websecure NodePort is published on the runner's loopback, where the tests
+# measure traffic.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.34.11@sha256:44e222ee2132dab25ff87301682f89eb82c7880ea3a1bf543bfe9708fd08d67d
+    extraPortMappings:
+      - containerPort: 30443
+        hostPort: 30443
+        listenAddress: 127.0.0.1
+        protocol: TCP

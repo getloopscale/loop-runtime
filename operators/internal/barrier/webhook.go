@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -67,6 +68,30 @@ type WebhookConfig struct {
 	// Environment maps the namespace of an object to its environment; false refuses the
 	// write.
 	Environment func(namespace string) (string, bool)
+}
+
+// Webhooks is the registration of the handler at client: CREATE and UPDATE of every
+// namespaced resource, in every version, in the namespaces that carry EnvironmentLabel, for
+// the requests of writer. No list of kinds can leave one the operator writes out (an
+// AnalysisRun as much as a ConfigMap); requests of other users never reach the handler. A
+// subresource is not registered: the handler refuses writes of subresources, and the
+// operator's own (status) go elsewhere. The webhook fails closed.
+func Webhooks(client admissionregistrationv1.WebhookClientConfig, writer string) []admissionregistrationv1.ValidatingWebhook {
+	fail, side, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNoneOnDryRun, int32(10)
+	namespaced := admissionregistrationv1.NamespacedScope
+	return []admissionregistrationv1.ValidatingWebhook{{
+		Name:         WebhookName,
+		ClientConfig: client,
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced},
+		}},
+		NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: EnvironmentLabel, Operator: metav1.LabelSelectorOpExists}}},
+		MatchConditions: []admissionregistrationv1.MatchCondition{{
+			Name: "writer", Expression: "request.userInfo.username == " + strconv.Quote(writer),
+		}},
+		FailurePolicy: &fail, SideEffects: &side, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	}}
 }
 
 // maxReview bounds the AdmissionReview body read: objects are at most 3 MiB (etcd's request
