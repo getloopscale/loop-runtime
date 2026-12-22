@@ -132,7 +132,7 @@ func (q *Queries) DeferDeliveryCommand(ctx context.Context, db DBTX, arg DeferDe
 }
 
 const deliveryCommandsOfEnvironment = `-- name: DeliveryCommandsOfEnvironment :many
-SELECT id, tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest, state, claim_id, claim_expires_at, attempts, next_attempt_at, last_error, created_at, updated_at, completed_at FROM delivery_commands
+SELECT id, tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest, state, claim_id, claim_expires_at, attempts, next_attempt_at, last_error, created_at, updated_at, completed_at, acked_resource_uid, acked_generation FROM delivery_commands
 WHERE tenant_id = $1 AND environment_uid = $2
 ORDER BY placement_epoch, revision, cell_id, kind
 `
@@ -170,6 +170,8 @@ func (q *Queries) DeliveryCommandsOfEnvironment(ctx context.Context, db DBTX, ar
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CompletedAt,
+			&i.AckedResourceUid,
+			&i.AckedGeneration,
 		); err != nil {
 			return nil, err
 		}
@@ -260,7 +262,7 @@ INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_ep
     revision_cell_id, kind, snapshot_digest, next_attempt_at)
 VALUES ($1, $2, $3, $4, $5,
     $6, $7, $8, clock_timestamp())
-RETURNING id, tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest, state, claim_id, claim_expires_at, attempts, next_attempt_at, last_error, created_at, updated_at, completed_at
+RETURNING id, tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest, state, claim_id, claim_expires_at, attempts, next_attempt_at, last_error, created_at, updated_at, completed_at, acked_resource_uid, acked_generation
 `
 
 type InsertDeliveryCommandParams struct {
@@ -305,6 +307,8 @@ func (q *Queries) InsertDeliveryCommand(ctx context.Context, db DBTX, arg Insert
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CompletedAt,
+		&i.AckedResourceUid,
+		&i.AckedGeneration,
 	)
 	return i, err
 }
@@ -361,7 +365,7 @@ func (q *Queries) InsertDeliveryRevision(ctx context.Context, db DBTX, arg Inser
 }
 
 const lockDeliveryCommandOfCell = `-- name: LockDeliveryCommandOfCell :one
-SELECT id FROM delivery_commands
+SELECT id, tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest, state, claim_id, claim_expires_at, attempts, next_attempt_at, last_error, created_at, updated_at, completed_at, acked_resource_uid, acked_generation FROM delivery_commands
 WHERE id = $1 AND cell_id = $2
 FOR UPDATE
 `
@@ -372,14 +376,35 @@ type LockDeliveryCommandOfCellParams struct {
 }
 
 // tenantpredicate:exempt
-// Locks the cell's command before its claim is judged: Defer and Fail read the claim's
-// expiry only after this lock is held, so a claim that expires while they wait for the row
+// Locks the cell's command before its claim is judged: Defer, Fail and Acknowledge read the
+// claim's expiry only after this lock is held, so a claim that expires while they wait for the row
 // has no authority when they get it.
-func (q *Queries) LockDeliveryCommandOfCell(ctx context.Context, db DBTX, arg LockDeliveryCommandOfCellParams) (pgtype.UUID, error) {
+func (q *Queries) LockDeliveryCommandOfCell(ctx context.Context, db DBTX, arg LockDeliveryCommandOfCellParams) (DeliveryCommand, error) {
 	row := db.QueryRow(ctx, lockDeliveryCommandOfCell, arg.ID, arg.CellID)
-	var id pgtype.UUID
-	err := row.Scan(&id)
-	return id, err
+	var i DeliveryCommand
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.EnvironmentUid,
+		&i.CellID,
+		&i.PlacementEpoch,
+		&i.Revision,
+		&i.RevisionCellID,
+		&i.Kind,
+		&i.SnapshotDigest,
+		&i.State,
+		&i.ClaimID,
+		&i.ClaimExpiresAt,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.LastError,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CompletedAt,
+		&i.AckedResourceUid,
+		&i.AckedGeneration,
+	)
+	return i, err
 }
 
 const lockDeliveryEnvironment = `-- name: LockDeliveryEnvironment :one

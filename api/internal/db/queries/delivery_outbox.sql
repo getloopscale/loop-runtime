@@ -94,10 +94,10 @@ RETURNING c.id, c.tenant_id, c.environment_uid, c.cell_id, c.placement_epoch, c.
 
 -- tenantpredicate:exempt
 -- name: LockDeliveryCommandOfCell :one
--- Locks the cell's command before its claim is judged: Defer and Fail read the claim's
--- expiry only after this lock is held, so a claim that expires while they wait for the row
+-- Locks the cell's command before its claim is judged: Defer, Fail and Acknowledge read the
+-- claim's expiry only after this lock is held, so a claim that expires while they wait for the row
 -- has no authority when they get it.
-SELECT id FROM delivery_commands
+SELECT * FROM delivery_commands
 WHERE id = @id AND cell_id = @cell_id
 FOR UPDATE;
 

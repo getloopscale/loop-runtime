@@ -51,6 +51,9 @@ const (
 	DeliveryCommandAcknowledged DeliveryCommandState = "acknowledged"
 	DeliveryCommandSuperseded   DeliveryCommandState = "superseded"
 	DeliveryCommandFailed       DeliveryCommandState = "failed"
+	// DeliveryCommandBlocked is a command whose key the cell holds with other manifests:
+	// nothing delivers it again.
+	DeliveryCommandBlocked DeliveryCommandState = "blocked"
 )
 
 var (
@@ -73,6 +76,22 @@ var (
 	// claim of a pending command of the cell: it expired, another claim replaced it, a
 	// newer revision superseded the command, or the command belongs to another cell.
 	ErrDeliveryClaimNotCurrent = errors.New("the claim is not the current claim of a pending command of this cell")
+	// ErrDeliveryDigestDiverged is returned when the agent read back other manifests than
+	// the command's under its key. The command is blocked.
+	ErrDeliveryDigestDiverged = errors.New("the cell holds other manifests under the command's key")
+	// ErrDeliveryUIDNotBound is returned when an acknowledgement names a resource UID other
+	// than the one bound for the environment in the cell, without showing the bound one gone.
+	ErrDeliveryUIDNotBound = errors.New("the resource UID is not the one bound for the environment in the cell")
+	// ErrDeliveryUIDRetired is returned when an acknowledgement would bind a UID that an
+	// earlier rebinding replaced.
+	ErrDeliveryUIDRetired = errors.New("the resource UID was replaced and is retired")
+	// ErrDeliveryStatusStale is returned for a status that is not from the bound resource,
+	// or whose sequence is not above the last one accepted. Nothing changes.
+	ErrDeliveryStatusStale = errors.New("the status is not from the bound resource or not newer than the last one accepted")
+	// ErrDeliveryStatusAheadOfAck is returned for a status of a key, or an epoch, the cell
+	// has not acknowledged. The agent keeps it and reports it again after the
+	// acknowledgement.
+	ErrDeliveryStatusAheadOfAck = errors.New("the status is for a key the cell has not acknowledged")
 )
 
 // DeliveryEnvironment is an environment as the delivery path names it.
@@ -148,4 +167,45 @@ type DeliveryClaim struct {
 	CellID    string
 	CommandID string
 	ClaimID   string
+}
+
+// DeliveryAck is an agent's reply after writing a claimed command and reading it back.
+type DeliveryAck struct {
+	Claim DeliveryClaim
+	// ResourceUID, Generation and SnapshotDigest are what the agent read back from the
+	// cell's EnvironmentRelease after the write.
+	ResourceUID    string
+	Generation     int64
+	SnapshotDigest string
+	// ReplacesUID is set when the agent found the bound resource gone and created another:
+	// it names the bound UID, which is retired for good.
+	ReplacesUID string
+}
+
+// DeliveryStatus is one observation of an environment's EnvironmentRelease in a cell.
+type DeliveryStatus struct {
+	CellID         string
+	EnvironmentUID string
+	ResourceUID    string
+	// Seq comes from the cell's durable record of the environment: it never restarts, not
+	// even when the resource is recreated.
+	Seq                int64
+	PlacementEpoch     int64
+	Revision           int64
+	Generation         int64
+	ObservedGeneration int64
+	Ready              bool
+	SnapshotDigest     string
+}
+
+// DeliveryCellState is what a cell acknowledged of an environment and last reported.
+type DeliveryCellState struct {
+	EnvironmentUID string
+	CellID         string
+	BoundUID       string
+	AckedEpoch     int64
+	AckedRevision  int64
+	AcceptedSeq    int64
+	// Status is the last accepted status, nil before the first one and after a rebinding.
+	Status *DeliveryStatus
 }

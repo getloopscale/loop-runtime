@@ -88,6 +88,8 @@ func newDeliveryOutboxFixture(t *testing.T) deliveryOutboxFixture {
 	admin := poolFor(t, deliveryRoleURL(t, "LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL"))
 	cleanup := func() {
 		for _, q := range []string{
+			`DELETE FROM delivery_retired_uids WHERE tenant_id IN ($1, $2)`,
+			`DELETE FROM delivery_cell_states WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_commands WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_revisions WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_environments WHERE tenant_id IN ($1, $2)`,

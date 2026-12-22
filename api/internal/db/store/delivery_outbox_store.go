@@ -297,13 +297,13 @@ func (o *PostgresDeliveryOutbox) underClaim(ctx context.Context, action string, 
 			return fmt.Errorf("delivery outbox: %s command %s: drop the expired claim %s: %w", action, claim.CommandID, claim.ClaimID, err)
 		}
 		return fmt.Errorf("delivery outbox: %s command %s under claim %s: %w", action, claim.CommandID, claim.ClaimID, ports.ErrDeliveryClaimNotCurrent)
-	})
+	}, ports.ErrDeliveryClaimNotCurrent)
 }
 
 // inTx runs fn in a transaction: the caller's when the outbox was given one, a new one on
-// the pool otherwise, committed only when fn succeeds or reports a claim that is not
-// current (whose expired claim was dropped).
-func (o *PostgresDeliveryOutbox) inTx(ctx context.Context, what string, fn func(generated.DBTX) error) error {
+// the pool otherwise. A new transaction commits when fn succeeds or returns one of the
+// errors in keep, whose writes must stand (a dropped claim, a blocked command).
+func (o *PostgresDeliveryOutbox) inTx(ctx context.Context, what string, fn func(generated.DBTX) error, keep ...error) error {
 	switch d := o.DB.(type) {
 	case *db.PgxTxAdapter:
 		return fn(d.GeneratedDB())
@@ -317,7 +317,7 @@ func (o *PostgresDeliveryOutbox) inTx(ctx context.Context, what string, fn func(
 		}
 		defer func() { _ = tx.Rollback(ctx) }() // no-op after a successful Commit
 		ferr := fn(tx)
-		if ferr != nil && !errors.Is(ferr, ports.ErrDeliveryClaimNotCurrent) {
+		if ferr != nil && !isAnyOf(ferr, keep) {
 			return ferr
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -326,6 +326,15 @@ func (o *PostgresDeliveryOutbox) inTx(ctx context.Context, what string, fn func(
 		return ferr
 	}
 	return fmt.Errorf("delivery outbox: %s needs a pgx pool or transaction, got DBTX %T", what, o.DB)
+}
+
+func isAnyOf(err error, targets []error) bool {
+	for _, t := range targets {
+		if errors.Is(err, t) {
+			return true
+		}
+	}
+	return false
 }
 
 // SnapshotDigest is the hex SHA-256 of a snapshot, as the outbox records it.

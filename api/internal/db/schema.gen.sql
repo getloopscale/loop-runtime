@@ -456,6 +456,36 @@ CREATE TABLE public.custom_domains (
 
 ALTER TABLE ONLY public.custom_domains FORCE ROW LEVEL SECURITY;
 
+-- Name: delivery_cell_states; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_cell_states (
+    environment_uid uuid NOT NULL,
+    cell_id text NOT NULL,
+    tenant_id text NOT NULL,
+    bound_uid text NOT NULL,
+    acked_epoch bigint NOT NULL,
+    acked_revision bigint NOT NULL,
+    accepted_seq bigint DEFAULT 0 NOT NULL,
+    status_uid text,
+    status_epoch bigint,
+    status_revision bigint,
+    status_generation bigint,
+    status_observed_generation bigint,
+    status_ready boolean DEFAULT false NOT NULL,
+    status_digest text,
+    status_received_at timestamp with time zone,
+    bound_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT delivery_cell_states_accepted_seq_check CHECK ((accepted_seq >= 0)),
+    CONSTRAINT delivery_cell_states_acked_epoch_check CHECK ((acked_epoch >= 1)),
+    CONSTRAINT delivery_cell_states_acked_revision_check CHECK ((acked_revision >= 1)),
+    CONSTRAINT delivery_cell_states_bound_uid_check CHECK ((bound_uid <> ''::text)),
+    CONSTRAINT delivery_cell_states_status_from_bound CHECK (((status_uid IS NULL) OR (status_uid = bound_uid))),
+    CONSTRAINT delivery_cell_states_status_whole CHECK ((((status_uid IS NULL) = (status_epoch IS NULL)) AND ((status_uid IS NULL) = (status_revision IS NULL)) AND ((status_uid IS NULL) = (status_received_at IS NULL)) AND ((status_uid IS NOT NULL) OR (NOT status_ready))))
+);
+
+ALTER TABLE ONLY public.delivery_cell_states FORCE ROW LEVEL SECURITY;
+
 -- Name: delivery_commands; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.delivery_commands (
@@ -477,6 +507,10 @@ CREATE TABLE public.delivery_commands (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     completed_at timestamp with time zone,
+    acked_resource_uid text,
+    acked_generation bigint,
+    CONSTRAINT delivery_commands_acked CHECK (((state = 'acknowledged'::text) = ((acked_resource_uid IS NOT NULL) AND (acked_generation IS NOT NULL)))),
+    CONSTRAINT delivery_commands_acked_by_claim CHECK (((state <> 'acknowledged'::text) OR (claim_id IS NOT NULL))),
     CONSTRAINT delivery_commands_apply_cell CHECK (((kind <> 'apply'::text) OR (cell_id = revision_cell_id))),
     CONSTRAINT delivery_commands_attempts_check CHECK ((attempts >= 0)),
     CONSTRAINT delivery_commands_claim_pair CHECK (((claim_id IS NULL) = (claim_expires_at IS NULL))),
@@ -484,7 +518,7 @@ CREATE TABLE public.delivery_commands (
     CONSTRAINT delivery_commands_kind_check CHECK ((kind = ANY (ARRAY['apply'::text, 'retire'::text]))),
     CONSTRAINT delivery_commands_placement_epoch_check CHECK ((placement_epoch >= 1)),
     CONSTRAINT delivery_commands_revision_check CHECK ((revision >= 1)),
-    CONSTRAINT delivery_commands_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'acknowledged'::text, 'superseded'::text, 'failed'::text])))
+    CONSTRAINT delivery_commands_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'acknowledged'::text, 'superseded'::text, 'failed'::text, 'blocked'::text])))
 );
 
 ALTER TABLE ONLY public.delivery_commands FORCE ROW LEVEL SECURITY;
@@ -509,6 +543,19 @@ CREATE TABLE public.delivery_environments (
 );
 
 ALTER TABLE ONLY public.delivery_environments FORCE ROW LEVEL SECURITY;
+
+-- Name: delivery_retired_uids; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_retired_uids (
+    environment_uid uuid NOT NULL,
+    cell_id text NOT NULL,
+    tenant_id text NOT NULL,
+    resource_uid text NOT NULL,
+    retired_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT delivery_retired_uids_resource_uid_check CHECK ((resource_uid <> ''::text))
+);
+
+ALTER TABLE ONLY public.delivery_retired_uids FORCE ROW LEVEL SECURITY;
 
 -- Name: delivery_revisions; Type: TABLE; Schema: public; Owner: -
 
@@ -1478,6 +1525,11 @@ ALTER TABLE ONLY public.cost_counters
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_pkey PRIMARY KEY (id);
 
+-- Name: delivery_cell_states delivery_cell_states_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_cell_states
+    ADD CONSTRAINT delivery_cell_states_pkey PRIMARY KEY (environment_uid, cell_id);
+
 -- Name: delivery_commands delivery_commands_key; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_commands
@@ -1497,6 +1549,11 @@ ALTER TABLE ONLY public.delivery_environments
 
 ALTER TABLE ONLY public.delivery_environments
     ADD CONSTRAINT delivery_environments_uid_tenant UNIQUE (environment_uid, tenant_id);
+
+-- Name: delivery_retired_uids delivery_retired_uids_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_retired_uids
+    ADD CONSTRAINT delivery_retired_uids_pkey PRIMARY KEY (environment_uid, cell_id, resource_uid);
 
 -- Name: delivery_revisions delivery_revisions_command_key; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -2324,6 +2381,16 @@ ALTER TABLE ONLY public.cost_counters
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT;
 
+-- Name: delivery_cell_states delivery_cell_states_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_cell_states
+    ADD CONSTRAINT delivery_cell_states_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
+
+-- Name: delivery_cell_states delivery_cell_states_environment; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_cell_states
+    ADD CONSTRAINT delivery_cell_states_environment FOREIGN KEY (environment_uid, tenant_id) REFERENCES public.delivery_environments(environment_uid, tenant_id) ON DELETE RESTRICT;
+
 -- Name: delivery_commands delivery_commands_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_commands
@@ -2338,6 +2405,16 @@ ALTER TABLE ONLY public.delivery_commands
 
 ALTER TABLE ONLY public.delivery_environments
     ADD CONSTRAINT delivery_environments_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
+
+-- Name: delivery_retired_uids delivery_retired_uids_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_retired_uids
+    ADD CONSTRAINT delivery_retired_uids_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
+
+-- Name: delivery_retired_uids delivery_retired_uids_environment; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_retired_uids
+    ADD CONSTRAINT delivery_retired_uids_environment FOREIGN KEY (environment_uid, tenant_id) REFERENCES public.delivery_environments(environment_uid, tenant_id) ON DELETE RESTRICT;
 
 -- Name: delivery_revisions delivery_revisions_environment; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -2668,6 +2745,18 @@ CREATE POLICY custom_domains_tenant_isolation ON public.custom_domains USING ((t
 
 CREATE POLICY custom_domains_worker_cross_tenant ON public.custom_domains TO loop_runtime_worker USING (true) WITH CHECK (true);
 
+-- Name: delivery_cell_states; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_cell_states ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_cell_states delivery_cell_states_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_cell_states_tenant_isolation ON public.delivery_cell_states USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_cell_states delivery_cell_states_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_cell_states_worker_cross_tenant ON public.delivery_cell_states TO loop_runtime_worker USING (true) WITH CHECK (true);
+
 -- Name: delivery_commands; Type: ROW SECURITY; Schema: public; Owner: -
 
 ALTER TABLE public.delivery_commands ENABLE ROW LEVEL SECURITY;
@@ -2691,6 +2780,18 @@ CREATE POLICY delivery_environments_tenant_isolation ON public.delivery_environm
 -- Name: delivery_environments delivery_environments_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY delivery_environments_worker_cross_tenant ON public.delivery_environments TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: delivery_retired_uids; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_retired_uids ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_retired_uids delivery_retired_uids_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_retired_uids_tenant_isolation ON public.delivery_retired_uids USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_retired_uids delivery_retired_uids_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_retired_uids_worker_cross_tenant ON public.delivery_retired_uids TO loop_runtime_worker USING (true) WITH CHECK (true);
 
 -- Name: delivery_revisions; Type: ROW SECURITY; Schema: public; Owner: -
 
