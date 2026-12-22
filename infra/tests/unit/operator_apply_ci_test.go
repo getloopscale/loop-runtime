@@ -133,3 +133,49 @@ func TestKindCellRunsOnlyThePinnedControllerImages(t *testing.T) {
 		})
 	}
 }
+
+// kubectl supports one minor of skew with the API server. The kind job pins a kubectl of
+// the node's minor, by version and SHA-256, and puts no other kubectl first on PATH.
+func TestOperatorApplyKindJobPinsAKubectlOfTheNodeMinor(t *testing.T) {
+	cfg, err := os.ReadFile(filepath.Join(repoRoot(), "infra/tests/kind/operator-apply/kind.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := ""
+	for _, line := range strings.Split(string(cfg), "\n") {
+		if _, after, ok := strings.Cut(line, "kindest/node:"); ok {
+			node, _, _ = strings.Cut(after, "@")
+		}
+	}
+	minor := func(v string) string {
+		parts := strings.Split(strings.TrimPrefix(v, "v"), ".")
+		if len(parts) < 2 {
+			return v
+		}
+		return parts[0] + "." + parts[1]
+	}
+	if node == "" {
+		t.Fatal("kind.yaml names no kindest/node image")
+	}
+	job := ciJobs(t, "operator-apply-kind.yml")["kind"]
+	pinned := false
+	for _, s := range job.Steps {
+		version, sum := s.Env["KUBECTL_VERSION"], s.Env["KUBECTL_SHA256"]
+		if version == "" {
+			continue
+		}
+		pinned = true
+		if minor(version) != minor(node) {
+			t.Errorf("step %q installs kubectl %s for a %s node", s.Name, version, node)
+		}
+		if len(sum) != 64 || !strings.Contains(s.Run, "sha256sum --check") {
+			t.Errorf("step %q does not check kubectl against a SHA-256 (%q)", s.Name, sum)
+		}
+		if strings.Contains(s.Run, "kubectl|") || strings.Contains(s.Run, "(kubectl") {
+			t.Errorf("step %q still installs the lock's kubectl", s.Name)
+		}
+	}
+	if !pinned {
+		t.Error("the kind job pins no kubectl (KUBECTL_VERSION and KUBECTL_SHA256)")
+	}
+}
