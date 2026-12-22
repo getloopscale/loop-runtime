@@ -106,7 +106,8 @@ func TestPrepareSourceBundle_StagesAndReturnsLoopRuntimeYaml(t *testing.T) {
 	uploader, sources := &fakeObjectUploader{}, newMemorySources()
 	d := newTestDeployer(t, minimalLoopRuntimeYaml, AutoDeployConfig{ObjectStore: uploader, SourceArchives: sources, SourceBucket: "b"})
 
-	y, err := d.PrepareSourceBundle(context.Background(), "owner/repo", "sha2", 1, "tenant-1")
+	prepared, err := d.PrepareSourceBundle(context.Background(), "owner/repo", "sha2", 1, "tenant-1")
+	y := prepared.Descriptor
 
 	if err != nil {
 		t.Fatalf("PrepareSourceBundle: %v", err)
@@ -124,7 +125,8 @@ func TestPrepareSourceBundle_WithoutLoopRuntimeYamlStillStages(t *testing.T) {
 	sources := newMemorySources()
 	d := newTestDeployer(t, "", AutoDeployConfig{ObjectStore: &fakeObjectUploader{}, SourceArchives: sources})
 
-	y, err := d.PrepareSourceBundle(context.Background(), "owner/repo", "sha3", 1, "tenant-1")
+	prepared, err := d.PrepareSourceBundle(context.Background(), "owner/repo", "sha3", 1, "tenant-1")
+	y := prepared.Descriptor
 
 	if err != nil || y != nil {
 		t.Fatalf("PrepareSourceBundle = (%+v, %v), want (nil, nil)", y, err)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/github/webhook"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 )
 
 // PreviewLifecycleService is the slice of preview.PreviewService that the
@@ -45,7 +46,15 @@ type RepoLookup interface {
 // will fail noisily — log + warn upstream).
 // Subset of AutoDeployer; kept narrow for testability.
 type SourceBundlePreparer interface {
-	PrepareSourceBundle(ctx context.Context, repoFullName, commitSHA string, installationID int64, tenantID string) (*LoopRuntimeYamlMinimal, error)
+	PrepareSourceBundle(ctx context.Context, repoFullName, commitSHA string, installationID int64, tenantID string) (PreparedSource, error)
+}
+
+// PreparedSource is what PrepareSourceBundle staged: the deploy descriptor read
+// from the tree (nil when the commit has none) and the identity of the
+// archive, which the build must find when it resolves the commit.
+type PreparedSource struct {
+	Descriptor *LoopRuntimeYamlMinimal
+	Archive    sourcearchive.Archive
 }
 
 // PreviewDeployer handles GitHub `pull_request` webhook events.
@@ -188,7 +197,7 @@ func (d *PreviewDeployer) handleCreate(
 	// ALSO returns the parsed loopzero.yaml so we can hand framework/path/build
 	// to the orchestrator (drives LanguageStrategy step naming).
 	if d.bundlePrep != nil {
-		loopRuntimeYaml, prepErr := d.bundlePrep.PrepareSourceBundle(ctx,
+		prepared, prepErr := d.bundlePrep.PrepareSourceBundle(ctx,
 			event.Repository.FullName, commit, event.Installation.ID, repo.TenantID,
 		)
 		if prepErr != nil {
@@ -196,7 +205,8 @@ func (d *PreviewDeployer) handleCreate(
 			return fmt.Errorf("preview deploy bundle: %w", prepErr)
 		}
 		log.Info("preview deploy: source bundle uploaded", "commit", short(commit))
-		if loopRuntimeYaml != nil {
+		req.SourceDigest, req.SourceSize = prepared.Archive.Digest, prepared.Archive.Size
+		if loopRuntimeYaml := prepared.Descriptor; loopRuntimeYaml != nil {
 			req.LoopRuntimeYamlApps = loopRuntimeYaml.Apps
 			log.Info("preview deploy: loopzero.yaml apps inherited", "apps", len(loopRuntimeYaml.Apps))
 		}

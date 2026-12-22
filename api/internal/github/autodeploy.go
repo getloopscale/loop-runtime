@@ -98,6 +98,10 @@ type WebhookBuildRequest struct {
 	CommitMessage   string
 	SenderLogin     string
 	LoopRuntimeYaml *LoopRuntimeYamlMinimal
+	// SourceDigest and SourceSize name the archive this push packed; the build
+	// is refused when the commit resolves to another one.
+	SourceDigest string
+	SourceSize   int64
 }
 
 // AutoDeployer handles auto-deploy on push events.
@@ -180,7 +184,7 @@ func (d *AutoDeployer) HandlePush(ctx context.Context, req PushRequest) error {
 	}
 
 	d.cancelSupersededBuilds(ctx, log, req)
-	if err := d.submitBuild(ctx, log, req, loopRuntimeYaml); err != nil {
+	if err := d.submitBuild(ctx, log, req, loopRuntimeYaml, src.Archive); err != nil {
 		return err
 	}
 	d.markCommitPending(log, req, owner, repo)
@@ -201,7 +205,7 @@ func (d *AutoDeployer) cancelSupersededBuilds(ctx context.Context, log *slog.Log
 	}
 }
 
-func (d *AutoDeployer) submitBuild(ctx context.Context, log *slog.Logger, req PushRequest, loopRuntimeYaml *LoopRuntimeYamlMinimal) error {
+func (d *AutoDeployer) submitBuild(ctx context.Context, log *slog.Logger, req PushRequest, loopRuntimeYaml *LoopRuntimeYamlMinimal, packed sourcearchive.Archive) error {
 	if d.cfg.BuildSubmitter == nil {
 		log.Info("auto-deploy: build submitter not configured (webhook-only mode)")
 		return nil
@@ -217,6 +221,8 @@ func (d *AutoDeployer) submitBuild(ctx context.Context, log *slog.Logger, req Pu
 		CommitMessage:   req.CommitMessage,
 		SenderLogin:     req.SenderLogin,
 		LoopRuntimeYaml: loopRuntimeYaml,
+		SourceDigest:    packed.Digest,
+		SourceSize:      packed.Size,
 	}
 	retryEvery, wait := d.cfg.BusyRetryEvery, d.cfg.BusyWait
 	if retryEvery <= 0 {
@@ -339,17 +345,17 @@ func (d *AutoDeployer) markCommitUndeployable(log *slog.Logger, req PushRequest,
 // LanguageStrategy resolves the right build steps. A repository with no
 // deployable descriptor returns nil and still uploads: the preview then
 // inherits the apps of the latest successful build.
-func (d *AutoDeployer) PrepareSourceBundle(ctx context.Context, repoFullName, commitSHA string, installationID int64, tenantID string) (*LoopRuntimeYamlMinimal, error) {
+func (d *AutoDeployer) PrepareSourceBundle(ctx context.Context, repoFullName, commitSHA string, installationID int64, tenantID string) (PreparedSource, error) {
 	log := d.cfg.Logger.With("repo", repoFullName, "sha", commitSHA, "tenant", tenantID)
 
 	owner, repo, err := splitRepoFullName(repoFullName)
 	if err != nil {
-		return nil, err
+		return PreparedSource{}, err
 	}
 	log.Info("prepare-source-bundle: downloading tarball")
 	src, err := d.packSource(ctx, installationID, owner, repo, commitSHA)
 	if err != nil {
-		return nil, fmt.Errorf("prepare-source-bundle: %w", err)
+		return PreparedSource{}, fmt.Errorf("prepare-source-bundle: %w", err)
 	}
 	defer src.Close()
 
@@ -362,9 +368,9 @@ func (d *AutoDeployer) PrepareSourceBundle(ctx context.Context, repoFullName, co
 	}
 
 	if err := d.stageSource(ctx, src, tenantID, commitSHA); err != nil {
-		return nil, fmt.Errorf("prepare-source-bundle: %w", err)
+		return PreparedSource{}, fmt.Errorf("prepare-source-bundle: %w", err)
 	}
-	return loopRuntimeYaml, nil
+	return PreparedSource{Descriptor: loopRuntimeYaml, Archive: src.Archive}, nil
 }
 
 func splitRepoFullName(repoFullName string) (owner, repo string, err error) {

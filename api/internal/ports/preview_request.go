@@ -35,6 +35,12 @@ type CreatePreviewRequest struct {
 	// Excluded from JSON (only set by trusted webhook callers).
 	LoopRuntimeYamlApps map[string]map[string]interface{} `json:"-"`
 
+	// SourceDigest and SourceSize name the archive the webhook staged for the
+	// commit. When set, the build is refused if the commit resolves to another
+	// archive. Set only by trusted webhook callers.
+	SourceDigest string `json:"-"`
+	SourceSize   int64  `json:"-"`
+
 	tenantID string // injected from middleware; never deserialized
 }
 

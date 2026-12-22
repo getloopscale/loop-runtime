@@ -61,8 +61,9 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 	if err != nil {
 		return nil, err
 	}
-	// A redeploy names the archive of the build it repeats: a reference that
-	// resolves to other bytes no longer holds that source.
+	// A redeploy names the archive of the build it repeats, and a GitHub push or
+	// preview names the archive it packed: a reference that resolves to other
+	// bytes no longer holds that source.
 	if req.SourceDigest != "" && !sameArchive(expected, req.SourceDigest, req.SourceSize) {
 		return nil, loopruntimeerrors.ErrSourceNotFound
 	}

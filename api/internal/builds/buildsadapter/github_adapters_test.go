@@ -60,3 +60,32 @@ func TestBuildSubmitterAdapter_SubmitsScopedToTheLinkedTenant(t *testing.T) {
 		t.Fatalf("submission scope = %q; want tn-linked", orch.scope)
 	}
 }
+
+type requestRecordingSubmitter struct {
+	req deploycontracts.SubmitBuildRequest
+}
+
+func (s *requestRecordingSubmitter) SubmitBuild(_ context.Context, req deploycontracts.SubmitBuildRequest) (*deploycontracts.SubmitBuildResponse, error) {
+	s.req = req
+	return &deploycontracts.SubmitBuildResponse{}, nil
+}
+
+// The push names the archive it packed; the adapter hands it to the
+// orchestrator, which refuses the build when the commit resolves to another.
+func TestBuildSubmitterAdapter_PassesTheIdentityOfThePackedArchive(t *testing.T) {
+	orch := &requestRecordingSubmitter{}
+	a := &BuildSubmitterAdapter{Orchestrator: orch, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+
+	err := a.SubmitBuildFromWebhook(context.Background(), github.WebhookBuildRequest{
+		TenantID: "tn-linked", ProjectName: "web", Environment: "production",
+		CommitSHA: "0123456789abcdef", RepoFullName: "acme/web", LoopRuntimeYaml: &github.LoopRuntimeYamlMinimal{},
+		SourceDigest: "aaaa", SourceSize: 7,
+	})
+
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if orch.req.SourceDigest != "aaaa" || orch.req.SourceSize != 7 {
+		t.Fatalf("orchestrator got %q (%d bytes), want aaaa (7)", orch.req.SourceDigest, orch.req.SourceSize)
+	}
+}

@@ -95,7 +95,8 @@ func TestPrepareSourceBundle_DescriptorWithoutAppsReturnsNoDescriptor(t *testing
 	sources := newMemorySources()
 	d := newTestDeployer(t, "project: my-app\n", AutoDeployConfig{ObjectStore: &fakeObjectUploader{}, SourceArchives: sources})
 
-	y, err := d.PrepareSourceBundle(context.Background(), "owner/repo", "sha4", 1, "tenant-1")
+	prepared, err := d.PrepareSourceBundle(context.Background(), "owner/repo", "sha4", 1, "tenant-1")
+	y := prepared.Descriptor
 
 	if err != nil || y != nil {
 		t.Fatalf("PrepareSourceBundle = (%+v, %v), want (nil, nil)", y, err)

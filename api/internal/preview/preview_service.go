@@ -167,7 +167,7 @@ func (s *PreviewService) CreatePreview(ctx context.Context, req ports.CreatePrev
 	}
 	s.upsertSlot(ctx, rec)
 	s.ensureCR(ctx, rec)
-	s.submitPreviewBuild(ctx, rec, req.LoopRuntimeYamlApps)
+	s.submitPreviewBuild(ctx, rec, req)
 	return rec.ToDomain(), nil
 }
 
@@ -279,17 +279,19 @@ func (s *PreviewService) ensureCR(ctx context.Context, rec *store.PreviewRecord)
 // submitPreviewBuild triggers the preview's build and links it to the row.
 // Best-effort, but logged loudly: a missing build leaves the preview stuck in
 // 'creating'.
-func (s *PreviewService) submitPreviewBuild(ctx context.Context, rec *store.PreviewRecord, loopRuntimeYamlApps map[string]map[string]interface{}) {
+func (s *PreviewService) submitPreviewBuild(ctx context.Context, rec *store.PreviewRecord, req ports.CreatePreviewRequest) {
 	if s.deps.Builds == nil {
 		return
 	}
 	resp, err := s.deps.Builds.SubmitBuild(ctx, deploycontracts.SubmitBuildRequest{
-		TenantID:    rec.TenantID,
-		ProjectID:   rec.ProjectID,
-		Environment: previewEnvName(rec.PRNumber),
-		CommitSHA:   rec.CommitSHA,
-		CreatedBy:   "preview-service",
-		Apps:        s.resolvePreviewApps(ctx, rec, loopRuntimeYamlApps),
+		TenantID:     rec.TenantID,
+		ProjectID:    rec.ProjectID,
+		Environment:  previewEnvName(rec.PRNumber),
+		CommitSHA:    rec.CommitSHA,
+		CreatedBy:    "preview-service",
+		Apps:         s.resolvePreviewApps(ctx, rec, req.LoopRuntimeYamlApps),
+		SourceDigest: req.SourceDigest,
+		SourceSize:   req.SourceSize,
 	})
 	if err != nil {
 		s.deps.Logger.Error("preview service: build submission failed",
