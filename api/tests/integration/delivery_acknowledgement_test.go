@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
@@ -822,7 +823,8 @@ func TestDeliveryInvalidAcknowledgementsAndStatusesAreRefused(t *testing.T) {
 		ack := ackOf(held, "uid-1", 1)
 		mutate(&ack)
 		err := f.dispatch.Acknowledge(context.Background(), ack)
-		if err == nil || errors.Is(err, ports.ErrDeliveryClaimNotCurrent) || errors.Is(err, ports.ErrDeliveryDigestDiverged) {
+		var pgErr *pgconn.PgError
+		if err == nil || errors.As(err, &pgErr) || errors.Is(err, ports.ErrDeliveryClaimNotCurrent) || errors.Is(err, ports.ErrDeliveryDigestDiverged) {
 			t.Errorf("%s: err = %v, want a refusal before the claim is read", name, err)
 		}
 	}
@@ -842,10 +844,54 @@ func TestDeliveryInvalidAcknowledgementsAndStatusesAreRefused(t *testing.T) {
 		st := statusOf(env, "uid-1", 1, 1, true)
 		mutate(&st)
 		err := f.dispatch.ReportStatus(context.Background(), st)
-		if err == nil || errors.Is(err, ports.ErrDeliveryStatusStale) || errors.Is(err, ports.ErrDeliveryStatusAheadOfAck) {
+		var pgErr *pgconn.PgError
+		if err == nil || errors.As(err, &pgErr) || errors.Is(err, ports.ErrDeliveryStatusStale) || errors.Is(err, ports.ErrDeliveryStatusAheadOfAck) {
 			t.Errorf("status with %s: err = %v, want a refusal before the cell state is read", name, err)
 		}
 	}
+}
+
+// The acknowledgement and status functions refuse a NULL in any argument but the UID an
+// acknowledgement shows gone, before they read anything.
+func TestDeliveryAcknowledgementFunctionsRefuseNullArguments(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "ack-null", "cell-0")
+	held := f.deliver(t, env, uuid.NewString(), "a")
+	digest := store.SnapshotDigest([]byte("a"))
+	lit := func(v string) string { return "'" + v + "'" }
+	type arg struct{ value, sqlType string }
+	calls := []struct {
+		function string
+		args     []arg
+	}{
+		{"delivery_acknowledge_command", []arg{{lit("cell-0"), "text"}, {lit(held.ID), "uuid"}, {lit(held.ClaimID), "uuid"},
+			{lit("uid-1"), "text"}, {"1", "bigint"}, {lit(digest), "text"}}},
+		{"delivery_report_status", []arg{{lit("cell-0"), "text"}, {lit(env.UID), "uuid"}, {lit("uid-1"), "text"}, {"1", "bigint"},
+			{"1", "bigint"}, {"1", "bigint"}, {"1", "bigint"}, {"1", "bigint"}, {"true", "boolean"}, {lit(digest), "text"}}},
+	}
+	before := f.deliveryTenantRows(t, doutTenant)
+	for _, c := range calls {
+		for i := range c.args {
+			parts := make([]string, len(c.args))
+			for j, a := range c.args {
+				parts[j] = a.value + "::" + a.sqlType
+				if j == i {
+					parts[j] = "NULL::" + a.sqlType
+				}
+			}
+			if c.function == "delivery_acknowledge_command" {
+				parts = append(parts, "NULL::text")
+			}
+			q := "SELECT " + c.function + "(" + strings.Join(parts, ", ") + ")"
+			if _, err := f.worker.Exec(context.Background(), q); err == nil || !strings.Contains(err.Error(), "takes no NULL argument") || !strings.Contains(err.Error(), "LD006") {
+				t.Errorf("%s with argument %d NULL: %v, want LD006", c.function, i+1, err)
+			}
+		}
+	}
+	if after := f.deliveryTenantRows(t, doutTenant); after != before {
+		t.Fatal("a call with a NULL argument changed the outbox")
+	}
+	f.acknowledge(t, ackOf(held, "uid-1", 1))
 }
 
 // An acknowledged command keeps the claim it ended under: a late Defer or Fail under that

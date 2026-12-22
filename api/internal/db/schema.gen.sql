@@ -117,20 +117,25 @@ DECLARE
     cmd public.delivery_commands;
     st  public.delivery_cell_states;
 BEGIN
+    -- p_replaces_uid is the one argument that may be NULL: the reply shows no UID gone.
+    IF num_nulls(p_cell_id, p_id, p_claim_id, p_resource_uid, p_generation, p_snapshot_digest) > 0 THEN
+        RAISE EXCEPTION 'delivery_acknowledge_command takes no NULL argument but p_replaces_uid'
+            USING ERRCODE = 'LD006';
+    END IF;
     SELECT * INTO cmd FROM public.delivery_commands c
     WHERE c.id = p_id AND c.cell_id = p_cell_id
     FOR UPDATE;
     IF NOT FOUND THEN
         RETURN 'not_current';
     END IF;
-    IF cmd.claim_id = p_claim_id AND cmd.state = 'acknowledged' THEN
-        IF cmd.acked_resource_uid = p_resource_uid AND cmd.acked_generation = p_generation
-           AND cmd.snapshot_digest = p_snapshot_digest THEN
+    IF COALESCE(cmd.claim_id = p_claim_id AND cmd.state = 'acknowledged', false) THEN
+        IF COALESCE(cmd.acked_resource_uid = p_resource_uid AND cmd.acked_generation = p_generation
+                    AND cmd.snapshot_digest = p_snapshot_digest, false) THEN
             RETURN 'replayed';
         END IF;
         RETURN 'not_current';
     END IF;
-    IF cmd.claim_id = p_claim_id AND cmd.state = 'blocked' THEN
+    IF COALESCE(cmd.claim_id = p_claim_id AND cmd.state = 'blocked', false) THEN
         RETURN 'diverged';
     END IF;
     cmd := public.delivery_current_claim(p_cell_id, p_id, p_claim_id);
@@ -524,6 +529,10 @@ CREATE FUNCTION public.delivery_report_status(p_cell_id text, p_environment_uid 
 DECLARE
     st public.delivery_cell_states;
 BEGIN
+    IF num_nulls(p_cell_id, p_environment_uid, p_resource_uid, p_seq, p_epoch, p_revision, p_generation,
+                 p_observed_generation, p_ready, p_snapshot_digest) > 0 THEN
+        RAISE EXCEPTION 'delivery_report_status takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
     UPDATE public.delivery_cell_states s
     SET accepted_seq = p_seq, status_uid = p_resource_uid, status_epoch = p_epoch,
         status_revision = p_revision, status_generation = p_generation,

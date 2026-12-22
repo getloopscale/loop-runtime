@@ -1194,7 +1194,9 @@ func (f deliveryOutboxFixture) deliveryTenantRows(t *testing.T, tenant string) s
 	if err := f.admin.QueryRow(context.Background(), `SELECT md5(coalesce(string_agg(x, ',' ORDER BY x), ''))
 		FROM (SELECT e::text AS x FROM delivery_environments e WHERE tenant_id = $1
 		      UNION ALL SELECT r::text FROM delivery_revisions r WHERE tenant_id = $1
-		      UNION ALL SELECT c::text FROM delivery_commands c WHERE tenant_id = $1) rows`, tenant).Scan(&sum); err != nil {
+		      UNION ALL SELECT c::text FROM delivery_commands c WHERE tenant_id = $1
+		      UNION ALL SELECT s::text FROM delivery_cell_states s WHERE tenant_id = $1
+		      UNION ALL SELECT u::text FROM delivery_retired_uids u WHERE tenant_id = $1) rows`, tenant).Scan(&sum); err != nil {
 		t.Fatal(err)
 	}
 	return sum
