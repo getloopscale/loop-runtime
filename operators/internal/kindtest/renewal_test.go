@@ -93,11 +93,11 @@ func TestRequestRenewalSurvivesCertManagersStatusWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	conditions, _, _ := unstructured.NestedSlice(got.Object, "status", "conditions")
-	types := map[any]bool{}
+	statuses := map[any]any{}
 	for _, c := range conditions {
-		types[c.(map[string]any)["type"]] = true
+		statuses[c.(map[string]any)["type"]] = c.(map[string]any)["status"]
 	}
-	if !types["Ready"] || !types["Issuing"] {
-		t.Fatalf("conditions %v, want cert-manager's Ready kept and Issuing added", conditions)
+	if len(conditions) != 2 || statuses["Ready"] != "False" || statuses["Issuing"] != "True" {
+		t.Fatalf("conditions %v, want cert-manager's Ready=False kept and Issuing=True added", conditions)
 	}
 }
