@@ -8,9 +8,10 @@
 // replicas and the Argo Rollouts controller, which runs AnalysisRuns.
 //
 // The test process serves the operator's webhooks to the cell's API server, registered as the
-// operator registers them, and writes as the operator's user by impersonation. Every run
-// labels its namespaces with its own run ID and narrows its webhooks to them, so a mutant run
-// started by the mutation controls never meets the webhooks of the run that started it.
+// operator registers them, and writes as the operator's user by impersonation. Each run is
+// an operator of its own name (loop-runtime-operator-<run ID>), and the barrier fences the
+// requests of its writer only, so a mutant run started by the mutation controls never meets
+// the webhooks of the run that started it.
 package kindtest
 
 import (
@@ -52,12 +53,7 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 )
 
-const (
-	platformNamespace = "loop-runtime-system"
-	operatorName      = "loop-runtime-operator"
-	// runLabel carries the run ID on every namespace a run creates.
-	runLabel = "kindtest.runtime.getloopscale.com/run"
-)
+const platformNamespace = "loop-runtime-system"
 
 var (
 	scheme      = runtime.NewScheme()
@@ -67,7 +63,9 @@ var (
 	dyn         dynamic.Interface
 	disc        discovery.DiscoveryInterface
 	runID       string
-	holds       = &holdPoint{}
+	// operatorName is the user this run's operator writes as.
+	operatorName string
+	holds        = &holdPoint{}
 )
 
 func TestMain(m *testing.M) {
@@ -100,17 +98,17 @@ func run(m *testing.M) (int, error) {
 	if disc, err = discovery.NewDiscoveryClientForConfig(cfg); err != nil {
 		return 0, err
 	}
-	// The operator is its own user: the barrier fences its requests and no one else's.
-	operatorCfg = rest.CopyConfig(cfg)
-	operatorCfg.Impersonate = rest.ImpersonationConfig{UserName: operatorName, Groups: []string{"system:masters"}}
-	operatorCfg.Timeout = 60 * time.Second
-	barrier.SendAuditIDs(operatorCfg)
-
 	b := make([]byte, 4)
 	if _, err := rand.Read(b); err != nil {
 		return 0, err
 	}
 	runID = hex.EncodeToString(b)
+	operatorName = "loop-runtime-operator-" + runID
+	// The operator is its own user: the barrier fences its requests and no one else's.
+	operatorCfg = rest.CopyConfig(cfg)
+	operatorCfg.Impersonate = rest.ImpersonationConfig{UserName: operatorName, Groups: []string{"system:masters"}}
+	operatorCfg.Timeout = 60 * time.Second
+	barrier.SendAuditIDs(operatorCfg)
 
 	ctx := context.Background()
 	err = admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platformNamespace}})
@@ -141,11 +139,10 @@ func kindGateway() (string, error) {
 	return "", fmt.Errorf("the kind network has no IPv4 gateway: %q", out)
 }
 
-// startWebhooks serves the barrier and a hold point, and registers them: the barrier as
-// barrier.Webhooks registers it, narrowed to this run's namespaces; the hold point for the
-// operator's CREATE of AnalysisRuns, which a test holds before they are stored. The API
-// server calls validating webhooks in parallel, so a held CREATE is already on record if the
-// barrier admitted it.
+// startWebhooks serves the barrier and a hold point, and registers them: the barrier exactly
+// as barrier.Webhooks registers it; the hold point for this run's CREATEs of AnalysisRuns,
+// which a test holds before they are stored. The API server calls validating webhooks in
+// parallel, so a held CREATE is already on record if the barrier admitted it.
 func startWebhooks(ctx context.Context) (func(), error) {
 	ip, err := kindGateway()
 	if err != nil {
@@ -178,11 +175,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		u := fmt.Sprintf("https://%s%s", ln.Addr(), path)
 		return admissionregistrationv1.WebhookClientConfig{URL: &u, CABundle: caPEM}
 	}
-	thisRun := metav1.LabelSelectorRequirement{Key: runLabel, Operator: metav1.LabelSelectorOpIn, Values: []string{runID}}
-	hooks := barrier.Webhooks(url("/barrier"), operatorName)
-	for i := range hooks {
-		hooks[i].NamespaceSelector.MatchExpressions = append(hooks[i].NamespaceSelector.MatchExpressions, thisRun)
-	}
+	hooks := barrier.Webhooks(url("/barrier"), operatorName, platformNamespace)
 	fail, none, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNone, int32(30)
 	namespaced := admissionregistrationv1.NamespacedScope
 	hooks = append(hooks, admissionregistrationv1.ValidatingWebhook{
@@ -191,9 +184,8 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
 			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"argoproj.io"}, APIVersions: []string{"*"}, Resources: []string{"analysisruns"}, Scope: &namespaced},
 		}},
-		NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{thisRun}},
-		MatchConditions:   []admissionregistrationv1.MatchCondition{{Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == %q", operatorName)}},
-		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+		MatchConditions: []admissionregistrationv1.MatchCondition{{Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == %q", operatorName)}},
+		FailurePolicy:   &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 	})
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "kindtest-" + runID}, Webhooks: hooks,
@@ -241,25 +233,23 @@ func probe(ctx context.Context) error {
 	}
 }
 
-// environmentOf maps a namespace of this run to its environment, the value of its
-// environment label.
+// environmentOf maps a namespace to its environment, the value of its environment label.
 func environmentOf(ns string) (string, bool) {
 	n := &corev1.Namespace{}
 	if err := admin.Get(context.Background(), client.ObjectKey{Name: ns}, n); err != nil {
-		return "", false
-	}
-	if n.Labels[runLabel] != runID {
 		return "", false
 	}
 	env, ok := n.Labels[barrier.EnvironmentLabel]
 	return env, ok && env != ""
 }
 
-// namespace creates the namespace prefix-<run ID> of environment env, in this run.
+// namespace creates the namespace prefix-<run ID>, of environment env unless env is empty.
 func namespace(ctx context.Context, prefix, env string) (string, error) {
 	name := prefix + "-" + runID
-	n := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name,
-		Labels: map[string]string{runLabel: runID, barrier.EnvironmentLabel: env}}}
+	n := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	if env != "" {
+		n.Labels = map[string]string{barrier.EnvironmentLabel: env}
+	}
 	if err := admin.Create(ctx, n); err != nil {
 		return "", fmt.Errorf("namespace %s: %w", name, err)
 	}

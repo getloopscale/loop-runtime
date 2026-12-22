@@ -17,8 +17,17 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the barrier is registered for the core group only", Edits: []mutationtest.Edit{
 		{File: "../barrier/webhook.go", From: `Rule:       admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced},`,
 			To: `Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced},`}},
-		CaughtBy: []string{"TestAnalysisRunNeverOutlivesDeletion"},
-		Cause:    "the barrier never put the AnalysisRun CREATE on record"},
+		CaughtBy: []string{"TestEveryOperatorWriteReachesTheBarrier", "TestAnalysisRunNeverOutlivesDeletion"},
+		Cause:    "an AnalysisRun without an attempt was not refused by the barrier"},
+	{Name: "the barrier selects namespaces by the environment label", Edits: []mutationtest.Edit{
+		{File: "../barrier/webhook.go", From: "NamespaceSelector: &metav1.LabelSelector{},",
+			To: "NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: EnvironmentLabel, Operator: metav1.LabelSelectorOpExists}}},"}},
+		CaughtBy: []string{"TestEveryOperatorWriteReachesTheBarrier"},
+		Cause:    "in a namespace without the environment label was not refused by the barrier"},
+	{Name: "the barrier fences the platform namespace", Edits: []mutationtest.Edit{
+		{File: "../barrier/webhook.go", From: "if len(platform) > 0 {", To: "if len(platform) > 0 && false {"}},
+		CaughtBy: []string{"TestEveryOperatorWriteReachesTheBarrier"},
+		Cause:    "the operator's write in the platform namespace"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

@@ -4,13 +4,23 @@
 #
 # check-images.sh <images.lock>
 #
-# Reads the imageID of every controller container on stdin, one per line, and fails unless
-# each one carries a digest images.lock pins and each pinned digest runs in some container.
-# The imageID is what the node pulled, so a tag moved under the chart cannot pass.
+# Reads "<container name><TAB><imageID>" for every controller container, init containers
+# included, on stdin, and fails unless each one carries a digest images.lock pins and each
+# pinned digest runs in some container. A container without an imageID fails too: what it
+# ran cannot be checked. The imageID is what the node pulled, so a tag moved under the chart
+# cannot pass.
 set -euo pipefail
 
-images="${1:?usage: $0 <images.lock> < imageIDs}"
-running=$(sed '/^[[:space:]]*$/d')
+images="${1:?usage: $0 <images.lock> < name-TAB-imageID lines}"
+listed=$(cat)
+[ -n "$listed" ] || { echo "no controller container is listed" >&2; exit 1; }
+running=""
+while IFS=$'\t' read -r name id; do
+  [ -n "$name" ] || continue
+  [ -n "$id" ] || { echo "container $name reports no imageID" >&2; exit 1; }
+  running+="$id"$'\n'
+done <<<"$listed"
+running=${running%$'\n'}
 [ -n "$running" ] || { echo "no controller container reports an imageID" >&2; exit 1; }
 
 pinned=$(awk '$1 !~ /^#/ && NF == 3 { print $3 }' "$images")

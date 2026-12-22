@@ -112,6 +112,10 @@ jobs:
               - 'infra/helm/argo-rollouts/**'
               - 'infra/helmfile/cell.helmfile.yaml.gotmpl'
               - 'infra/helmfile/environments/preprod.charts.lock'
+              - 'taskfiles/staging.yml'
+              - 'infra/tools/tools.lock'
+              - 'infra/tools/install-tools.sh'
+              - '.github/actions/setup-go-cached/**'
               - '.github/workflows/operator-apply-kind.yml'
               - '.github/workflows/ci.yml'
 
@@ -895,8 +899,9 @@ jobs:
           [ "$OPERATOR_ADMISSION" = success ] || bad "operator-admission is $OPERATOR_ADMISSION"
           # The operator guards in kind: required where a pull request changes what they
           # cover, skipped where it does not, required on a push. They need no secret.
-          if [ "$IS_PR" = true ] && [ "$OPERATOR_KIND_CHANGED" = true ]; then
-            [ "$OPERATOR_KIND" = success ] || bad "operator-kind is $OPERATOR_KIND on a pull request that changes what it covers"
+          # Only an explicit "false" from the classification lets it skip.
+          if [ "$IS_PR" = true ] && [ "$OPERATOR_KIND_CHANGED" != false ]; then
+            [ "$OPERATOR_KIND" = success ] || bad "operator-kind is $OPERATOR_KIND on a pull request that changes what it covers, or was not classified"
           elif [ "$IS_PR" = true ]; then
             [ "$OPERATOR_KIND" = skipped ] || bad "operator-kind is $OPERATOR_KIND where nothing it covers changed"
           else

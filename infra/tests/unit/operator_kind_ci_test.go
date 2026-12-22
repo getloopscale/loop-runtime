@@ -32,6 +32,7 @@ func TestCIGateRequiresTheOperatorKindTestsByChange(t *testing.T) {
 		{"operator changed, missing", pr, map[string]string{"OPERATOR_KIND_CHANGED": "true", "OPERATOR_KIND": ""}, true},
 		{"operator unchanged, skipped", pr, map[string]string{"OPERATOR_KIND_CHANGED": "false", "OPERATOR_KIND": "skipped"}, false},
 		{"operator unchanged, ran red", pr, map[string]string{"OPERATOR_KIND_CHANGED": "false", "OPERATOR_KIND": "failure"}, true},
+		{"no classification, skipped", pr, map[string]string{"OPERATOR_KIND_CHANGED": "", "OPERATOR_KIND": "skipped"}, true},
 		{"push, green", push, map[string]string{"OPERATOR_KIND": "success"}, false},
 		{"push, red", push, map[string]string{"OPERATOR_KIND": "failure"}, true},
 		{"push, skipped", push, map[string]string{"OPERATOR_KIND": "skipped"}, true},
@@ -67,7 +68,8 @@ func TestCIRunsTheOperatorKindTestsWhenAPullRequestChangesWhatTheyCover(t *testi
 	}
 	for _, path := range []string{"operators/**", "infra/tests/kind/operator-apply/**", ".github/workflows/operator-apply-kind.yml",
 		"infra/helm/cert-manager/**", "infra/helm/traefik/**", "infra/helm/traefik-crds/**", "infra/helm/argo-rollouts/**",
-		"infra/helmfile/cell.helmfile.yaml.gotmpl", "infra/helmfile/environments/preprod.charts.lock"} {
+		"infra/helmfile/cell.helmfile.yaml.gotmpl", "infra/helmfile/environments/preprod.charts.lock",
+		"taskfiles/staging.yml", "infra/tools/tools.lock", "infra/tools/install-tools.sh", ".github/actions/setup-go-cached/**"} {
 		found := false
 		for _, p := range parsed["operator_kind"] {
 			found = found || p == path

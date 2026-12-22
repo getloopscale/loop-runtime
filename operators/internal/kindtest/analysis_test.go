@@ -8,6 +8,8 @@ package kindtest
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,11 +53,78 @@ func within(t *testing.T, what string, d time.Duration, done <-chan struct{}) {
 	}
 }
 
+// The cell's Argo controller runs an AnalysisRun created in any namespace: its status moves.
+// Without it the deletion test below would pass on a cell that never runs one.
+func TestArgoControllerRunsAnalysisRuns(t *testing.T) {
+	ctx := context.Background()
+	ns, err := namespace(ctx, "argo-runs", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dyn.Resource(analysisRuns).Namespace(ns).Create(ctx, analysisRun(ns, "probe"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		run, err := dyn.Resource(analysisRuns).Namespace(ns).Get(ctx, "probe", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if phase, _, _ := unstructured.NestedString(run.Object, "status", "phase"); phase != "" {
+			t.Logf("the Argo controller set the phase %s", phase)
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the Argo controller did not run the AnalysisRun within two minutes")
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// refusedByBarrier fails unless err is the barrier webhook's refusal.
+func refusedByBarrier(t *testing.T, what string, err error) {
+	t.Helper()
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), barrier.WebhookName) {
+		t.Errorf("%s was not refused by the barrier: %v", what, err)
+	}
+}
+
+// Every write of the operator outside the platform namespace reaches the barrier: an
+// AnalysisRun as much as a ConfigMap, and in a namespace without the environment label too,
+// such as one recreated under the name of a deleted environment's. A write without an
+// attempt, or in a namespace of no environment, is refused. The operator's writes in the
+// platform namespace, where its records live, do not go through it.
+func TestEveryOperatorWriteReachesTheBarrier(t *testing.T) {
+	ctx := context.Background()
+	env := "reach-" + runID
+	ns, err := namespace(ctx, "reach", env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writes().Open(ctx, env, 1, ns); err != nil {
+		t.Fatal(err)
+	}
+	unlabeled, err := namespace(ctx, "reach-unlabeled", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := operatorClient(t)
+	refusedByBarrier(t, "an AnalysisRun without an attempt", op.Create(ctx, analysisRun(ns, "no-attempt")))
+	w := &barrier.Writer{Client: op, Dynamic: dyn, Record: writes(), Environment: env, Generation: 1}
+	_, err = w.Create(ctx, analysisRun(unlabeled, "unlabeled"))
+	refusedByBarrier(t, "an AnalysisRun in a namespace without the environment label", err)
+	platform := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: "reach-" + runID}}
+	if err := op.Create(ctx, platform); err != nil {
+		t.Errorf("the operator's write in the platform namespace: %v", err)
+	}
+}
+
 // The operator creates the AnalysisRun of a canary step in the environment's execution
 // namespace, and the CREATE is held after admission while the environment closes and its
-// namespaces are deleted. The CREATE is on the barrier's record, so the environment is not
-// deleted while it is held. Once it ends, the end needs the AnalysisRun gone: none is left
-// after the ACK (GAnalysisBarrier).
+// namespaces are deleted and finalized. The CREATE is on the barrier's record, so the
+// environment is not deleted while it is held. Released, it is stored in the gone namespace:
+// an orphan, which the end sees. The environment ends only once that AnalysisRun is gone, and
+// none is left after the ACK (GAnalysisBarrier).
 func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 	ctx := context.Background()
 	env := "analysis-" + runID
@@ -83,29 +152,9 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 	within(t, "the CREATE of the AnalysisRun reaching the hold point", time.Minute, held)
 
 	// The webhooks run in parallel: the barrier answers while the hold point holds.
-	onRecord := make(chan struct{})
-	go func() {
-		defer close(onRecord)
-		for {
-			r, err := writes().Get(ctx, env)
-			if err == nil {
-				for _, a := range r.Pending {
-					if a.Resource == "analysisruns" && a.Namespace == exec {
-						return
-					}
-				}
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(200 * time.Millisecond):
-			}
-		}
-	}()
-	select {
-	case <-onRecord:
-	case <-time.After(15 * time.Second):
-		t.Fatal("the barrier never put the AnalysisRun CREATE on record")
+	attempt, err := pendingFor(ctx, env, exec, 15*time.Second)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	if err := writes().Close(ctx, env); err != nil {
@@ -119,40 +168,39 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 	if err := verifier().Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotDrained) {
 		t.Fatalf("the environment ended with the AnalysisRun CREATE held: %v", err)
 	}
+	// The namespace controller finalizes the empty namespace while the CREATE is held. The
+	// hold point answers within the webhook's 30 seconds.
+	waitGone(t, exec, 20*time.Second)
 
 	release()
 	within(t, "the end of the held CREATE", time.Minute, created)
-	t.Logf("the held CREATE ended: %v", createErr)
+	if createErr != nil {
+		t.Fatalf("the held CREATE was not stored: %v", createErr)
+	}
 	open, err := w.ResolvePending(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(open) != 0 {
-		t.Fatalf("the ended CREATE is still pending: %+v", open)
+		t.Fatalf("the stored CREATE is still pending: %+v", open)
 	}
-
-	// The namespace controller removes the AnalysisRun if it was stored while the namespace
-	// was terminating. One stored after the namespace was gone is an orphan, which the end
-	// must still see; the test removes it as an administrator would.
-	deadline := time.Now().Add(3 * time.Minute)
-	for {
-		err := verifier().Finish(ctx, writes(), env)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, barrier.ErrNotAbsent) {
-			t.Fatalf("the end of the environment: %v", err)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the environment did not end within three minutes: %v", err)
-		}
-		if gone(t, exec) {
-			err := dyn.Resource(analysisRuns).Namespace(exec).Delete(ctx, "step-1", metav1.DeleteOptions{})
-			if err != nil && !apierrors.IsNotFound(err) {
-				t.Fatal(err)
-			}
-		}
-		time.Sleep(time.Second)
+	orphan, err := dyn.Resource(analysisRuns).Namespace(exec).Get(ctx, "step-1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("the AnalysisRun stored in the gone namespace: %v", err)
+	}
+	if orphan.GetUID() != attempt.UID {
+		t.Fatalf("the AnalysisRun in %s has UID %s, the attempt stored %s", exec, orphan.GetUID(), attempt.UID)
+	}
+	if err := verifier().Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotAbsent) {
+		t.Fatalf("the environment ended with the AnalysisRun %s left in its gone namespace: %v", orphan.GetUID(), err)
+	}
+	// An administrator removes the orphan, by its UID.
+	uid := orphan.GetUID()
+	if err := dyn.Resource(analysisRuns).Namespace(exec).Delete(ctx, "step-1", metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifier().Finish(ctx, writes(), env); err != nil {
+		t.Fatalf("the end of the environment once the AnalysisRun is gone: %v", err)
 	}
 	left, err := dyn.Resource(analysisRuns).Namespace(exec).List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -160,6 +208,40 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 	}
 	if len(left.Items) > 0 {
 		t.Fatalf("an AnalysisRun outlived the deletion of %s: %s", env, left.Items[0].GetName())
+	}
+}
+
+// pendingFor waits for the barrier's record of env to hold a pending CREATE of an
+// AnalysisRun in ns. A failed read of the record fails at once: only reads that succeeded
+// count as not finding it.
+func pendingFor(ctx context.Context, env, ns string, wait time.Duration) (barrier.Attempt, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		r, err := writes().Get(ctx, env)
+		if err != nil {
+			return barrier.Attempt{}, fmt.Errorf("read the record of %s: %w", env, err)
+		}
+		for _, a := range r.Pending {
+			if a.Resource == "analysisruns" && a.Namespace == ns {
+				return a, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return barrier.Attempt{}, fmt.Errorf("the barrier never put the AnalysisRun CREATE on record (%d reads of the record found it missing)", len(r.Pending))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// waitGone waits for a namespace to be finalized.
+func waitGone(t *testing.T, ns string, wait time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(wait)
+	for !gone(t, ns) {
+		if time.Now().After(deadline) {
+			t.Fatalf("namespace %s was not finalized within %s", ns, wait)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 
