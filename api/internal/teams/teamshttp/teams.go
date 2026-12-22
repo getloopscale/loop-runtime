@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 
 	auditctx "github.com/getloopscale/loop-runtime/api/internal/middleware/audit"
 	auth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
+	"github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 )
@@ -45,9 +47,14 @@ type (
 // TeamHandler provides HTTP handlers for team member operations.
 type TeamHandler struct {
 	store TeamStore
-	// invites, when set, turns a request to add an address with no user into
-	// an invite (loop-console#880). Without it such a request is USER_NOT_FOUND.
+	// invites, when set, takes the seat of every addition in the transaction
+	// that writes it, and turns a request to add an address with no user into
+	// an invite (loop-console#880). Without it such a request is USER_NOT_FOUND
+	// and an addition takes no seat check (tests and a server with no database).
 	invites teams.InviteStore
+	// seats checks the plan's seat limit; upgradeURL goes in its 402.
+	seats      teams.SeatCheck
+	upgradeURL string
 }
 
 // InviteLifetime is how long an invite holds its seat and can be accepted.
@@ -58,9 +65,16 @@ func NewTeamHandler(store TeamStore) *TeamHandler {
 	return &TeamHandler{store: store}
 }
 
-// WithInvites makes the handler invite an address that has no user yet.
+// WithInvites makes the handler invite an address that has no user yet, and
+// take every seat through the invite store.
 func (h *TeamHandler) WithInvites(invites teams.InviteStore) *TeamHandler {
 	h.invites = invites
+	return h
+}
+
+// WithSeatLimit holds additions and new invites to the plan's seat limit.
+func (h *TeamHandler) WithSeatLimit(check teams.SeatCheck, upgradeURL string) *TeamHandler {
+	h.seats, h.upgradeURL = check, upgradeURL
 	return h
 }
 
@@ -70,14 +84,16 @@ func normalizeEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
 }
 
-// validInviteEmail accepts one local part and one domain, no spaces, within
-// the length an address can have. The table's CHECK holds the same rule.
+// inviteEmail is the shape of an address an invite is written for, once
+// normalized: a local part of the characters an address may carry, without
+// leading, trailing or doubled dots, and an ASCII domain of dot-separated
+// labels. An internationalized domain is written in its ASCII (punycode)
+// form, the one a sign-in compares against. The table's CHECK is looser.
+var inviteEmail = regexp.MustCompile("^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@" +
+	"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
 func validInviteEmail(email string) bool {
-	if len(email) > 320 || strings.ContainsAny(email, " \t\r\n") {
-		return false
-	}
-	local, domain, ok := strings.Cut(email, "@")
-	return ok && local != "" && domain != "" && !strings.Contains(domain, "@")
+	return len(email) <= 320 && inviteEmail.MatchString(email)
 }
 
 // List handles GET /api/v1/teams/members.
@@ -150,6 +166,10 @@ func (h *TeamHandler) Add(w http.ResponseWriter, r *http.Request) {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrMissingField.Wrap("username or email is required"))
 		return
 	}
+	if req.Username != "" && req.Email != "" {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInvalidRequest.Wrap("name the person by username or by email, not both"))
+		return
+	}
 
 	// B-059: declare the resource id for the audit row. member.removed and
 	// member.role_changed already carry the username (it is in their URL);
@@ -194,7 +214,10 @@ func (h *TeamHandler) Add(w http.ResponseWriter, r *http.Request) {
 		auditctx.SetResourceID(ctx, req.Username)
 	}
 
-	if err := h.store.AddMember(ctx, uc.TenantID, user.ID, req.Role); err != nil {
+	if err := h.addMember(ctx, uc.TenantID, user, req.Role); err != nil {
+		if h.writeSeatLimit(w, uc.TenantID, err) {
+			return
+		}
 		slog.Error("failed to add team member",
 			"tenant_id", uc.TenantID,
 			"username", req.Username,
@@ -203,15 +226,6 @@ func (h *TeamHandler) Add(w http.ResponseWriter, r *http.Request) {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return
 	}
-	// Added by address: the invite that held this person's seat is done with.
-	// A retry after a failure here adds nothing twice (AddMember is idempotent).
-	if req.Email != "" && h.invites != nil {
-		if err := h.invites.ForgetInvite(ctx, uc.TenantID, req.Email); err != nil {
-			slog.Error("failed to forget the invite of an added member", "tenant_id", uc.TenantID, "username", req.Username, "error", err.Error())
-			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
-			return
-		}
-	}
 
 	httpio.WriteJSON(w, http.StatusCreated, map[string]interface{}{
 		"username": req.Username,
@@ -219,17 +233,42 @@ func (h *TeamHandler) Add(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// addMember adds the user. With the invite store, it takes the seat in the
+// transaction of the write, and a pending invite to the user's address (found
+// by the user's own address, whichever way the request named them) hands over
+// its seat.
+func (h *TeamHandler) addMember(ctx context.Context, tenantID string, user *ports.TeamUserInfo, role string) error {
+	if h.invites == nil {
+		return h.store.AddMember(ctx, tenantID, user.ID, role)
+	}
+	return h.invites.AddMemberTakingSeat(ctx, tenantID, user.ID, normalizeEmail(user.Email), role, h.seats)
+}
+
+// writeSeatLimit answers 402 when err is the plan's seat limit.
+func (h *TeamHandler) writeSeatLimit(w http.ResponseWriter, tenantID string, err error) bool {
+	var limit *teams.SeatLimitError
+	if !errors.As(err, &limit) {
+		return false
+	}
+	if encErr := policy.WritePlanLimitExceeded(w, limit.Result, h.upgradeURL); encErr != nil {
+		slog.Error("write plan limit response", "tenant_id", tenantID, "error", encErr)
+	}
+	return true
+}
+
 // invite writes or refreshes the team's invite for an address with no user
 // and answers 202: the person joins when they first sign in with that address
-// verified (loop-console#880). The seat quota ran before, counting pending
-// invites as seats.
+// verified (loop-console#880). A new invite takes a seat.
 func (h *TeamHandler) invite(ctx context.Context, w http.ResponseWriter, uc *auth.UserContext, req addMemberRequest) {
 	if !validInviteEmail(req.Email) {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInvalidRequest.Wrap("email must be one address, like name@example.com"))
 		return
 	}
-	inv, err := h.invites.InviteMember(ctx, uc.TenantID, req.Email, req.Role, uc.UserID, time.Now().Add(InviteLifetime))
+	inv, err := h.invites.InviteMember(ctx, uc.TenantID, req.Email, req.Role, uc.UserID, time.Now().Add(InviteLifetime), h.seats)
 	if err != nil {
+		if h.writeSeatLimit(w, uc.TenantID, err) {
+			return
+		}
 		slog.Error("failed to invite to the team", "tenant_id", uc.TenantID, "error", err.Error())
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return
@@ -260,6 +299,7 @@ func (h *TeamHandler) RevokeInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inviteID := chi.URLParam(r, "inviteID")
+	auditctx.SetResourceID(ctx, "invite:"+inviteID)
 	revoked, err := h.invites.RevokeInvite(ctx, uc.TenantID, inviteID)
 	if err != nil {
 		slog.Error("failed to revoke a team invite", "tenant_id", uc.TenantID, "invite_id", inviteID, "error", err.Error())

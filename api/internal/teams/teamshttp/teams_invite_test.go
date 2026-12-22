@@ -13,18 +13,22 @@ import (
 	"testing"
 	"time"
 
+	auditctx "github.com/getloopscale/loop-runtime/api/internal/middleware/audit"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/routestest"
+	"github.com/getloopscale/loop-runtime/api/internal/teams"
+	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 )
 
-// fakeInviteStore records the invites the handler writes, revokes and forgets.
+// fakeInviteStore records the invites and members the handler writes and revokes.
 type fakeInviteStore struct {
 	invited   []fakeInvite
-	forgotten []string
+	added     []fakeInvite
+	checks    []teams.SeatCheck
 	invites   []ports.TeamInviteInfo
 	revoked   map[string]bool
 	inviteErr error
-	forgetErr error
+	addErr    error
 }
 
 type fakeInvite struct {
@@ -32,7 +36,8 @@ type fakeInvite struct {
 	expiresAt                        time.Time
 }
 
-func (f *fakeInviteStore) InviteMember(_ context.Context, tenantID, email, role, invitedBy string, expiresAt time.Time) (ports.TeamInviteInfo, error) {
+func (f *fakeInviteStore) InviteMember(_ context.Context, tenantID, email, role, invitedBy string, expiresAt time.Time, check teams.SeatCheck) (ports.TeamInviteInfo, error) {
+	f.checks = append(f.checks, check)
 	if f.inviteErr != nil {
 		return ports.TeamInviteInfo{}, f.inviteErr
 	}
@@ -48,9 +53,13 @@ func (f *fakeInviteStore) RevokeInvite(_ context.Context, _ string, id string) (
 	return f.revoked[id], nil
 }
 
-func (f *fakeInviteStore) ForgetInvite(_ context.Context, _ string, email string) error {
-	f.forgotten = append(f.forgotten, email)
-	return f.forgetErr
+func (f *fakeInviteStore) AddMemberTakingSeat(_ context.Context, tenantID, userID, email, role string, check teams.SeatCheck) error {
+	f.checks = append(f.checks, check)
+	if f.addErr != nil {
+		return f.addErr
+	}
+	f.added = append(f.added, fakeInvite{tenantID: tenantID, email: email, role: role, invitedBy: userID})
+	return nil
 }
 
 func postMember(t *testing.T, h *TeamHandler, body string) *httptest.ResponseRecorder {
@@ -81,14 +90,15 @@ func TestTeams_Add_UnknownAddressIsInvited(t *testing.T) {
 	if got.tenantID != "tn-test-123" || got.email != "new.person@example.com" || got.role != "admin" || got.invitedBy != "github-testuser" {
 		t.Fatalf("invite = %+v; want the caller's team, the normalized address, the role and the caller", got)
 	}
-	if lifetime := got.expiresAt.Sub(before); lifetime < InviteLifetime-time.Minute || lifetime > InviteLifetime+time.Minute {
-		t.Fatalf("invite expires in %s, want %s", lifetime, InviteLifetime)
+	const week = 7 * 24 * time.Hour
+	if lifetime := got.expiresAt.Sub(before); lifetime < week-time.Minute || lifetime > week+time.Minute {
+		t.Fatalf("invite expires in %s, want seven days", lifetime)
 	}
 	var answer map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil {
 		t.Fatal(err)
 	}
-	if answer["status"] != "invited" || answer["email"] != "new.person@example.com" || answer["invite_id"] != "inv-1" || answer["expires_at"] == "" {
+	if answer["status"] != "invited" || answer["email"] != "new.person@example.com" || answer["invite_id"] != "inv-1" || answer["expires_at"] == nil || answer["expires_at"] == "" {
 		t.Fatalf("answer = %v; want status invited with the address, the invite id and the expiry", answer)
 	}
 }
@@ -106,7 +116,8 @@ func TestTeams_Add_UnknownUsernameIsNotInvited(t *testing.T) {
 }
 
 func TestTeams_Add_RefusesAnInviteToAMalformedAddress(t *testing.T) {
-	for _, email := range []string{"no-at-sign", "two@@example.com", "a b@example.com", "@example.com", "someone@"} {
+	for _, email := range []string{"no-at-sign", "two@@example.com", "a b@example.com", "@example.com", "someone@",
+		"ana@example..com", "ana@example.com,", "u@bücher.de", "a\fb@example.com", ".ana@example.com", "ana@localhost"} {
 		invites := &fakeInviteStore{}
 		h := NewTeamHandler(&fakeTeamStore{}).WithInvites(invites)
 		body, _ := json.Marshal(map[string]string{"email": email, "role": "member"})
@@ -119,22 +130,79 @@ func TestTeams_Add_RefusesAnInviteToAMalformedAddress(t *testing.T) {
 	}
 }
 
-// A person who has a user is added directly, and the invite that held their seat goes.
-func TestTeams_Add_KnownAddressIsAddedAndItsInviteForgotten(t *testing.T) {
+// A person who has a user is added through the seat-taking store, by the address of their
+// user, whichever way the request named them, so their pending invite hands over its seat.
+func TestTeams_Add_KnownPersonTakesASeatByTheirOwnAddress(t *testing.T) {
+	for name, body := range map[string]string{
+		"by address":  `{"email":"Known@Example.com","role":"member"}`,
+		"by username": `{"username":"known","role":"member"}`,
+	} {
+		invites := &fakeInviteStore{}
+		user := &TeamUserInfo{ID: "kratos-known", Username: "known", Email: "Known@Example.com"}
+		store := &fakeTeamStore{byEmail: map[string]*TeamUserInfo{"known@example.com": user}, user: user}
+		h := NewTeamHandler(store).WithInvites(invites)
+
+		w := postMember(t, h, body)
+
+		if w.Code != http.StatusCreated {
+			t.Fatalf("%s: want 201, got %d %s", name, w.Code, w.Body.String())
+		}
+		if len(invites.invited) != 0 || len(invites.added) != 1 {
+			t.Fatalf("%s: invited %d, added %d; want one addition", name, len(invites.invited), len(invites.added))
+		}
+		if got := invites.added[0]; got.invitedBy != "kratos-known" || got.email != "known@example.com" || got.tenantID != "tn-test-123" {
+			t.Fatalf("%s: added %+v; want the user, their normalized address, the caller's team", name, got)
+		}
+		if store.addedUserID != "" {
+			t.Fatalf("%s: the addition went around the seat-taking store", name)
+		}
+	}
+}
+
+func TestTeams_Add_RefusesAUsernameAndAnAddressTogether(t *testing.T) {
 	invites := &fakeInviteStore{}
-	store := &fakeTeamStore{byEmail: map[string]*TeamUserInfo{"known@example.com": {ID: "kratos-known", Username: "known"}}}
-	h := NewTeamHandler(store).WithInvites(invites)
+	h := NewTeamHandler(&fakeTeamStore{}).WithInvites(invites)
 
-	w := postMember(t, h, `{"email":"Known@Example.com","role":"member"}`)
+	if w := postMember(t, h, `{"username":"alice","email":"bob@example.com","role":"member"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("want 400, got %d", w.Code)
+	}
+	if len(invites.invited)+len(invites.added) != 0 {
+		t.Fatal("nothing may be written for an ambiguous request")
+	}
+}
 
-	if w.Code != http.StatusCreated || store.addedUserID != "kratos-known" {
-		t.Fatalf("want 201 adding kratos-known, got %d adding %q", w.Code, store.addedUserID)
-	}
-	if len(invites.invited) != 0 {
-		t.Fatalf("a known address must not be invited; invites = %+v", invites.invited)
-	}
-	if len(invites.forgotten) != 1 || invites.forgotten[0] != "known@example.com" {
-		t.Fatalf("forgotten = %v, want the normalized address", invites.forgotten)
+// The seat limit, checked in the store's transaction, answers the plan limit's 402 with
+// the limit as max.
+func TestTeams_Add_AnswersThePlanLimitWhenNoSeatIsLeft(t *testing.T) {
+	full := &teams.SeatLimitError{Result: enforcement.LimitResult{Plan: "starter", Metric: "seats", Current: 3, Limit: 3}}
+	user := &TeamUserInfo{ID: "kratos-known", Username: "known", Email: "known@example.com"}
+	for name, c := range map[string]struct {
+		store *fakeInviteStore
+		body  string
+	}{
+		"invite":   {&fakeInviteStore{inviteErr: full}, `{"email":"new@example.com","role":"member"}`},
+		"addition": {&fakeInviteStore{addErr: full}, `{"username":"known","role":"member"}`},
+	} {
+		check := func(context.Context, string, int) (enforcement.LimitResult, error) {
+			return enforcement.LimitResult{}, nil
+		}
+		h := NewTeamHandler(&fakeTeamStore{user: user}).WithInvites(c.store).WithSeatLimit(check, "https://app.example.test/billing")
+
+		w := postMember(t, h, c.body)
+
+		if w.Code != http.StatusPaymentRequired {
+			t.Fatalf("%s: want 402, got %d %s", name, w.Code, w.Body.String())
+		}
+		var answer map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil {
+			t.Fatal(err)
+		}
+		if answer["code"] != "PLAN_LIMIT_EXCEEDED" || answer["limit"] != "seats" || answer["max"] != float64(3) || answer["upgrade_url"] != "https://app.example.test/billing" {
+			t.Fatalf("%s: answer = %v", name, answer)
+		}
+		if len(c.store.checks) != 1 || c.store.checks[0] == nil {
+			t.Fatalf("%s: the store must get the seat check", name)
+		}
 	}
 }
 
@@ -148,7 +216,7 @@ func TestTeams_Add_FailsWhenTheInviteCannotBeWritten(t *testing.T) {
 
 func TestTeams_List_ShowsThePendingInvites(t *testing.T) {
 	invites := &fakeInviteStore{invites: []ports.TeamInviteInfo{{ID: "inv-1", Email: "new@example.com", Role: "member"}}}
-	h := NewTeamHandler(&fakeTeamStore{}).WithInvites(invites)
+	h := NewTeamHandler(&fakeTeamStore{members: []TeamMemberInfo{{Username: "owner", Role: "owner"}}}).WithInvites(invites)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/teams/members", nil)
 	req = routestest.WithAuth(req, routestest.DefaultUserContext())
 	w := httptest.NewRecorder()
@@ -165,11 +233,15 @@ func TestTeams_List_ShowsThePendingInvites(t *testing.T) {
 	if len(answer.Invites) != 1 || answer.Invites[0].Email != "new@example.com" {
 		t.Fatalf("invites = %+v, want the pending invite", answer.Invites)
 	}
+	if len(answer.Members) != 1 {
+		t.Fatalf("the list must keep its members: %s", w.Body.String())
+	}
 }
 
 func revoke(t *testing.T, h *TeamHandler, id string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/teams/invites/"+id, nil)
+	req = req.WithContext(auditctx.WithResourceIDSlot(req.Context()))
 	req = routestest.WithAuth(req, routestest.DefaultUserContext())
 	req = routestest.WithChiParam(req, "inviteID", id)
 	w := httptest.NewRecorder()
@@ -180,8 +252,16 @@ func revoke(t *testing.T, h *TeamHandler, id string) *httptest.ResponseRecorder 
 func TestTeams_RevokeInvite(t *testing.T) {
 	h := NewTeamHandler(&fakeTeamStore{}).WithInvites(&fakeInviteStore{revoked: map[string]bool{"inv-1": true}})
 
-	if w := revoke(t, h, "inv-1"); w.Code != http.StatusNoContent {
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/teams/invites/inv-1", nil)
+	req = req.WithContext(auditctx.WithResourceIDSlot(req.Context()))
+	req = routestest.WithChiParam(routestest.WithAuth(req, routestest.DefaultUserContext()), "inviteID", "inv-1")
+	w := httptest.NewRecorder()
+	h.RevokeInvite(w, req)
+	if w.Code != http.StatusNoContent {
 		t.Fatalf("revoking a pending invite: want 204, got %d", w.Code)
+	}
+	if got := auditctx.GetResourceID(req.Context()); got != "invite:inv-1" {
+		t.Fatalf("audit resource id = %q, want invite:inv-1", got)
 	}
 	if w := revoke(t, h, "inv-2"); w.Code != http.StatusNotFound {
 		t.Fatalf("revoking an invite the team does not have: want 404, got %d", w.Code)

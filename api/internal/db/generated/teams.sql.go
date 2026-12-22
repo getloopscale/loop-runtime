@@ -194,6 +194,44 @@ func (q *Queries) GetUsernameByUserID(ctx context.Context, db DBTX, id string) (
 	return username, err
 }
 
+const hasPendingTeamInvite = `-- name: HasPendingTeamInvite :one
+SELECT EXISTS (
+    SELECT 1 FROM team_invites
+    WHERE tenant_id = $1 AND email = $2 AND accepted_at IS NULL AND expires_at > now()
+) AS pending
+`
+
+type HasPendingTeamInviteParams struct {
+	TenantID string `json:"tenant_id"`
+	Email    string `json:"email"`
+}
+
+// Whether the address holds a seat through a pending, unexpired invite.
+func (q *Queries) HasPendingTeamInvite(ctx context.Context, db DBTX, arg HasPendingTeamInviteParams) (bool, error) {
+	row := db.QueryRow(ctx, hasPendingTeamInvite, arg.TenantID, arg.Email)
+	var pending bool
+	err := row.Scan(&pending)
+	return pending, err
+}
+
+const isTenantMember = `-- name: IsTenantMember :one
+SELECT EXISTS (
+    SELECT 1 FROM tenant_members WHERE tenant_id = $1 AND user_id = $2
+) AS member
+`
+
+type IsTenantMemberParams struct {
+	TenantID string `json:"tenant_id"`
+	UserID   string `json:"user_id"`
+}
+
+func (q *Queries) IsTenantMember(ctx context.Context, db DBTX, arg IsTenantMemberParams) (bool, error) {
+	row := db.QueryRow(ctx, isTenantMember, arg.TenantID, arg.UserID)
+	var member bool
+	err := row.Scan(&member)
+	return member, err
+}
+
 const listPendingTeamInvites = `-- name: ListPendingTeamInvites :many
 SELECT id, email, role, created_at, expires_at
 FROM team_invites
@@ -288,6 +326,17 @@ func (q *Queries) ListTenantMembers(ctx context.Context, db DBTX, tenantID strin
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockTeamSeats = `-- name: LockTeamSeats :exec
+SELECT pg_advisory_xact_lock(hashtext('team-seats:' || $1::text))
+`
+
+// Serializes every operation that takes a seat of the team, for the rest of the
+// transaction.
+func (q *Queries) LockTeamSeats(ctx context.Context, db DBTX, dollar_1 string) error {
+	_, err := db.Exec(ctx, lockTeamSeats, dollar_1)
+	return err
 }
 
 const removeTenantMember = `-- name: RemoveTenantMember :exec

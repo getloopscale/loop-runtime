@@ -46,7 +46,6 @@ type routeChains struct {
 	buildQuota       middleware // plan: builds_per_month
 	buildMinutes     middleware // cost cap: build_minutes
 	environmentQuota middleware // plan: permanent environments
-	seatQuota        middleware // plan: seats
 
 	// planGate builds the gate of any other plan metric, counted by count.
 	planGate func(metric string, count enforcement.UsageCounter) middleware
@@ -119,7 +118,6 @@ func newRouteChains(cfg Config) routeChains {
 	// previews, so the gate counts the project the request names (#257).
 	c.environmentQuota = policy.ProjectPlanLimits(cfg.Guards.PlanLimiter, "environments",
 		usage.EnvironmentsBeyondProduction, tenantFromRequest, upgradeURL, cfg.Logger)
-	c.seatQuota = planGate("seats", usage.Seats)
 	c.planGate = planGate
 	// T1.9 (Wave 1): the cost cap is distinct from the builds/month rate cap.
 	c.buildMinutes = cfg.Guards.CostEnforcer.Middleware(enforcementMetricBuildMinutes)
@@ -385,7 +383,8 @@ func registerTeamRoutes(r chi.Router, cfg Config, ch routeChains) {
 		return
 	}
 	r.Get("/api/v1/teams/members", cfg.TeamHandler.List)
-	r.With(gatedBy("admin", ch.limited(audited("member.added", "member"), ch.seatQuota))...).Post("/api/v1/teams/members", cfg.TeamHandler.Add)
+	// The seat limit is checked by the handler, in the transaction that takes the seat (#880).
+	r.With(gatedBy("admin", ch.limited(audited("member.added", "member")))...).Post("/api/v1/teams/members", cfg.TeamHandler.Add)
 	r.With(gatedBy("admin", ch.limited(audited("member.removed", "member")))...).Delete("/api/v1/teams/members/{username}", cfg.TeamHandler.Remove)
 	r.With(gatedBy("owner", ch.limited(audited("member.role_changed", "member")))...).Patch("/api/v1/teams/members/{username}", cfg.TeamHandler.UpdateRole)
 	r.With(gatedBy("admin", ch.limited(audited("invite.revoked", "invite")))...).Delete("/api/v1/teams/invites/{inviteID}", cfg.TeamHandler.RevokeInvite)

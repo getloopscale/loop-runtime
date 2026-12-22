@@ -8,9 +8,11 @@ package teams
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 )
 
 // TeamStore abstracts team member persistence (DIP).
@@ -30,19 +32,37 @@ type TeamStore interface {
 	GetUsernameByID(ctx context.Context, userID string) (string, error)
 }
 
+// SeatCheck answers whether a team using inUse seats may take one more, by its
+// plan's seat limit (enforcement.PlanLimiter). nil checks nothing.
+type SeatCheck func(ctx context.Context, tenantID string, inUse int) (enforcement.LimitResult, error)
+
+// SeatLimitError refuses an operation that needs a seat the plan does not have.
+type SeatLimitError struct {
+	Result enforcement.LimitResult
+}
+
+func (e *SeatLimitError) Error() string {
+	return fmt.Sprintf("team %s: %d of %d seats in use", e.Result.Metric, e.Result.Current, e.Result.Limit)
+}
+
 // InviteStore keeps the invites of a team for addresses with no user yet
-// (getloopscale/loop-console#880). loop-console accepts them when the invitee
-// first signs in with that address verified.
+// (getloopscale/loop-console#880), and takes seats for them and for members in
+// the same transaction as the write, serialized per team: a seat is either a
+// member or a pending, unexpired invite. loop-console accepts an invite when
+// the invitee first signs in with that address verified.
 type InviteStore interface {
 	// InviteMember writes the tenant's pending invite for email, or refreshes
-	// the one it has (role, inviter, expiry). email is already normalized.
-	InviteMember(ctx context.Context, tenantID, email, role, invitedBy string, expiresAt time.Time) (ports.TeamInviteInfo, error)
+	// the one it has (role, inviter, expiry). A new invite takes a seat, checked
+	// by check; a refresh keeps the seat it holds. email is already normalized.
+	InviteMember(ctx context.Context, tenantID, email, role, invitedBy string, expiresAt time.Time, check SeatCheck) (ports.TeamInviteInfo, error)
+	// AddMemberTakingSeat adds userID to the tenant. A user who is already a
+	// member changes nothing; one whose address (email, normalized) holds a
+	// pending invite takes the invite's seat and the invite goes; anyone else
+	// takes a new seat, checked by check.
+	AddMemberTakingSeat(ctx context.Context, tenantID, userID, email, role string, check SeatCheck) error
 	// ListInvites returns the tenant's pending invites, expired ones included.
 	ListInvites(ctx context.Context, tenantID string) ([]ports.TeamInviteInfo, error)
 	// RevokeInvite deletes a pending invite. false when the tenant has no
 	// pending invite with that id.
 	RevokeInvite(ctx context.Context, tenantID, inviteID string) (bool, error)
-	// ForgetInvite deletes the pending invite for email, if any: the person was
-	// added directly and no longer needs the seat it held.
-	ForgetInvite(ctx context.Context, tenantID, email string) error
 }

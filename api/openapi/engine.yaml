@@ -421,18 +421,25 @@ paths:
         Names the person by username or by e-mail address. An address with no user gets an
         invite instead (202): it holds a seat for seven days, can be revoked, and turns into a
         membership when that person first signs in with the address verified. A pending,
-        unexpired invite counts as a seat for the plan's seat limit.
+        unexpired invite counts as a seat for the plan's seat limit; inviting an address again
+        refreshes its invite, and adding the person an invite was for uses the invite's seat.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              description: Names the person by exactly one of username and email.
               required: [role]
               properties:
                 username: {type: string}
                 email: {type: string}
                 role: {type: string, enum: [admin, member]}
+              oneOf:
+              - required: [username]
+                not: {required: [email]}
+              - required: [email]
+                not: {required: [username]}
       responses:
         "201":
           description: the user was added to the team
@@ -457,7 +464,8 @@ paths:
                   email: {type: string}
                   role: {type: string}
                   expires_at: {type: string, format: date-time}
-        "402": {description: the plan's seat limit is reached}
+        "400": {description: "no identifier or both, an unknown role, or an address that is not one"}
+        "402": {description: "the plan's seat limit is reached: members and pending invites fill every seat"}
         "404": {description: no user with that username}
 
   /api/v1/audit:

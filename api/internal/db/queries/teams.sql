@@ -106,6 +106,23 @@ ORDER BY created_at, email;
 DELETE FROM team_invites
 WHERE tenant_id = $1 AND id = $2 AND accepted_at IS NULL;
 
+-- name: HasPendingTeamInvite :one
+-- Whether the address holds a seat through a pending, unexpired invite.
+SELECT EXISTS (
+    SELECT 1 FROM team_invites
+    WHERE tenant_id = $1 AND email = $2 AND accepted_at IS NULL AND expires_at > now()
+) AS pending;
+
+-- name: IsTenantMember :one
+SELECT EXISTS (
+    SELECT 1 FROM tenant_members WHERE tenant_id = $1 AND user_id = $2
+) AS member;
+
+-- name: LockTeamSeats :exec
+-- Serializes every operation that takes a seat of the team, for the rest of the
+-- transaction.
+SELECT pg_advisory_xact_lock(hashtext('team-seats:' || $1::text));
+
 -- name: DeletePendingTeamInviteByEmail :exec
 -- A person added directly no longer needs the invite that held their seat.
 DELETE FROM team_invites
