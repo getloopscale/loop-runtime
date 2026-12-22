@@ -34,7 +34,8 @@ CONSTANTS
   GPauseDrain, GResumeExact, GAnalysisCurrent,
   GPublishBeforeAdvance, GInvalidateOnLoss,
   GSingleWeightWriter, GIndependentPause, GQueuePause, GStableRoute,
-  GBackendReady, GDrainInflight, GDrainInstalled, GAdmitLiveOwner, GFreshIdentity, GScaleObserved,
+  GBackendReady, GDrainInflight, GDrainInstalled, GAdmitLiveOwner, GFreshIdentity,
+  GAnalysisBarrier, GRecoverInitial, GResultBound, GCreatePaused, GScaleObserved,
   GProtectClosure, GProtectedCheck, GDecisionVersion,
   GPreserveBoth, GRequery, GRestoreWorker, GRestore
 
@@ -71,7 +72,7 @@ Steps == 0..NSteps               \* index of the canary step; NSteps is 100%
 UnitStates == {"none", "Preparing", "Retained", "Retiring", "Terminating", "Gone"}
 Live(s) == s \in {"Preparing", "Retained", "Retiring", "Terminating"}
 \* Resources written through the barrier.
-ResKinds == {"unit", "update", "weighted", "secret"}
+ResKinds == {"unit", "update", "weighted", "secret", "analysis"}
 
 VARIABLES
   auth,      \* the administrative record: gen, applied (generation allowed to write), ver, phase
@@ -158,7 +159,8 @@ ExecObjects == {o \in EnvObjects : o[1] = "analysis"}
 Dest(u) == IF GExclusiveIssuer THEN u ELSE <<1, "srv">>
 FreeSlot == {a \in Attempts : att[a].st = "free"}
 NoRun == [uid |-> 0, gen |-> 0, step |-> 0, w |-> 0, done |-> FALSE]
-NoAtt == [st |-> "free", prod |-> "op", kind |-> "unit", u |-> NoUnit, rv |-> 0, gen |-> 0, phaseRead |-> "Open"]
+NoAtt == [st |-> "free", prod |-> "op", kind |-> "unit", u |-> NoUnit, rv |-> 0, gen |-> 0, phaseRead |-> "Open",
+          lost |-> FALSE, ev |-> "none"]
 
 \* The monitor; each action ends with Mon.
 MonFinal == CASE Witness = 1 -> 4 [] Witness = 2 -> 3 [] Witness = 3 -> 4 [] Witness = 4 -> 3
@@ -382,7 +384,7 @@ Send(kind, prod, u) ==
   \E a \in FreeSlot :
     att' = [att EXCEPT ![a] = [st |-> "sent", prod |-> prod, kind |-> kind, u |-> u,
                                rv |-> IF kind = "update" THEN urv[u] ELSE 0,
-                               gen |-> auth.gen, phaseRead |-> auth.phase]]
+                               gen |-> auth.gen, phaseRead |-> auth.phase, lost |-> FALSE, ev |-> "none"]]
 
 Pending(kind, u) == \E a \in Attempts : att[a].kind = kind /\ att[a].u = u /\ att[a].st # "free"
 
@@ -407,17 +409,23 @@ Deny(a) ==
   /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
   /\ Mon
 
+\* A 5xx while the handler still runs: the client loses the answer. Taking
+\* the 5xx as evidence is the mutant.
 Timeout(a) ==
   /\ att[a].st = "admitted"
-  /\ att' = [att EXCEPT ![a].st = "executing"]
+  /\ att' = [att EXCEPT ![a].st = "executing", ![a].lost = TRUE, ![a].ev = IF GNo5xxProof THEN @ ELSE "5xx"]
   /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
   /\ Mon
 
 Crash(a) ==
   /\ att[a].st \in {"admitted", "executing"}
-  /\ att' = [att EXCEPT ![a].st = "dead"]
+  /\ att' = [att EXCEPT ![a].st = "dead", ![a].lost = TRUE]
   /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
   /\ Mon
+
+\* A server root created while a pause is effective starts at zero replicas:
+\* its ScaledObject carries the pause from the start.
+NewReplicas == IF GCreatePaused /\ pz.eff THEN 0 ELSE 2
 
 Gone == ns.app = "Gone" \/ auth.phase = "Deleted"
 Running(a) == att[a].st \in {"admitted", "executing"}
@@ -431,7 +439,7 @@ StoreUnit(a) ==
          THEN /\ att' = [att EXCEPT ![a].st = "stored"]
               /\ st' = [st EXCEPT ![u] = "Preparing"]
               /\ urv' = [urv EXCEPT ![u] = 1]
-              /\ sc' = [sc EXCEPT ![u] = [@ EXCEPT !.rep = 2, !.floor = 2, !.chains = 1, !.target = u]]
+              /\ sc' = [sc EXCEPT ![u] = [@ EXCEPT !.rep = NewReplicas, !.floor = 2, !.chains = 1, !.target = u]]
               /\ LateStore(a)
          ELSE /\ att' = [att EXCEPT ![a].st = "refused"]
               /\ UNCHANGED <<st, urv, sc, fl>>
@@ -455,7 +463,7 @@ StoreUpdate(a) ==
 StoreWeighted(a) ==
   /\ Running(a) /\ att[a].kind = "weighted"
   /\ IF cn.w = 0 /\ cn.phase \in {"starting", "recovering"}
-       THEN /\ att' = [att EXCEPT ![a].st = "stored"]
+       THEN /\ att' = [att EXCEPT ![a].st = "stored", ![a].rv = cn.wNext + 1]
             /\ cn' = [cn EXCEPT !.w = cn.wNext + 1, !.wNext = @ + 1, !.wrv = 1, !.pub = 0,
                                 !.phase = IF @ = "starting" THEN "progress" ELSE @]
             /\ LateStore(a)
@@ -482,23 +490,60 @@ Refuse(a) ==
   /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
   /\ Mon
 
-\* Evidence that ends an attempt (plan section 4.3): for a creation, a
-\* consistent read finding the UID the webhook recorded for this attempt; for a
-\* patch, the precondition definitively invalidated (resourceVersion moved);
-\* for both, a terminal answer correlated with the attempt. A crash leaves
-\* terminal evidence only under AssumeEvidence; a 5xx never does.
-OwnProof(a) ==
-  \/ att[a].st = "refused"
-  \/ att[a].st = "stored"
-  \/ AssumeEvidence /\ att[a].st = "dead"
-  \/ att[a].kind = "update" /\ att[a].st # "stored" /\ urv[att[a].u] # att[a].rv
-  \/ ~GNo5xxProof /\ att[a].st = "executing"
-  \/ ~GReadAfterStore /\ att[a].kind = "unit" /\ Running(a) /\ st[att[a].u] = "none"
-  \/ ~GUpdateProof /\ att[a].kind = "update" /\ st[att[a].u] = "Retained"
+\* Evidence that ends an attempt (plan section 4.3). The API server's internal
+\* result (att[a].st) is never read by the resolution: only evidence an
+\* observer gets is, recorded in att[a].ev by the action that produces it.
+\*   "answer"        the terminal answer of this attempt reached the client
+\*   "uid"           a consistent read finds the object with the UID the
+\*                   webhook recorded for this attempt (only the attempt that
+\*                   stored a creation has that UID; the others are refused)
+\*   "precondition"  the resourceVersion a patch was conditional on moved
+\*   "audit"         the audit log holds the attempt's terminal event; it
+\*                   exists eventually only under AssumeEvidence
+\* The other values are wrong proofs, produced only by mutants.
+SetEv(a, e) == att' = [att EXCEPT ![a].ev = e]
+EvidenceUnchanged == UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+
+DeliverResult(a) ==
+  /\ att[a].st \in {"stored", "refused"} /\ ~att[a].lost /\ att[a].ev = "none"
+  /\ SetEv(a, "answer") /\ EvidenceUnchanged /\ Mon
+
+\* The object this attempt created, found by the UID recorded for it (for the
+\* weighted object and the AnalysisRun the attempt keeps that identity in rv).
+CreatedPresent(a) ==
+  CASE att[a].kind = "unit"     -> st[att[a].u] \in {"Preparing", "Retained", "Retiring", "Terminating"}
+    [] att[a].kind = "weighted" -> cn.w = att[a].rv
+    [] att[a].kind = "analysis" -> cn.ar.uid = att[a].rv
+    [] att[a].kind = "secret"   -> secret[Dest(att[a].u)] = att[a].u
+    [] OTHER                    -> FALSE
+
+ReadUID(a) ==
+  /\ att[a].kind # "update" /\ att[a].st = "stored" /\ att[a].ev = "none" /\ CreatedPresent(a)
+  /\ SetEv(a, "uid") /\ EvidenceUnchanged /\ Mon
+
+PreconditionMoved(a) ==
+  /\ att[a].kind = "update" /\ att[a].st # "free" /\ att[a].ev = "none" /\ urv[att[a].u] # att[a].rv
+  /\ SetEv(a, "precondition") /\ EvidenceUnchanged /\ Mon
+
+AuditEvidence(a) ==
+  /\ AssumeEvidence /\ att[a].st \in {"stored", "refused", "dead"} /\ att[a].ev = "none"
+  /\ SetEv(a, "audit") /\ EvidenceUnchanged /\ Mon
+
+\* Mutant: a read before the storage finds no object and takes it as proof.
+ReadAbsent(a) ==
+  /\ ~GReadAfterStore /\ att[a].kind = "unit" /\ Running(a) /\ st[att[a].u] = "none" /\ att[a].ev = "none"
+  /\ SetEv(a, "absent") /\ EvidenceUnchanged /\ Mon
+
+\* Mutant: the UID of the object that existed before a patch taken as proof.
+ReadPreexisting(a) ==
+  /\ ~GUpdateProof /\ att[a].kind = "update" /\ Running(a) /\ st[att[a].u] = "Retained" /\ att[a].ev = "none"
+  /\ SetEv(a, "preexisting") /\ EvidenceUnchanged /\ Mon
+
+OwnProof(a) == att[a].ev # "none"
 Proof(a) ==
   \/ OwnProof(a)
   \/ ~GEvidenceSameAttempt /\ \E b \in Attempts \ {a} :
-        att[b].kind = att[a].kind /\ att[b].u = att[a].u /\ att[b].st = "refused"
+        att[b].kind = att[a].kind /\ att[b].u = att[a].u /\ att[b].ev # "none"
 
 ResolveRead(a) ==
   /\ a \in pend /\ ~rsv.on /\ Proof(a)
@@ -603,7 +648,7 @@ Prepare ==
             ELSE /\ st' = [u \in Units |-> IF (u = s["srv"] /\ fresh("srv")) \/ (u = s["wrk"] /\ fresh("wrk"))
                                                 THEN "Retained" ELSE st[u]]
                  /\ sc' = [u \in Units |-> IF (u = s["srv"] /\ fresh("srv")) \/ (u = s["wrk"] /\ fresh("wrk"))
-                                                THEN [sc[u] EXCEPT !.rep = IF u[2] = "srv" THEN 2 ELSE 0, !.floor = IF u[2] = "srv" THEN 2 ELSE 0,
+                                                THEN [sc[u] EXCEPT !.rep = IF u[2] = "srv" THEN NewReplicas ELSE 0, !.floor = IF u[2] = "srv" THEN 2 ELSE 0,
                                                                    !.chains = 1, !.target = u]
                                                 ELSE sc[u]]
                  /\ UNCHANGED att
@@ -769,29 +814,59 @@ VerifyTraffic ==
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
+\* The AnalysisRun is a creation that can land late: through the barrier when
+\* it is on, otherwise only while the environment is open. The mutant creates
+\* it directly, whatever the phase.
 StartAnalysis ==
   /\ On("analysis") /\ cn.ev.stage = 2
+  /\ ~On("b9") \/ ~GAnalysisBarrier
+  /\ GAnalysisBarrier => (Open /\ Writer)
   /\ cn' = [cn EXCEPT !.ev.stage = 3, !.arNext = @ + 1, !.old = cn.ar,
                       !.ar = [uid |-> cn.arNext + 1, gen |-> cn.ev.gen, step |-> cn.ev.step, w |-> cn.ev.w, done |-> FALSE]]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+SendAnalysis ==
+  /\ On("analysis") /\ On("b9") /\ GAnalysisBarrier /\ cn.ev.stage = 2 /\ Writer
+  /\ ~Pending("analysis", NoUnit) /\ FreeSlot # {}
+  /\ Send("analysis", "op", NoUnit)
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+\* Storage of the AnalysisRun: only for the evidence still current.
+StoreAnalysis(a) ==
+  /\ Running(a) /\ att[a].kind = "analysis"
+  /\ IF cn.ev.stage = 2 /\ cn.w # 0 /\ cn.ev.w = cn.w
+       THEN /\ att' = [att EXCEPT ![a].st = "stored", ![a].rv = cn.arNext + 1]
+            /\ cn' = [cn EXCEPT !.ev.stage = 3, !.arNext = @ + 1, !.old = cn.ar,
+                                !.ar = [uid |-> cn.arNext + 1, gen |-> cn.ev.gen, step |-> cn.ev.step, w |-> cn.ev.w, done |-> FALSE]]
+            /\ LateStore(a)
+       ELSE /\ att' = [att EXCEPT ![a].st = "refused"]
+            /\ UNCHANGED <<cn, fl>>
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, trafVars, scaleVars, secret, ns, wk>>
   /\ Mon
 
 \* The analysis controller writes a run's result; a run of an older step or
 \* generation can still deliver after a loss. The operator reads the latest
 \* result it sees.
 DeliverAnalysis ==
-  /\ \E run \in {cn.ar, cn.old} : run.uid # 0 /\ ~run.done /\ cn.res.uid # run.uid
+  /\ \E run \in {cn.ar, cn.old} : run.uid # 0 /\ ~run.done
        /\ cn' = [cn EXCEPT !.res = [run EXCEPT !.done = TRUE],
                            !.ar.done = IF run.uid = cn.ar.uid THEN TRUE ELSE @,
                            !.old.done = IF run.uid = cn.old.uid THEN TRUE ELSE @]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
+\* The result is the current run's own: an older run delivering later changes
+\* nothing. Without that binding (mutant) the operator reads the latest result
+\* delivered, and an older one can block the current step for good.
 AnalysisMatches ==
   IF ~On("analysis") THEN cn.ev.stage = 2
-  ELSE /\ cn.ev.stage = 3 /\ cn.res.done
-       /\ GAnalysisCurrent => (cn.res.uid = cn.ar.uid /\ cn.ar.gen = cn.ev.gen
-                                /\ cn.ar.step = cn.ev.step /\ cn.ar.w = cn.ev.w)
+  ELSE /\ cn.ev.stage = 3
+       /\ IF ~GAnalysisCurrent THEN cn.res.done
+          ELSE IF GResultBound THEN cn.ar.done
+          ELSE cn.res.done /\ cn.res.uid = cn.ar.uid
+       /\ GAnalysisCurrent => (cn.ar.gen = cn.ev.gen /\ cn.ar.step = cn.ev.step /\ cn.ar.w = cn.ev.w)
 
 CommitVerified ==
   /\ AnalysisMatches /\ cn.phase \in {"progress", "recovering"}
@@ -803,11 +878,14 @@ CommitVerified ==
   /\ Mon
 
 \* The weighted object disappears: the last certified step is frozen, the
-\* recovery generation grows, older evidence is void.
+\* recovery generation grows, older evidence is void. Before the first
+\* certification the frozen step is the initial distribution, 100/0, which
+\* the recovery certifies like any other.
 Lose ==
   /\ On("loss") /\ cn.w # 0 /\ cn.losses < MaxLosses /\ cn.phase \in {"progress", "recovering"}
   /\ cn' = [cn EXCEPT !.w = 0, !.phase = "recovering", !.losses = @ + 1, !.gen = @ + 1,
-                      !.frozen = IF cn.phase = "recovering" THEN @ ELSE cn.vstep,
+                      !.frozen = IF cn.phase = "recovering" THEN @
+                                 ELSE IF GRecoverInitial /\ cn.vstep < 0 THEN 0 ELSE cn.vstep,
                       !.ev = IF GInvalidateOnLoss THEN [stage |-> 0, w |-> 0, gen |-> 0, step |-> 0] ELSE @]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
@@ -1133,10 +1211,16 @@ ResumeDone ==
 \* application namespace (listing, deletion, finalization), the execution
 \* namespace, verified absence, the tomb, the acknowledgement.
 
+NoEv == [stage |-> 0, w |-> 0, gen |-> 0, step |-> 0]
+
+\* Closing voids the canary evidence in progress, so no AnalysisRun can be
+\* created from it afterwards (GAnalysisBarrier also covers that creation's
+\* path; the mutant drops both halves).
 Close ==
   /\ core.deleting /\ Open
   /\ auth' = [auth EXCEPT !.phase = "Closing", !.ver = @ + 1]
-  /\ UNCHANGED <<coreVars, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ cn' = IF GAnalysisBarrier THEN [cn EXCEPT !.ev = NoEv] ELSE cn
+  /\ UNCHANGED <<coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
 Drain ==
@@ -1166,7 +1250,7 @@ DeleteListed ==
        /\ st' = [u \in Units |-> IF <<"unit", u>> \in L THEN "Gone" ELSE st[u]]
        /\ sc' = [u \in Units |-> IF <<"unit", u>> \in L THEN [sc[u] EXCEPT !.chains = 0, !.rep = 0] ELSE sc[u]]
        /\ secret' = [d \in Units |-> IF <<"secret", d>> \in L THEN NoUnit ELSE secret[d]]
-       /\ cn' = IF <<"weighted", NoUnit>> \in L THEN [cn EXCEPT !.w = 0] ELSE cn
+       /\ cn' = IF <<"weighted", NoUnit>> \in L THEN [cn EXCEPT !.w = 0, !.ev = IF GAnalysisBarrier THEN NoEv ELSE @] ELSE cn
        /\ fl' = [fl EXCEPT !.foreign = @ /\ <<"foreign", NoUnit>> \notin L,
                            !.foreignHit = @ \/ <<"foreign", NoUnit>> \in L]
        /\ ns' = [ns EXCEPT !.listed = {}]
@@ -1219,6 +1303,8 @@ Next ==
   \/ \E a \in Attempts : Admit(a) \/ Deny(a) \/ Timeout(a) \/ Crash(a) \/ StoreUnit(a)
                          \/ StoreUpdate(a) \/ StoreWeighted(a) \/ StoreSecret(a) \/ Refuse(a)
                          \/ ResolveRead(a) \/ Forget(a) \/ RetryCreate(a)
+                         \/ DeliverResult(a) \/ ReadUID(a) \/ PreconditionMoved(a) \/ AuditEvidence(a)
+                         \/ ReadAbsent(a) \/ ReadPreexisting(a) \/ StoreAnalysis(a)
   \/ ResolveWrite \/ SendUpdate
   \/ \E u \in Units : CleanupPatch(u) \/ Issue(u) \/ CollectSecret(u) \/ RootReady(u)
                       \/ DeleteRoot(u) \/ FinalizeRoot(u) \/ WorkerHeal(u)
@@ -1229,7 +1315,7 @@ Next ==
   \/ Prepare \/ Takeover \/ GenReady
   \/ \E l \in Leaders : CommitRetire(l) \/ \E u \in Units : PlanRetire(l, u)
   \/ SwitchServers \/ StartCanary \/ PublishSend \/ PatchLand \/ SecondWeightWriter \/ VerifyEndpoints
-  \/ VerifyTraffic \/ StartAnalysis \/ DeliverAnalysis \/ CommitVerified \/ Lose
+  \/ VerifyTraffic \/ StartAnalysis \/ SendAnalysis \/ DeliverAnalysis \/ CommitVerified \/ Lose
   \/ Recreate \/ Resume \/ SwitchStable \/ DropWeighted \/ SwitchWorker \/ WorkerFail
   \/ LearnAnswer \/ Requery \/ DetectFailure \/ Restore \/ RestoreDone \/ Abandon
   \/ AbandonOnLost \/ RollForward \/ CommitActivation \/ Supersede
@@ -1360,11 +1446,13 @@ AdminSettles == <>[][~(RequestPause \/ Unpause)]_vars
 EnvironmentSettles ==
   <>[][~(Lose \/ WorkerFail \/ InvalidateRequest \/ \E a \in Attempts : Crash(a) \/ Timeout(a))]_vars
 
-StoreAny(a) == StoreUnit(a) \/ StoreUpdate(a) \/ StoreWeighted(a) \/ StoreSecret(a)
+StoreAny(a) == StoreUnit(a) \/ StoreUpdate(a) \/ StoreWeighted(a) \/ StoreSecret(a) \/ StoreAnalysis(a)
 
 Fairness ==
   /\ \A a \in Attempts : /\ WF_vars(Admit(a) \/ Deny(a)) /\ SF_vars(StoreAny(a))
                          /\ WF_vars(ResolveRead(a)) /\ WF_vars(Forget(a))
+                         /\ WF_vars(DeliverResult(a)) /\ WF_vars(ReadUID(a))
+                         /\ WF_vars(PreconditionMoved(a)) /\ WF_vars(AuditEvidence(a))
   /\ WF_vars(ResolveWrite)
   /\ \A u \in Units : /\ WF_vars(CollectSecret(u)) /\ WF_vars(RootReady(u)) /\ WF_vars(DeleteRoot(u))
                       /\ WF_vars(FinalizeRoot(u)) /\ WF_vars(WorkerHeal(u)) /\ WF_vars(KedaLand(u))
@@ -1374,7 +1462,7 @@ Fairness ==
   /\ WF_vars(VerifyAbsence) /\ WF_vars(MarkDeleted) /\ WF_vars(Acknowledge) /\ WF_vars(GenReady)
   /\ WF_vars(Deliver) /\ WF_vars(IssueRequest) /\ WF_vars(Certify) /\ WF_vars(ApiConfirm \/ ApiReject)
   /\ WF_vars(RecordCompensation) /\ WF_vars(Prepare) /\ WF_vars(StartCanary) /\ WF_vars(SwitchServers) /\ WF_vars(PublishSend)
-  /\ WF_vars(PatchLand) /\ WF_vars(VerifyEndpoints) /\ WF_vars(VerifyTraffic) /\ WF_vars(StartAnalysis)
+  /\ WF_vars(PatchLand) /\ WF_vars(VerifyEndpoints) /\ WF_vars(VerifyTraffic) /\ WF_vars(StartAnalysis) /\ WF_vars(SendAnalysis)
   /\ WF_vars(DeliverAnalysis) /\ WF_vars(CommitVerified) /\ WF_vars(Recreate) /\ WF_vars(Resume)
   /\ WF_vars(SwitchStable) /\ WF_vars(DropWeighted) /\ WF_vars(SwitchWorker)
   /\ WF_vars(LearnAnswer) /\ WF_vars(Requery) /\ WF_vars(DetectFailure) /\ WF_vars(Restore)

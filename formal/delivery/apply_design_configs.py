@@ -11,7 +11,8 @@ GUARDS = """GActivationIntent GCertCurrent GBarrierCAS GEvidenceSameAttempt GRea
 GResolveCAS GDrainPending GNo5xxProof GVerifyAbsence GExclusiveNamespace GExclusiveIssuer GNoIssuanceInFlight
 GSingleChain GChainTarget GCanonicalChain GScaleOrder GHttpZeroProven GPauseDrain
 GResumeExact GAnalysisCurrent GPublishBeforeAdvance GInvalidateOnLoss GSingleWeightWriter GIndependentPause
-GQueuePause GStableRoute GBackendReady GDrainInflight GDrainInstalled GAdmitLiveOwner GFreshIdentity GProtectClosure
+GQueuePause GStableRoute GBackendReady GDrainInflight GDrainInstalled GAdmitLiveOwner GFreshIdentity
+GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GProtectClosure
 GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore""".split()
 SAFETY = """TypeOK NoForeignMutation NoResurrection NoStaleMutation NoFalseDeletion RetirementIsMonotonic
 NoLiveChildDeleted SingleScaleChain ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
@@ -43,6 +44,10 @@ SCEN = {
  'progress-clean':    (["revisions", "promote"], 3, 1, 0, 1, True, True),
  'scale-two':         (["scale"], 2, 1, 0, 1, True, True),
  'progress-deletion': (["b9", "deletion"], 2, 1, 0, 1, True, True),
+ 'progress-canary':   (["promote", "canary", "loss", "analysis"], 2, 2, 2, 1, True, True),
+ 'progress-issuance-deep': (["promote", "issuance"], 2, 1, 0, 1, True, True),
+ 'analysis-deletion': (["promote", "canary", "analysis", "deletion"], 2, 1, 0, 1, True, True),
+ 'scale-pause-two':   (["scale", "pause"], 2, 1, 0, 1, True, True),
 }
 
 CHECKS = []
@@ -50,7 +55,7 @@ CHECKS = []
 def cfg(name, scen, off=(), invs=None, props=None, spec='Spec', witness=0, feasible=None, evidence=None,
         comment='', expect='pass'):
     mech, nrev, nsteps, ml, na, fe, ev = SCEN[scen]
-    sb = 1 if scen == 'scale-two' else 4
+    sb = {'scale-two': 1, 'scale-pause-two': 2}.get(scen, 4)
     if feasible is not None: fe = feasible
     if evidence is not None: ev = evidence
     L = ['\\* ' + l for l in comment.strip().split('\n')] + ['CONSTANTS',
@@ -102,6 +107,8 @@ MUTANTS = [
  ('GDrainInflight', 'traffic', 'inv', 'NoTrafficCut', 'retirement with a request in flight'),
  ('GDrainInstalled', 'compensation', 'inv', 'NoLiveChildDeleted', 'retirement before the routers install the roll forward'),
  ('GAdmitLiveOwner', 'issuance', 'prop', 'NoLateDependent', 'a dependent admitted for a retiring owner'),
+ ('GAnalysisBarrier', 'analysis-deletion', 'prop', 'NoLateEffect', 'AnalysisRun created outside the barrier'),
+ ('GCreatePaused', 'scale-pause-two', 'inv', 'ScaleTransitionSafe', 'root created with replicas during a certified pause'),
  ('GFreshIdentity', 'activation', 'inv', 'RetirementIsMonotonic', 'reuse of a retiring root'),
  ('GProtectClosure', 'activation', 'inv', 'NoLiveChildDeleted', 'protection without the transitive closure'),
  ('GProtectedCheck', 'traffic', 'inv', 'NoLiveChildDeleted', 'retirement of a protected root'),
@@ -136,6 +143,16 @@ def emit_all():
     cfg('progress-compensate-without-restore', 'progress', spec='FairSpec', feasible=False, off=('GRestore',),
         props=['CompensationCompletes'], comment='Negative control: without restoration the compensation never completes.',
         expect='property:CompensationCompletes')
+    cfg('progress-canary', 'progress-canary', spec='FairSpec', props=['Resolves'],
+        comment='Canary with losses before and after the first certification and late analyses: the intent ends.')
+    cfg('progress-canary-without-initial-recovery', 'progress-canary', spec='FairSpec', off=('GRecoverInitial',),
+        props=['Resolves'], expect='property:Resolves',
+        comment='Negative control: a loss before the first certification leaves nothing to recover to.')
+    cfg('progress-canary-without-bound-result', 'progress-canary', spec='FairSpec', off=('GResultBound',),
+        props=['Resolves'], expect='property:Resolves',
+        comment='Negative control: a late result of an older analysis blocks the current step.')
+    cfg('progress-issuance-deep', 'progress-issuance-deep', spec='FairSpec', props=['Resolves', 'RetirementCompletes'],
+        comment='Issuance on: retired roots end gone with their Secrets.')
     cfg('progress-deletion', 'progress-deletion', spec='FairSpec', props=['DeletionCompletes'],
         comment='Deletion with evidence ends acknowledged and empty.')
     cfg('progress-deletion-without-evidence', 'progress-deletion', spec='FairSpec', evidence=False,

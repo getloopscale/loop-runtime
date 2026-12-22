@@ -18,6 +18,8 @@ quick apply-design-leaders-safety pass
 quick apply-design-pause-safety pass
 quick apply-design-recovery-safety pass
 quick apply-design-scale-two-safety pass
+quick apply-design-analysis-deletion-safety pass
+quick apply-design-scale-pause-two-safety pass
 quick apply-design-mutant-activationintent property:ActivationSound
 quick apply-design-mutant-certcurrent property:ActivationSound
 quick apply-design-mutant-barriercas invariant:NoResurrection
@@ -50,6 +52,8 @@ quick apply-design-mutant-backendready invariant:StablePathAvailable
 quick apply-design-mutant-draininflight invariant:NoTrafficCut
 quick apply-design-mutant-draininstalled invariant:NoLiveChildDeleted
 quick apply-design-mutant-admitliveowner property:NoLateDependent
+quick apply-design-mutant-analysisbarrier property:NoLateEffect
+quick apply-design-mutant-createpaused invariant:ScaleTransitionSafe
 quick apply-design-mutant-freshidentity invariant:RetirementIsMonotonic
 quick apply-design-mutant-protectclosure invariant:NoLiveChildDeleted
 quick apply-design-mutant-protectedcheck invariant:NoLiveChildDeleted
@@ -71,6 +75,10 @@ quick apply-design-progress-converge pass
 quick apply-design-progress-resolve pass
 quick apply-design-progress-compensate pass
 quick apply-design-progress-compensate-without-restore property:CompensationCompletes
+quick apply-design-progress-canary pass
+quick apply-design-progress-canary-without-initial-recovery property:Resolves
+quick apply-design-progress-canary-without-bound-result property:Resolves
+deep apply-design-progress-issuance-deep pass
 quick apply-design-progress-deletion pass
 quick apply-design-progress-deletion-without-evidence property:DeletionCompletes
 quick apply-design-pending-without-evidence pass
