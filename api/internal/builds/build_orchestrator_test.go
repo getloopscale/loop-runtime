@@ -35,6 +35,9 @@ type fakeBuildStoreOrch struct {
 	createErr   error
 	getErr      error
 	updateErr   error
+	// failOnDoneContext makes the writes of a build fail on an ended context,
+	// as the database driver does.
+	failOnDoneContext bool
 }
 
 func newFakeBuildStoreOrch() *fakeBuildStoreOrch {
@@ -107,6 +110,9 @@ func (f *fakeBuildStoreOrch) UpdateStatus(ctx context.Context, tx db.DBTX, id st
 }
 
 func (f *fakeBuildStoreOrch) UpdateStatusIfCurrent(ctx context.Context, buildID, _ string, from statemachine.BuildPhase, event string) (*db.Build, error) {
+	if f.failOnDoneContext && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if f.updateErr != nil {
 		return nil, f.updateErr
 	}

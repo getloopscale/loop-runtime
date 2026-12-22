@@ -25,6 +25,8 @@ type fakeSourceRegistry struct {
 	lookups      int
 	// onLookup runs after each lookup answers, with the count so far.
 	onLookup func(n int)
+	// beforeLookup runs before each lookup answers, with the count so far.
+	beforeLookup func(n int)
 }
 
 // anyRecordedSource is the archive every reference resolves to by default.
@@ -59,6 +61,9 @@ func (f *fakeSourceRegistry) recordArchive(_ context.Context, tenantID, ref stri
 
 func (f *fakeSourceRegistry) Lookup(_ context.Context, tenantID, ref string) (sourcearchive.Record, error) {
 	f.lookups++
+	if f.beforeLookup != nil {
+		f.beforeLookup(f.lookups)
+	}
 	if f.onLookup != nil {
 		defer f.onLookup(f.lookups)
 	}

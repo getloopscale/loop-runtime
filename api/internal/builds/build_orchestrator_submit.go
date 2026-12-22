@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
@@ -225,6 +226,13 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		o.failQueuedBuild(ctx, buildID, req.TenantID, fmt.Sprintf("the source %s changed or was collected before the build was recorded: %v", req.CommitSHA, err))
 		return nil, err
 	}
+	// The build waited QUEUED while its source resolved again, which waits for
+	// a collector holding the archive's lock; the reaper or a cancellation may
+	// have ended it meanwhile. A build this submission no longer owns starts no
+	// workflow.
+	if err := o.requireStillQueued(ctx, buildID, req.TenantID); err != nil {
+		return nil, err
+	}
 
 	// Phase 2 (OUTSIDE lock): submit workflow and activate build.
 	// Lock is released -- Argo API latency no longer blocks other deploys.
@@ -290,6 +298,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 	// a single conditional UPDATE (WHERE status=QUEUED) instead of a nil-tx
 	// read-modify-write that could split fetch+update across two pooled
 	// connections and clobber a concurrent lock-holder's terminal write.
+	started := false
 	if b, err := o.buildStore.UpdateStatusIfCurrent(ctx, buildID, req.TenantID, statemachine.BPhQueued, string(statemachine.BPEventStarted)); err != nil {
 		slog.Error("submit build: failed to transition to RUNNING",
 			"build_id", buildID, "error", err)
@@ -299,21 +308,27 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		// already advanced the build past QUEUED. The reconcile backstop owns it.
 		slog.Debug("submit build: build advanced past QUEUED before RUNNING flip — reconcile backstop owns it",
 			"build_id", buildID)
+	} else {
+		started = true
 	}
 
-	// Emit SSE build.started -- include app names for CLI per-app rendering (F-01)
-	appNames := make([]string, len(req.Apps))
-	for i, a := range req.Apps {
-		appNames[i] = a.Name
-	}
-	eventData := events.SafeJSONMarshal(map[string]interface{}{
-		"build_id": buildID,
-		"status":   "running",
-		"apps":     appNames,
-	})
-	if _, err := o.eventStore.Append(ctx, buildID, "build.started", eventData); err != nil {
-		slog.Error("submit build: failed to emit SSE event",
-			"build_id", buildID, "error", err)
+	// Emit SSE build.started -- include app names for CLI per-app rendering
+	// (F-01) -- only when this submission moved the build to RUNNING: a build
+	// another actor ended never ran.
+	if started {
+		appNames := make([]string, len(req.Apps))
+		for i, a := range req.Apps {
+			appNames[i] = a.Name
+		}
+		eventData := events.SafeJSONMarshal(map[string]interface{}{
+			"build_id": buildID,
+			"status":   "running",
+			"apps":     appNames,
+		})
+		if _, err := o.eventStore.Append(ctx, buildID, "build.started", eventData); err != nil {
+			slog.Error("submit build: failed to emit SSE event",
+				"build_id", buildID, "error", err)
+		}
 	}
 
 	// Plan deploy-timeline-canonical-5-phases T5.1 — spawn the per-deploy
@@ -432,10 +447,21 @@ func enforceScaling(ctx context.Context, apps []deploycontracts.AppSpec, checker
 // here is intentional (ADR 2026-07-03-m9-5b); a transactional outbox emit would
 // require a tx, reversing that ADR. Do NOT "fix" this into an emit — the
 // exclusion is the ratified design, not a gap.
-func (o *BuildOrchestrator) failQueuedBuild(ctx context.Context, buildID, tenantID, reason string) {
-	if _, err := o.buildStore.UpdateStatusIfCurrent(ctx, buildID, tenantID, statemachine.BPhQueued, string(statemachine.BPEventFailed)); err != nil {
+func (o *BuildOrchestrator) failQueuedBuild(parent context.Context, buildID, tenantID, reason string) {
+	// The request may have ended (the client left, or the second resolution
+	// outlived it); the build it created is failed anyway, on a context of its
+	// own that keeps the request's values and a bound of its own.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), failQueuedBuildTimeout)
+	defer cancel()
+	failed, err := o.buildStore.UpdateStatusIfCurrent(ctx, buildID, tenantID, statemachine.BPhQueued, string(statemachine.BPEventFailed))
+	if err != nil {
 		slog.Error("submit build: failed to mark QUEUED build as FAILED",
 			"build_id", buildID, "error", err)
+		return
+	}
+	if failed == nil {
+		// Another actor (the reaper, a cancellation) ended the build first; its
+		// reason and its event stand.
 		return
 	}
 	if err := o.buildStore.SetErrorMessage(ctx, nil, buildID, reason); err != nil {
@@ -453,6 +479,27 @@ func (o *BuildOrchestrator) failQueuedBuild(ctx context.Context, buildID, tenant
 		slog.Error("submit build: failed to emit build.failed SSE event",
 			"build_id", buildID, "error", err)
 	}
+}
+
+// failQueuedBuildTimeout bounds the writes that fail a build after its request ended.
+const failQueuedBuildTimeout = 10 * time.Second
+
+// requireStillQueued returns ErrBuildAlreadyCompleted, with the reason, when
+// the build is no longer QUEUED: another actor ended it.
+func (o *BuildOrchestrator) requireStillQueued(ctx context.Context, buildID, tenantID string) error {
+	b, err := o.buildStore.GetByIDForTenant(ctx, tenantID, buildID)
+	if err != nil {
+		return wrapSubmitBuildError(StageCreateBuild, fmt.Errorf("read build %s before its workflow: %w", buildID, err))
+	}
+	if b == nil || b.Status != string(statemachine.BPhQueued) {
+		status := "gone"
+		if b != nil {
+			status = b.Status
+		}
+		return loopruntimeerrors.NewLoopRuntimeError(loopruntimeerrors.ErrBuildAlreadyCompleted.Code,
+			fmt.Sprintf("Build %s was ended (%s) before its workflow started, by a cancellation or the queue timeout. Deploy again.", buildID, status))
+	}
+	return nil
 }
 
 // sameArchive reports whether rec is the archive of that digest and size; the
