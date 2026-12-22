@@ -370,7 +370,9 @@ SELECT pg_advisory_xact_lock(hashtext('team-seats:' || $1::text))
 `
 
 // Serializes every operation that takes a seat of the team, for the rest of the
-// transaction.
+// transaction. loop-console takes the same lock, on the same key, to accept an
+// invite (acceptInvites in its internal/auth/tenant.go), so an acceptance never
+// runs between a count here and the write after it.
 func (q *Queries) LockTeamSeats(ctx context.Context, db DBTX, dollar_1 string) error {
 	_, err := db.Exec(ctx, lockTeamSeats, dollar_1)
 	return err

@@ -131,7 +131,9 @@ SELECT EXISTS (
 
 -- name: LockTeamSeats :exec
 -- Serializes every operation that takes a seat of the team, for the rest of the
--- transaction.
+-- transaction. loop-console takes the same lock, on the same key, to accept an
+-- invite (acceptInvites in its internal/auth/tenant.go), so an acceptance never
+-- runs between a count here and the write after it.
 SELECT pg_advisory_xact_lock(hashtext('team-seats:' || $1::text));
 
 -- name: DeletePendingTeamInviteByEmail :exec

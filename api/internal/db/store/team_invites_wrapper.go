@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"fmt"
+	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -69,7 +70,12 @@ func takeSeat(ctx context.Context, tx generated.DBTX, tenantID string, check tea
 	}
 	inUse, err := generated.New().CountSeatsInUse(ctx, tx, tenantID)
 	if err != nil {
-		return fmt.Errorf("team store: count the seats of tenant %s: %w", tenantID, err)
+		// As the plan limit middleware answers a count it cannot make: 503, retry.
+		return &loopruntimeerrors.LoopRuntimeError{
+			Code:    loopruntimeerrors.ErrPlatformDegraded.Code,
+			Message: "seats cannot be counted right now; retry shortly",
+			Cause:   fmt.Errorf("team store: count the seats of tenant %s: %w", tenantID, err),
+		}
 	}
 	result, err := check(ctx, tenantID, int(inUse))
 	if err != nil {

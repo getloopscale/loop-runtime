@@ -376,6 +376,10 @@ func TestARefreshRacingTheAcceptanceOfItsInviteTakesNoSecondSeat(t *testing.T) {
 	if _, err := accept.Exec(ctx, `UPDATE team_invites SET accepted_at = now(), accepted_by = $2 WHERE id = $1`, inviteID, third); err != nil {
 		t.Fatalf("acceptance: %v", err)
 	}
+	var acceptPID int
+	if err := accept.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&acceptPID); err != nil {
+		t.Fatal(err)
+	}
 
 	refreshed := make(chan *httptest.ResponseRecorder, 1)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/teams/members", bytes.NewBufferString(`{"email":"third@example.com","role":"member"}`))
@@ -386,12 +390,12 @@ func TestARefreshRacingTheAcceptanceOfItsInviteTakesNoSecondSeat(t *testing.T) {
 		refreshed <- w
 	}()
 
-	// The refresh is waiting on the acceptance's row lock.
+	// The refresh is waiting on the acceptance's row lock: blocked by that transaction.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var waiting int
 		if err := owner.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
-			WHERE wait_event_type = 'Lock' AND query ILIKE '%team_invites%'`).Scan(&waiting); err != nil {
+			WHERE $1 = ANY(pg_blocking_pids(pid)) AND query ILIKE '%team_invites%'`, acceptPID).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		if waiting > 0 {
