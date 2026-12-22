@@ -21,6 +21,14 @@
 --
 -- Threat model, as in 000092: the schema's owner is trusted, and the serving roles reach
 -- these tables only through the functions granted to them.
+--
+-- Trust boundary: what the cell observes of its own cluster (the UID and generation it read
+-- back, that the bound resource is gone, the sequence it reserved) reaches the API only as
+-- the authenticated cell's report, relayed by the worker role under the cell's current
+-- claim. The API cannot observe the cell's cluster, so it checks every report against what
+-- it recorded (the command's digest and key, the bound UID, the retired UIDs, the accepted
+-- sequence) and binds it to the cell it came from; a cell that lies can only misreport its
+-- own environments' bookkeeping, never another cell's, and never revive a retired UID.
 
 BEGIN;
 
@@ -30,6 +38,7 @@ ALTER TABLE delivery_commands ADD CONSTRAINT delivery_commands_state_check
 ALTER TABLE delivery_commands
     ADD COLUMN acked_resource_uid TEXT,
     ADD COLUMN acked_generation   BIGINT,
+    ADD COLUMN acked_replaces_uid TEXT,
     ADD CONSTRAINT delivery_commands_acked
         CHECK ((state = 'acknowledged') = (acked_resource_uid IS NOT NULL AND acked_generation IS NOT NULL)),
     ADD CONSTRAINT delivery_commands_acked_by_claim
@@ -111,7 +120,8 @@ CREATE POLICY delivery_retired_uids_worker_functions ON delivery_retired_uids TO
 --   not_apply     a retirement is confirmed by its cleanup, not by an acknowledgement
 --   diverged      the cell holds other manifests under the command's key: the command is
 --                 blocked and nothing delivers it again
---   uid_not_bound the UID is not the bound one, and the reply does not show the bound one gone
+--   uid_not_bound the UID is not the bound one and the reply does not show the bound one
+--                 gone, or the reply names as gone a UID that is not the bound one
 --   uid_retired   the UID was replaced earlier and is never bound again
 -- The first acknowledgement of the environment in the cell binds the UID it read back. A
 -- reply that shows the bound UID gone retires it, forgets the status taken from it, keeps
@@ -132,6 +142,11 @@ BEGIN
         RAISE EXCEPTION 'delivery_acknowledge_command takes no NULL argument but p_replaces_uid'
             USING ERRCODE = 'LD006';
     END IF;
+    IF p_resource_uid = '' OR p_generation < 1 OR p_snapshot_digest !~ '^[0-9a-f]{64}$'
+       OR p_replaces_uid = '' OR p_replaces_uid = p_resource_uid THEN
+        RAISE EXCEPTION 'delivery_acknowledge_command: an empty UID, a generation below 1, a digest that is not hex SHA-256, or a UID replacing itself'
+            USING ERRCODE = 'LD006';
+    END IF;
     SELECT * INTO cmd FROM public.delivery_commands c
     WHERE c.id = p_id AND c.cell_id = p_cell_id
     FOR UPDATE;
@@ -140,7 +155,8 @@ BEGIN
     END IF;
     IF COALESCE(cmd.claim_id = p_claim_id AND cmd.state = 'acknowledged', false) THEN
         IF COALESCE(cmd.acked_resource_uid = p_resource_uid AND cmd.acked_generation = p_generation
-                    AND cmd.snapshot_digest = p_snapshot_digest, false) THEN
+                    AND cmd.snapshot_digest = p_snapshot_digest, false)
+           AND cmd.acked_replaces_uid IS NOT DISTINCT FROM p_replaces_uid THEN
             RETURN 'replayed';
         END IF;
         RETURN 'not_current';
@@ -166,8 +182,12 @@ BEGIN
 
     SELECT * INTO st FROM public.delivery_cell_states s
     WHERE s.environment_uid = cmd.environment_uid AND s.cell_id = cmd.cell_id;
+    -- A reply that names a UID gone must name the bound one, and only to bind another.
+    IF p_replaces_uid IS NOT NULL AND NOT COALESCE(FOUND AND st.bound_uid = p_replaces_uid, false) THEN
+        RETURN 'uid_not_bound';
+    END IF;
     IF NOT FOUND OR st.bound_uid <> p_resource_uid THEN
-        IF FOUND AND p_replaces_uid IS DISTINCT FROM st.bound_uid THEN
+        IF FOUND AND p_replaces_uid IS NULL THEN
             RETURN 'uid_not_bound';
         END IF;
         IF EXISTS (SELECT 1 FROM public.delivery_retired_uids r
@@ -199,17 +219,23 @@ BEGIN
     -- The claim stays on the acknowledged command, so the same reply sent again is recognised.
     UPDATE public.delivery_commands c
     SET state = 'acknowledged', acked_resource_uid = p_resource_uid, acked_generation = p_generation,
+        acked_replaces_uid = p_replaces_uid,
         completed_at = clock_timestamp(), updated_at = clock_timestamp()
     WHERE c.id = p_id;
     RETURN 'acknowledged';
 END
 $$;
 
--- Accepts one status of an environment's EnvironmentRelease in the cell: only from the
--- bound UID, with a sequence above the last one accepted, for the acknowledged epoch and a
--- key at or below the acknowledged one. Outcomes: accepted; stale (another UID, an old
--- sequence or an older epoch); ahead (no acknowledgement yet, or a key or epoch the cell
--- has not acknowledged: the agent reports it again after the acknowledgement).
+-- Accepts one status of an environment's EnvironmentRelease in the cell. A status is
+-- accepted only from the bound UID, with a sequence above the last one accepted, for the
+-- acknowledged epoch, and for a key whose apply command the cell acknowledged under that UID
+-- with the status's digest; a blocked, superseded or failed key never was. Outcomes:
+--   accepted
+--   ahead  the key's apply command is still pending with that digest, and the UID is not
+--          retired: the acknowledgement can still come, and the agent reports it again
+--   stale  anything else: another or a retired UID, an old sequence, an older epoch, a
+--          key that was never and will never be acknowledged
+-- The cell state's row lock orders a status with a rebinding of the same environment.
 CREATE FUNCTION delivery_report_status(p_cell_id TEXT, p_environment_uid UUID, p_resource_uid TEXT,
     p_seq BIGINT, p_epoch BIGINT, p_revision BIGINT, p_generation BIGINT, p_observed_generation BIGINT,
     p_ready BOOLEAN, p_snapshot_digest TEXT)
@@ -218,35 +244,52 @@ LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-    st public.delivery_cell_states;
+    st    public.delivery_cell_states;
+    known BOOLEAN;
 BEGIN
     IF num_nulls(p_cell_id, p_environment_uid, p_resource_uid, p_seq, p_epoch, p_revision, p_generation,
                  p_observed_generation, p_ready, p_snapshot_digest) > 0 THEN
         RAISE EXCEPTION 'delivery_report_status takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
-    UPDATE public.delivery_cell_states s
-    SET accepted_seq = p_seq, status_uid = p_resource_uid, status_epoch = p_epoch,
-        status_revision = p_revision, status_generation = p_generation,
-        status_observed_generation = p_observed_generation, status_ready = p_ready,
-        status_digest = p_snapshot_digest, status_received_at = clock_timestamp(),
-        updated_at = clock_timestamp()
-    WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id
-      AND s.bound_uid = p_resource_uid
-      AND s.accepted_seq < p_seq
-      AND s.acked_epoch = p_epoch
-      AND s.acked_revision >= p_revision;
-    IF FOUND THEN
-        RETURN 'accepted';
+    IF p_resource_uid = '' OR p_seq < 1 OR p_epoch < 1 OR p_revision < 1
+       OR p_snapshot_digest !~ '^[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION 'delivery_report_status: an empty UID, a sequence, epoch or revision below 1, or a digest that is not hex SHA-256'
+            USING ERRCODE = 'LD006';
     END IF;
     SELECT * INTO st FROM public.delivery_cell_states s
-    WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
-    IF NOT FOUND THEN
-        RETURN 'ahead';
+    WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id
+    FOR UPDATE;
+    known := FOUND;
+    IF known AND st.bound_uid = p_resource_uid AND st.accepted_seq < p_seq AND st.acked_epoch = p_epoch
+       AND EXISTS (SELECT 1 FROM public.delivery_commands c
+                   WHERE c.environment_uid = p_environment_uid AND c.cell_id = p_cell_id
+                     AND c.placement_epoch = p_epoch AND c.revision = p_revision
+                     AND c.kind = 'apply' AND c.state = 'acknowledged'
+                     AND c.acked_resource_uid = p_resource_uid AND c.snapshot_digest = p_snapshot_digest) THEN
+        UPDATE public.delivery_cell_states s
+        SET accepted_seq = p_seq, status_uid = p_resource_uid, status_epoch = p_epoch,
+            status_revision = p_revision, status_generation = p_generation,
+            status_observed_generation = p_observed_generation, status_ready = p_ready,
+            status_digest = p_snapshot_digest, status_received_at = clock_timestamp(),
+            updated_at = clock_timestamp()
+        WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
+        RETURN 'accepted';
     END IF;
-    IF st.bound_uid <> p_resource_uid OR st.accepted_seq >= p_seq OR p_epoch < st.acked_epoch THEN
+    IF known AND (st.accepted_seq >= p_seq OR p_epoch < st.acked_epoch) THEN
         RETURN 'stale';
     END IF;
-    RETURN 'ahead';
+    IF EXISTS (SELECT 1 FROM public.delivery_retired_uids r
+               WHERE r.environment_uid = p_environment_uid AND r.cell_id = p_cell_id
+                 AND r.resource_uid = p_resource_uid) THEN
+        RETURN 'stale';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.delivery_commands c
+               WHERE c.environment_uid = p_environment_uid AND c.cell_id = p_cell_id
+                 AND c.placement_epoch = p_epoch AND c.revision = p_revision
+                 AND c.kind = 'apply' AND c.state = 'pending' AND c.snapshot_digest = p_snapshot_digest) THEN
+        RETURN 'ahead';
+    END IF;
+    RETURN 'stale';
 END
 $$;
 

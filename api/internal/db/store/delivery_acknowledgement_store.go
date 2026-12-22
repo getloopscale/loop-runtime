@@ -83,9 +83,11 @@ func (o *PostgresDeliveryOutbox) Acknowledge(ctx context.Context, ack ports.Deli
 // ReportStatus accepts one status of an environment's EnvironmentRelease in the agent's
 // cell (migration 000093, delivery_report_status), only on the worker pool, as one
 // statement the database commits. It is accepted only from the bound UID, with a sequence
-// above the last one accepted (ErrDeliveryStatusStale), for the acknowledged epoch and a
-// key at or below the acknowledged one (ErrDeliveryStatusAheadOfAck; the agent reports it
-// again after the acknowledgement). A status that is not accepted changes nothing.
+// above the last one accepted, for the acknowledged epoch and a key whose apply command the
+// cell acknowledged under that UID with the status's digest. A status whose acknowledgement
+// can still come returns ErrDeliveryStatusAheadOfAck (the agent reports it again after the
+// acknowledgement); any other returns ErrDeliveryStatusStale. A status that is not accepted
+// changes nothing. The function itself refuses what this method refuses before it runs.
 func (o *PostgresDeliveryOutbox) ReportStatus(ctx context.Context, st ports.DeliveryStatus) error {
 	envUID, err := parseDeliveryUUID("environment", st.EnvironmentUID)
 	if err != nil {

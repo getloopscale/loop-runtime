@@ -19,7 +19,7 @@ ALTER TABLE delivery_commands FORCE ROW LEVEL SECURITY;
 ALTER TABLE delivery_commands ENABLE TRIGGER delivery_commands_guard;
 ALTER TABLE delivery_commands DROP CONSTRAINT delivery_commands_acked_by_claim;
 ALTER TABLE delivery_commands DROP CONSTRAINT delivery_commands_acked;
-ALTER TABLE delivery_commands DROP COLUMN acked_generation, DROP COLUMN acked_resource_uid;
+ALTER TABLE delivery_commands DROP COLUMN acked_replaces_uid, DROP COLUMN acked_generation, DROP COLUMN acked_resource_uid;
 ALTER TABLE delivery_commands DROP CONSTRAINT delivery_commands_state_check;
 ALTER TABLE delivery_commands ADD CONSTRAINT delivery_commands_state_check
     CHECK (state IN ('pending', 'acknowledged', 'superseded', 'failed'));

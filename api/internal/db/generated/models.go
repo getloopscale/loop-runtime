@@ -208,6 +208,7 @@ type DeliveryCommand struct {
 	CompletedAt      pgtype.Timestamptz `json:"completed_at"`
 	AckedResourceUid *string            `json:"acked_resource_uid"`
 	AckedGeneration  *int64             `json:"acked_generation"`
+	AckedReplacesUid *string            `json:"acked_replaces_uid"`
 }
 
 type DeliveryEnvironment struct {

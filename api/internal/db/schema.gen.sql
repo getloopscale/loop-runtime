@@ -112,7 +112,7 @@ $$;
 CREATE FUNCTION public.delivery_acknowledge_command(p_cell_id text, p_id uuid, p_claim_id uuid, p_resource_uid text, p_generation bigint, p_snapshot_digest text, p_replaces_uid text) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
+    AS $_$
 DECLARE
     cmd public.delivery_commands;
     st  public.delivery_cell_states;
@@ -120,6 +120,11 @@ BEGIN
     -- p_replaces_uid is the one argument that may be NULL: the reply shows no UID gone.
     IF num_nulls(p_cell_id, p_id, p_claim_id, p_resource_uid, p_generation, p_snapshot_digest) > 0 THEN
         RAISE EXCEPTION 'delivery_acknowledge_command takes no NULL argument but p_replaces_uid'
+            USING ERRCODE = 'LD006';
+    END IF;
+    IF p_resource_uid = '' OR p_generation < 1 OR p_snapshot_digest !~ '^[0-9a-f]{64}$'
+       OR p_replaces_uid = '' OR p_replaces_uid = p_resource_uid THEN
+        RAISE EXCEPTION 'delivery_acknowledge_command: an empty UID, a generation below 1, a digest that is not hex SHA-256, or a UID replacing itself'
             USING ERRCODE = 'LD006';
     END IF;
     SELECT * INTO cmd FROM public.delivery_commands c
@@ -130,7 +135,8 @@ BEGIN
     END IF;
     IF COALESCE(cmd.claim_id = p_claim_id AND cmd.state = 'acknowledged', false) THEN
         IF COALESCE(cmd.acked_resource_uid = p_resource_uid AND cmd.acked_generation = p_generation
-                    AND cmd.snapshot_digest = p_snapshot_digest, false) THEN
+                    AND cmd.snapshot_digest = p_snapshot_digest, false)
+           AND cmd.acked_replaces_uid IS NOT DISTINCT FROM p_replaces_uid THEN
             RETURN 'replayed';
         END IF;
         RETURN 'not_current';
@@ -156,8 +162,12 @@ BEGIN
 
     SELECT * INTO st FROM public.delivery_cell_states s
     WHERE s.environment_uid = cmd.environment_uid AND s.cell_id = cmd.cell_id;
+    -- A reply that names a UID gone must name the bound one, and only to bind another.
+    IF p_replaces_uid IS NOT NULL AND NOT COALESCE(FOUND AND st.bound_uid = p_replaces_uid, false) THEN
+        RETURN 'uid_not_bound';
+    END IF;
     IF NOT FOUND OR st.bound_uid <> p_resource_uid THEN
-        IF FOUND AND p_replaces_uid IS DISTINCT FROM st.bound_uid THEN
+        IF FOUND AND p_replaces_uid IS NULL THEN
             RETURN 'uid_not_bound';
         END IF;
         IF EXISTS (SELECT 1 FROM public.delivery_retired_uids r
@@ -189,11 +199,12 @@ BEGIN
     -- The claim stays on the acknowledged command, so the same reply sent again is recognised.
     UPDATE public.delivery_commands c
     SET state = 'acknowledged', acked_resource_uid = p_resource_uid, acked_generation = p_generation,
+        acked_replaces_uid = p_replaces_uid,
         completed_at = clock_timestamp(), updated_at = clock_timestamp()
     WHERE c.id = p_id;
     RETURN 'acknowledged';
 END
-$$;
+$_$;
 
 -- Name: delivery_claim_commands(text, double precision, integer); Type: FUNCTION; Schema: public; Owner: -
 
@@ -288,6 +299,7 @@ CREATE TABLE public.delivery_commands (
     completed_at timestamp with time zone,
     acked_resource_uid text,
     acked_generation bigint,
+    acked_replaces_uid text,
     CONSTRAINT delivery_commands_acked CHECK (((state = 'acknowledged'::text) = ((acked_resource_uid IS NOT NULL) AND (acked_generation IS NOT NULL)))),
     CONSTRAINT delivery_commands_acked_by_claim CHECK (((state <> 'acknowledged'::text) OR (claim_id IS NOT NULL))),
     CONSTRAINT delivery_commands_apply_cell CHECK (((kind <> 'apply'::text) OR (cell_id = revision_cell_id))),
@@ -525,39 +537,56 @@ $$;
 CREATE FUNCTION public.delivery_report_status(p_cell_id text, p_environment_uid uuid, p_resource_uid text, p_seq bigint, p_epoch bigint, p_revision bigint, p_generation bigint, p_observed_generation bigint, p_ready boolean, p_snapshot_digest text) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
+    AS $_$
 DECLARE
-    st public.delivery_cell_states;
+    st    public.delivery_cell_states;
+    known BOOLEAN;
 BEGIN
     IF num_nulls(p_cell_id, p_environment_uid, p_resource_uid, p_seq, p_epoch, p_revision, p_generation,
                  p_observed_generation, p_ready, p_snapshot_digest) > 0 THEN
         RAISE EXCEPTION 'delivery_report_status takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
-    UPDATE public.delivery_cell_states s
-    SET accepted_seq = p_seq, status_uid = p_resource_uid, status_epoch = p_epoch,
-        status_revision = p_revision, status_generation = p_generation,
-        status_observed_generation = p_observed_generation, status_ready = p_ready,
-        status_digest = p_snapshot_digest, status_received_at = clock_timestamp(),
-        updated_at = clock_timestamp()
-    WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id
-      AND s.bound_uid = p_resource_uid
-      AND s.accepted_seq < p_seq
-      AND s.acked_epoch = p_epoch
-      AND s.acked_revision >= p_revision;
-    IF FOUND THEN
-        RETURN 'accepted';
+    IF p_resource_uid = '' OR p_seq < 1 OR p_epoch < 1 OR p_revision < 1
+       OR p_snapshot_digest !~ '^[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION 'delivery_report_status: an empty UID, a sequence, epoch or revision below 1, or a digest that is not hex SHA-256'
+            USING ERRCODE = 'LD006';
     END IF;
     SELECT * INTO st FROM public.delivery_cell_states s
-    WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
-    IF NOT FOUND THEN
-        RETURN 'ahead';
+    WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id
+    FOR UPDATE;
+    known := FOUND;
+    IF known AND st.bound_uid = p_resource_uid AND st.accepted_seq < p_seq AND st.acked_epoch = p_epoch
+       AND EXISTS (SELECT 1 FROM public.delivery_commands c
+                   WHERE c.environment_uid = p_environment_uid AND c.cell_id = p_cell_id
+                     AND c.placement_epoch = p_epoch AND c.revision = p_revision
+                     AND c.kind = 'apply' AND c.state = 'acknowledged'
+                     AND c.acked_resource_uid = p_resource_uid AND c.snapshot_digest = p_snapshot_digest) THEN
+        UPDATE public.delivery_cell_states s
+        SET accepted_seq = p_seq, status_uid = p_resource_uid, status_epoch = p_epoch,
+            status_revision = p_revision, status_generation = p_generation,
+            status_observed_generation = p_observed_generation, status_ready = p_ready,
+            status_digest = p_snapshot_digest, status_received_at = clock_timestamp(),
+            updated_at = clock_timestamp()
+        WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
+        RETURN 'accepted';
     END IF;
-    IF st.bound_uid <> p_resource_uid OR st.accepted_seq >= p_seq OR p_epoch < st.acked_epoch THEN
+    IF known AND (st.accepted_seq >= p_seq OR p_epoch < st.acked_epoch) THEN
         RETURN 'stale';
     END IF;
-    RETURN 'ahead';
+    IF EXISTS (SELECT 1 FROM public.delivery_retired_uids r
+               WHERE r.environment_uid = p_environment_uid AND r.cell_id = p_cell_id
+                 AND r.resource_uid = p_resource_uid) THEN
+        RETURN 'stale';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.delivery_commands c
+               WHERE c.environment_uid = p_environment_uid AND c.cell_id = p_cell_id
+                 AND c.placement_epoch = p_epoch AND c.revision = p_revision
+                 AND c.kind = 'apply' AND c.state = 'pending' AND c.snapshot_digest = p_snapshot_digest) THEN
+        RETURN 'ahead';
+    END IF;
+    RETURN 'stale';
 END
-$$;
+$_$;
 
 -- Name: delivery_settle_operation(text, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
 

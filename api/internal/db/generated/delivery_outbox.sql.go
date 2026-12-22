@@ -110,7 +110,7 @@ func (q *Queries) DeferDeliveryCommand(ctx context.Context, db DBTX, arg DeferDe
 }
 
 const deliveryCommandsOfEnvironment = `-- name: DeliveryCommandsOfEnvironment :many
-SELECT id, tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest, state, claim_id, claim_expires_at, attempts, next_attempt_at, last_error, created_at, updated_at, completed_at, acked_resource_uid, acked_generation FROM delivery_commands
+SELECT id, tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest, state, claim_id, claim_expires_at, attempts, next_attempt_at, last_error, created_at, updated_at, completed_at, acked_resource_uid, acked_generation, acked_replaces_uid FROM delivery_commands
 WHERE tenant_id = $1 AND environment_uid = $2
 ORDER BY placement_epoch, revision, cell_id, kind
 `
@@ -150,6 +150,7 @@ func (q *Queries) DeliveryCommandsOfEnvironment(ctx context.Context, db DBTX, ar
 			&i.CompletedAt,
 			&i.AckedResourceUid,
 			&i.AckedGeneration,
+			&i.AckedReplacesUid,
 		); err != nil {
 			return nil, err
 		}

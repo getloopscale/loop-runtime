@@ -85,12 +85,14 @@ var (
 	// ErrDeliveryUIDRetired is returned when an acknowledgement would bind a UID that an
 	// earlier rebinding replaced.
 	ErrDeliveryUIDRetired = errors.New("the resource UID was replaced and is retired")
-	// ErrDeliveryStatusStale is returned for a status that is not from the bound resource,
-	// or whose sequence is not above the last one accepted. Nothing changes.
+	// ErrDeliveryStatusStale is returned for a status that will never be accepted: from
+	// another or a retired UID, with a sequence not above the last one accepted, of an older
+	// epoch, or of a key the cell never acknowledged and never will (a blocked, superseded or
+	// unknown revision, or another digest). Nothing changes.
 	ErrDeliveryStatusStale = errors.New("the status is not from the bound resource or not newer than the last one accepted")
-	// ErrDeliveryStatusAheadOfAck is returned for a status of a key, or an epoch, the cell
-	// has not acknowledged. The agent keeps it and reports it again after the
-	// acknowledgement.
+	// ErrDeliveryStatusAheadOfAck is returned for a status of a key whose apply command is
+	// still pending with that digest, from a UID that is not retired: the acknowledgement can
+	// still come. The agent keeps it and reports it again after the acknowledgement.
 	ErrDeliveryStatusAheadOfAck = errors.New("the status is for a key the cell has not acknowledged")
 )
 
@@ -175,7 +177,9 @@ type DeliveryAck struct {
 	Generation     int64
 	SnapshotDigest string
 	// ReplacesUID is set when the agent found the bound resource gone and created another:
-	// it names the bound UID, which is retired for good.
+	// it names the bound UID, which is retired for good. The API cannot see the cell's
+	// cluster, so this is the authenticated cell's word, checked against the bound UID; it
+	// is part of the reply, and a reply sent again must name the same UID.
 	ReplacesUID string
 }
 
