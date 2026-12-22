@@ -24,6 +24,11 @@ containerSecurityContext:
     drop:
       - ALL
 
+# A Secret cert-manager writes names its Certificate as owner: the Certificate's deletion
+# collects it, and the cell operator's barrier refuses a Secret write for a Certificate root
+# that is no longer live (operators/internal/roots, LiveOwners).
+enableCertificateOwnerRef: true
+
 crds:
   enabled: true
   keep: true

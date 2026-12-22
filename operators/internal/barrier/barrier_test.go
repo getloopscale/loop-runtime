@@ -467,8 +467,9 @@ func setServed(t *testing.T, version string, served bool) {
 	}
 }
 
-// An attempt whose answer was lost and whose object is gone before any read ends only on the
-// audit log's record of its request: never before the audit log has it.
+// An attempt whose answer was lost and whose object is gone, deleted while the barrier did
+// not see the DELETE, before any read ends only on the audit log's record of its request:
+// never before the audit log has it.
 func TestLostAnswerEndsOnTheAuditLog(t *testing.T) {
 	env := environment(t, "audit")
 	w := writer(t, env)
@@ -476,6 +477,8 @@ func TestLostAnswerEndsOnTheAuditLog(t *testing.T) {
 	a, release, done := h.Attempt, h.release, h.done
 	release()
 	wait(t, "the end of the held CREATE", done)
+	// The barrier does not see this DELETE: the deletions webhook ignores its failures.
+	blind.Store(env, true)
 	if err := admin.Delete(context.Background(), configMap(env, "audited")); err != nil {
 		t.Fatal(err)
 	}

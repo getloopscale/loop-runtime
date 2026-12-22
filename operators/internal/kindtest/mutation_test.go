@@ -15,8 +15,8 @@ import (
 // They share the kind cell, so they run one at a time, each against its own webhooks.
 var mutants = []mutationtest.Mutant{
 	{Name: "the barrier is registered for the core group only", Edits: []mutationtest.Edit{
-		{File: "../barrier/webhook.go", From: `Rule:       admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced},`,
-			To: `Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced},`}},
+		{File: "../barrier/webhook.go", From: `writes := admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}`,
+			To: `writes := admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}`}},
 		CaughtBy: []string{"TestEveryOperatorWriteReachesTheBarrier", "TestAnalysisRunNeverOutlivesDeletion"},
 		Cause:    "an AnalysisRun without an attempt was not refused by the barrier"},
 	{Name: "the barrier selects namespaces by the environment label", Edits: []mutationtest.Edit{
@@ -28,6 +28,25 @@ var mutants = []mutationtest.Mutant{
 		{File: "../barrier/webhook.go", From: "if len(platform) > 0 {", To: "if len(platform) > 0 && false {"}},
 		CaughtBy: []string{"TestEveryOperatorWriteReachesTheBarrier"},
 		Cause:    "the barrier refused the operator's write in the platform namespace"},
+	// A policy that accepts every Certificate is never proven loaded, so the harness stops at
+	// its probe; this mutant keeps refusing the probe and lets a Secret's name prefix through.
+	{Name: "the exclusive issuer policy matches the Secret by prefix", Edits: []mutationtest.Edit{
+		{File: "../issuance/policy.go", From: `Expression: "object.spec.secretName == object.metadata.name",`,
+			To: `Expression: "object.metadata.name.startsWith(object.spec.secretName)",`}},
+		CaughtBy: []string{"TestEachCertificateWritesItsOwnSecret"},
+		Cause:    "Secret web was overwritten by Certificate web-copy"},
+	{Name: "a root is retired with a dependent write pending", Edits: []mutationtest.Edit{
+		{File: "../roots/retire.go", From: "if a, ok := dependentPending(b, r.Namespace, root); ok {", To: "if a, ok := dependentPending(b, r.Namespace, root); ok && false {"}},
+		CaughtBy: []string{"TestRenewalDuringRetirementNeverOutlivesItsRoot"},
+		Cause:    "was decided while write"},
+	{Name: "the barrier admits a dependent of a root that is not live", Edits: []mutationtest.Edit{
+		{File: "../roots/owners.go", From: "if root.State == StatePreparing || root.State == StateRetained {", To: "if true {"}},
+		CaughtBy: []string{"TestRenewalDuringRetirementNeverOutlivesItsRoot"},
+		Cause:    "naming the gone root"},
+	{Name: "the deletions webhook selects namespaces by their labels", Edits: []mutationtest.Edit{
+		{File: "../barrier/webhook.go", From: "NamespaceSelector: &metav1.LabelSelector{},\n\t\tMatchConditions:   outside,", To: "NamespaceSelector: selector,\n\t\tMatchConditions:   outside,"}},
+		CaughtBy: []string{"TestAnalysisRunNeverOutlivesDeletion"},
+		Cause:    "the administrator's DELETE of the orphan in the gone namespace"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

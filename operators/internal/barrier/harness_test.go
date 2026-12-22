@@ -57,7 +57,15 @@ import (
 const (
 	platformNamespace = "loop-runtime-system"
 	operatorName      = "loop-runtime-operator"
-	testLabel         = "barrier.runtime.getloopscale.com/test"
+	controllerName    = "system:serviceaccount:cert-manager:cert-manager"
+	// noEnvironmentPrefix starts the name of a test namespace that belongs to no environment.
+	noEnvironmentPrefix = "noenv-"
+	// unknownEnvironmentPrefix starts the name of a test namespace whose environment the
+	// barrier cannot look up.
+	unknownEnvironmentPrefix = "unknownenv-"
+	// deadLabel marks the namespaces of a test that runs with the barrier down.
+	deadLabel = "barrier-test.runtime.getloopscale.com/down"
+	testLabel = "barrier.runtime.getloopscale.com/test"
 )
 
 var (
@@ -65,7 +73,10 @@ var (
 	admin       client.Client
 	adminCfg    *rest.Config
 	operatorCfg *rest.Config
-	auditPath   string
+	// controllerCfg writes as a controller the barrier fences in environments (cert-manager
+	// in a cell).
+	controllerCfg *rest.Config
+	auditPath     string
 
 	// records routes the barrier webhook to the record store of each environment: a test that
 	// injects a fault in the webhook's own record writes installs its store here.
@@ -127,6 +138,11 @@ func run(m *testing.M) (int, error) {
 	}
 	operatorCfg = rest.CopyConfig(user.Config())
 	operatorCfg.Timeout = 30 * time.Second
+	ctrl, err := env.AddUser(envtest.User{Name: controllerName, Groups: []string{"system:masters"}}, cfg)
+	if err != nil {
+		return 0, fmt.Errorf("controller user: %w", err)
+	}
+	controllerCfg = rest.CopyConfig(ctrl.Config())
 	barrier.SendAuditIDs(operatorCfg)
 	operatorCfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return faultTransport{next: rt} })
 
@@ -212,6 +228,24 @@ func (r routedRecord) Admit(ctx context.Context, environment string, a barrier.A
 	return r.plain.Admit(ctx, environment, a)
 }
 
+// routedEvidence lets the barrier see the DELETEs of an environment, unless its test made the
+// barrier blind to them, as when the deletions webhook is down.
+type routedEvidence struct{ plain *barrier.Store }
+
+// blind holds the environments whose DELETEs the barrier does not see.
+var blind sync.Map
+
+func (r routedEvidence) Get(ctx context.Context, environment string) (barrier.Record, error) {
+	if _, ok := blind.Load(environment); ok {
+		return barrier.Record{}, errors.New("the deletions webhook is down for this test")
+	}
+	return r.plain.Get(ctx, environment)
+}
+
+func (r routedEvidence) Resolve(ctx context.Context, environment string, ev barrier.Evidence) error {
+	return r.plain.Resolve(ctx, environment, ev)
+}
+
 type hold struct {
 	reached  chan struct{}
 	release  chan struct{}
@@ -285,8 +319,16 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	}
 	handler, err := barrier.Handler(barrier.WebhookConfig{
 		Writer:      operatorName,
+		Controllers: []string{controllerName},
 		Record:      routedRecord{plain: &barrier.Store{Client: admin, Namespace: platformNamespace}},
-		Environment: func(ns string) (string, bool) { return ns, true },
+		Evidence:    routedEvidence{plain: &barrier.Store{Client: admin, Namespace: platformNamespace}},
+		// A namespace of the tests is its own environment, unless it is named as one of none.
+		Environment: func(_ context.Context, ns string) (string, bool, error) {
+			if strings.HasPrefix(ns, unknownEnvironmentPrefix) {
+				return "", false, errors.New("the namespace cannot be read now")
+			}
+			return ns, !strings.HasPrefix(ns, noEnvironmentPrefix), nil
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -307,20 +349,35 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	}
 	selector := &metav1.LabelSelector{MatchLabels: map[string]string{testLabel: "true"}}
 	operatorOnly := []admissionregistrationv1.MatchCondition{{Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == '%s'", operatorName)}}
-	hook := func(name, path string, timeout int32, side admissionregistrationv1.SideEffectClass) admissionregistrationv1.ValidatingWebhook {
+	hook := func(name, path string, timeout int32, side admissionregistrationv1.SideEffectClass, match []admissionregistrationv1.MatchCondition) admissionregistrationv1.ValidatingWebhook {
 		url := fmt.Sprintf("https://%s%s", ln.Addr(), path)
 		return admissionregistrationv1.ValidatingWebhook{
 			Name: name, ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &url, CABundle: caPEM},
-			Rules: rules, NamespaceSelector: selector, MatchConditions: operatorOnly,
+			Rules: rules, NamespaceSelector: selector, MatchConditions: match,
 			FailurePolicy: ptr.To(admissionregistrationv1.Fail), SideEffects: ptr.To(side),
 			TimeoutSeconds: ptr.To(timeout), AdmissionReviewVersions: []string{"v1"},
 		}
 	}
+	// The controllers' registration is production's, narrowed to the test namespaces.
+	controllersURL := fmt.Sprintf("https://%s/barrier", ln.Addr())
+	controllers := barrier.ControllerWebhook(admissionregistrationv1.WebhookClientConfig{URL: &controllersURL, CABundle: caPEM}, []string{controllerName})
+	controllers.NamespaceSelector.MatchLabels = map[string]string{testLabel: "true"}
+	deletionsURL := fmt.Sprintf("https://%s/barrier", ln.Addr())
+	deletions := admissionregistrationv1.ValidatingWebhook{
+		Name: barrier.DeletionsWebhookName, ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &deletionsURL, CABundle: caPEM},
+		Rules: []admissionregistrationv1.RuleWithOperations{{Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Delete},
+			Rule: admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"configmaps"}, Scope: ptr.To(admissionregistrationv1.NamespacedScope)}}},
+		NamespaceSelector: selector,
+		FailurePolicy:     ptr.To(admissionregistrationv1.Ignore), SideEffects: ptr.To(admissionregistrationv1.SideEffectClassNoneOnDryRun),
+		TimeoutSeconds: ptr.To(int32(5)), AdmissionReviewVersions: []string{"v1"},
+	}
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "barrier-test"},
 		Webhooks: []admissionregistrationv1.ValidatingWebhook{
-			hook(barrier.WebhookName, "/barrier", 10, admissionregistrationv1.SideEffectClassNoneOnDryRun),
-			hook("hold.runtime.getloopscale.com", "/hold", 30, admissionregistrationv1.SideEffectClassNone),
+			hook(barrier.WebhookName, "/barrier", 10, admissionregistrationv1.SideEffectClassNoneOnDryRun, operatorOnly),
+			controllers,
+			hook("hold.runtime.getloopscale.com", "/hold", 30, admissionregistrationv1.SideEffectClassNone, operatorOnly),
+			deletions,
 		},
 	}
 	if err := admin.Create(ctx, cfg); err != nil {
@@ -359,7 +416,7 @@ var namespaceSeq atomic.Int64
 // generation 1. The namespace is its own environment.
 func newNamespace(ctx context.Context, prefix string) (string, error) {
 	name := fmt.Sprintf("%s-%d", prefix, namespaceSeq.Add(1))
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{testLabel: "true"}}}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{testLabel: "true", barrier.EnvironmentLabel: name}}}
 	if err := admin.Create(ctx, ns); err != nil {
 		return "", err
 	}
