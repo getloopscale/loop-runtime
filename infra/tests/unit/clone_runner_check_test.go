@@ -121,21 +121,19 @@ func TestTheRunnerIsCheckedBeforeThePlatformMoves(t *testing.T) {
 			t.Fatalf("the check did not run on the build cluster:\n%s", r.calls)
 		}
 	})
-	t.Run("creates a Job of its own on every run", func(t *testing.T) {
-		first := runRunnerCheck(t, pinned, "FAKE_NAMESPACE=present", "FAKE_JOB=Complete")
-		second := runRunnerCheck(t, pinned, "FAKE_NAMESPACE=present", "FAKE_JOB=Complete")
-		if first.err != nil || second.err != nil {
-			t.Fatalf("check: %v, %v\n%s\n%s", first.err, second.err, first.out, second.out)
+	t.Run("creates its Job and deletes it by the UID it created", func(t *testing.T) {
+		r := runRunnerCheck(t, pinned, "FAKE_NAMESPACE=present", "FAKE_JOB=Complete")
+		if r.err != nil {
+			t.Fatalf("check: %v\n%s", r.err, r.out)
 		}
-		a, b := strings.TrimSpace(first.names), strings.TrimSpace(second.names)
-		if a == b || !strings.HasPrefix(a, "loop-runtime-clone-runner-check-") || !strings.HasPrefix(b, "loop-runtime-clone-runner-check-") {
-			t.Fatalf("two runs named their Jobs %q and %q; want a name of their own each", a, b)
+		if !strings.Contains(r.calls, "create -f -") || strings.Contains(r.calls, "apply -f -") {
+			t.Fatalf("the Job must be created, so a Job of the same name is never taken over:\n%s", r.calls)
 		}
-		if !strings.Contains(first.calls, "create -f -") || strings.Contains(first.calls, "apply -f -") {
-			t.Fatalf("the Job must be created, so a Job of the same name is never taken over:\n%s", first.calls)
+		if strings.Contains(r.calls, " delete job ") {
+			t.Fatalf("the check deleted a Job by name, which another run may hold by then:\n%s", r.calls)
 		}
-		if strings.Contains(first.calls, "delete job loop-runtime-clone-runner-check --") {
-			t.Fatalf("the check deleted a Job by a fixed name that another run may hold:\n%s", first.calls)
+		if !strings.Contains(r.calls, "delete --raw /apis/batch/v1/namespaces/argo/jobs/"+strings.TrimSpace(r.names)) {
+			t.Fatalf("the check did not delete its Job through the API with a UID precondition:\n%s", r.calls)
 		}
 	})
 	t.Run("fails when the Job it reads is not the one it created", func(t *testing.T) {

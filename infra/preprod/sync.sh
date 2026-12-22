@@ -149,6 +149,8 @@ stage_build() {
   unset LOOP_RUNTIME_CELL_CONTEXT
   known metrics-store
   sync build
+  # The clone templates the build sync installed run the runner runner_check checked.
+  bash infra/helmfile/scripts/clone-runner-installed-check.sh build infra/helmfile/environments/preprod.yaml
   address loki
   output LOOP_RUNTIME_LOKI_ALB_DNS_NAME
 }

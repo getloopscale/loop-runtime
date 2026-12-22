@@ -27,14 +27,7 @@ attempts=${CLONE_RUNNER_CHECK_ATTEMPTS:-72}
 log() { printf 'clone-runner-check: %s\n' "$*" >&2; }
 fail() { log "$*"; exit 1; }
 
-registry=$(yq -r '.platformImages.registry // ""' "$env_file")
-tag=$(yq -r '.platformImages.tags["loopruntime-clone-runner"] // ""' "$env_file")
-if [[ -n "$state_values" ]]; then
-  pinned=$(yq -r '.platformImages.tags["loopruntime-clone-runner"] // ""' "$state_values")
-  [[ -z "$pinned" ]] || tag=$pinned
-fi
-[[ -n "$registry" && -n "$tag" ]] || fail "$env_file pins no loopruntime-clone-runner image"
-image="${registry}loopruntime-clone-runner:${tag}"
+image=$("$(dirname "$0")/clone-runner-image.sh" "$env_file" "$state_values")
 
 if ! out=$(kubectl --context "$context" get namespace argo -o name 2>&1); then
   if [[ "$out" == *'namespaces "argo" not found'* ]]; then

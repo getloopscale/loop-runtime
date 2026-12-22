@@ -53,6 +53,8 @@ case "$*" in
   *"get secret cosign-signing-key"*) printf -- '-----BEGIN PUBLIC KEY-----' | base64 ;;
   *"get crd middlewares.traefik.io"*) printf boolean ;;
   *"get namespace argo"*) printf namespace/argo ;;
+  *"get clusterworkflowtemplate"*) printf '{"spec":{"templates":[{"container":{"image":"%s"}}]}}' \
+    "$(bash infra/helmfile/scripts/clone-runner-image.sh infra/helmfile/environments/preprod.yaml)" ;;
   *"create -f -"*) cat > "`+bin+`/job.yaml"; printf uid-1 ;;
   *"get jobs -l"*) ;;
   *"get job loop-runtime-clone-runner-check"*) [[ -z "${RUNNER_CHECKS:-}" ]] || echo check >> "$RUNNER_CHECKS"
@@ -69,6 +71,7 @@ esac
 	write("helm", `args=" $* "
 case "$args" in
   " template clone-runner-check "*) exec `+realHelm+` "$@" ;;
+  *" -n argo status loop-runtime-build-cwts -o json "*) printf '{"info":{"status":"deployed"}}'; exit 0 ;;
   *" upgrade --install traefik-crds "*) ctx="${args##*--kube-context }"; echo "traefik-crds|${ctx%% *}" >> "$CALLS" ;;
 esac
 [[ -z "${ORDER:-}" ]] || echo "helm $*" >> "$ORDER"
