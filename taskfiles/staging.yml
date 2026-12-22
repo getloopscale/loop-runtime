@@ -37,9 +37,9 @@ vars:
   # EMULATOR_SHA256, KIND_VERSION and KIND_SHA256 from here, so CI runs the release staging
   # runs (#957).
   EMULATOR_REPOSITORY: paulohenriquevn/aws-emulator
-  EMULATOR_VERSION: v0.5.2
-  EMULATOR_SHA256: b610225ef1cac37e9f4bb2901f763f505f1a08c32160fe7f2042a0017bc34568
-  PROVISIONER_SHA256: 126d242fca551008545f043fb2ab00d97c5897f14fe1600d2a03e253cf8080f0
+  EMULATOR_VERSION: v0.5.3
+  EMULATOR_SHA256: 61e9647c0af6763340519e885ae97d07123532462360ad2758c6cec353946190
+  PROVISIONER_SHA256: 2caa3675e0278fa26fe61910a3442daf74401d53908f1a96fdef431f525e3354
   EMULATOR_DIR: /opt/aws-emulator/{{.EMULATOR_VERSION}}
   # Tool versions of the host alone. kubectl, helm, helmfile, cosign, yq, jq and the AWS CLI
   # come from infra/tools/tools.lock, the preprod runner's as well (#647). kind is the release
@@ -635,7 +635,7 @@ tasks:
         exit 1
 
   deploy:
-    desc: Install the timer that deploys every new head of develop (infra/staging/deploy.sh)
+    desc: Install the timer that deploys every new head of develop (infra/staging/deploy.sh) and the unit that validates it
     # The pull model: nothing on GitHub reaches this host. The timer reads develop, and
     # reports back as the staging/deploy commit status with an installation token of the
     # staging GitHub App (infra/staging/github-token.sh), whose key is kept only here:
@@ -655,11 +655,17 @@ tasks:
           if [ -e "$file" ]; then chmod 600 "$file"; fi
         done
         install -d -m 0755 /usr/local/lib/loop-runtime-staging
-        install -m 0755 infra/staging/deploy.sh infra/staging/github-token.sh /usr/local/lib/loop-runtime-staging/
-        install -m 0644 infra/staging/systemd/loop-runtime-staging-deploy.service infra/staging/systemd/loop-runtime-staging-deploy.timer /etc/systemd/system/
+        install -m 0755 infra/staging/deploy.sh infra/staging/github-token.sh infra/staging/validate-deployed.sh /usr/local/lib/loop-runtime-staging/
+        # The validation unit has no timer: the deploy starts it (#1123).
+        install -m 0644 infra/staging/systemd/loop-runtime-staging-deploy.service infra/staging/systemd/loop-runtime-staging-deploy.timer \
+          infra/staging/systemd/loop-runtime-staging-validate.service /etc/systemd/system/
         systemctl daemon-reload
-        systemctl enable --now loop-runtime-staging-deploy.timer
-        systemctl list-timers loop-runtime-staging-deploy.timer --no-pager
+        # STAGING_DEPLOY_TIMER=stopped installs the units and leaves the timer as it is, for a
+        # round started by hand while the timers are held.
+        if [ "${STAGING_DEPLOY_TIMER:-start}" = start ]; then
+          systemctl enable --now loop-runtime-staging-deploy.timer
+          systemctl list-timers loop-runtime-staging-deploy.timer --no-pager
+        fi
 
   nightly:
     desc: Install the nightly rebuild, the hourly disk check and the daily token check, all alarming through GitHub issues

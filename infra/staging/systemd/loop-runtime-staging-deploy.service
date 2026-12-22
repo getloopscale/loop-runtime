@@ -17,7 +17,7 @@ Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/local/go/bin:/usr/sbin:/usr
 # (EX_TEMPFAIL) for it, which counts as success, so a real failure stays the only 1.
 SuccessExitStatus=75
 ExecStart=/usr/bin/flock --nonblock --conflict-exit-code 75 /run/loop-runtime-staging-platform.lock /usr/local/lib/loop-runtime-staging/deploy.sh
-# A full platform sync takes about ten minutes on this host, and the validation that
-# follows it (infra/staging/validate.sh) builds and runs the dogfood suite, whose go test
-# timeout is 30 minutes.
+# A platform sync took 554 to 962 s in 18 of the 20 deploys from 2026-12-19 to 2026-12-22, and
+# 1338 and 2049 s in the other two. The validation runs after it, in
+# loop-runtime-staging-validate.service, with a time limit of its own (#1123).
 TimeoutStartSec=60min

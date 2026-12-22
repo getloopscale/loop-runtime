@@ -315,3 +315,79 @@ func TestNewClientRefusesAConfigurationItCannotUse(t *testing.T) {
 		}
 	}
 }
+
+// An outcome the client does not know carries no code, not even one of an earlier
+// refusal that a shared context was cancelled with: the agent would act on a refusal this
+// request never got.
+func TestClientUnknownOutcomeCarriesNoCode(t *testing.T) {
+	p := newPKI(t, "cell-0")
+	g := p.startGateway(t, nil)
+	c := p.client(t, g, 1<<20)
+	g.answer(ackPath, http.StatusConflict, `{"code":"claim_not_current","error":"expired"}`)
+	earlier := c.Acknowledge(context.Background(), commandID, cellapi.Acknowledgement{ClaimID: claimID})
+	if cellapi.CodeOf(earlier) != cellapi.CodeClaimNotCurrent {
+		t.Fatalf("first reply: %v, want claim_not_current", earlier)
+	}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(earlier)
+	err := c.Acknowledge(ctx, commandID, cellapi.Acknowledgement{ClaimID: claimID})
+	if !errors.Is(err, cellapi.ErrUnavailable) || cellapi.CodeOf(err) != "" {
+		t.Fatalf("reply under a context cancelled by a refusal: %v, code %q, want ErrUnavailable and no code", err, cellapi.CodeOf(err))
+	}
+	var refusal *cellapi.RefusalError
+	if errors.As(err, &refusal) {
+		t.Fatalf("reply under a context cancelled by a refusal carries the refusal %v", refusal)
+	}
+}
+
+// The bound is exact: an answer of one byte above MaxClaimBytes is refused even when it
+// is a whole JSON value.
+func TestClientBoundsTheAnswerToAClaimToTheByte(t *testing.T) {
+	p := newPKI(t, "cell-0")
+	g := p.startGateway(t, nil)
+	const limit = 8 << 10
+	c := p.client(t, g, limit)
+	answer := func(total int) string {
+		head, tail := `{"commands":[],"pad":"`, `"}`
+		return head + strings.Repeat("x", total-len(head)-len(tail)) + tail
+	}
+	g.answer("/v1/cell/commands/claim", http.StatusOK, answer(limit))
+	if _, err := c.Claim(context.Background(), 1); err != nil {
+		t.Fatalf("Claim of exactly %d bytes = %v", limit, err)
+	}
+	g.answer("/v1/cell/commands/claim", http.StatusOK, answer(limit+1))
+	if _, err := c.Claim(context.Background(), 1); !errors.Is(err, cellapi.ErrUnavailable) {
+		t.Fatalf("Claim of %d bytes = %v, want ErrUnavailable", limit+1, err)
+	}
+}
+
+// The same while the answer is being read: the gateway sent the status and part of the
+// body when the context is cancelled with an earlier refusal as its cause.
+func TestClientUnknownOutcomeInFlightCarriesNoCode(t *testing.T) {
+	p := newPKI(t, "cell-0")
+	g := p.startGateway(t, nil)
+	c := p.client(t, g, 1<<20)
+	earlier := &cellapi.RefusalError{StatusCode: http.StatusConflict, Code: cellapi.CodeClaimNotCurrent, Message: "expired"}
+	sent, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) }) // runs before the server's Close
+	g.mu.Lock()
+	g.answers[ackPath] = func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"outcome":`)
+		w.(http.Flusher).Flush()
+		close(sent)
+		<-release // the rest of the answer never comes before the test ends
+	}
+	g.mu.Unlock()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	go func() {
+		<-sent
+		cancel(earlier)
+	}()
+	err := c.Acknowledge(ctx, commandID, cellapi.Acknowledgement{ClaimID: claimID})
+	var refusal *cellapi.RefusalError
+	if !errors.Is(err, cellapi.ErrUnavailable) || cellapi.CodeOf(err) != "" || errors.As(err, &refusal) {
+		t.Fatalf("reply cancelled while its answer was read: %v, code %q, want ErrUnavailable and no code", err, cellapi.CodeOf(err))
+	}
+}

@@ -136,6 +136,9 @@ func (c *Client) reply(ctx context.Context, path string, body any, want string) 
 
 // post sends body and decodes a 200 answer into out. Any answer the client cannot read
 // in full is ErrUnavailable; a refusal with a code is a *RefusalError, except unavailable.
+// An unknown outcome wraps ErrUnavailable only: its cause is kept as text, because the
+// cause can be anything, even a refusal of another request that a shared context was
+// cancelled with, and CodeOf must not find a code this request never got.
 func (c *Client) post(ctx context.Context, path string, body, out any, maxAnswer int64) error {
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -153,14 +156,14 @@ func (c *Client) post(ctx context.Context, path string, body, out any, maxAnswer
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %s: %w", ErrUnavailable, path, err)
+		return fmt.Errorf("%w: %s: %s", ErrUnavailable, path, err.Error())
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return refusal(path, resp)
 	}
 	if err := decodeOne(io.LimitReader(resp.Body, maxAnswer+1), maxAnswer, out); err != nil {
-		return fmt.Errorf("%w: %s: %w", ErrUnavailable, path, err)
+		return fmt.Errorf("%w: %s: %s", ErrUnavailable, path, err.Error())
 	}
 	return nil
 }

@@ -26,6 +26,9 @@ func (onePlan) ListLimits(context.Context, string) (map[string]planlimits.Limit,
 	size := int64(1024)
 	return map[string]planlimits.Limit{"database_size_mb": {Hard: &size}}, nil
 }
+func (onePlan) ListAccountLimitOverrides(context.Context, string) (map[string]int64, error) {
+	return nil, nil
+}
 
 type reviewAs string
 

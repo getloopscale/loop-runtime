@@ -23,6 +23,10 @@ ONLY_JOURNEY=""
 # still too many: on 8ae53b5 the load reached 95, available memory fell to 1.1 GB and 13
 # specs failed on 502 answers.
 JOURNEY_GROUPS_MAX_PARALLEL=2
+# How long each group takes here, by measured rounds: the groups run longest first by it, and the
+# round's budget, the time limit of loop-runtime-staging-validate.service, comes from it
+# (infra/staging/journey-plan.sh, #1123).
+JOURNEY_DURATIONS=staging-journey-durations.json
 # The host also runs the whole platform, and above a load of 10 screens turn into 502s.
 SCREENS_MAX_HOST_LOAD=8
 
