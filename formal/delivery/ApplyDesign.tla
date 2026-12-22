@@ -626,8 +626,11 @@ PromotionSpec == Spec /\ PromotionFairness
 \* progression or the environment is being deleted.
 CandidateResolves == candidate # 0 ~> (candidate = 0 \/ adminPause \/ ~Open)
 RetirementCompletes == \A r \in Roots : st[r] = "Retiring" ~> st[r] = "Gone"
-\* The environment stops changing the candidate for good.
-Converges == <>[](candidate = 0 \/ adminPause \/ ~Open)
+\* Once the administrator stops toggling the pause, the candidate settles for
+\* good. An administrator who toggles it forever holds the progression
+\* forever, in any design, so that is a hypothesis and not a property.
+AdminSettles == <>[][~AdminPause]_vars
+Converges == AdminSettles => <>[](candidate = 0 \/ adminPause \/ ~Open)
 \* A root that no role protects is eventually retired.
 RetirementHappens ==
   \A r \in Roots : (Open /\ st[r] = "Retained" /\ r \notin Protected)
