@@ -37,9 +37,59 @@ func NewPlanLimitsStore(crossTenant db.DBTX) *PlanLimitsStore {
 }
 
 var (
-	_ enforcement.LimitsStore = (*PlanLimitsStore)(nil)
-	_ planlimits.Store        = (*PlanLimitsStore)(nil)
+	_ enforcement.LimitsStore           = (*PlanLimitsStore)(nil)
+	_ enforcement.AccountLimitOverrides = (*PlanLimitsStore)(nil)
+	_ planlimits.Store                  = (*PlanLimitsStore)(nil)
 )
+
+// activeOverrides is the filter of the unexpired overrides of the Account of
+// tenant $1 (account_limit_overrides, migration 000096).
+const activeOverrides = ` FROM account_limit_overrides
+	WHERE account_id = (SELECT account_id FROM tenants WHERE id = $1)
+	  AND (expires_at IS NULL OR expires_at > now())`
+
+// GetAccountLimitOverride answers the active override of metric for the
+// tenant's Account, and false when it has none or the one it has expired.
+func (s *PlanLimitsStore) GetAccountLimitOverride(ctx context.Context, tenantID, metric string) (int, bool, error) {
+	if s == nil || s.DB == nil {
+		return 0, false, fmt.Errorf("plan limits store: no database configured")
+	}
+	var limit int
+	err := s.DB.QueryRow(ctx, "SELECT hard_limit"+activeOverrides+" AND metric = $2", tenantID, metric).Scan(&limit)
+	if errors.Is(err, db.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("plan limits store: %s override for tenant %s: %w", metric, tenantID, err)
+	}
+	return limit, true, nil
+}
+
+// ListAccountLimitOverrides answers every active override of the tenant's
+// Account, by metric.
+func (s *PlanLimitsStore) ListAccountLimitOverrides(ctx context.Context, tenantID string) (map[string]int64, error) {
+	if s == nil || s.DB == nil {
+		return nil, fmt.Errorf("plan limits store: no database configured")
+	}
+	rows, err := s.DB.Query(ctx, "SELECT metric, hard_limit"+activeOverrides, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("plan limits store: overrides for tenant %s: %w", tenantID, err)
+	}
+	defer rows.Close()
+	overrides := map[string]int64{}
+	for rows.Next() {
+		var metric string
+		var limit int64
+		if err := rows.Scan(&metric, &limit); err != nil {
+			return nil, fmt.Errorf("plan limits store: overrides for tenant %s: %w", tenantID, err)
+		}
+		overrides[metric] = limit
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("plan limits store: overrides for tenant %s: %w", tenantID, err)
+	}
+	return overrides, nil
+}
 
 // GetTenantPlan returns the plan a tenant is on: the plan of its Account's
 // active subscription, or ("", nil) when there is none: the onboarding
