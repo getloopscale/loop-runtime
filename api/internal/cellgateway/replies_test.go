@@ -180,3 +180,22 @@ func TestGatewayAdmitsRepliesOnlyFromAnAdmittedCell(t *testing.T) {
 		t.Fatalf("the outbox acted on %+v", got)
 	}
 }
+
+// A body is at most 4 KiB: a valid failure padded with spaces to 4096 bytes is served, the
+// same padded to 4097 bytes is refused before it reaches the outbox.
+func TestGatewayBoundsTheBodyOfAReply(t *testing.T) {
+	g := startGateway(t, registry{"cell-0": "active"})
+	cell0, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, "cell-0"))
+	body := replyBodies["/v1/cell/commands/"+replyCommand+"/fail"]
+	padded := func(n int) string { return body + strings.Repeat(" ", n-len(body)) }
+	path := "/v1/cell/commands/" + replyCommand + "/fail"
+	if status, raw, err := g.post(t, g.client(&cell0), path, padded(4096)); err != nil || status != http.StatusOK {
+		t.Fatalf("4096 bytes: %d %s, %v, want 200", status, raw, err)
+	}
+	if status, raw, err := g.post(t, g.client(&cell0), path, padded(4097)); err != nil || status != http.StatusBadRequest || decodeAnswer(t, raw)["code"] != "invalid_request" {
+		t.Fatalf("4097 bytes: %d %s, %v, want 400 invalid_request", status, raw, err)
+	}
+	if got := g.outbox.recorded(); len(got) != 1 {
+		t.Fatalf("the outbox acted on %d replies, want the one within the bound", len(got))
+	}
+}

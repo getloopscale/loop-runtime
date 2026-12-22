@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -215,6 +217,9 @@ func (o *PostgresDeliveryOutbox) Defer(ctx context.Context, claim ports.Delivery
 	if retryAfter < 0 {
 		return fmt.Errorf("delivery outbox: defer command %s: negative retry delay %s: %w", claim.CommandID, retryAfter, ports.ErrDeliveryInvalidRequest)
 	}
+	if err := textTheDatabaseHolds("reason", reason); err != nil {
+		return err
+	}
 	return o.underClaim(ctx, "defer", claim, func(g generated.DBTX) (bool, error) {
 		return generated.New().DeferDeliveryCommand(ctx, g, generated.DeferDeliveryCommandParams{
 			CellID: claim.CellID, ID: id, ClaimID: claimID, RetrySeconds: retryAfter.Seconds(), LastError: reason,
@@ -228,6 +233,9 @@ func (o *PostgresDeliveryOutbox) Defer(ctx context.Context, claim ports.Delivery
 func (o *PostgresDeliveryOutbox) Fail(ctx context.Context, claim ports.DeliveryClaim, reason string) error {
 	id, claimID, err := parseClaim(claim)
 	if err != nil {
+		return err
+	}
+	if err := textTheDatabaseHolds("reason", reason); err != nil {
 		return err
 	}
 	return o.underClaim(ctx, "fail", claim, func(g generated.DBTX) (bool, error) {
@@ -309,12 +317,25 @@ func parseClaim(c ports.DeliveryClaim) (pgtype.UUID, pgtype.UUID, error) {
 	if c.CellID == "" {
 		return pgtype.UUID{}, pgtype.UUID{}, fmt.Errorf("delivery outbox: the claim names no cell: %w", ports.ErrDeliveryInvalidRequest)
 	}
+	if err := textTheDatabaseHolds("cell", c.CellID); err != nil {
+		return pgtype.UUID{}, pgtype.UUID{}, err
+	}
 	id, err := parseDeliveryUUID("command", c.CommandID)
 	if err != nil {
 		return id, pgtype.UUID{}, err
 	}
 	claimID, err := parseDeliveryUUID("claim", c.ClaimID)
 	return id, claimID, err
+}
+
+// textTheDatabaseHolds refuses a string PostgreSQL text cannot hold: one with a NUL
+// character or that is not UTF-8. The database would refuse it on every attempt, so it is
+// a malformed request, not an outbox failure.
+func textTheDatabaseHolds(what, s string) error {
+	if strings.ContainsRune(s, 0) || !utf8.ValidString(s) {
+		return fmt.Errorf("delivery outbox: the %s %q holds a NUL character or is not UTF-8: %w", what, s, ports.ErrDeliveryInvalidRequest)
+	}
+	return nil
 }
 
 func parseDeliveryUUID(what, s string) (pgtype.UUID, error) {

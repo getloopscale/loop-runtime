@@ -5,6 +5,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
@@ -45,6 +46,9 @@ func (o *PostgresDeliveryOutbox) Acknowledge(ctx context.Context, ack ports.Deli
 		return fmt.Errorf("delivery outbox: acknowledge: read-back digest %q is not a hex SHA-256: %w", ack.SnapshotDigest, ports.ErrDeliveryInvalidRequest)
 	case ack.ReplacesUID != "" && ack.ReplacesUID == ack.ResourceUID:
 		return fmt.Errorf("delivery outbox: acknowledge: a resource cannot replace itself: %w", ports.ErrDeliveryInvalidRequest)
+	}
+	if err := errors.Join(textTheDatabaseHolds("resource UID", ack.ResourceUID), textTheDatabaseHolds("replaced UID", ack.ReplacesUID)); err != nil {
+		return err
 	}
 	pool, err := o.ownPool("acknowledge")
 	if err != nil {
@@ -99,6 +103,9 @@ func (o *PostgresDeliveryOutbox) ReportStatus(ctx context.Context, st ports.Deli
 		return fmt.Errorf("delivery outbox: report a status: sequence %d, epoch %d and revision %d must be positive: %w", st.Seq, st.PlacementEpoch, st.Revision, ports.ErrDeliveryInvalidRequest)
 	case !hexDigest.MatchString(st.SnapshotDigest):
 		return fmt.Errorf("delivery outbox: report a status: digest %q is not a hex SHA-256: %w", st.SnapshotDigest, ports.ErrDeliveryInvalidRequest)
+	}
+	if err := errors.Join(textTheDatabaseHolds("cell", st.CellID), textTheDatabaseHolds("resource UID", st.ResourceUID)); err != nil {
+		return err
 	}
 	pool, err := o.ownPool("report a status")
 	if err != nil {

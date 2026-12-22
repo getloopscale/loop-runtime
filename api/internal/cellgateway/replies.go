@@ -18,7 +18,8 @@ const maxBodyBytes = 4 << 10
 // The codes of the cell API's answers. The agent acts on the code, never on the message:
 //
 //   - invalid_request: the request is malformed; sending it again cannot succeed.
-//   - unavailable: nothing was decided; the agent sends the same request again.
+//   - unavailable: the outcome is unknown (the outbox may have acted before it failed);
+//     the agent sends the same request again, which every route makes safe.
 //   - claim_not_current: the claim expired or was replaced; the agent drops the command,
 //     which comes back in a later claim if it is still due.
 //   - digest_diverged, uid_not_bound, uid_retired, operation_not_supported: the outbox

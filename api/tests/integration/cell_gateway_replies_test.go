@@ -124,3 +124,36 @@ func TestCellGatewayDefersAndFailsUnderTheCurrentClaim(t *testing.T) {
 	gw.reply(t, "cell-0", path+"/fail", map[string]any{"claim_id": again.ClaimID, "reason": "bad manifest"}, http.StatusConflict, "claim_not_current")
 	gw.stop(t)
 }
+
+// PostgreSQL text holds no NUL character: a reply that carries one is malformed, and
+// sending it again cannot succeed, so the gateway answers invalid_request and not
+// unavailable, and nothing changes.
+func TestCellGatewayRefusesTextTheDatabaseCannotHold(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "gateway-nul", "cell-0")
+	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
+	gw := startCellGatewayOn(t, f, "cell-0")
+	cmd := gw.claimOne(t, "cell-0")
+	path := "/v1/cell/commands/" + cmd.ID
+	replaced := gatewayAck(cmd, "uid-b")
+	replaced["replaces_uid"] = "uid\x00a"
+	for name, c := range map[string]struct {
+		path string
+		body any
+	}{
+		"failure reason":      {path + "/fail", map[string]any{"claim_id": cmd.ClaimID, "reason": "bad\x00manifest"}},
+		"deferral reason":     {path + "/defer", map[string]any{"claim_id": cmd.ClaimID, "retry_after_seconds": 0, "reason": "busy\x00"}},
+		"acknowledged UID":    {path + "/acknowledge", gatewayAck(cmd, "uid\x00a")},
+		"replaced UID":        {path + "/acknowledge", replaced},
+		"status resource UID": {"/v1/cell/statuses", gatewayStatus(cmd, "uid\x00a", 1)},
+	} {
+		var got gatewayAnswer
+		if status := gw.post(t, "cell-0", c.path, c.body, &got); status != http.StatusBadRequest || got.Code != "invalid_request" {
+			t.Errorf("%s with a NUL: %d %+v, want 400 invalid_request", name, status, got)
+		}
+	}
+	if got := f.commandState(t, env, cmd.ID); got.State != ports.DeliveryCommandPending || got.LastError != "" {
+		t.Fatalf("after the refusals the command is %s %q, want pending and untouched", got.State, got.LastError)
+	}
+	gw.stop(t)
+}
