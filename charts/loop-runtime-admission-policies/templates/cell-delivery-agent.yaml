@@ -46,6 +46,9 @@ spec:
       {{- end }}
       securityContext:
         runAsNonRoot: true
+        # The image runs as distroless's nonroot user, 65532. The Secret's files are
+        # root's and readable by the pod's fsGroup only.
+        fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       affinity:

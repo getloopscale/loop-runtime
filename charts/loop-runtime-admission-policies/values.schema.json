@@ -417,13 +417,25 @@
                     "Never"
                   ]
                 }
-              }
+              },
+              "required": [
+                "repository"
+              ]
             },
             "resources": {
               "type": "object",
               "description": "Container resources of the agent."
             }
-          }
+          },
+          "required": [
+            "enabled",
+            "cellID",
+            "gatewayURL",
+            "credentialsSecret",
+            "replicas",
+            "image",
+            "resources"
+          ]
         }
       }
     }

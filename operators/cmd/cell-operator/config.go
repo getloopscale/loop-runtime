@@ -82,8 +82,9 @@ func loadConfig(args []string) (config, error) {
 			return config{}, fmt.Errorf("%w: %s is required", errInvalidSetting, name)
 		}
 	}
-	if cfg.batch < 1 || cfg.batch > 1<<10 {
-		return config{}, fmt.Errorf("%w: --batch %d is outside 1 to 1024", errInvalidSetting, cfg.batch)
+	// The gateway refuses a claim above its max batch, which is at most 1000.
+	if cfg.batch < 1 || cfg.batch > 1000 {
+		return config{}, fmt.Errorf("%w: --batch %d is outside 1 to 1000", errInvalidSetting, cfg.batch)
 	}
 	return cfg, nil
 }

@@ -31,6 +31,11 @@ func TestAdmissionPoliciesChart_DeliveryAgentRunsAsTheAgent(t *testing.T) {
 		t.Fatal("no loop-runtime-delivery-agent Deployment")
 	}
 	pod := dig(deploy, "spec", "template", "spec")
+	// The image runs as the distroless nonroot user (65532); a Secret volume's files are
+	// root's, readable by the group, so the pod's fsGroup must be that user's group.
+	if g := dig(pod, "securityContext", "fsGroup"); fmt.Sprint(g) != "65532" {
+		t.Errorf("fsGroup = %v, want 65532, the image's user, to read the credentials", g)
+	}
 	if sa := dig(pod, "serviceAccountName"); sa != "loop-runtime-delivery-agent" {
 		t.Errorf("serviceAccountName = %v, want loop-runtime-delivery-agent", sa)
 	}
@@ -110,6 +115,8 @@ func TestAdmissionPoliciesChart_DeliveryAgentNeedsCellGatewayAndImage(t *testing
 		"gateway with path":  {"cellDelivery.agent.gatewayURL", "https://cells.example/v1"},
 		"no image":           {"cellDelivery.agent.image.tag", ""},
 		"no credentials":     {"cellDelivery.agent.credentialsSecret", ""},
+		"credentials unset":  {"cellDelivery.agent.credentialsSecret", "null"},
+		"repository unset":   {"cellDelivery.agent.image.repository", "null"},
 	} {
 		set := cellDeliveryAgentValues()
 		set[change[0]] = change[1]

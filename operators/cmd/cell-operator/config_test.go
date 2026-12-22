@@ -38,8 +38,8 @@ func TestLoadConfigRefusesWhatTheControllerCannotRunWith(t *testing.T) {
 		"no gateway":         {map[string]string{"gateway-url": ""}, "--gateway-url is required"},
 		"no credentials":     {map[string]string{"credentials-dir": ""}, "--credentials-dir is required"},
 		"no namespace":       {map[string]string{"platform-namespace": ""}, "--platform-namespace is required"},
-		"batch of zero":      {map[string]string{"batch": "0"}, "outside 1 to 1024"},
-		"batch too large":    {map[string]string{"batch": "1025"}, "outside 1 to 1024"},
+		"batch of zero":      {map[string]string{"batch": "0"}, "outside 1 to 1000"},
+		"batch too large":    {map[string]string{"batch": "1001"}, "outside 1 to 1000"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var args []string
