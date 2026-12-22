@@ -363,6 +363,9 @@ func (h *BuildHandler) Create(w http.ResponseWriter, r *http.Request) {
 		CorrelationID: correlation.Read(r), //nolint:contextcheck // header from original request (T6.1 uniform read via helper)
 	})
 	if err != nil {
+		if req.RedeployOf != "" && errors.Is(err, loopruntimeerrors.ErrSourceNotFound) {
+			err = redeploySourceNotStored(req.RedeployOf)
+		}
 		mapBuildError(w, r, err)
 		return
 	}
@@ -648,4 +651,15 @@ func mapBuildError(w http.ResponseWriter, r *http.Request, err error) {
 	// Sprint 6 narrowed the orchestrator surface so this only fires for
 	// errors that genuinely came from outside BuildOrchestrator.SubmitBuild.
 	httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+}
+
+// redeploySourceNotStored is the refusal of a redeploy whose build has no stored
+// source. The platform keeps the source of every build it records since sources
+// are stored as archives, and the collector never removes the archive of a
+// build it keeps; the builds made before that have none, and no migration
+// brings their sources back. The code is the one any unresolvable source gets.
+func redeploySourceNotStored(buildID string) *loopruntimeerrors.LoopRuntimeError {
+	return loopruntimeerrors.NewLoopRuntimeError(loopruntimeerrors.ErrSourceNotFound.Code, fmt.Sprintf(
+		"Build %s cannot be redeployed: its source is not stored. Builds made before the platform kept the source of each build have none. "+
+			"Deploy the project again with `loopscale deploy` (or push to the connected repository); later builds can be redeployed.", buildID))
 }

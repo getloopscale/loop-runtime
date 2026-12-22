@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/routestest"
@@ -595,5 +596,51 @@ func TestBuilds_Redeploy_SourceWithoutAppsReturnsCanonicalRedeployError(t *testi
 	}
 	if bytes.Contains(w.Body.Bytes(), []byte(".loopzero/services.json")) {
 		t.Fatalf("redeploy error MUST NOT mention .loopzero/services.json (irrelevant in redeploy path); body=%s", w.Body.String())
+	}
+}
+
+// A build made before the platform kept sources has no stored source: a redeploy
+// of it is refused with a message that says why and what to do, not the message
+// of an upload id nobody typed.
+func TestBuilds_RedeployOfABuildWithNoStoredSourceSaysToDeployAgain(t *testing.T) {
+	orch := &fakeBuildOrch{
+		redeploySource: &RedeploySource{
+			ProjectID: "my-project", Environment: "production", CommitSHA: "abc1234",
+			Apps: []AppInput{{Name: "api", Type: "server", Port: 3000}},
+		},
+		submitErr: loopruntimeerrors.ErrSourceNotFound,
+	}
+	h := NewBuildHandler(orch, slog.Default())
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/builds", bytes.NewBufferString(`{"redeploy_of":"bld-old"}`))
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	w := httptest.NewRecorder()
+
+	h.Create(w, req)
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("want 404, got %d body=%s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Error   struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body is not JSON: %v: %s", err, w.Body.String())
+	}
+	code, message := body.Code+body.Error.Code, body.Message+body.Error.Message
+	if code != "SOURCE_NOT_FOUND" {
+		t.Errorf("code = %q, want SOURCE_NOT_FOUND", code)
+	}
+	for _, want := range []string{"bld-old", "before", "loopscale deploy"} {
+		if !strings.Contains(message, want) {
+			t.Errorf("message %q does not say %q", message, want)
+		}
+	}
+	if strings.Contains(message, "commit_sha") {
+		t.Errorf("message %q talks about the commit_sha of an upload the user never typed", message)
 	}
 }
