@@ -115,7 +115,10 @@ CREATE FUNCTION public.delivery_claim_commands(p_cell_id text, p_lease_seconds d
     AS $$
 #variable_conflict use_column
 BEGIN
-    IF p_lease_seconds IS NULL OR p_lease_seconds <= 0 OR p_batch IS NULL OR p_batch <= 0 THEN
+    IF num_nulls(p_cell_id, p_lease_seconds, p_batch) > 0 THEN
+        RAISE EXCEPTION 'delivery_claim_commands takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    IF p_lease_seconds <= 0 OR p_batch <= 0 THEN
         RAISE EXCEPTION 'a claim needs a positive lease and batch, got % s and %', p_lease_seconds, p_batch
             USING ERRCODE = 'LD006';
     END IF;
@@ -221,7 +224,9 @@ BEGIN
     SELECT * INTO cmd FROM public.delivery_commands c
     WHERE c.id = p_id AND c.cell_id = p_cell_id
     FOR UPDATE;
-    IF NOT FOUND OR cmd.state <> 'pending' OR cmd.claim_id IS DISTINCT FROM p_claim_id THEN
+    -- Fails closed: a NULL anywhere, a command with no claim or no expiry, is no claim.
+    IF NOT COALESCE(FOUND AND cmd.state = 'pending' AND cmd.claim_id = p_claim_id
+                    AND cmd.claim_expires_at IS NOT NULL, false) THEN
         RETURN NULL;
     END IF;
     IF cmd.claim_expires_at <= clock_timestamp() THEN
@@ -243,7 +248,10 @@ CREATE FUNCTION public.delivery_defer_command(p_cell_id text, p_id uuid, p_claim
 DECLARE
     cmd public.delivery_commands;
 BEGIN
-    IF p_retry_seconds IS NULL OR p_retry_seconds < 0 THEN
+    IF num_nulls(p_cell_id, p_id, p_claim_id, p_retry_seconds, p_last_error) > 0 THEN
+        RAISE EXCEPTION 'delivery_defer_command takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    IF p_retry_seconds < 0 THEN
         RAISE EXCEPTION 'a negative retry delay: % s', p_retry_seconds USING ERRCODE = 'LD006';
     END IF;
     cmd := public.delivery_current_claim(p_cell_id, p_id, p_claim_id);
@@ -286,6 +294,9 @@ CREATE FUNCTION public.delivery_fail_command(p_cell_id text, p_id uuid, p_claim_
 DECLARE
     cmd public.delivery_commands;
 BEGIN
+    IF num_nulls(p_cell_id, p_id, p_claim_id, p_last_error) > 0 THEN
+        RAISE EXCEPTION 'delivery_fail_command takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
     cmd := public.delivery_current_claim(p_cell_id, p_id, p_claim_id);
     IF cmd.id IS NULL THEN
         RETURN false;
@@ -309,10 +320,13 @@ DECLARE
     env public.delivery_environments;
     rev public.delivery_revisions;
 BEGIN
+    IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id, p_operation_kind, p_request_digest, p_snapshot) > 0 THEN
+        RAISE EXCEPTION 'delivery_record_revision takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
     -- What the outbox carries today: each kind delivers the whole revision to the
     -- environment's cell. A compensation must restore what was ACTIVE before the operation
     -- it cancels (the model's CommitCancel), which the outbox cannot know yet.
-    IF p_operation_kind IS NULL OR p_operation_kind NOT IN ('deploy', 'rollback', 'promote', 'scale',
+    IF p_operation_kind NOT IN ('deploy', 'rollback', 'promote', 'scale',
         'domain', 'pause', 'resume', 'remove_app', 'run_definition') THEN
         RAISE EXCEPTION 'delivery outbox does not carry operation kind %', p_operation_kind
             USING ERRCODE = 'LD005';
@@ -328,7 +342,7 @@ BEGIN
     SELECT * INTO rev FROM public.delivery_revisions r
     WHERE r.tenant_id = p_tenant_id AND r.environment_uid = p_environment_uid AND r.operation_id = p_operation_id;
     IF FOUND THEN
-        IF rev.request_digest <> p_request_digest OR rev.operation_kind <> p_operation_kind THEN
+        IF NOT COALESCE(rev.request_digest = p_request_digest AND rev.operation_kind = p_operation_kind, false) THEN
             RAISE EXCEPTION 'operation % of environment % recorded revision % as % with another request',
                 p_operation_id, p_environment_uid, rev.revision, rev.operation_kind
                 USING ERRCODE = 'LD002';
@@ -402,6 +416,9 @@ CREATE FUNCTION public.delivery_register_environment(p_tenant_id text, p_project
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
+    IF num_nulls(p_tenant_id, p_project_id, p_environment, p_cell_id) > 0 THEN
+        RAISE EXCEPTION 'delivery_register_environment takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
     RETURN QUERY
     INSERT INTO public.delivery_environments (tenant_id, project_id, environment, cell_id)
     VALUES (p_tenant_id, p_project_id, p_environment, p_cell_id)
@@ -418,6 +435,9 @@ CREATE FUNCTION public.delivery_settle_operation(p_tenant_id text, p_environment
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
+    IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id) > 0 THEN
+        RAISE EXCEPTION 'delivery_settle_operation takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
     UPDATE public.delivery_environments e
     SET inflight_operation_id = NULL, inflight_operation_kind = NULL
     WHERE e.tenant_id = p_tenant_id AND e.environment_uid = p_environment_uid
