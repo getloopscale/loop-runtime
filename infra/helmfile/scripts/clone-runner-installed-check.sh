@@ -7,10 +7,8 @@
 # Proves that the clone templates installed on the build cluster are the ones the API
 # about to run needs: their release is deployed, every template runs the runner the
 # environment pins (clone-runner-check.sh proved that runner unpacks the sources the API
-# publishes), and the clone step takes the API's parameters, runs source-unpack on them
-# and mounts the workspace where the chart does. That contract is read from the chart
-# itself, rendered with the pinned runner, so a template left by an older release with
-# the right image and another command, parameters or mount fails here. Every route that
+# publishes), and each of the three templates is, field for field, the one this chart
+# renders with the values the release was installed with. Every route that
 # moves loop-runtime-api runs it after syncing the templates and before the API: a
 # template that did not install stops the route before the API moves, instead of every
 # build after it.
@@ -51,17 +49,20 @@ for cwt in loop-runtime-clone loop-runtime-cache-save loop-runtime-cache-restore
     | jq -r '[.. | objects | select(has("image")) | .image] | unique | join(" ")')
   [[ "$images" == "$image" ]] || fail "the ClusterWorkflowTemplate $cwt runs '${images}', not $image"
 done
-# The clone step's contract with the API: the parameters it takes, the shell it runs,
-# the script lines that read those parameters or run source-unpack, and its mounts.
-contract='.spec.templates[] | select(.name == "clone-repo")
-  | {parameters: [.inputs.parameters[]?.name], shell: .container.command[0:2],
-     steps: ((.container.command[2] // "") | split("\n") | map(gsub("^\\s+|\\s+$"; ""))
-       | map(select((startswith("#") | not) and test("inputs\\.parameters|source-unpack")))),
-     mounts: .container.volumeMounts}'
+# The three templates the API's workflows reference must be exactly what this chart renders
+# with the values the release was installed with: the clone step's parameters, download,
+# temporary path, bucket and source-unpack, the caches' mounts (subPath source) and every
+# other field. A template edited in place, left by an older chart, or applied only in part
+# differs somewhere in its spec.
 chart=$(dirname "$0")/../../../charts/loop-runtime-build-cwts
-want=$(helm template clone-runner-installed-check "$chart" --show-only templates/cwt-clone.yaml \
-  --set-string "images.cloneRunner=$image" | yq -o json | jq -cS "$contract")
-[[ -n "$want" && "$want" != null ]] || fail "the chart renders no clone-repo template"
-got=$(kubectl --context "$context" get clusterworkflowtemplate loop-runtime-clone -o json | jq -cS "$contract")
-[[ "$got" == "$want" ]] || fail "the installed clone step does not take and unpack the sources as the chart does: got ${got:-none}, want $want"
-log "the clone templates on $context run $image and the chart's clone step"
+values=$(mktemp)
+trap 'rm -f "$values"' EXIT
+helm --kube-context "$context" -n argo get values loop-runtime-build-cwts -o json | jq '. // {}' >"$values"
+rendered=$(helm template loop-runtime-build-cwts "$chart" -n argo -f "$values" | yq -o json -I0 'select(.kind == "ClusterWorkflowTemplate")')
+for cwt in loop-runtime-clone loop-runtime-cache-save loop-runtime-cache-restore; do
+  want=$(printf '%s\n' "$rendered" | jq -cS --arg name "$cwt" 'select(.metadata.name == $name) | .spec')
+  [[ -n "$want" ]] || fail "the chart renders no ClusterWorkflowTemplate $cwt"
+  got=$(kubectl --context "$context" get clusterworkflowtemplate "$cwt" -o json | jq -cS '.spec')
+  [[ "$got" == "$want" ]] || fail "the installed ClusterWorkflowTemplate $cwt is not the one the chart renders with the release's values: got ${got:-none}, want $want"
+done
+log "the clone templates on $context run $image and are the chart's"
