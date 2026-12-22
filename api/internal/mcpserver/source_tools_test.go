@@ -93,6 +93,7 @@ func TestDeployFromSourceSubmitsNoBuildFromAnAnswerThatDoesNotPinTheArchive(t *t
 		"a reference of another digest": `{"commit_sha":"ch-` + strings.Repeat("cd", 32) + `","source_digest":"` + digest + `","source_size":42,"apps":["app"]}`,
 		"no size":                       `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","apps":["app"]}`,
 		"no apps":                       `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":42}`,
+		"an app that is null":           `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":42,"apps":[null]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)

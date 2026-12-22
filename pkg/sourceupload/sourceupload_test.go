@@ -56,6 +56,8 @@ func TestUploadRefusesAnAnswerThatDoesNotDescribeTheStoredArchive(t *testing.T) 
 		"a fractional size":               `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":1.5,"apps":["web"]}`,
 		"no apps":                         `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":10}`,
 		"apps that are not names":         `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":10,"apps":[1]}`,
+		"an app that is null":             `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":10,"apps":["web",null]}`,
+		"a digest that is a list":         `{"commit_sha":"ch-` + digest + `","source_digest":["` + digest + `"],"source_size":10,"apps":["web"]}`,
 		"an answer that is not an object": `null`,
 	} {
 		t.Run(name, func(t *testing.T) {

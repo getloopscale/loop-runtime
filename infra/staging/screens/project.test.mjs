@@ -101,6 +101,9 @@ for (const [name, answer] of Object.entries({
   'no size': { commit_sha: sourceID, source_digest: digest, apps: ['app'] },
   'a size of zero': { commit_sha: sourceID, source_digest: digest, source_size: 0, apps: ['app'] },
   'no apps': { commit_sha: sourceID, source_digest: digest, source_size: 42 },
+  'an app that is null': { commit_sha: sourceID, source_digest: digest, source_size: 42, apps: [null] },
+  'an app that is a number': { commit_sha: sourceID, source_digest: digest, source_size: 42, apps: [1] },
+  'a digest that is a list': { commit_sha: sourceID, source_digest: [digest], source_size: 42, apps: ['app'] },
 })) {
   test(`an upload answer with ${name} stops the setup before a build`, async () => {
     const engine = fakeEngine(deployRoutes({ 'POST /engine/api/v1/source/upload': { status: 200, json: answer } }))

@@ -39,6 +39,8 @@ func TestTheStagingScriptsBuildOnlyASourceTheUploadAnswerPins(t *testing.T) {
 		"a fractional size":             `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":1.5,"apps":["app"]}`,
 		"no apps":                       `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":42}`,
 		"an answer that is not JSON":    `<html>`,
+		"an app that is null":           `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":42,"apps":[null]}`,
+		"an app that is a number":       `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":42,"apps":[1]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if id, err := run(answer); err == nil || id != "" {

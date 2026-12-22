@@ -268,6 +268,7 @@ func TestEngine_UploadRefusesAnAnswerThatDoesNotPinTheArchive(t *testing.T) {
 		"a reference of another digest": `{"commit_sha":"ch-` + strings.Repeat("cd", 32) + `","source_digest":"` + digest + `","source_size":12,"apps":["app"]}`,
 		"no size":                       `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","apps":["app"]}`,
 		"no apps":                       `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":12}`,
+		"an app that is null":           `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":12,"apps":[null]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			stub, env := newEngineStub(t)

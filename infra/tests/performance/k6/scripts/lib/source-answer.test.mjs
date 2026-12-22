@@ -22,6 +22,9 @@ for (const [name, answer] of Object.entries({
   'a size of zero': { ...valid, source_size: 0 },
   'a fractional size': { ...valid, source_size: 1.5 },
   'no apps': { commit_sha: valid.commit_sha, source_digest: digest, source_size: 42 },
+  'an app that is null': { ...valid, apps: [null] },
+  'an app that is an object': { ...valid, apps: [{ name: 'app' }] },
+  'a digest that is a list': { ...valid, source_digest: [digest] },
 })) {
   test(`an answer with ${name} gives no source id`, () => {
     assert.equal(pinnedSourceID(answer), '')

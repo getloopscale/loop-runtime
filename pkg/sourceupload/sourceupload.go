@@ -141,10 +141,10 @@ func Upload(ctx context.Context, client *http.Client, apiURL string, auth func(*
 // pin: an API from before source archives answers with a commit_sha alone.
 func CheckAnswer(raw []byte) (string, error) {
 	var out struct {
-		CommitSHA    string    `json:"commit_sha"`
-		SourceDigest string    `json:"source_digest"`
-		SourceSize   *int64    `json:"source_size"`
-		Apps         *[]string `json:"apps"`
+		CommitSHA    string     `json:"commit_sha"`
+		SourceDigest string     `json:"source_digest"`
+		SourceSize   *int64     `json:"source_size"`
+		Apps         *[]*string `json:"apps"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return "", fmt.Errorf("upload answer %q is not the stored archive's description: %w", raw, err)
@@ -160,6 +160,13 @@ func CheckAnswer(raw []byte) (string, error) {
 		return "", fmt.Errorf("upload answer %q: source_size is not a positive size", raw)
 	case out.Apps == nil:
 		return "", fmt.Errorf("upload answer %q lists no apps", raw)
+	}
+	// encoding/json reads a null item as the empty string: a pointer tells
+	// the two apart.
+	for _, app := range *out.Apps {
+		if app == nil {
+			return "", fmt.Errorf("upload answer %q lists an app that is not a name", raw)
+		}
 	}
 	return out.CommitSHA, nil
 }
