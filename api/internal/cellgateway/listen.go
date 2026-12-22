@@ -21,22 +21,14 @@ func Start(ctx context.Context, addr string, creds *FileCredentials, cfg Config)
 	if err := creds.Load(); err != nil {
 		return nil, nil, err
 	}
-	handler, err := NewHandler(cfg)
+	cfg.ClientCAs = creds.ClientCAs
+	srv, err := NewServer(cfg)
 	if err != nil {
 		return nil, nil, err
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, nil, fmt.Errorf("cell gateway: listen on %s: %w", addr, err)
-	}
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		// Refused handshakes are what an attack on the gateway looks like: log them.
-		ErrorLog: slog.NewLogLogger(cfg.Logger.Handler(), slog.LevelWarn),
 	}
 	stopped := make(chan error, 1)
 	go func() {
@@ -55,4 +47,23 @@ func Start(ctx context.Context, addr string, creds *FileCredentials, cfg Config)
 		}
 	}()
 	return ln.Addr(), stopped, nil
+}
+
+// NewServer is the gateway's HTTP server, without its listener: the handler, the
+// timeouts, and the record of when each connection opened.
+func NewServer(cfg Config) (*http.Server, error) {
+	handler, err := NewHandler(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Server{
+		Handler:           handler,
+		ConnContext:       cfg.ConnContext,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		// Refused handshakes are what an attack on the gateway looks like: log them.
+		ErrorLog: slog.NewLogLogger(cfg.Logger.Handler(), slog.LevelWarn),
+	}, nil
 }

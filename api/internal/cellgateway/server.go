@@ -5,11 +5,13 @@ package cellgateway
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"time"
 
@@ -39,11 +41,26 @@ type CellRegistry interface {
 	CellStatus(ctx context.Context, cellID string) (string, error)
 }
 
+// servedStatuses are the cell statuses the gateway serves. A cell in maintenance takes no
+// new placement, but the environments already in it still need rollbacks and deletions.
+// A status not listed here, including one added to the cells table later, is refused.
+var servedStatuses = map[string]bool{"active": true, "draining": true, "maintenance": true}
+
 // Config is what the gateway's handler needs.
 type Config struct {
 	TrustDomain string
-	Registry    CellRegistry
-	Outbox      Outbox
+	// ClientCAs is the bundle of CAs that issue cell certificates, as it is now; each
+	// request's certificate is verified against it again.
+	ClientCAs func() (*x509.CertPool, error)
+	// MaxConnectionAge bounds how long one connection is served: the answer to the first
+	// request at or past it closes the connection, so the cell opens a new one with a new
+	// handshake. An idle connection closes at the server's idle timeout.
+	MaxConnectionAge time.Duration
+	// Now is the clock the gateway checks certificates and connection ages with; nil is
+	// time.Now.
+	Now      func() time.Time
+	Registry CellRegistry
+	Outbox   Outbox
 	// Lease is how long a claim lasts; the agent acknowledges or gives a command back
 	// within it.
 	Lease time.Duration
@@ -56,6 +73,10 @@ func (cfg Config) validate() error {
 	switch {
 	case cfg.TrustDomain == "":
 		return errors.New("cell gateway: no trust domain")
+	case cfg.ClientCAs == nil:
+		return errors.New("cell gateway: no client CA bundle")
+	case cfg.MaxConnectionAge < time.Second:
+		return fmt.Errorf("cell gateway: max connection age %s is below one second", cfg.MaxConnectionAge)
 	case cfg.Registry == nil || cfg.Outbox == nil:
 		return errors.New("cell gateway: no cell registry or outbox")
 	case cfg.Lease < time.Second:
@@ -79,6 +100,7 @@ func IdentityFrom(ctx context.Context) (CellIdentity, bool) {
 // NewHandler serves the cell API. Every request is authenticated by its verified client
 // certificate and the cell registry before it reaches a route.
 func NewHandler(cfg Config) (http.Handler, error) {
+	cfg = cfg.withDefaults()
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -91,13 +113,49 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	return cfg.authenticate(mux), nil
 }
 
+func (cfg Config) withDefaults() Config {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return cfg
+}
+
+type connOpenedKey struct{}
+
+// ConnContext records when the connection opened, for MaxConnectionAge; NewServer sets
+// it on the server.
+func (cfg Config) ConnContext(ctx context.Context, _ net.Conn) context.Context {
+	return context.WithValue(ctx, connOpenedKey{}, cfg.withDefaults().Now())
+}
+
+// authenticate admits a request only from a cell whose certificate is valid now, against
+// the bundle as it is now, and whose status the gateway serves. The handshake checked the
+// certificate when the connection opened; the connection can outlive the certificate, its
+// CA's place in the bundle and the cell's status.
 func (cfg Config) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
+		now := cfg.Now()
+		// A connection with no record of its opening counts as opened at the zero time,
+		// so it is closed after this answer.
+		opened, _ := r.Context().Value(connOpenedKey{}).(time.Time)
+		if now.Sub(opened) >= cfg.MaxConnectionAge {
+			w.Header().Set("Connection", "close")
+		}
+		if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
 			cfg.writeError(w, http.StatusUnauthorized, codeUnauthenticated, "a verified client certificate is required")
 			return
 		}
-		id, err := CellIdentityOf(r.TLS.VerifiedChains[0][0], cfg.TrustDomain)
+		roots, err := cfg.ClientCAs()
+		if err != nil {
+			cfg.Logger.Error("cell gateway: read the client CA bundle", "error", err)
+			cfg.writeError(w, http.StatusServiceUnavailable, codeUnavailable, "the client CA bundle is unavailable")
+			return
+		}
+		if err := verifyCellCertificate(r.TLS.PeerCertificates, roots, now); err != nil {
+			cfg.writeError(w, http.StatusUnauthorized, codeUnauthenticated, err.Error())
+			return
+		}
+		id, err := CellIdentityOf(r.TLS.PeerCertificates[0], cfg.TrustDomain)
 		if err != nil {
 			cfg.writeError(w, http.StatusUnauthorized, codeUnauthenticated, err.Error())
 			return
@@ -111,8 +169,8 @@ func (cfg Config) authenticate(next http.Handler) http.Handler {
 			cfg.Logger.Error("cell gateway: read the cell registry", "cell_id", id.CellID, "error", err)
 			cfg.writeError(w, http.StatusServiceUnavailable, codeUnavailable, "the cell registry is unavailable")
 			return
-		case status == "retired":
-			cfg.writeError(w, http.StatusForbidden, codeForbidden, fmt.Sprintf("cell %s is retired", id.CellID))
+		case !servedStatuses[status]:
+			cfg.writeError(w, http.StatusForbidden, codeForbidden, fmt.Sprintf("cell %s is %q, which the gateway does not serve", id.CellID, status))
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))

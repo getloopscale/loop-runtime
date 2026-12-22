@@ -67,6 +67,7 @@ jobs:
       formal: ${{ steps.filter.outputs.formal }}
       clone_runner: ${{ steps.filter.outputs.clone_runner }}
       source_images: ${{ steps.filter.outputs.source_images }}
+      operator_kind: ${{ steps.filter.outputs.operator_kind }}
     steps:
       - id: filter
         uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3 (SHA-pin; issue #233)
@@ -101,6 +102,21 @@ jobs:
               - 'api/**'
               - 'pkg/**'
               - 'operators/**'
+              - '.github/workflows/ci.yml'
+            operator_kind:
+              - 'operators/**'
+              - 'infra/tests/kind/operator-apply/**'
+              - 'infra/helm/cert-manager/**'
+              - 'infra/helm/traefik/**'
+              - 'infra/helm/traefik-crds/**'
+              - 'infra/helm/argo-rollouts/**'
+              - 'infra/helmfile/cell.helmfile.yaml.gotmpl'
+              - 'infra/helmfile/environments/preprod.charts.lock'
+              - 'taskfiles/staging.yml'
+              - 'infra/tools/tools.lock'
+              - 'infra/tools/install-tools.sh'
+              - '.github/actions/setup-go-cached/**'
+              - '.github/workflows/operator-apply-kind.yml'
               - '.github/workflows/ci.yml'
 
   # A pull request that changes preprod's image pins: each public image exists and this
@@ -792,6 +808,17 @@ jobs:
       contents: read
     uses: ./.github/workflows/formal.yml
 
+  # The operator guards that need real controllers (cert-manager, Traefik, the Argo
+  # analysis controller), against a kind cell, through operator-apply-kind.yml: on a pull
+  # request that changes the operator or the cell it is tested in, and on every push. They
+  # need no secret.
+  operator-kind:
+    needs: changes
+    if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.operator_kind == 'true'))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/operator-apply-kind.yml
+
   # ---------------------------------------------------------------------------
   # ONE required check. A required check that is SKIPPED reports as passing, so this job
   # runs always() and asserts every result itself, and each skip it accepts is named
@@ -799,7 +826,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, clone-runner-image, source-images]
+    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, operator-kind, clone-runner-image, source-images]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -823,6 +850,8 @@ jobs:
           SOURCE_IMAGES: ${{ needs.source-images.result }}
           SOURCE_IMAGES_CHANGED: ${{ needs.changes.outputs.source_images }}
           OPERATOR_ADMISSION: ${{ needs.operator-admission.result }}
+          OPERATOR_KIND: ${{ needs.operator-kind.result }}
+          OPERATOR_KIND_CHANGED: ${{ needs.changes.outputs.operator_kind }}
           PINS_CHANGED: ${{ needs.changes.outputs.preprod_pins }}
           PREPROD_PINS: ${{ needs.preprod-pins.result }}
         run: |
@@ -868,6 +897,16 @@ jobs:
           fi
           # Nor does operator-admission.
           [ "$OPERATOR_ADMISSION" = success ] || bad "operator-admission is $OPERATOR_ADMISSION"
+          # The operator guards in kind: required where a pull request changes what they
+          # cover, skipped where it does not, required on a push. They need no secret.
+          # Only an explicit "false" from the classification lets it skip.
+          if [ "$IS_PR" = true ] && [ "$OPERATOR_KIND_CHANGED" != false ]; then
+            [ "$OPERATOR_KIND" = success ] || bad "operator-kind is $OPERATOR_KIND on a pull request that changes what it covers, or was not classified"
+          elif [ "$IS_PR" = true ]; then
+            [ "$OPERATOR_KIND" = skipped ] || bad "operator-kind is $OPERATOR_KIND where nothing it covers changed"
+          else
+            [ "$OPERATOR_KIND" = success ] || bad "operator-kind is $OPERATOR_KIND"
+          fi
 
           if [ "$IS_PR" = true ]; then
             [ "$CHANGES" = success ] || bad "changes is $CHANGES"

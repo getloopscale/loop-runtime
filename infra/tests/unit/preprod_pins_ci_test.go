@@ -69,9 +69,11 @@ func runCIGate(t *testing.T, env map[string]string) (string, error) {
 	// image and runs on every push.
 	vars["CLONE_RUNNER_CHANGED"], vars["CLONE_RUNNER"] = "false", "skipped"
 	vars["SOURCE_IMAGES_CHANGED"], vars["SOURCE_IMAGES"] = "false", "skipped"
+	vars["OPERATOR_KIND_CHANGED"], vars["OPERATOR_KIND"] = "false", "skipped"
 	if env["IS_PR"] == "false" {
 		vars["CLONE_RUNNER"] = "success"
 		vars["SOURCE_IMAGES"] = "success"
+		vars["OPERATOR_KIND"] = "success"
 	}
 	for k, v := range env {
 		vars[k] = v

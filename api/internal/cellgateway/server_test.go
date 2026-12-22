@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -112,11 +113,25 @@ type gateway struct {
 	cellCA   *cellgatewaytest.CA
 	dir      string
 	outbox   *recordingOutbox
+	clock    *clock
 }
+
+// clock is the gateway's clock in a test: fixed at its start, moved only by advance.
+type clock struct {
+	start  time.Time
+	offset atomic.Int64
+}
+
+func (c *clock) Now() time.Time { return c.start.Add(time.Duration(c.offset.Load())) }
+
+func (c *clock) advance(d time.Duration) { c.offset.Add(int64(d)) }
+
+// testMaxConnectionAge is the gateway's maximum connection age in these tests.
+const testMaxConnectionAge = 10 * time.Minute
 
 func startGateway(t *testing.T, reg registry) *gateway {
 	t.Helper()
-	g := &gateway{serverCA: cellgatewaytest.NewCA(t, "server"), cellCA: cellgatewaytest.NewCA(t, "cells"), dir: t.TempDir(), outbox: &recordingOutbox{}}
+	g := &gateway{serverCA: cellgatewaytest.NewCA(t, "server"), cellCA: cellgatewaytest.NewCA(t, "cells"), dir: t.TempDir(), outbox: &recordingOutbox{}, clock: &clock{start: time.Now()}}
 	_, certPEM, keyPEM := g.serverCA.Issue(t, cellgatewaytest.ServerLeaf())
 	creds := &cellgateway.FileCredentials{
 		CertFile:     cellgatewaytest.WriteFile(t, g.dir, "tls.crt", certPEM),
@@ -126,14 +141,16 @@ func startGateway(t *testing.T, reg registry) *gateway {
 	if err := creds.Load(); err != nil {
 		t.Fatal(err)
 	}
-	h, err := cellgateway.NewHandler(cellgateway.Config{
-		TrustDomain: trustDomain, Registry: reg, Outbox: g.outbox, Lease: time.Minute, MaxBatch: 8,
+	server, err := cellgateway.NewServer(cellgateway.Config{
+		TrustDomain: trustDomain, ClientCAs: creds.ClientCAs, MaxConnectionAge: testMaxConnectionAge, Now: g.clock.Now,
+		Registry: reg, Outbox: g.outbox, Lease: time.Minute, MaxBatch: 8,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewUnstartedServer(h)
+	srv := httptest.NewUnstartedServer(server.Handler)
+	srv.Config = server
 	srv.TLS = creds.TLSConfig()
 	srv.StartTLS()
 	t.Cleanup(srv.Close)

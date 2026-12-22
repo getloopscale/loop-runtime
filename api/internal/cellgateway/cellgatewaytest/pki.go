@@ -58,6 +58,30 @@ type Leaf struct {
 	Usage     []x509.ExtKeyUsage
 	NotBefore time.Time
 	NotAfter  time.Time
+	// KeyUsage is digital signature when zero.
+	KeyUsage x509.KeyUsage
+	// IsCA marks the leaf as a CA, in its basic constraints.
+	IsCA bool
+}
+
+// Intermediate is a CA that ca issues, for a chain of three.
+func (ca *CA) Intermediate(t testing.TB, name string) *CA {
+	t.Helper()
+	key := newKey(t)
+	tmpl := &x509.Certificate{
+		SerialNumber: serial(t), Subject: pkix.Name{CommonName: name},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Cert, &key.PublicKey, ca.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &CA{Cert: cert, Key: key, PEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
 }
 
 // CellLeaf is a cell certificate in the profile the gateway accepts.
@@ -86,6 +110,10 @@ func (ca *CA) Issue(t testing.TB, l Leaf) (tls.Certificate, []byte, []byte) {
 		NotBefore: notBefore, NotAfter: notAfter,
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: l.Usage,
 		DNSNames: l.DNSNames, IPAddresses: l.IPs,
+		IsCA: l.IsCA, BasicConstraintsValid: l.IsCA,
+	}
+	if l.KeyUsage != 0 {
+		tmpl.KeyUsage = l.KeyUsage
 	}
 	for _, raw := range l.URIs {
 		u, err := url.Parse(raw)

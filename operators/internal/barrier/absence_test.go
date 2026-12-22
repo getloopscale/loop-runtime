@@ -114,3 +114,12 @@ func TestAttemptOutsideTheEnvironmentIsRefused(t *testing.T) {
 		t.Fatalf("pending %v", r.PendingIDs())
 	}
 }
+
+// The platform namespace holds the records and is left out of the barrier's registration: it
+// is never a namespace of an environment, so no environment write can skip the barrier there.
+func TestPlatformNamespaceIsNeverAnEnvironmentNamespace(t *testing.T) {
+	env := "platform-env"
+	if err := adminStore().Open(context.Background(), env, 1, platformNamespace); !errors.Is(err, barrier.ErrOutsideEnvironment) {
+		t.Fatalf("an environment was opened in the platform namespace: %v", err)
+	}
+}

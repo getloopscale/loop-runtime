@@ -171,6 +171,11 @@ func Name(environment string) string { return "barrier-" + environment }
 // Open creates the record of an environment for generation, open, with the namespaces the
 // environment owns. An existing record is left as it is.
 func (s *Store) Open(ctx context.Context, environment string, generation int64, namespaces ...string) error {
+	// The records live in the platform namespace, which the barrier's registration leaves out:
+	// an environment there would write past the barrier.
+	if slices.Contains(namespaces, s.Namespace) {
+		return fmt.Errorf("%w: %q holds the records and is not a namespace of %s", ErrOutsideEnvironment, s.Namespace, environment)
+	}
 	ns, err := json.Marshal(append([]string{}, namespaces...))
 	if err != nil {
 		return err

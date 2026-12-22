@@ -138,7 +138,7 @@ func startCellGatewayOn(t *testing.T, f deliveryOutboxFixture, cells ...string) 
 		KeyFile:      cellgatewaytest.WriteFile(t, dir, "tls.key", keyPEM),
 		ClientCAFile: cellgatewaytest.WriteFile(t, dir, "ca.crt", cellCA.PEM),
 	}, cellgateway.Config{
-		TrustDomain: "cells.test", Registry: &store.PostgresCellRegistry{DB: worker},
+		TrustDomain: "cells.test", MaxConnectionAge: time.Minute, Registry: &store.PostgresCellRegistry{DB: worker},
 		Outbox: &store.PostgresDeliveryOutbox{DB: worker}, Lease: doutLease, MaxBatch: 8,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
