@@ -194,8 +194,22 @@ func MeasureBackgroundReach(ctx context.Context, pool *pgxpool.Pool, probeTable 
 // Fixing it is one environment variable. Discovering months later that
 // retention never ran is not.
 func AssertBackgroundPoolCrossTenant(ctx context.Context, pool *pgxpool.Pool) error {
-	const probeTable = "audit_log"
+	for _, table := range backgroundSweptTables {
+		if err := assertBackgroundReach(ctx, pool, table); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
+// backgroundSweptTables are the tables the background loops sweep across
+// tenants and whose reach the guard checks one by one: a role with a named
+// policy on one table and none on another would sweep the second silently.
+// audit_log stands for the retention and reconcile loops; the source tables
+// are swept by the source collector and reconciler.
+var backgroundSweptTables = []string{"audit_log", "source_archives", "source_publications", "source_archive_deletions"}
+
+func assertBackgroundReach(ctx context.Context, pool *pgxpool.Pool, probeTable string) error {
 	posture, err := MeasureBackgroundReach(ctx, pool, probeTable)
 	if err != nil {
 		return fmt.Errorf("db: cannot verify cross-tenant reach on the background pool: %w", err)

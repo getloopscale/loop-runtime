@@ -259,19 +259,6 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// Stage packs a tar.gz and uploads the canonical archive under the tenant's key.
-func Stage(ctx context.Context, up Uploader, bucket, tenantID string, r io.Reader, strip int, limits archive.Limits) (Archive, error) {
-	p, err := Pack(r, strip, limits)
-	if err != nil {
-		return Archive{}, err
-	}
-	defer p.Close()
-	if err := p.Upload(ctx, up, bucket, tenantID); err != nil {
-		return Archive{}, err
-	}
-	return p.Archive, nil
-}
-
 // Verify checks that the file at path has the recorded size and digest.
 func Verify(path, digest string, size int64) error {
 	f, err := os.Open(path) //nolint:gosec // G304: the caller names the archive it downloaded

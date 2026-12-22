@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-// admin-evict-tenants.sh deletes tenants from the database. These tests run it
+// admin-evict-tenants.sh evicts tenants through the API. These tests run it
 // against stub kubectl/pkill/sleep that record what they were asked to do, so
 // no cluster is touched.
 
@@ -31,7 +31,8 @@ var evictDatabaseURL = "postgres" + "://loop_runtime:" + evictPassword + "@db.in
 func evictStubs(t *testing.T, runExit int) string {
 	t.Helper()
 	dir := t.TempDir()
-	secret := `{"data":{"DATABASE_URL":"` + base64.StdEncoding.EncodeToString([]byte(evictDatabaseURL)) + `"}}`
+	secret := `{"data":{"DATABASE_URL":"` + base64.StdEncoding.EncodeToString([]byte(evictDatabaseURL)) +
+		`","LOOP_RUNTIME_ADMIN_SERVICE_AUTH_SECRET":"` + base64.StdEncoding.EncodeToString([]byte(evictPassword)) + `"}}`
 	kubectl := "#!/bin/sh\n" +
 		"case \"$*\" in\n" +
 		"  *' get secret '*) printf '%s' " + shellQuote(secret) + " ;;\n" +
@@ -72,7 +73,11 @@ func runEvict(t *testing.T, stubDir string, args ...string) (int, string) {
 	}
 }
 
-func TestEvictTenants_DeletesThroughAParameterizedTransaction(t *testing.T) {
+// The database step is the API's eviction, which deletes the tenants in one
+// transaction that first queues the objects of their source archives and
+// image repositories; a DELETE run by the script left those objects stored
+// with nothing to find them.
+func TestEvictTenants_DeletesThroughTheAPIEviction(t *testing.T) {
 	dir := evictStubs(t, 0)
 
 	code, out := runEvict(t, dir, "--pattern", "tn-lt-%")
@@ -82,20 +87,22 @@ func TestEvictTenants_DeletesThroughAParameterizedTransaction(t *testing.T) {
 	}
 	args, _ := os.ReadFile(filepath.Join(dir, "run.args"))
 	stdin, _ := os.ReadFile(filepath.Join(dir, "run.stdin"))
-	if !strings.Contains(string(stdin), "LIKE :'pattern'") {
-		t.Errorf("the SQL must read the pattern as a psql variable:\n%s", stdin)
+	if !strings.Contains(string(args), "/api/v1/admin/tenants/evict") {
+		t.Errorf("the database step does not call the API eviction:\n%s", args)
 	}
-	if strings.Contains(string(stdin), "tn-lt-") {
-		t.Errorf("the pattern was spliced into the SQL:\n%s", stdin)
+	if !strings.Contains(string(args), `{\"pattern\":\"tn-lt-%\"}`) {
+		t.Errorf("the pattern was not sent as the JSON body of the eviction:\n%s", args)
 	}
-	if !strings.Contains(string(args), "pattern=tn-lt-%") {
-		t.Errorf("the pattern was not passed to psql as a variable:\n%s", args)
+	for _, sql := range []string{"DELETE FROM", "psql"} {
+		if strings.Contains(string(stdin)+string(args), sql) {
+			t.Errorf("the script still runs %s against the database itself:\n%s\n%s", sql, args, stdin)
+		}
 	}
 }
 
-// The password must not be written into the pod spec, where
+// The admin service secret must not be written into the pod spec, where
 // `kubectl get pod -o yaml` and the API server audit log both show it.
-func TestEvictTenants_KeepsTheDatabasePasswordOutOfThePodSpec(t *testing.T) {
+func TestEvictTenants_KeepsTheAdminSecretOutOfThePodSpec(t *testing.T) {
 	dir := evictStubs(t, 0)
 
 	if code, out := runEvict(t, dir, "--pattern", "tn-lt-%"); code != 0 {
@@ -106,15 +113,15 @@ func TestEvictTenants_KeepsTheDatabasePasswordOutOfThePodSpec(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(args), evictPassword) {
-		t.Fatalf("the database password is in the pod spec:\n%s", args)
+		t.Fatalf("a secret is in the pod spec:\n%s", args)
 	}
-	if !strings.Contains(string(args), "secretKeyRef") {
-		t.Fatalf("the pod must read DATABASE_URL from its Secret:\n%s", args)
+	if !strings.Contains(string(args), "secretKeyRef") || !strings.Contains(string(args), "LOOP_RUNTIME_ADMIN_SERVICE_AUTH_SECRET") {
+		t.Fatalf("the pod must read the admin service secret from its Secret:\n%s", args)
 	}
 }
 
-// A failed database transaction used to be piped through `tail`, so the run
-// still printed DONE and exited 0.
+// A failed database step used to be piped through `tail`, so the run still
+// printed DONE and exited 0.
 func TestEvictTenants_FailsWhenTheDatabaseStepFails(t *testing.T) {
 	dir := evictStubs(t, 3)
 
@@ -126,7 +133,7 @@ func TestEvictTenants_FailsWhenTheDatabaseStepFails(t *testing.T) {
 }
 
 func TestEvictTenants_RefusesAPatternThatIsNotATenantPrefix(t *testing.T) {
-	for _, pattern := range []string{"tn-lt-'; DROP TABLE tenants; --%", "tn-lt-", "prod-%", "tn_%"} {
+	for _, pattern := range []string{"tn-lt-'; DROP TABLE tenants; --%", "tn-lt-", "prod-%", "tn_%", "%", "tn-%"} {
 		t.Run(pattern, func(t *testing.T) {
 			dir := evictStubs(t, 0)
 
@@ -139,13 +146,5 @@ func TestEvictTenants_RefusesAPatternThatIsNotATenantPrefix(t *testing.T) {
 				t.Fatal("the database step ran for a refused pattern")
 			}
 		})
-	}
-}
-
-func TestEvictTenants_AllTenantsNeedsExplicitConfirmation(t *testing.T) {
-	dir := evictStubs(t, 0)
-
-	if code, _ := runEvict(t, dir, "--pattern", "%"); code != 1 {
-		t.Fatalf("exit = %d, want 1 without --yes", code)
 	}
 }

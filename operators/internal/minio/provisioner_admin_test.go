@@ -234,3 +234,26 @@ func TestTheTenantPolicyReachesItsOwnDependencyCache(t *testing.T) {
 		t.Errorf("the policy lost the tenant's sources\n%s", raw)
 	}
 }
+
+// A build reads its tenant's sources and never writes them: only the API
+// publishes and removes sources, with its own credentials. The cache is the
+// one place a build writes.
+func TestTheTenantPolicyOnlyReadsItsSources(t *testing.T) {
+	p, policy := policyServer(t)
+	if _, _, err := p.EnsureTenantCredentials(context.Background(), "acme"); err != nil {
+		t.Fatalf("EnsureTenantCredentials: %v", err)
+	}
+	raw, ok := policy.Load().([]byte)
+	if !ok {
+		t.Fatal("reconciling an existing user wrote no policy")
+	}
+	source := "arn:aws:s3:::loop-runtime-builds/acme/source/sha256/" + strings.Repeat("a", 64) + "/00000000-0000-4000-8000-000000000001.tar.gz"
+	if !allows(t, raw, "s3:GetObject", source, "") {
+		t.Errorf("the policy does not let a build read its source\n%s", raw)
+	}
+	for _, action := range []string{"s3:PutObject", "s3:DeleteObject"} {
+		if allows(t, raw, action, source, "") {
+			t.Errorf("the policy lets a build %s its tenant's sources\n%s", action, raw)
+		}
+	}
+}

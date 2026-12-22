@@ -105,29 +105,17 @@ func adminEndpoint(endpoint string) (host string, secure bool, err error) {
 }
 
 // EnsureTenantCredentials creates a MinIO user for the tenant with a policy
-// that restricts access to {tenantID}/* in loop-runtime-builds and
-// loop-runtime-build-cache.
+// that reads {tenantID}/* in loop-runtime-builds (the sources) and reads and
+// writes {tenantID}/* in loop-runtime-build-cache.
 //
 // The user is named "loop-runtime-build-{tenantID}" with a randomly generated secret key.
 // If the user already exists, the existing credentials are preserved.
 //
-// Policy enforced:
+// Policy enforced (ensurePolicy):
 //
-//	{
-//	  "Statement": [{
-//	    "Effect": "Allow",
-//	    "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"],
-//	    "Resource": [
-//	      "arn:aws:s3:::loop-runtime-builds/{tenantID}/*",
-//	      "arn:aws:s3:::loop-runtime-build-cache/{tenantID}/*",
-//	      "arn:aws:s3:::loop-runtime-builds",
-//	      "arn:aws:s3:::loop-runtime-build-cache"
-//	    ],
-//	    "Condition": {
-//	      "StringLike": {"s3:prefix": ["{tenantID}/*"]}
-//	    }
-//	  }]
-//	}
+//	s3:GetObject                              loop-runtime-builds/{tenantID}/*
+//	s3:GetObject, s3:PutObject, s3:DeleteObject  loop-runtime-build-cache/{tenantID}/*
+//	s3:ListBucket on both buckets, with s3:prefix {tenantID}/*
 func (p *AdminProvisioner) EnsureTenantCredentials(ctx context.Context, tenantID string) (string, string, error) {
 	if _, err := naming.BuildNamespace(tenantID); err != nil {
 		return "", "", fmt.Errorf("minio: invalid tenantID %q: %w", tenantID, err)
@@ -233,6 +221,13 @@ func (p *AdminProvisioner) ensurePolicy(ctx context.Context, policyName, tenantI
 	policy := map[string]interface{}{
 		"Version": "2012-10-17",
 		"Statement": []map[string]interface{}{
+			// A build reads its source; only the API, with credentials of its
+			// own, publishes and removes sources.
+			{
+				"Effect":   "Allow",
+				"Action":   []string{"s3:GetObject"},
+				"Resource": []string{fmt.Sprintf("arn:aws:s3:::%s/%s/*", sourcesBucket, tenantID)},
+			},
 			{
 				"Effect": "Allow",
 				"Action": []string{
@@ -240,10 +235,7 @@ func (p *AdminProvisioner) ensurePolicy(ctx context.Context, policyName, tenantI
 					"s3:PutObject",
 					"s3:DeleteObject",
 				},
-				"Resource": []string{
-					fmt.Sprintf("arn:aws:s3:::%s/%s/*", sourcesBucket, tenantID),
-					fmt.Sprintf("arn:aws:s3:::%s/%s/*", buildCacheBucket, tenantID),
-				},
+				"Resource": []string{fmt.Sprintf("arn:aws:s3:::%s/%s/*", buildCacheBucket, tenantID)},
 			},
 			{
 				"Effect": "Allow",
