@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Model checks of the source archive objects (#1072): publishes, the collector,
-# the reconciler, a team deletion and build submissions, with PUT and DELETE
-# requests that land after their database connection was lost.
+# the reconciler, a two-step team deletion and build submissions, with PUT and
+# DELETE requests that land after their database connection was lost.
 #
 # The protocol must pass. Each model with one guard removed must fail on the
 # property that guard protects. A run counts only when TLC's exit code, the
@@ -80,7 +80,8 @@ check() {
 
 # One mutant per guard, then the protocol.
 check key-per-digest invariant:ReferenceIntact 10
-check without-live-check invariant:OnlyLostWritesUnaccounted 10
+check without-live-check invariant:QueuedNeverNamed 10
+check without-orphan-recheck invariant:QueueOwnsQueued 10
 check resolve-before-build invariant:WorkflowSourceIntact 10
 check sources pass 25
 

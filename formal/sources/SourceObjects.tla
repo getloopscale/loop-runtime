@@ -16,6 +16,14 @@
 (* An object is named by the publish attempt that wrote it               *)
 (* (<tenant>/source/sha256/<digest>/<publication_id>.tar.gz). With         *)
 (* KeyPerAttempt FALSE every attempt writes the same key, as before.      *)
+(*                                                                         *)
+(* Two steps are not one transaction. A team deletion locks the tenant,   *)
+(* queues its objects and commits later; until then its queue rows are     *)
+(* seen by nobody, and only what takes the tenant's lock waits for it      *)
+(* (DeleteTeamBegin, DeleteTeamCommit). The reconciler reads a page of     *)
+(* objects without locks and keeps the unaccounted ones as candidates,    *)
+(* then removes each under its archive's lock, checking it again           *)
+(* (OrphanCandidate, RemoveOrphan).                                        *)
 (***************************************************************************)
 EXTENDS FiniteSets, TLC
 
@@ -24,6 +32,7 @@ CONSTANTS
     Attempts,       \* publish attempt ids; each is used at most once
     KeyPerAttempt,  \* an object key per attempt (FALSE: one key per digest)
     LiveCheck,      \* a write checks that its attempt and reference are still there
+    RecheckOrphan,  \* the reconciler checks a candidate again under the archive's lock
     ResolveAfterBuild \* a submit resolves the reference again once its build row exists
 
 None == "none"
@@ -34,19 +43,28 @@ Objects == {Obj(a) : a \in Attempts}
 
 VARIABLES
     tenant,     \* "live" or "gone"
+    deleting,   \* a team deletion holds the tenant's lock and has not committed
+    teamQueue,  \* the objects that deletion queued, seen by nobody before its commit
     ref,        \* ref[r]: None, Unready, or the object it resolves to
     pubs,       \* pubs[a]: the reference attempt a reserved, while its row exists
     used,       \* attempts already reserved once
+    bound,      \* bound[a]: the reference attempt a was reserved for, kept after its row goes
     queue,      \* objects whose removal is queued
     store,      \* objects in the bucket
     putFlight,  \* objects a PUT was sent for by a transaction that was lost
     delFlight,  \* objects a DELETE was sent for by a transaction that was lost
     lost,       \* objects ever written by a lost PUT: only the reconciler accounts for them
+    failed,     \* objects stored by a write whose transaction failed after its PUT
+    candidates, \* objects the reconciler read as unaccounted, not yet removed
+    orphanTook, \* objects the reconciler removed while their removal was queued
     submit,     \* submit[r]: the object a build submission of r resolved, or None
     builds,     \* references a build names; the collector keeps their archive
     workflows   \* objects a submitted workflow downloads
 
-vars == <<tenant, ref, pubs, used, queue, store, putFlight, delFlight, lost, submit, builds, workflows>>
+vars == <<tenant, deleting, teamQueue, ref, pubs, used, bound, queue, store, putFlight, delFlight, lost,
+          failed, candidates, orphanTook, submit, builds, workflows>>
+\* What the reconciler's and the team deletion's own steps leave alone.
+rec == <<deleting, teamQueue, bound, failed, candidates, orphanTook>>
 sub == <<submit, builds, workflows>>
 
 Ready(r) == ref[r] \in Objects
@@ -56,27 +74,34 @@ Referenced(o) == \E r \in Refs : ref[r] = o
 Accounted(o) == Referenced(o) \/ (\E a \in Pending : Obj(a) = o) \/ o \in queue
 
 Init ==
-    /\ tenant = "live"
+    /\ tenant = "live" /\ deleting = FALSE /\ teamQueue = {}
     /\ ref = [r \in Refs |-> None]
     /\ pubs = [a \in {} |-> None]
-    /\ used = {}
+    /\ used = {} /\ bound = [a \in {} |-> None]
     /\ queue = {} /\ store = {} /\ putFlight = {} /\ delFlight = {} /\ lost = {}
+    /\ failed = {} /\ candidates = {} /\ orphanTook = {}
     /\ submit = [r \in Refs |-> None] /\ builds = {} /\ workflows = {}
 
 Drop(f, a) == [x \in DOMAIN f \ {a} |-> f[x]]
 
 \* Reserve: the reference recorded (kept if there) and one attempt row.
 Reserve(r, a) ==
-    /\ tenant = "live" /\ a \notin used
+    /\ tenant = "live" /\ ~deleting /\ a \notin used
     /\ ref' = IF ref[r] = None THEN [ref EXCEPT ![r] = Unready] ELSE ref
     /\ pubs' = pubs @@ (a :> r)
     /\ used' = used \cup {a}
-    /\ UNCHANGED <<tenant, queue, store, putFlight, delFlight, lost>> /\ UNCHANGED sub
+    /\ bound' = bound @@ (a :> r)
+    /\ UNCHANGED <<tenant, deleting, teamQueue, queue, store, putFlight, delFlight, lost, failed, candidates, orphanTook>>
+    /\ UNCHANGED sub
 
-\* The attempt a's write would confirm r with object o; the write of an attempt
-\* whose row or reference is gone is what LiveCheck stops.
-WriteAllowed(a) == tenant = "live" /\ a \in used /\ (LiveCheck => a \in Pending)
-RefOf(a) == IF a \in Pending THEN pubs[a] ELSE CHOOSE r \in Refs : TRUE
+\* A write takes the tenant's lock, so it waits for a team deletion. The write
+\* of an attempt whose row is gone is what LiveCheck stops. Its reference is
+\* the one it was reserved for, even when the row is gone: the write reads that
+\* reference before its PUT, and one that is gone fails the write there, with
+\* nothing stored (no action: the state does not change). The reference may
+\* exist again, recorded by another attempt.
+WriteAllowed(a) == tenant = "live" /\ ~deleting /\ a \in used /\ (LiveCheck => a \in Pending)
+RefOf(a) == bound[a]
 
 \* Write, committed: a reference already resolvable stores nothing; one whose
 \* archive another reference resolves reuses that object; otherwise the object
@@ -94,16 +119,19 @@ Write(a) ==
           /\ store' = store \cup {Obj(a)}
           /\ ref' = [ref EXCEPT ![r] = Obj(a)]
     /\ pubs' = Drop(pubs, a)
-    /\ UNCHANGED <<tenant, used, queue, putFlight, delFlight, lost>> /\ UNCHANGED sub
+    /\ UNCHANGED <<tenant, used, queue, putFlight, delFlight, lost>> /\ UNCHANGED rec /\ UNCHANGED sub
 
-\* Write whose reference vanished under it: the object is stored and the
-\* confirmation finds no row, so the transaction fails after the PUT.
-WriteFindsNoReference(a) ==
+\* Write that read its reference, stored its object and then failed (the
+\* confirmation or the commit returned an error): the transaction rolls back
+\* with the object stored, which only the attempt's row accounts for.
+WriteFailsAfterPut(a) ==
     LET r == RefOf(a) IN
     /\ WriteAllowed(a)
-    /\ ref[r] = None
+    /\ ref[r] # None /\ ~Ready(r) /\ ~\E s \in Refs : Ready(s)
     /\ store' = store \cup {Obj(a)}
-    /\ UNCHANGED <<tenant, ref, pubs, used, queue, putFlight, delFlight, lost>> /\ UNCHANGED sub
+    /\ failed' = failed \cup {Obj(a)}
+    /\ UNCHANGED <<tenant, deleting, teamQueue, ref, pubs, used, bound, queue, putFlight, delFlight, lost, candidates, orphanTook>>
+    /\ UNCHANGED sub
 
 \* Write whose connection drops with the PUT in flight: everything rolls back.
 WriteLost(a) ==
@@ -112,12 +140,12 @@ WriteLost(a) ==
     /\ ref[r] # None /\ ~Ready(r) /\ ~\E s \in Refs : Ready(s)
     /\ putFlight' = putFlight \cup {Obj(a)}
     /\ lost' = lost \cup {Obj(a)}
-    /\ UNCHANGED <<tenant, ref, pubs, used, queue, store, delFlight>> /\ UNCHANGED sub
+    /\ UNCHANGED <<tenant, ref, pubs, used, queue, store, delFlight>> /\ UNCHANGED rec /\ UNCHANGED sub
 
 PutLands(o) ==
     /\ o \in putFlight
     /\ store' = store \cup {o} /\ putFlight' = putFlight \ {o}
-    /\ UNCHANGED <<tenant, ref, pubs, used, queue, delFlight, lost>> /\ UNCHANGED sub
+    /\ UNCHANGED <<tenant, ref, pubs, used, queue, delFlight, lost>> /\ UNCHANGED rec /\ UNCHANGED sub
 
 \* A build submission: resolves r (Lookup), records the build row, then submits
 \* the workflow with the object it resolves again (ResolveAfterBuild) or the one
@@ -125,12 +153,12 @@ PutLands(o) ==
 Resolve(r) ==
     /\ Ready(r) /\ submit[r] = None
     /\ submit' = [submit EXCEPT ![r] = ref[r]]
-    /\ UNCHANGED <<tenant, ref, pubs, used, queue, store, putFlight, delFlight, lost, builds, workflows>>
+    /\ UNCHANGED <<tenant, ref, pubs, used, queue, store, putFlight, delFlight, lost, builds, workflows>> /\ UNCHANGED rec
 
 RecordBuild(r) ==
     /\ submit[r] # None /\ r \notin builds
     /\ builds' = builds \cup {r}
-    /\ UNCHANGED <<tenant, ref, pubs, used, queue, store, putFlight, delFlight, lost, submit, workflows>>
+    /\ UNCHANGED <<tenant, ref, pubs, used, queue, store, putFlight, delFlight, lost, submit, workflows>> /\ UNCHANGED rec
 
 SubmitWorkflow(r) ==
     /\ r \in builds /\ submit[r] # None
@@ -138,26 +166,40 @@ SubmitWorkflow(r) ==
        THEN workflows' = IF Ready(r) THEN workflows \cup {ref[r]} ELSE workflows
        ELSE workflows' = workflows \cup {submit[r]}
     /\ submit' = [submit EXCEPT ![r] = None]
-    /\ UNCHANGED <<tenant, ref, pubs, used, queue, store, putFlight, delFlight, lost, builds>>
+    /\ UNCHANGED <<tenant, ref, pubs, used, queue, store, putFlight, delFlight, lost, builds>> /\ UNCHANGED rec
 
 \* The collector: every reference of the archive goes (and their attempts, by
 \* cascade), and the removal of their objects is queued, in one transaction.
 Collect ==
+    /\ ~deleting
     /\ \E r \in Refs : ref[r] # None
     /\ builds = {}
     /\ ref' = [r \in Refs |-> None]
     /\ queue' = queue \cup {ref[r] : r \in {s \in Refs : Ready(s)}} \cup {Obj(a) : a \in Pending}
     /\ pubs' = [a \in {} |-> None]
-    /\ UNCHANGED <<tenant, used, store, putFlight, delFlight, lost>> /\ UNCHANGED sub
+    /\ UNCHANGED <<tenant, used, store, putFlight, delFlight, lost>> /\ UNCHANGED rec /\ UNCHANGED sub
 
-\* A team deletion: the same, for the whole tenant, which is gone after it.
-DeleteTeam ==
-    /\ tenant = "live"
+\* A team deletion, in two steps. It locks the tenant and queues the objects of
+\* the team's references and attempts in its own transaction, which nobody else
+\* sees yet; publishes and collections wait for the tenant's lock, but a
+\* reconciler dropping an attempt takes only the archive's lock and goes on.
+DeleteTeamBegin ==
+    /\ tenant = "live" /\ ~deleting
+    /\ deleting' = TRUE
+    /\ teamQueue' = {ref[r] : r \in {s \in Refs : Ready(s)}} \cup {Obj(a) : a \in Pending}
+    /\ UNCHANGED <<tenant, ref, pubs, used, bound, queue, store, putFlight, delFlight, lost, failed, candidates, orphanTook>>
+    /\ UNCHANGED sub
+
+\* It commits: its queue rows appear, and the tenant, its references and
+\* attempts are gone.
+DeleteTeamCommit ==
+    /\ deleting
+    /\ deleting' = FALSE /\ teamQueue' = {}
     /\ tenant' = "gone"
     /\ ref' = [r \in Refs |-> None]
-    /\ queue' = queue \cup {ref[r] : r \in {s \in Refs : Ready(s)}} \cup {Obj(a) : a \in Pending}
+    /\ queue' = queue \cup teamQueue
     /\ pubs' = [a \in {} |-> None]
-    /\ UNCHANGED <<used, store, putFlight, delFlight, lost>> /\ UNCHANGED sub
+    /\ UNCHANGED <<used, bound, store, putFlight, delFlight, lost, failed, candidates, orphanTook>> /\ UNCHANGED sub
 
 \* The collector finishes a queued removal: the object is removed and the queue
 \* row deleted. A queued object that a reference or an attempt names is refused,
@@ -167,12 +209,12 @@ FinishRemoval(o) ==
     /\ o \in queue /\ ~Named(o)
     /\ store' = store \ {o}
     /\ queue' = queue \ {o}
-    /\ UNCHANGED <<tenant, ref, pubs, used, putFlight, delFlight, lost>> /\ UNCHANGED sub
+    /\ UNCHANGED <<tenant, ref, pubs, used, putFlight, delFlight, lost>> /\ UNCHANGED rec /\ UNCHANGED sub
 
 FinishRemovalLost(o) ==
     /\ o \in queue /\ ~Named(o)
     /\ delFlight' = delFlight \cup {o}
-    /\ UNCHANGED <<tenant, ref, pubs, used, queue, store, putFlight, lost>> /\ UNCHANGED sub
+    /\ UNCHANGED <<tenant, ref, pubs, used, queue, store, putFlight, lost>> /\ UNCHANGED rec /\ UNCHANGED sub
 
 \* The reconciler drops an attempt it finds old, with its reference if that
 \* never became resolvable and no other attempt is on it.
@@ -182,39 +224,67 @@ Abandon(a) ==
     /\ pubs' = Drop(pubs, a)
     /\ ref' = IF ref[r] = Unready /\ ~\E b \in Pending \ {a} : pubs[b] = r
               THEN [ref EXCEPT ![r] = None] ELSE ref
-    /\ UNCHANGED <<tenant, used, queue, store, putFlight, delFlight, lost>> /\ UNCHANGED sub
+    /\ UNCHANGED <<tenant, used, queue, store, putFlight, delFlight, lost>> /\ UNCHANGED rec /\ UNCHANGED sub
 
-\* The reconciler removes, under the lock, an object nothing accounts for.
+\* The reconciler reads a page of objects without locks and keeps, as
+\* candidates, the stored ones nothing it can see accounts for: a team
+\* deletion's uncommitted queue rows are not seen.
+OrphanCandidate(o) ==
+    /\ o \in store /\ ~Accounted(o) /\ o \notin candidates
+    /\ candidates' = candidates \cup {o}
+    /\ UNCHANGED <<tenant, deleting, teamQueue, ref, pubs, used, bound, queue, store, putFlight, delFlight, lost, failed, orphanTook>>
+    /\ UNCHANGED sub
+
+\* Under the archive's lock it checks a candidate again (RecheckOrphan) and
+\* removes it if nothing accounts for it; a candidate something accounts for
+\* now is left alone.
+OrphanStillFree(o) == RecheckOrphan => ~Accounted(o)
 RemoveOrphan(o) ==
-    /\ o \in store /\ ~Accounted(o)
+    /\ o \in candidates /\ OrphanStillFree(o)
     /\ store' = store \ {o}
-    /\ UNCHANGED <<tenant, ref, pubs, used, queue, putFlight, delFlight, lost>> /\ UNCHANGED sub
+    /\ candidates' = candidates \ {o}
+    /\ orphanTook' = IF o \in queue THEN orphanTook \cup {o} ELSE orphanTook
+    /\ UNCHANGED <<tenant, deleting, teamQueue, ref, pubs, used, bound, queue, putFlight, delFlight, lost, failed>>
+    /\ UNCHANGED sub
 
 RemoveOrphanLost(o) ==
-    /\ o \in store /\ ~Accounted(o)
+    /\ o \in candidates /\ OrphanStillFree(o)
     /\ delFlight' = delFlight \cup {o}
-    /\ UNCHANGED <<tenant, ref, pubs, used, queue, store, putFlight, lost>> /\ UNCHANGED sub
+    /\ candidates' = candidates \ {o}
+    /\ orphanTook' = IF o \in queue THEN orphanTook \cup {o} ELSE orphanTook
+    /\ UNCHANGED <<tenant, deleting, teamQueue, ref, pubs, used, bound, queue, store, putFlight, lost, failed>>
+    /\ UNCHANGED sub
+
+KeepCandidate(o) ==
+    /\ o \in candidates /\ ~OrphanStillFree(o)
+    /\ candidates' = candidates \ {o}
+    /\ UNCHANGED <<tenant, deleting, teamQueue, ref, pubs, used, bound, queue, store, putFlight, delFlight, lost, failed, orphanTook>>
+    /\ UNCHANGED sub
 
 DeleteLands(o) ==
     /\ o \in delFlight
     /\ store' = store \ {o} /\ delFlight' = delFlight \ {o}
-    /\ UNCHANGED <<tenant, ref, pubs, used, queue, putFlight, lost>> /\ UNCHANGED sub
+    /\ UNCHANGED <<tenant, ref, pubs, used, queue, putFlight, lost>> /\ UNCHANGED rec /\ UNCHANGED sub
 
 Next ==
     \/ \E r \in Refs, a \in Attempts : Reserve(r, a)
-    \/ \E a \in Attempts : Write(a) \/ WriteFindsNoReference(a) \/ WriteLost(a)
+    \/ \E a \in Attempts : Write(a) \/ WriteFailsAfterPut(a) \/ WriteLost(a)
     \/ \E a \in Pending : Abandon(a)
     \/ \E r \in Refs : Resolve(r) \/ RecordBuild(r) \/ SubmitWorkflow(r)
-    \/ Collect \/ DeleteTeam
-    \/ \E o \in Objects : FinishRemoval(o) \/ FinishRemovalLost(o) \/ RemoveOrphan(o)
-                          \/ RemoveOrphanLost(o) \/ PutLands(o) \/ DeleteLands(o)
+    \/ Collect \/ DeleteTeamBegin \/ DeleteTeamCommit
+    \/ \E o \in Objects : FinishRemoval(o) \/ FinishRemovalLost(o) \/ OrphanCandidate(o)
+                          \/ RemoveOrphan(o) \/ RemoveOrphanLost(o) \/ KeepCandidate(o)
+                          \/ PutLands(o) \/ DeleteLands(o)
 
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
     /\ tenant \in {"live", "gone"}
     /\ \A r \in Refs : ref[r] \in {None, Unready} \cup Objects
-    /\ DOMAIN pubs \subseteq used /\ used \subseteq Attempts
+    /\ deleting \in BOOLEAN /\ teamQueue \subseteq Objects
+    /\ DOMAIN pubs \subseteq used /\ used \subseteq Attempts /\ DOMAIN bound = used
+    /\ \A a \in DOMAIN pubs : pubs[a] = bound[a]
+    /\ candidates \subseteq Objects
     /\ queue \subseteq Objects /\ store \subseteq Objects
 
 \* A resolvable reference names an object that is stored, and so does every
@@ -227,6 +297,12 @@ WorkflowSourceIntact == tenant = "live" => workflows \subseteq store
 QueuedNeverNamed == \A o \in queue : ~Named(o)
 
 \* An object no reference, attempt or queued removal accounts for was written by a
-\* PUT whose transaction was lost; the reconciler is the only thing that finds it.
-OnlyLostWritesUnaccounted == \A o \in store : Accounted(o) \/ o \in lost
+\* PUT whose transaction was lost or failed after it; the reconciler is the only
+\* thing that finds it.
+OnlyLostWritesUnaccounted == \A o \in store : Accounted(o) \/ o \in lost \/ o \in failed
+
+\* A queued removal is the queue's to finish: the reconciler never removes an
+\* object whose removal is queued, even one it read as unaccounted before a
+\* team deletion committed the queue row.
+QueueOwnsQueued == orphanTook = {}
 =============================================================================
