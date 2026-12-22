@@ -53,6 +53,9 @@ esac
 
 # Two, as on staging, until a run on real AWS says how many first deploys the nodes take.
 JOURNEY_GROUPS_MAX_PARALLEL=2
+# No round on real AWS has measured the groups yet: they run in the order JOURNEY_GROUPS gives,
+# with no deadline of their own, until one does (infra/staging/journey-plan.sh).
+JOURNEY_DURATIONS=""
 SCREENS_MAX_HOST_LOAD="" # the machine runs no part of the platform
 
 IDENTITY=preprod-validate

@@ -635,7 +635,7 @@ tasks:
         exit 1
 
   deploy:
-    desc: Install the timer that deploys every new head of develop (infra/staging/deploy.sh)
+    desc: Install the timer that deploys every new head of develop (infra/staging/deploy.sh) and the unit that validates it
     # The pull model: nothing on GitHub reaches this host. The timer reads develop, and
     # reports back as the staging/deploy commit status with an installation token of the
     # staging GitHub App (infra/staging/github-token.sh), whose key is kept only here:
@@ -655,11 +655,17 @@ tasks:
           if [ -e "$file" ]; then chmod 600 "$file"; fi
         done
         install -d -m 0755 /usr/local/lib/loop-runtime-staging
-        install -m 0755 infra/staging/deploy.sh infra/staging/github-token.sh /usr/local/lib/loop-runtime-staging/
-        install -m 0644 infra/staging/systemd/loop-runtime-staging-deploy.service infra/staging/systemd/loop-runtime-staging-deploy.timer /etc/systemd/system/
+        install -m 0755 infra/staging/deploy.sh infra/staging/github-token.sh infra/staging/validate-deployed.sh /usr/local/lib/loop-runtime-staging/
+        # The validation unit has no timer: the deploy starts it (#1123).
+        install -m 0644 infra/staging/systemd/loop-runtime-staging-deploy.service infra/staging/systemd/loop-runtime-staging-deploy.timer \
+          infra/staging/systemd/loop-runtime-staging-validate.service /etc/systemd/system/
         systemctl daemon-reload
-        systemctl enable --now loop-runtime-staging-deploy.timer
-        systemctl list-timers loop-runtime-staging-deploy.timer --no-pager
+        # STAGING_DEPLOY_TIMER=stopped installs the units and leaves the timer as it is, for a
+        # round started by hand while the timers are held.
+        if [ "${STAGING_DEPLOY_TIMER:-start}" = start ]; then
+          systemctl enable --now loop-runtime-staging-deploy.timer
+          systemctl list-timers loop-runtime-staging-deploy.timer --no-pager
+        fi
 
   nightly:
     desc: Install the nightly rebuild, the hourly disk check and the daily token check, all alarming through GitHub issues

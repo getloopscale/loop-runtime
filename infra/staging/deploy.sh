@@ -24,9 +24,11 @@
 #   4. Runs `task staging:platform` at that commit with those pins, applies the commit's
 #      edge Caddyfile when it differs from the installed one, and reports staging/deploy
 #      success or failure on the commit.
-#   5. After a successful deploy, validates the commit with infra/staging/validate.sh of
-#      its own checkout, which reports staging/validate. A failed validation fails the
-#      run; the commit stays handled, so it is not validated again.
+#   5. After a successful deploy, hands the commit to its validation: writes it to
+#      $STATE_DIR/validate-next and starts loop-runtime-staging-validate.service, which runs
+#      infra/staging/validate.sh of the checkout under the same lock, with a time limit of its
+#      own (validate-deployed.sh, #1123). The validation reports staging/validate; the commit
+#      stays handled, so it is not validated again.
 #
 # Everything outside the host is reached through variables, so a test can stand in for
 # GitHub, the registry and the platform task.
@@ -56,8 +58,11 @@ RUN_GRACE_SECONDS="${DEPLOY_RUN_GRACE_SECONDS:-900}"
 # test fails when staging pins an image that is neither here nor in release-artifacts.yml.
 EXTERNAL_IMAGES="loopconsole loopconsole-dashboard looptrace loopmem looprag loopguardrails loopprompt loopstore loopskills loopdatabases loopsandbox"
 STATUS_URL_BASE="${DEPLOY_STATUS_URL_BASE:-https://staging.getloopscale.com}"
-# The validation of a deployed commit, given its SHA. Empty: the checkout's validate.sh.
+# What starts the validation of a deployed commit, given its SHA. Empty: start_validation, which
+# hands the commit to loop-runtime-staging-validate.service.
 VALIDATE_CMD="${DEPLOY_VALIDATE_CMD:-}"
+SYSTEMCTL="${DEPLOY_SYSTEMCTL:-systemctl}"
+VALIDATE_UNIT=loop-runtime-staging-validate.service
 # How many develop commits, from the head back, are searched for an image's newest build.
 PIN_SEARCH_DEPTH="${DEPLOY_PIN_SEARCH_DEPTH:-50}"
 # The edge Caddyfile `task staging:edge` installed, and the command that applies a new
@@ -182,7 +187,7 @@ fi
 # Each is replaced through a temporary file in the same directory, so a run that starts
 # meanwhile reads either the old copy or the new one.
 if [[ -d "$HOST_SCRIPTS_DIR" ]]; then
-  for script in github-token.sh rebuild.sh alarm.sh; do
+  for script in github-token.sh rebuild.sh alarm.sh validate-deployed.sh; do
     from="$CHECKOUT/infra/staging/$script"
     to="$HOST_SCRIPTS_DIR/$script"
     [[ -f "$from" ]] || continue
@@ -252,6 +257,15 @@ stamp() {
   while IFS= read -r line || [[ -n "$line" ]]; do
     printf '%(%H:%M:%S)T %s\n' -1 "$line"
   done
+}
+
+# start_validation <sha>: hands the deployed commit to the validation unit and starts it without
+# waiting. The unit waits for the lock this run holds, which it releases when it exits.
+start_validation() {
+  echo "$1" >"$STATE_DIR/validate-next.new"
+  mv -f "$STATE_DIR/validate-next.new" "$STATE_DIR/validate-next"
+  $SYSTEMCTL start --no-block "$VALIDATE_UNIT"
+  log "${1:0:7}: handed to $VALIDATE_UNIT"
 }
 
 deploy_log="$LOGS/$sha.log"
@@ -325,9 +339,9 @@ if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATF
       log "$short has no infra/staging/validate.sh; not validated"
       exit 0
     fi
-    VALIDATE_CMD="bash $CHECKOUT/infra/staging/validate.sh"
+    VALIDATE_CMD=start_validation
   fi
-  $VALIDATE_CMD "$sha" || fail "$short: the validation exited $?; see $LOGS/$sha.validate.log"
+  $VALIDATE_CMD "$sha" || fail "$short: its validation could not be started (exit $?)"
 else
   code=$?
   echo "$sha" >"$STATE_DIR/handled"

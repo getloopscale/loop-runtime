@@ -295,9 +295,9 @@ JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || 
 # the rest. Side by side, the first deploy of each team took 3 to 4 minutes instead of 40
 # seconds, so each deploying journey has a group of its own.
 #
-# At most JOURNEY_GROUPS_MAX_PARALLEL groups run at a time, in this order: the two longest
-# first (sample 700 s and pair 730 s on e87b88f and b3a890a), then the two of the validation
-# identity, whose end starts the screen pass, then the rest as places free up.
+# At most JOURNEY_GROUPS_MAX_PARALLEL groups run at a time. Where the environment records how
+# long each group takes (JOURNEY_DURATIONS), they start longest first by it and the round has a
+# deadline of its own (plan_round below); elsewhere they start in this order.
 export JOURNEY_GROUPS_MAX_PARALLEL
 JOURNEY_GROUPS=(
 "sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25"
@@ -352,6 +352,24 @@ for group in "${JOURNEY_GROUPS[@]}"; do
   [[ "${group%%:*}" == "$SCREENS_IDENTITY" ]] && SCREENS_GROUPS=$(( SCREENS_GROUPS + 1 ))
 done
 export SCREENS_IDENTITY SCREENS_GROUPS
+
+# When the round started, and the seconds it is given. A round of the declared groups, in an
+# environment that records their durations, is planned from that file (#1123): the groups start
+# longest first, and journey-groups.sh does not start a group that would end past the deadline.
+# The budget is the time limit of loop-runtime-staging-validate.service, which a unit test keeps
+# equal to it. A round that names its own journeys runs as before, with no deadline.
+round_start=$(date +%s)
+round_budget=""
+if [[ -n "${JOURNEY_DURATIONS:-}" && -z "${VALIDATE_JOURNEYS:-}" && -z "$ONLY_JOURNEY" ]]; then
+  JOURNEY_GROUPS_DURATIONS="$VALIDATE_DIR/environments/$JOURNEY_DURATIONS"
+  JOURNEY_PLAN="$VALIDATE_DIR/../staging/journey-plan.sh"
+  ordered=$(bash "$JOURNEY_PLAN" order "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_GROUPS[@]}") || exit 2
+  mapfile -t JOURNEY_GROUPS <<<"$ordered"
+  round_budget=$(bash "$JOURNEY_PLAN" budget "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_GROUPS_MAX_PARALLEL:-${#JOURNEY_GROUPS[@]}}" \
+    "$SCREENS_IDENTITY" "${JOURNEY_GROUPS[@]}") || exit 2
+  JOURNEY_GROUPS_DEADLINE=$(( round_start + round_budget ))
+  export JOURNEY_GROUPS_DURATIONS JOURNEY_GROUPS_DEADLINE
+fi
 
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. The journey writes the TXT value of each run at VERIFY_RECORD in
@@ -960,6 +978,9 @@ log "validating $short (log: $log_file)"
 : >"$log_file"
 chmod 600 "$log_file"
 for entry in "${LEFT_OUT[@]}"; do echo "left out on $ENVIRONMENT: $entry"; done | tee -a "$log_file"
+if [[ -n "$round_budget" ]]; then
+  echo "the journey groups start longest first by $JOURNEY_DURATIONS; the round is given ${round_budget}s, until $(date -u -d "@$JOURNEY_GROUPS_DEADLINE" +%FT%TZ)" | tee -a "$log_file"
+fi
 prepare || fail "$short: $ENVIRONMENT is not ready to be validated"
 
 if ! (cd "$CHECKOUT" && $TOKEN_CMD) >>"$log_file" 2>&1; then
