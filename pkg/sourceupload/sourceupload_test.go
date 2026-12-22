@@ -39,6 +39,47 @@ func TestUploadRefusesAnAnswerWithoutACommit(t *testing.T) {
 	}
 }
 
+// A build starts only from an answer that describes the archive the API stored:
+// the reference is ch-<source_digest>, the digest is 64 hex, the size a
+// positive integer and the apps a list of names. Any other answer is refused
+// before a build names it.
+func TestUploadRefusesAnAnswerThatDoesNotDescribeTheStoredArchive(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	valid := `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":10,"apps":["web"]}`
+	for name, answer := range map[string]string{
+		"no source_digest":                `{"commit_sha":"ch-` + digest + `","source_size":10,"apps":["web"]}`,
+		"a reference of another digest":   `{"commit_sha":"ch-` + strings.Repeat("cd", 32) + `","source_digest":"` + digest + `","source_size":10,"apps":["web"]}`,
+		"a reference without ch-":         `{"commit_sha":"` + digest + `","source_digest":"` + digest + `","source_size":10,"apps":["web"]}`,
+		"a digest that is not 64 hex":     `{"commit_sha":"ch-xyz","source_digest":"xyz","source_size":10,"apps":["web"]}`,
+		"no source_size":                  `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","apps":["web"]}`,
+		"a size of zero":                  `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":0,"apps":["web"]}`,
+		"a fractional size":               `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":1.5,"apps":["web"]}`,
+		"no apps":                         `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":10}`,
+		"apps that are not names":         `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":10,"apps":[1]}`,
+		"an answer that is not an object": `null`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, answer)
+			}))
+			defer srv.Close()
+
+			id, err := Upload(t.Context(), srv.Client(), srv.URL, func(*http.Request) {}, []byte("{}"), nil)
+
+			if err == nil {
+				t.Fatalf("Upload accepted %s as %q", answer, id)
+			}
+		})
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, valid)
+	}))
+	defer srv.Close()
+	if id, err := Upload(t.Context(), srv.Client(), srv.URL, func(*http.Request) {}, []byte("{}"), nil); err != nil || id != "ch-"+digest {
+		t.Fatalf("Upload of a valid answer = %q, %v", id, err)
+	}
+}
+
 // A monorepo app names its directory in the build; services.json has no field for it.
 func TestAPathGoesToTheBuildAndNotToServicesJSON(t *testing.T) {
 	services := []Service{{Name: "api", Runtime: "node", Port: 3000, Start: "node dist/main.js", Path: "apps/api"}}

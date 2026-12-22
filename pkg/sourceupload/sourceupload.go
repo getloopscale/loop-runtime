@@ -16,6 +16,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"regexp"
 )
 
 // Service is one service of a project, as services.json declares it and as
@@ -130,11 +131,37 @@ func Upload(ctx context.Context, client *http.Client, apiURL string, auth func(*
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("upload HTTP %d: %s", resp.StatusCode, raw)
 	}
+	return CheckAnswer(raw)
+}
+
+// CheckAnswer returns the source id of an upload answer that describes the
+// archive the API stored: commit_sha is "ch-" and source_digest, the digest 64
+// lowercase hex, source_size a positive integer and apps a list of names. Any
+// other answer is an error, so no build names a source the answer does not
+// pin: an API from before source archives answers with a commit_sha alone.
+func CheckAnswer(raw []byte) (string, error) {
 	var out struct {
-		CommitSHA string `json:"commit_sha"`
+		CommitSHA    string    `json:"commit_sha"`
+		SourceDigest string    `json:"source_digest"`
+		SourceSize   *int64    `json:"source_size"`
+		Apps         *[]string `json:"apps"`
 	}
-	if err := json.Unmarshal(raw, &out); err != nil || out.CommitSHA == "" {
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", fmt.Errorf("upload answer %q is not the stored archive's description: %w", raw, err)
+	}
+	switch {
+	case out.CommitSHA == "":
 		return "", fmt.Errorf("upload answered no commit_sha: %q", raw)
+	case !sha256Hex.MatchString(out.SourceDigest):
+		return "", fmt.Errorf("upload answer %q names no archive digest: the API does not take source archives", raw)
+	case out.CommitSHA != "ch-"+out.SourceDigest:
+		return "", fmt.Errorf("upload answer %q: commit_sha is not ch-<source_digest>", raw)
+	case out.SourceSize == nil || *out.SourceSize <= 0:
+		return "", fmt.Errorf("upload answer %q: source_size is not a positive size", raw)
+	case out.Apps == nil:
+		return "", fmt.Errorf("upload answer %q lists no apps", raw)
 	}
 	return out.CommitSHA, nil
 }
+
+var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)

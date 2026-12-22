@@ -239,13 +239,14 @@ func (s *engineStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func TestEngine_UploadSendsTheManifestBeforeTheBundle(t *testing.T) {
 	stub, env := newEngineStub(t)
-	stub.answers["POST /engine/api/v1/source/upload"] = stubAnswer{200, `{"commit_sha":"ch-abc","apps":["app"]}`}
+	digest := strings.Repeat("ab", 32)
+	stub.answers["POST /engine/api/v1/source/upload"] = stubAnswer{200, `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":12,"apps":["app"]}`}
 	engine := NewEngine(env, "token-1")
 
 	sourceID, err := engine.UploadSource(context.Background(), []byte(`{"version":2}`), []byte("bundle-bytes"))
 
-	if err != nil || sourceID != "ch-abc" {
-		t.Fatalf("UploadSource = %q, %v; want ch-abc", sourceID, err)
+	if err != nil || sourceID != "ch-"+digest {
+		t.Fatalf("UploadSource = %q, %v; want ch-%s", sourceID, err, digest)
 	}
 	if len(stub.uploads) != 1 || strings.Join(stub.uploads[0].parts, ",") != "services_json,bundle" {
 		t.Fatalf("multipart parts = %+v, want services_json then bundle: the API refuses another order", stub.uploads)
@@ -255,6 +256,29 @@ func TestEngine_UploadSendsTheManifestBeforeTheBundle(t *testing.T) {
 	}
 	if got := stub.headers["POST /engine/api/v1/source/upload"].Get("Authorization"); got != "Bearer token-1" {
 		t.Errorf("the upload was not authenticated with the token")
+	}
+}
+
+// A journey builds only a source the answer pins: an answer that is not
+// ch-<source_digest> with a size and apps fails the upload.
+func TestEngine_UploadRefusesAnAnswerThatDoesNotPinTheArchive(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	for name, answer := range map[string]string{
+		"a commit_sha alone":            `{"commit_sha":"ch-abc","apps":["app"]}`,
+		"a reference of another digest": `{"commit_sha":"ch-` + strings.Repeat("cd", 32) + `","source_digest":"` + digest + `","source_size":12,"apps":["app"]}`,
+		"no size":                       `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","apps":["app"]}`,
+		"no apps":                       `{"commit_sha":"ch-` + digest + `","source_digest":"` + digest + `","source_size":12}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub, env := newEngineStub(t)
+			stub.answers["POST /engine/api/v1/source/upload"] = stubAnswer{200, answer}
+
+			sourceID, err := NewEngine(env, "token-1").UploadSource(context.Background(), []byte(`{"version":2}`), []byte("bundle-bytes"))
+
+			if err == nil {
+				t.Fatalf("UploadSource accepted %s as %q", answer, sourceID)
+			}
+		})
 	}
 }
 

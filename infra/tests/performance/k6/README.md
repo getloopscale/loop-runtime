@@ -92,6 +92,7 @@ increasing load.
 |------|---------|
 | `scripts/lib/loop-runtime-api.js` | Shared API client (auth, request helpers, custom metrics) |
 | `scripts/lib/thresholds.js` | Load targets and the nominal load, each with its origin |
+| `scripts/lib/source-answer.js` | The source id of an upload answer that pins the stored archive (`ch-<source_digest>`, size and apps) |
 
 ### Fixtures
 

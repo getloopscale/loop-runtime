@@ -126,7 +126,7 @@ submit_build() {
     -F "bundle=@$WORK/bundle.tar.gz;type=application/octet-stream;filename=bundle.tar.gz")
   [[ "$status" == 200 || "$status" == 201 ]] || fail "source upload answered $status: $(answer)"
   local source_id
-  source_id=$(jq -r .commit_sha "$WORK/answer")
+  source_id=$(bash "$(dirname "$0")/upload-source-id.sh" "$WORK/answer")
   SUBMIT_STATUS=$(api POST /api/v1/builds -H 'Content-Type: application/json' -d "$(jq -cn \
     --arg p "$PROJECT" --arg e "$ENVIRONMENT" --arg s "$source_id" \
     '{project_id: $p, environment: $e, commit_sha: $s,
