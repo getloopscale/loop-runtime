@@ -506,13 +506,15 @@ type cloneRun struct {
 
 // runCloneStep runs the rendered clone script as the pod would, with the
 // parameters of the workflow's clone task, the real source-unpack, and an mc
-// that copies from the directory object store. /workspace and /tmp move into
-// a temporary directory; nothing else in the script changes.
+// that copies from the directory object store. /volume (the workspace
+// volume) and /tmp move into a temporary directory; nothing else in the script
+// changes. The step publishes the tree as /volume/source, the subdirectory the
+// later steps mount as /workspace.
 func runCloneStep(t *testing.T, script, unpack string, objects *dirObjects, params map[string]string) cloneRun {
 	t.Helper()
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
-	for _, dir := range []string{bin, filepath.Join(root, "workspace"), filepath.Join(root, "tmp")} {
+	for _, dir := range []string{bin, filepath.Join(root, "volume"), filepath.Join(root, "tmp")} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -541,7 +543,7 @@ func runCloneStep(t *testing.T, script, unpack string, objects *dirObjects, para
 			t.Fatal(err)
 		}
 	}
-	rendered := strings.NewReplacer("/workspace", root+"/workspace", "/tmp/", root+"/tmp/").Replace(script)
+	rendered := strings.NewReplacer("/volume", root+"/volume", "/tmp/", root+"/tmp/").Replace(script)
 	for name, value := range params {
 		rendered = strings.ReplaceAll(rendered, "{{inputs.parameters."+name+"}}", value)
 	}
@@ -558,7 +560,7 @@ func runCloneStep(t *testing.T, script, unpack string, objects *dirObjects, para
 	cmd := exec.Command(filepath.Join(bin, "bash"), "-c", rendered)
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
-	return cloneRun{out: string(out), err: err, workspace: filepath.Join(root, "workspace")}
+	return cloneRun{out: string(out), err: err, workspace: filepath.Join(root, "volume", "source")}
 }
 
 func assertJourneyProject(t *testing.T, workspace string) {
