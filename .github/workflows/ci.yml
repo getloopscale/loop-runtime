@@ -808,6 +808,26 @@ jobs:
             exit 1
           fi
           grep -F "load the cell's credentials from /nonexistent" <<<"$out"
+          # With credentials mounted as the chart mounts them (root's files, mode 0440, the
+          # pod's fsGroup 65532), the image's user reads them and the agent goes on to the
+          # cluster, which this container has none of.
+          creds=$(mktemp -d)
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+            -subj /CN=cell-0 -keyout "$creds/tls.key" -out "$creds/tls.crt" 2>/dev/null
+          cp "$creds/tls.crt" "$creds/ca.crt"
+          sudo chown 0:65532 "$creds"/*
+          sudo chmod 0440 "$creds"/*
+          if out=$(docker run --rm --read-only --group-add 65532 -v "$creds:/var/run/loop-runtime/cell:ro" \
+              loop-runtime-cell-operator:ci --controller=delivery-agent --cell-id=cell-0 \
+              --gateway-url=https://cells.invalid --credentials-dir=/var/run/loop-runtime/cell 2>&1); then
+            echo "the delivery agent started without a cluster" >&2
+            exit 1
+          fi
+          if grep -F "load the cell's credentials" <<<"$out"; then
+            echo "the image's user could not read credentials mounted as the chart mounts them" >&2
+            exit 1
+          fi
+          grep -F "kubeconfig" <<<"$out"
 
   # TLA+ models of the customer delivery protocol (#1064) and of the source
   # archive objects (#1072), checked by TLC through formal.yml on a pull request
