@@ -105,31 +105,10 @@ func waitIssued(t *testing.T, ns, secret, crt string) {
 	}
 }
 
-// renew asks cert-manager to issue a Certificate again, as cmctl renew does: the Issuing
-// condition set on the Certificate's status.
+// renew asks cert-manager to issue a Certificate again (requestRenewal).
 func renew(t *testing.T, ns, name string) {
 	t.Helper()
-	ctx := context.Background()
-	crt, err := dyn.Resource(certificates).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	conditions, _, _ := unstructured.NestedSlice(crt.Object, "status", "conditions")
-	kept := []any{}
-	for _, c := range conditions {
-		if m, ok := c.(map[string]any); !ok || m["type"] != "Issuing" {
-			kept = append(kept, c)
-		}
-	}
-	kept = append(kept, map[string]any{
-		"type": "Issuing", "status": "True", "reason": "ManuallyTriggered",
-		"message":            "Certificate re-issuance manually triggered",
-		"lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err := unstructured.SetNestedSlice(crt.Object, kept, "status", "conditions"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := dyn.Resource(certificates).Namespace(ns).UpdateStatus(ctx, crt, metav1.UpdateOptions{}); err != nil {
+	if err := requestRenewal(context.Background(), dyn.Resource(certificates).Namespace(ns), name); err != nil {
 		t.Fatalf("renew %s: %v", name, err)
 	}
 }
