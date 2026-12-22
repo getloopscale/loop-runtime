@@ -81,12 +81,6 @@ type ObjectLister interface {
 	ObjectRemover
 }
 
-// isSourceKey reports whether key names a source object.
-func isSourceKey(key string) bool {
-	_, ok := ParseObjectKey(key)
-	return ok
-}
-
 // objectKeyPattern matches ObjectKey: <tenant>/source/sha256/<digest>/<object id>.tar.gz.
 var objectKeyPattern = regexp.MustCompile(`^([^/]+)/source/sha256/([0-9a-f]{64})/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.tar\.gz$`)
 
@@ -214,8 +208,25 @@ func (r *Reconciler) runOnce(ctx context.Context) (int, error) {
 	// A publish whose process died mid-upload leaves a multipart upload that
 	// no object listing shows and that holds its parts' storage. An upload
 	// ends within the upload timeout, so one started before the stale window
-	// is abandoned.
-	aborted, abortErr := r.Objects.AbortUploads(ctx, r.Bucket, startedBefore, isSourceKey)
+	// is abandoned. The age is read on the storage's clock and compared with
+	// this one, so it alone does not settle it: an upload whose object a
+	// publish in flight (or anything else in the database) still accounts for
+	// is kept, whatever its age.
+	var accountErrs []error
+	abandoned := func(key string) bool {
+		st, ok := ParseObjectKey(key)
+		if !ok {
+			return false
+		}
+		left, err := r.Store.UnaccountedObjects(ctx, []Stored{st})
+		if err != nil {
+			accountErrs = append(accountErrs, fmt.Errorf("account for the upload of %s: %w", key, err))
+			return false
+		}
+		return len(left) == 1
+	}
+	aborted, abortErr := r.Objects.AbortUploads(ctx, r.Bucket, startedBefore, abandoned)
+	kept = append(kept, accountErrs...)
 	if aborted > 0 {
 		logger.Info("source reconciler: aborted abandoned source uploads", "count", aborted)
 	}

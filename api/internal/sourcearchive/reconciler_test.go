@@ -254,7 +254,7 @@ func TestARunAbortsTheSourceUploadsAbandonedBeforeTheStaleWindow(t *testing.T) {
 		"team-1/cache/not-a-src": now.Add(-3 * time.Hour),
 	}}
 	r := &sourcearchive.Reconciler{
-		Store: &accountingStore{}, Objects: bucket, Bucket: "b", StaleAfter: 2 * time.Hour,
+		Store: &accountingStore{orphans: map[string]bool{objectID(1): true, objectID(2): true}}, Objects: bucket, Bucket: "b", StaleAfter: 2 * time.Hour,
 		Now:    func() time.Time { return now },
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
@@ -270,6 +270,36 @@ func TestARunAbortsTheSourceUploadsAbandonedBeforeTheStaleWindow(t *testing.T) {
 
 // An upload that cannot be aborted fails the run, so the next one tries again
 // and the failure is seen.
+// The age of an upload is read on the storage's clock and compared with the
+// API's, and an upload may still be running past its window. An upload whose
+// publish is still in flight in the database is never aborted, however old it
+// looks; once that publish is dropped, its upload is.
+func TestARunNeverAbortsTheUploadOfAPublishStillInFlight(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	digest := strings.Repeat("e", 64)
+	inFlight := sourcearchive.ObjectKey("team-1", digest, objectID(1))
+	dropped := sourcearchive.ObjectKey("team-1", digest, objectID(2))
+	bucket := &pagedBucket{uploads: map[string]time.Time{
+		inFlight: now.Add(-3 * time.Hour),
+		dropped:  now.Add(-3 * time.Hour),
+	}}
+	// Only the dropped publish's object is accounted for by nothing.
+	sources := &accountingStore{orphans: map[string]bool{objectID(2): true}}
+	r := &sourcearchive.Reconciler{
+		Store: sources, Objects: bucket, Bucket: "b", StaleAfter: 2 * time.Hour,
+		Now:    func() time.Time { return now },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	if _, err := r.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+
+	if !equalStrings(bucket.aborted, []string{dropped}) {
+		t.Fatalf("aborted %q, want only the upload of the dropped publish %q", bucket.aborted, dropped)
+	}
+}
+
 func TestARunThatCannotAbortAnUploadIsIncomplete(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	bucket := &pagedBucket{
@@ -277,7 +307,7 @@ func TestARunThatCannotAbortAnUploadIsIncomplete(t *testing.T) {
 		abortErr: errors.New("AccessDenied"),
 	}
 	r := &sourcearchive.Reconciler{
-		Store: &accountingStore{}, Objects: bucket, Bucket: "b",
+		Store: &accountingStore{orphans: map[string]bool{objectID(1): true}}, Objects: bucket, Bucket: "b",
 		Now:    func() time.Time { return now },
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
