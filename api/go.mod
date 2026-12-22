@@ -11,7 +11,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/ecr v1.70.1
 	github.com/exaring/otelpgx v0.10.0
 	github.com/getkin/kin-openapi v0.149.0
-	github.com/getloopscale/argo-workflows-go v0.8.0
+	github.com/getloopscale/argo-workflows-go v0.8.1
 	github.com/getloopscale/loop-runtime/pkg v0.0.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/golang-jwt/jwt/v5 v5.3.1
