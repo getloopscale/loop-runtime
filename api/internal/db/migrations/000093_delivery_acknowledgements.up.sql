@@ -226,16 +226,19 @@ BEGIN
 END
 $$;
 
--- Accepts one status of an environment's EnvironmentRelease in the cell. A status is
--- accepted only from the bound UID, with a sequence above the last one accepted, for the
--- acknowledged epoch, and for a key whose apply command the cell acknowledged under that UID
--- with the status's digest; a blocked, superseded or failed key never was. Outcomes:
---   accepted
---   ahead  the key's apply command is still pending with that digest, and the UID is not
---          retired: the acknowledgement can still come, and the agent reports it again
---   stale  anything else: another or a retired UID, an old sequence, an older epoch, a
---          key that was never and will never be acknowledged
--- The cell state's row lock orders a status with a rebinding of the same environment.
+-- Accepts one status of an environment's EnvironmentRelease in the cell (StatusBinding
+-- Receive). The status names a key (epoch and revision); the decision is taken with that
+-- key's apply command and the cell state locked, in the order the acknowledgement locks
+-- them, so it sees every acknowledgement either whole or not at all: no acknowledgement can
+-- commit between what the decision reads. A key has at most one apply command
+-- (delivery_commands_key). Outcomes:
+--   accepted  the key's command is acknowledged under the status's UID with its digest, the
+--             UID is still bound, the epoch is the acknowledged one and the sequence is
+--             above the last one accepted
+--   ahead     the key's command is still pending with the status's digest, the UID is not
+--             retired and the sequence is above the last one accepted: the acknowledgement
+--             can still come, and the agent reports it again after it
+--   stale     anything else, which no later call can accept
 CREATE FUNCTION delivery_report_status(p_cell_id TEXT, p_environment_uid UUID, p_resource_uid TEXT,
     p_seq BIGINT, p_epoch BIGINT, p_revision BIGINT, p_generation BIGINT, p_observed_generation BIGINT,
     p_ready BOOLEAN, p_snapshot_digest TEXT)
@@ -244,8 +247,8 @@ LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-    st    public.delivery_cell_states;
-    known BOOLEAN;
+    cmd public.delivery_commands;
+    st  public.delivery_cell_states;
 BEGIN
     IF num_nulls(p_cell_id, p_environment_uid, p_resource_uid, p_seq, p_epoch, p_revision, p_generation,
                  p_observed_generation, p_ready, p_snapshot_digest) > 0 THEN
@@ -256,42 +259,45 @@ BEGIN
         RAISE EXCEPTION 'delivery_report_status: an empty UID, a sequence, epoch or revision below 1, or a digest that is not hex SHA-256'
             USING ERRCODE = 'LD006';
     END IF;
+    -- FOR KEY SHARE waits for an acknowledgement of the command (FOR UPDATE) and lets the
+    -- outbox's own updates of a pending command through: a pending command can only be
+    -- acknowledged, and a command that left pending never changes again.
+    SELECT * INTO cmd FROM public.delivery_commands c
+    WHERE c.environment_uid = p_environment_uid AND c.cell_id = p_cell_id
+      AND c.placement_epoch = p_epoch AND c.revision = p_revision AND c.kind = 'apply'
+    FOR KEY SHARE;
+    IF NOT FOUND THEN
+        RETURN 'stale';
+    END IF;
     SELECT * INTO st FROM public.delivery_cell_states s
     WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id
     FOR UPDATE;
-    known := FOUND;
-    IF known AND st.bound_uid = p_resource_uid AND st.accepted_seq < p_seq AND st.acked_epoch = p_epoch
-       AND EXISTS (SELECT 1 FROM public.delivery_commands c
-                   WHERE c.environment_uid = p_environment_uid AND c.cell_id = p_cell_id
-                     AND c.placement_epoch = p_epoch AND c.revision = p_revision
-                     AND c.kind = 'apply' AND c.state = 'acknowledged'
-                     AND c.acked_resource_uid = p_resource_uid AND c.snapshot_digest = p_snapshot_digest) THEN
-        UPDATE public.delivery_cell_states s
-        SET accepted_seq = p_seq, status_uid = p_resource_uid, status_epoch = p_epoch,
-            status_revision = p_revision, status_generation = p_generation,
-            status_observed_generation = p_observed_generation, status_ready = p_ready,
-            status_digest = p_snapshot_digest, status_received_at = clock_timestamp(),
-            updated_at = clock_timestamp()
-        WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
-        RETURN 'accepted';
-    END IF;
-    -- A status of an older epoch falls through to stale below: the only pending command of
-    -- the pair is the newest, never older than the acknowledged key.
-    IF known AND st.accepted_seq >= p_seq THEN
+    IF FOUND AND st.accepted_seq >= p_seq THEN
         RETURN 'stale';
     END IF;
-    IF EXISTS (SELECT 1 FROM public.delivery_retired_uids r
-               WHERE r.environment_uid = p_environment_uid AND r.cell_id = p_cell_id
-                 AND r.resource_uid = p_resource_uid) THEN
+    IF cmd.state = 'pending' THEN
+        IF cmd.snapshot_digest = p_snapshot_digest
+           AND NOT EXISTS (SELECT 1 FROM public.delivery_retired_uids r
+                           WHERE r.environment_uid = p_environment_uid AND r.cell_id = p_cell_id
+                             AND r.resource_uid = p_resource_uid) THEN
+            RETURN 'ahead';
+        END IF;
         RETURN 'stale';
     END IF;
-    IF EXISTS (SELECT 1 FROM public.delivery_commands c
-               WHERE c.environment_uid = p_environment_uid AND c.cell_id = p_cell_id
-                 AND c.placement_epoch = p_epoch AND c.revision = p_revision
-                 AND c.kind = 'apply' AND c.state = 'pending' AND c.snapshot_digest = p_snapshot_digest) THEN
-        RETURN 'ahead';
+    -- An acknowledged command left a cell state behind in the same transaction.
+    IF NOT COALESCE(cmd.state = 'acknowledged' AND cmd.acked_resource_uid = p_resource_uid
+                    AND cmd.snapshot_digest = p_snapshot_digest
+                    AND st.bound_uid = p_resource_uid AND st.acked_epoch = p_epoch, false) THEN
+        RETURN 'stale';
     END IF;
-    RETURN 'stale';
+    UPDATE public.delivery_cell_states s
+    SET accepted_seq = p_seq, status_uid = p_resource_uid, status_epoch = p_epoch,
+        status_revision = p_revision, status_generation = p_generation,
+        status_observed_generation = p_observed_generation, status_ready = p_ready,
+        status_digest = p_snapshot_digest, status_received_at = clock_timestamp(),
+        updated_at = clock_timestamp()
+    WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
+    RETURN 'accepted';
 END
 $$;
 

@@ -532,6 +532,14 @@ func TestDeliveryStatusAheadOfTheAcknowledgementWaits(t *testing.T) {
 	}
 	op1 := uuid.NewString()
 	first := f.deliver(t, env, op1, "a")
+	// The only command is revision 1 of epoch 1: its digest under another key is no key.
+	for _, key := range []struct{ epoch, revision int64 }{{1, 7}, {3, 1}} {
+		st := f.status(t, env, "uid-1", 1, 1, false)
+		st.PlacementEpoch, st.Revision = key.epoch, key.revision
+		if err := f.dispatch.ReportStatus(context.Background(), st); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+			t.Fatalf("status of key (%d, %d) with the digest of key (1, 1): err = %v, want ErrDeliveryStatusStale", key.epoch, key.revision, err)
+		}
+	}
 	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-1", 1, 1, false)); !errors.Is(err, ports.ErrDeliveryStatusAheadOfAck) {
 		t.Fatalf("status before any acknowledgement: err = %v, want ErrDeliveryStatusAheadOfAck", err)
 	}
@@ -702,6 +710,12 @@ func TestDeliveryAcknowledgementOfARetirementIsRefused(t *testing.T) {
 	}
 	if err := f.dispatch.Acknowledge(context.Background(), ackOf(held[0], "uid-1", 1)); !errors.Is(err, ports.ErrDeliveryOperationNotSupported) {
 		t.Fatalf("err = %v, want ErrDeliveryOperationNotSupported", err)
+	}
+	// Nothing is applied under a retirement's key, so no status of it waits for anything.
+	st := statusOf(env, "uid-1", 1, 1, true)
+	st.CellID, st.SnapshotDigest = "cell-1", rev.SnapshotDigest
+	if err := f.dispatch.ReportStatus(context.Background(), st); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("status of the retirement's key: err = %v, want ErrDeliveryStatusStale", err)
 	}
 }
 
@@ -1134,4 +1148,83 @@ func TestDeliveryReplayNamesTheSameReplacedUID(t *testing.T) {
 			t.Fatalf("replay of the rebinding naming %q gone: err = %v, want ErrDeliveryClaimNotCurrent", gone, err)
 		}
 	}
+}
+
+// The first acknowledgement of an environment in a cell creates its cell state, so no row
+// lock of the cell state orders it with a status. The status locks the key's command, which
+// the acknowledgement locks first: in either order the status is ahead and then accepted, or
+// accepted, never stale (StatusBinding Receive is one step).
+func TestDeliveryFirstAcknowledgementAndStatusInBothOrders(t *testing.T) {
+	setup := func(t *testing.T, name string) (deliveryOutboxFixture, ports.DeliveryEnvironment, ports.DeliveryAck, ports.DeliveryStatus) {
+		f := newDeliveryOutboxFixture(t)
+		env := f.environment(t, doutTenant, name, "cell-0")
+		ack := ackOf(f.deliver(t, env, uuid.NewString(), "a"), "uid-1", 1)
+		return f, env, ack, f.status(t, env, "uid-1", 1, 1, true)
+	}
+	t.Run("acknowledgement first", func(t *testing.T) {
+		f, env, ack, st := setup(t, "first-ack")
+		ackTx, ackPID := f.beginWorker(t)
+		var id, claimID pgtype.UUID
+		if err := id.Scan(ack.Claim.CommandID); err != nil {
+			t.Fatal(err)
+		}
+		if err := claimID.Scan(ack.Claim.ClaimID); err != nil {
+			t.Fatal(err)
+		}
+		outcome, err := generated.New().AcknowledgeDeliveryCommand(context.Background(), ackTx, generated.AcknowledgeDeliveryCommandParams{
+			CellID: ack.Claim.CellID, ID: id, ClaimID: claimID, ResourceUid: ack.ResourceUID,
+			Generation: ack.Generation, SnapshotDigest: ack.SnapshotDigest,
+		})
+		if err != nil || outcome != "acknowledged" {
+			t.Fatalf("first acknowledgement in the held transaction: %q, %v", outcome, err)
+		}
+		done := make(chan struct{})
+		var statusErr error
+		go func() {
+			defer close(done)
+			statusErr = f.dispatch.ReportStatus(context.Background(), st)
+		}()
+		waitAnyBlockedBehind(t, f.worker, ackPID, done)
+		if err := ackTx.Commit(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if statusErr != nil {
+			t.Fatalf("status behind the first acknowledgement: err = %v, want accepted", statusErr)
+		}
+		if cs := f.cellState(t, env); cs.AcceptedSeq != 1 || cs.Status == nil {
+			t.Fatalf("cell state = %+v, want sequence 1 accepted", cs)
+		}
+	})
+	t.Run("status first", func(t *testing.T) {
+		f, env, ack, st := setup(t, "first-status")
+		statusTx, statusPID := f.beginWorker(t)
+		var envUID pgtype.UUID
+		if err := envUID.Scan(env.UID); err != nil {
+			t.Fatal(err)
+		}
+		outcome, err := generated.New().ReportDeliveryStatus(context.Background(), statusTx, generated.ReportDeliveryStatusParams{
+			Seq: st.Seq, ResourceUid: st.ResourceUID, Epoch: st.PlacementEpoch, Revision: st.Revision,
+			Generation: st.Generation, ObservedGeneration: st.ObservedGeneration, Ready: st.Ready,
+			SnapshotDigest: st.SnapshotDigest, EnvironmentUid: envUID, CellID: st.CellID,
+		})
+		if err != nil || outcome != "ahead" {
+			t.Fatalf("status in the held transaction: %q, %v, want ahead", outcome, err)
+		}
+		done := make(chan struct{})
+		var ackErr error
+		go func() {
+			defer close(done)
+			ackErr = f.dispatch.Acknowledge(context.Background(), ack)
+		}()
+		waitAnyBlockedBehind(t, f.worker, statusPID, done)
+		if err := statusTx.Commit(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if ackErr != nil {
+			t.Fatal(ackErr)
+		}
+		f.report(t, st)
+	})
 }
