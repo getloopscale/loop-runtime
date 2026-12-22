@@ -17,6 +17,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/environments/environmentshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/placement/placementadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/source"
+	"github.com/getloopscale/loop-runtime/api/internal/teams"
 	"github.com/getloopscale/loop-runtime/api/internal/teams/teamshttp"
 
 	"github.com/getloopscale/loop-runtime/api/internal/release"
@@ -307,7 +308,10 @@ func wireDatabaseHandlers(sc *server.Config, w serverWiring) {
 	sc.BillingHandler = billingHandler
 	// One team store serves the team admin endpoints and the /whoami lookup.
 	teamStore := &store.PostgresTeamStore{DB: d}
-	sc.TeamHandler = teamshttp.NewTeamHandler(teamStore)
+	// An address with no user yet is invited, and every seat is taken in the
+	// transaction that writes it (loop-console#880).
+	sc.TeamHandler = teamshttp.NewTeamHandler(teamStore).WithInvites(teamStore).
+		WithSeatLimit(seatCheck(w), w.cfg.BillingUpgradeURL)
 	sc.AuthUserLookup = teamStore
 	sc.ActiveTeamStore = store.NewPostgresActiveTeamStore(d)
 	sc.AuditHandler = audithttp.NewAuditHandler(&store.PostgresAuditStore{DB: d})
@@ -499,4 +503,16 @@ type planUsage struct {
 
 func (u planUsage) EnvironmentsBeyondProduction(ctx context.Context, tenantID, project string) (int, error) {
 	return u.environments.EnvironmentsBeyondProduction(ctx, tenantID, project)
+}
+
+// seatCheck holds a team to its plan's seat limit; nil, no check, without a
+// plan limiter (no database).
+func seatCheck(w serverWiring) teams.SeatCheck {
+	if w.dbDeps == nil || w.dbDeps.PlanLimiter == nil {
+		return nil
+	}
+	limiter := w.dbDeps.PlanLimiter
+	return func(ctx context.Context, tenantID string, inUse int) (enforcement.LimitResult, error) {
+		return limiter.CheckUsage(ctx, tenantID, "seats", func(context.Context, string) (int, error) { return inUse, nil })
+	}
 }

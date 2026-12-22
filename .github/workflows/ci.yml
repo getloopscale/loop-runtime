@@ -796,6 +796,41 @@ jobs:
           set -euo pipefail
           docker buildx build -f operators/Dockerfile.tenant-operator -t loop-runtime-tenant-operator:ci --load .
           docker run --rm --read-only loop-runtime-tenant-operator:ci --help
+      - name: Build the cell operator image and start the delivery agent in it
+        run: |
+          set -euo pipefail
+          docker buildx build -f operators/Dockerfile.cell-operator -t loop-runtime-cell-operator:ci --load .
+          # Without credentials the agent must refuse to start, and say why: the binary
+          # parsed its settings and reached the cell's credentials.
+          if out=$(docker run --rm --read-only loop-runtime-cell-operator:ci --controller=delivery-agent \
+              --cell-id=cell-0 --gateway-url=https://cells.invalid --credentials-dir=/nonexistent 2>&1); then
+            echo "the delivery agent started without credentials" >&2
+            exit 1
+          fi
+          grep -F "load the cell's credentials from /nonexistent" <<<"$out"
+          # With credentials mounted as the kubelet mounts the chart's Secret (root's
+          # files, mode 0440, directory and files in the pod's fsGroup 65532), the image's
+          # user reads them and the agent goes on to the cluster, which this container has
+          # none of.
+          creds=$(mktemp -d)
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+            -subj /CN=cell-0 -keyout "$creds/tls.key" -out "$creds/tls.crt" 2>/dev/null
+          cp "$creds/tls.crt" "$creds/ca.crt"
+          # The files first: once the directory is root's, the runner cannot list it.
+          chmod 0440 "$creds"/*
+          sudo chown 0:65532 "$creds" "$creds"/*
+          sudo chmod 0750 "$creds"
+          if out=$(docker run --rm --read-only --group-add 65532 -v "$creds:/var/run/loop-runtime/cell:ro" \
+              loop-runtime-cell-operator:ci --controller=delivery-agent --cell-id=cell-0 \
+              --gateway-url=https://cells.invalid --credentials-dir=/var/run/loop-runtime/cell 2>&1); then
+            echo "the delivery agent started without a cluster" >&2
+            exit 1
+          fi
+          if grep -F "load the cell's credentials" <<<"$out"; then
+            echo "the image's user could not read credentials mounted as the chart mounts them" >&2
+            exit 1
+          fi
+          grep -F "kubeconfig" <<<"$out"
 
   # TLA+ models of the customer delivery protocol (#1064) and of the source
   # archive objects (#1072), checked by TLC through formal.yml on a pull request

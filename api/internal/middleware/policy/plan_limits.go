@@ -76,6 +76,15 @@ func PlanLimits(
 	}
 }
 
+// WritePlanLimitExceeded answers 402 PLAN_LIMIT_EXCEEDED with the body the
+// middleware writes, for a handler that checks a limit inside its own
+// transaction (the team seats, #880).
+func WritePlanLimitExceeded(w http.ResponseWriter, result enforcement.LimitResult, upgradeURL string) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusPaymentRequired)
+	return json.NewEncoder(w).Encode(planLimitExceededBody(result, upgradeURL))
+}
+
 // planLimitExceededBody is the 402 body. Its field names are a stability
 // contract with the CLI and the dashboard: add fields, never rename.
 func planLimitExceededBody(result enforcement.LimitResult, upgradeURL string) map[string]interface{} {

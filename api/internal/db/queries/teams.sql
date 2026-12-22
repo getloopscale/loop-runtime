@@ -74,3 +74,69 @@ FROM users WHERE username = $1;
 -- Principal lookup; JWT middleware authenticates upstream.
 SELECT id, username, COALESCE(email, '') AS email, COALESCE(display_name, '') AS display_name
 FROM users WHERE lower(email) = lower($1);
+
+-- name: CountSeatsInUse :one
+-- Plan enforcement: seats in use, gated against plan_limits.seats. A pending,
+-- unexpired invite holds its seat until it is accepted, revoked or expires
+-- (migration 000097).
+SELECT (
+    (SELECT COUNT(*) FROM tenant_members WHERE tenant_members.tenant_id = $1)
+  + (SELECT COUNT(*) FROM team_invites
+      WHERE team_invites.tenant_id = $1 AND accepted_at IS NULL AND expires_at > now())
+)::int AS seats;
+
+-- name: UpsertTeamInvite :one
+-- Inviting an address again refreshes its pending invite: new role, inviter
+-- and expiry.
+INSERT INTO team_invites (tenant_id, email, role, invited_by, expires_at)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (tenant_id, email) WHERE accepted_at IS NULL
+DO UPDATE SET role = EXCLUDED.role, invited_by = EXCLUDED.invited_by,
+              created_at = now(), expires_at = EXCLUDED.expires_at
+RETURNING id, email, role, created_at, expires_at;
+
+-- name: ListPendingTeamInvites :many
+-- Expired invites are listed too, so the team can see and revoke them.
+SELECT id, email, role, created_at, expires_at
+FROM team_invites
+WHERE tenant_id = $1 AND accepted_at IS NULL
+ORDER BY created_at, email;
+
+-- name: DeleteTeamInvite :execrows
+DELETE FROM team_invites
+WHERE tenant_id = $1 AND id = $2 AND accepted_at IS NULL;
+
+-- name: LockPendingTeamInvite :many
+-- The address's pending, unexpired invite, which holds a seat, locked for the
+-- rest of the transaction. loop-console locks the same row to accept it, so an
+-- acceptance and a refresh or an addition never both act on it: the second one
+-- reads the row again once the first commits, and no longer finds it if it
+-- was accepted.
+SELECT id FROM team_invites
+WHERE tenant_id = $1 AND email = $2 AND accepted_at IS NULL AND expires_at > now()
+FOR UPDATE;
+
+-- name: IsTenantMemberByEmail :one
+-- Whether the address belongs to a member of the tenant; addresses are compared
+-- in their normalized form.
+SELECT EXISTS (
+    SELECT 1 FROM tenant_members m JOIN users u ON u.id = m.user_id
+    WHERE m.tenant_id = sqlc.arg(tenant_id) AND lower(btrim(u.email)) = sqlc.arg(email)::text
+) AS member;
+
+-- name: IsTenantMember :one
+SELECT EXISTS (
+    SELECT 1 FROM tenant_members WHERE tenant_id = $1 AND user_id = $2
+) AS member;
+
+-- name: LockTeamSeats :exec
+-- Serializes every operation that takes a seat of the team, for the rest of the
+-- transaction. loop-console takes the same lock, on the same key, to accept an
+-- invite (acceptInvites in its internal/auth/tenant.go), so an acceptance never
+-- runs between a count here and the write after it.
+SELECT pg_advisory_xact_lock(hashtext('team-seats:' || $1::text));
+
+-- name: DeletePendingTeamInviteByEmail :exec
+-- A person added directly no longer needs the invite that held their seat.
+DELETE FROM team_invites
+WHERE tenant_id = $1 AND email = $2 AND accepted_at IS NULL;

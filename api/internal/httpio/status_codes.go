@@ -20,6 +20,8 @@ var apiStatusByCode = map[string]int{
 	"USER_NOT_FOUND":        http.StatusNotFound, // teams/teamshttp
 	"MEMBER_NOT_FOUND":      http.StatusNotFound, // teams/teamshttp
 	"TEAM_MEMBER_NOT_FOUND": http.StatusNotFound, // teams/teamshttp (remove)
+	"INVITE_NOT_FOUND":      http.StatusNotFound, // teams/teamshttp (revoke an invite)
+	"ALREADY_MEMBER":        http.StatusConflict, // teams/teamshttp (invite an address a member has)
 	"APP_NOT_FOUND":         http.StatusNotFound, // scaling/scalinghttp — app the project does not declare
 	"INVALID_ENVIRONMENT":   http.StatusBadRequest,
 	"INVALID_CALLBACK":      http.StatusBadRequest, // builds — build completion callback

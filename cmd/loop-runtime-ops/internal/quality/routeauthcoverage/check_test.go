@@ -272,7 +272,9 @@ func TestCheck_RealTreeStillPasses(t *testing.T) {
 	// DELETE answered with 202 (#1011).
 	// 2026-12-20, later: 34 chained. GET /api/v1/admin/tenants/{tenant}/builds/{id}/logs
 	// serves on-call the unfiltered logs the user route's ?mode=debug served (#1014).
-	if out.PassCount != 84 {
-		t.Errorf("expected the 84 routes the AST enumerator sees (50 direct + 34 in the `r.With(...)` shape, measured 2026-12-20); got %d — if this changed on purpose, update the number and say why", out.PassCount)
+	// 2026-12-22: 35 chained. DELETE /api/v1/teams/invites/{inviteID} revokes a pending
+	// team invite (getloopscale/loop-console#880).
+	if out.PassCount != 85 {
+		t.Errorf("expected the 85 routes the AST enumerator sees (50 direct + 35 in the `r.With(...)` shape, measured 2026-12-22); got %d; if this changed on purpose, update the number and say why", out.PassCount)
 	}
 }

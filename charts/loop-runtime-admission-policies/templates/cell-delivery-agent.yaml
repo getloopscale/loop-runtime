@@ -1,0 +1,112 @@
+{{- if and .Values.vaps.cellDelivery .Values.cellDelivery.agent.enabled }}
+{{- $agent := .Values.cellDelivery.agent }}
+{{- $sa := .Values.cellDelivery.agentServiceAccount }}
+{{- $cellID := required "cellDelivery.agent.cellID is required when the agent is enabled" $agent.cellID }}
+{{- $gatewayURL := required "cellDelivery.agent.gatewayURL is required when the agent is enabled" $agent.gatewayURL }}
+{{- $secret := $agent.credentialsSecret }}
+{{- $repository := $agent.image.repository }}
+{{- if $agent.image.registry }}
+{{- $repository = printf "%s/%s" ($agent.image.registry | trimSuffix "/") $agent.image.repository }}
+{{- end }}
+{{- $image := "" }}
+{{- if $agent.image.digest }}
+{{- $image = printf "%s@%s" $repository $agent.image.digest }}
+{{- else }}
+{{- $image = printf "%s:%s" $repository (required "cellDelivery.agent.image.tag (or image.digest) is required when the agent is enabled" $agent.image.tag) }}
+{{- end }}
+# The cell's delivery agent (#1094): it claims the cell's commands from the API's cell
+# gateway over mutual TLS and writes each revision as the environment's EnvironmentRelease,
+# as {{ $sa }} (rbac-cell-delivery.yaml). One pod holds the lease and works; the other
+# waits for it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loop-runtime-delivery-agent
+  namespace: loop-runtime-system
+  labels:
+    app.kubernetes.io/name: loop-runtime-delivery-agent
+    app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+spec:
+  replicas: {{ $agent.replicas }}
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loop-runtime-delivery-agent
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: loop-runtime-delivery-agent
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    spec:
+      serviceAccountName: {{ $sa }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        # The image runs as distroless's nonroot user, 65532. The Secret's files are
+        # root's and readable by the pod's fsGroup only.
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: loop-runtime-delivery-agent
+      containers:
+        - name: agent
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ $agent.image.pullPolicy | default "IfNotPresent" }}
+          args:
+            - --controller=delivery-agent
+            - --cell-id={{ $cellID }}
+            - --gateway-url={{ $gatewayURL }}
+            - --credentials-dir=/var/run/loop-runtime/cell
+            - --platform-namespace=loop-runtime-system
+            - --health-probe-bind-address=:8081
+          ports:
+            - name: health
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 10
+          resources:
+            {{- toYaml $agent.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: cell-credentials
+              mountPath: /var/run/loop-runtime/cell
+              readOnly: true
+      volumes:
+        # Mounted without subPath, so the kubelet swaps the files when the Secret changes.
+        - name: cell-credentials
+          secret:
+            secretName: {{ $secret }}
+            defaultMode: 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+              - key: ca.crt
+                path: ca.crt
+{{- end }}
