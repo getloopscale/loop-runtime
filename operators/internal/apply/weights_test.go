@@ -75,7 +75,9 @@ func TestRecoveredWeightsAreTheBootstrapOrTheStepWeight(t *testing.T) {
 // status names the step and its weights, the weighted service at 80/20, two Services
 // selecting their ReplicaSets, and one ready pod behind each.
 type canaryFixture struct {
-	t     *testing.T
+	// rolloutFields are the managed fields the Rollout reads with: the fake client keeps none.
+	rolloutFields []metav1.ManagedFieldsEntry
+	t             *testing.T
 	a     *Applier
 	c     client.Client
 	w     WeightedRoute
@@ -100,6 +102,15 @@ func newCanaryFixture(t *testing.T) *canaryFixture {
 	// The fake client assigns no UID on CREATE; the API server does.
 	created := 0
 	c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			if obj.GetObjectKind().GroupVersionKind().Kind == "Rollout" && f.rolloutFields != nil {
+				obj.SetManagedFields(f.rolloutFields)
+			}
+			return nil
+		},
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			if obj.GetUID() == "" {
 				created++
@@ -327,5 +338,37 @@ func TestARecoveryStaysOpenUntilTheDistributionIsProvenAgain(t *testing.T) {
 	}
 	if d := f.safe(); d.WeightedUID == "u-ts" || d.Weights["web-canary"] != 20 {
 		t.Errorf("safe %+v, want the 20%% step on the recreated object", d)
+	}
+}
+
+// Found while sweeping #1074 for partial failures: someone pauses the Rollout while a
+// recovery runs, between its pause and its resume. The resume used to remove that pause.
+// The recovery resumes only a pause it alone holds; another holder's pause stays, and the
+// recovery waits for the return like it does for a Rollout paused before the loss.
+func TestARecoveryKeepsAPauseSomeoneElseSet(t *testing.T) {
+	ctx := context.Background()
+	f := newCanaryFixture(t)
+	f.observe(true)
+	if err := f.c.Delete(ctx, f.unstructured(gvkTraefikSvcTest, "web")); err != nil {
+		t.Fatal(err)
+	}
+	f.probe.err = errors.New("stop before resuming")
+	if _, err := f.a.RecoverWeightedService(ctx, f.w); err == nil {
+		t.Fatal("the recovery went on past a failing probe")
+	}
+	// The Rollout is paused by the recovery; someone else now holds the pause too.
+	f.rolloutFields = []metav1.ManagedFieldsEntry{{Manager: "kubectl-argo-rollouts", Operation: metav1.ManagedFieldsOperationUpdate,
+		APIVersion: "argoproj.io/v1alpha1", FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:paused":{}}}`)}}}
+	f.probe.err = nil
+	steps, err := f.a.RecoverWeightedService(ctx, f.w)
+	if !errors.Is(err, ErrAwaitingReturn) || !slices.Contains(steps, StepResumed) {
+		t.Fatalf("steps %v err %v, want resumed (as far as it may) and awaiting the return", steps, err)
+	}
+	r := f.unstructured(gvkRolloutTest, "web")
+	if err := f.c.Get(ctx, client.ObjectKeyFromObject(r), r); err != nil {
+		t.Fatal(err)
+	}
+	if paused, _, _ := unstructured.NestedBool(r.Object, "spec", "paused"); !paused {
+		t.Error("the recovery removed a pause someone else holds")
 	}
 }

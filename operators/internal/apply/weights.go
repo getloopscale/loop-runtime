@@ -456,6 +456,16 @@ func (a *Applier) recoveryStep(ctx context.Context, w WeightedRoute, st *recover
 		if st.WasPaused {
 			return nil
 		}
+		others, err := a.pausedByOthers(ctx, w.Rollout, st.Safe.RolloutUID)
+		if err != nil {
+			return err
+		}
+		if others != "" {
+			// Someone paused the Rollout while the recovery ran: that pause stays, and the
+			// recovery waits for the return as for a Rollout paused before the loss.
+			st.WasPaused = true
+			return nil
+		}
 		return a.setRolloutPaused(ctx, w.Rollout, st.Safe.RolloutUID, false)
 	case StepReturned:
 		proven, why, err := a.ObserveWeights(ctx, w)
@@ -566,6 +576,36 @@ func (a *Applier) ownedObject(ctx context.Context, ref ObjectRef) (*unstructured
 		return nil, err
 	}
 	return live, nil
+}
+
+// pausedByOthers names who besides the recovery holds spec.paused of the Rollout, or "".
+// The recovery pauses with a merge patch of the declarative manager (an Update); any other
+// owner of the field, or a pause no entry owns, is someone else's.
+func (a *Applier) pausedByOthers(ctx context.Context, ref ObjectRef, uid types.UID) (string, error) {
+	live, err := a.get(ctx, ref)
+	if err != nil {
+		return "", err
+	}
+	if live == nil || live.GetUID() != uid {
+		return "", fmt.Errorf("%w: %s is no longer UID %s", ErrRecoveryMismatch, ref, uid)
+	}
+	paused, _, _ := unstructured.NestedBool(live.Object, "spec", "paused")
+	if !paused {
+		return "", nil
+	}
+	entries, err := ownerEntries(live, "spec.paused")
+	if err != nil {
+		return "", err
+	}
+	if len(entries) == 0 {
+		return "an owner the managed fields do not name", nil
+	}
+	for _, e := range entries {
+		if e.Manager != ManagerDeclarative || e.Operation != metav1.ManagedFieldsOperationUpdate || e.Subresource != "" {
+			return e.Manager + "/" + string(e.Operation), nil
+		}
+	}
+	return "", nil
 }
 
 func (a *Applier) safeDistribution(ctx context.Context, ref ObjectRef) (SafeDistribution, error) {
