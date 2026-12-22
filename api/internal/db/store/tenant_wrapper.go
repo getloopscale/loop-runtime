@@ -119,12 +119,27 @@ func (s *TenantStoreSqlc) DeleteTenantsFKOrdered(ctx context.Context, tenantIDs 
 		fn    func() (int64, error)
 		tally *int64
 	}
+	// The tenants rows first, in id order: a publish reserves a source archive under its
+	// tenant and so waits for this transaction, then fails, instead of adding an archive
+	// the queue below would not list.
+	if _, err := s.q.AdminLockTenantsForEviction(ctx, dbtx, tenantIDs); err != nil {
+		return counts, fmt.Errorf("tenant store: lock the tenants to evict: %w", err)
+	}
 	steps := []step{
 		// The builds name the team's image repositories: queue those before the builds go,
 		// in this transaction, for the registry cleanup to delete (#1018).
 		{"registry_repositories", func() (int64, error) {
 			return (&PostgresRegistryRepositoryQueue{}).QueueTeam(ctx, dbtx, tenantIDs)
 		}, &counts.RegistryRepositories},
+		// The tenants' source archives cascade away with them; queue the removal of their
+		// objects first, in this transaction, or the collector never finds them again.
+		{"source_archives", func() (int64, error) {
+			n, err := generated.New().QueueTeamSourceDeletions(ctx, dbtx, tenantIDs)
+			if err != nil {
+				return 0, fmt.Errorf("queue the source archives of %d teams: %w", len(tenantIDs), err)
+			}
+			return n, nil
+		}, &counts.SourceArchives},
 		{"environment_targets", func() (int64, error) { return s.q.AdminEvictEnvironmentTargets(ctx, dbtx, tenantIDs) }, &counts.EnvironmentTargets},
 		{"releases", func() (int64, error) { return s.q.AdminEvictReleases(ctx, dbtx, tenantIDs) }, &counts.Releases},
 		{"build_apps", func() (int64, error) { return s.q.AdminEvictBuildApps(ctx, dbtx, tenantIDs) }, &counts.BuildApps},

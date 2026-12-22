@@ -18,6 +18,9 @@
 -- continues above it. A new UID is bound only by an acknowledgement under a current claim
 -- that shows the bound one gone; the old UID is retired for good, the status taken from it
 -- is forgotten, and the accepted sequence stays.
+--
+-- Threat model, as in 000092: the schema's owner is trusted, and the serving roles reach
+-- these tables only through the functions granted to them.
 
 BEGIN;
 
@@ -89,22 +92,170 @@ CREATE POLICY delivery_retired_uids_tenant_isolation ON delivery_retired_uids
     USING      (tenant_id = current_setting('app.tenant_id', true))
     WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 
--- Privileges, as in 000092: the worker role serves the cells' agents and is the only one
--- that acknowledges, binds and accepts statuses. It never deletes a row, never rewrites a
--- retired UID, and moves only the columns of a cell state that the protocol moves. The
--- request role reads statuses and nothing else.
+-- The transitions, as in 000092: functions that run as the schema's owner, which the worker
+-- role calls; it writes none of these tables directly. Each returns its outcome rather than
+-- raising it, so what the outcome writes (a blocked command, a dropped claim) commits with
+-- the statement.
+CREATE POLICY delivery_cell_states_worker_functions ON delivery_cell_states TO CURRENT_USER
+    USING (session_user = 'loop_runtime_worker') WITH CHECK (session_user = 'loop_runtime_worker');
+CREATE POLICY delivery_retired_uids_worker_functions ON delivery_retired_uids TO CURRENT_USER
+    USING (session_user = 'loop_runtime_worker') WITH CHECK (session_user = 'loop_runtime_worker');
+
+-- Records the agent's reply after it wrote a claimed command and read it back
+-- (AckAttempt Accept; StatusBinding Bind and Rebind). The cell's command is locked first.
+-- Outcomes:
+--   acknowledged  the command is acknowledged and the UID bound
+--   replayed      the same reply was already recorded under this claim
+--   not_current   the claim is not the current, unexpired claim of a pending command of the
+--                 cell (an expired one is dropped for good)
+--   not_apply     a retirement is confirmed by its cleanup, not by an acknowledgement
+--   diverged      the cell holds other manifests under the command's key: the command is
+--                 blocked and nothing delivers it again
+--   uid_not_bound the UID is not the bound one, and the reply does not show the bound one gone
+--   uid_retired   the UID was replaced earlier and is never bound again
+-- The first acknowledgement of the environment in the cell binds the UID it read back. A
+-- reply that shows the bound UID gone retires it, forgets the status taken from it, keeps
+-- the accepted sequence and binds the new one. The command's lock serializes every binding
+-- of the environment in the cell: only one command of the pair is pending.
+CREATE FUNCTION delivery_acknowledge_command(p_cell_id TEXT, p_id UUID, p_claim_id UUID,
+    p_resource_uid TEXT, p_generation BIGINT, p_snapshot_digest TEXT, p_replaces_uid TEXT)
+RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    cmd public.delivery_commands;
+    st  public.delivery_cell_states;
+BEGIN
+    SELECT * INTO cmd FROM public.delivery_commands c
+    WHERE c.id = p_id AND c.cell_id = p_cell_id
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN 'not_current';
+    END IF;
+    IF cmd.claim_id = p_claim_id AND cmd.state = 'acknowledged' THEN
+        IF cmd.acked_resource_uid = p_resource_uid AND cmd.acked_generation = p_generation
+           AND cmd.snapshot_digest = p_snapshot_digest THEN
+            RETURN 'replayed';
+        END IF;
+        RETURN 'not_current';
+    END IF;
+    IF cmd.claim_id = p_claim_id AND cmd.state = 'blocked' THEN
+        RETURN 'diverged';
+    END IF;
+    cmd := public.delivery_current_claim(p_cell_id, p_id, p_claim_id);
+    IF cmd.id IS NULL THEN
+        RETURN 'not_current';
+    END IF;
+    IF cmd.kind <> 'apply' THEN
+        RETURN 'not_apply';
+    END IF;
+    IF p_snapshot_digest IS DISTINCT FROM cmd.snapshot_digest THEN
+        UPDATE public.delivery_commands c
+        SET state = 'blocked', completed_at = clock_timestamp(), updated_at = clock_timestamp(),
+            last_error = format('the cell holds digest %s under revision %s, not %s',
+                p_snapshot_digest, cmd.revision, cmd.snapshot_digest)
+        WHERE c.id = p_id;
+        RETURN 'diverged';
+    END IF;
+
+    SELECT * INTO st FROM public.delivery_cell_states s
+    WHERE s.environment_uid = cmd.environment_uid AND s.cell_id = cmd.cell_id;
+    IF NOT FOUND OR st.bound_uid <> p_resource_uid THEN
+        IF FOUND AND p_replaces_uid IS DISTINCT FROM st.bound_uid THEN
+            RETURN 'uid_not_bound';
+        END IF;
+        IF EXISTS (SELECT 1 FROM public.delivery_retired_uids r
+                   WHERE r.environment_uid = cmd.environment_uid AND r.cell_id = cmd.cell_id
+                     AND r.resource_uid = p_resource_uid) THEN
+            RETURN 'uid_retired';
+        END IF;
+        IF st.environment_uid IS NULL THEN
+            INSERT INTO public.delivery_cell_states (environment_uid, cell_id, tenant_id, bound_uid,
+                acked_epoch, acked_revision, bound_at, updated_at)
+            VALUES (cmd.environment_uid, cmd.cell_id, cmd.tenant_id, p_resource_uid,
+                cmd.placement_epoch, cmd.revision, clock_timestamp(), clock_timestamp());
+        ELSE
+            INSERT INTO public.delivery_retired_uids (environment_uid, cell_id, tenant_id, resource_uid)
+            VALUES (cmd.environment_uid, cmd.cell_id, cmd.tenant_id, st.bound_uid);
+            UPDATE public.delivery_cell_states s
+            SET bound_uid = p_resource_uid, status_uid = NULL, status_epoch = NULL, status_revision = NULL,
+                status_generation = NULL, status_observed_generation = NULL, status_ready = false,
+                status_digest = NULL, status_received_at = NULL,
+                bound_at = clock_timestamp(), updated_at = clock_timestamp()
+            WHERE s.environment_uid = cmd.environment_uid AND s.cell_id = cmd.cell_id;
+        END IF;
+    END IF;
+
+    -- The acknowledged key only grows: only the newest command of the pair is pending.
+    UPDATE public.delivery_cell_states s
+    SET acked_epoch = cmd.placement_epoch, acked_revision = cmd.revision, updated_at = clock_timestamp()
+    WHERE s.environment_uid = cmd.environment_uid AND s.cell_id = cmd.cell_id;
+    -- The claim stays on the acknowledged command, so the same reply sent again is recognised.
+    UPDATE public.delivery_commands c
+    SET state = 'acknowledged', acked_resource_uid = p_resource_uid, acked_generation = p_generation,
+        completed_at = clock_timestamp(), updated_at = clock_timestamp()
+    WHERE c.id = p_id;
+    RETURN 'acknowledged';
+END
+$$;
+
+-- Accepts one status of an environment's EnvironmentRelease in the cell: only from the
+-- bound UID, with a sequence above the last one accepted, for the acknowledged epoch and a
+-- key at or below the acknowledged one. Outcomes: accepted; stale (another UID, an old
+-- sequence or an older epoch); ahead (no acknowledgement yet, or a key or epoch the cell
+-- has not acknowledged: the agent reports it again after the acknowledgement).
+CREATE FUNCTION delivery_report_status(p_cell_id TEXT, p_environment_uid UUID, p_resource_uid TEXT,
+    p_seq BIGINT, p_epoch BIGINT, p_revision BIGINT, p_generation BIGINT, p_observed_generation BIGINT,
+    p_ready BOOLEAN, p_snapshot_digest TEXT)
+RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    st public.delivery_cell_states;
+BEGIN
+    UPDATE public.delivery_cell_states s
+    SET accepted_seq = p_seq, status_uid = p_resource_uid, status_epoch = p_epoch,
+        status_revision = p_revision, status_generation = p_generation,
+        status_observed_generation = p_observed_generation, status_ready = p_ready,
+        status_digest = p_snapshot_digest, status_received_at = clock_timestamp(),
+        updated_at = clock_timestamp()
+    WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id
+      AND s.bound_uid = p_resource_uid
+      AND s.accepted_seq < p_seq
+      AND s.acked_epoch = p_epoch
+      AND s.acked_revision >= p_revision;
+    IF FOUND THEN
+        RETURN 'accepted';
+    END IF;
+    SELECT * INTO st FROM public.delivery_cell_states s
+    WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
+    IF NOT FOUND THEN
+        RETURN 'ahead';
+    END IF;
+    IF st.bound_uid <> p_resource_uid OR st.accepted_seq >= p_seq OR p_epoch < st.acked_epoch THEN
+        RETURN 'stale';
+    END IF;
+    RETURN 'ahead';
+END
+$$;
+
+-- Privileges, as in 000092: the serving roles read these tables and write none of them; the
+-- worker role, which serves the cells' agents, executes the two functions above.
 REVOKE ALL ON delivery_cell_states, delivery_retired_uids FROM PUBLIC;
+REVOKE ALL ON FUNCTION delivery_acknowledge_command(TEXT, UUID, UUID, TEXT, BIGINT, TEXT, TEXT),
+    delivery_report_status(TEXT, UUID, TEXT, BIGINT, BIGINT, BIGINT, BIGINT, BIGINT, BOOLEAN, TEXT)
+    FROM PUBLIC;
 REVOKE ALL ON delivery_cell_states, delivery_retired_uids FROM loop_runtime_worker;
-GRANT SELECT, INSERT ON delivery_cell_states, delivery_retired_uids TO loop_runtime_worker;
-GRANT UPDATE (bound_uid, acked_epoch, acked_revision, accepted_seq, status_uid, status_epoch,
-    status_revision, status_generation, status_observed_generation, status_ready, status_digest,
-    status_received_at, bound_at, updated_at)
-    ON delivery_cell_states TO loop_runtime_worker;
-GRANT UPDATE (acked_resource_uid, acked_generation) ON delivery_commands TO loop_runtime_worker;
+GRANT SELECT ON delivery_cell_states, delivery_retired_uids TO loop_runtime_worker;
+GRANT EXECUTE ON FUNCTION delivery_acknowledge_command(TEXT, UUID, UUID, TEXT, BIGINT, TEXT, TEXT),
+    delivery_report_status(TEXT, UUID, TEXT, BIGINT, BIGINT, BIGINT, BIGINT, BIGINT, BOOLEAN, TEXT)
+    TO loop_runtime_worker;
 CREATE POLICY delivery_cell_states_worker_cross_tenant ON delivery_cell_states
-    TO loop_runtime_worker USING (true) WITH CHECK (true);
+    FOR SELECT TO loop_runtime_worker USING (true);
 CREATE POLICY delivery_retired_uids_worker_cross_tenant ON delivery_retired_uids
-    TO loop_runtime_worker USING (true) WITH CHECK (true);
+    FOR SELECT TO loop_runtime_worker USING (true);
 
 DO $$
 BEGIN

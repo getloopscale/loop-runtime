@@ -119,9 +119,9 @@ tasks:
             env PGPASSWORD="$PG_ADMIN_PASS" psql -U postgres -c "CREATE DATABASE $DB OWNER {{.PG_USER}}"
           echo "$DB database: ensured"
         done
-      # Post-sync: MinIO lifecycle rules (Job spec immutable — delete-and-recreate)
-      - kubectl --context {{.CORE_CONTEXT}} delete job minio-lifecycle-setup -n loop-runtime-system --ignore-not-found 2>/dev/null
-      - kubectl --context {{.CORE_CONTEXT}} apply -f infra/helm/minio/lifecycle-job.yaml
+      # No MinIO lifecycle job: the sources in loop-runtime-builds are collected by
+      # reference and never expire by age, and the dependency cache in
+      # loop-runtime-build-cache has no expiry yet (#1095).
       # Post-sync: the Ory edge NodePorts. infra/k3d/core-cluster.yaml reserves host
       # ports 14433/14444 for them and the Caddyfile logs in through them; only
       # `task cloud:setup` used to apply these, and setup never called it, so a
@@ -937,7 +937,7 @@ tasks:
         # Pinned Tilt env vars to :v0.1.0; the build must publish BOTH
         # :latest AND :v0.1.0 so api/internal/builds/argo/cosign.go can resolve
         # via LOOP_RUNTIME_CLONE_IMAGE env var.
-        docker build -t localhost:5000/loop-runtime-clone-runner:latest infra/images/clone-runner/
+        docker build -t localhost:5000/loop-runtime-clone-runner:latest -f infra/images/clone-runner/Dockerfile .
         docker tag  localhost:5000/loop-runtime-clone-runner:latest localhost:5000/loop-runtime-clone-runner:v0.1.0
         docker push localhost:5000/loop-runtime-clone-runner:latest
         docker push localhost:5000/loop-runtime-clone-runner:v0.1.0

@@ -151,6 +151,35 @@ func (q *Queries) AdminEvictTenants(ctx context.Context, db DBTX, dollar_1 []str
 	return result.RowsAffected(), nil
 }
 
+const adminLockTenantsForEviction = `-- name: AdminLockTenantsForEviction :many
+SELECT id FROM tenants WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE
+`
+
+// tenantpredicate:exempt
+// First step of an eviction: locks the tenants rows, in id order so two evictions cannot
+// deadlock. A row inserted under a tenant (a source archive's reservation) takes a key
+// share lock on it, so it waits for the eviction and then fails, and nothing the eviction
+// listed can be added to behind it.
+func (q *Queries) AdminLockTenantsForEviction(ctx context.Context, db DBTX, dollar_1 []string) ([]string, error) {
+	rows, err := db.Query(ctx, adminLockTenantsForEviction, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const cancelPendingDeletion = `-- name: CancelPendingDeletion :exec
 DELETE FROM tenants_pending_deletion
 WHERE tenant_id = $1

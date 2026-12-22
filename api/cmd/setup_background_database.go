@@ -7,6 +7,7 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/getloopscale/loop-runtime/api/internal/backgroundloops"
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 )
@@ -35,27 +36,5 @@ import (
 // it is a silent no-op — so the guard turns it into a boot failure naming the
 // variable to set.
 func setupBackgroundDatabase(cfg config.Config, logger *slog.Logger) (*db.PgxAdapter, error) {
-	adapter, err := db.NewPool(context.Background(), cfg.EffectiveWorkerDatabaseURL(), backgroundPoolConfig(cfg))
-	if err != nil {
-		return nil, err
-	}
-
-	if err := db.AssertBackgroundPoolCrossTenant(context.Background(), adapter.Pool); err != nil {
-		adapter.Close()
-		return nil, err
-	}
-
-	// The posture is logged, not merely asserted: an operator reading the boot
-	// output should be able to see WHICH policy grants the traversal, without
-	// opening a psql session. A reach nobody can name is the thing this whole
-	// line of work removed.
-	posture, perr := db.MeasureBackgroundReach(context.Background(), adapter.Pool, "audit_log")
-	if perr == nil {
-		logger.Info("background pool cross-tenant reach verified",
-			"role", posture.Role,
-			"policy", posture.Policy,
-			"worker_role_configured", cfg.WorkerRoleEnabled())
-	}
-
-	return adapter, nil
+	return backgroundloops.OpenDatabase(context.Background(), cfg, logger)
 }

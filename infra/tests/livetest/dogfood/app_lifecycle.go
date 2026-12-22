@@ -33,6 +33,7 @@ import (
 	"time"
 
 	apiv1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/pkg/sourceupload"
 )
 
 // The building blocks of the app lifecycle journey
@@ -349,17 +350,18 @@ func (e *Engine) UploadSource(ctx context.Context, manifest, bundle []byte) (str
 	if err := form.Close(); err != nil {
 		return "", err
 	}
-	var answer struct {
-		CommitSHA string `json:"commit_sha"`
-	}
+	var answer json.RawMessage
 	headers := map[string]string{"Content-Type": form.FormDataContentType()}
 	if err := e.do(ctx, http.MethodPost, "/api/v1/source/upload", headers, &body, &answer); err != nil {
 		return "", err
 	}
-	if answer.CommitSHA == "" {
-		return "", fmt.Errorf("POST /api/v1/source/upload answered no commit_sha")
+	// A journey builds only a source the answer pins: ch- and the digest of the
+	// archive the API stored, with its size and apps.
+	sourceID, err := sourceupload.CheckAnswer(answer)
+	if err != nil {
+		return "", fmt.Errorf("POST /api/v1/source/upload: %w", err)
 	}
-	return answer.CommitSHA, nil
+	return sourceID, nil
 }
 
 func writePart(form *multipart.Writer, field, filename, contentType string, data []byte) error {

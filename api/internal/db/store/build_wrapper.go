@@ -97,6 +97,8 @@ func (s *BuildStoreSqlc) Create(ctx context.Context, tx db.DBTX, build *db.Build
 		CorrelationID: build.CorrelationID,
 		CreatedBy:     build.CreatedBy,
 		CommitSha:     dbconv.StringEmptyToNilPtr(build.CommitSHA),
+		SourceDigest:  dbconv.StringEmptyToNilPtr(build.SourceDigest),
+		SourceSize:    sourceSizeOrNil(build.SourceSize),
 	})
 	if err != nil {
 		if db.IsPGUniqueViolation(err) {
@@ -489,6 +491,14 @@ func (s *BuildStoreSqlc) getBuildByIDViaTx(ctx context.Context, tx db.DBTX, buil
 // future-facing typed accessors when consumers are ready.
 // -----------------------------------------------------------------------
 
+// sourceSizeOrNil is nil for a build recorded with no source archive.
+func sourceSizeOrNil(size int64) *int64 {
+	if size <= 0 {
+		return nil
+	}
+	return &size
+}
+
 func generatedBuildRowToBuild(row generated.Build) *db.Build {
 	b := &db.Build{
 		ID:            row.ID,
@@ -502,6 +512,9 @@ func generatedBuildRowToBuild(row generated.Build) *db.Build {
 	}
 	if row.CommitSha != nil {
 		b.CommitSHA = *row.CommitSha
+	}
+	if row.SourceDigest != nil && row.SourceSize != nil {
+		b.SourceDigest, b.SourceSize = *row.SourceDigest, *row.SourceSize
 	}
 	if row.StartedAt.Valid {
 		v := row.StartedAt.Time

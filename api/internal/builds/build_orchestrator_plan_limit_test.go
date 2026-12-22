@@ -59,6 +59,7 @@ func TestSubmitBuild_StarterPlan_ReplicasExceedCap_Returns402(t *testing.T) {
 	}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: bs,
 		Locker:     &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
@@ -105,6 +106,7 @@ func TestSubmitBuild_StarterPlan_AutoscalingMaxExceedsCap_Returns402(t *testing.
 	}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: bs,
 		Locker:     &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
@@ -145,6 +147,7 @@ func TestSubmitBuild_StarterPlan_ReplicasAtCap_Succeeds(t *testing.T) {
 	checker := &fakePlanCapChecker{planName: "starter", cap: 2}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: bs,
 		Locker:     &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
@@ -184,6 +187,7 @@ func TestSubmitBuild_ProPlan_ReplicasAtCap_Succeeds(t *testing.T) {
 	checker := &fakePlanCapChecker{planName: "pro", cap: 5}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: bs,
 		Locker:     &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
@@ -215,6 +219,7 @@ func TestSubmitBuild_ProPlan_ReplicasOverCap_Returns402(t *testing.T) {
 	}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: bs,
 		Locker:     &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
@@ -246,6 +251,7 @@ func TestSubmitBuild_ReplicasAndAutoscalingSet_Returns422Ambiguous(t *testing.T)
 	checker := &fakePlanCapChecker{planName: "pro", cap: 5}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: bs,
 		Locker:     &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
@@ -289,6 +295,7 @@ func TestSubmitBuild_NilPlanCapChecker_AllowsAll(t *testing.T) {
 	bs := newFakeBuildStoreOrch()
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: bs,
 		Locker:     &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
@@ -318,6 +325,7 @@ func TestSubmitBuild_NilPlanCapChecker_AllowsAll(t *testing.T) {
 func TestSubmitBuild_ReplicaCapUnverifiable_RefusesWithPlatformDegraded(t *testing.T) {
 	bs := newFakeBuildStoreOrch()
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: bs,
 		Locker:     &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},

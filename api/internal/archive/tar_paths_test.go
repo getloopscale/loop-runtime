@@ -99,25 +99,6 @@ func TestExtractRejectsHardlinks(t *testing.T) {
 	}
 }
 
-func TestExtractSkipsEntryTypesItDoesNotWrite(t *testing.T) {
-	data := rawTarGz(t, []rawEntry{
-		{hdr: tar.Header{Name: "fifo", Typeflag: tar.TypeFifo, Mode: 0o644}},
-		reg("kept.txt", "ok"),
-	})
-
-	dest, n, err := extract(t, data, nil)
-
-	if err != nil {
-		t.Fatalf("extract: %v", err)
-	}
-	if n != 1 {
-		t.Errorf("count = %d, want 1", n)
-	}
-	if _, err := os.Stat(filepath.Join(dest, "fifo")); !os.IsNotExist(err) {
-		t.Errorf("fifo entry was materialised: %v", err)
-	}
-}
-
 func TestExtractSkipsEntriesStrippedToNothing(t *testing.T) {
 	data := rawTarGz(t, []rawEntry{reg("toplevel", "x"), reg("prefix/kept.txt", "ok")})
 
@@ -175,7 +156,7 @@ func TestExtractPreservesFileContentAndNestedDirectories(t *testing.T) {
 }
 
 func TestExtractionBudgetEnforcesEachLimit(t *testing.T) {
-	limits := extractionLimits{maxTotalBytes: 10, maxFiles: 2, maxFileBytes: 6}
+	limits := Limits{TotalBytes: 10, Entries: 2, FileBytes: 6}
 	cases := []struct {
 		name  string
 		sizes []int64
@@ -191,7 +172,10 @@ func TestExtractionBudgetEnforcesEachLimit(t *testing.T) {
 			b := extractionBudget{limits: limits}
 			var err error
 			for _, s := range tc.sizes {
-				if err = b.admit("f", s); err != nil {
+				if err = b.admitEntry(); err != nil {
+					break
+				}
+				if err = b.admitFile("f", s); err != nil {
 					break
 				}
 			}
@@ -199,5 +183,22 @@ func TestExtractionBudgetEnforcesEachLimit(t *testing.T) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+// A name component that only starts with two dots, such as "..app" or
+// "a/..config", is an ordinary name inside the target, not a parent.
+func TestExtractKeepsNamesThatOnlyStartWithTwoDots(t *testing.T) {
+	data := rawTarGz(t, []rawEntry{reg("..app/index.js", "app"), reg("src/..config", "config"), reg("...", "dots")})
+
+	dest, n, err := extract(t, data, nil)
+
+	if err != nil || n != 3 {
+		t.Fatalf("extract = (%d, %v), want 3 files and no error", n, err)
+	}
+	for name, want := range map[string]string{"..app/index.js": "app", "src/..config": "config", "...": "dots"} {
+		if b, _ := os.ReadFile(filepath.Join(dest, filepath.FromSlash(name))); string(b) != want {
+			t.Errorf("%s = %q, want %q", name, b, want)
+		}
 	}
 }

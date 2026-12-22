@@ -11,199 +11,40 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const acceptDeliveryStatus = `-- name: AcceptDeliveryStatus :execrows
-UPDATE delivery_cell_states
-SET accepted_seq = $1::bigint, status_uid = $2::text, status_epoch = $3::bigint,
-    status_revision = $4::bigint, status_generation = $5::bigint,
-    status_observed_generation = $6::bigint, status_ready = $7::boolean,
-    status_digest = $8::text, status_received_at = clock_timestamp(),
-    updated_at = clock_timestamp()
-WHERE environment_uid = $9 AND cell_id = $10
-  AND bound_uid = $2::text
-  AND accepted_seq < $1::bigint
-  AND acked_epoch = $3::bigint
-  AND acked_revision >= $4::bigint
-`
+const acknowledgeDeliveryCommand = `-- name: AcknowledgeDeliveryCommand :one
 
-type AcceptDeliveryStatusParams struct {
-	Seq                int64       `json:"seq"`
-	ResourceUid        string      `json:"resource_uid"`
-	Epoch              int64       `json:"epoch"`
-	Revision           int64       `json:"revision"`
-	Generation         int64       `json:"generation"`
-	ObservedGeneration int64       `json:"observed_generation"`
-	Ready              bool        `json:"ready"`
-	SnapshotDigest     string      `json:"snapshot_digest"`
-	EnvironmentUid     pgtype.UUID `json:"environment_uid"`
-	CellID             string      `json:"cell_id"`
-}
-
-// tenantpredicate:exempt
-// A status is accepted only from the bound UID, for the acknowledged epoch, for a key the
-// cell acknowledged, and with a sequence above the last one accepted.
-func (q *Queries) AcceptDeliveryStatus(ctx context.Context, db DBTX, arg AcceptDeliveryStatusParams) (int64, error) {
-	result, err := db.Exec(ctx, acceptDeliveryStatus,
-		arg.Seq,
-		arg.ResourceUid,
-		arg.Epoch,
-		arg.Revision,
-		arg.Generation,
-		arg.ObservedGeneration,
-		arg.Ready,
-		arg.SnapshotDigest,
-		arg.EnvironmentUid,
-		arg.CellID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const acknowledgeDeliveryCommand = `-- name: AcknowledgeDeliveryCommand :execrows
-UPDATE delivery_commands
-SET state = 'acknowledged', acked_resource_uid = $1, acked_generation = $2,
-    completed_at = clock_timestamp(), updated_at = clock_timestamp()
-WHERE id = $3 AND state = 'pending' AND claim_id = $4
+SELECT delivery_acknowledge_command($1::text, $2::uuid, $3::uuid, $4::text,
+    $5::bigint, $6::text, $7::text)::text AS outcome
 `
 
 type AcknowledgeDeliveryCommandParams struct {
-	ResourceUid *string     `json:"resource_uid"`
-	Generation  *int64      `json:"generation"`
-	ID          pgtype.UUID `json:"id"`
-	ClaimID     pgtype.UUID `json:"claim_id"`
+	CellID         string      `json:"cell_id"`
+	ID             pgtype.UUID `json:"id"`
+	ClaimID        pgtype.UUID `json:"claim_id"`
+	ResourceUid    string      `json:"resource_uid"`
+	Generation     int64       `json:"generation"`
+	SnapshotDigest string      `json:"snapshot_digest"`
+	ReplacesUid    *string     `json:"replaces_uid"`
 }
 
+// queries/delivery_acknowledgements.sql: acknowledgements and statuses of the delivery
+// outbox (migration 000093, #1094). The writes are calls to the migration's functions, on
+// the worker pool that serves the cells' agents, bound to the cell the agent authenticated
+// as; each returns its outcome.
 // tenantpredicate:exempt
-// The claim stays on the acknowledged command, so the same reply sent again is recognised.
-func (q *Queries) AcknowledgeDeliveryCommand(ctx context.Context, db DBTX, arg AcknowledgeDeliveryCommandParams) (int64, error) {
-	result, err := db.Exec(ctx, acknowledgeDeliveryCommand,
-		arg.ResourceUid,
-		arg.Generation,
+func (q *Queries) AcknowledgeDeliveryCommand(ctx context.Context, db DBTX, arg AcknowledgeDeliveryCommandParams) (string, error) {
+	row := db.QueryRow(ctx, acknowledgeDeliveryCommand,
+		arg.CellID,
 		arg.ID,
 		arg.ClaimID,
+		arg.ResourceUid,
+		arg.Generation,
+		arg.SnapshotDigest,
+		arg.ReplacesUid,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const advanceDeliveryAckedKey = `-- name: AdvanceDeliveryAckedKey :exec
-UPDATE delivery_cell_states
-SET acked_epoch = $1, acked_revision = $2, updated_at = clock_timestamp()
-WHERE environment_uid = $3 AND cell_id = $4
-`
-
-type AdvanceDeliveryAckedKeyParams struct {
-	AckedEpoch     int64       `json:"acked_epoch"`
-	AckedRevision  int64       `json:"acked_revision"`
-	EnvironmentUid pgtype.UUID `json:"environment_uid"`
-	CellID         string      `json:"cell_id"`
-}
-
-// tenantpredicate:exempt
-// The key of the command just acknowledged. It only grows: only the newest command of the
-// environment and cell is pending, and a newer revision supersedes it.
-func (q *Queries) AdvanceDeliveryAckedKey(ctx context.Context, db DBTX, arg AdvanceDeliveryAckedKeyParams) error {
-	_, err := db.Exec(ctx, advanceDeliveryAckedKey,
-		arg.AckedEpoch,
-		arg.AckedRevision,
-		arg.EnvironmentUid,
-		arg.CellID,
-	)
-	return err
-}
-
-const bindDeliveryCellState = `-- name: BindDeliveryCellState :exec
-INSERT INTO delivery_cell_states (environment_uid, cell_id, tenant_id, bound_uid,
-    acked_epoch, acked_revision, bound_at, updated_at)
-VALUES ($1, $2, $3, $4,
-    $5, $6, clock_timestamp(), clock_timestamp())
-`
-
-type BindDeliveryCellStateParams struct {
-	EnvironmentUid pgtype.UUID `json:"environment_uid"`
-	CellID         string      `json:"cell_id"`
-	TenantID       string      `json:"tenant_id"`
-	BoundUid       string      `json:"bound_uid"`
-	AckedEpoch     int64       `json:"acked_epoch"`
-	AckedRevision  int64       `json:"acked_revision"`
-}
-
-// tenantpredicate:exempt
-// The first acknowledgement of the environment in the cell binds the UID it read back.
-func (q *Queries) BindDeliveryCellState(ctx context.Context, db DBTX, arg BindDeliveryCellStateParams) error {
-	_, err := db.Exec(ctx, bindDeliveryCellState,
-		arg.EnvironmentUid,
-		arg.CellID,
-		arg.TenantID,
-		arg.BoundUid,
-		arg.AckedEpoch,
-		arg.AckedRevision,
-	)
-	return err
-}
-
-const blockDeliveryCommand = `-- name: BlockDeliveryCommand :execrows
-UPDATE delivery_commands
-SET state = 'blocked', last_error = $1, completed_at = clock_timestamp(),
-    updated_at = clock_timestamp()
-WHERE id = $2 AND state = 'pending' AND claim_id = $3
-`
-
-type BlockDeliveryCommandParams struct {
-	LastError string      `json:"last_error"`
-	ID        pgtype.UUID `json:"id"`
-	ClaimID   pgtype.UUID `json:"claim_id"`
-}
-
-// tenantpredicate:exempt
-// The cell holds other manifests under the command's key: nothing delivers it again.
-func (q *Queries) BlockDeliveryCommand(ctx context.Context, db DBTX, arg BlockDeliveryCommandParams) (int64, error) {
-	result, err := db.Exec(ctx, blockDeliveryCommand, arg.LastError, arg.ID, arg.ClaimID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const deliveryCellStateOfCell = `-- name: DeliveryCellStateOfCell :one
-SELECT environment_uid, cell_id, tenant_id, bound_uid, acked_epoch, acked_revision, accepted_seq, status_uid, status_epoch, status_revision, status_generation, status_observed_generation, status_ready, status_digest, status_received_at, bound_at, updated_at FROM delivery_cell_states
-WHERE environment_uid = $1 AND cell_id = $2
-`
-
-type DeliveryCellStateOfCellParams struct {
-	EnvironmentUid pgtype.UUID `json:"environment_uid"`
-	CellID         string      `json:"cell_id"`
-}
-
-// tenantpredicate:exempt
-// Worker pool: the binding an acknowledgement checks, under the lock of the environment's
-// one pending command in the cell, and why a status was not accepted.
-func (q *Queries) DeliveryCellStateOfCell(ctx context.Context, db DBTX, arg DeliveryCellStateOfCellParams) (DeliveryCellState, error) {
-	row := db.QueryRow(ctx, deliveryCellStateOfCell, arg.EnvironmentUid, arg.CellID)
-	var i DeliveryCellState
-	err := row.Scan(
-		&i.EnvironmentUid,
-		&i.CellID,
-		&i.TenantID,
-		&i.BoundUid,
-		&i.AckedEpoch,
-		&i.AckedRevision,
-		&i.AcceptedSeq,
-		&i.StatusUid,
-		&i.StatusEpoch,
-		&i.StatusRevision,
-		&i.StatusGeneration,
-		&i.StatusObservedGeneration,
-		&i.StatusReady,
-		&i.StatusDigest,
-		&i.StatusReceivedAt,
-		&i.BoundAt,
-		&i.UpdatedAt,
-	)
-	return i, err
+	var outcome string
+	err := row.Scan(&outcome)
+	return outcome, err
 }
 
 const deliveryCellStatesOfEnvironment = `-- name: DeliveryCellStatesOfEnvironment :many
@@ -256,99 +97,40 @@ func (q *Queries) DeliveryCellStatesOfEnvironment(ctx context.Context, db DBTX, 
 	return items, nil
 }
 
-const deliveryClaimIsCurrent = `-- name: DeliveryClaimIsCurrent :one
-
-SELECT COALESCE(claim_id = $1 AND claim_expires_at > clock_timestamp(), false)::boolean AS current
-FROM delivery_commands
-WHERE id = $2
+const reportDeliveryStatus = `-- name: ReportDeliveryStatus :one
+SELECT delivery_report_status($1::text, $2::uuid, $3::text, $4::bigint,
+    $5::bigint, $6::bigint, $7::bigint, $8::bigint,
+    $9::boolean, $10::text)::text AS outcome
 `
 
-type DeliveryClaimIsCurrentParams struct {
-	ClaimID pgtype.UUID `json:"claim_id"`
-	ID      pgtype.UUID `json:"id"`
-}
-
-// queries/delivery_acknowledgements.sql: acknowledgements and statuses of the delivery
-// outbox (migration 000093, #1094). The writes run on the worker pool that serves the cells'
-// agents, across tenants, bound to the cell the agent authenticated as, after
-// LockDeliveryCommandOfCell or LockDeliveryCellState in the same transaction.
-// tenantpredicate:exempt
-// Read after LockDeliveryCommandOfCell: whether the claim is the command's and unexpired on
-// the database's clock, with the row held.
-func (q *Queries) DeliveryClaimIsCurrent(ctx context.Context, db DBTX, arg DeliveryClaimIsCurrentParams) (bool, error) {
-	row := db.QueryRow(ctx, deliveryClaimIsCurrent, arg.ClaimID, arg.ID)
-	var current bool
-	err := row.Scan(&current)
-	return current, err
-}
-
-const deliveryUIDRetired = `-- name: DeliveryUIDRetired :one
-SELECT EXISTS (
-    SELECT 1 FROM delivery_retired_uids
-    WHERE environment_uid = $1 AND cell_id = $2 AND resource_uid = $3
-) AS retired
-`
-
-type DeliveryUIDRetiredParams struct {
-	EnvironmentUid pgtype.UUID `json:"environment_uid"`
-	CellID         string      `json:"cell_id"`
-	ResourceUid    string      `json:"resource_uid"`
+type ReportDeliveryStatusParams struct {
+	CellID             string      `json:"cell_id"`
+	EnvironmentUid     pgtype.UUID `json:"environment_uid"`
+	ResourceUid        string      `json:"resource_uid"`
+	Seq                int64       `json:"seq"`
+	Epoch              int64       `json:"epoch"`
+	Revision           int64       `json:"revision"`
+	Generation         int64       `json:"generation"`
+	ObservedGeneration int64       `json:"observed_generation"`
+	Ready              bool        `json:"ready"`
+	SnapshotDigest     string      `json:"snapshot_digest"`
 }
 
 // tenantpredicate:exempt
-func (q *Queries) DeliveryUIDRetired(ctx context.Context, db DBTX, arg DeliveryUIDRetiredParams) (bool, error) {
-	row := db.QueryRow(ctx, deliveryUIDRetired, arg.EnvironmentUid, arg.CellID, arg.ResourceUid)
-	var retired bool
-	err := row.Scan(&retired)
-	return retired, err
-}
-
-const rebindDeliveryCellState = `-- name: RebindDeliveryCellState :execrows
-UPDATE delivery_cell_states
-SET bound_uid = $1, status_uid = NULL, status_epoch = NULL, status_revision = NULL,
-    status_generation = NULL, status_observed_generation = NULL, status_ready = false,
-    status_digest = NULL, status_received_at = NULL,
-    bound_at = clock_timestamp(), updated_at = clock_timestamp()
-WHERE environment_uid = $2 AND cell_id = $3
-`
-
-type RebindDeliveryCellStateParams struct {
-	NewUid         string      `json:"new_uid"`
-	EnvironmentUid pgtype.UUID `json:"environment_uid"`
-	CellID         string      `json:"cell_id"`
-}
-
-// tenantpredicate:exempt
-// Binds the new UID in place of the one the agent showed gone, and forgets the status taken
-// from the old one. The accepted sequence stays. Runs under the lock of the environment's
-// one pending command in the cell, which serializes every binding of the pair.
-func (q *Queries) RebindDeliveryCellState(ctx context.Context, db DBTX, arg RebindDeliveryCellStateParams) (int64, error) {
-	result, err := db.Exec(ctx, rebindDeliveryCellState, arg.NewUid, arg.EnvironmentUid, arg.CellID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const retireDeliveryUID = `-- name: RetireDeliveryUID :exec
-INSERT INTO delivery_retired_uids (environment_uid, cell_id, tenant_id, resource_uid)
-VALUES ($1, $2, $3, $4)
-`
-
-type RetireDeliveryUIDParams struct {
-	EnvironmentUid pgtype.UUID `json:"environment_uid"`
-	CellID         string      `json:"cell_id"`
-	TenantID       string      `json:"tenant_id"`
-	ResourceUid    string      `json:"resource_uid"`
-}
-
-// tenantpredicate:exempt
-func (q *Queries) RetireDeliveryUID(ctx context.Context, db DBTX, arg RetireDeliveryUIDParams) error {
-	_, err := db.Exec(ctx, retireDeliveryUID,
-		arg.EnvironmentUid,
+func (q *Queries) ReportDeliveryStatus(ctx context.Context, db DBTX, arg ReportDeliveryStatusParams) (string, error) {
+	row := db.QueryRow(ctx, reportDeliveryStatus,
 		arg.CellID,
-		arg.TenantID,
+		arg.EnvironmentUid,
 		arg.ResourceUid,
+		arg.Seq,
+		arg.Epoch,
+		arg.Revision,
+		arg.Generation,
+		arg.ObservedGeneration,
+		arg.Ready,
+		arg.SnapshotDigest,
 	)
-	return err
+	var outcome string
+	err := row.Scan(&outcome)
+	return outcome, err
 }

@@ -199,6 +199,7 @@ func TestBuildOrchestrator_SubmitBuild_DeployInProgress(t *testing.T) {
 	bs.hasActive = true
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: bs,
 		Locker:     &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
@@ -224,6 +225,7 @@ func TestBuildOrchestrator_SubmitBuild_WorkflowSubmitFails(t *testing.T) {
 	bs := newFakeBuildStoreOrch()
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: bs,
 		Locker:     &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{submitErr: fmt.Errorf("argo unreachable")},
@@ -256,6 +258,7 @@ func TestBuildOrchestrator_CancelBuild_AlreadyTerminal(t *testing.T) {
 	}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: bs,
 		Locker:     &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{},
@@ -276,6 +279,7 @@ func TestBuildOrchestrator_OnBuildCompleted_DuplicateCallback(t *testing.T) {
 	}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: bs,
 		Locker:     &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{},
@@ -299,6 +303,7 @@ func TestBuildOrchestrator_OnBuildCompleted_SuccessNoApps_ReturnsError(t *testin
 	}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: bs,
 		Locker:     &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{},
@@ -322,6 +327,7 @@ func TestBuildOrchestrator_OnBuildCompleted_FailedBuild(t *testing.T) {
 	}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: bs,
 		Locker:     &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{},
@@ -348,6 +354,7 @@ func TestBuildOrchestrator_FindReleaseForBuild_NoRelease(t *testing.T) {
 	rs := newFakeReleaseStoreContainer()
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:      everySourceRecorded{},
 		BuildStore:   newFakeBuildStoreOrch(),
 		ReleaseStore: rs,
 		Locker:       &fakeLockerContainer{},
@@ -366,6 +373,7 @@ func TestBuildOrchestrator_FindReleaseForBuild_NoRelease(t *testing.T) {
 
 func TestBuildOrchestrator_RetryReleaseActivation_WrongState(t *testing.T) {
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: newFakeBuildStoreOrch(),
 		Locker:     &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{},
@@ -384,6 +392,7 @@ func TestBuildOrchestrator_RetryReleaseActivation_WrongState(t *testing.T) {
 func TestNewBuildOrchestrator_KeepsTheConfiguredRegistryURL(t *testing.T) {
 	const registry = "123456789012.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-tenants"
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:      everySourceRecorded{},
 		BuildStore:   newFakeBuildStoreOrch(),
 		ReleaseStore: newFakeReleaseStoreContainer(),
 		Locker:       &fakeLockerContainer{},
@@ -398,6 +407,7 @@ func TestNewBuildOrchestrator_KeepsTheConfiguredRegistryURL(t *testing.T) {
 
 func TestNewBuildOrchestrator_DefaultsSyncTimeout(t *testing.T) {
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:      everySourceRecorded{},
 		BuildStore:   newFakeBuildStoreOrch(),
 		ReleaseStore: newFakeReleaseStoreContainer(),
 		Locker:       &fakeLockerContainer{},
@@ -420,6 +430,7 @@ func TestBuildOrchestrator_CancelBuild_RunningBuild(t *testing.T) {
 	es := &fakeEventStoreContainer{}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: bs,
 		Locker:     &fakeLockerContainer{},
 		Workflow:   wf,
@@ -448,6 +459,7 @@ func TestBuildOrchestrator_EmitActivationFailure(t *testing.T) {
 	es := &fakeEventStoreContainer{}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: bs,
 		Locker:     &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{},
@@ -481,6 +493,7 @@ func TestBuildOrchestrator_OnBuildCompleted_SucceededBuild(t *testing.T) {
 	}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:        everySourceRecorded{},
 		BuildStore:     bs,
 		ReleaseStore:   rs,
 		EnvTargetStore: ets,
@@ -532,6 +545,7 @@ func TestBuildOrchestrator_OnBuildCompleted_QueuedBuild_ECNRace(t *testing.T) {
 	}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:        everySourceRecorded{},
 		BuildStore:     bs,
 		ReleaseStore:   rs,
 		EnvTargetStore: ets,
@@ -571,6 +585,7 @@ func TestBuildOrchestrator_RetryReleaseActivation_Success(t *testing.T) {
 	bs.builds["bld-retry"] = build
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:        everySourceRecorded{},
 		BuildStore:     bs,
 		ReleaseStore:   rs,
 		EnvTargetStore: ets,
@@ -597,6 +612,7 @@ func TestBuildOrchestrator_SubmitBuild_WithProjectEnsurer(t *testing.T) {
 	pe := &fakeProjectEnsurer{}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:      everySourceRecorded{},
 		BuildStore:   bs,
 		ProjectStore: pe,
 		Locker:       &fakeLockerContainer{},
@@ -637,6 +653,7 @@ func TestBuildOrchestrator_SubmitBuild_ProjectCapRejection_PropagatesTypedError(
 	pe := &fakeProjectEnsurer{ensureErr: capErr}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:      everySourceRecorded{},
 		BuildStore:   bs,
 		ProjectStore: pe,
 		Locker:       &fakeLockerContainer{},
@@ -661,7 +678,7 @@ func TestBuildOrchestrator_SubmitBuild_ProjectCapRejection_PropagatesTypedError(
 }
 
 func TestBuildOrchestrator_ActivationWithoutDeliveryFailsWithAWiringError(t *testing.T) {
-	orch := NewBuildOrchestrator(BuildOrchestratorDeps{})
+	orch := NewBuildOrchestrator(BuildOrchestratorDeps{Sources: everySourceRecorded{}})
 	build := &db.Build{ID: "bld-1", TenantID: "tn-1", ProjectID: "proj-1", Environment: "production"}
 
 	err := orch.activate(context.Background(), build, deploycontracts.BuildCallbackRequest{})

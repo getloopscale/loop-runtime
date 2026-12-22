@@ -52,6 +52,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/secrets/secretshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/source"
 	sourceroutes "github.com/getloopscale/loop-runtime/api/internal/source/sourcehttp"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	"github.com/getloopscale/loop-runtime/api/internal/sse"
 	"github.com/getloopscale/loop-runtime/api/internal/surfaces"
 	pkgdomain "github.com/getloopscale/loop-runtime/pkg/domain"
@@ -105,9 +106,12 @@ type Config struct {
 	// environments row writes. nil-safe: when nil, ProjectHandler.Create
 	// behaves identically to the pre-T4.1 handler (TestProjectCreate_BackwardCompatNoEnsurer).
 	ProjectEnvEnsurer promotehttp.EnvironmentEnsurer
-	SourceStore       source.SourceStore
-	ObjectUploader    sourceroutes.ObjectUploader // optional: upload bundles to S3/Spaces for build access
-	SourceBucket      string                      // S3 bucket name for source bundles (env: SOURCE_BUCKET)
+	// ObjectUploader and SourceArchives are both required for the source
+	// upload route: an upload is stored as an archive the build downloads and
+	// recorded under the id a deploy names.
+	ObjectUploader sourceroutes.ObjectUploader
+	SourceArchives sourcearchive.Registry
+	SourceBucket   string // S3 bucket name for source archives (env: SOURCE_BUCKET)
 	// EnvBlocklistMode is how a reserved services.json env key is handled on
 	// upload (config.Config.EnvBlocklistMode, env LOOP_RUNTIME_ENV_BLOCKLIST_MODE).
 	// The zero value enforces.

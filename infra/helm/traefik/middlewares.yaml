@@ -45,7 +45,12 @@ spec:
     # never sees and cannot explain. That is why rate-limit was attached first and
     # this one waited for the value to be right (SD-14.1, audit 2026-09-07).
     # The coupling is asserted by infra/tests/charts/edge_body_limit_test.go.
-    maxRequestBodyBytes: 524288000  # 500 MB
+    # The bound is the whole request the upload handler accepts (maxUploadBodySize in
+    # api/internal/source/sourcehttp/source.go): a 500 MiB archive plus services.json,
+    # the provenance fields and the multipart framing. Sized to the archive alone, the
+    # edge answered 413 to the largest upload the API accepts. Its test,
+    # TestTheEdgeAdmitsTheLargestUploadTheHandlerAccepts, keeps the two equal.
+    maxRequestBodyBytes: 524615936  # 500 MiB + 320 KiB
     maxResponseBodyBytes: 0  # unlimited response
 ---
 apiVersion: traefik.io/v1alpha1

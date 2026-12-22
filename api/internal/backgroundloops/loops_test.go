@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
@@ -110,5 +111,34 @@ func TestNewReadinessSourceBuildsAPrometheusSourceWhenThePollerIsOn(t *testing.T
 func TestCNAMETargetIsTheCnameLabelUnderTheBaseDomain(t *testing.T) {
 	if got := CNAMETarget(config.Config{BaseDomain: "apps.example.test"}); got != "cname.apps.example.test" {
 		t.Fatalf("CNAMETarget = %q", got)
+	}
+}
+
+type stubObjectRemover struct{}
+
+func (stubObjectRemover) Remove(context.Context, string, string) error { return nil }
+
+func (stubObjectRemover) ListPage(context.Context, string, string, string, int) ([]string, error) {
+	return nil, nil
+}
+
+func (stubObjectRemover) AbortUploads(context.Context, string, time.Time, func(string) bool) (int, error) {
+	return 0, nil
+}
+
+// Source archives are collected by reference only where an object store is
+// wired to remove them; nothing else expires them.
+func TestBuildAddsTheSourceCollectorOnlyWithAnObjectRemover(t *testing.T) {
+	without := loopNames(buildWith(t, Deps{}))
+	with := loopNames(buildWith(t, Deps{SourceObjects: stubObjectRemover{}}))
+
+	if slices.Contains(without, "source-archive-collector") {
+		t.Errorf("loops without an object store = %v, want no collector", without)
+	}
+	if !slices.Contains(with, "source-archive-collector") || !slices.Contains(with, "source-archive-reconciler") {
+		t.Errorf("loops with an object store = %v, want the source archive collector and reconciler", with)
+	}
+	if slices.Contains(without, "source-archive-reconciler") {
+		t.Errorf("loops without an object store = %v, want no reconciler", without)
 	}
 }

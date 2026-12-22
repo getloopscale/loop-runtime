@@ -111,6 +111,10 @@ releases:
         cacheBucket: {{ .Values.artifactsBucket | quote }}
         minio:
           insecure: false
+{{- else }}
+        # In-cluster MinIO: the dependency cache has a bucket of its own, apart from the
+        # sources, which never expire by age.
+        cacheBucket: loop-runtime-build-cache
 {{- end }}
 {{- with .Values | get "emulator.endpoint" "" }}
 {{- $emulator := splitList ":" (urlParse .).host }}

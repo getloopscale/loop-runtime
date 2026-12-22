@@ -239,7 +239,7 @@ func wireStores(sc *server.Config, w serverWiring) {
 	if stores == nil {
 		return
 	}
-	sc.SourceStore = stores.SourceStore
+	sc.SourceArchives = stores.SourceArchives
 	sc.ObjectUploader = stores.ObjUploader
 	sc.SourceBucket = w.cfg.SourceBucket
 	sc.EnvBlocklistMode = source.EnvBlocklistMode(w.cfg.EnvBlocklistMode)

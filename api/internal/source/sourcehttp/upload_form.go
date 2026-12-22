@@ -11,6 +11,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"regexp"
+	"strconv"
 
 	"github.com/getloopscale/loop-runtime/api/internal/source"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
@@ -23,7 +25,18 @@ const (
 	fieldServicesJSON = "services_json"
 	fieldBundle       = "bundle"
 	fieldLegacyYAML   = "loop_runtime_yaml"
+	// Optional provenance, sent between services_json and the bundle: the
+	// commit the tree was taken from and whether the work tree had changes
+	// that commit does not hold.
+	fieldSourceCommit       = "source_commit"
+	fieldSourceTreeModified = "source_tree_modified"
 )
+
+// maxProvenanceFieldSize caps each provenance part: a SHA-256 commit id is 64
+// characters.
+const maxProvenanceFieldSize = 128
+
+var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 
 // uploadRejection is a request the wire contract refuses. It carries the
 // typed error the handler renders and, for a schema rejection, every field
@@ -37,8 +50,15 @@ type uploadRejection struct {
 // manifest and the bundle spooled to a temp file positioned at offset 0.
 // The caller owns the file and must call close.
 type uploadForm struct {
-	manifest *source.ServicesManifest
-	bundle   *os.File
+	manifest   *source.ServicesManifest
+	bundle     *os.File
+	provenance provenance
+}
+
+// provenance is where the uploaded tree came from, as the client states it.
+type provenance struct {
+	commit       string
+	treeModified bool
 }
 
 func (f *uploadForm) close() {
@@ -76,11 +96,11 @@ func readUploadForm(r *http.Request, blocklist source.EnvBlocklistMode) (*upload
 		return nil, rej
 	}
 
-	bundle, rej := spoolBundle(mr)
+	bundle, prov, rej := spoolBundle(mr)
 	if rej != nil {
 		return nil, rej
 	}
-	return &uploadForm{manifest: manifest, bundle: bundle}, nil
+	return &uploadForm{manifest: manifest, bundle: bundle, provenance: prov}, nil
 }
 
 // readManifestPart applies rules 1-3 to the first part.
@@ -129,32 +149,71 @@ func readManifestPart(part *multipart.Part, blocklist source.EnvBlocklistMode) (
 
 // spoolBundle walks the remaining parts to the bundle and writes it to a temp
 // file once, so the source store and the object store read from disk rather
-// than from memory. Parts other than the bundle are drained and ignored, as
-// the form parser this replaced ignored unknown fields.
-func spoolBundle(mr *multipart.Reader) (*os.File, *uploadRejection) {
+// than from memory. The provenance parts before the bundle are read and
+// checked; other parts are drained and ignored, as the form parser this
+// replaced ignored unknown fields.
+func spoolBundle(mr *multipart.Reader) (*os.File, provenance, *uploadRejection) {
+	var prov provenance
 	for {
 		part, err := mr.NextPart()
 		if endOfParts(err) {
-			return nil, &uploadRejection{err: loopruntimeerrors.NewLoopRuntimeError("MISSING_FIELD", "Bundle file is required")}
+			return nil, prov, &uploadRejection{err: loopruntimeerrors.NewLoopRuntimeError("MISSING_FIELD", "Bundle file is required")}
 		}
 		if err != nil {
-			return nil, rejectionForReadError(err, loopruntimeerrors.ErrInvalidRequest)
+			return nil, prov, rejectionForReadError(err, loopruntimeerrors.ErrInvalidRequest)
 		}
-		if part.FormName() != fieldBundle {
+		switch part.FormName() {
+		case fieldBundle:
+		case fieldSourceCommit, fieldSourceTreeModified:
+			rej := readProvenancePart(part, &prov)
+			_ = part.Close()
+			if rej != nil {
+				return nil, prov, rej
+			}
+			continue
+		default:
 			_, drainErr := io.Copy(io.Discard, part)
 			_ = part.Close()
 			if drainErr != nil {
-				return nil, rejectionForReadError(drainErr, loopruntimeerrors.ErrInvalidRequest)
+				return nil, prov, rejectionForReadError(drainErr, loopruntimeerrors.ErrInvalidRequest)
 			}
 			continue
 		}
-		file, rej := copyToTempFile(part)
+		file, rej := copyToTempFile(part, maxBundleSize)
 		_ = part.Close()
-		return file, rej
+		return file, prov, rej
 	}
 }
 
-func copyToTempFile(part io.Reader) (*os.File, *uploadRejection) {
+// readProvenancePart checks one provenance part: a commit is a full SHA-1 or
+// SHA-256 id in lowercase hexadecimal, and the modified flag is true or false.
+func readProvenancePart(part *multipart.Part, prov *provenance) *uploadRejection {
+	raw, err := io.ReadAll(io.LimitReader(part, maxProvenanceFieldSize+1))
+	if err != nil {
+		return rejectionForReadError(err, loopruntimeerrors.ErrInvalidRequest)
+	}
+	value := string(raw)
+	switch part.FormName() {
+	case fieldSourceCommit:
+		if !commitPattern.MatchString(value) {
+			return &uploadRejection{err: loopruntimeerrors.NewLoopRuntimeError("VALIDATION_FAILED",
+				"source_commit must be the full commit id in lowercase hexadecimal (40 or 64 characters).")}
+		}
+		prov.commit = value
+	case fieldSourceTreeModified:
+		modified, err := strconv.ParseBool(value)
+		if err != nil || (value != "true" && value != "false") {
+			return &uploadRejection{err: loopruntimeerrors.NewLoopRuntimeError("VALIDATION_FAILED",
+				"source_tree_modified must be true or false.")}
+		}
+		prov.treeModified = modified
+	}
+	return nil
+}
+
+// copyToTempFile spools the archive part to a temp file and refuses one past
+// limit bytes, whatever room the body cap leaves around it.
+func copyToTempFile(part io.Reader, limit int64) (*os.File, *uploadRejection) {
 	file, err := os.CreateTemp("", "loop-runtime-bundle-*.tar.gz")
 	if err != nil {
 		slog.Error("source upload: failed to create temp file", "error", err)
@@ -164,7 +223,12 @@ func copyToTempFile(part io.Reader) (*os.File, *uploadRejection) {
 		_ = file.Close()
 		_ = os.Remove(file.Name())
 	}
-	if _, err := io.Copy(file, part); err != nil {
+	written, err := io.Copy(file, io.LimitReader(part, limit+1))
+	if err == nil && written > limit {
+		discard()
+		return nil, &uploadRejection{err: loopruntimeerrors.ErrPayloadTooLarge}
+	}
+	if err != nil {
 		discard()
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {

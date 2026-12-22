@@ -185,6 +185,7 @@ for stage in "${stages[@]}"; do
   log "stage $stage"
   case "$stage" in
     secrets) stage_secrets ;;
+    # sync.sh checks the clone runner before the syncs that upgrade the API.
     core | build | cell-0 | cell-1) service_auth_keys; bash infra/preprod/sync.sh "$stage" ;;
     middlewares) stage_middlewares ;;
     verify) bash infra/staging/rollout-check.sh "${clusters[@]}" ;;

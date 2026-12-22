@@ -95,6 +95,8 @@ type Build struct {
 	FinishedAt      pgtype.Timestamptz `json:"finished_at"`
 	BundleDigest    *string            `json:"bundle_digest"`
 	ProjectRef      *string            `json:"project_ref"`
+	SourceDigest    *string            `json:"source_digest"`
+	SourceSize      *int64             `json:"source_size"`
 }
 
 type BuildApp struct {
@@ -242,19 +244,6 @@ type DeliveryRevision struct {
 	Snapshot       []byte             `json:"snapshot"`
 	SnapshotDigest string             `json:"snapshot_digest"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-}
-
-type DeployEvent struct {
-	ID            int64              `json:"id"`
-	TransitionID  string             `json:"transition_id"`
-	EventType     string             `json:"event_type"`
-	TenantID      string             `json:"tenant_id"`
-	ProjectID     interface{}        `json:"project_id"`
-	DeployID      interface{}        `json:"deploy_id"`
-	CorrelationID *string            `json:"correlation_id"`
-	Payload       []byte             `json:"payload"`
-	OccurredAt    pgtype.Timestamptz `json:"occurred_at"`
-	DrainedAt     pgtype.Timestamptz `json:"drained_at"`
 }
 
 type EarlyAccessGrant struct {
@@ -662,6 +651,45 @@ type Secret struct {
 	EncryptedValue []byte             `json:"encrypted_value"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+type SourceArchive struct {
+	TenantID   string             `json:"tenant_id"`
+	SourceRef  string             `json:"source_ref"`
+	Digest     string             `json:"digest"`
+	SizeBytes  int64              `json:"size_bytes"`
+	Origin     string             `json:"origin"`
+	CommitSha  string             `json:"commit_sha"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
+	ObjectID   pgtype.UUID        `json:"object_id"`
+}
+
+type SourceArchiveDeletion struct {
+	TenantID      string             `json:"tenant_id"`
+	Digest        string             `json:"digest"`
+	ObjectID      pgtype.UUID        `json:"object_id"`
+	RequestedAt   pgtype.Timestamptz `json:"requested_at"`
+	Attempts      int32              `json:"attempts"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	LastError     *string            `json:"last_error"`
+}
+
+type SourcePublication struct {
+	PublicationID pgtype.UUID        `json:"publication_id"`
+	TenantID      string             `json:"tenant_id"`
+	SourceRef     string             `json:"source_ref"`
+	Digest        string             `json:"digest"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
+type SourceUpload struct {
+	ID           int64              `json:"id"`
+	TenantID     string             `json:"tenant_id"`
+	SourceRef    string             `json:"source_ref"`
+	CommitSha    string             `json:"commit_sha"`
+	TreeModified bool               `json:"tree_modified"`
+	UploadedAt   pgtype.Timestamptz `json:"uploaded_at"`
 }
 
 type SseEvent struct {

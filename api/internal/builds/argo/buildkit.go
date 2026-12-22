@@ -138,7 +138,7 @@ func (b *WorkflowBuilder) buildkitContainer(p buildkitParams) (*forge.Container,
 			forge.Env{Name: "HOME", Value: "/home/user"},
 		},
 		VolumeMounts: []forge.VolumeBuilder{
-			&forge.EmptyDirVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath}},
+			&forge.EmptyDirVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath, SubPath: workspaceSourceDir}},
 			&forge.SecretVolume{BaseVolume: forge.BaseVolume{
 				Name: secretRegistryConfig, MountPath: buildkitRegistryMount, ReadOnly: true,
 			}, SecretName: secretRegistryConfig},

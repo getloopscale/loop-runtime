@@ -8,23 +8,21 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
-
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
 
 // Acknowledge records the agent's reply after it wrote a claimed command and read it back
-// (migration 000093; formal/delivery/AckAttempt.tla Accept and StatusBinding.tla Bind and
-// Rebind). It runs only on the worker pool, in one transaction of its own that locks the
-// cell's command first and is committed before it returns:
+// (migration 000093, delivery_acknowledge_command; formal/delivery/AckAttempt.tla Accept and
+// StatusBinding.tla Bind and Rebind). It runs only on the worker pool, as one statement the
+// database commits, so what an outcome writes (a blocked command, a dropped claim) is
+// durable before the agent hears of it:
 //
-//   - The claim must be the command's and unexpired on the database's clock, read with the
-//     row held (ErrDeliveryClaimNotCurrent; the claim is dropped). The same reply sent again
-//     after a lost response is recognised by the claim, UID and generation it recorded, and
-//     succeeds without changing anything.
+//   - The claim must be the current, unexpired claim of a pending command of the cell, read
+//     with the row held (ErrDeliveryClaimNotCurrent; an expired claim is dropped). The same
+//     reply sent again after a lost response is recognised by the claim, UID and generation
+//     it recorded, and succeeds without changing anything.
 //   - A read-back digest other than the command's blocks the command
 //     (ErrDeliveryDigestDiverged): nothing delivers it again.
 //   - The first acknowledgement of the environment in the cell binds the UID it read back.
@@ -49,141 +47,45 @@ func (o *PostgresDeliveryOutbox) Acknowledge(ctx context.Context, ack ports.Deli
 	case ack.ReplacesUID == ack.ResourceUID:
 		return errors.New("delivery outbox: acknowledge: a resource cannot replace itself")
 	}
-	what := "acknowledge command " + ack.Claim.CommandID
-	return o.inTx(ctx, what, func(g generated.DBTX) error {
-		q := generated.New()
-		cmd, err := q.LockDeliveryCommandOfCell(ctx, g, generated.LockDeliveryCommandOfCellParams{ID: id, CellID: ack.Claim.CellID})
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("delivery outbox: %s of cell %s: %w", what, ack.Claim.CellID, ports.ErrDeliveryClaimNotCurrent)
-			}
-			return fmt.Errorf("delivery outbox: %s: lock it: %w", what, err)
-		}
-		if replay, err := ackReplay(cmd, claimID, ack); replay || err != nil {
-			return err
-		}
-		current, err := q.DeliveryClaimIsCurrent(ctx, g, generated.DeliveryClaimIsCurrentParams{ClaimID: claimID, ID: id})
-		if err != nil {
-			return fmt.Errorf("delivery outbox: %s: read the claim: %w", what, err)
-		}
-		if !current {
-			if err := q.DropDeliveryClaim(ctx, g, generated.DropDeliveryClaimParams{ID: id, ClaimID: claimID}); err != nil {
-				return fmt.Errorf("delivery outbox: %s: drop the claim %s: %w", what, ack.Claim.ClaimID, err)
-			}
-			return fmt.Errorf("delivery outbox: %s under claim %s: %w", what, ack.Claim.ClaimID, ports.ErrDeliveryClaimNotCurrent)
-		}
-		if cmd.Kind != string(ports.DeliveryCommandApply) {
-			return fmt.Errorf("delivery outbox: %s: a %s command is confirmed by its cleanup: %w", what, cmd.Kind, ports.ErrDeliveryOperationNotSupported)
-		}
-		if ack.SnapshotDigest != cmd.SnapshotDigest {
-			if _, err := q.BlockDeliveryCommand(ctx, g, generated.BlockDeliveryCommandParams{
-				LastError: fmt.Sprintf("the cell holds digest %s under revision %d, not %s", ack.SnapshotDigest, cmd.Revision, cmd.SnapshotDigest),
-				ID:        id, ClaimID: claimID,
-			}); err != nil {
-				return fmt.Errorf("delivery outbox: %s: block it: %w", what, err)
-			}
-			return fmt.Errorf("delivery outbox: %s: read back %s, want %s: %w", what, ack.SnapshotDigest, cmd.SnapshotDigest, ports.ErrDeliveryDigestDiverged)
-		}
-		if err := bindResource(ctx, q, g, cmd, ack); err != nil {
-			return fmt.Errorf("delivery outbox: %s: %w", what, err)
-		}
-		if err := q.AdvanceDeliveryAckedKey(ctx, g, generated.AdvanceDeliveryAckedKeyParams{
-			AckedEpoch: cmd.PlacementEpoch, AckedRevision: cmd.Revision,
-			EnvironmentUid: cmd.EnvironmentUid, CellID: cmd.CellID,
-		}); err != nil {
-			return fmt.Errorf("delivery outbox: %s: advance the acknowledged key: %w", what, err)
-		}
-		n, err := q.AcknowledgeDeliveryCommand(ctx, g, generated.AcknowledgeDeliveryCommandParams{
-			ResourceUid: &ack.ResourceUID, Generation: &ack.Generation, ID: id, ClaimID: claimID,
-		})
-		if err != nil {
-			return fmt.Errorf("delivery outbox: %s: %w", what, err)
-		}
-		if n != 1 {
-			return fmt.Errorf("delivery outbox: %s: the locked command changed under the lock (%d rows)", what, n)
-		}
-		return nil
-	}, ports.ErrDeliveryClaimNotCurrent, ports.ErrDeliveryDigestDiverged)
-}
-
-// ackReplay recognises the same reply sent again: the command already ended under this
-// claim, acknowledged with the same UID and generation, or blocked by its digest.
-func ackReplay(cmd generated.DeliveryCommand, claimID pgtype.UUID, ack ports.DeliveryAck) (bool, error) {
-	if !cmd.ClaimID.Valid || cmd.ClaimID.Bytes != claimID.Bytes {
-		return false, nil
+	pool, err := o.ownPool("acknowledge")
+	if err != nil {
+		return err
 	}
-	switch ports.DeliveryCommandState(cmd.State) {
-	case ports.DeliveryCommandAcknowledged:
-		if cmd.AckedResourceUid != nil && *cmd.AckedResourceUid == ack.ResourceUID &&
-			cmd.AckedGeneration != nil && *cmd.AckedGeneration == ack.Generation &&
-			cmd.SnapshotDigest == ack.SnapshotDigest {
-			return true, nil
-		}
-		return true, fmt.Errorf("delivery outbox: command %s was acknowledged under claim %s with another reply: %w",
-			ack.Claim.CommandID, ack.Claim.ClaimID, ports.ErrDeliveryClaimNotCurrent)
-	case ports.DeliveryCommandBlocked:
-		return true, fmt.Errorf("delivery outbox: command %s is blocked: %w", ack.Claim.CommandID, ports.ErrDeliveryDigestDiverged)
+	var replaces *string
+	if ack.ReplacesUID != "" {
+		replaces = &ack.ReplacesUID
 	}
-	return false, nil
-}
-
-// bindResource checks the acknowledged UID against the one bound for the environment in the
-// cell, binding it on the first acknowledgement and rebinding it when the agent shows the
-// bound one gone.
-func bindResource(ctx context.Context, q *generated.Queries, g generated.DBTX, cmd generated.DeliveryCommand, ack ports.DeliveryAck) error {
-	// The command's row lock serializes every binding of the environment in the cell: only
-	// one command of the pair is pending, and a superseded or failed one has no claim.
-	state, err := q.DeliveryCellStateOfCell(ctx, g, generated.DeliveryCellStateOfCellParams{EnvironmentUid: cmd.EnvironmentUid, CellID: cmd.CellID})
-	first := errors.Is(err, pgx.ErrNoRows)
-	if err != nil && !first {
-		return fmt.Errorf("read the cell state: %w", err)
-	}
-	if !first && state.BoundUid == ack.ResourceUID {
-		return nil
-	}
-	if !first && (ack.ReplacesUID == "" || ack.ReplacesUID != state.BoundUid) {
-		return fmt.Errorf("UID %s, bound %s: %w", ack.ResourceUID, state.BoundUid, ports.ErrDeliveryUIDNotBound)
-	}
-	retired, err := q.DeliveryUIDRetired(ctx, g, generated.DeliveryUIDRetiredParams{
-		EnvironmentUid: cmd.EnvironmentUid, CellID: cmd.CellID, ResourceUid: ack.ResourceUID,
+	what := fmt.Sprintf("acknowledge command %s of cell %s under claim %s", ack.Claim.CommandID, ack.Claim.CellID, ack.Claim.ClaimID)
+	outcome, err := generated.New().AcknowledgeDeliveryCommand(ctx, pool, generated.AcknowledgeDeliveryCommandParams{
+		CellID: ack.Claim.CellID, ID: id, ClaimID: claimID, ResourceUid: ack.ResourceUID,
+		Generation: ack.Generation, SnapshotDigest: ack.SnapshotDigest, ReplacesUid: replaces,
 	})
 	if err != nil {
-		return fmt.Errorf("read the retired UIDs: %w", err)
+		return deliveryError(what, err)
 	}
-	if retired {
-		return fmt.Errorf("UID %s: %w", ack.ResourceUID, ports.ErrDeliveryUIDRetired)
-	}
-	if first {
-		if err := q.BindDeliveryCellState(ctx, g, generated.BindDeliveryCellStateParams{
-			EnvironmentUid: cmd.EnvironmentUid, CellID: cmd.CellID, TenantID: cmd.TenantID,
-			BoundUid: ack.ResourceUID, AckedEpoch: cmd.PlacementEpoch, AckedRevision: cmd.Revision,
-		}); err != nil {
-			return fmt.Errorf("bind UID %s: %w", ack.ResourceUID, err)
-		}
+	switch outcome {
+	case "acknowledged", "replayed":
 		return nil
+	case "not_current":
+		return fmt.Errorf("delivery outbox: %s: %w", what, ports.ErrDeliveryClaimNotCurrent)
+	case "not_apply":
+		return fmt.Errorf("delivery outbox: %s: a retirement is confirmed by its cleanup: %w", what, ports.ErrDeliveryOperationNotSupported)
+	case "diverged":
+		return fmt.Errorf("delivery outbox: %s: read back %s: %w", what, ack.SnapshotDigest, ports.ErrDeliveryDigestDiverged)
+	case "uid_not_bound":
+		return fmt.Errorf("delivery outbox: %s: UID %s: %w", what, ack.ResourceUID, ports.ErrDeliveryUIDNotBound)
+	case "uid_retired":
+		return fmt.Errorf("delivery outbox: %s: UID %s: %w", what, ack.ResourceUID, ports.ErrDeliveryUIDRetired)
 	}
-	if err := q.RetireDeliveryUID(ctx, g, generated.RetireDeliveryUIDParams{
-		EnvironmentUid: cmd.EnvironmentUid, CellID: cmd.CellID, TenantID: cmd.TenantID, ResourceUid: state.BoundUid,
-	}); err != nil {
-		return fmt.Errorf("retire UID %s: %w", state.BoundUid, err)
-	}
-	n, err := q.RebindDeliveryCellState(ctx, g, generated.RebindDeliveryCellStateParams{
-		NewUid: ack.ResourceUID, EnvironmentUid: cmd.EnvironmentUid, CellID: cmd.CellID,
-	})
-	if err != nil {
-		return fmt.Errorf("rebind UID %s in place of %s: %w", ack.ResourceUID, state.BoundUid, err)
-	}
-	if n != 1 {
-		return fmt.Errorf("rebind UID %s: the locked cell state changed under the lock (%d rows)", ack.ResourceUID, n)
-	}
-	return nil
+	return fmt.Errorf("delivery outbox: %s: unknown outcome %q", what, outcome)
 }
 
 // ReportStatus accepts one status of an environment's EnvironmentRelease in the agent's
-// cell, only on the worker pool, committed before it returns. It is accepted only from the bound UID, with a sequence above
-// the last one accepted (ErrDeliveryStatusStale), for the acknowledged epoch and a key at
-// or below the acknowledged one (ErrDeliveryStatusAheadOfAck; the agent reports it again
-// after the acknowledgement). A status that is not accepted changes nothing.
+// cell (migration 000093, delivery_report_status), only on the worker pool, as one
+// statement the database commits. It is accepted only from the bound UID, with a sequence
+// above the last one accepted (ErrDeliveryStatusStale), for the acknowledged epoch and a
+// key at or below the acknowledged one (ErrDeliveryStatusAheadOfAck; the agent reports it
+// again after the acknowledgement). A status that is not accepted changes nothing.
 func (o *PostgresDeliveryOutbox) ReportStatus(ctx context.Context, st ports.DeliveryStatus) error {
 	envUID, err := parseDeliveryUUID("environment", st.EnvironmentUID)
 	if err != nil {
@@ -201,28 +103,25 @@ func (o *PostgresDeliveryOutbox) ReportStatus(ctx context.Context, st ports.Deli
 	if err != nil {
 		return err
 	}
-	q := generated.New()
-	n, err := q.AcceptDeliveryStatus(ctx, pool, generated.AcceptDeliveryStatusParams{
-		Seq: st.Seq, ResourceUid: st.ResourceUID, Epoch: st.PlacementEpoch, Revision: st.Revision,
-		Generation: st.Generation, ObservedGeneration: st.ObservedGeneration, Ready: st.Ready,
-		SnapshotDigest: st.SnapshotDigest, EnvironmentUid: envUID, CellID: st.CellID,
+	what := fmt.Sprintf("status %d of UID %s for key (%d, %d) of environment %s in cell %s",
+		st.Seq, st.ResourceUID, st.PlacementEpoch, st.Revision, st.EnvironmentUID, st.CellID)
+	outcome, err := generated.New().ReportDeliveryStatus(ctx, pool, generated.ReportDeliveryStatusParams{
+		CellID: st.CellID, EnvironmentUid: envUID, ResourceUid: st.ResourceUID, Seq: st.Seq,
+		Epoch: st.PlacementEpoch, Revision: st.Revision, Generation: st.Generation,
+		ObservedGeneration: st.ObservedGeneration, Ready: st.Ready, SnapshotDigest: st.SnapshotDigest,
 	})
 	if err != nil {
-		return fmt.Errorf("delivery outbox: report status %d of environment %s: %w", st.Seq, st.EnvironmentUID, err)
+		return deliveryError(what, err)
 	}
-	if n == 1 {
+	switch outcome {
+	case "accepted":
 		return nil
+	case "stale":
+		return fmt.Errorf("delivery outbox: %s: %w", what, ports.ErrDeliveryStatusStale)
+	case "ahead":
+		return fmt.Errorf("delivery outbox: %s: %w", what, ports.ErrDeliveryStatusAheadOfAck)
 	}
-	state, err := q.DeliveryCellStateOfCell(ctx, pool, generated.DeliveryCellStateOfCellParams{EnvironmentUid: envUID, CellID: st.CellID})
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return fmt.Errorf("delivery outbox: status %d of environment %s before any acknowledgement in cell %s: %w", st.Seq, st.EnvironmentUID, st.CellID, ports.ErrDeliveryStatusAheadOfAck)
-	case err != nil:
-		return fmt.Errorf("delivery outbox: report status %d: read the cell state: %w", st.Seq, err)
-	case state.BoundUid != st.ResourceUID || state.AcceptedSeq >= st.Seq || st.PlacementEpoch < state.AckedEpoch:
-		return fmt.Errorf("delivery outbox: status %d of UID %s, bound %s, accepted up to %d: %w", st.Seq, st.ResourceUID, state.BoundUid, state.AcceptedSeq, ports.ErrDeliveryStatusStale)
-	}
-	return fmt.Errorf("delivery outbox: status %d for key (%d, %d), acknowledged (%d, %d): %w", st.Seq, st.PlacementEpoch, st.Revision, state.AckedEpoch, state.AckedRevision, ports.ErrDeliveryStatusAheadOfAck)
+	return fmt.Errorf("delivery outbox: %s: unknown outcome %q", what, outcome)
 }
 
 // CellStates returns what each cell acknowledged of the environment and last reported, on

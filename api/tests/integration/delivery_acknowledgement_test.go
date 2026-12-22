@@ -151,7 +151,7 @@ func TestDeliveryConcurrentAcknowledgementsOfACommandAgree(t *testing.T) {
 	env := f.environment(t, doutTenant, "ack-race", "cell-0")
 	held := f.deliver(t, env, uuid.NewString(), "a")
 
-	holder, holderPID := f.beginWorker(t)
+	holder, holderPID := f.beginAdmin(t)
 	if _, err := holder.Exec(context.Background(), `SELECT 1 FROM delivery_commands WHERE id = $1 FOR UPDATE`, held.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestDeliveryAcknowledgementThatExpiresWhileWaitingIsRefused(t *testing.T) {
 	if err != nil || len(held) != 1 {
 		t.Fatalf("claim = %+v, %v", held, err)
 	}
-	holder, holderPID := f.beginWorker(t)
+	holder, holderPID := f.beginAdmin(t)
 	if _, err := holder.Exec(context.Background(), `SELECT 1 FROM delivery_commands WHERE id = $1 FOR UPDATE`, held[0].ID); err != nil {
 		t.Fatal(err)
 	}
@@ -567,6 +567,16 @@ func TestDeliveryStatusAndRebindingInBothOrders(t *testing.T) {
 		rebind.ReplacesUID = "uid-1"
 		return f, env, rebind
 	}
+	commandAndClaim := func(t *testing.T, c ports.DeliveryClaim) (pgtype.UUID, pgtype.UUID) {
+		var id, claimID pgtype.UUID
+		if err := id.Scan(c.CommandID); err != nil {
+			t.Fatal(err)
+		}
+		if err := claimID.Scan(c.ClaimID); err != nil {
+			t.Fatal(err)
+		}
+		return id, claimID
+	}
 	envUID := func(t *testing.T, env ports.DeliveryEnvironment) pgtype.UUID {
 		var u pgtype.UUID
 		if err := u.Scan(env.UID); err != nil {
@@ -578,13 +588,13 @@ func TestDeliveryStatusAndRebindingInBothOrders(t *testing.T) {
 		f, env, rebind := setup(t, "order-status")
 		statusTx, statusPID := f.beginWorker(t)
 		st := statusOf(env, "uid-1", 9, 1, true)
-		n, err := generated.New().AcceptDeliveryStatus(context.Background(), statusTx, generated.AcceptDeliveryStatusParams{
+		outcome, err := generated.New().ReportDeliveryStatus(context.Background(), statusTx, generated.ReportDeliveryStatusParams{
 			Seq: st.Seq, ResourceUid: st.ResourceUID, Epoch: st.PlacementEpoch, Revision: st.Revision,
 			Generation: st.Generation, ObservedGeneration: st.ObservedGeneration, Ready: st.Ready,
 			SnapshotDigest: st.SnapshotDigest, EnvironmentUid: envUID(t, env), CellID: st.CellID,
 		})
-		if err != nil || n != 1 {
-			t.Fatalf("status in the held transaction: %d rows, %v", n, err)
+		if err != nil || outcome != "accepted" {
+			t.Fatalf("status in the held transaction: %q, %v", outcome, err)
 		}
 		done := make(chan struct{})
 		var rebindErr error
@@ -605,13 +615,15 @@ func TestDeliveryStatusAndRebindingInBothOrders(t *testing.T) {
 		}
 	})
 	t.Run("rebinding first", func(t *testing.T) {
-		f, env, _ := setup(t, "order-rebind")
+		f, env, rebind := setup(t, "order-rebind")
 		rebindTx, rebindPID := f.beginWorker(t)
-		n, err := generated.New().RebindDeliveryCellState(context.Background(), rebindTx, generated.RebindDeliveryCellStateParams{
-			NewUid: "uid-2", EnvironmentUid: envUID(t, env), CellID: "cell-0",
+		id, claimID := commandAndClaim(t, rebind.Claim)
+		outcome, err := generated.New().AcknowledgeDeliveryCommand(context.Background(), rebindTx, generated.AcknowledgeDeliveryCommandParams{
+			CellID: rebind.Claim.CellID, ID: id, ClaimID: claimID, ResourceUid: rebind.ResourceUID,
+			Generation: rebind.Generation, SnapshotDigest: rebind.SnapshotDigest, ReplacesUid: &rebind.ReplacesUID,
 		})
-		if err != nil || n != 1 {
-			t.Fatalf("rebinding in the held transaction: %d rows, %v", n, err)
+		if err != nil || outcome != "acknowledged" {
+			t.Fatalf("rebinding in the held transaction: %q, %v", outcome, err)
 		}
 		done := make(chan struct{})
 		var statusErr error
@@ -638,7 +650,8 @@ func TestDeliveryAcknowledgementOfARetirementIsRefused(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "ack-retire", "cell-0")
 	rev := f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
-	if _, err := f.worker.Exec(context.Background(), `INSERT INTO delivery_commands
+	// No function records a retirement yet; the owner stores one, as part (d)'s will.
+	if _, err := f.admin.Exec(context.Background(), `INSERT INTO delivery_commands
 		(tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest)
 		VALUES ($1, $2, 'cell-1', $3, 1, 'cell-0', 'retire', $4)`, doutTenant, env.UID, rev.PlacementEpoch, rev.SnapshotDigest); err != nil {
 		t.Fatal(err)
@@ -679,7 +692,7 @@ func TestDeliveryCellStatesAreScopedToTheTenant(t *testing.T) {
 		}
 	}
 	// Row security binds the tables' owner too.
-	owner := poolFor(t, deliveryRoleURL(t, "DATABASE_URL"))
+	owner := poolFor(t, dsnOrSkip(t, "DATABASE_URL"))
 	for _, table := range []string{"delivery_cell_states", "delivery_retired_uids"} {
 		tx, err := owner.Begin(context.Background())
 		if err != nil {
@@ -699,10 +712,9 @@ func TestDeliveryCellStatesAreScopedToTheTenant(t *testing.T) {
 	}
 }
 
-// The request role only reads cell states and retired UIDs; the worker role never deletes
-// them, never rewrites a retired UID, and never moves a cell state to another environment,
-// cell or tenant.
-func TestDeliveryAcknowledgementRecordsAreImmutable(t *testing.T) {
+// Neither serving role writes an acknowledgement, a binding or a status but through the
+// migration's functions, and the request role cannot call them.
+func TestDeliveryAcknowledgementsAreWrittenOnlyThroughTheFunctions(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "ack-immutable", "cell-0")
 	op1 := uuid.NewString()
@@ -712,30 +724,37 @@ func TestDeliveryAcknowledgementRecordsAreImmutable(t *testing.T) {
 	rebind.ReplacesUID = "uid-1"
 	f.acknowledge(t, rebind)
 
-	api := []string{
+	statements := []string{
+		`INSERT INTO delivery_cell_states (environment_uid, cell_id, tenant_id, bound_uid, acked_epoch, acked_revision) VALUES ($1, 'cell-1', 'tn-dout-a', 'uid-x', 1, 1)`,
 		`UPDATE delivery_cell_states SET accepted_seq = 0 WHERE environment_uid = $1`,
 		`UPDATE delivery_cell_states SET bound_uid = 'uid-1' WHERE environment_uid = $1`,
+		`UPDATE delivery_cell_states SET acked_revision = 99 WHERE environment_uid = $1`,
+		`DELETE FROM delivery_cell_states WHERE environment_uid = $1`,
 		`INSERT INTO delivery_retired_uids (environment_uid, cell_id, tenant_id, resource_uid) VALUES ($1, 'cell-0', 'tn-dout-a', 'uid-x')`,
+		`UPDATE delivery_retired_uids SET resource_uid = 'uid-x' WHERE environment_uid = $1`,
 		`DELETE FROM delivery_retired_uids WHERE environment_uid = $1`,
 		`UPDATE delivery_commands SET acked_resource_uid = 'uid-x' WHERE environment_uid = $1`,
+		`SELECT 1 FROM delivery_cell_states WHERE environment_uid = $1 FOR UPDATE`,
 	}
-	worker := []string{
-		`DELETE FROM delivery_cell_states WHERE environment_uid = $1`,
-		`DELETE FROM delivery_retired_uids WHERE environment_uid = $1`,
-		`UPDATE delivery_retired_uids SET resource_uid = 'uid-x' WHERE environment_uid = $1`,
-		`UPDATE delivery_cell_states SET tenant_id = 'tn-x' WHERE environment_uid = $1`,
-		`UPDATE delivery_cell_states SET cell_id = 'cell-1' WHERE environment_uid = $1`,
-		`UPDATE delivery_cell_states SET environment_uid = gen_random_uuid() WHERE environment_uid = $1`,
-	}
-	for _, q := range api {
+	for _, q := range statements {
 		if _, err := f.request.Exec(asTenant(doutTenant), q, env.UID); err == nil || !strings.Contains(err.Error(), "permission denied") {
 			t.Errorf("loop_runtime_api ran %q: %v, want permission denied", q, err)
 		}
-	}
-	for _, q := range worker {
 		if _, err := f.worker.Exec(context.Background(), q, env.UID); err == nil || !strings.Contains(err.Error(), "permission denied") {
 			t.Errorf("loop_runtime_worker ran %q: %v, want permission denied", q, err)
 		}
+	}
+	for _, q := range []string{
+		`SELECT delivery_acknowledge_command('cell-0', gen_random_uuid(), gen_random_uuid(), 'uid-x', 1, $1, NULL)`,
+		`SELECT delivery_report_status('cell-0', gen_random_uuid(), 'uid-x', 1, 1, 1, 1, 1, true, $1)`,
+	} {
+		_, err := f.request.Exec(asTenant(doutTenant), q, strings.Repeat("a", 64))
+		if err == nil || !strings.Contains(err.Error(), "permission denied for function") {
+			t.Errorf("loop_runtime_api ran %q: %v, want permission denied for the function", q, err)
+		}
+	}
+	if cs := f.cellState(t, env); cs.BoundUID != "uid-2" || cs.AckedRevision != 2 {
+		t.Fatalf("cell state = %+v after refused writes", cs)
 	}
 }
 
@@ -768,10 +787,17 @@ func TestDeliveryCellStateConstraints(t *testing.T) {
 			SELECT tenant_id, environment_uid, 'cell-1', placement_epoch, revision, cell_id, 'retire', snapshot_digest,
 			'acknowledged', now(), 'uid-9', 1 FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_acked_by_claim"},
 	}
+	// As the owner, each case in a transaction of its own that rolls back, so no case
+	// decides another; the serving roles cannot write these tables at all.
 	for name, c := range cases {
-		if _, err := f.worker.Exec(context.Background(), c.sql, env.UID); err == nil || !strings.Contains(err.Error(), c.want) {
+		tx, err := f.admin.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(context.Background(), c.sql, env.UID); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s was stored: %v, want %s", name, err, c.want)
 		}
+		_ = tx.Rollback(context.Background())
 	}
 }
 
