@@ -39,6 +39,9 @@ type Store interface {
 	// GetTenantPlan answers "" for a tenant with no subscription.
 	GetTenantPlan(ctx context.Context, tenantID string) (string, error)
 	ListLimits(ctx context.Context, plan string) (map[string]Limit, error)
+	// ListAccountLimitOverrides answers the active overrides of the tenant's account, by
+	// metric (account_limit_overrides, migration 000096).
+	ListAccountLimitOverrides(ctx context.Context, tenantID string) (map[string]int64, error)
 }
 
 // Handler serves Route.
@@ -52,8 +55,9 @@ func NewHandler(store Store, logger *slog.Logger) *Handler {
 	return &Handler{store: store, logger: logger}
 }
 
-// ServeHTTP answers the tenant's plan and every limit of it. A tenant with no subscription is
-// on the starter plan, as every other gate reads it.
+// ServeHTTP answers the tenant's plan and every limit of it, raised by the overrides of the
+// tenant's account as PlanLimiter raises them. A tenant with no subscription is on the starter
+// plan, as every other gate reads it.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tenantID := chi.URLParam(r, "tenantID")
@@ -86,7 +90,30 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpio.WriteErrorJSON(w, http.StatusInternalServerError, "plan_without_limits", "plan "+plan+" has no limits")
 		return
 	}
-	httpio.WriteJSON(w, http.StatusOK, Answer{TenantID: tenantID, Plan: plan, Limits: limits})
+	overrides, err := h.store.ListAccountLimitOverrides(ctx, tenantID)
+	if err != nil {
+		h.fail(w, tenantID, "read the limit overrides", err)
+		return
+	}
+	httpio.WriteJSON(w, http.StatusOK, Answer{TenantID: tenantID, Plan: plan, Limits: applyOverrides(limits, overrides)})
+}
+
+// applyOverrides raises each hard limit to the account's override where the override is the
+// larger, the rule of enforcement.EffectiveHardLimit: an unlimited (nil) limit stays
+// unlimited, and an override of a metric the plan has no row for is the limit.
+func applyOverrides(limits map[string]Limit, overrides map[string]int64) map[string]Limit {
+	for metric, override := range overrides {
+		limit, planned := limits[metric]
+		if planned && limit.Hard == nil {
+			continue
+		}
+		if !planned || override > *limit.Hard {
+			raised := override
+			limit.Hard = &raised
+			limits[metric] = limit
+		}
+	}
+	return limits
 }
 
 func (h *Handler) fail(w http.ResponseWriter, tenantID, what string, err error) {
