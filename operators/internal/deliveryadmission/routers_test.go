@@ -9,10 +9,9 @@ import (
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-)
 
-// routerNamespace is where the cell's Traefik runs.
-const routerNamespace = "traefik"
+	"github.com/getloopscale/loop-runtime/operators/internal/celltest"
+)
 
 // The cell operator reads the runtime configuration of every router replica, through the
 // pods/proxy subresource, to tell whether a root is still routed. It may do that in the
@@ -40,11 +39,11 @@ func TestOperatorReadsOnlyTheRouterReplicas(t *testing.T) {
 		namespace, verb, resource, subresource string
 		allowed                                bool
 	}{
-		{routerNamespace, "list", "pods", "", true},
-		{routerNamespace, "get", "pods", "proxy", true},
-		{routerNamespace, "create", "pods", "proxy", false},
-		{routerNamespace, "delete", "pods", "", false},
-		{routerNamespace, "create", "pods", "exec", false},
+		{celltest.RouterNamespace, "list", "pods", "", true},
+		{celltest.RouterNamespace, "get", "pods", "proxy", true},
+		{celltest.RouterNamespace, "create", "pods", "proxy", false},
+		{celltest.RouterNamespace, "delete", "pods", "", false},
+		{celltest.RouterNamespace, "create", "pods", "exec", false},
 		{platformNamespace, "get", "pods", "proxy", false},
 		{"shop-production-a", "get", "pods", "proxy", false},
 	} {

@@ -81,10 +81,20 @@ spec:
                 format: int64
                 minimum: 1
                 type: integer
+              snapshot:
+                description: |-
+                  Snapshot is the revision's content as the API's delivery outbox holds it.
+                  Its hex SHA-256 is the digest the agent reads back and acknowledges. A
+                  release keeps one snapshot per revision: the admission policy refuses a
+                  changed spec without a higher revision.
+                format: byte
+                minLength: 1
+                type: string
             required:
             - epoch
             - identity
             - revision
+            - snapshot
             type: object
           status:
             description: EnvironmentReleaseStatus is the operator's report on a release.

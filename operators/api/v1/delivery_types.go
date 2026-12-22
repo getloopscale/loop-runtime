@@ -243,6 +243,12 @@ type EnvironmentReleaseSpec struct {
 	Epoch int64 `json:"epoch"`
 	// +kubebuilder:validation:Minimum=1
 	Revision int64 `json:"revision"`
+	// Snapshot is the revision's content as the API's delivery outbox holds it.
+	// Its hex SHA-256 is the digest the agent reads back and acknowledges. A
+	// release keeps one snapshot per revision: the admission policy refuses a
+	// changed spec without a higher revision.
+	// +kubebuilder:validation:MinLength=1
+	Snapshot []byte `json:"snapshot"`
 }
 
 // EnvironmentReleaseStatus is the operator's report on a release.
