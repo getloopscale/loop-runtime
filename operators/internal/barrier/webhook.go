@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -67,6 +69,40 @@ type WebhookConfig struct {
 	// Environment maps the namespace of an object to its environment; false refuses the
 	// write.
 	Environment func(namespace string) (string, bool)
+}
+
+// Webhooks is the registration of the handler at client: CREATE and UPDATE of every
+// namespaced resource, in every version, for the requests of writer, in every namespace but
+// the platform's (where the operator keeps its own records). No list of kinds can leave one
+// the operator writes out, an AnalysisRun as much as a ConfigMap. Nor does the selection read
+// a label of the namespace: a namespace without the environment label, or recreated under the
+// name of a deleted one, still sends the operator's writes to the handler, which refuses a
+// namespace that maps to no open environment. The platform namespaces are told apart by
+// kubernetes.io/metadata.name, which the API server sets to the namespace's name. A
+// subresource is not registered: the handler refuses writes of subresources, and the
+// operator's own (status) go elsewhere. The webhook fails closed.
+func Webhooks(client admissionregistrationv1.WebhookClientConfig, writer string, platform ...string) []admissionregistrationv1.ValidatingWebhook {
+	fail, side, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNoneOnDryRun, int32(10)
+	namespaced := admissionregistrationv1.NamespacedScope
+	selector := &metav1.LabelSelector{}
+	if len(platform) > 0 {
+		selector.MatchExpressions = append(selector.MatchExpressions, metav1.LabelSelectorRequirement{
+			Key: corev1.LabelMetadataName, Operator: metav1.LabelSelectorOpNotIn, Values: platform,
+		})
+	}
+	return []admissionregistrationv1.ValidatingWebhook{{
+		Name:         WebhookName,
+		ClientConfig: client,
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced},
+		}},
+		NamespaceSelector: selector,
+		MatchConditions: []admissionregistrationv1.MatchCondition{{
+			Name: "writer", Expression: "request.userInfo.username == " + strconv.Quote(writer),
+		}},
+		FailurePolicy: &fail, SideEffects: &side, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	}}
 }
 
 // maxReview bounds the AdmissionReview body read: objects are at most 3 MiB (etcd's request

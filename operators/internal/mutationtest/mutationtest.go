@@ -36,10 +36,28 @@ type Mutant struct {
 	Cause string
 }
 
+// Config is how the mutants run.
+type Config struct {
+	// Tags are the build tags of the package's tests.
+	Tags []string
+	// Parallel is how many mutants run at once; zero means four. Tests that share one
+	// cluster run one at a time.
+	Parallel int
+	// Quiet: lines of the output that contain one of these are left out of the red log.
+	Quiet []string
+}
+
 // Run runs every mutant against the package in the current directory, four at a time. Lines
 // of the output that contain one of quiet are left out of the red log.
 func Run(t *testing.T, mutants []Mutant, quiet ...string) {
 	t.Helper()
+	RunWith(t, Config{Quiet: quiet}, mutants)
+}
+
+// RunWith runs every mutant against the package in the current directory, as cfg says.
+func RunWith(t *testing.T, cfg Config, mutants []Mutant) {
+	t.Helper()
+	quiet := cfg.Quiet
 	dir, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -48,13 +66,17 @@ func Run(t *testing.T, mutants []Mutant, quiet ...string) {
 	if err != nil {
 		t.Fatalf("the mutation controls need the go command: %v", err)
 	}
-	sem := make(chan struct{}, 4)
+	parallel := cfg.Parallel
+	if parallel <= 0 {
+		parallel = 4
+	}
+	sem := make(chan struct{}, parallel)
 	for _, m := range mutants {
 		t.Run(m.Name, func(t *testing.T) {
 			t.Parallel()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			out := runMutant(t, dir, gobin, m)
+			out := runMutant(t, dir, gobin, cfg.Tags, m)
 			if m.Cause != "" && !strings.Contains(string(out), m.Cause) {
 				t.Errorf("mutant %q: the tests failed, but not with %q:\n%s", m.Name, m.Cause, out)
 			}
@@ -81,7 +103,7 @@ func Run(t *testing.T, mutants []Mutant, quiet ...string) {
 	}
 }
 
-func runMutant(t *testing.T, dir, gobin string, m Mutant) []byte {
+func runMutant(t *testing.T, dir, gobin string, tags []string, m Mutant) []byte {
 	t.Helper()
 	mutated := map[string]string{}
 	for _, e := range m.Edits {
@@ -120,8 +142,11 @@ func runMutant(t *testing.T, dir, gobin string, m Mutant) []byte {
 	if err := os.WriteFile(ov, overlay, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(gobin, "test", //nolint:gosec // G204: the go command found on PATH, run on the package under test
-		"-count=1", "-overlay", ov, "-run", "^("+strings.Join(m.CaughtBy, "|")+")$", ".")
+	args := []string{"test", "-count=1", "-overlay", ov, "-run", "^(" + strings.Join(m.CaughtBy, "|") + ")$"}
+	if len(tags) > 0 {
+		args = append(args, "-tags", strings.Join(tags, ","))
+	}
+	cmd := exec.Command(gobin, append(args, ".")...) //nolint:gosec // G204: the go command found on PATH, run on the package under test
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err == nil {
