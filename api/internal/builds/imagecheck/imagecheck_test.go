@@ -84,8 +84,8 @@ func TestPresentImagesLeavesOutAnImageTheRegistryExpired(t *testing.T) {
 	}
 }
 
-// A registry that cannot answer fails the build loudly: reusing a digest that may be gone,
-// or pushing again over an immutable tag that may still be there, would both fail later.
+// A registry that cannot answer fails the build loudly: reusing a digest that may be gone
+// would fail later.
 func TestPresentImagesFailsWhenTheRegistryDoesNotAnswer(t *testing.T) {
 	finder := &PresentImages{
 		Finder:      fixedFinder{"api": {Digest: "sha256:kept"}},

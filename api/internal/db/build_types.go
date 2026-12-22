@@ -111,11 +111,9 @@ type BuildAppSpec struct {
 }
 
 // ReusedImage is the signed image an earlier build produced for one app at a
-// given commit. Image tags are the commit SHA and the tenant repositories have
-// immutable tags, so a second build of the same commit cannot push the image
-// again: BuildKit's rebuild yields a different index digest (the provenance
-// attestation changes) and the registry refuses the manifest. The build uses
-// this image instead.
+// given commit and source archive. The build uses it by digest instead of
+// building the app again; an app with none is built under a tag of its own
+// build (naming.BuildImageTag).
 type ReusedImage struct {
 	Digest             string    `json:"digest"`
 	Signature          string    `json:"signature"`

@@ -14,6 +14,6 @@ func TestTrace_ServicesJSONDefault_PathDivergence(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("NormalizeApp: Build=%q Dockerfile=%q Runtime=%q Path=%q", u.Build, u.Dockerfile, u.Runtime, u.Path)
-	plan := deploycontracts.CreateBuildPlan([]deploycontracts.AppUnit{u}, "tn", "proj", "sha", "reg.io")
+	plan := deploycontracts.CreateBuildPlan([]deploycontracts.AppUnit{u}, "tn", "proj", "sha", "build-0123456789abcdef", "reg.io")
 	t.Logf("CreateBuildPlan DockerfilePath=%q ContextPath=%q", plan.Apps[0].DockerfilePath, plan.Apps[0].ContextPath)
 }

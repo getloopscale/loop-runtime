@@ -51,7 +51,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	for _, app := range apps {
 		buildApps = append(buildApps, deploycontracts.BuildAppRelease(
 			r.cfg.RegistryURL, build.TenantID, build.ProjectID, app.Name,
-			build.CommitSHA, build.Environment, r.cfg.BaseDomain, app.Type, app.Rendering,
+			build.CommitSHA, build.ID, build.Environment, r.cfg.BaseDomain, app.Type, app.Rendering,
 		))
 	}
 

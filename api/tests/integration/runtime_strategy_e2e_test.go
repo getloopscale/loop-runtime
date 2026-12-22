@@ -42,7 +42,7 @@ func TestRuntimeStrategyEndToEnd(t *testing.T) {
 			}
 
 			// 2. real build-plan pipeline
-			plan := deploycontracts.CreateBuildPlan([]deploycontracts.AppUnit{unit}, "tn", "proj", "sha", "reg.io")
+			plan := deploycontracts.CreateBuildPlan([]deploycontracts.AppUnit{unit}, "tn", "proj", "sha", "build-0123456789abcdef", "reg.io")
 			if len(plan.Apps) != 1 {
 				t.Fatalf("expected 1 app plan, got %d", len(plan.Apps))
 			}
@@ -76,7 +76,7 @@ func TestRuntimeStrategyEndToEnd_EmptyRuntimeFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NormalizeApp: %v", err)
 	}
-	plan := deploycontracts.CreateBuildPlan([]deploycontracts.AppUnit{unit}, "tn", "proj", "sha", "reg.io")
+	plan := deploycontracts.CreateBuildPlan([]deploycontracts.AppUnit{unit}, "tn", "proj", "sha", "build-0123456789abcdef", "reg.io")
 	p := plan.Apps[0]
 	wfApp := deploycontracts.AppSpec{Name: p.AppName, Type: p.AppType, Port: p.Port, Runtime: p.Runtime}
 	if got := argo.ResolveStrategyForApp(wfApp).Name(); got != "unsupported" {

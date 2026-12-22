@@ -234,7 +234,7 @@ func build(t *testing.T, objects *bucket, sources *registry, tenantID, ref strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := deploycontracts.CreateBuildPlan([]deploycontracts.AppUnit{unit}, tenantID, "shop", ref, "registry.test")
+	plan := deploycontracts.CreateBuildPlan([]deploycontracts.AppUnit{unit}, tenantID, "shop", ref, "build-0123456789abcdef", "registry.test")
 	wf, err := argo.NewWorkflowBuilder(argo.InfraParams{RegistryURL: "registry.test", BaseDomain: "apps.test"}).Build(deploycontracts.WorkflowSpec{
 		BuildID: "build-1", TenantID: tenantID, ProjectID: "shop", Environment: "production", CommitSHA: ref,
 		SourceDigest: rec.Digest, SourceSize: rec.Size, SourceObjectID: rec.ObjectID, Apps: apps, Plan: &plan,

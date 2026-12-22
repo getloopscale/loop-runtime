@@ -143,10 +143,10 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 			ensureSpan.End()
 		}
 
-		// Step 2.6: find the images earlier builds of this commit already built
-		// and signed. The tag is the commit SHA and tenant repositories have
-		// immutable tags, so rebuilding such an image cannot be pushed; the
-		// build reuses it instead.
+		// Step 2.6: find the images earlier builds of this commit and source
+		// archive already built and signed; the build reuses them by digest. An
+		// app with none is built again under a tag of this build
+		// (naming.BuildImageTag), which no earlier image holds.
 		reusedImages, err = o.findSignedImages(ctx, tx, req, expected.Digest)
 		if err != nil {
 			return wrapSubmitBuildError(StageFindSignedImages, err)
@@ -255,7 +255,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		}
 		units = append(units, unit)
 	}
-	plan := deploycontracts.CreateBuildPlan(units, req.TenantID, req.ProjectID, req.CommitSHA, o.registryURL)
+	plan := deploycontracts.CreateBuildPlan(units, req.TenantID, req.ProjectID, req.CommitSHA, buildID, o.registryURL)
 	for i := range plan.Apps {
 		if img, ok := reusedImages[plan.Apps[i].AppName]; ok {
 			plan.Apps[i].ReusedDigest = img.Digest

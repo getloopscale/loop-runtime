@@ -71,7 +71,7 @@ func planFromAppsCustom(apps []deploycontracts.AppSpec, tenantID, projectID, com
 		}
 		units = append(units, unit)
 	}
-	plan := deploycontracts.CreateBuildPlan(units, tenantID, projectID, commitSHA, registryURL)
+	plan := deploycontracts.CreateBuildPlan(units, tenantID, projectID, commitSHA, "build-0123456789abcdef", registryURL)
 	return &plan
 }
 
@@ -935,7 +935,7 @@ func TestWorkflowBuilder_BuildKit_BuildctlArgs_ContainsCacheFlags(t *testing.T) 
 	assertStringContains(t, argsStr, "--frontend dockerfile.v0")
 
 	// Output with push
-	assertStringContains(t, argsStr, "--output type=image,name=k3d-loop-runtime-registry:5000/acme/my-app-api:abc123,push=true")
+	assertStringContains(t, argsStr, "--output type=image,name=k3d-loop-runtime-registry:5000/acme/my-app-api:abc123-build-0123456789abcdef,push=true")
 
 	// Export cache — same repo as image, tag :buildcache. ignore-error=true makes cache failures non-fatal.
 	assertStringContains(t, argsStr, "--export-cache type=registry,ref=k3d-loop-runtime-registry:5000/acme/my-app-api:buildcache,mode=max,ignore-error=true")

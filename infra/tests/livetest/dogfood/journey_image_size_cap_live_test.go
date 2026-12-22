@@ -27,6 +27,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/pkg/naming"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -53,14 +55,14 @@ var _ = Describe("Image size cap", Label("live", "dogfood", "image-size-cap"), O
 		firstBuild string
 		appURL     string
 		// The registry: the repository of the app's images, the listing after the first
-		// release, the source of each build (its image tag) and what the journey saw the
-		// refused build push before the API deleted it.
-		registry      RegistryReader
-		repo          string
-		baseline      map[string]RepositoryImage
-		firstSource   string
-		refusedSource string
-		pushed        = map[string]RepositoryImage{}
+		// release, the tag each build pushed (naming.BuildImageTag of its source and build)
+		// and what the journey saw the refused build push before the API deleted it.
+		registry   RegistryReader
+		repo       string
+		baseline   map[string]RepositoryImage
+		firstTag   string
+		refusedTag string
+		pushed     = map[string]RepositoryImage{}
 	)
 
 	// waitBuild waits until a build ends and returns it, calling each poll first.
@@ -165,7 +167,9 @@ var _ = Describe("Image size cap", Label("live", "dogfood", "image-size-cap"), O
 
 		bundle, err := ProbeAppBundle(imageCapProject)
 		Expect(err).ToNot(HaveOccurred())
+		var firstSource string
 		firstBuild, firstSource = upload("spec 1", bundle)
+		firstTag = naming.BuildImageTag(firstSource, firstBuild)
 		build := waitBuild("spec 1", firstBuild, buildTimeout, noPoll)
 		Expect(BuildOutcome(build.Status)).To(Equal("succeeded"), "spec 1: build %s: %s", firstBuild, build.Error)
 
@@ -192,8 +196,8 @@ var _ = Describe("Image size cap", Label("live", "dogfood", "image-size-cap"), O
 		var err error
 		baseline, err = ListRepository(ctx, registry, repo)
 		Expect(err).ToNot(HaveOccurred(), "spec 2: list %s", repo)
-		first, ok := ImageWithTag(baseline, firstSource)
-		Expect(ok).To(BeTrue(), "spec 2: no image of %s is tagged %s, the first build's source: %v", repo, firstSource, baseline)
+		first, ok := ImageWithTag(baseline, firstTag)
+		Expect(ok).To(BeTrue(), "spec 2: no image of %s is tagged %s, the first build's tag: %v", repo, firstTag, baseline)
 		manifests, err := IndexManifests(ctx, registry, repo, first.Digest)
 		Expect(err).ToNot(HaveOccurred(), "spec 2: the registry does not return the index %s", first.Digest)
 		Expect(manifests).ToNot(BeEmpty(), "spec 2: the index %s lists no manifest", first.Digest)
@@ -209,8 +213,8 @@ var _ = Describe("Image size cap", Label("live", "dogfood", "image-size-cap"), O
 		Expect(baseline).ToNot(BeEmpty(), "spec 3 needs the listing of spec 2")
 		bundle, err := ProbeAppBundleWithBuild(imageCapProject, imageCapBallast)
 		Expect(err).ToNot(HaveOccurred())
-		var id string
-		id, refusedSource = upload("spec 3", bundle)
+		id, refusedSource := upload("spec 3", bundle)
+		refusedTag = naming.BuildImageTag(refusedSource, id)
 		// What the build pushes lives in the registry only until the API measures and
 		// deletes it, so each poll notes what was not there after the first release.
 		build := waitBuild("spec 3", id, imageCapBuildTimeout, func(ctx context.Context) {
@@ -236,14 +240,14 @@ var _ = Describe("Image size cap", Label("live", "dogfood", "image-size-cap"), O
 	// listing after it must be the listing after the first release, manifest for manifest
 	// and tag for tag.
 	It("spec 4: the registry no longer holds the refused image, its manifests or its signature, and keeps the first release's", func() {
-		Expect(refusedSource).ToNot(BeEmpty(), "spec 4 needs the build of spec 3")
+		Expect(refusedTag).ToNot(BeEmpty(), "spec 4 needs the build of spec 3")
 		after, err := ListRepository(ctx, registry, repo)
 		Expect(err).ToNot(HaveOccurred(), "spec 4: list %s", repo)
 		added, lost := RepositoryChanges(baseline, after)
 		Expect(added).To(BeEmpty(), "spec 4: the refused build left these in %s", repo)
 		Expect(lost).To(BeEmpty(), "spec 4: the refusal took these from %s", repo)
-		_, left := ImageWithTag(after, refusedSource)
-		Expect(left).To(BeFalse(), "spec 4: an image of %s is still tagged %s, the refused build's source", repo, refusedSource)
+		_, left := ImageWithTag(after, refusedTag)
+		Expect(left).To(BeFalse(), "spec 4: an image of %s is still tagged %s, the refused build's tag", repo, refusedTag)
 		for digest, image := range pushed {
 			By(fmt.Sprintf("spec 4: the refused build had pushed %s %v", digest, image.Tags))
 			Expect(after).ToNot(HaveKey(digest), "spec 4: %s still holds %s, pushed by the refused build", repo, digest)
@@ -255,7 +259,7 @@ var _ = Describe("Image size cap", Label("live", "dogfood", "image-size-cap"), O
 		if len(pushed) == 0 {
 			By("spec 4: the refused image was deleted between two polls; the listing equal to spec 2's shows nothing of it is left")
 		}
-		first, _ := ImageWithTag(after, firstSource)
+		first, _ := ImageWithTag(after, firstTag)
 		manifests, err := IndexManifests(ctx, registry, repo, first.Digest)
 		Expect(err).ToNot(HaveOccurred(), "spec 4: the registry no longer returns the first release's index %s", first.Digest)
 		for _, manifest := range manifests {

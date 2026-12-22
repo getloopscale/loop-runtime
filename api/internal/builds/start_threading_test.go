@@ -32,7 +32,7 @@ func TestCreateBuildPlan_CarriesStart(t *testing.T) {
 	// Arrange
 	units := []deploycontracts.AppUnit{{Name: "api", Type: "server", Port: 8080, Runtime: "node", Start: "node dist/main.js"}}
 	// Act
-	plan := deploycontracts.CreateBuildPlan(units, "tn", "proj", "abc123", "registry.example.com")
+	plan := deploycontracts.CreateBuildPlan(units, "tn", "proj", "abc123", "build-0123456789abcdef", "registry.example.com")
 	// Assert
 	if len(plan.Apps) != 1 {
 		t.Fatalf("expected 1 app plan, got %d", len(plan.Apps))

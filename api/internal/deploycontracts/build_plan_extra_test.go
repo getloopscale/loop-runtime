@@ -25,7 +25,7 @@ func TestCreateBuildPlan_UserDockerfileIgnored_D4_Subpath(t *testing.T) {
 		},
 	}
 
-	plan := CreateBuildPlan(units, "tn-1", "my-app", "sha123", "registry.example.com")
+	plan := CreateBuildPlan(units, "tn-1", "my-app", "sha123", "build-0123456789abcdef", "registry.example.com")
 
 	if plan.Apps[0].DockerfilePath != "/workspace/Dockerfile" {
 		t.Errorf("DockerfilePath = %q, want /workspace/Dockerfile (user Dockerfile/subpath must be ignored — D4)", plan.Apps[0].DockerfilePath)
@@ -41,7 +41,7 @@ func TestCreateBuildPlan_MultiApp_DockerfileNaming(t *testing.T) {
 		{Name: "worker", Type: "worker", Path: ".", Runtime: "node", Build: "buildpack"},
 	}
 
-	plan := CreateBuildPlan(units, "tn-1", "my-app", "sha123", "registry.example.com")
+	plan := CreateBuildPlan(units, "tn-1", "my-app", "sha123", "build-0123456789abcdef", "registry.example.com")
 
 	if len(plan.Apps) != 2 {
 		t.Fatalf("expected 2 apps, got %d", len(plan.Apps))
@@ -64,7 +64,7 @@ func TestCreateBuildPlan_PlatformBuildArgsAreAlwaysPresent(t *testing.T) {
 		{Name: "api", Type: "server", Port: 3000, Path: ".", Runtime: "node", Build: "buildpack"},
 	}
 
-	plan := CreateBuildPlan(units, "tn-1", "my-app", "sha123", "registry.example.com")
+	plan := CreateBuildPlan(units, "tn-1", "my-app", "sha123", "build-0123456789abcdef", "registry.example.com")
 
 	if plan.Apps[0].BuildArgs["COMMIT_SHA"] != "sha123" {
 		t.Errorf("COMMIT_SHA = %q, want sha123", plan.Apps[0].BuildArgs["COMMIT_SHA"])
