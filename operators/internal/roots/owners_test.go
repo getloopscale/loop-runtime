@@ -8,6 +8,8 @@ import (
 	"errors"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
@@ -85,4 +87,23 @@ func record(t *testing.T, env string) barrier.Record {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// An environment whose record holds no roots has no root that could be retiring: a write
+// naming an owner there is admitted.
+func TestDependentInAnEnvironmentWithoutRootsIsAdmitted(t *testing.T) {
+	ctx := context.Background()
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "rootless-"}}
+	if err := admin.Create(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	if err := writes().Open(ctx, ns.Name, 1, ns.Name); err != nil {
+		t.Fatal(err)
+	}
+	a := barrier.Attempt{ID: "rootless", Writer: "controller", Verb: barrier.VerbCreate, Version: "v1", Resource: "secrets",
+		Namespace: ns.Name, Name: "issued", UID: "uid-issued", Controller: true,
+		Owners: []barrier.OwnerRef{{APIVersion: "cert-manager.io/v1", Name: "a", UID: "uid-a"}}}
+	if err := admitting().Admit(ctx, ns.Name, a); err != nil {
+		t.Fatalf("a dependent in an environment without roots: %v", err)
+	}
 }

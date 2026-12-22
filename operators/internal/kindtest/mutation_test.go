@@ -15,8 +15,8 @@ import (
 // They share the kind cell, so they run one at a time, each against its own webhooks.
 var mutants = []mutationtest.Mutant{
 	{Name: "the barrier is registered for the core group only", Edits: []mutationtest.Edit{
-		{File: "../barrier/webhook.go", From: `Rule:       admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced},`,
-			To: `Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced},`}},
+		{File: "../barrier/webhook.go", From: `every := admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}`,
+			To: `every := admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}`}},
 		CaughtBy: []string{"TestEveryOperatorWriteReachesTheBarrier", "TestAnalysisRunNeverOutlivesDeletion"},
 		Cause:    "an AnalysisRun without an attempt was not refused by the barrier"},
 	{Name: "the barrier selects namespaces by the environment label", Edits: []mutationtest.Edit{

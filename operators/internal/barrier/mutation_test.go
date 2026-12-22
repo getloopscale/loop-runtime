@@ -23,6 +23,8 @@ type mutant struct {
 }
 
 var mutants = []mutant{
+	{"a deletion is not evidence", []edit{{"webhook.go", "if cfg.Evidence == nil || (req.DryRun != nil && *req.DryRun) {", "if true {"}},
+		[]string{"TestDeletionOfTheObjectEndsItsCreate"}},
 	{"a controller's writes pass the barrier", []edit{{"webhook.go",
 		"controller := slices.Contains(cfg.Controllers, req.UserInfo.Username)", "controller := false && slices.Contains(cfg.Controllers, req.UserInfo.Username)"}},
 		[]string{"TestControllerWritesAreFencedInEnvironments"}},

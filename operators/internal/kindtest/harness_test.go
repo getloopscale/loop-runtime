@@ -184,6 +184,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		Writer:      operatorName,
 		Controllers: []string{certManagerUser},
 		Record:      &barrier.Store{Client: admin, Namespace: platformNamespace, Admissible: roots.LiveOwners},
+		Evidence:    &barrier.Store{Client: admin, Namespace: platformNamespace},
 		Environment: environmentOf,
 	})
 	if err != nil {
@@ -214,7 +215,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	// cert-manager is fenced as barrier.Webhooks registers a controller, in a configuration
 	// of its own restricted to this run's namespaces: one left behind by a run that died
 	// fails closed for that run's namespaces only, not for every write of cert-manager.
-	fenced := barrier.Webhooks(url("/barrier"), []string{certManagerUser}, platformNamespace)
+	fenced := barrier.Webhooks(url("/barrier"), []string{certManagerUser}, platformNamespace)[:1]
 	fenced[0].NamespaceSelector = thisRun
 	hooks = append(hooks, admissionregistrationv1.ValidatingWebhook{
 		Name: "hold-secret.kindtest.runtime.getloopscale.com", ClientConfig: url("/hold-secret"),

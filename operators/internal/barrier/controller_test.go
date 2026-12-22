@@ -28,8 +28,8 @@ func controllerClient(t *testing.T) client.Client {
 // A controller writes in an environment the way cert-manager writes the Secret of a
 // Certificate: with no attempt of its own, and naming an owner. The barrier puts the write on
 // record as a controller's attempt, with its owners, under the request's UID; once the
-// environment closes, the controller's writes are refused like the operator's. Outside the
-// environments the controller is not fenced.
+// environment closes, such writes are refused like the operator's. A controller's write that
+// names no owner adds no dependent and passes, as do its writes outside the environments.
 func TestControllerWritesAreFencedInEnvironments(t *testing.T) {
 	env := environment(t, "controller")
 	ctx := context.Background()
@@ -60,7 +60,9 @@ func TestControllerWritesAreFencedInEnvironments(t *testing.T) {
 	if err := (&barrier.Store{Client: admin, Namespace: platformNamespace}).Close(ctx, env); err != nil {
 		t.Fatal(err)
 	}
-	err := controllerClient(t).Create(ctx, configMap(env, "late"))
+	late := configMap(env, "late")
+	late.OwnerReferences = []metav1.OwnerReference{owner}
+	err := controllerClient(t).Create(ctx, late)
 	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), barrier.WebhookName) {
 		t.Fatalf("the controller's write in a closed environment was not refused by the barrier: %v", err)
 	}
@@ -83,4 +85,45 @@ func noEnvironment(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return ns.Name
+}
+
+// A controller's write that names no owner (cert-manager's Events) is not fenced: it adds no
+// dependent to a root, and an Event expires without a DELETE, which would leave its attempt
+// pending for good.
+func TestControllerWriteWithoutOwnerPasses(t *testing.T) {
+	env := environment(t, "ownerless")
+	if err := controllerClient(t).Create(context.Background(), configMap(env, "event")); err != nil {
+		t.Fatalf("the controller's write without an owner: %v", err)
+	}
+	if pending := record(t, env).Pending; len(pending) != 0 {
+		t.Fatalf("the controller's write without an owner is on record: %+v", pending)
+	}
+}
+
+// cert-manager creates the Secret of a Certificate's next private key and deletes it once the
+// certificate is issued, so the read that would end its CREATE finds nothing. The DELETE's
+// admission carries the stored object: its UID is the one the CREATE recorded, which proves
+// the CREATE was stored and ends it.
+func TestDeletionOfTheObjectEndsItsCreate(t *testing.T) {
+	env := environment(t, "deleted")
+	ctx := context.Background()
+	cm := configMap(env, "next-key")
+	cm.OwnerReferences = []metav1.OwnerReference{{APIVersion: "cert-manager.io/v1", Kind: "Certificate", Name: "tls-r1", UID: "certificate-uid"}}
+	other := configMap(env, "issued")
+	other.OwnerReferences = cm.OwnerReferences
+	for _, obj := range []*corev1.ConfigMap{cm, other} {
+		if err := controllerClient(t).Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+		if len(pendingFor(t, env, obj.Name)) != 1 {
+			t.Fatalf("the controller's CREATE of %s is not on record: %+v", obj.Name, record(t, env).Pending)
+		}
+	}
+	if err := controllerClient(t).Delete(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the DELETE of next-key to end its CREATE", func() bool { return len(pendingFor(t, env, "next-key")) == 0 })
+	if len(pendingFor(t, env, "issued")) != 1 {
+		t.Fatalf("the DELETE of next-key ended the CREATE of another object: %+v", record(t, env).Pending)
+	}
 }

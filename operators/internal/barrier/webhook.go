@@ -61,6 +61,15 @@ type Admitter interface {
 	Admit(ctx context.Context, environment string, a Attempt) error
 }
 
+// Resolver reads the record of an environment and ends its pending attempts on evidence.
+type Resolver interface {
+	Get(ctx context.Context, environment string) (Record, error)
+	Resolve(ctx context.Context, environment string, ev Evidence) error
+}
+
+// DeletionsWebhookName is the webhook that shows the barrier the DELETEs in the environments.
+const DeletionsWebhookName = "deletions." + WebhookName
+
 // WebhookConfig is who the webhook fences, and where.
 type WebhookConfig struct {
 	// Writer is the username the operator's requests are authenticated as. Requests of other
@@ -71,6 +80,11 @@ type WebhookConfig struct {
 	// are put on record and refused like the operator's, and elsewhere they pass.
 	Controllers []string
 	Record      Admitter
+	// Evidence, when set, ends a pending CREATE when its object is deleted: the DELETE's
+	// admission carries the stored object, and its UID is the one only that CREATE gave it.
+	// cert-manager deletes the next private key Secret it created once the certificate is
+	// issued, and a read could then never end that CREATE.
+	Evidence Resolver
 	// Environment maps the namespace of an object to its environment; false refuses the
 	// write.
 	Environment func(namespace string) (string, bool)
@@ -100,18 +114,31 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig, fenced []strin
 			Key: corev1.LabelMetadataName, Operator: metav1.LabelSelectorOpNotIn, Values: platform,
 		})
 	}
+	ignore, deletionTimeout := admissionregistrationv1.Ignore, int32(5)
+	every := admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}
 	return []admissionregistrationv1.ValidatingWebhook{{
 		Name:         WebhookName,
 		ClientConfig: client,
 		Rules: []admissionregistrationv1.RuleWithOperations{{
 			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
-			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced},
+			Rule:       every,
 		}},
 		NamespaceSelector: selector,
 		MatchConditions: []admissionregistrationv1.MatchCondition{{
 			Name: "fenced", Expression: "request.userInfo.username in [" + strings.Join(users, ", ") + "]",
 		}},
 		FailurePolicy: &fail, SideEffects: &side, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	}, {
+		// Every user's DELETEs, which the handler only observes: it never refuses one, and a
+		// DELETE it did not see leaves a CREATE pending, never ends one.
+		Name:         DeletionsWebhookName,
+		ClientConfig: client,
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Delete},
+			Rule:       every,
+		}},
+		NamespaceSelector: selector,
+		FailurePolicy:     &ignore, SideEffects: &side, TimeoutSeconds: &deletionTimeout, AdmissionReviewVersions: []string{"v1"},
 	}}
 }
 
@@ -231,6 +258,10 @@ func attemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
 
 func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
 	resp := &admissionv1.AdmissionResponse{UID: req.UID, Allowed: true}
+	if req.Operation == admissionv1.Delete {
+		cfg.observeDeletion(ctx, req)
+		return resp
+	}
 	controller := slices.Contains(cfg.Controllers, req.UserInfo.Username)
 	if req.UserInfo.Username != cfg.Writer && !controller {
 		return resp
@@ -260,12 +291,46 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	if err != nil {
 		return deny(req, err.Error())
 	}
+	if controller && len(a.Owners) == 0 {
+		// A controller's write that names no owner adds no dependent to the environment's
+		// roots (cert-manager's Events, which expire without a DELETE).
+		return resp
+	}
 	if err := cfg.Record.Admit(ctx, env, a); err != nil {
 		return deny(req, fmt.Sprintf("attempt %s is not admitted: %v", a.ID, err))
 	}
 	// The audit event of the request then names the attempt the webhook recorded for it.
 	resp.AuditAnnotations = map[string]string{auditAnnotationKey: a.ID}
 	return resp
+}
+
+// observeDeletion ends the pending CREATEs of the object a DELETE carries: the API server
+// read it from storage, so the CREATE that gave it its UID was stored. A dry run, a namespace
+// of no environment, or a failure to read or write the record ends nothing.
+func (cfg WebhookConfig) observeDeletion(ctx context.Context, req *admissionv1.AdmissionRequest) {
+	if cfg.Evidence == nil || (req.DryRun != nil && *req.DryRun) {
+		return
+	}
+	env, ok := cfg.Environment(req.Namespace)
+	if !ok {
+		return
+	}
+	var old struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+	}
+	if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil || old.Metadata.UID == "" {
+		return
+	}
+	r, err := cfg.Evidence.Get(ctx, env)
+	if err != nil {
+		return
+	}
+	for _, id := range r.PendingIDs() {
+		a := r.Pending[id]
+		if a.Verb == VerbCreate && a.UID == old.Metadata.UID && a.Namespace == req.Namespace {
+			_ = cfg.Evidence.Resolve(ctx, env, Evidence{Attempt: id, Kind: EvidenceStoredUID, UID: old.Metadata.UID})
+		}
+	}
 }
 
 func deny(req *admissionv1.AdmissionRequest, message string) *admissionv1.AdmissionResponse {

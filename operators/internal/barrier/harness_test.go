@@ -223,6 +223,24 @@ func (r routedRecord) Admit(ctx context.Context, environment string, a barrier.A
 	return r.plain.Admit(ctx, environment, a)
 }
 
+// routedEvidence lets the barrier see the DELETEs of an environment, unless its test made the
+// barrier blind to them, as when the deletions webhook is down.
+type routedEvidence struct{ plain *barrier.Store }
+
+// blind holds the environments whose DELETEs the barrier does not see.
+var blind sync.Map
+
+func (r routedEvidence) Get(ctx context.Context, environment string) (barrier.Record, error) {
+	if _, ok := blind.Load(environment); ok {
+		return barrier.Record{}, errors.New("the deletions webhook is down for this test")
+	}
+	return r.plain.Get(ctx, environment)
+}
+
+func (r routedEvidence) Resolve(ctx context.Context, environment string, ev barrier.Evidence) error {
+	return r.plain.Resolve(ctx, environment, ev)
+}
+
 type hold struct {
 	reached  chan struct{}
 	release  chan struct{}
@@ -298,6 +316,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		Writer:      operatorName,
 		Controllers: []string{controllerName},
 		Record:      routedRecord{plain: &barrier.Store{Client: admin, Namespace: platformNamespace}},
+		Evidence:    routedEvidence{plain: &barrier.Store{Client: admin, Namespace: platformNamespace}},
 		// A namespace of the tests is its own environment, unless it is named as one of none.
 		Environment: func(ns string) (string, bool) { return ns, !strings.HasPrefix(ns, noEnvironmentPrefix) },
 	})
@@ -330,11 +349,21 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			TimeoutSeconds: ptr.To(timeout), AdmissionReviewVersions: []string{"v1"},
 		}
 	}
+	deletionsURL := fmt.Sprintf("https://%s/barrier", ln.Addr())
+	deletions := admissionregistrationv1.ValidatingWebhook{
+		Name: barrier.DeletionsWebhookName, ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &deletionsURL, CABundle: caPEM},
+		Rules: []admissionregistrationv1.RuleWithOperations{{Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Delete},
+			Rule: admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"configmaps"}, Scope: ptr.To(admissionregistrationv1.NamespacedScope)}}},
+		NamespaceSelector: selector,
+		FailurePolicy:     ptr.To(admissionregistrationv1.Ignore), SideEffects: ptr.To(admissionregistrationv1.SideEffectClassNoneOnDryRun),
+		TimeoutSeconds: ptr.To(int32(5)), AdmissionReviewVersions: []string{"v1"},
+	}
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "barrier-test"},
 		Webhooks: []admissionregistrationv1.ValidatingWebhook{
 			hook(barrier.WebhookName, "/barrier", 10, admissionregistrationv1.SideEffectClassNoneOnDryRun, fenced),
 			hook("hold.runtime.getloopscale.com", "/hold", 30, admissionregistrationv1.SideEffectClassNone, operatorOnly),
+			deletions,
 		},
 	}
 	if err := admin.Create(ctx, cfg); err != nil {

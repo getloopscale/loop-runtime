@@ -19,6 +19,10 @@ func LiveOwners(b barrier.Record, a barrier.Attempt) error {
 	if len(a.Owners) == 0 {
 		return nil
 	}
+	// An environment whose roots were never opened has no root that could be retiring.
+	if _, ok := b.Extra[keyRoots]; !ok {
+		return nil
+	}
 	r, err := get(b)
 	if err != nil {
 		return err
