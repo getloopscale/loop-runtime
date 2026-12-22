@@ -40,6 +40,8 @@ type fakeGitHub struct {
 	// records the Authorization header of every other call to the GitHub API.
 	app   *fakeGitHubApp
 	auths []string
+	// statusAnswer, when set, is the body the combined status endpoint answers instead.
+	statusAnswer string
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +86,10 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(list)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/"+deployRepo+"/commits/") && strings.HasSuffix(r.URL.Path, "/status"):
 		// The combined status: the newest status of each context, as GitHub answers it.
+		if f.statusAnswer != "" {
+			_, _ = w.Write([]byte(f.statusAnswer))
+			return
+		}
 		sha := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/repos/"+deployRepo+"/commits/"), "/status")
 		seen := map[string]bool{}
 		latest := []map[string]string{}
@@ -93,7 +99,16 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				latest = append(latest, st)
 			}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"sha": sha, "statuses": latest, "total_count": len(latest)})
+		// Paged as GitHub pages it: per_page contexts (30 by default, 100 at most) from page.
+		perPage, page := 30, 1
+		if n, err := strconv.Atoi(r.URL.Query().Get("per_page")); err == nil {
+			perPage = min(n, 100)
+		}
+		if n, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && n > 0 {
+			page = n
+		}
+		from, to := min((page-1)*perPage, len(latest)), min(page*perPage, len(latest))
+		_ = json.NewEncoder(w).Encode(map[string]any{"sha": sha, "statuses": latest[from:to], "total_count": len(latest)})
 	case strings.HasPrefix(r.URL.Path, "/repos/"+deployRepo+"/commits/"):
 		_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]any{"committer": map[string]any{"date": f.committed.UTC().Format(time.RFC3339)}}})
 	case r.URL.Path == "/token" && f.registryLogin == "":
@@ -1220,5 +1235,28 @@ func TestStagingDeployInstallsTheCommitsOwnDeployScript(t *testing.T) {
 
 	if got := readOrEmpty(filepath.Join(installed, "deploy.sh")); got != string(own) {
 		t.Errorf("the installed deploy.sh is not the commit's:\n%s", got)
+	}
+}
+
+// The statuses of an answer that cannot be read are a failure of the run, not a head that needs
+// nothing: a run that read nothing cannot say the validation is not missing.
+func TestStagingDeployFailsWhenTheStatusesCannotBeRead(t *testing.T) {
+	h := newDeployHarness(t)
+	h.commit(stagingPins + "# change\n")
+	h.artifactsRun("completed", "success")
+	if out, err := h.deploy(); err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	h.github.mu.Lock()
+	h.github.statusAnswer = "[]"
+	h.github.mu.Unlock()
+
+	out, err := h.deploy()
+
+	if err == nil {
+		t.Fatalf("a run that could not read the statuses passed:\n%s", out)
+	}
+	if !strings.Contains(out, "statuses") {
+		t.Errorf("the failure does not say the statuses could not be read:\n%s", out)
 	}
 }
