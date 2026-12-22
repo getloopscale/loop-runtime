@@ -1453,6 +1453,73 @@ func TestAnOrphanQueuedAfterThePageWasReadIsLeftToItsQueue(t *testing.T) {
 	}
 }
 
+// The other order of the race above: the reconciler's check under the
+// archive's lock found the object unaccounted and its DELETE is in flight when
+// a team deletion starts. The deletion queues the tenant's objects; it must
+// wait for the removal to end, or the queue would own an object another actor
+// is removing. The removal holds the tenant's key share lock, which the
+// deletion's lock on the tenant waits for.
+func TestATeamDeletionWaitsForAnOrphanRemovalInFlight(t *testing.T) {
+	f := newConsistencyFixture(t, "src-orphan-vs-deletion")
+	ctx := context.Background()
+	digest := strings.Repeat("2", 64)
+	ref := sourcearchive.UploadRef(digest)
+	publication, err := f.sources.Reserve(ctx, f.tenant, ref, f.record(digest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeThenFail := func(ctx context.Context, key string) error {
+		if err := f.storeObject()(ctx, key); err != nil {
+			return err
+		}
+		return errors.New("the confirmation never ran")
+	}
+	if err := f.sources.Write(ctx, f.tenant, ref, publication, f.record(digest), storeThenFail); err == nil {
+		t.Fatal("the write whose confirmation failed reported success")
+	}
+	if err := f.sources.AbandonPublication(ctx, sourcearchive.Publication{ID: publication, TenantID: f.tenant, Ref: ref, Digest: digest}); err != nil {
+		t.Fatalf("drop the attempt: %v", err)
+	}
+	object := sourcearchive.Stored{TenantID: f.tenant, Digest: digest, ObjectID: publication}
+
+	reconciler, deletion := f.session(t), f.session(t)
+	inFlight := newGate(t)
+	removed := make(chan error, 1)
+	go func() {
+		_, err := reconciler.sources.RemoveOrphan(ctx, object, func(ctx context.Context) error {
+			inFlight.pass()
+			return f.objects.Remove(ctx, journeyBucket, object.Key())
+		})
+		removed <- err
+	}()
+	inFlight.awaitReached(t)
+
+	deleted := make(chan error, 1)
+	go func() { deleted <- f.deleteTenantOn(ctx, deletion.pool) }()
+	deadline := time.Now().Add(barrierDeadline)
+	for waiting := false; !waiting; {
+		select {
+		case err := <-deleted:
+			t.Fatalf("the team deletion committed (%v) while the orphan's removal was in flight", err)
+		default:
+		}
+		if err := f.db.QueryRow(ctx, `SELECT $2::int = ANY(pg_blocking_pids($1::int))`, deletion.pid, reconciler.pid).Scan(&waiting); err != nil {
+			t.Fatalf("read pg_blocking_pids: %v", err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the team deletion neither waited for the removal nor committed")
+		}
+	}
+
+	inFlight.open()
+	if err := <-removed; err != nil {
+		t.Fatalf("RemoveOrphan: %v", err)
+	}
+	if err := <-deleted; err != nil {
+		t.Fatalf("delete the team: %v", err)
+	}
+}
+
 // A later upload of the reference from another commit, and then from the
 // first one again, are uploads of their own: only a repeat of the latest
 // provenance is taken for a retry.

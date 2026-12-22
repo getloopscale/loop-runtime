@@ -531,9 +531,12 @@ func (s *PostgresSourceArchiveStore) UnaccountedObjects(ctx context.Context, obj
 }
 
 // RemoveOrphan runs removeObject for an object nothing accounts for, under the
-// archive's lock, after checking again that nothing does. Nothing names such
-// an object again, so a DELETE that lands after a lost connection removes
-// nothing a publish wrote since.
+// tenant's key share lock and the archive's lock, after checking again that
+// nothing does. Nothing names such an object again, so a DELETE that lands
+// after a lost connection removes nothing a publish wrote since. A team
+// deletion, which locks the tenant and queues its objects, waits for the
+// removal to end, so the queue never takes an object being removed here; a
+// tenant already gone queued its objects before this check, which sees them.
 func (s *PostgresSourceArchiveStore) RemoveOrphan(ctx context.Context, st sourcearchive.Stored, removeObject func(context.Context) error) (bool, error) {
 	object, err := uuidOf(st.ObjectID)
 	if err != nil {
@@ -541,6 +544,9 @@ func (s *PostgresSourceArchiveStore) RemoveOrphan(ctx context.Context, st source
 	}
 	removed := false
 	err = s.inTx(ctx, func(tx generated.DBTX) error {
+		if _, err := generated.New().LockTenantForSourcePublication(ctx, tx, st.TenantID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("source archive store: lock tenant %s: %w", st.TenantID, err)
+		}
 		if err := s.lock(ctx, tx, st.TenantID, st.Digest); err != nil {
 			return err
 		}
