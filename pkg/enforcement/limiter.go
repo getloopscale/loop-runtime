@@ -257,13 +257,44 @@ func (l *PlanLimiter) accountPlan(ctx context.Context, tenantID string) (domain.
 	return plan, nil
 }
 
-// limits reads the (hard, soft) pair for a plan and metric. A missing row is
-// the (0, 0) sentinel the store returns and the checks deny on; any store
-// error is returned as PLATFORM_DEGRADED.
+// AccountLimitOverrides is the OPTIONAL capability (ISP) a LimitsStore
+// implements to answer the limit override granted to the account of a tenant
+// (account_limit_overrides, migration 000096). store.PlanLimitsStore, the store
+// the engine runs on, implements it and says so at compile time.
+type AccountLimitOverrides interface {
+	// GetAccountLimitOverride answers the active (unexpired) override of the
+	// metric for the tenant's account, and false when the account has none.
+	GetAccountLimitOverride(ctx context.Context, tenantID, metric string) (hardLimit int, ok bool, err error)
+}
+
+// limits reads the (hard, soft) pair for a plan and metric, raised by the
+// account's override. A missing row is the (0, 0) sentinel the store returns
+// and the checks deny on; any store error is returned as PLATFORM_DEGRADED.
 func (l *PlanLimiter) limits(ctx context.Context, tenantID string, plan domain.PlanTier, metric string) (hardLimit, softLimit int, err error) {
 	hard, soft, err := l.store.GetLimits(ctx, plan.String(), metric)
 	if err != nil {
 		return 0, 0, errLimitsUnavailable(tenantID, "read "+metric+" limit", err)
 	}
+	overrides, ok := l.store.(AccountLimitOverrides)
+	if !ok {
+		return hard, soft, nil
+	}
+	override, found, err := overrides.GetAccountLimitOverride(ctx, tenantID, metric)
+	if err != nil {
+		return 0, 0, errLimitsUnavailable(tenantID, "read "+metric+" override", err)
+	}
+	if found {
+		hard = EffectiveHardLimit(hard, override)
+	}
 	return hard, soft, nil
+}
+
+// EffectiveHardLimit applies an account override to a plan's hard limit in the
+// store's encoding (hard < 0 unlimited, 0 missing row): the larger of the two.
+// An override never lowers a plan and never caps an unlimited one.
+func EffectiveHardLimit(planHard, override int) int {
+	if planHard < 0 || override <= planHard {
+		return planHard
+	}
+	return override
 }
