@@ -83,6 +83,8 @@ type accountingStore struct {
 	stale     []sourcearchive.Publication
 	failing   map[string]bool
 	abandoned []string
+	// removeFailing are the object ids whose removal fails.
+	removeFailing map[string]bool
 }
 
 func (s *accountingStore) PublicationBacklog(context.Context) (sourcearchive.Backlog, error) {
@@ -122,6 +124,9 @@ func (s *accountingStore) UnaccountedObjects(_ context.Context, objects []source
 
 func (s *accountingStore) RemoveOrphan(ctx context.Context, st sourcearchive.Stored, removeObject func(context.Context) error) (bool, error) {
 	s.rechecked = append(s.rechecked, st.ObjectID)
+	if s.removeFailing[st.ObjectID] {
+		return false, errors.New("connection reset")
+	}
 	return true, removeObject(ctx)
 }
 
@@ -281,5 +286,31 @@ func TestARunThatCannotAbortAnUploadIsIncomplete(t *testing.T) {
 
 	if !errors.Is(err, sourcearchive.ErrRunIncomplete) || !strings.Contains(err.Error(), "AccessDenied") {
 		t.Fatalf("RunOnce error = %v, want ErrRunIncomplete carrying the refusal", err)
+	}
+}
+
+// An orphan whose removal fails does not hold back the next ones, on its page
+// or the pages after it, and the run reports it as incomplete: a run that kept
+// an orphan is not a successful one.
+func TestAnOrphanThatFailsToGoMakesTheRunIncomplete(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	key := func(n int) string { return sourcearchive.ObjectKey("team-1", digest, objectID(n)) }
+	bucket := &pagedBucket{keys: []string{key(1), key(2), key(3)}}
+	sources := &accountingStore{
+		orphans:       map[string]bool{objectID(1): true, objectID(2): true, objectID(3): true},
+		removeFailing: map[string]bool{objectID(1): true},
+	}
+	r := &sourcearchive.Reconciler{
+		Store: sources, Objects: bucket, Bucket: "b", Batch: 2,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	removed, err := r.RunOnce(context.Background())
+
+	if removed != 2 || !slices.Equal(bucket.removed, []string{key(2), key(3)}) {
+		t.Fatalf("removed %d (%v), want the two orphans after the failing one", removed, bucket.removed)
+	}
+	if !errors.Is(err, sourcearchive.ErrRunIncomplete) || !strings.Contains(err.Error(), objectID(1)) {
+		t.Fatalf("RunOnce = %v, want ErrRunIncomplete naming the orphan it kept", err)
 	}
 }

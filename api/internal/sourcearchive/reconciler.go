@@ -209,7 +209,8 @@ func (r *Reconciler) runOnce(ctx context.Context) (int, error) {
 		}
 		afterID = publications[len(publications)-1].ID
 	}
-	removed, err := r.settleBucket(ctx, batch, logger)
+	removed, orphansKept, err := r.settleBucket(ctx, batch, logger)
+	kept = append(kept, orphansKept...)
 	// A publish whose process died mid-upload leaves a multipart upload that
 	// no object listing shows and that holds its parts' storage. An upload
 	// ends within the upload timeout, so one started before the stale window
@@ -227,29 +228,32 @@ func (r *Reconciler) runOnce(ctx context.Context) (int, error) {
 	return removed, err
 }
 
-// settleBucket removes the orphans of the bucket, a page at a time.
-func (r *Reconciler) settleBucket(ctx context.Context, batch int, logger *slog.Logger) (int, error) {
-	removed := 0
+// settleBucket removes the orphans of the bucket, a page at a time. An orphan
+// that fails to go is kept for the next run and returned in kept; the pages
+// after it are still settled.
+func (r *Reconciler) settleBucket(ctx context.Context, batch int, logger *slog.Logger) (removed int, kept []error, err error) {
 	after := ""
 	for {
 		keys, err := r.Objects.ListPage(ctx, r.Bucket, "", after, batch)
 		if err != nil {
-			return removed, fmt.Errorf("source reconciler: list %s after %q: %w", r.Bucket, after, err)
+			return removed, kept, fmt.Errorf("source reconciler: list %s after %q: %w", r.Bucket, after, err)
 		}
-		n, err := r.settlePage(ctx, keys, logger)
+		n, pageKept, err := r.settlePage(ctx, keys, logger)
 		removed += n
+		kept = append(kept, pageKept...)
 		if err != nil {
-			return removed, err
+			return removed, kept, err
 		}
 		if len(keys) < batch {
-			return removed, nil
+			return removed, kept, nil
 		}
 		after = keys[len(keys)-1]
 	}
 }
 
-// settlePage removes the orphans of one page of keys.
-func (r *Reconciler) settlePage(ctx context.Context, keys []string, logger *slog.Logger) (int, error) {
+// settlePage removes the orphans of one page of keys, and returns the ones it
+// kept after a failure.
+func (r *Reconciler) settlePage(ctx context.Context, keys []string, logger *slog.Logger) (int, []error, error) {
 	var objects []Stored
 	for _, key := range keys {
 		if st, ok := ParseObjectKey(key); ok {
@@ -258,13 +262,14 @@ func (r *Reconciler) settlePage(ctx context.Context, keys []string, logger *slog
 	}
 	r.metrics().ObjectsExamined(len(objects))
 	if len(objects) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	candidates, err := r.Store.UnaccountedObjects(ctx, objects)
 	if err != nil {
-		return 0, fmt.Errorf("source reconciler: account for one page of objects: %w", err)
+		return 0, nil, fmt.Errorf("source reconciler: account for one page of objects: %w", err)
 	}
 	removed := 0
+	var kept []error
 	for _, st := range candidates {
 		key := st.Key()
 		gone, err := r.Store.RemoveOrphan(ctx, st, func(ctx context.Context) error {
@@ -272,6 +277,7 @@ func (r *Reconciler) settlePage(ctx context.Context, keys []string, logger *slog
 		})
 		if err != nil {
 			logger.Error("source reconciler: orphan kept after a failure", "key", key, "error", err)
+			kept = append(kept, fmt.Errorf("remove the orphan %s: %w", key, err))
 			continue
 		}
 		if gone {
@@ -280,7 +286,7 @@ func (r *Reconciler) settlePage(ctx context.Context, keys []string, logger *slog
 			removed++
 		}
 	}
-	return removed, nil
+	return removed, kept, nil
 }
 
 // Start runs RunOnce every Interval until ctx ends.
