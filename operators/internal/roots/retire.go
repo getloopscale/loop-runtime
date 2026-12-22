@@ -62,6 +62,11 @@ func (s *Store) PlanRetire(ctx context.Context, environment string, generation i
 			return Plan{}, fmt.Errorf("%w: write %s to %s is pending", ErrNotRetirable, a.ID, name)
 		}
 	}
+	// A write admitted to add a dependent to the root (cert-manager renewing the Secret of a
+	// Certificate) may still be stored: the root is not retired until it ends.
+	if a, ok := dependentPending(b, root); ok {
+		return Plan{}, fmt.Errorf("%w: write %s of dependent %s/%s of %s is pending", ErrNotRetirable, a.ID, a.Resource, a.Name, name)
+	}
 	return Plan{environment: environment, root: name, record: b}, nil
 }
 

@@ -23,6 +23,14 @@ type mutant struct {
 }
 
 var mutants = []mutant{
+	{"a controller's writes pass the barrier", []edit{{"webhook.go",
+		"controller := slices.Contains(cfg.Controllers, req.UserInfo.Username)", "controller := false && slices.Contains(cfg.Controllers, req.UserInfo.Username)"}},
+		[]string{"TestControllerWritesAreFencedInEnvironments"}},
+	{"the owners of a write are not recorded", []edit{{"webhook.go",
+		"a.Owners = append(a.Owners, OwnerRef{APIVersion: ref.APIVersion, Name: ref.Name, UID: ref.UID})", "_ = ref"}},
+		[]string{"TestControllerWritesAreFencedInEnvironments"}},
+	{"a controller is refused outside the environments", []edit{{"webhook.go", "case !ok && controller:", "case !ok && false:"}},
+		[]string{"TestControllerWritesAreFencedInEnvironments"}},
 	{"an environment may hold the platform namespace", []edit{{"record.go",
 		"if slices.Contains(namespaces, s.Namespace) {", "if slices.Contains(namespaces, s.Namespace) && false {"}},
 		[]string{"TestPlatformNamespaceIsNeverAnEnvironmentNamespace"}},
@@ -50,7 +58,7 @@ var mutants = []mutant{
 	{"a closed environment admits", []edit{{"record.go", "if r.Phase != PhaseOpen {\n\t\t\treturn false, fmt.Errorf(\"%w: %s is %s\", ErrClosed",
 		"if false {\n\t\t\treturn false, fmt.Errorf(\"%w: %s is %s\", ErrClosed"}},
 		[]string{"TestAdmissionAfterCloseIsRefused", "TestEvidenceOfAnotherAttemptNeverEndsAPendingCreate"}},
-	{"an older generation is admitted", []edit{{"record.go", "if a.Generation != r.Generation {", "if false {"}},
+	{"an older generation is admitted", []edit{{"record.go", "if !a.Controller && a.Generation != r.Generation {", "if false {"}},
 		[]string{"TestAttemptOfAnOlderGenerationIsRefused"}},
 	{"the deletion does not wait for pending writes", []edit{{"absence.go", "if !r.Drained() {", "if r.Phase == PhaseOpen {"}},
 		[]string{"TestDeletionWaitsForEveryPendingWrite", "TestResolutionNeedsDeliveredEvidence"}},
@@ -81,8 +89,10 @@ var mutants = []mutant{
 		"a, ok := r.Pending[ev.Attempt]\n\t\tif !ok {",
 		"a, ok := r.Pending[ev.Attempt]\n\t\tfor id, p := range r.Pending {\n\t\t\tif !ok {\n\t\t\t\ta, ok, ev.Attempt = p, true, id\n\t\t\t}\n\t\t}\n\t\tif !ok {"}},
 		[]string{"TestEvidenceOfAnotherAttemptNeverEndsAPendingCreate"}},
-	{"the attempt is taken from the object", []edit{{"webhook.go", "gen, id, err := parseFieldManager(opts.FieldManager)",
-		`gen, id, err := int64(1), obj.Metadata.Annotations["runtime.getloopscale.com/attempt"], error(nil)`}},
+	{"the attempt is taken from the object", []edit{
+		{"webhook.go", "if err != nil {\n\t\treturn Attempt{}, fmt.Errorf(\"a write of the operator must name its attempt", "if err != nil && false {\n\t\treturn Attempt{}, fmt.Errorf(\"a write of the operator must name its attempt"},
+		{"webhook.go", "a.ID, a.Generation = id, gen", "a.Generation, _, _ = 1, id, gen"},
+		{"webhook.go", "Writer: req.UserInfo.Username,", `Writer: req.UserInfo.Username, ID: obj.Metadata.Annotations["runtime.getloopscale.com/attempt"],`}},
 		[]string{"TestAttemptIdentityComesFromTheRequest"}},
 	{"a write outside the environment's namespaces is admitted", []edit{{"record.go", "if !slices.Contains(r.Namespaces, a.Namespace) {", "if false {"}},
 		[]string{"TestAttemptOutsideTheEnvironmentIsRefused"}},

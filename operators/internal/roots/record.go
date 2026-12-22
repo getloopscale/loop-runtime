@@ -96,6 +96,8 @@ var (
 	// ErrNotRetirable: the root is not in a state retirement starts from, or a revision is
 	// being prepared, or a write to the root is pending.
 	ErrNotRetirable = errors.New("the root cannot be retired now")
+	// ErrOwnerNotLive: a write names as its owner a root that is not Preparing or Retained.
+	ErrOwnerNotLive = errors.New("the write adds a dependent to a root that is not live")
 	// ErrPreparing: another revision is being prepared.
 	ErrPreparing = errors.New("another revision is being prepared")
 	// ErrChanged: the root object changed since it was read; nothing was deleted.

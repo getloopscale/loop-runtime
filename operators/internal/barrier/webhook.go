@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -65,14 +66,19 @@ type WebhookConfig struct {
 	// Writer is the username the operator's requests are authenticated as. Requests of other
 	// users pass untouched.
 	Writer string
-	Record Admitter
+	// Controllers are the usernames of the controllers that write in the environments'
+	// namespaces on the environments' behalf (cert-manager): in those namespaces their writes
+	// are put on record and refused like the operator's, and elsewhere they pass.
+	Controllers []string
+	Record      Admitter
 	// Environment maps the namespace of an object to its environment; false refuses the
 	// write.
 	Environment func(namespace string) (string, bool)
 }
 
 // Webhooks is the registration of the handler at client: CREATE and UPDATE of every
-// namespaced resource, in every version, for the requests of writer, in every namespace but
+// namespaced resource, in every version, for the requests of the fenced users (the operator
+// and the controllers of WebhookConfig), in every namespace but
 // the platform's (where the operator keeps its own records). No list of kinds can leave one
 // the operator writes out, an AnalysisRun as much as a ConfigMap. Nor does the selection read
 // a label of the namespace: a namespace without the environment label, or recreated under the
@@ -81,7 +87,11 @@ type WebhookConfig struct {
 // kubernetes.io/metadata.name, which the API server sets to the namespace's name. A
 // subresource is not registered: the handler refuses writes of subresources, and the
 // operator's own (status) go elsewhere. The webhook fails closed.
-func Webhooks(client admissionregistrationv1.WebhookClientConfig, writer string, platform ...string) []admissionregistrationv1.ValidatingWebhook {
+func Webhooks(client admissionregistrationv1.WebhookClientConfig, fenced []string, platform ...string) []admissionregistrationv1.ValidatingWebhook {
+	users := make([]string, 0, len(fenced))
+	for _, u := range fenced {
+		users = append(users, strconv.Quote(u))
+	}
 	fail, side, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNoneOnDryRun, int32(10)
 	namespaced := admissionregistrationv1.NamespacedScope
 	selector := &metav1.LabelSelector{}
@@ -99,7 +109,7 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig, writer string,
 		}},
 		NamespaceSelector: selector,
 		MatchConditions: []admissionregistrationv1.MatchCondition{{
-			Name: "writer", Expression: "request.userInfo.username == " + strconv.Quote(writer),
+			Name: "fenced", Expression: "request.userInfo.username in [" + strings.Join(users, ", ") + "]",
 		}},
 		FailurePolicy: &fail, SideEffects: &side, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 	}}
@@ -147,12 +157,6 @@ func Handler(cfg WebhookConfig) (http.Handler, error) {
 // generation come from the request's field manager, never from the object: a mutating
 // webhook runs before this one and may change the object, but not the request's options.
 func AttemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
-	var obj, old struct {
-		Metadata metav1.ObjectMeta `json:"metadata"`
-	}
-	if err := json.Unmarshal(req.Object.Raw, &obj); err != nil {
-		return Attempt{}, fmt.Errorf("the request carries no readable object: %w", err)
-	}
 	var opts struct {
 		FieldManager string `json:"fieldManager"`
 	}
@@ -163,15 +167,44 @@ func AttemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
 	if err != nil {
 		return Attempt{}, fmt.Errorf("a write of the operator must name its attempt in its field manager: %w", err)
 	}
-	// The resource as the operator requested it: a read of another version may answer 404
-	// for an object that still exists.
+	a, err := attemptOf(req)
+	a.ID, a.Generation = id, gen
+	return a, err
+}
+
+// ControllerAttemptOf builds the attempt of a controller's admission request. A controller
+// names no attempt: the request's UID, unique to this admission, is its ID, and it is
+// admitted for the record's current generation.
+func ControllerAttemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
+	if req.UID == "" {
+		return Attempt{}, errors.New("the admission request has no UID")
+	}
+	a, err := attemptOf(req)
+	a.ID, a.Controller = string(req.UID), true
+	return a, err
+}
+
+// attemptOf reads what a write is from its admission request: verb, resource, object, UID,
+// the version an update is conditional on, and the owners the object names.
+func attemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
+	var obj, old struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+	}
+	if err := json.Unmarshal(req.Object.Raw, &obj); err != nil {
+		return Attempt{}, fmt.Errorf("the request carries no readable object: %w", err)
+	}
+	// The resource as the writer requested it: a read of another version may answer 404 for
+	// an object that still exists.
 	gvr := req.Resource
 	if req.RequestResource != nil {
 		gvr = *req.RequestResource
 	}
 	a := Attempt{
-		ID: id, Writer: req.UserInfo.Username, Generation: gen,
-		Group: gvr.Group, Version: gvr.Version, Resource: gvr.Resource, Namespace: req.Namespace, Name: obj.Metadata.Name,
+		Writer: req.UserInfo.Username,
+		Group:  gvr.Group, Version: gvr.Version, Resource: gvr.Resource, Namespace: req.Namespace, Name: obj.Metadata.Name,
+	}
+	for _, ref := range obj.Metadata.OwnerReferences {
+		a.Owners = append(a.Owners, OwnerRef{APIVersion: ref.APIVersion, Name: ref.Name, UID: ref.UID})
 	}
 	if req.SubResource != "" {
 		return Attempt{}, fmt.Errorf("the barrier admits writes of objects, not of their %s subresource", req.SubResource)
@@ -198,7 +231,8 @@ func AttemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
 
 func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
 	resp := &admissionv1.AdmissionResponse{UID: req.UID, Allowed: true}
-	if req.UserInfo.Username != cfg.Writer {
+	controller := slices.Contains(cfg.Controllers, req.UserInfo.Username)
+	if req.UserInfo.Username != cfg.Writer && !controller {
 		return resp
 	}
 	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
@@ -209,13 +243,22 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	if req.DryRun != nil && *req.DryRun {
 		return resp
 	}
-	a, err := AttemptOf(req)
+	env, ok := cfg.Environment(req.Namespace)
+	switch {
+	case !ok && controller:
+		// A controller writes outside the environments too (its own namespace, the
+		// platform's certificates); those writes are not an environment's.
+		return resp
+	case !ok:
+		return deny(req, fmt.Sprintf("namespace %q belongs to no environment", req.Namespace))
+	}
+	attempt := AttemptOf
+	if controller {
+		attempt = ControllerAttemptOf
+	}
+	a, err := attempt(req)
 	if err != nil {
 		return deny(req, err.Error())
-	}
-	env, ok := cfg.Environment(req.Namespace)
-	if !ok {
-		return deny(req, fmt.Sprintf("namespace %q belongs to no environment", req.Namespace))
 	}
 	if err := cfg.Record.Admit(ctx, env, a); err != nil {
 		return deny(req, fmt.Sprintf("attempt %s is not admitted: %v", a.ID, err))

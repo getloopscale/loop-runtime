@@ -12,6 +12,22 @@ import (
 // The negative controls: each mutant breaks one guard of the production code and names the
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	{Name: "the barrier admits a dependent of a root that is not live", Edits: []mutationtest.Edit{
+		{File: "owners.go", From: "if root.State == StatePreparing || root.State == StateRetained {", To: "if true {"}},
+		CaughtBy: []string{"TestDependentOfARootThatIsNotLiveIsRefused"},
+		Cause:    "a dependent of the retiring srv-r1 was admitted"},
+	{Name: "an owner is matched by UID only", Edits: []mutationtest.Edit{
+		{File: "owners.go", From: "return err != nil || gv.Group == root.Group && ref.Name == root.Name", To: "return false && err != nil && gv.Group == root.Group"}},
+		CaughtBy: []string{"TestDependentOfARootThatIsNotLiveIsRefused"},
+		Cause:    "a dependent naming the retiring srv-r1 by name was admitted"},
+	{Name: "the store skips its admission check", Edits: []mutationtest.Edit{
+		{File: "../barrier/record.go", From: "if s.Admissible != nil {", To: "if false {"}},
+		CaughtBy: []string{"TestDependentOfARootThatIsNotLiveIsRefused"},
+		Cause:    "a dependent of the retiring srv-r1 was admitted"},
+	{Name: "a root is retired with a dependent write pending", Edits: []mutationtest.Edit{
+		{File: "retire.go", From: "if a, ok := dependentPending(b, root); ok {", To: "if a, ok := dependentPending(b, root); ok && false {"}},
+		CaughtBy: []string{"TestRetirementWaitsForAPendingDependentWrite"},
+		Cause:    "srv-r1: got <nil>, want the root cannot be retired now"},
 	{Name: "a protected root is retired", Edits: []mutationtest.Edit{
 		{File: "retire.go", From: "if r.Protected()[name] {", To: "if false {"}},
 		CaughtBy: []string{"TestProtectedRootIsNeverRetired", "TestRootReferencedByAProtectedRootIsProtected"},

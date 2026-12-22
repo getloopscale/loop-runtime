@@ -152,7 +152,7 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 	}
 	w := &barrier.Writer{Client: operatorClient(t), Dynamic: dyn, Record: writes(), Environment: env, Generation: 1}
 
-	held, release := holds.arm()
+	held, release := holds.arm("")
 	t.Cleanup(release)
 	created := make(chan struct{})
 	var createErr error

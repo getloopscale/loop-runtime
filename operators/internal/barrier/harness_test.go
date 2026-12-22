@@ -57,7 +57,10 @@ import (
 const (
 	platformNamespace = "loop-runtime-system"
 	operatorName      = "loop-runtime-operator"
-	testLabel         = "barrier.runtime.getloopscale.com/test"
+	controllerName    = "system:serviceaccount:cert-manager:cert-manager"
+	// noEnvironmentPrefix starts the name of a test namespace that belongs to no environment.
+	noEnvironmentPrefix = "noenv-"
+	testLabel           = "barrier.runtime.getloopscale.com/test"
 )
 
 var (
@@ -65,7 +68,10 @@ var (
 	admin       client.Client
 	adminCfg    *rest.Config
 	operatorCfg *rest.Config
-	auditPath   string
+	// controllerCfg writes as a controller the barrier fences in environments (cert-manager
+	// in a cell).
+	controllerCfg *rest.Config
+	auditPath     string
 
 	// records routes the barrier webhook to the record store of each environment: a test that
 	// injects a fault in the webhook's own record writes installs its store here.
@@ -127,6 +133,11 @@ func run(m *testing.M) (int, error) {
 	}
 	operatorCfg = rest.CopyConfig(user.Config())
 	operatorCfg.Timeout = 30 * time.Second
+	ctrl, err := env.AddUser(envtest.User{Name: controllerName, Groups: []string{"system:masters"}}, cfg)
+	if err != nil {
+		return 0, fmt.Errorf("controller user: %w", err)
+	}
+	controllerCfg = rest.CopyConfig(ctrl.Config())
 	barrier.SendAuditIDs(operatorCfg)
 	operatorCfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return faultTransport{next: rt} })
 
@@ -285,8 +296,10 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	}
 	handler, err := barrier.Handler(barrier.WebhookConfig{
 		Writer:      operatorName,
+		Controllers: []string{controllerName},
 		Record:      routedRecord{plain: &barrier.Store{Client: admin, Namespace: platformNamespace}},
-		Environment: func(ns string) (string, bool) { return ns, true },
+		// A namespace of the tests is its own environment, unless it is named as one of none.
+		Environment: func(ns string) (string, bool) { return ns, !strings.HasPrefix(ns, noEnvironmentPrefix) },
 	})
 	if err != nil {
 		return nil, err
@@ -307,11 +320,12 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	}
 	selector := &metav1.LabelSelector{MatchLabels: map[string]string{testLabel: "true"}}
 	operatorOnly := []admissionregistrationv1.MatchCondition{{Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == '%s'", operatorName)}}
-	hook := func(name, path string, timeout int32, side admissionregistrationv1.SideEffectClass) admissionregistrationv1.ValidatingWebhook {
+	fenced := []admissionregistrationv1.MatchCondition{{Name: "fenced", Expression: fmt.Sprintf("request.userInfo.username in ['%s', '%s']", operatorName, controllerName)}}
+	hook := func(name, path string, timeout int32, side admissionregistrationv1.SideEffectClass, match []admissionregistrationv1.MatchCondition) admissionregistrationv1.ValidatingWebhook {
 		url := fmt.Sprintf("https://%s%s", ln.Addr(), path)
 		return admissionregistrationv1.ValidatingWebhook{
 			Name: name, ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &url, CABundle: caPEM},
-			Rules: rules, NamespaceSelector: selector, MatchConditions: operatorOnly,
+			Rules: rules, NamespaceSelector: selector, MatchConditions: match,
 			FailurePolicy: ptr.To(admissionregistrationv1.Fail), SideEffects: ptr.To(side),
 			TimeoutSeconds: ptr.To(timeout), AdmissionReviewVersions: []string{"v1"},
 		}
@@ -319,8 +333,8 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "barrier-test"},
 		Webhooks: []admissionregistrationv1.ValidatingWebhook{
-			hook(barrier.WebhookName, "/barrier", 10, admissionregistrationv1.SideEffectClassNoneOnDryRun),
-			hook("hold.runtime.getloopscale.com", "/hold", 30, admissionregistrationv1.SideEffectClassNone),
+			hook(barrier.WebhookName, "/barrier", 10, admissionregistrationv1.SideEffectClassNoneOnDryRun, fenced),
+			hook("hold.runtime.getloopscale.com", "/hold", 30, admissionregistrationv1.SideEffectClassNone, operatorOnly),
 		},
 	}
 	if err := admin.Create(ctx, cfg); err != nil {

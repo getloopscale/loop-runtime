@@ -28,6 +28,18 @@ var mutants = []mutationtest.Mutant{
 		{File: "../barrier/webhook.go", From: "if len(platform) > 0 {", To: "if len(platform) > 0 && false {"}},
 		CaughtBy: []string{"TestEveryOperatorWriteReachesTheBarrier"},
 		Cause:    "the barrier refused the operator's write in the platform namespace"},
+	{Name: "the exclusive issuer policy accepts any Secret", Edits: []mutationtest.Edit{
+		{File: "../issuance/policy.go", From: `Expression: "object.spec.secretName == object.metadata.name",`, To: `Expression: "true",`}},
+		CaughtBy: []string{"TestEachCertificateWritesItsOwnSecret"},
+		Cause:    "Secret a was overwritten by Certificate b"},
+	{Name: "a root is retired with a dependent write pending", Edits: []mutationtest.Edit{
+		{File: "../roots/retire.go", From: "if a, ok := dependentPending(b, root); ok {", To: "if a, ok := dependentPending(b, root); ok && false {"}},
+		CaughtBy: []string{"TestRenewalDuringRetirementNeverOutlivesItsRoot"},
+		Cause:    "was decided while write"},
+	{Name: "the barrier admits a dependent of a root that is not live", Edits: []mutationtest.Edit{
+		{File: "../roots/owners.go", From: "if root.State == StatePreparing || root.State == StateRetained {", To: "if true {"}},
+		CaughtBy: []string{"TestRenewalDuringRetirementNeverOutlivesItsRoot"},
+		Cause:    "a Secret naming the gone root"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

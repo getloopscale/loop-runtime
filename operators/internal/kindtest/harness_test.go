@@ -51,9 +51,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/operators/internal/issuance"
+	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 )
 
-const platformNamespace = "loop-runtime-system"
+const (
+	platformNamespace = "loop-runtime-system"
+	// certManagerUser is the user cert-manager's controller writes as in the cell.
+	certManagerUser = "system:serviceaccount:cert-manager:cert-manager"
+	// runLabel marks the namespaces of one run: the registrations that fence or hold
+	// cert-manager select them, so a run never acts on another run's namespaces.
+	runLabel = "kindtest.runtime.getloopscale.com/run"
+)
 
 var (
 	scheme      = runtime.NewScheme()
@@ -66,6 +75,12 @@ var (
 	// operatorName is the user this run's operator writes as.
 	operatorName string
 	holds        = &holdPoint{}
+	// secretHolds holds a write of cert-manager to a Secret after admission (the barrier saw
+	// it); earlyHolds holds one before admission, in a mutating webhook.
+	secretHolds = &holdPoint{}
+	earlyHolds  = &holdPoint{}
+	// exclusiveIssuer is the name of this run's admission policy (package issuance).
+	exclusiveIssuer string
 )
 
 func TestMain(m *testing.M) {
@@ -139,10 +154,13 @@ func kindGateway() (string, error) {
 	return "", fmt.Errorf("the kind network has no IPv4 gateway: %q", out)
 }
 
-// startWebhooks serves the barrier and a hold point, and registers them: the barrier exactly
-// as barrier.Webhooks registers it; the hold point for this run's CREATEs of AnalysisRuns,
-// which a test holds before they are stored. The API server calls validating webhooks in
-// parallel, so a held CREATE is already on record if the barrier admitted it.
+// startWebhooks serves the barrier and the hold points, and registers them with this run's
+// exclusive issuer policy: the barrier exactly as barrier.Webhooks registers it for the
+// operator; cert-manager as a fenced controller in this run's namespaces; the hold point for
+// this run's CREATEs of AnalysisRuns and the one for cert-manager's Secret writes, which a
+// test holds before they are stored, and the early hold point, which holds a Secret write of
+// cert-manager before admission. The API server calls validating webhooks in parallel, so a
+// write held by a validating hold point is already on record if the barrier admitted it.
 func startWebhooks(ctx context.Context) (func(), error) {
 	ip, err := kindGateway()
 	if err != nil {
@@ -158,7 +176,8 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	}
 	handler, err := barrier.Handler(barrier.WebhookConfig{
 		Writer:      operatorName,
-		Record:      &barrier.Store{Client: admin, Namespace: platformNamespace},
+		Controllers: []string{certManagerUser},
+		Record:      &barrier.Store{Client: admin, Namespace: platformNamespace, Admissible: roots.LiveOwners},
 		Environment: environmentOf,
 	})
 	if err != nil {
@@ -167,6 +186,8 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	mux := http.NewServeMux()
 	mux.Handle("/barrier", handler)
 	mux.HandleFunc("/hold", holds.serve)
+	mux.HandleFunc("/hold-secret", secretHolds.serve)
+	mux.HandleFunc("/hold-early", earlyHolds.serve)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
@@ -175,9 +196,25 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		u := fmt.Sprintf("https://%s%s", ln.Addr(), path)
 		return admissionregistrationv1.WebhookClientConfig{URL: &u, CABundle: caPEM}
 	}
-	hooks := barrier.Webhooks(url("/barrier"), operatorName, platformNamespace)
+	hooks := barrier.Webhooks(url("/barrier"), []string{operatorName}, platformNamespace)
 	fail, none, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNone, int32(30)
 	namespaced := admissionregistrationv1.NamespacedScope
+	thisRun := &metav1.LabelSelector{MatchLabels: map[string]string{runLabel: runID}}
+	certManager := []admissionregistrationv1.MatchCondition{{Name: "cert-manager", Expression: fmt.Sprintf("request.userInfo.username == %q", certManagerUser)}}
+	secretWrites := []admissionregistrationv1.RuleWithOperations{{
+		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
+		Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}, Scope: &namespaced},
+	}}
+	// cert-manager is fenced as barrier.Webhooks registers a controller, in a configuration
+	// of its own restricted to this run's namespaces: one left behind by a run that died
+	// fails closed for that run's namespaces only, not for every write of cert-manager.
+	fenced := barrier.Webhooks(url("/barrier"), []string{certManagerUser}, platformNamespace)
+	fenced[0].NamespaceSelector = thisRun
+	hooks = append(hooks, admissionregistrationv1.ValidatingWebhook{
+		Name: "hold-secret.kindtest.runtime.getloopscale.com", ClientConfig: url("/hold-secret"),
+		Rules: secretWrites, NamespaceSelector: thisRun, MatchConditions: certManager,
+		FailurePolicy: &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	})
 	hooks = append(hooks, admissionregistrationv1.ValidatingWebhook{
 		Name: "hold.kindtest.runtime.getloopscale.com", ClientConfig: url("/hold"),
 		Rules: []admissionregistrationv1.RuleWithOperations{{
@@ -190,15 +227,41 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "kindtest-" + runID}, Webhooks: hooks,
 	}
-	if err := admin.Create(ctx, cfg); err != nil {
-		_ = srv.Close()
-		return nil, fmt.Errorf("webhook configuration: %w", err)
+	cmCfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "kindtest-cert-manager-" + runID}, Webhooks: fenced,
 	}
+	ignore, never := admissionregistrationv1.Ignore, admissionregistrationv1.NeverReinvocationPolicy
+	early := &admissionregistrationv1.MutatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "kindtest-hold-" + runID},
+		Webhooks: []admissionregistrationv1.MutatingWebhook{{
+			Name: "hold-early.kindtest.runtime.getloopscale.com", ClientConfig: url("/hold-early"),
+			Rules: secretWrites, NamespaceSelector: thisRun, MatchConditions: certManager,
+			// A hold that runs out lets the write go on, as it would without the hold.
+			FailurePolicy: &ignore, SideEffects: &none, TimeoutSeconds: &timeout, ReinvocationPolicy: &never,
+			AdmissionReviewVersions: []string{"v1"},
+		}},
+	}
+	exclusiveIssuer = "kindtest-exclusive-issuer-" + runID
+	policy, binding := issuance.ExclusiveIssuer(exclusiveIssuer, thisRun)
+	var created []client.Object
 	stop := func() {
-		_ = admin.Delete(context.Background(), cfg)
+		for i := len(created) - 1; i >= 0; i-- {
+			_ = admin.Delete(context.Background(), created[i])
+		}
 		_ = srv.Close()
+	}
+	for _, obj := range []client.Object{cfg, cmCfg, early, policy, binding} {
+		if err := admin.Create(ctx, obj); err != nil {
+			stop()
+			return nil, fmt.Errorf("register %s: %w", obj.GetName(), err)
+		}
+		created = append(created, obj)
 	}
 	if err := probe(ctx); err != nil {
+		stop()
+		return nil, err
+	}
+	if err := probePolicy(ctx); err != nil {
 		stop()
 		return nil, err
 	}
@@ -233,6 +296,23 @@ func probe(ctx context.Context) error {
 	}
 }
 
+// probePolicy waits until the API server enforces this run's exclusive issuer policy: a
+// Certificate naming another Secret is refused, in a dry run.
+func probePolicy(ctx context.Context) error {
+	ns := "probe-" + runID
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		err := admin.Create(ctx, certificate(ns, "probe", "another-secret"), client.DryRunAll)
+		if apierrors.IsInvalid(err) && strings.Contains(err.Error(), exclusiveIssuer) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the exclusive issuer policy refused no Certificate within two minutes (last answer: %v)", err)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
 // environmentOf maps a namespace to its environment, the value of its environment label.
 func environmentOf(ns string) (string, bool) {
 	n := &corev1.Namespace{}
@@ -240,15 +320,16 @@ func environmentOf(ns string) (string, bool) {
 		return "", false
 	}
 	env, ok := n.Labels[barrier.EnvironmentLabel]
-	return env, ok && env != ""
+	// The environments of another run are that run's to fence.
+	return env, ok && strings.HasSuffix(env, "-"+runID)
 }
 
 // namespace creates the namespace prefix-<run ID>, of environment env unless env is empty.
 func namespace(ctx context.Context, prefix, env string) (string, error) {
 	name := prefix + "-" + runID
-	n := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	n := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runLabel: runID}}}
 	if env != "" {
-		n.Labels = map[string]string{barrier.EnvironmentLabel: env}
+		n.Labels[barrier.EnvironmentLabel] = env
 	}
 	if err := admin.Create(ctx, n); err != nil {
 		return "", fmt.Errorf("namespace %s: %w", name, err)
@@ -273,48 +354,78 @@ func verifier() *barrier.Verifier {
 
 // holdPoint holds the requests it is sent until the test releases them.
 type holdPoint struct {
-	mu      sync.Mutex
-	held    chan struct{}
-	release chan struct{}
+	mu        sync.Mutex
+	namespace string
+	held      chan struct{}
+	release   chan struct{}
+	request   heldRequest
 }
 
-// arm makes the next request wait; held closes when it arrives, and release lets it go.
-func (h *holdPoint) arm() (held <-chan struct{}, release func()) {
+// heldRequest is what a held request writes.
+type heldRequest struct {
+	Operation string
+	Name      string
+	Owners    []metav1.OwnerReference
+}
+
+// arm makes the next request in namespace (any namespace if empty) wait; held closes when it
+// arrives, and release lets it go. Requests in other namespaces pass.
+func (h *holdPoint) arm(namespace string) (held <-chan struct{}, release func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.held, h.release = make(chan struct{}), make(chan struct{})
+	h.namespace, h.held, h.release, h.request = namespace, make(chan struct{}), make(chan struct{}), heldRequest{}
 	r := h.release
 	var once sync.Once
 	return h.held, func() { once.Do(func() { close(r) }) }
 }
 
+// last is the request the hold point held last.
+func (h *holdPoint) last() heldRequest {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.request
+}
+
 func (h *holdPoint) serve(w http.ResponseWriter, r *http.Request) {
+	review, err := readReview(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	h.mu.Lock()
 	held, release := h.held, h.release
-	h.held, h.release = nil, nil
+	if held != nil && (h.namespace == "" || h.namespace == review.Request.Namespace) {
+		h.held, h.release = nil, nil
+		h.request = heldRequest{Operation: review.Request.Operation, Name: review.Request.Object.Metadata.Name, Owners: review.Request.Object.Metadata.OwnerReferences}
+	} else {
+		held = nil
+	}
 	h.mu.Unlock()
 	if held != nil {
 		close(held)
 		<-release
 	}
-	allow(w, r)
-}
-
-// allow answers an AdmissionReview with its request's UID, allowed.
-func allow(w http.ResponseWriter, r *http.Request) {
-	var review struct {
-		APIVersion string `json:"apiVersion"`
-		Kind       string `json:"kind"`
-		Request    struct {
-			UID string `json:"uid"`
-		} `json:"request"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&review); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = fmt.Fprintf(w, `{"apiVersion":%q,"kind":%q,"response":{"uid":%q,"allowed":true}}`, review.APIVersion, review.Kind, review.Request.UID)
+}
+
+type review struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Request    struct {
+		UID       string `json:"uid"`
+		Namespace string `json:"namespace"`
+		Operation string `json:"operation"`
+		Object    struct {
+			Metadata metav1.ObjectMeta `json:"metadata"`
+		} `json:"object"`
+	} `json:"request"`
+}
+
+func readReview(r *http.Request) (review, error) {
+	var rv review
+	err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&rv)
+	return rv, err
 }
 
 func selfSigned(ip string) (tls.Certificate, []byte, error) {
