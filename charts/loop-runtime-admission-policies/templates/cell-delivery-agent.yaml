@@ -67,7 +67,6 @@ spec:
             - --gateway-url={{ $gatewayURL }}
             - --credentials-dir=/var/run/loop-runtime/cell
             - --platform-namespace=loop-runtime-system
-            - --leader-elect=true
             - --health-probe-bind-address=:8081
           ports:
             - name: health

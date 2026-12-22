@@ -66,14 +66,16 @@ func run(cfg config) error {
 	}
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Scheme:                  scheme,
-		Metrics:                 metricsserver.Options{BindAddress: cfg.metricsAddr},
-		HealthProbeBindAddress:  cfg.healthProbeAddr,
-		LeaderElection:          cfg.leaderElect,
-		LeaderElectionID:        "delivery-agent.runtime.getloopscale.com",
-		LeaderElectionNamespace: cfg.platformNamespace,
-		// The lease is the only fence between two agents: one that lost it stops before
-		// another starts.
+		Scheme:                 scheme,
+		Metrics:                metricsserver.Options{BindAddress: cfg.metricsAddr},
+		HealthProbeBindAddress: cfg.healthProbeAddr,
+		// Always elected: one agent works at a time, which saves duplicate claims. The
+		// protocol does not rest on it: two agents of a cell take different commands from
+		// the outbox, and the release's version precondition fences two writes of one
+		// environment (#1136).
+		LeaderElection:                true,
+		LeaderElectionID:              "delivery-agent.runtime.getloopscale.com",
+		LeaderElectionNamespace:       cfg.platformNamespace,
 		LeaderElectionReleaseOnCancel: true,
 	})
 	if err != nil {

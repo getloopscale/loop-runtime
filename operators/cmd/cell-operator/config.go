@@ -40,7 +40,6 @@ type config struct {
 	replyAttempts     int
 	requestTimeout    time.Duration
 	maxClaimBytes     int64
-	leaderElect       bool
 	healthProbeAddr   string
 	metricsAddr       string
 }
@@ -65,7 +64,6 @@ func loadConfig(args []string) (config, error) {
 	fs.IntVar(&cfg.replyAttempts, "reply-attempts", 3, "How many times one reply is sent while its outcome is unknown.")
 	fs.DurationVar(&cfg.requestTimeout, "request-timeout", 30*time.Second, "Bound of one request to the gateway, its answer included.")
 	fs.Int64Var(&cfg.maxClaimBytes, "max-claim-bytes", 32<<20, "Largest answer to a claim the agent reads.")
-	fs.BoolVar(&cfg.leaderElect, "leader-elect", true, "Enable leader election.")
 	fs.StringVar(&cfg.healthProbeAddr, "health-probe-bind-address", ":8081", "The address the health probe endpoint binds to.")
 	fs.StringVar(&cfg.metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to; 0 disables it.")
 	if err := fs.Parse(args); err != nil {

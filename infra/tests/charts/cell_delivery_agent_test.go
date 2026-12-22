@@ -20,8 +20,8 @@ func cellDeliveryAgentValues() map[string]string {
 }
 
 // The delivery agent runs as the agent's ServiceAccount, with the cell's credentials
-// mounted as a whole Secret volume (a subPath mount would never see a rotation), and
-// leader election as the only lease it may take.
+// mounted as a whole Secret volume (a subPath mount would never see a rotation), and its
+// leader election lease as the only one it may take.
 func TestAdmissionPoliciesChart_DeliveryAgentRunsAsTheAgent(t *testing.T) {
 	chart := publishedChart(t, "loop-runtime-admission-policies")
 	rendered := renderChart(t, chart, "admission-policies", cellDeliveryAgentValues())
@@ -47,7 +47,7 @@ func TestAdmissionPoliciesChart_DeliveryAgentRunsAsTheAgent(t *testing.T) {
 	}
 	for _, want := range []string{
 		"--controller=delivery-agent", "--cell-id=cell-0", "--gateway-url=https://cells.example",
-		"--credentials-dir=/var/run/loop-runtime/cell", "--leader-elect=true",
+		"--credentials-dir=/var/run/loop-runtime/cell",
 	} {
 		if !slices.Contains(args, want) {
 			t.Errorf("args %v lack %s", args, want)

@@ -19,7 +19,7 @@ func TestLoadConfigReadsTheDeliveryAgentsSettings(t *testing.T) {
 	if cfg.certFile() != "/var/run/cell/tls.crt" || cfg.keyFile() != "/var/run/cell/tls.key" || cfg.serverCAFile() != "/var/run/cell/ca.crt" {
 		t.Fatalf("credential files %s %s %s", cfg.certFile(), cfg.keyFile(), cfg.serverCAFile())
 	}
-	if cfg.platformNamespace != "loop-runtime-system" || cfg.batch != 16 || !cfg.leaderElect {
+	if cfg.platformNamespace != "loop-runtime-system" || cfg.batch != 16 {
 		t.Fatalf("defaults %+v", cfg)
 	}
 }
@@ -62,5 +62,14 @@ func TestLoadConfigRefusesWhatTheControllerCannotRunWith(t *testing.T) {
 	stray := []string{"--controller=delivery-agent", "--cell-id=cell-0", "--gateway-url=https://cells.example", "--credentials-dir=/var/run/cell", "stray"}
 	if _, err := loadConfig(stray); !errors.Is(err, errInvalidSetting) || !strings.Contains(err.Error(), "unexpected arguments") {
 		t.Fatalf("loadConfig with a stray argument = %v, want it refused", err)
+	}
+}
+
+// Leader election is not a setting: every agent of a cell elects, so the binary has no
+// way to run one outside the election.
+func TestLoadConfigHasNoWayToSkipTheElection(t *testing.T) {
+	args := []string{"--controller=delivery-agent", "--cell-id=cell-0", "--gateway-url=https://cells.example", "--credentials-dir=/var/run/cell", "--leader-elect=false"}
+	if _, err := loadConfig(args); err == nil {
+		t.Fatal("loadConfig accepted --leader-elect=false")
 	}
 }
