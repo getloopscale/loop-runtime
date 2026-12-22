@@ -44,7 +44,7 @@ func (o *PostgresDeliveryOutbox) Acknowledge(ctx context.Context, ack ports.Deli
 		return fmt.Errorf("delivery outbox: acknowledge: generation %d is not a written resource's", ack.Generation)
 	case !hexDigest.MatchString(ack.SnapshotDigest):
 		return fmt.Errorf("delivery outbox: acknowledge: read-back digest %q is not a hex SHA-256", ack.SnapshotDigest)
-	case ack.ReplacesUID == ack.ResourceUID:
+	case ack.ReplacesUID != "" && ack.ReplacesUID == ack.ResourceUID:
 		return errors.New("delivery outbox: acknowledge: a resource cannot replace itself")
 	}
 	pool, err := o.ownPool("acknowledge")

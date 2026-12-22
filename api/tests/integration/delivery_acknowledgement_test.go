@@ -453,7 +453,7 @@ func TestDeliveryRebindingForgetsTheOldStatus(t *testing.T) {
 // out of order. Only the new binding, above 40, is heard. The rebinding's acknowledgement
 // is sent again after a lost response, and a newer revision is delivered after a leader
 // change, where the expired claim's acknowledgement is refused.
-func TestStatusSequenceSurvivesResourceRecreation(t *testing.T) {
+func TestDeliveryStatusSequenceSurvivesResourceRecreation(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "status-recreate", "cell-0")
 	op1, op2 := uuid.NewString(), uuid.NewString()
