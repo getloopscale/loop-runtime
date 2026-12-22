@@ -12,6 +12,7 @@ import (
 	"strconv"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -40,21 +41,6 @@ func NewAttemptID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func (w *Writer) stamp(obj client.Object) (string, error) {
-	id, err := NewAttemptID()
-	if err != nil {
-		return "", err
-	}
-	ann := obj.GetAnnotations()
-	if ann == nil {
-		ann = map[string]string{}
-	}
-	ann[AttemptAnnotation] = id
-	ann[GenerationAnnotation] = strconv.FormatInt(w.Generation, 10)
-	obj.SetAnnotations(ann)
-	return id, nil
-}
-
 // settle resolves the attempt on its own answer when the answer is definite. It returns the
 // write's error, joined with the record's when the resolution failed.
 func (w *Writer) settle(ctx context.Context, id string, err error) (string, error) {
@@ -68,24 +54,29 @@ func (w *Writer) settle(ctx context.Context, id string, err error) (string, erro
 
 // Create sends obj as a new attempt and returns the attempt's ID with the API server's answer.
 func (w *Writer) Create(ctx context.Context, obj client.Object) (string, error) {
-	id, err := w.stamp(obj)
+	id, err := NewAttemptID()
 	if err != nil {
 		return "", err
 	}
-	return w.settle(ctx, id, w.Client.Create(WithAuditID(ctx, id), obj))
+	err = w.Client.Create(WithAuditID(ctx, id), obj, client.FieldOwner(FieldManager(w.Generation, id)))
+	return w.settle(ctx, id, err)
 }
 
-// Update sends obj as a new attempt, conditional on the resourceVersion obj carries: an
-// update without one could be stored after the object moved, and no read would ever end it.
+// Update sends obj as a new attempt, conditional on the UID and resourceVersion obj carries.
+// An update without a resourceVersion, or with zero (which the API server reads as none), is
+// unconditional: it could be stored after the object moved, and no read would ever end it.
 func (w *Writer) Update(ctx context.Context, obj client.Object) (string, error) {
-	if obj.GetResourceVersion() == "" || obj.GetUID() == "" {
-		return "", errors.New("barrier: an update must carry the UID and resourceVersion it is conditional on")
+	rv, err := strconv.ParseUint(obj.GetResourceVersion(), 10, 64)
+	if err != nil || rv == 0 || obj.GetUID() == "" {
+		return "", fmt.Errorf("barrier: an update must carry the UID and a nonzero resourceVersion it is conditional on, got UID %q and resourceVersion %q",
+			obj.GetUID(), obj.GetResourceVersion())
 	}
-	id, err := w.stamp(obj)
+	id, err := NewAttemptID()
 	if err != nil {
 		return "", err
 	}
-	return w.settle(ctx, id, w.Client.Update(WithAuditID(ctx, id), obj))
+	err = w.Client.Update(WithAuditID(ctx, id), obj, client.FieldOwner(FieldManager(w.Generation, id)))
+	return w.settle(ctx, id, err)
 }
 
 // OpenAttempt is a pending attempt the evidence available does not end.
@@ -105,12 +96,18 @@ func (w *Writer) ResolvePending(ctx context.Context) ([]OpenAttempt, error) {
 	var open []OpenAttempt
 	for _, id := range r.PendingIDs() {
 		a := r.Pending[id]
-		live, err := w.read(ctx, a)
+		obs, err := w.observe(ctx, a)
 		if err != nil {
 			return nil, err
 		}
-		ev, ok := FromRead(a, live)
-		missing := "the read of the object does not end it"
+		var ev Evidence
+		ok := false
+		missing := obs.unknown
+		if missing == "" {
+			if ev, ok = FromRead(a, obs.live); !ok {
+				missing = "the read of the object does not end it"
+			}
+		}
 		if !ok && w.Audit != nil {
 			events, err := w.Audit.Events(ctx, a.ID)
 			if err != nil {
@@ -135,20 +132,47 @@ func (w *Writer) ResolvePending(ctx context.Context) ([]OpenAttempt, error) {
 	return open, nil
 }
 
-// read gets the attempt's object from the API server; nil when there is none.
-func (w *Writer) read(ctx context.Context, a Attempt) (client.Object, error) {
-	gvk, err := w.Client.RESTMapper().KindFor(schema.GroupVersionResource{Group: a.Group, Resource: a.Resource})
-	if err != nil {
-		return nil, fmt.Errorf("kind of %s.%s: %w", a.Resource, a.Group, err)
+// observation is what a read of an attempt's object found: the object, or nil when a
+// successful listing proved there is none; unknown says why neither could be established.
+type observation struct {
+	live    client.Object
+	unknown string
+}
+
+// observe reads the attempt's object at the exact group, version and resource the attempt
+// was sent to, by a consistent listing of its namespace filtered on its name. Absence is only
+// concluded from a listing that succeeded and came back empty. A 404, or a version the API no
+// longer serves, says nothing: the attempt may still be stored through the version it used.
+func (w *Writer) observe(ctx context.Context, a Attempt) (observation, error) {
+	gvr := schema.GroupVersionResource{Group: a.Group, Version: a.Version, Resource: a.Resource}
+	gvk, err := w.Client.RESTMapper().KindFor(gvr)
+	if meta.IsNoMatchError(err) {
+		return observation{unknown: fmt.Sprintf("the API does not serve %s now, so its object cannot be read", gvr)}, nil
 	}
-	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(gvk)
-	err = w.Reader.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: a.Name}, u)
+	if err != nil {
+		return observation{}, fmt.Errorf("kind of %s: %w", gvr, err)
+	}
+	if gvk.Group != a.Group || gvk.Version != a.Version {
+		return observation{unknown: fmt.Sprintf("%s maps to %s, not to the version the attempt used", gvr, gvk)}, nil
+	}
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+	err = w.Reader.List(ctx, list, client.InNamespace(a.Namespace), client.MatchingFields{"metadata.name": a.Name})
 	if apierrors.IsNotFound(err) {
-		return nil, nil
+		return observation{unknown: fmt.Sprintf("the listing of %s answered 404", gvr)}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read %s %s/%s: %w", gvk.Kind, a.Namespace, a.Name, err)
+		return observation{}, fmt.Errorf("list %s %s/%s: %w", gvk.Kind, a.Namespace, a.Name, err)
 	}
-	return u, nil
+	switch len(list.Items) {
+	case 0:
+		return observation{}, nil
+	case 1:
+		if list.Items[0].GetName() != a.Name {
+			return observation{}, fmt.Errorf("the listing of %s/%s by name returned %s", a.Namespace, a.Name, list.Items[0].GetName())
+		}
+		return observation{live: &list.Items[0]}, nil
+	default:
+		return observation{}, fmt.Errorf("the listing of %s/%s by name returned %d objects", a.Namespace, a.Name, len(list.Items))
+	}
 }

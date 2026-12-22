@@ -32,6 +32,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -69,6 +70,8 @@ var (
 	holds sync.Map // name -> *hold
 	// faults are the answers the operator's transport takes away, by namespace.
 	faults sync.Map // namespace -> faultKind
+	// holdExpired names the last object whose hold ran out before its test released it.
+	holdExpired atomic.Value
 )
 
 func TestMain(m *testing.M) {
@@ -87,6 +90,9 @@ func run(m *testing.M) (int, error) {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		return 0, err
 	}
+	if err := apiextensionsv1.AddToScheme(scheme); err != nil {
+		return 0, err
+	}
 	dir, err := os.MkdirTemp("", "barrier-envtest-")
 	if err != nil {
 		return 0, err
@@ -94,7 +100,7 @@ func run(m *testing.M) (int, error) {
 	defer os.RemoveAll(dir)
 	policy := filepath.Join(dir, "audit-policy.yaml")
 	auditPath = filepath.Join(dir, "audit.log")
-	if err := os.WriteFile(policy, []byte("apiVersion: audit.k8s.io/v1\nkind: Policy\nomitStages: [RequestReceived]\nrules:\n- level: Metadata\n"), 0o600); err != nil {
+	if err := os.WriteFile(policy, []byte("apiVersion: audit.k8s.io/v1\nkind: Policy\nrules:\n- level: Metadata\n"), 0o600); err != nil {
 		return 0, err
 	}
 	env := &envtest.Environment{}
@@ -123,12 +129,53 @@ func run(m *testing.M) (int, error) {
 	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platformNamespace}}); err != nil {
 		return 0, err
 	}
+	if err := installWidgets(ctx); err != nil {
+		return 0, err
+	}
 	stop, err := startWebhooks(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer stop()
 	return m.Run(), nil
+}
+
+// widgetGroup serves widgets, a custom resource in two versions: v1 (stored) and v2.
+const widgetGroup = "barrier.test"
+
+func widgetVersion(name string, storage bool) apiextensionsv1.CustomResourceDefinitionVersion {
+	return apiextensionsv1.CustomResourceDefinitionVersion{Name: name, Served: true, Storage: storage,
+		Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{
+			Type: "object", XPreserveUnknownFields: ptr.To(true)}}}
+}
+
+func installWidgets(ctx context.Context) error {
+	crd := &apiextensionsv1.CustomResourceDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: "widgets." + widgetGroup},
+		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+			Group: widgetGroup, Scope: apiextensionsv1.NamespaceScoped,
+			Names:    apiextensionsv1.CustomResourceDefinitionNames{Plural: "widgets", Singular: "widget", Kind: "Widget", ListKind: "WidgetList"},
+			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{widgetVersion("v1", true), widgetVersion("v2", false)},
+		},
+	}
+	if err := admin.Create(ctx, crd); err != nil {
+		return fmt.Errorf("widgets CRD: %w", err)
+	}
+	deadline := time.Now().Add(time.Minute)
+	for {
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(crd), crd); err != nil {
+			return err
+		}
+		for _, c := range crd.Status.Conditions {
+			if c.Type == apiextensionsv1.Established && c.Status == apiextensionsv1.ConditionTrue {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return errors.New("the widgets CRD was not established within a minute")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 // operatorClient is a client authenticated as the operator.
@@ -165,7 +212,12 @@ func holdCreate(t *testing.T, name string) (reached <-chan struct{}, release fun
 	holds.Store(name, h)
 	var once sync.Once
 	release = func() { once.Do(func() { close(h.release) }) }
-	t.Cleanup(release)
+	t.Cleanup(func() {
+		release()
+		if v := holdExpired.Load(); v != nil && v.(string) == name {
+			t.Errorf("the hold of %s expired before the test released it", name)
+		}
+	})
 	return h.reached, release
 }
 
@@ -187,6 +239,15 @@ func serveHold(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-h.release:
 			case <-time.After(25 * time.Second):
+				// A test that never releases its hold would see the write go through on
+				// its own: refuse it and say so instead.
+				holdExpired.Store(obj.Metadata.Name)
+				out := &admissionv1.AdmissionReview{TypeMeta: review.TypeMeta, Response: &admissionv1.AdmissionResponse{
+					UID: review.Request.UID, Allowed: false,
+					Result: &metav1.Status{Code: http.StatusForbidden, Message: "the test never released its hold"}}}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(out)
+				return
 			}
 		}
 	}
@@ -197,7 +258,7 @@ func serveHold(w http.ResponseWriter, r *http.Request) {
 }
 
 // startWebhooks serves the barrier and holding webhooks and registers them for the operator's
-// ConfigMap writes in the test namespaces, then waits until the barrier refuses an operator
+// writes in the test namespaces, then waits until the barrier webhook refuses an operator
 // write that names no attempt.
 func startWebhooks(ctx context.Context) (func(), error) {
 	pair, caPEM, err := selfSigned("127.0.0.1")
@@ -223,11 +284,13 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
 
-	rules := []admissionregistrationv1.RuleWithOperations{{
-		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
-		Rule: admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"configmaps"},
-			Scope: ptr.To(admissionregistrationv1.NamespacedScope)},
-	}}
+	ops := []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update}
+	rules := []admissionregistrationv1.RuleWithOperations{
+		{Operations: ops, Rule: admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"},
+			Resources: []string{"configmaps"}, Scope: ptr.To(admissionregistrationv1.NamespacedScope)}},
+		{Operations: ops, Rule: admissionregistrationv1.Rule{APIGroups: []string{widgetGroup}, APIVersions: []string{"*"},
+			Resources: []string{"widgets"}, Scope: ptr.To(admissionregistrationv1.NamespacedScope)}},
+	}
 	selector := &metav1.LabelSelector{MatchLabels: map[string]string{testLabel: "true"}}
 	operatorOnly := []admissionregistrationv1.MatchCondition{{Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == '%s'", operatorName)}}
 	hook := func(name, path string, timeout int32, side admissionregistrationv1.SideEffectClass) admissionregistrationv1.ValidatingWebhook {
@@ -242,7 +305,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "barrier-test"},
 		Webhooks: []admissionregistrationv1.ValidatingWebhook{
-			hook("barrier.runtime.getloopscale.com", "/barrier", 10, admissionregistrationv1.SideEffectClassNoneOnDryRun),
+			hook(barrier.WebhookName, "/barrier", 10, admissionregistrationv1.SideEffectClassNoneOnDryRun),
 			hook("hold.runtime.getloopscale.com", "/hold", 30, admissionregistrationv1.SideEffectClassNone),
 		},
 	}
@@ -265,7 +328,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	deadline := time.Now().Add(2 * time.Minute)
 	for i := 0; ; i++ {
 		err := op.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: fmt.Sprintf("probe-%d", i)}})
-		if apierrors.IsForbidden(err) && strings.Contains(err.Error(), barrier.AttemptAnnotation) {
+		if apierrors.IsForbidden(err) && strings.Contains(err.Error(), barrier.WebhookName) {
 			return stop, nil
 		}
 		if time.Now().After(deadline) {
@@ -288,10 +351,6 @@ func newNamespace(ctx context.Context, prefix string) (string, error) {
 	}
 	s := &barrier.Store{Client: admin, Namespace: platformNamespace}
 	return name, s.Open(ctx, name, 1)
-}
-
-func clientKey(name string) client.ObjectKey {
-	return client.ObjectKey{Namespace: platformNamespace, Name: name}
 }
 
 func environment(t *testing.T, prefix string) string {
@@ -472,20 +531,16 @@ func (auditLog) Events(_ context.Context, auditID string) ([]barrier.AuditEvent,
 	return events, sc.Err()
 }
 
-// hookedClient runs before ahead of every update of a record, and can write records blindly
-// (without the resourceVersion they were read at): the mutant of the conditional update.
+// hookedClient runs before ahead of every update of a record: the point between a decision's
+// read of the record and its conditional write.
 type hookedClient struct {
 	client.Client
 	before func()
-	blind  bool
 }
 
 func (c hookedClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
 	if c.before != nil {
 		c.before()
-	}
-	if c.blind {
-		obj.SetResourceVersion("")
 	}
 	return c.Client.Update(ctx, obj, opts...)
 }

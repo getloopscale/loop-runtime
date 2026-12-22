@@ -11,17 +11,47 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// AttemptAnnotation names, on an object the operator writes, the attempt that writes it.
-const AttemptAnnotation = "runtime.getloopscale.com/attempt"
+// WebhookName is the name the barrier webhook must have in its ValidatingWebhookConfiguration:
+// the API server prefixes the webhook's audit annotation keys with it.
+const WebhookName = "barrier.runtime.getloopscale.com"
 
-// GenerationAnnotation names, on an object the operator writes, the operator generation that
-// sent the attempt.
-const GenerationAnnotation = "runtime.getloopscale.com/generation"
+// AuditAnnotation is the key, in the audit event of an admitted request, of the attempt the
+// webhook put on record for it.
+const AuditAnnotation = WebhookName + "/" + auditAnnotationKey
+
+const auditAnnotationKey = "attempt"
+
+// fieldManagerPrefix starts the field manager of every write of the operator. The field
+// manager is a request option: no mutating webhook can change it, unlike the object.
+const fieldManagerPrefix = "barrier/"
+
+// FieldManager is the field manager a write of the operator carries: it binds the request to
+// its attempt and to the operator generation that sent it.
+func FieldManager(generation int64, attempt string) string {
+	return fieldManagerPrefix + strconv.FormatInt(generation, 10) + "/" + attempt
+}
+
+func parseFieldManager(manager string) (int64, string, error) {
+	rest, ok := strings.CutPrefix(manager, fieldManagerPrefix)
+	if !ok {
+		return 0, "", fmt.Errorf("field manager %q does not start with %q", manager, fieldManagerPrefix)
+	}
+	genText, id, ok := strings.Cut(rest, "/")
+	if !ok || id == "" {
+		return 0, "", fmt.Errorf("field manager %q names no attempt", manager)
+	}
+	gen, err := strconv.ParseInt(genText, 10, 64)
+	if err != nil {
+		return 0, "", fmt.Errorf("field manager %q: generation: %w", manager, err)
+	}
+	return gen, id, nil
+}
 
 // Admitter puts an attempt on the record of its environment, or refuses it.
 type Admitter interface {
@@ -43,9 +73,9 @@ type WebhookConfig struct {
 // limit), and the review carries the old object too on an update.
 const maxReview = 8 << 20
 
-// Handler answers AdmissionReview v1 requests. It must be registered with failurePolicy
-// Fail, sideEffects NoneOnDryRun, for CREATE and UPDATE of every kind the operator writes: a
-// write the webhook did not see is not on record.
+// Handler answers AdmissionReview v1 requests. It must be registered as WebhookName, with
+// failurePolicy Fail, sideEffects NoneOnDryRun, for CREATE and UPDATE of every kind the
+// operator writes: a write the webhook did not see is not on record.
 func Handler(cfg WebhookConfig) (http.Handler, error) {
 	if cfg.Writer == "" || cfg.Record == nil || cfg.Environment == nil {
 		return nil, errors.New("barrier: the webhook needs the writer's username, a record and an environment mapping")
@@ -77,7 +107,9 @@ func Handler(cfg WebhookConfig) (http.Handler, error) {
 	}), nil
 }
 
-// AttemptOf builds the attempt an admission request of the operator carries.
+// AttemptOf builds the attempt an admission request of the operator carries. Its identity and
+// generation come from the request's field manager, never from the object: a mutating
+// webhook runs before this one and may change the object, but not the request's options.
 func AttemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
 	var obj, old struct {
 		Metadata metav1.ObjectMeta `json:"metadata"`
@@ -85,18 +117,29 @@ func AttemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
 	if err := json.Unmarshal(req.Object.Raw, &obj); err != nil {
 		return Attempt{}, fmt.Errorf("the request carries no readable object: %w", err)
 	}
-	a := Attempt{
-		ID: obj.Metadata.Annotations[AttemptAnnotation], Writer: req.UserInfo.Username,
-		Group: req.Resource.Group, Resource: req.Resource.Resource, Namespace: req.Namespace, Name: obj.Metadata.Name,
+	var opts struct {
+		FieldManager string `json:"fieldManager"`
 	}
-	if a.ID == "" {
-		return Attempt{}, fmt.Errorf("a write of the operator must name its attempt in the %s annotation", AttemptAnnotation)
+	if err := json.Unmarshal(req.Options.Raw, &opts); err != nil {
+		return Attempt{}, fmt.Errorf("the request carries no readable options: %w", err)
 	}
-	gen, err := strconv.ParseInt(obj.Metadata.Annotations[GenerationAnnotation], 10, 64)
+	gen, id, err := parseFieldManager(opts.FieldManager)
 	if err != nil {
-		return Attempt{}, fmt.Errorf("a write of the operator must name its generation in the %s annotation: %w", GenerationAnnotation, err)
+		return Attempt{}, fmt.Errorf("a write of the operator must name its attempt in its field manager: %w", err)
 	}
-	a.Generation = gen
+	// The resource as the operator requested it: a read of another version may answer 404
+	// for an object that still exists.
+	gvr := req.Resource
+	if req.RequestResource != nil {
+		gvr = *req.RequestResource
+	}
+	a := Attempt{
+		ID: id, Writer: req.UserInfo.Username, Generation: gen,
+		Group: gvr.Group, Version: gvr.Version, Resource: gvr.Resource, Namespace: req.Namespace, Name: obj.Metadata.Name,
+	}
+	if req.SubResource != "" {
+		return Attempt{}, fmt.Errorf("the barrier admits writes of objects, not of their %s subresource", req.SubResource)
+	}
 	switch req.Operation {
 	case admissionv1.Create:
 		a.Verb, a.UID = VerbCreate, obj.Metadata.UID
@@ -108,7 +151,8 @@ func AttemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
 			return Attempt{}, fmt.Errorf("the update carries no readable old object: %w", err)
 		}
 		// The API server checks the update's resourceVersion against the stored object before
-		// admission, so the old object's version is the one the write is conditional on.
+		// validating admission, so the old object's version is the one the write is
+		// conditional on, provided the operator sent one (Writer.Update refuses otherwise).
 		a.Verb, a.UID, a.ResourceVersion = VerbUpdate, old.Metadata.UID, old.Metadata.ResourceVersion
 	default:
 		return Attempt{}, fmt.Errorf("the barrier admits CREATE and UPDATE, not %s", req.Operation)
@@ -140,6 +184,8 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	if err := cfg.Record.Admit(ctx, env, a); err != nil {
 		return deny(req, fmt.Sprintf("attempt %s is not admitted: %v", a.ID, err))
 	}
+	// The audit event of the request then names the attempt the webhook recorded for it.
+	resp.AuditAnnotations = map[string]string{auditAnnotationKey: a.ID}
 	return resp
 }
 

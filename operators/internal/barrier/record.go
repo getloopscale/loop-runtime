@@ -55,13 +55,14 @@ const (
 )
 
 // Attempt is one request of the operator, as the webhook admits it. The operator gives every
-// request its own ID: it is the request's Audit-ID and the value of AttemptAnnotation on the
-// object, so a retry of the same object is another attempt.
+// request its own ID: it is the request's Audit-ID and part of its field manager (see
+// FieldManager), so a retry of the same object is another attempt.
 type Attempt struct {
 	ID         string `json:"id"`
 	Writer     string `json:"writer"`
 	Verb       Verb   `json:"verb"`
 	Group      string `json:"group"`
+	Version    string `json:"version"`
 	Resource   string `json:"resource"`
 	Namespace  string `json:"namespace"`
 	Name       string `json:"name"`

@@ -138,8 +138,11 @@ func FromRead(a Attempt, live client.Object) (Evidence, bool) {
 }
 
 // FromAudit is the evidence the audit log gives about an attempt, if any. Every event of the
-// attempt's Audit-ID must match the attempt (verb, resource, object, writer); one that does
-// not, or two ends of a request sent once, are contradictory and conclude nothing.
+// attempt's Audit-ID must match the attempt in what its stage carries (verb, resource,
+// namespace and writer always; the name once the request is decoded, which a CREATE's
+// RequestReceived event is not); one that does not, or two ends of a request sent once, are
+// contradictory and conclude nothing. The end counts only when it names, in the barrier
+// webhook's audit annotation, the attempt the webhook put on record for this request.
 func FromAudit(a Attempt, events []AuditEvent) (Evidence, bool, error) {
 	verbs := map[Verb][]string{VerbCreate: {"create"}, VerbUpdate: {"update", "patch"}}[a.Verb]
 	var end *AuditEvent
@@ -152,10 +155,11 @@ func FromAudit(a Attempt, events []AuditEvent) (Evidence, bool, error) {
 		for _, v := range verbs {
 			verbOK = verbOK || ev.Verb == v
 		}
+		named := ev.Name == a.Name || (ev.Name == "" && ev.Stage == StageRequestReceived && a.Verb == VerbCreate)
 		if !verbOK || ev.APIGroup != a.Group || ev.Resource != a.Resource || ev.Subresource != "" ||
-			ev.Namespace != a.Namespace || ev.Name != a.Name || ev.User != a.Writer {
-			return Evidence{}, false, fmt.Errorf("%w: %s is a %s of %s/%s %s/%s by %s, the attempt is a %s of %s/%s %s/%s by %s",
-				ErrContradictoryEvidence, a.ID, ev.Verb, ev.APIGroup, ev.Resource, ev.Namespace, ev.Name, ev.User,
+			ev.Namespace != a.Namespace || !named || ev.User != a.Writer {
+			return Evidence{}, false, fmt.Errorf("%w: %s is a %s of %s/%s %s/%s by %s at %s, the attempt is a %s of %s/%s %s/%s by %s",
+				ErrContradictoryEvidence, a.ID, ev.Verb, ev.APIGroup, ev.Resource, ev.Namespace, ev.Name, ev.User, ev.Stage,
 				a.Verb, a.Group, a.Resource, a.Namespace, a.Name, a.Writer)
 		}
 		if ev.Stage != StageResponseComplete && ev.Stage != StagePanic {
@@ -167,6 +171,10 @@ func FromAudit(a Attempt, events []AuditEvent) (Evidence, bool, error) {
 		end = &ev
 	}
 	if end == nil || end.Stage == StagePanic || !definite(end.Code) {
+		return Evidence{}, false, nil
+	}
+	if end.Code < 300 && end.Annotations[AuditAnnotation] != a.ID {
+		// A request the barrier did not admit as this attempt says nothing about it.
 		return Evidence{}, false, nil
 	}
 	return Evidence{Attempt: a.ID, Kind: EvidenceAudit, Code: end.Code}, true, nil

@@ -32,8 +32,9 @@ type AuditEvent struct {
 	Annotations map[string]string
 }
 
-// Audit stages that end a request.
+// Audit stages: the first of a request, and those that end it.
 const (
+	StageRequestReceived  = "RequestReceived"
 	StageResponseComplete = "ResponseComplete"
 	StagePanic            = "Panic"
 )
