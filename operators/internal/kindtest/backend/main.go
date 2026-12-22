@@ -7,6 +7,7 @@
 //	/       200, with the protocol that reached it in X-Proto
 //	/sse    five server-sent events, 200 ms apart, each flushed on its own
 //	/ws     a websocket (RFC 6455) that echoes every message until the client closes it
+//	/metric {"value": N}, the load KEDA's metrics-api trigger reads; PUT /metric?value=N sets N
 //
 // With -get it is a probe instead: it sends one GET to the URL and exits 0 when the answer's
 // status is -want, 1 when it answers another status, and 2 when it does not answer: refused,
@@ -20,6 +21,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -47,6 +50,19 @@ func main() {
 			flusher.Flush()
 			time.Sleep(200 * time.Millisecond)
 		}
+	})
+	var metric atomic.Int64
+	mux.HandleFunc("/metric", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			n, err := strconv.ParseInt(r.URL.Query().Get("value"), 10, 64)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			metric.Store(n)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, "{\"value\": %d}\n", metric.Load())
 	})
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)

@@ -58,12 +58,16 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/issuance"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 	"github.com/getloopscale/loop-runtime/operators/internal/routes"
+	"github.com/getloopscale/loop-runtime/operators/internal/scalepause"
 )
 
 const (
 	platformNamespace = "loop-runtime-system"
 	// certManagerUser is the user cert-manager's controller writes as in the cell.
 	certManagerUser = "system:serviceaccount:cert-manager:cert-manager"
+	// autoscalerUser is the user the HPA controller writes /scale as (kube-controller-manager
+	// with --use-service-account-credentials, kubeadm's default).
+	autoscalerUser = "system:serviceaccount:kube-system:horizontal-pod-autoscaler"
 	// runLabel marks the namespaces of one run: the registrations that fence or hold
 	// cert-manager select them, so a run never acts on another run's namespaces.
 	runLabel = "kindtest.runtime.getloopscale.com/run"
@@ -88,6 +92,12 @@ var (
 	earlyHolds = &holdPoint{mark: true}
 	// decisions are the barrier's answers to the writes of cert-manager.
 	decisions = &decisionLog{}
+	// scaleHolds holds a write of /scale by the HPA controller after the guard admitted it.
+	scaleHolds = &holdPoint{}
+	// scaleRefusals are the guard's refusals.
+	scaleRefusals = &refusalLog{}
+	// scaleGuard is the name of the configuration that registers the guard.
+	scaleGuard string
 	// exclusiveIssuer is the name of this run's admission policy (package issuance).
 	exclusiveIssuer string
 )
@@ -199,6 +209,12 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	mux.HandleFunc("/hold", holds.serve)
 	mux.HandleFunc("/hold-secret", secretHolds.serve)
 	mux.HandleFunc("/hold-early", earlyHolds.serve)
+	guard, err := scalepause.Admission{Reader: admin}.Handler()
+	if err != nil {
+		return nil, err
+	}
+	mux.Handle("/scale-guard", scaleRefusals.record(guard))
+	mux.HandleFunc("/hold-scale", scaleHolds.serve)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
@@ -238,8 +254,25 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		MatchConditions: []admissionregistrationv1.MatchCondition{{Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == %q", operatorName)}},
 		FailurePolicy:   &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 	})
+	// The HPA controller's writes of /scale in this run's namespaces, which a test holds after
+	// the guard admitted them.
+	hooks = append(hooks, admissionregistrationv1.ValidatingWebhook{
+		Name: "hold-scale.kindtest.runtime.getloopscale.com", ClientConfig: url("/hold-scale"),
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments/scale"}, Scope: &namespaced},
+		}},
+		NamespaceSelector: thisRun,
+		MatchConditions:   []admissionregistrationv1.MatchCondition{{Name: "autoscaler", Expression: fmt.Sprintf("request.userInfo.username == %q", autoscalerUser)}},
+		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	})
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "kindtest-" + runID}, Webhooks: hooks,
+	}
+	// The guard, registered as production registers it.
+	scaleGuard = "kindtest-scale-guard-" + runID
+	guardCfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: scaleGuard}, Webhooks: scalepause.Webhooks(url("/scale-guard")),
 	}
 	cmCfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "kindtest-cert-manager-" + runID}, Webhooks: fenced,
@@ -264,7 +297,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		}
 		_ = srv.Close()
 	}
-	for _, obj := range []client.Object{cfg, cmCfg, early, policy, binding} {
+	for _, obj := range []client.Object{cfg, cmCfg, early, guardCfg, policy, binding} {
 		if err := admin.Create(ctx, obj); err != nil {
 			stop()
 			return nil, fmt.Errorf("register %s: %w", obj.GetName(), err)
@@ -561,4 +594,59 @@ func selfSigned(ip string) (tls.Certificate, []byte, error) {
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	pair, err := tls.X509KeyPair(certPEM, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
 	return pair, certPEM, err
+}
+
+// scaleRefusal is one write the guard refused.
+type scaleRefusal struct {
+	Namespace, User, Message string
+}
+
+// refusalLog keeps the guard's refusals.
+type refusalLog struct {
+	mu      sync.Mutex
+	refused []scaleRefusal
+}
+
+// of returns the refusals of user's writes in namespace.
+func (l *refusalLog) of(namespace, user string) []scaleRefusal {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []scaleRefusal
+	for _, r := range l.refused {
+		if r.Namespace == namespace && r.User == user {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// record serves the guard through next and keeps its refusals.
+func (l *refusalLog) record(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		rec := httptest.NewRecorder()
+		next.ServeHTTP(rec, r)
+		for k, v := range rec.Header() {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
+
+		var req, resp admissionv1.AdmissionReview
+		if json.Unmarshal(body, &req) != nil || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || req.Request == nil || resp.Response == nil || resp.Response.Allowed {
+			return
+		}
+		out := scaleRefusal{Namespace: req.Request.Namespace, User: req.Request.UserInfo.Username}
+		if resp.Response.Result != nil {
+			out.Message = resp.Response.Result.Message
+		}
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.refused = append(l.refused, out)
+	})
 }

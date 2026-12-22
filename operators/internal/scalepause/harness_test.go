@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package scalepause_test
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	admissionv1 "k8s.io/api/admission/v1"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
+	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/operators/internal/scalepause"
+)
+
+// The tests run against a real API server and etcd (envtest, the versions the
+// operator-admission job of .github/workflows/ci.yml installs). No controller runs: the tests
+// play KEDA and the HPA controller, through their own users. The guard is served by the test
+// process, and so is a hold point that keeps an autoscaler's write of /scale between its
+// admission and its storage.
+
+const (
+	platformNamespace = "loop-runtime-system"
+	operatorName      = "loop-runtime-operator"
+	autoscalerName    = "system:serviceaccount:kube-system:horizontal-pod-autoscaler"
+	kedaName          = "system:serviceaccount:keda:keda-operator"
+	registration      = "scalepause-test"
+)
+
+var (
+	scheme      = runtime.NewScheme()
+	admin       client.Client
+	autoscaler  client.Client
+	keda        client.Client
+	operatorCfg *rest.Config
+	dyn         dynamic.Interface
+	namespaceSq atomic.Int64
+	holds       = &holdPoint{}
+)
+
+func TestMain(m *testing.M) {
+	code, err := run(m)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	os.Exit(code)
+}
+
+func run(m *testing.M) (int, error) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		return 0, errors.New("KUBEBUILDER_ASSETS is not set: install the envtest binaries with setup-envtest (see the operator-admission job in .github/workflows/ci.yml)")
+	}
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		return 0, err
+	}
+	env := &envtest.Environment{CRDs: []*apiextensionsv1.CustomResourceDefinition{scaledObjectCRD()}}
+	cfg, err := env.Start()
+	if err != nil {
+		return 0, fmt.Errorf("start envtest: %w", err)
+	}
+	defer func() { _ = env.Stop() }()
+	if admin, err = client.New(cfg, client.Options{Scheme: scheme}); err != nil {
+		return 0, err
+	}
+	if dyn, err = dynamic.NewForConfig(cfg); err != nil {
+		return 0, err
+	}
+	for _, u := range []struct {
+		name string
+		c    *client.Client
+		cfg  **rest.Config
+	}{{operatorName, nil, &operatorCfg}, {autoscalerName, &autoscaler, nil}, {kedaName, &keda, nil}} {
+		user, err := env.AddUser(envtest.User{Name: u.name, Groups: []string{"system:masters"}}, cfg)
+		if err != nil {
+			return 0, fmt.Errorf("user %s: %w", u.name, err)
+		}
+		if u.cfg != nil {
+			*u.cfg = user.Config()
+			barrier.SendAuditIDs(*u.cfg)
+		}
+		if u.c != nil {
+			if *u.c, err = client.New(user.Config(), client.Options{Scheme: scheme}); err != nil {
+				return 0, err
+			}
+		}
+	}
+	ctx := context.Background()
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platformNamespace}}); err != nil {
+		return 0, err
+	}
+	stop, err := startWebhooks(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer stop()
+	return m.Run(), nil
+}
+
+// scaledObjectCRD serves keda.sh/v1alpha1 ScaledObjects with a status subresource, and no
+// schema: the tests only need the object the guard reads.
+func scaledObjectCRD() *apiextensionsv1.CustomResourceDefinition {
+	preserve := true
+	return &apiextensionsv1.CustomResourceDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: "scaledobjects.keda.sh"},
+		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+			Group: "keda.sh", Scope: apiextensionsv1.NamespaceScoped,
+			Names: apiextensionsv1.CustomResourceDefinitionNames{Plural: "scaledobjects", Singular: "scaledobject", Kind: "ScaledObject", ListKind: "ScaledObjectList"},
+			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{
+				Name: "v1alpha1", Served: true, Storage: true,
+				Schema:       &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: &preserve}},
+				Subresources: &apiextensionsv1.CustomResourceSubresources{Status: &apiextensionsv1.CustomResourceSubresourceStatus{}},
+			}},
+		},
+	}
+}
+
+// startWebhooks serves the guard as Webhooks registers it, and the hold point for the
+// autoscaler's writes of /scale, then waits until the API server sends both their requests.
+func startWebhooks(ctx context.Context) (func(), error) {
+	pair, caPEM, err := selfSigned("127.0.0.1")
+	if err != nil {
+		return nil, err
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	reader, err := client.New(rest.CopyConfig(operatorCfg), client.Options{Scheme: scheme})
+	if err != nil {
+		return nil, err
+	}
+	guard, err := scalepause.Admission{Reader: reader}.Handler()
+	if err != nil {
+		return nil, err
+	}
+	var sawGuard atomic.Bool
+	mux := http.NewServeMux()
+	mux.Handle("/guard", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawGuard.Store(true)
+		guard.ServeHTTP(w, r)
+	}))
+	mux.HandleFunc("/hold", holds.serve)
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
+	go func() { _ = srv.ServeTLS(ln, "", "") }()
+	url := func(path string) admissionregistrationv1.WebhookClientConfig {
+		u := fmt.Sprintf("https://%s%s", ln.Addr(), path)
+		return admissionregistrationv1.WebhookClientConfig{URL: &u, CABundle: caPEM}
+	}
+	fail, none, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNone, int32(30)
+	namespaced := admissionregistrationv1.NamespacedScope
+	hold := &admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "scalepause-test-hold"},
+		Webhooks: []admissionregistrationv1.ValidatingWebhook{{
+			Name: "hold.scalepause.test", ClientConfig: url("/hold"),
+			Rules: []admissionregistrationv1.RuleWithOperations{{
+				Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+				Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments/scale"}, Scope: &namespaced},
+			}},
+			MatchConditions: []admissionregistrationv1.MatchCondition{{Name: "autoscaler", Expression: fmt.Sprintf("request.userInfo.username == %q", autoscalerName)}},
+			FailurePolicy:   &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+		}},
+	}
+	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: registration}, Webhooks: scalepause.Webhooks(url("/guard")),
+	}
+	stop := func() {
+		_ = admin.Delete(context.Background(), cfg)
+		_ = admin.Delete(context.Background(), hold)
+		_ = srv.Close()
+	}
+	for _, obj := range []client.Object{cfg, hold} {
+		if err := admin.Create(ctx, obj); err != nil {
+			stop()
+			return nil, fmt.Errorf("register %s: %w", obj.GetName(), err)
+		}
+	}
+	// The probe changes the replicas of a Deployment in an environment, through the Deployment
+	// and through its scale subresource, until the guard sees one of them.
+	ns, err := newEnvironment(ctx, "probe")
+	if err != nil {
+		stop()
+		return nil, err
+	}
+	dep := deployment(ns, "probe", 1)
+	if err := admin.Create(ctx, dep); err != nil {
+		stop()
+		return nil, err
+	}
+	deadline := time.Now().Add(2 * time.Minute)
+	for i := int32(2); !sawGuard.Load(); i++ {
+		if time.Now().After(deadline) {
+			stop()
+			return nil, errors.New("the API server did not call the guard within two minutes")
+		}
+		_ = admin.Get(ctx, client.ObjectKeyFromObject(dep), dep)
+		dep.Spec.Replicas = &i
+		_ = admin.Update(ctx, dep)
+		scale := &autoscalingv1.Scale{}
+		if admin.SubResource("scale").Get(ctx, dep, scale) == nil {
+			scale.Spec.Replicas = i + 100
+			_ = admin.SubResource("scale").Update(ctx, dep, client.WithSubResourceBody(scale))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return stop, nil
+}
+
+// newEnvironment creates the namespace of an environment, labelled as the operator labels it,
+// and opens its barrier record.
+func newEnvironment(ctx context.Context, prefix string) (string, error) {
+	name := fmt.Sprintf("%s-%d", prefix, namespaceSq.Add(1))
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{barrier.EnvironmentLabel: name}}}
+	if err := admin.Create(ctx, ns); err != nil {
+		return "", err
+	}
+	return name, writes().Open(ctx, name, 1, name)
+}
+
+func environment(t *testing.T, prefix string) string {
+	t.Helper()
+	ns, err := newEnvironment(context.Background(), prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ns
+}
+
+func writes() *barrier.Store { return &barrier.Store{Client: admin, Namespace: platformNamespace} }
+
+func writer(t *testing.T, env string) *barrier.Writer {
+	t.Helper()
+	c, err := client.New(operatorCfg, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &barrier.Writer{Client: c, Dynamic: dyn, Record: writes(), Environment: env, Generation: 1}
+}
+
+func pause(t *testing.T, env string) scalepause.Pause {
+	t.Helper()
+	return scalepause.Pause{Writer: writer(t, env), Reader: admin, Registration: registration}
+}
+
+func deployment(ns, name string, replicas int32) *appsv1.Deployment {
+	labels := map[string]string{"app": name}
+	return &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "app"}}},
+			},
+		},
+	}
+}
+
+// scaledObject is the canonical ScaledObject of the Deployment named target.
+func scaledObject(ns, target string) *unstructured.Unstructured {
+	so := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{"scaleTargetRef": map[string]any{"name": target}, "minReplicaCount": int64(0), "maxReplicaCount": int64(3)},
+	}}
+	so.SetGroupVersionKind(scalepause.ScaledObjectGVK)
+	so.SetNamespace(ns)
+	so.SetName(scalepause.ScaledObjectName(target))
+	return so
+}
+
+// served creates a Deployment at replicas and its canonical ScaledObject.
+func served(t *testing.T, ns, name string, replicas int32) (*appsv1.Deployment, *unstructured.Unstructured) {
+	t.Helper()
+	ctx := context.Background()
+	dep, so := deployment(ns, name, replicas), scaledObject(ns, name)
+	for _, obj := range []client.Object{dep, so} {
+		if err := admin.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dep, so
+}
+
+// reportPaused plays KEDA: it sets the Paused condition of the ScaledObject to status.
+func reportPaused(t *testing.T, ns, target string, status metav1.ConditionStatus) {
+	t.Helper()
+	ctx := context.Background()
+	so := &unstructured.Unstructured{}
+	so.SetGroupVersionKind(scalepause.ScaledObjectGVK)
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: scalepause.ScaledObjectName(target)}, so); err != nil {
+		t.Fatal(err)
+	}
+	conditions := []any{map[string]any{"type": "Paused", "status": string(status), "reason": "ScaledObjectPaused"}}
+	if err := unstructured.SetNestedSlice(so.Object, conditions, "status", "conditions"); err != nil {
+		t.Fatal(err)
+	}
+	if err := keda.Status().Update(ctx, so); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// replicasOf reads the Deployment's replicas.
+func replicasOf(t *testing.T, ns, name string) int32 {
+	t.Helper()
+	dep := &appsv1.Deployment{}
+	if err := admin.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, dep); err != nil {
+		t.Fatal(err)
+	}
+	return *dep.Spec.Replicas
+}
+
+// holdPoint holds the next autoscaler write of /scale in a namespace, after the guard
+// admitted it (the API server calls validating webhooks in parallel) and before it is stored.
+type holdPoint struct {
+	mu        sync.Mutex
+	namespace string
+	held      chan struct{}
+	release   chan struct{}
+}
+
+func (h *holdPoint) arm(namespace string) (held <-chan struct{}, release func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.namespace, h.held, h.release = namespace, make(chan struct{}), make(chan struct{})
+	r := h.release
+	var once sync.Once
+	return h.held, func() { once.Do(func() { close(r) }) }
+}
+
+func (h *holdPoint) serve(w http.ResponseWriter, r *http.Request) {
+	review := &admissionv1.AdmissionReview{}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+	if err == nil {
+		err = json.Unmarshal(body, review)
+	}
+	if err != nil || review.Request == nil {
+		http.Error(w, fmt.Sprintf("decode the review: %v", err), http.StatusBadRequest)
+		return
+	}
+	h.mu.Lock()
+	held, release := h.held, h.release
+	if held != nil && h.namespace == review.Request.Namespace {
+		h.held, h.release = nil, nil
+	} else {
+		held = nil
+	}
+	h.mu.Unlock()
+	if held != nil {
+		close(held)
+		<-release
+	}
+	out := &admissionv1.AdmissionReview{TypeMeta: review.TypeMeta,
+		Response: &admissionv1.AdmissionResponse{UID: review.Request.UID, Allowed: true}}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+func selfSigned(ip string) (tls.Certificate, []byte, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "scalepause-test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(3 * time.Hour),
+		IPAddresses: []net.IP{net.ParseIP(ip)}, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IsCA: true, BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	pair, err := tls.X509KeyPair(certPEM, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
+	return pair, certPEM, err
+}
+
+// admissionRequest is the guard's request for a write of /scale from before to after.
+func admissionRequest(t *testing.T, before, after *autoscalingv1.Scale) *admissionv1.AdmissionRequest {
+	t.Helper()
+	raw := func(s *autoscalingv1.Scale) []byte {
+		s.TypeMeta = metav1.TypeMeta{APIVersion: "autoscaling/v1", Kind: "Scale"}
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	return &admissionv1.AdmissionRequest{
+		UID: "test", Operation: admissionv1.Update, Namespace: after.Namespace, Name: after.Name,
+		Resource:    metav1.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"},
+		SubResource: "scale",
+		OldObject:   runtime.RawExtension{Raw: raw(before)}, Object: runtime.RawExtension{Raw: raw(after)},
+	}
+}
+
+// failingReader answers every read with a 503.
+type failingReader struct{}
+
+func (failingReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	return apierrors.NewServiceUnavailable("the API server is unavailable")
+}
+
+func (failingReader) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	return apierrors.NewServiceUnavailable("the API server is unavailable")
+}

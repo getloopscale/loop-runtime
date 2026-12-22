@@ -72,6 +72,15 @@ var mutants = []mutationtest.Mutant{
 		{File: "../routes/sidecar.go", From: "                            path: %[5]s\n", To: "                            prefix: \"/\" # %[5]s\n"}},
 		CaughtBy: []string{"TestOnlyTheOperatorReadsTheSidecarStats"},
 		Cause:    "the admin is reachable from the pod network"},
+	// The code before the guard: the resourceVersion of the HPA's write does not keep the pause.
+	{Name: "the guard admits every change of replicas", Edits: []mutationtest.Edit{
+		{File: "../scalepause/admission.go", From: "if ok && after != paused {", To: "if ok && after != paused && false {"}},
+		CaughtBy: []string{"TestLateAutoscalerWriteCannotLeaveThePause"},
+		Cause:    "the guard refuses the HPA's retry"},
+	{Name: "a root created during the pause starts with its ScaledObject running", Edits: []mutationtest.Edit{
+		{File: "../scalepause/pause.go", From: "\tannotations[PausedReplicasAnnotation] = \"0\"\n\tso.SetAnnotations(annotations)\n\treturn nil\n}", To: "\tso.SetAnnotations(annotations)\n\treturn nil\n}"}},
+		CaughtBy: []string{"TestRootCreatedDuringThePauseNeverStarts"},
+		Cause:    "the root created during the pause has"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

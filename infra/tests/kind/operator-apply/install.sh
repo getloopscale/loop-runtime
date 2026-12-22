@@ -3,8 +3,8 @@
 # Copyright 2025-2026 The LoopRuntime Authors
 # Creates the kind cluster the operator kind tests run against: the Kubernetes version of the
 # cells, the API server audit log with the policy EKS uses, and the controllers the tests
-# need from a cell (cert-manager, Traefik with two replicas, and the Argo Rollouts controller,
-# which runs AnalysisRuns) at the chart versions the cell helmfile installs, with the
+# need from a cell (cert-manager, Traefik with two replicas, the Argo Rollouts controller, which
+# runs AnalysisRuns, and KEDA) at the chart versions the cell helmfile installs, with the
 # platform's own values. Every chart package is checked against its sha256 before helm reads
 # it, and every controller image against the digest images.lock pins.
 #
@@ -121,6 +121,17 @@ helm install argo-rollouts "$work/argo-rollouts-wrapper" --namespace argo-rollou
   --set argo-rollouts.controller.image.tag="$(pinned quay.io/argoproj/argo-rollouts)" \
   --wait --timeout 5m
 
+# KEDA, the autoscaler of every workload of a cell, with the platform's values: the scale tests
+# run its real ScaledObject controller and the HPA it derives.
+v=$(chart_version kedacore/keda)
+fetch keda.tgz "https://kedacore.github.io/charts/keda-$v.tgz" "$(locked_sha keda "$v")"
+helm install keda "$work/keda.tgz" --namespace keda --create-namespace \
+  --values "$repo/infra/helm/keda/values.yaml" --set image.pullPolicy=IfNotPresent \
+  --set image.keda.tag="$(pinned ghcr.io/kedacore/keda)" \
+  --set image.metricsApiServer.tag="$(pinned ghcr.io/kedacore/keda-metrics-apiserver)" \
+  --set image.webhooks.tag="$(pinned ghcr.io/kedacore/keda-admission-webhooks)" \
+  --wait --timeout 5m
+
 # The in-flight sidecar of the backend pods, pulled by its pinned digest: a pod that prints its
 # version, so the check below sees the digest the node pulled.
 kubectl create namespace kind-images
@@ -143,7 +154,7 @@ if [ -n "${GITHUB_ENV:-}" ]; then echo "KIND_BACKEND_IMAGE=$backend_image" >>"$G
 # digest the node pulled, and every pinned image runs. The containers come from each pod's
 # spec, so a declared container the status does not report yet is listed with no imageID and
 # fails the check instead of going unseen.
-for ns in cert-manager traefik argo-rollouts kind-images; do
+for ns in cert-manager traefik argo-rollouts keda kind-images; do
   kubectl get pods -n "$ns" -o json | jq -r '
     .items[] | . as $pod
     | ((.status.initContainerStatuses // []) + (.status.containerStatuses // [])) as $statuses
