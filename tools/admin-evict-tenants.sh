@@ -108,7 +108,8 @@ done
 # this step. The API must run with LOOP_RUNTIME_ADMIN_API=true.
 echo "[5/6] Database cleanup (API eviction)..."
 API_URL="${API_URL:-http://loop-runtime-api.loop-runtime-system.svc:3001}"
-JOB="api-evict-$(date +%s)" # unique name: concurrent runs do not collide
+# A random suffix: two runs started in the same second must not share a pod name.
+JOB="api-evict-$(date +%s)-$(od -An -N4 -tx4 /dev/urandom | tr -d ' \n')"
 BODY=$(jq -cn --arg pattern "$PATTERN" '{pattern: $pattern}')
 POD_OVERRIDES=$(jq -cn --arg job "$JOB" --arg url "$API_URL/api/v1/admin/tenants/evict" --arg body "$BODY" '{
   spec: {

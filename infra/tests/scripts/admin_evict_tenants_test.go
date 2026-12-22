@@ -148,3 +148,37 @@ func TestEvictTenants_RefusesAPatternThatIsNotATenantPrefix(t *testing.T) {
 		})
 	}
 }
+
+// Two runs started in the same second named their pods alike ("api-evict-"
+// and the epoch second), so the second run failed on a name in use. Each run
+// names its pod on its own, with the second pinned by a stub date.
+func TestEvictTenants_NamesEachRunsPodOnItsOwn(t *testing.T) {
+	names := map[string]bool{}
+	for range 2 {
+		dir := evictStubs(t, 0)
+		if err := os.WriteFile(filepath.Join(dir, "date"), []byte("#!/bin/sh\necho 1766400000\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if code, out := runEvict(t, dir, "--pattern", "tn-lt-%"); code != 0 {
+			t.Fatalf("exit = %d\n%s", code, out)
+		}
+		args, err := os.ReadFile(filepath.Join(dir, "run.args"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(args), "\n")
+		var pod string
+		for i, l := range lines {
+			if l == "run" && i+1 < len(lines) {
+				pod = lines[i+1]
+			}
+		}
+		if pod == "" {
+			t.Fatalf("no pod name in the run:\n%s", args)
+		}
+		names[pod] = true
+	}
+	if len(names) != 2 {
+		t.Fatalf("two runs in the same second named their pods %v, want two names", names)
+	}
+}
