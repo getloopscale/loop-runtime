@@ -42,6 +42,11 @@ Unready == "unready"
 Obj(a) == IF KeyPerAttempt THEN a ELSE "digest"
 Objects == {Obj(a) : a \in Attempts}
 
+\* Attempts and references are interchangeable: no action orders them or
+\* picks one by name, so permuting either set maps a behavior to a behavior.
+\* The deep profile checks the invariants modulo these permutations.
+Symmetry == Permutations(Attempts) \cup Permutations(Refs)
+
 VARIABLES
     tenant,     \* "live" or "gone"
     deleting,   \* a team deletion holds the tenant's lock and has not committed

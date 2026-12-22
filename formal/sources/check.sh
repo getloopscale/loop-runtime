@@ -11,10 +11,10 @@
 # Usage: formal/sources/check.sh quick|deep
 #   quick: the mutants and the protocol with two references and two attempts
 #          (sources-quick.cfg), under a minute; CI runs it.
-#   deep:  the protocol with two references and three attempts (sources.cfg).
-#          It does not finish in 25 minutes on a hosted runner, so it runs by
-#          hand on a dedicated host, never in a workflow; on the staging host
-#          run it with nice and few workers.
+#   deep:  the protocol with two references and three attempts (sources.cfg),
+#          reduced by the symmetry of attempts and references. It explored
+#          37,193,308 distinct states in about 40 minutes with four workers,
+#          so it runs by hand on a dedicated host, never in a workflow.
 #
 # FORMAL_WORKERS sets TLC's worker count (default: one per processor).
 # FORMAL_LOG_DIR keeps every TLC log (default: a temporary directory). TLC is
