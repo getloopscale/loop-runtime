@@ -25,8 +25,8 @@
 // still refuse it. The operator binds a CREATE to a UID only from the request's
 // ResponseComplete event with a 2xx code, which carries the annotation.
 //
-// The webhook configuration must use failurePolicy Fail and match every kind the operator
-// creates: a CREATE the webhook did not see is not fenced.
+// The webhook configuration must use failurePolicy Fail, sideEffects NoneOnDryRun, and match
+// every kind the operator creates: a CREATE the webhook did not see is not fenced.
 package createuid
 
 import (
@@ -128,7 +128,10 @@ func (cfg Config) answer(ctx context.Context, req *admissionv1.AdmissionRequest)
 		Metadata metav1.ObjectMeta `json:"metadata"`
 	}
 	decodeErr := json.Unmarshal(req.Object.Raw, &obj)
-	if req.UserInfo.Username == cfg.Operator {
+	// A dry run stores nothing, and the fence is a side effect: the webhook is registered with
+	// sideEffects NoneOnDryRun and leaves the journal alone.
+	dryRun := req.DryRun != nil && *req.DryRun
+	if req.UserInfo.Username == cfg.Operator && !dryRun {
 		if decodeErr != nil {
 			return deny(req, fmt.Sprintf("the operator's CREATE carries no readable object: %v", decodeErr))
 		}

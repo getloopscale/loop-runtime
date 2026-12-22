@@ -524,7 +524,7 @@ func TestCleanupWaitsForAHeldCreateAndRemovesWhatItStored(t *testing.T) {
 	}()
 	hold.waitHeld(t)
 
-	tenant := &apply.ConfigMapJournal{Client: e.raw, Reader: e.raw, Namespace: platformNamespace, Name: e.journal}
+	tenant := e.controller()
 	if err := tenant.Close(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -580,7 +580,7 @@ func TestCreateWhoseObjectVanishedEndsOnlyOnAuditEvidence(t *testing.T) {
 	if err := e.raw.Delete(ctx, get(t, e.raw, gvkMiddleware, e.ns, "vanishing")); err != nil {
 		t.Fatal(err)
 	}
-	tenant := &apply.ConfigMapJournal{Client: e.raw, Reader: e.raw, Namespace: platformNamespace, Name: e.journal}
+	tenant := e.controller()
 	if err := tenant.Close(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -688,7 +688,7 @@ func TestDelayedApplyNeverBringsBackADeletedObject(t *testing.T) {
 		err := e.raw.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "late"}, object(gvkMiddleware, e.ns, "late", nil))
 		return apierrors.IsNotFound(err), err
 	})
-	tenant := &apply.ConfigMapJournal{Client: e.raw, Reader: e.raw, Namespace: platformNamespace, Name: e.journal}
+	tenant := e.controller()
 	if err := tenant.Close(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -772,7 +772,7 @@ func TestRecoveredCreateNeverAdoptsAClone(t *testing.T) {
 func TestDeleteAndProtectionNeverOverlap(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, "protect-order")
-	controller := &apply.ConfigMapJournal{Client: e.raw, Reader: e.raw, Namespace: platformNamespace, Name: e.journal}
+	controller := e.controller()
 	if err := e.applyAll(ctx, []apply.Desired{middleware(e.ns, "victim", "a")}); err != nil {
 		t.Fatal(err)
 	}
@@ -868,7 +868,7 @@ func TestIssuedSecretGoesAfterItsCertificate(t *testing.T) {
 		gone := apierrors.IsNotFound(e.raw.Get(ctx, client.ObjectKey{Namespace: e.ns, Name: "web-tls"}, object(schema.GroupVersionKind{Version: "v1", Kind: "Secret"}, e.ns, "web-tls", nil)))
 		return gone, fmt.Errorf("residues %v", residues)
 	})
-	if err := (&apply.ConfigMapJournal{Client: e.raw, Reader: e.raw, Namespace: platformNamespace, Name: e.journal}).Close(ctx, 1); err != nil {
+	if err := e.controller().Close(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 2*time.Minute, "absence to be confirmed", func() (bool, error) {
@@ -922,7 +922,7 @@ func TestCreateUnderTheEKSAuditPolicy(t *testing.T) {
 		t.Fatalf("diagnosis %q (kept %v, err %v), want the indeterminate identity kept", diagnosis, ok, err)
 	}
 	t.Logf("kept: %s", diagnosis)
-	controller := &apply.ConfigMapJournal{Client: e.raw, Reader: e.raw, Namespace: platformNamespace, Name: e.journal}
+	controller := e.controller()
 	if err := controller.Close(ctx, 1); err != nil {
 		t.Fatal(err)
 	}

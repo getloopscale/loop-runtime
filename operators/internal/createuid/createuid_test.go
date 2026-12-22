@@ -37,8 +37,14 @@ func (f *fakeFence) Admit(_ context.Context, req Request) error {
 
 func review(t *testing.T, f *fakeFence, user string, op admissionv1.Operation, object string) *admissionv1.AdmissionResponse {
 	t.Helper()
+	return reviewOf(t, f, user, op, object, false)
+}
+
+func reviewOf(t *testing.T, f *fakeFence, user string, op admissionv1.Operation, object string, dryRun bool) *admissionv1.AdmissionResponse {
+	t.Helper()
 	in := admissionv1.AdmissionReview{Request: &admissionv1.AdmissionRequest{
-		UID: types.UID("review-uid"), Operation: op, Object: runtime.RawExtension{Raw: []byte(object)},
+		DryRun: &dryRun,
+		UID:    types.UID("review-uid"), Operation: op, Object: runtime.RawExtension{Raw: []byte(object)},
 		Resource:  metav1.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "middlewares"},
 		Namespace: "env", UserInfo: authenticationv1.UserInfo{Username: user},
 	}}
@@ -125,6 +131,14 @@ func TestTheWebhookDeniesACreateWhoseOperationIsNotOpen(t *testing.T) {
 	}
 	if len(f.asked) != before {
 		t.Errorf("the fence was asked about another user's CREATE: %+v", f.asked[before:])
+	}
+}
+
+// A dry run stores nothing: the fence, a write to the journal, is not run for it.
+func TestTheWebhookLeavesTheJournalAloneOnADryRun(t *testing.T) {
+	f := &fakeFence{open: map[string]bool{}}
+	if r := reviewOf(t, f, operator, admissionv1.Create, withOperation("op-1"), true); !r.Allowed || len(f.asked) != 0 {
+		t.Errorf("dry run: %+v, fence asked %+v, want allowed without the fence", r, f.asked)
 	}
 }
 

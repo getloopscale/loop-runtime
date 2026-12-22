@@ -30,7 +30,9 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -221,15 +223,16 @@ func (h *holdingWebhook) release() {
 	h.once.Do(func() { close(h.released) })
 }
 
-// createUIDAnswers switches the create-uid webhook: while false it answers 503, and the API
-// server, under failurePolicy Ignore, admits the request without its audit annotation, as it
-// would with the webhook down.
+// createUIDAnswers switches the create-uid webhook: while false it answers 503, as it would
+// down, and the API server, under failurePolicy Fail, refuses the operator's CREATE.
 var createUIDAnswers atomic.Bool
 
 // startCreateUIDWebhook serves the operator's create-uid webhook from the test process for
-// the whole run and registers it for the CREATE of every namespaced kind of the type matrix,
-// then waits until a CREATE's audit event carries its annotation.
-func startCreateUIDWebhook(ctx context.Context, c client.Client, audit auditLog) (func(), error) {
+// the whole run, fencing on the journals through fence (the webhook's own identity), and
+// registers it as a cell would: the CREATE of every namespaced kind of the type matrix by the
+// operator, outside the platform namespace, failurePolicy Fail. It then waits until a CREATE
+// of the operator is admitted through the fence and its audit event carries the annotation.
+func startCreateUIDWebhook(ctx context.Context, c, fence client.Client, audit auditLog) (func(), error) {
 	createUIDAnswers.Store(true)
 	host, err := webhookHost()
 	if err != nil {
@@ -243,7 +246,13 @@ func startCreateUIDWebhook(ctx context.Context, c client.Client, audit auditLog)
 	if err != nil {
 		return nil, err
 	}
-	handler := createuid.Handler()
+	handler, err := createuid.Handler(createuid.Config{
+		Operator: operatorIdentity,
+		Fence:    apply.JournalFence{Client: fence, Namespace: platformNamespace, JournalName: journalName},
+	})
+	if err != nil {
+		return nil, err
+	}
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !createUIDAnswers.Load() {
@@ -279,12 +288,16 @@ func startCreateUIDWebhook(ctx context.Context, c client.Client, audit auditLog)
 			ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &url, CABundle: caPEM},
 			Rules:        rules,
 			NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
-				Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpNotIn, Values: []string{"kube-system"},
+				Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpNotIn, Values: []string{"kube-system", platformNamespace},
 			}}},
-			// The webhook never refuses; when it cannot answer, the request goes on without
-			// the annotation, and the operator keeps that CREATE open with its diagnosis.
-			FailurePolicy:           ptr.To(admissionregistrationv1.Ignore),
-			SideEffects:             ptr.To(admissionregistrationv1.SideEffectClassNone),
+			MatchConditions: []admissionregistrationv1.MatchCondition{{
+				Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == '%s'", operatorIdentity),
+			}},
+			// A CREATE of the operator the webhook cannot answer is refused: one that went
+			// through unfenced could land after its operation was aborted.
+			FailurePolicy: ptr.To(admissionregistrationv1.Fail),
+			// The fence writes the journal, except on a dry run.
+			SideEffects:             ptr.To(admissionregistrationv1.SideEffectClassNoneOnDryRun),
 			TimeoutSeconds:          ptr.To[int32](5),
 			AdmissionReviewVersions: []string{"v1"},
 		}},
@@ -297,31 +310,59 @@ func startCreateUIDWebhook(ctx context.Context, c client.Client, audit auditLog)
 		_ = c.Delete(context.Background(), cfg)
 		_ = srv.Close()
 	}
-	// The API server picks the configuration up asynchronously.
+	// The API server picks the configuration up asynchronously: the operator creates probes
+	// through its journal until one is admitted by the fence and named in its audit event.
+	op, err := client.New(operatorConfig, client.Options{Scheme: scheme})
+	if err != nil {
+		stop()
+		return nil, err
+	}
+	const probeNamespace = "create-uid-probe"
+	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: probeNamespace}}); err != nil && !apierrors.IsAlreadyExists(err) {
+		stop()
+		return nil, fmt.Errorf("probe namespace: %w", err)
+	}
+	journal := &apply.ConfigMapJournal{Client: op, Reader: c, Namespace: platformNamespace, Name: journalName(probeNamespace)}
+	if err := journal.Open(ctx, 1); err != nil {
+		stop()
+		return nil, fmt.Errorf("probe journal: %w", err)
+	}
 	deadline := time.Now().Add(2 * time.Minute)
 	for i := 0; ; i++ {
-		probe := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: fmt.Sprintf("create-uid-probe-%d", i)}}
-		id := fmt.Sprintf("create-uid-probe-%d-%d", time.Now().UnixNano(), i)
-		if err := c.Create(apply.WithAuditID(ctx, id), probe); err != nil {
+		name := fmt.Sprintf("create-uid-probe-%d-%d", time.Now().UnixNano(), i)
+		probeOp := apply.Operation{ID: name, Kind: apply.OpCreate, Resource: "configmaps", Generation: 1,
+			Ref: apply.ObjectRef{GVK: schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, Namespace: probeNamespace, Name: name}}
+		if err := journal.Begin(ctx, probeOp); err != nil {
+			stop()
+			return nil, fmt.Errorf("probe operation: %w", err)
+		}
+		probe := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: probeNamespace, Name: name,
+			Annotations: map[string]string{apply.AnnotationOperation: name}}}
+		if err := op.Create(apply.WithAuditID(ctx, name), probe); err != nil {
 			stop()
 			return nil, fmt.Errorf("probe CREATE: %w", err)
 		}
 		time.Sleep(time.Second)
-		events, err := audit.Events(ctx, id)
+		events, err := audit.Events(ctx, name)
 		if err != nil {
 			stop()
 			return nil, err
 		}
+		_, admitted, err := journal.Admitted(ctx, name)
+		if err != nil {
+			stop()
+			return nil, err
+		}
+		_ = journal.Complete(ctx, name, nil)
+		_ = op.Delete(ctx, probe)
 		for _, ev := range events {
-			if ev.Stage == apply.StageResponseComplete && ev.Annotations[createuid.AuditAnnotation] == string(probe.UID) && probe.UID != "" {
-				_ = c.Delete(ctx, probe)
+			if admitted && ev.Stage == apply.StageResponseComplete && ev.Annotations[createuid.AuditAnnotation] == string(probe.UID) && probe.UID != "" {
 				return stop, nil
 			}
 		}
-		_ = c.Delete(ctx, probe)
 		if time.Now().After(deadline) {
 			stop()
-			return nil, fmt.Errorf("no CREATE's audit event carried %s within two minutes (last events: %+v)", createuid.AuditAnnotation, events)
+			return nil, fmt.Errorf("no CREATE of the operator was admitted through the fence and named in its audit event within two minutes (admitted %v, last events: %+v)", admitted, events)
 		}
 	}
 }

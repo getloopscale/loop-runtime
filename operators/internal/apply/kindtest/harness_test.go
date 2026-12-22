@@ -26,7 +26,6 @@ import (
 	"testing"
 	"time"
 
-	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -59,8 +58,11 @@ var (
 	scheme     = runtime.NewScheme()
 	// kindNode is the docker container of the cluster's node, for the audit log.
 	kindNode = os.Getenv("KIND_NODE")
-	// operatorIdentity is the user the tests' requests are authenticated as: the identity
-	// the operator's audit events are tied to.
+	// operatorConfig authenticates as the operator: a ServiceAccount of its own, as in a
+	// cell, so its requests are told apart from the tests' own (fixtures, other writers).
+	operatorConfig *rest.Config
+	// operatorIdentity is the user the operator's requests are authenticated as: the
+	// identity its audit events are tied to and the one the create-uid webhook fences.
 	operatorIdentity string
 )
 
@@ -92,23 +94,35 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "platform namespace:", err)
 		os.Exit(2)
 	}
-	review := &authenticationv1.SelfSubjectReview{}
-	if err := c.Create(context.Background(), review); err != nil {
-		fmt.Fprintln(os.Stderr, "who the tests run as:", err)
+	ctx := context.Background()
+	operatorConfig, operatorIdentity, err = serviceAccountConfig(ctx, c, cfg, "loop-runtime-operator")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "operator identity:", err)
 		os.Exit(2)
 	}
-	operatorIdentity = review.Status.UserInfo.Username
-	if operatorIdentity == "" {
-		fmt.Fprintln(os.Stderr, "the SelfSubjectReview names no user")
+	webhookConfig, webhookIdentity, err := serviceAccountConfig(ctx, c, cfg, "loop-runtime-create-uid")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "create-uid webhook identity:", err)
 		os.Exit(2)
 	}
-	stop, err := startCreateUIDWebhook(context.Background(), c, auditLog{})
+	unprotect, err := protectJournals(ctx, c, []string{operatorIdentity, webhookIdentity})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	webhookClient, err := client.New(webhookConfig, client.Options{Scheme: scheme})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	stop, err := startCreateUIDWebhook(ctx, c, webhookClient, auditLog{})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "create-uid webhook:", err)
 		os.Exit(2)
 	}
 	code := m.Run()
 	stop()
+	unprotect()
 	os.Exit(code)
 }
 
@@ -420,6 +434,24 @@ func (c *countingClient) Injected() (string, bool) {
 	return c.injected, c.injectedSent
 }
 
+// journalName names the journal of an environment namespace, as the create-uid webhook's
+// fence finds it.
+func journalName(namespace string) string { return "journal-" + namespace }
+
+// controller is the journal as the tenant controller (the operator) reaches it.
+func (e *env) controller() *apply.ConfigMapJournal {
+	return &apply.ConfigMapJournal{Client: e.op, Reader: e.raw, Namespace: platformNamespace, Name: e.journal}
+}
+
+func newOperatorClient(t *testing.T) client.Client {
+	t.Helper()
+	c, err := client.New(operatorConfig, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
 func newClient(t *testing.T) client.Client {
 	t.Helper()
 	c, err := client.New(restConfig, client.Options{Scheme: scheme})
@@ -432,9 +464,12 @@ func newClient(t *testing.T) client.Client {
 // env is one environment namespace, with its journal in the platform namespace and an
 // applier whose writes are counted.
 type env struct {
-	t       *testing.T
-	ns      string
+	t  *testing.T
+	ns string
+	// raw is the tests' own client (fixtures, other writers); op authenticates as the
+	// operator, the only identity, with the webhook's, that writes the journal.
 	raw     client.Client
+	op      client.Client
 	writer  *countingClient
 	applier *apply.Applier
 	journal string
@@ -452,8 +487,8 @@ func newEnv(t *testing.T, name string) *env {
 	if err := raw.Create(ctx, ns); err != nil {
 		t.Fatalf("namespace %s: %v", name, err)
 	}
-	e := &env{t: t, ns: name, raw: raw, journal: "journal-" + name, audit: auditLog{}}
-	j := &apply.ConfigMapJournal{Client: raw, Reader: raw, Namespace: platformNamespace, Name: e.journal}
+	e := &env{t: t, ns: name, raw: raw, op: newOperatorClient(t), journal: journalName(name), audit: auditLog{}}
+	j := e.controller()
 	if err := j.Open(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -477,11 +512,11 @@ func (e *env) restartOn(revision int64, p writePoint, loseResponse bool) {
 func (e *env) restartAt(revision int64, failAt int, p writePoint, loseResponse bool) {
 	// The controller authorizes the revision the process writes as, unless a newer one is
 	// already authorized: then the process plays a stale writer, which the journal refuses.
-	j := &apply.ConfigMapJournal{Client: e.raw, Reader: e.raw, Namespace: platformNamespace, Name: e.journal}
+	j := e.controller()
 	if err := j.Authorize(context.Background(), 1, revision); err != nil && !errors.Is(err, apply.ErrStaleRevision) {
 		e.t.Fatalf("authorize revision %d: %v", revision, err)
 	}
-	e.writer = &countingClient{Client: e.raw, failAt: failAt, failOn: p, loseResponse: loseResponse}
+	e.writer = &countingClient{Client: e.op, failAt: failAt, failOn: p, loseResponse: loseResponse}
 	e.applier = &apply.Applier{
 		Writer:     e.writer,
 		Reader:     e.raw,
