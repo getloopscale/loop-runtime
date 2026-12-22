@@ -363,6 +363,11 @@ CREATE TABLE public.builds (
     finished_at timestamp with time zone,
     bundle_digest text,
     project_ref text,
+    source_digest text,
+    source_size bigint,
+    CONSTRAINT builds_source_digest_check CHECK ((source_digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT builds_source_identity_whole CHECK (((source_digest IS NULL) = (source_size IS NULL))),
+    CONSTRAINT builds_source_size_check CHECK ((source_size > 0)),
     CONSTRAINT builds_status_check CHECK ((status = ANY (ARRAY['QUEUED'::text, 'RUNNING'::text, 'RELEASING'::text, 'SUCCEEDED'::text, 'FAILED'::text, 'CANCELLING'::text, 'CANCELLED'::text])))
 );
 

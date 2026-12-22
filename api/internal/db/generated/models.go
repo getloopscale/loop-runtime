@@ -95,6 +95,8 @@ type Build struct {
 	FinishedAt      pgtype.Timestamptz `json:"finished_at"`
 	BundleDigest    *string            `json:"bundle_digest"`
 	ProjectRef      *string            `json:"project_ref"`
+	SourceDigest    *string            `json:"source_digest"`
+	SourceSize      *int64             `json:"source_size"`
 }
 
 type BuildApp struct {

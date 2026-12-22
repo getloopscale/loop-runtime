@@ -39,9 +39,15 @@ type fakeBuildOrch struct {
 	// Captured args so tests can assert what was looked up.
 	redeployTenantSeen string
 	redeployBuildSeen  string
+	// submitted is every submission, in order.
+	submitted []SubmitBuildInput
 }
 
-func (f *fakeBuildOrch) SubmitBuild(_ context.Context, _ SubmitBuildInput) (*SubmitBuildResult, error) {
+// testSourceDigest is the archive a fake redeploy source was recorded with.
+var testSourceDigest = strings.Repeat("d", 64)
+
+func (f *fakeBuildOrch) SubmitBuild(_ context.Context, in SubmitBuildInput) (*SubmitBuildResult, error) {
+	f.submitted = append(f.submitted, in)
 	return f.submitResult, f.submitErr
 }
 
@@ -438,6 +444,7 @@ func TestBuilds_Cancel_AlreadyCompleted(t *testing.T) {
 func TestBuilds_Redeploy_HappyPath(t *testing.T) {
 	orch := &fakeBuildOrch{
 		redeploySource: &RedeploySource{
+			SourceDigest: testSourceDigest, SourceSize: 100,
 			ProjectID:   "my-project",
 			Environment: "production",
 			CommitSHA:   "abc1234",
@@ -518,6 +525,7 @@ func TestBuilds_Redeploy_BodyParamsIgnored(t *testing.T) {
 	// would let users redeploy build A's source against project B.
 	orch := &fakeBuildOrch{
 		redeploySource: &RedeploySource{
+			SourceDigest: testSourceDigest, SourceSize: 100,
 			ProjectID:   "real-project",
 			Environment: "production",
 			CommitSHA:   "real-sha",
@@ -567,6 +575,7 @@ func TestBuilds_Redeploy_BodyParamsIgnored(t *testing.T) {
 func TestBuilds_Redeploy_SourceWithoutAppsReturnsCanonicalRedeployError(t *testing.T) {
 	orch := &fakeBuildOrch{
 		redeploySource: &RedeploySource{
+			SourceDigest: testSourceDigest, SourceSize: 100,
 			ProjectID:   "my-project",
 			Environment: "production",
 			CommitSHA:   "abc1234",
@@ -605,6 +614,7 @@ func TestBuilds_Redeploy_SourceWithoutAppsReturnsCanonicalRedeployError(t *testi
 func TestBuilds_RedeployOfABuildWithNoStoredSourceSaysToDeployAgain(t *testing.T) {
 	orch := &fakeBuildOrch{
 		redeploySource: &RedeploySource{
+			SourceDigest: testSourceDigest, SourceSize: 100,
 			ProjectID: "my-project", Environment: "production", CommitSHA: "abc1234",
 			Apps: []AppInput{{Name: "api", Type: "server", Port: 3000}},
 		},
@@ -642,5 +652,57 @@ func TestBuilds_RedeployOfABuildWithNoStoredSourceSaysToDeployAgain(t *testing.T
 	}
 	if strings.Contains(message, "commit_sha") {
 		t.Errorf("message %q talks about the commit_sha of an upload the user never typed", message)
+	}
+}
+
+// A redeploy builds the archive the repeated build was recorded with, not
+// whatever its commit names now.
+func TestBuilds_RedeploySubmitsTheArchiveOfTheBuildItRepeats(t *testing.T) {
+	orch := &fakeBuildOrch{
+		redeploySource: &RedeploySource{
+			SourceDigest: testSourceDigest, SourceSize: 100,
+			ProjectID: "my-project", Environment: "production", CommitSHA: "abc1234",
+			Apps: []AppInput{{Name: "api", Type: "server", Port: 3000}},
+		},
+		submitResult: &SubmitBuildResult{BuildID: "bld-new", StreamURL: "/stream"},
+	}
+	h := NewBuildHandler(orch, slog.Default())
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/builds", bytes.NewBufferString(`{"redeploy_of":"bld-old"}`))
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	w := httptest.NewRecorder()
+
+	h.Create(w, req)
+
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("want 202, got %d body=%s", w.Code, w.Body.String())
+	}
+	if len(orch.submitted) != 1 || orch.submitted[0].SourceDigest != testSourceDigest || orch.submitted[0].SourceSize != 100 {
+		t.Fatalf("submissions = %+v, want one naming archive %s of 100 bytes", orch.submitted, testSourceDigest)
+	}
+}
+
+// A build recorded with no source archive was made before sources were stored.
+// Its redeploy is refused before anything is submitted, even when its commit
+// names an archive again, from a later upload or push of the same commit.
+func TestBuilds_RedeployOfABuildRecordedWithNoArchiveIsRefusedBeforeSubmitting(t *testing.T) {
+	orch := &fakeBuildOrch{
+		redeploySource: &RedeploySource{
+			ProjectID: "my-project", Environment: "production", CommitSHA: "abc1234",
+			Apps: []AppInput{{Name: "api", Type: "server", Port: 3000}},
+		},
+		submitResult: &SubmitBuildResult{BuildID: "bld-new", StreamURL: "/stream"},
+	}
+	h := NewBuildHandler(orch, slog.Default())
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/builds", bytes.NewBufferString(`{"redeploy_of":"bld-old"}`))
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	w := httptest.NewRecorder()
+
+	h.Create(w, req)
+
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "Build bld-old cannot be redeployed: its source is not stored") {
+		t.Fatalf("want 404 with the redeploy message, got %d body=%s", w.Code, w.Body.String())
+	}
+	if len(orch.submitted) != 0 {
+		t.Fatalf("a build with no stored source was submitted: %+v", orch.submitted)
 	}
 }

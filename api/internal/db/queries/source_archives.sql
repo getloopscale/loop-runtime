@@ -85,7 +85,7 @@ WHERE NOT EXISTS (
     SELECT 1 FROM source_archives keep
     WHERE keep.tenant_id = sa.tenant_id AND keep.digest = sa.digest
       AND (keep.last_used_at >= @unused_since::timestamptz
-           OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = keep.tenant_id AND b.commit_sha = keep.source_ref))
+           OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = keep.tenant_id AND b.commit_sha = keep.source_ref AND b.source_digest = keep.digest))
 )
 ORDER BY sa.tenant_id, sa.digest
 LIMIT @max_digests::int;
@@ -103,7 +103,7 @@ WITH gone AS (
         SELECT 1 FROM source_archives keep
         WHERE keep.tenant_id = sa.tenant_id AND keep.digest = sa.digest
           AND (keep.last_used_at >= @unused_since::timestamptz
-               OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = keep.tenant_id AND b.commit_sha = keep.source_ref))
+               OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = keep.tenant_id AND b.commit_sha = keep.source_ref AND b.source_digest = keep.digest))
       )
     RETURNING sa.tenant_id, sa.source_ref, sa.object_id
 ), queued AS (

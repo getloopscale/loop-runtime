@@ -773,9 +773,9 @@ func TestSourceCollectorKeepsTheSourceOfARetainedBuild(t *testing.T) {
 	}
 	unreferencedKey := storedKey(t, sources, tenant, strings.Repeat("c", 40))
 	if _, err := worker.Pool.Exec(ctx,
-		`INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha)
-		 VALUES ('build-source-gc', $1, 'shop', 'production', 'SUCCEEDED', 'corr', $2, $3)`,
-		tenant, owner, strings.Repeat("a", 40)); err != nil {
+		`INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, source_digest, source_size)
+		 VALUES ('build-source-gc', $1, 'shop', 'production', 'SUCCEEDED', 'corr', $2, $3, $4, 10)`,
+		tenant, owner, strings.Repeat("a", 40), retained); err != nil {
 		t.Fatalf("seed the retained build: %v", err)
 	}
 	backdate(t, tenant, 400*24*time.Hour)

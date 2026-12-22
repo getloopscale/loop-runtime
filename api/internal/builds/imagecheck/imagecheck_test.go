@@ -46,7 +46,7 @@ func (f *fakeECR) BatchGetImage(context.Context, *ecr.BatchGetImageInput, ...fun
 
 type fixedFinder map[string]db.ReusedImage
 
-func (f fixedFinder) FindSignedImages(context.Context, db.DBTX, string, string, string) (map[string]db.ReusedImage, error) {
+func (f fixedFinder) FindSignedImages(context.Context, db.DBTX, string, string, string, string) (map[string]db.ReusedImage, error) {
 	out := make(map[string]db.ReusedImage, len(f))
 	for k, v := range f {
 		out[k] = v
@@ -66,7 +66,7 @@ func TestPresentImagesLeavesOutAnImageTheRegistryExpired(t *testing.T) {
 		Registry:    ECR{API: registry},
 		RegistryURL: "123456789012.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-tenants",
 	}
-	got, err := finder.FindSignedImages(context.Background(), nil, "tn-1", "shop", "abc123")
+	got, err := finder.FindSignedImages(context.Background(), nil, "tn-1", "shop", "abc123", "d1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestPresentImagesFailsWhenTheRegistryDoesNotAnswer(t *testing.T) {
 		Registry:    ECR{API: &fakeECR{err: errors.New("AccessDenied")}},
 		RegistryURL: "172.29.0.1:9597/loop-runtime-tenants",
 	}
-	if _, err := finder.FindSignedImages(context.Background(), nil, "tn-1", "shop", "abc123"); err == nil {
+	if _, err := finder.FindSignedImages(context.Background(), nil, "tn-1", "shop", "abc123", "d1"); err == nil {
 		t.Fatal("an unanswered registry check passed")
 	}
 }

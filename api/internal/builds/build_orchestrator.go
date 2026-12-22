@@ -57,7 +57,7 @@ type PlanCapChecker interface {
 // of the same tenant, project and commit already pushed. Apps without one are
 // absent from the map. tx is the environment-lock transaction of the submit.
 type SignedImageFinder interface {
-	FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA string) (map[string]db.ReusedImage, error)
+	FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error)
 }
 
 // ProjectDeletions says whether a project, or one of its environments, is being deleted.

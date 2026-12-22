@@ -52,10 +52,18 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 	defer span.End()
 
 	// The reference is resolved before anything is reserved, so one with no
-	// archive is refused with no build row behind it. The archive the build
-	// downloads is the one it resolves to again once the build row exists (below).
-	if _, err := o.resolveSource(ctx, req.TenantID, req.CommitSHA); err != nil {
+	// archive is refused with no build row behind it. The build row records the
+	// archive it resolves to; the archive the build downloads is the one the
+	// reference resolves to again once the row is committed (below), and it must
+	// be the same bytes.
+	expected, err := o.resolveSource(ctx, req.TenantID, req.CommitSHA)
+	if err != nil {
 		return nil, err
+	}
+	// A redeploy names the archive of the build it repeats: a reference that
+	// resolves to other bytes no longer holds that source.
+	if req.SourceDigest != "" && !sameArchive(expected, req.SourceDigest, req.SourceSize) {
+		return nil, loopruntimeerrors.ErrSourceNotFound
 	}
 
 	// Phase 1 (INSIDE lock): reserve build slot as QUEUED
@@ -64,7 +72,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 	// commit already pushed; those apps are not rebuilt.
 	var reusedImages map[string]db.ReusedImage
 
-	err := o.locker.WithLock(ctx, req.TenantID, req.ProjectID, req.Environment, func(tx db.DBTX) error {
+	err = o.locker.WithLock(ctx, req.TenantID, req.ProjectID, req.Environment, func(tx db.DBTX) error {
 		// Step 1: a build that started after a deletion stopped the deploys would put back
 		// what the deletion removes (#1011). Inside the lock, which the deletion also takes.
 		if o.deletions != nil {
@@ -137,7 +145,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		// and signed. The tag is the commit SHA and tenant repositories have
 		// immutable tags, so rebuilding such an image cannot be pushed; the
 		// build reuses it instead.
-		reusedImages, err = o.findSignedImages(ctx, tx, req)
+		reusedImages, err = o.findSignedImages(ctx, tx, req, expected.Digest)
 		if err != nil {
 			return wrapSubmitBuildError(StageFindSignedImages, err)
 		}
@@ -150,6 +158,8 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 			CommitSHA:     req.CommitSHA,
 			CreatedBy:     req.CreatedBy,
 			CorrelationID: req.CorrelationID,
+			SourceDigest:  expected.Digest,
+			SourceSize:    expected.Size,
 		}
 		if err := o.buildStore.Create(ctx, tx, build); err != nil {
 			return wrapSubmitBuildError(StageCreateBuild, err)
@@ -198,16 +208,21 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		return nil, err
 	}
 
-	// The build row now names the reference, and the collector keeps the archive
-	// of a reference a build names, checked under the archive's lock. Resolving
-	// again under that lock settles the order without a time window: either the
-	// collector ran first and the reference no longer resolves, so the build
-	// fails here, or this resolution ran first and the collector, which comes
-	// after it, sees the build. Between the first resolution and the build row
-	// only the grace window of unused archives stood in the way.
+	// The committed build row now names the reference and its archive, and the
+	// collector keeps the archive a build names, checked under the archive's
+	// lock. Resolving again under that lock, after the commit and outside the
+	// environment lock, settles the order without a time window: either the
+	// collector ran first and the reference no longer resolves, or resolves to
+	// another archive published since, so the build fails here; or this
+	// resolution ran first and the collector, which comes after it, sees the
+	// build. Between the first resolution and the build row only the grace
+	// window of unused archives stood in the way.
 	source, err := o.resolveSource(ctx, req.TenantID, req.CommitSHA)
+	if err == nil && !sameArchive(source, expected.Digest, expected.Size) {
+		err = loopruntimeerrors.ErrSourceChanged
+	}
 	if err != nil {
-		o.failQueuedBuild(ctx, buildID, req.TenantID, fmt.Sprintf("the source %s was collected before the build was recorded: %v", req.CommitSHA, err))
+		o.failQueuedBuild(ctx, buildID, req.TenantID, fmt.Sprintf("the source %s changed or was collected before the build was recorded: %v", req.CommitSHA, err))
 		return nil, err
 	}
 
@@ -330,11 +345,11 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 // findSignedImages returns the signed images earlier builds of the request's
 // commit already pushed, keyed by app name. It returns none when no finder is
 // wired or the request names no commit.
-func (o *BuildOrchestrator) findSignedImages(ctx context.Context, tx db.DBTX, req deploycontracts.SubmitBuildRequest) (map[string]db.ReusedImage, error) {
+func (o *BuildOrchestrator) findSignedImages(ctx context.Context, tx db.DBTX, req deploycontracts.SubmitBuildRequest, sourceDigest string) (map[string]db.ReusedImage, error) {
 	if o.signedImages == nil || req.CommitSHA == "" {
 		return nil, nil
 	}
-	images, err := o.signedImages.FindSignedImages(ctx, tx, req.TenantID, req.ProjectID, req.CommitSHA)
+	images, err := o.signedImages.FindSignedImages(ctx, tx, req.TenantID, req.ProjectID, req.CommitSHA, sourceDigest)
 	if err != nil {
 		return nil, fmt.Errorf("find signed images of commit %s: %w", req.CommitSHA, err)
 	}
@@ -438,6 +453,12 @@ func (o *BuildOrchestrator) failQueuedBuild(ctx context.Context, buildID, tenant
 		slog.Error("submit build: failed to emit build.failed SSE event",
 			"build_id", buildID, "error", err)
 	}
+}
+
+// sameArchive reports whether rec is the archive of that digest and size; the
+// object holding it may differ, after a collection and a republish.
+func sameArchive(rec sourcearchive.Record, digest string, size int64) bool {
+	return rec.Digest == digest && rec.Size == size
 }
 
 // resolveSource finds the archive the build of a source reference downloads. A

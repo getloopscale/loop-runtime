@@ -177,6 +177,11 @@ type SubmitBuildRequest struct {
 	Apps          []AppSpec
 	CreatedBy     string
 	CorrelationID string
+	// SourceDigest and SourceSize, when set, are the source archive the build
+	// must build: a redeploy names the archive of the build it repeats, and a
+	// reference that resolves to other bytes is refused.
+	SourceDigest string
+	SourceSize   int64
 }
 
 // SubmitBuildResponse is returned after a build is successfully submitted.

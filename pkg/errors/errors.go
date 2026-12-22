@@ -374,6 +374,15 @@ var (
 		Message: "No uploaded source matches this commit_sha. Upload the source again, then deploy the id the upload answers with.",
 	}
 
+	// ErrSourceChanged is a build whose source reference named other bytes when
+	// the build was recorded than when the request was accepted: the reference
+	// was collected and published again in between. The build is failed before
+	// its workflow starts, so it never builds a source the caller did not name.
+	ErrSourceChanged = &LoopRuntimeError{
+		Code:    "SOURCE_CHANGED",
+		Message: "The source of this commit_sha changed while the build was being recorded. Deploy again to build the source it names now.",
+	}
+
 	// ErrInvalidTenantOrProject is returned when tenantID or projectID fails
 	// DNS-1123 validation (Plan v1.2 T1.2). The detailed message is filled in
 	// at the call site via NewLoopRuntimeError to surface which field + why.

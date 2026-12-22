@@ -74,6 +74,7 @@ func defaultStatusByCode() map[string]int {
 		"PROJECT_EXISTS":             http.StatusConflict, // 409
 		"RELEASE_IMAGE_NOT_RECORDED": http.StatusConflict, // 409
 		"SYNC_OPERATION_IN_PROGRESS": http.StatusConflict, // 409
+		"SOURCE_CHANGED":             http.StatusConflict, // 409
 		"CONCURRENT_ACTIVATION":      http.StatusConflict, // 409 — partial unique index idx_releases_active_unique (migration 000022)
 
 		"TENANT_NOT_FOUND":           http.StatusNotFound,   // 404

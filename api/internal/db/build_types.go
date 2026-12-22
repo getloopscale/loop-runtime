@@ -63,6 +63,11 @@ type Build struct {
 	// (find_sec_no_bundle_integrity HIGH). Nullable for backward
 	// compat with pre-T2.2 builds.
 	BundleDigest string `json:"bundle_digest,omitempty"`
+	// SourceDigest and SourceSize name the source archive the build was
+	// recorded with. Both are empty for a build made before sources were
+	// stored; such a build cannot be redeployed.
+	SourceDigest string `json:"source_digest,omitempty"`
+	SourceSize   int64  `json:"source_size,omitempty"`
 }
 
 // BuildAppAutoscaling holds HPA configuration persisted with the build.

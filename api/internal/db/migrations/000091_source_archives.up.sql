@@ -178,6 +178,16 @@ BEGIN
 END
 $$;
 
+-- The archive a build was recorded with. A build made before sources were stored has
+-- neither, and nothing can be redeployed from it, even if its commit is recorded again
+-- later. A build's source is the commit's reference only while it still names these
+-- bytes: the second resolution of a submit, the reuse of signed images and the
+-- collector's retention all compare the digest and the size.
+ALTER TABLE builds
+    ADD COLUMN source_digest TEXT CHECK (source_digest ~ '^[0-9a-f]{64}$'),
+    ADD COLUMN source_size BIGINT CHECK (source_size > 0),
+    ADD CONSTRAINT builds_source_identity_whole CHECK ((source_digest IS NULL) = (source_size IS NULL));
+
 -- The verbs the engine's source archive queries run, which worker_role_grants_test.go
 -- derives from the code.
 GRANT SELECT, INSERT, UPDATE, DELETE ON source_archives TO loop_runtime_worker;

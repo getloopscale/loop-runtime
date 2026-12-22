@@ -172,3 +172,58 @@ func TestSubmitBuildHandsTheWorkflowTheObjectResolvedAfterTheBuildIsRecorded(t *
 		t.Fatalf("workflow source object = %s, want %s, the one resolved after the build row", got, republished.ObjectID)
 	}
 }
+
+// A reference collected and published again with other bytes between the two
+// resolutions names a source the caller did not ask for: the build fails with
+// SOURCE_CHANGED and no workflow is submitted.
+func TestSubmitBuildFailsTheBuildWhenItsSourceChangesBeforeTheBuildIsRecorded(t *testing.T) {
+	fakes := newOrchestratorFakes()
+	req := defaultSubmitReq()
+	first := sourcearchive.Record{
+		Archive:  sourcearchive.Archive{Digest: strings.Repeat("d", 64), Size: 4096},
+		ObjectID: "11111111-1111-4111-8111-111111111111",
+		Origin:   sourcearchive.OriginUpload,
+	}
+	if err := fakes.sources.recordArchive(context.Background(), req.TenantID, req.CommitSHA, first); err != nil {
+		t.Fatal(err)
+	}
+	other := sourcearchive.Record{
+		Archive:  sourcearchive.Archive{Digest: strings.Repeat("f", 64), Size: 4096},
+		ObjectID: "33333333-3333-4333-8333-333333333333",
+		Origin:   sourcearchive.OriginUpload,
+	}
+	fakes.sources.onLookup = func(n int) {
+		if n == 1 {
+			fakes.sources.records[req.TenantID+"/"+req.CommitSHA] = other
+		}
+	}
+
+	_, err := fakes.buildOrchestrator().SubmitBuild(context.Background(), req)
+	if !errors.Is(err, loopruntimeerrors.ErrSourceChanged) {
+		t.Fatalf("err = %v, want ErrSourceChanged", err)
+	}
+	if len(fakes.workflow.submitted) != 0 {
+		t.Fatalf("submitted %d workflows for a source that changed", len(fakes.workflow.submitted))
+	}
+	for id, b := range fakes.buildStore.builds {
+		if b.Status != "FAILED" || b.SourceDigest != first.Digest || b.SourceSize != first.Size {
+			t.Errorf("build %s = %s recorded with %s (%d), want FAILED with the first archive", id, b.Status, b.SourceDigest, b.SourceSize)
+		}
+	}
+}
+
+// A redeploy names the archive of the build it repeats; a reference that now
+// resolves to other bytes is refused before any build row exists.
+func TestSubmitBuildRefusesARedeployWhoseReferenceNamesOtherBytes(t *testing.T) {
+	fakes := newOrchestratorFakes()
+	req := defaultSubmitReq()
+	req.SourceDigest, req.SourceSize = strings.Repeat("a", 64), anyRecordedSource.Size
+
+	_, err := fakes.buildOrchestrator().SubmitBuild(context.Background(), req)
+	if !errors.Is(err, loopruntimeerrors.ErrSourceNotFound) {
+		t.Fatalf("err = %v, want ErrSourceNotFound", err)
+	}
+	if n := len(fakes.buildStore.builds); n != 0 || len(fakes.workflow.submitted) != 0 {
+		t.Fatalf("builds = %d, workflows = %d, want none", n, len(fakes.workflow.submitted))
+	}
+}
