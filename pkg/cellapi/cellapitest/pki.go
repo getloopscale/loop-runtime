@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
-// Package cellgatewaytest issues the certificates the cell gateway's tests present: a CA,
-// the gateway's server certificate, and cell certificates in the profile the gateway
-// accepts, or deliberately outside it.
-package cellgatewaytest
+// Package cellapitest issues the certificates the tests of the cell API present, on both
+// sides: a CA, the gateway's server certificate, and cell certificates in the profile the
+// gateway accepts, or deliberately outside it.
+package cellapitest
 
 import (
 	"crypto/ecdsa"

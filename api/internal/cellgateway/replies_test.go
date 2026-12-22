@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/getloopscale/loop-runtime/api/internal/cellgateway"
-	"github.com/getloopscale/loop-runtime/api/internal/cellgateway/cellgatewaytest"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi/cellapitest"
 )
 
 const (
@@ -45,7 +45,7 @@ func decodeAnswer(t *testing.T, raw []byte) map[string]string {
 // fields of the body, and answers with its outcome.
 func TestGatewayRepliesActAsTheCellOfTheCertificate(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active", "cell-1": "active"})
-	cell1, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, "cell-1"))
+	cell1, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-1"))
 	claim := ports.DeliveryClaim{CellID: "cell-1", CommandID: replyCommand, ClaimID: replyClaim}
 	want := map[string]struct {
 		outcome string
@@ -87,7 +87,7 @@ func TestGatewayRepliesActAsTheCellOfTheCertificate(t *testing.T) {
 // outbox is unavailable and says nothing of the cause.
 func TestGatewayAnswersEachRefusalOfTheOutboxWithItsCode(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active"})
-	cell0, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, "cell-0"))
+	cell0, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
 	for _, c := range []struct {
 		err    error
 		status int
@@ -124,9 +124,9 @@ func TestGatewayAnswersEachRefusalOfTheOutboxWithItsCode(t *testing.T) {
 // deferral or failure says why in at most 1024 bytes. None of these reaches the outbox.
 func TestGatewayRefusesAMalformedReply(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active"})
-	cell0, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, "cell-0"))
+	cell0, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
 	cmd := "/v1/cell/commands/" + replyCommand
-	maxSeconds := int64(cellgateway.MaxRetryAfter / time.Second)
+	maxSeconds := int64(cellapi.MaxRetryAfter / time.Second)
 	cases := map[string][2]string{
 		"empty acknowledgement":     {cmd + "/acknowledge", ``},
 		"two acknowledgements":      {cmd + "/acknowledge", replyBodies[cmd+"/acknowledge"] + replyBodies[cmd+"/acknowledge"]},
@@ -169,7 +169,7 @@ func TestGatewayRefusesAMalformedReply(t *testing.T) {
 func TestGatewayAdmitsRepliesOnlyFromAnAdmittedCell(t *testing.T) {
 	g := startGateway(t, registry{"cell-retired": "retired"})
 	for _, cellID := range []string{"cell-retired", "cell-unknown"} {
-		cert, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, cellID))
+		cert, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, cellID))
 		for path, body := range replyBodies {
 			if status, raw, err := g.post(t, g.client(&cert), path, body); err != nil || status != http.StatusForbidden || decodeAnswer(t, raw)["code"] != "forbidden" {
 				t.Errorf("%s %s: %d %s, %v, want 403 forbidden", cellID, path, status, raw, err)
@@ -185,7 +185,7 @@ func TestGatewayAdmitsRepliesOnlyFromAnAdmittedCell(t *testing.T) {
 // same padded to 4097 bytes is refused before it reaches the outbox.
 func TestGatewayBoundsTheBodyOfAReply(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active"})
-	cell0, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, "cell-0"))
+	cell0, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
 	body := replyBodies["/v1/cell/commands/"+replyCommand+"/fail"]
 	padded := func(n int) string { return body + strings.Repeat(" ", n-len(body)) }
 	path := "/v1/cell/commands/" + replyCommand + "/fail"
