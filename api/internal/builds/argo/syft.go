@@ -22,9 +22,12 @@ const (
 	// cosign-attest pod failed with "ERROR: SBOM file not found at
 	// /tmp/sbom-X.cdx.json (syft step did not produce output)" — SBOM was
 	// in /tmp of syft pod (gone after pod cleanup), not in shared PVC.
-	sbomLocalDir       = workspaceMountPath
-	sbomFormatCDXJSON  = "cyclonedx-json"
-	sbomS3PathTemplate = "sbom/%s/%s/%s/%s.cdx.json" // tenant/project/commit/app
+	sbomLocalDir      = workspaceMountPath
+	sbomFormatCDXJSON = "cyclonedx-json"
+	// tenant/project/commit/build/app: each build pushes its own image (naming.BuildImageTag),
+	// so two builds of one commit keep two SBOMs, and neither overwrites the one the other's
+	// release serves.
+	sbomS3PathTemplate = "sbom/%s/%s/%s/%s/%s.cdx.json"
 )
 
 // syftScanTemplate generates an inline container template that scans a
@@ -51,12 +54,12 @@ const (
 // workflow_builder.go where the sbom-{app} task is added with
 // ContinueOn{Failed: true}. SBOM failure must NOT block the deploy.
 func syftScanTemplate(
-	tenantID, projectID, commitSHA, appName, imageTag string,
+	tenantID, projectID, commitSHA, buildID, appName, imageTag string,
 	insecureRegistry bool, scannerImage string, store objectStore,
 ) *forge.Script {
 	metadataFile := metadataFileFor(appName)
 	sbomLocalPath := fmt.Sprintf("%s/sbom-%s.cdx.json", sbomLocalDir, appName)
-	s3Key := fmt.Sprintf(sbomS3PathTemplate, tenantID, projectID, commitSHA, appName)
+	s3Key := fmt.Sprintf(sbomS3PathTemplate, tenantID, projectID, commitSHA, buildID, appName)
 
 	const (
 		outS3KeyPath          = "/tmp/sbom-s3-key.txt"

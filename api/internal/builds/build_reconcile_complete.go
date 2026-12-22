@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/scrub"
@@ -258,6 +259,11 @@ func enrichAppReleasesWithAttestation(apps []deploycontracts.AppRelease, status 
 		if signOutputs, ok := status.Outputs[signStep]; ok {
 			if sig := signOutputs["signature"]; sig != "" {
 				apps[i].ImageSignature = sig
+				// The signing step writes "<the tag the workflow pushed>@<digest>": that
+				// tag, not one rebuilt from the current scheme, is what the build pushed.
+				if ref, _, ok := strings.Cut(sig, "@"); ok && ref != "" {
+					apps[i].ImageDigest = ref
+				}
 				now := time.Now().UTC()
 				apps[i].ImageSignedAt = &now
 			}
@@ -337,6 +343,9 @@ func applyReusedImages(apps []deploycontracts.AppRelease, specs []db.BuildAppSpe
 		}
 		signedAt := img.SignedAt
 		apps[i].ImageReused = true
+		// This build pushed no tag (naming.BuildImageTag) for the app: the reference
+		// it records is the reused image by digest.
+		apps[i].ImageDigest = repositoryOf(apps[i].ImageDigest) + "@" + img.Digest
 		apps[i].ImageDigestSHA256 = img.Digest
 		apps[i].ImageSignature = img.Signature
 		apps[i].ImageSignedAt = &signedAt
@@ -344,6 +353,16 @@ func applyReusedImages(apps []deploycontracts.AppRelease, specs []db.BuildAppSpe
 		apps[i].SBOMFormat = img.SBOMFormat
 		apps[i].SBOMComponentCount = img.SBOMComponentCount
 	}
+}
+
+// repositoryOf returns an image reference without its tag: the tag follows the last ':'
+// after the last '/', so a registry port stays.
+func repositoryOf(ref string) string {
+	slash := strings.LastIndex(ref, "/")
+	if colon := strings.LastIndex(ref, ":"); colon > slash {
+		return ref[:colon]
+	}
+	return ref
 }
 
 // emitSigstoreObservations is the metric-emission half of the
