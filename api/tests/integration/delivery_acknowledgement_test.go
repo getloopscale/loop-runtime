@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
@@ -110,9 +112,15 @@ func TestDeliveryAcknowledgementSentAgainIsRecognised(t *testing.T) {
 	f.expire(t, held.ID)
 	f.acknowledge(t, ackOf(held, "uid-1", 1))
 
+	otherClaim := ackOf(held, "uid-1", 1)
+	otherClaim.Claim.ClaimID = uuid.NewString()
+	anotherDigest := ackOf(held, "uid-1", 1)
+	anotherDigest.SnapshotDigest = store.SnapshotDigest([]byte("other manifests"))
 	for name, ack := range map[string]ports.DeliveryAck{
 		"another UID":        ackOf(held, "uid-2", 1),
 		"another generation": ackOf(held, "uid-1", 2),
+		"another claim":      otherClaim,
+		"another digest":     anotherDigest,
 	} {
 		if err := f.dispatch.Acknowledge(context.Background(), ack); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
 			t.Errorf("%s under the acknowledging claim: err = %v, want ErrDeliveryClaimNotCurrent", name, err)
@@ -124,34 +132,54 @@ func TestDeliveryAcknowledgementSentAgainIsRecognised(t *testing.T) {
 }
 
 // Two acknowledgements of the same command at once, the second sent because the first's
-// response was late: the second waits for the first and agrees with it.
+// response was late: both wait for the command's row, one acknowledges and the other
+// recognises it.
 func TestDeliveryConcurrentAcknowledgementsOfACommandAgree(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "ack-race", "cell-0")
 	held := f.deliver(t, env, uuid.NewString(), "a")
 
-	firstTx, firstPID := f.beginWorker(t)
-	first := &store.PostgresDeliveryOutbox{DB: &db.PgxTxAdapter{Tx: firstTx}}
-	if err := first.Acknowledge(context.Background(), ackOf(held, "uid-1", 1)); err != nil {
+	holder, holderPID := f.beginWorker(t)
+	if _, err := holder.Exec(context.Background(), `SELECT 1 FROM delivery_commands WHERE id = $1 FOR UPDATE`, held.ID); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan struct{})
-	var secondErr error
-	secondTx, secondPID := f.beginWorker(t)
-	go func() {
-		defer close(done)
-		secondErr = (&store.PostgresDeliveryOutbox{DB: &db.PgxTxAdapter{Tx: secondTx}}).Acknowledge(context.Background(), ackOf(held, "uid-1", 1))
-	}()
-	waitBlockedBehind(t, f.worker, secondPID, firstPID, done)
-	if err := firstTx.Commit(context.Background()); err != nil {
+	errs := make([]error, 2)
+	done := make([]chan struct{}, 2)
+	for i := range errs {
+		done[i] = make(chan struct{})
+		go func(i int) {
+			defer close(done[i])
+			errs[i] = f.dispatch.Acknowledge(context.Background(), ackOf(held, "uid-1", 1))
+		}(i)
+	}
+	f.waitBlockedCount(t, holderPID, 2)
+	if err := holder.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	<-done
-	if secondErr != nil {
-		t.Fatalf("the second acknowledgement = %v, want it recognised", secondErr)
+	for i := range errs {
+		<-done[i]
+		if errs[i] != nil {
+			t.Fatalf("acknowledgement %d = %v, want both to agree", i+1, errs[i])
+		}
 	}
-	if err := secondTx.Commit(context.Background()); err != nil {
-		t.Fatal(err)
+	if c := f.commandState(t, env, held.ID); c.State != ports.DeliveryCommandAcknowledged {
+		t.Fatalf("state = %s, want acknowledged", c.State)
+	}
+}
+
+// waitBlockedCount returns once n backends wait for a lock the holder has.
+func (f deliveryOutboxFixture) waitBlockedCount(t *testing.T, holder int32, n int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for {
+		var got int
+		if err := f.worker.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))`, holder).Scan(&got); err != nil {
+			t.Fatalf("pg_blocking_pids behind %d: %v", holder, err)
+		}
+		if got >= n {
+			return
+		}
 	}
 }
 
@@ -194,7 +222,8 @@ func TestDeliveryAcknowledgementNeedsTheCurrentClaim(t *testing.T) {
 		first := deliveryRequest(doutTenant, env, uuid.NewString(), "a")
 		f.record(t, doutTenant, first)
 		held := f.claim(t, "cell-0")[0]
-		f.record(t, doutTenant, compensationRequest(doutTenant, env, first.OperationID, "b"))
+		f.settle(t, doutTenant, env, first.OperationID)
+		f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "b"))
 		if err := f.dispatch.Acknowledge(context.Background(), ackOf(held, "uid-1", 1)); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
 			t.Fatalf("err = %v, want ErrDeliveryClaimNotCurrent", err)
 		}
@@ -215,12 +244,12 @@ func TestDeliveryAcknowledgementNeedsTheCurrentClaim(t *testing.T) {
 }
 
 // A claim that expires while the acknowledgement waits for the command's row does not
-// acknowledge it.
+// acknowledge it: the claim is judged after the lock, on the database's clock.
 func TestDeliveryAcknowledgementThatExpiresWhileWaitingIsRefused(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "ack-wait", "cell-0")
 	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
-	held, err := f.dispatch.Claim(context.Background(), "cell-0", 300*time.Millisecond, 1)
+	held, err := f.dispatch.Claim(context.Background(), "cell-0", 3*time.Second, 1)
 	if err != nil || len(held) != 1 {
 		t.Fatalf("claim = %+v, %v", held, err)
 	}
@@ -228,22 +257,22 @@ func TestDeliveryAcknowledgementThatExpiresWhileWaitingIsRefused(t *testing.T) {
 	if _, err := holder.Exec(context.Background(), `SELECT 1 FROM delivery_commands WHERE id = $1 FOR UPDATE`, held[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	waiterTx, waiterPID := f.beginWorker(t)
 	done := make(chan struct{})
 	var ackErr error
 	go func() {
 		defer close(done)
-		ackErr = (&store.PostgresDeliveryOutbox{DB: &db.PgxTxAdapter{Tx: waiterTx}}).Acknowledge(context.Background(), ackOf(held[0], "uid-1", 1))
+		ackErr = f.dispatch.Acknowledge(context.Background(), ackOf(held[0], "uid-1", 1))
 	}()
-	waitBlockedBehind(t, f.worker, waiterPID, holderPID, done)
-	for {
-		var expired bool
+	waitAnyBlockedBehind(t, f.worker, holderPID, done)
+	current := true
+	if err := holder.QueryRow(context.Background(),
+		`SELECT claim_expires_at > clock_timestamp() FROM delivery_commands WHERE id = $1`, held[0].ID).Scan(&current); err != nil || !current {
+		t.Fatalf("precondition: the claim was not current while the acknowledgement waited (%v, %v)", current, err)
+	}
+	for current {
 		if err := holder.QueryRow(context.Background(),
-			`SELECT clock_timestamp() > claim_expires_at FROM delivery_commands WHERE id = $1`, held[0].ID).Scan(&expired); err != nil {
+			`SELECT claim_expires_at > clock_timestamp() FROM delivery_commands WHERE id = $1`, held[0].ID).Scan(&current); err != nil {
 			t.Fatal(err)
-		}
-		if expired {
-			break
 		}
 	}
 	if err := holder.Commit(context.Background()); err != nil {
@@ -252,6 +281,29 @@ func TestDeliveryAcknowledgementThatExpiresWhileWaitingIsRefused(t *testing.T) {
 	<-done
 	if !errors.Is(ackErr, ports.ErrDeliveryClaimNotCurrent) {
 		t.Fatalf("acknowledgement under a claim that expired during the wait = %v, want ErrDeliveryClaimNotCurrent", ackErr)
+	}
+	if states, _ := f.outbox.CellStates(asTenant(doutTenant), doutTenant, env.UID); len(states) != 0 {
+		t.Fatalf("an expired claim bound a UID: %+v", states)
+	}
+}
+
+// Acknowledge and ReportStatus refuse a caller's transaction: a rollback could undo an
+// acknowledgement or a status the agent was told stood.
+func TestDeliveryAcknowledgementsAndStatusesCommitThemselves(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "ack-own-tx", "cell-0")
+	held := f.deliver(t, env, uuid.NewString(), "a")
+	tx, _ := f.beginWorker(t)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	inTx := &store.PostgresDeliveryOutbox{DB: &db.PgxTxAdapter{Tx: tx}}
+	if err := inTx.Acknowledge(context.Background(), ackOf(held, "uid-1", 1)); err == nil || !strings.Contains(err.Error(), "only on the worker pool") {
+		t.Errorf("acknowledge in a caller's transaction = %v, want a refusal", err)
+	}
+	if err := inTx.ReportStatus(context.Background(), statusOf(env, "uid-1", 1, 1, true)); err == nil || !strings.Contains(err.Error(), "only on the worker pool") {
+		t.Errorf("status in a caller's transaction = %v, want a refusal", err)
+	}
+	if c := f.commandState(t, env, held.ID); c.State != ports.DeliveryCommandPending {
+		t.Fatalf("a refused acknowledgement changed the command: %s", c.State)
 	}
 }
 
@@ -267,6 +319,9 @@ func TestDeliveryDivergentDigestBlocksTheCommand(t *testing.T) {
 		if err := f.dispatch.Acknowledge(context.Background(), ack); !errors.Is(err, ports.ErrDeliveryDigestDiverged) {
 			t.Fatalf("reply %d: err = %v, want ErrDeliveryDigestDiverged", i+1, err)
 		}
+	}
+	if err := f.dispatch.Acknowledge(context.Background(), ackOf(held, "uid-1", 1)); !errors.Is(err, ports.ErrDeliveryDigestDiverged) {
+		t.Fatalf("the expected digest after the block: err = %v, want ErrDeliveryDigestDiverged", err)
 	}
 	if c := f.commandState(t, env, held.ID); c.State != ports.DeliveryCommandBlocked || !strings.Contains(c.LastError, "digest") {
 		t.Fatalf("command = %+v, want blocked with the digests", c)
@@ -457,10 +512,36 @@ func TestDeliveryStatusAheadOfTheAcknowledgementWaits(t *testing.T) {
 	if cs := f.cellState(t, env); cs.Status == nil || cs.Status.Revision != 2 || !cs.Status.Ready {
 		t.Fatalf("cell state = %+v, want revision 2 ready", cs)
 	}
+
+	// After the environment moves to epoch 2 and the cell acknowledges it, a status of
+	// epoch 1 is stale, not waiting for anything.
+	if _, err := f.admin.Exec(context.Background(), `UPDATE delivery_environments SET placement_epoch = 2 WHERE environment_uid = $1`, env.UID); err != nil {
+		t.Fatal(err)
+	}
+	moved := env
+	moved.PlacementEpoch = 2
+	op3 := uuid.NewString()
+	f.settle(t, doutTenant, env, f.inflightOperation(t, env))
+	f.acknowledge(t, ackOf(f.deliver(t, moved, op3, "c"), "uid-1", 3))
+	if err := f.dispatch.ReportStatus(context.Background(), statusOf(env, "uid-1", 9, 2, true)); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("status of epoch 1 after epoch 2 was acknowledged: err = %v, want ErrDeliveryStatusStale", err)
+	}
 }
 
-// A status and a rebinding at once, in both orders: a status accepted first is forgotten by
-// the rebinding; a status of the old UID that waits behind the rebinding is refused.
+// inflightOperation reads the environment's operation in flight.
+func (f deliveryOutboxFixture) inflightOperation(t *testing.T, env ports.DeliveryEnvironment) string {
+	t.Helper()
+	var op string
+	if err := f.admin.QueryRow(context.Background(), `SELECT inflight_operation_id::text FROM delivery_environments WHERE environment_uid = $1`, env.UID).Scan(&op); err != nil {
+		t.Fatal(err)
+	}
+	return op
+}
+
+// A status and a rebinding at once, in both orders. A status accepted first is forgotten
+// by the rebinding that waited for it. A status of the old UID that waits behind the
+// rebinding's write is judged on the rebound row and refused. The party in the middle of
+// its work is the statement the outbox runs, held open in a transaction.
 func TestDeliveryStatusAndRebindingInBothOrders(t *testing.T) {
 	setup := func(t *testing.T, name string) (deliveryOutboxFixture, ports.DeliveryEnvironment, ports.DeliveryAck) {
 		f := newDeliveryOutboxFixture(t)
@@ -472,20 +553,32 @@ func TestDeliveryStatusAndRebindingInBothOrders(t *testing.T) {
 		rebind.ReplacesUID = "uid-1"
 		return f, env, rebind
 	}
+	envUID := func(t *testing.T, env ports.DeliveryEnvironment) pgtype.UUID {
+		var u pgtype.UUID
+		if err := u.Scan(env.UID); err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
 	t.Run("status first", func(t *testing.T) {
 		f, env, rebind := setup(t, "order-status")
 		statusTx, statusPID := f.beginWorker(t)
-		if err := (&store.PostgresDeliveryOutbox{DB: &db.PgxTxAdapter{Tx: statusTx}}).ReportStatus(context.Background(), statusOf(env, "uid-1", 9, 1, true)); err != nil {
-			t.Fatal(err)
+		st := statusOf(env, "uid-1", 9, 1, true)
+		n, err := generated.New().AcceptDeliveryStatus(context.Background(), statusTx, generated.AcceptDeliveryStatusParams{
+			Seq: st.Seq, ResourceUid: st.ResourceUID, Epoch: st.PlacementEpoch, Revision: st.Revision,
+			Generation: st.Generation, ObservedGeneration: st.ObservedGeneration, Ready: st.Ready,
+			SnapshotDigest: st.SnapshotDigest, EnvironmentUid: envUID(t, env), CellID: st.CellID,
+		})
+		if err != nil || n != 1 {
+			t.Fatalf("status in the held transaction: %d rows, %v", n, err)
 		}
-		rebindTx, rebindPID := f.beginWorker(t)
 		done := make(chan struct{})
 		var rebindErr error
 		go func() {
 			defer close(done)
-			rebindErr = (&store.PostgresDeliveryOutbox{DB: &db.PgxTxAdapter{Tx: rebindTx}}).Acknowledge(context.Background(), rebind)
+			rebindErr = f.dispatch.Acknowledge(context.Background(), rebind)
 		}()
-		waitBlockedBehind(t, f.worker, rebindPID, statusPID, done)
+		waitAnyBlockedBehind(t, f.worker, statusPID, done)
 		if err := statusTx.Commit(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -493,27 +586,26 @@ func TestDeliveryStatusAndRebindingInBothOrders(t *testing.T) {
 		if rebindErr != nil {
 			t.Fatal(rebindErr)
 		}
-		if err := rebindTx.Commit(context.Background()); err != nil {
-			t.Fatal(err)
-		}
 		if cs := f.cellState(t, env); cs.Status != nil || cs.BoundUID != "uid-2" || cs.AcceptedSeq != 9 {
 			t.Fatalf("cell state = %+v, want the status forgotten and sequence 9 kept", cs)
 		}
 	})
 	t.Run("rebinding first", func(t *testing.T) {
-		f, env, rebind := setup(t, "order-rebind")
+		f, env, _ := setup(t, "order-rebind")
 		rebindTx, rebindPID := f.beginWorker(t)
-		if err := (&store.PostgresDeliveryOutbox{DB: &db.PgxTxAdapter{Tx: rebindTx}}).Acknowledge(context.Background(), rebind); err != nil {
-			t.Fatal(err)
+		n, err := generated.New().RebindDeliveryCellState(context.Background(), rebindTx, generated.RebindDeliveryCellStateParams{
+			NewUid: "uid-2", EnvironmentUid: envUID(t, env), CellID: "cell-0",
+		})
+		if err != nil || n != 1 {
+			t.Fatalf("rebinding in the held transaction: %d rows, %v", n, err)
 		}
-		statusTx, statusPID := f.beginWorker(t)
 		done := make(chan struct{})
 		var statusErr error
 		go func() {
 			defer close(done)
-			statusErr = (&store.PostgresDeliveryOutbox{DB: &db.PgxTxAdapter{Tx: statusTx}}).ReportStatus(context.Background(), statusOf(env, "uid-1", 9, 1, true))
+			statusErr = f.dispatch.ReportStatus(context.Background(), statusOf(env, "uid-1", 9, 1, true))
 		}()
-		waitBlockedBehind(t, f.worker, statusPID, rebindPID, done)
+		waitAnyBlockedBehind(t, f.worker, rebindPID, done)
 		if err := rebindTx.Commit(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -521,7 +613,6 @@ func TestDeliveryStatusAndRebindingInBothOrders(t *testing.T) {
 		if !errors.Is(statusErr, ports.ErrDeliveryStatusStale) {
 			t.Fatalf("status of the old UID behind the rebinding: err = %v, want ErrDeliveryStatusStale", statusErr)
 		}
-		_ = statusTx.Rollback(context.Background())
 		if cs := f.cellState(t, env); cs.Status != nil || cs.AcceptedSeq != 0 {
 			t.Fatalf("cell state = %+v, want nothing accepted", cs)
 		}
@@ -571,6 +662,25 @@ func TestDeliveryCellStatesAreScopedToTheTenant(t *testing.T) {
 		}
 		if n != 0 {
 			t.Fatalf("%s sees %d rows of %s", doutOther, n, table)
+		}
+	}
+	// Row security binds the tables' owner too.
+	owner := poolFor(t, deliveryRoleURL(t, "DATABASE_URL"))
+	for _, table := range []string{"delivery_cell_states", "delivery_retired_uids"} {
+		tx, err := owner.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if _, err := tx.Exec(context.Background(), `SELECT set_config('app.tenant_id', $1, true)`, doutOther); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRow(context.Background(), `SELECT count(*) FROM `+table+` WHERE environment_uid = $1`, env.UID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		_ = tx.Rollback(context.Background())
+		if n != 0 {
+			t.Errorf("the owner, as %s, sees %d rows of %s", doutOther, n, table)
 		}
 	}
 }
@@ -687,4 +797,21 @@ func TestDeliveryInvalidAcknowledgementsAndStatusesAreRefused(t *testing.T) {
 			t.Errorf("status with %s: err = %v, want a refusal before the cell state is read", name, err)
 		}
 	}
+}
+
+// An acknowledged command keeps the claim it ended under: a late Defer or Fail under that
+// claim is refused and leaves it, so the same acknowledgement sent again is still
+// recognised.
+func TestDeliveryAcknowledgedCommandKeepsItsClaim(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "ack-keeps", "cell-0")
+	held := f.deliver(t, env, uuid.NewString(), "a")
+	f.acknowledge(t, ackOf(held, "uid-1", 1))
+	if err := f.dispatch.Defer(context.Background(), claimOf(held), 0, "late"); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
+		t.Fatalf("defer of an acknowledged command = %v, want ErrDeliveryClaimNotCurrent", err)
+	}
+	if err := f.dispatch.Fail(context.Background(), claimOf(held), "late"); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
+		t.Fatalf("fail of an acknowledged command = %v, want ErrDeliveryClaimNotCurrent", err)
+	}
+	f.acknowledge(t, ackOf(held, "uid-1", 1))
 }

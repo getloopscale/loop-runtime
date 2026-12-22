@@ -130,8 +130,9 @@ WHERE id = @id AND state = 'pending'
 -- name: DropDeliveryClaim :exec
 -- A claim that could not act loses its identity for good, so no clock that reads earlier
 -- later can make it current again. Runs after LockDeliveryCommandOfCell, in a transaction
--- the outbox commits itself. A command that left pending holds no claim (the guard trigger
--- drops it), so only a pending command matches.
+-- the outbox commits itself. An acknowledged or blocked command keeps the claim it ended
+-- under (the same reply sent again is recognised by it), so only a pending command
+-- matches.
 UPDATE delivery_commands
 SET claim_id = NULL, claim_expires_at = NULL, updated_at = clock_timestamp()
-WHERE id = @id AND claim_id = @claim_id;
+WHERE id = @id AND claim_id = @claim_id AND state = 'pending';

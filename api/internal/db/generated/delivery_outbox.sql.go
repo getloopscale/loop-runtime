@@ -217,7 +217,7 @@ func (q *Queries) DeliveryRevisionByOperation(ctx context.Context, db DBTX, arg 
 const dropDeliveryClaim = `-- name: DropDeliveryClaim :exec
 UPDATE delivery_commands
 SET claim_id = NULL, claim_expires_at = NULL, updated_at = clock_timestamp()
-WHERE id = $1 AND claim_id = $2
+WHERE id = $1 AND claim_id = $2 AND state = 'pending'
 `
 
 type DropDeliveryClaimParams struct {
@@ -228,8 +228,9 @@ type DropDeliveryClaimParams struct {
 // tenantpredicate:exempt
 // A claim that could not act loses its identity for good, so no clock that reads earlier
 // later can make it current again. Runs after LockDeliveryCommandOfCell, in a transaction
-// the outbox commits itself. A command that left pending holds no claim (the guard trigger
-// drops it), so only a pending command matches.
+// the outbox commits itself. An acknowledged or blocked command keeps the claim it ended
+// under (the same reply sent again is recognised by it), so only a pending command
+// matches.
 func (q *Queries) DropDeliveryClaim(ctx context.Context, db DBTX, arg DropDeliveryClaimParams) error {
 	_, err := db.Exec(ctx, dropDeliveryClaim, arg.ID, arg.ClaimID)
 	return err

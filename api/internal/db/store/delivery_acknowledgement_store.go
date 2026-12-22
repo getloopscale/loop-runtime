@@ -18,8 +18,8 @@ import (
 
 // Acknowledge records the agent's reply after it wrote a claimed command and read it back
 // (migration 000093; formal/delivery/AckAttempt.tla Accept and StatusBinding.tla Bind and
-// Rebind). It runs on the worker pool, in one transaction that locks the cell's command
-// first:
+// Rebind). It runs only on the worker pool, in one transaction of its own that locks the
+// cell's command first and is committed before it returns:
 //
 //   - The claim must be the command's and unexpired on the database's clock, read with the
 //     row held (ErrDeliveryClaimNotCurrent; the claim is dropped). The same reply sent again
@@ -66,7 +66,7 @@ func (o *PostgresDeliveryOutbox) Acknowledge(ctx context.Context, ack ports.Deli
 		if err != nil {
 			return fmt.Errorf("delivery outbox: %s: read the claim: %w", what, err)
 		}
-		if cmd.State != string(ports.DeliveryCommandPending) || !current {
+		if !current {
 			if err := q.DropDeliveryClaim(ctx, g, generated.DropDeliveryClaimParams{ID: id, ClaimID: claimID}); err != nil {
 				return fmt.Errorf("delivery outbox: %s: drop the claim %s: %w", what, ack.Claim.ClaimID, err)
 			}
@@ -131,10 +131,12 @@ func ackReplay(cmd generated.DeliveryCommand, claimID pgtype.UUID, ack ports.Del
 // cell, binding it on the first acknowledgement and rebinding it when the agent shows the
 // bound one gone.
 func bindResource(ctx context.Context, q *generated.Queries, g generated.DBTX, cmd generated.DeliveryCommand, ack ports.DeliveryAck) error {
-	state, err := q.LockDeliveryCellState(ctx, g, generated.LockDeliveryCellStateParams{EnvironmentUid: cmd.EnvironmentUid, CellID: cmd.CellID})
+	// The command's row lock serializes every binding of the environment in the cell: only
+	// one command of the pair is pending, and a superseded or failed one has no claim.
+	state, err := q.DeliveryCellStateOfCell(ctx, g, generated.DeliveryCellStateOfCellParams{EnvironmentUid: cmd.EnvironmentUid, CellID: cmd.CellID})
 	first := errors.Is(err, pgx.ErrNoRows)
 	if err != nil && !first {
-		return fmt.Errorf("lock the cell state: %w", err)
+		return fmt.Errorf("read the cell state: %w", err)
 	}
 	if !first && state.BoundUid == ack.ResourceUID {
 		return nil
@@ -166,7 +168,7 @@ func bindResource(ctx context.Context, q *generated.Queries, g generated.DBTX, c
 		return fmt.Errorf("retire UID %s: %w", state.BoundUid, err)
 	}
 	n, err := q.RebindDeliveryCellState(ctx, g, generated.RebindDeliveryCellStateParams{
-		NewUid: ack.ResourceUID, EnvironmentUid: cmd.EnvironmentUid, CellID: cmd.CellID, OldUid: state.BoundUid,
+		NewUid: ack.ResourceUID, EnvironmentUid: cmd.EnvironmentUid, CellID: cmd.CellID,
 	})
 	if err != nil {
 		return fmt.Errorf("rebind UID %s in place of %s: %w", ack.ResourceUID, state.BoundUid, err)
@@ -178,7 +180,7 @@ func bindResource(ctx context.Context, q *generated.Queries, g generated.DBTX, c
 }
 
 // ReportStatus accepts one status of an environment's EnvironmentRelease in the agent's
-// cell, on the worker pool. It is accepted only from the bound UID, with a sequence above
+// cell, only on the worker pool, committed before it returns. It is accepted only from the bound UID, with a sequence above
 // the last one accepted (ErrDeliveryStatusStale), for the acknowledged epoch and a key at
 // or below the acknowledged one (ErrDeliveryStatusAheadOfAck; the agent reports it again
 // after the acknowledgement). A status that is not accepted changes nothing.
@@ -195,8 +197,12 @@ func (o *PostgresDeliveryOutbox) ReportStatus(ctx context.Context, st ports.Deli
 	case !hexDigest.MatchString(st.SnapshotDigest):
 		return fmt.Errorf("delivery outbox: report a status: digest %q is not a hex SHA-256", st.SnapshotDigest)
 	}
+	pool, err := o.ownPool("report a status")
+	if err != nil {
+		return err
+	}
 	q := generated.New()
-	n, err := q.AcceptDeliveryStatus(ctx, db.Generated(o.DB), generated.AcceptDeliveryStatusParams{
+	n, err := q.AcceptDeliveryStatus(ctx, pool, generated.AcceptDeliveryStatusParams{
 		Seq: st.Seq, ResourceUid: st.ResourceUID, Epoch: st.PlacementEpoch, Revision: st.Revision,
 		Generation: st.Generation, ObservedGeneration: st.ObservedGeneration, Ready: st.Ready,
 		SnapshotDigest: st.SnapshotDigest, EnvironmentUid: envUID, CellID: st.CellID,
@@ -207,7 +213,7 @@ func (o *PostgresDeliveryOutbox) ReportStatus(ctx context.Context, st ports.Deli
 	if n == 1 {
 		return nil
 	}
-	state, err := q.DeliveryCellStateOfCell(ctx, db.Generated(o.DB), generated.DeliveryCellStateOfCellParams{EnvironmentUid: envUID, CellID: st.CellID})
+	state, err := q.DeliveryCellStateOfCell(ctx, pool, generated.DeliveryCellStateOfCellParams{EnvironmentUid: envUID, CellID: st.CellID})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return fmt.Errorf("delivery outbox: status %d of environment %s before any acknowledgement in cell %s: %w", st.Seq, st.EnvironmentUID, st.CellID, ports.ErrDeliveryStatusAheadOfAck)

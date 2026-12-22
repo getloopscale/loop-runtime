@@ -12,12 +12,6 @@ FROM delivery_commands
 WHERE id = @id;
 
 -- tenantpredicate:exempt
--- name: LockDeliveryCellState :one
-SELECT * FROM delivery_cell_states
-WHERE environment_uid = @environment_uid AND cell_id = @cell_id
-FOR UPDATE;
-
--- tenantpredicate:exempt
 -- name: DeliveryUIDRetired :one
 SELECT EXISTS (
     SELECT 1 FROM delivery_retired_uids
@@ -40,13 +34,14 @@ VALUES (@environment_uid, @cell_id, @tenant_id, @resource_uid);
 -- tenantpredicate:exempt
 -- name: RebindDeliveryCellState :execrows
 -- Binds the new UID in place of the one the agent showed gone, and forgets the status taken
--- from the old one. The accepted sequence stays.
+-- from the old one. The accepted sequence stays. Runs under the lock of the environment's
+-- one pending command in the cell, which serializes every binding of the pair.
 UPDATE delivery_cell_states
 SET bound_uid = @new_uid, status_uid = NULL, status_epoch = NULL, status_revision = NULL,
     status_generation = NULL, status_observed_generation = NULL, status_ready = false,
     status_digest = NULL, status_received_at = NULL,
     bound_at = clock_timestamp(), updated_at = clock_timestamp()
-WHERE environment_uid = @environment_uid AND cell_id = @cell_id AND bound_uid = @old_uid;
+WHERE environment_uid = @environment_uid AND cell_id = @cell_id;
 
 -- tenantpredicate:exempt
 -- name: AdvanceDeliveryAckedKey :exec
@@ -90,7 +85,8 @@ WHERE environment_uid = @environment_uid AND cell_id = @cell_id
 
 -- tenantpredicate:exempt
 -- name: DeliveryCellStateOfCell :one
--- Worker pool: why a status was not accepted.
+-- Worker pool: the binding an acknowledgement checks, under the lock of the environment's
+-- one pending command in the cell, and why a status was not accepted.
 SELECT * FROM delivery_cell_states
 WHERE environment_uid = @environment_uid AND cell_id = @cell_id;
 

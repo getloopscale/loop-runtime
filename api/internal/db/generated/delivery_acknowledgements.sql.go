@@ -179,7 +179,8 @@ type DeliveryCellStateOfCellParams struct {
 }
 
 // tenantpredicate:exempt
-// Worker pool: why a status was not accepted.
+// Worker pool: the binding an acknowledgement checks, under the lock of the environment's
+// one pending command in the cell, and why a status was not accepted.
 func (q *Queries) DeliveryCellStateOfCell(ctx context.Context, db DBTX, arg DeliveryCellStateOfCellParams) (DeliveryCellState, error) {
 	row := db.QueryRow(ctx, deliveryCellStateOfCell, arg.EnvironmentUid, arg.CellID)
 	var i DeliveryCellState
@@ -302,69 +303,27 @@ func (q *Queries) DeliveryUIDRetired(ctx context.Context, db DBTX, arg DeliveryU
 	return retired, err
 }
 
-const lockDeliveryCellState = `-- name: LockDeliveryCellState :one
-SELECT environment_uid, cell_id, tenant_id, bound_uid, acked_epoch, acked_revision, accepted_seq, status_uid, status_epoch, status_revision, status_generation, status_observed_generation, status_ready, status_digest, status_received_at, bound_at, updated_at FROM delivery_cell_states
-WHERE environment_uid = $1 AND cell_id = $2
-FOR UPDATE
-`
-
-type LockDeliveryCellStateParams struct {
-	EnvironmentUid pgtype.UUID `json:"environment_uid"`
-	CellID         string      `json:"cell_id"`
-}
-
-// tenantpredicate:exempt
-func (q *Queries) LockDeliveryCellState(ctx context.Context, db DBTX, arg LockDeliveryCellStateParams) (DeliveryCellState, error) {
-	row := db.QueryRow(ctx, lockDeliveryCellState, arg.EnvironmentUid, arg.CellID)
-	var i DeliveryCellState
-	err := row.Scan(
-		&i.EnvironmentUid,
-		&i.CellID,
-		&i.TenantID,
-		&i.BoundUid,
-		&i.AckedEpoch,
-		&i.AckedRevision,
-		&i.AcceptedSeq,
-		&i.StatusUid,
-		&i.StatusEpoch,
-		&i.StatusRevision,
-		&i.StatusGeneration,
-		&i.StatusObservedGeneration,
-		&i.StatusReady,
-		&i.StatusDigest,
-		&i.StatusReceivedAt,
-		&i.BoundAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const rebindDeliveryCellState = `-- name: RebindDeliveryCellState :execrows
 UPDATE delivery_cell_states
 SET bound_uid = $1, status_uid = NULL, status_epoch = NULL, status_revision = NULL,
     status_generation = NULL, status_observed_generation = NULL, status_ready = false,
     status_digest = NULL, status_received_at = NULL,
     bound_at = clock_timestamp(), updated_at = clock_timestamp()
-WHERE environment_uid = $2 AND cell_id = $3 AND bound_uid = $4
+WHERE environment_uid = $2 AND cell_id = $3
 `
 
 type RebindDeliveryCellStateParams struct {
 	NewUid         string      `json:"new_uid"`
 	EnvironmentUid pgtype.UUID `json:"environment_uid"`
 	CellID         string      `json:"cell_id"`
-	OldUid         string      `json:"old_uid"`
 }
 
 // tenantpredicate:exempt
 // Binds the new UID in place of the one the agent showed gone, and forgets the status taken
-// from the old one. The accepted sequence stays.
+// from the old one. The accepted sequence stays. Runs under the lock of the environment's
+// one pending command in the cell, which serializes every binding of the pair.
 func (q *Queries) RebindDeliveryCellState(ctx context.Context, db DBTX, arg RebindDeliveryCellStateParams) (int64, error) {
-	result, err := db.Exec(ctx, rebindDeliveryCellState,
-		arg.NewUid,
-		arg.EnvironmentUid,
-		arg.CellID,
-		arg.OldUid,
-	)
+	result, err := db.Exec(ctx, rebindDeliveryCellState, arg.NewUid, arg.EnvironmentUid, arg.CellID)
 	if err != nil {
 		return 0, err
 	}
