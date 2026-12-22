@@ -302,9 +302,10 @@ func timestamptz(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Tim
 // CollectableDigests lists archives no build references and no stage or build
 // used since unusedSince. It must run on the worker pool: it reads across
 // tenants.
-func (s *PostgresSourceArchiveStore) CollectableDigests(ctx context.Context, unusedSince time.Time, maxDigests int) ([]sourcearchive.Stored, error) {
+func (s *PostgresSourceArchiveStore) CollectableDigests(ctx context.Context, unusedSince time.Time, after sourcearchive.Stored, maxDigests int) ([]sourcearchive.Stored, error) {
 	rows, err := generated.New().ListCollectableSourceDigests(ctx, db.Generated(s.DB), generated.ListCollectableSourceDigestsParams{
-		UnusedSince: timestamptz(unusedSince), MaxDigests: int32(min(maxDigests, 1<<20)), //nolint:gosec // bounded above
+		UnusedSince: timestamptz(unusedSince), AfterTenant: after.TenantID, AfterDigest: after.Digest,
+		MaxDigests: int32(min(maxDigests, 1<<20)), //nolint:gosec // bounded above
 	})
 	if err != nil {
 		return nil, fmt.Errorf("source archive store: list collectable archives: %w", err)
@@ -351,16 +352,45 @@ func (s *PostgresSourceArchiveStore) QueueRemoval(ctx context.Context, st source
 
 // QueuedRemovals lists at most maxObjects objects whose removal is queued,
 // oldest first, across tenants, whether or not the tenant still exists.
-func (s *PostgresSourceArchiveStore) QueuedRemovals(ctx context.Context, maxObjects int) ([]sourcearchive.Stored, error) {
-	rows, err := generated.New().ListQueuedSourceDeletions(ctx, db.Generated(s.DB), int32(min(maxObjects, 1<<20))) //nolint:gosec // bounded above
+func (s *PostgresSourceArchiveStore) QueuedRemovals(ctx context.Context, dueBy time.Time, after sourcearchive.Stored, maxObjects int) ([]sourcearchive.QueuedRemoval, error) {
+	// The first page starts after the smallest key: the empty tenant and the nil UUID.
+	afterObject := pgtype.UUID{Valid: true}
+	if after.ObjectID != "" {
+		var err error
+		if afterObject, err = uuidOf(after.ObjectID); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := generated.New().ListQueuedSourceDeletions(ctx, db.Generated(s.DB), generated.ListQueuedSourceDeletionsParams{
+		DueBy: timestamptz(dueBy), AfterTenant: after.TenantID, AfterObject: afterObject,
+		MaxObjects: int32(min(maxObjects, 1<<20)), //nolint:gosec // bounded above
+	})
 	if err != nil {
 		return nil, fmt.Errorf("source archive store: list queued removals: %w", err)
 	}
-	out := make([]sourcearchive.Stored, 0, len(rows))
+	out := make([]sourcearchive.QueuedRemoval, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, sourcearchive.Stored{TenantID: r.TenantID, Digest: r.Digest, ObjectID: r.ObjectID})
+		out = append(out, sourcearchive.QueuedRemoval{
+			Stored:   sourcearchive.Stored{TenantID: r.TenantID, Digest: r.Digest, ObjectID: r.ObjectID},
+			Attempts: int(r.Attempts),
+		})
 	}
 	return out, nil
+}
+
+// RecordRemovalFailure counts one failed removal of a queued object, keeps its
+// cause and makes it due again at retryAt.
+func (s *PostgresSourceArchiveStore) RecordRemovalFailure(ctx context.Context, st sourcearchive.Stored, retryAt time.Time, cause error) error {
+	object, err := uuidOf(st.ObjectID)
+	if err != nil {
+		return err
+	}
+	if err := generated.New().RecordSourceDeletionFailure(ctx, db.Generated(s.DB), generated.RecordSourceDeletionFailureParams{
+		RetryAt: timestamptz(retryAt), Cause: cause.Error(), TenantID: st.TenantID, ObjectID: object,
+	}); err != nil {
+		return fmt.Errorf("source archive store: record the failed removal of %s: %w", st.Key(), err)
+	}
+	return nil
 }
 
 // ErrQueuedObjectNamed is a queued removal of an object that a reference or a
@@ -425,9 +455,17 @@ func (s *PostgresSourceArchiveStore) PublicationBacklog(ctx context.Context) (so
 
 // StalePublications lists at most maxRows publishes, across tenants, that
 // started before startedBefore and never finished.
-func (s *PostgresSourceArchiveStore) StalePublications(ctx context.Context, startedBefore time.Time, maxRows int) ([]sourcearchive.Publication, error) {
+func (s *PostgresSourceArchiveStore) StalePublications(ctx context.Context, startedBefore time.Time, afterID string, maxRows int) ([]sourcearchive.Publication, error) {
+	after := pgtype.UUID{Valid: true} // the nil UUID, before every id
+	if afterID != "" {
+		var err error
+		if after, err = uuidOf(afterID); err != nil {
+			return nil, err
+		}
+	}
 	rows, err := generated.New().ListStaleSourcePublications(ctx, db.Generated(s.DB), generated.ListStaleSourcePublicationsParams{
-		StartedBefore: timestamptz(startedBefore), MaxRows: int32(min(maxRows, 1<<20)), //nolint:gosec // bounded above
+		StartedBefore: timestamptz(startedBefore), AfterID: after,
+		MaxRows: int32(min(maxRows, 1<<20)), //nolint:gosec // bounded above
 	})
 	if err != nil {
 		return nil, fmt.Errorf("source archive store: list unfinished publishes: %w", err)

@@ -184,6 +184,19 @@ func (f consistencyFixture) reconcilerAt(sources sourcearchive.ReconcileStore, o
 // collector's window and every unfinished publish past the reconciler's.
 func unused() time.Time { return time.Now().Add(60 * 24 * time.Hour) }
 
+// retryDue is a time when every removal that failed at unused() is due again.
+func retryDue() time.Time { return unused().Add(48 * time.Hour) }
+
+// stopsBeforeRemoving is a collector's store in a process that stops right
+// after it queues its removals: it sees no queued removal to run.
+type stopsBeforeRemoving struct {
+	sourcearchive.CollectableStore
+}
+
+func (stopsBeforeRemoving) QueuedRemovals(context.Context, time.Time, sourcearchive.Stored, int) ([]sourcearchive.QueuedRemoval, error) {
+	return nil, nil
+}
+
 func (f consistencyFixture) deleteTenantOn(ctx context.Context, pool *pgxpool.Pool) error {
 	_, err := store.NewTenantStoreSqlc(&loopruntimedb.PgxAdapter{Pool: pool}).DeleteTenantsFKOrdered(ctx, []string{f.tenant})
 	return err
@@ -384,7 +397,8 @@ func (f consistencyFixture) queueRemovalOf(t *testing.T, ref, digest string) sou
 		t.Fatal(err)
 	}
 	rec := f.resolvesIntact(t, ref)
-	if _, err := f.collectorAt(f.sources, &failingRemoverOnce{objects: f.objects, failures: 1 << 20}, unused()).RunOnce(ctx); err != nil {
+	// The process stops after the queue commits and before any removal runs.
+	if _, err := f.collectorAt(stopsBeforeRemoving{f.sources}, f.objects, unused()).RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if !f.queuedObject(t, rec.ObjectID) {
@@ -421,7 +435,7 @@ func (f consistencyFixture) accountedFor(t *testing.T) {
 func (f consistencyFixture) settledWithoutTheTeam(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := f.collectorAt(f.sources, f.objects, unused()).RunOnce(ctx); err != nil {
+	if _, err := f.collectorAt(f.sources, f.objects, retryDue()).RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.reconcilerAt(f.sources, f.objects, unused()).RunOnce(ctx); err != nil {
@@ -550,7 +564,7 @@ func TestACollectionIsRecordedBeforeTheObjectGoesAndFinishesAfterARestart(t *tes
 			rec := f.resolvesIntact(t, ref)
 
 			first := &failingRemoverOnce{objects: f.objects, failures: 1, removeFirst: removeFirst}
-			if n, err := f.collectorAt(f.sources, first, unused()).RunOnce(ctx); err != nil || n != 0 {
+			if n, err := f.collectorAt(f.sources, first, unused()).RunOnce(ctx); !errors.Is(err, sourcearchive.ErrRunIncomplete) || n != 0 {
 				t.Fatalf("first run = %d, %v; want nothing confirmed", n, err)
 			}
 			if !f.queuedObject(t, rec.ObjectID) {
@@ -560,8 +574,9 @@ func TestACollectionIsRecordedBeforeTheObjectGoesAndFinishesAfterARestart(t *tes
 				t.Fatalf("a reference resolves to an object being removed: %v", err)
 			}
 
-			// A new collector, as after a restart, finishes the removal.
-			if n, err := f.collectorAt(f.sources, f.objects, unused()).RunOnce(ctx); err != nil || n != 1 {
+			// A new collector, as after a restart and once the retry is due,
+			// finishes the removal.
+			if n, err := f.collectorAt(f.sources, f.objects, retryDue()).RunOnce(ctx); err != nil || n != 1 {
 				t.Fatalf("second run = %d, %v; want the removal finished", n, err)
 			}
 			if f.queuedObject(t, rec.ObjectID) || f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, digest, rec.ObjectID)) {
@@ -667,8 +682,12 @@ func TestALateRemovalOfTheCollectorNeverReachesARepublishedObject(t *testing.T) 
 	if f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, digest, old.ObjectID)) {
 		t.Fatal("the late DELETE did not land on the object it was queued for")
 	}
-	// The queue row the lost session could not delete is finished by the next run.
-	if _, err := f.collectorAt(f.sources, f.objects, time.Now()).RunOnce(ctx); err != nil {
+	// The queue row the lost session could not delete is finished by the run
+	// after its retry is due (the failure was recorded on a new connection),
+	// with a window that keeps the reference published since.
+	later := f.collectorAt(f.sources, f.objects, retryDue())
+	later.KeepUnused = 365 * 24 * time.Hour
+	if _, err := later.RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if f.queuedObject(t, old.ObjectID) {

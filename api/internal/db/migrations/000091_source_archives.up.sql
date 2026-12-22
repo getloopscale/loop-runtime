@@ -160,6 +160,12 @@ CREATE TABLE source_archive_deletions (
     digest       TEXT        NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
     object_id    UUID        NOT NULL,
     requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- A removal that failed is retried from next_attempt_at, later after each
+    -- failure, so one that keeps failing neither blocks the others nor runs in a
+    -- loop; attempts and last_error say why it stays.
+    attempts        INT         NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT '-infinity',
+    last_error      TEXT,
     PRIMARY KEY (tenant_id, object_id)
 );
 
@@ -192,7 +198,7 @@ ALTER TABLE builds
 -- derives from the code.
 GRANT SELECT, INSERT, UPDATE, DELETE ON source_archives TO loop_runtime_worker;
 GRANT SELECT, INSERT ON source_uploads TO loop_runtime_worker;
-GRANT SELECT, INSERT, DELETE ON source_archive_deletions TO loop_runtime_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON source_archive_deletions TO loop_runtime_worker;
 GRANT SELECT, INSERT, DELETE ON source_publications TO loop_runtime_worker;
 GRANT USAGE, SELECT ON SEQUENCE source_uploads_id_seq TO loop_runtime_worker;
 

@@ -87,6 +87,7 @@ WHERE NOT EXISTS (
       AND (keep.last_used_at >= @unused_since::timestamptz
            OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = keep.tenant_id AND b.commit_sha = keep.source_ref AND b.source_digest = keep.digest))
 )
+  AND (sa.tenant_id, sa.digest) > (@after_tenant::text, @after_digest::text)
 ORDER BY sa.tenant_id, sa.digest
 LIMIT @max_digests::int;
 
@@ -130,9 +131,20 @@ SELECT tenant_id, digest, publication_id FROM source_publications WHERE tenant_i
 ON CONFLICT (tenant_id, object_id) DO NOTHING;
 
 -- name: ListQueuedSourceDeletions :many
-SELECT tenant_id, digest, object_id::text AS object_id FROM source_archive_deletions
-ORDER BY requested_at, tenant_id, object_id
+-- Cross-tenant pool, for the collector: one page of the removals due by @due_by, after
+-- the cursor (@after_tenant, @after_object) in key order. A run reads every page, so a
+-- removal that keeps failing never hides the ones after it.
+SELECT tenant_id, digest, object_id::text AS object_id, attempts FROM source_archive_deletions
+WHERE next_attempt_at <= @due_by::timestamptz
+  AND (tenant_id, object_id) > (@after_tenant::text, @after_object::uuid)
+ORDER BY tenant_id, object_id
 LIMIT @max_objects::int;
+
+-- name: RecordSourceDeletionFailure :exec
+-- A removal that failed stays queued and is retried from @retry_at.
+UPDATE source_archive_deletions
+SET attempts = attempts + 1, next_attempt_at = @retry_at::timestamptz, last_error = left(@cause::text, 1000)
+WHERE tenant_id = @tenant_id AND object_id = @object_id::uuid;
 
 -- name: QueuedSourceDeletionHeld :one
 -- Under the archive's lock: whether the removal of one object is still queued, and
@@ -145,11 +157,13 @@ SELECT EXISTS (SELECT 1 FROM source_archive_deletions d WHERE d.tenant_id = @ten
 -- tenantpredicate:exempt
 -- name: ListStaleSourcePublications :many
 -- Cross-tenant pool, for the reconciler: the publishes that started before @started_before
--- and never finished.
+-- and never finished: one page after the cursor @after_id in id order, so one that keeps
+-- failing to drop never hides the others.
 SELECT publication_id::text AS publication_id, tenant_id, source_ref, digest
 FROM source_publications
 WHERE created_at < @started_before::timestamptz
-ORDER BY created_at
+  AND publication_id > @after_id::uuid
+ORDER BY publication_id
 LIMIT @max_rows::int;
 
 -- tenantpredicate:exempt

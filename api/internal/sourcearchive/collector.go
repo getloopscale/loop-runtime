@@ -5,6 +5,7 @@ package sourcearchive
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -23,22 +24,50 @@ func (s Stored) Key() string { return ObjectKey(s.TenantID, s.Digest, s.ObjectID
 
 // CollectableStore is what the collector asks of the registry.
 type CollectableStore interface {
-	// CollectableDigests lists at most max archives that no build references
-	// and no publish or build used since unusedSince.
-	CollectableDigests(ctx context.Context, unusedSince time.Time, max int) ([]Stored, error)
+	// CollectableDigests lists, in (tenant, digest) order after the cursor
+	// after, at most max archives that no build references and no publish or
+	// build used since unusedSince.
+	CollectableDigests(ctx context.Context, unusedSince time.Time, after Stored, max int) ([]Stored, error)
 	// QueueRemoval deletes every reference of one archive, with their
 	// publishes in flight, and queues the removal of every object they name, in
 	// one transaction, if the archive is still collectable. It reports whether
 	// it deleted anything.
 	QueueRemoval(ctx context.Context, s Stored, unusedSince time.Time) (bool, error)
-	// QueuedRemovals lists at most max objects whose removal is queued, the
-	// ones of deleted tenants included.
-	QueuedRemovals(ctx context.Context, max int) ([]Stored, error)
+	// QueuedRemovals lists, in (tenant, object) order after the cursor after,
+	// at most max objects whose removal is queued and due by dueBy, the ones of
+	// deleted tenants included.
+	QueuedRemovals(ctx context.Context, dueBy time.Time, after Stored, max int) ([]QueuedRemoval, error)
+	// RecordRemovalFailure keeps a queued removal that failed, counts the
+	// failure with its cause and makes it due again at retryAt.
+	RecordRemovalFailure(ctx context.Context, s Stored, retryAt time.Time, cause error) error
 	// FinishRemoval runs removeObject for a queued object and then dequeues it,
 	// under the lock a publish takes. A failure leaves it queued for the next
 	// run, so removeObject must succeed on an object already gone. It reports
 	// whether the object was removed.
 	FinishRemoval(ctx context.Context, s Stored, removeObject func(context.Context) error) (bool, error)
+}
+
+// QueuedRemoval is an object whose removal is queued, with the failures of
+// the removal so far.
+type QueuedRemoval struct {
+	Stored
+	Attempts int
+}
+
+// ErrRunIncomplete reports a run that kept some archives, removals or
+// publishes after a failure; what it did is still done, and the next runs try
+// the rest again.
+var ErrRunIncomplete = errors.New("source archives: run incomplete")
+
+// retryAfter is how long a removal that failed attempts times waits before it
+// is tried again: a minute after the first failure, doubling, at most a day.
+func retryAfter(attempts int) time.Duration {
+	const first, ceiling = time.Minute, 24 * time.Hour
+	wait := first
+	for i := 1; i < attempts && wait < ceiling; i++ {
+		wait *= 2
+	}
+	return min(wait, ceiling)
 }
 
 // ObjectRemover deletes one object; the API's S3-compatible client satisfies it.
@@ -89,41 +118,77 @@ func (c *Collector) settings() (keep, interval time.Duration, batch int, now fun
 	return keep, interval, batch, now, logger
 }
 
-// RunOnce queues the removal of one batch of collectable archives, then
-// removes one batch of queued objects, and returns how many objects it
-// removed. A queued removal that fails stays queued for the next run, which
-// may be another process after a restart.
+// RunOnce queues the removal of every collectable archive, then removes every
+// queued object that is due, Batch rows a page, each page read after the last
+// row of the one before, so a row that keeps failing never hides the rows
+// after it. It returns how many objects it removed and, when it kept some
+// after a failure, an error wrapping ErrRunIncomplete; it stops early only
+// when a page cannot be read or ctx ends. A removal that fails stays queued,
+// with the failure counted, and is due again later, after each failure longer
+// (retryAfter); the next run may be another process after a restart.
 func (c *Collector) RunOnce(ctx context.Context) (int, error) {
 	keep, _, batch, now, logger := c.settings()
 	unusedSince := now().Add(-keep)
-	candidates, err := c.Store.CollectableDigests(ctx, unusedSince, batch)
-	if err != nil {
-		return 0, fmt.Errorf("source collector: list collectable archives: %w", err)
-	}
-	for _, s := range candidates {
-		if _, err := c.Store.QueueRemoval(ctx, s, unusedSince); err != nil {
-			logger.Error("source collector: archive kept after a failure", "tenant_id", s.TenantID, "digest", s.Digest, "error", err)
-		}
-	}
-	queued, err := c.Store.QueuedRemovals(ctx, batch)
-	if err != nil {
-		return 0, fmt.Errorf("source collector: list queued removals: %w", err)
-	}
-	removed := 0
-	for _, s := range queued {
-		key := s.Key()
-		gone, err := c.Store.FinishRemoval(ctx, s, func(ctx context.Context) error {
-			return c.Objects.Remove(ctx, c.Bucket, key)
-		})
+	var kept []error
+	for after := (Stored{}); ; {
+		candidates, err := c.Store.CollectableDigests(ctx, unusedSince, after, batch)
 		if err != nil {
-			logger.Error("source collector: removal left queued after a failure", "tenant_id", s.TenantID, "key", key, "error", err)
-			continue
+			return 0, fmt.Errorf("source collector: list collectable archives after %s/%s: %w", after.TenantID, after.Digest, err)
 		}
-		if gone {
-			removed++
+		for _, s := range candidates {
+			if _, err := c.Store.QueueRemoval(ctx, s, unusedSince); err != nil {
+				logger.Error("source collector: archive kept after a failure", "tenant_id", s.TenantID, "digest", s.Digest, "error", err)
+				kept = append(kept, fmt.Errorf("queue the removal of %s/%s: %w", s.TenantID, s.Digest, err))
+			}
 		}
+		if len(candidates) < batch {
+			break
+		}
+		after = candidates[len(candidates)-1]
+	}
+
+	removed := 0
+	dueBy := now()
+	for after := (Stored{}); ; {
+		queued, err := c.Store.QueuedRemovals(ctx, dueBy, after, batch)
+		if err != nil {
+			return removed, fmt.Errorf("source collector: list queued removals after %s/%s: %w", after.TenantID, after.ObjectID, err)
+		}
+		for _, q := range queued {
+			gone, err := c.finishRemoval(ctx, q, now, logger)
+			if err != nil {
+				kept = append(kept, err)
+			} else if gone {
+				removed++
+			}
+		}
+		if len(queued) < batch {
+			break
+		}
+		after = queued[len(queued)-1].Stored
+	}
+	if len(kept) > 0 {
+		return removed, fmt.Errorf("%w: %d kept after a failure: %w", ErrRunIncomplete, len(kept), errors.Join(kept...))
 	}
 	return removed, nil
+}
+
+// finishRemoval removes one queued object, or records why it could not.
+func (c *Collector) finishRemoval(ctx context.Context, q QueuedRemoval, now func() time.Time, logger *slog.Logger) (bool, error) {
+	key := q.Key()
+	gone, err := c.Store.FinishRemoval(ctx, q.Stored, func(ctx context.Context) error {
+		return c.Objects.Remove(ctx, c.Bucket, key)
+	})
+	if err == nil {
+		return gone, nil
+	}
+	retryAt := now().Add(retryAfter(q.Attempts + 1))
+	logger.Error("source collector: removal left queued after a failure",
+		"tenant_id", q.TenantID, "key", key, "attempts", q.Attempts+1, "retry_at", retryAt, "error", err)
+	if recErr := c.Store.RecordRemovalFailure(ctx, q.Stored, retryAt, err); recErr != nil {
+		return false, fmt.Errorf("remove %s: %w; record the failure: %w", key, err, recErr)
+	}
+	return false, fmt.Errorf("remove %s: %w", key, err)
 }
 
 // Start runs RunOnce every Interval until ctx ends.

@@ -587,10 +587,13 @@ type SourceArchive struct {
 }
 
 type SourceArchiveDeletion struct {
-	TenantID    string             `json:"tenant_id"`
-	Digest      string             `json:"digest"`
-	ObjectID    pgtype.UUID        `json:"object_id"`
-	RequestedAt pgtype.Timestamptz `json:"requested_at"`
+	TenantID      string             `json:"tenant_id"`
+	Digest        string             `json:"digest"`
+	ObjectID      pgtype.UUID        `json:"object_id"`
+	RequestedAt   pgtype.Timestamptz `json:"requested_at"`
+	Attempts      int32              `json:"attempts"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	LastError     *string            `json:"last_error"`
 }
 
 type SourcePublication struct {

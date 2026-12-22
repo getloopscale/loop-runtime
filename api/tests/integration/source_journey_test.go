@@ -801,7 +801,8 @@ func TestSourceCollectorKeepsTheSourceOfARetainedBuild(t *testing.T) {
 		}
 	}
 
-	// A removal that fails stays queued with its object, so the next run retries.
+	// A removal that fails stays queued with its object, so a later run, once
+	// the retry is due, removes it.
 	if _, err := worker.Pool.Exec(ctx, `DELETE FROM builds WHERE id = 'build-source-gc'`); err != nil {
 		t.Fatal(err)
 	}
@@ -813,7 +814,8 @@ func TestSourceCollectorKeepsTheSourceOfARetainedBuild(t *testing.T) {
 	if !objects.has(journeyBucket, retainedKey) {
 		t.Fatal("a failed removal lost the object")
 	}
-	retry := &sourcearchive.Collector{Store: sources, Objects: objects, Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour}
+	retryDue := func() time.Time { return time.Now().Add(time.Hour) }
+	retry := &sourcearchive.Collector{Store: sources, Objects: objects, Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour, Now: retryDue}
 	if n, err := retry.RunOnce(ctx); err != nil || n != 1 || objects.has(journeyBucket, retainedKey) {
 		t.Fatalf("the next run after a failed removal = %d, %v; want the object removed", n, err)
 	}

@@ -158,12 +158,15 @@ WHERE NOT EXISTS (
       AND (keep.last_used_at >= $1::timestamptz
            OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = keep.tenant_id AND b.commit_sha = keep.source_ref AND b.source_digest = keep.digest))
 )
+  AND (sa.tenant_id, sa.digest) > ($2::text, $3::text)
 ORDER BY sa.tenant_id, sa.digest
-LIMIT $2::int
+LIMIT $4::int
 `
 
 type ListCollectableSourceDigestsParams struct {
 	UnusedSince pgtype.Timestamptz `json:"unused_since"`
+	AfterTenant string             `json:"after_tenant"`
+	AfterDigest string             `json:"after_digest"`
 	MaxDigests  int32              `json:"max_digests"`
 }
 
@@ -175,7 +178,12 @@ type ListCollectableSourceDigestsRow struct {
 // The archives no build references and no publish or build used since @unused_since. A
 // reference whose publish never finished counts like any other once it is that old.
 func (q *Queries) ListCollectableSourceDigests(ctx context.Context, db DBTX, arg ListCollectableSourceDigestsParams) ([]ListCollectableSourceDigestsRow, error) {
-	rows, err := db.Query(ctx, listCollectableSourceDigests, arg.UnusedSince, arg.MaxDigests)
+	rows, err := db.Query(ctx, listCollectableSourceDigests,
+		arg.UnusedSince,
+		arg.AfterTenant,
+		arg.AfterDigest,
+		arg.MaxDigests,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -195,19 +203,37 @@ func (q *Queries) ListCollectableSourceDigests(ctx context.Context, db DBTX, arg
 }
 
 const listQueuedSourceDeletions = `-- name: ListQueuedSourceDeletions :many
-SELECT tenant_id, digest, object_id::text AS object_id FROM source_archive_deletions
-ORDER BY requested_at, tenant_id, object_id
-LIMIT $1::int
+SELECT tenant_id, digest, object_id::text AS object_id, attempts FROM source_archive_deletions
+WHERE next_attempt_at <= $1::timestamptz
+  AND (tenant_id, object_id) > ($2::text, $3::uuid)
+ORDER BY tenant_id, object_id
+LIMIT $4::int
 `
+
+type ListQueuedSourceDeletionsParams struct {
+	DueBy       pgtype.Timestamptz `json:"due_by"`
+	AfterTenant string             `json:"after_tenant"`
+	AfterObject pgtype.UUID        `json:"after_object"`
+	MaxObjects  int32              `json:"max_objects"`
+}
 
 type ListQueuedSourceDeletionsRow struct {
 	TenantID string `json:"tenant_id"`
 	Digest   string `json:"digest"`
 	ObjectID string `json:"object_id"`
+	Attempts int32  `json:"attempts"`
 }
 
-func (q *Queries) ListQueuedSourceDeletions(ctx context.Context, db DBTX, maxObjects int32) ([]ListQueuedSourceDeletionsRow, error) {
-	rows, err := db.Query(ctx, listQueuedSourceDeletions, maxObjects)
+// Cross-tenant pool, for the collector: one page of the removals due by @due_by, after
+// the cursor (@after_tenant, @after_object) in key order. A run reads every page, so a
+// removal that keeps failing never hides the ones after it.
+func (q *Queries) ListQueuedSourceDeletions(ctx context.Context, db DBTX, arg ListQueuedSourceDeletionsParams) ([]ListQueuedSourceDeletionsRow, error) {
+	rows, err := db.Query(ctx, listQueuedSourceDeletions,
+		arg.DueBy,
+		arg.AfterTenant,
+		arg.AfterObject,
+		arg.MaxObjects,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +241,12 @@ func (q *Queries) ListQueuedSourceDeletions(ctx context.Context, db DBTX, maxObj
 	var items []ListQueuedSourceDeletionsRow
 	for rows.Next() {
 		var i ListQueuedSourceDeletionsRow
-		if err := rows.Scan(&i.TenantID, &i.Digest, &i.ObjectID); err != nil {
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.Digest,
+			&i.ObjectID,
+			&i.Attempts,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -268,12 +299,14 @@ const listStaleSourcePublications = `-- name: ListStaleSourcePublications :many
 SELECT publication_id::text AS publication_id, tenant_id, source_ref, digest
 FROM source_publications
 WHERE created_at < $1::timestamptz
-ORDER BY created_at
-LIMIT $2::int
+  AND publication_id > $2::uuid
+ORDER BY publication_id
+LIMIT $3::int
 `
 
 type ListStaleSourcePublicationsParams struct {
 	StartedBefore pgtype.Timestamptz `json:"started_before"`
+	AfterID       pgtype.UUID        `json:"after_id"`
 	MaxRows       int32              `json:"max_rows"`
 }
 
@@ -286,9 +319,10 @@ type ListStaleSourcePublicationsRow struct {
 
 // tenantpredicate:exempt
 // Cross-tenant pool, for the reconciler: the publishes that started before @started_before
-// and never finished.
+// and never finished: one page after the cursor @after_id in id order, so one that keeps
+// failing to drop never hides the others.
 func (q *Queries) ListStaleSourcePublications(ctx context.Context, db DBTX, arg ListStaleSourcePublicationsParams) ([]ListStaleSourcePublicationsRow, error) {
-	rows, err := db.Query(ctx, listStaleSourcePublications, arg.StartedBefore, arg.MaxRows)
+	rows, err := db.Query(ctx, listStaleSourcePublications, arg.StartedBefore, arg.AfterID, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
@@ -391,6 +425,30 @@ func (q *Queries) QueuedSourceDeletionHeld(ctx context.Context, db DBTX, arg Que
 	var i QueuedSourceDeletionHeldRow
 	err := row.Scan(&i.Queued, &i.Named)
 	return i, err
+}
+
+const recordSourceDeletionFailure = `-- name: RecordSourceDeletionFailure :exec
+UPDATE source_archive_deletions
+SET attempts = attempts + 1, next_attempt_at = $1::timestamptz, last_error = left($2::text, 1000)
+WHERE tenant_id = $3 AND object_id = $4::uuid
+`
+
+type RecordSourceDeletionFailureParams struct {
+	RetryAt  pgtype.Timestamptz `json:"retry_at"`
+	Cause    string             `json:"cause"`
+	TenantID string             `json:"tenant_id"`
+	ObjectID pgtype.UUID        `json:"object_id"`
+}
+
+// A removal that failed stays queued and is retried from @retry_at.
+func (q *Queries) RecordSourceDeletionFailure(ctx context.Context, db DBTX, arg RecordSourceDeletionFailureParams) error {
+	_, err := db.Exec(ctx, recordSourceDeletionFailure,
+		arg.RetryAt,
+		arg.Cause,
+		arg.TenantID,
+		arg.ObjectID,
+	)
+	return err
 }
 
 const recordSourceUpload = `-- name: RecordSourceUpload :exec

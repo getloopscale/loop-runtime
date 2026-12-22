@@ -1044,6 +1044,10 @@ CREATE TABLE public.source_archive_deletions (
     digest text NOT NULL,
     object_id uuid NOT NULL,
     requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT '-infinity'::timestamp with time zone NOT NULL,
+    last_error text,
+    CONSTRAINT source_archive_deletions_attempts_check CHECK ((attempts >= 0)),
     CONSTRAINT source_archive_deletions_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT source_archive_deletions_tenant_id_check CHECK ((tenant_id <> ''::text))
 );

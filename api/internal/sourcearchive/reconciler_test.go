@@ -5,8 +5,10 @@ package sourcearchive_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -50,18 +52,34 @@ type accountingStore struct {
 	rechecked  []string
 	backlog    sourcearchive.Backlog
 	staleAsked time.Time
+	// stale are the unfinished publishes, in id order; failing are the ids
+	// whose drop keeps failing; abandoned are the ids dropped.
+	stale     []sourcearchive.Publication
+	failing   map[string]bool
+	abandoned []string
 }
 
 func (s *accountingStore) PublicationBacklog(context.Context) (sourcearchive.Backlog, error) {
 	return s.backlog, nil
 }
 
-func (s *accountingStore) StalePublications(_ context.Context, startedBefore time.Time, _ int) ([]sourcearchive.Publication, error) {
+func (s *accountingStore) StalePublications(_ context.Context, startedBefore time.Time, afterID string, maxRows int) ([]sourcearchive.Publication, error) {
 	s.staleAsked = startedBefore
-	return nil, nil
+	var page []sourcearchive.Publication
+	for _, p := range s.stale {
+		if p.ID > afterID && len(page) < maxRows {
+			page = append(page, p)
+		}
+	}
+	return page, nil
 }
 
-func (s *accountingStore) AbandonPublication(context.Context, sourcearchive.Publication) error {
+func (s *accountingStore) AbandonPublication(_ context.Context, p sourcearchive.Publication) error {
+	if s.failing[p.ID] {
+		return errors.New("connection reset")
+	}
+	s.abandoned = append(s.abandoned, p.ID)
+	s.stale = slices.DeleteFunc(s.stale, func(q sourcearchive.Publication) bool { return q.ID == p.ID })
 	return nil
 }
 
@@ -162,4 +180,30 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// An unfinished publish whose drop keeps failing does not hold back the ones
+// after it, even one at a time, and the run reports what it kept.
+func TestAStalePublishThatKeepsFailingDoesNotHoldBackTheOthers(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	sources := &accountingStore{
+		stale: []sourcearchive.Publication{
+			{ID: objectID(1), TenantID: "team-1", Ref: "r1", Digest: digest},
+			{ID: objectID(2), TenantID: "team-1", Ref: "r2", Digest: digest},
+		},
+		failing: map[string]bool{objectID(1): true},
+	}
+	r := &sourcearchive.Reconciler{
+		Store: sources, Objects: &pagedBucket{}, Bucket: "b", Batch: 1,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	_, err := r.RunOnce(context.Background())
+
+	if !slices.Equal(sources.abandoned, []string{objectID(2)}) {
+		t.Fatalf("abandoned %v, want the publish after the failing one", sources.abandoned)
+	}
+	if !errors.Is(err, sourcearchive.ErrRunIncomplete) {
+		t.Fatalf("RunOnce = %v, want ErrRunIncomplete for the publish it kept", err)
+	}
 }

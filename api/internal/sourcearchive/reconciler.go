@@ -5,6 +5,7 @@ package sourcearchive
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -51,9 +52,10 @@ type Backlog struct {
 type ReconcileStore interface {
 	// PublicationBacklog counts the publishes in flight, for the metrics.
 	PublicationBacklog(ctx context.Context) (Backlog, error)
-	// StalePublications lists at most max publishes that started before
-	// startedBefore and never finished, across tenants.
-	StalePublications(ctx context.Context, startedBefore time.Time, max int) ([]Publication, error)
+	// StalePublications lists, in id order after the id afterID (empty for
+	// the first page), at most max publishes that started before startedBefore
+	// and never finished, across tenants.
+	StalePublications(ctx context.Context, startedBefore time.Time, afterID string, max int) ([]Publication, error)
 	// AbandonPublication drops one unfinished publish, under the archive's
 	// lock, with the reference it reserved if that never became resolvable.
 	AbandonPublication(ctx context.Context, p Publication) error
@@ -177,16 +179,35 @@ func (r *Reconciler) runOnce(ctx context.Context) (int, error) {
 	}
 	r.metrics().PublicationBacklog(backlog.Pending, oldest)
 
-	publications, err := r.Store.StalePublications(ctx, now().Add(-stale), batch)
-	if err != nil {
-		return 0, fmt.Errorf("source reconciler: list unfinished publishes: %w", err)
-	}
-	for _, p := range publications {
-		if err := r.Store.AbandonPublication(ctx, p); err != nil {
-			logger.Error("source reconciler: unfinished publish kept after a failure", "tenant_id", p.TenantID, "publication_id", p.ID, "error", err)
+	// Every stale publish, a page at a time after the last id of the page
+	// before, so one that keeps failing to drop never hides the others.
+	var kept []error
+	startedBefore := now().Add(-stale)
+	for afterID := ""; ; {
+		publications, err := r.Store.StalePublications(ctx, startedBefore, afterID, batch)
+		if err != nil {
+			return 0, fmt.Errorf("source reconciler: list unfinished publishes after %q: %w", afterID, err)
 		}
+		for _, p := range publications {
+			if err := r.Store.AbandonPublication(ctx, p); err != nil {
+				logger.Error("source reconciler: unfinished publish kept after a failure", "tenant_id", p.TenantID, "publication_id", p.ID, "error", err)
+				kept = append(kept, fmt.Errorf("abandon the publish %s of %s: %w", p.ID, p.TenantID, err))
+			}
+		}
+		if len(publications) < batch {
+			break
+		}
+		afterID = publications[len(publications)-1].ID
 	}
+	removed, err := r.settleBucket(ctx, batch, logger)
+	if len(kept) > 0 {
+		err = errors.Join(err, fmt.Errorf("%w: %d unfinished publishes kept after a failure: %w", ErrRunIncomplete, len(kept), errors.Join(kept...)))
+	}
+	return removed, err
+}
 
+// settleBucket removes the orphans of the bucket, a page at a time.
+func (r *Reconciler) settleBucket(ctx context.Context, batch int, logger *slog.Logger) (int, error) {
 	removed := 0
 	after := ""
 	for {
