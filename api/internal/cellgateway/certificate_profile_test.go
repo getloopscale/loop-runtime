@@ -141,8 +141,8 @@ func TestGatewayStopsServingAConnectionWhoseCertificateExpired(t *testing.T) {
 	}
 }
 
-// The answer to the first request past the maximum connection age closes the connection,
-// and the next request opens a new one, with a new handshake.
+// The answer to the first request at the maximum connection age or past it closes the
+// connection, and the next request opens a new one, with a new handshake.
 func TestGatewayClosesAConnectionPastItsMaximumAge(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active"})
 	c, dials := g.countingClient(t, "cell-0")
@@ -167,11 +167,11 @@ func TestGatewayClosesAConnectionPastItsMaximumAge(t *testing.T) {
 	if ask() {
 		t.Fatal("a new connection was closed")
 	}
-	g.clock.advance(testMaxConnectionAge - time.Second)
+	g.clock.advance(testMaxConnectionAge - time.Nanosecond)
 	if closed := ask(); closed || dials.Load() != 1 {
 		t.Fatalf("before the maximum age: close %v after %d connections, want the first one kept", closed, dials.Load())
 	}
-	g.clock.advance(time.Second)
+	g.clock.advance(time.Nanosecond)
 	if !ask() {
 		t.Fatal("at the maximum age the connection was kept")
 	}

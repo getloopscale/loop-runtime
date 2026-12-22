@@ -42,8 +42,8 @@ type Config struct {
 	// request's certificate is verified against it again.
 	ClientCAs func() (*x509.CertPool, error)
 	// MaxConnectionAge bounds how long one connection is served: the answer to the first
-	// request past it closes the connection, so the cell opens a new one with a new
-	// handshake.
+	// request at or past it closes the connection, so the cell opens a new one with a new
+	// handshake. An idle connection closes at the server's idle timeout.
 	MaxConnectionAge time.Duration
 	// Now is the clock the gateway checks certificates and connection ages with; nil is
 	// time.Now.

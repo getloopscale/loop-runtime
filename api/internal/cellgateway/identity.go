@@ -17,8 +17,10 @@
 //   - Every request, not only every connection, verifies the certificate again against
 //     the bundle on disk at that moment, and checks that the cell's status is one the
 //     gateway serves (active, draining or maintenance). A certificate that expired, or
-//     whose CA left the bundle, is refused on a connection opened before; and no
-//     connection lives past the maximum connection age, so a new handshake follows.
+//     whose CA left the bundle, is refused on a connection opened before. The answer to
+//     the first request at or past the maximum connection age closes the connection, so
+//     the next request makes a new handshake; an idle connection closes at the server's
+//     idle timeout.
 //   - Revoking one certificate before it expires, without taking its CA out of the
 //     bundle, is the issuer's part: short-lived certificates, or a deny list the gateway
 //     would read.

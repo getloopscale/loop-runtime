@@ -66,10 +66,13 @@ type gateway struct {
 	clock    *clock
 }
 
-// clock is the gateway's clock in a test: real time, moved forward by advance.
-type clock struct{ offset atomic.Int64 }
+// clock is the gateway's clock in a test: fixed at its start, moved only by advance.
+type clock struct {
+	start  time.Time
+	offset atomic.Int64
+}
 
-func (c *clock) Now() time.Time { return time.Now().Add(time.Duration(c.offset.Load())) }
+func (c *clock) Now() time.Time { return c.start.Add(time.Duration(c.offset.Load())) }
 
 func (c *clock) advance(d time.Duration) { c.offset.Add(int64(d)) }
 
@@ -78,7 +81,7 @@ const testMaxConnectionAge = 10 * time.Minute
 
 func startGateway(t *testing.T, reg registry) *gateway {
 	t.Helper()
-	g := &gateway{serverCA: cellgatewaytest.NewCA(t, "server"), cellCA: cellgatewaytest.NewCA(t, "cells"), dir: t.TempDir(), outbox: &recordingOutbox{}, clock: &clock{}}
+	g := &gateway{serverCA: cellgatewaytest.NewCA(t, "server"), cellCA: cellgatewaytest.NewCA(t, "cells"), dir: t.TempDir(), outbox: &recordingOutbox{}, clock: &clock{start: time.Now()}}
 	_, certPEM, keyPEM := g.serverCA.Issue(t, cellgatewaytest.ServerLeaf())
 	creds := &cellgateway.FileCredentials{
 		CertFile:     cellgatewaytest.WriteFile(t, g.dir, "tls.crt", certPEM),
