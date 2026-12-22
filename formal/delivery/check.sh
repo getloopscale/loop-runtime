@@ -114,6 +114,13 @@ check ack-without-uid AckAttempt property:AckSound 10
 check ack-without-digest AckAttempt property:AckSound 10
 check ack-without-lease AckAttempt property:AckSound 10
 
+# Status sequence and resource UID binding across a recreated resource.
+check status-binding StatusBinding pass 10
+check status-without-durable-seq StatusBinding invariant:BoundIncarnationAudible 10
+check status-without-bound-uid StatusBinding invariant:AcceptedFromBound 10
+check status-without-retired StatusBinding invariant:NoRetiredAccepted 10
+check status-without-invalidation StatusBinding invariant:AcceptedFromBound 10
+
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20
 check without-tomb DeliveryProtocol invariant:NoLeftoverAfterDelete 20
