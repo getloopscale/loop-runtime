@@ -14,8 +14,9 @@ import (
 
 // The source collector and reconciler sweep source_archives,
 // source_publications and source_archive_deletions over the background pool.
-// A role that crosses tenants on audit_log only would pass a guard that looks
-// at audit_log alone, and the source loops would then find nothing, silently.
+// A role that crosses tenants on audit_log and builds only would pass a guard
+// that looks at those alone, and the source loops would then find nothing,
+// silently.
 func TestBackgroundPoolReach_RoleWithoutTheSourceTablesRefused(t *testing.T) {
 	ctx, super := auditPool(t, "LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL", "superuser")
 	const role, password = "loop_runtime_partial_worker", "partial-worker-fixture"
@@ -28,8 +29,9 @@ func TestBackgroundPoolReach_RoleWithoutTheSourceTablesRefused(t *testing.T) {
 	drop := func() {
 		for _, sql := range []string{
 			`DROP POLICY IF EXISTS audit_log_partial_worker ON audit_log`,
+			`DROP POLICY IF EXISTS builds_partial_worker ON builds`,
 			`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'loop_runtime_partial_worker') THEN
-			   REVOKE ALL ON audit_log, source_archives, source_publications, source_archive_deletions FROM loop_runtime_partial_worker;
+			   REVOKE ALL ON audit_log, builds, source_archives, source_publications, source_archive_deletions FROM loop_runtime_partial_worker;
 			   DROP ROLE loop_runtime_partial_worker; END IF; END $$`,
 		} {
 			if _, err := super.Exec(ctx, sql); err != nil {
@@ -40,8 +42,9 @@ func TestBackgroundPoolReach_RoleWithoutTheSourceTablesRefused(t *testing.T) {
 	drop()
 	t.Cleanup(drop)
 	exec(`CREATE ROLE ` + role + ` LOGIN PASSWORD '` + password + `'`)
-	exec(`GRANT SELECT ON audit_log, source_archives, source_publications, source_archive_deletions TO ` + role)
+	exec(`GRANT SELECT, DELETE ON audit_log, builds, source_archives, source_publications, source_archive_deletions TO ` + role)
 	exec(`CREATE POLICY audit_log_partial_worker ON audit_log TO ` + role + ` USING (true)`)
+	exec(`CREATE POLICY builds_partial_worker ON builds TO ` + role + ` USING (true)`)
 
 	dsn, err := url.Parse(os.Getenv("LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL"))
 	if err != nil {

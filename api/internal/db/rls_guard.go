@@ -195,19 +195,79 @@ func MeasureBackgroundReach(ctx context.Context, pool *pgxpool.Pool, probeTable 
 // retention never ran is not.
 func AssertBackgroundPoolCrossTenant(ctx context.Context, pool *pgxpool.Pool) error {
 	for _, table := range backgroundSweptTables {
-		if err := assertBackgroundReach(ctx, pool, table); err != nil {
+		if err := assertBackgroundReach(ctx, pool, table.name); err != nil {
 			return err
+		}
+		for _, command := range table.commands {
+			if err := assertCommandReach(ctx, pool, table.name, command); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-// backgroundSweptTables are the tables the background loops sweep across
-// tenants and whose reach the guard checks one by one: a role with a named
-// policy on one table and none on another would sweep the second silently.
-// audit_log stands for the retention and reconcile loops; the source tables
-// are swept by the source collector and reconciler.
-var backgroundSweptTables = []string{"audit_log", "source_archives", "source_publications", "source_archive_deletions"}
+// backgroundSweptTables are the tables the background loops read or change
+// across tenants, with the commands they run there; the guard checks each one:
+// a role with a named policy on one table and none on another would sweep the
+// second silently. audit_log stands for the retention and reconcile loops; the
+// source tables are swept by the source collector and reconciler, and builds is
+// what the collector reads to keep an archive a build names: a worker that
+// cannot see a build would collect the archive it uses.
+var backgroundSweptTables = []struct {
+	name     string
+	commands []string
+}{
+	{"audit_log", []string{"SELECT", "DELETE"}},
+	{"builds", []string{"SELECT"}},
+	{"source_archives", []string{"SELECT", "UPDATE", "DELETE"}},
+	{"source_publications", []string{"SELECT", "DELETE"}},
+	{"source_archive_deletions", []string{"SELECT", "DELETE"}},
+}
+
+// assertCommandReach refuses a pool that cannot run command on every row of
+// table: the role lacks the privilege, no named permissive policy admits every
+// row for that command, or a restrictive policy that applies to the role
+// narrows it (restrictive policies are AND-ed with the permissive ones).
+func assertCommandReach(ctx context.Context, pool *pgxpool.Pool, table, command string) error {
+	var granted, admitted bool
+	var narrowing string
+	if err := pool.QueryRow(ctx,
+		`SELECT has_table_privilege(current_user, format('public.%I', $1::text), $2::text),
+		        EXISTS (SELECT 1 FROM pg_policies
+		                 WHERE schemaname = 'public' AND tablename = $1
+		                   AND permissive = 'PERMISSIVE'
+		                   AND current_user = ANY(roles)
+		                   AND cmd IN ('ALL', $2)
+		                   AND (qual IS NULL OR qual = 'true')),
+		        COALESCE((SELECT string_agg(policyname, ', ' ORDER BY policyname) FROM pg_policies
+		                   WHERE schemaname = 'public' AND tablename = $1
+		                     AND permissive = 'RESTRICTIVE'
+		                     AND (current_user = ANY(roles) OR 'public' = ANY(roles))
+		                     AND cmd IN ('ALL', $2)
+		                     AND NOT (COALESCE(qual, 'true') = 'true' AND COALESCE(with_check, 'true') = 'true')), '')`,
+		table, command,
+	).Scan(&granted, &admitted, &narrowing); err != nil {
+		return fmt.Errorf("db: cannot verify %s on %s for the background pool: %w", command, table, err)
+	}
+	var cause string
+	switch {
+	case !granted:
+		cause = fmt.Sprintf("the role holds no %s privilege on %s", command, table)
+	case !admitted:
+		cause = fmt.Sprintf("no permissive policy on %s names this role for %s and admits every row", table, command)
+	case narrowing != "":
+		cause = fmt.Sprintf("the restrictive policies %s on %s narrow %s for this role", narrowing, table, command)
+	default:
+		return nil
+	}
+	return fmt.Errorf(
+		"db: refusing to start background loops — the pool cannot %s every row of %s: %s; the loops "+
+			"would act on part of the tenants silently.\n"+
+			"  fix:   set LOOP_RUNTIME_WORKER_DATABASE_URL to the loop_runtime_worker role, whose grants and named "+
+			"*_worker_cross_tenant policies the migrations create",
+		command, table, cause)
+}
 
 func assertBackgroundReach(ctx context.Context, pool *pgxpool.Pool, probeTable string) error {
 	posture, err := MeasureBackgroundReach(ctx, pool, probeTable)
