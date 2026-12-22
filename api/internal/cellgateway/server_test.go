@@ -20,8 +20,8 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/cellgateway"
-	"github.com/getloopscale/loop-runtime/api/internal/cellgateway/cellgatewaytest"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi/cellapitest"
 )
 
 const trustDomain = "cells.test"
@@ -109,8 +109,8 @@ func (o *recordingOutbox) claimed() []string {
 // gateway is a running cell gateway with its CA and files.
 type gateway struct {
 	url      string
-	serverCA *cellgatewaytest.CA
-	cellCA   *cellgatewaytest.CA
+	serverCA *cellapitest.CA
+	cellCA   *cellapitest.CA
 	dir      string
 	outbox   *recordingOutbox
 	clock    *clock
@@ -131,12 +131,12 @@ const testMaxConnectionAge = 10 * time.Minute
 
 func startGateway(t *testing.T, reg registry) *gateway {
 	t.Helper()
-	g := &gateway{serverCA: cellgatewaytest.NewCA(t, "server"), cellCA: cellgatewaytest.NewCA(t, "cells"), dir: t.TempDir(), outbox: &recordingOutbox{}, clock: &clock{start: time.Now()}}
-	_, certPEM, keyPEM := g.serverCA.Issue(t, cellgatewaytest.ServerLeaf())
+	g := &gateway{serverCA: cellapitest.NewCA(t, "server"), cellCA: cellapitest.NewCA(t, "cells"), dir: t.TempDir(), outbox: &recordingOutbox{}, clock: &clock{start: time.Now()}}
+	_, certPEM, keyPEM := g.serverCA.Issue(t, cellapitest.ServerLeaf())
 	creds := &cellgateway.FileCredentials{
-		CertFile:     cellgatewaytest.WriteFile(t, g.dir, "tls.crt", certPEM),
-		KeyFile:      cellgatewaytest.WriteFile(t, g.dir, "tls.key", keyPEM),
-		ClientCAFile: cellgatewaytest.WriteFile(t, g.dir, "ca.crt", g.cellCA.PEM),
+		CertFile:     cellapitest.WriteFile(t, g.dir, "tls.crt", certPEM),
+		KeyFile:      cellapitest.WriteFile(t, g.dir, "tls.key", keyPEM),
+		ClientCAFile: cellapitest.WriteFile(t, g.dir, "ca.crt", g.cellCA.PEM),
 	}
 	if err := creds.Load(); err != nil {
 		t.Fatal(err)
@@ -189,15 +189,15 @@ func (g *gateway) post(t *testing.T, c *http.Client, path, body string) (int, []
 // still valid, never reaches a route.
 func TestGatewayRefusesAConnectionWithoutAValidCellCertificate(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active"})
-	other := cellgatewaytest.NewCA(t, "other")
-	fromOther, _, _ := other.Issue(t, cellgatewaytest.CellLeaf(trustDomain, "cell-0"))
-	serverUsage := cellgatewaytest.CellLeaf(trustDomain, "cell-0")
+	other := cellapitest.NewCA(t, "other")
+	fromOther, _, _ := other.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
+	serverUsage := cellapitest.CellLeaf(trustDomain, "cell-0")
 	serverUsage.Usage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
 	withServerUsage, _, _ := g.cellCA.Issue(t, serverUsage)
-	expiredLeaf := cellgatewaytest.CellLeaf(trustDomain, "cell-0")
+	expiredLeaf := cellapitest.CellLeaf(trustDomain, "cell-0")
 	expiredLeaf.NotBefore, expiredLeaf.NotAfter = time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour)
 	expired, _, _ := g.cellCA.Issue(t, expiredLeaf)
-	futureLeaf := cellgatewaytest.CellLeaf(trustDomain, "cell-0")
+	futureLeaf := cellapitest.CellLeaf(trustDomain, "cell-0")
 	futureLeaf.NotBefore, futureLeaf.NotAfter = time.Now().Add(time.Hour), time.Now().Add(2*time.Hour)
 	future, _, _ := g.cellCA.Issue(t, futureLeaf)
 	for name, cert := range map[string]*tls.Certificate{
@@ -208,7 +208,7 @@ func TestGatewayRefusesAConnectionWithoutAValidCellCertificate(t *testing.T) {
 			t.Errorf("%s: status %d, want the handshake refused", name, status)
 		}
 	}
-	valid, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, "cell-0"))
+	valid, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
 	tls12 := g.client(&valid)
 	tls12.Transport.(*http.Transport).TLSClientConfig.MinVersion = tls.VersionTLS12
 	tls12.Transport.(*http.Transport).TLSClientConfig.MaxVersion = tls.VersionTLS12
@@ -224,7 +224,7 @@ func TestGatewayRefusesAConnectionWithoutAValidCellCertificate(t *testing.T) {
 // body that names one is not a claim request.
 func TestGatewayServesACellOnlyAsItsCertificateNamesIt(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active", "cell-1": "active"})
-	cell0, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, "cell-0"))
+	cell0, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
 	status, raw, err := g.claim(t, g.client(&cell0), `{"batch":2}`)
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("claim as cell-0: %d %s, %v", status, raw, err)
@@ -240,8 +240,8 @@ func TestGatewayServesACellOnlyAsItsCertificateNamesIt(t *testing.T) {
 	if status, _, err := g.claim(t, g.client(&cell0), `{"batch":1,"cell_id":"cell-1"}`); err != nil || status != http.StatusBadRequest {
 		t.Fatalf("claim naming cell-1 in the body: %d, %v, want 400", status, err)
 	}
-	for name, leaf := range map[string]cellgatewaytest.Leaf{
-		"another trust domain": cellgatewaytest.CellLeaf("other.test", "cell-1"),
+	for name, leaf := range map[string]cellapitest.Leaf{
+		"another trust domain": cellapitest.CellLeaf("other.test", "cell-1"),
 		"no URI SAN":           {Usage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}},
 	} {
 		cert, _, _ := g.cellCA.Issue(t, leaf)
@@ -263,7 +263,7 @@ func TestGatewayAdmitsOnlyARegisteredCellThatIsNotRetired(t *testing.T) {
 		"cell-active": http.StatusOK, "cell-draining": http.StatusOK, "cell-retired": http.StatusForbidden,
 		"cell-unknown": http.StatusForbidden, "cell-down": http.StatusServiceUnavailable,
 	} {
-		cert, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, cellID))
+		cert, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, cellID))
 		if status, _, err := g.claim(t, g.client(&cert), `{"batch":1}`); err != nil || status != want {
 			t.Errorf("%s: %d, %v, want %d", cellID, status, err, want)
 		}
@@ -273,7 +273,7 @@ func TestGatewayAdmitsOnlyARegisteredCellThatIsNotRetired(t *testing.T) {
 // A claim asks for 1 to MaxBatch commands, in a body of one known field.
 func TestGatewayRefusesAMalformedClaimRequest(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active"})
-	cell0, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, "cell-0"))
+	cell0, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
 	for _, body := range []string{``, `{}`, `{"batch":0}`, `{"batch":9}`, `{"batch":-1}`, `not json`, `{"batch":1}{"batch":1}x`, `{"batch":1}x`, `{"batch":1}{}`, `{"batch":"1"}`} {
 		if status, _, err := g.claim(t, g.client(&cell0), body); err != nil || status != http.StatusBadRequest {
 			t.Errorf("body %q: %d, %v, want 400", body, status, err)

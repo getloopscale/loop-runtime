@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 // Outbox is what the gateway asks of the delivery outbox for a cell. Every call names the
@@ -27,12 +28,6 @@ type Outbox interface {
 	Fail(ctx context.Context, claim ports.DeliveryClaim, reason string) error
 	ReportStatus(ctx context.Context, status ports.DeliveryStatus) error
 }
-
-// MaxRetryAfter bounds how long a cell may give a command back for.
-const MaxRetryAfter = time.Hour
-
-// maxReasonBytes bounds the reason a cell gives for deferring or failing a command.
-const maxReasonBytes = 1024
 
 // CellRegistry answers whether a cell is registered and in which status.
 type CellRegistry interface {
@@ -105,11 +100,11 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/cell/commands/claim", cfg.claim)
-	mux.HandleFunc("POST /v1/cell/commands/{id}/acknowledge", cfg.acknowledge)
-	mux.HandleFunc("POST /v1/cell/commands/{id}/defer", cfg.deferCommand)
-	mux.HandleFunc("POST /v1/cell/commands/{id}/fail", cfg.fail)
-	mux.HandleFunc("POST /v1/cell/statuses", cfg.reportStatus)
+	mux.HandleFunc(cellapi.RouteClaim, cfg.claim)
+	mux.HandleFunc(cellapi.RouteAcknowledge, cfg.acknowledge)
+	mux.HandleFunc(cellapi.RouteDefer, cfg.deferCommand)
+	mux.HandleFunc(cellapi.RouteFail, cfg.fail)
+	mux.HandleFunc(cellapi.RouteReportStatus, cfg.reportStatus)
 	return cfg.authenticate(mux), nil
 }
 
@@ -142,85 +137,62 @@ func (cfg Config) authenticate(next http.Handler) http.Handler {
 			w.Header().Set("Connection", "close")
 		}
 		if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
-			cfg.writeError(w, http.StatusUnauthorized, codeUnauthenticated, "a verified client certificate is required")
+			cfg.writeError(w, http.StatusUnauthorized, cellapi.CodeUnauthenticated, "a verified client certificate is required")
 			return
 		}
 		roots, err := cfg.ClientCAs()
 		if err != nil {
 			cfg.Logger.Error("cell gateway: read the client CA bundle", "error", err)
-			cfg.writeError(w, http.StatusServiceUnavailable, codeUnavailable, "the client CA bundle is unavailable")
+			cfg.writeError(w, http.StatusServiceUnavailable, cellapi.CodeUnavailable, "the client CA bundle is unavailable")
 			return
 		}
 		if err := verifyCellCertificate(r.TLS.PeerCertificates, roots, now); err != nil {
-			cfg.writeError(w, http.StatusUnauthorized, codeUnauthenticated, err.Error())
+			cfg.writeError(w, http.StatusUnauthorized, cellapi.CodeUnauthenticated, err.Error())
 			return
 		}
 		id, err := CellIdentityOf(r.TLS.PeerCertificates[0], cfg.TrustDomain)
 		if err != nil {
-			cfg.writeError(w, http.StatusUnauthorized, codeUnauthenticated, err.Error())
+			cfg.writeError(w, http.StatusUnauthorized, cellapi.CodeUnauthenticated, err.Error())
 			return
 		}
 		status, err := cfg.Registry.CellStatus(r.Context(), id.CellID)
 		switch {
 		case errors.Is(err, ErrCellNotServed):
-			cfg.writeError(w, http.StatusForbidden, codeForbidden, fmt.Sprintf("cell %s is not registered", id.CellID))
+			cfg.writeError(w, http.StatusForbidden, cellapi.CodeForbidden, fmt.Sprintf("cell %s is not registered", id.CellID))
 			return
 		case err != nil:
 			cfg.Logger.Error("cell gateway: read the cell registry", "cell_id", id.CellID, "error", err)
-			cfg.writeError(w, http.StatusServiceUnavailable, codeUnavailable, "the cell registry is unavailable")
+			cfg.writeError(w, http.StatusServiceUnavailable, cellapi.CodeUnavailable, "the cell registry is unavailable")
 			return
 		case !servedStatuses[status]:
-			cfg.writeError(w, http.StatusForbidden, codeForbidden, fmt.Sprintf("cell %s is %q, which the gateway does not serve", id.CellID, status))
+			cfg.writeError(w, http.StatusForbidden, cellapi.CodeForbidden, fmt.Sprintf("cell %s is %q, which the gateway does not serve", id.CellID, status))
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))
 	})
 }
 
-type claimRequest struct {
-	Batch int32 `json:"batch"`
-}
-
-type claimedCommand struct {
-	ID             string    `json:"id"`
-	ClaimID        string    `json:"claim_id"`
-	ClaimExpiresAt time.Time `json:"claim_expires_at"`
-	TenantID       string    `json:"tenant_id"`
-	EnvironmentUID string    `json:"environment_uid"`
-	PlacementEpoch int64     `json:"placement_epoch"`
-	Revision       int64     `json:"revision"`
-	Kind           string    `json:"kind"`
-	OperationID    string    `json:"operation_id"`
-	OperationKind  string    `json:"operation_kind"`
-	SnapshotDigest string    `json:"snapshot_digest"`
-	Snapshot       []byte    `json:"snapshot"`
-}
-
-type claimResponse struct {
-	Commands []claimedCommand `json:"commands"`
-}
-
 // claim hands the authenticated cell its due commands under a new claim. The cell comes
 // from the certificate only; the body says how many commands, and nothing else.
 func (cfg Config) claim(w http.ResponseWriter, r *http.Request) {
 	id, _ := IdentityFrom(r.Context())
-	var req claimRequest
+	var req cellapi.ClaimRequest
 	if !cfg.decode(w, r, "claim request", &req) {
 		return
 	}
 	if req.Batch < 1 || req.Batch > cfg.MaxBatch {
-		cfg.writeError(w, http.StatusBadRequest, codeInvalidRequest, fmt.Sprintf("batch %d is outside 1 to %d", req.Batch, cfg.MaxBatch))
+		cfg.writeError(w, http.StatusBadRequest, cellapi.CodeInvalidRequest, fmt.Sprintf("batch %d is outside 1 to %d", req.Batch, cfg.MaxBatch))
 		return
 	}
 	got, err := cfg.Outbox.Claim(r.Context(), id.CellID, cfg.Lease, req.Batch)
 	if err != nil {
 		cfg.Logger.Error("cell gateway: claim", "cell_id", id.CellID, "error", err)
-		cfg.writeError(w, http.StatusServiceUnavailable, codeUnavailable, "the outbox is unavailable")
+		cfg.writeError(w, http.StatusServiceUnavailable, cellapi.CodeUnavailable, "the outbox is unavailable")
 		return
 	}
-	out := claimResponse{Commands: make([]claimedCommand, 0, len(got))}
+	out := cellapi.ClaimResponse{Commands: make([]cellapi.Command, 0, len(got))}
 	for _, c := range got {
-		out.Commands = append(out.Commands, claimedCommand{
+		out.Commands = append(out.Commands, cellapi.Command{
 			ID: c.ID, ClaimID: c.ClaimID, ClaimExpiresAt: c.ClaimExpiresAt, TenantID: c.TenantID,
 			EnvironmentUID: c.EnvironmentUID, PlacementEpoch: c.PlacementEpoch, Revision: c.Revision,
 			Kind: string(c.Kind), OperationID: c.OperationID, OperationKind: string(c.OperationKind),
@@ -230,21 +202,22 @@ func (cfg Config) claim(w http.ResponseWriter, r *http.Request) {
 	cfg.writeJSON(w, http.StatusOK, out)
 }
 
-// decode reads the body as exactly one JSON object of v's fields, at most maxBodyBytes, or
+// decode reads the body as exactly one JSON object of v's fields, at most
+// cellapi.MaxRequestBytes, or
 // answers 400 and returns false.
 func (cfg Config) decode(w http.ResponseWriter, r *http.Request, what string, v any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, cellapi.MaxRequestBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
-		cfg.writeError(w, http.StatusBadRequest, codeInvalidRequest, "the body is not a "+what+": "+err.Error())
+		cfg.writeError(w, http.StatusBadRequest, cellapi.CodeInvalidRequest, "the body is not a "+what+": "+err.Error())
 		return false
 	}
 	switch err := dec.Decode(&struct{}{}); {
 	case err == nil:
-		cfg.writeError(w, http.StatusBadRequest, codeInvalidRequest, "the body holds more than one "+what)
+		cfg.writeError(w, http.StatusBadRequest, cellapi.CodeInvalidRequest, "the body holds more than one "+what)
 		return false
 	case !errors.Is(err, io.EOF):
-		cfg.writeError(w, http.StatusBadRequest, codeInvalidRequest, "the body does not end after the "+what+": "+err.Error())
+		cfg.writeError(w, http.StatusBadRequest, cellapi.CodeInvalidRequest, "the body does not end after the "+what+": "+err.Error())
 		return false
 	}
 	return true
@@ -259,12 +232,6 @@ func (cfg Config) writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
-// errorResponse is every refusal: code is what the agent acts on, error is for people.
-type errorResponse struct {
-	Code  string `json:"code"`
-	Error string `json:"error"`
-}
-
 func (cfg Config) writeError(w http.ResponseWriter, status int, code, message string) {
-	cfg.writeJSON(w, status, errorResponse{Code: code, Error: message})
+	cfg.writeJSON(w, status, cellapi.ErrorResponse{Code: code, Error: message})
 }
