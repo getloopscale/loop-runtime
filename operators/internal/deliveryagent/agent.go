@@ -20,6 +20,7 @@ import (
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -252,6 +253,9 @@ func (a *Agent) target(ctx context.Context, cmd cellapi.Command) (target, *outco
 		o := giveBack(RetryWrite, "list the cell's registrations: %v", err)
 		return target{}, &o
 	}
+	// The environment UID binds the command to its registration: the API generates it and
+	// it is unique across tenants. The command's tenant is the API's tenant ID, which the
+	// registration does not carry (it names the tenant by UUID), so it is not compared.
 	var found []loopruntimev1.EnvironmentRegistration
 	for _, r := range regs.Items {
 		if r.Spec.Identity.EnvironmentUID == cmd.EnvironmentUID && r.Spec.CellID == a.cfg.CellID {
@@ -269,9 +273,6 @@ func (a *Agent) target(ctx context.Context, cmd cellapi.Command) (target, *outco
 	}
 	reg := found[0]
 	switch {
-	case reg.Spec.Identity.TenantUID != cmd.TenantID:
-		o := failWith("the registration of environment %s names tenant %s, not %s", cmd.EnvironmentUID, reg.Spec.Identity.TenantUID, cmd.TenantID)
-		return target{}, &o
 	case reg.Spec.Tombstone != nil && reg.Spec.Tombstone.DeletedUpToEpoch >= cmd.PlacementEpoch:
 		o := failWith("environment %s is deleted in the cell up to epoch %d", cmd.EnvironmentUID, reg.Spec.Tombstone.DeletedUpToEpoch)
 		return target{}, &o
@@ -316,24 +317,34 @@ func keyOf(r *loopruntimev1.EnvironmentRelease) key { return key{r.Spec.Epoch, r
 // failure leaves the outcome to the read-back, because a write whose answer was lost may
 // still have landed.
 func (a *Agent) write(ctx context.Context, cmd cellapi.Command, t target, current *loopruntimev1.EnvironmentRelease) *outcome {
-	metadata := map[string]any{"name": ReleaseName, "namespace": t.namespace}
-	if current != nil {
-		metadata["resourceVersion"] = current.ResourceVersion
-	}
-	u := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": loopruntimev1.GroupVersion.String(),
-		"kind":       "EnvironmentRelease",
-		"metadata":   metadata,
-		"spec": map[string]any{
-			"identity": map[string]any{
-				"tenantUID": t.identity.TenantUID, "projectUID": t.identity.ProjectUID, "environmentUID": t.identity.EnvironmentUID,
+	var err error
+	if current == nil {
+		// Absent when read: create it, so a release another writer created since is
+		// refused (AlreadyExists) rather than written over unread. A server-side apply
+		// with no resourceVersion would create or update, whichever it finds.
+		err = a.cfg.Writer.Create(ctx, &loopruntimev1.EnvironmentRelease{
+			ObjectMeta: metav1.ObjectMeta{Name: ReleaseName, Namespace: t.namespace},
+			Spec: loopruntimev1.EnvironmentReleaseSpec{
+				Identity: t.identity, Epoch: cmd.PlacementEpoch, Revision: cmd.Revision, Snapshot: cmd.Snapshot,
 			},
-			"epoch":    cmd.PlacementEpoch,
-			"revision": cmd.Revision,
-			"snapshot": base64.StdEncoding.EncodeToString(cmd.Snapshot),
-		},
-	}}
-	err := a.cfg.Writer.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(FieldOwner), client.ForceOwnership)
+		}, client.FieldOwner(FieldOwner))
+	} else {
+		// Present when read: apply the spec over that version only.
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": loopruntimev1.GroupVersion.String(),
+			"kind":       "EnvironmentRelease",
+			"metadata":   map[string]any{"name": ReleaseName, "namespace": t.namespace, "resourceVersion": current.ResourceVersion},
+			"spec": map[string]any{
+				"identity": map[string]any{
+					"tenantUID": t.identity.TenantUID, "projectUID": t.identity.ProjectUID, "environmentUID": t.identity.EnvironmentUID,
+				},
+				"epoch":    cmd.PlacementEpoch,
+				"revision": cmd.Revision,
+				"snapshot": base64.StdEncoding.EncodeToString(cmd.Snapshot),
+			},
+		}}
+		err = a.cfg.Writer.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(FieldOwner), client.ForceOwnership)
+	}
 	switch {
 	case err == nil:
 		return nil

@@ -107,6 +107,44 @@ func TestAgentNeverWritesAnOlderKey(t *testing.T) {
 	}
 }
 
+// The outbox names a tenant by the API's tenant ID ("tn-..."), the registration by a UUID:
+// the two never compare equal, and a command is not failed for it. The environment UID is
+// unique across tenants in the API and binds the command to its registration.
+func TestAgentDeliversWhateverTheTenantIDLooksLike(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{}
+	a := newAgent(t, g, nil)
+	cmd := e.command(1, 1, "snapshot")
+	cmd.TenantID = "tn-dout-a"
+	wantAck(t, e, cmd, roundOn(t, a, g, cmd))
+	if r := e.release(t); r.Spec.Identity != e.id {
+		t.Fatalf("release identity %+v, want the registration's %+v", r.Spec.Identity, e.id)
+	}
+}
+
+// Row 10b: another writer creates the release between the agent's read, which found none,
+// and its write. The agent creates only what is absent: it does not write over a release
+// it never read, and gives the command back to be read again.
+func TestAgentCreatesOnlyARelease(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{}
+	w := &writer{Client: agent, before: func() {
+		other := e.command(1, 1, "one")
+		if err := agent.Create(context.Background(), &loopruntimev1.EnvironmentRelease{
+			ObjectMeta: metav1.ObjectMeta{Name: deliveryagent.ReleaseName, Namespace: e.namespace},
+			Spec:       loopruntimev1.EnvironmentReleaseSpec{Identity: e.id, Epoch: 1, Revision: 1, Snapshot: other.Snapshot},
+		}); err != nil {
+			t.Errorf("the other writer: %v", err)
+		}
+	}}
+	a := newAgent(t, g, func(c *deliveryagent.Config) { c.Writer = w })
+	cmd := e.command(1, 2, "two")
+	wantDeferral(t, roundOn(t, a, g, cmd), cmd, deliveryagent.RetryWrite, "changed while it was written")
+	if r := e.release(t); r.Spec.Revision != 1 {
+		t.Fatalf("release at revision %d, want the other writer's 1", r.Spec.Revision)
+	}
+}
+
 // Row 10: another writer changes the release between the agent's read and its write
 // (an agent that lost the lease, or the new leader). The write is conditional on what
 // was read, so it is refused, and the command is given back to be read again.
@@ -206,11 +244,6 @@ func TestAgentFollowsTheCellsRegistration(t *testing.T) {
 	cmd := otherCell.command(1, 1, "x")
 	wantDeferral(t, roundOn(t, a, g, cmd), cmd, deliveryagent.RetryNotRegistered, "is not registered in cell cell-0")
 
-	tenant := newEnv(t, 1)
-	cmd = tenant.command(1, 1, "x")
-	cmd.TenantID = uuidFor(0x0a, 999999)
-	wantReply(t, roundOn(t, a, g, cmd), "fail", cmd, "names tenant")
-
 	ahead := newEnv(t, 1)
 	cmd = ahead.command(2, 1, "x")
 	wantDeferral(t, roundOn(t, a, g, cmd), cmd, deliveryagent.RetryNotRegistered, "authorizes epoch 1 so far")
@@ -243,7 +276,7 @@ func TestAgentFollowsTheCellsRegistration(t *testing.T) {
 	cmd = twice.command(1, 1, "x")
 	wantDeferral(t, roundOn(t, a, g, cmd), cmd, deliveryagent.RetryNotRegistered, "has 2 registrations in cell cell-0")
 
-	for _, e := range []*env{unknown, otherCell, tenant, ahead, behind, deleted, noApp, twice} {
+	for _, e := range []*env{unknown, otherCell, ahead, behind, deleted, noApp, twice} {
 		if r := e.release(t); r != nil {
 			t.Fatalf("a release was written in %s", e.namespace)
 		}
