@@ -221,8 +221,22 @@ DELETE FROM source_archive_deletions WHERE tenant_id = @tenant_id AND object_id 
 
 -- name: RecordSourceUpload :exec
 -- Keeps where one upload came from, beside the archive its reference resolves to.
+-- A request sent again after its answer was lost is the same upload: it adds no
+-- row when the latest upload of the reference has the same provenance. The
+-- caller holds the archive's lock, so no other upload of the reference runs.
 INSERT INTO source_uploads (tenant_id, source_ref, commit_sha, tree_modified)
-VALUES ($1, $2, $3, $4);
+SELECT sqlc.arg(tenant_id)::text, sqlc.arg(source_ref)::text, sqlc.arg(commit_sha)::text, sqlc.arg(tree_modified)::boolean
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM (
+        SELECT su.commit_sha, su.tree_modified
+        FROM source_uploads su
+        WHERE su.tenant_id = sqlc.arg(tenant_id)::text AND su.source_ref = sqlc.arg(source_ref)::text
+        ORDER BY su.uploaded_at DESC, su.id DESC
+        LIMIT 1
+    ) latest
+    WHERE latest.commit_sha = sqlc.arg(commit_sha)::text AND latest.tree_modified = sqlc.arg(tree_modified)::boolean
+);
 
 -- name: ListSourceUploads :many
 SELECT commit_sha, tree_modified, uploaded_at

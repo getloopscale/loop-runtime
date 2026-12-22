@@ -453,7 +453,18 @@ func (q *Queries) RecordSourceDeletionFailure(ctx context.Context, db DBTX, arg 
 
 const recordSourceUpload = `-- name: RecordSourceUpload :exec
 INSERT INTO source_uploads (tenant_id, source_ref, commit_sha, tree_modified)
-VALUES ($1, $2, $3, $4)
+SELECT $1::text, $2::text, $3::text, $4::boolean
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM (
+        SELECT su.commit_sha, su.tree_modified
+        FROM source_uploads su
+        WHERE su.tenant_id = $1::text AND su.source_ref = $2::text
+        ORDER BY su.uploaded_at DESC, su.id DESC
+        LIMIT 1
+    ) latest
+    WHERE latest.commit_sha = $3::text AND latest.tree_modified = $4::boolean
+)
 `
 
 type RecordSourceUploadParams struct {
@@ -464,6 +475,9 @@ type RecordSourceUploadParams struct {
 }
 
 // Keeps where one upload came from, beside the archive its reference resolves to.
+// A request sent again after its answer was lost is the same upload: it adds no
+// row when the latest upload of the reference has the same provenance. The
+// caller holds the archive's lock, so no other upload of the reference runs.
 func (q *Queries) RecordSourceUpload(ctx context.Context, db DBTX, arg RecordSourceUploadParams) error {
 	_, err := db.Exec(ctx, recordSourceUpload,
 		arg.TenantID,

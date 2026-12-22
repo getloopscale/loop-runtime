@@ -500,26 +500,37 @@ func TestAResolutionWaitsForTheCollectorOfItsArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	collector, resolver := f.session(t), f.session(t)
-	tx, err := collector.pool.Begin(ctx)
+	// The collector's own QueueRemoval holds the archive's lock and is held at
+	// its delete of the reference by a row lock another session takes first.
+	blocker, collector, resolver := f.session(t), f.session(t), f.session(t)
+	tx, err := blocker.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1 || '/' || $2, 0))`, f.tenant, digest); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM source_archives WHERE tenant_id = $1 AND digest = $2 FOR UPDATE`, f.tenant, digest); err != nil {
 		t.Fatal(err)
 	}
+	queued := make(chan error, 1)
+	go func() {
+		ok, err := collector.sources.QueueRemoval(ctx, sourcearchive.Stored{TenantID: f.tenant, Digest: digest}, unused())
+		if err == nil && !ok {
+			err = errors.New("QueueRemoval collected nothing")
+		}
+		queued <- err
+	}()
+	f.awaitBlockedBy(t, collector, blocker)
 	resolved := make(chan error, 1)
 	go func() {
 		_, err := resolver.sources.Lookup(ctx, f.tenant, ref)
 		resolved <- err
 	}()
 	f.awaitBlockedBy(t, resolver, collector)
-	if _, err := tx.Exec(ctx, `DELETE FROM source_archives WHERE tenant_id = $1 AND digest = $2`, f.tenant, digest); err != nil {
+	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
+	if err := <-queued; err != nil {
+		t.Fatalf("QueueRemoval = %v", err)
 	}
 	if err := <-resolved; !errors.Is(err, sourcearchive.ErrNotRecorded) {
 		t.Fatalf("Lookup after the collector deleted the reference = %v, want ErrNotRecorded", err)
@@ -941,7 +952,12 @@ func TestConcurrentPublishesOfOneArchiveAndATeamDeletionLeaveNoOrphan(t *testing
 	if err := <-firstDone; err != nil {
 		t.Fatalf("the first publish = %v", err)
 	}
-	<-secondDone // ordered after the deletion or before it; what it leaves is checked below
+	// The second publish ran before the deletion or behind it: it either
+	// succeeded or found the team gone and stored nothing. Any other error is
+	// a failure of its own.
+	if err := <-secondDone; err != nil && !errors.Is(err, store.ErrPublicationAbandoned) {
+		t.Fatalf("the second publish = %v, want success or ErrPublicationAbandoned", err)
+	}
 	if err := <-deleted; err != nil {
 		t.Fatalf("delete the team: %v", err)
 	}
@@ -1017,7 +1033,99 @@ func TestAPublishThatLosesItsConnectionDuringTheWriteLeavesNoOrphan(t *testing.T
 	if err := <-published; err == nil {
 		t.Fatal("a publish that lost its connection reported success")
 	}
+	// The PUT landed after its transaction was gone: the object is stored and
+	// nothing in the database accounts for it, and the collector, which works
+	// from the database, leaves it. Only the reconciler finds it.
+	late := f.tenantObjects(t)
+	if len(late) != 1 {
+		t.Fatalf("stored objects after the late PUT = %v, want the one it wrote", late)
+	}
+	unaccounted, err := f.sources.UnaccountedObjects(ctx, late)
+	if err != nil || len(unaccounted) != 1 {
+		t.Fatalf("UnaccountedObjects = %v, %v; want the late object", unaccounted, err)
+	}
+	if _, err := f.collectorAt(f.sources, f.objects, retryDue()).RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if left := f.tenantObjects(t); len(left) != 1 {
+		t.Fatalf("the collector reached the late object: stored %v", left)
+	}
+	if removed, err := f.reconcilerAt(f.sources, f.objects, unused()).RunOnce(ctx); err != nil || removed != 1 {
+		t.Fatalf("reconciler RunOnce = %d, %v; want the late object removed", removed, err)
+	}
 	f.settledWithoutTheTeam(t)
+}
+
+// A publish whose process dies right after its reservation, before its write
+// starts, never reaches the store. Its reference does not resolve, and once
+// the attempt is past the stale window the reconciler drops it with the
+// reference it alone was on: nothing is stored, queued or left reserved.
+func TestAPublishThatDiesRightAfterItsReservationLeavesNothing(t *testing.T) {
+	f := newConsistencyFixture(t, "src-reserve-dies")
+	ctx := context.Background()
+	digest := strings.Repeat("3", 63) + "1"
+	ref := sourcearchive.UploadRef(digest)
+	if _, err := f.sources.Reserve(ctx, f.tenant, ref, f.record(digest)); err != nil {
+		t.Fatal(err)
+	}
+	// The process stops here: no Write, so no store callback is entered.
+	if _, err := f.sources.Lookup(ctx, f.tenant, ref); !errors.Is(err, sourcearchive.ErrNotRecorded) {
+		t.Fatalf("Lookup of a reservation with no write = %v, want ErrNotRecorded", err)
+	}
+
+	if _, err := f.reconcilerAt(f.sources, f.objects, unused()).RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var publications, references int
+	if err := f.db.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM source_publications WHERE tenant_id = $1),
+		(SELECT count(*) FROM source_archives WHERE tenant_id = $1)`, f.tenant).Scan(&publications, &references); err != nil {
+		t.Fatal(err)
+	}
+	if publications != 0 || references != 0 {
+		t.Fatalf("after the reconciler: %d attempts and %d references left, want none", publications, references)
+	}
+	if left := f.tenantObjects(t); len(left) != 0 {
+		t.Fatalf("objects stored by a publish that never wrote: %v", left)
+	}
+	if n := f.queuedRows(t); n != 0 {
+		t.Fatalf("%d removals queued for a publish that never wrote", n)
+	}
+}
+
+// The answer of a committed publish is lost and the client sends the same
+// request again. The retry stores nothing, resolves to the same object and
+// keeps one provenance row: the upload happened once.
+func TestARetriedPublishAfterALostAnswerStoresNothingAndRecordsOneUpload(t *testing.T) {
+	f := newConsistencyFixture(t, "src-retry-lost-answer")
+	ctx := context.Background()
+	digest := strings.Repeat("4", 63) + "2"
+	ref := sourcearchive.UploadRef(digest)
+	rec := f.record(digest)
+	var puts atomic.Int32
+	if err := f.sources.Publish(ctx, f.tenant, ref, rec, f.countingStore(&puts)); err != nil {
+		t.Fatal(err)
+	}
+	first := f.resolvesIntact(t, ref)
+
+	if err := f.sources.Publish(ctx, f.tenant, ref, rec, f.countingStore(&puts)); err != nil {
+		t.Fatalf("the retried publish = %v", err)
+	}
+
+	if n := puts.Load(); n != 1 {
+		t.Fatalf("%d PUTs for one upload sent twice, want 1", n)
+	}
+	if again := f.resolvesIntact(t, ref); again.ObjectID != first.ObjectID {
+		t.Fatalf("the retry resolves to %s, want %s", again.ObjectID, first.ObjectID)
+	}
+	uploads, err := f.sources.Uploads(ctx, f.tenant, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(uploads) != 1 {
+		t.Fatalf("uploads recorded = %+v, want the one upload once", uploads)
+	}
 }
 
 // --- recovering unfinished publishes, with the reconciler's clock ---
@@ -1342,5 +1450,33 @@ func TestAnOrphanQueuedAfterThePageWasReadIsLeftToItsQueue(t *testing.T) {
 	}
 	if len(candidates) != 0 {
 		t.Fatalf("the page after the deletion committed = %v, want no candidate", candidates)
+	}
+}
+
+// A later upload of the reference from another commit, and then from the
+// first one again, are uploads of their own: only a repeat of the latest
+// provenance is taken for a retry.
+func TestUploadsFromAnotherCommitAreEachRecorded(t *testing.T) {
+	f := newConsistencyFixture(t, "src-uploads-history")
+	ctx := context.Background()
+	digest := strings.Repeat("5", 63) + "3"
+	ref := sourcearchive.UploadRef(digest)
+	first, second := f.record(digest), f.record(digest)
+	second.CommitSHA = strings.Repeat("d", 40)
+	for _, rec := range []sourcearchive.Record{first, second, first} {
+		if err := f.sources.Publish(ctx, f.tenant, ref, rec, f.storeObject()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	uploads, err := f.sources.Uploads(ctx, f.tenant, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var commits []string
+	for _, u := range uploads {
+		commits = append(commits, u.CommitSHA[:1])
+	}
+	if strings.Join(commits, "") != "cdc" {
+		t.Fatalf("uploads, latest first, are from commits %v, want c, d, c", commits)
 	}
 }
