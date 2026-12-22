@@ -36,6 +36,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -362,7 +364,7 @@ func newNamespace(ctx context.Context, prefix string) (string, error) {
 		return "", err
 	}
 	s := &barrier.Store{Client: admin, Namespace: platformNamespace}
-	return name, s.Open(ctx, name, 1)
+	return name, s.Open(ctx, name, 1, name)
 }
 
 func environment(t *testing.T, prefix string) string {
@@ -559,6 +561,51 @@ func (c hookedClient) Update(ctx context.Context, obj client.Object, opts ...cli
 		c.before()
 	}
 	return c.Client.Update(ctx, obj, opts...)
+}
+
+func verifier(t *testing.T) *barrier.Verifier {
+	t.Helper()
+	disc, err := discovery.NewDiscoveryClientForConfig(adminCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dyn, err := dynamic.NewForConfig(adminCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &barrier.Verifier{Client: admin, Discovery: disc, Dynamic: dyn}
+}
+
+// deleteEnvironment closes an environment, deletes its namespace and what it holds (playing
+// the namespace controller), and ends it with the proof that the namespace is empty.
+func deleteEnvironment(t *testing.T, env string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := adminStore().Close(ctx, env); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.DeleteAllOf(ctx, &corev1.ConfigMap{}, client.InNamespace(env)); err != nil {
+		t.Fatal(err)
+	}
+	dyn, err := dynamic.NewForConfig(adminCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, resource := range []string{"widgets", "widgetlists"} {
+		gvr := schema.GroupVersionResource{Group: widgetGroup, Version: "v1", Resource: resource}
+		if err := dyn.Resource(gvr).Namespace(env).DeleteCollection(ctx, metav1.DeleteOptions{}, metav1.ListOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := verifier(t).Finish(ctx, adminStore(), env); err != nil {
+		t.Fatalf("the end of %s: %v", env, err)
+	}
+	if r := record(t, env); r.Phase != barrier.PhaseDeleted {
+		t.Fatalf("%s is %s", env, r.Phase)
+	}
 }
 
 func selfSigned(ip string) (tls.Certificate, []byte, error) {

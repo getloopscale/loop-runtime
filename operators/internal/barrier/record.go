@@ -11,8 +11,11 @@
 // environment is open and for the current generation, and once admitted it is on record.
 // A pending write leaves the record only with evidence of that same attempt delivered to the
 // operator (a terminal answer, a read of the UID it stored, a moved precondition or an audit
-// event), again by a conditional update. An environment is deleted only once it is closing
-// and no write is pending.
+// event), again by a conditional update. An environment is deleted only with an Absence, the
+// proof Verifier.Verify takes after the drain that every namespace of the environment is
+// empty: a complete listing of every namespaced resource, and of every resource a write was
+// admitted to, found nothing. A group that fails discovery, a listing that fails or comes in
+// pages, makes the listing incomplete, and an incomplete listing proves nothing.
 //
 // The record is a ConfigMap of the platform namespace. Every write to it carries the
 // resourceVersion it read, so two writers never overwrite each other.
@@ -23,6 +26,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,6 +35,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -75,18 +81,42 @@ type Attempt struct {
 	ResourceVersion string `json:"resourceVersion,omitempty"`
 }
 
+// Resource is a resource the operator wrote to, at the version it wrote through.
+type Resource struct {
+	Group    string `json:"group"`
+	Version  string `json:"version"`
+	Resource string `json:"resource"`
+}
+
 // Record is the state of one environment.
 type Record struct {
 	Generation int64
 	Phase      Phase
 	// Pending holds the admitted writes without evidence of their end, by attempt ID.
 	Pending map[string]Attempt
+	// Namespaces are the namespaces of the environment, fixed when the record is opened.
+	Namespaces []string
+	// Resources are every resource a write was ever admitted to, sorted. The record never
+	// forgets one: they are the collections the end of the environment must list.
+	Resources []Resource
+	// Extra holds the keys other packages keep in the record (the roots of the environment),
+	// so that their decisions and the barrier's share one version.
+	Extra map[string]string
 	// version is the resourceVersion the record was read at.
 	version string
 }
 
 // Drained reports whether the environment is closing with nothing pending.
 func (r Record) Drained() bool { return r.Phase == PhaseClosing && len(r.Pending) == 0 }
+
+// GVRs returns the resources writes were admitted to.
+func (r Record) GVRs() []schema.GroupVersionResource {
+	out := make([]schema.GroupVersionResource, 0, len(r.Resources))
+	for _, res := range r.Resources {
+		out = append(out, schema.GroupVersionResource{Group: res.Group, Version: res.Version, Resource: res.Resource})
+	}
+	return out
+}
 
 // PendingIDs returns the IDs of the pending writes, sorted.
 func (r Record) PendingIDs() []string {
@@ -108,13 +138,24 @@ var (
 	ErrEvidenceMismatch = errors.New("the evidence is not about this attempt")
 	// ErrNotDrained: the environment still has pending writes, or is not closing.
 	ErrNotDrained = errors.New("the environment is not drained")
+	// ErrOutsideEnvironment: the attempt writes outside the namespaces on the record.
+	ErrOutsideEnvironment = errors.New("the attempt writes outside the environment")
+	// ErrStaleProof: the proof of absence is missing, of another environment, or of a record
+	// that changed since.
+	ErrStaleProof = errors.New("the proof of absence does not hold for the record")
 )
 
 const (
 	keyGeneration = "generation"
 	keyPhase      = "phase"
+	keyNamespaces = "namespaces"
+	keyResources  = "resources"
 	pendingPrefix = "pending."
 )
+
+func ownKey(k string) bool {
+	return k == keyGeneration || k == keyPhase || k == keyNamespaces || k == keyResources || strings.HasPrefix(k, pendingPrefix)
+}
 
 // Store keeps the records of the environments as ConfigMaps of one namespace. Reads go to the
 // API server, never to a cache: a decision taken on a stale record would not be conditional
@@ -127,12 +168,17 @@ type Store struct {
 // Name is the ConfigMap that holds the record of an environment.
 func Name(environment string) string { return "barrier-" + environment }
 
-// Open creates the record of an environment for generation, open. An existing record is left
-// as it is.
-func (s *Store) Open(ctx context.Context, environment string, generation int64) error {
+// Open creates the record of an environment for generation, open, with the namespaces the
+// environment owns. An existing record is left as it is.
+func (s *Store) Open(ctx context.Context, environment string, generation int64, namespaces ...string) error {
+	ns, err := json.Marshal(append([]string{}, namespaces...))
+	if err != nil {
+		return err
+	}
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: Name(environment)},
-		Data:       map[string]string{keyGeneration: strconv.FormatInt(generation, 10), keyPhase: string(PhaseOpen)},
+		Data: map[string]string{keyGeneration: strconv.FormatInt(generation, 10), keyPhase: string(PhaseOpen),
+			keyNamespaces: string(ns), keyResources: "[]"},
 	}
 	if err := s.Client.Create(ctx, cm); err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("open the record of %s: %w", environment, err)
@@ -154,13 +200,23 @@ func decode(cm *corev1.ConfigMap) (Record, error) {
 	if err != nil {
 		return Record{}, fmt.Errorf("record %s: generation %q: %w", cm.Name, cm.Data[keyGeneration], err)
 	}
-	r := Record{Generation: gen, Phase: Phase(cm.Data[keyPhase]), Pending: map[string]Attempt{}, version: cm.ResourceVersion}
+	r := Record{Generation: gen, Phase: Phase(cm.Data[keyPhase]), Pending: map[string]Attempt{}, Extra: map[string]string{}, version: cm.ResourceVersion}
+	for key, field := range map[string]any{keyNamespaces: &r.Namespaces, keyResources: &r.Resources} {
+		if v, ok := cm.Data[key]; ok {
+			if err := json.Unmarshal([]byte(v), field); err != nil {
+				return Record{}, fmt.Errorf("record %s: %s: %w", cm.Name, key, err)
+			}
+		}
+	}
 	switch r.Phase {
 	case PhaseOpen, PhaseClosing, PhaseDeleted:
 	default:
 		return Record{}, fmt.Errorf("record %s: unknown phase %q", cm.Name, r.Phase)
 	}
 	for k, v := range cm.Data {
+		if !ownKey(k) {
+			r.Extra[k] = v
+		}
 		id, ok := strings.CutPrefix(k, pendingPrefix)
 		if !ok {
 			continue
@@ -181,6 +237,19 @@ func decode(cm *corev1.ConfigMap) (Record, error) {
 // conflict returns an error apierrors.IsConflict recognizes.
 func (s *Store) write(ctx context.Context, environment string, r Record) error {
 	data := map[string]string{keyGeneration: strconv.FormatInt(r.Generation, 10), keyPhase: string(r.Phase)}
+	for k, v := range r.Extra {
+		if ownKey(k) {
+			return fmt.Errorf("barrier: extra key %s is the barrier's own", k)
+		}
+		data[k] = v
+	}
+	for key, field := range map[string]any{keyNamespaces: r.Namespaces, keyResources: r.Resources} {
+		b, err := json.Marshal(field)
+		if err != nil {
+			return err
+		}
+		data[key] = string(b)
+	}
 	for id, a := range r.Pending {
 		b, err := json.Marshal(a)
 		if err != nil {
@@ -226,6 +295,46 @@ func (s *Store) change(ctx context.Context, environment string, decide func(*Rec
 	}
 }
 
+// ChangeExtra lets the packages that keep keys in the record change them: decide sees a copy
+// of the record and changes only extra, and the write is conditional on the version it read,
+// retried on a conflict. The barrier's own state is written as it was read.
+func (s *Store) ChangeExtra(ctx context.Context, environment string, decide func(r Record, extra map[string]string) (bool, error)) error {
+	return s.change(ctx, environment, func(r *Record) (bool, error) {
+		extra := maps.Clone(r.Extra)
+		write, err := decide(r.copy(), extra)
+		if err != nil || !write {
+			return false, err
+		}
+		r.Extra = extra
+		return true, nil
+	})
+}
+
+// CommitExtra writes extra on condition that the record is still at the version read was
+// read at, without retrying: a conflict returns an error apierrors.IsConflict recognizes, and
+// the caller's decision does not hold any more. Only extra comes from the caller.
+func (s *Store) CommitExtra(ctx context.Context, environment string, read Record, extra map[string]string) error {
+	r, err := s.Get(ctx, environment)
+	if err != nil {
+		return err
+	}
+	if r.version != read.version {
+		return apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, Name(environment), fmt.Errorf("the record is at %s, the decision read %s", r.version, read.version))
+	}
+	r.Extra = maps.Clone(extra)
+	return s.write(ctx, environment, r)
+}
+
+// copy returns a copy of r that shares nothing with it.
+func (r Record) copy() Record {
+	c := r
+	c.Pending = maps.Clone(r.Pending)
+	c.Namespaces = slices.Clone(r.Namespaces)
+	c.Resources = slices.Clone(r.Resources)
+	c.Extra = maps.Clone(r.Extra)
+	return c
+}
+
 // Admit puts the attempt on record, on condition that the environment is open and the
 // attempt's generation is the current one, both read in the update that adds it.
 func (s *Store) Admit(ctx context.Context, environment string, a Attempt) error {
@@ -239,6 +348,11 @@ func (s *Store) Admit(ctx context.Context, environment string, a Attempt) error 
 		if a.Generation != r.Generation {
 			return false, fmt.Errorf("%w: attempt of generation %d, current %d", ErrStaleGeneration, a.Generation, r.Generation)
 		}
+		// The proof of absence lists only the namespaces on record: a write anywhere else
+		// (another namespace, or a cluster-scoped object) would never be looked for.
+		if !slices.Contains(r.Namespaces, a.Namespace) {
+			return false, fmt.Errorf("%w: %q is not a namespace of %s", ErrOutsideEnvironment, a.Namespace, environment)
+		}
 		if prev, ok := r.Pending[a.ID]; ok {
 			if prev == a {
 				return false, nil
@@ -246,6 +360,14 @@ func (s *Store) Admit(ctx context.Context, environment string, a Attempt) error 
 			return false, fmt.Errorf("barrier: attempt %s is already on record for another request", a.ID)
 		}
 		r.Pending[a.ID] = a
+		res := Resource{Group: a.Group, Version: a.Version, Resource: a.Resource}
+		if !slices.Contains(r.Resources, res) {
+			r.Resources = append(r.Resources, res)
+			sort.Slice(r.Resources, func(i, j int) bool {
+				x, y := r.Resources[i], r.Resources[j]
+				return x.Group+"/"+x.Version+"/"+x.Resource < y.Group+"/"+y.Version+"/"+y.Resource
+			})
+		}
 		return true, nil
 	})
 }
@@ -278,18 +400,28 @@ func (s *Store) Close(ctx context.Context, environment string) error {
 	})
 }
 
-// MarkDeleted moves a drained environment to Deleted.
-func (s *Store) MarkDeleted(ctx context.Context, environment string) error {
-	return s.change(ctx, environment, func(r *Record) (bool, error) {
-		if r.Phase == PhaseDeleted {
-			return false, nil
-		}
-		if !r.Drained() {
-			return false, fmt.Errorf("%w: %s is %s with %d pending (%s)", ErrNotDrained, environment, r.Phase, len(r.Pending), strings.Join(r.PendingIDs(), ", "))
-		}
-		r.Phase = PhaseDeleted
-		return true, nil
-	})
+// MarkDeleted moves an environment to Deleted with the proof that its namespaces are empty.
+// The proof must be of this environment and of the record as it is now: the write is
+// conditional on the version the proof was taken on, so any change since (an admission, a
+// resolution, a change of the roots) refuses it, and the caller proves again.
+func (s *Store) MarkDeleted(ctx context.Context, proof Absence) error {
+	r, err := s.Get(ctx, proof.environment)
+	if err != nil {
+		return err
+	}
+	if r.Phase == PhaseDeleted {
+		return nil
+	}
+	// The proof was taken on a drained record; the same version is the same record.
+	if r.version != proof.version {
+		return fmt.Errorf("%w: proof of version %s, the record is at %s", ErrStaleProof, proof.version, r.version)
+	}
+	r.Phase = PhaseDeleted
+	err = s.write(ctx, proof.environment, r)
+	if apierrors.IsConflict(err) {
+		return fmt.Errorf("%w: the record of %s changed during the deletion", ErrStaleProof, proof.environment)
+	}
+	return err
 }
 
 // Resolve removes a pending attempt from the record, on evidence of that same attempt's end.
