@@ -1768,6 +1768,26 @@ CREATE TABLE public.subscriptions (
 
 ALTER TABLE ONLY public.subscriptions FORCE ROW LEVEL SECURITY;
 
+-- Name: team_invites; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.team_invites (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    email text NOT NULL,
+    role text NOT NULL,
+    invited_by text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    accepted_at timestamp with time zone,
+    accepted_by text,
+    CONSTRAINT team_invites_check CHECK ((expires_at > created_at)),
+    CONSTRAINT team_invites_check1 CHECK (((accepted_at IS NULL) = (accepted_by IS NULL))),
+    CONSTRAINT team_invites_email_check CHECK (((email = lower(btrim(email))) AND (email ~ '^[^@[:space:]]+@[^@[:space:]]+$'::text) AND (length(email) <= 320))),
+    CONSTRAINT team_invites_role_check CHECK ((role = ANY (ARRAY['admin'::text, 'member'::text])))
+);
+
+ALTER TABLE ONLY public.team_invites FORCE ROW LEVEL SECURITY;
+
 -- Name: tenant_members; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.tenant_members (
@@ -2367,6 +2387,11 @@ ALTER TABLE ONLY public.subscriptions
 ALTER TABLE ONLY public.subscriptions
     ADD CONSTRAINT subscriptions_pkey PRIMARY KEY (id);
 
+-- Name: team_invites team_invites_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.team_invites
+    ADD CONSTRAINT team_invites_pkey PRIMARY KEY (id);
+
 -- Name: tenant_members tenant_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.tenant_members
@@ -2764,6 +2789,10 @@ CREATE INDEX idx_subscriptions_stripe_customer ON public.subscriptions USING btr
 
 CREATE INDEX idx_subscriptions_tenant ON public.subscriptions USING btree (tenant_id);
 
+-- Name: idx_team_invites_pending_email; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_team_invites_pending_email ON public.team_invites USING btree (email) WHERE (accepted_at IS NULL);
+
 -- Name: idx_tenant_members_user; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_tenant_members_user ON public.tenant_members USING btree (user_id);
@@ -2871,6 +2900,10 @@ CREATE UNIQUE INDEX uq_lens_fired_alerts_transition ON public.lens_fired_alerts 
 -- Name: uq_project_deletions_active; Type: INDEX; Schema: public; Owner: -
 
 CREATE UNIQUE INDEX uq_project_deletions_active ON public.project_deletions USING btree (tenant_id, project_id, environment) WHERE (state = 'deleting'::text);
+
+-- Name: uq_team_invites_pending; Type: INDEX; Schema: public; Owner: -
+
+CREATE UNIQUE INDEX uq_team_invites_pending ON public.team_invites USING btree (tenant_id, email) WHERE (accepted_at IS NULL);
 
 -- Name: accounts accounts_add_owner_member; Type: TRIGGER; Schema: public; Owner: -
 
@@ -3215,6 +3248,11 @@ ALTER TABLE ONLY public.subscriptions
 
 ALTER TABLE ONLY public.subscriptions
     ADD CONSTRAINT subscriptions_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT;
+
+-- Name: team_invites team_invites_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.team_invites
+    ADD CONSTRAINT team_invites_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
 -- Name: tenant_members tenant_members_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -3833,6 +3871,18 @@ CREATE POLICY subscriptions_tenant_isolation ON public.subscriptions USING ((ten
 -- Name: subscriptions subscriptions_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY subscriptions_worker_cross_tenant ON public.subscriptions TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: team_invites; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.team_invites ENABLE ROW LEVEL SECURITY;
+
+-- Name: team_invites team_invites_cloud_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY team_invites_cloud_cross_tenant ON public.team_invites TO loop_console USING (true) WITH CHECK (true);
+
+-- Name: team_invites team_invites_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY team_invites_tenant_isolation ON public.team_invites USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
 
 -- Name: tenant_members; Type: ROW SECURITY; Schema: public; Owner: -
 

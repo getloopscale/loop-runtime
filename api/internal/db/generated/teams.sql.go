@@ -30,6 +30,24 @@ func (q *Queries) AddTenantMember(ctx context.Context, db DBTX, arg AddTenantMem
 	return err
 }
 
+const countSeatsInUse = `-- name: CountSeatsInUse :one
+SELECT (
+    (SELECT COUNT(*) FROM tenant_members WHERE tenant_members.tenant_id = $1)
+  + (SELECT COUNT(*) FROM team_invites
+      WHERE team_invites.tenant_id = $1 AND accepted_at IS NULL AND expires_at > now())
+)::int AS seats
+`
+
+// Plan enforcement: seats in use, gated against plan_limits.seats. A pending,
+// unexpired invite holds its seat until it is accepted, revoked or expires
+// (migration 000097).
+func (q *Queries) CountSeatsInUse(ctx context.Context, db DBTX, tenantID string) (int32, error) {
+	row := db.QueryRow(ctx, countSeatsInUse, tenantID)
+	var seats int32
+	err := row.Scan(&seats)
+	return seats, err
+}
+
 const countTenantMembers = `-- name: CountTenantMembers :one
 SELECT COUNT(*)::int FROM tenant_members
 WHERE tenant_id = $1
@@ -41,6 +59,40 @@ func (q *Queries) CountTenantMembers(ctx context.Context, db DBTX, tenantID stri
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const deletePendingTeamInviteByEmail = `-- name: DeletePendingTeamInviteByEmail :exec
+DELETE FROM team_invites
+WHERE tenant_id = $1 AND email = $2 AND accepted_at IS NULL
+`
+
+type DeletePendingTeamInviteByEmailParams struct {
+	TenantID string `json:"tenant_id"`
+	Email    string `json:"email"`
+}
+
+// A person added directly no longer needs the invite that held their seat.
+func (q *Queries) DeletePendingTeamInviteByEmail(ctx context.Context, db DBTX, arg DeletePendingTeamInviteByEmailParams) error {
+	_, err := db.Exec(ctx, deletePendingTeamInviteByEmail, arg.TenantID, arg.Email)
+	return err
+}
+
+const deleteTeamInvite = `-- name: DeleteTeamInvite :execrows
+DELETE FROM team_invites
+WHERE tenant_id = $1 AND id = $2 AND accepted_at IS NULL
+`
+
+type DeleteTeamInviteParams struct {
+	TenantID string      `json:"tenant_id"`
+	ID       pgtype.UUID `json:"id"`
+}
+
+func (q *Queries) DeleteTeamInvite(ctx context.Context, db DBTX, arg DeleteTeamInviteParams) (int64, error) {
+	result, err := db.Exec(ctx, deleteTeamInvite, arg.TenantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getTenantMember = `-- name: GetTenantMember :one
@@ -142,6 +194,87 @@ func (q *Queries) GetUsernameByUserID(ctx context.Context, db DBTX, id string) (
 	return username, err
 }
 
+const isTenantMember = `-- name: IsTenantMember :one
+SELECT EXISTS (
+    SELECT 1 FROM tenant_members WHERE tenant_id = $1 AND user_id = $2
+) AS member
+`
+
+type IsTenantMemberParams struct {
+	TenantID string `json:"tenant_id"`
+	UserID   string `json:"user_id"`
+}
+
+func (q *Queries) IsTenantMember(ctx context.Context, db DBTX, arg IsTenantMemberParams) (bool, error) {
+	row := db.QueryRow(ctx, isTenantMember, arg.TenantID, arg.UserID)
+	var member bool
+	err := row.Scan(&member)
+	return member, err
+}
+
+const isTenantMemberByEmail = `-- name: IsTenantMemberByEmail :one
+SELECT EXISTS (
+    SELECT 1 FROM tenant_members m JOIN users u ON u.id = m.user_id
+    WHERE m.tenant_id = $1 AND lower(btrim(u.email)) = $2::text
+) AS member
+`
+
+type IsTenantMemberByEmailParams struct {
+	TenantID string `json:"tenant_id"`
+	Email    string `json:"email"`
+}
+
+// Whether the address belongs to a member of the tenant; addresses are compared
+// in their normalized form.
+func (q *Queries) IsTenantMemberByEmail(ctx context.Context, db DBTX, arg IsTenantMemberByEmailParams) (bool, error) {
+	row := db.QueryRow(ctx, isTenantMemberByEmail, arg.TenantID, arg.Email)
+	var member bool
+	err := row.Scan(&member)
+	return member, err
+}
+
+const listPendingTeamInvites = `-- name: ListPendingTeamInvites :many
+SELECT id, email, role, created_at, expires_at
+FROM team_invites
+WHERE tenant_id = $1 AND accepted_at IS NULL
+ORDER BY created_at, email
+`
+
+type ListPendingTeamInvitesRow struct {
+	ID        pgtype.UUID        `json:"id"`
+	Email     string             `json:"email"`
+	Role      string             `json:"role"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+}
+
+// Expired invites are listed too, so the team can see and revoke them.
+func (q *Queries) ListPendingTeamInvites(ctx context.Context, db DBTX, tenantID string) ([]ListPendingTeamInvitesRow, error) {
+	rows, err := db.Query(ctx, listPendingTeamInvites, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPendingTeamInvitesRow
+	for rows.Next() {
+		var i ListPendingTeamInvitesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Email,
+			&i.Role,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTenantMembers = `-- name: ListTenantMembers :many
 
 SELECT u.username, COALESCE(u.email, '') AS email, tm.role, tm.created_at
@@ -196,6 +329,55 @@ func (q *Queries) ListTenantMembers(ctx context.Context, db DBTX, tenantID strin
 	return items, nil
 }
 
+const lockPendingTeamInvite = `-- name: LockPendingTeamInvite :many
+SELECT id FROM team_invites
+WHERE tenant_id = $1 AND email = $2 AND accepted_at IS NULL AND expires_at > now()
+FOR UPDATE
+`
+
+type LockPendingTeamInviteParams struct {
+	TenantID string `json:"tenant_id"`
+	Email    string `json:"email"`
+}
+
+// The address's pending, unexpired invite, which holds a seat, locked for the
+// rest of the transaction. loop-console locks the same row to accept it, so an
+// acceptance and a refresh or an addition never both act on it: the second one
+// reads the row again once the first commits, and no longer finds it if it
+// was accepted.
+func (q *Queries) LockPendingTeamInvite(ctx context.Context, db DBTX, arg LockPendingTeamInviteParams) ([]pgtype.UUID, error) {
+	rows, err := db.Query(ctx, lockPendingTeamInvite, arg.TenantID, arg.Email)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockTeamSeats = `-- name: LockTeamSeats :exec
+SELECT pg_advisory_xact_lock(hashtext('team-seats:' || $1::text))
+`
+
+// Serializes every operation that takes a seat of the team, for the rest of the
+// transaction. loop-console takes the same lock, on the same key, to accept an
+// invite (acceptInvites in its internal/auth/tenant.go), so an acceptance never
+// runs between a count here and the write after it.
+func (q *Queries) LockTeamSeats(ctx context.Context, db DBTX, dollar_1 string) error {
+	_, err := db.Exec(ctx, lockTeamSeats, dollar_1)
+	return err
+}
+
 const removeTenantMember = `-- name: RemoveTenantMember :exec
 DELETE FROM tenant_members
 WHERE tenant_id = $1 AND user_id = $2
@@ -232,4 +414,50 @@ func (q *Queries) UpdateTenantMemberRole(ctx context.Context, db DBTX, arg Updat
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const upsertTeamInvite = `-- name: UpsertTeamInvite :one
+INSERT INTO team_invites (tenant_id, email, role, invited_by, expires_at)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (tenant_id, email) WHERE accepted_at IS NULL
+DO UPDATE SET role = EXCLUDED.role, invited_by = EXCLUDED.invited_by,
+              created_at = now(), expires_at = EXCLUDED.expires_at
+RETURNING id, email, role, created_at, expires_at
+`
+
+type UpsertTeamInviteParams struct {
+	TenantID  string             `json:"tenant_id"`
+	Email     string             `json:"email"`
+	Role      string             `json:"role"`
+	InvitedBy string             `json:"invited_by"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+}
+
+type UpsertTeamInviteRow struct {
+	ID        pgtype.UUID        `json:"id"`
+	Email     string             `json:"email"`
+	Role      string             `json:"role"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+}
+
+// Inviting an address again refreshes its pending invite: new role, inviter
+// and expiry.
+func (q *Queries) UpsertTeamInvite(ctx context.Context, db DBTX, arg UpsertTeamInviteParams) (UpsertTeamInviteRow, error) {
+	row := db.QueryRow(ctx, upsertTeamInvite,
+		arg.TenantID,
+		arg.Email,
+		arg.Role,
+		arg.InvitedBy,
+		arg.ExpiresAt,
+	)
+	var i UpsertTeamInviteRow
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.Role,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
 }

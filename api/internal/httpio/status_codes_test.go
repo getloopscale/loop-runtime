@@ -18,6 +18,8 @@ func TestAPIErrorCodesAnswerTheirRegisteredStatus(t *testing.T) {
 		"USER_NOT_FOUND":          http.StatusNotFound,
 		"MEMBER_NOT_FOUND":        http.StatusNotFound,
 		"TEAM_MEMBER_NOT_FOUND":   http.StatusNotFound,
+		"INVITE_NOT_FOUND":        http.StatusNotFound,
+		"ALREADY_MEMBER":          http.StatusConflict,
 		"INVALID_ENVIRONMENT":     http.StatusBadRequest,
 		"INVALID_CALLBACK":        http.StatusBadRequest,
 		"MULTIPART_FIELD_ORDER":   http.StatusBadRequest,

@@ -169,7 +169,8 @@ var protectedFamilies = []protectedFamily{
 		"POST /api/v1/projects/{name}/promote"}},
 	{surfaces.Teams, func(c *Config) { c.TeamHandler = nil }, []string{
 		"GET /api/v1/teams/members", "POST /api/v1/teams/members",
-		"DELETE /api/v1/teams/members/{username}", "PATCH /api/v1/teams/members/{username}"}},
+		"DELETE /api/v1/teams/members/{username}", "PATCH /api/v1/teams/members/{username}",
+		"DELETE /api/v1/teams/invites/{inviteID}"}},
 	{surfaces.TenantDeletion, func(c *Config) { c.TenantDeletionStore = nil }, []string{
 		"DELETE /api/v1/tenants/{id}", "POST /api/v1/tenants/{id}/restore"}},
 	{surfaces.Billing, func(c *Config) { c.BillingHandler = nil }, []string{

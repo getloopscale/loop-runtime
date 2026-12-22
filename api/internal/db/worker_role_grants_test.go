@@ -54,6 +54,10 @@ var requestPoolOnly = map[string]string{
 		"builds over the request pool, for the rollback orchestrator and the handler that lists " +
 		"rollbacks; a rollback is closed by the request's own context, which carries the tenant, " +
 		"and neither backgroundloops.Deps nor the controller builds this store",
+	"team_invites": "written and read only through PostgresTeamStore and PostgresPlanUsageStore, " +
+		"which cmd/setup_server.go and cmd/main.go build over the request pool for the team " +
+		"endpoints and the seat quota; a tenant eviction removes the invites by the ON DELETE " +
+		"CASCADE of migration 000097, and no background loop reads them",
 }
 
 // A statement the engine runs, and where it was found.
