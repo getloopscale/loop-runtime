@@ -26,10 +26,10 @@ import (
 //	DATABASE_URL=<loop_runtime_api> LOOP_RUNTIME_WORKER_DATABASE_URL=<loop_runtime_worker> \
 //	LOOP_RUNTIME_OWNER_DATABASE_URL=<loop-runtime> go test ./tests/integration/ -run WorkerRole -v
 
-// requireTheWorkerRolesOwnPrivileges skips unless the worker DSN connects as a
+// requireTheWorkerRolesOwnPrivileges fails unless the worker DSN connects as a
 // role whose table privileges are what the migrations granted: a superuser, a
 // BYPASSRLS role or the tables' owner passes every check below whatever the
-// grants are.
+// grants are, so a run against one would prove nothing and must not pass.
 func requireTheWorkerRolesOwnPrivileges(t *testing.T) {
 	t.Helper()
 	_ = testPool(t) // skips when PostgreSQL is unreachable
@@ -43,7 +43,7 @@ func requireTheWorkerRolesOwnPrivileges(t *testing.T) {
 	}
 	if unconstrained {
 		// Such a role cannot reproduce https://github.com/getloopscale/loop-runtime/issues/385.
-		t.Skip("LOOP_RUNTIME_WORKER_DATABASE_URL is not the constrained cross-tenant role; point it at loop_runtime_worker")
+		t.Fatal("LOOP_RUNTIME_WORKER_DATABASE_URL is not the constrained cross-tenant role; point it at loop_runtime_worker")
 	}
 }
 
