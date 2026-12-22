@@ -528,14 +528,49 @@ func TestHandoffsResumeAfterACrashAfterEachWrite(t *testing.T) {
 
 func handoffsResumeAfterACrash(t *testing.T, conflicts int) {
 	ctx := context.Background()
-	e := newEnv(t, fmt.Sprintf("scale-resume-%d", conflicts))
-	if err := e.applyAll(ctx, []apply.Desired{deployment(e.ns, "api", 3)}); err != nil {
-		t.Fatal(err)
+	// A crash between the Begin of an autoscaler CREATE and its send leaves that CREATE open
+	// for good: nothing proves it was never sent, and the next handoff refuses to start
+	// (ErrWriterPending). The test checks that refusal and goes on in a new cell.
+	var (
+		e        *env
+		barrier  *writerBarrier
+		replicas *replicaWatch
+		hpas     *hpaWatch
+		cells    int
+	)
+	unsent := map[string]bool{}
+	fresh := func() {
+		cells++
+		e = newEnv(t, fmt.Sprintf("scale-resume-%d-%d", conflicts, cells))
+		if err := e.applyAll(ctx, []apply.Desired{deployment(e.ns, "api", 3)}); err != nil {
+			t.Fatal(err)
+		}
+		waitSettled(t, e.raw, e.ns, "api", 3)
+		barrier = startWriterBarrier(t, e.ns)
+		replicas = watchReplicas(t, e.ns, "api")
+		hpas = watchHPAs(t, e.ns)
 	}
-	waitSettled(t, e.raw, e.ns, "api", 3)
-	barrier := startWriterBarrier(t, e.ns)
-	replicas := watchReplicas(t, e.ns, "api")
-	hpas := watchHPAs(t, e.ns)
+	// retire checks what a cell saw over its life: 3 replicas at every version,
+	// spec.replicas always owned, never two HPAs.
+	retire := func() {
+		replicas.Stop()
+		hpas.Stop()
+		counts, owners := replicas.Values(t)
+		if fmt.Sprint(counts) != "[3]" {
+			t.Errorf("%s: spec.replicas took the values %v, want only [3]", e.ns, counts)
+		}
+		for _, o := range owners {
+			if o == "" {
+				t.Errorf("%s: spec.replicas had no owner at some version (history %q)", e.ns, owners)
+			}
+		}
+		for _, set := range hpas.Sets(t) {
+			if strings.Contains(set, ",") {
+				t.Errorf("%s: two HPAs at once: %s", e.ns, set)
+			}
+		}
+	}
+	fresh()
 	uid := func(gvk schema.GroupVersionKind, name string) apply.ObjectRef {
 		return apply.ObjectRef{GVK: gvk, Namespace: e.ns, Name: name, UID: get(t, e.raw, gvk, e.ns, name).GetUID()}
 	}
@@ -567,15 +602,31 @@ func handoffsResumeAfterACrash(t *testing.T, conflicts int) {
 			}
 		}},
 	}
-	unsent := map[string]bool{}
 	// cycle runs the three transfers; the one at index crash dies at the write named p. It
-	// returns the writes of each transfer, the steps each started again, and the write the
-	// crash hit, with its answer.
-	cycle := func(crash int, p writePoint) ([][]writePoint, []int, writePoint) {
+	// returns the writes of each transfer, the steps each started again, the write the
+	// crash hit, with its answer, and whether an autoscaler CREATE left open blocked the
+	// cell.
+	cycle := func(crash int, p writePoint) ([][]writePoint, []int, writePoint, bool) {
 		var writes [][]writePoint
 		var restarts []int
 		var hit writePoint
+		pendingCreate := ""
 		for i, tf := range transfers {
+			if pendingCreate != "" {
+				run := tf.prepare()
+				e.restart(2, 0, false)
+				err := run(&apply.ScaleHandoff{Applier: e.applier})
+				var sent []string
+				for _, w := range e.writer.Points() {
+					if !strings.HasPrefix(w.name, "journal") {
+						sent = append(sent, w.name)
+					}
+				}
+				if !errors.Is(err, apply.ErrWriterPending) || len(sent) != 0 {
+					t.Fatalf("%s after %s was left open: err = %v, writes %v; want ErrWriterPending before any write", tf.name, pendingCreate, err, sent)
+				}
+				return writes, restarts, hit, true
+			}
 			run := tf.prepare()
 			if i == crash {
 				e.restartOn(2, p, true)
@@ -616,6 +667,9 @@ func handoffsResumeAfterACrash(t *testing.T, conflicts int) {
 						t.Fatalf("%s: operation left open: %s", label, o)
 					}
 					unsent[o.ID] = true
+					if o.Kind == apply.OpCreate && (o.Ref.GVK.Kind == gvkHPA.Kind || o.Ref.GVK.Kind == gvkScaledObject.Kind) {
+						pendingCreate = o.String()
+					}
 				}
 			case err != nil:
 				t.Fatalf("%s: %v", label, err)
@@ -629,9 +683,9 @@ func handoffsResumeAfterACrash(t *testing.T, conflicts int) {
 			}
 		}
 		waitSettled(t, e.raw, e.ns, "api", 3)
-		return writes, restarts, hit
+		return writes, restarts, hit, false
 	}
-	clean, cleanRestarts, _ := cycle(-1, writePoint{})
+	clean, cleanRestarts, _, _ := cycle(-1, writePoint{})
 	t.Logf("writes of a clean cycle, per transfer: %v", clean)
 	for i, tf := range transfers {
 		want := 0
@@ -646,7 +700,12 @@ func handoffsResumeAfterACrash(t *testing.T, conflicts int) {
 	for i := range transfers {
 		for _, p := range clean[i] {
 			points++
-			_, _, hit := cycle(i, p)
+			_, _, hit, blocked := cycle(i, p)
+			if blocked {
+				t.Logf("%s, crash at %s: the next handoff refused to start; a new cell goes on", transfers[i].name, p)
+				retire()
+				fresh()
+			}
 			if hit != p {
 				t.Errorf("%s: the crash meant for %s hit %+v", transfers[i].name, p, hit)
 				continue
@@ -654,22 +713,7 @@ func handoffsResumeAfterACrash(t *testing.T, conflicts int) {
 			reached++
 		}
 	}
-	t.Logf("crash points reached: %d of %d; refused autoscaler writes: %d", reached, points, barrier.refused.Load())
-	replicas.Stop()
-	hpas.Stop()
-	counts, owners := replicas.Values(t)
-	if fmt.Sprint(counts) != "[3]" {
-		t.Errorf("spec.replicas took the values %v, want only [3]", counts)
-	}
-	for _, o := range owners {
-		if o == "" {
-			t.Errorf("spec.replicas had no owner at some version (history %q)", owners)
-		}
-	}
-	for _, s := range hpas.Sets(t) {
-		if strings.Contains(s, ",") {
-			t.Errorf("two HPAs at once: %s", s)
-		}
-	}
+	t.Logf("crash points reached: %d of %d; cells: %d", reached, points, cells)
+	retire()
 	t.Logf("operations never sent, left open: %d", len(unsent))
 }

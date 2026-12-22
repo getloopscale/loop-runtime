@@ -78,10 +78,10 @@ type canaryFixture struct {
 	// rolloutFields are the managed fields the Rollout reads with: the fake client keeps none.
 	rolloutFields []metav1.ManagedFieldsEntry
 	t             *testing.T
-	a     *Applier
-	c     client.Client
-	w     WeightedRoute
-	probe struct{ err error }
+	a             *Applier
+	c             client.Client
+	w             WeightedRoute
+	probe         struct{ err error }
 }
 
 var gvkRolloutTest = schema.GroupVersionKind{Group: "argoproj.io", Version: "v1alpha1", Kind: "Rollout"}
