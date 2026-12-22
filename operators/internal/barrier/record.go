@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -79,6 +80,30 @@ type Attempt struct {
 	// ResourceVersion is, for an update, the version of the object the write is conditional
 	// on. Empty for a CREATE.
 	ResourceVersion string `json:"resourceVersion,omitempty"`
+	// Owners are the owner references of the object the attempt writes: a write that names an
+	// owner adds a dependent to it.
+	Owners []OwnerRef `json:"owners,omitempty"`
+	// Controller marks the write of a controller the barrier fences in the namespaces of the
+	// environments (cert-manager), as opposed to the operator's. Its ID is the admission
+	// request's UID, and it is admitted for the record's current generation: a controller
+	// sends no generation of its own.
+	Controller bool `json:"controller,omitempty"`
+}
+
+// OwnerRef is an owner reference of the object an attempt writes.
+type OwnerRef struct {
+	APIVersion string    `json:"apiVersion"`
+	Name       string    `json:"name"`
+	UID        types.UID `json:"uid"`
+}
+
+// same reports whether b is the request a describes. No owners and an empty list of them
+// are the same.
+func (a Attempt) same(b Attempt) bool {
+	if len(a.Owners) == 0 && len(b.Owners) == 0 {
+		a.Owners, b.Owners = nil, nil
+	}
+	return reflect.DeepEqual(a, b)
 }
 
 // Resource is a resource the operator wrote to, at the version it wrote through.
@@ -163,6 +188,10 @@ func ownKey(k string) bool {
 type Store struct {
 	Client    client.Client
 	Namespace string
+	// Admissible, when set, is asked about every attempt in the update that admits it, with
+	// the record that update read: an error refuses the attempt. The roots of the environment
+	// refuse here a dependent of a root that is no longer live.
+	Admissible func(r Record, a Attempt) error
 }
 
 // Name is the ConfigMap that holds the record of an environment.
@@ -334,14 +363,19 @@ func (s *Store) CommitExtra(ctx context.Context, environment string, read Record
 func (r Record) copy() Record {
 	c := r
 	c.Pending = maps.Clone(r.Pending)
+	for id, a := range c.Pending {
+		a.Owners = slices.Clone(a.Owners)
+		c.Pending[id] = a
+	}
 	c.Namespaces = slices.Clone(r.Namespaces)
 	c.Resources = slices.Clone(r.Resources)
 	c.Extra = maps.Clone(r.Extra)
 	return c
 }
 
-// Admit puts the attempt on record, on condition that the environment is open and the
-// attempt's generation is the current one, both read in the update that adds it.
+// Admit puts the attempt on record, on condition that the environment is open, the attempt's
+// generation is the current one (a controller's attempt has none of its own) and Admissible,
+// if set, accepts it, all on the record read by the update that adds it.
 func (s *Store) Admit(ctx context.Context, environment string, a Attempt) error {
 	if a.ID == "" {
 		return errors.New("barrier: an attempt needs an ID")
@@ -350,7 +384,7 @@ func (s *Store) Admit(ctx context.Context, environment string, a Attempt) error 
 		if r.Phase != PhaseOpen {
 			return false, fmt.Errorf("%w: %s is %s", ErrClosed, environment, r.Phase)
 		}
-		if a.Generation != r.Generation {
+		if !a.Controller && a.Generation != r.Generation {
 			return false, fmt.Errorf("%w: attempt of generation %d, current %d", ErrStaleGeneration, a.Generation, r.Generation)
 		}
 		// The proof of absence lists only the namespaces on record: a write anywhere else
@@ -358,8 +392,13 @@ func (s *Store) Admit(ctx context.Context, environment string, a Attempt) error 
 		if !slices.Contains(r.Namespaces, a.Namespace) {
 			return false, fmt.Errorf("%w: %q is not a namespace of %s", ErrOutsideEnvironment, a.Namespace, environment)
 		}
+		if s.Admissible != nil {
+			if err := s.Admissible(r.copy(), a); err != nil {
+				return false, err
+			}
+		}
 		if prev, ok := r.Pending[a.ID]; ok {
-			if prev == a {
+			if prev.same(a) {
 				return false, nil
 			}
 			return false, fmt.Errorf("barrier: attempt %s is already on record for another request", a.ID)

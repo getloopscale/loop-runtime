@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -60,19 +61,38 @@ type Admitter interface {
 	Admit(ctx context.Context, environment string, a Attempt) error
 }
 
+// Resolver reads the record of an environment and ends its pending attempts on evidence.
+type Resolver interface {
+	Get(ctx context.Context, environment string) (Record, error)
+	Resolve(ctx context.Context, environment string, ev Evidence) error
+}
+
+// DeletionsWebhookName is the webhook that shows the barrier the DELETEs in the environments.
+const DeletionsWebhookName = "deletions." + WebhookName
+
 // WebhookConfig is who the webhook fences, and where.
 type WebhookConfig struct {
 	// Writer is the username the operator's requests are authenticated as. Requests of other
 	// users pass untouched.
 	Writer string
-	Record Admitter
-	// Environment maps the namespace of an object to its environment; false refuses the
-	// write.
-	Environment func(namespace string) (string, bool)
+	// Controllers are the usernames of the controllers that write in the environments'
+	// namespaces on the environments' behalf (cert-manager): in those namespaces their writes
+	// are put on record and refused like the operator's, and elsewhere they pass.
+	Controllers []string
+	Record      Admitter
+	// Evidence, when set, ends a pending CREATE when its object is deleted: the DELETE's
+	// admission carries the stored object, and its UID is the one only that CREATE gave it.
+	// cert-manager deletes the next private key Secret it created once the certificate is
+	// issued, and a read could then never end that CREATE.
+	Evidence Resolver
+	// Environment maps the namespace of an object to its environment: false when the
+	// namespace belongs to none, an error when that cannot be told now.
+	Environment func(ctx context.Context, namespace string) (string, bool, error)
 }
 
 // Webhooks is the registration of the handler at client: CREATE and UPDATE of every
-// namespaced resource, in every version, for the requests of writer, in every namespace but
+// namespaced resource, in every version, for the requests of the fenced users (the
+// operator; the controllers have ControllerWebhook), in every namespace but
 // the platform's (where the operator keeps its own records). No list of kinds can leave one
 // the operator writes out, an AnalysisRun as much as a ConfigMap. Nor does the selection read
 // a label of the namespace: a namespace without the environment label, or recreated under the
@@ -81,7 +101,11 @@ type WebhookConfig struct {
 // kubernetes.io/metadata.name, which the API server sets to the namespace's name. A
 // subresource is not registered: the handler refuses writes of subresources, and the
 // operator's own (status) go elsewhere. The webhook fails closed.
-func Webhooks(client admissionregistrationv1.WebhookClientConfig, writer string, platform ...string) []admissionregistrationv1.ValidatingWebhook {
+func Webhooks(client admissionregistrationv1.WebhookClientConfig, fenced []string, platform ...string) []admissionregistrationv1.ValidatingWebhook {
+	users := make([]string, 0, len(fenced))
+	for _, u := range fenced {
+		users = append(users, strconv.Quote(u))
+	}
 	fail, side, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNoneOnDryRun, int32(10)
 	namespaced := admissionregistrationv1.NamespacedScope
 	selector := &metav1.LabelSelector{}
@@ -90,19 +114,90 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig, writer string,
 			Key: corev1.LabelMetadataName, Operator: metav1.LabelSelectorOpNotIn, Values: platform,
 		})
 	}
+	ignore, deletionTimeout := admissionregistrationv1.Ignore, int32(5)
+	var outside []admissionregistrationv1.MatchCondition
+	names := make([]string, 0, len(platform))
+	for _, ns := range platform {
+		names = append(names, strconv.Quote(ns))
+	}
+	if len(names) > 0 {
+		outside = append(outside, admissionregistrationv1.MatchCondition{
+			Name: "outside-the-platform", Expression: "!(request.namespace in [" + strings.Join(names, ", ") + "])",
+		})
+	}
+	writes := admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}
+	deletions := admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}
 	return []admissionregistrationv1.ValidatingWebhook{{
 		Name:         WebhookName,
 		ClientConfig: client,
 		Rules: []admissionregistrationv1.RuleWithOperations{{
 			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
-			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced},
+			Rule:       writes,
 		}},
 		NamespaceSelector: selector,
 		MatchConditions: []admissionregistrationv1.MatchCondition{{
-			Name: "writer", Expression: "request.userInfo.username == " + strconv.Quote(writer),
+			Name: "fenced", Expression: "request.userInfo.username in [" + strings.Join(users, ", ") + "]",
 		}},
 		FailurePolicy: &fail, SideEffects: &side, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	}, {
+		// Every user's DELETEs, which the handler only observes: it never refuses one, and a
+		// DELETE it did not see leaves a CREATE pending, never ends one.
+		Name:         DeletionsWebhookName,
+		ClientConfig: client,
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Delete},
+			Rule:       deletions,
+		}},
+		// No namespace selector: the API server reads the namespace to match one, and answers
+		// 404 to a DELETE in a namespace that is gone, before any failure policy applies. The
+		// orphans a gone namespace keeps could then never be deleted. The platform namespaces
+		// are left out by name instead.
+		NamespaceSelector: &metav1.LabelSelector{},
+		MatchConditions:   outside,
+		FailurePolicy:     &ignore, SideEffects: &side, TimeoutSeconds: &deletionTimeout, AdmissionReviewVersions: []string{"v1"},
 	}}
+}
+
+// ControllersWebhookName is the webhook that sends the barrier the writes of the controllers
+// of WebhookConfig.
+const ControllersWebhookName = "controllers." + WebhookName
+
+// addsDependentCEL selects the writes that name an owner their object did not: a CREATE that
+// names one, an update that adds one. It matches addsDependent, which the handler checks again.
+const addsDependentCEL = `has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) > 0 && (` +
+	`request.operation == 'CREATE' || !has(oldObject.metadata.ownerReferences) || ` +
+	`object.metadata.ownerReferences.exists(r, !oldObject.metadata.ownerReferences.exists(o, ` +
+	`o.apiVersion == r.apiVersion && o.name == r.name && o.uid == r.uid)))`
+
+// ControllerWebhook is the registration of the handler at client for the writes of the
+// controllers (cert-manager in a cell). It selects, in the namespaces that carry the
+// environment label, only the writes that add a dependent, so that while the barrier is down
+// those fail closed and the controller's other writes (Events, updates that keep their owners,
+// writes outside the environments) go through. The handler still refuses a controller's write
+// in a labelled namespace whose environment it cannot tell.
+func ControllerWebhook(client admissionregistrationv1.WebhookClientConfig, controllers []string) admissionregistrationv1.ValidatingWebhook {
+	users := make([]string, 0, len(controllers))
+	for _, u := range controllers {
+		users = append(users, strconv.Quote(u))
+	}
+	fail, side, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNoneOnDryRun, int32(10)
+	namespaced := admissionregistrationv1.NamespacedScope
+	return admissionregistrationv1.ValidatingWebhook{
+		Name:         ControllersWebhookName,
+		ClientConfig: client,
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced},
+		}},
+		NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+			Key: EnvironmentLabel, Operator: metav1.LabelSelectorOpExists,
+		}}},
+		MatchConditions: []admissionregistrationv1.MatchCondition{
+			{Name: "controllers", Expression: "request.userInfo.username in [" + strings.Join(users, ", ") + "]"},
+			{Name: "adds-a-dependent", Expression: addsDependentCEL},
+		},
+		FailurePolicy: &fail, SideEffects: &side, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	}
 }
 
 // maxReview bounds the AdmissionReview body read: objects are at most 3 MiB (etcd's request
@@ -147,12 +242,6 @@ func Handler(cfg WebhookConfig) (http.Handler, error) {
 // generation come from the request's field manager, never from the object: a mutating
 // webhook runs before this one and may change the object, but not the request's options.
 func AttemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
-	var obj, old struct {
-		Metadata metav1.ObjectMeta `json:"metadata"`
-	}
-	if err := json.Unmarshal(req.Object.Raw, &obj); err != nil {
-		return Attempt{}, fmt.Errorf("the request carries no readable object: %w", err)
-	}
 	var opts struct {
 		FieldManager string `json:"fieldManager"`
 	}
@@ -163,15 +252,44 @@ func AttemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
 	if err != nil {
 		return Attempt{}, fmt.Errorf("a write of the operator must name its attempt in its field manager: %w", err)
 	}
-	// The resource as the operator requested it: a read of another version may answer 404
-	// for an object that still exists.
+	a, err := attemptOf(req)
+	a.ID, a.Generation = id, gen
+	return a, err
+}
+
+// ControllerAttemptOf builds the attempt of a controller's admission request. A controller
+// names no attempt: the request's UID, unique to this admission, is its ID, and it is
+// admitted for the record's current generation.
+func ControllerAttemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
+	if req.UID == "" {
+		return Attempt{}, errors.New("the admission request has no UID")
+	}
+	a, err := attemptOf(req)
+	a.ID, a.Controller = string(req.UID), true
+	return a, err
+}
+
+// attemptOf reads what a write is from its admission request: verb, resource, object, UID,
+// the version an update is conditional on, and the owners the object names.
+func attemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
+	var obj, old struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+	}
+	if err := json.Unmarshal(req.Object.Raw, &obj); err != nil {
+		return Attempt{}, fmt.Errorf("the request carries no readable object: %w", err)
+	}
+	// The resource as the writer requested it: a read of another version may answer 404 for
+	// an object that still exists.
 	gvr := req.Resource
 	if req.RequestResource != nil {
 		gvr = *req.RequestResource
 	}
 	a := Attempt{
-		ID: id, Writer: req.UserInfo.Username, Generation: gen,
-		Group: gvr.Group, Version: gvr.Version, Resource: gvr.Resource, Namespace: req.Namespace, Name: obj.Metadata.Name,
+		Writer: req.UserInfo.Username,
+		Group:  gvr.Group, Version: gvr.Version, Resource: gvr.Resource, Namespace: req.Namespace, Name: obj.Metadata.Name,
+	}
+	for _, ref := range obj.Metadata.OwnerReferences {
+		a.Owners = append(a.Owners, OwnerRef{APIVersion: ref.APIVersion, Name: ref.Name, UID: ref.UID})
 	}
 	if req.SubResource != "" {
 		return Attempt{}, fmt.Errorf("the barrier admits writes of objects, not of their %s subresource", req.SubResource)
@@ -198,7 +316,12 @@ func AttemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
 
 func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
 	resp := &admissionv1.AdmissionResponse{UID: req.UID, Allowed: true}
-	if req.UserInfo.Username != cfg.Writer {
+	if req.Operation == admissionv1.Delete {
+		cfg.observeDeletion(ctx, req)
+		return resp
+	}
+	controller := slices.Contains(cfg.Controllers, req.UserInfo.Username)
+	if req.UserInfo.Username != cfg.Writer && !controller {
 		return resp
 	}
 	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
@@ -209,13 +332,33 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	if req.DryRun != nil && *req.DryRun {
 		return resp
 	}
-	a, err := AttemptOf(req)
+	env, ok, err := cfg.Environment(ctx, req.Namespace)
+	switch {
+	case err != nil:
+		// The namespace may be an environment's: a write passed now could store a dependent
+		// of a root already retired.
+		return deny(req, fmt.Sprintf("the barrier cannot tell the environment of namespace %q: %v", req.Namespace, err))
+	case !ok && controller:
+		// A controller writes outside the environments too (its own namespace, the
+		// platform's certificates); those writes are not an environment's.
+		return resp
+	case !ok:
+		return deny(req, fmt.Sprintf("namespace %q belongs to no environment", req.Namespace))
+	}
+	attempt := AttemptOf
+	if controller {
+		attempt = ControllerAttemptOf
+	}
+	a, err := attempt(req)
 	if err != nil {
 		return deny(req, err.Error())
 	}
-	env, ok := cfg.Environment(req.Namespace)
-	if !ok {
-		return deny(req, fmt.Sprintf("namespace %q belongs to no environment", req.Namespace))
+	if controller && !addsDependent(req, a) {
+		// Only a write that adds a dependent can leave one behind a retired root. A write
+		// that names no owner (cert-manager's Events, which expire without a DELETE) adds
+		// none, nor does an update of a dependent that keeps its owners: once the owner goes,
+		// the garbage collector deletes the object and an update in flight cannot store it.
+		return resp
 	}
 	if err := cfg.Record.Admit(ctx, env, a); err != nil {
 		return deny(req, fmt.Sprintf("attempt %s is not admitted: %v", a.ID, err))
@@ -223,6 +366,60 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	// The audit event of the request then names the attempt the webhook recorded for it.
 	resp.AuditAnnotations = map[string]string{auditAnnotationKey: a.ID}
 	return resp
+}
+
+// addsDependent reports whether a write names an owner its object did not name before: a
+// CREATE that names one, or an update that adds one.
+func addsDependent(req *admissionv1.AdmissionRequest, a Attempt) bool {
+	if a.Verb != VerbUpdate {
+		return len(a.Owners) > 0
+	}
+	var old struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+	}
+	if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil {
+		// An update whose old object cannot be read is taken to add its owners.
+		return len(a.Owners) > 0
+	}
+	for _, ref := range a.Owners {
+		known := false
+		for _, prev := range old.Metadata.OwnerReferences {
+			known = known || (prev.APIVersion == ref.APIVersion && prev.Name == ref.Name && prev.UID == ref.UID)
+		}
+		if !known {
+			return true
+		}
+	}
+	return false
+}
+
+// observeDeletion ends the pending CREATEs of the object a DELETE carries: the API server
+// read it from storage, so the CREATE that gave it its UID was stored. A dry run, a namespace
+// of no environment, or a failure to read or write the record ends nothing.
+func (cfg WebhookConfig) observeDeletion(ctx context.Context, req *admissionv1.AdmissionRequest) {
+	if cfg.Evidence == nil || (req.DryRun != nil && *req.DryRun) {
+		return
+	}
+	env, ok, err := cfg.Environment(ctx, req.Namespace)
+	if err != nil || !ok {
+		return
+	}
+	var old struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+	}
+	if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil || old.Metadata.UID == "" {
+		return
+	}
+	r, err := cfg.Evidence.Get(ctx, env)
+	if err != nil {
+		return
+	}
+	for _, id := range r.PendingIDs() {
+		a := r.Pending[id]
+		if a.Verb == VerbCreate && a.UID == old.Metadata.UID && a.Namespace == req.Namespace {
+			_ = cfg.Evidence.Resolve(ctx, env, Evidence{Attempt: id, Kind: EvidenceStoredUID, UID: old.Metadata.UID})
+		}
+	}
 }
 
 func deny(req *admissionv1.AdmissionRequest, message string) *admissionv1.AdmissionResponse {

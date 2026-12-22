@@ -152,7 +152,7 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 	}
 	w := &barrier.Writer{Client: operatorClient(t), Dynamic: dyn, Record: writes(), Environment: env, Generation: 1}
 
-	held, release := holds.arm()
+	held, release := holds.arm("")
 	t.Cleanup(release)
 	created := make(chan struct{})
 	var createErr error
@@ -210,7 +210,7 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 	// An administrator removes the orphan, by its UID.
 	uid := orphan.GetUID()
 	if err := dyn.Resource(analysisRuns).Namespace(exec).Delete(ctx, "step-1", metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("the administrator's DELETE of the orphan in the gone namespace %s: %v", exec, err)
 	}
 	if err := verifier().Finish(ctx, writes(), env); err != nil {
 		t.Fatalf("the end of the environment once the AnalysisRun is gone: %v", err)
