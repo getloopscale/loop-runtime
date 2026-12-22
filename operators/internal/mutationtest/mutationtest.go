@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+// Package mutationtest runs the negative controls of a package's tests: each mutant breaks
+// one guard of the production code, through a go test -overlay so no file changes, and runs
+// the tests that name the guard. Each of them must fail. A mutant they all survive means the
+// guard is not exercised; a mutant that does not build, or whose guard text is not found
+// exactly once, fails too.
+package mutationtest
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// Edit replaces the only copy of From in File, a file of the package under test, with To.
+type Edit struct{ File, From, To string }
+
+// Mutant is one broken guard.
+type Mutant struct {
+	Name  string
+	Edits []Edit
+	// CaughtBy are the tests that must fail with the mutant.
+	CaughtBy []string
+}
+
+// Run runs every mutant against the package in the current directory, four at a time. Lines
+// of the output that contain one of quiet are left out of the red log.
+func Run(t *testing.T, mutants []Mutant, quiet ...string) {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gobin, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatalf("the mutation controls need the go command: %v", err)
+	}
+	sem := make(chan struct{}, 4)
+	for _, m := range mutants {
+		t.Run(m.Name, func(t *testing.T) {
+			t.Parallel()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			out := runMutant(t, dir, gobin, m)
+			for _, name := range m.CaughtBy {
+				if !regexp.MustCompile(`--- FAIL: ` + name + `\b`).Match(out) {
+					t.Errorf("mutant %q: %s did not fail", m.Name, name)
+				}
+			}
+			// The red log: the first failure each mutant caused.
+		lines:
+			for _, line := range strings.Split(string(out), "\n") {
+				if !strings.Contains(line, "_test.go:") {
+					continue
+				}
+				for _, q := range quiet {
+					if strings.Contains(line, q) {
+						continue lines
+					}
+				}
+				t.Logf("caught: %s", strings.TrimSpace(line))
+				break
+			}
+		})
+	}
+}
+
+func runMutant(t *testing.T, dir, gobin string, m Mutant) []byte {
+	t.Helper()
+	mutated := map[string]string{}
+	for _, e := range m.Edits {
+		src, ok := mutated[e.File]
+		if !ok {
+			b, err := os.ReadFile(filepath.Join(dir, e.File)) //nolint:gosec // G304: a file of the package under test, named by its own mutant table
+			if err != nil {
+				t.Fatal(err)
+			}
+			src = string(b)
+		}
+		if n := strings.Count(src, e.From); n != 1 {
+			t.Fatalf("%s holds %d copies of the guard %q: update the mutant with the code", e.File, n, e.From)
+		}
+		mutated[e.File] = strings.Replace(src, e.From, e.To, 1)
+	}
+	tmp := t.TempDir()
+	replace := map[string]string{}
+	for file, src := range mutated {
+		out := filepath.Join(tmp, file)
+		if err := os.WriteFile(out, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		replace[filepath.Join(dir, file)] = out
+	}
+	overlay, err := json.Marshal(map[string]any{"Replace": replace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ov := filepath.Join(tmp, "overlay.json")
+	if err := os.WriteFile(ov, overlay, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(gobin, "test", //nolint:gosec // G204: the go command found on PATH, run on the package under test
+		"-count=1", "-overlay", ov, "-run", "^("+strings.Join(m.CaughtBy, "|")+")$", ".")
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("mutant survived: %s\n%s", m.Name, out)
+	}
+	if strings.Contains(string(out), "[build failed]") || strings.Contains(string(out), "[setup failed]") {
+		t.Fatalf("mutant %q does not build:\n%s", m.Name, out)
+	}
+	return out
+}

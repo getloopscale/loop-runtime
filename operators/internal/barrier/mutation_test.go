@@ -4,13 +4,9 @@
 package barrier_test
 
 import (
-	"encoding/json"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"regexp"
-	"strings"
 	"testing"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
 )
 
 // The negative controls. Each mutant breaks one guard of the production code, through a
@@ -88,73 +84,13 @@ var mutants = []mutant{
 }
 
 func TestMutationsAreCaught(t *testing.T) {
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	gobin, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatalf("the mutation controls need the go command: %v", err)
-	}
-	sem := make(chan struct{}, 4)
+	ms := make([]mutationtest.Mutant, 0, len(mutants))
 	for _, m := range mutants {
-		t.Run(m.name, func(t *testing.T) {
-			t.Parallel()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			replace := map[string]string{}
-			mutated := map[string]string{}
-			for _, e := range m.edits {
-				src, ok := mutated[e.file]
-				if !ok {
-					b, err := os.ReadFile(filepath.Join(dir, e.file))
-					if err != nil {
-						t.Fatal(err)
-					}
-					src = string(b)
-				}
-				if n := strings.Count(src, e.from); n != 1 {
-					t.Fatalf("%s holds %d copies of the guard %q: update the mutant with the code", e.file, n, e.from)
-				}
-				mutated[e.file] = strings.Replace(src, e.from, e.to, 1)
-			}
-			tmp := t.TempDir()
-			for file, src := range mutated {
-				out := filepath.Join(tmp, file)
-				if err := os.WriteFile(out, []byte(src), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				replace[filepath.Join(dir, file)] = out
-			}
-			overlay, err := json.Marshal(map[string]any{"Replace": replace})
-			if err != nil {
-				t.Fatal(err)
-			}
-			ov := filepath.Join(tmp, "overlay.json")
-			if err := os.WriteFile(ov, overlay, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command(gobin, "test", "-count=1", "-overlay", ov, "-run", "^("+strings.Join(m.caughtBy, "|")+")$", ".")
-			cmd.Dir = dir
-			out, err := cmd.CombinedOutput()
-			if err == nil {
-				t.Fatalf("mutant survived: %s\n%s", m.name, out)
-			}
-			if strings.Contains(string(out), "[build failed]") || strings.Contains(string(out), "[setup failed]") {
-				t.Fatalf("mutant %q does not build:\n%s", m.name, out)
-			}
-			for _, name := range m.caughtBy {
-				if !regexp.MustCompile(`--- FAIL: ` + name + `\b`).Match(out) {
-					t.Errorf("mutant %q: %s did not fail", m.name, name)
-				}
-			}
-			// The red log: the first failure each mutant caused.
-			for _, line := range strings.Split(string(out), "\n") {
-				if strings.Contains(line, "_test.go:") && !strings.Contains(line, "pending as expected") {
-					t.Logf("caught: %s", strings.TrimSpace(line))
-					break
-				}
-			}
-		})
+		edits := make([]mutationtest.Edit, 0, len(m.edits))
+		for _, e := range m.edits {
+			edits = append(edits, mutationtest.Edit{File: e.file, From: e.from, To: e.to})
+		}
+		ms = append(ms, mutationtest.Mutant{Name: m.name, Edits: edits, CaughtBy: m.caughtBy})
 	}
+	mutationtest.Run(t, ms, "pending as expected")
 }
