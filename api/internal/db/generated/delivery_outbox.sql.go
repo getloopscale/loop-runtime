@@ -105,8 +105,7 @@ UPDATE delivery_commands
 SET claim_id = NULL, claim_expires_at = NULL,
     next_attempt_at = clock_timestamp() + make_interval(secs => $1::float8),
     last_error = $2, updated_at = clock_timestamp()
-WHERE id = $3 AND state = 'pending'
-  AND claim_id = $4 AND claim_expires_at > clock_timestamp()
+WHERE id = $3 AND claim_id = $4 AND claim_expires_at > clock_timestamp()
 `
 
 type DeferDeliveryCommandParams struct {
@@ -119,6 +118,8 @@ type DeferDeliveryCommandParams struct {
 // tenantpredicate:exempt
 // The current claim gives the command back, to be taken again after retry_seconds. Runs
 // after LockDeliveryCommandOfCell in the same transaction, which binds the row to the cell.
+// A command that left pending has no claim (the guard trigger drops it), so the claim
+// alone names a pending command.
 func (q *Queries) DeferDeliveryCommand(ctx context.Context, db DBTX, arg DeferDeliveryCommandParams) (int64, error) {
 	result, err := db.Exec(ctx, deferDeliveryCommand,
 		arg.RetrySeconds,
@@ -237,8 +238,7 @@ const failDeliveryCommand = `-- name: FailDeliveryCommand :execrows
 UPDATE delivery_commands
 SET state = 'failed', last_error = $1, completed_at = clock_timestamp(),
     updated_at = clock_timestamp()
-WHERE id = $2 AND state = 'pending'
-  AND claim_id = $3 AND claim_expires_at > clock_timestamp()
+WHERE id = $2 AND claim_id = $3 AND claim_expires_at > clock_timestamp()
 `
 
 type FailDeliveryCommandParams struct {
