@@ -24,6 +24,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -594,6 +595,9 @@ func TestDeliveryIdentitiesHoldOnlyTheirAuthority(t *testing.T) {
 	expectAllowed(t, "agent reads its status record", c.agent.Get(ctx, client.ObjectKey{Namespace: platformNamespace, Name: "status-record-rbac"}, held))
 	held.Spec.Sequence = 2
 	expectAllowed(t, "agent reserves a sequence", c.agent.Update(ctx, held))
+	// An update of a custom resource needs the resourceVersion read; a patch does not,
+	// so the agent has no patch: every reservation is conditional on what it read.
+	expectRBAC(t, "agent patches a status record", c.agent.Patch(ctx, held, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"sequence":9}}`))))
 	expectRBAC(t, "agent deletes a status record", c.agent.Delete(ctx, held))
 	expectRBAC(t, "operator creates a status record", c.operator.Create(ctx, record(platformNamespace, "status-record-operator")))
 
