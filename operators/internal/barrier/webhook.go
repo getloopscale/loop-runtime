@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package barrier
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	admissionv1 "k8s.io/api/admission/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// WebhookName is the name the barrier webhook must have in its ValidatingWebhookConfiguration:
+// the API server prefixes the webhook's audit annotation keys with it.
+const WebhookName = "barrier.runtime.getloopscale.com"
+
+// AuditAnnotation is the key, in the audit event of an admitted request, of the attempt the
+// webhook put on record for it.
+const AuditAnnotation = WebhookName + "/" + auditAnnotationKey
+
+const auditAnnotationKey = "attempt"
+
+// fieldManagerPrefix starts the field manager of every write of the operator. The field
+// manager is a request option: no mutating webhook can change it, unlike the object.
+const fieldManagerPrefix = "barrier/"
+
+// FieldManager is the field manager a write of the operator carries: it binds the request to
+// its attempt and to the operator generation that sent it.
+func FieldManager(generation int64, attempt string) string {
+	return fieldManagerPrefix + strconv.FormatInt(generation, 10) + "/" + attempt
+}
+
+func parseFieldManager(manager string) (int64, string, error) {
+	rest, ok := strings.CutPrefix(manager, fieldManagerPrefix)
+	if !ok {
+		return 0, "", fmt.Errorf("field manager %q does not start with %q", manager, fieldManagerPrefix)
+	}
+	genText, id, ok := strings.Cut(rest, "/")
+	if !ok || id == "" {
+		return 0, "", fmt.Errorf("field manager %q names no attempt", manager)
+	}
+	gen, err := strconv.ParseInt(genText, 10, 64)
+	if err != nil {
+		return 0, "", fmt.Errorf("field manager %q: generation: %w", manager, err)
+	}
+	return gen, id, nil
+}
+
+// Admitter puts an attempt on the record of its environment, or refuses it.
+type Admitter interface {
+	Admit(ctx context.Context, environment string, a Attempt) error
+}
+
+// WebhookConfig is who the webhook fences, and where.
+type WebhookConfig struct {
+	// Writer is the username the operator's requests are authenticated as. Requests of other
+	// users pass untouched.
+	Writer string
+	Record Admitter
+	// Environment maps the namespace of an object to its environment; false refuses the
+	// write.
+	Environment func(namespace string) (string, bool)
+}
+
+// maxReview bounds the AdmissionReview body read: objects are at most 3 MiB (etcd's request
+// limit), and the review carries the old object too on an update.
+const maxReview = 8 << 20
+
+// Handler answers AdmissionReview v1 requests. It must be registered as WebhookName, with
+// failurePolicy Fail, sideEffects NoneOnDryRun, for CREATE and UPDATE of every kind the
+// operator writes: a write the webhook did not see is not on record.
+func Handler(cfg WebhookConfig) (http.Handler, error) {
+	if cfg.Writer == "" || cfg.Record == nil || cfg.Environment == nil {
+		return nil, errors.New("barrier: the webhook needs the writer's username, a record and an environment mapping")
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxReview+1))
+		if err != nil {
+			http.Error(w, fmt.Sprintf("read the review: %v", err), http.StatusBadRequest)
+			return
+		}
+		if len(body) > maxReview {
+			http.Error(w, "the review is larger than 8 MiB", http.StatusRequestEntityTooLarge)
+			return
+		}
+		review := &admissionv1.AdmissionReview{}
+		if err := json.Unmarshal(body, review); err != nil {
+			http.Error(w, fmt.Sprintf("decode the review: %v", err), http.StatusBadRequest)
+			return
+		}
+		if review.Request == nil {
+			http.Error(w, "the review has no request", http.StatusBadRequest)
+			return
+		}
+		out := &admissionv1.AdmissionReview{TypeMeta: review.TypeMeta, Response: cfg.answer(r.Context(), review.Request)}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(out); err != nil {
+			http.Error(w, fmt.Sprintf("encode the answer: %v", err), http.StatusInternalServerError)
+		}
+	}), nil
+}
+
+// AttemptOf builds the attempt an admission request of the operator carries. Its identity and
+// generation come from the request's field manager, never from the object: a mutating
+// webhook runs before this one and may change the object, but not the request's options.
+func AttemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
+	var obj, old struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+	}
+	if err := json.Unmarshal(req.Object.Raw, &obj); err != nil {
+		return Attempt{}, fmt.Errorf("the request carries no readable object: %w", err)
+	}
+	var opts struct {
+		FieldManager string `json:"fieldManager"`
+	}
+	if err := json.Unmarshal(req.Options.Raw, &opts); err != nil {
+		return Attempt{}, fmt.Errorf("the request carries no readable options: %w", err)
+	}
+	gen, id, err := parseFieldManager(opts.FieldManager)
+	if err != nil {
+		return Attempt{}, fmt.Errorf("a write of the operator must name its attempt in its field manager: %w", err)
+	}
+	// The resource as the operator requested it: a read of another version may answer 404
+	// for an object that still exists.
+	gvr := req.Resource
+	if req.RequestResource != nil {
+		gvr = *req.RequestResource
+	}
+	a := Attempt{
+		ID: id, Writer: req.UserInfo.Username, Generation: gen,
+		Group: gvr.Group, Version: gvr.Version, Resource: gvr.Resource, Namespace: req.Namespace, Name: obj.Metadata.Name,
+	}
+	if req.SubResource != "" {
+		return Attempt{}, fmt.Errorf("the barrier admits writes of objects, not of their %s subresource", req.SubResource)
+	}
+	switch req.Operation {
+	case admissionv1.Create:
+		a.Verb, a.UID = VerbCreate, obj.Metadata.UID
+		if a.UID == "" {
+			return Attempt{}, errors.New("the API server gave the object no UID before admission")
+		}
+	case admissionv1.Update:
+		if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil {
+			return Attempt{}, fmt.Errorf("the update carries no readable old object: %w", err)
+		}
+		// The API server checks the update's resourceVersion against the stored object before
+		// validating admission, so the old object's version is the one the write is
+		// conditional on, provided the operator sent one (Writer.Update refuses otherwise).
+		a.Verb, a.UID, a.ResourceVersion = VerbUpdate, old.Metadata.UID, old.Metadata.ResourceVersion
+	default:
+		return Attempt{}, fmt.Errorf("the barrier admits CREATE and UPDATE, not %s", req.Operation)
+	}
+	return a, nil
+}
+
+func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
+	resp := &admissionv1.AdmissionResponse{UID: req.UID, Allowed: true}
+	if req.UserInfo.Username != cfg.Writer {
+		return resp
+	}
+	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
+		return resp
+	}
+	// A dry run stores nothing, and the record is a side effect: the webhook is registered
+	// with sideEffects NoneOnDryRun and leaves the record alone.
+	if req.DryRun != nil && *req.DryRun {
+		return resp
+	}
+	a, err := AttemptOf(req)
+	if err != nil {
+		return deny(req, err.Error())
+	}
+	env, ok := cfg.Environment(req.Namespace)
+	if !ok {
+		return deny(req, fmt.Sprintf("namespace %q belongs to no environment", req.Namespace))
+	}
+	if err := cfg.Record.Admit(ctx, env, a); err != nil {
+		return deny(req, fmt.Sprintf("attempt %s is not admitted: %v", a.ID, err))
+	}
+	// The audit event of the request then names the attempt the webhook recorded for it.
+	resp.AuditAnnotations = map[string]string{auditAnnotationKey: a.ID}
+	return resp
+}
+
+func deny(req *admissionv1.AdmissionRequest, message string) *admissionv1.AdmissionResponse {
+	return &admissionv1.AdmissionResponse{UID: req.UID, Allowed: false, Result: &metav1.Status{
+		Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: message,
+	}}
+}
