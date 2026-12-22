@@ -702,10 +702,11 @@ jobs:
           npm ci --no-audit --no-fund --ignore-scripts
           npm run check
 
-  # TLA+ models of the customer delivery protocol (#1064), checked by TLC
-  # (formal/delivery/check.sh quick, through formal.yml) on a pull request that
-  # changes them and on every push. The deep profile needs more memory and time
-  # than a hosted runner has; it runs by hand on a dedicated host, never here.
+  # TLA+ models of the customer delivery protocol (#1064) and of the source
+  # archive objects (#1072), checked by TLC through formal.yml on a pull request
+  # that changes them and on every push. The deep profile of the delivery models
+  # needs more memory and time than a hosted runner has; it runs by hand on a
+  # dedicated host, never here.
   formal-models:
     needs: changes
     if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.formal == 'true'))
