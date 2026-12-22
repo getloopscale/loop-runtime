@@ -43,13 +43,15 @@ VALUES (@environment_uid, @revision, @tenant_id, @placement_epoch, @cell_id,
 RETURNING *;
 
 -- name: SupersedeDeliveryCommands :execrows
--- The new revision ends the environment's pending command for the same cell: the cell must
--- never be handed it again, and its claim loses its authority with it. The revision
--- counter grows under the environment's lock, so the pending command is older.
+-- The new revision ends the environment's pending command for the same cell when that
+-- command's key is older: the cell must never be handed it again, and the guard trigger
+-- drops its claim. A pending command with a key at or above the new one is left alone,
+-- and the new command then collides with it on the one-pending index.
 UPDATE delivery_commands
 SET state = 'superseded', completed_at = clock_timestamp(), updated_at = clock_timestamp()
 WHERE tenant_id = @tenant_id AND environment_uid = @environment_uid AND cell_id = @cell_id
-  AND state = 'pending';
+  AND state = 'pending'
+  AND (placement_epoch, revision) < (@placement_epoch::bigint, @revision::bigint);
 
 -- name: InsertDeliveryCommand :one
 INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
@@ -71,14 +73,15 @@ ORDER BY placement_epoch, revision, cell_id, kind;
 -- waited. Each claim gets a new identity; the previous one has no authority left. A
 -- command another transaction holds is skipped, never waited for. The batch is chosen
 -- once, as an array, so the statement never takes more than batch commands. Times are the
--- database's clock.
+-- database's clock, read once: the claim expires exactly when the command is due again.
 UPDATE delivery_commands c
 SET claim_id = gen_random_uuid(),
-    claim_expires_at = clock_timestamp() + make_interval(secs => sqlc.arg(lease_seconds)::float8),
-    next_attempt_at = clock_timestamp() + make_interval(secs => sqlc.arg(lease_seconds)::float8),
+    claim_expires_at = t.expires_at,
+    next_attempt_at = t.expires_at,
     attempts = c.attempts + 1,
     updated_at = clock_timestamp()
-FROM delivery_revisions r
+FROM delivery_revisions r,
+    (SELECT clock_timestamp() + make_interval(secs => sqlc.arg(lease_seconds)::float8) AS expires_at) t
 WHERE r.environment_uid = c.environment_uid AND r.revision = c.revision
   AND c.id = ANY(ARRAY(
     SELECT d.id FROM delivery_commands d
@@ -114,7 +117,8 @@ WHERE id = @id AND state = 'pending'
 
 -- tenantpredicate:exempt
 -- name: FailDeliveryCommand :execrows
--- The current claim ends the command with an error no retry can fix. Runs after
+-- The current claim ends the command with an error no retry can fix; the guard trigger
+-- drops the claim. Runs after
 -- LockDeliveryCommandOfCell in the same transaction, which binds the row to the cell.
 UPDATE delivery_commands
 SET state = 'failed', last_error = @last_error, completed_at = clock_timestamp(),
@@ -125,7 +129,9 @@ WHERE id = @id AND state = 'pending'
 -- tenantpredicate:exempt
 -- name: DropDeliveryClaim :exec
 -- A claim that could not act loses its identity for good, so no clock that reads earlier
--- later can make it current again. Runs after LockDeliveryCommandOfCell.
+-- later can make it current again. Runs after LockDeliveryCommandOfCell, in a transaction
+-- the outbox commits itself. A command that left pending holds no claim (the guard trigger
+-- drops it), so only a pending command matches.
 UPDATE delivery_commands
 SET claim_id = NULL, claim_expires_at = NULL, updated_at = clock_timestamp()
 WHERE id = @id AND claim_id = @claim_id;

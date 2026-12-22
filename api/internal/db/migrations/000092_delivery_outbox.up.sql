@@ -120,6 +120,58 @@ CREATE INDEX idx_delivery_commands_due
     ON delivery_commands (cell_id, next_attempt_at)
     WHERE state = 'pending';
 
+-- The database holds the protocol's order whoever writes: a command that left pending
+-- never changes again (no reopening a superseded or failed command, whose successor may
+-- already have left pending too), a command keeps its identity and key, its attempts
+-- only grow, and a command that leaves pending as superseded or failed loses its claim.
+-- An environment's revision counter and placement epoch only grow, so a new revision is
+-- always newer than every one recorded before it.
+CREATE FUNCTION delivery_commands_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.state <> 'pending' THEN
+        RAISE EXCEPTION 'delivery command % is % and never changes again', OLD.id, OLD.state
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF (NEW.id, NEW.tenant_id, NEW.environment_uid, NEW.cell_id, NEW.placement_epoch, NEW.revision,
+        NEW.revision_cell_id, NEW.kind, NEW.snapshot_digest)
+       IS DISTINCT FROM
+       (OLD.id, OLD.tenant_id, OLD.environment_uid, OLD.cell_id, OLD.placement_epoch, OLD.revision,
+        OLD.revision_cell_id, OLD.kind, OLD.snapshot_digest) THEN
+        RAISE EXCEPTION 'delivery command % keeps its identity and key', OLD.id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.attempts < OLD.attempts THEN
+        RAISE EXCEPTION 'delivery command % attempts only grow (% to %)', OLD.id, OLD.attempts, NEW.attempts
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.state IN ('superseded', 'failed') THEN
+        NEW.claim_id := NULL;
+        NEW.claim_expires_at := NULL;
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER delivery_commands_guard BEFORE UPDATE ON delivery_commands
+    FOR EACH ROW EXECUTE FUNCTION delivery_commands_guard();
+
+CREATE FUNCTION delivery_environments_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.last_revision < OLD.last_revision THEN
+        RAISE EXCEPTION 'delivery environment % revision counter only grows (% to %)',
+            OLD.environment_uid, OLD.last_revision, NEW.last_revision USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.placement_epoch < OLD.placement_epoch THEN
+        RAISE EXCEPTION 'delivery environment % placement epoch only grows (% to %)',
+            OLD.environment_uid, OLD.placement_epoch, NEW.placement_epoch USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER delivery_environments_guard BEFORE UPDATE ON delivery_environments
+    FOR EACH ROW EXECUTE FUNCTION delivery_environments_guard();
+
 ALTER TABLE delivery_environments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery_environments FORCE ROW LEVEL SECURITY;
 ALTER TABLE delivery_revisions ENABLE ROW LEVEL SECURITY;
@@ -140,11 +192,12 @@ CREATE POLICY delivery_commands_tenant_isolation ON delivery_commands
 -- Privileges. 000062 grants the request role SELECT, INSERT, UPDATE and DELETE on every new
 -- table by default, and 000063 the same to loop_console. These tables take all of it back
 -- and grant only what the outbox writes: SELECT and INSERT, and UPDATE on the columns it
--- moves (an environment's counter and operation in flight, a command's state, claim and
--- schedule). No serving role deletes a row, rewrites a revision, or changes an
--- environment's identity or placement. The request role records revisions under the
--- tenant's policy; the worker role records them for the platform's own operations and
--- serves the agents of every cell, across tenants, with the cell bound by each statement.
+-- moves (an environment's counter and operation in flight; a command's state, and for the
+-- worker its claim and schedule). No serving role deletes a row, rewrites a revision, or
+-- changes an environment's identity or placement. The request role records revisions under
+-- the tenant's policy and supersedes the commands they replace; only the worker role,
+-- which serves the agents of every cell across tenants with the cell bound by each
+-- statement, claims, defers and fails commands.
 REVOKE ALL ON delivery_environments, delivery_revisions, delivery_commands FROM PUBLIC;
 REVOKE ALL ON delivery_environments, delivery_revisions, delivery_commands FROM loop_runtime_worker;
 GRANT SELECT, INSERT ON delivery_environments, delivery_revisions, delivery_commands TO loop_runtime_worker;
@@ -170,8 +223,7 @@ BEGIN
         EXECUTE 'GRANT SELECT, INSERT ON delivery_environments, delivery_revisions, delivery_commands TO loop_runtime_api';
         EXECUTE 'GRANT UPDATE (last_revision, inflight_operation_id, inflight_operation_kind) '
              || 'ON delivery_environments TO loop_runtime_api';
-        EXECUTE 'GRANT UPDATE (state, claim_id, claim_expires_at, attempts, next_attempt_at, last_error, '
-             || 'updated_at, completed_at) ON delivery_commands TO loop_runtime_api';
+        EXECUTE 'GRANT UPDATE (state, updated_at, completed_at) ON delivery_commands TO loop_runtime_api';
     END IF;
 END
 $$;

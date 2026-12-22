@@ -16,9 +16,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
@@ -26,11 +28,11 @@ import (
 // The delivery outbox (migration 000092, #1094) against a real PostgreSQL, on the roles
 // production uses: loop_runtime_api for requests and loop_runtime_worker for the cells'
 // agents. The guards here are the ones formal/delivery/AckAttempt.tla and
-// DeliveryProtocol.tla rely on: one operation in flight per environment, replaced only by
-// its compensation (Deploy, CommitCancel); a claim has its own identity and only the
-// current one acts (AckAttempt Claim, Expire); a cell is only handed the newest command
+// DeliveryProtocol.tla rely on: one operation in flight per environment (Deploy needs
+// Idle); a claim has its own identity, only the current one acts, and a claim found expired
+// never acts again (AckAttempt Claim, Expire); a cell is only handed the newest command
 // recorded for it (DeliveryProtocol WriteLatest); a revision, its snapshot and its command
-// commit together.
+// commit together. The database holds the order of commands and counters whoever writes.
 //
 // Concurrency barriers are deterministic: a transaction held open on a known backend, and
 // pg_blocking_pids to see the other one wait behind it. Leases run on the database's clock;
@@ -57,16 +59,12 @@ type deliveryOutboxFixture struct {
 	admin    *pgxpool.Pool                 // superuser: fixture cleanup and time travel only
 }
 
-// deliveryRoleURL returns the connection string in env, failing when it is unset and the
-// run requires the audit, skipping otherwise.
+// deliveryRoleURL returns the connection string in env and fails the test when it is unset.
 func deliveryRoleURL(t *testing.T, env string) string {
 	t.Helper()
 	url := os.Getenv(env)
 	if url == "" {
-		if auditRequired() {
-			t.Fatalf("%s is unset and LOOP_RUNTIME_RLS_AUDIT_REQUIRE=1 forbids skipping", env)
-		}
-		t.Skipf("%s is unset", env)
+		t.Fatalf("%s is unset: the delivery outbox is tested only on the roles production uses", env)
 	}
 	return url
 }
@@ -84,7 +82,6 @@ func requireCurrentUser(t *testing.T, pool *pgxpool.Pool, want string) {
 
 func newDeliveryOutboxFixture(t *testing.T) deliveryOutboxFixture {
 	t.Helper()
-	_ = testPool(t)
 	admin := poolFor(t, deliveryRoleURL(t, "LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL"))
 	cleanup := func() {
 		for _, q := range []string{
@@ -144,11 +141,68 @@ func deliveryRequest(tenant string, env ports.DeliveryEnvironment, operationID, 
 	}
 }
 
-func compensationRequest(tenant string, env ports.DeliveryEnvironment, compensates, content string) ports.DeliveryRevisionRequest {
-	in := deliveryRequest(tenant, env, uuid.NewString(), content)
-	in.OperationKind = ports.DeliveryOperationCompensation
-	in.Compensates = compensates
-	return in
+// claimInTx runs the outbox's claim statement inside tx, which the test holds open: the
+// outbox itself only claims in a transaction it commits, so this is how a test sees a
+// dispatcher in the middle of its claim.
+func claimInTx(t *testing.T, tx pgx.Tx, cell string, lease time.Duration, batch int32) []ports.ClaimedDeliveryCommand {
+	t.Helper()
+	rows, err := generated.New().ClaimDeliveryCommands(context.Background(), tx, generated.ClaimDeliveryCommandsParams{
+		LeaseSeconds: lease.Seconds(), CellID: cell, Batch: batch,
+	})
+	if err != nil {
+		t.Fatalf("claim in a held transaction: %v", err)
+	}
+	out := make([]ports.ClaimedDeliveryCommand, 0, len(rows))
+	for _, r := range rows {
+		c := ports.ClaimedDeliveryCommand{ClaimID: uuidText(r.ClaimID)}
+		c.ID, c.CellID, c.Revision = uuidText(r.ID), r.CellID, r.Revision
+		out = append(out, c)
+	}
+	return out
+}
+
+func uuidText(u pgtype.UUID) string {
+	v, err := u.Value()
+	if err != nil || v == nil {
+		return ""
+	}
+	return v.(string)
+}
+
+// waitAnyBlockedBehind returns once some backend waits for a lock the holder has, for a
+// waiter that runs on a pool whose backend the test does not know, and fails the test if
+// done closes first.
+func waitAnyBlockedBehind(t *testing.T, pool *pgxpool.Pool, holder int32, done <-chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for {
+		select {
+		case <-done:
+			t.Fatalf("the waiter finished without waiting for backend %d", holder)
+		default:
+		}
+		var blocked bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid)))`, holder).Scan(&blocked); err != nil {
+			t.Fatalf("pg_blocking_pids behind %d: %v", holder, err)
+		}
+		if blocked {
+			return
+		}
+	}
+}
+
+// claimIDOf reads the command's current claim, "" when it has none.
+func (f deliveryOutboxFixture) claimIDOf(t *testing.T, commandID string) string {
+	t.Helper()
+	var claimID *string
+	if err := f.admin.QueryRow(context.Background(), `SELECT claim_id::text FROM delivery_commands WHERE id = $1`, commandID).Scan(&claimID); err != nil {
+		t.Fatal(err)
+	}
+	if claimID == nil {
+		return ""
+	}
+	return *claimID
 }
 
 // begin opens a transaction scoped to the tenant and returns it with its backend PID.
@@ -418,42 +472,6 @@ func TestDeliverySecondOperationWaitsForTheFirstToSettle(t *testing.T) {
 	}
 }
 
-// A compensation replaces the operation in flight, and only that one: never an operation
-// that settled, another operation, or a compensation (the model's CommitCancel).
-func TestDeliveryCompensationReplacesOnlyTheOperationInFlight(t *testing.T) {
-	f := newDeliveryOutboxFixture(t)
-	env := f.environment(t, doutTenant, "compensate", "cell-0")
-
-	settled := deliveryRequest(doutTenant, env, uuid.NewString(), "a")
-	f.recordSettled(t, doutTenant, settled)
-	for _, compensates := range []string{settled.OperationID, uuid.Nil.String()} {
-		if _, err := f.tryRecord(t, doutTenant, compensationRequest(doutTenant, env, compensates, "x")); !errors.Is(err, ports.ErrDeliveryOperationNotInFlight) {
-			t.Fatalf("compensating %s with nothing in flight: err = %v, want ErrDeliveryOperationNotInFlight", compensates, err)
-		}
-	}
-
-	inflight := deliveryRequest(doutTenant, env, uuid.NewString(), "b")
-	f.record(t, doutTenant, inflight)
-	if _, err := f.tryRecord(t, doutTenant, compensationRequest(doutTenant, env, uuid.NewString(), "y")); !errors.Is(err, ports.ErrDeliveryOperationNotInFlight) {
-		t.Fatalf("compensating another operation: err = %v, want ErrDeliveryOperationNotInFlight", err)
-	}
-	comp := compensationRequest(doutTenant, env, inflight.OperationID, "a")
-	rev := f.record(t, doutTenant, comp)
-	if rev.Revision != 3 || rev.OperationKind != ports.DeliveryOperationCompensation {
-		t.Fatalf("compensation = %+v, want revision 3", rev)
-	}
-	cmds := f.commands(t, doutTenant, env)
-	if len(cmds) != 3 || cmds[1].State != ports.DeliveryCommandSuperseded || cmds[2].State != ports.DeliveryCommandPending {
-		t.Fatalf("commands = %+v, want revision 2 superseded and revision 3 pending", cmds)
-	}
-	if _, err := f.tryRecord(t, doutTenant, compensationRequest(doutTenant, env, comp.OperationID, "z")); !errors.Is(err, ports.ErrDeliveryOperationInFlight) {
-		t.Fatalf("compensating a compensation: err = %v, want ErrDeliveryOperationInFlight", err)
-	}
-	if _, err := f.tryRecord(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "c")); !errors.Is(err, ports.ErrDeliveryOperationInFlight) {
-		t.Fatalf("a new operation during a compensation: err = %v, want ErrDeliveryOperationInFlight", err)
-	}
-}
-
 // Revisions of one environment are numbered one after the other, also when the second
 // operation is recorded while the first one's transaction is still open.
 func TestDeliveryRevisionsOfAnEnvironmentAreNumberedInOrder(t *testing.T) {
@@ -547,7 +565,11 @@ func TestDeliverySupersededCommandLosesItsClaim(t *testing.T) {
 			if len(held) != 1 || held[0].Revision != 1 {
 				t.Fatalf("claimed %+v, want revision 1", held)
 			}
-			f.record(t, doutTenant, compensationRequest(doutTenant, env, first.OperationID, "b"))
+			f.settle(t, doutTenant, env, first.OperationID)
+			f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "b"))
+			if got := f.claimIDOf(t, held[0].ID); got != "" {
+				t.Fatalf("the superseded command keeps claim %s", got)
+			}
 
 			var err error
 			if action == "defer" {
@@ -644,7 +666,7 @@ func TestDeliveryClaimThatExpiresWhileWaitingForTheRowHasNoAuthority(t *testing.
 			f := newDeliveryOutboxFixture(t)
 			env := f.environment(t, doutTenant, "wait-"+action, "cell-0")
 			f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
-			held, err := f.dispatch.Claim(context.Background(), "cell-0", 300*time.Millisecond, 1)
+			held, err := f.dispatch.Claim(context.Background(), "cell-0", 3*time.Second, 1)
 			if err != nil || len(held) != 1 {
 				t.Fatalf("claim = %+v, %v", held, err)
 			}
@@ -653,29 +675,29 @@ func TestDeliveryClaimThatExpiresWhileWaitingForTheRowHasNoAuthority(t *testing.
 			if _, err := holder.Exec(context.Background(), `SELECT 1 FROM delivery_commands WHERE id = $1 FOR UPDATE`, held[0].ID); err != nil {
 				t.Fatal(err)
 			}
-			waiterTx, waiterPID := f.beginWorker(t)
-			waiter := &store.PostgresDeliveryOutbox{DB: &db.PgxTxAdapter{Tx: waiterTx}}
 			done := make(chan struct{})
 			var actErr error
 			go func() {
 				defer close(done)
 				if action == "defer" {
-					actErr = waiter.Defer(context.Background(), claimOf(held[0]), 0, "late")
+					actErr = f.dispatch.Defer(context.Background(), claimOf(held[0]), 0, "late")
 				} else {
-					actErr = waiter.Fail(context.Background(), claimOf(held[0]), "late")
+					actErr = f.dispatch.Fail(context.Background(), claimOf(held[0]), "late")
 				}
 			}()
-			waitBlockedBehind(t, f.worker, waiterPID, holderPID, done)
-			// The barrier is the database's clock passing the claim's expiry, read by the
-			// transaction that holds the row without changing it.
-			for {
-				var expired bool
+			waitAnyBlockedBehind(t, f.worker, holderPID, done)
+			// The claim was current when the waiter asked for the row. The barrier is then
+			// the database's clock passing the claim's expiry, read by the holder, which
+			// never changes the row: the waiter must judge the claim after the lock.
+			var current bool
+			if err := holder.QueryRow(context.Background(),
+				`SELECT claim_expires_at > clock_timestamp() FROM delivery_commands WHERE id = $1`, held[0].ID).Scan(&current); err != nil || !current {
+				t.Fatalf("precondition: the claim was not current while the waiter waited (%v, %v)", current, err)
+			}
+			for current {
 				if err := holder.QueryRow(context.Background(),
-					`SELECT clock_timestamp() > claim_expires_at FROM delivery_commands WHERE id = $1`, held[0].ID).Scan(&expired); err != nil {
+					`SELECT claim_expires_at > clock_timestamp() FROM delivery_commands WHERE id = $1`, held[0].ID).Scan(&current); err != nil {
 					t.Fatal(err)
-				}
-				if expired {
-					break
 				}
 			}
 			if err := holder.Commit(context.Background()); err != nil {
@@ -685,7 +707,51 @@ func TestDeliveryClaimThatExpiresWhileWaitingForTheRowHasNoAuthority(t *testing.
 			if !errors.Is(actErr, ports.ErrDeliveryClaimNotCurrent) {
 				t.Fatalf("%s under a claim that expired during the wait = %v, want ErrDeliveryClaimNotCurrent", action, actErr)
 			}
+			if got := f.claimIDOf(t, held[0].ID); got != "" {
+				t.Fatalf("the expired claim was not dropped: %s", got)
+			}
 		})
+	}
+}
+
+// Defer, Fail and Claim act only in a transaction the outbox commits itself: a caller's
+// transaction could roll back a dropped claim, and a clock that reads earlier would then
+// make it current again (AckAttempt Expire is never undone).
+func TestDeliveryClaimsAreActedOnOnlyInTheOutboxsOwnTransaction(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "own-tx", "cell-0")
+	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
+	held := f.claim(t, "cell-0")
+	f.expire(t, held[0].ID)
+
+	tx, _ := f.beginWorker(t)
+	inTx := &store.PostgresDeliveryOutbox{DB: &db.PgxTxAdapter{Tx: tx}}
+	for name, act := range map[string]func() error{
+		"claim": func() error { _, err := inTx.Claim(context.Background(), "cell-0", doutLease, 1); return err },
+		"defer": func() error { return inTx.Defer(context.Background(), claimOf(held[0]), 0, "x") },
+		"fail":  func() error { return inTx.Fail(context.Background(), claimOf(held[0]), "x") },
+	} {
+		err := act()
+		if err == nil || errors.Is(err, ports.ErrDeliveryClaimNotCurrent) || !strings.Contains(err.Error(), "only on the worker pool") {
+			t.Errorf("%s in a caller's transaction = %v, want a refusal", name, err)
+		}
+	}
+	_ = tx.Rollback(context.Background())
+
+	// On the pool, the expired claim is dropped and the drop survives: moving the clock
+	// back does not make it current.
+	if err := f.dispatch.Fail(context.Background(), claimOf(held[0]), "late"); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
+		t.Fatalf("fail under the expired claim = %v", err)
+	}
+	if _, err := f.admin.Exec(context.Background(),
+		`UPDATE delivery_commands SET claim_expires_at = clock_timestamp() + interval '1 hour' WHERE id = $1 AND claim_id IS NOT NULL`, held[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.dispatch.Fail(context.Background(), claimOf(held[0]), "late"); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
+		t.Fatalf("fail after the clock went back = %v, want ErrDeliveryClaimNotCurrent", err)
+	}
+	if c := f.commands(t, doutTenant, env)[0]; c.State != ports.DeliveryCommandPending {
+		t.Fatalf("the dropped claim failed the command: %s", c.State)
 	}
 }
 
@@ -697,9 +763,8 @@ func TestDeliveryConcurrentDispatchersNeverShareACommand(t *testing.T) {
 	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
 
 	holder, holderPID := f.beginWorker(t)
-	held, err := (&store.PostgresDeliveryOutbox{DB: &db.PgxTxAdapter{Tx: holder}}).Claim(context.Background(), "cell-0", doutLease, 10)
-	if err != nil || len(held) != 1 {
-		t.Fatalf("holder claim = %+v, %v", held, err)
+	if held := claimInTx(t, holder, "cell-0", doutLease, 10); len(held) != 1 {
+		t.Fatalf("holder claim = %+v", held)
 	}
 	other, otherPID := f.beginWorker(t)
 	done := make(chan struct{})
@@ -707,7 +772,13 @@ func TestDeliveryConcurrentDispatchersNeverShareACommand(t *testing.T) {
 	var gotErr error
 	go func() {
 		defer close(done)
-		got, gotErr = (&store.PostgresDeliveryOutbox{DB: &db.PgxTxAdapter{Tx: other}}).Claim(context.Background(), "cell-0", doutLease, 10)
+		var rows []generated.ClaimDeliveryCommandsRow
+		rows, gotErr = generated.New().ClaimDeliveryCommands(context.Background(), other, generated.ClaimDeliveryCommandsParams{
+			LeaseSeconds: doutLease.Seconds(), CellID: "cell-0", Batch: 10,
+		})
+		for range rows {
+			got = append(got, ports.ClaimedDeliveryCommand{})
+		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -822,10 +893,13 @@ func TestDeliveryFailedCommandIsNotHandedOutAgain(t *testing.T) {
 	env := f.environment(t, doutTenant, "failed", "cell-0")
 	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
 	held := f.claim(t, "cell-0")
+	f.makeDue(t, held[0].ID) // due, so only its state keeps it from being claimed again
 	if err := f.dispatch.Fail(context.Background(), claimOf(held[0]), "the cell refused the snapshot"); err != nil {
 		t.Fatal(err)
 	}
-	f.makeDue(t, held[0].ID)
+	if got := f.claimIDOf(t, held[0].ID); got != "" {
+		t.Fatalf("the failed command keeps claim %s", got)
+	}
 	if got := f.claim(t, "cell-0"); len(got) != 0 {
 		t.Fatalf("a failed command was claimed: %+v", got)
 	}
@@ -870,10 +944,7 @@ func TestDeliveryClaimTakesAtMostItsBatch(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		got, err := (&store.PostgresDeliveryOutbox{DB: &db.PgxTxAdapter{Tx: tx}}).Claim(context.Background(), "cell-0", doutLease, 1)
-		if err != nil {
-			t.Fatal(err)
-		}
+		got := claimInTx(t, tx, "cell-0", doutLease, 1)
 		if err := tx.Commit(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -906,9 +977,9 @@ func TestDeliveryRevisionAndClaimInBothOrders(t *testing.T) {
 		f.recordSettled(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
 
 		claimTx, claimPID := f.beginWorker(t)
-		held, err := (&store.PostgresDeliveryOutbox{DB: &db.PgxTxAdapter{Tx: claimTx}}).Claim(context.Background(), "cell-0", doutLease, 10)
-		if err != nil || len(held) != 1 {
-			t.Fatalf("claim = %+v, %v", held, err)
+		held := claimInTx(t, claimTx, "cell-0", doutLease, 10)
+		if len(held) != 1 {
+			t.Fatalf("claim = %+v", held)
 		}
 		recTx, recPID := f.begin(t, doutTenant)
 		done := make(chan struct{})
@@ -1025,6 +1096,18 @@ func TestDeliveryRecordsAreImmutableToTheServingRoles(t *testing.T) {
 			}
 		}
 	}
+	// Only the worker claims, defers and fails: the request role moves a command's state
+	// and nothing of its claim or schedule.
+	for _, q := range []string{
+		`UPDATE delivery_commands SET claim_id = NULL, claim_expires_at = NULL WHERE environment_uid = $1`,
+		`UPDATE delivery_commands SET attempts = attempts + 1 WHERE environment_uid = $1`,
+		`UPDATE delivery_commands SET next_attempt_at = now() WHERE environment_uid = $1`,
+		`UPDATE delivery_commands SET last_error = 'x' WHERE environment_uid = $1`,
+	} {
+		if err := roles["loop_runtime_api"](q); err == nil || !strings.Contains(err.Error(), "permission denied") {
+			t.Errorf("loop_runtime_api ran %q: %v, want permission denied", q, err)
+		}
+	}
 }
 
 // A command carries its revision as recorded: its tenant, epoch, digest and, for an
@@ -1098,12 +1181,212 @@ func TestDeliveryOperationRecordsOneRevision(t *testing.T) {
 func TestDeliveryAtMostOnePendingCommandPerEnvironmentAndCell(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "onepending", "cell-0")
-	f.recordSettled(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
-	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "b"))
-	_, err := f.worker.Exec(context.Background(), `UPDATE delivery_commands SET state = 'pending', completed_at = NULL
-		WHERE environment_uid = $1 AND revision = 1`, env.UID)
+	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
+	f.insertRevision(t, env, 2)
+	_, err := f.worker.Exec(context.Background(), `INSERT INTO delivery_commands
+		(tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest)
+		VALUES ($1, $2, 'cell-0', 1, 2, 'cell-0', 'apply', encode(sha256('snapshot:direct'::bytea), 'hex'))`, doutTenant, env.UID)
 	if err == nil || !strings.Contains(err.Error(), "uq_delivery_commands_pending") {
 		t.Fatalf("a second pending command for the same environment and cell was stored: %v", err)
+	}
+}
+
+// insertRevision writes revision n of the environment directly, on the worker role, as a
+// writer outside the outbox could.
+func (f deliveryOutboxFixture) insertRevision(t *testing.T, env ports.DeliveryEnvironment, n int64) {
+	t.Helper()
+	if _, err := f.worker.Exec(context.Background(), `INSERT INTO delivery_revisions
+		(environment_uid, revision, tenant_id, placement_epoch, cell_id, operation_id, operation_kind,
+		 request_digest, snapshot, snapshot_digest)
+		VALUES ($1, $2, $3, 1, 'cell-0', gen_random_uuid(), 'deploy', encode(sha256('r'::bytea), 'hex'),
+		 'snapshot:direct'::bytea, encode(sha256('snapshot:direct'::bytea), 'hex'))`, env.UID, n, env.TenantID); err != nil {
+		t.Fatalf("insert revision %d: %v", n, err)
+	}
+}
+
+// A command that left pending never changes again, for any writer: a superseded command
+// whose successor failed cannot be put back in the queue, where its old claim would be
+// current again.
+func TestDeliveryCommandThatLeftPendingNeverChangesAgain(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "terminal", "cell-0")
+	first := deliveryRequest(doutTenant, env, uuid.NewString(), "a")
+	f.record(t, doutTenant, first)
+	old := f.claim(t, "cell-0")[0]
+	f.makeDue(t, old.ID)
+	f.settle(t, doutTenant, env, first.OperationID)
+	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "b"))
+	newer := f.claim(t, "cell-0")[0]
+	f.makeDue(t, newer.ID)
+	if err := f.dispatch.Fail(context.Background(), claimOf(newer), "broken"); err != nil {
+		t.Fatal(err)
+	}
+
+	writers := map[string]func(string, ...any) error{
+		"loop_runtime_worker": func(q string, args ...any) error {
+			_, err := f.worker.Exec(context.Background(), q, args...)
+			return err
+		},
+		"loop_runtime_api": func(q string, args ...any) error {
+			_, err := f.request.Exec(asTenant(doutTenant), q, args...)
+			return err
+		},
+		"superuser": func(q string, args ...any) error {
+			_, err := f.admin.Exec(context.Background(), q, args...)
+			return err
+		},
+	}
+	for who, exec := range writers {
+		for _, id := range []string{old.ID, newer.ID} {
+			err := exec(`UPDATE delivery_commands SET state = 'pending', completed_at = NULL WHERE id = $1`, id)
+			if err == nil || !strings.Contains(err.Error(), "never changes again") {
+				t.Errorf("%s reopened command %s: %v", who, id, err)
+			}
+		}
+	}
+	if err := f.dispatch.Defer(context.Background(), claimOf(old), 0, "x"); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
+		t.Fatalf("the superseded command's claim = %v, want ErrDeliveryClaimNotCurrent", err)
+	}
+	if got := f.claim(t, "cell-0"); len(got) != 0 {
+		t.Fatalf("claimed %+v after every command left pending", got)
+	}
+}
+
+// A command keeps its identity and key, and its attempts only grow, whoever writes.
+func TestDeliveryCommandKeepsItsKeyAndCountsAttemptsUp(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "command-key", "cell-0")
+	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
+	f.claim(t, "cell-0")
+	for q, want := range map[string]string{
+		`UPDATE delivery_commands SET revision = 7 WHERE environment_uid = $1`:            "keeps its identity and key",
+		`UPDATE delivery_commands SET cell_id = 'cell-1' WHERE environment_uid = $1`:      "keeps its identity and key",
+		`UPDATE delivery_commands SET kind = 'retire' WHERE environment_uid = $1`:         "keeps its identity and key",
+		`UPDATE delivery_commands SET attempts = attempts - 1 WHERE environment_uid = $1`: "attempts only grow",
+	} {
+		if _, err := f.admin.Exec(context.Background(), q, env.UID); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", q, err, want)
+		}
+	}
+	if _, err := f.worker.Exec(context.Background(), `UPDATE delivery_commands SET attempts = attempts - 1 WHERE environment_uid = $1`, env.UID); err == nil || !strings.Contains(err.Error(), "attempts only grow") {
+		t.Errorf("the worker counted attempts down: %v", err)
+	}
+}
+
+// An environment's revision counter and placement epoch only grow, whoever writes: a new
+// revision is always newer than every one recorded before it.
+func TestDeliveryEnvironmentCountersOnlyGrow(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "counters", "cell-0")
+	f.recordSettled(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
+	for who, exec := range map[string]func(string) error{
+		"loop_runtime_api":    func(q string) error { _, err := f.request.Exec(asTenant(doutTenant), q, env.UID); return err },
+		"loop_runtime_worker": func(q string) error { _, err := f.worker.Exec(context.Background(), q, env.UID); return err },
+		"superuser":           func(q string) error { _, err := f.admin.Exec(context.Background(), q, env.UID); return err },
+	} {
+		err := exec(`UPDATE delivery_environments SET last_revision = last_revision - 1 WHERE environment_uid = $1`)
+		if err == nil || !strings.Contains(err.Error(), "revision counter only grows") {
+			t.Errorf("%s counted the revisions down: %v", who, err)
+		}
+	}
+	if _, err := f.admin.Exec(context.Background(), `UPDATE delivery_environments SET placement_epoch = 2 WHERE environment_uid = $1`, env.UID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.admin.Exec(context.Background(), `UPDATE delivery_environments SET placement_epoch = 1 WHERE environment_uid = $1`, env.UID); err == nil || !strings.Contains(err.Error(), "placement epoch only grows") {
+		t.Errorf("the placement epoch went back: %v", err)
+	}
+}
+
+// A new revision supersedes only an older pending command: one with a newer key, however
+// it got there, stays pending, and the new revision is refused on the one-pending index.
+func TestDeliveryNewRevisionNeverSupersedesANewerCommand(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "newer-pending", "cell-0")
+	f.insertRevision(t, env, 10)
+	if _, err := f.worker.Exec(context.Background(), `INSERT INTO delivery_commands
+		(tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest)
+		VALUES ($1, $2, 'cell-0', 1, 10, 'cell-0', 'apply', encode(sha256('snapshot:direct'::bytea), 'hex'))`, doutTenant, env.UID); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.tryRecord(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
+	if err == nil || !strings.Contains(err.Error(), "uq_delivery_commands_pending") {
+		t.Fatalf("recording revision 1 under a pending revision 10 = %v, want the one-pending index", err)
+	}
+	cmds := f.commands(t, doutTenant, env)
+	if len(cmds) != 1 || cmds[0].Revision != 10 || cmds[0].State != ports.DeliveryCommandPending {
+		t.Fatalf("commands = %+v, want revision 10 still pending", cmds)
+	}
+}
+
+// A claim expires exactly when its command is due again: both are one reading of the
+// database's clock.
+func TestDeliveryClaimExpiresWhenItsCommandIsDueAgain(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "one-clock", "cell-0")
+	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
+	held := f.claim(t, "cell-0")
+	var same bool
+	if err := f.admin.QueryRow(context.Background(),
+		`SELECT claim_expires_at = next_attempt_at FROM delivery_commands WHERE id = $1`, held[0].ID).Scan(&same); err != nil {
+		t.Fatal(err)
+	}
+	if !same {
+		t.Fatal("the claim's expiry and the command's next attempt are two readings of the clock")
+	}
+}
+
+// At most one live environment per tenant, project and name, whoever writes; a deleted
+// one keeps its row and a new live one can take the name.
+func TestDeliveryAtMostOneLiveEnvironmentPerName(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	insert := func() error {
+		_, err := f.worker.Exec(context.Background(), `INSERT INTO delivery_environments (tenant_id, project_id, environment, cell_id)
+			VALUES ($1, 'p-live', 'live', 'cell-0')`, doutTenant)
+		return err
+	}
+	if err := insert(); err != nil {
+		t.Fatal(err)
+	}
+	if err := insert(); err == nil || !strings.Contains(err.Error(), "uq_delivery_environments_live") {
+		t.Fatalf("a second live environment with the same name: %v", err)
+	}
+	if _, err := f.admin.Exec(context.Background(), `UPDATE delivery_environments SET deleted_at = now()
+		WHERE tenant_id = $1 AND project_id = 'p-live'`, doutTenant); err != nil {
+		t.Fatal(err)
+	}
+	if err := insert(); err != nil {
+		t.Fatalf("a live environment after the deleted one: %v", err)
+	}
+}
+
+// Row security binds the tables' owner too: the migration role connected with a tenant
+// sees no other tenant's rows.
+func TestDeliveryOwnerSeesOnlyItsTenant(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "owner", "cell-0")
+	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
+	owner := poolFor(t, deliveryRoleURL(t, "DATABASE_URL"))
+	var owns bool
+	if err := owner.QueryRow(context.Background(),
+		`SELECT pg_get_userbyid(relowner) = current_user FROM pg_class WHERE relname = 'delivery_commands'`).Scan(&owns); err != nil || !owns {
+		t.Fatalf("DATABASE_URL must connect as the owner of the delivery tables (owns = %v, %v)", owns, err)
+	}
+	for _, table := range []string{"delivery_environments", "delivery_revisions", "delivery_commands"} {
+		tx, err := owner.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if _, err := tx.Exec(context.Background(), `SELECT set_config('app.tenant_id', $1, true)`, doutOther); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRow(context.Background(), `SELECT count(*) FROM `+table+` WHERE environment_uid = $1`, env.UID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		_ = tx.Rollback(context.Background())
+		if n != 0 {
+			t.Errorf("the owner, as %s, sees %d rows of %s", doutOther, n, table)
+		}
 	}
 }
 
@@ -1112,7 +1395,9 @@ func TestDeliveryAtMostOnePendingCommandPerEnvironmentAndCell(t *testing.T) {
 func TestDeliveryOperationKinds(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "kinds", "cell-0")
-	for _, kind := range []ports.DeliveryOperationKind{ports.DeliveryOperationMove, ports.DeliveryOperationDelete} {
+	// A compensation must restore what was ACTIVE before the operation it cancels; until
+	// activation is recorded the outbox refuses it rather than deliver what the caller sent.
+	for _, kind := range []ports.DeliveryOperationKind{ports.DeliveryOperationMove, ports.DeliveryOperationDelete, ports.DeliveryOperationCompensation} {
 		in := deliveryRequest(doutTenant, env, uuid.NewString(), string(kind))
 		in.OperationKind = kind
 		if _, err := f.tryRecord(t, doutTenant, in); !errors.Is(err, ports.ErrDeliveryOperationNotSupported) {
@@ -1140,12 +1425,6 @@ func TestDeliveryOperationKinds(t *testing.T) {
 		}
 		f.settle(t, doutTenant, env, in.OperationID)
 	}
-	inflight := deliveryRequest(doutTenant, env, uuid.NewString(), "d")
-	f.record(t, doutTenant, inflight)
-	f.record(t, doutTenant, compensationRequest(doutTenant, env, inflight.OperationID, "c"))
-	if got := f.claim(t, "cell-0"); len(got) != 1 || got[0].OperationKind != ports.DeliveryOperationCompensation {
-		t.Fatalf("compensation: claimed %+v", got)
-	}
 }
 
 // Requests the outbox cannot record are refused before any statement runs.
@@ -1154,17 +1433,21 @@ func TestDeliveryInvalidRequestsAreRefused(t *testing.T) {
 	env := f.environment(t, doutTenant, "invalid", "cell-0")
 	valid := func() ports.DeliveryRevisionRequest { return deliveryRequest(doutTenant, env, uuid.NewString(), "a") }
 	cases := map[string]func(*ports.DeliveryRevisionRequest){
-		"no tenant":                   func(in *ports.DeliveryRevisionRequest) { in.TenantID = "" },
-		"environment not a UUID":      func(in *ports.DeliveryRevisionRequest) { in.EnvironmentUID = "env" },
-		"operation not a UUID":        func(in *ports.DeliveryRevisionRequest) { in.OperationID = "op" },
-		"unknown kind":                func(in *ports.DeliveryRevisionRequest) { in.OperationKind = "restart" },
-		"digest not hex":              func(in *ports.DeliveryRevisionRequest) { in.RequestDigest = strings.Repeat("Z", 64) },
-		"empty snapshot":              func(in *ports.DeliveryRevisionRequest) { in.Snapshot = nil },
-		"compensation naming nothing": func(in *ports.DeliveryRevisionRequest) { in.OperationKind = ports.DeliveryOperationCompensation },
-		"compensation of no UUID": func(in *ports.DeliveryRevisionRequest) {
-			in.OperationKind, in.Compensates = ports.DeliveryOperationCompensation, "op"
+		"no tenant":              func(in *ports.DeliveryRevisionRequest) { in.TenantID = "" },
+		"environment not a UUID": func(in *ports.DeliveryRevisionRequest) { in.EnvironmentUID = "env" },
+		"operation not a UUID":   func(in *ports.DeliveryRevisionRequest) { in.OperationID = "op" },
+		"unknown kind":           func(in *ports.DeliveryRevisionRequest) { in.OperationKind = "restart" },
+		"digest not hex":         func(in *ports.DeliveryRevisionRequest) { in.RequestDigest = strings.Repeat("Z", 64) },
+		"empty snapshot":         func(in *ports.DeliveryRevisionRequest) { in.Snapshot = nil },
+		"environment with another separator": func(in *ports.DeliveryRevisionRequest) {
+			in.EnvironmentUID = strings.ReplaceAll(in.EnvironmentUID, "-", "x")
 		},
-		"deploy naming an operation": func(in *ports.DeliveryRevisionRequest) { in.Compensates = uuid.NewString() },
+		"environment without separators": func(in *ports.DeliveryRevisionRequest) {
+			in.EnvironmentUID = strings.ReplaceAll(in.EnvironmentUID, "-", "")
+		},
+		"environment in upper case": func(in *ports.DeliveryRevisionRequest) { in.EnvironmentUID = strings.ToUpper(in.EnvironmentUID) },
+		"nil operation":             func(in *ports.DeliveryRevisionRequest) { in.OperationID = uuid.Nil.String() },
+		"operation in braces":       func(in *ports.DeliveryRevisionRequest) { in.OperationID = "{" + in.OperationID + "}" },
 	}
 	// Refused by the outbox's own checks: neither by the database nor by the in-flight rule.
 	var pgErr *pgconn.PgError
@@ -1183,18 +1466,34 @@ func TestDeliveryInvalidRequestsAreRefused(t *testing.T) {
 	if cmds := f.commands(t, doutTenant, env); len(cmds) != 0 {
 		t.Fatalf("invalid requests left commands: %+v", cmds)
 	}
-	if _, err := f.dispatch.Claim(context.Background(), "", doutLease, 1); err == nil {
-		t.Error("claim without a cell")
-	}
-	if _, err := f.dispatch.Claim(context.Background(), "cell-0", 0, 1); err == nil {
-		t.Error("claim without a lease")
-	}
-	if _, err := f.dispatch.Claim(context.Background(), "cell-0", doutLease, 0); err == nil {
-		t.Error("claim of no commands")
+	for name, c := range map[string]struct {
+		cell  string
+		lease time.Duration
+		batch int32
+		want  string
+	}{
+		"no cell":  {"", doutLease, 1, "needs a cell"},
+		"no lease": {"cell-0", 0, 1, "positive lease"},
+		"no batch": {"cell-0", doutLease, 0, "positive batch"},
+	} {
+		if _, err := f.dispatch.Claim(context.Background(), c.cell, c.lease, c.batch); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("claim with %s: %v, want %q", name, err, c.want)
+		}
 	}
 	unknown := ports.DeliveryClaim{CellID: "cell-0", CommandID: uuid.NewString(), ClaimID: uuid.NewString()}
 	if err := f.dispatch.Defer(context.Background(), unknown, -time.Second, "x"); err == nil || errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
 		t.Errorf("defer with a negative delay: %v", err)
+	}
+	for name, mutate := range map[string]func(*ports.DeliveryClaim){
+		"command with another separator": func(c *ports.DeliveryClaim) { c.CommandID = strings.ReplaceAll(c.CommandID, "-", "_") },
+		"claim without separators":       func(c *ports.DeliveryClaim) { c.ClaimID = strings.ReplaceAll(c.ClaimID, "-", "") },
+		"nil claim":                      func(c *ports.DeliveryClaim) { c.ClaimID = uuid.Nil.String() },
+	} {
+		c := unknown
+		mutate(&c)
+		if err := f.dispatch.Fail(context.Background(), c, "x"); err == nil || !strings.Contains(err.Error(), "canonical") {
+			t.Errorf("fail with a %s: %v, want a refusal of the ID", name, err)
+		}
 	}
 }
 
@@ -1210,5 +1509,89 @@ func TestDeliveryEnvironmentKeepsItsIdentity(t *testing.T) {
 	other := f.environment(t, doutOther, "identity", "cell-1")
 	if other.UID == first.UID {
 		t.Fatal("another tenant's environment with the same name shares the UUID")
+	}
+}
+
+// The worker role runs the outbox's whole write path with the privileges it is granted:
+// registering an environment, recording and superseding revisions, and settling them, as
+// the platform's own operations do across tenants.
+func TestDeliveryWorkerRoleRecordsAndSettles(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env, err := f.dispatch.RegisterEnvironment(context.Background(), doutTenant, "p-worker", "worker", "cell-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{"a", "b"} {
+		in := deliveryRequest(doutTenant, env, uuid.NewString(), content)
+		tx, err := f.worker.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.dispatch.RecordRevision(context.Background(), &db.PgxTxAdapter{Tx: tx}, in); err != nil {
+			_ = tx.Rollback(context.Background())
+			t.Fatalf("record %s on the worker role: %v", content, err)
+		}
+		if err := f.dispatch.SettleOperation(context.Background(), &db.PgxTxAdapter{Tx: tx}, doutTenant, env.UID, in.OperationID); err != nil {
+			_ = tx.Rollback(context.Background())
+			t.Fatalf("settle %s on the worker role: %v", content, err)
+		}
+		if err := tx.Commit(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmds := f.commands(t, doutTenant, env)
+	if len(cmds) != 2 || cmds[0].State != ports.DeliveryCommandSuperseded || cmds[1].State != ports.DeliveryCommandPending {
+		t.Fatalf("commands = %+v, want revision 1 superseded and revision 2 pending", cmds)
+	}
+}
+
+// A revision of a deleted environment is refused: its counters stay as they were.
+func TestDeliveryDeletedEnvironmentTakesNoRevision(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "deleted", "cell-0")
+	if _, err := f.admin.Exec(context.Background(), `UPDATE delivery_environments SET deleted_at = now() WHERE environment_uid = $1`, env.UID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.tryRecord(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a")); !errors.Is(err, ports.ErrDeliveryEnvironmentNotFound) {
+		t.Fatalf("revision of a deleted environment: err = %v, want ErrDeliveryEnvironmentNotFound", err)
+	}
+	if cmds := f.commands(t, doutTenant, env); len(cmds) != 0 {
+		t.Fatalf("a deleted environment got commands: %+v", cmds)
+	}
+}
+
+// A new revision supersedes the pending command of its own cell only: a retirement
+// pending in the cell the environment left stays pending.
+func TestDeliverySupersessionStaysInsideTheCell(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "cell-scope", "cell-0")
+	rev := f.recordSettled(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
+	if _, err := f.worker.Exec(context.Background(), `INSERT INTO delivery_commands
+		(tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest)
+		VALUES ($1, $2, 'cell-1', $3, 1, 'cell-0', 'retire', $4)`, doutTenant, env.UID, rev.PlacementEpoch, rev.SnapshotDigest); err != nil {
+		t.Fatal(err)
+	}
+	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "b"))
+	for _, c := range f.commands(t, doutTenant, env) {
+		if c.CellID == "cell-1" && c.State != ports.DeliveryCommandPending {
+			t.Fatalf("the retirement in cell-1 is %s after a revision for cell-0", c.State)
+		}
+	}
+}
+
+// A new revision leaves commands that already finished as they are.
+func TestDeliveryNewRevisionLeavesFinishedCommandsAlone(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "finished", "cell-0")
+	first := deliveryRequest(doutTenant, env, uuid.NewString(), "a")
+	f.record(t, doutTenant, first)
+	if err := f.dispatch.Fail(context.Background(), claimOf(f.claim(t, "cell-0")[0]), "the cell refused it"); err != nil {
+		t.Fatal(err)
+	}
+	f.settle(t, doutTenant, env, first.OperationID)
+	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "b"))
+	cmds := f.commands(t, doutTenant, env)
+	if cmds[0].State != ports.DeliveryCommandFailed || cmds[0].LastError != "the cell refused it" {
+		t.Fatalf("the failed command became %+v", cmds[0])
 	}
 }

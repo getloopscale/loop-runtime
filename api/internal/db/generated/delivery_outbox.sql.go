@@ -14,18 +14,19 @@ import (
 const claimDeliveryCommands = `-- name: ClaimDeliveryCommands :many
 UPDATE delivery_commands c
 SET claim_id = gen_random_uuid(),
-    claim_expires_at = clock_timestamp() + make_interval(secs => $1::float8),
-    next_attempt_at = clock_timestamp() + make_interval(secs => $1::float8),
+    claim_expires_at = t.expires_at,
+    next_attempt_at = t.expires_at,
     attempts = c.attempts + 1,
     updated_at = clock_timestamp()
-FROM delivery_revisions r
+FROM delivery_revisions r,
+    (SELECT clock_timestamp() + make_interval(secs => $3::float8) AS expires_at) t
 WHERE r.environment_uid = c.environment_uid AND r.revision = c.revision
   AND c.id = ANY(ARRAY(
     SELECT d.id FROM delivery_commands d
-    WHERE d.cell_id = $2 AND d.state = 'pending'
+    WHERE d.cell_id = $1 AND d.state = 'pending'
       AND d.next_attempt_at <= clock_timestamp()
     ORDER BY d.next_attempt_at, d.id
-    LIMIT $3
+    LIMIT $2
     FOR UPDATE SKIP LOCKED
   ))
 RETURNING c.id, c.tenant_id, c.environment_uid, c.cell_id, c.placement_epoch, c.revision,
@@ -34,9 +35,9 @@ RETURNING c.id, c.tenant_id, c.environment_uid, c.cell_id, c.placement_epoch, c.
 `
 
 type ClaimDeliveryCommandsParams struct {
-	LeaseSeconds float64 `json:"lease_seconds"`
 	CellID       string  `json:"cell_id"`
 	Batch        int32   `json:"batch"`
+	LeaseSeconds float64 `json:"lease_seconds"`
 }
 
 type ClaimDeliveryCommandsRow struct {
@@ -63,9 +64,9 @@ type ClaimDeliveryCommandsRow struct {
 // waited. Each claim gets a new identity; the previous one has no authority left. A
 // command another transaction holds is skipped, never waited for. The batch is chosen
 // once, as an array, so the statement never takes more than batch commands. Times are the
-// database's clock.
+// database's clock, read once: the claim expires exactly when the command is due again.
 func (q *Queries) ClaimDeliveryCommands(ctx context.Context, db DBTX, arg ClaimDeliveryCommandsParams) ([]ClaimDeliveryCommandsRow, error) {
-	rows, err := db.Query(ctx, claimDeliveryCommands, arg.LeaseSeconds, arg.CellID, arg.Batch)
+	rows, err := db.Query(ctx, claimDeliveryCommands, arg.CellID, arg.Batch, arg.LeaseSeconds)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +225,9 @@ type DropDeliveryClaimParams struct {
 
 // tenantpredicate:exempt
 // A claim that could not act loses its identity for good, so no clock that reads earlier
-// later can make it current again. Runs after LockDeliveryCommandOfCell.
+// later can make it current again. Runs after LockDeliveryCommandOfCell, in a transaction
+// the outbox commits itself. A command that left pending holds no claim (the guard trigger
+// drops it), so only a pending command matches.
 func (q *Queries) DropDeliveryClaim(ctx context.Context, db DBTX, arg DropDeliveryClaimParams) error {
 	_, err := db.Exec(ctx, dropDeliveryClaim, arg.ID, arg.ClaimID)
 	return err
@@ -245,7 +248,8 @@ type FailDeliveryCommandParams struct {
 }
 
 // tenantpredicate:exempt
-// The current claim ends the command with an error no retry can fix. Runs after
+// The current claim ends the command with an error no retry can fix; the guard trigger
+// drops the claim. Runs after
 // LockDeliveryCommandOfCell in the same transaction, which binds the row to the cell.
 func (q *Queries) FailDeliveryCommand(ctx context.Context, db DBTX, arg FailDeliveryCommandParams) (int64, error) {
 	result, err := db.Exec(ctx, failDeliveryCommand, arg.LastError, arg.ID, arg.ClaimID)
@@ -524,19 +528,29 @@ UPDATE delivery_commands
 SET state = 'superseded', completed_at = clock_timestamp(), updated_at = clock_timestamp()
 WHERE tenant_id = $1 AND environment_uid = $2 AND cell_id = $3
   AND state = 'pending'
+  AND (placement_epoch, revision) < ($4::bigint, $5::bigint)
 `
 
 type SupersedeDeliveryCommandsParams struct {
 	TenantID       string      `json:"tenant_id"`
 	EnvironmentUid pgtype.UUID `json:"environment_uid"`
 	CellID         string      `json:"cell_id"`
+	PlacementEpoch int64       `json:"placement_epoch"`
+	Revision       int64       `json:"revision"`
 }
 
-// The new revision ends the environment's pending command for the same cell: the cell must
-// never be handed it again, and its claim loses its authority with it. The revision
-// counter grows under the environment's lock, so the pending command is older.
+// The new revision ends the environment's pending command for the same cell when that
+// command's key is older: the cell must never be handed it again, and the guard trigger
+// drops its claim. A pending command with a key at or above the new one is left alone,
+// and the new command then collides with it on the one-pending index.
 func (q *Queries) SupersedeDeliveryCommands(ctx context.Context, db DBTX, arg SupersedeDeliveryCommandsParams) (int64, error) {
-	result, err := db.Exec(ctx, supersedeDeliveryCommands, arg.TenantID, arg.EnvironmentUid, arg.CellID)
+	result, err := db.Exec(ctx, supersedeDeliveryCommands,
+		arg.TenantID,
+		arg.EnvironmentUid,
+		arg.CellID,
+		arg.PlacementEpoch,
+		arg.Revision,
+	)
 	if err != nil {
 		return 0, err
 	}

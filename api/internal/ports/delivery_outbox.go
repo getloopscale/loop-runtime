@@ -11,9 +11,8 @@ import (
 // The delivery outbox (#1094): the revisions of each environment and the commands that
 // carry them to a cell. Each revision gets the next number of its environment; its
 // snapshot and its command commit with it. One operation is in flight per environment
-// until its terminal decision settles it; only its compensation may start before. A
-// cell's agent claims a pending command under a lease, and only the current claim may
-// give the command back or fail it.
+// until its terminal decision settles it. A cell's agent claims a pending command under a
+// lease, and only the current claim may give the command back or fail it.
 
 // DeliveryOperationKind is what asked for a delivery revision.
 type DeliveryOperationKind string
@@ -61,13 +60,14 @@ var (
 	// revision for another request.
 	ErrDeliveryOperationConflict = errors.New("the operation ID already recorded a different request")
 	// ErrDeliveryOperationInFlight is returned when another operation of the environment
-	// has no terminal decision yet and the request is not its compensation.
+	// has no terminal decision yet.
 	ErrDeliveryOperationInFlight = errors.New("another operation of the environment is in flight")
-	// ErrDeliveryOperationNotInFlight is returned when the operation to settle or
-	// compensate is not the one in flight.
+	// ErrDeliveryOperationNotInFlight is returned when the operation to settle is not the
+	// one in flight.
 	ErrDeliveryOperationNotInFlight = errors.New("the operation is not the one in flight")
 	// ErrDeliveryOperationNotSupported is returned for an operation kind the outbox does not
-	// carry yet: deletion and moves need their own commands.
+	// carry yet: deletion and moves need their own commands, and a compensation needs the
+	// content that was ACTIVE before the operation it cancels.
 	ErrDeliveryOperationNotSupported = errors.New("the outbox does not carry this operation kind yet")
 	// ErrDeliveryClaimNotCurrent is returned when a claim is not the current, unexpired
 	// claim of a pending command of the cell: it expired, another claim replaced it, a
@@ -99,9 +99,6 @@ type DeliveryRevisionRequest struct {
 	RequestDigest string
 	// Snapshot is the normalized content the cell must hold.
 	Snapshot []byte
-	// Compensates names the operation in flight this compensation replaces. Set only, and
-	// always, for DeliveryOperationCompensation.
-	Compensates string
 }
 
 // DeliveryRevision is a recorded revision.
