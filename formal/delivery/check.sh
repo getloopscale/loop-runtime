@@ -114,15 +114,20 @@ check ack-without-uid AckAttempt property:AckSound 10
 check ack-without-digest AckAttempt property:AckSound 10
 check ack-without-lease AckAttempt property:AckSound 10
 
-# Status sequence and resource UID binding across a recreated resource, a recreated
-# durable record and two emitters across a change of leader.
+# Status sequence and the binding of resource and record: a recreated resource, a
+# recreated record and two emitters across a change of leader.
 check status-binding StatusBinding pass 10
-check status-without-conditional StatusBinding invariant:OneStatusPerSequence 10
+check status-binding-records StatusBinding pass 15
+check status-without-durable-seq StatusBinding invariant:ReservationUnique 10
+check status-without-conditional StatusBinding invariant:ReservationUnique 10
+check status-without-validation StatusBinding invariant:NoRegressAccepted 10
+check status-without-bound-uid StatusBinding invariant:AcceptedFromBoundPair 10
 check status-without-record-binding StatusBinding invariant:BoundIncarnationAudible 10
-check status-without-durable-seq StatusBinding invariant:BoundIncarnationAudible 10
-check status-without-bound-uid StatusBinding invariant:AcceptedFromBound 10
-check status-without-retired StatusBinding invariant:NoRetiredAccepted 10
-check status-without-invalidation StatusBinding invariant:AcceptedFromBound 10
+check status-without-record-match StatusBinding invariant:AcceptedFromBoundPair 10
+check status-without-record-recovery StatusBinding invariant:RecordRecoverable 10
+check status-without-gone StatusBinding invariant:LiveNeverRetired 10
+check status-without-retired StatusBinding invariant:NoRetiredRebound 10
+check status-without-invalidation StatusBinding invariant:AcceptedFromBoundPair 10
 
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20

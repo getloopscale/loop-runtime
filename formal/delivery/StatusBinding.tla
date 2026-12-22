@@ -1,227 +1,299 @@
 ---------------------------- MODULE StatusBinding ----------------------------
 (***************************************************************************)
-(* Status sequence and resource UID binding of one environment in one cell *)
-(* (#1094, phase 5 of #1062; plan section 4.3).                            *)
+(* Status sequence and binding of one environment in one cell (#1094,      *)
+(* phase 5 of #1062; plan section 4.3).                                    *)
 (*                                                                         *)
-(* The EnvironmentRelease of the environment can be deleted and created    *)
-(* again with the same name and generation; each creation gets a new UID.  *)
-(* The operator reserves the next status sequence in a durable record of   *)
-(* the cell, outside the resource, before it emits a status. The API binds *)
-(* the UID the agent read back on the first acknowledgement, accepts a     *)
-(* status only from the bound UID and only with a sequence above the last  *)
-(* one it accepted, and binds a new UID only when the agent shows the      *)
-(* bound one is gone. A rebinding forgets what the API accepted from the   *)
-(* previous UID, and a UID once replaced is never bound again.             *)
+(* The cell holds the environment's EnvironmentRelease (the resource) and  *)
+(* a durable record outside it that counts the statuses. Both can be       *)
+(* deleted and created again, and each creation gets a new UID. Two agents *)
+(* may emit at once: the elected one and the one that lost its lease and   *)
+(* is still finishing a round.                                             *)
 (*                                                                         *)
-(* Two more failures (c4 of #1094):                                        *)
+(* An emitter observes the resource, reserves the next sequence in the     *)
+(* record by a conditional update (it lands only on the record it read, at *)
+(* the version it read), checks that what it observed has not changed, and *)
+(* sends the status: resource UID, record UID, sequence, observation.      *)
 (*                                                                         *)
-(* - Two emitters. The operator that lost its lease may still be finishing *)
-(*   a round while its successor works, each with its own last read of the *)
-(*   record. A reservation is a conditional update of the record: it lands *)
-(*   only on the version the emitter read.                                 *)
-(* - The record itself is deleted. A new record starts its count again, so *)
-(*   the record has an identity (its UID) that every status carries. The   *)
-(*   API binds the pair (resource UID, record UID); a new record is bound  *)
-(*   like a new resource, after the agent shows the bound record is gone,  *)
-(*   and its sequence starts a new count that nothing of the old record    *)
-(*   can enter.                                                            *)
+(* The API binds a pair (resource UID, record UID) and a binding           *)
+(* generation it raises on every new binding. It accepts a status only of  *)
+(* the bound pair and with a sequence above the last one accepted. Statuses *)
+(* are ordered by (generation, sequence). A new resource UID is bound by   *)
+(* an acknowledgement that shows the bound one gone (AckAttempt). A new    *)
+(* record is bound by a status that shows the bound record gone: no        *)
+(* command is needed, so a cell that lost its records is heard again on    *)
+(* its next status. A new binding retires what it replaces for good, and   *)
+(* forgets what was accepted from it; a new record starts its count again  *)
+(* under the new generation.                                               *)
 (*                                                                         *)
-(* Every status ever emitted stays deliverable, in any order, more than    *)
-(* once. The agent may report a stale read of any UID the cell ever had.   *)
-(* DeliveryProtocol.tla orders statuses by incarnation and sequence; this  *)
-(* model checks that the durable sequence and the binding give that order  *)
-(* when an incarnation, or the record, is recreated within the same epoch. *)
+(* Every status ever sent stays deliverable, in any order, more than once. *)
+(* A report may name a stale UID of anything the cell ever had. That the   *)
+(* bound resource or record is gone is a fact once true: UIDs are never    *)
+(* reused. A record rebinding names a record newer than the bound one: the *)
+(* agent proves it by reserving in the live record after it learns which   *)
+(* one is bound.                                                           *)
 (***************************************************************************)
-EXTENDS Naturals, FiniteSets
+EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS
-    MaxUID,             \* bound on creations of the resource
-    MaxRec,             \* bound on creations of the durable record
-    MaxSeq,             \* bound on statuses emitted
-    Emitters,           \* operators that may emit: the leader and the one that lost the lease
-    CheckDurableSeq,    \* the sequence lives outside the resource and never restarts
-    CheckBoundUID,      \* the API accepts a status only from the bound UID
-    CheckRetired,       \* a replaced UID or record is never bound again
-    CheckInvalidate,    \* a rebinding forgets what was accepted from the old UID
-    CheckConditional,   \* a reservation lands only on the record version the emitter read
-    CheckRecordBinding  \* the API binds the record too, and a new record starts a new count
+    MaxUID,              \* bound on creations of the resource
+    MaxRec,              \* bound on creations of the record
+    MaxSeq,              \* bound on reservations
+    MaxFlips,            \* bound on changes of the resource's health
+    Emitters,            \* the elected agent and the one that lost its lease
+    CheckDurableSeq,     \* the sequence lives in the record, not in the resource
+    CheckConditional,    \* a reservation lands only on the record and version read
+    CheckValidate,       \* a status is sent only if the observation still holds
+    CheckBoundUID,       \* a status is accepted only from the bound resource UID
+    CheckRecordBinding,  \* the API binds the record too, and a new record starts a new count
+    CheckRecordMatch,    \* a status is accepted only from the bound record
+    CheckRecordRecovery, \* a status may bind a new record, with no command
+    CheckGone,           \* a new binding needs the bound UID or record gone
+    CheckRetired,        \* a replaced UID or record is never bound again
+    CheckInvalidate      \* a new binding forgets what was accepted
 
 VARIABLES
-    crUID,      \* cell: UID of the resource, 0 when absent
-    nextUID,    \* cell: UID the next creation gets
-    recUID,     \* cell: UID of the durable record, 0 when absent
-    nextRec,    \* cell: UID the next record gets
-    durableSeq, \* cell: last sequence reserved in the durable record
-    crSeq,      \* cell: last sequence of the current resource (what a per-resource counter would be)
-    view,       \* cell: each emitter's last read of the record, [rec, seq]
-    emitted,    \* cell: statuses emitted so far
-    msgs,       \* every status ever emitted: [uid, rec, seq, ready]
-    bound,      \* API: bound UID, 0 before the first acknowledgement
-    boundRec,   \* API: bound record
-    retired,    \* API: UIDs that were bound and replaced
-    retiredRec, \* API: records that were bound and replaced
-    accSeq,     \* API: highest sequence accepted under the bound record
-    accUID,     \* API: UID of the last accepted status, 0 after a rebinding
-    accRec,     \* API: record of the last accepted status, 0 after a rebinding
-    accReady    \* API: readiness of the last accepted status
+    crUID, nextUID,      \* cell: the resource's UID (0 when absent), the next one
+    recUID, nextRec,     \* cell: the record's UID (0 when absent), the next one
+    durableSeq,          \* cell: the record's count
+    crSeq,               \* cell: what a counter kept in the resource would hold
+    health, hv, flips,   \* cell: the resource's health and its version
+    pc, obs, view, res,  \* emitters: step, observation, last read of the record, reservation
+    emitted, cnt,        \* reservations made, and how many per (record, sequence)
+    msgs,                \* every status ever sent
+    bound, boundRec,     \* API: the bound pair (0 before the first acknowledgement)
+    retired, retiredRec, \* API: what was bound and replaced
+    gen,                 \* API: the binding generation
+    accSeq, accUID, accRec, accReady, \* API: the last accepted status (UIDs 0 after a new binding)
+    hiHv, regressed      \* ghost: newest observation accepted per resource; an older one accepted
 
-vars == <<crUID, nextUID, recUID, nextRec, durableSeq, crSeq, view, emitted, msgs,
-          bound, boundRec, retired, retiredRec, accSeq, accUID, accRec, accReady>>
-cellVars == <<crUID, nextUID, recUID, nextRec, durableSeq, crSeq, view, emitted, msgs>>
-apiVars == <<bound, boundRec, retired, retiredRec, accSeq, accUID, accRec, accReady>>
+cellVars == <<crUID, nextUID, recUID, nextRec, durableSeq, crSeq, health, hv, flips,
+              pc, obs, view, res, emitted, cnt, msgs>>
+apiVars == <<bound, boundRec, retired, retiredRec, gen, accSeq, accUID, accRec, accReady, hiHv, regressed>>
+vars == <<cellVars, apiVars>>
 
 Created == 1..(nextUID - 1)
 CreatedRec == 1..(nextRec - 1)
-NoView == [rec |-> 0, seq |-> 0]
-
-\* The sequence the emitter would reserve next from what it read.
-NextSeqOf(e) == IF CheckDurableSeq THEN view[e].seq + 1 ELSE crSeq + 1
+Gone(u) == u \in Created /\ u # crUID
+RecGone(k) == k \in CreatedRec /\ k # recUID
+Counter == IF CheckDurableSeq THEN durableSeq ELSE crSeq
+NoRes == [rec |-> 0, seq |-> 0]
+NoObs == [uid |-> 0, hv |-> 0, ready |-> FALSE]
 
 Init ==
     /\ crUID = 0 /\ nextUID = 1 /\ recUID = 0 /\ nextRec = 1
-    /\ durableSeq = 0 /\ crSeq = 0 /\ emitted = 0
-    /\ view = [e \in Emitters |-> NoView]
+    /\ durableSeq = 0 /\ crSeq = 0 /\ health = FALSE /\ hv = 0 /\ flips = 0
+    /\ pc = [e \in Emitters |-> "idle"] /\ obs = [e \in Emitters |-> NoObs]
+    /\ view = [e \in Emitters |-> NoRes] /\ res = [e \in Emitters |-> NoRes]
+    /\ emitted = 0 /\ cnt = [k \in 1..MaxRec |-> [s \in 1..MaxSeq |-> 0]]
     /\ msgs = {}
-    /\ bound = 0 /\ boundRec = 0 /\ retired = {} /\ retiredRec = {}
+    /\ bound = 0 /\ boundRec = 0 /\ retired = {} /\ retiredRec = {} /\ gen = 0
     /\ accSeq = 0 /\ accUID = 0 /\ accRec = 0 /\ accReady = FALSE
+    /\ hiHv = [u \in 1..MaxUID |-> 0] /\ regressed = FALSE
 
-\* The agent creates the resource; a creation always gets a new UID.
+-----------------------------------------------------------------------------
+(* The cell. *)
+
+\* The agent creates the resource (a command); a creation gets a new UID and a
+\* health not yet observed.
 Create ==
     /\ crUID = 0 /\ nextUID <= MaxUID
     /\ crUID' = nextUID /\ nextUID' = nextUID + 1 /\ crSeq' = 0
-    /\ UNCHANGED <<recUID, nextRec, durableSeq, view, emitted, msgs>>
+    /\ health' = FALSE /\ hv' = hv + 1
+    /\ UNCHANGED <<recUID, nextRec, durableSeq, flips, pc, obs, view, res, emitted, cnt, msgs>>
     /\ UNCHANGED apiVars
 
-\* Someone deletes the resource from outside the platform.
 ExternalDelete ==
-    /\ crUID # 0
-    /\ crUID' = 0
-    /\ UNCHANGED <<nextUID, recUID, nextRec, durableSeq, crSeq, view, emitted, msgs>>
+    /\ crUID # 0 /\ crUID' = 0 /\ hv' = hv + 1
+    /\ UNCHANGED <<nextUID, recUID, nextRec, durableSeq, crSeq, health, flips,
+                   pc, obs, view, res, emitted, cnt, msgs>>
     /\ UNCHANGED apiVars
 
-\* The operator creates the durable record when there is none; it starts at 0.
+\* The resource's health changes.
+Flip ==
+    /\ crUID # 0 /\ flips < MaxFlips
+    /\ health' = ~health /\ hv' = hv + 1 /\ flips' = flips + 1
+    /\ UNCHANGED <<crUID, nextUID, recUID, nextRec, durableSeq, crSeq, pc, obs, view, res, emitted, cnt, msgs>>
+    /\ UNCHANGED apiVars
+
+\* An emitter creates the record when there is none; it starts at 0.
 CreateRecord ==
     /\ recUID = 0 /\ nextRec <= MaxRec
     /\ recUID' = nextRec /\ nextRec' = nextRec + 1 /\ durableSeq' = 0
-    /\ UNCHANGED <<crUID, nextUID, crSeq, view, emitted, msgs>>
+    /\ UNCHANGED <<crUID, nextUID, crSeq, health, hv, flips, pc, obs, view, res, emitted, cnt, msgs>>
     /\ UNCHANGED apiVars
 
-\* Someone deletes the durable record from outside the platform.
 DeleteRecord ==
-    /\ recUID # 0
-    /\ recUID' = 0
-    /\ UNCHANGED <<crUID, nextUID, nextRec, durableSeq, crSeq, view, emitted, msgs>>
+    /\ recUID # 0 /\ recUID' = 0
+    /\ UNCHANGED <<crUID, nextUID, nextRec, durableSeq, crSeq, health, hv, flips,
+                   pc, obs, view, res, emitted, cnt, msgs>>
     /\ UNCHANGED apiVars
 
-\* An emitter reads the record.
+\* An emitter reads the record, at any moment.
 ReadRecord(e) ==
     /\ recUID # 0
     /\ view' = [view EXCEPT ![e] = [rec |-> recUID, seq |-> durableSeq]]
-    /\ UNCHANGED <<crUID, nextUID, recUID, nextRec, durableSeq, crSeq, emitted, msgs>>
+    /\ UNCHANGED <<crUID, nextUID, recUID, nextRec, durableSeq, crSeq, health, hv, flips,
+                   pc, obs, res, emitted, cnt, msgs>>
     /\ UNCHANGED apiVars
 
-\* An emitter reserves the next sequence from what it read, then emits a status of
-\* the resource under the record it read. Conditional: the reservation lands only if
-\* the record is the one read, at the version read. Without it, the write lands on
-\* whatever record is there.
-Emit(e, r) ==
-    /\ crUID # 0 /\ emitted < MaxSeq /\ view[e].rec # 0 /\ recUID # 0
-    /\ CheckConditional => (view[e].rec = recUID /\ view[e].seq = durableSeq)
-    /\ LET s == NextSeqOf(e)
-       IN /\ msgs' = msgs \cup {[uid |-> crUID, rec |-> view[e].rec, seq |-> s, ready |-> r]}
-          /\ durableSeq' = IF CheckDurableSeq THEN s ELSE durableSeq
-          /\ view' = [view EXCEPT ![e] = [rec |-> view[e].rec, seq |-> IF CheckDurableSeq THEN s ELSE view[e].seq]]
+\* An emitter observes the resource.
+Observe(e) ==
+    /\ pc[e] = "idle" /\ crUID # 0
+    /\ obs' = [obs EXCEPT ![e] = [uid |-> crUID, hv |-> hv, ready |-> health]]
+    /\ pc' = [pc EXCEPT ![e] = "observed"]
+    /\ UNCHANGED <<crUID, nextUID, recUID, nextRec, durableSeq, crSeq, health, hv, flips,
+                   view, res, emitted, cnt, msgs>>
+    /\ UNCHANGED apiVars
+
+\* It reserves the next sequence from what it read of the record.
+Reserve(e) ==
+    /\ pc[e] = "observed" /\ view[e].rec # 0 /\ recUID # 0 /\ emitted < MaxSeq
+    /\ CheckConditional => view[e] = [rec |-> recUID, seq |-> durableSeq]
+    /\ LET s == IF CheckDurableSeq THEN view[e].seq + 1 ELSE crSeq + 1
+       IN /\ durableSeq' = IF CheckDurableSeq THEN s ELSE durableSeq
           /\ crSeq' = s
+          /\ view' = [view EXCEPT ![e] = [rec |-> view[e].rec, seq |-> IF CheckDurableSeq THEN s ELSE view[e].seq]]
+          /\ res' = [res EXCEPT ![e] = [rec |-> view[e].rec, seq |-> s]]
+          /\ cnt' = [cnt EXCEPT ![view[e].rec][s] = @ + 1]
     /\ emitted' = emitted + 1
-    /\ UNCHANGED <<crUID, nextUID, recUID, nextRec>>
+    /\ pc' = [pc EXCEPT ![e] = "reserved"]
+    /\ UNCHANGED <<crUID, nextUID, recUID, nextRec, health, hv, flips, obs, msgs>>
     /\ UNCHANGED apiVars
 
-\* First acknowledgement: the agent read back the resource and the record (u and k
-\* may be stale reads of any the cell had) and the API binds them.
+\* It reads the resource again and sends the status if nothing changed since it
+\* observed it.
+Send(e) ==
+    /\ pc[e] = "reserved"
+    /\ CheckValidate => (crUID = obs[e].uid /\ hv = obs[e].hv)
+    /\ msgs' = msgs \cup {[uid |-> obs[e].uid, rec |-> res[e].rec, seq |-> res[e].seq,
+                           ready |-> obs[e].ready, hv |-> obs[e].hv]}
+    /\ pc' = [pc EXCEPT ![e] = "idle"]
+    /\ UNCHANGED <<crUID, nextUID, recUID, nextRec, durableSeq, crSeq, health, hv, flips,
+                   obs, view, res, emitted, cnt>>
+    /\ UNCHANGED apiVars
+
+\* It crashes, loses its lease, or finds the observation changed: what it reserved is a gap.
+Abort(e) ==
+    /\ pc[e] # "idle" /\ pc' = [pc EXCEPT ![e] = "idle"]
+    /\ UNCHANGED <<crUID, nextUID, recUID, nextRec, durableSeq, crSeq, health, hv, flips,
+                   obs, view, res, emitted, cnt, msgs>>
+    /\ UNCHANGED apiVars
+
+-----------------------------------------------------------------------------
+(* The API. *)
+
+Forget ==
+    IF CheckInvalidate
+    THEN accUID' = 0 /\ accRec' = 0 /\ accReady' = FALSE
+    ELSE UNCHANGED <<accUID, accRec, accReady>>
+
+\* First acknowledgement: the agent read back the resource and the record (u and
+\* k may be stale reads) and the API binds them.
 Bind(u, k) ==
     /\ bound = 0 /\ u \in Created /\ k \in CreatedRec
     /\ CheckRetired => (u \notin retired /\ k \notin retiredRec)
-    /\ bound' = u /\ boundRec' = IF CheckRecordBinding THEN k ELSE 0
-    /\ UNCHANGED <<retired, retiredRec, accSeq, accUID, accRec, accReady>>
+    /\ bound' = u /\ boundRec' = (IF CheckRecordBinding THEN k ELSE 0) /\ gen' = gen + 1
+    /\ UNCHANGED <<retired, retiredRec, accSeq, accUID, accRec, accReady, hiHv, regressed>>
     /\ UNCHANGED cellVars
 
-\* The agent shows the bound UID, or the bound record, is gone (a consistent read
-\* finds another one or none) and reports u and k, possibly stale reads. The API binds
-\* them. A new record starts a new count: what was accepted under the old one is
-\* forgotten with it. Without record binding the API knows no record, and a rebinding
-\* is shown by the resource alone.
-Rebind(u, k) ==
-    /\ bound # 0 /\ u \in Created /\ k \in CreatedRec
-    /\ LET uidGone == crUID # bound
-           recGone == CheckRecordBinding /\ recUID # boundRec
-           newRec  == CheckRecordBinding /\ k # boundRec
-       IN /\ uidGone \/ recGone
-          /\ u # bound \/ newRec
-          /\ uidGone \/ u = bound
-          /\ newRec => recGone
-          /\ CheckRetired => (u = bound \/ u \notin retired)
-          /\ CheckRetired => (~newRec \/ k \notin retiredRec)
-          /\ bound' = u
-          /\ retired' = IF u # bound THEN retired \cup {bound} ELSE retired
-          /\ boundRec' = IF CheckRecordBinding THEN k ELSE boundRec
-          /\ retiredRec' = IF newRec THEN retiredRec \cup {boundRec} ELSE retiredRec
-          /\ accSeq' = IF newRec THEN 0 ELSE accSeq
-    /\ IF CheckInvalidate
-       THEN /\ accUID' = 0 /\ accRec' = 0 /\ accReady' = FALSE
-       ELSE UNCHANGED <<accUID, accRec, accReady>>
+\* An acknowledgement shows the bound resource gone and names u (maybe stale).
+RebindResource(u) ==
+    /\ bound # 0 /\ u \in Created /\ u # bound
+    /\ CheckGone => Gone(bound)
+    /\ CheckRetired => u \notin retired
+    /\ bound' = u /\ retired' = retired \cup {bound} /\ gen' = gen + 1
+    /\ Forget
+    /\ UNCHANGED <<boundRec, retiredRec, accSeq, hiHv, regressed>>
+    /\ UNCHANGED cellVars
+
+\* A status shows the bound record gone and names k. The agent learns the bound
+\* record from the API's refusal and sends a status reserved, by a conditional
+\* update, in the record it then reads: k was live after the bound record existed,
+\* and one record exists at a time, so k is newer and the bound one is gone. Record
+\* UIDs here count creations, so "newer" is k > boundRec. The report may still be
+\* late: k may be gone too by the time it arrives. The new record starts its count
+\* again under the new generation.
+RebindRecord(k) ==
+    /\ CheckRecordBinding /\ CheckRecordRecovery
+    /\ bound # 0 /\ boundRec # 0 /\ k \in CreatedRec /\ k # boundRec
+    /\ CheckGone => (RecGone(boundRec) /\ k > boundRec)
+    /\ CheckRetired => k \notin retiredRec
+    /\ boundRec' = k /\ retiredRec' = retiredRec \cup {boundRec} /\ gen' = gen + 1
+    /\ accSeq' = 0
+    /\ Forget
+    /\ UNCHANGED <<bound, retired, hiHv, regressed>>
     /\ UNCHANGED cellVars
 
 \* A status reaches the API.
-Receive ==
-    \E m \in msgs :
-       /\ m.seq > accSeq
-       /\ CheckBoundUID => m.uid = bound
-       /\ CheckRecordBinding => m.rec = boundRec
-       /\ accSeq' = m.seq /\ accUID' = m.uid /\ accRec' = m.rec /\ accReady' = m.ready
-       /\ UNCHANGED <<bound, boundRec, retired, retiredRec>>
-       /\ UNCHANGED cellVars
+Receive(m) ==
+    /\ m.seq > accSeq
+    /\ CheckBoundUID => m.uid = bound
+    /\ (CheckRecordBinding /\ CheckRecordMatch) => m.rec = boundRec
+    /\ accSeq' = m.seq /\ accUID' = m.uid /\ accRec' = m.rec /\ accReady' = m.ready
+    /\ regressed' = (regressed \/ m.hv < hiHv[m.uid])
+    /\ hiHv' = [hiHv EXCEPT ![m.uid] = IF m.hv > @ THEN m.hv ELSE @]
+    /\ UNCHANGED <<bound, boundRec, retired, retiredRec, gen>>
+    /\ UNCHANGED cellVars
 
 Next ==
-    \/ Create \/ ExternalDelete \/ CreateRecord \/ DeleteRecord \/ Receive
-    \/ \E e \in Emitters : ReadRecord(e) \/ \E r \in BOOLEAN : Emit(e, r)
-    \/ \E u \in 1..MaxUID, k \in 1..MaxRec : Bind(u, k) \/ Rebind(u, k)
+    \/ Create \/ ExternalDelete \/ Flip \/ CreateRecord \/ DeleteRecord
+    \/ \E e \in Emitters : ReadRecord(e) \/ Observe(e) \/ Reserve(e) \/ Send(e) \/ Abort(e)
+    \/ \E u \in 1..MaxUID, k \in 1..MaxRec : Bind(u, k)
+    \/ \E u \in 1..MaxUID : RebindResource(u)
+    \/ \E k \in 1..MaxRec : RebindRecord(k)
+    \/ \E m \in msgs : Receive(m)
 
 Spec == Init /\ [][Next]_vars
+
+\* The two emitters run the same code: a state and its mirror are checked once.
+EmitterSymmetry == Permutations(Emitters)
 
 -----------------------------------------------------------------------------
 (* Properties. *)
 
-\* What the API accepted last came from the UID it has bound.
-AcceptedFromBound == accUID # 0 => accUID = bound
+\* What the API accepted last came from the pair it has bound.
+AcceptedFromBoundPair ==
+    accUID # 0 => (accUID = bound /\ (CheckRecordBinding => accRec = boundRec))
 
-\* Nothing the API accepted came from a UID or a record it replaced.
+\* Nothing replaced is bound again, and nothing accepted came from it.
+NoRetiredRebound == bound \notin retired /\ boundRec \notin retiredRec
 NoRetiredAccepted == accUID # 0 => (accUID \notin retired /\ accRec \notin retiredRec)
 
-\* Under one record binding, the accepted sequence never goes back.
-AcceptMonotonic == [][boundRec' = boundRec => accSeq' >= accSeq]_vars
+\* What lives in the cell is never retired, and a cell whose bound record is gone
+\* can bind the live one without a command: the environment can always be heard again.
+LiveNeverRetired == crUID \notin retired /\ recUID \notin retiredRec
+RecordRecoverable ==
+    (CheckRecordBinding /\ bound # 0 /\ boundRec # 0 /\ RecGone(boundRec) /\ recUID # 0)
+        => ENABLED RebindRecord(recUID)
 
-\* One sequence of one resource under one record names one status: two emitters
-\* never reserve the same sequence for different observations, so the API cannot
-\* take an older observation in place of a newer one with the same number.
-OneStatusPerSequence ==
-    \A m1, m2 \in msgs :
-        (m1.uid = m2.uid /\ m1.rec = m2.rec /\ m1.seq = m2.seq) => m1 = m2
+\* One sequence of one record is reserved once.
+ReservationUnique == \A k \in 1..MaxRec, s \in 1..MaxSeq : cnt[k][s] <= 1
 
-\* While the bound UID is the live resource and the record is the bound one (or the
-\* API binds no record), the count its next status is reserved from is at or above
-\* every sequence the API accepted, so that status can be heard. A resource or a
-\* record that started its count again would never be heard.
-Counter == IF CheckDurableSeq THEN durableSeq ELSE crSeq
+\* While the bound pair is live, the count the next status is reserved from is at
+\* or above what the API accepted, so that status can be heard.
 BoundIncarnationAudible ==
     (/\ crUID # 0 /\ crUID = bound /\ recUID # 0
      /\ (CheckRecordBinding => recUID = boundRec))
        => Counter >= accSeq
 
+\* The API never accepts an observation of a resource older than one it accepted.
+NoRegressAccepted == ~regressed
+
+\* Accepted statuses are ordered by (generation, sequence): the pair never goes back.
+AcceptMonotonic == [][gen' > gen \/ (gen' = gen /\ accSeq' >= accSeq)]_vars
+
 TypeOK ==
     /\ crUID \in 0..MaxUID /\ nextUID \in 1..(MaxUID + 1)
     /\ recUID \in 0..MaxRec /\ nextRec \in 1..(MaxRec + 1)
+    /\ durableSeq \in 0..MaxSeq /\ crSeq \in 0..MaxSeq
+    /\ health \in BOOLEAN /\ hv \in Nat /\ flips \in 0..MaxFlips
+    /\ pc \in [Emitters -> {"idle", "observed", "reserved"}]
+    /\ view \in [Emitters -> [rec : 0..MaxRec, seq : 0..MaxSeq]]
+    /\ res \in [Emitters -> [rec : 0..MaxRec, seq : 0..MaxSeq]]
+    /\ emitted \in 0..MaxSeq
+    /\ \A m \in msgs : m.uid \in 1..MaxUID /\ m.rec \in 1..MaxRec /\ m.seq \in 1..MaxSeq
     /\ bound \in 0..MaxUID /\ retired \subseteq 1..MaxUID
     /\ boundRec \in 0..MaxRec /\ retiredRec \subseteq 1..MaxRec
     /\ accUID \in 0..MaxUID /\ accRec \in 0..MaxRec /\ accReady \in BOOLEAN
-    /\ accSeq \in Nat /\ durableSeq \in Nat /\ crSeq \in Nat
+    /\ accSeq \in 0..MaxSeq /\ gen \in Nat /\ regressed \in BOOLEAN
 =============================================================================
