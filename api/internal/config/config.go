@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -377,6 +378,9 @@ type Config struct {
 	// ":6060"), reachable by port-forward and never by the public ingress.
 	PprofEnabled bool
 	PprofAddr    string
+	// CellGateway serves the cells' delivery agents over mutual TLS
+	// (LOOP_RUNTIME_CELL_GATEWAY_*); an empty Addr leaves it off.
+	CellGateway CellGatewayConfig
 	// EnvReadinessChecker makes EnsureEnvironment poll the Environment CR
 	// until status.phase is Active (LOOP_RUNTIME_ENV_READINESS_CHECKER "true").
 	EnvReadinessChecker bool
@@ -668,8 +672,17 @@ func Load() Config {
 		// any background loops (controller binary runs them instead).
 		DisableLegacyLoops: os.Getenv("LOOP_RUNTIME_DISABLE_LEGACY_LOOPS") == "true",
 
-		PprofEnabled:             pprofEnabled(os.Getenv("LOOP_RUNTIME_PPROF_ENABLED")),
-		PprofAddr:                envOr("LOOP_RUNTIME_PPROF_ADDR", ":6060"),
+		PprofEnabled: pprofEnabled(os.Getenv("LOOP_RUNTIME_PPROF_ENABLED")),
+		PprofAddr:    envOr("LOOP_RUNTIME_PPROF_ADDR", ":6060"),
+		CellGateway: CellGatewayConfig{
+			Addr:         os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_ADDR"),
+			CertFile:     os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_CERT_FILE"),
+			KeyFile:      os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_KEY_FILE"),
+			ClientCAFile: os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_CLIENT_CA_FILE"),
+			TrustDomain:  os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_TRUST_DOMAIN"),
+			Lease:        l.duration("LOOP_RUNTIME_CELL_GATEWAY_LEASE", 60*time.Second),
+			MaxBatch:     l.int("LOOP_RUNTIME_CELL_GATEWAY_MAX_BATCH", 16),
+		},
 		EnvReadinessChecker:      os.Getenv("LOOP_RUNTIME_ENV_READINESS_CHECKER") == "true",
 		BrokerToken:              os.Getenv("LOOP_RUNTIME_BROKER_TOKEN"),
 		BrokerTokens:             os.Getenv("LOOP_RUNTIME_BROKER_TOKENS"),
@@ -796,6 +809,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.validateCustomDomainTLS(); err != nil {
+		return err
+	}
+	if err := c.CellGateway.validate(); err != nil {
 		return err
 	}
 	if err := c.validateRegistryURLs(); err != nil {
@@ -1302,6 +1318,41 @@ func validateServiceAccounts(name string, accounts []string) error {
 		if !serviceAccountName.MatchString(account) {
 			return fmt.Errorf("config: %s: %q is not system:serviceaccount:<namespace>:<name>", name, account)
 		}
+	}
+	return nil
+}
+
+// CellGatewayConfig is the cell gateway's listener and credentials. The files are written
+// by the cell identity issuer and reloaded when they change.
+type CellGatewayConfig struct {
+	Addr         string
+	CertFile     string
+	KeyFile      string
+	ClientCAFile string
+	TrustDomain  string
+	Lease        time.Duration
+	MaxBatch     int
+}
+
+func (g CellGatewayConfig) validate() error {
+	if g.Addr == "" {
+		return nil
+	}
+	var missing []string
+	for name, v := range map[string]string{
+		"LOOP_RUNTIME_CELL_GATEWAY_CERT_FILE": g.CertFile, "LOOP_RUNTIME_CELL_GATEWAY_KEY_FILE": g.KeyFile,
+		"LOOP_RUNTIME_CELL_GATEWAY_CLIENT_CA_FILE": g.ClientCAFile, "LOOP_RUNTIME_CELL_GATEWAY_TRUST_DOMAIN": g.TrustDomain,
+	} {
+		if v == "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return fmt.Errorf("config: LOOP_RUNTIME_CELL_GATEWAY_ADDR is set but %s is not", strings.Join(missing, ", "))
+	}
+	if g.Lease < time.Second || g.MaxBatch < 1 || g.MaxBatch > 1000 {
+		return fmt.Errorf("config: cell gateway lease %s must be at least 1s and max batch %d within 1 to 1000", g.Lease, g.MaxBatch)
 	}
 	return nil
 }

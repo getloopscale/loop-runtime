@@ -162,6 +162,10 @@ func main() {
 			os.Exit(1)
 		}
 		defer bgAdapter.Close()
+		if err := startCellGateway(shutdownCtx, cfg, bgAdapter, logger); err != nil {
+			logger.Error("failed to start the cell gateway", "error", err)
+			os.Exit(1)
+		}
 		bgStores, err = setupStores(bgAdapter, cfg, transit, logger)
 		if err != nil {
 			logger.Error("failed to setup background stores", "error", err)
