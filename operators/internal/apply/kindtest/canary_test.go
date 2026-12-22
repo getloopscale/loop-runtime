@@ -222,8 +222,9 @@ func (s server) weightedRoutes(probe func(context.Context, map[string]int64) err
 	}
 }
 
-// probeTolerance is how far the measured canary share of a window may be from the weight read
-// back: about four standard deviations at a 20% weight over 400 requests.
+// probeTolerance is how far the measured canary share of a window may be from a weight above
+// zero read back: about four standard deviations at a 20% weight over 400 requests. A weight
+// of zero tolerates no canary answer.
 const probeTolerance = 0.08
 
 // distributionProbe measures windows of 400 requests through the host until one matches the
@@ -241,7 +242,8 @@ func distributionProbe(t *testing.T, tr *traffic, canaryText string) func(contex
 				return fmt.Errorf("%d requests failed; first: %s", w.failures, w.first)
 			}
 			share := w.share(canaryText)
-			if math.Abs(share-want) <= probeTolerance {
+			// A weight of 0 sends the canary nothing: one canary answer refutes it.
+			if (want == 0 && w.answers[canaryText] == 0) || (want > 0 && math.Abs(share-want) <= probeTolerance) {
 				return nil
 			}
 			if time.Now().After(deadline) {
@@ -419,7 +421,51 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 
 	start := time.Now()
 	writes, _ := recoverOnce("clean recovery", 0, false)
+	recreate := ""
+	for _, p := range e.writer.Points() {
+		if strings.HasSuffix(p.name, " TraefikService/web") && !strings.HasPrefix(p.name, "journal") {
+			recreate = p.name
+			break
+		}
+	}
 	backToStep("clean recovery", start)
+	if recreate == "" {
+		t.Fatal("the clean recovery wrote no TraefikService")
+	}
+
+	// While the weighted service is gone, the stable route serves alone. The recreation is
+	// held until a window of requests is answered by the stable router only, all v1.
+	if err := e.raw.Delete(ctx, object(gvkTraefikService, e.ns, "web", nil)); err != nil {
+		t.Fatal(err)
+	}
+	e.restart(2, 0, false)
+	held, release := e.writer.holdWrite(recreate)
+	type outcome struct {
+		steps []apply.RecoveryStep
+		err   error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		steps, err := e.applier.RecoverWeightedService(ctx, s.weightedRoutes(probe))
+		done <- outcome{steps, err}
+	}()
+	select {
+	case <-held:
+	case r := <-done:
+		t.Fatalf("the recovery ended before recreating: %v %v", r.steps, r.err)
+	case <-time.After(3 * time.Minute):
+		t.Fatalf("the recovery did not reach %s in three minutes", recreate)
+	}
+	waitFor(t, 2*time.Minute, "a window served by the stable router alone", func() (bool, error) {
+		w := tr.measure(t, 200)
+		return w.failures == 0 && w.routes["stable"] == w.total() && w.answers["v1"] == w.total(), fmt.Errorf("%+v", w)
+	})
+	close(release)
+	r := <-done
+	if steps, err := finish("stable route alone", r.steps, r.err); err != nil || steps[len(steps)-1] != apply.StepReturned {
+		t.Fatalf("stable route alone: steps %v err %v", steps, err)
+	}
+	backToStep("stable route alone", start)
 	if pausedNow() {
 		t.Error("the Rollout is still paused after the recovery")
 	}
@@ -639,9 +685,10 @@ func TestPortChangeKeepsPreviousPathUntilVerified(t *testing.T) {
 		return []apply.Desired{d, svc}
 	}
 	routeTo := func(name string) apply.Desired {
-		return route(e.ns, "web", map[string]any{"name": name, "port": int64(80)})
+		return withMarker(route(e.ns, "web", map[string]any{"name": name, "port": int64(80)}), "route-stable")
 	}
-	old := append(path("web-5678", echoPort, echoPort, "old"), routeTo("web-5678"))
+	marker := routeMarker(e.ns, "route-stable", "stable")
+	old := append(path("web-5678", echoPort, echoPort, "old"), marker, routeTo("web-5678"))
 	if err := e.applyAll(ctx, old); err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +713,7 @@ func TestPortChangeKeepsPreviousPathUntilVerified(t *testing.T) {
 				}
 				return fmt.Errorf("the route did not serve only the new path within a minute")
 			},
-			Desired: append(next, routeTo("web-5679")),
+			Desired: append(next, marker, routeTo("web-5679")),
 		}
 	}
 

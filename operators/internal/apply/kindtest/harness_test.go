@@ -678,7 +678,7 @@ func withPriority(d apply.Desired, priority int64) apply.Desired {
 // weightedRoute sends the host to the weighted TraefikService, at a priority above the stable
 // route's, so it serves whenever the TraefikService exists.
 func (s server) weightedRoute() apply.Desired {
-	return withPriority(route(s.ns, "web", map[string]any{"name": "web", "kind": "TraefikService"}), 100)
+	return withMarker(withPriority(route(s.ns, "web", map[string]any{"name": "web", "kind": "TraefikService"}), 100), "route-weighted")
 }
 
 // stableRoute sends the same host straight to the stable Service, at a lower priority. While
@@ -686,7 +686,21 @@ func (s server) weightedRoute() apply.Desired {
 // drops the weighted router and this one serves alone, so the stable path never depends on
 // the weighted object.
 func (s server) stableRoute() apply.Desired {
-	return withPriority(route(s.ns, "web-stable", map[string]any{"name": "web-stable", "port": int64(80)}), 1)
+	return withMarker(withPriority(route(s.ns, "web-stable", map[string]any{"name": "web-stable", "port": int64(80)}), 1), "route-stable")
+}
+
+// withMarker adds the middleware that names the router on every answer it serves.
+func withMarker(d apply.Desired, middleware string) apply.Desired {
+	routes := d.Object.Object["spec"].(map[string]any)["routes"].([]any)
+	routes[0].(map[string]any)["middlewares"] = []any{map[string]any{"name": middleware}}
+	return d
+}
+
+// routeMarker is the middleware that sets X-Route on the answers of one router.
+func routeMarker(ns, name, via string) apply.Desired {
+	return apply.Desired{Object: object(gvkMiddleware, ns, name, map[string]any{
+		"headers": map[string]any{"customResponseHeaders": map[string]any{"X-Route": via}},
+	})}
 }
 
 func podTemplate(app, text string, listen, ready int64) map[string]any {
@@ -752,7 +766,8 @@ func (s server) rollout() apply.Desired {
 
 // desired returns the server in dependency order.
 func (s server) desired() []apply.Desired {
-	out := []apply.Desired{middleware(s.ns, "web-headers", s.text)}
+	out := []apply.Desired{middleware(s.ns, "web-headers", s.text), routeMarker(s.ns, "route-stable", "stable"),
+		routeMarker(s.ns, "route-weighted", "weighted")}
 	out = append(out, s.services()...)
 	out = append(out, s.weighted(), s.rollout(), s.stableRoute(), s.weightedRoute())
 	return out
@@ -786,9 +801,12 @@ func (e *env) drain(t *testing.T) []apply.OpenOperation {
 
 // traffic sends requests through Traefik and counts the answers.
 type traffic struct {
-	host     string
-	mu       sync.Mutex
+	host string
+	mu   sync.Mutex
+	// answers counts the answers by body; routes counts them by the router that served
+	// them (the X-Route header its middleware adds).
 	answers  map[string]int
+	routes   map[string]int
 	failures int
 	first    string
 	// allFailures and firstEver count every failure since the start; reset leaves them.
@@ -803,7 +821,7 @@ type traffic struct {
 func startTraffic(t *testing.T, host string) *traffic {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	tr := &traffic{host: host, answers: map[string]int{}, stop: cancel, done: make(chan struct{})}
+	tr := &traffic{host: host, answers: map[string]int{}, routes: map[string]int{}, stop: cancel, done: make(chan struct{})}
 	hc := &http.Client{
 		Timeout: 5 * time.Second,
 		Transport: &http.Transport{
@@ -843,8 +861,18 @@ func startTraffic(t *testing.T, host string) *traffic {
 				continue
 			}
 			text := strings.TrimSpace(string(body))
+			if !knownVersions[text] {
+				tr.fail(fmt.Sprintf("answer %q is no version a test deploys", text))
+				continue
+			}
+			via := resp.Header.Get("X-Route")
+			if via != "stable" && via != "weighted" {
+				tr.fail(fmt.Sprintf("answer %q came through an unknown router %q", text, via))
+				continue
+			}
 			tr.mu.Lock()
 			tr.answers[text]++
+			tr.routes[via]++
 			tr.log = append(tr.log, trafficEvent{at: time.Now(), ok: true, text: text})
 			tr.mu.Unlock()
 		}
@@ -892,9 +920,13 @@ func (tr *traffic) Stop() {
 	<-tr.done
 }
 
+// knownVersions are the bodies the test servers answer with. Any other answer fails.
+var knownVersions = map[string]bool{"v1": true, "v2": true, "old": true, "new": true}
+
 // window counts the answers of the next n successful requests, with the failures among them.
 type window struct {
 	answers  map[string]int
+	routes   map[string]int
 	failures int
 	first    string
 }
@@ -917,9 +949,12 @@ func (w window) share(text string) float64 {
 func (tr *traffic) snapshot() window {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
-	w := window{answers: map[string]int{}, failures: tr.failures, first: tr.first}
+	w := window{answers: map[string]int{}, routes: map[string]int{}, failures: tr.failures, first: tr.first}
 	for k, v := range tr.answers {
 		w.answers[k] = v
+	}
+	for k, v := range tr.routes {
+		w.routes[k] = v
 	}
 	return w
 }
@@ -928,8 +963,8 @@ func (tr *traffic) snapshot() window {
 func (tr *traffic) reset() window {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
-	w := window{answers: tr.answers, failures: tr.failures, first: tr.first}
-	tr.answers, tr.failures, tr.first = map[string]int{}, 0, ""
+	w := window{answers: tr.answers, routes: tr.routes, failures: tr.failures, first: tr.first}
+	tr.answers, tr.routes, tr.failures, tr.first = map[string]int{}, map[string]int{}, 0, ""
 	return w
 }
 
