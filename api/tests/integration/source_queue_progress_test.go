@@ -72,7 +72,7 @@ func TestARemovalThatKeepsFailingDoesNotHoldBackTheQueue(t *testing.T) {
 		keys = append(keys, storedKey(t, sources, tenant, ref))
 	}
 	backdate(t, tenant, 400*24*time.Hour)
-	now := time.Now()
+	now := time.Now().Truncate(time.Microsecond) // as PostgreSQL stores it
 	collector := &sourcearchive.Collector{
 		Store: sources, Objects: objects, Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour, Batch: 1,
 		Now: func() time.Time { return now }, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -121,7 +121,7 @@ func TestARemovalThatKeepsFailingDoesNotHoldBackTheQueue(t *testing.T) {
 	).Scan(&attempts, &later); err != nil {
 		t.Fatalf("read the kept removal again: %v", err)
 	}
-	if attempts != 2 || later.Sub(now) <= firstWait {
-		t.Fatalf("after a second failure: %d attempts, next in %v, want more than the first wait of %v", attempts, later.Sub(now), firstWait)
+	if attempts != 2 || later.Sub(now) != 2*firstWait {
+		t.Fatalf("after a second failure: %d attempts, next in %v, want twice the first wait of %v", attempts, later.Sub(now), firstWait)
 	}
 }
