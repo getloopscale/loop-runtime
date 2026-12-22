@@ -306,8 +306,19 @@ func verifyOpen(f *os.File, digest string, size int64) error {
 // dest already published from the same archive (returning its file count
 // without reading path); a dest that holds anything else is refused with
 // ErrWorkspaceCollision, never overwritten.
+//
+// Attempts can overlap (a retry while an earlier pod still runs on the same
+// node and volume). An exclusive lock on a file beside dest is held from the
+// first look at dest to the publication, so an attempt never removes the
+// private directory of one that is still extracting: every private directory
+// it finds belongs to an attempt that died.
 func Unpack(path, digest string, size int64, dest string) (int, error) {
 	parent, name := filepath.Split(filepath.Clean(dest))
+	unlock, err := lockWorkspace(filepath.Join(parent, "."+name+".lock"))
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	identityPath := filepath.Join(parent, "."+name+".identity")
 	if files, done, err := publishedEarlier(dest, identityPath, digest, size); err != nil || done {
 		return files, err
@@ -334,7 +345,7 @@ func Unpack(path, digest string, size int64, dest string) (int, error) {
 		return 0, fmt.Errorf("create private unpack dir: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(private) }()
-	files, err := archive.SafeExtractTarGzReader(io.NewSectionReader(f, 0, size), private, nil)
+	files, err := archive.SafeExtractTarGzReader(extractReader(io.NewSectionReader(f, 0, size)), private, nil)
 	if err != nil {
 		return 0, fmt.Errorf("extract source archive: %w", err)
 	}
@@ -352,6 +363,10 @@ func Unpack(path, digest string, size int64, dest string) (int, error) {
 	}
 	return files, nil
 }
+
+// extractReader wraps the reader Unpack extracts from; tests replace it to pause
+// an extraction halfway.
+var extractReader = func(r io.Reader) io.Reader { return r }
 
 // publishedEarlier reports whether dest already holds the tree of this archive,
 // published by an earlier attempt, with its file count. A missing or empty dest
@@ -377,14 +392,41 @@ func publishedEarlier(dest, identityPath, digest string, size int64) (int, bool,
 	return files, true, nil
 }
 
+// lockWorkspace takes an exclusive flock(2) on path, waiting for the holder,
+// and returns its release. The lock goes with the process: an attempt that
+// dies releases it. flock is held by the kernel of the node, which is where
+// every pod mounting the ReadWriteOnce volume runs.
+func lockWorkspace(path string) (func(), error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // G304: beside the dest the caller names
+	if err != nil {
+		return nil, fmt.Errorf("open the workspace lock: %w", err)
+	}
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("lock the workspace: %w", err)
+	}
+	return func() { _ = f.Close() }, nil
+}
+
 // writeIdentity records the archive whose tree is published at dest, through a
-// temporary file and a rename, so a reader sees all of it or none.
+// temporary file of its own and a rename, so a reader sees all of it or none.
 func writeIdentity(identityPath, digest string, size int64, files int) error {
-	tmp := identityPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(fmt.Sprintf("%s %d %d\n", digest, size, files)), 0o600); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(identityPath), filepath.Base(identityPath)+".tmp-*")
+	if err != nil {
 		return fmt.Errorf("record the unpacked archive: %w", err)
 	}
-	if err := os.Rename(tmp, identityPath); err != nil {
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	_, werr := fmt.Fprintf(tmp, "%s %d %d\n", digest, size, files)
+	if err := errors.Join(werr, tmp.Close()); err != nil {
+		return fmt.Errorf("record the unpacked archive: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), identityPath); err != nil {
 		return fmt.Errorf("record the unpacked archive: %w", err)
 	}
 	return nil
