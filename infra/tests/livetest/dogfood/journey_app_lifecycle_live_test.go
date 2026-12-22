@@ -14,6 +14,8 @@
 //	        and a streamed response arrives as it is written (#678)
 //	step 2  two secrets of one app both reach it after a redeploy of the
 //	        same image
+//	step 2a a second upload of the same source names the archive the first one
+//	        stored, and its build downloads that same object
 //	step 2b a promoted release reads the secrets of the environment it was
 //	        promoted to, and none of the one it came from (#618)
 //	step 2c an app reaches another environment's app through its public URL
@@ -99,6 +101,8 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		target  ProbeTarget
 		appURL  string
 		buildID string
+		// sourceID is the reference step 1's upload answered.
+		sourceID string
 		// promotedURL is the public URL of the environment step 2b promotes to.
 		promotedURL string
 	)
@@ -114,6 +118,19 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			Fail(err.Error())
 		}
 		Fail(fmt.Sprintf("%s: %v", step, err))
+	}
+
+	// probeBuild is the build request of the probe app from an uploaded source.
+	probeBuild := func(source string) map[string]any {
+		return map[string]any{
+			"project_id":  target.Name,
+			"environment": ProbeEnvironment,
+			"commit_sha":  source,
+			"apps": []map[string]any{{
+				"name": ProbeApp, "type": "server", "runtime": "node",
+				"port": ProbePort, "start": "node server.js",
+			}},
+		}
 	}
 
 	// deploy submits a build and waits until its release is the active one.
@@ -205,19 +222,11 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		must("step 1: read the app's manifest", err)
 		bundle, err := ProbeAppBundle(target.Name)
 		must("step 1: bundle the app", err)
-		sourceID, err := engine.UploadSource(ctx, manifest, bundle)
+		sourceID, err = engine.UploadSource(ctx, manifest, bundle)
 		must("step 1: upload the source", err)
 		By("step 1: source " + sourceID + " uploaded")
 
-		buildID = deploy("step 1", map[string]any{
-			"project_id":  target.Name,
-			"environment": ProbeEnvironment,
-			"commit_sha":  sourceID,
-			"apps": []map[string]any{{
-				"name": ProbeApp, "type": "server", "runtime": "node",
-				"port": ProbePort, "start": "node server.js",
-			}},
-		})
+		buildID = deploy("step 1", probeBuild(sourceID))
 
 		must("", WaitFor(ctx, "step 1: GET "+appURL+"/health answers 200", releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
 			status, err := CallApp(ctx, env.HTTPClient, appURL, "/health")
@@ -378,6 +387,34 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 				return true, ""
 			}))
 		}
+	})
+
+	// The platform stores one object per archive and tenant. A second upload of the same
+	// bytes records the reference again and resolves to the object the first one stored;
+	// an upload that stored the archive again would give its build a new object id, the
+	// id of the publish that wrote it.
+	It("step 2a: a second upload of the same source reuses the archive the first one stored", func() {
+		Expect(buildID).ToNot(BeEmpty(), "step 2a needs the build of step 1")
+		buildContext := os.Getenv(BuildContextEnv)
+		first, err := BuildSourceOf(ctx, HostKubectl, buildContext, buildID)
+		must("step 2a: read the source archive of build "+buildID, err)
+		By(fmt.Sprintf("step 2a: build %s downloaded object %s of archive %s", buildID, first.Object, first.Digest))
+
+		manifest, err := ProbeAppManifest(target.Name)
+		must("step 2a: read the app's manifest", err)
+		bundle, err := ProbeAppBundle(target.Name)
+		must("step 2a: bundle the app", err)
+		again, err := engine.UploadSource(ctx, manifest, bundle)
+		must("step 2a: upload the same source again", err)
+		Expect(again).To(Equal(sourceID), "the same bytes must answer the same source reference")
+		Expect(again).To(Equal("ch-"+first.Digest), "the reference must name the digest build %s downloaded", buildID)
+
+		secondBuild := deploy("step 2a", probeBuild(again))
+		Expect(secondBuild).ToNot(Equal(buildID), "the second upload must get a build of its own")
+		second, err := BuildSourceOf(ctx, HostKubectl, buildContext, secondBuild)
+		must("step 2a: read the source archive of build "+secondBuild, err)
+		Expect(second).To(Equal(first),
+			"build %s must download the object build %s did; a new object means the second upload stored the archive again", secondBuild, buildID)
 	})
 
 	It("step 2b: a promoted app reads the target environment's secrets and not the source's", func() {

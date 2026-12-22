@@ -366,6 +366,15 @@ func TestStagingValidateGivesTheSuiteTheCells(t *testing.T) {
 	}
 }
 
+// The app lifecycle journey reads which source archive a build downloaded from the
+// build's Workflow, so the suite needs the context of the build cluster.
+func TestValidateGivesTheSuiteTheBuildCluster(t *testing.T) {
+	_, body := validateScript(t)
+	if !regexp.MustCompile(`(?m)^\s*export LOOP_RUNTIME_DOGFOOD_BUILD_CONTEXT=build$`).MatchString(body) {
+		t.Errorf("run_suite does not name the build cluster in LOOP_RUNTIME_DOGFOOD_BUILD_CONTEXT:\n%s", body)
+	}
+}
+
 // The policy probes journey reads every cluster, so the suite needs their contexts, and each
 // environment names all five clusters.
 func TestValidateGivesTheSuiteEveryCluster(t *testing.T) {
