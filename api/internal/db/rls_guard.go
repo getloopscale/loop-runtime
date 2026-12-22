@@ -213,7 +213,8 @@ func AssertBackgroundPoolCrossTenant(ctx context.Context, pool *pgxpool.Pool) er
 // second silently. audit_log stands for the retention and reconcile loops; the
 // source tables are swept by the source collector and reconciler, and builds is
 // what the collector reads to keep an archive a build names: a worker that
-// cannot see a build would collect the archive it uses.
+// cannot see a build would collect the archive it uses. The queue is written
+// (INSERT, UPDATE of a failure) as well as read.
 var backgroundSweptTables = []struct {
 	name     string
 	commands []string
@@ -222,13 +223,20 @@ var backgroundSweptTables = []struct {
 	{"builds", []string{"SELECT"}},
 	{"source_archives", []string{"SELECT", "UPDATE", "DELETE"}},
 	{"source_publications", []string{"SELECT", "DELETE"}},
-	{"source_archive_deletions", []string{"SELECT", "DELETE"}},
+	{"source_archive_deletions", []string{"SELECT", "INSERT", "UPDATE", "DELETE"}},
+	// A collection and an orphan removal take a key share lock on the tenant
+	// row (FOR KEY SHARE), which needs the UPDATE privilege and a policy that
+	// shows the row; a tenant the worker cannot see reads as a deleted one.
+	{"tenants", []string{"SELECT", "UPDATE"}},
 }
 
 // assertCommandReach refuses a pool that cannot run command on every row of
 // table: the role lacks the privilege, no named permissive policy admits every
-// row for that command, or a restrictive policy that applies to the role
-// narrows it (restrictive policies are AND-ed with the permissive ones).
+// row (USING and WITH CHECK) for that command, or a restrictive policy that
+// applies to the role narrows it (restrictive policies are AND-ed with the
+// permissive ones). A policy applies to the role when it names public, the
+// role, or any role the role is a member of, directly or through others, as
+// PostgreSQL applies it.
 func assertCommandReach(ctx context.Context, pool *pgxpool.Pool, table, command string) error {
 	var granted, admitted bool
 	var narrowing string
@@ -239,11 +247,15 @@ func assertCommandReach(ctx context.Context, pool *pgxpool.Pool, table, command 
 		                   AND permissive = 'PERMISSIVE'
 		                   AND current_user = ANY(roles)
 		                   AND cmd IN ('ALL', $2)
-		                   AND (qual IS NULL OR qual = 'true')),
+		                   AND (qual IS NULL OR qual = 'true')
+		                   AND (with_check IS NULL OR with_check = 'true')),
 		        COALESCE((SELECT string_agg(policyname, ', ' ORDER BY policyname) FROM pg_policies
 		                   WHERE schemaname = 'public' AND tablename = $1
 		                     AND permissive = 'RESTRICTIVE'
-		                     AND (current_user = ANY(roles) OR 'public' = ANY(roles))
+		                     AND EXISTS (SELECT 1 FROM unnest(roles) AS r(name)
+		                                  WHERE r.name = 'public'
+		                                     OR (EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r.name)
+		                                         AND pg_has_role(current_user, r.name, 'MEMBER')))
 		                     AND cmd IN ('ALL', $2)
 		                     AND NOT (COALESCE(qual, 'true') = 'true' AND COALESCE(with_check, 'true') = 'true')), '')`,
 		table, command,
@@ -262,7 +274,7 @@ func assertCommandReach(ctx context.Context, pool *pgxpool.Pool, table, command 
 		return nil
 	}
 	return fmt.Errorf(
-		"db: refusing to start background loops — the pool cannot %s every row of %s: %s; the loops "+
+		"db: refusing to start background loops — the pool cannot run %s on %s for every row: %s; the loops "+
 			"would act on part of the tenants silently.\n"+
 			"  fix:   set LOOP_RUNTIME_WORKER_DATABASE_URL to the loop_runtime_worker role, whose grants and named "+
 			"*_worker_cross_tenant policies the migrations create",

@@ -18,7 +18,8 @@ import (
 // build, as it proves it for the tables it sweeps.
 func TestBackgroundPoolReach_RoleThatCannotSeeEveryBuildRefused(t *testing.T) {
 	const role, password = "loop_runtime_builds_blind_worker", "builds-blind-fixture"
-	swept := "audit_log, builds, source_archives, source_publications, source_archive_deletions"
+	const group = "loop_runtime_builds_blind_group"
+	swept := "audit_log, builds, source_archives, source_publications, source_archive_deletions, tenants"
 	for name, tc := range map[string]struct {
 		setup []string
 		want  string
@@ -36,6 +37,51 @@ func TestBackgroundPoolReach_RoleThatCannotSeeEveryBuildRefused(t *testing.T) {
 				`CREATE POLICY builds_blind_worker_hide ON builds AS RESTRICTIVE TO ` + role + ` USING (status <> 'FAILED')`,
 			},
 			want: "builds",
+		},
+		"a restrictive policy inherited from a group role that hides builds": {
+			setup: []string{
+				`CREATE POLICY builds_blind_worker ON builds TO ` + role + ` USING (true) WITH CHECK (true)`,
+				`CREATE ROLE ` + group + ` NOLOGIN`,
+				`GRANT ` + group + ` TO ` + role,
+				`CREATE POLICY builds_blind_worker_hide ON builds AS RESTRICTIVE TO ` + group + ` USING (status <> 'FAILED')`,
+			},
+			want: "builds",
+		},
+		"no right to queue the removal of an object": {
+			setup: []string{
+				`CREATE POLICY builds_blind_worker ON builds TO ` + role + ` USING (true) WITH CHECK (true)`,
+				`REVOKE INSERT ON source_archive_deletions FROM ` + role,
+			},
+			want: "INSERT on source_archive_deletions",
+		},
+		"no right to record a failed removal": {
+			setup: []string{
+				`CREATE POLICY builds_blind_worker ON builds TO ` + role + ` USING (true) WITH CHECK (true)`,
+				`REVOKE UPDATE ON source_archive_deletions FROM ` + role,
+			},
+			want: "UPDATE on source_archive_deletions",
+		},
+		"a policy on the queue that refuses the rows it would write": {
+			setup: []string{
+				`CREATE POLICY builds_blind_worker ON builds TO ` + role + ` USING (true) WITH CHECK (true)`,
+				`DROP POLICY source_archive_deletions_blind_worker ON source_archive_deletions`,
+				`CREATE POLICY source_archive_deletions_blind_worker ON source_archive_deletions TO ` + role + ` USING (true) WITH CHECK (false)`,
+			},
+			want: "source_archive_deletions",
+		},
+		"no policy on tenants": {
+			setup: []string{
+				`CREATE POLICY builds_blind_worker ON builds TO ` + role + ` USING (true) WITH CHECK (true)`,
+				`DROP POLICY tenants_blind_worker ON tenants`,
+			},
+			want: "tenants",
+		},
+		"no right to lock a tenant": {
+			setup: []string{
+				`CREATE POLICY builds_blind_worker ON builds TO ` + role + ` USING (true) WITH CHECK (true)`,
+				`REVOKE UPDATE ON tenants FROM ` + role,
+			},
+			want: "UPDATE on tenants",
 		},
 		"no right to delete the archives it collects": {
 			setup: []string{
@@ -61,9 +107,11 @@ func TestBackgroundPoolReach_RoleThatCannotSeeEveryBuildRefused(t *testing.T) {
 					`DROP POLICY IF EXISTS source_archives_blind_worker ON source_archives`,
 					`DROP POLICY IF EXISTS source_publications_blind_worker ON source_publications`,
 					`DROP POLICY IF EXISTS source_archive_deletions_blind_worker ON source_archive_deletions`,
+					`DROP POLICY IF EXISTS tenants_blind_worker ON tenants`,
 					`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '` + role + `') THEN
 					   REVOKE ALL ON ` + swept + ` FROM ` + role + `;
-					   DROP ROLE ` + role + `; END IF; END $$`,
+					   DROP ROLE ` + role + `; END IF;
+					   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '` + group + `') THEN DROP ROLE ` + group + `; END IF; END $$`,
 				} {
 					if _, err := super.Exec(ctx, sql); err != nil {
 						t.Errorf("%s: %v", sql, err)
@@ -74,7 +122,7 @@ func TestBackgroundPoolReach_RoleThatCannotSeeEveryBuildRefused(t *testing.T) {
 			t.Cleanup(drop)
 			exec(`CREATE ROLE ` + role + ` LOGIN PASSWORD '` + password + `'`)
 			exec(`GRANT SELECT, INSERT, UPDATE, DELETE ON ` + swept + ` TO ` + role)
-			for _, table := range []string{"audit_log", "source_archives", "source_publications", "source_archive_deletions"} {
+			for _, table := range []string{"audit_log", "source_archives", "source_publications", "source_archive_deletions", "tenants"} {
 				exec(`CREATE POLICY ` + table + `_blind_worker ON ` + table + ` TO ` + role + ` USING (true) WITH CHECK (true)`)
 			}
 			for _, sql := range tc.setup {
