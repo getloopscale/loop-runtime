@@ -157,22 +157,25 @@ hand_to_validation() {
 # lock before the validation unit, or the unit could not start. A validation that started posts
 # pending first, and failure on any exit, so a commit with any staging/validate is left alone.
 # The combined status is paged, 100 contexts at most a page, so every page is read until
-# total_count contexts were. An answer that is not a combined status fails the run: a run that
-# read nothing cannot say the validation is not missing.
+# total_count contexts were. Every jq step fails the run on an answer it cannot read: the
+# function runs inside an if, where set -e does not stop it, and a run that read nothing cannot
+# say the validation is not missing.
 validation_missing() {
   local page=1 answer statuses='[]' total missing
   while :; do
     answer=$(github "$GITHUB_API/repos/$REPO/commits/$1/status?per_page=100&page=$page") \
       || fail "could not read the statuses of ${1:0:7}"
-    total=$(jq -er '.total_count | numbers' <<<"$answer" 2>/dev/null) \
+    total=$(jq -e '.total_count | numbers' <<<"$answer") \
       || fail "the statuses of ${1:0:7} are not a combined status: ${answer:0:200}"
-    statuses=$(jq -c --argjson more "$(jq -c '.statuses // []' <<<"$answer")" '. + $more' <<<"$statuses")
+    statuses=$(jq -c --argjson more "$(jq -c '.statuses' <<<"$answer")" '. + $more' <<<"$statuses") \
+      || fail "the statuses of ${1:0:7} could not be read"
     (( $(jq 'length' <<<"$statuses") < total )) || break
     [[ "$(jq '.statuses | length' <<<"$answer")" -gt 0 ]] || fail "the statuses of ${1:0:7} end before their total_count of $total"
     page=$(( page + 1 ))
   done
   missing=$(jq -r '((first(.[] | select(.context == "staging/deploy")) | .state) == "success"
-    and (any(.[]; .context == "staging/validate") | not))' <<<"$statuses")
+    and (any(.[]; .context == "staging/validate") | not))' <<<"$statuses") \
+    || fail "the statuses of ${1:0:7} could not be read"
   [[ "$missing" == true ]]
 }
 

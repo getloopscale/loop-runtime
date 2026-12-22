@@ -1241,22 +1241,23 @@ func TestStagingDeployInstallsTheCommitsOwnDeployScript(t *testing.T) {
 // The statuses of an answer that cannot be read are a failure of the run, not a head that needs
 // nothing: a run that read nothing cannot say the validation is not missing.
 func TestStagingDeployFailsWhenTheStatusesCannotBeRead(t *testing.T) {
-	h := newDeployHarness(t)
-	h.commit(stagingPins + "# change\n")
-	h.artifactsRun("completed", "success")
-	if out, err := h.deploy(); err != nil {
-		t.Fatalf("deploy failed: %v\n%s", err, out)
-	}
-	h.github.mu.Lock()
-	h.github.statusAnswer = "[]"
-	h.github.mu.Unlock()
+	for _, answer := range []string{`[]`, `{"total_count":1,"statuses":[1]}`, `{"total_count":1,"statuses":"none"}`} {
+		h := newDeployHarness(t)
+		h.commit(stagingPins + "# change\n")
+		h.artifactsRun("completed", "success")
+		if out, err := h.deploy(); err != nil {
+			t.Fatalf("deploy failed: %v\n%s", err, out)
+		}
+		h.github.mu.Lock()
+		h.github.statusAnswer = answer
+		h.github.mu.Unlock()
 
-	out, err := h.deploy()
+		out, err := h.deploy()
 
-	if err == nil {
-		t.Fatalf("a run that could not read the statuses passed:\n%s", out)
-	}
-	if !strings.Contains(out, "statuses") {
-		t.Errorf("the failure does not say the statuses could not be read:\n%s", out)
+		if err == nil {
+			t.Errorf("%s: a run that could not read the statuses passed:\n%s", answer, out)
+		} else if !strings.Contains(out, "statuses") {
+			t.Errorf("%s: the failure does not say the statuses could not be read:\n%s", answer, out)
+		}
 	}
 }
