@@ -136,6 +136,13 @@ func TestGatewayRefusesAConnectionWithoutAValidCellCertificate(t *testing.T) {
 			t.Errorf("%s: status %d, want the handshake refused", name, status)
 		}
 	}
+	valid, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, "cell-0"))
+	tls12 := g.client(&valid)
+	tls12.Transport.(*http.Transport).TLSClientConfig.MinVersion = tls.VersionTLS12
+	tls12.Transport.(*http.Transport).TLSClientConfig.MaxVersion = tls.VersionTLS12
+	if status, _, err := g.claim(t, tls12, `{"batch":1}`); err == nil {
+		t.Errorf("TLS 1.2: status %d, want the handshake refused", status)
+	}
 	if got := g.outbox.claimed(); len(got) != 0 {
 		t.Fatalf("the outbox was asked for %v", got)
 	}

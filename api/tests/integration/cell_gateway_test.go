@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/getloopscale/loop-runtime/api/internal/cellgateway"
 	"github.com/getloopscale/loop-runtime/api/internal/cellgateway/cellgatewaytest"
@@ -63,15 +64,19 @@ func TestCellGatewayHandsEachCellOnlyItsOwnCommands(t *testing.T) {
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(serverCA.Cert)
+	certs := map[string]tls.Certificate{}
+	for _, cellID := range []string{"cell-0", "cell-1", retired, "cell-not-registered"} {
+		certs[cellID], _, _ = cellCA.Issue(t, cellgatewaytest.CellLeaf("cells.test", cellID))
+	}
+	// claimAs runs in goroutines too: it reports a failure as a status of 0.
 	claimAs := func(cellID string) (int, []string) {
-		t.Helper()
-		cert, _, _ := cellCA.Issue(t, cellgatewaytest.CellLeaf("cells.test", cellID))
-		c := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
-			RootCAs: roots, Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13,
+		c := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
+			RootCAs: roots, Certificates: []tls.Certificate{certs[cellID]}, MinVersion: tls.VersionTLS13,
 		}}}
 		resp, err := c.Post("https://"+addr.String()+"/v1/cell/commands/claim", "application/json", strings.NewReader(`{"batch":8}`))
 		if err != nil {
-			t.Fatalf("claim as %s: %v", cellID, err)
+			t.Errorf("claim as %s: %v", cellID, err)
+			return 0, nil
 		}
 		defer resp.Body.Close()
 		var body struct {
@@ -85,22 +90,51 @@ func TestCellGatewayHandsEachCellOnlyItsOwnCommands(t *testing.T) {
 			return resp.StatusCode, nil
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-			t.Fatal(err)
+			t.Errorf("claim as %s: %v", cellID, err)
+			return 0, nil
 		}
 		var envs []string
 		for _, c := range body.Commands {
 			if c.ClaimID == "" || string(c.Snapshot) == "" {
-				t.Fatalf("claimed command without its claim or snapshot: %+v", c)
+				t.Errorf("claimed command without its claim or snapshot: %+v", c)
+				return 0, nil
 			}
 			envs = append(envs, c.EnvironmentUID)
 		}
 		return resp.StatusCode, envs
 	}
-	if status, envs := claimAs("cell-0"); status != http.StatusOK || len(envs) != 1 || envs[0] != env0.UID {
-		t.Fatalf("cell-0 claimed %d %v, want only %s", status, envs, env0.UID)
+	// Both cells claim at once: a transaction holds the commands table, both claims wait
+	// behind it in the database, and it lets them through together.
+	hold, err := f.admin.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if status, envs := claimAs("cell-1"); status != http.StatusOK || len(envs) != 1 || envs[0] != env1.UID {
-		t.Fatalf("cell-1 claimed %d %v, want only %s", status, envs, env1.UID)
+	var holder int32
+	if err := hold.QueryRow(context.Background(), `SELECT pg_backend_pid()`).Scan(&holder); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hold.Exec(context.Background(), `LOCK TABLE delivery_commands IN EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	type claimed struct {
+		status int
+		envs   []string
+	}
+	results := map[string]chan claimed{"cell-0": make(chan claimed, 1), "cell-1": make(chan claimed, 1)}
+	for cellID, out := range results {
+		go func() {
+			status, envs := claimAs(cellID)
+			out <- claimed{status, envs}
+		}()
+	}
+	waitBlockedCountBehind(t, f.admin, holder, 2)
+	if err := hold.Commit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for cellID, want := range map[string]string{"cell-0": env0.UID, "cell-1": env1.UID} {
+		if got := <-results[cellID]; got.status != http.StatusOK || len(got.envs) != 1 || got.envs[0] != want {
+			t.Fatalf("%s claimed %d %v, want only %s", cellID, got.status, got.envs, want)
+		}
 	}
 	if status, envs := claimAs("cell-0"); status != http.StatusOK || len(envs) != 0 {
 		t.Fatalf("cell-0 claimed again %d %v, want nothing while its claim holds", status, envs)
@@ -113,5 +147,21 @@ func TestCellGatewayHandsEachCellOnlyItsOwnCommands(t *testing.T) {
 	cancel()
 	if err, ok := <-stopped; ok {
 		t.Fatalf("the gateway stopped with %v, want a clean shutdown", err)
+	}
+}
+
+// waitBlockedCountBehind returns once n backends wait for holder's locks.
+func waitBlockedCountBehind(t *testing.T, pool *pgxpool.Pool, holder int32, n int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for {
+		var got int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))`, holder).Scan(&got); err != nil {
+			t.Fatalf("pg_blocking_pids behind %d: %v", holder, err)
+		}
+		if got >= n {
+			return
+		}
 	}
 }
