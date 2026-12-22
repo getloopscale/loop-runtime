@@ -49,16 +49,14 @@ case "$*" in
   *"get ingress metrics-store-internal"*) printf store.example.com ;;
   *"get secret loop-runtime-openbao-approle"*) printf '%s' "$APPROLE" ;;
   *"get nodes"*) printf 10.50.140.7 ;;
-  *"apply -f -"*) body=$(cat); [[ "$body" != *"name: loop-runtime-build-contract"* ]] || echo "contract-policy|" >> "$CALLS" ;;
+  *"apply -f -"*) cat >/dev/null ;;
   *"get secret cosign-signing-key"*) printf -- '-----BEGIN PUBLIC KEY-----' | base64 ;;
   *"get crd middlewares.traefik.io"*) printf boolean ;;
   *"get namespace argo"*) [[ -z "${ARGO:-}" ]] || { echo "$ARGO" >&2; exit 1; }; printf namespace/argo ;;
   *"get clusterworkflowtemplate "*) all="$*"; cwt="${all##*get clusterworkflowtemplate }"; cwt="${cwt%% *}"
     helm template loop-runtime-build-cwts charts/loop-runtime-build-cwts -n argo \
       --set-string "images.cloneRunner=$(bash infra/helmfile/scripts/clone-runner-image.sh infra/helmfile/environments/preprod.yaml)" \
-      | yq -o json -I0 "select(.kind == \"ClusterWorkflowTemplate\" and .metadata.name == \"$cwt\")" \
-      | jq -c --arg c "${CONTRACT:-}" 'if $c == "" then . elif $c == "none" then del(.metadata.labels["runtime.getloopscale.com/build-contract"])
-          else .metadata.labels["runtime.getloopscale.com/build-contract"] = $c end' ;;
+      | yq -o json -I0 "select(.kind == \"ClusterWorkflowTemplate\" and .metadata.name == \"$cwt\")" ;;
   *"create -f -"*) cat > "`+bin+`/job.yaml"; printf uid-1 ;;
   *"get jobs -l"*) ;;
   *"get job loop-runtime-clone-runner-check"*) [[ -z "${RUNNER_CHECKS:-}" ]] || echo check >> "$RUNNER_CHECKS"
@@ -362,40 +360,4 @@ func TestPreprodSyncInstallsTheCloneTemplatesBeforeEverySyncOfTheAPI(t *testing.
 			}
 		}
 	})
-}
-
-// Templates of another contract change only after the build-contract policy refuses new
-// build workflows of the contract they replace: every stage that syncs them applies it
-// first when the installed templates speak another contract, and never when they speak
-// the chart's.
-func TestPreprodSyncRefusesBuildsOfTheOldContractBeforeTheTemplatesChange(t *testing.T) {
-	for _, stage := range []string{"core", "middlewares", "build"} {
-		t.Run(stage, func(t *testing.T) {
-			calls, out, err := preprodSyncWith(t, stage, "role secret", []string{"CONTRACT=none"})
-			if err != nil {
-				t.Fatalf("sync.sh %s: %v\n%s", stage, err, out)
-			}
-			policy, templates := -1, -1
-			for i, c := range calls {
-				if c == "contract-policy|" && policy < 0 {
-					policy = i
-				}
-				if strings.HasPrefix(c, "build|") && templates < 0 {
-					templates = i
-				}
-			}
-			if policy < 0 || templates < 0 || policy > templates {
-				t.Fatalf("sync.sh %s: the policy at %d, the first template sync at %d: %v", stage, policy, templates, calls)
-			}
-			calls, out, err = preprodSyncWith(t, stage, "role secret", nil)
-			if err != nil {
-				t.Fatalf("sync.sh %s: %v\n%s", stage, err, out)
-			}
-			for _, c := range calls {
-				if c == "contract-policy|" {
-					t.Fatalf("sync.sh %s applied the policy with templates of the chart's contract: %v", stage, calls)
-				}
-			}
-		})
-	}
 }

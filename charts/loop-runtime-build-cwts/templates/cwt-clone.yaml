@@ -6,7 +6,6 @@ metadata:
     app.kubernetes.io/name: loop-runtime-build
     app.kubernetes.io/component: build-pipeline
     app.kubernetes.io/part-of: loop-runtime
-    runtime.getloopscale.com/build-contract: {{ include "loop-runtime-build-cwts.contract" . | quote }}
 spec:
   templates:
     - name: clone-repo

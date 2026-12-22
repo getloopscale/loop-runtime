@@ -1,18 +1,4 @@
 {{/*
-loop-runtime-build-cwts.contract — the version of the contract between these templates and
-the API that submits build workflows: the parameters the clone step takes and the workspace
-layout every step mounts. 1 was the Git clone (build-id, the workspace at the volume root),
-2 the verified source archive (source-digest, source-object, source-size, /volume/source).
-It labels the three templates and every build workflow the API creates
-(runtime.getloopscale.com/build-contract), and build-contract-policy.yaml refuses a build
-workflow of another version, so an API of another contract cannot start a build these
-templates would break. Raise it with any change an API of the previous version cannot run.
-*/}}
-{{- define "loop-runtime-build-cwts.contract" -}}
-2
-{{- end }}
-
-{{/*
 Shell fragments shared by the cache and clone ClusterWorkflowTemplates. They are
 emitted inside a `sh -c` block, so each one is plain shell; the caller indents it.
 */}}

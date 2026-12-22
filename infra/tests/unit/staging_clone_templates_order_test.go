@@ -39,9 +39,6 @@ func TestStagingInstallsTheCloneTemplatesBeforeItMovesTheAPI(t *testing.T) {
 	present := first("asks whether the build cluster has a release", func(c string) bool {
 		return strings.Contains(c, "build-release-present.sh build") && strings.Contains(c, "= yes")
 	})
-	drain := first("refuses builds of another contract before the templates change", func(c string) bool {
-		return c == "bash infra/helmfile/scripts/build-contract-drain.sh build"
-	})
 	templates := first("syncs the clone templates alone", func(c string) bool {
 		return strings.Contains(c, "--selector name=loop-runtime-build-cwts") && strings.Contains(c, "build.helmfile.yaml.gotmpl") && strings.HasSuffix(c, "sync --skip-refresh")
 	})
@@ -51,11 +48,11 @@ func TestStagingInstallsTheCloneTemplatesBeforeItMovesTheAPI(t *testing.T) {
 	core := first("syncs core", func(c string) bool {
 		return strings.Contains(c, "core.helmfile.yaml.gotmpl") && strings.Contains(c, " sync")
 	})
-	if !(runner < present && present < drain && drain+1 == templates && templates < installed && installed < core) {
-		t.Fatalf("order: runner check %d, release check %d, contract drain %d, template sync %d, installed check %d, first core sync %d",
-			runner, present, drain, templates, installed, core)
+	if !(runner < present && present < templates && templates < installed && installed < core) {
+		t.Fatalf("order: runner check %d, release check %d, template sync %d, installed check %d, first core sync %d",
+			runner, present, templates, installed, core)
 	}
 	if commands[templates+1] != "fi" {
-		t.Fatalf("the drain and the template sync are not the only commands the release check guards: %q", commands[templates+1])
+		t.Fatalf("the template sync is not the only command the release check guards: %q", commands[templates+1])
 	}
 }

@@ -139,9 +139,6 @@ templates_before_api() {
   # In a subshell: the address read for this sync is not handed to the stage, which reads
   # it from the clusters it syncs.
   if [[ "$(bash infra/helmfile/scripts/build-release-present.sh build)" == yes ]]; then
-    # Templates of another contract change only once no build of that contract can start
-    # or still runs.
-    bash infra/helmfile/scripts/build-contract-drain.sh build
     (
       unset LOOP_RUNTIME_CELL_CONTEXT
       known metrics-store
@@ -165,7 +162,6 @@ stage_core() {
 stage_build() {
   unset LOOP_RUNTIME_CELL_CONTEXT
   known metrics-store
-  bash infra/helmfile/scripts/build-contract-drain.sh build
   sync build
   # The clone templates the build sync installed are the ones the API needs.
   bash infra/helmfile/scripts/clone-runner-installed-check.sh build infra/helmfile/environments/preprod.yaml

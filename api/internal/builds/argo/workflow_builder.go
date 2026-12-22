@@ -374,12 +374,11 @@ func (b *WorkflowBuilder) newWorkflowCR(spec deploycontracts.WorkflowSpec, templ
 			DeleteDelayDuration: "5m",
 		},
 		Labels: map[string]string{
-			labelTenant:        spec.TenantID,
-			labelProject:       spec.ProjectID,
-			labelEnvironment:   spec.Environment,
-			labelBuildID:       spec.BuildID,
-			labelLanguage:      language,
-			labelBuildContract: buildContract,
+			labelTenant:      spec.TenantID,
+			labelProject:     spec.ProjectID,
+			labelEnvironment: spec.Environment,
+			labelBuildID:     spec.BuildID,
+			labelLanguage:    language,
 		},
 		Annotations: map[string]string{
 			// Plan 2026-05-15 T8.1 (close-all-gaps audit M08): propagate

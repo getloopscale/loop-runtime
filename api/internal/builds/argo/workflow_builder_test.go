@@ -97,9 +97,6 @@ func TestWorkflowBuilder_Build_ReturnsValidWorkflow(t *testing.T) {
 	assertLabel(t, wf, "runtime.getloopscale.com/environment", "production")
 	assertLabel(t, wf, "runtime.getloopscale.com/build-id", "build-001")
 	assertLabel(t, wf, "runtime.getloopscale.com/language", "node")
-	// The contract of the build templates this workflow needs: the build-contract
-	// policy of loop-runtime-build-cwts refuses a build workflow of another one.
-	assertLabel(t, wf, "runtime.getloopscale.com/build-contract", "2")
 }
 
 func TestWorkflowBuilder_Build_SpecFields(t *testing.T) {
