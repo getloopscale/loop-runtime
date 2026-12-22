@@ -1,0 +1,586 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package barrier_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	admissionv1 "k8s.io/api/admission/v1"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+)
+
+// The tests run the barrier against a real API server and etcd (envtest, the versions the
+// operator-admission job of .github/workflows/ci.yml installs), with the API server's audit
+// log on. The barrier webhook and a holding webhook are served by the test process; the API
+// server calls them on every CREATE and UPDATE of a ConfigMap by the operator in a namespace
+// labeled for the tests.
+
+const (
+	platformNamespace = "loop-runtime-system"
+	operatorName      = "loop-runtime-operator"
+	testLabel         = "barrier.runtime.getloopscale.com/test"
+)
+
+var (
+	scheme      = runtime.NewScheme()
+	admin       client.Client
+	adminCfg    *rest.Config
+	operatorCfg *rest.Config
+	auditPath   string
+
+	// records routes the barrier webhook to the record store of each environment: a test that
+	// injects a fault in the webhook's own record writes installs its store here.
+	records sync.Map // environment -> *barrier.Store
+	// holds are the operator CREATEs the holding webhook keeps waiting, by object name.
+	holds sync.Map // name -> *hold
+	// faults are the answers the operator's transport takes away, by namespace.
+	faults sync.Map // namespace -> faultKind
+	// holdExpired names the last object whose hold ran out before its test released it.
+	holdExpired atomic.Value
+)
+
+func TestMain(m *testing.M) {
+	code, err := run(m)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	os.Exit(code)
+}
+
+func run(m *testing.M) (int, error) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		return 0, errors.New("KUBEBUILDER_ASSETS is not set: install the envtest binaries with setup-envtest (see the operator-admission job in .github/workflows/ci.yml)")
+	}
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		return 0, err
+	}
+	if err := apiextensionsv1.AddToScheme(scheme); err != nil {
+		return 0, err
+	}
+	dir, err := os.MkdirTemp("", "barrier-envtest-")
+	if err != nil {
+		return 0, err
+	}
+	defer os.RemoveAll(dir)
+	policy := filepath.Join(dir, "audit-policy.yaml")
+	auditPath = filepath.Join(dir, "audit.log")
+	if err := os.WriteFile(policy, []byte("apiVersion: audit.k8s.io/v1\nkind: Policy\nrules:\n- level: Metadata\n"), 0o600); err != nil {
+		return 0, err
+	}
+	env := &envtest.Environment{}
+	env.ControlPlane.GetAPIServer().Configure().
+		Set("audit-policy-file", policy).
+		Set("audit-log-path", auditPath).
+		Set("audit-log-mode", "blocking")
+	cfg, err := env.Start()
+	if err != nil {
+		return 0, fmt.Errorf("start envtest: %w", err)
+	}
+	defer func() { _ = env.Stop() }()
+	adminCfg = cfg
+	if admin, err = client.New(cfg, client.Options{Scheme: scheme}); err != nil {
+		return 0, err
+	}
+	user, err := env.AddUser(envtest.User{Name: operatorName, Groups: []string{"system:masters"}}, cfg)
+	if err != nil {
+		return 0, fmt.Errorf("operator user: %w", err)
+	}
+	operatorCfg = rest.CopyConfig(user.Config())
+	operatorCfg.Timeout = 30 * time.Second
+	barrier.SendAuditIDs(operatorCfg)
+	operatorCfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return faultTransport{next: rt} })
+
+	ctx := context.Background()
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platformNamespace}}); err != nil {
+		return 0, err
+	}
+	if err := installWidgets(ctx); err != nil {
+		return 0, err
+	}
+	stop, err := startWebhooks(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer stop()
+	return m.Run(), nil
+}
+
+// widgetGroup serves widgets, a custom resource in two versions: v1 (stored) and v2, and
+// widgetlists, a resource of its own whose kind, WidgetList, is the name a client would make
+// up for a list of widgets. The widgets' list kind is WidgetCollection.
+const widgetGroup = "barrier.test"
+
+func widgetVersion(name string, storage bool) apiextensionsv1.CustomResourceDefinitionVersion {
+	return apiextensionsv1.CustomResourceDefinitionVersion{Name: name, Served: true, Storage: storage,
+		Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{
+			Type: "object", XPreserveUnknownFields: ptr.To(true)}}}
+}
+
+func installWidgets(ctx context.Context) error {
+	if err := installCRD(ctx, apiextensionsv1.CustomResourceDefinitionNames{Plural: "widgets", Singular: "widget", Kind: "Widget", ListKind: "WidgetCollection"},
+		widgetVersion("v1", true), widgetVersion("v2", false)); err != nil {
+		return err
+	}
+	return installCRD(ctx, apiextensionsv1.CustomResourceDefinitionNames{Plural: "widgetlists", Singular: "widgetlist", Kind: "WidgetList", ListKind: "WidgetListList"},
+		widgetVersion("v1", true))
+}
+
+func installCRD(ctx context.Context, names apiextensionsv1.CustomResourceDefinitionNames, versions ...apiextensionsv1.CustomResourceDefinitionVersion) error {
+	crd := &apiextensionsv1.CustomResourceDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: names.Plural + "." + widgetGroup},
+		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+			Group: widgetGroup, Scope: apiextensionsv1.NamespaceScoped, Names: names, Versions: versions,
+		},
+	}
+	if err := admin.Create(ctx, crd); err != nil {
+		return fmt.Errorf("%s CRD: %w", names.Plural, err)
+	}
+	deadline := time.Now().Add(time.Minute)
+	for {
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(crd), crd); err != nil {
+			return err
+		}
+		for _, c := range crd.Status.Conditions {
+			if c.Type == apiextensionsv1.Established && c.Status == apiextensionsv1.ConditionTrue {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the %s CRD was not established within a minute", names.Plural)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// operatorClient is a client authenticated as the operator.
+func operatorClient(t *testing.T) client.Client {
+	t.Helper()
+	c, err := client.New(operatorCfg, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// routedRecord admits on the store the environment's test installed, or on a plain one.
+type routedRecord struct{ plain *barrier.Store }
+
+func (r routedRecord) Admit(ctx context.Context, environment string, a barrier.Attempt) error {
+	if s, ok := records.Load(environment); ok {
+		return s.(*barrier.Store).Admit(ctx, environment, a)
+	}
+	return r.plain.Admit(ctx, environment, a)
+}
+
+type hold struct {
+	reached  chan struct{}
+	release  chan struct{}
+	reachOne sync.Once
+}
+
+// holdCreate makes the holding webhook keep the operator's next write of name (a CREATE or
+// an update) waiting, after the barrier saw it, until the returned release is called.
+func holdCreate(t *testing.T, name string) (reached <-chan struct{}, release func()) {
+	t.Helper()
+	h := &hold{reached: make(chan struct{}), release: make(chan struct{})}
+	holds.Store(name, h)
+	var once sync.Once
+	release = func() { once.Do(func() { close(h.release) }) }
+	t.Cleanup(func() {
+		release()
+		if v := holdExpired.Load(); v != nil && v.(string) == name {
+			t.Errorf("the hold of %s expired before the test released it", name)
+		}
+	})
+	return h.reached, release
+}
+
+func serveHold(w http.ResponseWriter, r *http.Request) {
+	review := &admissionv1.AdmissionReview{}
+	if err := json.NewDecoder(r.Body).Decode(review); err != nil || review.Request == nil {
+		http.Error(w, "bad review", http.StatusBadRequest)
+		return
+	}
+	var obj struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+	}
+	_ = json.Unmarshal(review.Request.Object.Raw, &obj)
+	if v, ok := holds.Load(obj.Metadata.Name); ok {
+		// Only the first CREATE of the name is held: a retry goes through at once.
+		h, first := v.(*hold), false
+		h.reachOne.Do(func() { close(h.reached); first = true })
+		if first {
+			select {
+			case <-h.release:
+			case <-time.After(25 * time.Second):
+				// A test that never releases its hold would see the write go through on
+				// its own: refuse it and say so instead.
+				holdExpired.Store(obj.Metadata.Name)
+				out := &admissionv1.AdmissionReview{TypeMeta: review.TypeMeta, Response: &admissionv1.AdmissionResponse{
+					UID: review.Request.UID, Allowed: false,
+					Result: &metav1.Status{Code: http.StatusForbidden, Message: "the test never released its hold"}}}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(out)
+				return
+			}
+		}
+	}
+	out := &admissionv1.AdmissionReview{TypeMeta: review.TypeMeta,
+		Response: &admissionv1.AdmissionResponse{UID: review.Request.UID, Allowed: true}}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// startWebhooks serves the barrier and holding webhooks and registers them for the operator's
+// writes in the test namespaces, then waits until the barrier webhook refuses an operator
+// write that names no attempt.
+func startWebhooks(ctx context.Context) (func(), error) {
+	pair, caPEM, err := selfSigned("127.0.0.1")
+	if err != nil {
+		return nil, err
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	handler, err := barrier.Handler(barrier.WebhookConfig{
+		Writer:      operatorName,
+		Record:      routedRecord{plain: &barrier.Store{Client: admin, Namespace: platformNamespace}},
+		Environment: func(ns string) (string, bool) { return ns, true },
+	})
+	if err != nil {
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/barrier", handler)
+	mux.HandleFunc("/hold", serveHold)
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
+	go func() { _ = srv.ServeTLS(ln, "", "") }()
+
+	ops := []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update}
+	rules := []admissionregistrationv1.RuleWithOperations{
+		{Operations: ops, Rule: admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"},
+			Resources: []string{"configmaps"}, Scope: ptr.To(admissionregistrationv1.NamespacedScope)}},
+		{Operations: ops, Rule: admissionregistrationv1.Rule{APIGroups: []string{widgetGroup}, APIVersions: []string{"*"},
+			Resources: []string{"widgets"}, Scope: ptr.To(admissionregistrationv1.NamespacedScope)}},
+	}
+	selector := &metav1.LabelSelector{MatchLabels: map[string]string{testLabel: "true"}}
+	operatorOnly := []admissionregistrationv1.MatchCondition{{Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == '%s'", operatorName)}}
+	hook := func(name, path string, timeout int32, side admissionregistrationv1.SideEffectClass) admissionregistrationv1.ValidatingWebhook {
+		url := fmt.Sprintf("https://%s%s", ln.Addr(), path)
+		return admissionregistrationv1.ValidatingWebhook{
+			Name: name, ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &url, CABundle: caPEM},
+			Rules: rules, NamespaceSelector: selector, MatchConditions: operatorOnly,
+			FailurePolicy: ptr.To(admissionregistrationv1.Fail), SideEffects: ptr.To(side),
+			TimeoutSeconds: ptr.To(timeout), AdmissionReviewVersions: []string{"v1"},
+		}
+	}
+	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "barrier-test"},
+		Webhooks: []admissionregistrationv1.ValidatingWebhook{
+			hook(barrier.WebhookName, "/barrier", 10, admissionregistrationv1.SideEffectClassNoneOnDryRun),
+			hook("hold.runtime.getloopscale.com", "/hold", 30, admissionregistrationv1.SideEffectClassNone),
+		},
+	}
+	if err := admin.Create(ctx, cfg); err != nil {
+		_ = srv.Close()
+		return nil, fmt.Errorf("webhook configuration: %w", err)
+	}
+	stop := func() { _ = srv.Close() }
+	// The API server picks the configuration up asynchronously.
+	ns, err := newNamespace(ctx, "probe")
+	if err != nil {
+		stop()
+		return nil, err
+	}
+	op, err := client.New(operatorCfg, client.Options{Scheme: scheme})
+	if err != nil {
+		stop()
+		return nil, err
+	}
+	deadline := time.Now().Add(2 * time.Minute)
+	for i := 0; ; i++ {
+		err := op.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: fmt.Sprintf("probe-%d", i)}})
+		if apierrors.IsForbidden(err) && strings.Contains(err.Error(), barrier.WebhookName) {
+			return stop, nil
+		}
+		if time.Now().After(deadline) {
+			stop()
+			return nil, fmt.Errorf("the barrier webhook refused no write without an attempt within two minutes (last answer: %v)", err)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+var namespaceSeq atomic.Int64
+
+// newNamespace creates a test namespace (the barrier fences it) and opens its record for
+// generation 1. The namespace is its own environment.
+func newNamespace(ctx context.Context, prefix string) (string, error) {
+	name := fmt.Sprintf("%s-%d", prefix, namespaceSeq.Add(1))
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{testLabel: "true"}}}
+	if err := admin.Create(ctx, ns); err != nil {
+		return "", err
+	}
+	s := &barrier.Store{Client: admin, Namespace: platformNamespace}
+	return name, s.Open(ctx, name, 1)
+}
+
+func environment(t *testing.T, prefix string) string {
+	t.Helper()
+	ns, err := newNamespace(context.Background(), prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ns
+}
+
+// writer is the operator's writer for an environment, at generation 1.
+func writer(t *testing.T, env string) *barrier.Writer {
+	t.Helper()
+	reader, err := dynamic.NewForConfig(adminCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &barrier.Writer{Client: operatorClient(t), Dynamic: reader, Environment: env, Generation: 1,
+		Record: &barrier.Store{Client: operatorClient(t), Namespace: platformNamespace}, Audit: auditLog{}}
+}
+
+func record(t *testing.T, env string) barrier.Record {
+	t.Helper()
+	r, err := (&barrier.Store{Client: admin, Namespace: platformNamespace}).Get(context.Background(), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// pendingFor returns the pending attempts on the object named name.
+func pendingFor(t *testing.T, env, name string) []barrier.Attempt {
+	t.Helper()
+	var out []barrier.Attempt
+	r := record(t, env)
+	for _, id := range r.PendingIDs() {
+		if r.Pending[id].Name == name {
+			out = append(out, r.Pending[id])
+		}
+	}
+	return out
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func exists(t *testing.T, env, name string) bool {
+	t.Helper()
+	err := admin.Get(context.Background(), client.ObjectKey{Namespace: env, Name: name}, &corev1.ConfigMap{})
+	if apierrors.IsNotFound(err) {
+		return false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return true
+}
+
+// faultKind is what the operator's transport does to the answer of the next write to a
+// namespace: the request itself always goes on to the API server, on a context of its own,
+// and runs to its end.
+type faultKind int
+
+const (
+	// loseAnswer: the operator gets a broken connection instead of the answer (the process
+	// died, or the network dropped the answer).
+	loseAnswer faultKind = iota + 1
+	// answerTimeout: the operator gets the 504 the API server's timeout filter sends while the
+	// handler goes on running.
+	answerTimeout
+)
+
+// detached is the request a fault took the answer of: done is closed when the API server
+// answered it.
+var detached sync.Map // namespace -> chan struct{}
+
+func injectFault(t *testing.T, env string, f faultKind) (done <-chan struct{}) {
+	t.Helper()
+	ch := make(chan struct{})
+	detached.Store(env, ch)
+	faults.Store(env, f)
+	return ch
+}
+
+type faultTransport struct{ next http.RoundTripper }
+
+func (t faultTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != http.MethodPost && req.Method != http.MethodPut {
+		return t.next.RoundTrip(req)
+	}
+	var ns string
+	if _, rest, ok := strings.Cut(req.URL.Path, "/namespaces/"); ok {
+		ns, _, _ = strings.Cut(rest, "/")
+	}
+	v, ok := faults.LoadAndDelete(ns)
+	if !ok {
+		return t.next.RoundTrip(req)
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	out := req.Clone(context.WithoutCancel(req.Context()))
+	out.Body = io.NopCloser(bytes.NewReader(body))
+	done, _ := detached.Load(ns)
+	go func() {
+		resp, err := t.next.RoundTrip(out)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+		}
+		close(done.(chan struct{}))
+	}()
+	if v.(faultKind) == loseAnswer {
+		return nil, errors.New("injected: the connection broke before the answer arrived")
+	}
+	status := metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure,
+		Code: http.StatusGatewayTimeout, Reason: metav1.StatusReasonTimeout, Message: "injected: the request did not finish in time"}
+	b, _ := json.Marshal(status)
+	return &http.Response{StatusCode: http.StatusGatewayTimeout, Header: http.Header{"Content-Type": {"application/json"}},
+		Body: io.NopCloser(bytes.NewReader(b)), Request: req}, nil
+}
+
+// auditLog reads the API server's audit log file.
+type auditLog struct{}
+
+type rawAuditEvent struct {
+	AuditID string `json:"auditID"`
+	Stage   string `json:"stage"`
+	Verb    string `json:"verb"`
+	User    struct {
+		Username string `json:"username"`
+	} `json:"user"`
+	ObjectRef struct {
+		APIGroup    string `json:"apiGroup"`
+		Resource    string `json:"resource"`
+		Subresource string `json:"subresource"`
+		Namespace   string `json:"namespace"`
+		Name        string `json:"name"`
+	} `json:"objectRef"`
+	ResponseStatus struct {
+		Code int `json:"code"`
+	} `json:"responseStatus"`
+	Annotations map[string]string `json:"annotations"`
+}
+
+func (auditLog) Events(_ context.Context, auditID string) ([]barrier.AuditEvent, error) {
+	f, err := os.Open(auditPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var events []barrier.AuditEvent
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	for sc.Scan() {
+		if !bytes.Contains(sc.Bytes(), []byte(auditID)) {
+			continue
+		}
+		var ev rawAuditEvent
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			return nil, fmt.Errorf("audit line: %w", err)
+		}
+		if ev.AuditID != auditID {
+			continue
+		}
+		events = append(events, barrier.AuditEvent{
+			AuditID: ev.AuditID, Stage: ev.Stage, Verb: ev.Verb, APIGroup: ev.ObjectRef.APIGroup,
+			Resource: ev.ObjectRef.Resource, Subresource: ev.ObjectRef.Subresource, Namespace: ev.ObjectRef.Namespace,
+			Name: ev.ObjectRef.Name, Code: ev.ResponseStatus.Code, User: ev.User.Username, Annotations: ev.Annotations,
+		})
+	}
+	return events, sc.Err()
+}
+
+// hookedClient runs before ahead of every update of a record: the point between a decision's
+// read of the record and its conditional write.
+type hookedClient struct {
+	client.Client
+	before func()
+}
+
+func (c hookedClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if c.before != nil {
+		c.before()
+	}
+	return c.Client.Update(ctx, obj, opts...)
+}
+
+func selfSigned(ip string) (tls.Certificate, []byte, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "barrier-test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(3 * time.Hour),
+		IPAddresses: []net.IP{net.ParseIP(ip)}, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IsCA: true, BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	pair, err := tls.X509KeyPair(certPEM, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
+	return pair, certPEM, err
+}
