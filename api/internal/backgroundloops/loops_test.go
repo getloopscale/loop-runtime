@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
@@ -119,6 +120,10 @@ func (stubObjectRemover) Remove(context.Context, string, string) error { return 
 
 func (stubObjectRemover) ListPage(context.Context, string, string, string, int) ([]string, error) {
 	return nil, nil
+}
+
+func (stubObjectRemover) AbortUploads(context.Context, string, time.Time, func(string) bool) (int, error) {
+	return 0, nil
 }
 
 // Source archives are collected by reference only where an object store is

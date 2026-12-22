@@ -13,6 +13,7 @@ package objectstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -45,8 +46,26 @@ const (
 // S3Store uploads objects and signs download URLs against one S3-compatible
 // endpoint. A static-key store addresses objects path-style,
 // {endpoint}/{bucket}/{key}; an AWS store does so on any host but amazonaws.com.
+//
+// What the platform needs of the backend, and so of any store it runs against:
+//   - strong read-after-write: an object stored, listed or deleted is seen so by
+//     the next request (Amazon S3 since December 2020, MinIO);
+//   - ListObjectsV2 in ascending UTF-8 key order with StartAfter, which the
+//     source reconciler pages by (a general purpose S3 bucket; not an S3
+//     directory bucket, which lists in no order);
+//   - unversioned buckets for sources: Remove sends a DELETE without a version
+//     id, which on a versioned bucket only adds a delete marker and keeps the
+//     data;
+//   - incomplete multipart uploads aborted after they are abandoned: on Amazon
+//     S3 by the bucket's lifecycle rule (infra-modules storage/s3-bucket,
+//     abort-incomplete-multipart-uploads), elsewhere by AbortUploads, which the
+//     source reconciler calls.
 type S3Store struct {
 	client *minio.Client
+	// lifecycleAbortsUploads is set for Amazon S3, whose buckets abort
+	// incomplete uploads by lifecycle and whose role is granted no
+	// ListBucketMultipartUploads: AbortUploads then lists nothing.
+	lifecycleAbortsUploads bool
 }
 
 // NewS3Store builds a store for endpoint, which may be a full URL
@@ -221,6 +240,39 @@ func (s *S3Store) ListPage(ctx context.Context, bucket, prefix, startAfter strin
 		}
 	}
 	return keys, nil
+}
+
+// AbortUploads aborts each incomplete multipart upload of bucket that started
+// before startedBefore and whose key match accepts, and returns how many it
+// aborted. Every other upload is left alone; an abort that fails does not stop
+// the others, and the failures are returned together. On Amazon S3 the
+// bucket's lifecycle rule aborts them, and nothing is listed.
+func (s *S3Store) AbortUploads(ctx context.Context, bucket string, startedBefore time.Time, match func(key string) bool) (int, error) {
+	if bucket == "" || match == nil {
+		return 0, fmt.Errorf("objectstore: aborting uploads needs a bucket and a key filter")
+	}
+	if s.lifecycleAbortsUploads {
+		return 0, nil
+	}
+	listCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	core := minio.Core{Client: s.client}
+	aborted := 0
+	var failed []error
+	for upload := range s.client.ListIncompleteUploads(listCtx, bucket, "", true) {
+		if upload.Err != nil {
+			return aborted, errors.Join(append(failed, fmt.Errorf("objectstore: list the incomplete uploads of %s: %w", bucket, upload.Err))...)
+		}
+		if !upload.Initiated.Before(startedBefore) || !match(upload.Key) {
+			continue
+		}
+		if err := core.AbortMultipartUpload(ctx, bucket, upload.Key, upload.UploadID); err != nil {
+			failed = append(failed, fmt.Errorf("objectstore: abort the upload %s of %s/%s: %w", upload.UploadID, bucket, upload.Key, err))
+			continue
+		}
+		aborted++
+	}
+	return aborted, errors.Join(failed...)
 }
 
 // DeletePrefix removes every object whose key starts with prefix. The prefix

@@ -110,6 +110,12 @@ func (d *dirObjects) ListPage(ctx context.Context, bucket, prefix, startAfter st
 	return page, nil
 }
 
+// AbortUploads finds nothing to abort: a directory store writes each object
+// whole, with no multipart upload left behind.
+func (d *dirObjects) AbortUploads(context.Context, string, time.Time, func(string) bool) (int, error) {
+	return 0, nil
+}
+
 // list returns the keys under prefix in bucket.
 func (d *dirObjects) list(_ context.Context, bucket, prefix string) ([]string, error) {
 	d.mu.Lock()

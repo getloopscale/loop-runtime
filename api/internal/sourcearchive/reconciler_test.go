@@ -25,6 +25,11 @@ type pagedBucket struct {
 	keys    []string
 	pages   []string // the startAfter of each ListPage
 	removed []string
+	// uploads are the incomplete multipart uploads, by key, with the time each
+	// started; aborted are the keys of the ones aborted; abortErr fails each abort.
+	uploads  map[string]time.Time
+	aborted  []string
+	abortErr error
 }
 
 func (b *pagedBucket) ListPage(_ context.Context, _, prefix, startAfter string, maxKeys int) ([]string, error) {
@@ -37,6 +42,27 @@ func (b *pagedBucket) ListPage(_ context.Context, _, prefix, startAfter string, 
 		}
 	}
 	return page, nil
+}
+
+func (b *pagedBucket) AbortUploads(_ context.Context, _ string, startedBefore time.Time, match func(string) bool) (int, error) {
+	keys := make([]string, 0, len(b.uploads))
+	for k := range b.uploads {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	n := 0
+	for _, k := range keys {
+		if !b.uploads[k].Before(startedBefore) || !match(k) {
+			continue
+		}
+		if b.abortErr != nil {
+			return n, b.abortErr
+		}
+		b.aborted = append(b.aborted, k)
+		delete(b.uploads, k)
+		n++
+	}
+	return n, nil
 }
 
 func (b *pagedBucket) Remove(_ context.Context, _, key string) error {
@@ -205,5 +231,55 @@ func TestAStalePublishThatKeepsFailingDoesNotHoldBackTheOthers(t *testing.T) {
 	}
 	if !errors.Is(err, sourcearchive.ErrRunIncomplete) {
 		t.Fatalf("RunOnce = %v, want ErrRunIncomplete for the publish it kept", err)
+	}
+}
+
+// A publish whose process died mid-upload leaves a multipart upload no listing
+// of objects shows. The run aborts the source uploads started before the stale
+// window, and leaves a recent one, which may still be running, and an upload of
+// a key that is not a source object.
+func TestARunAbortsTheSourceUploadsAbandonedBeforeTheStaleWindow(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	digest := strings.Repeat("c", 64)
+	abandoned := sourcearchive.ObjectKey("team-1", digest, objectID(1))
+	running := sourcearchive.ObjectKey("team-1", digest, objectID(2))
+	bucket := &pagedBucket{uploads: map[string]time.Time{
+		abandoned:                now.Add(-3 * time.Hour),
+		running:                  now.Add(-10 * time.Minute),
+		"team-1/cache/not-a-src": now.Add(-3 * time.Hour),
+	}}
+	r := &sourcearchive.Reconciler{
+		Store: &accountingStore{}, Objects: bucket, Bucket: "b", StaleAfter: 2 * time.Hour,
+		Now:    func() time.Time { return now },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	if _, err := r.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+
+	if !equalStrings(bucket.aborted, []string{abandoned}) {
+		t.Fatalf("aborted %q, want only the abandoned source upload %q", bucket.aborted, abandoned)
+	}
+}
+
+// An upload that cannot be aborted fails the run, so the next one tries again
+// and the failure is seen.
+func TestARunThatCannotAbortAnUploadIsIncomplete(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	bucket := &pagedBucket{
+		uploads:  map[string]time.Time{sourcearchive.ObjectKey("team-1", strings.Repeat("d", 64), objectID(1)): now.Add(-5 * time.Hour)},
+		abortErr: errors.New("AccessDenied"),
+	}
+	r := &sourcearchive.Reconciler{
+		Store: &accountingStore{}, Objects: bucket, Bucket: "b",
+		Now:    func() time.Time { return now },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	_, err := r.RunOnce(context.Background())
+
+	if !errors.Is(err, sourcearchive.ErrRunIncomplete) || !strings.Contains(err.Error(), "AccessDenied") {
+		t.Fatalf("RunOnce error = %v, want ErrRunIncomplete carrying the refusal", err)
 	}
 }

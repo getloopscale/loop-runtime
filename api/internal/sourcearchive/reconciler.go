@@ -74,7 +74,17 @@ type ObjectLister interface {
 	// ListPage returns at most max keys under prefix that sort after startAfter,
 	// in order; fewer than max means the listing is done.
 	ListPage(ctx context.Context, bucket, prefix, startAfter string, max int) ([]string, error)
+	// AbortUploads aborts the incomplete multipart uploads of bucket that
+	// started before startedBefore and whose key match accepts, and returns
+	// how many it aborted.
+	AbortUploads(ctx context.Context, bucket string, startedBefore time.Time, match func(key string) bool) (int, error)
 	ObjectRemover
+}
+
+// isSourceKey reports whether key names a source object.
+func isSourceKey(key string) bool {
+	_, ok := ParseObjectKey(key)
+	return ok
 }
 
 // objectKeyPattern matches ObjectKey: <tenant>/source/sha256/<digest>/<object id>.tar.gz.
@@ -200,8 +210,19 @@ func (r *Reconciler) runOnce(ctx context.Context) (int, error) {
 		afterID = publications[len(publications)-1].ID
 	}
 	removed, err := r.settleBucket(ctx, batch, logger)
+	// A publish whose process died mid-upload leaves a multipart upload that
+	// no object listing shows and that holds its parts' storage. An upload
+	// ends within the upload timeout, so one started before the stale window
+	// is abandoned.
+	aborted, abortErr := r.Objects.AbortUploads(ctx, r.Bucket, startedBefore, isSourceKey)
+	if aborted > 0 {
+		logger.Info("source reconciler: aborted abandoned source uploads", "count", aborted)
+	}
+	if abortErr != nil {
+		kept = append(kept, fmt.Errorf("abort the abandoned source uploads of %s: %w", r.Bucket, abortErr))
+	}
 	if len(kept) > 0 {
-		err = errors.Join(err, fmt.Errorf("%w: %d unfinished publishes kept after a failure: %w", ErrRunIncomplete, len(kept), errors.Join(kept...)))
+		err = errors.Join(err, fmt.Errorf("%w: %d failures left for the next run: %w", ErrRunIncomplete, len(kept), errors.Join(kept...)))
 	}
 	return removed, err
 }
