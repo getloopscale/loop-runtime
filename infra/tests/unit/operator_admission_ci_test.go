@@ -88,13 +88,13 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 		}
 		installs = installs || strings.Contains(step.Run, "sigs.k8s.io/controller-runtime/tools/setup-envtest@${SETUP_ENVTEST_REF}") &&
 			strings.Contains(step.Run, `use "${ENVTEST_K8S_VERSION}"`) && strings.Contains(step.Run, "KUBEBUILDER_ASSETS=")
-		runs = runs || regexp.MustCompile(`go test .*\./internal/deliveryadmission/ .*\./internal/celldelivery/ .*\./internal/barrier/ .*\./internal/roots/ .*\./internal/exclusion/`).MatchString(step.Run)
+		runs = runs || regexp.MustCompile(`go test .*\./internal/deliveryadmission/ .*\./internal/celldelivery/ .*\./internal/barrier/ .*\./internal/roots/ .*\./internal/exclusion/ .*\./internal/deliveryagent/`).MatchString(step.Run)
 	}
 	if !installs {
 		t.Error("no step installs setup-envtest at SETUP_ENVTEST_REF and exports KUBEBUILDER_ASSETS for ENVTEST_K8S_VERSION")
 	}
 	if !runs {
-		t.Error("no step runs the tests of operators/internal/deliveryadmission, operators/internal/celldelivery, operators/internal/barrier, operators/internal/roots and operators/internal/exclusion")
+		t.Error("no step runs the tests of operators/internal/deliveryadmission, operators/internal/celldelivery, operators/internal/barrier, operators/internal/roots, operators/internal/exclusion and operators/internal/deliveryagent")
 	}
 	gate := ciJobs(t, "ci.yml")["ci-gate"]
 	if !regexp.MustCompile(`\boperator-admission\b`).MatchString(strings.Join(toStrings(gate.Needs), " ")) {
