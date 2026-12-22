@@ -14,10 +14,12 @@
 //
 // The admission webhook closes that gap: while the canonical ScaledObject of a Deployment
 // carries PausedReplicasAnnotation, it admits a Deployment created, or its replicas changed
-// through the Deployment or its scale subresource, only at the paused count, whoever writes it. An
-// attempt refused there drops its decision. An attempt admitted before the pause still carries
-// the resourceVersion it read, so Pause.Certify ends those with a conditional write before it
-// certifies the pause.
+// through the Deployment or its scale subresource, only at the paused count, whoever writes
+// it, and refuses to delete the Deployment. Before the ScaledObject exists, the replicas do
+// not change at all. An attempt refused there drops its decision. An update admitted before
+// the pause still carries the resourceVersion it read, so Pause.Certify ends those with a
+// conditional write before it certifies the pause; a CREATE admitted before it finds the name
+// taken, since the Deployment cannot be deleted during the pause.
 package scalepause
 
 import (
@@ -93,17 +95,17 @@ func (a Admission) Handler() (http.Handler, error) {
 	}), nil
 }
 
-// Webhooks are the registrations of the handler at client: CREATE and UPDATE of Deployments,
-// and UPDATE of their scale subresource (a PATCH reaches admission as an UPDATE), in the
-// namespaces of the environments. They fail closed: while the handler is down, no Deployment
-// is created there and no replicas change.
+// Webhooks are the registrations of the handler at client: CREATE, UPDATE and DELETE of
+// Deployments, and UPDATE of their scale subresource (a PATCH reaches admission as an
+// UPDATE), in the namespaces of the environments. They fail closed: while the handler is down,
+// no Deployment is created or deleted there and no replicas change.
 func Webhooks(client admissionregistrationv1.WebhookClientConfig) []admissionregistrationv1.ValidatingWebhook {
 	fail, none, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNone, int32(10)
 	namespaced := admissionregistrationv1.NamespacedScope
 	return []admissionregistrationv1.ValidatingWebhook{{
 		Name: WebhookName, ClientConfig: client,
 		Rules: []admissionregistrationv1.RuleWithOperations{{
-			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update, admissionregistrationv1.Delete},
 			Rule: admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"},
 				Resources: []string{"deployments", "deployments/scale"}, Scope: &namespaced},
 		}},
@@ -131,43 +133,67 @@ func (a Admission) Decide(ctx context.Context, req *admissionv1.AdmissionRequest
 	if req.SubResource != "" && req.SubResource != "scale" {
 		return allow
 	}
-	after, err := replicas(req.Object.Raw)
-	if err != nil {
-		return deny("the replicas of deployment %s/%s are unreadable: %v", req.Namespace, req.Name, err)
-	}
+	name := req.Name
+	var after int32
 	switch req.Operation {
 	case admissionv1.Create:
 		// A Deployment created while its ScaledObject is paused, a recreated one included.
+		// A mutating webhook may have renamed it: the stored name decides.
+		n, err := replicas(req.Object.Raw)
+		if err != nil {
+			return deny("the replicas of deployment %s/%s are unreadable: %v", req.Namespace, req.Name, err)
+		}
+		if stored := objectName(req.Object.Raw); stored != "" {
+			name = stored
+		}
+		after = n
 	case admissionv1.Update:
 		before, err := replicas(req.OldObject.Raw)
 		if err != nil {
 			return deny("the replicas of deployment %s/%s before the write are unreadable: %v", req.Namespace, req.Name, err)
 		}
+		if after, err = replicas(req.Object.Raw); err != nil {
+			return deny("the replicas of deployment %s/%s are unreadable: %v", req.Namespace, req.Name, err)
+		}
 		if before == after {
+			return allow
+		}
+	case admissionv1.Delete:
+		if req.SubResource != "" {
 			return allow
 		}
 	default:
 		return allow
 	}
-	paused, ok, err := PausedCount(ctx, a.Reader, req.Namespace, req.Name)
+	so, err := ScaledObjectOf(ctx, a.Reader, req.Namespace, name)
 	if err != nil {
-		return deny("cannot tell whether deployment %s/%s is paused: %v", req.Namespace, req.Name, err)
+		return deny("cannot tell whether deployment %s/%s is paused: %v", req.Namespace, name, err)
 	}
-	if ok && after != paused {
+	if so == nil {
+		// Every workload has its canonical ScaledObject: before it exists, nothing changes the
+		// replicas the Deployment was created with.
+		if req.Operation == admissionv1.Update {
+			return deny("deployment %s/%s has no ScaledObject %s yet; its replicas change only under it", req.Namespace, name, ScaledObjectName(name))
+		}
+		return allow
+	}
+	paused, ok, err := pausedCount(so)
+	if err != nil {
+		return deny("cannot tell whether deployment %s/%s is paused: %v", req.Namespace, name, err)
+	}
+	if !ok {
+		return allow
+	}
+	if req.Operation == admissionv1.Delete {
+		// A Deployment deleted during the pause would let a CREATE admitted before the pause be
+		// stored: its ScaledObject goes first.
+		return deny("deployment %s/%s is paused by ScaledObject %s; delete the ScaledObject first", req.Namespace, name, ScaledObjectName(name))
+	}
+	if after != paused {
 		return deny("deployment %s/%s is paused at %d replicas by ScaledObject %s; %d is refused",
-			req.Namespace, req.Name, paused, ScaledObjectName(req.Name), after)
+			req.Namespace, name, paused, ScaledObjectName(name), after)
 	}
 	return allow
-}
-
-// PausedCount reads the paused count of the workload named target from its canonical
-// ScaledObject. ok is false when the ScaledObject does not exist or is not paused by count.
-func PausedCount(ctx context.Context, reader client.Reader, namespace, target string) (count int32, ok bool, err error) {
-	so, err := ScaledObjectOf(ctx, reader, namespace, target)
-	if err != nil || so == nil {
-		return 0, false, err
-	}
-	return pausedCount(so)
 }
 
 // ScaledObjectOf reads the canonical ScaledObject of the workload named target, or nil when
@@ -228,4 +254,15 @@ func replicas(raw []byte) (int32, error) {
 		return 0, errors.New("spec.replicas is not set")
 	}
 	return *obj.Spec.Replicas, nil
+}
+
+// objectName reads metadata.name of an object.
+func objectName(raw []byte) string {
+	var obj struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+	}
+	_ = json.Unmarshal(raw, &obj)
+	return obj.Metadata.Name
 }

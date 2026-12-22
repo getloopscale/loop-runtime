@@ -416,8 +416,8 @@ type holdPoint struct {
 	held      chan struct{}
 	release   chan struct{}
 	request   heldRequest
-	// key is the writeKey of the request held last.
-	key string
+	// key is the writeKey of the request held last, and retry its retryKey.
+	key, retry string
 }
 
 // heldMarker is the annotation a mutating hold point sets on the object of the request it
@@ -436,16 +436,33 @@ type heldRequest struct {
 	Marker string
 }
 
-// heldKey is the writeKey of the request the hold point held last.
-func (h *holdPoint) heldKey() string {
+// heldKey is the writeKey and the retryKey of the request the hold point held last.
+func (h *holdPoint) heldKey() (key, retry string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.key
+	return h.key, h.retry
 }
 
 // writeKey names a write of /scale in the reviews of every webhook it is sent to: the API
 // server gives each webhook call a request UID of its own.
 func writeKey(req *admissionv1.AdmissionRequest) string {
+	_, rv := scaleWrite(req)
+	return retryKey(req) + " from " + rv
+}
+
+// retryKey names a write of /scale without the resourceVersion it was read at: the HPA's
+// retry of a write has the retryKey of the write.
+func retryKey(req *admissionv1.AdmissionRequest) string {
+	replicas, _ := scaleWrite(req)
+	dryRun := ""
+	if req.DryRun != nil && *req.DryRun {
+		dryRun = "dry-run "
+	}
+	return fmt.Sprintf("%s%s/%s %s/%s to %d", dryRun, req.UserInfo.Username, req.SubResource, req.Namespace, req.Name, replicas)
+}
+
+// scaleWrite reads the replicas a write of /scale asks for and the resourceVersion it read.
+func scaleWrite(req *admissionv1.AdmissionRequest) (replicas int32, resourceVersion string) {
 	var scale struct {
 		Metadata metav1.ObjectMeta `json:"metadata"`
 		Spec     struct {
@@ -455,7 +472,7 @@ func writeKey(req *admissionv1.AdmissionRequest) string {
 	old := scale
 	_ = json.Unmarshal(req.Object.Raw, &scale)
 	_ = json.Unmarshal(req.OldObject.Raw, &old)
-	return fmt.Sprintf("%s/%s %s/%s from %s to %d", req.UserInfo.Username, req.SubResource, req.Namespace, req.Name, old.Metadata.ResourceVersion, scale.Spec.Replicas)
+	return scale.Spec.Replicas, old.Metadata.ResourceVersion
 }
 
 // arm makes the next request in namespace (any namespace if empty) wait; held closes when it
@@ -495,7 +512,7 @@ func (h *holdPoint) serve(w http.ResponseWriter, r *http.Request) {
 	if held != nil && (h.namespace == "" || h.namespace == review.Request.Namespace) {
 		h.held, h.release = nil, nil
 		if full.Request != nil {
-			h.key = writeKey(full.Request)
+			h.key, h.retry = writeKey(full.Request), retryKey(full.Request)
 		}
 		meta := review.Request.Object.Metadata
 		h.request = heldRequest{Operation: review.Request.Operation, Name: meta.Name, UID: meta.UID, Owners: meta.OwnerReferences}
@@ -641,7 +658,7 @@ func selfSigned(ip string) (tls.Certificate, []byte, error) {
 
 // scaleRefusal is one write the guard refused.
 type scaleRefusal struct {
-	Namespace, User, Message, Key string
+	Namespace, User, Message, Key, Retry string
 }
 
 // refusalLog keeps the guard's refusals.
@@ -660,17 +677,18 @@ func (l *refusalLog) answer(key string) (allowed, ok bool) {
 	return allowed, ok
 }
 
-// of returns the refusals of user's writes in namespace.
-func (l *refusalLog) of(namespace, user string) []scaleRefusal {
+// count is the number of refusals kept so far.
+func (l *refusalLog) count() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	var out []scaleRefusal
-	for _, r := range l.refused {
-		if r.Namespace == namespace && r.User == user {
-			out = append(out, r)
-		}
-	}
-	return out
+	return len(l.refused)
+}
+
+// since returns the refusals kept after the first n.
+func (l *refusalLog) since(n int) []scaleRefusal {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]scaleRefusal(nil), l.refused[n:]...)
 }
 
 // record serves the guard through next and keeps its refusals.
@@ -703,7 +721,7 @@ func (l *refusalLog) record(next http.Handler) http.Handler {
 		if resp.Response.Allowed {
 			return
 		}
-		out := scaleRefusal{Namespace: req.Request.Namespace, User: req.Request.UserInfo.Username, Key: writeKey(req.Request)}
+		out := scaleRefusal{Namespace: req.Request.Namespace, User: req.Request.UserInfo.Username, Key: writeKey(req.Request), Retry: retryKey(req.Request)}
 		if resp.Response.Result != nil {
 			out.Message = resp.Response.Result.Message
 		}

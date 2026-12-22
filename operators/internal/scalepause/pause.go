@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
@@ -79,7 +78,7 @@ func (p Pause) Apply(ctx context.Context, namespace, target string) error {
 //     replicas off zero (a dry run), so it answers for that namespace;
 //   - one read of the ScaledObject shows it targets the Deployment, paused at zero, and KEDA
 //     reports Paused=True;
-//   - the Deployment's replicas are zero.
+//   - the Deployment's scale, read after the Deployment, is at zero.
 //
 // It then writes the Deployment conditional on the read that saw zero, and checks the write
 // moved its resourceVersion: an autoscaler write admitted before the pause carries an older
@@ -118,9 +117,8 @@ func (p Pause) Certify(ctx context.Context, namespace, target string) error {
 	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: target}, dep); err != nil {
 		return fmt.Errorf("scalepause: read deployment %s/%s: %w", namespace, target, err)
 	}
-	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0 {
-		return notYet("deployment %s has %s replicas", target, show(dep.Spec.Replicas))
-	}
+	// The probe reads the scale after this read and requires zero: a write conditional on
+	// this read is stored only if the Deployment did not move since, so it was at zero here.
 	if err := p.guarded(ctx, dep); err != nil {
 		return err
 	}
@@ -150,22 +148,20 @@ func (p Pause) guarded(ctx context.Context, dep *appsv1.Deployment) error {
 	if err := p.Writer.Client.SubResource("scale").Get(ctx, dep, scale); err != nil {
 		return fmt.Errorf("scalepause: read the scale of deployment %s/%s: %w", dep.Namespace, dep.Name, err)
 	}
+	if scale.Spec.Replicas != 0 {
+		return &NotPausedError{Namespace: dep.Namespace, Target: dep.Name, Reason: fmt.Sprintf("deployment %s has %d replicas", dep.Name, scale.Spec.Replicas)}
+	}
 	scale.Spec.Replicas = 1
 	err := p.Writer.Client.SubResource("scale").Update(ctx, dep, client.WithSubResourceBody(scale), client.DryRunAll)
-	if apierrors.IsForbidden(err) && strings.Contains(err.Error(), WebhookName) {
+	// The API server names the webhook that refused; another webhook's message may name the
+	// guard, never its prefix.
+	if apierrors.IsForbidden(err) && strings.Contains(err.Error(), fmt.Sprintf("admission webhook %q denied the request", WebhookName)) {
 		return nil
 	}
 	if apierrors.IsConflict(err) {
 		return &NotPausedError{Namespace: dep.Namespace, Target: dep.Name, Reason: "the scale moved during the guard's probe"}
 	}
 	return fmt.Errorf("scalepause: the guard does not answer for deployment %s/%s: a dry-run write of 1 replica got %v", dep.Namespace, dep.Name, err)
-}
-
-func show(n *int32) string {
-	if n == nil {
-		return "unset"
-	}
-	return strconv.Itoa(int(*n))
 }
 
 // pausedCondition reads KEDA's Paused condition.
@@ -220,7 +216,7 @@ func Installed(ctx context.Context, reader client.Reader, registration string, w
 			if len(got.MatchConditions) > 0 || (got.ObjectSelector != nil && (len(got.ObjectSelector.MatchLabels) > 0 || len(got.ObjectSelector.MatchExpressions) > 0)) {
 				return fmt.Errorf("scalepause: webhook %s of %s narrows the writes it sees", w.Name, registration)
 			}
-			if !equality.Semantic.DeepEqual(got.ClientConfig.URL, w.ClientConfig.URL) || !equality.Semantic.DeepEqual(got.ClientConfig.Service, w.ClientConfig.Service) {
+			if !equality.Semantic.DeepEqual(got.ClientConfig.URL, w.ClientConfig.URL) || !equality.Semantic.DeepEqual(service(got.ClientConfig.Service), service(w.ClientConfig.Service)) {
 				return fmt.Errorf("scalepause: webhook %s of %s sends its requests elsewhere than the guard", w.Name, registration)
 			}
 		}
@@ -232,19 +228,42 @@ func Installed(ctx context.Context, reader client.Reader, registration string, w
 }
 
 // CreateRoot creates a root's Deployment and its canonical ScaledObject, through AtCreate. The
-// ScaledObject goes first: while the environment is paused, the Deployment then exists only
-// under a paused ScaledObject, and the guard admits it only at zero replicas.
+// Deployment goes first, because KEDA's admission reads the target of a ScaledObject with a
+// CPU or memory trigger. Until the ScaledObject exists, the guard keeps the replicas the
+// Deployment was created with; a ScaledObject of the same name already there is refused. While
+// the environment is paused, the ScaledObject must be stored paused at zero, as sent.
 func (p Pause) CreateRoot(ctx context.Context, dep *appsv1.Deployment, so *unstructured.Unstructured, paused bool) error {
 	if err := AtCreate(dep, so, paused); err != nil {
 		return err
 	}
-	if _, err := p.Writer.Create(ctx, so); err != nil {
-		return fmt.Errorf("scalepause: create ScaledObject %s/%s: %w", so.GetNamespace(), so.GetName(), err)
+	existing, err := ScaledObjectOf(ctx, p.Reader, so.GetNamespace(), dep.Name)
+	if err != nil {
+		return fmt.Errorf("scalepause: %w", err)
+	}
+	if existing != nil {
+		return fmt.Errorf("scalepause: ScaledObject %s/%s already exists", existing.GetNamespace(), existing.GetName())
 	}
 	if _, err := p.Writer.Create(ctx, dep); err != nil {
 		return fmt.Errorf("scalepause: create deployment %s/%s: %w", dep.Namespace, dep.Name, err)
 	}
+	if _, err := p.Writer.Create(ctx, so); err != nil {
+		return fmt.Errorf("scalepause: create ScaledObject %s/%s: %w", so.GetNamespace(), so.GetName(), err)
+	}
+	if count, ok, err := pausedCount(so); paused && (err != nil || !ok || count != 0) {
+		return fmt.Errorf("scalepause: ScaledObject %s/%s was stored without the pause it was sent with", so.GetNamespace(), so.GetName())
+	}
 	return nil
+}
+
+// service is ref with the port the API server stores when none is given.
+func service(ref *admissionregistrationv1.ServiceReference) *admissionregistrationv1.ServiceReference {
+	if ref == nil || ref.Port != nil {
+		return ref
+	}
+	out := ref.DeepCopy()
+	port := int32(443)
+	out.Port = &port
+	return out
 }
 
 // AtCreate prepares a root's Deployment and its canonical ScaledObject for their CREATE.

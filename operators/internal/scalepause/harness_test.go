@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -58,6 +59,7 @@ const (
 	operatorName      = "loop-runtime-operator"
 	autoscalerName    = "system:serviceaccount:kube-system:horizontal-pod-autoscaler"
 	kedaName          = "system:serviceaccount:keda:keda-operator"
+	intruderName      = "someone-else"
 	registration      = "scalepause-test"
 )
 
@@ -66,10 +68,13 @@ var (
 	admin       client.Client
 	autoscaler  client.Client
 	keda        client.Client
+	intruder    client.Client
 	operatorCfg *rest.Config
 	dyn         dynamic.Interface
 	namespaceSq atomic.Int64
 	holds       = &holdPoint{}
+	// createHolds holds an intruder's CREATE of a Deployment after the guard admitted it.
+	createHolds = &holdPoint{}
 	// guardHooks are the guard's webhooks as this run registers them.
 	guardHooks []admissionregistrationv1.ValidatingWebhook
 	// answers are the guard's answers, by writeKey.
@@ -79,6 +84,14 @@ var (
 // restoreLabel marks a namespace where a mutating webhook turns the operator's updates of
 // Deployments into no-ops: it restores the stored annotations and managed fields.
 const restoreLabel = "scalepause.test/restore"
+
+// denyLabel marks a namespace where another webhook refuses every write of /scale with a
+// message that names the guard; stripLabel one where a mutating webhook drops the pause from
+// a ScaledObject created there.
+const (
+	denyLabel  = "scalepause.test/deny"
+	stripLabel = "scalepause.test/strip-pause"
+)
 
 func TestMain(m *testing.M) {
 	code, err := run(m)
@@ -112,7 +125,7 @@ func run(m *testing.M) (int, error) {
 		name string
 		c    *client.Client
 		cfg  **rest.Config
-	}{{operatorName, nil, &operatorCfg}, {autoscalerName, &autoscaler, nil}, {kedaName, &keda, nil}} {
+	}{{operatorName, nil, &operatorCfg}, {autoscalerName, &autoscaler, nil}, {kedaName, &keda, nil}, {intruderName, &intruder, nil}} {
 		user, err := env.AddUser(envtest.User{Name: u.name, Groups: []string{"system:masters"}}, cfg)
 		if err != nil {
 			return 0, fmt.Errorf("user %s: %w", u.name, err)
@@ -187,6 +200,9 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	mux.Handle("/guard/", served)
 	mux.HandleFunc("/hold", holds.serve)
 	mux.HandleFunc("/restore", restore)
+	mux.HandleFunc("/hold-create", createHolds.serve)
+	mux.HandleFunc("/deny", denyNamingTheGuard)
+	mux.HandleFunc("/strip-pause", stripPause)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
@@ -226,6 +242,35 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, ReinvocationPolicy: &never, AdmissionReviewVersions: []string{"v1"},
 		}},
 	}
+	hold.Webhooks = append(hold.Webhooks, admissionregistrationv1.ValidatingWebhook{
+		Name: "hold-create.scalepause.test", ClientConfig: url("/hold-create"),
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments"}, Scope: &namespaced},
+		}},
+		MatchConditions: []admissionregistrationv1.MatchCondition{{Name: "intruder", Expression: fmt.Sprintf("request.userInfo.username == %q", intruderName)}},
+		FailurePolicy:   &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	}, admissionregistrationv1.ValidatingWebhook{
+		// Another webhook whose refusal names the guard, in the namespaces labelled denyLabel.
+		Name: "deny.scalepause.test", ClientConfig: url("/deny"),
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments/scale"}, Scope: &namespaced},
+		}},
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{denyLabel: "true"}},
+		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	})
+	restoring.Webhooks = append(restoring.Webhooks, admissionregistrationv1.MutatingWebhook{
+		// A mutating webhook that drops the pause from a ScaledObject created in the namespaces
+		// labelled stripLabel.
+		Name: "strip-pause.scalepause.test", ClientConfig: url("/strip-pause"),
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"keda.sh"}, APIVersions: []string{"*"}, Resources: []string{"scaledobjects"}, Scope: &namespaced},
+		}},
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{stripLabel: "true"}},
+		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, ReinvocationPolicy: &never, AdmissionReviewVersions: []string{"v1"},
+	})
 	stop := func() {
 		_ = admin.Delete(context.Background(), cfg)
 		_ = admin.Delete(context.Background(), hold)
@@ -420,7 +465,11 @@ func writeKey(req *admissionv1.AdmissionRequest) string {
 	old := scale
 	_ = json.Unmarshal(req.Object.Raw, &scale)
 	_ = json.Unmarshal(req.OldObject.Raw, &old)
-	return fmt.Sprintf("%s/%s %s/%s from %s to %d", req.UserInfo.Username, req.SubResource, req.Namespace, req.Name, old.Metadata.ResourceVersion, scale.Spec.Replicas)
+	dryRun := ""
+	if req.DryRun != nil && *req.DryRun {
+		dryRun = "dry-run "
+	}
+	return fmt.Sprintf("%s%s/%s %s/%s from %s to %d", dryRun, req.UserInfo.Username, req.SubResource, req.Namespace, req.Name, old.Metadata.ResourceVersion, scale.Spec.Replicas)
 }
 
 func (h *holdPoint) arm(namespace string) (held <-chan struct{}, release func()) {
@@ -604,4 +653,42 @@ func (notFoundReader) Get(context.Context, client.ObjectKey, client.Object, ...c
 
 func (notFoundReader) List(context.Context, client.ObjectList, ...client.ListOption) error {
 	return apierrors.NewNotFound(scalepause.ScaledObjectGVK.GroupVersion().WithResource("scaledobjects").GroupResource(), "")
+}
+
+// denyNamingTheGuard refuses the write with a message that names the guard.
+func denyNamingTheGuard(w http.ResponseWriter, r *http.Request) {
+	review := &admissionv1.AdmissionReview{}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(review); err != nil || review.Request == nil {
+		http.Error(w, fmt.Sprintf("decode the review: %v", err), http.StatusBadRequest)
+		return
+	}
+	out := &admissionv1.AdmissionReview{TypeMeta: review.TypeMeta, Response: &admissionv1.AdmissionResponse{
+		UID: review.Request.UID, Allowed: false,
+		Result: &metav1.Status{Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden,
+			Message: "policy requires " + scalepause.WebhookName},
+	}}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// stripPause removes the pause annotation from the ScaledObject being created.
+func stripPause(w http.ResponseWriter, r *http.Request) {
+	review := &admissionv1.AdmissionReview{}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(review); err != nil || review.Request == nil {
+		http.Error(w, fmt.Sprintf("decode the review: %v", err), http.StatusBadRequest)
+		return
+	}
+	resp := &admissionv1.AdmissionResponse{UID: review.Request.UID, Allowed: true}
+	var obj struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+	}
+	if json.Unmarshal(review.Request.Object.Raw, &obj) == nil {
+		if _, ok := obj.Metadata.Annotations[scalepause.PausedReplicasAnnotation]; ok {
+			raw, _ := json.Marshal([]map[string]any{{"op": "remove", "path": "/metadata/annotations/" + strings.ReplaceAll(scalepause.PausedReplicasAnnotation, "/", "~1")}})
+			pt := admissionv1.PatchTypeJSONPatch
+			resp.PatchType, resp.Patch = &pt, raw
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(&admissionv1.AdmissionReview{TypeMeta: review.TypeMeta, Response: resp})
 }

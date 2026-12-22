@@ -17,6 +17,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -200,7 +201,7 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	heldAt := time.Now()
 	// The API server calls the validating webhooks in parallel: the write is admitted before
 	// the pause only once the guard has answered it.
-	key := scaleHolds.heldKey()
+	key, retry := scaleHolds.heldKey()
 	eventually(t, "the guard admits the held write", 20*time.Second, func() bool {
 		allowed, ok := scaleRefusals.answer(key)
 		if ok && !allowed {
@@ -218,12 +219,17 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	if waited := time.Since(heldAt); waited > 25*time.Second {
 		t.Fatalf("the HPA's write was held for %s, past what the API server waits for", waited)
 	}
+	before := scaleRefusals.count()
 	release()
 
-	// The retry carries the resourceVersion of the read after the conflict, not the held one.
+	// The retry asks for the same replicas of the same workload, with the resourceVersion of
+	// the read after the conflict, not the held one.
 	eventually(t, "the guard refuses the HPA's retry", 30*time.Second, func() bool {
-		for _, r := range scaleRefusals.of(s.ns, autoscalerUser) {
-			if r.Key != key {
+		if n := replicasOf(t, s.ns, "web"); n != 0 {
+			t.Fatalf("the paused workload left 0 for %d replicas", n)
+		}
+		for _, r := range scaleRefusals.since(before) {
+			if r.Retry == retry && r.Key != key {
 				return true
 			}
 		}
@@ -279,7 +285,30 @@ func TestRootCreatedDuringThePauseNeverStarts(t *testing.T) {
 	if err := admin.Get(ctx, client.ObjectKeyFromObject(dep), stored); err != nil {
 		t.Fatal(err)
 	}
+	if stored.UID != dep.UID {
+		t.Fatalf("the root created during the pause was replaced: UID %s, created %s", stored.UID, dep.UID)
+	}
 	if *stored.Spec.Replicas != 0 || stored.Generation != 1 {
 		t.Fatalf("the root created during the pause has %d replicas at generation %d", *stored.Spec.Replicas, stored.Generation)
+	}
+}
+
+// KEDA's admission reads the Deployment a ScaledObject with a CPU trigger targets: CreateRoot
+// creates the Deployment first, so such a root is created at all.
+func TestRootWithACPUTriggerIsCreated(t *testing.T) {
+	ctx := context.Background()
+	s := scaledEnvironment(t, "scalecpu")
+	dep := backendDeployment(t, s.ns, "web", 1)
+	dep.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{
+		corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi"),
+	}
+	so := s.scaledObject("web", 1)
+	if err := unstructured.SetNestedSlice(so.Object, []any{map[string]any{
+		"type": "cpu", "metricType": "Utilization", "metadata": map[string]any{"value": "50"},
+	}}, "spec", "triggers"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.pause().CreateRoot(ctx, dep, so, false); err != nil {
+		t.Fatalf("CreateRoot of a root with a CPU trigger: %v", err)
 	}
 }
