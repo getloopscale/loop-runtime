@@ -12,9 +12,10 @@ import (
 	"strconv"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -23,8 +24,9 @@ import (
 // carries its attempt as its Audit-ID and is sent once.
 type Writer struct {
 	Client client.Client
-	// Reader reads objects from the API server, never from a cache.
-	Reader      client.Reader
+	// Dynamic lists objects at the exact resource an attempt was sent to, from the API
+	// server, never from a cache.
+	Dynamic     dynamic.Interface
 	Record      *Store
 	Environment string
 	Generation  int64
@@ -140,29 +142,21 @@ type observation struct {
 }
 
 // observe reads the attempt's object at the exact group, version and resource the attempt
-// was sent to, by a consistent listing of its namespace filtered on its name. Absence is only
-// concluded from a listing that succeeded and came back empty. A 404, or a version the API no
-// longer serves, says nothing: the attempt may still be stored through the version it used.
+// was sent to, by a consistent listing of its namespace filtered on its name. The listing goes
+// to that resource directly: no kind is derived from it, so no mapping can send it to another
+// collection. Absence is only concluded from a listing that succeeded and came back empty. A
+// 404, or a version the API no longer serves, says nothing: the attempt may still be stored
+// through the version it used.
 func (w *Writer) observe(ctx context.Context, a Attempt) (observation, error) {
 	gvr := schema.GroupVersionResource{Group: a.Group, Version: a.Version, Resource: a.Resource}
-	gvk, err := w.Client.RESTMapper().KindFor(gvr)
-	if meta.IsNoMatchError(err) {
-		return observation{unknown: fmt.Sprintf("the API does not serve %s now, so its object cannot be read", gvr)}, nil
-	}
-	if err != nil {
-		return observation{}, fmt.Errorf("kind of %s: %w", gvr, err)
-	}
-	if gvk.Group != a.Group || gvk.Version != a.Version {
-		return observation{unknown: fmt.Sprintf("%s maps to %s, not to the version the attempt used", gvr, gvk)}, nil
-	}
-	list := &unstructured.UnstructuredList{}
-	list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
-	err = w.Reader.List(ctx, list, client.InNamespace(a.Namespace), client.MatchingFields{"metadata.name": a.Name})
+	list, err := w.Dynamic.Resource(gvr).Namespace(a.Namespace).List(ctx, metav1.ListOptions{
+		FieldSelector: fields.OneTermEqualSelector("metadata.name", a.Name).String(),
+	})
 	if apierrors.IsNotFound(err) {
 		return observation{unknown: fmt.Sprintf("the listing of %s answered 404", gvr)}, nil
 	}
 	if err != nil {
-		return observation{}, fmt.Errorf("list %s %s/%s: %w", gvk.Kind, a.Namespace, a.Name, err)
+		return observation{}, fmt.Errorf("list %s %s/%s: %w", gvr, a.Namespace, a.Name, err)
 	}
 	switch len(list.Items) {
 	case 0:

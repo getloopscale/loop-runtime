@@ -33,7 +33,7 @@ var mutants = []mutant{
 	{"absence of the object proves a CREATE", []edit{{"evidence.go",
 		`if live == nil || a.UID == "" || live.GetUID() != a.UID {`, `if live != nil && live.GetUID() != a.UID {`},
 		{"evidence.go", "ev.Kind, ev.UID = EvidenceStoredUID, live.GetUID()", "ev.Kind, ev.UID = EvidenceStoredUID, a.UID"}},
-		[]string{"TestAbsenceReadBeforeStorageIsNotProof", "TestResolutionNeedsDeliveredEvidence"}},
+		[]string{"TestAbsenceReadBeforeStorageIsNotProof", "TestResolutionNeedsDeliveredEvidence", "TestLostAnswerEndsOnTheAuditLog"}},
 	{"any object of the name proves a CREATE", []edit{{"evidence.go",
 		`if live == nil || a.UID == "" || live.GetUID() != a.UID {`, `if live == nil || a.UID == "" {`},
 		{"evidence.go", "ev.Kind, ev.UID = EvidenceStoredUID, live.GetUID()", "ev.Kind, ev.UID = EvidenceStoredUID, a.UID"}},
@@ -57,14 +57,31 @@ var mutants = []mutant{
 		[]string{"TestDeletionWaitsForEveryPendingWrite", "TestResolutionNeedsDeliveredEvidence"}},
 	{"an update without a precondition is sent", []edit{{"writer.go", `if err != nil || rv == 0 || obj.GetUID() == "" {`, `if _, _ = rv, err; obj.GetUID() == "" {`}},
 		[]string{"TestUpdateWithoutAPreconditionIsNeverSent"}},
-	// controller-runtime answers a read through a version the API stopped serving with a
-	// "no match" error, other clients with a 404: the mutant takes both as absence.
-	{"the object is read through any version, and a 404 is absence", []edit{
+	{"the object is read through the preferred version, and a 404 is absence", []edit{
 		{"writer.go", "gvr := schema.GroupVersionResource{Group: a.Group, Version: a.Version, Resource: a.Resource}",
-			"gvr := schema.GroupVersionResource{Group: a.Group, Resource: a.Resource}"},
-		{"writer.go", "if gvk.Group != a.Group || gvk.Version != a.Version {", "if gvk.Group != a.Group {"},
-		{"writer.go", "if apierrors.IsNotFound(err) {\n\t\treturn observation{unknown:", "if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {\n\t\treturn observation{}, nil\n\t\treturn observation{unknown:"}},
+			"gvr, _ := w.Client.RESTMapper().ResourceFor(schema.GroupVersionResource{Group: a.Group, Resource: a.Resource})"},
+		{"writer.go", "if apierrors.IsNotFound(err) {\n\t\treturn observation{unknown:", "if apierrors.IsNotFound(err) {\n\t\treturn observation{}, nil\n\t\treturn observation{unknown:"}},
 		[]string{"TestNotFoundThroughAnotherVersionIsNotAbsence"}},
+	// The listing the writer made before: a controller-runtime list of the object's kind with
+	// "List" appended, which maps to whatever resource holds that kind.
+	{"the listing derives its kind from the object's", []edit{
+		{"writer.go", `metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"`, `metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"`},
+		{"writer.go", `list, err := w.Dynamic.Resource(gvr).Namespace(a.Namespace).List(ctx, metav1.ListOptions{
+		FieldSelector: fields.OneTermEqualSelector("metadata.name", a.Name).String(),
+	})`, `_, _ = metav1.ListOptions{}, fields.Everything()
+	gvk, err := w.Client.RESTMapper().KindFor(gvr)
+	if err != nil {
+		return observation{}, err
+	}
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+	err = w.Client.List(ctx, list, client.InNamespace(a.Namespace), client.MatchingFields{"metadata.name": a.Name})`}},
+		[]string{"TestListingReadsTheResourceOfTheAttempt"}},
+	{"evidence of another attempt of the environment ends a pending one", []edit{{"record.go",
+		"a, ok := r.Pending[ev.Attempt]\n\t\tif !ok {",
+		"a, ok := r.Pending[ev.Attempt]\n\t\tfor id, p := range r.Pending {\n\t\t\tif !ok {\n\t\t\t\ta, ok, ev.Attempt = p, true, id\n\t\t\t}\n\t\t}\n\t\tif !ok {"}},
+		[]string{"TestEvidenceOfAnotherAttemptNeverEndsAPendingCreate"}},
 	{"the attempt is taken from the object", []edit{{"webhook.go", "gen, id, err := parseFieldManager(opts.FieldManager)",
 		`gen, id, err := int64(1), obj.Metadata.Annotations["runtime.getloopscale.com/attempt"], error(nil)`}},
 		[]string{"TestAttemptIdentityComesFromTheRequest"}},

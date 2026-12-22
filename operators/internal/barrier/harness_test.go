@@ -36,6 +36,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
@@ -60,6 +61,7 @@ const (
 var (
 	scheme      = runtime.NewScheme()
 	admin       client.Client
+	adminCfg    *rest.Config
 	operatorCfg *rest.Config
 	auditPath   string
 
@@ -113,6 +115,7 @@ func run(m *testing.M) (int, error) {
 		return 0, fmt.Errorf("start envtest: %w", err)
 	}
 	defer func() { _ = env.Stop() }()
+	adminCfg = cfg
 	if admin, err = client.New(cfg, client.Options{Scheme: scheme}); err != nil {
 		return 0, err
 	}
@@ -140,7 +143,9 @@ func run(m *testing.M) (int, error) {
 	return m.Run(), nil
 }
 
-// widgetGroup serves widgets, a custom resource in two versions: v1 (stored) and v2.
+// widgetGroup serves widgets, a custom resource in two versions: v1 (stored) and v2, and
+// widgetlists, a resource of its own whose kind, WidgetList, is the name a client would make
+// up for a list of widgets. The widgets' list kind is WidgetCollection.
 const widgetGroup = "barrier.test"
 
 func widgetVersion(name string, storage bool) apiextensionsv1.CustomResourceDefinitionVersion {
@@ -150,16 +155,23 @@ func widgetVersion(name string, storage bool) apiextensionsv1.CustomResourceDefi
 }
 
 func installWidgets(ctx context.Context) error {
+	if err := installCRD(ctx, apiextensionsv1.CustomResourceDefinitionNames{Plural: "widgets", Singular: "widget", Kind: "Widget", ListKind: "WidgetCollection"},
+		widgetVersion("v1", true), widgetVersion("v2", false)); err != nil {
+		return err
+	}
+	return installCRD(ctx, apiextensionsv1.CustomResourceDefinitionNames{Plural: "widgetlists", Singular: "widgetlist", Kind: "WidgetList", ListKind: "WidgetListList"},
+		widgetVersion("v1", true))
+}
+
+func installCRD(ctx context.Context, names apiextensionsv1.CustomResourceDefinitionNames, versions ...apiextensionsv1.CustomResourceDefinitionVersion) error {
 	crd := &apiextensionsv1.CustomResourceDefinition{
-		ObjectMeta: metav1.ObjectMeta{Name: "widgets." + widgetGroup},
+		ObjectMeta: metav1.ObjectMeta{Name: names.Plural + "." + widgetGroup},
 		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
-			Group: widgetGroup, Scope: apiextensionsv1.NamespaceScoped,
-			Names:    apiextensionsv1.CustomResourceDefinitionNames{Plural: "widgets", Singular: "widget", Kind: "Widget", ListKind: "WidgetList"},
-			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{widgetVersion("v1", true), widgetVersion("v2", false)},
+			Group: widgetGroup, Scope: apiextensionsv1.NamespaceScoped, Names: names, Versions: versions,
 		},
 	}
 	if err := admin.Create(ctx, crd); err != nil {
-		return fmt.Errorf("widgets CRD: %w", err)
+		return fmt.Errorf("%s CRD: %w", names.Plural, err)
 	}
 	deadline := time.Now().Add(time.Minute)
 	for {
@@ -172,7 +184,7 @@ func installWidgets(ctx context.Context) error {
 			}
 		}
 		if time.Now().After(deadline) {
-			return errors.New("the widgets CRD was not established within a minute")
+			return fmt.Errorf("the %s CRD was not established within a minute", names.Plural)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -365,7 +377,11 @@ func environment(t *testing.T, prefix string) string {
 // writer is the operator's writer for an environment, at generation 1.
 func writer(t *testing.T, env string) *barrier.Writer {
 	t.Helper()
-	return &barrier.Writer{Client: operatorClient(t), Reader: admin, Environment: env, Generation: 1,
+	reader, err := dynamic.NewForConfig(adminCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &barrier.Writer{Client: operatorClient(t), Dynamic: reader, Environment: env, Generation: 1,
 		Record: &barrier.Store{Client: operatorClient(t), Namespace: platformNamespace}, Audit: auditLog{}}
 }
 

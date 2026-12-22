@@ -416,6 +416,37 @@ func TestNotFoundThroughAnotherVersionIsNotAbsence(t *testing.T) {
 	endAndDelete(t, w, release, done)
 }
 
+// The listing that looks for an updated widget goes to widgets. A controller-runtime client
+// that made up the list kind from the object's kind, WidgetList, would find it in the
+// mappings it keeps by kind: once the client has read a WidgetList, that kind means
+// widgetlists, another resource. The listing would find nothing there and take the widget
+// for gone while its update is still held.
+func TestListingReadsTheResourceOfTheAttempt(t *testing.T) {
+	env := environment(t, "listing")
+	ctx := context.Background()
+	w := writer(t, env)
+	w.Audit = nil
+	other := &unstructured.Unstructured{}
+	other.SetAPIVersion(widgetGroup + "/v1")
+	other.SetKind("WidgetList")
+	if err := w.Client.Get(ctx, client.ObjectKey{Namespace: env, Name: "listed"}, other); !apierrors.IsNotFound(err) {
+		t.Fatalf("read of a WidgetList: %v", err)
+	}
+	obj := &unstructured.Unstructured{}
+	obj.SetAPIVersion(widgetGroup + "/v1")
+	obj.SetKind("Widget")
+	obj.SetNamespace(env)
+	obj.SetName("listed")
+	if _, err := w.Create(ctx, obj); err != nil {
+		t.Fatal(err)
+	}
+	obj.Object["spec"] = map[string]any{"step": "late"}
+	h := heldWrite(t, env, "listed", loseAnswer, func() (string, error) { return w.Update(ctx, obj) })
+	stillPending(t, w, h.Attempt)
+	notDeletable(t, env, h.Attempt)
+	endAndDelete(t, w, h.release, h.done)
+}
+
 func setServed(t *testing.T, version string, served bool) {
 	t.Helper()
 	ctx := context.Background()
