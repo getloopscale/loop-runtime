@@ -51,10 +51,10 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		))
 	defer span.End()
 
-	// The archive the build downloads, resolved before anything is reserved: a
-	// reference with no archive is refused with no build row behind it.
-	source, err := o.resolveSource(ctx, req.TenantID, req.CommitSHA)
-	if err != nil {
+	// The reference is resolved before anything is reserved, so one with no
+	// archive is refused with no build row behind it. The archive the build
+	// downloads is the one it resolves to again once the build row exists (below).
+	if _, err := o.resolveSource(ctx, req.TenantID, req.CommitSHA); err != nil {
 		return nil, err
 	}
 
@@ -64,7 +64,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 	// commit already pushed; those apps are not rebuilt.
 	var reusedImages map[string]db.ReusedImage
 
-	err = o.locker.WithLock(ctx, req.TenantID, req.ProjectID, req.Environment, func(tx db.DBTX) error {
+	err := o.locker.WithLock(ctx, req.TenantID, req.ProjectID, req.Environment, func(tx db.DBTX) error {
 		// Step 1: a build that started after a deletion stopped the deploys would put back
 		// what the deletion removes (#1011). Inside the lock, which the deletion also takes.
 		if o.deletions != nil {
@@ -195,6 +195,19 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 	})
 
 	if err != nil {
+		return nil, err
+	}
+
+	// The build row now names the reference, and the collector keeps the archive
+	// of a reference a build names, checked under the archive's lock. Resolving
+	// again under that lock settles the order without a time window: either the
+	// collector ran first and the reference no longer resolves, so the build
+	// fails here, or this resolution ran first and the collector, which comes
+	// after it, sees the build. Between the first resolution and the build row
+	// only the grace window of unused archives stood in the way.
+	source, err := o.resolveSource(ctx, req.TenantID, req.CommitSHA)
+	if err != nil {
+		o.failQueuedBuild(ctx, buildID, req.TenantID, fmt.Sprintf("the source %s was collected before the build was recorded: %v", req.CommitSHA, err))
 		return nil, err
 	}
 

@@ -113,3 +113,62 @@ func TestSubmitBuildRefusesASourceWithNoArchive(t *testing.T) {
 		t.Fatalf("created %d builds for a source with no archive", n)
 	}
 }
+
+// The collector may remove a reference after a submission resolved it and before
+// the build row names it, which is the one thing that keeps it: only the grace
+// window of unused archives stood between the two. The source the build
+// downloads is the one resolved after the build row exists, and a reference
+// collected in between fails the build instead of handing the workflow an
+// object the collector already queued for removal.
+func TestSubmitBuildFailsTheBuildWhenItsSourceIsCollectedBeforeTheBuildIsRecorded(t *testing.T) {
+	fakes := newOrchestratorFakes()
+	fakes.sources.collectAfter = 1
+
+	_, err := fakes.buildOrchestrator().SubmitBuild(context.Background(), defaultSubmitReq())
+	if !errors.Is(err, loopruntimeerrors.ErrSourceNotFound) {
+		t.Fatalf("err = %v, want ErrSourceNotFound", err)
+	}
+	if len(fakes.workflow.submitted) != 0 {
+		t.Fatalf("submitted %d workflows for a source collected before its build was recorded", len(fakes.workflow.submitted))
+	}
+	if len(fakes.buildStore.builds) != 1 {
+		t.Fatalf("builds = %d, want the one build row the submission created", len(fakes.buildStore.builds))
+	}
+	for id, b := range fakes.buildStore.builds {
+		if b.Status != "FAILED" {
+			t.Errorf("build %s is %s, want FAILED so the environment is not held by a build with no source", id, b.Status)
+		}
+	}
+}
+
+// The workflow downloads the object of the second resolution, under the
+// archive's lock with the build row written, not the one the first resolution saw.
+func TestSubmitBuildHandsTheWorkflowTheObjectResolvedAfterTheBuildIsRecorded(t *testing.T) {
+	fakes := newOrchestratorFakes()
+	req := defaultSubmitReq()
+	first := sourcearchive.Record{
+		Archive:  sourcearchive.Archive{Digest: strings.Repeat("d", 64), Size: 4096},
+		ObjectID: "11111111-1111-4111-8111-111111111111",
+		Origin:   sourcearchive.OriginUpload,
+	}
+	if err := fakes.sources.recordArchive(context.Background(), req.TenantID, req.CommitSHA, first); err != nil {
+		t.Fatal(err)
+	}
+	republished := first
+	republished.ObjectID = "22222222-2222-4222-8222-222222222222"
+	fakes.sources.onLookup = func(n int) {
+		if n == 1 {
+			fakes.sources.records[req.TenantID+"/"+req.CommitSHA] = republished
+		}
+	}
+
+	if _, err := fakes.buildOrchestrator().SubmitBuild(context.Background(), req); err != nil {
+		t.Fatalf("SubmitBuild: %v", err)
+	}
+	if len(fakes.workflow.submitted) != 1 {
+		t.Fatalf("submitted %d workflows, want 1", len(fakes.workflow.submitted))
+	}
+	if got := fakes.workflow.submitted[0].SourceObjectID; got != republished.ObjectID {
+		t.Fatalf("workflow source object = %s, want %s, the one resolved after the build row", got, republished.ObjectID)
+	}
+}
