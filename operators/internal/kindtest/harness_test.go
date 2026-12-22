@@ -57,6 +57,7 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/issuance"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
+	"github.com/getloopscale/loop-runtime/operators/internal/routes"
 )
 
 const (
@@ -185,9 +186,10 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	handler, err := barrier.Handler(barrier.WebhookConfig{
 		Writer:      operatorName,
 		Controllers: []string{certManagerUser},
-		Record:      &barrier.Store{Client: admin, Namespace: platformNamespace, Admissible: roots.LiveOwners},
+		Record:      &barrier.Store{Client: admin, Namespace: platformNamespace, Admissible: roots.Admissible},
 		Evidence:    &barrier.Store{Client: admin, Namespace: platformNamespace},
 		Environment: environmentOf,
+		References:  routes.References,
 	})
 	if err != nil {
 		return nil, err

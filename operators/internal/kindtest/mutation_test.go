@@ -47,6 +47,14 @@ var mutants = []mutationtest.Mutant{
 		{File: "../barrier/webhook.go", From: "NamespaceSelector: &metav1.LabelSelector{},\n\t\tMatchConditions:   outside,", To: "NamespaceSelector: selector,\n\t\tMatchConditions:   outside,"}},
 		CaughtBy: []string{"TestAnalysisRunNeverOutlivesDeletion"},
 		Cause:    "the administrator's DELETE of the orphan in the gone namespace"},
+	{Name: "a root is retired while a router replica still routes to it", Edits: []mutationtest.Edit{
+		{File: "../roots/retire.go", From: "if err := s.Drained(ctx, r.Namespace, root); err != nil {", To: "if err := s.Drained(ctx, r.Namespace, root); err != nil && false {"}},
+		CaughtBy: []string{"TestRetirementWaitsForEveryRouterInstall"},
+		Cause:    "was decided while router"},
+	{Name: "the barrier admits a route to a retiring root", Edits: []mutationtest.Edit{
+		{File: "../roots/owners.go", From: "return LiveRoutes(b, a)", To: "return nil"}},
+		CaughtBy: []string{"TestRetirementWaitsForEveryRouterInstall"},
+		Cause:    "the barrier did not refuse a route to the retiring"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

@@ -83,11 +83,23 @@ type Attempt struct {
 	// Owners are the owner references of the object the attempt writes: a write that names an
 	// owner adds a dependent to it.
 	Owners []OwnerRef `json:"owners,omitempty"`
+	// Routes are the Services the object the attempt writes routes to, when it is a route
+	// (WebhookConfig.References): a write that names one may route to it.
+	Routes []ServiceRef `json:"routes,omitempty"`
 	// Controller marks the write of a controller the barrier fences in the namespaces of the
 	// environments (cert-manager), as opposed to the operator's. Its ID is the admission
 	// request's UID, and it is admitted for the record's current generation: a controller
 	// sends no generation of its own.
 	Controller bool `json:"controller,omitempty"`
+}
+
+// ServiceRef is a reference of a route to a Kubernetes Service, in the namespace the
+// reference resolves to. Provider is set for a reference by name to another provider's
+// service (name@provider), whose namespace cannot be told.
+type ServiceRef struct {
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+	Provider  string `json:"provider,omitempty"`
 }
 
 // OwnerRef is an owner reference of the object an attempt writes.
@@ -365,6 +377,7 @@ func (r Record) copy() Record {
 	c.Pending = maps.Clone(r.Pending)
 	for id, a := range c.Pending {
 		a.Owners = slices.Clone(a.Owners)
+		a.Routes = slices.Clone(a.Routes)
 		c.Pending[id] = a
 	}
 	c.Namespaces = slices.Clone(r.Namespaces)

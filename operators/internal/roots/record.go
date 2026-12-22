@@ -98,6 +98,9 @@ var (
 	ErrNotRetirable = errors.New("the root cannot be retired now")
 	// ErrOwnerNotLive: a write names as its owner a root that is not Preparing or Retained.
 	ErrOwnerNotLive = errors.New("the write adds a dependent to a root that is not live")
+	// ErrRouteNotLive: a write of a route leads to a root that is not Preparing or Retained,
+	// or to a Service the barrier cannot check.
+	ErrRouteNotLive = errors.New("the write routes to a root that is not live")
 	// ErrPreparing: another revision is being prepared.
 	ErrPreparing = errors.New("another revision is being prepared")
 	// ErrChanged: the root object changed since it was read; nothing was deleted.
@@ -114,6 +117,9 @@ const keyRoots = "roots"
 // a takeover or a close between a decision's read and its commit refuses the commit.
 type Store struct {
 	Writes *barrier.Store
+	// Drained, when set, tells whether anything still routes to a root of namespace (a router
+	// replica that installs it); PlanRetire refuses a root it does not answer nil for.
+	Drained func(ctx context.Context, namespace string, root Root) error
 }
 
 // Open adds the roots, living in namespace, to the barrier record of an environment. Roots

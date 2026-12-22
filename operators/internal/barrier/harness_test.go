@@ -329,6 +329,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			}
 			return ns, !strings.HasPrefix(ns, noEnvironmentPrefix), nil
 		},
+		References: annotatedRoutes,
 	})
 	if err != nil {
 		return nil, err

@@ -12,6 +12,46 @@ import (
 // The negative controls: each mutant breaks one guard of the production code and names the
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	{Name: "a Service root is retired without a route check", Edits: []mutationtest.Edit{
+		{File: "retire.go", From: "if routable && s.Drained == nil {", To: "if routable && s.Drained == nil && false {"}},
+		CaughtBy: []string{"TestServiceRootIsNotRetiredWithoutARouteCheck"},
+		Cause:    "decided retirable without a route check"},
+	{Name: "a route to a retiring root is admitted", Edits: []mutationtest.Edit{
+		{File: "owners.go", From: "if root.State != StatePreparing && root.State != StateRetained {\n\t\t\treturn fmt.Errorf(\"%w: %s %s/%s leads to %s", To: "if false {\n\t\t\treturn fmt.Errorf(\"%w: %s %s/%s leads to %s"}},
+		CaughtBy: []string{"TestRouteToARootThatIsNotLiveIsRefused"},
+		Cause:    "a route to the retiring srv-r1 was admitted"},
+	{Name: "a route to a Service of another namespace is admitted", Edits: []mutationtest.Edit{
+		{File: "owners.go", From: "if ref.Namespace != a.Namespace {\n\t\t\treturn fmt.Errorf(\"%w: %s %s/%s leads to Service", To: "if false {\n\t\t\treturn fmt.Errorf(\"%w: %s %s/%s leads to Service"}},
+		CaughtBy: []string{"TestRouteToARootThatIsNotLiveIsRefused"},
+		Cause:    "a route to a Service of another namespace was admitted"},
+	{Name: "a route to a TraefikService of another namespace is admitted", Edits: []mutationtest.Edit{
+		{File: "owners.go", From: "if ref.Namespace != a.Namespace {\n\t\t\t\treturn fmt.Errorf(\"%w: %s %s/%s leads to TraefikService", To: "if false {\n\t\t\t\treturn fmt.Errorf(\"%w: %s %s/%s leads to TraefikService"}},
+		CaughtBy: []string{"TestRouteToARootThatIsNotLiveIsRefused"},
+		Cause:    "a route to a TraefikService of another namespace was admitted"},
+	{Name: "a route to another provider's service is admitted", Edits: []mutationtest.Edit{
+		{File: "owners.go", From: "\t\tdefault:\n\t\t\treturn fmt.Errorf(", To: "\t\tdefault:\n\t\t\tcontinue\n\t\t\treturn fmt.Errorf("}},
+		CaughtBy: []string{"TestRouteToARootThatIsNotLiveIsRefused"},
+		Cause:    "a route to a service of the Kubernetes provider by name was admitted"},
+	{Name: "every Service of the platform's namespace is admitted", Edits: []mutationtest.Edit{
+		{File: "owners.go", From: "if PlatformServices[ref] {", To: "if ref.Namespace == \"keda\" {"}},
+		CaughtBy: []string{"TestRouteToARootThatIsNotLiveIsRefused"},
+		Cause:    "a route to another Service of the interceptor's namespace was admitted"},
+	{Name: "a platform Service is admitted by its name alone", Edits: []mutationtest.Edit{
+		{File: "owners.go", From: "if PlatformServices[ref] {", To: "if PlatformServices[barrier.ServiceRef{Namespace: \"keda\", Name: ref.Name}] {"}},
+		CaughtBy: []string{"TestRouteToARootThatIsNotLiveIsRefused"},
+		Cause:    "a route to a Service named as the interceptor in another namespace was admitted"},
+	{Name: "the barrier's admission of the roots leaves the routes out", Edits: []mutationtest.Edit{
+		{File: "owners.go", From: "return LiveRoutes(b, a)", To: "return nil"}},
+		CaughtBy: []string{"TestRouteToARootThatIsNotLiveIsRefused"},
+		Cause:    "a route to the retiring srv-r1 was admitted"},
+	{Name: "a root is drained with a write of its namespace pending", Edits: []mutationtest.Edit{
+		{File: "retire.go", From: "\t\t\tif a.Namespace == r.Namespace {\n\t\t\t\treturn Plan{}, fmt.Errorf(\"%w: write %s to %s/%s is pending in the namespace", To: "\t\t\tif a.Namespace == r.Namespace && false {\n\t\t\t\treturn Plan{}, fmt.Errorf(\"%w: write %s to %s/%s is pending in the namespace"}},
+		CaughtBy: []string{"TestRetirementWaitsForThePendingWritesOfTheNamespace"},
+		Cause:    "with a write of its namespace pending"},
+	{Name: "a routed root is retired", Edits: []mutationtest.Edit{
+		{File: "retire.go", From: "if err := s.Drained(ctx, r.Namespace, root); err != nil {", To: "if err := s.Drained(ctx, r.Namespace, root); err != nil && false {"}},
+		CaughtBy: []string{"TestRetirementWaitsUntilTheRootIsDrained"},
+		Cause:    "srv-r1 was decided retirable while routed"},
 	{Name: "an owner of another namespace names a root", Edits: []mutationtest.Edit{
 		{File: "owners.go", From: "if namespace != rootNamespace {", To: "if namespace != rootNamespace && false {"}},
 		CaughtBy: []string{"TestDependentInAnotherNamespaceIsNotTheRoots"},
@@ -129,7 +169,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestRootsOutsideTheEnvironmentAreRefused"},
 		Cause:    "roots in"},
 	{Name: "a root is Gone with a write pending in its namespace", Edits: []mutationtest.Edit{
-		{File: "retire.go", From: "if a.Namespace == r.Namespace {", To: "if a.Namespace == r.Namespace && false {"}},
+		{File: "retire.go", From: "if a.Namespace == r.Namespace {\n\t\t\treturn d.mark(", To: "if a.Namespace == r.Namespace && false {\n\t\t\treturn d.mark("}},
 		CaughtBy: []string{"TestRootIsNotGoneWhileAWriteIsPending"},
 		Cause:    "is Gone with a write of a dependent pending"},
 }

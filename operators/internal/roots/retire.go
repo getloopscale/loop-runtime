@@ -30,8 +30,9 @@ func (p Plan) Root() string { return p.root }
 
 // PlanRetire decides to retire a root, on one read of the environment's record: the
 // environment must be open and the caller its current generation, no revision may be in
-// preparation, the root must be Preparing or Retained, unprotected, and without a write
-// pending at the barrier.
+// preparation, the root must be Preparing or Retained, unprotected, without a write pending at
+// the barrier, and, when the store has a Drained check, drained of routes with no write of its
+// namespace pending.
 func (s *Store) PlanRetire(ctx context.Context, environment string, generation int64, name string) (Plan, error) {
 	b, err := s.Writes.Get(ctx, environment)
 	if err != nil {
@@ -66,6 +67,24 @@ func (s *Store) PlanRetire(ctx context.Context, environment string, generation i
 	// Certificate) may still be stored: the root is not retired until it ends.
 	if a, ok := dependentPending(b, r.Namespace, root); ok {
 		return Plan{}, fmt.Errorf("%w: write %s of dependent %s/%s of %s is pending", ErrNotRetirable, a.ID, a.Resource, a.Name, name)
+	}
+	// Drained reads the routes and the routers, outside the record. A write of the namespace
+	// admitted before the record was read may still be stored after that read, and route to
+	// the root: Drained is asked only once none is pending. A write admitted after the read,
+	// and a revision that takes the root back, change the record, which CommitRetire refuses.
+	routable := root.Group == "" && root.Resource == "services"
+	if routable && s.Drained == nil {
+		return Plan{}, fmt.Errorf("%w: %s is a Service and the store has no route check to tell that nothing routes to it", ErrNotRetirable, name)
+	}
+	if s.Drained != nil {
+		for _, a := range b.Pending {
+			if a.Namespace == r.Namespace {
+				return Plan{}, fmt.Errorf("%w: write %s to %s/%s is pending in the namespace of %s, and may route to it", ErrNotRetirable, a.ID, a.Resource, a.Name, name)
+			}
+		}
+		if err := s.Drained(ctx, r.Namespace, root); err != nil {
+			return Plan{}, fmt.Errorf("%w: %s is still routed: %w", ErrNotRetirable, name, err)
+		}
 	}
 	return Plan{environment: environment, root: name, record: b}, nil
 }

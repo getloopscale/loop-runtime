@@ -39,9 +39,12 @@ import (
 // The identities of cell delivery, as the admission-policies chart names them.
 const (
 	PlatformNamespace = "loop-runtime-system"
-	AgentSA           = "loop-runtime-delivery-agent"
-	OperatorSA        = "loop-runtime-delivery-operator"
-	RegistrySA        = "loop-runtime-tenant-operator"
+	// RouterNamespace is where the cell's Traefik runs (cellDelivery.routerNamespace): the
+	// operator's Role to read the router replicas lives there.
+	RouterNamespace = "traefik"
+	AgentSA         = "loop-runtime-delivery-agent"
+	OperatorSA      = "loop-runtime-delivery-operator"
+	RegistrySA      = "loop-runtime-tenant-operator"
 )
 
 // Cell is one envtest API server with the cell's delivery contract installed.
@@ -100,8 +103,10 @@ func Start(t testing.TB, extraCRDDirs ...string) *Cell {
 	}
 	c := &Cell{Config: cfg, Scheme: scheme, Admin: newClient(t, cfg, scheme)}
 	ctx := context.Background()
-	if err := c.Admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: PlatformNamespace}}); err != nil {
-		t.Fatal(err)
+	for _, ns := range []string{PlatformNamespace, RouterNamespace} {
+		if err := c.Admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, obj := range DeliveryContract(t) {
 		if err := c.Admin.Create(ctx, obj); err != nil {
