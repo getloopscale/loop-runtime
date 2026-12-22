@@ -6,11 +6,12 @@ package roots
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
@@ -71,22 +72,18 @@ func (s *Store) CommitRetire(ctx context.Context, p Plan) error {
 	if p.root == "" {
 		return fmt.Errorf("roots: a plan comes from PlanRetire")
 	}
-	b := p.record
-	b.Extra = map[string]string{}
-	for k, v := range p.record.Extra {
-		b.Extra[k] = v
-	}
-	r, err := get(b)
+	r, err := get(p.record)
 	if err != nil {
 		return err
 	}
 	root := r.Roots[p.root]
 	root.State = StateRetiring
 	r.Roots[p.root] = root
-	if err := put(&b, r); err != nil {
+	extra := maps.Clone(p.record.Extra)
+	if err := put(extra, r); err != nil {
 		return err
 	}
-	err = s.Writes.Commit(ctx, p.environment, b)
+	err = s.Writes.CommitExtra(ctx, p.environment, p.record, extra)
 	if apierrors.IsConflict(err) {
 		return fmt.Errorf("%w: retirement of %s", ErrStaleDecision, p.root)
 	}
@@ -96,10 +93,11 @@ func (s *Store) CommitRetire(ctx context.Context, p Plan) error {
 	return nil
 }
 
-// Dependents finds the objects of a namespace that name an owner in their owner references.
-// exclusion.Verifier implements it with a complete listing of the namespace.
+// Dependents finds the objects of a namespace that name an owner in their owner references,
+// listing the recorded resources too. barrier.Verifier implements it with a complete listing
+// of the namespace.
 type Dependents interface {
-	Owned(ctx context.Context, namespace string, owner types.UID) ([]string, error)
+	Owned(ctx context.Context, namespace string, owner barrier.Owner, recorded []schema.GroupVersionResource) ([]string, error)
 }
 
 // Deleter deletes retiring roots.
@@ -116,8 +114,16 @@ type Deleter struct {
 // collection the API does not serve proves nothing (ErrUnknown). Otherwise the object is
 // deleted on condition of the UID and resourceVersion read, in the foreground. A delete
 // refused by its preconditions returns ErrChanged; calling again reads again.
+//
+// Every state Delete records is a decision on the record it read first: it is written on
+// condition that the record is still at that version, and a change in between (a UID
+// recorded, a root admitted) returns ErrChanged without writing.
 func (d *Deleter) Delete(ctx context.Context, environment, name string) (State, error) {
-	r, err := d.Store.Get(ctx, environment)
+	b, err := d.Store.Writes.Get(ctx, environment)
+	if err != nil {
+		return "", err
+	}
+	r, err := get(b)
 	if err != nil {
 		return "", err
 	}
@@ -144,14 +150,14 @@ func (d *Deleter) Delete(ctx context.Context, environment, name string) (State, 
 		return root.State, fmt.Errorf("%w: the listing of %s by name is not one page of at most one object", ErrUnknown, name)
 	}
 	if len(list.Items) == 0 || list.Items[0].GetUID() != root.UID && root.UID != "" {
-		return d.gone(ctx, environment, r.Namespace, root)
+		return d.gone(ctx, environment, b, r, root)
 	}
 	obj := list.Items[0]
 	if root.UID == "" {
 		return root.State, fmt.Errorf("%w: %s has an object but no recorded UID; it is never deleted by name", ErrUnknown, name)
 	}
 	if obj.GetDeletionTimestamp() != nil {
-		return d.mark(ctx, environment, name, StateTerminating)
+		return d.mark(ctx, environment, b, r, name, StateTerminating)
 	}
 	uid, rv := obj.GetUID(), obj.GetResourceVersion()
 	foreground := metav1.DeletePropagationForeground
@@ -166,37 +172,40 @@ func (d *Deleter) Delete(ctx context.Context, environment, name string) (State, 
 		return root.State, fmt.Errorf("delete the root %s: %w", name, err)
 	}
 	// A 404 to the DELETE proves nothing either: the next call lists again.
-	return d.mark(ctx, environment, name, StateTerminating)
+	return d.mark(ctx, environment, b, r, name, StateTerminating)
 }
 
 // gone records a root whose object is gone as Gone once nothing names it as owner; until then
-// it stays Terminating.
-func (d *Deleter) gone(ctx context.Context, environment, namespace string, root Root) (State, error) {
-	if root.UID != "" {
-		owned, err := d.Dependents.Owned(ctx, namespace, root.UID)
-		if err != nil {
-			return root.State, fmt.Errorf("the dependents of %s: %w", root.Name, err)
-		}
-		if len(owned) > 0 {
-			return d.mark(ctx, environment, root.Name, StateTerminating)
-		}
+// it stays Terminating. A root without a recorded UID is looked up by group and name.
+func (d *Deleter) gone(ctx context.Context, environment string, b barrier.Record, r Record, root Root) (State, error) {
+	owner := barrier.Owner{UID: root.UID, Group: root.Group, Name: root.Name}
+	owned, err := d.Dependents.Owned(ctx, r.Namespace, owner, b.GVRs())
+	if err != nil {
+		return root.State, fmt.Errorf("the dependents of %s: %w", root.Name, err)
 	}
-	return d.mark(ctx, environment, root.Name, StateGone)
+	if len(owned) > 0 {
+		return d.mark(ctx, environment, b, r, root.Name, StateTerminating)
+	}
+	return d.mark(ctx, environment, b, r, root.Name, StateGone)
 }
 
-func (d *Deleter) mark(ctx context.Context, environment, name string, state State) (State, error) {
-	err := d.Store.change(ctx, environment, func(_ barrier.Record, r *Record) (bool, error) {
-		root := r.Roots[name]
-		if root.State == state {
-			return false, nil
-		}
-		if root.State != StateRetiring && root.State != StateTerminating {
-			return false, fmt.Errorf("roots: %s is %s", name, root.State)
-		}
-		root.State = state
-		r.Roots[name] = root
-		return true, nil
-	})
+// mark records the state of a root decided on b, on condition that the record is still at
+// b's version.
+func (d *Deleter) mark(ctx context.Context, environment string, b barrier.Record, r Record, name string, state State) (State, error) {
+	root := r.Roots[name]
+	if root.State == state {
+		return state, nil
+	}
+	root.State = state
+	r.Roots[name] = root
+	extra := maps.Clone(b.Extra)
+	if err := put(extra, r); err != nil {
+		return "", err
+	}
+	err := d.Store.Writes.CommitExtra(ctx, environment, b, extra)
+	if apierrors.IsConflict(err) {
+		return "", fmt.Errorf("%w: the record of %s changed while %s was decided %s", ErrChanged, environment, name, state)
+	}
 	if err != nil {
 		return "", err
 	}

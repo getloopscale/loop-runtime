@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -116,11 +117,16 @@ type Store struct {
 // Open adds the roots, living in namespace, to the barrier record of an environment. Roots
 // already there are left as they are.
 func (s *Store) Open(ctx context.Context, environment, namespace string) error {
-	return s.Writes.Change(ctx, environment, func(b *barrier.Record) (bool, error) {
-		if _, ok := b.Extra[keyRoots]; ok {
+	return s.Writes.ChangeExtra(ctx, environment, func(b barrier.Record, extra map[string]string) (bool, error) {
+		// The roots are created through the barrier, which admits writes only in the
+		// namespaces on record: a namespace outside them would never be proven empty.
+		if !slices.Contains(b.Namespaces, namespace) {
+			return false, fmt.Errorf("%w: %q is not a namespace of %s", barrier.ErrOutsideEnvironment, namespace, environment)
+		}
+		if _, ok := extra[keyRoots]; ok {
 			return false, nil
 		}
-		return true, put(b, Record{Namespace: namespace, Snapshots: map[int64]map[string]string{}, Roots: map[string]Root{}})
+		return true, put(extra, Record{Namespace: namespace, Snapshots: map[int64]map[string]string{}, Roots: map[string]Root{}})
 	})
 }
 
@@ -151,12 +157,12 @@ func get(b barrier.Record) (Record, error) {
 	return r, nil
 }
 
-func put(b *barrier.Record, r Record) error {
+func put(extra map[string]string, r Record) error {
 	v, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	b.Extra[keyRoots] = string(v)
+	extra[keyRoots] = string(v)
 	return nil
 }
 
@@ -164,16 +170,16 @@ func put(b *barrier.Record, r Record) error {
 // condition that nothing changed since the read; on a conflict it reads and decides again.
 // decide sees the barrier part of the record read-only.
 func (s *Store) change(ctx context.Context, environment string, decide func(barrier.Record, *Record) (bool, error)) error {
-	return s.Writes.Change(ctx, environment, func(b *barrier.Record) (bool, error) {
-		r, err := get(*b)
+	return s.Writes.ChangeExtra(ctx, environment, func(b barrier.Record, extra map[string]string) (bool, error) {
+		r, err := get(b)
 		if err != nil {
 			return false, err
 		}
-		write, err := decide(*b, &r)
+		write, err := decide(b, &r)
 		if err != nil || !write {
 			return false, err
 		}
-		return true, put(b, r)
+		return true, put(extra, r)
 	})
 }
 

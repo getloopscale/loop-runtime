@@ -212,7 +212,7 @@ func environment(t *testing.T, prefix string) string {
 
 func writes() *barrier.Store { return &barrier.Store{Client: admin, Namespace: platformNamespace} }
 
-func verifier(t *testing.T) *exclusion.Verifier {
+func verifier(t *testing.T) *barrier.Verifier {
 	t.Helper()
 	disc, err := discovery.NewDiscoveryClientForConfig(adminCfg)
 	if err != nil {
@@ -222,7 +222,7 @@ func verifier(t *testing.T) *exclusion.Verifier {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &exclusion.Verifier{Client: admin, Discovery: disc, Dynamic: dyn}
+	return &barrier.Verifier{Client: admin, Discovery: disc, Dynamic: dyn}
 }
 
 func waitFor(t *testing.T, what string, cond func() bool) {

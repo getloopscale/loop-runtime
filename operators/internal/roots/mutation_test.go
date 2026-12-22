@@ -45,8 +45,8 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestReuseNeedsAnEarlierRevision"},
 		Cause:    "revision 2 reused a root of revision 3"},
 	{Name: "the retirement commits on the latest record", Edits: []mutationtest.Edit{
-		{File: "retire.go", From: "err = s.Writes.Commit(ctx, p.environment, b)",
-			To: "err = s.Writes.Change(ctx, p.environment, func(cur *barrier.Record) (bool, error) {\n\t\tcur.Extra = b.Extra\n\t\treturn true, nil\n\t})"}},
+		{File: "retire.go", From: "err = s.Writes.CommitExtra(ctx, p.environment, p.record, extra)",
+			To: "err = s.Writes.ChangeExtra(ctx, p.environment, func(_ barrier.Record, cur map[string]string) (bool, error) {\n\t\tcur[keyRoots] = extra[keyRoots]\n\t\treturn true, nil\n\t})"}},
 		CaughtBy: []string{"TestStaleLeaderRetirementIsRefused", "TestAdmissionBetweenPlanAndCommitRefusesTheRetirement"},
 		Cause:    "want the record changed since the decision was taken"},
 	{Name: "a root with a pending write is retired", Edits: []mutationtest.Edit{
@@ -64,7 +64,7 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "the DELETE after the change was not refused"},
 	{Name: "a 404 of the root's collection is absence", Edits: []mutationtest.Edit{
 		{File: "retire.go", From: "return root.State, fmt.Errorf(\"%w: the listing of %s answered 404\", ErrUnknown, root.GVR())",
-			To: "return d.gone(ctx, environment, r.Namespace, root)"}},
+			To: "return d.gone(ctx, environment, b, r, root)"}},
 		CaughtBy: []string{"TestUnservedVersionIsNotAbsence"},
 		Cause:    "an unserved version counted as absence"},
 	{Name: "a root without a UID is deleted by name", Edits: []mutationtest.Edit{
@@ -87,6 +87,23 @@ var mutants = []mutationtest.Mutant{
 		{File: "../barrier/record.go", From: "\t\tdata[k] = v\n", To: "\t\t_ = v\n"}},
 		CaughtBy: []string{"TestRetirementWaitsForPendingWrites"},
 		Cause:    "holds no roots"},
+	{Name: "the decision on a root is written on a newer record", Edits: []mutationtest.Edit{
+		{File: "retire.go", From: "err := d.Store.Writes.CommitExtra(ctx, environment, b, extra)",
+			To: "err := d.Store.Writes.ChangeExtra(ctx, environment, func(_ barrier.Record, cur map[string]string) (bool, error) {\n\t\tcur[keyRoots] = extra[keyRoots]\n\t\treturn true, nil\n\t})"}},
+		CaughtBy: []string{"TestGoneIsDecidedOnTheRecordItRead"},
+		Cause:    "a decision on an older record was written"},
+	{Name: "a root without a UID has no dependents", Edits: []mutationtest.Edit{
+		{File: "../barrier/absence.go", From: "return err != nil || gv.Group == o.Group && ref.Name == o.Name", To: "return false && err != nil && gv.Group == o.Group"}},
+		CaughtBy: []string{"TestRootWithoutAUIDIsNotGoneWhileADependentIsLeft"},
+		Cause:    "with its dependent left"},
+	{Name: "the dependents are looked for only where discovery points", Edits: []mutationtest.Edit{
+		{File: "retire.go", From: "owned, err := d.Dependents.Owned(ctx, r.Namespace, owner, b.GVRs())", To: "owned, err := d.Dependents.Owned(ctx, r.Namespace, owner, nil)"}},
+		CaughtBy: []string{"TestDependentOfARecordedResourceIsFound"},
+		Cause:    "a dependent of a recorded resource"},
+	{Name: "the roots live outside the environment", Edits: []mutationtest.Edit{
+		{File: "record.go", From: "if !slices.Contains(b.Namespaces, namespace) {", To: "if !slices.Contains(b.Namespaces, namespace) && false {"}},
+		CaughtBy: []string{"TestRootsOutsideTheEnvironmentAreRefused"},
+		Cause:    "roots in"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

@@ -26,7 +26,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
-	"github.com/getloopscale/loop-runtime/operators/internal/exclusion"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 )
 
@@ -93,7 +92,7 @@ func store() *roots.Store { return &roots.Store{Writes: writes()} }
 func writes() *barrier.Store { return &barrier.Store{Client: admin, Namespace: platformNamespace} }
 
 func deleter() *roots.Deleter {
-	return &roots.Deleter{Store: store(), Dynamic: dyn, Dependents: &exclusion.Verifier{Client: admin, Discovery: disc, Dynamic: dyn}}
+	return &roots.Deleter{Store: store(), Dynamic: dyn, Dependents: &barrier.Verifier{Client: admin, Discovery: disc, Dynamic: dyn}}
 }
 
 // environment creates an application namespace and opens the roots and barrier records of an
@@ -242,7 +241,10 @@ func (h hookedNamespaced) Delete(ctx context.Context, name string, opts metav1.D
 // a gadget through v2 where a test needs to stop serving the root's version.
 const gadgetGroup = "roots.test"
 
-var gadgetsV2 = schema.GroupVersionResource{Group: gadgetGroup, Version: "v2", Resource: "gadgets"}
+var (
+	gadgetsGVR = schema.GroupVersionResource{Group: gadgetGroup, Version: "v1", Resource: "gadgets"}
+	gadgetsV2  = schema.GroupVersionResource{Group: gadgetGroup, Version: "v2", Resource: "gadgets"}
+)
 
 func gadgetVersion(name string, storage bool) apiextensionsv1.CustomResourceDefinitionVersion {
 	preserve := true

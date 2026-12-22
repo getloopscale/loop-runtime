@@ -10,7 +10,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
@@ -362,4 +365,147 @@ func hasFinalizer(cm *corev1.ConfigMap, f string) bool {
 		}
 	}
 	return false
+}
+
+// gadgetChild is a dependent Gadget that names owner as its owner.
+func gadgetChild(t *testing.T, env, name string, owner metav1.OwnerReference) {
+	t.Helper()
+	obj := &unstructured.Unstructured{}
+	obj.SetAPIVersion(gadgetsGVR.GroupVersion().String())
+	obj.SetKind("Gadget")
+	obj.SetName(name)
+	obj.SetOwnerReferences([]metav1.OwnerReference{owner})
+	if _, err := dyn.Resource(gadgetsGVR).Namespace(env).Create(context.Background(), obj, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// unrecordedRoot leaves a retiring root whose object was created but whose UID was never
+// recorded, and whose object is gone while a dependent of it stays. It returns the UID.
+func unrecordedRoot(t *testing.T, env string) types.UID {
+	t.Helper()
+	ctx := context.Background()
+	confirmed(t, env, 1, 1, component("srv", "a"))
+	_, fresh, err := store().Prepare(ctx, env, 1, 2, []roots.Component{component("srv", "b")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid := create(t, env, fresh[0])
+	gadgetChild(t, env, "srv-r2-child", metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "srv-r2", UID: uid})
+	if err := store().Abandon(ctx, env, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	retire(t, env, 1, "srv-r2")
+	if err := admin.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: env, Name: "srv-r2"}}); err != nil {
+		t.Fatal(err)
+	}
+	return uid
+}
+
+// A root whose UID was never recorded and whose object is gone still has its dependents looked
+// up, by group and name: it is not Gone while one is left.
+func TestRootWithoutAUIDIsNotGoneWhileADependentIsLeft(t *testing.T) {
+	env := environment(t, "orphan")
+	unrecordedRoot(t, env)
+	st, err := deleter().Delete(context.Background(), env, "srv-r2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st != roots.StateTerminating || state(t, env, "srv-r2") != roots.StateTerminating {
+		t.Fatalf("srv-r2 is %s with its dependent left", state(t, env, "srv-r2"))
+	}
+}
+
+// recording records the UID of a root while the dependents are being listed, as a concurrent
+// reconciliation would, and then lists as d does.
+type recording struct {
+	roots.Dependents
+	env, name string
+	uid       types.UID
+}
+
+func (r recording) Owned(ctx context.Context, namespace string, owner barrier.Owner, recorded []schema.GroupVersionResource) ([]string, error) {
+	if err := store().Ready(ctx, r.env, r.name, r.uid); err != nil {
+		return nil, err
+	}
+	return r.Dependents.Owned(ctx, namespace, owner, recorded)
+}
+
+// The decision that a root is gone holds only for the record it was taken on. The UID is
+// recorded while the dependents are listed: nothing is written, and the next call decides on
+// the UID.
+func TestGoneIsDecidedOnTheRecordItRead(t *testing.T) {
+	env := environment(t, "decided")
+	uid := unrecordedRoot(t, env)
+	// The dependent goes too: by name and group nothing is left, and the decision would be
+	// Gone if it held across the change.
+	if err := dyn.Resource(gadgetsGVR).Namespace(env).Delete(context.Background(), "srv-r2-child", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	gadgetChild(t, env, "srv-r2-other", metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "renamed", UID: uid})
+	d := deleter()
+	d.Dependents = recording{Dependents: d.Dependents, env: env, name: "srv-r2", uid: uid}
+	if st, err := d.Delete(context.Background(), env, "srv-r2"); !errors.Is(err, roots.ErrChanged) {
+		t.Fatalf("a decision on an older record was written: state %s, %v", st, err)
+	}
+	if st := state(t, env, "srv-r2"); st != roots.StateRetiring {
+		t.Fatalf("srv-r2 is %s", st)
+	}
+	if st, err := deleter().Delete(context.Background(), env, "srv-r2"); err != nil || st != roots.StateTerminating {
+		t.Fatalf("srv-r2 with a dependent of its UID: state %s, %v", st, err)
+	}
+}
+
+// onlyCore is a discovery that serves the core group alone, as one that missed an aggregated
+// API without an error would.
+type onlyCore struct{ discovery.DiscoveryInterface }
+
+func (d onlyCore) ServerPreferredNamespacedResources() ([]*metav1.APIResourceList, error) {
+	lists, err := d.DiscoveryInterface.ServerPreferredNamespacedResources()
+	var out []*metav1.APIResourceList
+	for _, l := range lists {
+		if l.GroupVersion == "v1" {
+			out = append(out, l)
+		}
+	}
+	return out, err
+}
+
+// A dependent of a resource the operator wrote to is looked for even when discovery leaves
+// that resource out.
+func TestDependentOfARecordedResourceIsFound(t *testing.T) {
+	env := environment(t, "recorded")
+	ctx := context.Background()
+	confirmed(t, env, 1, 1, component("srv", "a"))
+	confirmed(t, env, 1, 2, component("srv", "b"))
+	retire(t, env, 1, "srv-r1")
+	root := object(t, env, "srv-r1")
+	gadgetChild(t, env, "srv-r1-child", metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: root.Name, UID: root.UID})
+	if err := writes().Admit(ctx, env, barrier.Attempt{ID: "gadget", Writer: "loop-runtime-operator", Verb: barrier.VerbCreate,
+		Group: gadgetsGVR.Group, Version: gadgetsGVR.Version, Resource: gadgetsGVR.Resource, Namespace: env, Name: "srv-r1-child", Generation: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	d := deleter()
+	d.Dependents = &barrier.Verifier{Client: admin, Discovery: onlyCore{disc}, Dynamic: dyn}
+	if st, err := d.Delete(ctx, env, "srv-r1"); err != nil || st != roots.StateTerminating {
+		t.Fatalf("srv-r1 with a dependent of a recorded resource: state %s, %v", st, err)
+	}
+}
+
+// The roots of an environment live in a namespace of its record.
+func TestRootsOutsideTheEnvironmentAreRefused(t *testing.T) {
+	env := environment(t, "outside")
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "outside-other-"}}
+	if err := admin.Create(context.Background(), ns); err != nil {
+		t.Fatal(err)
+	}
+	if err := writes().Open(context.Background(), ns.Name, 1, ns.Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := store().Open(context.Background(), ns.Name, env); !errors.Is(err, barrier.ErrOutsideEnvironment) {
+		t.Fatalf("roots in %s for the environment %s: %v", env, ns.Name, err)
+	}
 }

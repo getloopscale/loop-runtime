@@ -1,18 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
-// Package exclusion ends an environment: its namespaces hold only what the operator created,
-// and the environment is marked deleted only after a complete listing found nothing left.
+// Package exclusion keeps an environment's namespaces to what the operator created in them.
 //
 // An environment's namespaces carry ExclusiveLabel from their creation. The admission webhook
 // refuses every CREATE in them by anyone but the operator and the control-plane users that
-// populate every namespace, and refuses any change of the label by anyone else. So the
-// deletion of the namespaces removes nothing that belongs to someone else.
-//
-// Absence is concluded per namespace: a namespace that no longer exists is empty; a
-// terminating one is empty only when every namespaced resource the API serves was listed
-// in it and every listing came back empty. A group the API cannot discover makes the listing
-// incomplete, and an incomplete listing never proves absence.
+// populate every namespace, and refuses any change of the label by anyone else, through the
+// namespace or its subresources. So the deletion of the namespaces removes nothing that
+// belongs to someone else. The proof that they are empty, which ends the environment, is
+// barrier.Verifier's.
 package exclusion
 
 import (
@@ -26,11 +22,13 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 )
 
 const (
 	// ExclusiveLabel marks a namespace of an environment; its value is the environment.
-	ExclusiveLabel = "runtime.getloopscale.com/environment"
+	ExclusiveLabel = barrier.EnvironmentLabel
 	// WebhookName is the name the admission webhook is registered under.
 	WebhookName = "exclusive.runtime.getloopscale.com"
 

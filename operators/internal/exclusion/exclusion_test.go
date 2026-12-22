@@ -102,7 +102,7 @@ func TestNamespaceFinalizesOnlyAfterAFullListing(t *testing.T) {
 	})
 	emptied(t, env)
 	err := v.Finish(ctx, writes(), env)
-	if !errors.Is(err, exclusion.ErrIncompleteListing) {
+	if !errors.Is(err, barrier.ErrIncompleteListing) {
 		t.Fatalf("the environment was finished with a group it could not list: %v", err)
 	}
 	notDeleted(t, env)
@@ -127,7 +127,7 @@ func TestAbsenceNeedsATerminatingNamespaceListedEmpty(t *testing.T) {
 	if err := writes().Close(ctx, env); err != nil {
 		t.Fatal(err)
 	}
-	if err := v.Finish(ctx, writes(), env); !errors.Is(err, exclusion.ErrNotAbsent) {
+	if err := v.Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotAbsent) {
 		t.Fatalf("an active namespace counted as absent: %v", err)
 	}
 	notDeleted(t, env)
@@ -138,7 +138,7 @@ func TestAbsenceNeedsATerminatingNamespaceListedEmpty(t *testing.T) {
 	if err := operator.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := v.Finish(ctx, writes(), env); !errors.Is(err, exclusion.ErrNotAbsent) || !strings.Contains(err.Error(), "configmaps/left") {
+	if err := v.Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotAbsent) || !strings.Contains(err.Error(), "configmaps/left") {
 		t.Fatalf("a namespace with an object left counted as absent: %v", err)
 	}
 	notDeleted(t, env)
@@ -158,7 +158,7 @@ func TestFailedListingIsNotAbsence(t *testing.T) {
 	emptied(t, env)
 	v := verifier(t)
 	v.Dynamic = failingList{Interface: v.Dynamic, resource: "configmaps"}
-	if err := v.Finish(ctx, writes(), env); !errors.Is(err, exclusion.ErrIncompleteListing) {
+	if err := v.Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrIncompleteListing) {
 		t.Fatalf("the environment was finished without listing its configmaps: %v", err)
 	}
 	notDeleted(t, env)
@@ -219,7 +219,7 @@ func TestNamespaceNotOnRecordRefusesTheEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	emptied(t, env)
-	if err := verifier(t).Finish(ctx, writes(), env); !errors.Is(err, exclusion.ErrNotAbsent) {
+	if err := verifier(t).Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotAbsent) {
 		t.Fatalf("the end left a namespace of the environment unlisted: %v", err)
 	}
 	notDeleted(t, env)
@@ -231,7 +231,7 @@ func TestPagedListingIsIncomplete(t *testing.T) {
 	emptied(t, env)
 	v := verifier(t)
 	v.Dynamic = hookedList{Interface: v.Dynamic, paged: true}
-	if err := v.Finish(context.Background(), writes(), env); !errors.Is(err, exclusion.ErrIncompleteListing) {
+	if err := v.Finish(context.Background(), writes(), env); !errors.Is(err, barrier.ErrIncompleteListing) {
 		t.Fatalf("a first page counted as the whole listing: %v", err)
 	}
 	notDeleted(t, env)
@@ -252,7 +252,7 @@ func TestRecordedResourceIsListedEvenWhenDiscoveryOmitsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	emptied(t, env)
-	if err := verifier(t).Finish(ctx, writes(), env); !errors.Is(err, exclusion.ErrIncompleteListing) {
+	if err := verifier(t).Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrIncompleteListing) {
 		t.Fatalf("a resource the operator wrote to went unlisted: %v", err)
 	}
 	notDeleted(t, env)
@@ -265,7 +265,7 @@ func TestDiscoveryWithoutTheCoreGroupIsIncomplete(t *testing.T) {
 	emptied(t, env)
 	v := verifier(t)
 	v.Discovery = withoutCore{v.Discovery}
-	if err := v.Finish(context.Background(), writes(), env); !errors.Is(err, exclusion.ErrIncompleteListing) {
+	if err := v.Finish(context.Background(), writes(), env); !errors.Is(err, barrier.ErrIncompleteListing) {
 		t.Fatalf("a discovery without the core group counted as complete: %v", err)
 	}
 	notDeleted(t, env)

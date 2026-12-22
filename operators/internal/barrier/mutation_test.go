@@ -49,7 +49,7 @@ var mutants = []mutant{
 		[]string{"TestAdmissionAfterCloseIsRefused", "TestEvidenceOfAnotherAttemptNeverEndsAPendingCreate"}},
 	{"an older generation is admitted", []edit{{"record.go", "if a.Generation != r.Generation {", "if false {"}},
 		[]string{"TestAttemptOfAnOlderGenerationIsRefused"}},
-	{"the deletion does not wait for pending writes", []edit{{"record.go", "if !r.Drained() {", "if r.Phase == PhaseOpen {"}},
+	{"the deletion does not wait for pending writes", []edit{{"absence.go", "if !r.Drained() {", "if r.Phase == PhaseOpen {"}},
 		[]string{"TestDeletionWaitsForEveryPendingWrite", "TestResolutionNeedsDeliveredEvidence"}},
 	{"an update without a precondition is sent", []edit{{"writer.go", `if err != nil || rv == 0 || obj.GetUID() == "" {`, `if _, _ = rv, err; obj.GetUID() == "" {`}},
 		[]string{"TestUpdateWithoutAPreconditionIsNeverSent"}},
@@ -81,6 +81,16 @@ var mutants = []mutant{
 	{"the attempt is taken from the object", []edit{{"webhook.go", "gen, id, err := parseFieldManager(opts.FieldManager)",
 		`gen, id, err := int64(1), obj.Metadata.Annotations["runtime.getloopscale.com/attempt"], error(nil)`}},
 		[]string{"TestAttemptIdentityComesFromTheRequest"}},
+	{"a write outside the environment's namespaces is admitted", []edit{{"record.go", "if !slices.Contains(r.Namespaces, a.Namespace) {", "if false {"}},
+		[]string{"TestAttemptOutsideTheEnvironmentIsRefused"}},
+	{"the deletion takes a proof of an older record", []edit{{"record.go", "if r.version != proof.version {", "if false {"}},
+		[]string{"TestDeletionNeedsAProofOfThisRecord"}},
+	{"an extra key overwrites the barrier's own", []edit{{"record.go", "if ownKey(k) {\n\t\t\treturn fmt.Errorf(\"barrier: extra key", "if false {\n\t\t\treturn fmt.Errorf(\"barrier: extra key"}},
+		[]string{"TestExtraNeverWritesTheBarrierState"}},
+	{"the extra keys' decision edits the record it is shown", []edit{{"record.go", "write, err := decide(r.copy(), extra)", "write, err := decide(*r, extra)"}},
+		[]string{"TestExtraNeverWritesTheBarrierState"}},
+	{"the extra keys are committed with the caller's record", []edit{{"record.go", "r.Extra = maps.Clone(extra)\n\treturn s.write(ctx, environment, r)", "read.Extra = maps.Clone(extra)\n\treturn s.write(ctx, environment, read)"}},
+		[]string{"TestExtraNeverWritesTheBarrierState"}},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

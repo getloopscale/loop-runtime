@@ -101,7 +101,7 @@ func notDeletable(t *testing.T, env string, a barrier.Attempt) {
 	if err := adminStore().Close(ctx, env); err != nil {
 		t.Fatal(err)
 	}
-	if err := adminStore().MarkDeleted(ctx, env); !errors.Is(err, barrier.ErrNotDrained) {
+	if err := verifier(t).Finish(ctx, adminStore(), env); !errors.Is(err, barrier.ErrNotDrained) {
 		t.Fatalf("the environment was deleted with %s pending (%v)", a.ID, err)
 	}
 }
@@ -109,6 +109,13 @@ func notDeletable(t *testing.T, env string, a barrier.Attempt) {
 // endAndDelete lets the held write end, resolves it on what the writer can read and deletes
 // the environment.
 func endAndDelete(t *testing.T, w *barrier.Writer, release func(), done <-chan struct{}) {
+	t.Helper()
+	end(t, w, release, done)
+	deleteEnvironment(t, w.Environment)
+}
+
+// end lets the held write end and resolves it on what the writer can read.
+func end(t *testing.T, w *barrier.Writer, release func(), done <-chan struct{}) {
 	t.Helper()
 	ctx := context.Background()
 	release()
@@ -119,9 +126,6 @@ func endAndDelete(t *testing.T, w *barrier.Writer, release func(), done <-chan s
 	}
 	if len(open) != 0 {
 		t.Fatalf("the ended write is still pending: %+v", open)
-	}
-	if err := adminStore().MarkDeleted(ctx, w.Environment); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -187,10 +191,11 @@ func TestCreateOfAnotherObjectWithTheSameNameIsNotEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	notDeletable(t, env, a)
-	endAndDelete(t, w, release, done)
+	end(t, w, release, done)
 	if !exists(t, env, "clone") {
 		t.Fatal("the held CREATE should have stored its object once the other was gone")
 	}
+	deleteEnvironment(t, env)
 }
 
 // The first CREATE of an object is held with its answer lost; the environment closes; a
@@ -263,9 +268,7 @@ func TestAdmissionAfterCloseIsRefused(t *testing.T) {
 	if r := record(t, env); r.Phase != barrier.PhaseClosing || len(r.Pending) != 0 {
 		t.Fatalf("record %s with %d pending, want Closing with none", r.Phase, len(r.Pending))
 	}
-	if err := adminStore().MarkDeleted(context.Background(), env); err != nil {
-		t.Fatal(err)
-	}
+	deleteEnvironment(t, env)
 }
 
 // The resolution of a stored CREATE reads the record; before its update lands, the webhook
