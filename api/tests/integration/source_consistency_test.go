@@ -5,12 +5,16 @@ package integration
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	loopruntimedb "github.com/getloopscale/loop-runtime/api/internal/db"
@@ -21,12 +25,22 @@ import (
 // A reference resolves only to an object that is stored, and an object is
 // removed only after its removal was recorded, so a crash at any step leaves
 // either a reference with its object or a removal that the next run finishes.
-// Publishing, resolving and collecting take one lock per tenant and digest.
+// Every object is written under the id of the attempt that wrote it, so a
+// removal, however late it lands, reaches only an object nothing names again.
+//
+// The tests order concurrent steps with barriers the database reports: each
+// actor runs on its own connection, whose backend PID is known, and a step is
+// known to wait for another when pg_blocking_pids says so. Time moves through
+// the Now of the collector and the reconciler, never by rewriting rows, and a
+// lost connection is the termination of the one PID that held it.
+
+const consistencyBytes = "archive"
 
 type consistencyFixture struct {
 	t             *testing.T
 	tenant, other string
 	sources       *store.PostgresSourceArchiveStore // the worker pool, as the collector and the webhook path use it
+	db            *pgxpool.Pool                     // reads and probes of the test itself
 	objects       *dirObjects
 }
 
@@ -44,7 +58,8 @@ func newConsistencyFixture(t *testing.T, prefix string) consistencyFixture {
 		projectCapCleanup(t, seed, owner)
 		forgetSources(t, f.tenant, f.other)
 	})
-	f.sources = &store.PostgresSourceArchiveStore{DB: &loopruntimedb.PgxAdapter{Pool: workerPool(t)}}
+	f.db = workerPool(t)
+	f.sources = &store.PostgresSourceArchiveStore{DB: &loopruntimedb.PgxAdapter{Pool: f.db}}
 	f.objects = &dirObjects{root: t.TempDir()}
 	return f
 }
@@ -61,32 +76,347 @@ func forgetSources(t *testing.T, tenants ...string) {
 }
 
 func (f consistencyFixture) record(digest string) sourcearchive.Record {
-	return sourcearchive.Record{Archive: sourcearchive.Archive{Digest: digest, Size: 7}, Origin: sourcearchive.OriginUpload, CommitSHA: strings.Repeat("c", 40)}
+	return sourcearchive.Record{Archive: sourcearchive.Archive{Digest: digest, Size: int64(len(consistencyBytes))}, Origin: sourcearchive.OriginUpload, CommitSHA: strings.Repeat("c", 40)}
 }
 
-func (f consistencyFixture) storeObject(digest string) func(context.Context) error {
-	return func(ctx context.Context) error {
-		return f.objects.Upload(ctx, journeyBucket, sourcearchive.ObjectKey(f.tenant, digest), strings.NewReader("archive"))
+// storeObject writes the archive's bytes under the key the publish names.
+func (f consistencyFixture) storeObject() func(context.Context, string) error {
+	return func(ctx context.Context, key string) error {
+		return f.objects.Upload(ctx, journeyBucket, key, strings.NewReader(consistencyBytes))
 	}
 }
 
-func (f consistencyFixture) queued(t *testing.T, digest string) bool {
+// countingStore is storeObject that counts its calls.
+func (f consistencyFixture) countingStore(calls *atomic.Int32) func(context.Context, string) error {
+	return func(ctx context.Context, key string) error {
+		calls.Add(1)
+		return f.storeObject()(ctx, key)
+	}
+}
+
+// resolvesIntact requires ref to resolve and its object to hold the archive's bytes.
+func (f consistencyFixture) resolvesIntact(t *testing.T, ref string) sourcearchive.Record {
 	t.Helper()
-	var n int
-	if err := workerPool(t).QueryRow(context.Background(),
-		`SELECT count(*) FROM source_archive_deletions WHERE tenant_id = $1 AND digest = $2`, f.tenant, digest).Scan(&n); err != nil {
+	rec, err := f.sources.Lookup(context.Background(), f.tenant, ref)
+	if err != nil {
+		t.Fatalf("%s does not resolve: %v", ref, err)
+	}
+	if got := string(f.objects.read(t, journeyBucket, sourcearchive.ObjectKey(f.tenant, rec.Digest, rec.ObjectID))); got != consistencyBytes {
+		t.Fatalf("the object %s of %s holds %q", rec.ObjectID, ref, got)
+	}
+	return rec
+}
+
+// queuedObject reports whether the removal of one object is queued.
+func (f consistencyFixture) queuedObject(t *testing.T, objectID string) bool {
+	t.Helper()
+	var queued bool
+	if err := f.db.QueryRow(context.Background(),
+		`SELECT EXISTS (SELECT 1 FROM source_archive_deletions WHERE tenant_id = $1 AND object_id = $2::uuid)`, f.tenant, objectID).Scan(&queued); err != nil {
 		t.Fatalf("read the deletion queue: %v", err)
 	}
-	return n > 0
+	return queued
 }
 
-func (f consistencyFixture) reconciler() *sourcearchive.Reconciler {
-	return &sourcearchive.Reconciler{Store: f.sources, Objects: f.objects, Bucket: journeyBucket}
+// queuedRows counts the queued removals of the tenant.
+func (f consistencyFixture) queuedRows(t *testing.T) int {
+	t.Helper()
+	var n int
+	if err := f.db.QueryRow(context.Background(),
+		`SELECT count(*) FROM source_archive_deletions WHERE tenant_id = $1`, f.tenant).Scan(&n); err != nil {
+		t.Fatalf("read the deletion queue: %v", err)
+	}
+	return n
 }
 
-func (f consistencyFixture) collector(objects sourcearchive.ObjectRemover) *sourcearchive.Collector {
-	return &sourcearchive.Collector{Store: f.sources, Objects: objects, Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour}
+// tenantObjects lists the stored objects of the tenant.
+func (f consistencyFixture) tenantObjects(t *testing.T) []sourcearchive.Stored {
+	t.Helper()
+	keys, err := f.objects.list(context.Background(), journeyBucket, f.tenant+"/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []sourcearchive.Stored
+	for _, k := range keys {
+		st, ok := sourcearchive.ParseObjectKey(k)
+		if !ok {
+			t.Fatalf("a stored key is not a source object: %s", k)
+		}
+		out = append(out, st)
+	}
+	return out
 }
+
+// seedObject stores an object nothing in the database names, as a write that
+// landed after its attempt was gone leaves.
+func (f consistencyFixture) seedObject(t *testing.T, digest string) sourcearchive.Stored {
+	t.Helper()
+	st := sourcearchive.Stored{TenantID: f.tenant, Digest: digest, ObjectID: newObjectID(t)}
+	if err := f.storeObject()(context.Background(), st.Key()); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func newObjectID(t *testing.T) string {
+	t.Helper()
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		t.Fatal(err)
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// collectorAt is a collector whose clock reads at.
+func (f consistencyFixture) collectorAt(sources sourcearchive.CollectableStore, objects sourcearchive.ObjectRemover, at time.Time) *sourcearchive.Collector {
+	return &sourcearchive.Collector{Store: sources, Objects: objects, Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour, Now: func() time.Time { return at }}
+}
+
+// reconcilerAt is a reconciler whose clock reads at.
+func (f consistencyFixture) reconcilerAt(sources sourcearchive.ReconcileStore, objects sourcearchive.ObjectLister, at time.Time) *sourcearchive.Reconciler {
+	return &sourcearchive.Reconciler{Store: sources, Objects: objects, Bucket: journeyBucket, Now: func() time.Time { return at }}
+}
+
+// unused is a time at which every archive of the tenant is past the
+// collector's window and every unfinished publish past the reconciler's.
+func unused() time.Time { return time.Now().Add(60 * 24 * time.Hour) }
+
+func (f consistencyFixture) deleteTenantOn(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := store.NewTenantStoreSqlc(&loopruntimedb.PgxAdapter{Pool: pool}).DeleteTenantsFKOrdered(ctx, []string{f.tenant})
+	return err
+}
+
+// --- sessions with a known PID and the barriers the database reports ---
+
+// session is one database connection with a known backend PID, and a store
+// whose every transaction runs on it.
+type session struct {
+	pool    *pgxpool.Pool
+	pid     int32
+	sources *store.PostgresSourceArchiveStore
+}
+
+func (f consistencyFixture) session(t *testing.T) session {
+	t.Helper()
+	ctx := context.Background()
+	cfg, err := pgxpool.ParseConfig(seedDBURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MaxConns, cfg.MinConns = 1, 0
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	var pid int32
+	if err := pool.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("open a session: %v", err)
+	}
+	return session{pool: pool, pid: pid, sources: &store.PostgresSourceArchiveStore{DB: &loopruntimedb.PgxAdapter{Pool: pool}}}
+}
+
+// barrierDeadline only turns a hang into a failure; no step relies on it.
+const barrierDeadline = 60 * time.Second
+
+// awaitBlockedBy returns once the session waiter waits for a lock the session
+// holder holds.
+func (f consistencyFixture) awaitBlockedBy(t *testing.T, waiter, holder session) {
+	t.Helper()
+	deadline := time.Now().Add(barrierDeadline)
+	for {
+		var blocked bool
+		if err := f.db.QueryRow(context.Background(),
+			`SELECT $2::int = ANY(pg_blocking_pids($1::int))`, waiter.pid, holder.pid).Scan(&blocked); err != nil {
+			t.Fatalf("read pg_blocking_pids: %v", err)
+		}
+		if blocked {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("session %d never waited for session %d", waiter.pid, holder.pid)
+		}
+	}
+}
+
+// terminate ends one session, as a lost connection does, and returns once the
+// server no longer runs it: its transaction is rolled back and its locks free.
+func (f consistencyFixture) terminate(t *testing.T, s session) {
+	t.Helper()
+	ctx := context.Background()
+	var ended bool
+	if err := f.db.QueryRow(ctx, `SELECT pg_terminate_backend($1)`, s.pid).Scan(&ended); err != nil || !ended {
+		t.Fatalf("terminate session %d: %v, %v", s.pid, ended, err)
+	}
+	deadline := time.Now().Add(barrierDeadline)
+	for {
+		var running bool
+		if err := f.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)`, s.pid).Scan(&running); err != nil {
+			t.Fatal(err)
+		}
+		if !running {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("session %d still runs after its termination", s.pid)
+		}
+	}
+}
+
+// parkTeamDeletion starts the deletion of the tenant on its own session and
+// returns once it waits at the subscriptions step, after it locked the tenant
+// and queued its sources. Committing the blocker lets it go on.
+func (f consistencyFixture) parkTeamDeletion(t *testing.T) (deletion, blocker session, commitBlocker func(), deleted <-chan error) {
+	t.Helper()
+	ctx := context.Background()
+	blocker, deletion = f.session(t), f.session(t)
+	tx, err := blocker.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM subscriptions WHERE tenant_id = $1 FOR UPDATE`, f.tenant); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- f.deleteTenantOn(ctx, deletion.pool) }()
+	f.awaitBlockedBy(t, deletion, blocker)
+	return deletion, blocker, func() {
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}, done
+}
+
+// gate holds a step until released, and says when the step reached it.
+type gate struct {
+	reached, release chan struct{}
+	once             sync.Once
+}
+
+func newGate() *gate { return &gate{reached: make(chan struct{}), release: make(chan struct{})} }
+
+func (g *gate) pass() {
+	g.once.Do(func() { close(g.reached) })
+	<-g.release
+}
+
+// gatedStore stores the object once the gate opens.
+func (f consistencyFixture) gatedStore(g *gate) func(context.Context, string) error {
+	return func(ctx context.Context, key string) error {
+		g.pass()
+		return f.storeObject()(ctx, key)
+	}
+}
+
+// gatedObjects holds the removal of one key at its gate, then lands it
+// whatever happened to the session that asked for it: a DELETE in flight.
+type gatedObjects struct {
+	*dirObjects
+	key    string
+	gate   *gate
+	landed chan struct{}
+	once   sync.Once
+}
+
+func (g *gatedObjects) Remove(ctx context.Context, bucket, key string) error {
+	if key != g.key {
+		return g.dirObjects.Remove(ctx, bucket, key)
+	}
+	g.gate.pass()
+	err := g.dirObjects.Remove(context.Background(), bucket, key)
+	g.once.Do(func() { close(g.landed) })
+	return err
+}
+
+func (f consistencyFixture) gatedRemoval(key string) *gatedObjects {
+	return &gatedObjects{dirObjects: f.objects, key: key, gate: newGate(), landed: make(chan struct{})}
+}
+
+// failingRemoverOnce fails its first n removals, after optionally removing the
+// object, as a removal that succeeded and then lost its confirmation would.
+type failingRemoverOnce struct {
+	objects     *dirObjects
+	failures    int
+	removeFirst bool
+}
+
+func (r *failingRemoverOnce) Remove(ctx context.Context, bucket, key string) error {
+	if r.failures > 0 {
+		r.failures--
+		if r.removeFirst {
+			if err := r.objects.Remove(ctx, bucket, key); err != nil {
+				return err
+			}
+		}
+		return errors.New("the process stopped")
+	}
+	return r.objects.Remove(ctx, bucket, key)
+}
+
+// queueRemovalOf publishes ref and has the collector queue the removal of its
+// object without removing it, as a collector that stopped after queueing does.
+func (f consistencyFixture) queueRemovalOf(t *testing.T, ref, digest string) sourcearchive.Record {
+	t.Helper()
+	ctx := context.Background()
+	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject()); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.resolvesIntact(t, ref)
+	if _, err := f.collectorAt(f.sources, &failingRemoverOnce{objects: f.objects, failures: 1 << 20}, unused()).RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !f.queuedObject(t, rec.ObjectID) {
+		t.Fatal("the collector queued no removal")
+	}
+	return rec
+}
+
+// accountedFor requires that every stored object of the tenant has a
+// reference, a publish in flight or a queued removal naming it: the protocol
+// leaves nothing for the reconciler on its own paths, only after a store it no
+// longer controls (a lost connection).
+func (f consistencyFixture) accountedFor(t *testing.T) {
+	t.Helper()
+	for _, st := range f.tenantObjects(t) {
+		var accounted bool
+		if err := f.db.QueryRow(context.Background(), `SELECT
+			EXISTS (SELECT 1 FROM source_archives WHERE tenant_id = $1 AND object_id = $2::uuid)
+			OR EXISTS (SELECT 1 FROM source_publications WHERE tenant_id = $1 AND publication_id = $2::uuid)
+			OR EXISTS (SELECT 1 FROM source_archive_deletions WHERE tenant_id = $1 AND object_id = $2::uuid)`,
+			f.tenant, st.ObjectID).Scan(&accounted); err != nil {
+			t.Fatal(err)
+		}
+		if !accounted {
+			t.Fatalf("the object %s is stored with no reference, publish or queued removal: only the reconciler would find it", st.Key())
+		}
+	}
+}
+
+// settledWithoutTheTeam runs the collector and the reconciler with every
+// window past, then requires that nothing of the deleted team is stored or
+// queued: an object no reference names is removed by a later run, whatever
+// order the steps ran in.
+func (f consistencyFixture) settledWithoutTheTeam(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := f.collectorAt(f.sources, f.objects, unused()).RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.reconcilerAt(f.sources, f.objects, unused()).RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if left := f.tenantObjects(t); len(left) > 0 {
+		t.Fatalf("objects of the deleted team are still stored after the collector and the reconciler ran: %v", left)
+	}
+	if n := f.queuedRows(t); n > 0 {
+		t.Fatalf("%d removals of the deleted team are still queued after the collector ran", n)
+	}
+}
+
+// --- publishing and resolving ---
 
 func TestAReferenceResolvesOnlyOnceItsObjectIsStored(t *testing.T) {
 	f := newConsistencyFixture(t, "src-publish")
@@ -96,7 +426,7 @@ func TestAReferenceResolvesOnlyOnceItsObjectIsStored(t *testing.T) {
 
 	// The object is being stored: the reference does not resolve yet.
 	var during error
-	err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), func(ctx context.Context) error {
+	err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), func(ctx context.Context, _ string) error {
 		_, during = f.sources.Lookup(ctx, f.tenant, ref)
 		return errors.New("connection reset by peer")
 	})
@@ -115,11 +445,11 @@ func TestAReferenceResolvesOnlyOnceItsObjectIsStored(t *testing.T) {
 	}
 
 	// The retry publishes it.
-	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject(digest)); err != nil {
+	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject()); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
-	if got, err := f.sources.Lookup(ctx, f.tenant, ref); err != nil || got.Digest != digest {
-		t.Fatalf("after the retry Lookup = %+v, %v", got, err)
+	if got := f.resolvesIntact(t, ref); got.Digest != digest {
+		t.Fatalf("after the retry the reference resolves to %+v", got)
 	}
 	if got, err := f.sources.Uploads(ctx, f.tenant, ref); err != nil || len(got) != 1 {
 		t.Fatalf("after the retry the provenance is %+v, %v; want one upload", got, err)
@@ -133,11 +463,12 @@ func TestAResolutionWaitsForTheCollectorOfItsArchive(t *testing.T) {
 	ctx := context.Background()
 	digest := strings.Repeat("b", 64)
 	ref := sourcearchive.UploadRef(digest)
-	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject(digest)); err != nil {
+	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject()); err != nil {
 		t.Fatal(err)
 	}
 
-	tx, err := workerPool(t).Begin(ctx)
+	collector, resolver := f.session(t), f.session(t)
+	tx, err := collector.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,52 +478,41 @@ func TestAResolutionWaitsForTheCollectorOfItsArchive(t *testing.T) {
 	}
 	resolved := make(chan error, 1)
 	go func() {
-		_, err := f.sources.Lookup(ctx, f.tenant, ref)
+		_, err := resolver.sources.Lookup(ctx, f.tenant, ref)
 		resolved <- err
 	}()
-	select {
-	case err := <-resolved:
-		t.Fatalf("Lookup returned (%v) while the collector held the archive's lock", err)
-	case <-time.After(500 * time.Millisecond):
-	}
+	f.awaitBlockedBy(t, resolver, collector)
 	if _, err := tx.Exec(ctx, `DELETE FROM source_archives WHERE tenant_id = $1 AND digest = $2`, f.tenant, digest); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-resolved:
-		if !errors.Is(err, sourcearchive.ErrNotRecorded) {
-			t.Fatalf("Lookup after the collector deleted the reference = %v, want ErrNotRecorded", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Lookup never returned")
+	if err := <-resolved; !errors.Is(err, sourcearchive.ErrNotRecorded) {
+		t.Fatalf("Lookup after the collector deleted the reference = %v, want ErrNotRecorded", err)
 	}
 }
 
-// failingRemoverOnce fails its first n removals, after optionally removing the
-// object, as a removal that succeeded and then lost its confirmation would.
-type failingRemoverOnce struct {
-	objects      *dirObjects
-	failures     int
-	removeFirst  bool
-	removalsSeen int
+// Two references of one archive resolve to one object: a publish of a second
+// reference reuses the object the first resolves to and stores nothing.
+func TestASecondReferenceOfAnArchiveReusesItsObject(t *testing.T) {
+	f := newConsistencyFixture(t, "src-reuse")
+	ctx := context.Background()
+	digest := strings.Repeat("9", 64)
+	if err := f.sources.Publish(ctx, f.tenant, "ref-first", f.record(digest), f.storeObject()); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	if err := f.sources.Publish(ctx, f.tenant, "ref-second", f.record(digest), f.countingStore(&calls)); err != nil {
+		t.Fatal(err)
+	}
+	first, second := f.resolvesIntact(t, "ref-first"), f.resolvesIntact(t, "ref-second")
+	if calls.Load() != 0 || first.ObjectID != second.ObjectID {
+		t.Fatalf("the second reference stored %d objects and resolves to %s, the first to %s", calls.Load(), second.ObjectID, first.ObjectID)
+	}
 }
 
-func (r *failingRemoverOnce) Remove(ctx context.Context, bucket, key string) error {
-	r.removalsSeen++
-	if r.failures > 0 {
-		r.failures--
-		if r.removeFirst {
-			if err := r.objects.Remove(ctx, bucket, key); err != nil {
-				return err
-			}
-		}
-		return errors.New("the process stopped")
-	}
-	return r.objects.Remove(ctx, bucket, key)
-}
+// --- collecting ---
 
 func TestACollectionIsRecordedBeforeTheObjectGoesAndFinishesAfterARestart(t *testing.T) {
 	for _, removeFirst := range []bool{false, true} {
@@ -205,16 +525,16 @@ func TestACollectionIsRecordedBeforeTheObjectGoesAndFinishesAfterARestart(t *tes
 			ctx := context.Background()
 			digest := strings.Repeat("c", 64)
 			ref := sourcearchive.UploadRef(digest)
-			if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject(digest)); err != nil {
+			if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject()); err != nil {
 				t.Fatal(err)
 			}
-			backdate(t, f.tenant, 60*24*time.Hour)
+			rec := f.resolvesIntact(t, ref)
 
 			first := &failingRemoverOnce{objects: f.objects, failures: 1, removeFirst: removeFirst}
-			if n, err := f.collector(first).RunOnce(ctx); err != nil || n != 0 {
+			if n, err := f.collectorAt(f.sources, first, unused()).RunOnce(ctx); err != nil || n != 0 {
 				t.Fatalf("first run = %d, %v; want nothing confirmed", n, err)
 			}
-			if !f.queued(t, digest) {
+			if !f.queuedObject(t, rec.ObjectID) {
 				t.Fatal("the removal was not recorded before the object was removed")
 			}
 			if _, err := f.sources.Lookup(ctx, f.tenant, ref); !errors.Is(err, sourcearchive.ErrNotRecorded) {
@@ -222,424 +542,513 @@ func TestACollectionIsRecordedBeforeTheObjectGoesAndFinishesAfterARestart(t *tes
 			}
 
 			// A new collector, as after a restart, finishes the removal.
-			if n, err := f.collector(f.objects).RunOnce(ctx); err != nil || n != 1 {
+			if n, err := f.collectorAt(f.sources, f.objects, unused()).RunOnce(ctx); err != nil || n != 1 {
 				t.Fatalf("second run = %d, %v; want the removal finished", n, err)
 			}
-			if f.queued(t, digest) || f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, digest)) {
+			if f.queuedObject(t, rec.ObjectID) || f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, digest, rec.ObjectID)) {
 				t.Fatal("the recorded removal was not finished")
 			}
 		})
 	}
 }
 
-// Publishing an archive whose removal is recorded but not done cancels the
-// removal: the object the publish stores is not removed afterwards.
-func TestAPublishCancelsAPendingRemovalOfItsArchive(t *testing.T) {
-	f := newConsistencyFixture(t, "src-cancel")
+// Publishing an archive whose removal is queued writes another object: the
+// queued removal goes on, and reaches only the object it queued.
+func TestARepublishWhileARemovalIsQueuedWritesAnotherObject(t *testing.T) {
+	f := newConsistencyFixture(t, "src-republish")
 	ctx := context.Background()
 	digest := strings.Repeat("d", 64)
 	ref := sourcearchive.UploadRef(digest)
-	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject(digest)); err != nil {
-		t.Fatal(err)
-	}
-	backdate(t, f.tenant, 60*24*time.Hour)
-	if _, err := f.collector(&failingRemoverOnce{objects: f.objects, failures: 1}).RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if !f.queued(t, digest) {
-		t.Fatal("no removal recorded")
-	}
+	old := f.queueRemovalOf(t, ref, digest)
 
-	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject(digest)); err != nil {
+	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject()); err != nil {
 		t.Fatalf("publish again: %v", err)
 	}
-	if f.queued(t, digest) {
-		t.Fatal("the publish left the removal of its own archive queued")
+	again := f.resolvesIntact(t, ref)
+	if again.ObjectID == old.ObjectID {
+		t.Fatalf("the publish wrote the object whose removal is queued, %s", old.ObjectID)
 	}
-	if _, err := f.collector(f.objects).RunOnce(ctx); err != nil {
+	if !f.queuedObject(t, old.ObjectID) {
+		t.Fatal("the publish took the queued removal of the old object")
+	}
+	if _, err := f.collectorAt(f.sources, f.objects, time.Now()).RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, digest)) {
-		t.Fatal("the collector removed an archive published again")
+	if f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, digest, old.ObjectID)) || f.queuedObject(t, old.ObjectID) {
+		t.Fatal("the queued removal of the old object did not finish")
 	}
-	if _, err := f.sources.Lookup(ctx, f.tenant, ref); err != nil {
-		t.Fatalf("the archive published again does not resolve: %v", err)
-	}
+	f.resolvesIntact(t, ref)
 }
 
-// Deleting a tenant queues the removal of its archives in the same transaction;
+// Deleting a tenant queues the removal of its objects in the same transaction;
 // the collector removes them although the tenant and its references are gone.
 func TestDeletingATenantQueuesTheRemovalOfItsSources(t *testing.T) {
 	f := newConsistencyFixture(t, "src-team")
 	ctx := context.Background()
-	digests := []string{strings.Repeat("e", 64), strings.Repeat("f", 64)}
-	for _, d := range digests {
-		if err := f.sources.Publish(ctx, f.tenant, sourcearchive.UploadRef(d), f.record(d), f.storeObject(d)); err != nil {
+	var objects []string
+	for _, d := range []string{strings.Repeat("e", 64), strings.Repeat("f", 64)} {
+		if err := f.sources.Publish(ctx, f.tenant, sourcearchive.UploadRef(d), f.record(d), f.storeObject()); err != nil {
 			t.Fatal(err)
 		}
+		objects = append(objects, f.resolvesIntact(t, sourcearchive.UploadRef(d)).ObjectID)
 	}
-	if _, err := store.NewTenantStoreSqlc(&loopruntimedb.PgxAdapter{Pool: workerPool(t)}).DeleteTenantsFKOrdered(ctx, []string{f.tenant}); err != nil {
+	if err := f.deleteTenantOn(ctx, f.db); err != nil {
 		t.Fatalf("delete the tenant: %v", err)
 	}
-	for _, d := range digests {
-		if !f.queued(t, d) {
-			t.Fatalf("deleting the tenant did not queue the removal of %s", d)
+	for _, o := range objects {
+		if !f.queuedObject(t, o) {
+			t.Fatalf("deleting the tenant did not queue the removal of %s", o)
 		}
 	}
-	if n, err := f.collector(f.objects).RunOnce(ctx); err != nil || n != len(digests) {
-		t.Fatalf("collector = %d, %v; want %d removals", n, err, len(digests))
+	if n, err := f.collectorAt(f.sources, f.objects, time.Now()).RunOnce(ctx); err != nil || n != len(objects) {
+		t.Fatalf("collector = %d, %v; want %d removals", n, err, len(objects))
 	}
-	for _, d := range digests {
-		if f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, d)) || f.queued(t, d) {
-			t.Fatalf("the source %s of a deleted tenant is still stored or queued", d)
-		}
+	if left := f.tenantObjects(t); len(left) > 0 || f.queuedRows(t) > 0 {
+		t.Fatalf("the sources of a deleted tenant are still stored (%v) or queued", left)
 	}
 }
 
-// probePools holds one worker pool per test for the lock probes, which poll.
-var probePools sync.Map
+// --- a DELETE in flight when its session is lost ---
 
-// lockWaiters is how many lock requests in the database are waiting.
-func lockWaiters(t *testing.T) int {
-	t.Helper()
-	pool, ok := probePools.Load(t)
-	if !ok {
-		pool, _ = probePools.LoadOrStore(t, workerPool(t))
-		t.Cleanup(func() { probePools.Delete(t) })
-	}
-	var n int
-	if err := pool.(*pgxpool.Pool).QueryRow(context.Background(), `SELECT count(*) FROM pg_locks WHERE NOT granted`).Scan(&n); err != nil {
-		t.Fatalf("read pg_locks: %v", err)
-	}
-	return n
-}
-
-// awaitLockWaiters waits until at least n lock requests wait, or done closes.
-func awaitLockWaiters(t *testing.T, n int, done <-chan struct{}) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for lockWaiters(t) < n {
-		select {
-		case <-done:
-			return
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("fewer than %d lock requests waited after 10s", n)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
-// orphans are the stored objects of a deleted tenant that no removal is queued
-// for: nothing would ever delete them.
-func (f consistencyFixture) orphans(t *testing.T, digests ...string) []string {
-	t.Helper()
-	var out []string
-	for _, d := range digests {
-		if f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, d)) && !f.queued(t, d) {
-			out = append(out, d)
-		}
-	}
-	return out
-}
-
-func (f consistencyFixture) deleteTenant(ctx context.Context) error {
-	_, err := store.NewTenantStoreSqlc(&loopruntimedb.PgxAdapter{Pool: workerPool(f.t)}).DeleteTenantsFKOrdered(ctx, []string{f.tenant})
-	return err
-}
-
-// A publish that reserves its reference while a team deletion runs: the
-// deletion has listed the team's archives and waits to delete the team. The
-// publish must not end with a stored object that nothing queues.
-func TestATeamDeletionAndAPublishThatStartsDuringItLeaveNoOrphan(t *testing.T) {
-	f := newConsistencyFixture(t, "src-race-reserve")
+// The collector's removal of an object is in flight when its connection is
+// lost; the reference is published again and confirmed before the old DELETE
+// lands. The DELETE names the object it was queued for, never the one the
+// republish wrote.
+func TestALateRemovalOfTheCollectorNeverReachesARepublishedObject(t *testing.T) {
+	f := newConsistencyFixture(t, "src-late-finish")
 	ctx := context.Background()
-	digest := strings.Repeat("1", 64)
+	digest := strings.Repeat("7", 64)
+	ref := sourcearchive.UploadRef(digest)
+	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject()); err != nil {
+		t.Fatal(err)
+	}
+	old := f.resolvesIntact(t, ref)
 
-	// Something else holds the team row, as a concurrent insert does: the deletion
-	// runs until it needs the row, then waits.
-	holder, err := workerPool(t).Begin(ctx)
+	collector := f.session(t)
+	removal := f.gatedRemoval(sourcearchive.ObjectKey(f.tenant, digest, old.ObjectID))
+	collected := make(chan struct{})
+	go func() {
+		defer close(collected)
+		_, _ = f.collectorAt(collector.sources, removal, unused()).RunOnce(ctx) // its session is terminated below
+	}()
+	<-removal.gate.reached // FinishRemoval holds the archive's lock and its DELETE is in flight
+	f.terminate(t, collector)
+
+	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject()); err != nil {
+		t.Fatalf("publish again after the collector's session was lost: %v", err)
+	}
+	again := f.resolvesIntact(t, ref)
+	close(removal.gate.release)
+	<-removal.landed
+	<-collected
+
+	if got := f.resolvesIntact(t, ref); got.ObjectID != again.ObjectID {
+		t.Fatalf("the reference moved from %s to %s", again.ObjectID, got.ObjectID)
+	}
+	if f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, digest, old.ObjectID)) {
+		t.Fatal("the late DELETE did not land on the object it was queued for")
+	}
+	// The queue row the lost session could not delete is finished by the next run.
+	if _, err := f.collectorAt(f.sources, f.objects, time.Now()).RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if f.queuedObject(t, old.ObjectID) {
+		t.Fatal("the removal of the old object stayed queued")
+	}
+	f.resolvesIntact(t, ref)
+}
+
+// The reconciler's removal of an orphan of an archive is in flight when its
+// connection is lost; a reference of that archive is published and confirmed
+// before the old DELETE lands, which reaches only the orphan.
+func TestALateRemovalOfTheReconcilerNeverReachesARepublishedObject(t *testing.T) {
+	f := newConsistencyFixture(t, "src-late-orphan")
+	ctx := context.Background()
+	digest := strings.Repeat("8", 64)
+	ref := sourcearchive.UploadRef(digest)
+	orphan := f.seedObject(t, digest)
+
+	reconciler := f.session(t)
+	removal := f.gatedRemoval(orphan.Key())
+	reconciled := make(chan struct{})
+	go func() {
+		defer close(reconciled)
+		_, _ = f.reconcilerAt(reconciler.sources, removal, time.Now()).RunOnce(ctx) // its session is terminated below
+	}()
+	<-removal.gate.reached // RemoveOrphan holds the archive's lock and its DELETE is in flight
+	f.terminate(t, reconciler)
+
+	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject()); err != nil {
+		t.Fatalf("publish after the reconciler's session was lost: %v", err)
+	}
+	published := f.resolvesIntact(t, ref)
+	close(removal.gate.release)
+	<-removal.landed
+	<-reconciled
+
+	if got := f.resolvesIntact(t, ref); got.ObjectID != published.ObjectID {
+		t.Fatalf("the reference moved from %s to %s", published.ObjectID, got.ObjectID)
+	}
+	if f.objects.has(journeyBucket, orphan.Key()) {
+		t.Fatal("the late DELETE did not land on the orphan")
+	}
+}
+
+// --- a queued removal and a publish in flight ---
+
+// An object is queued for removal; its reference is reserved again and a team
+// deletion parks after queueing the team's sources; the queued removal
+// finishes in the middle. Every object stays accounted for, and the deletion
+// and the collector leave nothing behind.
+func TestARemovalFinishedWhileAPublishIsPendingLeavesNoOrphan(t *testing.T) {
+	f := newConsistencyFixture(t, "src-pending")
+	ctx := context.Background()
+	digest := strings.Repeat("6", 64)
+	ref := sourcearchive.UploadRef(digest)
+	old := f.queueRemovalOf(t, ref, digest)
+	publication, err := f.sources.Reserve(ctx, f.tenant, ref, f.record(digest))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `SELECT 1 FROM tenants WHERE id = $1 FOR KEY SHARE`, f.tenant); err != nil {
+	_, _, commitBlocker, deleted := f.parkTeamDeletion(t)
+
+	if _, err := f.collectorAt(f.sources, f.objects, time.Now()).RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
-	before := lockWaiters(t)
-	deleted := make(chan error, 1)
-	go func() { deleted <- f.deleteTenant(ctx) }()
-	awaitLockWaiters(t, before+1, nil)
+	if f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, digest, old.ObjectID)) || f.queuedObject(t, old.ObjectID) {
+		t.Fatal("the queued removal did not finish while the publish was pending")
+	}
+	f.accountedFor(t)
 
+	commitBlocker()
+	if err := <-deleted; err != nil {
+		t.Fatalf("delete the team: %v", err)
+	}
+	var calls atomic.Int32
+	if err := f.sources.Write(ctx, f.tenant, ref, publication, f.record(digest), f.countingStore(&calls)); !errors.Is(err, store.ErrPublicationAbandoned) || calls.Load() != 0 {
+		t.Fatalf("the write of a deleted team = %v after %d stores, want ErrPublicationAbandoned and none", err, calls.Load())
+	}
+	f.accountedFor(t)
+	f.settledWithoutTheTeam(t)
+}
+
+// --- a team deletion and a write ---
+
+// A removal is queued, the reference is reserved again, and the team deletion
+// parks after it locked the tenant. The write waits for the deletion, then
+// finds the tenant gone: it stores nothing and the queued removal stays.
+func TestAWriteBehindATeamDeletionStoresNothingAndKeepsTheQueue(t *testing.T) {
+	f := newConsistencyFixture(t, "src-write-queue")
+	ctx := context.Background()
+	digest := strings.Repeat("5", 64)
+	ref := sourcearchive.UploadRef(digest)
+	old := f.queueRemovalOf(t, ref, digest)
+	publication, err := f.sources.Reserve(ctx, f.tenant, ref, f.record(digest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deletion, _, commitBlocker, deleted := f.parkTeamDeletion(t)
+
+	writer := f.session(t)
+	var calls atomic.Int32
+	written := make(chan error, 1)
+	go func() {
+		written <- writer.sources.Write(ctx, f.tenant, ref, publication, f.record(digest), f.countingStore(&calls))
+	}()
+	f.awaitBlockedBy(t, writer, deletion)
+	commitBlocker()
+	if err := <-deleted; err != nil {
+		t.Fatalf("delete the team: %v", err)
+	}
+	if err := <-written; !errors.Is(err, store.ErrPublicationAbandoned) {
+		t.Fatalf("the write behind the team deletion = %v, want ErrPublicationAbandoned", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("the write behind the team deletion stored %d objects", calls.Load())
+	}
+	if !f.queuedObject(t, old.ObjectID) || !f.queuedObject(t, publication) {
+		t.Fatal("the queued removal of the old object or of the attempt's key is gone")
+	}
+	f.accountedFor(t)
+	f.settledWithoutTheTeam(t)
+}
+
+// The team deletion parks before the write starts: the write waits for it and
+// never reaches its store step.
+func TestAWriteBehindAParkedTeamDeletionNeverReachesItsStore(t *testing.T) {
+	f := newConsistencyFixture(t, "src-write-parked")
+	ctx := context.Background()
+	digest := strings.Repeat("4", 64)
+	ref := sourcearchive.UploadRef(digest)
+	publication, err := f.sources.Reserve(ctx, f.tenant, ref, f.record(digest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deletion, _, commitBlocker, deleted := f.parkTeamDeletion(t)
+
+	writer := f.session(t)
+	var calls atomic.Int32
+	written := make(chan error, 1)
+	go func() {
+		written <- writer.sources.Write(ctx, f.tenant, ref, publication, f.record(digest), f.countingStore(&calls))
+	}()
+	f.awaitBlockedBy(t, writer, deletion)
+	commitBlocker()
+	if err := <-deleted; err != nil {
+		t.Fatalf("delete the team: %v", err)
+	}
+	if err := <-written; !errors.Is(err, store.ErrPublicationAbandoned) || calls.Load() != 0 {
+		t.Fatalf("the write = %v after %d store calls, want ErrPublicationAbandoned and none", err, calls.Load())
+	}
+	f.accountedFor(t)
+	f.settledWithoutTheTeam(t)
+}
+
+// While a write stores its object it holds the tenant's key share lock, which
+// a team deletion's update lock cannot take, and the archive's lock.
+func TestAWriteHoldsTheTenantAndArchiveLocksWhileItStores(t *testing.T) {
+	f := newConsistencyFixture(t, "src-write-locks")
+	ctx := context.Background()
+	digest := strings.Repeat("3", 64)
+	ref := sourcearchive.UploadRef(digest)
+	probed := false
+	err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), func(ctx context.Context, key string) error {
+		probed = true
+		tx, err := f.db.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		var pgErr *pgconn.PgError
+		_, err = tx.Exec(ctx, `SELECT id FROM tenants WHERE id = $1 FOR UPDATE NOWAIT`, f.tenant)
+		if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+			t.Errorf("a team deletion's lock on the tenant during the store = %v, want SQLSTATE 55P03", err)
+		}
+		_ = tx.Rollback(ctx)
+		var took bool
+		if err := f.db.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1::text || '/' || $2::text, 0))`, f.tenant, digest).Scan(&took); err != nil {
+			return err
+		}
+		if took {
+			t.Error("the archive's lock was free while the write stored its object")
+		}
+		return f.storeObject()(ctx, key)
+	})
+	if err != nil || !probed {
+		t.Fatalf("Publish = %v, store step reached: %v", err, probed)
+	}
+	f.resolvesIntact(t, ref)
+}
+
+// --- team deletions racing publishes ---
+
+// The team goes while a write stores its object, and the collector runs with
+// the publish's window past: nothing is left behind once the write lands.
+func TestATeamDeletedWhileAPublishStoresItsObjectLeavesNoOrphan(t *testing.T) {
+	f := newConsistencyFixture(t, "src-race-store")
+	ctx := context.Background()
+	digest := strings.Repeat("2", 64)
+	writer, deletion, collector := f.session(t), f.session(t), f.session(t)
+	g := newGate()
 	published := make(chan error, 1)
 	go func() {
-		published <- f.sources.Publish(ctx, f.tenant, sourcearchive.UploadRef(digest), f.record(digest), f.storeObject(digest))
+		published <- writer.sources.Publish(ctx, f.tenant, sourcearchive.UploadRef(digest), f.record(digest), f.gatedStore(g))
 	}()
-	// The publish either waits behind the deletion or finishes; both are allowed.
-	done := make(chan struct{})
+	<-g.reached
+	deleted := make(chan error, 1)
+	go func() { deleted <- f.deleteTenantOn(ctx, deletion.pool) }()
+	f.awaitBlockedBy(t, deletion, writer)
+	collected := make(chan error, 1)
+	go func() { _, err := f.collectorAt(collector.sources, f.objects, unused()).RunOnce(ctx); collected <- err }()
+	f.awaitBlockedBy(t, collector, writer)
+	close(g.release)
+	if err := <-published; err != nil {
+		t.Fatalf("the publish that held its locks = %v", err)
+	}
+	if err := <-deleted; err != nil {
+		t.Fatalf("delete the team: %v", err)
+	}
+	if err := <-collected; err != nil {
+		t.Fatal(err)
+	}
+	f.accountedFor(t)
+	f.settledWithoutTheTeam(t)
+}
+
+// Two publishes of one archive under two references: the second waits behind
+// the first, which stores, while the team goes and the collector runs.
+func TestConcurrentPublishesOfOneArchiveAndATeamDeletionLeaveNoOrphan(t *testing.T) {
+	f := newConsistencyFixture(t, "src-race-twin")
+	ctx := context.Background()
+	digest := strings.Repeat("1", 64)
+	first, second, deletion, collector := f.session(t), f.session(t), f.session(t), f.session(t)
+	g := newGate()
+	firstDone := make(chan error, 1)
 	go func() {
-		select {
-		case err := <-published:
-			published <- err
-		case <-time.After(10 * time.Second):
-		}
-		close(done)
+		firstDone <- first.sources.Publish(ctx, f.tenant, "ref-first", f.record(digest), f.gatedStore(g))
 	}()
-	awaitLockWaiters(t, before+2, done)
-	if err := holder.Commit(ctx); err != nil {
+	<-g.reached
+	secondDone := make(chan error, 1)
+	go func() {
+		secondDone <- second.sources.Publish(ctx, f.tenant, "ref-second", f.record(digest), f.storeObject())
+	}()
+	f.awaitBlockedBy(t, second, first)
+	deleted := make(chan error, 1)
+	go func() { deleted <- f.deleteTenantOn(ctx, deletion.pool) }()
+	f.awaitBlockedBy(t, deletion, first)
+	collected := make(chan error, 1)
+	go func() { _, err := f.collectorAt(collector.sources, f.objects, unused()).RunOnce(ctx); collected <- err }()
+	f.awaitBlockedBy(t, collector, first)
+	close(g.release)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("the first publish = %v", err)
+	}
+	<-secondDone // ordered after the deletion or before it; what it leaves is checked below
+	if err := <-deleted; err != nil {
+		t.Fatalf("delete the team: %v", err)
+	}
+	if err := <-collected; err != nil {
+		t.Fatal(err)
+	}
+	f.accountedFor(t)
+	f.settledWithoutTheTeam(t)
+}
+
+// A publish confirms while a team deletion waits for it, and the deletion then
+// parks at the subscriptions step: the confirmation does not take the removal
+// the deletion queues.
+func TestAConfirmationDuringATeamDeletionLeavesNoOrphan(t *testing.T) {
+	f := newConsistencyFixture(t, "src-race-confirm")
+	ctx := context.Background()
+	digest := strings.Repeat("0", 64)
+	blocker, writer, deletion := f.session(t), f.session(t), f.session(t)
+	tx, err := blocker.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM subscriptions WHERE tenant_id = $1 FOR UPDATE`, f.tenant); err != nil {
+		t.Fatal(err)
+	}
+	g := newGate()
+	published := make(chan error, 1)
+	go func() {
+		published <- writer.sources.Publish(ctx, f.tenant, sourcearchive.UploadRef(digest), f.record(digest), f.gatedStore(g))
+	}()
+	<-g.reached
+	deleted := make(chan error, 1)
+	go func() { deleted <- f.deleteTenantOn(ctx, deletion.pool) }()
+	f.awaitBlockedBy(t, deletion, writer)
+	close(g.release)
+	if err := <-published; err != nil {
+		t.Fatalf("the publish = %v", err)
+	}
+	f.awaitBlockedBy(t, deletion, blocker)
+	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-deleted; err != nil {
 		t.Fatalf("delete the team: %v", err)
 	}
-	<-done
-	select {
-	case <-published:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the publish never ended")
-	}
-	if left := f.orphans(t, digest); len(left) > 0 {
-		t.Fatalf("a publish during the team deletion left %v stored with no removal queued", left)
-	}
-	f.expireIntents(t)
-	if _, err := f.collector(f.objects).RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, digest)) || f.queued(t, digest) {
-		t.Fatal("the collector did not finish the removal of the deleted team's source")
-	}
+	f.accountedFor(t)
+	f.settledWithoutTheTeam(t)
 }
 
-// started runs fn in a goroutine and returns once it has ended or waits for a
-// lock it did not hold before, so a test can put the next step after it.
-func started(t *testing.T, fn func() error) chan error {
-	t.Helper()
-	before := lockWaiters(t)
-	done := make(chan error, 1)
-	go func() { done <- fn() }()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		select {
-		case err := <-done:
-			done <- err
-			return done
-		default:
-		}
-		if lockWaiters(t) > before {
-			return done
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("a step neither ended nor waited for a lock within 10s")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// ended waits for a step started with started and returns its result.
-func ended(t *testing.T, done chan error) error {
-	t.Helper()
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(20 * time.Second):
-		t.Fatal("a step did not end within 20s")
-		return nil
-	}
-}
-
-// gatedStore stores the object only once release closes, after closing storing.
-func (f consistencyFixture) gatedStore(digest string) (store func(context.Context) error, storing, release chan struct{}) {
-	storing, release = make(chan struct{}), make(chan struct{})
-	once := sync.Once{}
-	return func(ctx context.Context) error {
-		once.Do(func() { close(storing) })
-		<-release
-		return f.storeObject(digest)(ctx)
-	}, storing, release
-}
-
-// accountedFor requires, before any clean-up runs, that every stored object of
-// the tenant has a reference, a publish in flight or a queued removal: the
-// protocol leaves no orphan for the reconciler on its own paths, only after a
-// store it no longer controls (a lost connection).
-func (f consistencyFixture) accountedFor(t *testing.T, digests ...string) {
-	t.Helper()
-	for _, d := range digests {
-		if !f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, d)) {
-			continue
-		}
-		var accounted bool
-		if err := workerPool(t).QueryRow(context.Background(), `SELECT
-			EXISTS (SELECT 1 FROM source_archives WHERE tenant_id = $1 AND digest = $2 AND ready)
-			OR EXISTS (SELECT 1 FROM source_publications WHERE tenant_id = $1 AND digest = $2)
-			OR EXISTS (SELECT 1 FROM source_archive_deletions WHERE tenant_id = $1 AND digest = $2)`,
-			f.tenant, d).Scan(&accounted); err != nil {
-			t.Fatal(err)
-		}
-		if !accounted {
-			t.Fatalf("the object %s is stored with no reference, publish or queued removal: only the reconciler would find it", d)
-		}
-	}
-}
-
-// settledWithoutTheTeam lets every window pass and runs the collector and the
-// reconciler, then requires that nothing of the deleted team is stored, queued
-// or in flight: the guarantee is that an object no reference names is removed by
-// a later run, whatever order the steps ran in.
-func (f consistencyFixture) settledWithoutTheTeam(t *testing.T, digests ...string) {
-	t.Helper()
-	ctx := context.Background()
-	f.expireIntents(t)
-	if _, err := f.collector(f.objects).RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.reconciler().RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, d := range digests {
-		if f.objects.has(journeyBucket, sourcearchive.ObjectKey(f.tenant, d)) {
-			t.Fatalf("the object %s of the deleted team is still stored after the collector and the reconciler ran", d)
-		}
-		if f.queued(t, d) {
-			t.Fatalf("the removal of %s is still queued after the collector ran", d)
-		}
-	}
-}
-
-// The publish's window passes before the first collection while its object is
-// still being written: the collector must not leave the object behind once the
-// write lands.
-func TestATeamDeletedWhileAPublishStoresItsObjectLeavesNoOrphan(t *testing.T) {
-	f := newConsistencyFixture(t, "src-race-store")
-	ctx := context.Background()
-	digest := strings.Repeat("2", 64)
-	store, storing, release := f.gatedStore(digest)
-	published := make(chan error, 1)
-	go func() {
-		published <- f.sources.Publish(ctx, f.tenant, sourcearchive.UploadRef(digest), f.record(digest), store)
-	}()
-	<-storing
-	deleted := started(t, func() error { return f.deleteTenant(ctx) })
-	f.expireIntents(t)
-	collected := started(t, func() error { _, err := f.collector(f.objects).RunOnce(ctx); return err })
-	close(release)
-	_ = ended(t, published) // either outcome is allowed; what it leaves behind is not
-	if err := ended(t, deleted); err != nil {
-		t.Fatalf("delete the team: %v", err)
-	}
-	if err := ended(t, collected); err != nil {
-		t.Fatal(err)
-	}
-	f.accountedFor(t, digest)
-	f.settledWithoutTheTeam(t, digest)
-}
-
-// Two publishes of one archive under two references: the first confirms while
-// the second still writes, then the team goes and the collector runs. The
-// first's confirmation must not take the second's protection with it.
-func TestConcurrentPublishesOfOneArchiveAndATeamDeletionLeaveNoOrphan(t *testing.T) {
-	f := newConsistencyFixture(t, "src-race-twin")
-	ctx := context.Background()
-	digest := strings.Repeat("3", 64)
-	store, storing, release := f.gatedStore(digest)
-	second := make(chan error, 1)
-	go func() {
-		second <- f.sources.Publish(ctx, f.tenant, "ref-second", f.record(digest), store)
-	}()
-	<-storing
-	first := started(t, func() error {
-		return f.sources.Publish(ctx, f.tenant, "ref-first", f.record(digest), f.storeObject(digest))
-	})
-	deleted := started(t, func() error { return f.deleteTenant(ctx) })
-	collected := started(t, func() error { _, err := f.collector(f.objects).RunOnce(ctx); return err })
-	close(release)
-	_ = ended(t, second)
-	_ = ended(t, first)
-	if err := ended(t, deleted); err != nil {
-		t.Fatalf("delete the team: %v", err)
-	}
-	if err := ended(t, collected); err != nil {
-		t.Fatal(err)
-	}
-	f.accountedFor(t, digest)
-	f.settledWithoutTheTeam(t, digest)
-}
-
-// A publish confirms while a team deletion has listed the team's archives and
-// not yet deleted the team: the confirmation must not take the removal the
-// deletion counts on.
-func TestAConfirmationDuringATeamDeletionLeavesNoOrphan(t *testing.T) {
-	f := newConsistencyFixture(t, "src-race-confirm")
-	ctx := context.Background()
-	digest := strings.Repeat("4", 64)
-
-	// The deletion stops at the subscriptions step, after it queued the sources.
-	blocker, err := workerPool(t).Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = blocker.Rollback(ctx) }()
-	if _, err := blocker.Exec(ctx, `SELECT 1 FROM subscriptions WHERE tenant_id = $1 FOR UPDATE`, f.tenant); err != nil {
-		t.Fatal(err)
-	}
-	store, storing, release := f.gatedStore(digest)
-	published := make(chan error, 1)
-	go func() {
-		published <- f.sources.Publish(ctx, f.tenant, sourcearchive.UploadRef(digest), f.record(digest), store)
-	}()
-	<-storing
-	deleted := started(t, func() error { return f.deleteTenant(ctx) })
-	close(release)
-	publishing := started(t, func() error { return <-published })
-	if err := blocker.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	_ = ended(t, publishing)
-	if err := ended(t, deleted); err != nil {
-		t.Fatalf("delete the team: %v", err)
-	}
-	f.accountedFor(t, digest)
-	f.settledWithoutTheTeam(t, digest)
-}
-
-// The database connection of a publish is lost while its object is written: the
-// write may still land after the team is gone and the collector ran. A later
-// reconciliation removes it.
+// The connection of a publish is lost while its object is written: the write
+// lands after the team is gone and the collector ran. A later reconciliation
+// removes it.
 func TestAPublishThatLosesItsConnectionDuringTheWriteLeavesNoOrphan(t *testing.T) {
 	f := newConsistencyFixture(t, "src-race-conn")
 	ctx := context.Background()
-	digest := strings.Repeat("5", 64)
-	store, storing, release := f.gatedStore(digest)
+	digest := strings.Repeat("e", 63) + "0"
+	writer := f.session(t)
+	g := newGate()
 	published := make(chan error, 1)
 	go func() {
-		published <- f.sources.Publish(ctx, f.tenant, sourcearchive.UploadRef(digest), f.record(digest), store)
+		published <- writer.sources.Publish(ctx, f.tenant, sourcearchive.UploadRef(digest), f.record(digest), f.gatedStore(g))
 	}()
-	<-storing
-	// Whatever session holds an archive lock now is the publish's: end it.
-	if _, err := workerPool(t).Exec(ctx,
-		`SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid()`); err != nil {
-		t.Fatalf("end the publish's session: %v", err)
-	}
-	if err := f.deleteTenant(ctx); err != nil {
+	<-g.reached
+	f.terminate(t, writer)
+	if err := f.deleteTenantOn(ctx, f.db); err != nil {
 		t.Fatalf("delete the team: %v", err)
 	}
-	if _, err := f.collector(f.objects).RunOnce(ctx); err != nil {
+	if _, err := f.collectorAt(f.sources, f.objects, time.Now()).RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
-	close(release)
+	close(g.release)
 	if err := <-published; err == nil {
 		t.Fatal("a publish that lost its connection reported success")
 	}
-	f.settledWithoutTheTeam(t, digest)
+	f.settledWithoutTheTeam(t)
 }
 
-// expireIntents makes every unfinished publish of the tenant older than the
-// reconciler's window.
-func (f consistencyFixture) expireIntents(t *testing.T) {
-	t.Helper()
-	if _, err := workerPool(t).Exec(context.Background(),
-		`UPDATE source_publications SET created_at = now() - interval '1 day' WHERE tenant_id = $1`, f.tenant); err != nil {
-		t.Fatalf("expire the publish windows: %v", err)
+// --- recovering unfinished publishes, with the reconciler's clock ---
+
+// A write is storing its object when the reconciler, past the window, comes to
+// drop the attempt: the drop waits for the write's lock, then finds the
+// attempt finished, and the reference and its object stay.
+func TestAReconcilerWaitsForAWriteInProgressAndKeepsWhatItStored(t *testing.T) {
+	f := newConsistencyFixture(t, "src-recover-wait")
+	ctx := context.Background()
+	digest := strings.Repeat("ab", 32)
+	ref := sourcearchive.UploadRef(digest)
+	writer, reconciler := f.session(t), f.session(t)
+	g := newGate()
+	published := make(chan error, 1)
+	go func() {
+		published <- writer.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.gatedStore(g))
+	}()
+	<-g.reached
+	reconciled := make(chan error, 1)
+	go func() {
+		_, err := f.reconcilerAt(reconciler.sources, f.objects, time.Now().Add(3*time.Hour)).RunOnce(ctx)
+		reconciled <- err
+	}()
+	f.awaitBlockedBy(t, reconciler, writer)
+	close(g.release)
+	if err := <-published; err != nil {
+		t.Fatalf("the write = %v", err)
+	}
+	if err := <-reconciled; err != nil {
+		t.Fatal(err)
+	}
+	f.resolvesIntact(t, ref)
+}
+
+// An attempt is reserved and never written; past the window the reconciler
+// drops it and removes the object its key holds. The write, resumed after
+// another publish recorded the reference again, stores nothing.
+func TestAWriteResumedAfterTheReconcilerDroppedItStoresNothing(t *testing.T) {
+	f := newConsistencyFixture(t, "src-recover-resume")
+	ctx := context.Background()
+	digest := strings.Repeat("cd", 32)
+	ref := sourcearchive.UploadRef(digest)
+	publication, err := f.sources.Reserve(ctx, f.tenant, ref, f.record(digest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	landed := sourcearchive.ObjectKey(f.tenant, digest, publication)
+	if err := f.storeObject()(ctx, landed); err != nil { // an earlier store of the attempt that landed
+		t.Fatal(err)
+	}
+	if n, err := f.reconcilerAt(f.sources, f.objects, time.Now().Add(3*time.Hour)).RunOnce(ctx); err != nil || n != 1 {
+		t.Fatalf("reconciler = %d, %v; want the attempt's object removed", n, err)
+	}
+	if f.objects.has(journeyBucket, landed) {
+		t.Fatal("the object of a dropped attempt is still stored")
+	}
+	if _, err := f.sources.Lookup(ctx, f.tenant, ref); !errors.Is(err, sourcearchive.ErrNotRecorded) {
+		t.Fatalf("the reference of a dropped attempt resolves: %v", err)
+	}
+
+	if err := f.sources.Publish(ctx, f.tenant, ref, f.record(digest), f.storeObject()); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	if err := f.sources.Write(ctx, f.tenant, ref, publication, f.record(digest), f.countingStore(&calls)); !errors.Is(err, store.ErrPublicationAbandoned) || calls.Load() != 0 {
+		t.Fatalf("the resumed write = %v after %d stores, want ErrPublicationAbandoned and none", err, calls.Load())
+	}
+	if rec := f.resolvesIntact(t, ref); rec.ObjectID == publication {
+		t.Fatal("the reference resolves to the dropped attempt's object")
 	}
 }

@@ -19,12 +19,19 @@ import (
 type fakeSourceRegistry struct {
 	records  map[string]sourcearchive.Record // "tenant/ref"
 	fallback *sourcearchive.Record
+	// collectAfter, when positive, collects every reference once that many
+	// lookups have answered: the collector running between two resolutions.
+	collectAfter int
+	lookups      int
+	// onLookup runs after each lookup answers, with the count so far.
+	onLookup func(n int)
 }
 
 // anyRecordedSource is the archive every reference resolves to by default.
 var anyRecordedSource = sourcearchive.Record{
-	Archive: sourcearchive.Archive{Digest: strings.Repeat("e", 64), Size: 1024},
-	Origin:  sourcearchive.OriginUpload,
+	Archive:  sourcearchive.Archive{Digest: strings.Repeat("e", 64), Size: 1024},
+	ObjectID: "4d3c2b1a-0f9e-4d8c-8b7a-6e5f4d3c2b1a",
+	Origin:   sourcearchive.OriginUpload,
 }
 
 func newFakeSourceRegistry() *fakeSourceRegistry {
@@ -32,8 +39,10 @@ func newFakeSourceRegistry() *fakeSourceRegistry {
 	return &fakeSourceRegistry{records: map[string]sourcearchive.Record{}, fallback: &fallback}
 }
 
-func (x *fakeSourceRegistry) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context) error) error {
-	if err := store(ctx); err != nil {
+func (x *fakeSourceRegistry) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context, string) error) error {
+	// A fake stores every archive under one object id.
+	rec.ObjectID = "00000000-0000-4000-8000-000000000001"
+	if err := store(ctx, sourcearchive.ObjectKey(tenantID, rec.Digest, rec.ObjectID)); err != nil {
 		return err
 	}
 	return x.recordArchive(ctx, tenantID, ref, rec)
@@ -49,6 +58,13 @@ func (f *fakeSourceRegistry) recordArchive(_ context.Context, tenantID, ref stri
 }
 
 func (f *fakeSourceRegistry) Lookup(_ context.Context, tenantID, ref string) (sourcearchive.Record, error) {
+	f.lookups++
+	if f.onLookup != nil {
+		defer f.onLookup(f.lookups)
+	}
+	if f.collectAfter > 0 && f.lookups > f.collectAfter {
+		return sourcearchive.Record{}, sourcearchive.ErrNotRecorded
+	}
 	if rec, ok := f.records[tenantID+"/"+ref]; ok {
 		return rec, nil
 	}

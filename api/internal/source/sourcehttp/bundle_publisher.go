@@ -42,8 +42,8 @@ func (p bundlePublisher) publish(ctx context.Context, tenantID string, bundle *o
 	defer packed.Close()
 	ref := sourcearchive.UploadRef(packed.Digest)
 	rec := sourcearchive.Record{Archive: packed.Archive, Origin: sourcearchive.OriginUpload, CommitSHA: prov.commit, TreeModified: prov.treeModified}
-	if err := p.archives.Publish(ctx, tenantID, ref, rec, func(ctx context.Context) error {
-		return packed.Upload(ctx, p.objects, p.bucket, tenantID)
+	if err := p.archives.Publish(ctx, tenantID, ref, rec, func(ctx context.Context, key string) error {
+		return packed.Upload(ctx, p.objects, p.bucket, key)
 	}); err != nil {
 		slog.Error("source upload: publishing the archive failed", "team_id", tenantID, "ref", ref, "error", err)
 		return "", sourcearchive.Archive{}, loopruntimeerrors.ErrSourceUploadFailed

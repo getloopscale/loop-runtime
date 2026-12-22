@@ -97,6 +97,9 @@ type WorkflowSpec struct {
 	// whose SHA-256 or length differs before it writes a single file.
 	SourceDigest string
 	SourceSize   int64
+	// SourceObjectID names the stored object of that archive the build's
+	// reference resolved to (sourcearchive.ObjectKey).
+	SourceObjectID string
 	// NoCache carries the user's INTENT — rebuild from scratch, reusing no earlier
 	// work — not the mechanism that realises it. The previous comment said "Skip
 	// BuildKit layer cache", naming in the domain contract a tool that exists only

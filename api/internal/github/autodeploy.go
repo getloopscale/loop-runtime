@@ -429,13 +429,16 @@ func (d *AutoDeployer) stageSource(ctx context.Context, src *sourcearchive.Packe
 	}
 	// Published: the commit resolves only once its object is stored.
 	rec := sourcearchive.Record{Archive: src.Archive, Origin: sourcearchive.OriginGitHub, CommitSHA: commitSHA}
-	if err := d.cfg.SourceArchives.Publish(ctx, tenantID, commitSHA, rec, func(ctx context.Context) error {
-		return src.Upload(ctx, d.cfg.ObjectStore, bucket, tenantID)
+	stored := ""
+	if err := d.cfg.SourceArchives.Publish(ctx, tenantID, commitSHA, rec, func(ctx context.Context, key string) error {
+		stored = key
+		return src.Upload(ctx, d.cfg.ObjectStore, bucket, key)
 	}); err != nil {
 		return fmt.Errorf("stage source of %s: %w", commitSHA, err)
 	}
+	// stored is empty when another reference of the same archive already had its object.
 	d.cfg.Logger.Info("source archive staged", "bucket", bucket,
-		"key", sourcearchive.ObjectKey(tenantID, src.Digest), "sha", commitSHA, "bytes", src.Size)
+		"key", stored, "digest", src.Digest, "sha", commitSHA, "bytes", src.Size)
 	return nil
 }
 

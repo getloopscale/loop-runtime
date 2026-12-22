@@ -19,8 +19,14 @@
 -- them was recorded or resolved within the grace window (last_used_at). The bucket that
 -- holds them has no expiry rule, so a retained build can be redeployed however old it is.
 --
--- A reference is written before its object and is not resolvable (ready = false) until
--- the object is stored: a failed or interrupted upload leaves nothing a build can name.
+-- A reference is written before its object and is not resolvable (object_id is null)
+-- until an object is stored: a failed or interrupted upload leaves nothing a build can
+-- name. Every publish attempt writes its own object,
+-- <tenant>/source/sha256/<digest>/<publication_id>.tar.gz, and a reference resolves to
+-- the one its publish confirmed (object_id). A removal names one object id, which no
+-- later publish reuses: a DELETE that lands late, after its database connection was
+-- lost, can only remove an object nothing names any more, never a later publish of the
+-- same bytes.
 -- Publishing, resolving and collecting one archive take the same transaction-scoped
 -- advisory lock on (tenant, digest); a publish takes a key share lock on its tenant row
 -- first, so a team deletion, which locks the rows for update, runs before or after the
@@ -37,13 +43,15 @@ CREATE TABLE source_archives (
     commit_sha  TEXT        NOT NULL DEFAULT '',
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_used_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    ready       BOOLEAN     NOT NULL DEFAULT false,
+    object_id   UUID,
     PRIMARY KEY (tenant_id, source_ref)
 );
 
 -- The collector looks up, for each archive, whether a build still names it.
 CREATE INDEX idx_builds_tenant_commit ON builds (tenant_id, commit_sha);
 CREATE INDEX idx_source_archives_digest ON source_archives (tenant_id, digest);
+-- A removal and the reconciler look up the reference that resolves to one object.
+CREATE INDEX idx_source_archives_object ON source_archives (tenant_id, object_id) WHERE object_id IS NOT NULL;
 
 ALTER TABLE source_archives ENABLE ROW LEVEL SECURITY;
 ALTER TABLE source_archives FORCE ROW LEVEL SECURITY;
@@ -98,10 +106,12 @@ $$;
 -- source_publications: the publishes in flight, one row per attempt. A publish runs in
 -- two transactions, each under the tenant's key share lock and then the archive's lock:
 --
---   reserve  records the reference as not ready and this row, and commits;
---   write    checks the tenant, the reference and this row again, stores the object
---            with both locks held, makes the reference ready and deletes this row
---            (only this one), in one transaction.
+--   reserve  records the reference as not resolvable and this row, and commits;
+--   write    checks the tenant, the reference and this row again; stores the object
+--            under this attempt's id with both locks held and points the reference at
+--            it (or, when a reference of the same archive already resolves, points it
+--            at that object and stores nothing); deletes this row (only this one); in
+--            one transaction.
 --
 -- A write whose tenant or row is gone stores nothing. A write that fails, or whose
 -- connection drops while the store still runs, leaves this row: the reconciler
@@ -136,18 +146,21 @@ BEGIN
 END
 $$;
 
--- source_archive_deletions: the archives whose object is to be removed, and nothing else.
--- The collector deletes an archive's references and queues its removal in one
--- transaction, then removes the object and the queue row in another, both under the
--- archive's lock: a crash or a failed removal leaves the row, and the next run removes
--- the object again (removing a missing object succeeds). Deleting a tenant queues all of
--- its archives, and the ones its publishes reserved, in the eviction transaction. No
--- foreign key to tenants: the queue outlives the tenant it empties.
+-- source_archive_deletions: the objects to be removed, each by its id, and nothing else.
+-- The collector deletes an archive's references and their attempts, and queues their
+-- objects, in one transaction; then removes each object and its queue row in another,
+-- both under the archive's lock: a crash or a failed removal leaves the row, and the next
+-- run removes the object again (removing a missing object succeeds). Deleting a tenant
+-- queues the objects of all its references and attempts in the eviction transaction. A
+-- queued object is one nothing will name again: no attempt reuses an id, and a write
+-- reuses only the object of a resolvable reference. No foreign key to tenants: the queue
+-- outlives the tenant it empties.
 CREATE TABLE source_archive_deletions (
     tenant_id    TEXT        NOT NULL CHECK (tenant_id <> ''),
     digest       TEXT        NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
+    object_id    UUID        NOT NULL,
     requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (tenant_id, digest)
+    PRIMARY KEY (tenant_id, object_id)
 );
 
 ALTER TABLE source_archive_deletions ENABLE ROW LEVEL SECURITY;

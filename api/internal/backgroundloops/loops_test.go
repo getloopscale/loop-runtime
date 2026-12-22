@@ -117,7 +117,9 @@ type stubObjectRemover struct{}
 
 func (stubObjectRemover) Remove(context.Context, string, string) error { return nil }
 
-func (stubObjectRemover) List(context.Context, string, string) ([]string, error) { return nil, nil }
+func (stubObjectRemover) ListPage(context.Context, string, string, string, int) ([]string, error) {
+	return nil, nil
+}
 
 // Source archives are collected by reference only where an object store is
 // wired to remove them; nothing else expires them.

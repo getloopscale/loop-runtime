@@ -361,7 +361,8 @@ apps:
 	if uploader.uploadedBucket != "test-bucket" {
 		t.Errorf("expected bucket 'test-bucket', got %q", uploader.uploadedBucket)
 	}
-	expectedKey := sourcearchive.ObjectKey("tenant-1", sources.recorded(t, "abc123def456").Digest)
+	staged := sources.recorded(t, "abc123def456")
+	expectedKey := sourcearchive.ObjectKey("tenant-1", staged.Digest, staged.ObjectID)
 	if uploader.uploadedKey != expectedKey {
 		t.Errorf("expected key %q, got %q", expectedKey, uploader.uploadedKey)
 	}

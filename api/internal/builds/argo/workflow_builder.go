@@ -195,8 +195,9 @@ func (b *WorkflowBuilder) Build(spec deploycontracts.WorkflowSpec) (*forge.Workf
 	if spec.Plan == nil || len(spec.Plan.Apps) == 0 {
 		return nil, fmt.Errorf("argo: WorkflowSpec.Plan must be non-nil with at least one app (legacy spec.Apps fallback deleted in T1.3 CR-2)")
 	}
-	if !sourcearchive.ValidDigest(spec.SourceDigest) || spec.SourceSize <= 0 {
-		return nil, fmt.Errorf("argo: WorkflowSpec needs the digest and size of its source archive, got %q and %d", spec.SourceDigest, spec.SourceSize)
+	if !sourcearchive.ValidDigest(spec.SourceDigest) || spec.SourceSize <= 0 || !sourcearchive.ValidObjectID(spec.SourceObjectID) {
+		return nil, fmt.Errorf("argo: WorkflowSpec needs the digest, size and object of its source archive, got %q, %d and %q",
+			spec.SourceDigest, spec.SourceSize, spec.SourceObjectID)
 	}
 	// Group apps by `ResolveStrategyForApp`: a monorepo with node and python
 	// cannot run one's Dockerfile generation over the other. (This used to
@@ -438,6 +439,7 @@ func (b *WorkflowBuilder) buildMainDAG(spec deploycontracts.WorkflowSpec, groups
 		cwtTask("clone-repo", "loop-runtime-clone", "clone-repo", nil, map[string]string{
 			"tenant-id":     spec.TenantID,
 			"source-digest": spec.SourceDigest,
+			"source-object": spec.SourceObjectID,
 			"source-size":   strconv.FormatInt(spec.SourceSize, 10),
 		}),
 	}

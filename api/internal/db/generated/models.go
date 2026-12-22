@@ -581,12 +581,13 @@ type SourceArchive struct {
 	CommitSha  string             `json:"commit_sha"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
-	Ready      bool               `json:"ready"`
+	ObjectID   pgtype.UUID        `json:"object_id"`
 }
 
 type SourceArchiveDeletion struct {
 	TenantID    string             `json:"tenant_id"`
 	Digest      string             `json:"digest"`
+	ObjectID    pgtype.UUID        `json:"object_id"`
 	RequestedAt pgtype.Timestamptz `json:"requested_at"`
 }
 

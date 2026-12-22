@@ -91,11 +91,18 @@ var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // ValidDigest reports whether digest is a SHA-256 in lowercase hexadecimal.
 func ValidDigest(digest string) bool { return digestPattern.MatchString(digest) }
 
-// ObjectKey is where a tenant's archive lives in the source bucket. The digest
-// is the name, so storing the same tree twice writes the same object.
-func ObjectKey(tenantID, digest string) string {
-	return tenantID + "/source/sha256/" + digest + ".tar.gz"
+// ObjectKey is where one object of a tenant's archive lives in the source
+// bucket: under its digest, named by the publish attempt that wrote it. Two
+// publishes of the same tree write two objects, so a removal, which names one
+// object, never reaches an object written after it.
+func ObjectKey(tenantID, digest, objectID string) string {
+	return tenantID + "/source/sha256/" + digest + "/" + objectID + ".tar.gz"
 }
+
+var objectIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// ValidObjectID reports whether id names an object: a UUID in lowercase.
+func ValidObjectID(id string) bool { return objectIDPattern.MatchString(id) }
 
 // canonicalTime is the modification time every entry carries, so the digest
 // depends on the tree alone.
@@ -151,14 +158,14 @@ func (p *Packed) fill(r io.Reader, strip int, limits archive.Limits) error {
 	return err
 }
 
-// Upload stores the canonical archive under the tenant's key.
-func (p *Packed) Upload(ctx context.Context, up Uploader, bucket, tenantID string) error {
+// Upload stores the canonical archive under key (ObjectKey).
+func (p *Packed) Upload(ctx context.Context, up Uploader, bucket, key string) error {
 	f, err := os.Open(p.Path)
 	if err != nil {
 		return fmt.Errorf("open archive: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	if err := up.Upload(ctx, bucket, ObjectKey(tenantID, p.Digest), f); err != nil {
+	if err := up.Upload(ctx, bucket, key, f); err != nil {
 		return fmt.Errorf("upload source archive: %w", err)
 	}
 	return nil

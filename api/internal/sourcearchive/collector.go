@@ -10,25 +10,31 @@ import (
 	"time"
 )
 
-// Stored names one archive object: a tenant's digest.
+// Stored names one archive of a tenant (TenantID and Digest) and, where an
+// object is meant, the object (ObjectID, ObjectKey).
 type Stored struct {
 	TenantID string
 	Digest   string
+	ObjectID string
 }
+
+// Key is where the object is stored.
+func (s Stored) Key() string { return ObjectKey(s.TenantID, s.Digest, s.ObjectID) }
 
 // CollectableStore is what the collector asks of the registry.
 type CollectableStore interface {
 	// CollectableDigests lists at most max archives that no build references
 	// and no publish or build used since unusedSince.
 	CollectableDigests(ctx context.Context, unusedSince time.Time, max int) ([]Stored, error)
-	// QueueRemoval deletes every reference of one archive and queues the
-	// removal of its object, in one transaction, if the archive is still
-	// collectable. It reports whether it queued anything.
+	// QueueRemoval deletes every reference of one archive, with their
+	// publishes in flight, and queues the removal of every object they name, in
+	// one transaction, if the archive is still collectable. It reports whether
+	// it deleted anything.
 	QueueRemoval(ctx context.Context, s Stored, unusedSince time.Time) (bool, error)
-	// QueuedRemovals lists at most max archives whose removal is queued, the
+	// QueuedRemovals lists at most max objects whose removal is queued, the
 	// ones of deleted tenants included.
 	QueuedRemovals(ctx context.Context, max int) ([]Stored, error)
-	// FinishRemoval runs removeObject for a queued archive and then dequeues it,
+	// FinishRemoval runs removeObject for a queued object and then dequeues it,
 	// under the lock a publish takes. A failure leaves it queued for the next
 	// run, so removeObject must succeed on an object already gone. It reports
 	// whether the object was removed.
@@ -105,7 +111,7 @@ func (c *Collector) RunOnce(ctx context.Context) (int, error) {
 	}
 	removed := 0
 	for _, s := range queued {
-		key := ObjectKey(s.TenantID, s.Digest)
+		key := s.Key()
 		gone, err := c.Store.FinishRemoval(ctx, s, func(ctx context.Context) error {
 			return c.Objects.Remove(ctx, c.Bucket, key)
 		})

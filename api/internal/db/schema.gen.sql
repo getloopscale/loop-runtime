@@ -1037,6 +1037,7 @@ ALTER TABLE ONLY public.secrets FORCE ROW LEVEL SECURITY;
 CREATE TABLE public.source_archive_deletions (
     tenant_id text NOT NULL,
     digest text NOT NULL,
+    object_id uuid NOT NULL,
     requested_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT source_archive_deletions_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT source_archive_deletions_tenant_id_check CHECK ((tenant_id <> ''::text))
@@ -1055,7 +1056,7 @@ CREATE TABLE public.source_archives (
     commit_sha text DEFAULT ''::text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     last_used_at timestamp with time zone DEFAULT now() NOT NULL,
-    ready boolean DEFAULT false NOT NULL,
+    object_id uuid,
     CONSTRAINT source_archives_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT source_archives_origin_check CHECK ((origin = ANY (ARRAY['upload'::text, 'github'::text]))),
     CONSTRAINT source_archives_size_bytes_check CHECK ((size_bytes > 0)),
@@ -1647,7 +1648,7 @@ ALTER TABLE ONLY public.secrets
 -- Name: source_archive_deletions source_archive_deletions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.source_archive_deletions
-    ADD CONSTRAINT source_archive_deletions_pkey PRIMARY KEY (tenant_id, digest);
+    ADD CONSTRAINT source_archive_deletions_pkey PRIMARY KEY (tenant_id, object_id);
 
 -- Name: source_archives source_archives_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -2049,6 +2050,10 @@ CREATE INDEX idx_secrets_tenant_project_env ON public.secrets USING btree (tenan
 -- Name: idx_source_archives_digest; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_source_archives_digest ON public.source_archives USING btree (tenant_id, digest);
+
+-- Name: idx_source_archives_object; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_source_archives_object ON public.source_archives USING btree (tenant_id, object_id) WHERE (object_id IS NOT NULL);
 
 -- Name: idx_source_publications_created; Type: INDEX; Schema: public; Owner: -
 

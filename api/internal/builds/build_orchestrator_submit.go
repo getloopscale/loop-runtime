@@ -226,18 +226,19 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 	}
 
 	wfSpec := deploycontracts.WorkflowSpec{
-		BuildID:       buildID,
-		TenantID:      req.TenantID,
-		ProjectID:     req.ProjectID,
-		Environment:   req.Environment,
-		CommitSHA:     req.CommitSHA,
-		SourceDigest:  source.Digest,
-		SourceSize:    source.Size,
-		NoCache:       req.NoCache,
-		Apps:          req.Apps,
-		Plan:          &plan,
-		CorrelationID: req.CorrelationID,
-		Namespace:     "argo",
+		BuildID:        buildID,
+		TenantID:       req.TenantID,
+		ProjectID:      req.ProjectID,
+		Environment:    req.Environment,
+		CommitSHA:      req.CommitSHA,
+		SourceDigest:   source.Digest,
+		SourceSize:     source.Size,
+		SourceObjectID: source.ObjectID,
+		NoCache:        req.NoCache,
+		Apps:           req.Apps,
+		Plan:           &plan,
+		CorrelationID:  req.CorrelationID,
+		Namespace:      "argo",
 	}
 	workflowID, submitErr := o.workflow.Submit(ctx, wfSpec)
 	if submitErr != nil {
@@ -429,16 +430,16 @@ func (o *BuildOrchestrator) failQueuedBuild(ctx context.Context, buildID, tenant
 // resolveSource finds the archive the build of a source reference downloads. A
 // reference with no archive is the caller's mistake (nothing was uploaded or
 // staged under it) and is refused before a build exists.
-func (o *BuildOrchestrator) resolveSource(ctx context.Context, tenantID, ref string) (sourcearchive.Archive, error) {
+func (o *BuildOrchestrator) resolveSource(ctx context.Context, tenantID, ref string) (sourcearchive.Record, error) {
 	if o.sources == nil {
-		return sourcearchive.Archive{}, errors.New("submit build: the orchestrator has no source registry")
+		return sourcearchive.Record{}, errors.New("submit build: the orchestrator has no source registry")
 	}
 	rec, err := o.sources.Lookup(ctx, tenantID, ref)
 	if errors.Is(err, sourcearchive.ErrNotRecorded) {
-		return sourcearchive.Archive{}, loopruntimeerrors.ErrSourceNotFound
+		return sourcearchive.Record{}, loopruntimeerrors.ErrSourceNotFound
 	}
 	if err != nil {
-		return sourcearchive.Archive{}, fmt.Errorf("submit build: resolve source %s: %w", ref, err)
+		return sourcearchive.Record{}, fmt.Errorf("submit build: resolve source %s: %w", ref, err)
 	}
-	return rec.Archive, nil
+	return rec, nil
 }

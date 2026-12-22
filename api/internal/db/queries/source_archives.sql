@@ -44,27 +44,37 @@ SELECT EXISTS (
 -- name: DeleteSourcePublication :exec
 DELETE FROM source_publications WHERE publication_id = @publication_id::uuid;
 
--- name: CancelSourceDeletion :exec
--- A publish that confirmed its reference, under its tenant's key share lock, drops a
--- removal the collector had queued for the same archive: the object is named again. A
--- deletion of the tenant cannot have queued it, since that runs under the update lock.
-DELETE FROM source_archive_deletions WHERE tenant_id = $1 AND digest = $2;
+-- name: SourceArchiveObject :one
+-- Under the archive's lock, in a write: the object the reference resolves to, or ''
+-- while it resolves to none.
+SELECT COALESCE(object_id::text, '')::text AS object_id
+FROM source_archives WHERE tenant_id = $1 AND source_ref = $2;
+
+-- name: ResolvedObjectOfArchive :one
+-- Under the archive's lock, in a write: the object another reference of the same archive
+-- resolves to, or ''. All the resolvable references of one archive name one object: each
+-- write takes this lock and reuses the object it finds.
+SELECT COALESCE((
+    SELECT object_id::text FROM source_archives
+    WHERE tenant_id = $1 AND digest = $2 AND object_id IS NOT NULL
+    LIMIT 1
+), '')::text AS object_id;
 
 -- name: ConfirmSourceArchive :execrows
--- Last step of a publish, once the object is stored: the reference becomes resolvable.
-UPDATE source_archives SET ready = true, last_used_at = now()
-WHERE tenant_id = $1 AND source_ref = $2 AND digest = $3;
+-- Last step of a publish, once its object is stored or found: the reference resolves to it.
+UPDATE source_archives SET object_id = @object_id::uuid, last_used_at = now()
+WHERE tenant_id = @tenant_id AND source_ref = @source_ref AND digest = @digest AND object_id IS NULL;
 
 -- name: SourceArchiveDigest :one
 -- The digest a resolvable reference names, read before the archive's lock is taken.
-SELECT digest FROM source_archives WHERE tenant_id = $1 AND source_ref = $2 AND ready;
+SELECT digest FROM source_archives WHERE tenant_id = $1 AND source_ref = $2 AND object_id IS NOT NULL;
 
 -- name: ResolveSourceArchive :one
--- Under the archive's lock: returns the archive of a resolvable reference and marks it
--- used, or nothing when the collector removed it while the caller waited for the lock.
+-- Under the archive's lock: returns the archive of a resolvable reference and its object
+-- and marks it used, or nothing when the collector removed it while the caller waited.
 UPDATE source_archives SET last_used_at = now()
-WHERE tenant_id = $1 AND source_ref = $2 AND digest = $3 AND ready
-RETURNING digest, size_bytes, origin, commit_sha;
+WHERE tenant_id = $1 AND source_ref = $2 AND digest = $3 AND object_id IS NOT NULL
+RETURNING digest, size_bytes, origin, commit_sha, COALESCE(object_id::text, '')::text AS object_id;
 
 -- name: ListCollectableSourceDigests :many
 -- The archives no build references and no publish or build used since @unused_since. A
@@ -80,45 +90,57 @@ WHERE NOT EXISTS (
 ORDER BY sa.tenant_id, sa.digest
 LIMIT @max_digests::int;
 
--- name: DeleteCollectableSourceArchives :execrows
--- Deletes every reference of one archive, only if the archive is still collectable: the
--- same rule as ListCollectableSourceDigests, checked again under LockSourceDigest.
-DELETE FROM source_archives sa
-WHERE sa.tenant_id = @tenant_id AND sa.digest = @digest
-  AND NOT EXISTS (
-    SELECT 1 FROM source_archives keep
-    WHERE keep.tenant_id = sa.tenant_id AND keep.digest = sa.digest
-      AND (keep.last_used_at >= @unused_since::timestamptz
-           OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = keep.tenant_id AND b.commit_sha = keep.source_ref))
-  );
-
--- name: QueueSourceDeletion :exec
--- Records that the object of an archive is to be removed, before it is.
-INSERT INTO source_archive_deletions (tenant_id, digest) VALUES ($1, $2)
-ON CONFLICT (tenant_id, digest) DO NOTHING;
+-- name: CollectSourceArchive :one
+-- Under LockSourceDigest, only if the archive is still collectable (the same rule as
+-- ListCollectableSourceDigests, checked again): deletes every reference of one archive,
+-- with their attempts by cascade, and queues the removal of the object each reference
+-- resolved to and of the object each attempt may have written. Returns how many
+-- references went.
+WITH gone AS (
+    DELETE FROM source_archives sa
+    WHERE sa.tenant_id = @tenant_id AND sa.digest = @digest
+      AND NOT EXISTS (
+        SELECT 1 FROM source_archives keep
+        WHERE keep.tenant_id = sa.tenant_id AND keep.digest = sa.digest
+          AND (keep.last_used_at >= @unused_since::timestamptz
+               OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = keep.tenant_id AND b.commit_sha = keep.source_ref))
+      )
+    RETURNING sa.tenant_id, sa.source_ref, sa.object_id
+), queued AS (
+    INSERT INTO source_archive_deletions (tenant_id, digest, object_id)
+    SELECT @tenant_id::text, @digest::text, object_id FROM gone WHERE object_id IS NOT NULL
+    UNION
+    SELECT @tenant_id::text, @digest::text, p.publication_id
+    FROM source_publications p JOIN gone ON p.tenant_id = gone.tenant_id AND p.source_ref = gone.source_ref
+    ON CONFLICT (tenant_id, object_id) DO NOTHING
+    RETURNING 1
+)
+SELECT (SELECT count(*) FROM gone)::int AS references_deleted;
 
 -- tenantpredicate:exempt
 -- name: QueueTeamSourceDeletions :execrows
 -- Cross-tenant pool, inside a team purge, after the tenants rows are locked and before
--- they go: queues the removal of every archive the teams recorded or a publish of theirs
--- reserved, which the cascade of the purge would forget.
-INSERT INTO source_archive_deletions (tenant_id, digest)
-SELECT tenant_id, digest FROM source_archives WHERE tenant_id = ANY(@tenant_ids::text[])
+-- they go: queues the removal of the object of every reference the teams recorded and of
+-- every object a publish of theirs may have written, which the cascade would forget.
+INSERT INTO source_archive_deletions (tenant_id, digest, object_id)
+SELECT tenant_id, digest, object_id FROM source_archives
+WHERE tenant_id = ANY(@tenant_ids::text[]) AND object_id IS NOT NULL
 UNION
-SELECT tenant_id, digest FROM source_publications WHERE tenant_id = ANY(@tenant_ids::text[])
-ON CONFLICT (tenant_id, digest) DO NOTHING;
+SELECT tenant_id, digest, publication_id FROM source_publications WHERE tenant_id = ANY(@tenant_ids::text[])
+ON CONFLICT (tenant_id, object_id) DO NOTHING;
 
 -- name: ListQueuedSourceDeletions :many
-SELECT tenant_id, digest FROM source_archive_deletions
-ORDER BY requested_at, tenant_id, digest
-LIMIT @max_digests::int;
+SELECT tenant_id, digest, object_id::text AS object_id FROM source_archive_deletions
+ORDER BY requested_at, tenant_id, object_id
+LIMIT @max_objects::int;
 
 -- name: QueuedSourceDeletionHeld :one
--- Under the archive's lock: whether its removal is still queued, and whether a reference
--- or a publish in flight names it.
-SELECT EXISTS (SELECT 1 FROM source_archive_deletions d WHERE d.tenant_id = $1 AND d.digest = $2) AS queued,
-       (EXISTS (SELECT 1 FROM source_archives sa WHERE sa.tenant_id = $1 AND sa.digest = $2)
-        OR EXISTS (SELECT 1 FROM source_publications p WHERE p.tenant_id = $1 AND p.digest = $2)) AS referenced;
+-- Under the archive's lock: whether the removal of one object is still queued, and
+-- whether a reference or a publish in flight names that object. The second never holds
+-- for a queued object; a removal that finds it refuses to run.
+SELECT EXISTS (SELECT 1 FROM source_archive_deletions d WHERE d.tenant_id = @tenant_id AND d.object_id = @object_id::uuid) AS queued,
+       (EXISTS (SELECT 1 FROM source_archives sa WHERE sa.tenant_id = @tenant_id AND sa.object_id = @object_id::uuid)
+        OR EXISTS (SELECT 1 FROM source_publications p WHERE p.tenant_id = @tenant_id AND p.publication_id = @object_id::uuid)) AS named;
 
 -- tenantpredicate:exempt
 -- name: ListStaleSourcePublications :many
@@ -133,7 +155,8 @@ LIMIT @max_rows::int;
 -- tenantpredicate:exempt
 -- name: AbandonSourcePublication :execrows
 -- Under the archive's lock: drops one unfinished publish and, when no other publish of
--- the same reference is in flight, the reference it reserved if it is still not ready.
+-- the same reference is in flight, the reference it reserved if it still resolves to
+-- no object.
 WITH gone AS (
     DELETE FROM source_publications
     WHERE publication_id = @publication_id::uuid
@@ -141,7 +164,7 @@ WITH gone AS (
 )
 DELETE FROM source_archives sa
 USING gone
-WHERE sa.tenant_id = gone.tenant_id AND sa.source_ref = gone.source_ref AND NOT sa.ready
+WHERE sa.tenant_id = gone.tenant_id AND sa.source_ref = gone.source_ref AND sa.object_id IS NULL
   AND NOT EXISTS (
     SELECT 1 FROM source_publications other
     WHERE other.tenant_id = gone.tenant_id AND other.source_ref = gone.source_ref
@@ -150,14 +173,37 @@ WHERE sa.tenant_id = gone.tenant_id AND sa.source_ref = gone.source_ref AND NOT 
 
 -- tenantpredicate:exempt
 -- name: SourceObjectAccounted :one
--- Cross-tenant pool: whether a reference, a publish in flight or a queued removal
--- accounts for the object of an archive. An object nothing accounts for is an orphan.
-SELECT EXISTS (SELECT 1 FROM source_archives sa WHERE sa.tenant_id = @tenant_id AND sa.digest = @digest)
-    OR EXISTS (SELECT 1 FROM source_publications p WHERE p.tenant_id = @tenant_id AND p.digest = @digest)
-    OR EXISTS (SELECT 1 FROM source_archive_deletions d WHERE d.tenant_id = @tenant_id AND d.digest = @digest) AS accounted;
+-- Cross-tenant pool, under the archive's lock: whether a reference resolving to it, the
+-- publish that writes it or a queued removal accounts for one object. An object nothing
+-- accounts for is an orphan.
+SELECT EXISTS (SELECT 1 FROM source_archives sa WHERE sa.tenant_id = @tenant_id AND sa.object_id = @object_id::uuid)
+    OR EXISTS (SELECT 1 FROM source_publications p WHERE p.tenant_id = @tenant_id AND p.publication_id = @object_id::uuid)
+    OR EXISTS (SELECT 1 FROM source_archive_deletions d WHERE d.tenant_id = @tenant_id AND d.object_id = @object_id::uuid) AS accounted;
+
+-- tenantpredicate:exempt
+-- name: UnaccountedSourceObjects :many
+-- Cross-tenant pool, for the reconciler, without the lock: of one page of objects, the
+-- ones nothing accounts for. RemoveOrphan checks each again under the archive's lock.
+-- Each entry of @objects is "<tenant_id>/<object_id>"; a tenant id has no slash.
+WITH k AS (
+    SELECT split_part(e, '/', 1) AS tenant_id, split_part(e, '/', 2)::uuid AS object_id
+    FROM unnest(@objects::text[]) AS e
+)
+SELECT k.tenant_id::text AS tenant_id, k.object_id::text AS object_id
+FROM k
+WHERE NOT EXISTS (SELECT 1 FROM source_archives sa WHERE sa.tenant_id = k.tenant_id AND sa.object_id = k.object_id)
+  AND NOT EXISTS (SELECT 1 FROM source_publications p WHERE p.tenant_id = k.tenant_id AND p.publication_id = k.object_id)
+  AND NOT EXISTS (SELECT 1 FROM source_archive_deletions d WHERE d.tenant_id = k.tenant_id AND d.object_id = k.object_id);
+
+-- tenantpredicate:exempt
+-- name: SourcePublicationBacklog :one
+-- Cross-tenant pool, for the reconciler's metrics: how many publishes are unfinished and
+-- when the oldest started.
+SELECT count(*)::int AS pending, COALESCE(min(created_at), now())::timestamptz AS oldest
+FROM source_publications;
 
 -- name: DeleteQueuedSourceDeletion :exec
-DELETE FROM source_archive_deletions WHERE tenant_id = $1 AND digest = $2;
+DELETE FROM source_archive_deletions WHERE tenant_id = @tenant_id AND object_id = @object_id::uuid;
 
 -- name: RecordSourceUpload :exec
 -- Keeps where one upload came from, beside the archive its reference resolves to.

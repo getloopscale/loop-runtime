@@ -766,8 +766,10 @@ func TestLockReleasedAfterBuildCompletes(t *testing.T) {
 // is about concurrent submissions, not about where their source comes from.
 type everySourceRecorded struct{}
 
-func (x everySourceRecorded) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context) error) error {
-	if err := store(ctx); err != nil {
+func (x everySourceRecorded) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context, string) error) error {
+	// A fake stores every archive under one object id.
+	rec.ObjectID = "00000000-0000-4000-8000-000000000001"
+	if err := store(ctx, sourcearchive.ObjectKey(tenantID, rec.Digest, rec.ObjectID)); err != nil {
 		return err
 	}
 	return x.recordArchive(ctx, tenantID, ref, rec)
@@ -779,7 +781,8 @@ func (everySourceRecorded) recordArchive(context.Context, string, string, source
 
 func (everySourceRecorded) Lookup(context.Context, string, string) (sourcearchive.Record, error) {
 	return sourcearchive.Record{
-		Archive: sourcearchive.Archive{Digest: strings.Repeat("f", 64), Size: 2048},
-		Origin:  sourcearchive.OriginUpload,
+		Archive:  sourcearchive.Archive{Digest: strings.Repeat("f", 64), Size: 2048},
+		Origin:   sourcearchive.OriginUpload,
+		ObjectID: "00000000-0000-4000-8000-000000000001",
 	}, nil
 }

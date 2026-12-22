@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -92,8 +93,25 @@ func (d *dirObjects) Remove(_ context.Context, bucket, key string) error {
 	return nil
 }
 
-// List returns the keys under prefix in bucket.
-func (d *dirObjects) List(_ context.Context, bucket, prefix string) ([]string, error) {
+// ListPage returns, in lexical order, at most maxKeys keys of bucket under
+// prefix that sort after startAfter, as S3's ListObjectsV2 does.
+func (d *dirObjects) ListPage(ctx context.Context, bucket, prefix, startAfter string, maxKeys int) ([]string, error) {
+	keys, err := d.list(ctx, bucket, prefix)
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(keys)
+	page := make([]string, 0, maxKeys)
+	for _, k := range keys {
+		if k > startAfter && len(page) < maxKeys {
+			page = append(page, k)
+		}
+	}
+	return page, nil
+}
+
+// list returns the keys under prefix in bucket.
+func (d *dirObjects) list(_ context.Context, bucket, prefix string) ([]string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	base := filepath.Join(d.root, bucket)
@@ -115,6 +133,26 @@ func (d *dirObjects) List(_ context.Context, bucket, prefix string) ([]string, e
 		return nil
 	})
 	return keys, err
+}
+
+// read returns the bytes stored under key, or fails the test.
+func (d *dirObjects) read(t *testing.T, bucket, key string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(d.path(bucket, key))
+	if err != nil {
+		t.Fatalf("read %s: %v", key, err)
+	}
+	return b
+}
+
+// storedKey is the key of the object ref resolves to.
+func storedKey(t *testing.T, sources sourcearchive.Registry, tenant, ref string) string {
+	t.Helper()
+	rec, err := sources.Lookup(context.Background(), tenant, ref)
+	if err != nil {
+		t.Fatalf("resolve %s of %s: %v", ref, tenant, err)
+	}
+	return sourcearchive.ObjectKey(tenant, rec.Digest, rec.ObjectID)
 }
 
 func (d *dirObjects) has(bucket, key string) bool {
@@ -587,8 +625,8 @@ func TestASourceTravelsFromUploadToTheRenderedCloneStep(t *testing.T) {
 	// 1. Upload: packed, recorded in PostgreSQL, stored under its digest.
 	commit := strings.Repeat("c0", 20)
 	answer := uploadAs(t, sourcehttp.NewSourceHandler(objects, sources), tenant, commit)
-	if !objects.has(journeyBucket, sourcearchive.ObjectKey(tenant, answer.SourceDigest)) {
-		t.Fatal("the upload stored no object under its digest")
+	if !objects.has(journeyBucket, storedKey(t, sources, tenant, answer.CommitSHA)) {
+		t.Fatal("the upload stored no object for the reference it answered with")
 	}
 
 	// 2. A real submission resolves the reference to that archive.
@@ -629,7 +667,7 @@ func TestASourceTravelsFromUploadToTheRenderedCloneStep(t *testing.T) {
 
 	// 5. One byte changed in storage: the clone step fails its integrity check
 	// and leaves the workspace without the project.
-	key := objects.path(journeyBucket, sourcearchive.ObjectKey(tenant, answer.SourceDigest))
+	key := objects.path(journeyBucket, storedKey(t, sources, tenant, answer.CommitSHA))
 	good, err := os.ReadFile(key) //nolint:gosec // a path inside the test's directory
 	if err != nil {
 		t.Fatal(err)
@@ -719,8 +757,8 @@ func TestSourceCollectorKeepsTheSourceOfARetainedBuild(t *testing.T) {
 		t.Helper()
 		if err := sources.Publish(ctx, tenant, ref, sourcearchive.Record{
 			Archive: sourcearchive.Archive{Digest: digest, Size: 10}, Origin: sourcearchive.OriginGitHub, CommitSHA: ref,
-		}, func(ctx context.Context) error {
-			return objects.Upload(ctx, journeyBucket, sourcearchive.ObjectKey(tenant, digest), strings.NewReader("archive"))
+		}, func(ctx context.Context, key string) error {
+			return objects.Upload(ctx, journeyBucket, key, strings.NewReader("archive"))
 		}); err != nil {
 			t.Fatalf("Publish %s: %v", ref, err)
 		}
@@ -729,6 +767,11 @@ func TestSourceCollectorKeepsTheSourceOfARetainedBuild(t *testing.T) {
 	record(strings.Repeat("a", 40), retained)
 	record(strings.Repeat("b", 40), retained) // another commit with the same tree
 	record(strings.Repeat("c", 40), unreferenced)
+	retainedKey := storedKey(t, sources, tenant, strings.Repeat("a", 40))
+	if other := storedKey(t, sources, tenant, strings.Repeat("b", 40)); other != retainedKey {
+		t.Fatalf("two references of one archive resolve to two objects, %s and %s", retainedKey, other)
+	}
+	unreferencedKey := storedKey(t, sources, tenant, strings.Repeat("c", 40))
 	if _, err := worker.Pool.Exec(ctx,
 		`INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha)
 		 VALUES ('build-source-gc', $1, 'shop', 'production', 'SUCCEEDED', 'corr', $2, $3)`,
@@ -743,13 +786,13 @@ func TestSourceCollectorKeepsTheSourceOfARetainedBuild(t *testing.T) {
 		t.Fatalf("RunOnce: %v", err)
 	}
 
-	if deleted != 1 || objects.has(journeyBucket, sourcearchive.ObjectKey(tenant, unreferenced)) {
-		t.Fatalf("deleted %d; the unreferenced archive is still stored: %v", deleted, objects.has(journeyBucket, sourcearchive.ObjectKey(tenant, unreferenced)))
+	if deleted != 1 || objects.has(journeyBucket, unreferencedKey) {
+		t.Fatalf("deleted %d; the unreferenced archive is still stored: %v", deleted, objects.has(journeyBucket, unreferencedKey))
 	}
 	if _, err := sources.Lookup(ctx, tenant, strings.Repeat("c", 40)); !errors.Is(err, sourcearchive.ErrNotRecorded) {
 		t.Fatalf("the collected reference still resolves: %v", err)
 	}
-	if !objects.has(journeyBucket, sourcearchive.ObjectKey(tenant, retained)) {
+	if !objects.has(journeyBucket, retainedKey) {
 		t.Fatal("the archive of a retained build was deleted")
 	}
 	for _, ref := range []string{strings.Repeat("a", 40), strings.Repeat("b", 40)} {
@@ -767,17 +810,17 @@ func TestSourceCollectorKeepsTheSourceOfARetainedBuild(t *testing.T) {
 	if n, _ := failing.RunOnce(ctx); n != 0 {
 		t.Fatalf("a failed removal counted %d archives as deleted", n)
 	}
-	if !objects.has(journeyBucket, sourcearchive.ObjectKey(tenant, retained)) {
+	if !objects.has(journeyBucket, retainedKey) {
 		t.Fatal("a failed removal lost the object")
 	}
 	retry := &sourcearchive.Collector{Store: sources, Objects: objects, Bucket: journeyBucket, KeepUnused: 7 * 24 * time.Hour}
-	if n, err := retry.RunOnce(ctx); err != nil || n != 1 || objects.has(journeyBucket, sourcearchive.ObjectKey(tenant, retained)) {
+	if n, err := retry.RunOnce(ctx); err != nil || n != 1 || objects.has(journeyBucket, retainedKey) {
 		t.Fatalf("the next run after a failed removal = %d, %v; want the object removed", n, err)
 	}
 }
 
 // objectAlreadyStored stands for a store step whose object is in place.
-func objectAlreadyStored(context.Context) error { return nil }
+func objectAlreadyStored(context.Context, string) error { return nil }
 
 type failingRemover struct{}
 

@@ -37,21 +37,25 @@ type Record struct {
 	// TreeModified says the upload's work tree had changes its commit does not
 	// hold, so the archive is not that commit's tree. Uploads only.
 	TreeModified bool
+	// ObjectID names the object the reference resolves to (ObjectKey). Lookup
+	// sets it; Publish ignores it.
+	ObjectID string
 }
 
 // Registry maps a tenant's source references to their archives. A build is
 // submitted with a reference (the commit of a push or preview, the id an upload
 // answered with) and resolves it here to the digest and size it will verify.
 type Registry interface {
-	// Publish makes ref resolve to the archive of rec, whose object store
-	// writes. The reference is recorded first as not resolvable, which keeps
-	// the collector away from the object, then store runs, and only after it
-	// succeeds does the reference resolve and an upload's provenance get kept.
-	// A failed or interrupted store leaves nothing a build can name; publishing
-	// again finishes it. Publishing an archive whose removal is queued cancels
-	// the removal. Recording a different archive for a recorded reference
-	// returns ErrReferenceConflict and does not run store.
-	Publish(ctx context.Context, tenantID, ref string, rec Record, store func(context.Context) error) error
+	// Publish makes ref resolve to the archive of rec. The reference is
+	// recorded first as not resolvable, then store writes the object under the
+	// key it is given, which names this attempt, and only after it succeeds does
+	// the reference resolve to it and an upload's provenance get kept. When a
+	// reference of the same archive already resolves, store does not run and
+	// ref resolves to that object. A failed or interrupted store leaves nothing
+	// a build can name; publishing again finishes it. Recording a different
+	// archive for a recorded reference returns ErrReferenceConflict and does not
+	// run store.
+	Publish(ctx context.Context, tenantID, ref string, rec Record, store func(ctx context.Context, key string) error) error
 	// Lookup returns the archive of a resolvable reference and marks it used,
 	// or ErrNotRecorded. It waits for a collector working on the same archive.
 	Lookup(ctx context.Context, tenantID, ref string) (Record, error)

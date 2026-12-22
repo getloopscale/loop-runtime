@@ -46,8 +46,10 @@ func (f *fakeObjects) Upload(_ context.Context, bucket, key string, data io.Read
 // fakeArchives is the source registry in memory.
 type fakeArchives map[string]sourcearchive.Record
 
-func (x fakeArchives) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context) error) error {
-	if err := store(ctx); err != nil {
+func (x fakeArchives) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context, string) error) error {
+	// A fake stores every archive under one object id.
+	rec.ObjectID = "00000000-0000-4000-8000-000000000001"
+	if err := store(ctx, sourcearchive.ObjectKey(tenantID, rec.Digest, rec.ObjectID)); err != nil {
 		return err
 	}
 	return x.recordArchive(ctx, tenantID, ref, rec)
@@ -240,7 +242,7 @@ func TestSourceUpload(t *testing.T) {
 		if _, ok := archives["acme/"+resp.CommitSHA]; !ok {
 			t.Errorf("the answered id %q is not recorded for tenant acme", resp.CommitSHA)
 		}
-		if _, ok := objects.Objects["loop-runtime-builds/"+sourcearchive.ObjectKey("acme", resp.SourceDigest)]; !ok {
+		if _, ok := objects.Objects["loop-runtime-builds/"+sourcearchive.ObjectKey("acme", resp.SourceDigest, "00000000-0000-4000-8000-000000000001")]; !ok {
 			t.Errorf("no archive stored under the digest the answer names")
 		}
 	})

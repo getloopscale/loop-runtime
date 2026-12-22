@@ -14,7 +14,9 @@ spec:
           - name: tenant-id
             description: "Tenant identifier for isolation"
           - name: source-digest
-            description: "SHA-256 of the canonical source archive, in hexadecimal; also its object name"
+            description: "SHA-256 of the canonical source archive, in hexadecimal"
+          - name: source-object
+            description: "Id of the stored object of that archive the build's reference resolved to"
           - name: source-size
             description: "Length in bytes the API recorded for the archive"
       retryStrategy:
@@ -57,13 +59,21 @@ spec:
             # lines its Logs tab is empty.
             echo '::loop-runtime:: phase=clone step=clone-repo level=info msg="Fetch source starting"'
 
-            # The archive is named by its digest, and source-unpack refuses it unless
-            # its SHA-256 and length match what the API recorded, before it writes a
+            # The archive is stored under its digest and the id of the object the
+            # build's reference resolved to, and source-unpack refuses it unless its
+            # SHA-256 and length match what the API recorded, before it writes a
             # single file. Its extraction refuses links, absolute paths, paths that
             # leave /workspace and archives past the size and file-count limits.
             DIGEST="{{ "{{inputs.parameters.source-digest}}" }}"
+            OBJECT="{{ "{{inputs.parameters.source-object}}" }}"
             SIZE="{{ "{{inputs.parameters.source-size}}" }}"
-            ARCHIVE_KEY="{{ "{{inputs.parameters.tenant-id}}" }}/source/sha256/${DIGEST}.tar.gz"
+            case "${OBJECT}" in
+              *[!0-9a-f-]* | "")
+                echo '::loop-runtime:: phase=clone step=clone-repo level=error msg="The source object id of this build is malformed"'
+                exit 1
+                ;;
+            esac
+            ARCHIVE_KEY="{{ "{{inputs.parameters.tenant-id}}" }}/source/sha256/${DIGEST}/${OBJECT}.tar.gz"
             echo "Downloading source archive: ${ARCHIVE_KEY} (${SIZE} bytes)"
 
             {{- include "loop-runtime-build-cwts.mcAlias" . | trim | nindent 12 }}

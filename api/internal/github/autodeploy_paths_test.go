@@ -25,8 +25,10 @@ func newMemorySources() *memorySources {
 	return &memorySources{records: map[string]sourcearchive.Record{}}
 }
 
-func (x *memorySources) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context) error) error {
-	if err := store(ctx); err != nil {
+func (x *memorySources) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context, string) error) error {
+	// A fake stores every archive under one object id.
+	rec.ObjectID = "00000000-0000-4000-8000-000000000001"
+	if err := store(ctx, sourcearchive.ObjectKey(tenantID, rec.Digest, rec.ObjectID)); err != nil {
 		return err
 	}
 	return x.recordArchive(ctx, tenantID, ref, rec)
@@ -95,7 +97,7 @@ func TestHandlePush_WithoutABuildSubmitterStillStagesTheArchive(t *testing.T) {
 	if rec.Origin != sourcearchive.OriginGitHub || rec.CommitSHA != "sha1" {
 		t.Errorf("recorded %+v, want a GitHub archive with commit sha1 as provenance", rec)
 	}
-	if uploader.uploadedKey != sourcearchive.ObjectKey("tenant-1", rec.Digest) {
+	if uploader.uploadedKey != sourcearchive.ObjectKey("tenant-1", rec.Digest, rec.ObjectID) {
 		t.Errorf("uploaded key = %q, want the key of digest %s", uploader.uploadedKey, rec.Digest)
 	}
 }
@@ -113,7 +115,7 @@ func TestPrepareSourceBundle_StagesAndReturnsLoopRuntimeYaml(t *testing.T) {
 		t.Errorf("loopzero.yaml = %+v", y)
 	}
 	rec := sources.recorded(t, "sha2")
-	if uploader.uploadedBucket != "b" || uploader.uploadedKey != sourcearchive.ObjectKey("tenant-1", rec.Digest) {
+	if uploader.uploadedBucket != "b" || uploader.uploadedKey != sourcearchive.ObjectKey("tenant-1", rec.Digest, rec.ObjectID) {
 		t.Errorf("uploaded to %s/%s", uploader.uploadedBucket, uploader.uploadedKey)
 	}
 }

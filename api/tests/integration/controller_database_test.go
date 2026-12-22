@@ -44,10 +44,10 @@ func TestTheBackgroundPoolSeesTheSourceQueueAcrossTenants(t *testing.T) {
 	}
 
 	digest := strings.Repeat("6", 64)
-	if err := f.sources.Publish(ctx, f.tenant, sourcearchive.UploadRef(digest), f.record(digest), f.storeObject(digest)); err != nil {
+	if err := f.sources.Publish(ctx, f.tenant, sourcearchive.UploadRef(digest), f.record(digest), f.storeObject()); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.deleteTenant(ctx); err != nil {
+	if err := f.deleteTenantOn(ctx, f.db); err != nil {
 		t.Fatal(err)
 	}
 	pool, err := backgroundloops.OpenDatabase(ctx, backgroundConfig(apiURL, workerURL), quiet)

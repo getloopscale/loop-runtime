@@ -31,16 +31,17 @@ func testSpec() deploycontracts.WorkflowSpec {
 		{Name: "api", Type: "server", Port: 3000, Runtime: "node"},
 	}
 	return deploycontracts.WorkflowSpec{
-		BuildID:       "build-001",
-		TenantID:      "acme",
-		ProjectID:     "my-app",
-		Environment:   "production",
-		CommitSHA:     "abc123",
-		SourceDigest:  testSourceDigest,
-		SourceSize:    testSourceSize,
-		CorrelationID: "corr-001",
-		Apps:          apps,
-		Plan:          planFromApps(apps),
+		BuildID:        "build-001",
+		TenantID:       "acme",
+		ProjectID:      "my-app",
+		Environment:    "production",
+		CommitSHA:      "abc123",
+		SourceDigest:   testSourceDigest,
+		SourceSize:     testSourceSize,
+		SourceObjectID: testSourceObject,
+		CorrelationID:  "corr-001",
+		Apps:           apps,
+		Plan:           planFromApps(apps),
 	}
 }
 
@@ -48,6 +49,7 @@ func testSpec() deploycontracts.WorkflowSpec {
 const (
 	testSourceDigest       = "5a1f0c7e9d3b2a4c6e8f0a1b3c5d7e9f1a2b3c4d5e6f708192a3b4c5d6e7f809"
 	testSourceSize   int64 = 73_216
+	testSourceObject       = "3c2b1a09-8f7e-4d6c-9b5a-4e3f2d1c0b9a"
 )
 
 // planFromApps invokes the production deploycontracts.CreateBuildPlan pipeline on a
@@ -301,13 +303,14 @@ func TestWorkflowBuilder_Build_CloneTask_UsesCWTRef(t *testing.T) {
 		t.Error("templateRef.ClusterScope should be true")
 	}
 
-	// The clone step downloads the tenant's archive by digest and refuses one
-	// whose digest or size differs: those three values are all it is given.
+	// The clone step downloads the object its reference resolved to and refuses
+	// it when its digest or size differs: those four values are all it is given.
 	// Credentials come from K8s Secret (envFrom), not workflow params.
 	params := taskParams(task)
 	want := map[string]string{
 		"tenant-id":     "acme",
 		"source-digest": testSourceDigest,
+		"source-object": testSourceObject,
 		"source-size":   "73216",
 	}
 	if len(params) != len(want) {
@@ -1327,6 +1330,8 @@ func TestWorkflowBuilder_Build_RejectsASpecWithoutAVerifiableSource(t *testing.T
 		"no digest":        func(s *deploycontracts.WorkflowSpec) { s.SourceDigest = "" },
 		"malformed digest": func(s *deploycontracts.WorkflowSpec) { s.SourceDigest = "../../acme/source/other" },
 		"no size":          func(s *deploycontracts.WorkflowSpec) { s.SourceSize = 0 },
+		"no object":        func(s *deploycontracts.WorkflowSpec) { s.SourceObjectID = "" },
+		"malformed object": func(s *deploycontracts.WorkflowSpec) { s.SourceObjectID = "../../other/source" },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {

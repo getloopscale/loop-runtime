@@ -19,7 +19,7 @@ WITH gone AS (
 )
 DELETE FROM source_archives sa
 USING gone
-WHERE sa.tenant_id = gone.tenant_id AND sa.source_ref = gone.source_ref AND NOT sa.ready
+WHERE sa.tenant_id = gone.tenant_id AND sa.source_ref = gone.source_ref AND sa.object_id IS NULL
   AND NOT EXISTS (
     SELECT 1 FROM source_publications other
     WHERE other.tenant_id = gone.tenant_id AND other.source_ref = gone.source_ref
@@ -29,7 +29,8 @@ WHERE sa.tenant_id = gone.tenant_id AND sa.source_ref = gone.source_ref AND NOT 
 
 // tenantpredicate:exempt
 // Under the archive's lock: drops one unfinished publish and, when no other publish of
-// the same reference is in flight, the reference it reserved if it is still not ready.
+// the same reference is in flight, the reference it reserved if it still resolves to
+// no object.
 func (q *Queries) AbandonSourcePublication(ctx context.Context, db DBTX, publicationID pgtype.UUID) (int64, error) {
 	result, err := db.Exec(ctx, abandonSourcePublication, publicationID)
 	if err != nil {
@@ -38,64 +39,67 @@ func (q *Queries) AbandonSourcePublication(ctx context.Context, db DBTX, publica
 	return result.RowsAffected(), nil
 }
 
-const cancelSourceDeletion = `-- name: CancelSourceDeletion :exec
-DELETE FROM source_archive_deletions WHERE tenant_id = $1 AND digest = $2
+const collectSourceArchive = `-- name: CollectSourceArchive :one
+WITH gone AS (
+    DELETE FROM source_archives sa
+    WHERE sa.tenant_id = $1 AND sa.digest = $2
+      AND NOT EXISTS (
+        SELECT 1 FROM source_archives keep
+        WHERE keep.tenant_id = sa.tenant_id AND keep.digest = sa.digest
+          AND (keep.last_used_at >= $3::timestamptz
+               OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = keep.tenant_id AND b.commit_sha = keep.source_ref))
+      )
+    RETURNING sa.tenant_id, sa.source_ref, sa.object_id
+), queued AS (
+    INSERT INTO source_archive_deletions (tenant_id, digest, object_id)
+    SELECT $1::text, $2::text, object_id FROM gone WHERE object_id IS NOT NULL
+    UNION
+    SELECT $1::text, $2::text, p.publication_id
+    FROM source_publications p JOIN gone ON p.tenant_id = gone.tenant_id AND p.source_ref = gone.source_ref
+    ON CONFLICT (tenant_id, object_id) DO NOTHING
+    RETURNING 1
+)
+SELECT (SELECT count(*) FROM gone)::int AS references_deleted
 `
 
-type CancelSourceDeletionParams struct {
-	TenantID string `json:"tenant_id"`
-	Digest   string `json:"digest"`
-}
-
-// A publish that confirmed its reference, under its tenant's key share lock, drops a
-// removal the collector had queued for the same archive: the object is named again. A
-// deletion of the tenant cannot have queued it, since that runs under the update lock.
-func (q *Queries) CancelSourceDeletion(ctx context.Context, db DBTX, arg CancelSourceDeletionParams) error {
-	_, err := db.Exec(ctx, cancelSourceDeletion, arg.TenantID, arg.Digest)
-	return err
-}
-
-const confirmSourceArchive = `-- name: ConfirmSourceArchive :execrows
-UPDATE source_archives SET ready = true, last_used_at = now()
-WHERE tenant_id = $1 AND source_ref = $2 AND digest = $3
-`
-
-type ConfirmSourceArchiveParams struct {
-	TenantID  string `json:"tenant_id"`
-	SourceRef string `json:"source_ref"`
-	Digest    string `json:"digest"`
-}
-
-// Last step of a publish, once the object is stored: the reference becomes resolvable.
-func (q *Queries) ConfirmSourceArchive(ctx context.Context, db DBTX, arg ConfirmSourceArchiveParams) (int64, error) {
-	result, err := db.Exec(ctx, confirmSourceArchive, arg.TenantID, arg.SourceRef, arg.Digest)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const deleteCollectableSourceArchives = `-- name: DeleteCollectableSourceArchives :execrows
-DELETE FROM source_archives sa
-WHERE sa.tenant_id = $1 AND sa.digest = $2
-  AND NOT EXISTS (
-    SELECT 1 FROM source_archives keep
-    WHERE keep.tenant_id = sa.tenant_id AND keep.digest = sa.digest
-      AND (keep.last_used_at >= $3::timestamptz
-           OR EXISTS (SELECT 1 FROM builds b WHERE b.tenant_id = keep.tenant_id AND b.commit_sha = keep.source_ref))
-  )
-`
-
-type DeleteCollectableSourceArchivesParams struct {
+type CollectSourceArchiveParams struct {
 	TenantID    string             `json:"tenant_id"`
 	Digest      string             `json:"digest"`
 	UnusedSince pgtype.Timestamptz `json:"unused_since"`
 }
 
-// Deletes every reference of one archive, only if the archive is still collectable: the
-// same rule as ListCollectableSourceDigests, checked again under LockSourceDigest.
-func (q *Queries) DeleteCollectableSourceArchives(ctx context.Context, db DBTX, arg DeleteCollectableSourceArchivesParams) (int64, error) {
-	result, err := db.Exec(ctx, deleteCollectableSourceArchives, arg.TenantID, arg.Digest, arg.UnusedSince)
+// Under LockSourceDigest, only if the archive is still collectable (the same rule as
+// ListCollectableSourceDigests, checked again): deletes every reference of one archive,
+// with their attempts by cascade, and queues the removal of the object each reference
+// resolved to and of the object each attempt may have written. Returns how many
+// references went.
+func (q *Queries) CollectSourceArchive(ctx context.Context, db DBTX, arg CollectSourceArchiveParams) (int32, error) {
+	row := db.QueryRow(ctx, collectSourceArchive, arg.TenantID, arg.Digest, arg.UnusedSince)
+	var references_deleted int32
+	err := row.Scan(&references_deleted)
+	return references_deleted, err
+}
+
+const confirmSourceArchive = `-- name: ConfirmSourceArchive :execrows
+UPDATE source_archives SET object_id = $1::uuid, last_used_at = now()
+WHERE tenant_id = $2 AND source_ref = $3 AND digest = $4 AND object_id IS NULL
+`
+
+type ConfirmSourceArchiveParams struct {
+	ObjectID  pgtype.UUID `json:"object_id"`
+	TenantID  string      `json:"tenant_id"`
+	SourceRef string      `json:"source_ref"`
+	Digest    string      `json:"digest"`
+}
+
+// Last step of a publish, once its object is stored or found: the reference resolves to it.
+func (q *Queries) ConfirmSourceArchive(ctx context.Context, db DBTX, arg ConfirmSourceArchiveParams) (int64, error) {
+	result, err := db.Exec(ctx, confirmSourceArchive,
+		arg.ObjectID,
+		arg.TenantID,
+		arg.SourceRef,
+		arg.Digest,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -103,16 +107,16 @@ func (q *Queries) DeleteCollectableSourceArchives(ctx context.Context, db DBTX, 
 }
 
 const deleteQueuedSourceDeletion = `-- name: DeleteQueuedSourceDeletion :exec
-DELETE FROM source_archive_deletions WHERE tenant_id = $1 AND digest = $2
+DELETE FROM source_archive_deletions WHERE tenant_id = $1 AND object_id = $2::uuid
 `
 
 type DeleteQueuedSourceDeletionParams struct {
-	TenantID string `json:"tenant_id"`
-	Digest   string `json:"digest"`
+	TenantID string      `json:"tenant_id"`
+	ObjectID pgtype.UUID `json:"object_id"`
 }
 
 func (q *Queries) DeleteQueuedSourceDeletion(ctx context.Context, db DBTX, arg DeleteQueuedSourceDeletionParams) error {
-	_, err := db.Exec(ctx, deleteQueuedSourceDeletion, arg.TenantID, arg.Digest)
+	_, err := db.Exec(ctx, deleteQueuedSourceDeletion, arg.TenantID, arg.ObjectID)
 	return err
 }
 
@@ -191,18 +195,19 @@ func (q *Queries) ListCollectableSourceDigests(ctx context.Context, db DBTX, arg
 }
 
 const listQueuedSourceDeletions = `-- name: ListQueuedSourceDeletions :many
-SELECT tenant_id, digest FROM source_archive_deletions
-ORDER BY requested_at, tenant_id, digest
+SELECT tenant_id, digest, object_id::text AS object_id FROM source_archive_deletions
+ORDER BY requested_at, tenant_id, object_id
 LIMIT $1::int
 `
 
 type ListQueuedSourceDeletionsRow struct {
 	TenantID string `json:"tenant_id"`
 	Digest   string `json:"digest"`
+	ObjectID string `json:"object_id"`
 }
 
-func (q *Queries) ListQueuedSourceDeletions(ctx context.Context, db DBTX, maxDigests int32) ([]ListQueuedSourceDeletionsRow, error) {
-	rows, err := db.Query(ctx, listQueuedSourceDeletions, maxDigests)
+func (q *Queries) ListQueuedSourceDeletions(ctx context.Context, db DBTX, maxObjects int32) ([]ListQueuedSourceDeletionsRow, error) {
+	rows, err := db.Query(ctx, listQueuedSourceDeletions, maxObjects)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +215,7 @@ func (q *Queries) ListQueuedSourceDeletions(ctx context.Context, db DBTX, maxDig
 	var items []ListQueuedSourceDeletionsRow
 	for rows.Next() {
 		var i ListQueuedSourceDeletionsRow
-		if err := rows.Scan(&i.TenantID, &i.Digest); err != nil {
+		if err := rows.Scan(&i.TenantID, &i.Digest, &i.ObjectID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -341,34 +346,19 @@ func (q *Queries) LockTenantForSourcePublication(ctx context.Context, db DBTX, i
 	return id_2, err
 }
 
-const queueSourceDeletion = `-- name: QueueSourceDeletion :exec
-INSERT INTO source_archive_deletions (tenant_id, digest) VALUES ($1, $2)
-ON CONFLICT (tenant_id, digest) DO NOTHING
-`
-
-type QueueSourceDeletionParams struct {
-	TenantID string `json:"tenant_id"`
-	Digest   string `json:"digest"`
-}
-
-// Records that the object of an archive is to be removed, before it is.
-func (q *Queries) QueueSourceDeletion(ctx context.Context, db DBTX, arg QueueSourceDeletionParams) error {
-	_, err := db.Exec(ctx, queueSourceDeletion, arg.TenantID, arg.Digest)
-	return err
-}
-
 const queueTeamSourceDeletions = `-- name: QueueTeamSourceDeletions :execrows
-INSERT INTO source_archive_deletions (tenant_id, digest)
-SELECT tenant_id, digest FROM source_archives WHERE tenant_id = ANY($1::text[])
+INSERT INTO source_archive_deletions (tenant_id, digest, object_id)
+SELECT tenant_id, digest, object_id FROM source_archives
+WHERE tenant_id = ANY($1::text[]) AND object_id IS NOT NULL
 UNION
-SELECT tenant_id, digest FROM source_publications WHERE tenant_id = ANY($1::text[])
-ON CONFLICT (tenant_id, digest) DO NOTHING
+SELECT tenant_id, digest, publication_id FROM source_publications WHERE tenant_id = ANY($1::text[])
+ON CONFLICT (tenant_id, object_id) DO NOTHING
 `
 
 // tenantpredicate:exempt
 // Cross-tenant pool, inside a team purge, after the tenants rows are locked and before
-// they go: queues the removal of every archive the teams recorded or a publish of theirs
-// reserved, which the cascade of the purge would forget.
+// they go: queues the removal of the object of every reference the teams recorded and of
+// every object a publish of theirs may have written, which the cascade would forget.
 func (q *Queries) QueueTeamSourceDeletions(ctx context.Context, db DBTX, tenantIds []string) (int64, error) {
 	result, err := db.Exec(ctx, queueTeamSourceDeletions, tenantIds)
 	if err != nil {
@@ -378,27 +368,28 @@ func (q *Queries) QueueTeamSourceDeletions(ctx context.Context, db DBTX, tenantI
 }
 
 const queuedSourceDeletionHeld = `-- name: QueuedSourceDeletionHeld :one
-SELECT EXISTS (SELECT 1 FROM source_archive_deletions d WHERE d.tenant_id = $1 AND d.digest = $2) AS queued,
-       (EXISTS (SELECT 1 FROM source_archives sa WHERE sa.tenant_id = $1 AND sa.digest = $2)
-        OR EXISTS (SELECT 1 FROM source_publications p WHERE p.tenant_id = $1 AND p.digest = $2)) AS referenced
+SELECT EXISTS (SELECT 1 FROM source_archive_deletions d WHERE d.tenant_id = $1 AND d.object_id = $2::uuid) AS queued,
+       (EXISTS (SELECT 1 FROM source_archives sa WHERE sa.tenant_id = $1 AND sa.object_id = $2::uuid)
+        OR EXISTS (SELECT 1 FROM source_publications p WHERE p.tenant_id = $1 AND p.publication_id = $2::uuid)) AS named
 `
 
 type QueuedSourceDeletionHeldParams struct {
-	TenantID string `json:"tenant_id"`
-	Digest   string `json:"digest"`
+	TenantID string      `json:"tenant_id"`
+	ObjectID pgtype.UUID `json:"object_id"`
 }
 
 type QueuedSourceDeletionHeldRow struct {
-	Queued     bool  `json:"queued"`
-	Referenced *bool `json:"referenced"`
+	Queued bool  `json:"queued"`
+	Named  *bool `json:"named"`
 }
 
-// Under the archive's lock: whether its removal is still queued, and whether a reference
-// or a publish in flight names it.
+// Under the archive's lock: whether the removal of one object is still queued, and
+// whether a reference or a publish in flight names that object. The second never holds
+// for a queued object; a removal that finds it refuses to run.
 func (q *Queries) QueuedSourceDeletionHeld(ctx context.Context, db DBTX, arg QueuedSourceDeletionHeldParams) (QueuedSourceDeletionHeldRow, error) {
-	row := db.QueryRow(ctx, queuedSourceDeletionHeld, arg.TenantID, arg.Digest)
+	row := db.QueryRow(ctx, queuedSourceDeletionHeld, arg.TenantID, arg.ObjectID)
 	var i QueuedSourceDeletionHeldRow
-	err := row.Scan(&i.Queued, &i.Referenced)
+	err := row.Scan(&i.Queued, &i.Named)
 	return i, err
 }
 
@@ -467,8 +458,8 @@ func (q *Queries) ReserveSourceArchive(ctx context.Context, db DBTX, arg Reserve
 
 const resolveSourceArchive = `-- name: ResolveSourceArchive :one
 UPDATE source_archives SET last_used_at = now()
-WHERE tenant_id = $1 AND source_ref = $2 AND digest = $3 AND ready
-RETURNING digest, size_bytes, origin, commit_sha
+WHERE tenant_id = $1 AND source_ref = $2 AND digest = $3 AND object_id IS NOT NULL
+RETURNING digest, size_bytes, origin, commit_sha, COALESCE(object_id::text, '')::text AS object_id
 `
 
 type ResolveSourceArchiveParams struct {
@@ -482,10 +473,11 @@ type ResolveSourceArchiveRow struct {
 	SizeBytes int64  `json:"size_bytes"`
 	Origin    string `json:"origin"`
 	CommitSha string `json:"commit_sha"`
+	ObjectID  string `json:"object_id"`
 }
 
-// Under the archive's lock: returns the archive of a resolvable reference and marks it
-// used, or nothing when the collector removed it while the caller waited for the lock.
+// Under the archive's lock: returns the archive of a resolvable reference and its object
+// and marks it used, or nothing when the collector removed it while the caller waited.
 func (q *Queries) ResolveSourceArchive(ctx context.Context, db DBTX, arg ResolveSourceArchiveParams) (ResolveSourceArchiveRow, error) {
 	row := db.QueryRow(ctx, resolveSourceArchive, arg.TenantID, arg.SourceRef, arg.Digest)
 	var i ResolveSourceArchiveRow
@@ -494,12 +486,36 @@ func (q *Queries) ResolveSourceArchive(ctx context.Context, db DBTX, arg Resolve
 		&i.SizeBytes,
 		&i.Origin,
 		&i.CommitSha,
+		&i.ObjectID,
 	)
 	return i, err
 }
 
+const resolvedObjectOfArchive = `-- name: ResolvedObjectOfArchive :one
+SELECT COALESCE((
+    SELECT object_id::text FROM source_archives
+    WHERE tenant_id = $1 AND digest = $2 AND object_id IS NOT NULL
+    LIMIT 1
+), '')::text AS object_id
+`
+
+type ResolvedObjectOfArchiveParams struct {
+	TenantID string `json:"tenant_id"`
+	Digest   string `json:"digest"`
+}
+
+// Under the archive's lock, in a write: the object another reference of the same archive
+// resolves to, or ”. All the resolvable references of one archive name one object: each
+// write takes this lock and reuses the object it finds.
+func (q *Queries) ResolvedObjectOfArchive(ctx context.Context, db DBTX, arg ResolvedObjectOfArchiveParams) (string, error) {
+	row := db.QueryRow(ctx, resolvedObjectOfArchive, arg.TenantID, arg.Digest)
+	var object_id string
+	err := row.Scan(&object_id)
+	return object_id, err
+}
+
 const sourceArchiveDigest = `-- name: SourceArchiveDigest :one
-SELECT digest FROM source_archives WHERE tenant_id = $1 AND source_ref = $2 AND ready
+SELECT digest FROM source_archives WHERE tenant_id = $1 AND source_ref = $2 AND object_id IS NOT NULL
 `
 
 type SourceArchiveDigestParams struct {
@@ -515,25 +531,65 @@ func (q *Queries) SourceArchiveDigest(ctx context.Context, db DBTX, arg SourceAr
 	return digest, err
 }
 
+const sourceArchiveObject = `-- name: SourceArchiveObject :one
+SELECT COALESCE(object_id::text, '')::text AS object_id
+FROM source_archives WHERE tenant_id = $1 AND source_ref = $2
+`
+
+type SourceArchiveObjectParams struct {
+	TenantID  string `json:"tenant_id"`
+	SourceRef string `json:"source_ref"`
+}
+
+// Under the archive's lock, in a write: the object the reference resolves to, or ”
+// while it resolves to none.
+func (q *Queries) SourceArchiveObject(ctx context.Context, db DBTX, arg SourceArchiveObjectParams) (string, error) {
+	row := db.QueryRow(ctx, sourceArchiveObject, arg.TenantID, arg.SourceRef)
+	var object_id string
+	err := row.Scan(&object_id)
+	return object_id, err
+}
+
 const sourceObjectAccounted = `-- name: SourceObjectAccounted :one
-SELECT EXISTS (SELECT 1 FROM source_archives sa WHERE sa.tenant_id = $1 AND sa.digest = $2)
-    OR EXISTS (SELECT 1 FROM source_publications p WHERE p.tenant_id = $1 AND p.digest = $2)
-    OR EXISTS (SELECT 1 FROM source_archive_deletions d WHERE d.tenant_id = $1 AND d.digest = $2) AS accounted
+SELECT EXISTS (SELECT 1 FROM source_archives sa WHERE sa.tenant_id = $1 AND sa.object_id = $2::uuid)
+    OR EXISTS (SELECT 1 FROM source_publications p WHERE p.tenant_id = $1 AND p.publication_id = $2::uuid)
+    OR EXISTS (SELECT 1 FROM source_archive_deletions d WHERE d.tenant_id = $1 AND d.object_id = $2::uuid) AS accounted
 `
 
 type SourceObjectAccountedParams struct {
-	TenantID string `json:"tenant_id"`
-	Digest   string `json:"digest"`
+	TenantID string      `json:"tenant_id"`
+	ObjectID pgtype.UUID `json:"object_id"`
 }
 
 // tenantpredicate:exempt
-// Cross-tenant pool: whether a reference, a publish in flight or a queued removal
-// accounts for the object of an archive. An object nothing accounts for is an orphan.
+// Cross-tenant pool, under the archive's lock: whether a reference resolving to it, the
+// publish that writes it or a queued removal accounts for one object. An object nothing
+// accounts for is an orphan.
 func (q *Queries) SourceObjectAccounted(ctx context.Context, db DBTX, arg SourceObjectAccountedParams) (*bool, error) {
-	row := db.QueryRow(ctx, sourceObjectAccounted, arg.TenantID, arg.Digest)
+	row := db.QueryRow(ctx, sourceObjectAccounted, arg.TenantID, arg.ObjectID)
 	var accounted *bool
 	err := row.Scan(&accounted)
 	return accounted, err
+}
+
+const sourcePublicationBacklog = `-- name: SourcePublicationBacklog :one
+SELECT count(*)::int AS pending, COALESCE(min(created_at), now())::timestamptz AS oldest
+FROM source_publications
+`
+
+type SourcePublicationBacklogRow struct {
+	Pending int32              `json:"pending"`
+	Oldest  pgtype.Timestamptz `json:"oldest"`
+}
+
+// tenantpredicate:exempt
+// Cross-tenant pool, for the reconciler's metrics: how many publishes are unfinished and
+// when the oldest started.
+func (q *Queries) SourcePublicationBacklog(ctx context.Context, db DBTX) (SourcePublicationBacklogRow, error) {
+	row := db.QueryRow(ctx, sourcePublicationBacklog)
+	var i SourcePublicationBacklogRow
+	err := row.Scan(&i.Pending, &i.Oldest)
+	return i, err
 }
 
 const sourcePublicationLive = `-- name: SourcePublicationLive :one
@@ -567,4 +623,45 @@ func (q *Queries) SourcePublicationLive(ctx context.Context, db DBTX, arg Source
 	var live bool
 	err := row.Scan(&live)
 	return live, err
+}
+
+const unaccountedSourceObjects = `-- name: UnaccountedSourceObjects :many
+WITH k AS (
+    SELECT split_part(e, '/', 1) AS tenant_id, split_part(e, '/', 2)::uuid AS object_id
+    FROM unnest($1::text[]) AS e
+)
+SELECT k.tenant_id::text AS tenant_id, k.object_id::text AS object_id
+FROM k
+WHERE NOT EXISTS (SELECT 1 FROM source_archives sa WHERE sa.tenant_id = k.tenant_id AND sa.object_id = k.object_id)
+  AND NOT EXISTS (SELECT 1 FROM source_publications p WHERE p.tenant_id = k.tenant_id AND p.publication_id = k.object_id)
+  AND NOT EXISTS (SELECT 1 FROM source_archive_deletions d WHERE d.tenant_id = k.tenant_id AND d.object_id = k.object_id)
+`
+
+type UnaccountedSourceObjectsRow struct {
+	TenantID string `json:"tenant_id"`
+	ObjectID string `json:"object_id"`
+}
+
+// tenantpredicate:exempt
+// Cross-tenant pool, for the reconciler, without the lock: of one page of objects, the
+// ones nothing accounts for. RemoveOrphan checks each again under the archive's lock.
+// Each entry of @objects is "<tenant_id>/<object_id>"; a tenant id has no slash.
+func (q *Queries) UnaccountedSourceObjects(ctx context.Context, db DBTX, objects []string) ([]UnaccountedSourceObjectsRow, error) {
+	rows, err := db.Query(ctx, unaccountedSourceObjects, objects)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []UnaccountedSourceObjectsRow
+	for rows.Next() {
+		var i UnaccountedSourceObjectsRow
+		if err := rows.Scan(&i.TenantID, &i.ObjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

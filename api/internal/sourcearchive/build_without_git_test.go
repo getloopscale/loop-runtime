@@ -85,8 +85,10 @@ type registry struct {
 	records map[string]sourcearchive.Record
 }
 
-func (x *registry) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context) error) error {
-	if err := store(ctx); err != nil {
+func (x *registry) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context, string) error) error {
+	// A fake stores every archive under one object id.
+	rec.ObjectID = "00000000-0000-4000-8000-000000000001"
+	if err := store(ctx, sourcearchive.ObjectKey(tenantID, rec.Digest, rec.ObjectID)); err != nil {
 		return err
 	}
 	return x.recordArchive(ctx, tenantID, ref, rec)
@@ -235,7 +237,7 @@ func build(t *testing.T, objects *bucket, sources *registry, tenantID, ref strin
 	plan := deploycontracts.CreateBuildPlan([]deploycontracts.AppUnit{unit}, tenantID, "shop", ref, "registry.test")
 	wf, err := argo.NewWorkflowBuilder(argo.InfraParams{RegistryURL: "registry.test", BaseDomain: "apps.test"}).Build(deploycontracts.WorkflowSpec{
 		BuildID: "build-1", TenantID: tenantID, ProjectID: "shop", Environment: "production", CommitSHA: ref,
-		SourceDigest: rec.Digest, SourceSize: rec.Size, Apps: apps, Plan: &plan,
+		SourceDigest: rec.Digest, SourceSize: rec.Size, SourceObjectID: rec.ObjectID, Apps: apps, Plan: &plan,
 	})
 	if err != nil {
 		t.Fatalf("workflow: %v", err)
@@ -245,7 +247,7 @@ func build(t *testing.T, objects *bucket, sources *registry, tenantID, ref strin
 	if err != nil {
 		t.Fatalf("source-size %q: %v", params["source-size"], err)
 	}
-	raw, ok := objects.get(sourceBucket, sourcearchive.ObjectKey(params["tenant-id"], params["source-digest"]))
+	raw, ok := objects.get(sourceBucket, sourcearchive.ObjectKey(params["tenant-id"], params["source-digest"], params["source-object"]))
 	if !ok {
 		t.Fatalf("the clone step finds no object for %v", params)
 	}
@@ -375,7 +377,11 @@ func TestBuildConsumesVerifiedSourceWithoutGit(t *testing.T) {
 	assertProject(t, ws)
 
 	// A corrupted object stops the build before a file is written.
-	key := sourcearchive.ObjectKey(tenant, up.Digest)
+	resolved, err := sources.Lookup(context.Background(), tenant, uploadRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := sourcearchive.ObjectKey(tenant, up.Digest, resolved.ObjectID)
 	raw, _ := objects.get(sourceBucket, key)
 	flipped := bytes.Clone(raw)
 	flipped[len(flipped)/2] ^= 0xff

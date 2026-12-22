@@ -40,8 +40,14 @@ func TestSourceArchivesKeepOneArchivePerReference(t *testing.T) {
 	if err := archives.Publish(ctx, tnA, ref, first, objectAlreadyStored); err != nil {
 		t.Fatalf("recording the same archive again: %v", err)
 	}
-	if got, err := archives.Lookup(ctx, tnA, ref); err != nil || got != first {
-		t.Fatalf("Lookup = %+v, %v; want %+v", got, err, first)
+	got, err := archives.Lookup(ctx, tnA, ref)
+	if err != nil || !sourcearchive.ValidObjectID(got.ObjectID) {
+		t.Fatalf("Lookup = %+v, %v; want a resolvable reference with its object", got, err)
+	}
+	kept := got
+	got.ObjectID = ""
+	if got != first {
+		t.Fatalf("Lookup = %+v; want %+v", got, first)
 	}
 
 	other := first
@@ -49,7 +55,7 @@ func TestSourceArchivesKeepOneArchivePerReference(t *testing.T) {
 	if err := archives.Publish(ctx, tnA, ref, other, objectAlreadyStored); !errors.Is(err, sourcearchive.ErrReferenceConflict) {
 		t.Fatalf("recording other bytes under the same reference: err = %v, want ErrReferenceConflict", err)
 	}
-	if got, _ := archives.Lookup(ctx, tnA, ref); got != first {
+	if got, _ := archives.Lookup(ctx, tnA, ref); got != kept {
 		t.Fatalf("a refused record changed the reference: %+v", got)
 	}
 	if _, err := archives.Lookup(ctx, tnB, ref); !errors.Is(err, sourcearchive.ErrNotRecorded) {

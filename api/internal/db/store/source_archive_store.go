@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -93,7 +94,7 @@ func uuidOf(id string) (pgtype.UUID, error) {
 
 // Publish reserves ref, then writes its object and makes it resolvable: Reserve
 // and then Write.
-func (s *PostgresSourceArchiveStore) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, storeObject func(context.Context) error) error {
+func (s *PostgresSourceArchiveStore) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, storeObject func(ctx context.Context, key string) error) error {
 	publication, err := s.Reserve(ctx, tenantID, ref, rec)
 	if err != nil {
 		return err
@@ -142,14 +143,18 @@ func (s *PostgresSourceArchiveStore) Reserve(ctx context.Context, tenantID, ref 
 }
 
 // Write stores the object of a reserved publish and makes its reference
-// resolvable, in one transaction that takes the tenant's key share lock and the
-// archive's lock, in that order, and holds both through the store and the
+// resolve to it, in one transaction that takes the tenant's key share lock and
+// the archive's lock, in that order, and holds both through the store and the
 // confirmation. It first checks that the tenant, the reference and this attempt
 // are still there; when one is gone it stores nothing and returns
-// ErrPublicationAbandoned. It deletes only this attempt's row. A store that
-// fails, or a connection lost while it runs, rolls everything back and leaves
-// the attempt for the reconciler.
-func (s *PostgresSourceArchiveStore) Write(ctx context.Context, tenantID, ref, publication string, rec sourcearchive.Record, storeObject func(context.Context) error) error {
+// ErrPublicationAbandoned. The object is written under this attempt's id
+// (sourcearchive.ObjectKey), a key nothing else writes or removes before this
+// attempt is gone. A reference that already resolves keeps its object, and a
+// reference of an archive another reference resolves gets that object; neither
+// stores anything. It deletes only this attempt's row. A store that fails, or a
+// connection lost while it runs, rolls everything back and leaves the attempt
+// for the reconciler.
+func (s *PostgresSourceArchiveStore) Write(ctx context.Context, tenantID, ref, publication string, rec sourcearchive.Record, storeObject func(ctx context.Context, key string) error) error {
 	ctx = dbtx.WithTenantScope(ctx, tenantID)
 	id, err := uuidOf(publication)
 	if err != nil {
@@ -172,28 +177,17 @@ func (s *PostgresSourceArchiveStore) Write(ctx context.Context, tenantID, ref, p
 		if !live {
 			return fmt.Errorf("%w: the reservation of %s for %s is gone", ErrPublicationAbandoned, ref, tenantID)
 		}
-		timeout := s.StoreTimeout
-		if timeout <= 0 {
-			timeout = DefaultStoreTimeout
-		}
-		storeCtx, cancel := context.WithTimeout(ctx, timeout)
-		err = storeObject(storeCtx)
-		cancel()
+		current, err := q.SourceArchiveObject(ctx, tx, generated.SourceArchiveObjectParams{TenantID: tenantID, SourceRef: ref})
 		if err != nil {
-			return fmt.Errorf("source archive store: store the object of %s for %s: %w", ref, tenantID, err)
+			return fmt.Errorf("source archive store: read the object of %s for %s: %w", ref, tenantID, err)
 		}
-		n, err := q.ConfirmSourceArchive(ctx, tx, generated.ConfirmSourceArchiveParams{TenantID: tenantID, SourceRef: ref, Digest: rec.Digest})
-		if err != nil {
-			return fmt.Errorf("source archive store: confirm %s of %s: %w", ref, tenantID, err)
-		}
-		if n == 0 {
-			return fmt.Errorf("source archive store: %s of %s vanished under its locks", ref, tenantID)
+		if current == "" {
+			if err := s.storeAndConfirm(ctx, tx, tenantID, ref, publication, rec, storeObject); err != nil {
+				return err
+			}
 		}
 		if err := q.DeleteSourcePublication(ctx, tx, id); err != nil {
 			return fmt.Errorf("source archive store: finish the publish of %s for %s: %w", ref, tenantID, err)
-		}
-		if err := q.CancelSourceDeletion(ctx, tx, generated.CancelSourceDeletionParams{TenantID: tenantID, Digest: rec.Digest}); err != nil {
-			return fmt.Errorf("source archive store: cancel the removal of %s for %s: %w", rec.Digest, tenantID, err)
 		}
 		if rec.Origin != sourcearchive.OriginUpload {
 			return nil
@@ -205,6 +199,42 @@ func (s *PostgresSourceArchiveStore) Write(ctx context.Context, tenantID, ref, p
 		}
 		return nil
 	})
+}
+
+// storeAndConfirm points a reference that resolves to nothing at the object
+// another reference of its archive resolves to or, when none does, at the
+// object it stores under the attempt's id. Inside Write, under both locks.
+func (s *PostgresSourceArchiveStore) storeAndConfirm(ctx context.Context, tx generated.DBTX, tenantID, ref, publication string, rec sourcearchive.Record, storeObject func(ctx context.Context, key string) error) error {
+	q := generated.New()
+	object, err := q.ResolvedObjectOfArchive(ctx, tx, generated.ResolvedObjectOfArchiveParams{TenantID: tenantID, Digest: rec.Digest})
+	if err != nil {
+		return fmt.Errorf("source archive store: read the object of %s for %s: %w", rec.Digest, tenantID, err)
+	}
+	if object == "" {
+		object = publication
+		timeout := s.StoreTimeout
+		if timeout <= 0 {
+			timeout = DefaultStoreTimeout
+		}
+		storeCtx, cancel := context.WithTimeout(ctx, timeout)
+		err := storeObject(storeCtx, sourcearchive.ObjectKey(tenantID, rec.Digest, object))
+		cancel()
+		if err != nil {
+			return fmt.Errorf("source archive store: store the object of %s for %s: %w", ref, tenantID, err)
+		}
+	}
+	objectID, err := uuidOf(object)
+	if err != nil {
+		return err
+	}
+	n, err := q.ConfirmSourceArchive(ctx, tx, generated.ConfirmSourceArchiveParams{ObjectID: objectID, TenantID: tenantID, SourceRef: ref, Digest: rec.Digest})
+	if err != nil {
+		return fmt.Errorf("source archive store: confirm %s of %s: %w", ref, tenantID, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("source archive store: %s of %s vanished under its locks", ref, tenantID)
+	}
+	return nil
 }
 
 // Lookup returns the archive of a resolvable reference and marks it used, or
@@ -234,10 +264,14 @@ func (s *PostgresSourceArchiveStore) Lookup(ctx context.Context, tenantID, ref s
 		if err != nil {
 			return fmt.Errorf("source archive store: resolve %s of %s: %w", ref, tenantID, err)
 		}
+		if !sourcearchive.ValidObjectID(row.ObjectID) {
+			return fmt.Errorf("source archive store: %s of %s resolves to object %q", ref, tenantID, row.ObjectID)
+		}
 		out = sourcearchive.Record{
 			Archive:   sourcearchive.Archive{Digest: row.Digest, Size: row.SizeBytes},
 			Origin:    sourcearchive.Origin(row.Origin),
 			CommitSHA: row.CommitSha,
+			ObjectID:  row.ObjectID,
 		}
 		return nil
 	})
@@ -282,86 +316,100 @@ func (s *PostgresSourceArchiveStore) CollectableDigests(ctx context.Context, unu
 	return out, nil
 }
 
-// QueueRemoval deletes every reference of one archive and queues the removal
-// of its object, in one transaction under the archive's lock, if the archive
-// is still collectable. The object is not touched here.
+// QueueRemoval deletes every reference of one archive, with their publishes
+// in flight, and queues the removal of every object they name, in one
+// transaction under the archive's lock, if the archive is still collectable.
+// No object is touched here.
 func (s *PostgresSourceArchiveStore) QueueRemoval(ctx context.Context, st sourcearchive.Stored, unusedSince time.Time) (bool, error) {
-	q := generated.New()
-	queued := false
+	deleted := false
 	err := s.inTx(ctx, func(tx generated.DBTX) error {
 		if err := s.lock(ctx, tx, st.TenantID, st.Digest); err != nil {
 			return err
 		}
-		n, err := q.DeleteCollectableSourceArchives(ctx, tx, generated.DeleteCollectableSourceArchivesParams{
+		n, err := generated.New().CollectSourceArchive(ctx, tx, generated.CollectSourceArchiveParams{
 			TenantID: st.TenantID, Digest: st.Digest, UnusedSince: timestamptz(unusedSince),
 		})
 		if err != nil {
-			return fmt.Errorf("source archive store: delete the references of %s for %s: %w", st.Digest, st.TenantID, err)
+			return fmt.Errorf("source archive store: collect %s of %s: %w", st.Digest, st.TenantID, err)
 		}
-		if n == 0 {
-			return nil
-		}
-		if err := q.QueueSourceDeletion(ctx, tx, generated.QueueSourceDeletionParams{TenantID: st.TenantID, Digest: st.Digest}); err != nil {
-			return fmt.Errorf("source archive store: queue the removal of %s for %s: %w", st.Digest, st.TenantID, err)
-		}
-		queued = true
+		deleted = n > 0
 		return nil
 	})
-	return queued, err
+	return deleted, err
 }
 
-// QueuedRemovals lists at most maxDigests archives whose removal is queued,
+// QueuedRemovals lists at most maxObjects objects whose removal is queued,
 // oldest first, across tenants, whether or not the tenant still exists.
-func (s *PostgresSourceArchiveStore) QueuedRemovals(ctx context.Context, maxDigests int) ([]sourcearchive.Stored, error) {
-	rows, err := generated.New().ListQueuedSourceDeletions(ctx, db.Generated(s.DB), int32(min(maxDigests, 1<<20))) //nolint:gosec // bounded above
+func (s *PostgresSourceArchiveStore) QueuedRemovals(ctx context.Context, maxObjects int) ([]sourcearchive.Stored, error) {
+	rows, err := generated.New().ListQueuedSourceDeletions(ctx, db.Generated(s.DB), int32(min(maxObjects, 1<<20))) //nolint:gosec // bounded above
 	if err != nil {
 		return nil, fmt.Errorf("source archive store: list queued removals: %w", err)
 	}
 	out := make([]sourcearchive.Stored, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, sourcearchive.Stored{TenantID: r.TenantID, Digest: r.Digest})
+		out = append(out, sourcearchive.Stored{TenantID: r.TenantID, Digest: r.Digest, ObjectID: r.ObjectID})
 	}
 	return out, nil
 }
 
-// FinishRemoval removes the object of a queued archive and then its queue row,
-// under the archive's lock. A removal a publish cancelled, or an archive a
-// reference or a publish in flight names again, is dropped from the queue with
-// the object kept. When
-// removeObject fails, or the commit after it does, the row stays and the next
-// run removes the object again.
+// ErrQueuedObjectNamed is a queued removal of an object that a reference or a
+// publish names. The protocol never queues such an object (an attempt id is
+// never reused, and a write reuses only the object of a resolvable reference);
+// a removal that finds one keeps the object and the queue row and fails.
+var ErrQueuedObjectNamed = errors.New("source archive store: a queued removal names an object still in use")
+
+// FinishRemoval removes one queued object and then its queue row, under the
+// archive's lock. When removeObject fails, or the connection is lost while it
+// runs, the row stays and a later run removes the object again; a DELETE that
+// lands late removes an object nothing names, since nothing names a queued
+// object again. A queued object something still names is left with its row
+// (ErrQueuedObjectNamed).
 func (s *PostgresSourceArchiveStore) FinishRemoval(ctx context.Context, st sourcearchive.Stored, removeObject func(context.Context) error) (bool, error) {
+	object, err := uuidOf(st.ObjectID)
+	if err != nil {
+		return false, err
+	}
 	q := generated.New()
 	removed := false
-	err := s.inTx(ctx, func(tx generated.DBTX) error {
+	err = s.inTx(ctx, func(tx generated.DBTX) error {
 		if err := s.lock(ctx, tx, st.TenantID, st.Digest); err != nil {
 			return err
 		}
-		held, err := q.QueuedSourceDeletionHeld(ctx, tx, generated.QueuedSourceDeletionHeldParams{TenantID: st.TenantID, Digest: st.Digest})
+		held, err := q.QueuedSourceDeletionHeld(ctx, tx, generated.QueuedSourceDeletionHeldParams{TenantID: st.TenantID, ObjectID: object})
 		if err != nil {
-			return fmt.Errorf("source archive store: read the removal of %s for %s: %w", st.Digest, st.TenantID, err)
+			return fmt.Errorf("source archive store: read the removal of %s: %w", st.Key(), err)
 		}
 		if !held.Queued {
 			return nil
 		}
-		if held.Referenced == nil {
-			return fmt.Errorf("source archive store: read the removal of %s for %s: no answer", st.Digest, st.TenantID)
+		if held.Named == nil {
+			return fmt.Errorf("source archive store: read the removal of %s: no answer", st.Key())
 		}
-		if !*held.Referenced {
-			if err := removeObject(ctx); err != nil {
-				return fmt.Errorf("source archive store: remove the object of %s for %s: %w", st.Digest, st.TenantID, err)
-			}
-			removed = true
+		if *held.Named {
+			return fmt.Errorf("%w: %s", ErrQueuedObjectNamed, st.Key())
 		}
-		if err := q.DeleteQueuedSourceDeletion(ctx, tx, generated.DeleteQueuedSourceDeletionParams{TenantID: st.TenantID, Digest: st.Digest}); err != nil {
-			return fmt.Errorf("source archive store: dequeue the removal of %s for %s: %w", st.Digest, st.TenantID, err)
+		if err := removeObject(ctx); err != nil {
+			return fmt.Errorf("source archive store: remove %s: %w", st.Key(), err)
 		}
+		if err := q.DeleteQueuedSourceDeletion(ctx, tx, generated.DeleteQueuedSourceDeletionParams{TenantID: st.TenantID, ObjectID: object}); err != nil {
+			return fmt.Errorf("source archive store: dequeue the removal of %s: %w", st.Key(), err)
+		}
+		removed = true
 		return nil
 	})
 	if err != nil {
 		return false, err
 	}
 	return removed, nil
+}
+
+// PublicationBacklog counts the publishes in flight across tenants.
+func (s *PostgresSourceArchiveStore) PublicationBacklog(ctx context.Context) (sourcearchive.Backlog, error) {
+	row, err := generated.New().SourcePublicationBacklog(ctx, db.Generated(s.DB))
+	if err != nil {
+		return sourcearchive.Backlog{}, fmt.Errorf("source archive store: count unfinished publishes: %w", err)
+	}
+	return sourcearchive.Backlog{Pending: int(row.Pending), Oldest: row.Oldest.Time}, nil
 }
 
 // StalePublications lists at most maxRows publishes, across tenants, that
@@ -381,9 +429,10 @@ func (s *PostgresSourceArchiveStore) StalePublications(ctx context.Context, star
 }
 
 // AbandonPublication drops one unfinished publish, under the archive's lock,
-// and the reference it reserved when that is still not ready and no other
-// publish of it is in flight. A write of the publish that comes later finds it
-// gone and stores nothing.
+// and the reference it reserved when that still resolves to nothing and no
+// other publish of it is in flight. A write of the publish that comes later
+// finds it gone and stores nothing; one in progress holds the lock, so the drop
+// waits for it and then finds nothing to drop.
 func (s *PostgresSourceArchiveStore) AbandonPublication(ctx context.Context, p sourcearchive.Publication) error {
 	id, err := uuidOf(p.ID)
 	if err != nil {
@@ -400,39 +449,64 @@ func (s *PostgresSourceArchiveStore) AbandonPublication(ctx context.Context, p s
 	})
 }
 
-func (s *PostgresSourceArchiveStore) accounted(ctx context.Context, tx generated.DBTX, st sourcearchive.Stored) (bool, error) {
-	accounted, err := generated.New().SourceObjectAccounted(ctx, tx, generated.SourceObjectAccountedParams{TenantID: st.TenantID, Digest: st.Digest})
+// UnaccountedObjects returns, of objects, the ones nothing accounts for, in
+// one query and without the archives' locks: RemoveOrphan checks each again
+// under its lock.
+func (s *PostgresSourceArchiveStore) UnaccountedObjects(ctx context.Context, objects []sourcearchive.Stored) ([]sourcearchive.Stored, error) {
+	if len(objects) == 0 {
+		return nil, nil
+	}
+	byKey := make(map[string]sourcearchive.Stored, len(objects))
+	pairs := make([]string, 0, len(objects))
+	for _, o := range objects {
+		if strings.Contains(o.TenantID, "/") || !sourcearchive.ValidObjectID(o.ObjectID) {
+			return nil, fmt.Errorf("source archive store: %q is not an object of a tenant", o.Key())
+		}
+		pair := o.TenantID + "/" + o.ObjectID
+		byKey[pair] = o
+		pairs = append(pairs, pair)
+	}
+	rows, err := generated.New().UnaccountedSourceObjects(ctx, db.Generated(s.DB), pairs)
 	if err != nil {
-		return false, fmt.Errorf("source archive store: account for %s of %s: %w", st.Digest, st.TenantID, err)
+		return nil, fmt.Errorf("source archive store: account for %d objects: %w", len(objects), err)
 	}
-	if accounted == nil {
-		return false, fmt.Errorf("source archive store: account for %s of %s: no answer", st.Digest, st.TenantID)
+	out := make([]sourcearchive.Stored, 0, len(rows))
+	for _, r := range rows {
+		o, ok := byKey[r.TenantID+"/"+r.ObjectID]
+		if !ok {
+			return nil, fmt.Errorf("source archive store: the database answered for an object it was not asked about: %s/%s", r.TenantID, r.ObjectID)
+		}
+		out = append(out, o)
 	}
-	return *accounted, nil
+	return out, nil
 }
 
-// ObjectAccounted reports whether a reference, a publish in flight or a queued
-// removal accounts for an archive object, without its lock: a cheap first look
-// that RemoveOrphan repeats under the lock.
-func (s *PostgresSourceArchiveStore) ObjectAccounted(ctx context.Context, st sourcearchive.Stored) (bool, error) {
-	return s.accounted(ctx, db.Generated(s.DB), st)
-}
-
-// RemoveOrphan runs removeObject for an archive object nothing accounts for,
-// under the archive's lock, after checking again that nothing does. A publish
-// of the archive waits for the lock and then stores the object anew.
+// RemoveOrphan runs removeObject for an object nothing accounts for, under the
+// archive's lock, after checking again that nothing does. Nothing names such
+// an object again, so a DELETE that lands after a lost connection removes
+// nothing a publish wrote since.
 func (s *PostgresSourceArchiveStore) RemoveOrphan(ctx context.Context, st sourcearchive.Stored, removeObject func(context.Context) error) (bool, error) {
+	object, err := uuidOf(st.ObjectID)
+	if err != nil {
+		return false, err
+	}
 	removed := false
-	err := s.inTx(ctx, func(tx generated.DBTX) error {
+	err = s.inTx(ctx, func(tx generated.DBTX) error {
 		if err := s.lock(ctx, tx, st.TenantID, st.Digest); err != nil {
 			return err
 		}
-		accounted, err := s.accounted(ctx, tx, st)
-		if err != nil || accounted {
-			return err
+		accounted, err := generated.New().SourceObjectAccounted(ctx, tx, generated.SourceObjectAccountedParams{TenantID: st.TenantID, ObjectID: object})
+		if err != nil {
+			return fmt.Errorf("source archive store: account for %s: %w", st.Key(), err)
+		}
+		if accounted == nil {
+			return fmt.Errorf("source archive store: account for %s: no answer", st.Key())
+		}
+		if *accounted {
+			return nil
 		}
 		if err := removeObject(ctx); err != nil {
-			return fmt.Errorf("source archive store: remove the orphan %s of %s: %w", st.Digest, st.TenantID, err)
+			return fmt.Errorf("source archive store: remove the orphan %s: %w", st.Key(), err)
 		}
 		removed = true
 		return nil

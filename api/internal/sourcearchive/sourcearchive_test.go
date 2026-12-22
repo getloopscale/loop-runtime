@@ -273,9 +273,24 @@ func TestUnpackRefusesAnUnsafeArchiveEvenWhenItsDigestMatches(t *testing.T) {
 	}
 }
 
-func TestObjectKeyIsScopedToTheTenantAndTheDigest(t *testing.T) {
+func TestObjectKeyIsScopedToTheTenantTheDigestAndTheObject(t *testing.T) {
 	digest := "aa" + string(bytes.Repeat([]byte("0"), 62))
-	if got, want := sourcearchive.ObjectKey("team-1", digest), "team-1/source/sha256/"+digest+".tar.gz"; got != want {
-		t.Fatalf("ObjectKey = %q, want %q", got, want)
+	const object = "0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"
+	key := sourcearchive.ObjectKey("team-1", digest, object)
+	if want := "team-1/source/sha256/" + digest + "/" + object + ".tar.gz"; key != want {
+		t.Fatalf("ObjectKey = %q, want %q", key, want)
+	}
+	if got, ok := sourcearchive.ParseObjectKey(key); !ok || got != (sourcearchive.Stored{TenantID: "team-1", Digest: digest, ObjectID: object}) {
+		t.Fatalf("ParseObjectKey(%q) = %+v, %v", key, got, ok)
+	}
+	for _, other := range []string{
+		"team-1/source/sha256/" + digest + ".tar.gz", // the key of one object per digest
+		"team-1/source/sha256/" + digest + "/../" + object + ".tar.gz",
+		"team-1/source/sha256/" + digest + "/" + object + ".tar",
+		"team-1/cache/" + digest + "/" + object + ".tar.gz",
+	} {
+		if _, ok := sourcearchive.ParseObjectKey(other); ok {
+			t.Errorf("ParseObjectKey(%q) took a key that is not a source object", other)
+		}
 	}
 }

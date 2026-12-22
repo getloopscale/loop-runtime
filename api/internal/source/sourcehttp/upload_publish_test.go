@@ -63,8 +63,10 @@ func newMemoryArchives() *memoryArchives {
 	return &memoryArchives{records: map[string]sourcearchive.Record{}}
 }
 
-func (x *memoryArchives) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context) error) error {
-	if err := store(ctx); err != nil {
+func (x *memoryArchives) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context, string) error) error {
+	// A fake stores every archive under one object id.
+	rec.ObjectID = "00000000-0000-4000-8000-000000000001"
+	if err := store(ctx, sourcearchive.ObjectKey(tenantID, rec.Digest, rec.ObjectID)); err != nil {
 		return err
 	}
 	return x.recordArchive(ctx, tenantID, ref, rec)
@@ -179,9 +181,9 @@ func TestUploadStoresTheCanonicalArchiveAndRecordsTheIdItAnswers(t *testing.T) {
 	}
 
 	tenant := routestest.DefaultUserContext().TenantID
-	stored, ok := objects.objects["bkt/"+sourcearchive.ObjectKey(tenant, digest)]
+	stored, ok := objects.objects["bkt/"+sourcearchive.ObjectKey(tenant, digest, "00000000-0000-4000-8000-000000000001")]
 	if !ok {
-		t.Fatalf("no object under %s; objects: %d", sourcearchive.ObjectKey(tenant, digest), len(objects.objects))
+		t.Fatalf("no object under %s; objects: %d", sourcearchive.ObjectKey(tenant, digest, "00000000-0000-4000-8000-000000000001"), len(objects.objects))
 	}
 	sum := sha256.Sum256(stored)
 	if hex.EncodeToString(sum[:]) != digest || float64(len(stored)) != body["source_size"] {

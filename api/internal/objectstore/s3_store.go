@@ -198,17 +198,27 @@ func (s *S3Store) Remove(ctx context.Context, bucket, key string) error {
 	return nil
 }
 
-// List returns the key of every object in bucket whose key starts with prefix.
-func (s *S3Store) List(ctx context.Context, bucket, prefix string) ([]string, error) {
-	if bucket == "" {
-		return nil, fmt.Errorf("objectstore: list needs a bucket")
+// ListPage returns, in key order, at most max keys of bucket under prefix that
+// sort after startAfter; fewer than max means there are no more. One page is
+// held in memory, never the whole bucket.
+func (s *S3Store) ListPage(ctx context.Context, bucket, prefix, startAfter string, max int) ([]string, error) {
+	if bucket == "" || max <= 0 {
+		return nil, fmt.Errorf("objectstore: list needs a bucket and a page size, got %q and %d", bucket, max)
 	}
-	var keys []string
-	for object := range s.client.ListObjects(ctx, bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
+	// Cancelling the context ends the listing once the page is full.
+	listCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	keys := make([]string, 0, max)
+	for object := range s.client.ListObjects(listCtx, bucket, minio.ListObjectsOptions{
+		Prefix: prefix, Recursive: true, StartAfter: startAfter, MaxKeys: max,
+	}) {
 		if object.Err != nil {
-			return nil, fmt.Errorf("objectstore: list %s/%s: %w", bucket, prefix, object.Err)
+			return nil, fmt.Errorf("objectstore: list %s/%s after %q: %w", bucket, prefix, startAfter, object.Err)
 		}
 		keys = append(keys, object.Key)
+		if len(keys) == max {
+			break
+		}
 	}
 	return keys, nil
 }

@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"regexp"
 	"time"
+
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 )
 
 // Publication is one publish in flight: the attempt a reserve recorded.
@@ -19,50 +21,78 @@ type Publication struct {
 	Digest   string
 }
 
+// Backlog is the publishes in flight across tenants.
+type Backlog struct {
+	Pending int
+	// Oldest is when the oldest of them was reserved; meaningless when Pending is 0.
+	Oldest time.Time
+}
+
 // ReconcileStore is what the reconciler asks of the registry.
 type ReconcileStore interface {
+	// PublicationBacklog counts the publishes in flight, for the metrics.
+	PublicationBacklog(ctx context.Context) (Backlog, error)
 	// StalePublications lists at most max publishes that started before
 	// startedBefore and never finished, across tenants.
 	StalePublications(ctx context.Context, startedBefore time.Time, max int) ([]Publication, error)
 	// AbandonPublication drops one unfinished publish, under the archive's
 	// lock, with the reference it reserved if that never became resolvable.
 	AbandonPublication(ctx context.Context, p Publication) error
-	// ObjectAccounted reports whether a reference, a publish in flight or a
-	// queued removal accounts for an object, without the archive's lock.
-	ObjectAccounted(ctx context.Context, s Stored) (bool, error)
+	// UnaccountedObjects returns, of objects, the ones no reference, publish in
+	// flight or queued removal accounts for, without the archives' locks: a
+	// first look in one query, which RemoveOrphan repeats under the lock.
+	UnaccountedObjects(ctx context.Context, objects []Stored) ([]Stored, error)
 	// RemoveOrphan runs removeObject under the archive's lock if, checked again
 	// under it, nothing accounts for the object, and reports whether it did.
 	RemoveOrphan(ctx context.Context, s Stored, removeObject func(context.Context) error) (bool, error)
 }
 
-// ObjectLister lists and removes objects; the API's S3-compatible client satisfies it.
+// ObjectLister lists keys page by page and removes objects; the API's
+// S3-compatible client satisfies it.
 type ObjectLister interface {
-	List(ctx context.Context, bucket, prefix string) ([]string, error)
+	// ListPage returns at most max keys under prefix that sort after startAfter,
+	// in order; fewer than max means the listing is done.
+	ListPage(ctx context.Context, bucket, prefix, startAfter string, max int) ([]string, error)
 	ObjectRemover
 }
 
-// objectKeyPattern matches ObjectKey: <tenant>/source/sha256/<digest>.tar.gz.
-var objectKeyPattern = regexp.MustCompile(`^([^/]+)/source/sha256/([0-9a-f]{64})\.tar\.gz$`)
+// objectKeyPattern matches ObjectKey: <tenant>/source/sha256/<digest>/<object id>.tar.gz.
+var objectKeyPattern = regexp.MustCompile(`^([^/]+)/source/sha256/([0-9a-f]{64})/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.tar\.gz$`)
+
+// ParseObjectKey returns the object a key names, or false for a key that is not
+// a source object.
+func ParseObjectKey(key string) (Stored, bool) {
+	m := objectKeyPattern.FindStringSubmatch(key)
+	if m == nil {
+		return Stored{}, false
+	}
+	return Stored{TenantID: m[1], Digest: m[2], ObjectID: m[3]}, true
+}
 
 // Reconciler is the backstop of the publish protocol. The protocol stores an
 // object only under its tenant's and its archive's locks, after checking that
-// its reservation is still there, so a team deletion or a collection cannot
-// interleave with it. What it cannot control is a store request already sent
-// when the database connection drops: the object may land after the
-// transaction is gone. The reconciler finds such objects: it drops the
-// publishes unfinished for longer than StaleAfter, then lists the source keys
-// of the bucket, the ones of deleted tenants included, and removes, under the
-// archive's lock, each object no reference, publish or queued removal accounts
-// for. Every object nothing accounts for is removed by a later run.
+// its reservation is still there, and each attempt writes its own object, so a
+// team deletion, a collection or a removal cannot reach an object that a later
+// publish wrote. What it cannot control is a store request already sent when
+// the database connection drops: the object may land after the transaction is
+// gone, with nothing naming it. The reconciler finds such objects: it drops
+// the publishes unfinished for longer than StaleAfter, then lists the source
+// keys of the bucket page by page, the ones of deleted tenants included, and
+// removes, under the archive's lock, each object no reference, publish or
+// queued removal accounts for. Every object nothing accounts for is removed by
+// a later run. StaleAfter only schedules that recovery: a write that resumes
+// after its attempt was dropped finds it gone and stores nothing, and a drop
+// waits for the archive's lock a write in progress holds.
 type Reconciler struct {
 	Store      ReconcileStore
 	Objects    ObjectLister
 	Bucket     string
 	StaleAfter time.Duration
 	Interval   time.Duration
-	Batch      int
-	Logger     *slog.Logger
-	Now        func() time.Time
+	// Batch bounds the publishes dropped per run and the keys of one page.
+	Batch  int
+	Logger *slog.Logger
+	Now    func() time.Time
 }
 
 // Defaults of a Reconciler field left zero.
@@ -93,10 +123,32 @@ func (r *Reconciler) settings() (stale, interval time.Duration, batch int, now f
 }
 
 // RunOnce abandons one batch of stale publishes, then goes through every
-// source key of the bucket, and returns how many orphans it removed. A key it
-// cannot settle is left for the next run.
+// source key of the bucket, one page at a time, and returns how many orphans
+// it removed. A key it cannot settle is left for the next run.
 func (r *Reconciler) RunOnce(ctx context.Context) (int, error) {
+	started := time.Now()
+	removed, err := r.runOnce(ctx)
+	outcome := "ok"
+	if err != nil {
+		outcome = "failed"
+	}
+	metrics.SourceReconcileDuration.WithLabelValues(outcome).Observe(time.Since(started).Seconds())
+	return removed, err
+}
+
+func (r *Reconciler) runOnce(ctx context.Context) (int, error) {
 	stale, _, batch, now, logger := r.settings()
+	backlog, err := r.Store.PublicationBacklog(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("source reconciler: count unfinished publishes: %w", err)
+	}
+	metrics.SourcePublicationsPending.Set(float64(backlog.Pending))
+	oldest := 0.0
+	if backlog.Pending > 0 {
+		oldest = max(now().Sub(backlog.Oldest).Seconds(), 0)
+	}
+	metrics.SourcePublicationOldestAge.Set(oldest)
+
 	publications, err := r.Store.StalePublications(ctx, now().Add(-stale), batch)
 	if err != nil {
 		return 0, fmt.Errorf("source reconciler: list unfinished publishes: %w", err)
@@ -106,25 +158,45 @@ func (r *Reconciler) RunOnce(ctx context.Context) (int, error) {
 			logger.Error("source reconciler: unfinished publish kept after a failure", "tenant_id", p.TenantID, "publication_id", p.ID, "error", err)
 		}
 	}
-	keys, err := r.Objects.List(ctx, r.Bucket, "")
+
+	removed := 0
+	after := ""
+	for {
+		keys, err := r.Objects.ListPage(ctx, r.Bucket, "", after, batch)
+		if err != nil {
+			return removed, fmt.Errorf("source reconciler: list %s after %q: %w", r.Bucket, after, err)
+		}
+		n, err := r.settlePage(ctx, keys, logger)
+		removed += n
+		if err != nil {
+			return removed, err
+		}
+		if len(keys) < batch {
+			return removed, nil
+		}
+		after = keys[len(keys)-1]
+	}
+}
+
+// settlePage removes the orphans of one page of keys.
+func (r *Reconciler) settlePage(ctx context.Context, keys []string, logger *slog.Logger) (int, error) {
+	var objects []Stored
+	for _, key := range keys {
+		if st, ok := ParseObjectKey(key); ok {
+			objects = append(objects, st)
+		}
+	}
+	metrics.SourceReconcileObjectsExamined.Add(float64(len(objects)))
+	if len(objects) == 0 {
+		return 0, nil
+	}
+	candidates, err := r.Store.UnaccountedObjects(ctx, objects)
 	if err != nil {
-		return 0, fmt.Errorf("source reconciler: list %s: %w", r.Bucket, err)
+		return 0, fmt.Errorf("source reconciler: account for one page of objects: %w", err)
 	}
 	removed := 0
-	for _, key := range keys {
-		m := objectKeyPattern.FindStringSubmatch(key)
-		if m == nil {
-			continue
-		}
-		st := Stored{TenantID: m[1], Digest: m[2]}
-		accounted, err := r.Store.ObjectAccounted(ctx, st)
-		if err != nil {
-			logger.Error("source reconciler: object kept after a failure", "key", key, "error", err)
-			continue
-		}
-		if accounted {
-			continue
-		}
+	for _, st := range candidates {
+		key := st.Key()
 		gone, err := r.Store.RemoveOrphan(ctx, st, func(ctx context.Context) error {
 			return r.Objects.Remove(ctx, r.Bucket, key)
 		})
@@ -134,6 +206,7 @@ func (r *Reconciler) RunOnce(ctx context.Context) (int, error) {
 		}
 		if gone {
 			logger.Info("source reconciler: removed an object nothing accounts for", "key", key)
+			metrics.SourceReconcileOrphansRemoved.Inc()
 			removed++
 		}
 	}
