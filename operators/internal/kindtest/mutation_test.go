@@ -36,7 +36,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestEachCertificateWritesItsOwnSecret"},
 		Cause:    "Secret web was overwritten by Certificate web-copy"},
 	{Name: "a root is retired with a dependent write pending", Edits: []mutationtest.Edit{
-		{File: "../roots/retire.go", From: "if a, ok := dependentPending(b, root); ok {", To: "if a, ok := dependentPending(b, root); ok && false {"}},
+		{File: "../roots/retire.go", From: "if a, ok := dependentPending(b, r.Namespace, root); ok {", To: "if a, ok := dependentPending(b, r.Namespace, root); ok && false {"}},
 		CaughtBy: []string{"TestRenewalDuringRetirementNeverOutlivesItsRoot"},
 		Cause:    "was decided while write"},
 	{Name: "the barrier admits a dependent of a root that is not live", Edits: []mutationtest.Edit{
