@@ -30,7 +30,7 @@ func TestDeliveryBoundUIDCanAlwaysBeRetired(t *testing.T) {
 	} {
 		ack := ackOf(held, longest, 1)
 		mutate(&ack)
-		if err := f.dispatch.Acknowledge(context.Background(), ack); !errors.Is(err, ports.ErrDeliveryInvalidRequest) {
+		if err := f.dispatch.Acknowledge(context.Background(), ack); !errors.Is(err, ports.ErrDeliveryInvalidRequest) || !strings.Contains(err.Error(), "above 128 bytes") {
 			t.Fatalf("acknowledgement with a %s of 129 bytes: %v, want ErrDeliveryInvalidRequest", name, err)
 		}
 	}

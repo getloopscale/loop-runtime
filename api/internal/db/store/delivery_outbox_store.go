@@ -72,15 +72,29 @@ var deliveryFunctionErrors = map[string]error{
 }
 
 // deliveryError wraps err with what failed, and with the outbox's own error when a
-// function raised one.
+// function raised one. An error the database returns every time for the same arguments
+// also wraps ErrDeliveryInvalidRequest, so no caller takes it for a failure that passes:
+// the outbox validates its arguments first, and this catches what that validation misses.
 func deliveryError(what string, err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		if domain, ok := deliveryFunctionErrors[pgErr.Code]; ok {
 			return fmt.Errorf("delivery outbox: %s: %s: %w", what, pgErr.Message, domain)
 		}
+		if refusesTheArgumentsForGood(pgErr.Code) {
+			return fmt.Errorf("delivery outbox: %s: %w: %w", what, ports.ErrDeliveryInvalidRequest, err)
+		}
 	}
 	return fmt.Errorf("delivery outbox: %s: %w", what, err)
+}
+
+// refusesTheArgumentsForGood is true for a SQLSTATE that the same arguments get on every
+// attempt: a data exception (class 22, such as a NUL character in text), a check violation
+// (23514), a program limit (class 54, such as a key above the B-tree maximum), or LD006,
+// the functions' own refusal of a malformed argument. A serialization failure, a deadlock,
+// a lost connection or a unique violation from a race is not one of them.
+func refusesTheArgumentsForGood(code string) bool {
+	return strings.HasPrefix(code, "22") || code == "23514" || strings.HasPrefix(code, "54") || code == "LD006"
 }
 
 // RegisterEnvironment gives the environment its UUID, or returns the live environment
@@ -256,7 +270,7 @@ func (o *PostgresDeliveryOutbox) underClaim(ctx context.Context, action string, 
 	}
 	acted, err := act(pool)
 	if err != nil {
-		return fmt.Errorf("delivery outbox: %s command %s: %w", action, claim.CommandID, err)
+		return deliveryError(fmt.Sprintf("%s command %s", action, claim.CommandID), err)
 	}
 	if !acted {
 		return fmt.Errorf("delivery outbox: %s command %s of cell %s under claim %s: %w",

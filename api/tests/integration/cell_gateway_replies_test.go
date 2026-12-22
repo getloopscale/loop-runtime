@@ -5,6 +5,7 @@ package integration
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -127,7 +128,7 @@ func TestCellGatewayDefersAndFailsUnderTheCurrentClaim(t *testing.T) {
 
 // PostgreSQL text holds no NUL character: a reply that carries one is malformed, and
 // sending it again cannot succeed, so the gateway answers invalid_request and not
-// unavailable, and nothing changes.
+// unavailable, names the field, and nothing changes.
 func TestCellGatewayRefusesTextTheDatabaseCannotHold(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "gateway-nul", "cell-0")
@@ -148,8 +149,8 @@ func TestCellGatewayRefusesTextTheDatabaseCannotHold(t *testing.T) {
 		"status resource UID": {"/v1/cell/statuses", gatewayStatus(cmd, "uid\x00a", 1)},
 	} {
 		var got gatewayAnswer
-		if status := gw.post(t, "cell-0", c.path, c.body, &got); status != http.StatusBadRequest || got.Code != "invalid_request" {
-			t.Errorf("%s with a NUL: %d %+v, want 400 invalid_request", name, status, got)
+		if status := gw.post(t, "cell-0", c.path, c.body, &got); status != http.StatusBadRequest || got.Code != "invalid_request" || !strings.Contains(got.Error, "holds a NUL character") {
+			t.Errorf("%s with a NUL: %d %+v, want 400 invalid_request naming the NUL", name, status, got)
 		}
 	}
 	if got := f.commandState(t, env, cmd.ID); got.State != ports.DeliveryCommandPending || got.LastError != "" {
