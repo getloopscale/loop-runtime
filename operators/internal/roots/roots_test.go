@@ -21,7 +21,26 @@ import (
 func TestProtectedRootIsNeverRetired(t *testing.T) {
 	env := environment(t, "protected")
 	confirmed(t, env, 1, 1, component("srv", "a"), component("wrk", "x", "srv"))
-	_, err := store().PlanRetire(context.Background(), env, 1, "srv-r1", writes())
+	_, err := store().PlanRetire(context.Background(), env, 1, "srv-r1")
+	refusedAs(t, err, roots.ErrProtected, env, "srv-r1", roots.StateRetained)
+}
+
+// Revision 0 means "none" in the record: confirming, preparing or abandoning it is refused,
+// and the confirmed revision keeps its roots protected.
+func TestRevisionZeroIsRefused(t *testing.T) {
+	env := environment(t, "zero")
+	ctx := context.Background()
+	confirmed(t, env, 1, 1, component("srv", "a"))
+	if err := store().Confirm(ctx, env, 1, 0); err == nil {
+		t.Error("revision 0 was confirmed")
+	}
+	if err := store().Abandon(ctx, env, 1, 0); err == nil {
+		t.Error("revision 0 was abandoned")
+	}
+	if _, _, err := store().Prepare(ctx, env, 1, 0, nil); err == nil {
+		t.Error("revision 0 was prepared")
+	}
+	_, err := store().PlanRetire(ctx, env, 1, "srv-r1")
 	refusedAs(t, err, roots.ErrProtected, env, "srv-r1", roots.StateRetained)
 }
 
@@ -34,11 +53,11 @@ func TestStaleLeaderRetirementIsRefused(t *testing.T) {
 	ctx := context.Background()
 	confirmed(t, env, 1, 1, component("srv", "a"), component("wrk", "x", "srv"))
 	confirmed(t, env, 1, 2, component("srv", "b"), component("wrk", "y", "srv"))
-	stale, err := store().PlanRetire(ctx, env, 1, "srv-r1", writes())
+	stale, err := store().PlanRetire(ctx, env, 1, "srv-r1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store().Takeover(ctx, env, 2); err != nil {
+	if err := writes().Advance(ctx, env, 2); err != nil {
 		t.Fatal(err)
 	}
 	snapshot := revision(t, env, 2, 3, component("srv", "a"), component("wrk", "z", "srv"))
@@ -51,12 +70,30 @@ func TestStaleLeaderRetirementIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Generation != 2 || r.Candidate != 3 {
-		t.Fatalf("the record lost the takeover or the candidate: generation %d, candidate %d", r.Generation, r.Candidate)
+	if b, err := writes().Get(ctx, env); err != nil || b.Generation != 2 || r.Candidate != 3 {
+		t.Fatalf("the record lost the takeover or the candidate: generation %d, candidate %d (%v)", b.Generation, r.Candidate, err)
 	}
-	if _, err := store().PlanRetire(ctx, env, 1, "wrk-r1", writes()); !errors.Is(err, roots.ErrStaleLeader) {
+	if _, err := store().PlanRetire(ctx, env, 1, "wrk-r1"); !errors.Is(err, roots.ErrStaleLeader) {
 		t.Fatalf("the old leader planned again: %v", err)
 	}
+}
+
+// A write to the environment is admitted at the barrier between a retirement's decision and
+// its commit: the commit is refused, because the barrier and the roots share one record.
+func TestAdmissionBetweenPlanAndCommitRefusesTheRetirement(t *testing.T) {
+	env := environment(t, "admitted")
+	ctx := context.Background()
+	confirmed(t, env, 1, 1, component("srv", "a"))
+	confirmed(t, env, 1, 2, component("srv", "b"))
+	p, err := store().PlanRetire(ctx, env, 1, "srv-r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writes().Admit(ctx, env, pendingUpdate(t, env, "srv-r1")); err != nil {
+		t.Fatal(err)
+	}
+	err = store().CommitRetire(ctx, p)
+	refusedAs(t, err, roots.ErrStaleDecision, env, "srv-r1", roots.StateRetained)
 }
 
 // Revision 2 is abandoned and its server retired. Revision 3 has the same content as
@@ -85,6 +122,35 @@ func TestReuseRequiresWholeClosureRetained(t *testing.T) {
 	}
 }
 
+// The gateway of revision 1 uses wrk-r1, which uses srv-r1. Once srv-r1 retires, a revision
+// with the content of that gateway gets a gateway of its own: what makes a root reusable is
+// the whole chain under it.
+func TestReuseFollowsTheWholeChain(t *testing.T) {
+	env := environment(t, "chain")
+	confirmed(t, env, 1, 1, component("srv", "a"), component("wrk", "x", "srv"), component("gw", "g", "wrk"))
+	confirmed(t, env, 1, 2, component("srv", "b"), component("wrk", "y", "srv"), component("gw", "h", "wrk"))
+	retire(t, env, 1, "srv-r1")
+	snapshot := confirmed(t, env, 1, 3, component("srv", "c"), component("wrk", "z", "srv"), component("gw", "g", "wrk"))
+	if snapshot["gw"] != "gw-r3" {
+		t.Fatalf("revision 3 reused a gateway whose chain reaches a retiring root: %v", snapshot)
+	}
+}
+
+// Revision 3 is prepared and abandoned before revision 2 arrives with the same content:
+// revision 2 never takes a root made for a later revision.
+func TestReuseNeedsAnEarlierRevision(t *testing.T) {
+	env := environment(t, "earlier")
+	ctx := context.Background()
+	confirmed(t, env, 1, 1, component("srv", "a"))
+	revision(t, env, 1, 3, component("srv", "b"))
+	if err := store().Abandon(ctx, env, 1, 3); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot := revision(t, env, 1, 2, component("srv", "b")); snapshot["srv"] != "srv-r2" {
+		t.Fatalf("revision 2 reused a root of revision 3: %v", snapshot)
+	}
+}
+
 // Revision 2 reuses the gateway of revision 1, which uses wrk-r1, which uses srv-r1. Both
 // stay protected while revision 2 is confirmed, however far down the chain.
 func TestRootReferencedByAProtectedRootIsProtected(t *testing.T) {
@@ -96,7 +162,7 @@ func TestRootReferencedByAProtectedRootIsProtected(t *testing.T) {
 		t.Fatalf("revision 2 should reuse gw-r1: %v", snapshot)
 	}
 	for _, name := range []string{"wrk-r1", "srv-r1"} {
-		_, err := store().PlanRetire(ctx, env, 1, name, writes())
+		_, err := store().PlanRetire(ctx, env, 1, name)
 		refusedAs(t, err, roots.ErrProtected, env, name, roots.StateRetained)
 	}
 }
@@ -107,13 +173,11 @@ func TestRetirementWaitsForPendingWrites(t *testing.T) {
 	ctx := context.Background()
 	confirmed(t, env, 1, 1, component("srv", "a"))
 	confirmed(t, env, 1, 2, component("srv", "b"))
-	cm := object(t, env, "srv-r1")
-	a := barrier.Attempt{ID: "update-srv-r1", Writer: "operator", Verb: barrier.VerbUpdate, Version: "v1", Resource: "configmaps",
-		Namespace: env, Name: "srv-r1", Generation: 1, UID: cm.UID, ResourceVersion: cm.ResourceVersion}
+	a := pendingUpdate(t, env, "srv-r1")
 	if err := writes().Admit(ctx, env, a); err != nil {
 		t.Fatal(err)
 	}
-	_, err := store().PlanRetire(ctx, env, 1, "srv-r1", writes())
+	_, err := store().PlanRetire(ctx, env, 1, "srv-r1")
 	refusedAs(t, err, roots.ErrNotRetirable, env, "srv-r1", roots.StateRetained)
 	ev, ok := barrier.FromAnswer(a.ID, nil)
 	if !ok {
@@ -161,7 +225,8 @@ func TestDeleteIsConditionalOnTheVersionRead(t *testing.T) {
 	confirmed(t, env, 1, 2, component("srv", "b"))
 	retire(t, env, 1, "srv-r1")
 	once := false
-	d := &roots.Deleter{Store: store(), Dynamic: hookedDynamic{dyn, func() {
+	d := deleter()
+	d.Dynamic = hookedDynamic{dyn, func() {
 		if once {
 			return
 		}
@@ -171,7 +236,7 @@ func TestDeleteIsConditionalOnTheVersionRead(t *testing.T) {
 		if err := admin.Update(ctx, cm); err != nil {
 			t.Error(err)
 		}
-	}}}
+	}}
 	st, err := d.Delete(ctx, env, "srv-r1")
 	if !errors.Is(err, roots.ErrChanged) {
 		t.Fatalf("the DELETE after the change was not refused: state %s, %v", st, err)
@@ -184,8 +249,62 @@ func TestDeleteIsConditionalOnTheVersionRead(t *testing.T) {
 	}
 }
 
-// The root is deleted in the foreground: it stays Terminating while a dependent remains, and
-// is Gone only once the garbage collector removed the dependent and the root object.
+// The root's version stops being served while it retires: its object may still exist through
+// the other version, so the 404 of the listing is not absence.
+func TestUnservedVersionIsNotAbsence(t *testing.T) {
+	env := environment(t, "unserved")
+	ctx := context.Background()
+	gadget := func(content string) roots.Component {
+		return roots.Component{Name: "srv", Content: content, GVR: gadgetsV2}
+	}
+	confirmed(t, env, 1, 1, gadget("a"))
+	confirmed(t, env, 1, 2, gadget("b"))
+	retire(t, env, 1, "srv-r1")
+	serveGadgets(t, "v2", false)
+	t.Cleanup(func() { serveGadgets(t, "v2", true) })
+	st, err := deleter().Delete(ctx, env, "srv-r1")
+	if !errors.Is(err, roots.ErrUnknown) || st != roots.StateRetiring {
+		t.Fatalf("an unserved version counted as absence: state %s, %v", st, err)
+	}
+	if got := state(t, env, "srv-r1"); got != roots.StateRetiring {
+		t.Fatalf("srv-r1 is %s", got)
+	}
+}
+
+// The root of revision 2 was created, but the operator stopped before its UID reached the
+// record; revision 2 is abandoned and the root retired. Its deletion waits for the UID, and
+// Ready records it on the retiring root.
+func TestUnknownIdentityIsRecoveredBeforeDeletion(t *testing.T) {
+	env := environment(t, "unknown")
+	ctx := context.Background()
+	confirmed(t, env, 1, 1, component("srv", "a"))
+	_, fresh, err := store().Prepare(ctx, env, 1, 2, []roots.Component{component("srv", "b")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid := create(t, env, fresh[0])
+	if err := store().Abandon(ctx, env, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	retire(t, env, 1, "srv-r2")
+	st, err := deleter().Delete(ctx, env, "srv-r2")
+	if !errors.Is(err, roots.ErrUnknown) {
+		t.Fatalf("a root without a UID was deleted: state %s, %v", st, err)
+	}
+	if cm := object(t, env, "srv-r2"); cm == nil || cm.DeletionTimestamp != nil {
+		t.Fatalf("srv-r2 was deleted by name: %v", cm)
+	}
+	if err := store().Ready(ctx, env, "srv-r2", uid); err != nil {
+		t.Fatalf("the UID of the retiring root: %v", err)
+	}
+	if st, err := deleter().Delete(ctx, env, "srv-r2"); err != nil || st != roots.StateTerminating {
+		t.Fatalf("the deletion with the UID: state %s, %v", st, err)
+	}
+}
+
+// The root is deleted in the foreground and stays Terminating while its object has a
+// dependent. When the object is gone but a dependent the garbage collector did not see is
+// still there, the root stays Terminating; it is Gone only once nothing names it as owner.
 func TestRootIsGoneOnlyAfterItsDependents(t *testing.T) {
 	env := environment(t, "foreground")
 	ctx := context.Background()
@@ -211,17 +330,29 @@ func TestRootIsGoneOnlyAfterItsDependents(t *testing.T) {
 			t.Fatalf("srv-r1 was not deleted in the foreground: %+v", cm)
 		}
 	}
-	// The garbage collector's part: the dependent goes, then the root's finalizer.
-	if err := admin.Delete(ctx, dependent); err != nil {
-		t.Fatal(err)
-	}
+	// The root object goes while the dependent stays, as when the garbage collector's cache
+	// missed it.
 	cm := object(t, env, "srv-r1")
 	if err := admin.Patch(ctx, cm, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := deleter().Delete(ctx, env, "srv-r1"); err != nil || st != roots.StateTerminating {
+		t.Fatalf("srv-r1 with its object gone and a dependent left: state %s, %v", st, err)
+	}
+	if err := admin.Delete(ctx, dependent); err != nil {
 		t.Fatal(err)
 	}
 	if st, err := deleter().Delete(ctx, env, "srv-r1"); err != nil || st != roots.StateGone {
 		t.Fatalf("srv-r1 after its dependent: state %s, %v", st, err)
 	}
+}
+
+// pendingUpdate is an update of a root's object, as the barrier would admit it.
+func pendingUpdate(t *testing.T, env, name string) barrier.Attempt {
+	t.Helper()
+	cm := object(t, env, name)
+	return barrier.Attempt{ID: "update-" + name, Writer: "operator", Verb: barrier.VerbUpdate, Version: "v1", Resource: "configmaps",
+		Namespace: env, Name: name, Generation: 1, UID: cm.UID, ResourceVersion: cm.ResourceVersion}
 }
 
 func hasFinalizer(cm *corev1.ConfigMap, f string) bool {

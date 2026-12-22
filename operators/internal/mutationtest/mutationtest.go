@@ -18,7 +18,11 @@ import (
 	"testing"
 )
 
-// Edit replaces the only copy of From in File, a file of the package under test, with To.
+// failure matches the line a failing test prints: its file and line, then the message.
+var failure = regexp.MustCompile(`^\s+\w+_test\.go:\d+: `)
+
+// Edit replaces the only copy of From in File, with To. File is relative to the package under
+// test, and may name a file of a package it imports.
 type Edit struct{ File, From, To string }
 
 // Mutant is one broken guard.
@@ -27,6 +31,9 @@ type Mutant struct {
 	Edits []Edit
 	// CaughtBy are the tests that must fail with the mutant.
 	CaughtBy []string
+	// Cause, when set, must appear in the output of the failing tests: it says the tests
+	// failed for the guard, not for an unrelated reason.
+	Cause string
 }
 
 // Run runs every mutant against the package in the current directory, four at a time. Lines
@@ -48,6 +55,9 @@ func Run(t *testing.T, mutants []Mutant, quiet ...string) {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			out := runMutant(t, dir, gobin, m)
+			if m.Cause != "" && !strings.Contains(string(out), m.Cause) {
+				t.Errorf("mutant %q: the tests failed, but not with %q:\n%s", m.Name, m.Cause, out)
+			}
 			for _, name := range m.CaughtBy {
 				if !regexp.MustCompile(`--- FAIL: ` + name + `\b`).Match(out) {
 					t.Errorf("mutant %q: %s did not fail", m.Name, name)
@@ -56,7 +66,7 @@ func Run(t *testing.T, mutants []Mutant, quiet ...string) {
 			// The red log: the first failure each mutant caused.
 		lines:
 			for _, line := range strings.Split(string(out), "\n") {
-				if !strings.Contains(line, "_test.go:") {
+				if !failure.MatchString(line) {
 					continue
 				}
 				for _, q := range quiet {
@@ -91,7 +101,12 @@ func runMutant(t *testing.T, dir, gobin string, m Mutant) []byte {
 	tmp := t.TempDir()
 	replace := map[string]string{}
 	for file, src := range mutated {
-		out := filepath.Join(tmp, file)
+		// One directory per mutated file keeps its base name, whatever package it is in.
+		sub, err := os.MkdirTemp(tmp, "file")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(sub, filepath.Base(file))
 		if err := os.WriteFile(out, []byte(src), 0o600); err != nil {
 			t.Fatal(err)
 		}

@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,12 +76,27 @@ type Attempt struct {
 	ResourceVersion string `json:"resourceVersion,omitempty"`
 }
 
+// Resource is a resource the operator wrote to, at the version it wrote through.
+type Resource struct {
+	Group    string `json:"group"`
+	Version  string `json:"version"`
+	Resource string `json:"resource"`
+}
+
 // Record is the state of one environment.
 type Record struct {
 	Generation int64
 	Phase      Phase
 	// Pending holds the admitted writes without evidence of their end, by attempt ID.
 	Pending map[string]Attempt
+	// Namespaces are the namespaces of the environment, fixed when the record is opened.
+	Namespaces []string
+	// Resources are every resource a write was ever admitted to, sorted. The record never
+	// forgets one: they are the collections the end of the environment must list.
+	Resources []Resource
+	// Extra holds the keys other packages keep in the record (the roots of the environment),
+	// so that their decisions and the barrier's share one version.
+	Extra map[string]string
 	// version is the resourceVersion the record was read at.
 	version string
 }
@@ -113,8 +129,14 @@ var (
 const (
 	keyGeneration = "generation"
 	keyPhase      = "phase"
+	keyNamespaces = "namespaces"
+	keyResources  = "resources"
 	pendingPrefix = "pending."
 )
+
+func ownKey(k string) bool {
+	return k == keyGeneration || k == keyPhase || k == keyNamespaces || k == keyResources || strings.HasPrefix(k, pendingPrefix)
+}
 
 // Store keeps the records of the environments as ConfigMaps of one namespace. Reads go to the
 // API server, never to a cache: a decision taken on a stale record would not be conditional
@@ -127,12 +149,17 @@ type Store struct {
 // Name is the ConfigMap that holds the record of an environment.
 func Name(environment string) string { return "barrier-" + environment }
 
-// Open creates the record of an environment for generation, open. An existing record is left
-// as it is.
-func (s *Store) Open(ctx context.Context, environment string, generation int64) error {
+// Open creates the record of an environment for generation, open, with the namespaces the
+// environment owns. An existing record is left as it is.
+func (s *Store) Open(ctx context.Context, environment string, generation int64, namespaces ...string) error {
+	ns, err := json.Marshal(append([]string{}, namespaces...))
+	if err != nil {
+		return err
+	}
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: Name(environment)},
-		Data:       map[string]string{keyGeneration: strconv.FormatInt(generation, 10), keyPhase: string(PhaseOpen)},
+		Data: map[string]string{keyGeneration: strconv.FormatInt(generation, 10), keyPhase: string(PhaseOpen),
+			keyNamespaces: string(ns), keyResources: "[]"},
 	}
 	if err := s.Client.Create(ctx, cm); err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("open the record of %s: %w", environment, err)
@@ -154,13 +181,23 @@ func decode(cm *corev1.ConfigMap) (Record, error) {
 	if err != nil {
 		return Record{}, fmt.Errorf("record %s: generation %q: %w", cm.Name, cm.Data[keyGeneration], err)
 	}
-	r := Record{Generation: gen, Phase: Phase(cm.Data[keyPhase]), Pending: map[string]Attempt{}, version: cm.ResourceVersion}
+	r := Record{Generation: gen, Phase: Phase(cm.Data[keyPhase]), Pending: map[string]Attempt{}, Extra: map[string]string{}, version: cm.ResourceVersion}
+	for key, field := range map[string]any{keyNamespaces: &r.Namespaces, keyResources: &r.Resources} {
+		if v, ok := cm.Data[key]; ok {
+			if err := json.Unmarshal([]byte(v), field); err != nil {
+				return Record{}, fmt.Errorf("record %s: %s: %w", cm.Name, key, err)
+			}
+		}
+	}
 	switch r.Phase {
 	case PhaseOpen, PhaseClosing, PhaseDeleted:
 	default:
 		return Record{}, fmt.Errorf("record %s: unknown phase %q", cm.Name, r.Phase)
 	}
 	for k, v := range cm.Data {
+		if !ownKey(k) {
+			r.Extra[k] = v
+		}
 		id, ok := strings.CutPrefix(k, pendingPrefix)
 		if !ok {
 			continue
@@ -181,6 +218,19 @@ func decode(cm *corev1.ConfigMap) (Record, error) {
 // conflict returns an error apierrors.IsConflict recognizes.
 func (s *Store) write(ctx context.Context, environment string, r Record) error {
 	data := map[string]string{keyGeneration: strconv.FormatInt(r.Generation, 10), keyPhase: string(r.Phase)}
+	for k, v := range r.Extra {
+		if ownKey(k) {
+			return fmt.Errorf("barrier: extra key %s is the barrier's own", k)
+		}
+		data[k] = v
+	}
+	for key, field := range map[string]any{keyNamespaces: r.Namespaces, keyResources: r.Resources} {
+		b, err := json.Marshal(field)
+		if err != nil {
+			return err
+		}
+		data[key] = string(b)
+	}
 	for id, a := range r.Pending {
 		b, err := json.Marshal(a)
 		if err != nil {
@@ -226,6 +276,19 @@ func (s *Store) change(ctx context.Context, environment string, decide func(*Rec
 	}
 }
 
+// Change is change for the packages that keep keys in Extra: decide sees the whole record and
+// the write is conditional on the version it read, retried on a conflict.
+func (s *Store) Change(ctx context.Context, environment string, decide func(*Record) (bool, error)) error {
+	return s.change(ctx, environment, decide)
+}
+
+// Commit writes r on condition that the record is still at the version r was read at, without
+// retrying: a conflict returns an error apierrors.IsConflict recognizes, and the caller's
+// decision does not hold any more.
+func (s *Store) Commit(ctx context.Context, environment string, r Record) error {
+	return s.write(ctx, environment, r)
+}
+
 // Admit puts the attempt on record, on condition that the environment is open and the
 // attempt's generation is the current one, both read in the update that adds it.
 func (s *Store) Admit(ctx context.Context, environment string, a Attempt) error {
@@ -246,6 +309,14 @@ func (s *Store) Admit(ctx context.Context, environment string, a Attempt) error 
 			return false, fmt.Errorf("barrier: attempt %s is already on record for another request", a.ID)
 		}
 		r.Pending[a.ID] = a
+		res := Resource{Group: a.Group, Version: a.Version, Resource: a.Resource}
+		if !slices.Contains(r.Resources, res) {
+			r.Resources = append(r.Resources, res)
+			sort.Slice(r.Resources, func(i, j int) bool {
+				x, y := r.Resources[i], r.Resources[j]
+				return x.Group+"/"+x.Version+"/"+x.Resource < y.Group+"/"+y.Version+"/"+y.Resource
+			})
+		}
 		return true, nil
 	})
 }

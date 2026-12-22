@@ -24,6 +24,7 @@ import (
 	"slices"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -45,9 +46,7 @@ type Admission struct {
 	System []string
 }
 
-// Handler answers AdmissionReview v1 requests. It must be registered as WebhookName, with
-// failurePolicy Fail and sideEffects None, for CREATE of every namespaced resource in the
-// namespaces that carry ExclusiveLabel, and for UPDATE of those namespaces.
+// Handler answers AdmissionReview v1 requests. It must be registered as Webhooks describes.
 func (a Admission) Handler() (http.Handler, error) {
 	if a.Operator == "" {
 		return nil, errors.New("exclusion: the webhook needs the operator's username")
@@ -75,6 +74,31 @@ func (a Admission) Handler() (http.Handler, error) {
 	}), nil
 }
 
+// Webhooks are the registrations of the handler at client: CREATE of every namespaced
+// resource in the namespaces that carry ExclusiveLabel, and UPDATE of those namespaces and of
+// their status and finalize subresources. Both fail closed.
+func Webhooks(client admissionregistrationv1.WebhookClientConfig) []admissionregistrationv1.ValidatingWebhook {
+	labeled := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: ExclusiveLabel, Operator: metav1.LabelSelectorOpExists}}}
+	hook := func(name string, rule admissionregistrationv1.RuleWithOperations) admissionregistrationv1.ValidatingWebhook {
+		fail, none, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNone, int32(10)
+		return admissionregistrationv1.ValidatingWebhook{
+			Name: name, ClientConfig: client, Rules: []admissionregistrationv1.RuleWithOperations{rule},
+			FailurePolicy: &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+		}
+	}
+	namespaced, cluster := admissionregistrationv1.NamespacedScope, admissionregistrationv1.ClusterScope
+	objects := hook("objects."+WebhookName, admissionregistrationv1.RuleWithOperations{
+		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
+		Rule:       admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}})
+	objects.NamespaceSelector = labeled
+	namespaces := hook("namespaces."+WebhookName, admissionregistrationv1.RuleWithOperations{
+		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+		Rule: admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"},
+			Resources: []string{"namespaces", "namespaces/status", "namespaces/finalize"}, Scope: &cluster}})
+	namespaces.ObjectSelector = labeled
+	return []admissionregistrationv1.ValidatingWebhook{objects, namespaces}
+}
+
 // Decide answers one admission request.
 func (a Admission) Decide(req *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
 	allow := &admissionv1.AdmissionResponse{UID: req.UID, Allowed: true}
@@ -86,7 +110,9 @@ func (a Admission) Decide(req *admissionv1.AdmissionRequest) *admissionv1.Admiss
 		return &admissionv1.AdmissionResponse{UID: req.UID, Allowed: false,
 			Result: &metav1.Status{Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: msg}}
 	}
-	if req.Resource.Group == "" && req.Resource.Resource == "namespaces" && req.SubResource == "" {
+	// A namespace's labels can change through the namespace and through its status and
+	// finalize subresources: every UPDATE of it is checked.
+	if req.Resource.Group == "" && req.Resource.Resource == "namespaces" {
 		if req.Operation != admissionv1.Update {
 			return allow
 		}

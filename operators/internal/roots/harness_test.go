@@ -9,18 +9,24 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/operators/internal/exclusion"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 )
 
@@ -35,6 +41,7 @@ var (
 	scheme   = runtime.NewScheme()
 	admin    client.Client
 	dyn      dynamic.Interface
+	disc     discovery.DiscoveryInterface
 	rootsGVR = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 )
 
@@ -66,17 +73,28 @@ func run(m *testing.M) (int, error) {
 	if dyn, err = dynamic.NewForConfig(cfg); err != nil {
 		return 0, err
 	}
+	if disc, err = discovery.NewDiscoveryClientForConfig(cfg); err != nil {
+		return 0, err
+	}
+	if err := apiextensionsv1.AddToScheme(scheme); err != nil {
+		return 0, err
+	}
+	if err := installGadgets(context.Background()); err != nil {
+		return 0, err
+	}
 	if err := admin.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platformNamespace}}); err != nil {
 		return 0, err
 	}
 	return m.Run(), nil
 }
 
-func store() *roots.Store { return &roots.Store{Client: admin, Namespace: platformNamespace} }
+func store() *roots.Store { return &roots.Store{Writes: writes()} }
 
 func writes() *barrier.Store { return &barrier.Store{Client: admin, Namespace: platformNamespace} }
 
-func deleter() *roots.Deleter { return &roots.Deleter{Store: store(), Dynamic: dyn} }
+func deleter() *roots.Deleter {
+	return &roots.Deleter{Store: store(), Dynamic: dyn, Dependents: &exclusion.Verifier{Client: admin, Discovery: disc, Dynamic: dyn}}
+}
 
 // environment creates an application namespace and opens the roots and barrier records of an
 // environment of the same name.
@@ -87,10 +105,10 @@ func environment(t *testing.T, prefix string) string {
 	if err := admin.Create(ctx, ns); err != nil {
 		t.Fatal(err)
 	}
-	if err := store().Open(ctx, ns.Name, ns.Name); err != nil {
+	if err := writes().Open(ctx, ns.Name, 1, ns.Name); err != nil {
 		t.Fatal(err)
 	}
-	if err := writes().Open(ctx, ns.Name, 1); err != nil {
+	if err := store().Open(ctx, ns.Name, ns.Name); err != nil {
 		t.Fatal(err)
 	}
 	return ns.Name
@@ -111,15 +129,25 @@ func revision(t *testing.T, env string, gen, rev int64, components ...roots.Comp
 		t.Fatalf("prepare revision %d: %v", rev, err)
 	}
 	for _, root := range fresh {
-		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: env, Name: root.Name}}
-		if err := admin.Create(ctx, cm); err != nil {
-			t.Fatal(err)
-		}
-		if err := store().Ready(ctx, env, root.Name, cm.UID); err != nil {
+		if err := store().Ready(ctx, env, root.Name, create(t, env, root)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	return snapshot
+}
+
+// create creates the object of a root and returns its UID.
+func create(t *testing.T, env string, root roots.Root) types.UID {
+	t.Helper()
+	obj := &unstructured.Unstructured{}
+	obj.SetAPIVersion(root.GVR().GroupVersion().String())
+	obj.SetKind(map[string]string{"configmaps": "ConfigMap", "gadgets": "Gadget"}[root.Resource])
+	obj.SetName(root.Name)
+	created, err := dyn.Resource(root.GVR()).Namespace(env).Create(context.Background(), obj, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return created.GetUID()
 }
 
 // confirmed prepares a revision and confirms it.
@@ -136,7 +164,7 @@ func confirmed(t *testing.T, env string, gen, rev int64, components ...roots.Com
 func retire(t *testing.T, env string, gen int64, name string) {
 	t.Helper()
 	ctx := context.Background()
-	p, err := store().PlanRetire(ctx, env, gen, name, writes())
+	p, err := store().PlanRetire(ctx, env, gen, name)
 	if err != nil {
 		t.Fatalf("plan the retirement of %s: %v", name, err)
 	}
@@ -208,4 +236,76 @@ type hookedNamespaced struct {
 func (h hookedNamespaced) Delete(ctx context.Context, name string, opts metav1.DeleteOptions, sub ...string) error {
 	h.before()
 	return h.ResourceInterface.Delete(ctx, name, opts, sub...)
+}
+
+// gadgetGroup serves gadgets, a custom resource in v1 (stored) and v2. A root of the tests is
+// a gadget through v2 where a test needs to stop serving the root's version.
+const gadgetGroup = "roots.test"
+
+var gadgetsV2 = schema.GroupVersionResource{Group: gadgetGroup, Version: "v2", Resource: "gadgets"}
+
+func gadgetVersion(name string, storage bool) apiextensionsv1.CustomResourceDefinitionVersion {
+	preserve := true
+	return apiextensionsv1.CustomResourceDefinitionVersion{Name: name, Served: true, Storage: storage,
+		Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{
+			Type: "object", XPreserveUnknownFields: &preserve}}}
+}
+
+func installGadgets(ctx context.Context) error {
+	crd := &apiextensionsv1.CustomResourceDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: "gadgets." + gadgetGroup},
+		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+			Group: gadgetGroup, Scope: apiextensionsv1.NamespaceScoped,
+			Names:    apiextensionsv1.CustomResourceDefinitionNames{Plural: "gadgets", Singular: "gadget", Kind: "Gadget", ListKind: "GadgetList"},
+			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{gadgetVersion("v1", true), gadgetVersion("v2", false)},
+		},
+	}
+	if err := admin.Create(ctx, crd); err != nil {
+		return fmt.Errorf("gadgets CRD: %w", err)
+	}
+	deadline := time.Now().Add(time.Minute)
+	for {
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(crd), crd); err != nil {
+			return err
+		}
+		for _, c := range crd.Status.Conditions {
+			if c.Type == apiextensionsv1.Established && c.Status == apiextensionsv1.ConditionTrue {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return errors.New("the gadgets CRD was not established within a minute")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// serveGadgets serves or stops serving a version of gadgets and waits until the API agrees.
+func serveGadgets(t *testing.T, version string, served bool) {
+	t.Helper()
+	ctx := context.Background()
+	crd := &apiextensionsv1.CustomResourceDefinition{}
+	if err := admin.Get(ctx, client.ObjectKey{Name: "gadgets." + gadgetGroup}, crd); err != nil {
+		t.Fatal(err)
+	}
+	for i := range crd.Spec.Versions {
+		if crd.Spec.Versions[i].Name == version {
+			crd.Spec.Versions[i].Served = served
+		}
+	}
+	if err := admin.Update(ctx, crd); err != nil {
+		t.Fatal(err)
+	}
+	gvr := schema.GroupVersionResource{Group: gadgetGroup, Version: version, Resource: "gadgets"}
+	deadline := time.Now().Add(time.Minute)
+	for {
+		_, err := dyn.Resource(gvr).Namespace(platformNamespace).List(ctx, metav1.ListOptions{})
+		if (err == nil) == served {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("gadgets %s served=%v not in effect: %v", version, served, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }

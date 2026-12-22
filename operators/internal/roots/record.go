@@ -16,7 +16,7 @@
 // justified it. The root is deleted with the UID it was created with and the
 // resourceVersion that was read.
 //
-// The record of an environment is a ConfigMap of the platform namespace; every write to it
+// The roots live in the environment's barrier record (package barrier), whose every write
 // carries the resourceVersion it read.
 package roots
 
@@ -27,12 +27,10 @@ import (
 	"fmt"
 	"sort"
 
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 )
 
 // State is where a root is in its lifecycle.
@@ -61,6 +59,8 @@ type Root struct {
 	Refs []string `json:"refs,omitempty"`
 	// UID is the UID of the object, known once the root is ready.
 	UID types.UID `json:"uid,omitempty"`
+	// Revision is the revision the root was created for.
+	Revision int64 `json:"revision"`
 }
 
 // GVR is the resource of the root object.
@@ -72,8 +72,6 @@ func (r Root) GVR() schema.GroupVersionResource {
 type Record struct {
 	// Namespace is the application namespace the roots live in.
 	Namespace string `json:"namespace"`
-	// Generation is the leader generation allowed to decide.
-	Generation int64 `json:"generation"`
 	// Confirmed is the revision the core confirmed, 0 before the first one.
 	Confirmed int64 `json:"confirmed"`
 	// Candidate is the revision being prepared or promoted, 0 when there is none.
@@ -81,13 +79,12 @@ type Record struct {
 	// Snapshots map each prepared revision to the root of each of its components.
 	Snapshots map[int64]map[string]string `json:"snapshots"`
 	Roots     map[string]Root             `json:"roots"`
-	// version is the resourceVersion the record was read at: the version of the decision.
-	version string
 }
 
 // Errors of the roots. Each one refuses what was asked and changes nothing.
 var (
-	// ErrStaleLeader: the caller's generation is not the record's.
+	// ErrStaleLeader: the caller's generation is not the record's, or the environment is not
+	// open.
 	ErrStaleLeader = errors.New("the leader generation is not the current one")
 	// ErrStaleDecision: the record changed between the read a decision was taken on and its
 	// commit.
@@ -102,47 +99,48 @@ var (
 	ErrPreparing = errors.New("another revision is being prepared")
 	// ErrChanged: the root object changed since it was read; nothing was deleted.
 	ErrChanged = errors.New("the root object changed since it was read")
+	// ErrUnknown: the root object can be neither found nor proven absent.
+	ErrUnknown = errors.New("the root object can be neither found nor proven absent")
 )
 
-const keyRecord = "record"
+// keyRoots is the key of the barrier record that holds the roots.
+const keyRoots = "roots"
 
-// Store keeps the records of the environments as ConfigMaps of one namespace. Reads go to the
-// API server, never to a cache.
+// Store keeps the roots of each environment in the environment's barrier record, so a
+// decision on the roots and an admission at the barrier change one version: an admission,
+// a takeover or a close between a decision's read and its commit refuses the commit.
 type Store struct {
-	Client    client.Client
-	Namespace string
+	Writes *barrier.Store
 }
 
-// Name is the ConfigMap that holds the record of an environment.
-func Name(environment string) string { return "roots-" + environment }
-
-// Open creates the record of an environment whose roots live in namespace, for leader
-// generation 1. An existing record is left as it is.
+// Open adds the roots, living in namespace, to the barrier record of an environment. Roots
+// already there are left as they are.
 func (s *Store) Open(ctx context.Context, environment, namespace string) error {
-	r := Record{Namespace: namespace, Generation: 1, Snapshots: map[int64]map[string]string{}, Roots: map[string]Root{}}
-	b, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: Name(environment)},
-		Data:       map[string]string{keyRecord: string(b)},
-	}
-	if err := s.Client.Create(ctx, cm); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("open the roots record of %s: %w", environment, err)
-	}
-	return nil
+	return s.Writes.Change(ctx, environment, func(b *barrier.Record) (bool, error) {
+		if _, ok := b.Extra[keyRoots]; ok {
+			return false, nil
+		}
+		return true, put(b, Record{Namespace: namespace, Snapshots: map[int64]map[string]string{}, Roots: map[string]Root{}})
+	})
 }
 
-// Get reads the record of an environment.
+// Get reads the roots of an environment.
 func (s *Store) Get(ctx context.Context, environment string) (Record, error) {
-	cm := &corev1.ConfigMap{}
-	if err := s.Client.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: Name(environment)}, cm); err != nil {
-		return Record{}, fmt.Errorf("read the roots record of %s: %w", environment, err)
+	b, err := s.Writes.Get(ctx, environment)
+	if err != nil {
+		return Record{}, err
+	}
+	return get(b)
+}
+
+func get(b barrier.Record) (Record, error) {
+	v, ok := b.Extra[keyRoots]
+	if !ok {
+		return Record{}, errors.New("roots: the environment's record holds no roots; open them first")
 	}
 	var r Record
-	if err := json.Unmarshal([]byte(cm.Data[keyRecord]), &r); err != nil {
-		return Record{}, fmt.Errorf("roots record %s: %w", cm.Name, err)
+	if err := json.Unmarshal([]byte(v), &r); err != nil {
+		return Record{}, fmt.Errorf("roots: %w", err)
 	}
 	if r.Snapshots == nil {
 		r.Snapshots = map[int64]map[string]string{}
@@ -150,70 +148,42 @@ func (s *Store) Get(ctx context.Context, environment string) (Record, error) {
 	if r.Roots == nil {
 		r.Roots = map[string]Root{}
 	}
-	r.version = cm.ResourceVersion
 	return r, nil
 }
 
-// write stores r on condition that the record is still at the version r was read at. A
-// conflict returns an error apierrors.IsConflict recognizes.
-func (s *Store) write(ctx context.Context, environment string, r Record) error {
-	if r.version == "" {
-		return errors.New("roots: a record is written only after it was read")
-	}
-	b, err := json.Marshal(r)
+func put(b *barrier.Record, r Record) error {
+	v, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: Name(environment), ResourceVersion: r.version},
-		Data:       map[string]string{keyRecord: string(b)},
-	}
-	return s.Client.Update(ctx, cm)
+	b.Extra[keyRoots] = string(v)
+	return nil
 }
 
-// change reads the record, lets decide compute the next one from it, and writes it on
-// condition that nothing changed since the read. On a conflict it reads and decides again.
-func (s *Store) change(ctx context.Context, environment string, decide func(*Record) (bool, error)) error {
-	for {
-		r, err := s.Get(ctx, environment)
+// change reads the record, lets decide compute the next roots from it, and writes them on
+// condition that nothing changed since the read; on a conflict it reads and decides again.
+// decide sees the barrier part of the record read-only.
+func (s *Store) change(ctx context.Context, environment string, decide func(barrier.Record, *Record) (bool, error)) error {
+	return s.Writes.Change(ctx, environment, func(b *barrier.Record) (bool, error) {
+		r, err := get(*b)
 		if err != nil {
-			return err
+			return false, err
 		}
-		write, err := decide(&r)
+		write, err := decide(*b, &r)
 		if err != nil || !write {
-			return err
+			return false, err
 		}
-		err = s.write(ctx, environment, r)
-		if apierrors.IsConflict(err) {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("write the roots record of %s: %w", environment, err)
-		}
-		return nil
-	}
+		return true, put(b, r)
+	})
 }
 
-// clone returns a deep copy of r, at the same version.
-func (r Record) clone() Record {
-	c := r
-	c.Snapshots = make(map[int64]map[string]string, len(r.Snapshots))
-	for rev, s := range r.Snapshots {
-		m := make(map[string]string, len(s))
-		for k, v := range s {
-			m[k] = v
-		}
-		c.Snapshots[rev] = m
+// leading refuses a decision of another generation than the record's, or on an environment
+// that is not open.
+func leading(b barrier.Record, generation int64) error {
+	if b.Generation != generation || b.Phase != barrier.PhaseOpen {
+		return fmt.Errorf("%w: generation %d on a record of generation %d, %s", ErrStaleLeader, generation, b.Generation, b.Phase)
 	}
-	c.Roots = make(map[string]Root, len(r.Roots))
-	for n, root := range r.Roots {
-		root.Refs = append([]string(nil), root.Refs...)
-		c.Roots[n] = root
-	}
-	return c
+	return nil
 }
 
 // Protected returns the roots the record protects: those of the confirmed and the candidate

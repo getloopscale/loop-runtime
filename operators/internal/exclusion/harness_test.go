@@ -38,7 +38,6 @@ import (
 	"k8s.io/client-go/dynamic"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
@@ -157,28 +156,9 @@ func startWebhook(ctx context.Context) (func(), error) {
 	stop := func() { _ = srv.Close() }
 
 	url := fmt.Sprintf("https://%s/", ln.Addr())
-	labeled := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: exclusion.ExclusiveLabel, Operator: metav1.LabelSelectorOpExists}}}
-	hook := func(name string, rule admissionregistrationv1.RuleWithOperations) admissionregistrationv1.ValidatingWebhook {
-		return admissionregistrationv1.ValidatingWebhook{
-			Name: name, ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &url, CABundle: caPEM},
-			Rules:         []admissionregistrationv1.RuleWithOperations{rule},
-			FailurePolicy: ptr.To(admissionregistrationv1.Fail), SideEffects: ptr.To(admissionregistrationv1.SideEffectClassNone),
-			TimeoutSeconds: ptr.To(int32(10)), AdmissionReviewVersions: []string{"v1"},
-		}
-	}
-	objects := hook("objects."+exclusion.WebhookName, admissionregistrationv1.RuleWithOperations{
-		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
-		Rule: admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"},
-			Scope: ptr.To(admissionregistrationv1.NamespacedScope)}})
-	objects.NamespaceSelector = labeled
-	namespaces := hook("namespaces."+exclusion.WebhookName, admissionregistrationv1.RuleWithOperations{
-		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
-		Rule: admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"namespaces"},
-			Scope: ptr.To(admissionregistrationv1.ClusterScope)}})
-	namespaces.ObjectSelector = labeled
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "exclusion-test"},
-		Webhooks:   []admissionregistrationv1.ValidatingWebhook{objects, namespaces},
+		Webhooks:   exclusion.Webhooks(admissionregistrationv1.WebhookClientConfig{URL: &url, CABundle: caPEM}),
 	}
 	if err := admin.Create(ctx, cfg); err != nil {
 		stop()
@@ -224,7 +204,7 @@ func environment(t *testing.T, prefix string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writes().Open(ctx, name, 1); err != nil {
+	if err := writes().Open(ctx, name, 1, name); err != nil {
 		t.Fatal(err)
 	}
 	return name
@@ -282,6 +262,64 @@ type failingNamespaced struct{ dynamic.ResourceInterface }
 
 func (failingNamespaced) List(context.Context, metav1.ListOptions) (*unstructured.UnstructuredList, error) {
 	return nil, apierrors.NewServiceUnavailable("the listing is unavailable")
+}
+
+// hookedList runs before ahead of every listing and after on every listing's answer, and
+// can answer a listing with a page that says more follow.
+type hookedList struct {
+	dynamic.Interface
+	before func()
+	after  func(schema.GroupVersionResource, *unstructured.UnstructuredList)
+	paged  bool
+}
+
+func (h hookedList) Resource(gvr schema.GroupVersionResource) dynamic.NamespaceableResourceInterface {
+	return hookedListResource{h.Interface.Resource(gvr), h, gvr}
+}
+
+type hookedListResource struct {
+	dynamic.NamespaceableResourceInterface
+	h   hookedList
+	gvr schema.GroupVersionResource
+}
+
+func (r hookedListResource) Namespace(ns string) dynamic.ResourceInterface {
+	return hookedListNamespaced{r.NamespaceableResourceInterface.Namespace(ns), r.h, r.gvr}
+}
+
+type hookedListNamespaced struct {
+	dynamic.ResourceInterface
+	h   hookedList
+	gvr schema.GroupVersionResource
+}
+
+func (n hookedListNamespaced) List(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+	if n.h.before != nil {
+		n.h.before()
+	}
+	list, err := n.ResourceInterface.List(ctx, opts)
+	if err == nil && n.h.after != nil {
+		n.h.after(n.gvr, list)
+	}
+	if err == nil && n.h.paged {
+		list.SetContinue("more")
+	}
+	return list, err
+}
+
+// withoutCore is a discovery that leaves the core group out, as a client that met a 404 on
+// /api would.
+type withoutCore struct{ discovery.DiscoveryInterface }
+
+func (d withoutCore) ServerPreferredNamespacedResources() ([]*metav1.APIResourceList, error) {
+	lists, err := d.DiscoveryInterface.ServerPreferredNamespacedResources()
+	var out []*metav1.APIResourceList
+	for _, l := range lists {
+		if l.GroupVersion != "v1" {
+			out = append(out, l)
+		}
+	}
+	return out, err
 }
 
 func selfSigned(ip string) (tls.Certificate, []byte, error) {

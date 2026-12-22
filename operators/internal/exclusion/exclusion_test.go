@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -51,6 +52,12 @@ func TestForeignObjectIsNeverTouched(t *testing.T) {
 	if err := intruder.Update(ctx, annotated); err != nil {
 		t.Fatalf("an update that keeps the label: %v", err)
 	}
+	status := &corev1.Namespace{}
+	if err := intruder.Get(ctx, client.ObjectKey{Name: env}, status); err != nil {
+		t.Fatal(err)
+	}
+	delete(status.Labels, exclusion.ExclusiveLabel)
+	refused("removing the label through the status", intruder.Status().Update(ctx, status))
 	list := &corev1.ConfigMapList{}
 	if err := admin.List(ctx, list, client.InNamespace(env)); err != nil {
 		t.Fatal(err)
@@ -94,7 +101,7 @@ func TestNamespaceFinalizesOnlyAfterAFullListing(t *testing.T) {
 		return discovery.IsGroupDiscoveryFailedError(err)
 	})
 	emptied(t, env)
-	err := v.Finish(ctx, writes(), env, env)
+	err := v.Finish(ctx, writes(), env)
 	if !errors.Is(err, exclusion.ErrIncompleteListing) {
 		t.Fatalf("the environment was finished with a group it could not list: %v", err)
 	}
@@ -104,7 +111,7 @@ func TestNamespaceFinalizesOnlyAfterAFullListing(t *testing.T) {
 		_, err := v.Discovery.ServerPreferredNamespacedResources()
 		return err == nil
 	})
-	if err := v.Finish(ctx, writes(), env, env); err != nil {
+	if err := v.Finish(ctx, writes(), env); err != nil {
 		t.Fatalf("the complete listing found the namespace empty and still: %v", err)
 	}
 	if r := record(t, env); r.Phase != barrier.PhaseDeleted {
@@ -120,7 +127,7 @@ func TestAbsenceNeedsATerminatingNamespaceListedEmpty(t *testing.T) {
 	if err := writes().Close(ctx, env); err != nil {
 		t.Fatal(err)
 	}
-	if err := v.Finish(ctx, writes(), env, env); !errors.Is(err, exclusion.ErrNotAbsent) {
+	if err := v.Finish(ctx, writes(), env); !errors.Is(err, exclusion.ErrNotAbsent) {
 		t.Fatalf("an active namespace counted as absent: %v", err)
 	}
 	notDeleted(t, env)
@@ -131,14 +138,14 @@ func TestAbsenceNeedsATerminatingNamespaceListedEmpty(t *testing.T) {
 	if err := operator.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := v.Finish(ctx, writes(), env, env); !errors.Is(err, exclusion.ErrNotAbsent) || !strings.Contains(err.Error(), "configmaps/left") {
+	if err := v.Finish(ctx, writes(), env); !errors.Is(err, exclusion.ErrNotAbsent) || !strings.Contains(err.Error(), "configmaps/left") {
 		t.Fatalf("a namespace with an object left counted as absent: %v", err)
 	}
 	notDeleted(t, env)
 	if err := admin.Delete(ctx, left); err != nil {
 		t.Fatal(err)
 	}
-	if err := v.Finish(ctx, writes(), env, env); err != nil {
+	if err := v.Finish(ctx, writes(), env); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -151,10 +158,149 @@ func TestFailedListingIsNotAbsence(t *testing.T) {
 	emptied(t, env)
 	v := verifier(t)
 	v.Dynamic = failingList{Interface: v.Dynamic, resource: "configmaps"}
-	if err := v.Finish(ctx, writes(), env, env); !errors.Is(err, exclusion.ErrIncompleteListing) {
+	if err := v.Finish(ctx, writes(), env); !errors.Is(err, exclusion.ErrIncompleteListing) {
 		t.Fatalf("the environment was finished without listing its configmaps: %v", err)
 	}
 	notDeleted(t, env)
+}
+
+// A CREATE admitted while the namespace was active is stored only after the namespace's
+// listing went by. The end waits for the drain, so the listing that counts comes after the
+// last write is stored.
+func TestFinishWaitsForTheDrain(t *testing.T) {
+	env := environment(t, "drain")
+	ctx := context.Background()
+	a := barrier.Attempt{ID: "late-create", Writer: operatorName, Verb: barrier.VerbCreate, Version: "v1", Resource: "configmaps",
+		Namespace: env, Name: "late", Generation: 1, UID: "uid-late"}
+	if err := writes().Admit(ctx, env, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := operator.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: env, Name: "late"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writes().Close(ctx, env); err != nil {
+		t.Fatal(err)
+	}
+	if err := operator.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
+		t.Fatal(err)
+	}
+	// The first listing of configmaps runs before the CREATE is stored: it does not see the
+	// object, and the CREATE's answer ends the attempt right after.
+	stored := false
+	v := verifier(t)
+	v.Dynamic = hookedList{Interface: v.Dynamic, after: func(gvr schema.GroupVersionResource, list *unstructured.UnstructuredList) {
+		if stored || gvr.Resource != "configmaps" {
+			return
+		}
+		stored = true
+		list.Items = nil
+		ev, _ := barrier.FromAnswer(a.ID, nil)
+		if err := writes().Resolve(ctx, env, ev); err != nil {
+			t.Error(err)
+		}
+	}}
+	err := v.Finish(ctx, writes(), env)
+	if !errors.Is(err, barrier.ErrNotDrained) {
+		t.Fatalf("the end went ahead with a write pending: %v", err)
+	}
+	notDeleted(t, env)
+}
+
+// The record names the namespace of the environment; another namespace labeled for the
+// environment is not on it: the end is refused rather than leave it unlisted.
+func TestNamespaceNotOnRecordRefusesTheEnd(t *testing.T) {
+	env := environment(t, "unrecorded")
+	ctx := context.Background()
+	extra := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env + "-exec", Labels: map[string]string{exclusion.ExclusiveLabel: env}}}
+	if err := operator.Create(ctx, extra); err != nil {
+		t.Fatal(err)
+	}
+	if err := operator.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: extra.Name, Name: "run"}}); err != nil {
+		t.Fatal(err)
+	}
+	emptied(t, env)
+	if err := verifier(t).Finish(ctx, writes(), env); !errors.Is(err, exclusion.ErrNotAbsent) {
+		t.Fatalf("the end left a namespace of the environment unlisted: %v", err)
+	}
+	notDeleted(t, env)
+}
+
+// The listing of a resource comes in pages: one page proves nothing about the next.
+func TestPagedListingIsIncomplete(t *testing.T) {
+	env := environment(t, "paged")
+	emptied(t, env)
+	v := verifier(t)
+	v.Dynamic = hookedList{Interface: v.Dynamic, paged: true}
+	if err := v.Finish(context.Background(), writes(), env); !errors.Is(err, exclusion.ErrIncompleteListing) {
+		t.Fatalf("a first page counted as the whole listing: %v", err)
+	}
+	notDeleted(t, env)
+}
+
+// The operator wrote to a resource that discovery no longer shows: it is listed anyway, and
+// a collection that answers 404 makes the listing incomplete.
+func TestRecordedResourceIsListedEvenWhenDiscoveryOmitsIt(t *testing.T) {
+	env := environment(t, "recorded")
+	ctx := context.Background()
+	a := barrier.Attempt{ID: "thing", Writer: operatorName, Verb: barrier.VerbCreate, Group: "gone.exclusion.test", Version: "v1",
+		Resource: "things", Namespace: env, Name: "thing", Generation: 1, UID: "uid-thing"}
+	if err := writes().Admit(ctx, env, a); err != nil {
+		t.Fatal(err)
+	}
+	ev, _ := barrier.FromAnswer(a.ID, nil)
+	if err := writes().Resolve(ctx, env, ev); err != nil {
+		t.Fatal(err)
+	}
+	emptied(t, env)
+	if err := verifier(t).Finish(ctx, writes(), env); !errors.Is(err, exclusion.ErrIncompleteListing) {
+		t.Fatalf("a resource the operator wrote to went unlisted: %v", err)
+	}
+	notDeleted(t, env)
+}
+
+// Discovery comes back without the core group and without an error: that is not a complete
+// list of resources.
+func TestDiscoveryWithoutTheCoreGroupIsIncomplete(t *testing.T) {
+	env := environment(t, "core")
+	emptied(t, env)
+	v := verifier(t)
+	v.Discovery = withoutCore{v.Discovery}
+	if err := v.Finish(context.Background(), writes(), env); !errors.Is(err, exclusion.ErrIncompleteListing) {
+		t.Fatalf("a discovery without the core group counted as complete: %v", err)
+	}
+	notDeleted(t, env)
+}
+
+// A namespace finalized by force may be gone while an object it held is still stored: a gone
+// namespace is listed like a terminating one, never taken for empty.
+func TestGoneNamespaceIsStillListed(t *testing.T) {
+	env := environment(t, "forced")
+	ctx := context.Background()
+	emptied(t, env)
+	if err := admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: env, Name: "orphan"}}); err == nil {
+		t.Fatal("the API server took an object into a terminating namespace")
+	}
+	// Force the finalization, as an administrator would with the finalize subresource.
+	ns := &corev1.Namespace{}
+	if err := admin.Get(ctx, client.ObjectKey{Name: env}, ns); err != nil {
+		t.Fatal(err)
+	}
+	ns.Spec.Finalizers = nil
+	if err := admin.SubResource("finalize").Update(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the namespace to be gone", func() bool {
+		return apierrors.IsNotFound(admin.Get(ctx, client.ObjectKey{Name: env}, &corev1.Namespace{}))
+	})
+	listed := false
+	v := verifier(t)
+	v.Dynamic = hookedList{Interface: v.Dynamic, before: func() { listed = true }}
+	if err := v.Finish(ctx, writes(), env); err != nil {
+		t.Fatal(err)
+	}
+	if !listed {
+		t.Fatal("the gone namespace was not listed")
+	}
 }
 
 // emptied closes the environment and deletes its namespace, playing the namespace controller
