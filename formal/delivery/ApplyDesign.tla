@@ -36,7 +36,8 @@ CONSTANTS
   GuardSingleWeightWriter, GuardIndependentPause, GuardExclusiveNamespace,
   GuardBarrierCAS, GuardDecisionCAS, GuardDrainInstalled, GuardNo5xxProof,
   GuardRequery, GuardScaleDrain, GuardProtectedCheck, GuardDrainPending,
-  AssumeEvidence     \* evidence eventually ends every admitted request
+  AssumeEvidence,    \* evidence eventually ends every admitted request
+  Mechanisms         \* subset of {"scale", "traffic", "faults"} the run explores
 
 Roots == 1..NRoots
 Routers == {"R1", "R2"}
@@ -151,6 +152,14 @@ Prepare ==
   /\ UNCHANGED <<desired, confirmed, confRev, plan, staleWrite>>
   /\ UNCHANGED <<rootVars, trafficVars, canaryVars, activationVars, scaleVars, pend, worldVars>>
 
+\* A CREATE of the candidate that ended refused, or lost with its evidence, is
+\* sent again under the same identity: the identity was never stored.
+ResendCreate ==
+  /\ Open /\ candidate # 0 /\ st[candidate] = "none"
+  /\ Free("op") /\ req["op"].owner = candidate /\ req["op"].st \in {"refused", "lost"}
+  /\ req' = [req EXCEPT !["op"] = [st |-> "sent", owner |-> candidate, phaseRead |-> auth.phase]]
+  /\ UNCHANGED <<pend, decisionVars, rootVars, trafficVars, canaryVars, activationVars, scaleVars, worldVars>>
+
 RootReady(r) ==
   /\ st[r] = "Preparing"
   /\ st' = [st EXCEPT ![r] = "Retained"]
@@ -206,11 +215,13 @@ DeleteRoot(r) ==
 \* Traffic: two routers install the configuration with a delay each.
 
 Propagate(x) ==
+  /\ "traffic" \in Mechanisms
   /\ installed[x] # Targets
   /\ installed' = [installed EXCEPT ![x] = Targets]
   /\ UNCHANGED <<decisionVars, rootVars, inflight, canaryVars, activationVars, scaleVars, barrierVars, worldVars>>
 
 Forward(x, r) ==
+  /\ "traffic" \in Mechanisms
   /\ r \in installed[x] /\ r \notin inflight /\ nsPhase = "Active"
   /\ inflight' = inflight \cup {r}
   /\ UNCHANGED <<decisionVars, rootVars, installed, canaryVars, activationVars, scaleVars, barrierVars, worldVars>>
@@ -248,6 +259,7 @@ Verify ==
 \* The external deleter removes the weighted object, and with it the weights:
 \* the stable route alone serves. A loss during a recovery starts another.
 Lose ==
+  /\ "faults" \in Mechanisms
   /\ wUID # 0 /\ losses < MaxLosses
   /\ wUID' = 0 /\ published' = 0 /\ cPhase' = "recovering" /\ losses' = losses + 1
   /\ UNCHANGED <<wNext, verified, adminPause, adminIntent>>
@@ -284,6 +296,7 @@ SecondWeightWriter ==
   /\ UNCHANGED <<decisionVars, rootVars, trafficVars, activationVars, scaleVars, barrierVars, worldVars>>
 
 AdminPause ==
+  /\ "faults" \in Mechanisms
   /\ adminPause' = ~adminPause /\ adminIntent' = ~adminPause
   /\ UNCHANGED <<wUID, wNext, published, verified, cPhase, losses>>
   /\ UNCHANGED <<decisionVars, rootVars, trafficVars, activationVars, scaleVars, barrierVars, worldVars>>
@@ -346,6 +359,7 @@ Compensate ==
 \* /scale as one chain.
 
 SetMode ==
+  /\ "scale" \in Mechanisms
   /\ Open
   /\ mode' = IF mode = "manual" THEN "hpa" ELSE "manual"
   /\ chains' = IF ~GuardSingleChain /\ mode = "manual"
@@ -355,24 +369,28 @@ SetMode ==
   /\ UNCHANGED <<decisionVars, rootVars, trafficVars, canaryVars, activationVars, barrierVars, worldVars>>
 
 KedaDecide ==
+  /\ "scale" \in Mechanisms
   /\ ~scalePause /\ ~kedaWrite /\ replicas = 0
   /\ kedaWrite' = TRUE
   /\ UNCHANGED <<chains, mode, replicas, scalePause, certified>>
   /\ UNCHANGED <<decisionVars, rootVars, trafficVars, canaryVars, activationVars, barrierVars, worldVars>>
 
 KedaLand ==
+  /\ "scale" \in Mechanisms
   /\ kedaWrite
   /\ replicas' = 1 /\ kedaWrite' = FALSE
   /\ UNCHANGED <<chains, mode, scalePause, certified>>
   /\ UNCHANGED <<decisionVars, rootVars, trafficVars, canaryVars, activationVars, barrierVars, worldVars>>
 
 KedaScaleDown ==
+  /\ "scale" \in Mechanisms
   /\ replicas = 1 /\ ~kedaWrite
   /\ replicas' = 0
   /\ UNCHANGED <<chains, mode, kedaWrite, scalePause, certified>>
   /\ UNCHANGED <<decisionVars, rootVars, trafficVars, canaryVars, activationVars, barrierVars, worldVars>>
 
 ScalePause ==
+  /\ "scale" \in Mechanisms
   /\ ~scalePause
   /\ scalePause' = TRUE
   /\ UNCHANGED <<chains, mode, replicas, kedaWrite, certified>>
@@ -381,6 +399,7 @@ ScalePause ==
 \* The pause is certified at zero replicas once no write of the chain decided
 \* before it is still on its way (KEDA's observed generation).
 CertifyPause ==
+  /\ "scale" \in Mechanisms
   /\ scalePause /\ ~certified /\ replicas = 0
   /\ GuardScaleDrain => ~kedaWrite
   /\ certified' = TRUE
@@ -388,6 +407,7 @@ CertifyPause ==
   /\ UNCHANGED <<decisionVars, rootVars, trafficVars, canaryVars, activationVars, barrierVars, worldVars>>
 
 ScaleResume ==
+  /\ "scale" \in Mechanisms
   /\ scalePause
   /\ scalePause' = FALSE /\ certified' = FALSE
   /\ UNCHANGED <<chains, mode, replicas, kedaWrite>>
@@ -526,7 +546,7 @@ Acknowledge ==
 -----------------------------------------------------------------------------
 
 Next ==
-  \/ AgentAdvance \/ Prepare \/ Takeover
+  \/ AgentAdvance \/ Prepare \/ ResendCreate \/ Takeover
   \/ \E r \in Roots : RootReady(r) \/ DeleteRoot(r) \/ Issue(r) \/ Answer(r)
   \/ \E l \in Leaders : CommitRetire(l) \/ \E r \in Roots : PlanRetire(l, r)
   \/ \E x \in Routers : Propagate(x) \/ \E r \in Roots : Forward(x, r)
@@ -581,4 +601,78 @@ Fairness ==
 FairSpec == Spec /\ Fairness
 
 DeletionCompletes == auth.phase = "Closing" ~> ack
+
+\* Promotion and retirement additionally assume the operator, the core's API,
+\* KEDA's derived controllers and the routers keep taking their steps, and that
+\* the API server is eventually healthy: a write admitted again and again is
+\* eventually stored (strong fairness), instead of refused or lost forever.
+\* The administrator's pause and a deletion are allowed to stop a promotion.
+PromotionFairness ==
+  /\ Fairness
+  /\ \A w \in Writers : SF_vars(Persist(w))
+  /\ WF_vars(ResendCreate) /\ WF_vars(StartCanary) /\ WF_vars(Publish) /\ WF_vars(Verify)
+  /\ WF_vars(Recreate) /\ WF_vars(Republish) /\ WF_vars(Resume)
+  /\ WF_vars(RequestActivation) /\ WF_vars(ApiConfirm \/ ApiReject) /\ WF_vars(Requery)
+  /\ WF_vars(CommitActivation) /\ WF_vars(Compensate)
+  /\ \A r \in Roots : WF_vars(RootReady(r)) /\ WF_vars(DeleteRoot(r))
+  /\ \A x \in Routers : WF_vars(Propagate(x))
+  /\ \A r \in Roots : WF_vars(Answer(r))
+  /\ WF_vars(Prepare)
+  /\ \A l \in Leaders : WF_vars(\E r \in Roots : PlanRetire(l, r)) /\ WF_vars(CommitRetire(l))
+
+PromotionSpec == Spec /\ PromotionFairness
+
+\* A candidate is promoted or compensated, unless the administrator holds the
+\* progression or the environment is being deleted.
+CandidateResolves == candidate # 0 ~> (candidate = 0 \/ adminPause \/ ~Open)
+RetirementCompletes == \A r \in Roots : st[r] = "Retiring" ~> st[r] = "Gone"
+\* The environment stops changing the candidate for good.
+Converges == <>[](candidate = 0 \/ adminPause \/ ~Open)
+\* A root that no role protects is eventually retired.
+RetirementHappens ==
+  \A r \in Roots : (Open /\ st[r] = "Retained" /\ r \notin Protected)
+                     ~> (st[r] # "Retained" \/ r \in Protected \/ ~Open)
+
+\* Without evidence for a lost request, the deletion stays pending and is never
+\* acknowledged (checked with AssumeEvidence FALSE).
+LostStaysPending ==
+  \A w \in Writers : [](w \in pend /\ req[w].st = "lost" => [](w \in pend /\ ~ack))
+
+-----------------------------------------------------------------------------
+\* Reachability of the ten interleavings of section 11.3. Each witness is an
+\* action property that must be violated: the counterexample is the trace of
+\* the interleaving.
+
+\* 1. CREATE admitted, closing started, storage after it.
+W1 == Persist("op") /\ auth.phase = "Closing"
+\* 2. 5xx answered, the handler stores later.
+W2 == \E w \in Writers : Persist(w) /\ req[w].st = "executing"
+\* 3. Issuance lands for a root already retiring or gone (the GC collects it
+\* through the owner reference).
+W3 == Persist("cm") /\ st[req["cm"].owner] \in {"Retiring", "Gone"}
+\* 4. Protection changed between the read and the conditional update.
+W4 == \E l \in Leaders : CommitRetire(l) /\ LeaderGen(l) = auth.gen /\ plan[l].ver # auth.ver
+\* 5. The old leader writes its decision after the takeover.
+W5 == \E l \in Leaders : CommitRetire(l) /\ LeaderGen(l) < auth.gen
+\* 6. A KEDA write decided before the pause lands after it.
+W6 == KedaLand /\ scalePause
+\* 7. The weighted object lost again during a recovery.
+W7 == Lose /\ cPhase = "recovering"
+\* 8. Routers with different configurations forward to a root being drained.
+W8 == \E x \in Routers, r \in Roots : Forward(x, r) /\ installed["R1"] # installed["R2"] /\ r \notin Targets
+\* 9. The activation answer is lost and the requery finds a rejection.
+W9 == Requery /\ apiActive # candidate
+\* 10. Revision C, equal in content to A, prepared after A retired.
+W10 == Prepare /\ desired = 3 /\ st[1] \in {"Retiring", "Gone"}
+
+NeverW1 == [][~W1]_vars
+NeverW2 == [][~W2]_vars
+NeverW3 == [][~W3]_vars
+NeverW4 == [][~W4]_vars
+NeverW5 == [][~W5]_vars
+NeverW6 == [][~W6]_vars
+NeverW7 == [][~W7]_vars
+NeverW8 == [][~W8]_vars
+NeverW9 == [][~W9]_vars
+NeverW10 == [][~W10]_vars
 =============================================================================
