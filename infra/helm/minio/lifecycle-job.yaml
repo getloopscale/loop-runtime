@@ -63,55 +63,102 @@ spec:
               mc mb --ignore-existing local/loop-runtime-static-assets
               mc mb --ignore-existing local/loop-runtime-build-cache
 
-              # rules_of prints the lifecycle rules of a bucket as mc lists them,
-              # nothing when the bucket has no lifecycle configuration, and fails on
-              # any other error: an unreadable configuration is not an absent one.
+              # The rules this job manages: the ones named loop-runtime-*, and the
+              # whole-bucket 30-day age rule an earlier version of it added under an
+              # id mc made up. Every other rule belongs to someone else and is kept
+              # as it is: a configuration is written whole (mc ilm import), so the
+              # kept rules go back with it and no bucket is ever left between two
+              # configurations.
+              MANAGED='def managed: ((.ID // "") | startswith("loop-runtime-"))
+                or (.Expiration.Days == 30
+                    and ((.Filter // {}) | (has("And") or has("Tag")) | not)
+                    and ((.Filter.Prefix // .Prefix // "") == "")
+                    and ((keys - ["ID", "Status", "Expiration", "Filter", "Prefix"]) | length == 0));'
+              # A rule that removes or moves current objects.
+              EXPIRES='def expires: ((.Expiration // {}) | ((.Days // 0) > 0 or (.Date // "") != ""))
+                or .AllVersionsExpiration != null or .Transition != null;'
+
+              # rules_of prints the lifecycle rules of a bucket as one JSON array,
+              # [] when the bucket has no lifecycle configuration, and fails on any
+              # other error: an unreadable configuration is not an absent one.
               rules_of() {
                 if out=$(mc ilm rule ls --json "$1" 2>&1); then
-                  printf '%s' "$out"
-                  return 0
+                  if printf '%s' "$out" | jq -c '.config.Rules // []'; then
+                    return 0
+                  fi
+                  echo "cannot parse the lifecycle rules of $1: $out" >&2
+                  return 1
                 fi
                 case "$out" in
-                  *NoSuchLifecycleConfiguration*) return 0 ;;
+                  *NoSuchLifecycleConfiguration*) echo '[]'; return 0 ;;
                 esac
                 echo "cannot read the lifecycle rules of $1: $out" >&2
                 return 1
               }
 
+              # write_rules makes $2 (a JSON array) the rules of bucket $1, unless
+              # they already are. No rule left removes the configuration.
+              write_rules() {
+                current=$(rules_of "$1")
+                if [ "$(printf '%s' "$current" | jq -cS .)" = "$(printf '%s' "$2" | jq -cS .)" ]; then
+                  return 0
+                fi
+                if [ "$(printf '%s' "$2" | jq length)" -eq 0 ]; then
+                  mc ilm rule rm --all --force "$1"
+                else
+                  printf '%s' "$2" | jq -cS '{Rules: .}' | mc ilm import "$1"
+                fi
+              }
+
+              # check_kept fails unless every rule id in $2 is still on bucket $1.
+              check_kept() {
+                missing=$(jq -rn --argjson want "$2" --argjson got "$3" \
+                  '[$want[].ID] - [$got[].ID] | join(" ")')
+                if [ -n "$missing" ]; then
+                  echo "$1 lost the rules it did not manage: $missing" >&2
+                  exit 1
+                fi
+              }
+
               # Build sources never expire by age: a redeploy of a retained build
               # downloads its source again, and the API collects the archives no
-              # build references (sourcearchive.Collector). Drop the age rule an
-              # earlier version of this job left on the bucket, then check it is gone.
+              # build references (sourcearchive.Collector), and aborts the uploads a
+              # dead publish left (sourcearchive.Reconciler). The job drops the rules
+              # it manages there and refuses any other rule that expires objects.
               rules=$(rules_of local/loop-runtime-builds)
-              if [ -n "$rules" ]; then
-                mc ilm rule rm --all --force local/loop-runtime-builds
-              fi
-              rules=$(rules_of local/loop-runtime-builds)
-              if [ -n "$rules" ]; then
-                echo "loop-runtime-builds still has lifecycle rules: $rules" >&2
+              kept=$(printf '%s' "$rules" | jq -c "$MANAGED"' map(select(managed | not))')
+              expiring=$(printf '%s' "$kept" | jq -r "$EXPIRES"' map(select(expires) | .ID) | join(" ")')
+              if [ -n "$expiring" ]; then
+                echo "loop-runtime-builds has rules that expire build sources: $expiring" >&2
                 exit 1
               fi
+              write_rules local/loop-runtime-builds "$kept"
+              rules=$(rules_of local/loop-runtime-builds)
+              left=$(printf '%s' "$rules" | jq -r "$MANAGED $EXPIRES"' map(select(managed or expires) | (.ID // "no id")) | join(" ")')
+              if [ -n "$left" ]; then
+                echo "loop-runtime-builds still has rules that expire sources: $left" >&2
+                exit 1
+              fi
+              check_kept loop-runtime-builds "$kept" "$rules"
 
               # The dependency cache has a bucket of its own so it can expire: each
-              # lockfile version writes a new key, and old keys are never read. One
-              # rule, replaced on every run, then checked.
+              # lockfile version writes a new key, and old keys are never read. The
+              # job keeps one rule there, loop-runtime-cache-expiry, then checks it
+              # field by field.
               rules=$(rules_of local/loop-runtime-build-cache)
-              if [ -n "$rules" ]; then
-                mc ilm rule rm --all --force local/loop-runtime-build-cache
-              fi
-              mc ilm rule add local/loop-runtime-build-cache --expire-days 30
+              kept=$(printf '%s' "$rules" | jq -c "$MANAGED"' map(select(managed | not))')
+              want=$(printf '%s' "$kept" | jq -c '. + [{"ID": "loop-runtime-cache-expiry", "Status": "Enabled", "Expiration": {"Days": 30}, "Filter": {"Prefix": ""}}]')
+              write_rules local/loop-runtime-build-cache "$want"
               rules=$(rules_of local/loop-runtime-build-cache)
-              case "$rules" in
-                *'"Days":30'*) ;;
-                *)
-                  echo "loop-runtime-build-cache does not expire at 30 days: $rules" >&2
-                  exit 1
-                  ;;
-              esac
-              if [ "$(printf '%s' "$rules" | grep -o '"Expiration"' | wc -l)" -ne 1 ]; then
-                echo "loop-runtime-build-cache has more than one expiry rule: $rules" >&2
+              ours=$(printf '%s' "$rules" | jq -c "$MANAGED"' map(select(managed))')
+              if ! printf '%s' "$ours" | jq -e 'length == 1 and (.[0] | .ID == "loop-runtime-cache-expiry"
+                  and .Status == "Enabled" and .Expiration.Days == 30
+                  and ((.Filter // {}) | (has("And") or has("Tag")) | not)
+                  and ((.Filter.Prefix // .Prefix // "") == ""))' >/dev/null; then
+                echo "loop-runtime-build-cache does not hold the one 30-day rule loop-runtime-cache-expiry: $rules" >&2
                 exit 1
               fi
+              check_kept loop-runtime-build-cache "$kept" "$rules"
 
               echo "MinIO lifecycle rules configured and checked"
           env:

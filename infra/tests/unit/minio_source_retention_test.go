@@ -37,13 +37,19 @@ case "$1 $2 $3" in
     if [ -n "$FAKE_RM_FAIL" ]; then echo "mc: <ERROR> Access Denied."; exit 1; fi
     [ -n "$FAKE_RM_NOOP" ] || rm -f "$state/$bucket"
     exit 0 ;;
-  "ilm rule add")
-    days=""; prev=""; for a in "$@"; do [ "$prev" = "--expire-days" ] && days="$a"; prev="$a"; done
-    [ -n "$FAKE_ADD_DAYS" ] && days="$FAKE_ADD_DAYS"
-    echo "{\"Expiration\":{\"Days\":$days}}" >>"$state/$bucket"
-    exit 0 ;;
 esac
-exit 0
+case "$1 $2" in
+  "ilm import")
+    if [ -n "$FAKE_IMPORT_FAIL" ]; then echo "mc: <ERROR> Access Denied."; exit 1; fi
+    [ -n "$FAKE_IMPORT_NOOP" ] && exit 0
+    cfg=$(cat)
+    [ -n "$FAKE_IMPORT_DAYS" ] && cfg=$(printf '%s' "$cfg" | sed "s/\"Days\":30/\"Days\":$FAKE_IMPORT_DAYS/")
+    printf '%s' "$cfg" | jq -c '.Rules[]' >"$state/$bucket"
+    exit 0 ;;
+  "alias set"|"mb --ignore-existing") exit 0 ;;
+esac
+echo "unexpected mc $*" >&2
+exit 1
 `
 
 func lifecycleScript(t *testing.T) string {
@@ -109,7 +115,16 @@ func runLifecycle(t *testing.T, before map[string]string, env ...string) lifecyc
 	return lifecycleRun{out: string(out), err: err, rules: rules}
 }
 
-const oldSourceRule = `{"Expiration":{"Days":30}}`
+// oldSourceRule is the age rule an earlier job added on the sources bucket with
+// mc ilm rule add --expire-days 30, under an id mc made up.
+const oldSourceRule = `{"ID":"cu0vtq1onhfr8e4kbshg","Status":"Enabled","Expiration":{"Days":30}}`
+
+// cacheRule is the one rule the runtime keeps on the cache bucket.
+const cacheRule = `{"Expiration":{"Days":30},"Filter":{"Prefix":""},"ID":"loop-runtime-cache-expiry","Status":"Enabled"}`
+
+// foreignAbortRule is a rule the runtime does not manage, such as one an operator
+// set to clean incomplete uploads: the job keeps it.
+const foreignAbortRule = `{"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7},"Filter":{"Prefix":""},"ID":"abort-incomplete-multipart-uploads","Status":"Enabled"}`
 
 func TestTheMinioLifecycleNeverExpiresBuildSources(t *testing.T) {
 	t.Run("removes the age rule an earlier job left on the sources", func(t *testing.T) {
@@ -120,24 +135,48 @@ func TestTheMinioLifecycleNeverExpiresBuildSources(t *testing.T) {
 		if r.rules["loop-runtime-builds"] != "" {
 			t.Fatalf("loop-runtime-builds keeps %s", r.rules["loop-runtime-builds"])
 		}
-		if r.rules["loop-runtime-build-cache"] != `{"Expiration":{"Days":30}}` {
-			t.Fatalf("loop-runtime-build-cache has %q, want one 30-day rule", r.rules["loop-runtime-build-cache"])
+		if r.rules["loop-runtime-build-cache"] != cacheRule {
+			t.Fatalf("loop-runtime-build-cache has %q, want %s", r.rules["loop-runtime-build-cache"], cacheRule)
 		}
 	})
 	t.Run("passes on a sources bucket with no rule and keeps one cache rule on a rerun", func(t *testing.T) {
-		r := runLifecycle(t, map[string]string{"loop-runtime-build-cache": `{"Expiration":{"Days":30}}`})
+		r := runLifecycle(t, map[string]string{"loop-runtime-build-cache": cacheRule})
 		if r.err != nil {
 			t.Fatalf("lifecycle job: %v\n%s", r.err, r.out)
 		}
-		if r.rules["loop-runtime-build-cache"] != `{"Expiration":{"Days":30}}` {
-			t.Fatalf("loop-runtime-build-cache has %q after a rerun, want one 30-day rule", r.rules["loop-runtime-build-cache"])
+		if r.rules["loop-runtime-build-cache"] != cacheRule {
+			t.Fatalf("loop-runtime-build-cache has %q after a rerun, want %s", r.rules["loop-runtime-build-cache"], cacheRule)
+		}
+	})
+	t.Run("keeps the rules it does not manage on both buckets", func(t *testing.T) {
+		r := runLifecycle(t, map[string]string{
+			"loop-runtime-builds":      foreignAbortRule + "\n" + oldSourceRule,
+			"loop-runtime-build-cache": foreignAbortRule + "\n" + `{"Expiration":{"Days":7},"Filter":{"Prefix":""},"ID":"loop-runtime-cache-expiry","Status":"Enabled"}`,
+		})
+		if r.err != nil {
+			t.Fatalf("lifecycle job: %v\n%s", r.err, r.out)
+		}
+		if r.rules["loop-runtime-builds"] != foreignAbortRule {
+			t.Fatalf("loop-runtime-builds has %q, want only %s", r.rules["loop-runtime-builds"], foreignAbortRule)
+		}
+		if want := foreignAbortRule + "\n" + cacheRule; r.rules["loop-runtime-build-cache"] != want {
+			t.Fatalf("loop-runtime-build-cache has %q, want %q", r.rules["loop-runtime-build-cache"], want)
+		}
+	})
+	t.Run("refuses a rule it does not manage that expires the sources", func(t *testing.T) {
+		foreignExpiry := `{"Expiration":{"Days":90},"Filter":{"Prefix":"team-1/"},"ID":"operator-expiry","Status":"Enabled"}`
+		r := runLifecycle(t, map[string]string{"loop-runtime-builds": foreignExpiry})
+		if r.err == nil || !strings.Contains(r.out, "operator-expiry") {
+			t.Fatalf("the job accepted a rule that expires sources: %v\n%s", r.err, r.out)
 		}
 	})
 	for name, env := range map[string][]string{
 		"fails when the rules cannot be read":            {"FAKE_LS_ERROR=Access Denied."},
 		"fails when the old rule cannot be removed":      {"FAKE_RM_FAIL=1"},
 		"fails when the old rule is still there after":   {"FAKE_RM_NOOP=1"},
-		"fails when the cache rule is not the one asked": {"FAKE_ADD_DAYS=7"},
+		"fails when the cache rule cannot be written":    {"FAKE_IMPORT_FAIL=1"},
+		"fails when the cache rule is not written":       {"FAKE_IMPORT_NOOP=1"},
+		"fails when the cache rule is not the one asked": {"FAKE_IMPORT_DAYS=7"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := runLifecycle(t, map[string]string{"loop-runtime-builds": oldSourceRule}, env...)

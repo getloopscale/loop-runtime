@@ -16,6 +16,9 @@
 # the build, and the module graph is checked against the Go checksum database —
 # the same guarantee the old binary sha256 gave, one step earlier in the chain.
 #
+# jq is there for the MinIO lifecycle job, which reads and writes lifecycle rules as
+# JSON and keeps the rules it does not manage.
+#
 # SEC-004 still holds: nothing is downloaded at runtime.
 # Security: runs as non-root user 1000 (loop-runtime).
 FROM mirror.gcr.io/library/golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS mc-build
@@ -80,7 +83,7 @@ COPY --from=source-unpack-build /out/source-unpack /usr/local/bin/source-unpack
 # `apk upgrade` layer below is never served from the build cache and carries the Alpine
 # fixes of the build day (#748). Local builds keep the default and may reuse the layer.
 ARG OS_PATCH_RUN=local
-RUN echo "patching OS packages for run ${OS_PATCH_RUN}" && apk upgrade --no-cache && apk add --no-cache ca-certificates \
+RUN echo "patching OS packages for run ${OS_PATCH_RUN}" && apk upgrade --no-cache && apk add --no-cache ca-certificates jq \
     && adduser -D -u 1000 loop-runtime
 
 USER 1000

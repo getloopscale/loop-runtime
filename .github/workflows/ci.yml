@@ -733,6 +733,8 @@ jobs:
           set -euo pipefail
           docker build -f infra/images/clone-runner/Dockerfile -t clone-runner:ci .
           docker run --rm --user 1000 --entrypoint source-unpack clone-runner:ci --self-check
+          # The MinIO lifecycle job runs its jq in this image.
+          docker run --rm --user 1000 --entrypoint jq clone-runner:ci --version
 
   # TLA+ models of the customer delivery protocol (#1064) and of the source
   # archive objects (#1072), checked by TLC through formal.yml on a pull request
