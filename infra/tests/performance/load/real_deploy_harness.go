@@ -141,7 +141,7 @@ func FixtureServices(fixturePath string) ([]sourceupload.Service, error) {
 // still declares a port, as services.json requires one. A `build` written as
 // an object (a command and its output) is not a mode and is not carried.
 func ArchiveServices(bundle []byte) ([]sourceupload.Service, error) {
-	files, err := archiveFiles(bundle)
+	files, err := archiveFiles(bundle, func(name string) bool { return name == "loopzero.yaml" })
 	if err != nil {
 		return nil, err
 	}
@@ -169,6 +169,23 @@ func ArchiveServices(bundle []byte) ([]sourceupload.Service, error) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	// The package.json of each app without a start command, read in a second
+	// pass: the archive is read for those files only.
+	packages := map[string]bool{}
+	for _, name := range names {
+		if raw.Apps[name].Start == "" {
+			packages[path.Join(raw.Apps[name].Path, "package.json")] = true
+		}
+	}
+	if len(packages) > 0 {
+		more, err := archiveFiles(bundle, func(name string) bool { return packages[name] })
+		if err != nil {
+			return nil, err
+		}
+		for name, data := range more {
+			files[name] = data
+		}
+	}
 	out := make([]sourceupload.Service, 0, len(names))
 	for _, name := range names {
 		a := raw.Apps[name]
@@ -208,8 +225,9 @@ func ArchiveServices(bundle []byte) ([]sourceupload.Service, error) {
 	return out, nil
 }
 
-// archiveFiles returns the regular files of a tar.gz by their cleaned path.
-func archiveFiles(bundle []byte) (map[string][]byte, error) {
+// archiveFiles returns the regular files of a tar.gz that want names, by their
+// cleaned path; the others are skipped without being held.
+func archiveFiles(bundle []byte, want func(name string) bool) (map[string][]byte, error) {
 	gz, err := gzip.NewReader(bytes.NewReader(bundle))
 	if err != nil {
 		return nil, fmt.Errorf("read the archive: %w", err)
@@ -224,7 +242,7 @@ func archiveFiles(bundle []byte) (map[string][]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read the archive: %w", err)
 		}
-		if hdr.Typeflag != tar.TypeReg {
+		if hdr.Typeflag != tar.TypeReg || !want(path.Clean(hdr.Name)) {
 			continue
 		}
 		data, err := io.ReadAll(tr)

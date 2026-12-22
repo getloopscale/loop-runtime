@@ -29,6 +29,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -79,6 +80,24 @@ type DeploySimulator struct {
 	email       string // For service auth identity
 	client      *http.Client
 	builds      BuildAPI // the shared build contract client
+	fixturePath string   // the project every deploy uploads and builds
+
+	packOnce sync.Once
+	archive  []byte                 // the fixture packed once
+	services []sourceupload.Service // the services of that archive
+	packErr  error
+}
+
+// packed packs the fixture on first use and returns that archive and its
+// services: every upload and build of the simulator declares the same tree.
+func (s *DeploySimulator) packed() ([]byte, []sourceupload.Service, error) {
+	s.packOnce.Do(func() {
+		s.archive, s.packErr = PrepareFixtureArchive(s.fixturePath)
+		if s.packErr == nil {
+			s.services, s.packErr = ArchiveServices(s.archive)
+		}
+	})
+	return s.archive, s.services, s.packErr
 }
 
 // simulatorPollInterval is how often a simulated deploy asks for its build.
@@ -101,6 +120,7 @@ func NewServiceAuthSimulator(apiURL, serviceAuth, userID, tenantID, email string
 }
 
 func newDeploySimulator(s *DeploySimulator) *DeploySimulator {
+	s.fixturePath = simulatorFixture
 	s.client = &http.Client{Timeout: 180 * time.Second}
 	s.builds = BuildAPI{
 		APIURL:       s.apiURL,
@@ -154,19 +174,16 @@ func (s *DeploySimulator) CreateProject(ctx context.Context, name string) error 
 // simulatorFixture is the project every simulated deploy uploads and builds.
 const simulatorFixture = "../../e2e/fixtures/hello-server"
 
-// UploadBundle uploads the hello-server fixture via POST /api/v1/source/upload,
-// as `loopscale deploy` does, and returns the commit SHA the API recorded.
+// UploadBundle uploads the fixture, packed once per simulator, via POST
+// /api/v1/source/upload, as `loopscale deploy` does, and returns the reference
+// the API recorded.
 func (s *DeploySimulator) UploadBundle(ctx context.Context, projectName string) (string, time.Duration, error) {
 	start := time.Now()
-	services, err := FixtureServices(simulatorFixture)
+	archive, services, err := s.packed()
 	if err != nil {
 		return "", 0, err
 	}
 	manifest, err := sourceupload.ServicesJSON(projectName, services)
-	if err != nil {
-		return "", 0, err
-	}
-	archive, err := PrepareFixtureArchive(simulatorFixture)
 	if err != nil {
 		return "", 0, err
 	}
@@ -179,7 +196,7 @@ func (s *DeploySimulator) UploadBundle(ctx context.Context, projectName string) 
 
 // CreateBuild triggers a build via POST /api/v1/builds and returns its id.
 func (s *DeploySimulator) CreateBuild(ctx context.Context, projectName, env, commitSHA string) (string, error) {
-	services, err := FixtureServices(simulatorFixture)
+	_, services, err := s.packed()
 	if err != nil {
 		return "", err
 	}
