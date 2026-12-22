@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +38,11 @@ import (
 // a test that needs a claim expired or a command due moves those times into the past
 // through the superuser fixture connection, which is never a role the outbox runs as.
 //
+// Without the role URLs the tests skip, as the rest of the package does on a machine with
+// no database; LOOP_RUNTIME_RLS_AUDIT_REQUIRE=1, set by the integration job, makes that a
+// failure (dsnOrSkip).
+//
+//	LOOP_RUNTIME_RLS_AUDIT_REQUIRE=1 \
 //	LOOP_RUNTIME_API_DATABASE_URL=<loop_runtime_api> \
 //	LOOP_RUNTIME_WORKER_DATABASE_URL=<loop_runtime_worker> \
 //	LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL=<superuser> \
@@ -59,16 +63,6 @@ type deliveryOutboxFixture struct {
 	admin    *pgxpool.Pool                 // superuser: fixture cleanup and time travel only
 }
 
-// deliveryRoleURL returns the connection string in env and fails the test when it is unset.
-func deliveryRoleURL(t *testing.T, env string) string {
-	t.Helper()
-	url := os.Getenv(env)
-	if url == "" {
-		t.Fatalf("%s is unset: the delivery outbox is tested only on the roles production uses", env)
-	}
-	return url
-}
-
 func requireCurrentUser(t *testing.T, pool *pgxpool.Pool, want string) {
 	t.Helper()
 	var got string
@@ -82,7 +76,7 @@ func requireCurrentUser(t *testing.T, pool *pgxpool.Pool, want string) {
 
 func newDeliveryOutboxFixture(t *testing.T) deliveryOutboxFixture {
 	t.Helper()
-	admin := poolFor(t, deliveryRoleURL(t, "LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL"))
+	admin := poolFor(t, dsnOrSkip(t, "LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL"))
 	cleanup := func() {
 		for _, q := range []string{
 			`DELETE FROM delivery_commands WHERE tenant_id IN ($1, $2)`,
@@ -103,7 +97,7 @@ func newDeliveryOutboxFixture(t *testing.T) deliveryOutboxFixture {
 	projectCapSeed(t, seed, doutOwner, doutAccount, doutTenant, doutOther, "pro")
 	t.Cleanup(func() { cleanup(); projectCapCleanup(t, seed, doutOwner) })
 
-	request, err := db.NewPool(context.Background(), deliveryRoleURL(t, "LOOP_RUNTIME_API_DATABASE_URL"), db.PoolConfig{
+	request, err := db.NewPool(context.Background(), dsnOrSkip(t, "LOOP_RUNTIME_API_DATABASE_URL"), db.PoolConfig{
 		MaxConns: 4, HealthCheckPeriod: time.Minute, MaxConnLifetime: time.Hour, MaxConnIdleTime: time.Hour,
 		ConnectTimeout: 10 * time.Second, StatementTimeout: "30000", TenantScoped: true,
 	})
@@ -112,7 +106,7 @@ func newDeliveryOutboxFixture(t *testing.T) deliveryOutboxFixture {
 	}
 	t.Cleanup(request.Close)
 	requireCurrentUser(t, request.Pool, "loop_runtime_api")
-	worker := poolFor(t, deliveryRoleURL(t, "LOOP_RUNTIME_WORKER_DATABASE_URL"))
+	worker := poolFor(t, dsnOrSkip(t, "LOOP_RUNTIME_WORKER_DATABASE_URL"))
 	requireCurrentUser(t, worker, "loop_runtime_worker")
 	return deliveryOutboxFixture{
 		request:  request,
@@ -1475,7 +1469,7 @@ func TestDeliveryOwnerSeesOnlyItsTenant(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "owner", "cell-0")
 	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
-	owner := poolFor(t, deliveryRoleURL(t, "DATABASE_URL"))
+	owner := poolFor(t, dsnOrSkip(t, "DATABASE_URL"))
 	var owns bool
 	if err := owner.QueryRow(context.Background(),
 		`SELECT pg_get_userbyid(relowner) = current_user FROM pg_class WHERE relname = 'delivery_commands'`).Scan(&owns); err != nil || !owns {
