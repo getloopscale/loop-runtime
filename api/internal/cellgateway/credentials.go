@@ -85,6 +85,9 @@ func (c *FileCredentials) current() (*tls.Config, error) {
 		Certificates: []tls.Certificate{pair},
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 		ClientCAs:    pool,
+		// A resumed session would carry a certificate verified against an older bundle,
+		// or one that expired since: every connection verifies its certificate anew.
+		SessionTicketsDisabled: true,
 	}
 	c.stamps = stamps
 	return c.config, nil

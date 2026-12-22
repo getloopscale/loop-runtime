@@ -4,7 +4,11 @@
 package cellgateway_test
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/cellgateway"
@@ -65,5 +69,36 @@ func TestGatewayCredentialsThatDoNotLoadStopTheStart(t *testing.T) {
 	}
 	if err := (&cellgateway.FileCredentials{CertFile: cert, KeyFile: key, ClientCAFile: bundle}).Load(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// No connection resumes a session: each one presents and verifies its certificate, so a
+// rotation or an expiry is never skipped by a session ticket.
+func TestGatewayVerifiesEveryConnectionAnew(t *testing.T) {
+	g := startGateway(t, registry{"cell-0": "active"})
+	cert, _, _ := g.cellCA.Issue(t, cellgatewaytest.CellLeaf(trustDomain, "cell-0"))
+	roots := x509.NewCertPool()
+	roots.AddCert(g.serverCA.Cert)
+	cache := tls.NewLRUClientSessionCache(4)
+	host := strings.TrimPrefix(g.url, "https://")
+	for attempt := 1; attempt <= 2; attempt++ {
+		conn, err := tls.Dial("tcp", host, &tls.Config{
+			RootCAs: roots, Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13,
+			ClientSessionCache: cache, ServerName: "127.0.0.1",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// TLS 1.3 tickets arrive after the handshake: a read lets the client take them.
+		if _, err := conn.Write([]byte("POST /v1/cell/commands/claim HTTP/1.1\r\nHost: x\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"batch\":1}")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadAll(conn); err != nil {
+			t.Fatal(err)
+		}
+		if conn.ConnectionState().DidResume {
+			t.Fatalf("connection %d resumed a session", attempt)
+		}
+		conn.Close()
 	}
 }
