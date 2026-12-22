@@ -570,7 +570,9 @@ BEGIN
         WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
         RETURN 'accepted';
     END IF;
-    IF known AND (st.accepted_seq >= p_seq OR p_epoch < st.acked_epoch) THEN
+    -- A status of an older epoch falls through to stale below: the only pending command of
+    -- the pair is the newest, never older than the acknowledged key.
+    IF known AND st.accepted_seq >= p_seq THEN
         RETURN 'stale';
     END IF;
     IF EXISTS (SELECT 1 FROM public.delivery_retired_uids r

@@ -541,6 +541,17 @@ func TestDeliveryStatusAheadOfTheAcknowledgementWaits(t *testing.T) {
 	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-1", 2, 2, true)); !errors.Is(err, ports.ErrDeliveryStatusAheadOfAck) {
 		t.Fatalf("status of revision 2 before its acknowledgement: err = %v, want ErrDeliveryStatusAheadOfAck", err)
 	}
+	// The pending command's digest names only its own key.
+	elsewhere := f.status(t, env, "uid-1", 1, 2, true)
+	elsewhere.Revision = 5
+	if err := f.dispatch.ReportStatus(context.Background(), elsewhere); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("status of revision 5 with the digest of the pending revision 2: err = %v, want ErrDeliveryStatusStale", err)
+	}
+	elsewhere = f.status(t, env, "uid-1", 1, 2, true)
+	elsewhere.PlacementEpoch = 2
+	if err := f.dispatch.ReportStatus(context.Background(), elsewhere); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("status of the pending revision 2 in epoch 2: err = %v, want ErrDeliveryStatusStale", err)
+	}
 	newer := f.status(t, env, "uid-1", 2, 1, true)
 	newer.PlacementEpoch = 2
 	if err := f.dispatch.ReportStatus(context.Background(), newer); !errors.Is(err, ports.ErrDeliveryStatusStale) {
@@ -564,6 +575,10 @@ func TestDeliveryStatusAheadOfTheAcknowledgementWaits(t *testing.T) {
 	f.acknowledge(t, ackOf(f.deliver(t, moved, op3, "c"), "uid-1", 3))
 	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-1", 9, 2, true)); !errors.Is(err, ports.ErrDeliveryStatusStale) {
 		t.Fatalf("status of epoch 1 after epoch 2 was acknowledged: err = %v, want ErrDeliveryStatusStale", err)
+	}
+	// Revision 2 was acknowledged in epoch 1: a status naming it in epoch 2 is not its key.
+	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, moved, "uid-1", 9, 2, true)); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("status of revision 2 in epoch 2: err = %v, want ErrDeliveryStatusStale", err)
 	}
 }
 
@@ -1005,7 +1020,8 @@ func TestDeliveryStatusOfAKeyNeverAcknowledgedIsRefused(t *testing.T) {
 		t.Fatalf("divergent read-back: err = %v, want ErrDeliveryDigestDiverged", err)
 	}
 	f.settle(t, doutTenant, env, op1)
-	f.acknowledge(t, ackOf(f.deliver(t, env, uuid.NewString(), "b"), "uid-1", 2))
+	// Revision 2 carries the same snapshot, so only the revision tells the two apart.
+	f.acknowledge(t, ackOf(f.deliver(t, env, uuid.NewString(), "a"), "uid-1", 2))
 
 	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-1", 41, 1, true)); !errors.Is(err, ports.ErrDeliveryStatusStale) {
 		t.Fatalf("status of the blocked revision: err = %v, want ErrDeliveryStatusStale", err)
@@ -1029,16 +1045,40 @@ func TestDeliveryStatusOfTheNextUIDWaitsForItsRebinding(t *testing.T) {
 	env := f.environment(t, doutTenant, "status-next-uid", "cell-0")
 	op1 := uuid.NewString()
 	f.acknowledge(t, ackOf(f.deliver(t, env, op1, "a"), "uid-1", 1))
+	f.report(t, f.status(t, env, "uid-1", 30, 1, true))
 	f.settle(t, doutTenant, env, op1)
 	next := f.deliver(t, env, uuid.NewString(), "b")
+	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-2", 20, 2, true)); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("status of the new UID with a sequence already passed: err = %v, want ErrDeliveryStatusStale", err)
+	}
 	early := f.status(t, env, "uid-2", 41, 2, true)
 	if err := f.dispatch.ReportStatus(context.Background(), early); !errors.Is(err, ports.ErrDeliveryStatusAheadOfAck) {
 		t.Fatalf("status of the new UID before the rebinding: err = %v, want ErrDeliveryStatusAheadOfAck", err)
+	}
+	other := early
+	other.SnapshotDigest = store.SnapshotDigest([]byte("other"))
+	if err := f.dispatch.ReportStatus(context.Background(), other); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("status of the pending revision with another digest: err = %v, want ErrDeliveryStatusStale", err)
 	}
 	rebind := ackOf(next, "uid-2", 1)
 	rebind.ReplacesUID = "uid-1"
 	f.acknowledge(t, rebind)
 	f.report(t, early)
+
+	// uid-1 is retired, even for the revision it acknowledged.
+	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-1", 60, 1, true)); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("status of the retired uid-1 for revision 1: err = %v, want ErrDeliveryStatusStale", err)
+	}
+	// Revision 1 was acknowledged under uid-1, not uid-2.
+	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-2", 50, 1, true)); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("status of uid-2 for revision 1: err = %v, want ErrDeliveryStatusStale", err)
+	}
+	// A retired UID waits for nothing, even for a revision still pending.
+	f.settle(t, doutTenant, env, f.inflightOperation(t, env))
+	f.deliver(t, env, uuid.NewString(), "c")
+	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-1", 51, 3, true)); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("status of the retired uid-1 for the pending revision 3: err = %v, want ErrDeliveryStatusStale", err)
+	}
 }
 
 // A reply that names a UID gone must name the bound one: naming another, or naming one
