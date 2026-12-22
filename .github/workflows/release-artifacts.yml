@@ -94,7 +94,7 @@ jobs:
             loopruntime-preview-operator: ['operators/**', 'pkg/**']
             loopruntime-registry-token-minter: ['operators/**', 'pkg/**']
             loopruntime-minio: ['infra/images/minio/**']
-            loopruntime-clone-runner: ['infra/images/clone-runner/**', 'api/cmd/source-unpack/**', 'api/internal/sourcearchive/**', 'api/internal/archive/**']
+            loopruntime-clone-runner: ['infra/images/clone-runner/**', 'api/cmd/source-unpack/**', 'api/internal/sourcearchive/**', 'api/internal/archive/**', 'api/go.mod', 'api/go.sum', 'pkg/go.mod', 'operators/api/go.mod']
             loopruntime-syft-scanner: ['infra/images/syft-scanner/**']
             loopruntime-cosign-signer: ['infra/images/cosign-signer/**']
             loopedge: ['infra/images/loop-edge/**']

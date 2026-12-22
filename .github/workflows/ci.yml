@@ -65,6 +65,7 @@ jobs:
       integration: ${{ steps.filter.outputs.integration }}
       preprod_pins: ${{ steps.filter.outputs.preprod_pins }}
       formal: ${{ steps.filter.outputs.formal }}
+      clone_runner: ${{ steps.filter.outputs.clone_runner }}
     steps:
       - id: filter
         uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3 (SHA-pin; issue #233)
@@ -85,6 +86,16 @@ jobs:
             formal:
               - 'formal/**'
               - '.github/workflows/formal.yml'
+            clone_runner:
+              - 'infra/images/clone-runner/**'
+              - 'api/cmd/source-unpack/**'
+              - 'api/internal/sourcearchive/**'
+              - 'api/internal/archive/**'
+              - 'api/go.mod'
+              - 'api/go.sum'
+              - 'pkg/go.mod'
+              - 'operators/api/go.mod'
+              - '.github/workflows/ci.yml'
 
   # A pull request that changes preprod's image pins: each public image exists and this
   # repository's are the newest builds. Only there: a build published after the pins must not
@@ -702,6 +713,27 @@ jobs:
           npm ci --no-audit --no-fund --ignore-scripts
           npm run check
 
+  # The clone-runner image, built from its Dockerfile as the release builds it,
+  # and source-unpack run inside it as the user the clone step runs as. The
+  # Go tests compile source-unpack with the whole module at hand; only this
+  # build proves the image's offline stage still has every package it needs.
+  clone-runner-image:
+    needs: changes
+    if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.clone_runner == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+      - name: Build the image and run source-unpack --self-check as UID 1000
+        run: |
+          set -euo pipefail
+          docker build -f infra/images/clone-runner/Dockerfile -t clone-runner:ci .
+          docker run --rm --user 1000 --entrypoint source-unpack clone-runner:ci --self-check
+
   # TLA+ models of the customer delivery protocol (#1064) and of the source
   # archive objects (#1072), checked by TLC through formal.yml on a pull request
   # that changes them and on every push. The deep profile of the delivery models
@@ -721,7 +753,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission]
+    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, clone-runner-image]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -740,6 +772,8 @@ jobs:
           K6_SCRIPTS: ${{ needs.k6-scripts.result }}
           FORMAL: ${{ needs.formal-models.result }}
           FORMAL_CHANGED: ${{ needs.changes.outputs.formal }}
+          CLONE_RUNNER: ${{ needs.clone-runner-image.result }}
+          CLONE_RUNNER_CHANGED: ${{ needs.changes.outputs.clone_runner }}
           OPERATOR_ADMISSION: ${{ needs.operator-admission.result }}
           PINS_CHANGED: ${{ needs.changes.outputs.preprod_pins }}
           PREPROD_PINS: ${{ needs.preprod-pins.result }}
@@ -760,6 +794,15 @@ jobs:
             [ "$FORMAL" = skipped ] || bad "formal-models is $FORMAL where the models did not change"
           else
             [ "$FORMAL" = success ] || bad "formal-models is $FORMAL"
+          fi
+          # The clone-runner image: required where a pull request changes what it is
+          # built from, skipped where it does not, required on a push.
+          if [ "$IS_PR" = true ] && [ "$CLONE_RUNNER_CHANGED" = true ]; then
+            [ "$CLONE_RUNNER" = success ] || bad "clone-runner-image is $CLONE_RUNNER on a pull request that changes the image"
+          elif [ "$IS_PR" = true ]; then
+            [ "$CLONE_RUNNER" = skipped ] || bad "clone-runner-image is $CLONE_RUNNER where the image did not change"
+          else
+            [ "$CLONE_RUNNER" = success ] || bad "clone-runner-image is $CLONE_RUNNER"
           fi
           # Nor does operator-admission.
           [ "$OPERATOR_ADMISSION" = success ] || bad "operator-admission is $OPERATOR_ADMISSION"
