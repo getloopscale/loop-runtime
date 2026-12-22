@@ -267,6 +267,28 @@ func TestStagingLeavesNoJourneyOut(t *testing.T) {
 	}
 }
 
+// The early access waves journey reads the console's first wave, so it runs only where the
+// console's values name one.
+func TestTheEarlyAccessWavesJourneyRunsOnlyWhereTheConsoleNamesAFirstWave(t *testing.T) {
+	runs := map[string][]string{
+		"staging": stagingRun(t).journeys(),
+		"preprod": runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}).journeys(),
+	}
+	wave := regexp.MustCompile(`(?m)^\s*earlyAccessFirstWave:\s*"[a-z0-9][a-z0-9-]*"`)
+	for environment, journeys := range runs {
+		values, err := os.ReadFile(filepath.Join(repoRoot(), "infra/helmfile/values", environment, "loop-console.yaml.gotmpl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(journeys, "early-access-waves") && !wave.Match(values) {
+			t.Errorf("%s runs early-access-waves, but its console names no first wave", environment)
+		}
+	}
+	if !slices.Contains(runs["staging"], "early-access-waves") {
+		t.Error("staging does not run early-access-waves")
+	}
+}
+
 // Preprod runs what staging runs, less the journeys its settings declare with a reason, and the
 // run's log names each one.
 func TestPreprodRunsStagingsJourneysLessTheDeclaredOnes(t *testing.T) {
@@ -286,8 +308,8 @@ func TestPreprodRunsStagingsJourneysLessTheDeclaredOnes(t *testing.T) {
 	if !slices.Equal(got, staging.journeys()) {
 		t.Errorf("preprod runs or declares %v\nstaging runs %v", got, staging.journeys())
 	}
-	if len(leftOut) != 2 {
-		t.Errorf("preprod leaves out %d journeys, want 2: s3-edge and j13", len(leftOut))
+	if len(leftOut) != 3 {
+		t.Errorf("preprod leaves out %d journeys, want 3: s3-edge, early-access-waves and j13", len(leftOut))
 	}
 	// Customers and the cells' apps reach their databases through the proxy's load balancers
 	// (getloopscale/loop-runtime#732), at names under db.preprod.getloopscale.app.

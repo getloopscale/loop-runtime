@@ -47,11 +47,14 @@ func (a *waveAccount) token(ctx context.Context, env Env) string {
 	return memberToken(ctx, a.browser, env)
 }
 
-// newWaveAccount registers a new identity granted in wave and gives it its first team.
-func newWaveAccount(ctx context.Context, env Env, wave, label string) *waveAccount {
+// newWaveAccount registers a new identity granted in wave and gives it its first team. The
+// account is stored in *slot before anything is created, and each thing it holds as soon as
+// it exists, so the cleanup finds whatever a failure left behind.
+func newWaveAccount(ctx context.Context, env Env, wave, label string, slot **waveAccount) {
 	password, err := NewPassword()
 	Expect(err).ToNot(HaveOccurred())
 	a := &waveAccount{email: SinkAddress(label, time.Now())}
+	*slot = a
 	var answer Response
 	a.browser, answer, err = SignUpInWave(ctx, env, wave, a.email, password)
 	Expect(err).ToNot(HaveOccurred())
@@ -59,7 +62,6 @@ func newWaveAccount(ctx context.Context, env Env, wave, label string) *waveAccou
 	a.identity, err = a.browser.IdentityID(ctx, env)
 	Expect(err).ToNot(HaveOccurred())
 	a.teams = []string{teamOf(ctx, env, a.token(ctx, env))}
-	return a
 }
 
 // usageLimit is the limit GET /v1/billing gives the token's team for metric, and how much
@@ -103,21 +105,64 @@ func invite(ctx context.Context, env Env, token, email string) (int, map[string]
 }
 
 // removeWaveAccount deletes every team of the account, each from a token acting in it, and
-// then the identity. It logs what it could not remove and goes on.
-func removeWaveAccount(ctx context.Context, env Env, a *waveAccount) {
+// then the identity. It goes on past a failure and returns every failure. The engine keeps
+// a deleted team in pending_deletion for its grace period and then purges it.
+func removeWaveAccount(ctx context.Context, env Env, a *waveAccount) []error {
 	if a == nil {
-		return
+		return nil
 	}
+	var failures []error
 	for _, team := range a.teams {
 		if err := deleteTeamAs(ctx, env, a, team); err != nil {
-			GinkgoWriter.Printf("cleanup: could not delete the team %s of %s: %v\n", team, a.email, err)
+			failures = append(failures, fmt.Errorf("delete the team %s of %s: %w", team, a.email, err))
 		}
 	}
 	if a.identity != "" {
 		if err := DeleteIdentity(ctx, env.HTTPClient, KratosAdminURL(), a.identity); err != nil {
-			GinkgoWriter.Printf("cleanup: could not delete the identity of %s: %v\n", a.email, err)
+			failures = append(failures, fmt.Errorf("delete the identity of %s: %w", a.email, err))
 		}
 	}
+	return failures
+}
+
+// seatsInUse is the seat count GET /v1/billing gives the token's team: members and pending
+// invites.
+func seatsInUse(ctx context.Context, env Env, token string) int {
+	_, used := usageLimit(ctx, env, token, "seats")
+	return used
+}
+
+// pendingInvites lists the addresses of the pending invites of the token's team.
+func pendingInvites(ctx context.Context, env Env, token string) []string {
+	status, body, err := CurlJSON(ctx, env, http.MethodGet, env.CloudBaseURL+"/engine/api/v1/teams/members", token, nil)
+	Expect(err).ToNot(HaveOccurred())
+	Expect(status).To(Equal(http.StatusOK), "GET /engine/api/v1/teams/members: %v", body)
+	raw, _ := body["invites"].([]any)
+	var emails []string
+	for _, entry := range raw {
+		invite, _ := entry.(map[string]any)
+		email, _ := invite["email"].(string)
+		emails = append(emails, email)
+	}
+	return emails
+}
+
+// teamsOf is the teams GET /api/v1/auth/whoami lists for the token's user, by name, with
+// the user's role in each.
+func teamsOf(ctx context.Context, env Env, token string) map[string]string {
+	status, body, err := CurlJSON(ctx, env, http.MethodGet, env.CloudBaseURL+"/engine/api/v1/auth/whoami", token, nil)
+	Expect(err).ToNot(HaveOccurred())
+	Expect(status).To(Equal(http.StatusOK), "GET /engine/api/v1/auth/whoami: %v", body)
+	raw, ok := body["teams"].([]any)
+	Expect(ok).To(BeTrue(), "whoami lists no teams: %v", body)
+	teams := map[string]string{}
+	for _, entry := range raw {
+		team, _ := entry.(map[string]any)
+		name, _ := team["name"].(string)
+		role, _ := team["role"].(string)
+		teams[name] = role
+	}
+	return teams
 }
 
 // deleteTeamAs switches the account to team, exchanges its session for a token acting there
@@ -173,8 +218,8 @@ var _ = Describe("Early access waves", Label("live", "dogfood", "early-access-wa
 		wave, err := FirstWave(ctx)
 		Expect(err).ToNot(HaveOccurred())
 
-		first = newWaveAccount(ctx, env, wave, "wave-first")
-		plain = newWaveAccount(ctx, env, ValidationWave, "wave-plain")
+		newWaveAccount(ctx, env, wave, "wave-first", &first)
+		newWaveAccount(ctx, env, ValidationWave, "wave-plain", &plain)
 		for _, metric := range []string{"tenants", "seats"} {
 			firstLimits[metric], _ = usageLimit(ctx, env, first.token(ctx, env), metric)
 			plainLimits[metric], _ = usageLimit(ctx, env, plain.token(ctx, env), metric)
@@ -186,14 +231,14 @@ var _ = Describe("Early access waves", Label("live", "dogfood", "early-access-wa
 		// what it created.
 		cleanup, stop := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer stop()
-		removeWaveAccount(cleanup, env, first)
-		removeWaveAccount(cleanup, env, plain)
-		if invitee != nil && invitee.identity != "" {
-			if err := DeleteIdentity(cleanup, env.HTTPClient, KratosAdminURL(), invitee.identity); err != nil {
-				GinkgoWriter.Printf("cleanup: could not delete the identity of %s: %v\n", invitee.email, err)
-			}
+		defer cancel()
+		// The invitee owns no team: it joined first's, which first's cleanup deletes.
+		failures := append(removeWaveAccount(cleanup, env, first), removeWaveAccount(cleanup, env, plain)...)
+		if invitee != nil {
+			invitee.teams = nil
+			failures = append(failures, removeWaveAccount(cleanup, env, invitee)...)
 		}
-		cancel()
+		Expect(failures).To(BeEmpty(), "the journey left what it created behind")
 	})
 
 	It("the first wave's account has more teams and seats than the plan gives the validation's", func() {
@@ -231,10 +276,13 @@ var _ = Describe("Early access waves", Label("live", "dogfood", "early-access-wa
 		team := teamOf(ctx, env, token)
 		Expect(team).To(Equal(first.teams[0]), "the first wave's token acts in its first team")
 		invitee = &waveAccount{email: SinkAddress("wave-invitee", time.Now())}
+		seatsBefore := seatsInUse(ctx, env, token)
 
 		status, answer := invite(ctx, env, token, invitee.email)
 		Expect(status).To(Equal(http.StatusAccepted), "invite %s: %v", invitee.email, answer)
 		Expect(answer["status"]).To(Equal("invited"), "%v", answer)
+		Expect(seatsInUse(ctx, env, token)).To(Equal(seatsBefore+1), "the pending invite takes one seat")
+		Expect(pendingInvites(ctx, env, token)).To(ContainElement(invitee.email))
 
 		password, err := NewPassword()
 		Expect(err).ToNot(HaveOccurred())
@@ -256,27 +304,31 @@ var _ = Describe("Early access waves", Label("live", "dogfood", "early-access-wa
 		joined := invitee.token(ctx, env)
 		Expect(teamOf(ctx, env, joined)).To(Equal(team), "the invitee does not act in the inviting team")
 		Expect(usernameOf(ctx, env, token, invitee.email)).ToNot(BeEmpty())
+		// The invite became the membership: the seat it held is the member's, not a second one.
+		Expect(pendingInvites(ctx, env, token)).ToNot(ContainElement(invitee.email), "the accepted invite is still pending")
+		Expect(seatsInUse(ctx, env, token)).To(Equal(seatsBefore+1), "the accepted invite and its member hold one seat")
 
-		// The invitee is in the inviting team alone, not in the account's other teams.
+		// The invitee is in the inviting team alone, with the role it was invited with, and the
+		// engine refuses it the account's other teams.
+		Expect(teamsOf(ctx, env, joined)).To(Equal(map[string]string{team: "member"}))
 		for _, other := range first.teams[1:] {
 			body, err := json.Marshal(map[string]string{"name": other})
 			Expect(err).ToNot(HaveOccurred())
 			status, answer, err := CurlJSON(ctx, env, http.MethodPost, env.CloudBaseURL+"/engine/api/v1/auth/team/switch", joined, body)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(status).ToNot(Equal(http.StatusOK), "the invitee switched to %s, a team it was not invited to: %v", other, answer)
+			Expect(status).To(Equal(http.StatusForbidden), "switch to %s, a team the invitee was not invited to: %v", other, answer)
+			Expect(answer["code"]).To(Equal("NOT_MEMBER"), "%v", answer)
 		}
 	})
 
 	It("the first wave's team takes invites up to the account's seat limit and is refused the next with that max", func() {
 		token := first.token(ctx, env)
-		_, used := usageLimit(ctx, env, token, "seats")
-		for n := used + 1; n <= firstLimits["seats"]; n++ {
+		for n := seatsInUse(ctx, env, token) + 1; n <= firstLimits["seats"]; n++ {
 			email := SinkAddress(fmt.Sprintf("wave-seat-%d", n), time.Now())
 			status, answer := invite(ctx, env, token, email)
 			Expect(status).To(Equal(http.StatusAccepted), "seat %d of %d: %v", n, firstLimits["seats"], answer)
 		}
-		_, used = usageLimit(ctx, env, token, "seats")
-		Expect(used).To(Equal(firstLimits["seats"]), "billing counts members and pending invites as seats")
+		Expect(seatsInUse(ctx, env, token)).To(Equal(firstLimits["seats"]), "billing counts members and pending invites as seats")
 		status, answer := invite(ctx, env, token, SinkAddress("wave-seat-over", time.Now()))
 		expectPlanLimit(status, answer, "seats", firstLimits["seats"])
 	})
