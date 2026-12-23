@@ -478,6 +478,89 @@ func TestDeliveryStatusBindingMigrationRollsBackOnlyWithoutBindings(t *testing.T
 	}
 }
 
+// Migration 000099 goes up, down and up again, and the down leaves every delivery function
+// as 000098 installs it: the same signatures and the same bodies, compared as text with
+// comments and spacing set aside. The acknowledgement and the status it restores start
+// with 000098's delivery_worker_call_alone, as every worker call does. The database is
+// emptied first, inside a transaction the test rolls back, since the down refuses one
+// with bindings.
+func TestDeliveryStatusBindingRollbackRestoresTheFunctionsOf000098(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	ctx := context.Background()
+	tx, _ := f.beginAdmin(t)
+	exec := func(what, sql string) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	for _, q := range []string{`DELETE FROM delivery_retired_uids`, `DELETE FROM delivery_retired_records`,
+		`DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`} {
+		exec(q, q)
+	}
+	exec("roll back 000099", migrationStatements(t, "000099_delivery_status_binding.down.sql"))
+	restored := deliveryFunctions(t, tx)
+	exec("roll back 000098", migrationStatements(t, "000098_delivery_worker_single_call.down.sql"))
+	exec("000098 again", migrationStatements(t, "000098_delivery_worker_single_call.up.sql"))
+	want := deliveryFunctions(t, tx)
+	if len(want) == 0 {
+		t.Fatal("000098 left no delivery function")
+	}
+	for name, body := range want {
+		if got, ok := restored[name]; !ok {
+			t.Errorf("the rollback of 000099 left no %s", name)
+		} else if got != body {
+			t.Errorf("the rollback of 000099 restored %s unlike 000098:\n got %s\nwant %s", name, got, body)
+		}
+	}
+	for name := range restored {
+		if _, ok := want[name]; !ok {
+			t.Errorf("the rollback of 000099 left %s, which 000098 does not have", name)
+		}
+	}
+	for _, name := range []string{"delivery_acknowledge_command", "delivery_report_status"} {
+		for sig, body := range restored {
+			if strings.HasPrefix(sig, name+"(") && !strings.Contains(body, "PERFORM public.delivery_worker_call_alone('"+name+"')") {
+				t.Errorf("the rollback of 000099 restored %s without the worker's check", sig)
+			}
+		}
+	}
+	exec("000099 again after its rollback", migrationStatements(t, "000099_delivery_status_binding.up.sql"))
+}
+
+// deliveryFunctions returns each delivery function of the schema by its signature, with
+// its body as text: comments dropped and every run of spacing made one space.
+func deliveryFunctions(t *testing.T, tx pgx.Tx) map[string]string {
+	t.Helper()
+	rows, err := tx.Query(context.Background(), `SELECT p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')',
+		pg_get_function_result(p.oid), p.prosrc
+		FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+		WHERE n.nspname = 'public' AND p.proname LIKE 'delivery\_%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var sig, result, src string
+		if err := rows.Scan(&sig, &result, &src); err != nil {
+			t.Fatal(err)
+		}
+		var kept []string
+		for _, line := range strings.Split(src, "\n") {
+			if i := strings.Index(line, "--"); i >= 0 {
+				line = line[:i]
+			}
+			kept = append(kept, line)
+		}
+		out[sig] = "RETURNS " + result + " " + strings.Join(strings.Fields(strings.Join(kept, "\n")), " ")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 // A rebind's acknowledgement and a new revision at once. A new revision locks the
 // environment's row FOR NO KEY UPDATE, which the row lock of the foreign keys an
 // acknowledgement checks (FOR KEY SHARE) does not wait for: the acknowledgement goes
