@@ -123,3 +123,19 @@ func TestSystemWebhookSelectsEveryNamespace(t *testing.T) {
 			hook.NamespaceSelector, hook.ObjectSelector)
 	}
 }
+
+// A user in both Controllers and System would be taken for a controller, whose CREATE that
+// adds no dependent passes on no record: a system creator's ServiceAccount would escape the
+// fence. The handler refuses that configuration.
+func TestHandlerRefusesAUserThatIsBothControllerAndSystem(t *testing.T) {
+	_, err := barrier.Handler(barrier.WebhookConfig{
+		Writer:      operatorName,
+		Controllers: []string{controllerName, systemCreatorName},
+		System:      []string{systemCreatorName},
+		Record:      &barrier.Store{Client: nil, Namespace: platformNamespace},
+		Environment: func(context.Context, string) (string, bool, error) { return "", false, nil },
+	})
+	if err == nil || !strings.Contains(err.Error(), systemCreatorName) {
+		t.Fatalf("the handler took %s as both a controller and a system creator: %v", systemCreatorName, err)
+	}
+}

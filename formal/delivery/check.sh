@@ -257,6 +257,7 @@ check absence-system-cached AbsenceProof invariant:NoObjectAfterAbsent 10
 check absence-system-unfenced AbsenceProof invariant:NoObjectAfterAbsent 10
 check absence-late-hold-no-recreate AbsenceProof property:Ends 10
 check absence-recreate-env-label AbsenceProof invariant:NoObjectAfterAbsent 10
+check absence-recreate-env-label-fenced AbsenceProof pass 10
 check absence-recreate-open-record AbsenceProof pass 10
 # Each CREATE of the namespace again goes on record as a pending attempt, so the environment
 # is not marked deleted while one is in flight (#1236).

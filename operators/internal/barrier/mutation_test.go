@@ -69,6 +69,8 @@ var mutants = []mutant{
 		}},
 		MatchConditions:`}},
 		[]string{"TestDuplicateSystemCreateEndsOnTheAuditLog"}},
+	{"a system creator may also be a controller", []edit{{"webhook.go", "if u == cfg.Writer || slices.Contains(cfg.Controllers, u) {", "if u == cfg.Writer {"}},
+		[]string{"TestHandlerRefusesAUserThatIsBothControllerAndSystem"}},
 	{"the owners of a write are not recorded", []edit{{"record.go", "r.Pending[a.ID] = a\n\t\tres :=", "a.Owners = nil\n\t\tr.Pending[a.ID] = a\n\t\tres :="}},
 		[]string{"TestControllerWritesAreFencedInEnvironments"}},
 	{"a controller is refused outside the environments", []edit{{"webhook.go", "case !ok && (controller || system):", "case !ok && false:"}},

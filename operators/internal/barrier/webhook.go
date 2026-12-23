@@ -275,6 +275,13 @@ func Handler(cfg WebhookConfig) (http.Handler, error) {
 	if cfg.Writer == "" || cfg.Record == nil || cfg.Environment == nil {
 		return nil, errors.New("barrier: the webhook needs the writer's username, a record and an environment mapping")
 	}
+	// A controller's CREATE that adds no dependent passes on no record, so a system creator
+	// also listed as a controller would escape the fence.
+	for _, u := range cfg.System {
+		if u == cfg.Writer || slices.Contains(cfg.Controllers, u) {
+			return nil, fmt.Errorf("barrier: %s is listed as a system creator and as the operator or a controller", u)
+		}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxReview+1))
 		if err != nil {
