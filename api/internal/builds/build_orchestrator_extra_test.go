@@ -203,12 +203,13 @@ func TestBuildOrchestrator_SubmitBuild_DeployInProgress(t *testing.T) {
 	bs.hasActive = true
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		RegistryURL: testRegistryURL,
-		Sources:     everySourceRecorded{},
-		BuildStore:  bs,
-		Locker:      &fakeLockerContainer{},
-		Workflow:    &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
-		EventStore:  &fakeEventStoreContainer{},
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    bs,
+		Locker:        &fakeLockerContainer{},
+		Workflow:      &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
+		EventStore:    &fakeEventStoreContainer{},
 	})
 
 	_, err := orch.SubmitBuild(context.Background(), deploycontracts.SubmitBuildRequest{
@@ -230,12 +231,13 @@ func TestBuildOrchestrator_SubmitBuild_WorkflowSubmitFails(t *testing.T) {
 	bs := newFakeBuildStoreOrch()
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		RegistryURL: testRegistryURL,
-		Sources:     everySourceRecorded{},
-		BuildStore:  bs,
-		Locker:      &fakeLockerContainer{},
-		Workflow:    &fakeWorkflowSubmitterOrch{submitErr: fmt.Errorf("argo unreachable")},
-		EventStore:  &fakeEventStoreContainer{},
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    bs,
+		Locker:        &fakeLockerContainer{},
+		Workflow:      &fakeWorkflowSubmitterOrch{submitErr: fmt.Errorf("argo unreachable")},
+		EventStore:    &fakeEventStoreContainer{},
 	})
 
 	_, err := orch.SubmitBuild(context.Background(), deploycontracts.SubmitBuildRequest{
@@ -265,12 +267,13 @@ func TestBuildOrchestrator_CancelBuild_AlreadyTerminal(t *testing.T) {
 	}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		RegistryURL: testRegistryURL,
-		Sources:     everySourceRecorded{},
-		BuildStore:  bs,
-		Locker:      &fakeLockerContainer{},
-		Workflow:    &fakeWorkflowSubmitterOrch{},
-		EventStore:  &fakeEventStoreContainer{},
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    bs,
+		Locker:        &fakeLockerContainer{},
+		Workflow:      &fakeWorkflowSubmitterOrch{},
+		EventStore:    &fakeEventStoreContainer{},
 	})
 
 	err := orch.CancelBuild(context.Background(), "bld-done")
@@ -288,12 +291,13 @@ func TestBuildOrchestrator_OnBuildCompleted_DuplicateCallback(t *testing.T) {
 	}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		RegistryURL: testRegistryURL,
-		Sources:     everySourceRecorded{},
-		BuildStore:  bs,
-		Locker:      &fakeLockerContainer{},
-		Workflow:    &fakeWorkflowSubmitterOrch{},
-		EventStore:  &fakeEventStoreContainer{},
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    bs,
+		Locker:        &fakeLockerContainer{},
+		Workflow:      &fakeWorkflowSubmitterOrch{},
+		EventStore:    &fakeEventStoreContainer{},
 	})
 
 	err := orch.OnBuildCompleted(context.Background(), "bld-dup", deploycontracts.BuildCallbackRequest{
@@ -314,12 +318,13 @@ func TestBuildOrchestrator_OnBuildCompleted_SuccessNoApps_ReturnsError(t *testin
 	}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		RegistryURL: testRegistryURL,
-		Sources:     everySourceRecorded{},
-		BuildStore:  bs,
-		Locker:      &fakeLockerContainer{},
-		Workflow:    &fakeWorkflowSubmitterOrch{},
-		EventStore:  &fakeEventStoreContainer{},
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    bs,
+		Locker:        &fakeLockerContainer{},
+		Workflow:      &fakeWorkflowSubmitterOrch{},
+		EventStore:    &fakeEventStoreContainer{},
 	})
 
 	err := orch.OnBuildCompleted(context.Background(), "bld-noapp", deploycontracts.BuildCallbackRequest{
@@ -340,12 +345,13 @@ func TestBuildOrchestrator_OnBuildCompleted_FailedBuild(t *testing.T) {
 	}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		RegistryURL: testRegistryURL,
-		Sources:     everySourceRecorded{},
-		BuildStore:  bs,
-		Locker:      &fakeLockerContainer{},
-		Workflow:    &fakeWorkflowSubmitterOrch{},
-		EventStore:  &fakeEventStoreContainer{},
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    bs,
+		Locker:        &fakeLockerContainer{},
+		Workflow:      &fakeWorkflowSubmitterOrch{},
+		EventStore:    &fakeEventStoreContainer{},
 	})
 
 	err := orch.OnBuildCompleted(context.Background(), "bld-fail", deploycontracts.BuildCallbackRequest{
@@ -368,13 +374,14 @@ func TestBuildOrchestrator_FindReleaseForBuild_NoRelease(t *testing.T) {
 	rs := newFakeReleaseStoreContainer()
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		RegistryURL:  testRegistryURL,
-		Sources:      everySourceRecorded{},
-		BuildStore:   newFakeBuildStoreOrch(),
-		ReleaseStore: rs,
-		Locker:       &fakeLockerContainer{},
-		Workflow:     &fakeWorkflowSubmitterOrch{},
-		EventStore:   &fakeEventStoreContainer{},
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    newFakeBuildStoreOrch(),
+		ReleaseStore:  rs,
+		Locker:        &fakeLockerContainer{},
+		Workflow:      &fakeWorkflowSubmitterOrch{},
+		EventStore:    &fakeEventStoreContainer{},
 	})
 
 	rel, err := orch.FindReleaseForBuild(context.Background(), "bld-nonexistent")
@@ -388,12 +395,13 @@ func TestBuildOrchestrator_FindReleaseForBuild_NoRelease(t *testing.T) {
 
 func TestBuildOrchestrator_RetryReleaseActivation_WrongState(t *testing.T) {
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		RegistryURL: testRegistryURL,
-		Sources:     everySourceRecorded{},
-		BuildStore:  newFakeBuildStoreOrch(),
-		Locker:      &fakeLockerContainer{},
-		Workflow:    &fakeWorkflowSubmitterOrch{},
-		EventStore:  &fakeEventStoreContainer{},
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    newFakeBuildStoreOrch(),
+		Locker:        &fakeLockerContainer{},
+		Workflow:      &fakeWorkflowSubmitterOrch{},
+		EventStore:    &fakeEventStoreContainer{},
 	})
 
 	build := &db.Build{ID: "bld-1", Status: "RUNNING"}
@@ -408,13 +416,14 @@ func TestBuildOrchestrator_RetryReleaseActivation_WrongState(t *testing.T) {
 func TestNewBuildOrchestrator_KeepsTheConfiguredRegistryURL(t *testing.T) {
 	const registry = "123456789012.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-tenants"
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		Sources:      everySourceRecorded{},
-		BuildStore:   newFakeBuildStoreOrch(),
-		ReleaseStore: newFakeReleaseStoreContainer(),
-		Locker:       &fakeLockerContainer{},
-		Workflow:     &fakeWorkflowSubmitterOrch{},
-		EventStore:   &fakeEventStoreContainer{},
-		RegistryURL:  registry,
+		BuildRegistry: allowingBuildRegistry{},
+		Sources:       everySourceRecorded{},
+		BuildStore:    newFakeBuildStoreOrch(),
+		ReleaseStore:  newFakeReleaseStoreContainer(),
+		Locker:        &fakeLockerContainer{},
+		Workflow:      &fakeWorkflowSubmitterOrch{},
+		EventStore:    &fakeEventStoreContainer{},
+		RegistryURL:   registry,
 	})
 	if orch.registryURL != registry {
 		t.Errorf("registryURL = %q, want %q", orch.registryURL, registry)
@@ -423,13 +432,14 @@ func TestNewBuildOrchestrator_KeepsTheConfiguredRegistryURL(t *testing.T) {
 
 func TestNewBuildOrchestrator_DefaultsSyncTimeout(t *testing.T) {
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		RegistryURL:  testRegistryURL,
-		Sources:      everySourceRecorded{},
-		BuildStore:   newFakeBuildStoreOrch(),
-		ReleaseStore: newFakeReleaseStoreContainer(),
-		Locker:       &fakeLockerContainer{},
-		Workflow:     &fakeWorkflowSubmitterOrch{},
-		EventStore:   &fakeEventStoreContainer{},
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    newFakeBuildStoreOrch(),
+		ReleaseStore:  newFakeReleaseStoreContainer(),
+		Locker:        &fakeLockerContainer{},
+		Workflow:      &fakeWorkflowSubmitterOrch{},
+		EventStore:    &fakeEventStoreContainer{},
 	})
 	if orch.argocdSyncTimeout != defaultArgocdSyncTimeout {
 		t.Errorf("expected default sync timeout, got: %v", orch.argocdSyncTimeout)
@@ -448,12 +458,13 @@ func TestBuildOrchestrator_CancelBuild_RunningBuild(t *testing.T) {
 	es := &fakeEventStoreContainer{}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		RegistryURL: testRegistryURL,
-		Sources:     everySourceRecorded{},
-		BuildStore:  bs,
-		Locker:      &fakeLockerContainer{},
-		Workflow:    wf,
-		EventStore:  es,
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    bs,
+		Locker:        &fakeLockerContainer{},
+		Workflow:      wf,
+		EventStore:    es,
 	})
 
 	err := orch.CancelBuild(context.Background(), "bld-running")
@@ -478,12 +489,13 @@ func TestBuildOrchestrator_EmitActivationFailure(t *testing.T) {
 	es := &fakeEventStoreContainer{}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		RegistryURL: testRegistryURL,
-		Sources:     everySourceRecorded{},
-		BuildStore:  bs,
-		Locker:      &fakeLockerContainer{},
-		Workflow:    &fakeWorkflowSubmitterOrch{},
-		EventStore:  es,
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    bs,
+		Locker:        &fakeLockerContainer{},
+		Workflow:      &fakeWorkflowSubmitterOrch{},
+		EventStore:    es,
 	})
 
 	orch.emitActivationFailure(context.Background(), "bld-1", fmt.Errorf("sync timeout"))
@@ -514,6 +526,7 @@ func TestBuildOrchestrator_OnBuildCompleted_SucceededBuild(t *testing.T) {
 	}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
 		RegistryURL:    testRegistryURL,
 		Sources:        everySourceRecorded{},
 		BuildStore:     bs,
@@ -568,6 +581,7 @@ func TestBuildOrchestrator_OnBuildCompleted_QueuedBuild_ECNRace(t *testing.T) {
 	}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
 		RegistryURL:    testRegistryURL,
 		Sources:        everySourceRecorded{},
 		BuildStore:     bs,
@@ -610,6 +624,7 @@ func TestBuildOrchestrator_RetryReleaseActivation_Success(t *testing.T) {
 	bs.builds["bld-retry"] = build
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
 		RegistryURL:    testRegistryURL,
 		Sources:        everySourceRecorded{},
 		BuildStore:     bs,
@@ -638,13 +653,14 @@ func TestBuildOrchestrator_SubmitBuild_WithProjectEnsurer(t *testing.T) {
 	pe := &fakeProjectEnsurer{}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		RegistryURL:  testRegistryURL,
-		Sources:      everySourceRecorded{},
-		BuildStore:   bs,
-		ProjectStore: pe,
-		Locker:       &fakeLockerContainer{},
-		Workflow:     &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
-		EventStore:   &fakeEventStoreContainer{},
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    bs,
+		ProjectStore:  pe,
+		Locker:        &fakeLockerContainer{},
+		Workflow:      &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
+		EventStore:    &fakeEventStoreContainer{},
 	})
 
 	resp, err := orch.SubmitBuild(context.Background(), deploycontracts.SubmitBuildRequest{
@@ -680,13 +696,14 @@ func TestBuildOrchestrator_SubmitBuild_ProjectCapRejection_PropagatesTypedError(
 	pe := &fakeProjectEnsurer{ensureErr: capErr}
 
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		RegistryURL:  testRegistryURL,
-		Sources:      everySourceRecorded{},
-		BuildStore:   bs,
-		ProjectStore: pe,
-		Locker:       &fakeLockerContainer{},
-		Workflow:     &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
-		EventStore:   &fakeEventStoreContainer{},
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    bs,
+		ProjectStore:  pe,
+		Locker:        &fakeLockerContainer{},
+		Workflow:      &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
+		EventStore:    &fakeEventStoreContainer{},
 	})
 
 	_, err := orch.SubmitBuild(context.Background(), deploycontracts.SubmitBuildRequest{
@@ -707,7 +724,8 @@ func TestBuildOrchestrator_SubmitBuild_ProjectCapRejection_PropagatesTypedError(
 
 func TestBuildOrchestrator_ActivationWithoutDeliveryFailsWithAWiringError(t *testing.T) {
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		RegistryURL: testRegistryURL, Sources: everySourceRecorded{}})
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL, Sources: everySourceRecorded{}})
 	build := &db.Build{ProjectRef: fakeProjectRef, ID: "bld-1", TenantID: "tn-1", ProjectID: "proj-1", Environment: "production"}
 
 	err := orch.activate(context.Background(), build, deploycontracts.BuildCallbackRequest{})

@@ -36,7 +36,8 @@ func TestSubmitBuild_ARebuildTheReuseRefusedNeverPushesOverAnExistingTag(t *test
 	f := newOrchestratorFakes()
 	refuseAll := &fakeSignedImageFinder{byCommit: map[string]map[string]db.ReusedImage{}}
 	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
-		Sources: f.sources, BuildStore: f.buildStore, ReleaseStore: f.releaseStore,
+		BuildRegistry: allowingBuildRegistry{},
+		Sources:       f.sources, BuildStore: f.buildStore, ReleaseStore: f.releaseStore,
 		EnvTargetStore: f.envTargetStore, EventStore: f.eventStore, Workflow: f.workflow,
 		Sync: f.sync, Locker: f.locker, GitOps: f.gitops,
 		Delivery: release.NewContainerDeliveryActivator(release.ContainerDeliveryDeps{

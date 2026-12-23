@@ -28,6 +28,7 @@ func submitLongIn(t *testing.T, progressive bool, saved *savedRange, apps ...dep
 	t.Helper()
 	bs := newFakeBuildStoreOrch()
 	deps := BuildOrchestratorDeps{
+		BuildRegistry:       allowingBuildRegistry{},
 		RegistryURL:         testRegistryURL,
 		Sources:             everySourceRecorded{},
 		BuildStore:          bs,
