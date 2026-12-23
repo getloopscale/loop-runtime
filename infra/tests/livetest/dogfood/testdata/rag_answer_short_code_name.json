@@ -1,0 +1,41 @@
+{
+  "id": "ans_ns9kqohn2fpevy0myvvkluik",
+  "status": "completed",
+  "answer": "The code name of the validation project kb2c7eeb6abd9e is Quillfeather2C7 [vbggxq8].",
+  "citations": [
+    {
+      "document_id": "doc_fb31894cd7mrsjl0lfj2dv3k",
+      "chunk_id": "chk_aac0v8g05i6qjr7xlvbggxq8"
+    }
+  ],
+  "retrieved_chunks": [
+    {
+      "id": "chk_aac0v8g05i6qjr7xlvbggxq8",
+      "text": "Release notes for the validation project kb2c7eeb6abd9e. The project is code-named Quillfeather2C7E. It ships its releases on Tuesdays, and its on-call rotation changes every Monday at 09:00 UTC.",
+      "score": 0.6202642254455505,
+      "index": 0,
+      "metadata": {
+        "sourceUri": "memory://buffer",
+        "chunkIndex": 0
+      },
+      "document_id": "doc_fb31894cd7mrsjl0lfj2dv3k",
+      "document_name": "release-notes-kb2c7eeb6abd9e.txt",
+      "document_metadata": {
+        "job_id": "9841c983-3a0a-4c68-b7d6-ecccbbc68b80",
+        "ingest_mode": "fast",
+        "raw_content": "Release notes for the validation project kb2c7eeb6abd9e. The project is code-named Quillfeather2C7E. It ships its releases on Tuesdays, and its on-call rotation changes every Monday at 09:00 UTC."
+      },
+      "links": {},
+      "content_type": "text",
+      "media_track": null
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 169,
+    "completion_tokens": 32,
+    "total_tokens": 201
+  },
+  "trace_id": "trc_rf2e7ufysuaditxdeulo7wvl",
+  "created_at": "2026-12-23T07:36:06.212Z",
+  "updated_at": "2026-12-23T07:36:06.212Z"
+}

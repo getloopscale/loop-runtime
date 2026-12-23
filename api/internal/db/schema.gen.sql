@@ -934,21 +934,6 @@ CREATE SEQUENCE public.audit_log_id_seq
 
 ALTER SEQUENCE public.audit_log_id_seq OWNED BY public.audit_log.id;
 
--- Name: build_apps; Type: TABLE; Schema: public; Owner: -
-
-CREATE TABLE public.build_apps (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    build_id text NOT NULL,
-    app_name text NOT NULL,
-    status text DEFAULT 'PENDING'::text NOT NULL,
-    duration_ms integer,
-    error text,
-    image_digest text,
-    url text,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
-);
-
 -- Name: builds; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.builds (
@@ -2143,16 +2128,6 @@ ALTER TABLE ONLY public.artifacts
 ALTER TABLE ONLY public.audit_log
     ADD CONSTRAINT audit_log_pkey PRIMARY KEY (id);
 
--- Name: build_apps build_apps_build_id_app_name_key; Type: CONSTRAINT; Schema: public; Owner: -
-
-ALTER TABLE ONLY public.build_apps
-    ADD CONSTRAINT build_apps_build_id_app_name_key UNIQUE (build_id, app_name);
-
--- Name: build_apps build_apps_pkey; Type: CONSTRAINT; Schema: public; Owner: -
-
-ALTER TABLE ONLY public.build_apps
-    ADD CONSTRAINT build_apps_pkey PRIMARY KEY (id);
-
 -- Name: builds builds_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.builds
@@ -2580,10 +2555,6 @@ CREATE INDEX idx_artifacts_author ON public.artifacts USING btree (tenant_id, au
 -- Name: idx_audit_log_created_at_brin; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_audit_log_created_at_brin ON public.audit_log USING brin (created_at) WITH (pages_per_range='32');
-
--- Name: idx_build_apps_build_id; Type: INDEX; Schema: public; Owner: -
-
-CREATE INDEX idx_build_apps_build_id ON public.build_apps USING btree (build_id);
 
 -- Name: idx_builds_cell_status_created; Type: INDEX; Schema: public; Owner: -
 
@@ -3103,11 +3074,6 @@ ALTER TABLE ONLY public.artifact_invites
 
 ALTER TABLE ONLY public.artifacts
     ADD CONSTRAINT artifacts_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
-
--- Name: build_apps build_apps_build_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
-
-ALTER TABLE ONLY public.build_apps
-    ADD CONSTRAINT build_apps_build_id_fkey FOREIGN KEY (build_id) REFERENCES public.builds(id) ON DELETE CASCADE;
 
 -- Name: builds builds_project_ref_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 

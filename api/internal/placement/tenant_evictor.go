@@ -40,7 +40,6 @@ type TenantLister interface {
 type TenantDeletionCounts struct {
 	EnvironmentTargets int64 `json:"environment_targets"`
 	Releases           int64 `json:"releases"`
-	BuildApps          int64 `json:"build_apps"`
 	Builds             int64 `json:"builds"`
 	Projects           int64 `json:"projects"`
 	Subscriptions      int64 `json:"subscriptions"`

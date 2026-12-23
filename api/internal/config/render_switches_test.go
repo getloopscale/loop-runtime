@@ -3,7 +3,10 @@
 
 package config
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestLoadProgressiveDeliveryIsOnUnlessExplicitlyDisabled(t *testing.T) {
 	for _, tc := range []struct {
@@ -51,5 +54,25 @@ func TestLoadLeanResourcesIsOffUnlessExplicitlyEnabled(t *testing.T) {
 				t.Fatalf("LOOP_RUNTIME_LEAN_RESOURCES=%q: LeanResources = %v, want %v", tc.value, cfg.LeanResources, tc.want)
 			}
 		})
+	}
+}
+
+// A process does not start without progressive delivery until the cell operator prunes the
+// HPA of its own an app had before it creates the canonical ScaledObject (#1212): the error
+// names the variable, the reason and the issue.
+func TestValidateRefusesToStartWithoutProgressiveDelivery(t *testing.T) {
+	t.Setenv("LOOP_RUNTIME_PROGRESSIVE_DELIVERY", "false")
+	err := Load().Validate()
+	if !errors.Is(err, ErrDirectDeliveryRefused) {
+		t.Fatalf("Validate without progressive delivery: %v, want the refusal", err)
+	}
+	const want = "LOOP_RUNTIME_PROGRESSIVE_DELIVERY=false is refused until the cell operator prunes before it creates (#1212)"
+	if err.Error() != want {
+		t.Fatalf("the refusal says %q, want %q", err.Error(), want)
+	}
+
+	t.Setenv("LOOP_RUNTIME_PROGRESSIVE_DELIVERY", "true")
+	if err := Load().Validate(); errors.Is(err, ErrDirectDeliveryRefused) {
+		t.Fatalf("Validate with progressive delivery refused it: %v", err)
 	}
 }

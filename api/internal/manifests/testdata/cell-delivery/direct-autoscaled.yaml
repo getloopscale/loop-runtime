@@ -286,8 +286,8 @@ spec:
   tls:
     secretName: tls-cd-api-example-org
 ---
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
 metadata:
   labels:
     app: shop-api
@@ -297,25 +297,20 @@ metadata:
     runtime.getloopscale.com/environment: direct-auto
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
-  name: shop-api
+  name: shop-api-scaledobject
   namespace: loop-runtime-tenant-a-shop-direct-auto
 spec:
-  maxReplicas: 5
-  metrics:
-  - resource:
-      name: cpu
-      target:
-        averageUtilization: 70
-        type: Utilization
-    type: Resource
-  - resource:
-      name: memory
-      target:
-        averageUtilization: 80
-        type: Utilization
-    type: Resource
-  minReplicas: 2
+  maxReplicaCount: 5
+  minReplicaCount: 2
+  pollingInterval: 30
   scaleTargetRef:
-    apiVersion: apps/v1
-    kind: Deployment
     name: shop-api
+  triggers:
+  - metadata:
+      type: Utilization
+      value: "70"
+    type: cpu
+  - metadata:
+      type: Utilization
+      value: "80"
+    type: memory

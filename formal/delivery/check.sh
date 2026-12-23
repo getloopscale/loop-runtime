@@ -255,6 +255,16 @@ check absence-without-list AbsenceProof invariant:NothingFencedAtRelease 10
 check absence-without-hold AbsenceProof invariant:NoObjectAfterAbsent 10
 check absence-without-drain AbsenceProof invariant:NoObjectAfterAbsent 10
 check absence-unfenced-unowned AbsenceProof invariant:NoObjectAfterAbsent 10
+# A hold stored after its namespace is gone (#1202): the operator creates the namespace again,
+# labeled for cleanup only, and the namespace controller collects what was left under its name.
+check absence-late-hold AbsenceProof pass 10
+check absence-late-hold-no-recreate AbsenceProof property:Ends 10
+check absence-recreate-env-label AbsenceProof invariant:NoObjectAfterAbsent 10
+check absence-recreate-open-record AbsenceProof pass 10
+# Each CREATE of the namespace again goes on record as a pending attempt, so the environment
+# is not marked deleted while one is in flight (#1236).
+check absence-recreate-off-record AbsenceProof invariant:NoNamespaceAfterAbsent 10
+check absence-proof-unstable AbsenceProof invariant:NoNamespaceAfterAbsent 10
 
 # HTTP at zero: the operator's hysteresis, not ApplyDesign's ScaleBudget, is what
 # stops the route and the minimum from flapping once the load settles (#1071).

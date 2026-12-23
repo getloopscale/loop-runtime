@@ -140,7 +140,7 @@ var _ = Describe("Knowledge Base on the app host", Label("live", "dogfood", "rag
 		Expect(err).ToNot(HaveOccurred())
 		marker = "kb" + hex.EncodeToString(raw)
 		// A made-up code name the model cannot know without reading the document.
-		codeName = "Quillfeather" + strings.ToUpper(hex.EncodeToString(raw[:2]))
+		codeName = documentOnlyWord + strings.ToUpper(hex.EncodeToString(raw[:2]))
 		wikiPageName = "release-notes-" + marker + ".md"
 	})
 
@@ -195,27 +195,16 @@ var _ = Describe("Knowledge Base on the app host", Label("live", "dogfood", "rag
 		Expect(ids(out)).To(ContainElement(documentID), "the console's document list does not show the document: %s", raw)
 	})
 
-	It("answers a question about the document and cites it", func() {
+	// The platform's part of an answer, checked exactly: the passage holding the code name was
+	// retrieved and the answer cites it (checkRAGAnswer, #1224).
+	It("answers a question about the document and cites the passage that holds the answer", func() {
 		status, out, raw := rag("POST", "/answers", secret, map[string]any{
 			"collection_id": collectionID,
 			"question":      fmt.Sprintf("What is the code name of the validation project %s?", marker),
 		})
 		Expect(status).To(Equal(200), "POST /v1/rag/answers: %s (a refused OPENAI_API_KEY shows here; read the looprag log)", raw)
 		Expect(out["status"]).To(Equal("completed"), "the answer did not complete: %s", raw)
-		answer, _ := out["answer"].(string)
-		Expect(strings.ToLower(answer)).To(ContainSubstring(strings.ToLower(codeName)),
-			"the answer does not carry the code name that only the document holds: %s", raw)
-
-		var cited []string
-		citations, _ := out["citations"].([]any)
-		for _, c := range citations {
-			if m, ok := c.(map[string]any); ok {
-				if id, ok := m["document_id"].(string); ok {
-					cited = append(cited, id)
-				}
-			}
-		}
-		Expect(cited).To(ContainElement(documentID), "the answer does not cite the document it came from: %s", raw)
+		Expect(checkRAGAnswer(out, documentID, codeName)).To(Succeed(), "%s", raw)
 	})
 
 	It("writes a wiki page in the collection and reads it back", func() {

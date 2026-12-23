@@ -75,21 +75,19 @@ func setupServices(cfg config.Config, dbAdapter *db.PgxAdapter, logger *slog.Log
 		// cluster (#119). The API server's delivery does.
 	})
 
-	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
-		Sources:           &store.PostgresSourceArchiveStore{DB: dbAdapter},
-		BuildStore:        buildStore,
-		ReleaseStore:      releaseStore,
-		EnvTargetStore:    envTargetStore,
-		ProjectStore:      &store.PostgresProjectStore{DB: dbAdapter},
-		EventStore:        pgEventStore,
-		Workflow:          workflowSubmitter,
-		Sync:              syncClient,
-		Locker:            locker,
-		GitOps:            gitopsPusher,
-		RegistryURL:       cfg.RegistryURL,
-		ArgocdSyncTimeout: cfg.ArgocdSyncTimeout,
-		Delivery:          delivery,
-	})
+	orch := builds.NewBuildOrchestrator(orchestratorDeps(cfg, builds.BuildOrchestratorDeps{
+		Sources:        &store.PostgresSourceArchiveStore{DB: dbAdapter},
+		BuildStore:     buildStore,
+		ReleaseStore:   releaseStore,
+		EnvTargetStore: envTargetStore,
+		ProjectStore:   &store.PostgresProjectStore{DB: dbAdapter},
+		EventStore:     pgEventStore,
+		Workflow:       workflowSubmitter,
+		Sync:           syncClient,
+		Locker:         locker,
+		GitOps:         gitopsPusher,
+		Delivery:       delivery,
+	}))
 
 	deps := backgroundloops.Deps{
 		WorkerPool:     dbAdapter,
@@ -140,4 +138,17 @@ func startBackgroundLoops(shutdownCtx context.Context, wg *sync.WaitGroup, loops
 			l.Start(shutdownCtx)
 		}()
 	}
+}
+
+// orchestratorDeps completes parts with every dependency the build orchestrator takes from
+// the configuration. A field of builds.BuildOrchestratorDeps that comes from the
+// configuration is set here and nowhere else, so the wiring test sees each one.
+func orchestratorDeps(cfg config.Config, parts builds.BuildOrchestratorDeps) builds.BuildOrchestratorDeps {
+	parts.RegistryURL = cfg.RegistryURL
+	parts.ArgocdSyncTimeout = cfg.ArgocdSyncTimeout
+	// Without it a deploy refuses scale to zero, which the scale request accepts (#1229).
+	parts.KEDAEnabled = cfg.KEDAEnabled
+	// The deploy checks the ScaledObject name of the apps the release renders one for (#1214).
+	parts.ProgressiveDelivery = cfg.ProgressiveDelivery
+	return parts
 }

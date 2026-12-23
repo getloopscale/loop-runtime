@@ -118,7 +118,6 @@ func TestWorkerRole_GrantsInvariant_AllTablesAccessible(t *testing.T) {
 	grantedTables := []string{
 		"app_scaling_config",
 		"audit_log",
-		"build_apps",
 		"builds",
 		"cells",
 		"circuit_breakers",

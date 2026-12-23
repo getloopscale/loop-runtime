@@ -111,6 +111,12 @@ type OwnerRef struct {
 
 // same reports whether b is the request a describes. No owners and an empty list of them
 // are the same.
+// cleanup says whether the attempt is the operator's CREATE of a namespace again for cleanup,
+// the only cluster-scoped write on record.
+func (a Attempt) cleanup() bool {
+	return !a.Controller && a.Verb == VerbCreate && a.Group == "" && a.Resource == "namespaces" && a.Namespace == ""
+}
+
 func (a Attempt) same(b Attempt) bool {
 	if len(a.Owners) == 0 && len(b.Owners) == 0 {
 		a.Owners, b.Owners = nil, nil
@@ -138,6 +144,10 @@ type Record struct {
 	// go, and its 404 is no longer a premature one. A namespace created again under the name
 	// has another UID, and the release is not its own.
 	Released []string
+	// Cleanup are the namespaces the operator may create again, gone without a release
+	// and still holding what was stored under their name after they went (#1202): only to
+	// delete them, so that the namespace controller collects it.
+	Cleanup []string
 	// Resources are every resource a write was ever admitted to, sorted. The record never
 	// forgets one: they are the collections the end of the environment must list.
 	Resources []Resource
@@ -193,11 +203,12 @@ const (
 	keyNamespaces = "namespaces"
 	keyResources  = "resources"
 	keyReleased   = "released"
+	keyCleanup    = "cleanup"
 	pendingPrefix = "pending."
 )
 
 func ownKey(k string) bool {
-	return k == keyGeneration || k == keyPhase || k == keyNamespaces || k == keyResources || k == keyReleased || strings.HasPrefix(k, pendingPrefix)
+	return k == keyGeneration || k == keyPhase || k == keyNamespaces || k == keyResources || k == keyReleased || k == keyCleanup || strings.HasPrefix(k, pendingPrefix)
 }
 
 // Store keeps the records of the environments as ConfigMaps of one namespace. Reads go to the
@@ -253,7 +264,7 @@ func decode(cm *corev1.ConfigMap) (Record, error) {
 		return Record{}, fmt.Errorf("record %s: generation %q: %w", cm.Name, cm.Data[keyGeneration], err)
 	}
 	r := Record{Generation: gen, Phase: Phase(cm.Data[keyPhase]), Pending: map[string]Attempt{}, Extra: map[string]string{}, version: cm.ResourceVersion}
-	for key, field := range map[string]any{keyNamespaces: &r.Namespaces, keyResources: &r.Resources, keyReleased: &r.Released} {
+	for key, field := range map[string]any{keyNamespaces: &r.Namespaces, keyResources: &r.Resources, keyReleased: &r.Released, keyCleanup: &r.Cleanup} {
 		if v, ok := cm.Data[key]; ok {
 			if err := json.Unmarshal([]byte(v), field); err != nil {
 				return Record{}, fmt.Errorf("record %s: %s: %w", cm.Name, key, err)
@@ -288,27 +299,33 @@ func decode(cm *corev1.ConfigMap) (Record, error) {
 // write stores r on condition that the record is still at the version r was read at. A
 // conflict returns an error apierrors.IsConflict recognizes.
 func (s *Store) write(ctx context.Context, environment string, r Record) error {
+	_, err := s.writeVersion(ctx, environment, r)
+	return err
+}
+
+// writeVersion is write, returning the record's version after the write.
+func (s *Store) writeVersion(ctx context.Context, environment string, r Record) (string, error) {
 	data := map[string]string{keyGeneration: strconv.FormatInt(r.Generation, 10), keyPhase: string(r.Phase)}
 	for k, v := range r.Extra {
 		if ownKey(k) {
-			return fmt.Errorf("barrier: extra key %s is the barrier's own", k)
+			return "", fmt.Errorf("barrier: extra key %s is the barrier's own", k)
 		}
 		data[k] = v
 	}
-	for key, field := range map[string]any{keyNamespaces: r.Namespaces, keyResources: r.Resources, keyReleased: r.Released} {
-		if key == keyReleased && len(r.Released) == 0 {
+	for key, field := range map[string]any{keyNamespaces: r.Namespaces, keyResources: r.Resources, keyReleased: r.Released, keyCleanup: r.Cleanup} {
+		if (key == keyReleased && len(r.Released) == 0) || (key == keyCleanup && len(r.Cleanup) == 0) {
 			continue
 		}
 		b, err := json.Marshal(field)
 		if err != nil {
-			return err
+			return "", err
 		}
 		data[key] = string(b)
 	}
 	for id, a := range r.Pending {
 		b, err := json.Marshal(a)
 		if err != nil {
-			return err
+			return "", err
 		}
 		data[pendingPrefix+id] = string(b)
 	}
@@ -317,9 +334,12 @@ func (s *Store) write(ctx context.Context, environment string, r Record) error {
 		Data:       data,
 	}
 	if r.version == "" {
-		return errors.New("barrier: a record is written only after it was read")
+		return "", errors.New("barrier: a record is written only after it was read")
 	}
-	return s.Client.Update(ctx, cm)
+	if err := s.Client.Update(ctx, cm); err != nil {
+		return "", err
+	}
+	return cm.ResourceVersion, nil
 }
 
 // change reads the record, lets decide compute the next one from it, and writes it on
@@ -391,6 +411,7 @@ func (r Record) copy() Record {
 	}
 	c.Namespaces = slices.Clone(r.Namespaces)
 	c.Released = slices.Clone(r.Released)
+	c.Cleanup = slices.Clone(r.Cleanup)
 	c.Resources = slices.Clone(r.Resources)
 	c.Extra = maps.Clone(r.Extra)
 	return c
@@ -467,6 +488,64 @@ func (s *Store) Close(ctx context.Context, environment string) error {
 	})
 }
 
+// MarkCleanup puts on record that the operator creates namespace again for cleanup, on
+// condition that the environment is drained and namespace is one of its own. Marking it again
+// changes nothing.
+func (s *Store) MarkCleanup(ctx context.Context, environment, namespace string) error {
+	return s.change(ctx, environment, func(r *Record) (bool, error) {
+		if err := r.cleanable(environment, namespace); err != nil {
+			return false, err
+		}
+		if slices.Contains(r.Cleanup, namespace) {
+			return false, nil
+		}
+		r.Cleanup = append(r.Cleanup, namespace)
+		sort.Strings(r.Cleanup)
+		return true, nil
+	})
+}
+
+// AdmitCleanup puts the operator's CREATE of a namespace again for cleanup on record as a
+// pending attempt, on condition that the environment is drained and the namespace is one of
+// its own marked for cleanup, all on the record read by the update that adds it. Until the
+// attempt ends, the record is not drained: no other CREATE of it is admitted, and the
+// environment cannot be marked deleted with this one still able to land (#1236).
+func (s *Store) AdmitCleanup(ctx context.Context, environment string, a Attempt) error {
+	if a.ID == "" {
+		return errors.New("barrier: an attempt needs an ID")
+	}
+	if a.Verb != VerbCreate || a.Group != "" || a.Resource != "namespaces" || a.Namespace != "" {
+		return fmt.Errorf("barrier: the cleanup admits the CREATE of a namespace, not %s of %s %s/%s", a.Verb, a.Resource, a.Namespace, a.Name)
+	}
+	return s.change(ctx, environment, func(r *Record) (bool, error) {
+		if prev, ok := r.Pending[a.ID]; ok {
+			if prev.same(a) {
+				return false, nil
+			}
+			return false, fmt.Errorf("barrier: attempt %s is already on record for another request", a.ID)
+		}
+		if err := r.cleanable(environment, a.Name); err != nil {
+			return false, err
+		}
+		if !slices.Contains(r.Cleanup, a.Name) {
+			return false, fmt.Errorf("%w: namespace %s is not marked for cleanup on the record of %s", ErrOutsideEnvironment, a.Name, environment)
+		}
+		r.Pending[a.ID] = a
+		return true, nil
+	})
+}
+
+// cleanable says why namespace may not be created again for cleanup, if it may not.
+func (r Record) cleanable(environment, namespace string) error {
+	if !r.Drained() {
+		return fmt.Errorf("%w: %s is %s with %d pending", ErrNotDrained, environment, r.Phase, len(r.Pending))
+	}
+	if !slices.Contains(r.Namespaces, namespace) {
+		return fmt.Errorf("%w: %s is not a namespace of %s", ErrOutsideEnvironment, namespace, environment)
+	}
+	return nil
+}
+
 // ReleasedUID returns the UID of the namespace whose release is on record under name, if any.
 func (r Record) ReleasedUID(name string) (types.UID, bool) {
 	for _, e := range r.Released {
@@ -484,7 +563,12 @@ func (s *Store) MarkReleased(ctx context.Context, environment, namespace string,
 	if uid == "" {
 		return errors.New("barrier: a release needs the namespace's UID")
 	}
-	return s.change(ctx, environment, func(r *Record) (bool, error) {
+	return s.change(ctx, environment, release(environment, namespace, uid))
+}
+
+// release is the decision of MarkReleased.
+func release(environment, namespace string, uid types.UID) func(*Record) (bool, error) {
+	return func(r *Record) (bool, error) {
 		if !r.Drained() {
 			return false, fmt.Errorf("%w: %s is %s with %d pending", ErrNotDrained, environment, r.Phase, len(r.Pending))
 		}
@@ -500,7 +584,35 @@ func (s *Store) MarkReleased(ctx context.Context, environment, namespace string,
 		r.Released = append(r.Released, namespace+"/"+string(uid))
 		sort.Strings(r.Released)
 		return true, nil
-	})
+	}
+}
+
+// markReleasedAt is MarkReleased for a proof pass: on condition that the record is still at
+// version, the one the pass read, and with no retry. It returns the record's version after
+// the release, so the pass goes on knowing that only its own write changed the record.
+func (s *Store) markReleasedAt(ctx context.Context, environment, namespace string, uid types.UID, version string) (string, error) {
+	if uid == "" {
+		return "", errors.New("barrier: a release needs the namespace's UID")
+	}
+	r, err := s.Get(ctx, environment)
+	if err != nil {
+		return "", err
+	}
+	if r.version != version {
+		return "", fmt.Errorf("%w: the record of %s changed during the proof, from version %s to %s", ErrNotAbsent, environment, version, r.version)
+	}
+	write, err := release(environment, namespace, uid)(&r)
+	if err != nil || !write {
+		return version, err
+	}
+	next, err := s.writeVersion(ctx, environment, r)
+	if apierrors.IsConflict(err) {
+		return "", fmt.Errorf("%w: the record of %s changed during the proof", ErrNotAbsent, environment)
+	}
+	if err != nil {
+		return "", fmt.Errorf("write the record of %s: %w", environment, err)
+	}
+	return next, nil
 }
 
 // MarkDeleted moves an environment to Deleted with the proof that its namespaces are empty.

@@ -38,7 +38,14 @@ CONSTANTS
     UnfencedOwned,  \* an unfenced writer's object names its root as owner by UID
     CheckHold,      \* the listing RoleBinding holds the namespace until released
     CheckDrain,     \* the operator releases only after the record drained
-    CheckList       \* the operator releases only after its listing found nothing
+    CheckList,      \* the operator releases only after its listing found nothing
+    LateHold,       \* the hold's own CREATE is still in flight when the model starts (#1202)
+    CanRecreate,    \* the operator creates a gone namespace again to collect what it holds
+    CheckRecreateClosed, \* ... only once the environment's record is closed and drained
+    RecreateLabel,  \* "cleanup", or "env" if it carries the environment's label
+    CheckRecreateOnRecord, \* each CREATE of the namespace again is a pending attempt on record (#1236)
+    MaxRecreate,    \* bound on the CREATEs of the namespace again admitted
+    CheckProofStable \* the proof is refused if the record changed since the pass first read it (#1236)
 
 VARIABLES
     phase,        \* "active", "terminating" or "gone"
@@ -58,18 +65,30 @@ VARIABLES
     listedEmpty,  \* the operator's last listing through the binding found nothing
     released,     \* the operator put the release of the binding on record
     fAtRelease,   \* fenced objects in the namespace when the release was put on record
-    absent        \* the operator declared the environment absent
+    absent,       \* the operator declared the environment absent
+    label,        \* the namespace's label: "env" (the environment's) or "cleanup"
+    recreated,    \* the operator created the gone namespace again
+    sys,          \* a system write in the recreated namespace: "none", "pending", "done" or "orphan"
+    nsAdmitted,   \* CREATEs of the namespace again admitted so far
+    nsPending,    \* CREATEs of the namespace again admitted and not ended
+    releasedHere, \* the release on record is of the namespace as it is now, not of one gone before
+    recVer,       \* the record's version, as far as the CREATEs of the namespace again write it
+    proof,        \* a proof pass read the namespaces and found the environment absent
+    proofVer      \* the record's version when that pass first read it
 
 writers == <<fAdmitted, fPending, uAdmitted, uPending>>
 content == <<fObjects, uObjects, fOrphans, uOrphans>>
 operator == <<seenTerm, drained, listedEmpty, released, fAtRelease, absent>>
-vars == <<phase, closed, writers, content, binding, sawEmpty, operator>>
+nsv == <<label, recreated, sys, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer>>
+vars == <<phase, closed, writers, content, binding, sawEmpty, operator, nsv>>
 
 Init ==
     /\ phase = "active" /\ closed = FALSE
     /\ fAdmitted = 0 /\ fPending = 0 /\ uAdmitted = 0 /\ uPending = 0
     /\ fObjects = 0 /\ uObjects = 0 /\ fOrphans = 0 /\ uOrphans = 0
-    /\ binding = "held" /\ sawEmpty = FALSE
+    /\ binding = (IF LateHold THEN "pending" ELSE "held") /\ sawEmpty = FALSE
+    /\ label = "env" /\ recreated = FALSE /\ sys = "none" /\ nsAdmitted = 0 /\ nsPending = 0
+    /\ releasedHere = FALSE /\ recVer = 0 /\ proof = FALSE /\ proofVer = 0
     /\ seenTerm = FALSE /\ drained = FALSE /\ listedEmpty = FALSE /\ released = FALSE
     /\ fAtRelease = 0 /\ absent = FALSE
 
@@ -81,7 +100,7 @@ Left(n) == IF UnfencedOwned THEN 0 ELSE n
 (* namespace lifecycle admission); a fenced one also needs the record open.    *)
 (* An admitted write is stored or fails at any later time.                     *)
 AdmitFenced ==
-    /\ phase = "active" /\ ~closed /\ fAdmitted < MaxFenced
+    /\ phase = "active" /\ label = "env" /\ ~closed /\ fAdmitted < MaxFenced
     /\ fAdmitted' = fAdmitted + 1 /\ fPending' = fPending + 1
     /\ UNCHANGED <<phase, closed, uAdmitted, uPending, content, binding, sawEmpty, operator>>
 
@@ -98,7 +117,7 @@ FailFenced ==
     /\ UNCHANGED <<phase, closed, fAdmitted, uAdmitted, uPending, content, binding, sawEmpty, operator>>
 
 AdmitUnfenced ==
-    /\ phase = "active" /\ uAdmitted < MaxUnfenced
+    /\ phase = "active" /\ label = "env" /\ uAdmitted < MaxUnfenced
     /\ uAdmitted' = uAdmitted + 1 /\ uPending' = uPending + 1
     /\ UNCHANGED <<phase, closed, fAdmitted, fPending, content, binding, sawEmpty, operator>>
 
@@ -132,7 +151,7 @@ DeleteContent ==
 
 CheckEmpty ==
     /\ phase = "terminating"
-    /\ sawEmpty' = (fObjects = 0 /\ uObjects = 0 /\ binding = "absent")
+    /\ sawEmpty' = (fObjects = 0 /\ uObjects = 0 /\ binding \in {"absent", "pending"})
     /\ UNCHANGED <<phase, closed, writers, content, binding, operator>>
 
 Finalize ==
@@ -140,7 +159,9 @@ Finalize ==
     /\ phase' = "gone"
     /\ fOrphans' = fOrphans + fObjects /\ uOrphans' = uOrphans + Left(uObjects)
     /\ fObjects' = 0 /\ uObjects' = 0
-    /\ UNCHANGED <<closed, writers, binding, sawEmpty, operator>>
+    \* A hold stored after the last check stays behind, with its finalizer or released.
+    /\ binding' = IF binding \in {"held", "released"} THEN "orphan" ELSE binding
+    /\ UNCHANGED <<closed, writers, sawEmpty, operator>>
 
 (* The operator. The listing goes through the binding: without it the list is  *)
 (* refused and tells nothing.                                                  *)
@@ -148,56 +169,163 @@ SeeTerminating ==
     /\ phase = "terminating" /\ ~seenTerm /\ seenTerm' = TRUE
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, drained, listedEmpty, released, fAtRelease, absent>>
 
+\* The hold's own CREATE is a barrier write: on record until it ends, like any other.
 SeeDrained ==
-    /\ seenTerm /\ ~drained /\ closed /\ fPending = 0
+    /\ seenTerm /\ ~drained /\ closed /\ fPending = 0 /\ binding # "pending"
+    /\ CheckRecreateOnRecord => nsPending = 0
     /\ drained' = TRUE
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, seenTerm, listedEmpty, released, fAtRelease, absent>>
 
 List ==
-    /\ seenTerm /\ (drained \/ ~CheckDrain) /\ binding = "held"
+    /\ phase = "terminating" /\ seenTerm /\ (drained \/ ~CheckDrain) /\ binding = "held"
     /\ listedEmpty' = (fObjects = 0 /\ uObjects = 0)
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, seenTerm, drained, released, fAtRelease, absent>>
 
 MarkRelease ==
-    /\ ~released /\ binding = "held" /\ seenTerm /\ (drained \/ ~CheckDrain) /\ (listedEmpty \/ ~CheckList)
+    /\ phase = "terminating" /\ ~released /\ binding = "held" /\ seenTerm /\ (drained \/ ~CheckDrain) /\ (listedEmpty \/ ~CheckList)
     /\ released' = TRUE /\ fAtRelease' = fObjects
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, seenTerm, drained, listedEmpty, absent>>
 
+\* The release names the namespace's UID.
+MarkReleaseHere == MarkRelease /\ releasedHere' = TRUE /\ UNCHANGED <<label, recreated, sys, nsAdmitted, nsPending, recVer, proof, proofVer>>
+
 RemoveFinalizer ==
-    /\ released /\ binding = "held" /\ binding' = "released"
+    \* An update in a gone namespace is refused: only a terminating one's hold is released.
+    \* In a namespace created again after the release, it is released without a new listing.
+    /\ phase = "terminating" /\ released /\ binding = "held" /\ binding' = "released"
     /\ UNCHANGED <<phase, closed, writers, content, sawEmpty, operator>>
 
-DeclareAbsent ==
-    /\ ~absent
-    /\ \/ released /\ binding # "held"
+\* A released hold is proof once the namespace controller deleted it: one it has not deleted
+\* was stored after its last check, and may be left behind when it finalizes (#1202).
+\* The environment is marked deleted on the record as the proof found it: a CREATE of the
+\* namespace again on record keeps it from draining, and so from being marked (#1236).
+\* A pass reads the record, then each namespace, then the record again, and marks the
+\* environment deleted on condition of the version it read last. Reading the namespaces is a
+\* step of its own: a CREATE can be admitted and stored after it.
+TakeProof ==
+    /\ ~absent /\ ~proof
+    /\ CheckRecreateOnRecord => nsPending = 0
+    \* A namespace that exists counts only if the release on record is its own: one created
+    \* again after the release proves nothing until it is gone.
+    /\ \/ released /\ binding = "absent" /\ (phase = "gone" \/ releasedHere)
        \/ phase = "gone" /\ ~CheckHold
+    /\ proof' = TRUE /\ proofVer' = recVer
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator,
+                   label, recreated, sys, nsAdmitted, nsPending, releasedHere, recVer>>
+
+\* The record read again: drained, and, with CheckProofStable, at the version first read.
+DeclareAbsent ==
+    /\ proof /\ ~absent
+    /\ CheckRecreateOnRecord => nsPending = 0
+    /\ CheckProofStable => recVer = proofVer
     /\ absent' = TRUE
-    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, seenTerm, drained, listedEmpty, released, fAtRelease>>
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, seenTerm, drained, listedEmpty, released, fAtRelease, nsv>>
+
+\* ... or the record changed, and the pass proves nothing: the next one reads again.
+DropProof ==
+    /\ proof /\ ~absent
+    /\ (~(CheckRecreateOnRecord => nsPending = 0) \/ (CheckProofStable /\ recVer # proofVer))
+    /\ proof' = FALSE
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator,
+                   label, recreated, sys, nsAdmitted, nsPending, releasedHere, recVer, proofVer>>
+
+\* The hold's own CREATE, admitted while the namespace existed, is stored: in the namespace,
+\* or, once the namespace is gone, as an orphan that keeps its finalizer for good (#1202).
+StoreHold ==
+    /\ binding = "pending"
+    /\ binding' = IF phase = "gone" THEN "orphan" ELSE "held"
+    /\ UNCHANGED <<phase, closed, writers, content, sawEmpty, operator, nsv>>
+
+\* The operator creates the gone namespace again. The cleanup admission reads the record: it
+\* admits the CREATE only while the environment is not deleted (and, with CheckRecreateClosed,
+\* closed and drained). On record, the admission puts the CREATE as a pending attempt in the
+\* same update, so the record is not drained until the CREATE ends. Off record, it only reads,
+\* and two passes can each have a CREATE admitted (#1236).
+AdmitRecreate ==
+    \* A pass marks the cleanup on record while the hold is left under the name, and may send
+    \* its CREATE at any later time: once marked, the name stays marked.
+    /\ CanRecreate /\ ~absent /\ phase = "gone" /\ (binding = "orphan" \/ nsAdmitted > 0) /\ nsAdmitted < MaxRecreate
+    /\ CheckRecreateClosed => (closed /\ fPending = 0 /\ (CheckRecreateOnRecord => nsPending = 0))
+    /\ nsAdmitted' = nsAdmitted + 1 /\ nsPending' = nsPending + 1
+    /\ recVer' = IF CheckRecreateOnRecord THEN recVer + 1 ELSE recVer
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, releasedHere, proof, proofVer>>
+
+\* An admitted CREATE is stored at any later time. Stored while the name is free, what was left
+\* under it, the orphaned hold included, is in the namespace again, and the namespace
+\* controller can delete it; while the namespace exists, it is refused.
+StoreRecreate ==
+    /\ nsPending > 0 /\ nsPending' = nsPending - 1
+    /\ IF phase = "gone"
+         THEN /\ phase' = "active" /\ label' = RecreateLabel /\ recreated' = TRUE
+              /\ binding' = IF binding = "orphan" THEN "held" ELSE binding
+              /\ fObjects' = fOrphans /\ uObjects' = uOrphans /\ fOrphans' = 0 /\ uOrphans' = 0
+              /\ seenTerm' = FALSE /\ listedEmpty' = FALSE /\ sawEmpty' = FALSE
+              /\ releasedHere' = FALSE
+              /\ UNCHANGED <<closed, writers, drained, released, fAtRelease, absent, sys, nsAdmitted>>
+         ELSE UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, nsAdmitted, releasedHere>>
+    \* Its end is resolved on the record.
+    /\ recVer' = IF CheckRecreateOnRecord THEN recVer + 1 ELSE recVer
+    /\ UNCHANGED <<proof, proofVer>>
+
+\* Failures are finite: the last CREATE the bound admits is not refused, or a bound reached
+\* by failures alone would read as a proof that never ends.
+FailRecreate ==
+    /\ nsPending > 0 /\ nsPending' = nsPending - 1
+    /\ ~(nsAdmitted = MaxRecreate /\ nsPending = 1)
+    /\ recVer' = IF CheckRecreateOnRecord THEN recVer + 1 ELSE recVer
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, nsAdmitted, releasedHere, proof, proofVer>>
+
+\* ... and deletes it, while the environment is not deleted: no pass runs for a deleted one.
+DeleteRecreated == recreated /\ ~absent /\ DeleteNamespace /\ UNCHANGED nsv
+
+\* The service account controller and the root CA publisher create in every new namespace,
+\* and their objects name no owner. The exclusion admits them in a namespace with the
+\* environment's label; nothing is created in one marked for cleanup. Like any admitted
+\* write, theirs can be stored after the namespace is gone.
+AdmitSystem ==
+    /\ recreated /\ phase = "active" /\ label = "env" /\ sys = "none" /\ sys' = "pending"
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer>>
+
+\* Stored in the namespace, the namespace controller deletes it; stored after, it stays.
+StoreSystem ==
+    /\ sys = "pending" /\ sys' = IF phase = "gone" THEN "orphan" ELSE "done"
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer>>
+
+Kept(A) == A /\ UNCHANGED nsv
 
 Next ==
-    \/ AdmitFenced \/ StoreFenced \/ FailFenced \/ AdmitUnfenced \/ StoreUnfenced
-    \/ Close \/ DeleteNamespace \/ DeleteContent \/ CheckEmpty \/ Finalize
-    \/ SeeTerminating \/ SeeDrained \/ List \/ MarkRelease \/ RemoveFinalizer \/ DeclareAbsent
+    \/ Kept(AdmitFenced) \/ Kept(StoreFenced) \/ Kept(FailFenced) \/ Kept(AdmitUnfenced) \/ Kept(StoreUnfenced)
+    \/ Kept(Close) \/ Kept(DeleteNamespace) \/ Kept(DeleteContent) \/ Kept(CheckEmpty) \/ Kept(Finalize)
+    \/ Kept(SeeTerminating) \/ Kept(SeeDrained) \/ Kept(List) \/ MarkReleaseHere \/ Kept(RemoveFinalizer)
+    \/ TakeProof \/ DeclareAbsent \/ DropProof
+    \/ StoreHold \/ AdmitRecreate \/ StoreRecreate \/ FailRecreate \/ DeleteRecreated \/ AdmitSystem \/ StoreSystem
 
-\* Writes end, the namespace controller and the operator keep running; the tenant
-\* controller is not forced to delete anything.
 Fairness ==
-    /\ WF_vars(StoreFenced \/ FailFenced) /\ WF_vars(StoreUnfenced)
-    /\ WF_vars(DeleteContent) /\ WF_vars(CheckEmpty) /\ WF_vars(Finalize)
-    /\ WF_vars(SeeTerminating) /\ WF_vars(SeeDrained) /\ WF_vars(List)
-    /\ WF_vars(MarkRelease) /\ WF_vars(RemoveFinalizer)
+    /\ WF_vars(Kept(StoreFenced) \/ Kept(FailFenced)) /\ WF_vars(Kept(StoreUnfenced))
+    /\ WF_vars(Kept(DeleteContent)) /\ WF_vars(Kept(CheckEmpty)) /\ WF_vars(Kept(Finalize))
+    /\ WF_vars(Kept(SeeTerminating)) /\ WF_vars(Kept(SeeDrained)) /\ WF_vars(Kept(List))
+    /\ WF_vars(MarkReleaseHere) /\ WF_vars(Kept(RemoveFinalizer)) /\ WF_vars(TakeProof) /\ WF_vars(DeclareAbsent) /\ WF_vars(DropProof)
+    /\ WF_vars(StoreHold) /\ WF_vars(AdmitRecreate) /\ WF_vars(StoreRecreate \/ FailRecreate)
+    /\ WF_vars(DeleteRecreated) /\ WF_vars(StoreSystem)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
 TypeOK ==
     /\ phase \in {"active", "terminating", "gone"}
-    /\ binding \in {"held", "released", "absent"}
+    /\ binding \in {"pending", "held", "released", "absent", "orphan"}
+    /\ label \in {"env", "cleanup"}
+    /\ sys \in {"none", "pending", "done", "orphan"}
     /\ fPending <= fAdmitted /\ fAdmitted <= MaxFenced
     /\ uPending <= uAdmitted /\ uAdmitted <= MaxUnfenced
+    /\ nsPending <= nsAdmitted /\ nsAdmitted <= MaxRecreate
 
 \* Once the environment is declared absent, nothing of it is left in etcd, then or
 \* later: absent stays TRUE, so an orphan stored after the declaration violates it.
-NoObjectAfterAbsent == absent => (fOrphans = 0 /\ uOrphans = 0)
+NoObjectAfterAbsent == absent => (fOrphans = 0 /\ uOrphans = 0 /\ sys # "orphan" /\ binding # "orphan")
+
+\* Nothing creates the namespace again once the environment is deleted: no pass would delete
+\* it (#1236).
+NoNamespaceAfterAbsent == absent => phase # "active"
 
 \* The listing is what shows the namespace held nothing fenced when the release went on
 \* record: the drain and the hold alone keep orphans out, and leave the namespace controller
@@ -207,4 +335,7 @@ NothingFencedAtRelease == released => fAtRelease = 0
 \* The hold does not keep the namespace forever: once it is deleted and the record
 \* closed, it is gone.
 Finalized == (phase = "terminating" /\ closed) ~> (phase = "gone")
+
+\* A closed environment whose namespace is deleted ends: its absence is declared.
+Ends == (closed /\ phase # "active") ~> absent
 =============================================================================
