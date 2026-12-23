@@ -7,6 +7,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds/imagecheck"
@@ -36,9 +38,21 @@ func TestNewImageSizeCapIsNilWithoutAnECRRegistry(t *testing.T) {
 
 // On ECR the cap measures the tenant registry the build pushes to and names the
 // configured upgrade address.
+// It reads and deletes through tenant sessions, so it starts by reading the API's account.
 func TestNewImageSizeCapOnECRUsesTheTenantRegistry(t *testing.T) {
+	sts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/xml")
+		_, _ = io.WriteString(w, `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Account>123456789012</Account><Arn>arn:aws:sts::123456789012:assumed-role/api/s</Arn><UserId>AROA:s</UserId></GetCallerIdentityResult></GetCallerIdentityResponse>`)
+	}))
+	defer sts.Close()
 	t.Setenv("AWS_REGION", "us-east-1")
-	cfg := config.Config{TenantRegistryECR: true, RegistryURL: "123456789012.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-tenants", BillingUpgradeURL: "https://app.example.test/billing"}
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "example")
+	t.Setenv("AWS_ENDPOINT_URL_STS", sts.URL)
+	cfg := config.Config{
+		TenantRegistryECR: true, RegistryURL: "123456789012.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-tenants", BillingUpgradeURL: "https://app.example.test/billing",
+		TenantRegistryRoleARN: "arn:aws:iam::123456789012:role/staging-tenant-registry", TenantRegistrySessionSeconds: 3600,
+	}
 
 	sizeCap, err := NewImageSizeCap(context.Background(), cfg, &db.PgxAdapter{}, discardLogger())
 
@@ -46,7 +60,7 @@ func TestNewImageSizeCapOnECRUsesTheTenantRegistry(t *testing.T) {
 		t.Fatalf("NewImageSizeCap error = %v", err)
 	}
 	got, ok := sizeCap.(*imagecheck.SizeCap)
-	if !ok || got.RegistryURL != cfg.RegistryURL || got.UpgradeURL != cfg.BillingUpgradeURL || got.Limits == nil || got.Registry.API == nil {
+	if !ok || got.RegistryURL != cfg.RegistryURL || got.UpgradeURL != cfg.BillingUpgradeURL || got.Limits == nil || got.RegistryFor == nil || got.RegistryFor("tn-1").API == nil {
 		t.Fatalf("NewImageSizeCap = %#v, want a SizeCap on the configured registry with plan limits", sizeCap)
 	}
 }

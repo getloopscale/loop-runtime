@@ -29,7 +29,9 @@ type ValueChecker interface {
 // node pulls and unpacks the whole image on a cold start and keeps two versions during a
 // rollout, so every plan has a finite cap, enterprise included.
 type SizeCap struct {
-	Registry    ECR
+	// RegistryFor is the registry of a tenant's session: the API reads and deletes in a
+	// tenant repository only as that tenant.
+	RegistryFor func(tenant string) ECR
 	Limits      ValueChecker
 	RegistryURL string // REGISTRY_URL: "<host>/<repository prefix>"
 	UpgradeURL  string // BILLING_UPGRADE_URL, named in the refusal
@@ -54,7 +56,8 @@ func (c *SizeCap) Check(ctx context.Context, tenantID string, projectRef naming.
 		return "", err
 	}
 	repository := image.Repository
-	size, err := c.Registry.ImageSize(ctx, repository, digest)
+	registryOfTenant := c.RegistryFor(tenantID)
+	size, err := registryOfTenant.ImageSize(ctx, repository, digest)
 	if err != nil {
 		return "", err
 	}
@@ -76,7 +79,7 @@ func (c *SizeCap) Check(ctx context.Context, tenantID string, projectRef naming.
 		// A release may run a reused image: it is refused for this build, never deleted.
 		return refusal, nil
 	}
-	if err := c.Registry.DeleteImage(ctx, repository, digest); err != nil {
+	if err := registryOfTenant.DeleteImage(ctx, repository, digest); err != nil {
 		return refusal, errors.Join(errors.New("the image over the size cap could not be deleted"), err)
 	}
 	return refusal, nil

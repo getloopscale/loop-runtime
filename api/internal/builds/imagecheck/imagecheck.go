@@ -14,7 +14,6 @@ import (
 	"fmt"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 
@@ -34,16 +33,6 @@ type RegistryAPI interface {
 // ECR answers questions about the images in the repositories of the tenant registry.
 type ECR struct {
 	API RegistryAPI
-}
-
-// NewECRFromEnvironment returns the check with the default AWS configuration: the pod's
-// IRSA role, AWS_REGION, and AWS_ENDPOINT_URL when it is set (the AWS emulator on staging).
-func NewECRFromEnvironment(ctx context.Context) (ECR, error) {
-	cfg, err := config.LoadDefaultConfig(ctx)
-	if err != nil {
-		return ECR{}, fmt.Errorf("load AWS configuration for the tenant registry: %w", err)
-	}
-	return ECR{API: ecr.NewFromConfig(cfg)}, nil
 }
 
 // Holds reports whether repository holds digest. A missing image or repository is false;
@@ -75,8 +64,10 @@ type SignedImageFinder interface {
 // longer holds, so its app is built again. A registry that does not answer fails the
 // build: reusing a digest that may be gone would fail later, with a less useful error.
 type PresentImages struct {
-	Finder      SignedImageFinder
-	Registry    ECR
+	Finder SignedImageFinder
+	// RegistryFor is the registry of a tenant's session: the API reads a tenant repository
+	// only as that tenant.
+	RegistryFor func(tenant string) ECR
 	RegistryURL string // REGISTRY_URL: "<host>/<repository prefix>"
 }
 
@@ -97,7 +88,7 @@ func (p *PresentImages) FindSignedImages(ctx context.Context, tx db.DBTX, tenant
 		if err != nil {
 			return nil, err
 		}
-		held, err := p.Registry.Holds(ctx, image.Repository, img.Digest)
+		held, err := p.RegistryFor(tenantID).Holds(ctx, image.Repository, img.Digest)
 		if err != nil {
 			return nil, err
 		}

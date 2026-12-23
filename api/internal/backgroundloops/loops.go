@@ -323,19 +323,19 @@ func NewReadinessSource(cfg config.Config) (environments.ReplicasReadySource, er
 
 // NewImageSizeCap builds the image size cap of the build loop (#681) on the
 // tenant registry and the plan limits, or returns nil when the tenant registry
-// is not ECR (LOOP_RUNTIME_TENANT_REGISTRY_ECR). The API's role needs
-// ecr:DescribeImages, ecr:BatchGetImage and ecr:BatchDeleteImage on the tenant
-// repositories. Both binaries call it and refuse to start on its error.
+// is not ECR (LOOP_RUNTIME_TENANT_REGISTRY_ECR). It reads and deletes through a
+// session of the tenant-registry role tagged with the image's tenant. Both binaries
+// call it and refuse to start on its error.
 func NewImageSizeCap(ctx context.Context, cfg config.Config, workerPool *db.PgxAdapter, logger *slog.Logger) (builds.ImageSizeCap, error) {
 	if !cfg.TenantRegistryECR {
 		return nil, nil
 	}
-	registry, err := imagecheck.NewECRFromEnvironment(ctx)
+	clients, err := tenantregistry.NewAWSFromEnvironment(ctx, cfg.TenantRegistryRoleARN, cfg.TenantRegistrySessionSeconds)
 	if err != nil {
 		return nil, fmt.Errorf("image size cap: %w", err)
 	}
 	return &imagecheck.SizeCap{
-		Registry: registry,
+		RegistryFor: clients.ImageCheck,
 		// On the background pool: plan lookups carry no tenant scope.
 		Limits:      enforcement.NewPlanLimiter(store.NewPlanLimitsStore(workerPool), logger),
 		RegistryURL: cfg.RegistryURL,
