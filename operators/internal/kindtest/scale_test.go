@@ -17,11 +17,15 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
@@ -223,9 +227,13 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	if waited := time.Since(heldAt); waited > 25*time.Second {
 		t.Fatalf("the HPA's write was held for %s, past what the API server waits for", waited)
 	}
-	// Every write of the Deployment's spec raises its generation; KEDA's write of the paused 0
-	// is the last one the pause allows.
-	pausedGeneration, pausedAt := generationOf(t, s.ns, "web"), time.Now().UTC()
+	// KEDA's write of the paused 0 is the last change of the spec the pause allows. Every
+	// version stored after this read is replayed at the end, so a write off 0 shows even if
+	// something wrote 0 again after it.
+	paused := &appsv1.Deployment{}
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: s.ns, Name: "web"}, paused); err != nil {
+		t.Fatal(err)
+	}
 	before := scaleRefusals.count()
 	release()
 	// The held write goes on to storage only once the API server has the hold point's answer;
@@ -271,11 +279,63 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 		}
 		return err == nil
 	})
-	// Nothing wrote the Deployment's spec after KEDA's paused 0: the held write was not stored.
-	if g := generationOf(t, s.ns, "web"); g != pausedGeneration {
-		t.Fatalf("the Deployment's generation moved from %d (read at %s) to %d during the pause: a write off the paused 0 was stored; %s",
-			pausedGeneration, pausedAt.Format(time.RFC3339), g, deploymentWriters(t, s.ns, "web"))
+	// The generation is no witness here: the certifying write sets an annotation, and the API
+	// server raises a Deployment's generation on an annotation change too
+	// (pkg/registry/apps/deployment/strategy.go, PrepareForUpdate). Each stored version is.
+	for _, v := range versionsSince(t, paused) {
+		if !equality.Semantic.DeepEqual(v.Spec, paused.Spec) {
+			t.Fatalf("version %s of the Deployment changed the paused spec (replicas %d): a write off the paused 0 was stored; %s",
+				v.ResourceVersion, *v.Spec.Replicas, deploymentWriters(t, s.ns, "web"))
+		}
 	}
+}
+
+// versionsSince replays every version of dep stored after the one read, up to the current
+// one, from a watch started at the read's resourceVersion. The test lasts minutes, well
+// within the window the API server keeps for a watch to resume from.
+func versionsSince(t *testing.T, dep *appsv1.Deployment) []appsv1.Deployment {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	current := &appsv1.Deployment{}
+	if err := admin.Get(ctx, client.ObjectKeyFromObject(dep), current); err != nil {
+		t.Fatal(err)
+	}
+	if current.ResourceVersion == dep.ResourceVersion {
+		return nil
+	}
+	kube, err := kubernetes.NewForConfig(adminCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := kube.AppsV1().Deployments(dep.Namespace).Watch(ctx, metav1.ListOptions{
+		FieldSelector:   fields.OneTermEqualSelector("metadata.name", dep.Name).String(),
+		ResourceVersion: dep.ResourceVersion,
+	})
+	if err != nil {
+		t.Fatalf("watch deployment %s/%s from %s: %v", dep.Namespace, dep.Name, dep.ResourceVersion, err)
+	}
+	defer w.Stop()
+	var versions []appsv1.Deployment
+	for ev := range w.ResultChan() {
+		switch ev.Type {
+		case watch.Bookmark:
+			continue
+		case watch.Modified:
+		default:
+			t.Fatalf("watch deployment %s/%s from %s: %s event %v", dep.Namespace, dep.Name, dep.ResourceVersion, ev.Type, ev.Object)
+		}
+		v, ok := ev.Object.(*appsv1.Deployment)
+		if !ok {
+			t.Fatalf("watch deployment %s/%s: event object %T", dep.Namespace, dep.Name, ev.Object)
+		}
+		versions = append(versions, *v)
+		if v.ResourceVersion == current.ResourceVersion {
+			return versions
+		}
+	}
+	t.Fatalf("the watch of deployment %s/%s ended before version %s: %v", dep.Namespace, dep.Name, current.ResourceVersion, ctx.Err())
+	return nil
 }
 
 // deploymentWriters says who last wrote the Deployment: its replicas and each manager's last
@@ -295,15 +355,6 @@ func deploymentWriters(t *testing.T, ns, name string) string {
 		out += fmt.Sprintf(" [%s %s %s %s]", f.Manager, f.Operation, f.Subresource, at)
 	}
 	return out
-}
-
-func generationOf(t *testing.T, ns, name string) int64 {
-	t.Helper()
-	dep := &appsv1.Deployment{}
-	if err := admin.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, dep); err != nil {
-		t.Fatal(err)
-	}
-	return dep.Generation
 }
 
 // A root created during the pause never starts: KEDA reads its ScaledObject paused from the
