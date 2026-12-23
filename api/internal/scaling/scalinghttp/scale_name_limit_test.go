@@ -15,8 +15,8 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/routestest"
 )
 
-// scaleNamed posts body as a scale of project "shop" and reports whether the
-// config was written.
+// scaleNamed posts body as a scale of project "shop", for a Pro tenant on a cluster with KEDA,
+// and reports whether the config was written.
 func scaleNamed(t *testing.T, body string) (*httptest.ResponseRecorder, bool) {
 	t.Helper()
 	projects := &fakeScaleProjectStore{
@@ -27,7 +27,8 @@ func scaleNamed(t *testing.T, body string) (*httptest.ResponseRecorder, bool) {
 		applied = true
 		return true, nil
 	}
-	h := NewScaleHandler(projects, apply, false)
+	h := NewScaleHandler(projects, apply, true)
+	h.SetPlanTierStore(fakePlanTierStore{plan: "pro"})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/shop/scale", bytes.NewBufferString(body))
 	req = routestest.WithAuth(req, routestest.DefaultUserContext())
 	req = routestest.WithChiParam(req, "name", "shop")
@@ -36,49 +37,60 @@ func scaleNamed(t *testing.T, body string) (*httptest.ResponseRecorder, bool) {
 	return w, applied
 }
 
-// Autoscaling makes a ScaledObject named "<project>-<app>-scaledobject", and
-// KEDA reconciles at most 63 characters of it. In project "shop" an app of 46
-// characters gives 64: the request is refused before anything is saved, with
-// how much to shorten.
-func TestScaleRefusesAutoscalingWhoseScaledObjectNameKEDACannotReconcile(t *testing.T) {
+// Scaling to zero makes a ScaledObject named "<project>-<app>-scaledobject", and KEDA
+// reconciles at most 63 characters of it. In project "shop" an app of 46 characters gives 64:
+// the request is refused before anything is saved, with how much to shorten. A request
+// without min scales to zero too.
+func TestScaleRefusesScaleToZeroWhoseScaledObjectNameKEDACannotReconcile(t *testing.T) {
 	app := strings.Repeat("a", 46)
-	w, applied := scaleNamed(t, `{"environment":"production","app":"`+app+`","min":1,"max":3}`)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("want 400, got %d body=%s", w.Code, w.Body.String())
-	}
-	body := w.Body.String()
-	for _, want := range []string{"SCALED_OBJECT_NAME_TOO_LONG", "64 characters", "at most 63", "by 1 character,"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("body lacks %q: %s", want, body)
-		}
-	}
-	if applied {
-		t.Error("the scaling config was written for a name KEDA cannot reconcile")
+	for name, body := range map[string]string{
+		"min 0":      `{"environment":"production","app":"` + app + `","min":0,"max":3}`,
+		"min absent": `{"environment":"production","app":"` + app + `","max":3}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, applied := scaleNamed(t, body)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("want 400, got %d body=%s", w.Code, w.Body.String())
+			}
+			got := w.Body.String()
+			for _, want := range []string{"SCALED_OBJECT_NAME_TOO_LONG", "project 'shop'", "'" + app + "'", "64 characters", "at most 63", "by 1 character,"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("body lacks %q: %s", want, got)
+				}
+			}
+			if applied {
+				t.Error("the scaling config was written for a name KEDA cannot reconcile")
+			}
+		})
 	}
 }
 
-func TestScaleAcceptsAutoscalingWhoseScaledObjectNameFits(t *testing.T) {
-	app := strings.Repeat("a", 45)
-	w, applied := scaleNamed(t, `{"environment":"production","app":"`+app+`","min":1,"max":3}`)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("want 200, got %d body=%s", w.Code, w.Body.String())
-	}
-	if !applied {
-		t.Error("the scaling config was not written")
+// The message says the whole excess, in characters.
+func TestScaleNamesTheWholeExcess(t *testing.T) {
+	w, _ := scaleNamed(t, `{"environment":"production","app":"`+strings.Repeat("a", 50)+`","min":0,"max":3}`)
+	if !strings.Contains(w.Body.String(), "by 5 characters,") {
+		t.Fatalf("body does not ask to shorten by 5 characters: %s", w.Body.String())
 	}
 }
 
-// Fixed replicas make no ScaledObject, so the limit does not apply.
-func TestScaleAcceptsFixedReplicasOfALongAppName(t *testing.T) {
-	app := strings.Repeat("a", 46)
-	w, applied := scaleNamed(t, `{"environment":"production","app":"`+app+`","replicas":2}`)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("want 200, got %d body=%s", w.Code, w.Body.String())
-	}
-	if !applied {
-		t.Error("the scaling config was not written")
+// What makes no ScaledObject is not refused: a ScaledObject name that fits, an HPA of its own
+// (min 1 or more) and fixed replicas, for a name that would not fit a ScaledObject.
+func TestScaleAcceptsWhatMakesNoOversizedScaledObject(t *testing.T) {
+	long := strings.Repeat("a", 46)
+	for name, body := range map[string]string{
+		"scale to zero, 63 characters": `{"environment":"production","app":"` + strings.Repeat("a", 45) + `","min":0,"max":3}`,
+		"HPA of its own":               `{"environment":"production","app":"` + long + `","min":1,"max":3}`,
+		"equal bounds":                 `{"environment":"production","app":"` + long + `","min":2,"max":2}`,
+		"fixed replicas":               `{"environment":"production","app":"` + long + `","replicas":2}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, applied := scaleNamed(t, body)
+			if w.Code != http.StatusOK {
+				t.Fatalf("want 200, got %d body=%s", w.Code, w.Body.String())
+			}
+			if !applied {
+				t.Error("the scaling config was not written")
+			}
+		})
 	}
 }

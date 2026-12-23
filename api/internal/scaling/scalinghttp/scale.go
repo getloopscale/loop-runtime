@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
+	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
 	"github.com/getloopscale/loop-runtime/api/internal/plantier"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
@@ -278,13 +279,6 @@ func (h *ScaleHandler) Scale(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if hasAuto {
-		if nerr := scaling.CheckScaledObjectName(name, req.App); nerr != nil {
-			httpio.WriteLoopRuntimeError(w, nerr)
-			return
-		}
-	}
-
 	planTier, terr := plantier.Resolve(r.Context(), h.planTierStore, uc.TenantID)
 	if terr != nil {
 		httpio.WriteLoopRuntimeError(w, terr)
@@ -312,6 +306,13 @@ func (h *ScaleHandler) Scale(w http.ResponseWriter, r *http.Request) {
 	}
 
 	decision := h.buildScaleResult(&req, hasFixed, planTier, uc.TenantID, name, uc.UserID)
+	if !hasFixed {
+		as := &manifests.AutoscalingConfig{MinReplicas: int(decision.cfg.MinReplicas), MaxReplicas: int(decision.cfg.MaxReplicas)}
+		if nerr := scaling.CheckScaledObjectName(name, req.App, as); nerr != nil {
+			httpio.WriteLoopRuntimeError(w, nerr)
+			return
+		}
+	}
 
 	// Plan T2.2 fallback: when no apply closure wired (tests), return stub
 	// 202 with the computed preview so callers still see canonical shape.

@@ -13,6 +13,7 @@ import (
 
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -41,28 +42,29 @@ func readyCondition(t *testing.T, ns, name string) (status, message string) {
 }
 
 // KEDA copies the name of a ScaledObject into the label scaledobject.keda.sh/name, and a
-// label value holds 63 characters. The API refuses autoscaling for an app whose
-// ScaledObject name would be longer (scaling.CheckScaledObjectName, manifests.MaxScaledObjectName);
-// this test pins that limit to the KEDA the cell runs. A name of 63 characters is reconciled
-// and gets its HPA; a name of 64 is stored, KEDA fails to label it and reports the
-// ScaledObject not ready, and no HPA is made for it. The namespace has no environment label,
-// so only KEDA judges the ScaledObjects, not the guards of the cell operator.
+// label value holds 63 characters. The API refuses scaling whose ScaledObject name would be
+// longer (scaling.CheckScaledObjectName, manifests.MaxScaledObjectName); this test pins that
+// limit to the KEDA the cell runs. A name of 63 characters is reconciled: KEDA reports it
+// ready and makes its HPA. A name of 64 is stored, the API server refuses the label KEDA needs
+// on it, KEDA reports it not ready and makes no HPA. Each ScaledObject targets a Deployment of
+// its own, so neither waits for the other to go. The namespace has no environment label, so
+// only KEDA judges the ScaledObjects, not the guards of the cell operator.
 func TestKEDAReconcilesScaledObjectNamesUpToSixtyThreeCharacters(t *testing.T) {
 	ctx := context.Background()
 	ns, err := unheldNamespace(ctx, "soname", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	dep := backendDeployment(t, ns, "web", 1)
-	dep.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{
-		corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi"),
-	}
-	if err := admin.Create(ctx, dep); err != nil {
-		t.Fatal(err)
-	}
-	scaledObject := func(name string) *unstructured.Unstructured {
+	scaledObject := func(name, target string) *unstructured.Unstructured {
+		dep := backendDeployment(t, ns, target, 1)
+		dep.Spec.Template.Spec.Containers[0].Resources.Requests = corev1.ResourceList{
+			corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi"),
+		}
+		if err := admin.Create(ctx, dep); err != nil {
+			t.Fatal(err)
+		}
 		so := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
-			"scaleTargetRef":  map[string]any{"name": "web"},
+			"scaleTargetRef":  map[string]any{"name": target},
 			"minReplicaCount": int64(1), "maxReplicaCount": int64(2),
 			"triggers": []any{map[string]any{
 				"type": "cpu", "metricType": "Utilization", "metadata": map[string]any{"value": "50"},
@@ -73,34 +75,40 @@ func TestKEDAReconcilesScaledObjectNamesUpToSixtyThreeCharacters(t *testing.T) {
 		so.SetName(name)
 		return so
 	}
+	hpaOf := func(name string) (bool, error) {
+		err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "keda-hpa-" + name}, &autoscalingv2.HorizontalPodAutoscaler{})
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+
 	fits := strings.Repeat("a", 63)
-	tooLong := strings.Repeat("b", 64)
-	// Two ScaledObjects for one workload would trip KEDA's verifyScaledObjects; the second
-	// is created only after the first is deleted.
-	if err := admin.Create(ctx, scaledObject(fits)); err != nil {
+	if err := admin.Create(ctx, scaledObject(fits, "fits")); err != nil {
 		t.Fatalf("create a ScaledObject named with 63 characters: %v", err)
 	}
-	eventually(t, "KEDA makes the HPA of a ScaledObject named with 63 characters", 2*time.Minute, func() bool {
-		hpa := &autoscalingv2.HorizontalPodAutoscaler{}
-		return admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "keda-hpa-" + fits}, hpa) == nil
-	})
-	if status, message := readyCondition(t, ns, fits); status != "True" {
-		t.Fatalf("Ready of the 63 character ScaledObject = %q (%s), want True", status, message)
-	}
-	if err := admin.Delete(ctx, scaledObject(fits)); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "the 63 character ScaledObject and its HPA are gone", 2*time.Minute, func() bool {
-		so := scaledObject(fits)
-		hpa := &autoscalingv2.HorizontalPodAutoscaler{}
-		return admin.Get(ctx, client.ObjectKeyFromObject(so), so) != nil &&
-			admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "keda-hpa-" + fits}, hpa) != nil
+	// KEDA makes the HPA inside its reconcile and writes Ready after it, so both are awaited.
+	eventually(t, "KEDA makes the HPA of a ScaledObject named with 63 characters and reports it ready", 2*time.Minute, func() bool {
+		made, err := hpaOf(fits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, _ := readyCondition(t, ns, fits)
+		return made && status == "True"
 	})
 
-	if err := admin.Create(ctx, scaledObject(tooLong)); err != nil {
+	tooLong := strings.Repeat("b", 64)
+	long := scaledObject(tooLong, "long")
+	if err := admin.Create(ctx, long); err != nil {
 		t.Fatalf("create a ScaledObject named with 64 characters: %v", err)
 	}
-	// KEDA writes Ready only after its reconcile ran, so the absence of the HPA is read
+	// The cause, without KEDA: the API server refuses the label KEDA writes on it.
+	labelled := long.DeepCopy()
+	labelled.SetLabels(map[string]string{"scaledobject.keda.sh/name": tooLong})
+	if err := admin.Update(ctx, labelled, client.DryRunAll); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "must be no more than 63") {
+		t.Fatalf("dry run of the label KEDA writes on a 64 character ScaledObject: %v, want the 63 character refusal", err)
+	}
+	// KEDA writes Ready only after its reconcile ran, so the missing HPA and label are read
 	// after that signal, not after a wait.
 	eventually(t, "KEDA reports the 64 character ScaledObject not ready", 2*time.Minute, func() bool {
 		status, _ := readyCondition(t, ns, tooLong)
@@ -109,11 +117,14 @@ func TestKEDAReconcilesScaledObjectNamesUpToSixtyThreeCharacters(t *testing.T) {
 	if _, message := readyCondition(t, ns, tooLong); !strings.Contains(message, "scaledObjectName label") {
 		t.Errorf("Ready message of the 64 character ScaledObject = %q, want the label failure", message)
 	}
-	hpas := &autoscalingv2.HorizontalPodAutoscalerList{}
-	if err := admin.List(ctx, hpas, client.InNamespace(ns)); err != nil {
+	stored := long.DeepCopy()
+	if err := admin.Get(ctx, client.ObjectKeyFromObject(stored), stored); err != nil {
 		t.Fatal(err)
 	}
-	if len(hpas.Items) != 0 {
-		t.Errorf("KEDA made %d HPAs for a ScaledObject named with 64 characters", len(hpas.Items))
+	if v, ok := stored.GetLabels()["scaledobject.keda.sh/name"]; ok {
+		t.Errorf("the 64 character ScaledObject carries the label KEDA writes: %q", v)
+	}
+	if made, err := hpaOf(tooLong); err != nil || made {
+		t.Errorf("KEDA made the HPA of a ScaledObject named with 64 characters (err %v)", err)
 	}
 }

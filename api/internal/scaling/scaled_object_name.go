@@ -10,11 +10,14 @@ import (
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 )
 
-// CheckScaledObjectName refuses autoscaling for an app whose ScaledObject name would be longer
-// than KEDA reconciles. Every path that accepts autoscaling (the deploy and the scale request)
-// asks it before anything is saved, so the renderer, promotion, rollback and domain removal
-// never meet such a name. Fixed replicas make no ScaledObject and need no check.
-func CheckScaledObjectName(project, app string) *loopruntimeerrors.LoopRuntimeError {
+// CheckScaledObjectName refuses the autoscaling as of an app when the renderer would make a
+// ScaledObject for it (manifests.RendersScaledObject) whose name is longer than KEDA
+// reconciles. The deploy and the scale request ask it before they store anything. Autoscaling
+// that makes no ScaledObject, and fixed replicas (a nil as), are not refused.
+func CheckScaledObjectName(project, app string, as *manifests.AutoscalingConfig) *loopruntimeerrors.LoopRuntimeError {
+	if !manifests.RendersScaledObject(as) {
+		return nil
+	}
 	name := manifests.ScaledObjectName(project, app)
 	excess := len(name) - manifests.MaxScaledObjectName
 	if excess <= 0 {
@@ -25,6 +28,6 @@ func CheckScaledObjectName(project, app string) *loopruntimeerrors.LoopRuntimeEr
 		unit = "character"
 	}
 	return loopruntimeerrors.NewLoopRuntimeError("SCALED_OBJECT_NAME_TOO_LONG", fmt.Sprintf(
-		"app '%s' of project '%s' cannot autoscale: its ScaledObject %s has %d characters, and KEDA reconciles at most %d. Shorten the app or project name by %d %s, or use fixed replicas.",
+		"app '%s' of project '%s' cannot scale this way: its ScaledObject %s has %d characters, and KEDA reconciles at most %d. Shorten the app or project name by %d %s, or use fixed replicas.",
 		app, project, name, len(name), manifests.MaxScaledObjectName, excess, unit))
 }

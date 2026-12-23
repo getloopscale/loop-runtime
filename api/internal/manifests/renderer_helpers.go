@@ -60,6 +60,13 @@ func ScaledObjectName(project, app string) string {
 	return resourceName(project, app) + "-scaledobject"
 }
 
+// RendersScaledObject reports whether the renderer makes a ScaledObject for an app with
+// autoscaling as: the one decision maybeAutoscaler takes and the API checks the ScaledObject's
+// name by (scaling.CheckScaledObjectName).
+func RendersScaledObject(as *AutoscalingConfig) bool {
+	return isScaleToZero(as)
+}
+
 // WorkloadName is the name of the Deployment or Rollout the renderer makes for an app of a
 // project: the name Argo CD reports the app's health under.
 func WorkloadName(project, app string) string {
@@ -153,7 +160,7 @@ func maybeAutoscaler(docs *docSet, ri renderScope, app AppManifestInput) {
 	if app.Autoscaling == nil {
 		return
 	}
-	if isScaleToZero(app.Autoscaling) {
+	if RendersScaledObject(app.Autoscaling) {
 		docs.add(buildScaledObject(ri, app))
 		if app.Type == ServiceTypeServer || app.Type == "" {
 			docs.add(buildHTTPScaledObject(ri, app))

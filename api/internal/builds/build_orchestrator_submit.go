@@ -13,6 +13,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/events"
+	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/getloopscale/loop-runtime/api/internal/scaling"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
@@ -386,7 +387,8 @@ func enforceScaling(ctx context.Context, projectID string, apps []deploycontract
 		hasAutoscaling := a.Autoscaling != nil
 
 		if hasAutoscaling {
-			if err := scaling.CheckScaledObjectName(projectID, a.Name); err != nil {
+			as := &manifests.AutoscalingConfig{MinReplicas: a.Autoscaling.MinReplicas, MaxReplicas: a.Autoscaling.MaxReplicas}
+			if err := scaling.CheckScaledObjectName(projectID, a.Name, as); err != nil {
 				return err
 			}
 		}
