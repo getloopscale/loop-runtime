@@ -190,6 +190,15 @@ check status-without-rebind-command StatusBinding property:GenNeverRegresses 10
 check status-without-rebind-cell StatusBinding invariant:NoForeignBinding 10
 check status-without-no-pending StatusBinding property:ApplyKept 10
 check status-without-rebind-request StatusBinding property:LatestHeard 10
+# The registration as an actor (epoch and tombstone): the emitter reports whatever it
+# says, a rebind is acknowledged in any epoch, a status of an epoch never placed issues
+# nothing. status-binding-registration took 129s on 4 local workers.
+check status-binding-registration StatusBinding pass 20
+check status-binding-registration-resource StatusBinding pass 10
+check status-binding-liveness-registration StatusBinding pass 20
+check status-without-emit-always StatusBinding property:LatestHeard 10
+check status-without-rebind-any-epoch StatusBinding invariant:EpochRefusalsBounded 10
+check status-without-stale-epoch StatusBinding invariant:NoRebindFromUnplacedEpoch 10
 
 # Protection and DELETE of one object on the apply journal (#1071).
 check apply-protection ApplyProtection pass 10
@@ -279,6 +288,7 @@ else
   check status-binding-deep StatusBinding pass 240
   check status-binding-resources-deep StatusBinding pass 240
   check status-binding-liveness-deep StatusBinding pass 240
+  check status-binding-registration-deep StatusBinding pass 240
 fi
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then

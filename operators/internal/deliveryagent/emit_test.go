@@ -406,9 +406,8 @@ func updateRegistration(t *testing.T, e *env, change func(*loopruntimev1.Environ
 
 // What is not the environment's to report is not reported: an environment with no
 // release, one registered in another cell, one with two registrations or two App
-// namespaces, a release that names another environment or another tenant, and a release
-// the cell no longer authorizes (under a tombstone, or of an epoch the registration left).
-// An environment that cannot be reported does not keep the others from being reported.
+// namespaces, and a release that names another environment or another tenant. An
+// environment that cannot be reported does not keep the others from being reported.
 func TestAgentReportsOnlyTheReleasesOfItsEnvironments(t *testing.T) {
 	bare := newEnv(t, 1)
 	elsewhere := newEnv(t, 1)
@@ -427,14 +426,6 @@ func TestAgentReportsOnlyTheReleasesOfItsEnvironments(t *testing.T) {
 		extra.Name, extra.UID = twoApps.namespace+"-extra", "00000000-0000-4000-8000-0000000000ee"
 		s.Namespaces = append(s.Namespaces, extra)
 	})
-	tombstoned := newEnv(t, 1)
-	delivered(t, tombstoned)
-	updateRegistration(t, tombstoned, func(s *loopruntimev1.EnvironmentRegistrationSpec) {
-		s.Tombstone = &loopruntimev1.EnvironmentTombstone{DeletedUpToEpoch: 1}
-	})
-	moved := newEnv(t, 1)
-	delivered(t, moved)
-	updateRegistration(t, moved, func(s *loopruntimev1.EnvironmentRegistrationSpec) { s.Epoch = 2 })
 	foreign := newEnv(t, 1)
 	delivered(t, foreign)
 	otherTenant := newEnv(t, 1)
@@ -454,7 +445,7 @@ func TestAgentReportsOnlyTheReleasesOfItsEnvironments(t *testing.T) {
 	}))
 	for name, e := range map[string]*env{
 		"no release": bare, "another cell": elsewhere, "two registrations": twice, "two App namespaces": twoApps,
-		"under a tombstone": tombstoned, "an epoch left": moved, "another environment": foreign, "another tenant": otherTenant,
+		"another environment": foreign, "another tenant": otherTenant,
 	} {
 		if got := g.statusesOf(e); len(got) != 0 {
 			t.Errorf("%s: statuses %+v, want none", name, got)
@@ -465,6 +456,31 @@ func TestAgentReportsOnlyTheReleasesOfItsEnvironments(t *testing.T) {
 	}
 	if rec := bare.statusRecord(t); rec != nil {
 		t.Fatalf("record %+v for an environment with no release, want none", rec.Spec)
+	}
+}
+
+// The emitter reports a live release whatever the registration says (StatusBinding.tla,
+// CheckEmitAlways): after a tombstone, or with the registration at a later epoch, the
+// API may still accept the release's status, so a Ready that turned false still
+// reaches it.
+func TestAgentReportsAReleaseWhateverTheRegistrationSays(t *testing.T) {
+	tombstoned := newEnv(t, 1)
+	delivered(t, tombstoned)
+	updateRegistration(t, tombstoned, func(s *loopruntimev1.EnvironmentRegistrationSpec) {
+		s.Tombstone = &loopruntimev1.EnvironmentTombstone{DeletedUpToEpoch: 1}
+	})
+	moved := newEnv(t, 1)
+	delivered(t, moved)
+	updateRegistration(t, moved, func(s *loopruntimev1.EnvironmentRegistrationSpec) { s.Epoch = 2 })
+	for _, e := range []*env{tombstoned, moved} {
+		setReady(t, e, metav1.ConditionFalse, e.release(t).Generation)
+	}
+	g := &gateway{}
+	emit(t, newAgent(t, g, nil))
+	for name, e := range map[string]*env{"under a tombstone": tombstoned, "an epoch left": moved} {
+		if got := g.statusesOf(e); len(got) != 1 || got[0].Ready || got[0].PlacementEpoch != 1 {
+			t.Errorf("%s: statuses %+v, want one at epoch 1, not ready", name, got)
+		}
 	}
 }
 
@@ -480,5 +496,141 @@ func TestAgentStopsReportingWhenTheGatewayDoesNotServeTheCell(t *testing.T) {
 		if err := newAgent(t, g, nil).Emit(context.Background()); !errors.Is(err, deliveryagent.ErrNotServed) {
 			t.Fatalf("%s: Emit = %v, want ErrNotServed", code, err)
 		}
+	}
+}
+
+// blockingReports is the gateway double with a report that waits for release, and a
+// signal for every claim.
+type blockingReports struct {
+	*gateway
+	reporting chan struct{} // a report reached the gateway
+	release   chan struct{} // the report answers
+	claimed   chan struct{} // a claim reached the gateway
+}
+
+func (b *blockingReports) ReportStatus(ctx context.Context, st cellapi.Status) error {
+	b.reporting <- struct{}{}
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return b.gateway.ReportStatus(ctx, st)
+}
+
+func (b *blockingReports) Claim(ctx context.Context, batch int32) ([]cellapi.Command, error) {
+	select {
+	case b.claimed <- struct{}{}:
+	case <-ctx.Done():
+	}
+	return b.gateway.Claim(ctx, batch)
+}
+
+// The claim loop and the reporter, run together on one agent as the manager runs them,
+// never wait for each other: claims go on while a report hangs at the gateway, and
+// reports go on while every claim fails.
+func TestClaimsAndReportsDoNotWaitForEachOther(t *testing.T) {
+	e := newEnv(t, 1)
+	delivered(t, e)
+	g := &blockingReports{
+		gateway:   &gateway{claimErr: errLost},
+		reporting: make(chan struct{}), release: make(chan struct{}), claimed: make(chan struct{}),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a := newAgent(t, nil, func(c *deliveryagent.Config) {
+		c.Gateway = g
+		c.Sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+	})
+	done := make(chan struct{}, 2)
+	go func() { _ = a.Start(ctx); done <- struct{}{} }()
+	go func() { _ = a.Reporter().Start(ctx); done <- struct{}{} }()
+	defer func() {
+		cancel()
+		<-done
+		<-done
+	}()
+
+	<-g.reporting // a report hangs at the gateway
+	for range 3 {
+		<-g.claimed // and the claim loop goes on, every claim failing
+	}
+	g.release <- struct{}{}
+	<-g.reporting // the next report comes while claims still fail
+	g.release <- struct{}{}
+	<-g.reporting // and a third begins, so the second one was answered
+	if got := g.statusesOf(e); len(got) < 2 {
+		t.Fatalf("statuses %+v, want two reports while claims fail", got)
+	}
+}
+
+// failingList fails the reporter's listings of registrations a set number of times.
+type failingList struct {
+	client.Client
+	left int
+}
+
+func (f *failingList) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*loopruntimev1.EnvironmentRegistrationList); ok && f.left > 0 {
+		f.left--
+		return errLost
+	}
+	return f.Client.List(ctx, list, opts...)
+}
+
+// A report that cannot list the registrations backs off like one the gateway refuses,
+// and from StatusInterval again once a listing goes through.
+func TestReporterBacksOffWhenListingFails(t *testing.T) {
+	e := newEnv(t, 1)
+	delivered(t, e)
+	g := &gateway{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var waits []time.Duration
+	a := newAgent(t, g, func(c *deliveryagent.Config) {
+		c.Reader = &failingList{Client: agent, left: 2}
+		c.PollInterval, c.StatusInterval, c.MaxBackoff = time.Second, 2*time.Second, time.Minute
+		c.Sleep = func(_ context.Context, d time.Duration) error {
+			if waits = append(waits, d); len(waits) == 3 {
+				cancel()
+				return context.Canceled
+			}
+			return nil
+		}
+	})
+	if err := a.Reporter().Start(ctx); err != nil {
+		t.Fatalf("Start = %v", err)
+	}
+	want := []time.Duration{2 * time.Second, 4 * time.Second, 2 * time.Second}
+	if fmt.Sprint(waits) != fmt.Sprint(want) || len(g.statusesOf(e)) != 1 {
+		t.Fatalf("waits %v with statuses %+v, want %v and one status", waits, g.statusesOf(e), want)
+	}
+}
+
+// With StatusInterval above MaxBackoff, the reporter never waits less than StatusInterval,
+// refused or not.
+func TestReporterNeverBacksOffBelowStatusInterval(t *testing.T) {
+	e := newEnv(t, 1)
+	delivered(t, e)
+	forbidden := &cellapi.RefusalError{StatusCode: http.StatusForbidden, Code: cellapi.CodeForbidden, Message: "not served"}
+	g := &gateway{statusAnswers: map[string][]error{e.id.EnvironmentUID: {forbidden, forbidden, forbidden}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var waits []time.Duration
+	a := newAgent(t, g, func(c *deliveryagent.Config) {
+		c.PollInterval, c.StatusInterval, c.MaxBackoff = time.Second, 10*time.Second, 3*time.Second
+		c.Sleep = func(_ context.Context, d time.Duration) error {
+			if waits = append(waits, d); len(waits) == 3 {
+				cancel()
+				return context.Canceled
+			}
+			return nil
+		}
+	})
+	if err := a.Reporter().Start(ctx); err != nil {
+		t.Fatalf("Start = %v", err)
+	}
+	want := []time.Duration{10 * time.Second, 10 * time.Second, 10 * time.Second}
+	if fmt.Sprint(waits) != fmt.Sprint(want) {
+		t.Fatalf("waits %v, want %v", waits, want)
 	}
 }

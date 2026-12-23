@@ -65,7 +65,10 @@ func (r *Reporter) Start(ctx context.Context) error {
 // refused while an acknowledgement or a rebind was still to come, is followed by another
 // one the API can accept). Each status carries a sequence of its own, reserved in the
 // environment's EnvironmentStatusRecord, so a status sent again is never one the API
-// already accepted. An environment whose status could not be sent is logged and left to
+// already accepted. A release is reported whatever the registration says of its epoch
+// or tombstone (StatusBinding.tla, CheckEmitAlways): the API judges the status by the
+// key it acknowledged, and a filter of the emitter's own would silence a pair the API
+// still hears. An environment whose status could not be sent is logged and left to
 // the next emission; only a gateway that stops serving the cell ends the emission, with
 // ErrNotServed.
 func (a *Agent) Emit(ctx context.Context) error {
@@ -104,36 +107,15 @@ func (a *Agent) Emit(ctx context.Context) error {
 // targetOf is the App namespace and identity of an environment from its registrations in
 // the cell, or why there is none to report: as for a command, exactly one registration
 // with exactly one App namespace.
-func targetOf(regs []loopruntimev1.EnvironmentRegistration, environmentUID, cellID string) (reported, string) {
+func targetOf(regs []loopruntimev1.EnvironmentRegistration, environmentUID, cellID string) (target, string) {
 	if len(regs) != 1 {
-		return reported{}, fmt.Sprintf("environment %s has %d registrations in cell %s", environmentUID, len(regs), cellID)
+		return target{}, fmt.Sprintf("environment %s has %d registrations in cell %s", environmentUID, len(regs), cellID)
 	}
 	app := appNamespaces(regs[0])
 	if len(app) != 1 {
-		return reported{}, fmt.Sprintf("the registration of environment %s has %d App namespaces", environmentUID, len(app))
+		return target{}, fmt.Sprintf("the registration of environment %s has %d App namespaces", environmentUID, len(app))
 	}
-	return reported{target: target{namespace: app[0], identity: regs[0].Spec.Identity}, reg: regs[0].Spec}, ""
-}
-
-// reported is an environment the emitter reports: where its release is, and the
-// registration that authorizes it.
-type reported struct {
-	target
-	reg loopruntimev1.EnvironmentRegistrationSpec
-}
-
-// unauthorized is why the cell does not authorize the release r, or "": a release under
-// the registration's tombstone, or of another epoch than the registration's. The agent
-// fails or gives back any command for such a key (Agent.target), so a status of it would
-// only make the API issue a rebind the agent refuses, again at every report.
-func (t reported) unauthorized(r *loopruntimev1.EnvironmentRelease) string {
-	switch {
-	case t.reg.Tombstone != nil && t.reg.Tombstone.DeletedUpToEpoch >= r.Spec.Epoch:
-		return fmt.Sprintf("the release is for epoch %d and the environment is deleted in the cell up to epoch %d", r.Spec.Epoch, t.reg.Tombstone.DeletedUpToEpoch)
-	case r.Spec.Epoch != t.reg.Epoch:
-		return fmt.Sprintf("the release is for epoch %d and the cell authorizes epoch %d", r.Spec.Epoch, t.reg.Epoch)
-	}
-	return ""
+	return target{namespace: app[0], identity: regs[0].Spec.Identity}, ""
 }
 
 // emit is one emission (StatusEmission.tla): observe the release, reserve the next
@@ -141,7 +123,7 @@ func (t reported) unauthorized(r *loopruntimev1.EnvironmentRelease) string {
 // again, and send only if the release is still the one observed (same UID and
 // resourceVersion, which never comes back). Otherwise the reservation is a gap: the
 // status is not sent, and the next emission observes again.
-func (a *Agent) emit(ctx context.Context, environmentUID string, t reported) error {
+func (a *Agent) emit(ctx context.Context, environmentUID string, t target) error {
 	observed, err := a.read(ctx, t.namespace)
 	switch {
 	case err != nil:
@@ -151,10 +133,6 @@ func (a *Agent) emit(ctx context.Context, environmentUID string, t reported) err
 	case observed.Spec.Identity != t.identity:
 		return fmt.Errorf("the release in namespace %s is environment %s's, not %s's",
 			t.namespace, observed.Spec.Identity.EnvironmentUID, t.identity.EnvironmentUID)
-	}
-	if why := t.unauthorized(observed); why != "" {
-		a.cfg.Log.V(1).Info("no status for the environment", "environment", environmentUID, "reason", why)
-		return nil
 	}
 	rec, err := a.records.Read(ctx, environmentUID)
 	if err != nil {

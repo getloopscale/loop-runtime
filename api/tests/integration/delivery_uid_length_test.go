@@ -116,7 +116,7 @@ func TestDeliveryUIDBoundMigratesADatabaseWithALongerUID(t *testing.T) {
 	tx, _ := f.beginAdmin(t)
 	ctx := context.Background()
 	// The database before 000095 knew none of the later delivery migrations either.
-	for _, down := range []string{"000099_delivery_status_binding.down.sql", "000098_delivery_worker_single_call.down.sql",
+	for _, down := range []string{"000100_delivery_status_unplaced_epoch.down.sql", "000099_delivery_status_binding.down.sql", "000098_delivery_worker_single_call.down.sql",
 		"000095_delivery_resource_uid_length.down.sql"} {
 		if _, err := tx.Exec(ctx, migrationStatements(t, down)); err != nil {
 			t.Fatalf("roll back %s: %v", down, err)

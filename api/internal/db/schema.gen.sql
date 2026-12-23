@@ -618,6 +618,16 @@ BEGIN
                         AND r.record_uid = p_record_uid) THEN
             RETURN 'stale';
         END IF;
+        -- A status of an epoch this cell never had a command of is stale and issues
+        -- nothing (StatusBinding CheckStaleEpoch): the API never placed that release here,
+        -- and a rebind would bind a release no command of the outbox wrote. Every command
+        -- of an epoch follows an apply of it, since a rebind carries the key last
+        -- acknowledged, so any command of the epoch in this cell places it.
+        IF NOT EXISTS (SELECT 1 FROM public.delivery_commands c
+                       WHERE c.environment_uid = p_environment_uid AND c.cell_id = p_cell_id
+                         AND c.placement_epoch = p_epoch) THEN
+            RETURN 'stale';
+        END IF;
         -- A pending apply keeps its intent, and its acknowledgement binds (CheckNoPending).
         IF EXISTS (SELECT 1 FROM public.delivery_commands c
                    WHERE c.environment_uid = p_environment_uid AND c.cell_id = p_cell_id

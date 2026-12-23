@@ -294,7 +294,12 @@ func (a *Agent) target(ctx context.Context, cmd cellapi.Command) (target, *outco
 		return target{}, &o
 	}
 	reg := found[0]
+	// A rebind binds identities only, and is acknowledged in any epoch
+	// (StatusBinding.tla, CheckRebindAnyEpoch): refused like an apply, under a
+	// tombstone or after the registration moved on, every status of a new record
+	// would issue another rebind refused the same way, without end.
 	switch {
+	case cmd.Kind == cellapi.CommandRebind:
 	case reg.Spec.Tombstone != nil && reg.Spec.Tombstone.DeletedUpToEpoch >= cmd.PlacementEpoch:
 		o := failWith("environment %s is deleted in the cell up to epoch %d", cmd.EnvironmentUID, reg.Spec.Tombstone.DeletedUpToEpoch)
 		return target{}, &o

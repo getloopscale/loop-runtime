@@ -156,6 +156,46 @@ func TestDeliveryStatusOfAnUnboundPairIssuesARebind(t *testing.T) {
 	}
 }
 
+// CheckStaleEpoch: a status of a pair the API has not bound, for an epoch this cell never
+// had a command of, is stale and issues no rebind (migration 000100), also when another
+// cell has that epoch. Its pair is not retired, so the same status sent again is stale
+// again; a status of the placed epoch still issues the rebind.
+func TestDeliveryStatusOfAnEpochNeverPlacedIssuesNothing(t *testing.T) {
+	f, env := boundEnvironment(t, "rebind-unplaced")
+	before := f.cellState(t, env)
+	unplaced := f.statusPair(t, env, "uid-2", "rec-2", 1, 1)
+	unplaced.PlacementEpoch = env.PlacementEpoch + 1
+	f.wantStatus(t, unplaced, ports.ErrDeliveryStatusStale)
+	f.wantStatus(t, unplaced, ports.ErrDeliveryStatusStale)
+	if got := f.rebinds(t, env); len(got) != 0 {
+		t.Fatalf("rebinds = %+v after statuses of an epoch never placed, want none", got)
+	}
+	if cs := f.cellState(t, env); cs.BoundUID != before.BoundUID || cs.BoundRecordUID != before.BoundRecordUID ||
+		cs.BindingGeneration != before.BindingGeneration || cs.AcceptedSeq != before.AcceptedSeq {
+		t.Fatalf("cell state = %+v after statuses of an epoch never placed, want %+v", cs, before)
+	}
+	// The next epoch placed in another cell is still not placed in this one. The owner
+	// stores it, as a move will.
+	if _, err := f.admin.Exec(context.Background(), `WITH r AS (
+			INSERT INTO delivery_revisions (environment_uid, revision, tenant_id, placement_epoch, cell_id,
+				operation_id, operation_kind, request_digest, snapshot, snapshot_digest)
+			VALUES ($1, 2, $2, $3, 'cell-1', $4, 'move', repeat('a', 64), 'moved', encode(sha256('moved'), 'hex'))
+			RETURNING environment_uid, revision, tenant_id, placement_epoch, cell_id, snapshot_digest)
+		INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest)
+		SELECT tenant_id, environment_uid, cell_id, placement_epoch, revision, cell_id, 'apply', snapshot_digest FROM r`,
+		env.UID, doutTenant, unplaced.PlacementEpoch, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	f.wantStatus(t, unplaced, ports.ErrDeliveryStatusStale)
+	if got := f.rebinds(t, env); len(got) != 0 {
+		t.Fatalf("rebinds = %+v after a status of an epoch placed only in another cell, want none", got)
+	}
+	f.wantStatus(t, f.statusPair(t, env, "uid-2", "rec-2", 1, 1), ports.ErrDeliveryPairNotBound)
+	if got := f.rebinds(t, env); len(got) != 1 {
+		t.Fatalf("rebinds = %+v, want the one a status of the placed epoch issues", got)
+	}
+}
+
 // The pair is judged before the sequence: a new record counts from 1, far below what the
 // bound record reached, and its status must still issue the rebind.
 func TestDeliveryStatusIsJudgedOnItsPairBeforeItsSequence(t *testing.T) {

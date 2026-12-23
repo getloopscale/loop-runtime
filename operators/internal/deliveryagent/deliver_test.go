@@ -439,6 +439,46 @@ func TestAgentAcknowledgesTheRecordItReadBack(t *testing.T) {
 // StatusBinding's rebind: the agent writes no release, reads back the release and the record
 // after the claim, and acknowledges what it read. A rebind finds no release to bind when
 // there is none, and gives the command back without creating one.
+// A rebind binds identities only and is acknowledged in any epoch (StatusBinding.tla,
+// CheckRebindAnyEpoch): under a tombstone, after the registration moved to a later
+// epoch, and before it reached the rebind's epoch. Refused like an apply, the status of
+// every new record would issue another rebind refused the same way, without end.
+func TestAgentAcknowledgesARebindInAnyEpoch(t *testing.T) {
+	for name, change := range map[string]func(*loopruntimev1.EnvironmentRegistrationSpec){
+		"under a tombstone": func(s *loopruntimev1.EnvironmentRegistrationSpec) {
+			s.Tombstone = &loopruntimev1.EnvironmentTombstone{DeletedUpToEpoch: 1}
+		},
+		"after the registration moved on": func(s *loopruntimev1.EnvironmentRegistrationSpec) { s.Epoch = 2 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, 1)
+			g := &gateway{}
+			a := newAgent(t, g, nil)
+			apply := e.command(1, 1, "one")
+			first := wantAck(t, e, apply, roundOn(t, a, g, apply))
+			if err := cell.Admin.Delete(context.Background(), e.statusRecord(t)); err != nil {
+				t.Fatal(err)
+			}
+			updateRegistration(t, e, change)
+			rebind := e.command(1, 1, "one")
+			rebind.Kind = cellapi.CommandRebind
+			ack := wantAck(t, e, rebind, roundOn(t, a, g, rebind))
+			if ack.ResourceUID != first.ResourceUID || ack.RecordUID == first.RecordUID {
+				t.Fatalf("rebind acknowledged %+v after %+v, want the same release under the new record", ack, first)
+			}
+		})
+	}
+	// The registration behind the rebind's epoch: the rebind still binds what it reads.
+	e := newEnv(t, 1)
+	g := &gateway{}
+	a := newAgent(t, g, nil)
+	apply := e.command(1, 1, "one")
+	wantAck(t, e, apply, roundOn(t, a, g, apply))
+	ahead := e.command(2, 1, "one")
+	ahead.Kind = cellapi.CommandRebind
+	wantAck(t, e, ahead, roundOn(t, a, g, ahead))
+}
+
 func TestAgentRebindsWithoutWritingTheRelease(t *testing.T) {
 	e := newEnv(t, 1)
 	g := &gateway{}
