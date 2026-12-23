@@ -34,6 +34,7 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/envtestguard"
 )
 
 // The identities of cell delivery, as the admission-policies chart names them.
@@ -86,7 +87,7 @@ func Start(t testing.TB, extraCRDDirs ...string) *Cell {
 		ErrorIfCRDPathMissing: true,
 		BinaryAssetsDirectory: assets,
 	}
-	cfg, err := env.Start()
+	cfg, err := envtestguard.Start(env)
 	if err != nil {
 		t.Fatalf("start envtest: %v", err)
 	}

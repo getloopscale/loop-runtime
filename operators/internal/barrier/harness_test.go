@@ -47,6 +47,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/operators/internal/envtestguard"
 )
 
 // The tests run the barrier against a real API server and etcd (envtest, the versions the
@@ -124,7 +125,7 @@ func run(m *testing.M) (int, error) {
 		Set("audit-policy-file", policy).
 		Set("audit-log-path", auditPath).
 		Set("audit-log-mode", "blocking")
-	cfg, err := env.Start()
+	cfg, err := envtestguard.Start(env)
 	if err != nil {
 		return 0, fmt.Errorf("start envtest: %w", err)
 	}
