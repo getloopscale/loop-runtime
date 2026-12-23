@@ -338,6 +338,7 @@ else
   check apply-protocol-pause-deep ApplyProtocol pass 60
   check status-version-liveness-deep StatusVersion pass 240
   check status-version-certification-deep StatusVersion pass 240
+  check status-version-certification-liveness-deep StatusVersion pass 240
   check restore-recovery-deep RestoreRecovery pass 60
   check restore-recovery-deep-runs RestoreRecovery pass 60
 fi
