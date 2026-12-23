@@ -492,14 +492,22 @@ func TestStatusWriteKeepsWhatOtherWritersOwn(t *testing.T) {
 	}
 	// Another writer owns one condition of the status, under its own field manager.
 	held := read(t, key)
-	foreign := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": loopruntimev1.GroupVersion.String(), "kind": "EnvironmentRelease",
-		"metadata": map[string]any{"name": held.Name, "namespace": held.Namespace},
-		"status": map[string]any{"conditions": []any{map[string]any{
-			"type": "Foreign", "status": "True", "reason": "Test", "message": "", "lastTransitionTime": metav1.Now().UTC().Format("2006-01-02T15:04:05Z"),
-		}}},
-	}}
-	if err := admin.Status().Apply(context.Background(), client.ApplyConfigurationFromUnstructured(foreign), client.FieldOwner("another-writer")); err != nil {
+	// foreign is the other writer's apply of its condition, a fresh body each time: an apply
+	// writes the API server's answer back into the object it sends.
+	foreign := func(status ...string) *unstructured.Unstructured {
+		conditions := []any{}
+		for _, s := range status {
+			conditions = append(conditions, map[string]any{
+				"type": "Foreign", "status": s, "reason": "Test", "message": "", "lastTransitionTime": metav1.Now().UTC().Format("2006-01-02T15:04:05Z"),
+			})
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": loopruntimev1.GroupVersion.String(), "kind": "EnvironmentRelease",
+			"metadata": map[string]any{"name": held.Name, "namespace": held.Namespace},
+			"status":   map[string]any{"conditions": conditions},
+		}}
+	}
+	if err := admin.Status().Apply(context.Background(), client.ApplyConfigurationFromUnstructured(foreign("True")), client.FieldOwner("another-writer")); err != nil {
 		t.Fatal(err)
 	}
 	if err := step(t, rec, key); err != nil {
@@ -518,13 +526,10 @@ func TestStatusWriteKeepsWhatOtherWritersOwn(t *testing.T) {
 		}
 	}
 	// The other writer still changes and then removes its condition without forcing.
-	conditions := foreign.Object["status"].(map[string]any)["conditions"].([]any)
-	conditions[0].(map[string]any)["status"] = "False"
-	if err := admin.Status().Apply(context.Background(), client.ApplyConfigurationFromUnstructured(foreign), client.FieldOwner("another-writer")); err != nil {
+	if err := admin.Status().Apply(context.Background(), client.ApplyConfigurationFromUnstructured(foreign("False")), client.FieldOwner("another-writer")); err != nil {
 		t.Fatalf("the other writer changed its own condition: %v", err)
 	}
-	foreign.Object["status"] = map[string]any{"conditions": []any{}}
-	if err := admin.Status().Apply(context.Background(), client.ApplyConfigurationFromUnstructured(foreign), client.FieldOwner("another-writer")); err != nil {
+	if err := admin.Status().Apply(context.Background(), client.ApplyConfigurationFromUnstructured(foreign()), client.FieldOwner("another-writer")); err != nil {
 		t.Fatalf("the other writer removed its own condition: %v", err)
 	}
 	if held = read(t, key); meta.FindStatusCondition(held.Status.Conditions, "Foreign") != nil || held.Status.Intent == nil {
