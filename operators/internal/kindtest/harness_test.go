@@ -703,28 +703,32 @@ func (l *refusalLog) record(next http.Handler) http.Handler {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		rec := httptest.NewRecorder()
 		next.ServeHTTP(rec, r)
+		// The answer is kept before the API server receives it: a write stored after an
+		// admission is always found in the log.
+		l.keep(body, rec.Body.Bytes())
 		for k, v := range rec.Header() {
 			w.Header()[k] = v
 		}
 		w.WriteHeader(rec.Code)
 		_, _ = w.Write(rec.Body.Bytes())
-
-		var req, resp admissionv1.AdmissionReview
-		if json.Unmarshal(body, &req) != nil || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || req.Request == nil || resp.Response == nil {
-			return
-		}
-		l.mu.Lock()
-		if l.answers == nil {
-			l.answers = map[string]bool{}
-		}
-		l.answers[writeKey(req.Request)] = resp.Response.Allowed
-		l.mu.Unlock()
-		out := scaleRefusal{Namespace: req.Request.Namespace, User: req.Request.UserInfo.Username, Key: writeKey(req.Request), Retry: retryKey(req.Request), Allowed: resp.Response.Allowed}
-		if resp.Response.Result != nil {
-			out.Message = resp.Response.Result.Message
-		}
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		l.refused = append(l.refused, out)
 	})
+}
+
+// keep records the guard's answer in response to the review in request.
+func (l *refusalLog) keep(request, response []byte) {
+	var req, resp admissionv1.AdmissionReview
+	if json.Unmarshal(request, &req) != nil || json.Unmarshal(response, &resp) != nil || req.Request == nil || resp.Response == nil {
+		return
+	}
+	out := scaleRefusal{Namespace: req.Request.Namespace, User: req.Request.UserInfo.Username, Key: writeKey(req.Request), Retry: retryKey(req.Request), Allowed: resp.Response.Allowed}
+	if resp.Response.Result != nil {
+		out.Message = resp.Response.Result.Message
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.answers == nil {
+		l.answers = map[string]bool{}
+	}
+	l.answers[out.Key] = out.Allowed
+	l.refused = append(l.refused, out)
 }

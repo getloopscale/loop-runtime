@@ -225,9 +225,9 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	// The retry asks for the same replicas of the same workload, with the resourceVersion of
 	// the read after the conflict, not the held one.
 	eventually(t, "the guard refuses the HPA's retry", 30*time.Second, func() bool {
-		if n := replicasOf(t, s.ns, "web"); n != 0 {
-			t.Fatalf("the paused workload left 0 for %d replicas", n)
-		}
+		// The replicas are read first: a retry stored by then was admitted, and its answer
+		// was kept before the API server received it.
+		n := replicasOf(t, s.ns, "web")
 		for _, r := range scaleRefusals.since(before) {
 			if r.Retry == retry && r.Key != key {
 				if r.Allowed {
@@ -235,6 +235,9 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 				}
 				return true
 			}
+		}
+		if n != 0 {
+			t.Fatalf("the paused workload left 0 for %d replicas", n)
 		}
 		return false
 	})
