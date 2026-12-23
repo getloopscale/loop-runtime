@@ -1,25 +1,27 @@
 // SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
-// Package scalebounds keeps a paused workload at its paused count.
+// Package scalebounds keeps a workload's replicas within the bounds of its canonical
+// ScaledObject, with a pause as the bounds of its paused count.
 //
-// A workload of an environment is scaled by one canonical ScaledObject. The pause sets
-// PausedReplicasAnnotation on it; KEDA then scales the workload to that count, deletes the HPA
-// it derived and reports Paused=True. That does not stop a write of /scale decided before the
-// pause. The resourceVersion an attempt carries orders it after every write it read; it does
-// not bind the decision to the read it was made on. The HPA controller retries a write that
+// A workload of an environment is scaled by one canonical ScaledObject. KEDA and the HPA it
+// derives write the workload's scale, each on a decision it made on an earlier read. The
+// resourceVersion an attempt carries orders it after every write it read; it does not bind the
+// decision to the configuration it was made under. The HPA controller retries a write that
 // conflicts with a fresh read and the same desired count, and KEDA reads the scale right before
-// it writes, on a decision it made earlier. So a write decided before the pause can be stored
-// after it, whatever resourceVersion it carried.
+// it writes, on a decision it made earlier. So a write decided under an older configuration (a
+// minimum raised by a mode change, or a pause) can be stored after it, whatever resourceVersion
+// it carried.
 //
-// The admission webhook closes that gap: while the canonical ScaledObject of a Deployment
-// carries PausedReplicasAnnotation, it admits a Deployment created, or its replicas changed
-// through the Deployment or its scale subresource, only at the paused count, whoever writes
-// it, and refuses to delete the Deployment. Before the ScaledObject exists, the replicas do
-// not change at all. An attempt refused there drops its decision. An update admitted before
-// the pause still carries the resourceVersion it read, so Chain.CertifyPause ends those with a
-// conditional write before it certifies the pause; a CREATE admitted before it finds the name
-// taken, since the Deployment cannot be deleted during the pause.
+// The admission webhook closes that gap with one rule for every writer, the operator
+// included: it admits a Deployment created, or its replicas changed through the Deployment or
+// its scale subresource, only within BoundsOf its canonical ScaledObject. While the ScaledObject
+// is paused, the bounds are the paused count and the Deployment cannot be deleted. Before the
+// ScaledObject exists, the replicas do not change at all. An attempt refused there drops its
+// decision. An update admitted under an older configuration still carries the resourceVersion
+// it read, so Chain.CertifyPause and Chain.CertifyFloor end those with a conditional write; a
+// CREATE admitted before a pause finds the name taken, since the Deployment cannot be deleted
+// during the pause.
 package scalebounds
 
 import (
@@ -30,6 +32,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
@@ -46,7 +49,7 @@ const (
 	// PausedReplicasAnnotation pauses a ScaledObject at its value (KEDA 2.16).
 	PausedReplicasAnnotation = "autoscaling.keda.sh/paused-replicas"
 	// WebhookName is the name the admission webhook is registered under.
-	WebhookName = "paused-scale.runtime.getloopscale.com"
+	WebhookName = "scale-bounds.runtime.getloopscale.com"
 	// scaledObjectSuffix makes the canonical ScaledObject's name from its target's, as the
 	// renderer names it (api/internal/manifests/renderer_deployment.go).
 	scaledObjectSuffix = "-scaledobject"
@@ -60,7 +63,8 @@ var ScaledObjectGVK = schema.GroupVersionKind{Group: "keda.sh", Version: "v1alph
 // ScaledObjectName is the name of the canonical ScaledObject of the workload named target.
 func ScaledObjectName(target string) string { return target + scaledObjectSuffix }
 
-// Admission keeps the Deployments whose canonical ScaledObject is paused at the paused count.
+// Admission keeps the replicas of the Deployments within the bounds of their canonical
+// ScaledObject.
 type Admission struct {
 	// Reader reads the ScaledObject from the API server. A cached read can miss a pause the
 	// operator applied a moment before, and admit a write the pause should refuse.
@@ -182,23 +186,103 @@ func (a Admission) Decide(ctx context.Context, req *admissionv1.AdmissionRequest
 		}
 		return allow
 	}
-	paused, ok, err := pausedCount(so)
+	b, ok, err := BoundsOf(so)
 	if err != nil {
-		return deny("cannot tell whether deployment %s/%s is paused: %v", req.Namespace, name, err)
+		return deny("cannot tell the replica bounds of deployment %s/%s: %v", req.Namespace, name, err)
 	}
 	if !ok {
 		return allow
 	}
 	if req.Operation == admissionv1.Delete || completesDeletion(req) {
+		if !b.Paused {
+			return allow
+		}
 		// A Deployment deleted during the pause would let a CREATE admitted before the pause be
 		// stored: its ScaledObject goes first.
 		return deny("deployment %s/%s is paused by ScaledObject %s; delete the ScaledObject first", req.Namespace, name, ScaledObjectName(name))
 	}
-	if after != paused {
-		return deny("deployment %s/%s is paused at %d replicas by ScaledObject %s; %d is refused",
-			req.Namespace, name, paused, ScaledObjectName(name), after)
+	if after < b.Min || after > b.Max {
+		if b.Paused {
+			return deny("deployment %s/%s is paused at %d replicas by ScaledObject %s; %d is refused",
+				req.Namespace, name, b.Min, ScaledObjectName(name), after)
+		}
+		return deny("ScaledObject %s bounds the replicas of deployment %s/%s to %d..%d; %d is refused",
+			ScaledObjectName(name), req.Namespace, name, b.Min, b.Max, after)
 	}
 	return allow
+}
+
+// Bounds are the replica counts a write may store under a canonical ScaledObject: Min..Max,
+// both included. A paused ScaledObject bounds them to its paused count.
+type Bounds struct {
+	Min, Max int32
+	Paused   bool
+}
+
+// KEDA 2.16's defaults: a missing minReplicaCount is 0 and a missing maxReplicaCount is 100
+// (apis/keda/v1alpha1, ScaledObjectSpec).
+const kedaDefaultMax = 100
+
+// BoundsOf reads the bounds of a ScaledObject. They hold every count KEDA 2.16 writes for its
+// configuration (pkg/scaling/executor/scale_scaledobjects.go) and every count of the HPA it
+// derives (minReplicaCount, or 1 when it is 0, to maxReplicaCount):
+//   - the paused count, while PausedReplicasAnnotation is set;
+//   - minReplicaCount when the workload falls below it, and idleReplicaCount, below it, when
+//     the triggers are inactive;
+//   - minReplicaCount, or 1 when it is 0, when the triggers activate a workload at zero;
+//   - fallback.replicas when a scaler fails, if it is set and not 0.
+//
+// A ScaledObject being deleted bounds nothing (ok is false): the garbage collector may wait
+// on the deletion of the Deployment it owns. A field it cannot read is an error.
+func BoundsOf(so *unstructured.Unstructured) (b Bounds, ok bool, err error) {
+	if so.GetDeletionTimestamp() != nil {
+		return Bounds{}, false, nil
+	}
+	paused, isPaused, err := pausedCount(so)
+	if err != nil {
+		return Bounds{}, false, err
+	}
+	if isPaused {
+		return Bounds{Min: paused, Max: paused, Paused: true}, true, nil
+	}
+	count := func(fields ...string) (int32, bool, error) {
+		v, found, err := unstructured.NestedFieldNoCopy(so.Object, append([]string{"spec"}, fields...)...)
+		if err != nil || !found || v == nil {
+			return 0, false, err
+		}
+		n, isInt := v.(int64)
+		if !isInt || n < 0 || n > 1<<31-1 {
+			return 0, false, fmt.Errorf("ScaledObject %s/%s: spec.%s is %v, not a replica count",
+				so.GetNamespace(), so.GetName(), strings.Join(fields, "."), v)
+		}
+		return int32(n), true, nil
+	}
+	minimum, _, err := count("minReplicaCount")
+	if err != nil {
+		return Bounds{}, false, err
+	}
+	maximum, found, err := count("maxReplicaCount")
+	if err != nil {
+		return Bounds{}, false, err
+	}
+	if !found {
+		maximum = kedaDefaultMax
+	}
+	b = Bounds{Min: minimum, Max: maximum}
+	if minimum == 0 && b.Max < 1 {
+		b.Max = 1
+	}
+	if idle, found, err := count("idleReplicaCount"); err != nil {
+		return Bounds{}, false, err
+	} else if found && idle < b.Min {
+		b.Min = idle
+	}
+	if fallback, found, err := count("fallback", "replicas"); err != nil {
+		return Bounds{}, false, err
+	} else if found && fallback != 0 {
+		b.Min, b.Max = min(b.Min, fallback), max(b.Max, fallback)
+	}
+	return b, true, nil
 }
 
 // ScaledObjectOf reads the canonical ScaledObject of the workload named target, or nil when

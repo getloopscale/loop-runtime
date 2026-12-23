@@ -14,9 +14,10 @@ import (
 // one is the code before the guard: the resourceVersion alone does not keep a pause.
 var mutants = []mutationtest.Mutant{
 	{Name: "the guard admits every change of replicas", Edits: []mutationtest.Edit{
-		{File: "admission.go", From: "\tif after != paused {\n", To: "\tif false {\n"}},
-		CaughtBy: []string{"TestLateAutoscalerWriteCannotLeaveThePause", "TestCertificationEndsAWriteAdmittedBeforeThePause", "TestPausedReplicasChangeOnlyToThePausedCount"},
-		Cause:    "want the guard's refusal"},
+		{File: "admission.go", From: "\tif after < b.Min || after > b.Max {\n", To: "\tif false {\n"}},
+		CaughtBy: []string{"TestLateAutoscalerWriteCannotLeaveThePause", "TestCertificationEndsAWriteAdmittedBeforeThePause", "TestPausedReplicasChangeOnlyToThePausedCount",
+			"TestReplicasStayWithinTheScaledObjectBounds", "TestOperatorWriteOutsideTheBoundsIsRefused", "TestLateHPAWriteAfterModeChangeKeepsCapacity"},
+		Cause: "want the guard's refusal"},
 	{Name: "the guard ignores the scale subresource", Edits: []mutationtest.Edit{
 		{File: "admission.go", From: `if req.SubResource != "" && req.SubResource != "scale" {`, To: `if req.SubResource != "" {`}},
 		CaughtBy: []string{"TestLateAutoscalerWriteCannotLeaveThePause", "TestPausedReplicasChangeOnlyToThePausedCount"},
@@ -37,9 +38,9 @@ var mutants = []mutationtest.Mutant{
 		{File: "admission.go", From: "\tso, err := ScaledObjectOf(ctx, a.Reader, req.Namespace, name)\n\tif err != nil {\n\t\treturn deny(", To: "\tso, err := ScaledObjectOf(ctx, a.Reader, req.Namespace, name)\n\tif err != nil {\n\t\treturn allow\n\t\treturn deny("}},
 		CaughtBy: []string{"TestFailedReadOfTheScaledObjectRefusesTheChange"},
 		Cause:    "admitted although the ScaledObject could not be read"},
-	{Name: "the guard fails open on an unreadable paused count", Edits: []mutationtest.Edit{
-		{File: "admission.go", From: "\tpaused, ok, err := pausedCount(so)\n\tif err != nil {\n\t\treturn deny(", To: "\tpaused, ok, err := pausedCount(so)\n\tif err != nil {\n\t\treturn allow\n\t\treturn deny("}},
-		CaughtBy: []string{"TestUnreadablePausedCountRefusesTheChange"},
+	{Name: "the guard fails open on unreadable bounds", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: "\tb, ok, err := BoundsOf(so)\n\tif err != nil {\n\t\treturn deny(", To: "\tb, ok, err := BoundsOf(so)\n\tif err != nil {\n\t\treturn allow\n\t\treturn deny("}},
+		CaughtBy: []string{"TestUnreadablePausedCountRefusesTheChange", "TestUnreadableBoundRefusesTheChange"},
 		Cause:    "refus"},
 	{Name: "the certification does not write the deployment", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "if _, err := p.Writer.Update(ctx, dep); err != nil {", To: "if err := error(nil); err != nil {"},
@@ -51,7 +52,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestCertificationWaitsForEveryCondition"},
 		Cause:    "before KEDA reports the pause"},
 	{Name: "the certification does not check the registration", Edits: []mutationtest.Edit{
-		{File: "pause.go", From: "if err := Installed(ctx, p.Reader, p.Registration, p.Guard); err != nil {", To: "if err := Installed(ctx, p.Reader, p.Registration, p.Guard); err != nil && false {"}},
+		{File: "pause.go", From: "if err := Installed(ctx, p.Reader, p.Registration, p.Guard); err != nil {\n\t\treturn err\n", To: "if err := Installed(ctx, p.Reader, p.Registration, p.Guard); err != nil && false {\n\t\treturn err\n"}},
 		CaughtBy: []string{"TestCertificationWaitsForEveryCondition"},
 		Cause:    "certified with registration absent"},
 	{Name: "the certification accepts a registration that fails open", Edits: []mutationtest.Edit{
@@ -75,8 +76,8 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestCertificationWaitsForEveryCondition"},
 		Cause:    "certified with registration scalebounds-test-elsewhere"},
 	{Name: "the certification does not probe the guard in the namespace", Edits: []mutationtest.Edit{
-		{File: "pause.go", From: "if err := p.guarded(ctx, dep); err != nil {", To: "if err := p.guarded(ctx, dep); err != nil && false {"}},
-		CaughtBy: []string{"TestCertificationNeedsTheGuardInTheNamespace"},
+		{File: "pause.go", From: "if err := p.guarded(ctx, dep, certified, capacity, probe); err != nil {", To: "if err := p.guarded(ctx, dep, certified, capacity, probe); err != nil && false {"}},
+		CaughtBy: []string{"TestCertificationNeedsTheGuardInTheNamespace", "TestFloorCertificationNeedsTheGuard"},
 		Cause:    "want its error, got <nil>"},
 	{Name: "the certification accepts a write that did not move the resourceVersion", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: `if dep.UID != uid || dep.ResourceVersion == "" || dep.ResourceVersion == read {`, To: "if dep.UID != uid {"}},
@@ -119,9 +120,9 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestCertificationRejectsAnotherWebhooksDenial"},
 		Cause:    "certified where only another webhook refuses"},
 	{Name: "the probe runs on a scale that moved", Edits: []mutationtest.Edit{
-		{File: "pause.go", From: "\tif scale.Spec.Replicas != 0 {\n", To: "\tif scale.Spec.Replicas != 0 && false {\n"}},
+		{File: "pause.go", From: "\tif !capacity(scale.Spec.Replicas) {\n", To: "\tif false {\n"}},
 		CaughtBy: []string{"TestScaleThatMovedBeforeTheProbeIsNotYet", "TestCertificationWaitsForEveryCondition"},
-		Cause:    "want NotPausedError"},
+		Cause:    "want NotCertifiedError"},
 	{Name: "the registration's Service port is compared as given", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "\tif ref == nil || ref.Port != nil {\n", To: "\tif true {\n"}},
 		CaughtBy: []string{"TestInstalledAcceptsTheDefaultServicePort"},
@@ -167,10 +168,14 @@ var mutants = []mutationtest.Mutant{
 		{File: "admission.go", From: "\treturn old.Metadata.DeletionTimestamp != nil && len(obj.Metadata.Finalizers) == 0\n", To: "\treturn false\n"}},
 		CaughtBy: []string{"TestFinalizerRemovalCannotReopenACertifiedPause"},
 		Cause:    "the removal of the last finalizer of the paused Deployment: want the guard's refusal"},
-	{Name: "a ScaledObject being deleted still pauses", Edits: []mutationtest.Edit{
+	{Name: "a ScaledObject being deleted still bounds the replicas", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: "\tif so.GetDeletionTimestamp() != nil {\n\t\treturn Bounds{}, false, nil\n", To: "\tif false {\n\t\treturn Bounds{}, false, nil\n"}},
+		CaughtBy: []string{"TestScaledObjectBeingDeletedBoundsNothing"},
+		Cause:    "KEDA's restore of the original count"},
+	{Name: "the pause of a ScaledObject being deleted is certified", Edits: []mutationtest.Edit{
 		{File: "admission.go", From: "\tif !found || so.GetDeletionTimestamp() != nil {\n", To: "\tif !found {\n"}},
-		CaughtBy: []string{"TestDeletedScaledObjectEndsThePause"},
-		Cause:    "the deletion of a Deployment whose ScaledObject is being deleted"},
+		CaughtBy: []string{"TestCertificationRefusesAScaledObjectBeingDeleted"},
+		Cause:    "the pause of a ScaledObject being deleted was certified"},
 	{Name: "the listing of a ScaledObject takes an empty namespace", Edits: []mutationtest.Edit{
 		{File: "admission.go", From: "\tif namespace == \"\" {\n", To: "\tif false {\n"}},
 		CaughtBy: []string{"TestEmptyNamespaceIsRefused"},
@@ -183,6 +188,47 @@ var mutants = []mutationtest.Mutant{
 		{File: "pause.go", From: "\tif stored.UID != dep.UID {\n", To: "\tif false {\n"}},
 		CaughtBy: []string{"TestCreateRootRequiresItsOwnDeployment"},
 		Cause:    "the Deployment was replaced before its ScaledObject"},
+	// The bounds guard: one rule for every writer, within the bounds of the ScaledObject.
+	{Name: "the guard keeps only the pause", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: "\tif after < b.Min || after > b.Max {\n", To: "\tif b.Paused && (after < b.Min || after > b.Max) {\n"}},
+		CaughtBy: []string{"TestReplicasStayWithinTheScaledObjectBounds", "TestOperatorWriteOutsideTheBoundsIsRefused", "TestLateHPAWriteAfterModeChangeKeepsCapacity"},
+		Cause:    "want the guard's refusal"},
+	{Name: "the guard exempts the operator", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: "\tallow := &admissionv1.AdmissionResponse{UID: req.UID, Allowed: true}\n", To: "\tallow := &admissionv1.AdmissionResponse{UID: req.UID, Allowed: true}\n\tif req.UserInfo.Username == \"loop-runtime-operator\" {\n\t\treturn allow\n\t}\n"}},
+		CaughtBy: []string{"TestOperatorWriteOutsideTheBoundsIsRefused"},
+		Cause:    "the operator's write outside the bounds"},
+	{Name: "the bounds leave out the idle count", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: "} else if found && idle < b.Min {", To: "} else if found && idle < b.Min && false {"}},
+		CaughtBy: []string{"TestBoundsAdmitEveryCountKEDAWrites"},
+		Cause:    "KEDA's write of 1"},
+	{Name: "the bounds leave out the fallback count", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: "} else if found && fallback != 0 {", To: "} else if found && fallback != 0 && false {"}},
+		CaughtBy: []string{"TestBoundsAdmitEveryCountKEDAWrites"},
+		Cause:    "KEDA's write of 6"},
+	{Name: "the bounds leave out the activation from zero", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: "\tif minimum == 0 && b.Max < 1 {\n", To: "\tif false {\n"}},
+		CaughtBy: []string{"TestBoundsAdmitEveryCountKEDAWrites"},
+		Cause:    "KEDA's write of 1"},
+	{Name: "the bounds leave out KEDA's default maximum", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: "\t\tmaximum = kedaDefaultMax\n", To: "\t\tmaximum = 3\n"}},
+		CaughtBy: []string{"TestBoundsAdmitEveryCountKEDAWrites"},
+		Cause:    "KEDA's write of 100"},
+	{Name: "the floor is certified below the capacity", Edits: []mutationtest.Edit{
+		{File: "pause.go", From: "func(n int32) bool { return n >= floor }", To: "func(n int32) bool { return true }"}},
+		CaughtBy: []string{"TestFloorRisesOnlyAfterCapacity"},
+		Cause:    "the floor of 2 was certified at 1 replica"},
+	{Name: "the floor is certified without the conditional write", Edits: []mutationtest.Edit{
+		{File: "pause.go", From: "if err := p.fence(ctx, dep, \"floor\",", To: "if err := func(...any) error { return nil }(ctx, dep, \"floor\","}},
+		CaughtBy: []string{"TestLateHPAWriteAfterModeChangeKeepsCapacity"},
+		Cause:    "should conflict on its resourceVersion"},
+	{Name: "the floor is certified under a pause", Edits: []mutationtest.Edit{
+		{File: "pause.go", From: "\tif b.Paused {\n\t\treturn 0, notYet(", To: "\tif false {\n\t\treturn 0, notYet("}},
+		CaughtBy: []string{"TestFloorOfAPausedOrZeroMinimumIsNotCertified"},
+		Cause:    "a floor was certified under a pause"},
+	{Name: "the floor is certified without the registration", Edits: []mutationtest.Edit{
+		{File: "pause.go", From: "if err := Installed(ctx, p.Reader, p.Registration, p.Guard); err != nil {\n\t\treturn 0, err\n", To: "if err := Installed(ctx, p.Reader, p.Registration, p.Guard); err != nil && false {\n\t\treturn 0, err\n"}},
+		CaughtBy: []string{"TestFloorCertificationNeedsTheGuard"},
+		Cause:    "floor certified with registration absent"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

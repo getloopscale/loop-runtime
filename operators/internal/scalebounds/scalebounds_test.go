@@ -266,9 +266,9 @@ func TestCertificationWaitsForEveryCondition(t *testing.T) {
 	p := chain(t, ns)
 	notYet := func(what string, err error) {
 		t.Helper()
-		var np *scalebounds.NotPausedError
+		var np *scalebounds.NotCertifiedError
 		if !errors.As(err, &np) {
-			t.Fatalf("%s: want NotPausedError, got %v", what, err)
+			t.Fatalf("%s: want NotCertifiedError, got %v", what, err)
 		}
 	}
 	notYet("before the pause", p.CertifyPause(ctx, ns, "web"))
@@ -440,7 +440,7 @@ func TestCertificationNeedsTheGuardInTheNamespace(t *testing.T) {
 	p := chain(t, ns)
 	pausedAtZero(t, p, ns, dep)
 	err := p.CertifyPause(context.Background(), ns, "web")
-	var notYet *scalebounds.NotPausedError
+	var notYet *scalebounds.NotCertifiedError
 	if err == nil || errors.As(err, &notYet) || !strings.Contains(err.Error(), "does not answer") {
 		t.Fatalf("certify where the guard does not answer: want its error, got %v", err)
 	}
@@ -713,9 +713,9 @@ func TestScaleThatMovedBeforeTheProbeIsNotYet(t *testing.T) {
 	reportPaused(t, ns, "web", metav1.ConditionTrue)
 	p.Reader = staleDeployment{admin}
 	err := p.CertifyPause(context.Background(), ns, "web")
-	var notYet *scalebounds.NotPausedError
+	var notYet *scalebounds.NotCertifiedError
 	if !errors.As(err, &notYet) {
-		t.Fatalf("certify with the scale moved after the read: want NotPausedError, got %v", err)
+		t.Fatalf("certify with the scale moved after the read: want NotCertifiedError, got %v", err)
 	}
 }
 

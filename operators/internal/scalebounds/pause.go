@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
@@ -21,17 +22,28 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 )
 
-// CertifiedAnnotation is set on a Deployment by the write that certifies its pause, to the
-// resourceVersion that write was conditional on.
-const CertifiedAnnotation = "runtime.getloopscale.com/pause-certified"
+const (
+	// CertifiedAnnotation is set on a Deployment by the write that certifies its pause, to the
+	// resourceVersion that write was conditional on.
+	CertifiedAnnotation = "runtime.getloopscale.com/pause-certified"
+	// FloorAnnotation is set on a Deployment by the write that certifies its floor, to the
+	// floor and the resourceVersion that write was conditional on ("2@1234").
+	FloorAnnotation = "runtime.getloopscale.com/floor-certified"
+)
 
-// NotPausedError says a pause cannot be certified yet; the caller reads again later.
-type NotPausedError struct {
-	Namespace, Target, Reason string
+// NotCertifiedError says a pause or a floor cannot be certified yet; the caller reads again
+// later.
+type NotCertifiedError struct {
+	// What is certified: "pause" (the default) or "floor".
+	Namespace, Target, What, Reason string
 }
 
-func (e *NotPausedError) Error() string {
-	return fmt.Sprintf("scalebounds: the pause of %s/%s is not certified: %s", e.Namespace, e.Target, e.Reason)
+func (e *NotCertifiedError) Error() string {
+	certified := e.What
+	if certified == "" {
+		certified = "pause"
+	}
+	return fmt.Sprintf("scalebounds: the %s of %s/%s is not certified: %s", certified, e.Namespace, e.Target, e.Reason)
 }
 
 // Pause pauses the workloads of one environment at zero replicas and certifies it.
@@ -82,14 +94,14 @@ func (p Chain) Pause(ctx context.Context, namespace, target string) error {
 //
 // It then writes the Deployment conditional on the read that saw zero, and checks the write
 // moved its resourceVersion: an autoscaler write admitted before the pause carries an older
-// one, conflicts, and its retry goes through the guard, which refuses it. A NotPausedError
+// one, conflicts, and its retry goes through the guard, which refuses it. A NotCertifiedError
 // means a condition does not hold yet.
 func (p Chain) CertifyPause(ctx context.Context, namespace, target string) error {
 	if err := Installed(ctx, p.Reader, p.Registration, p.Guard); err != nil {
 		return err
 	}
 	notYet := func(format string, args ...any) error {
-		return &NotPausedError{Namespace: namespace, Target: target, Reason: fmt.Sprintf(format, args...)}
+		return &NotCertifiedError{Namespace: namespace, Target: target, Reason: fmt.Sprintf(format, args...)}
 	}
 	so, err := ScaledObjectOf(ctx, p.Reader, namespace, target)
 	if err != nil {
@@ -117,41 +129,106 @@ func (p Chain) CertifyPause(ctx context.Context, namespace, target string) error
 	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: target}, dep); err != nil {
 		return fmt.Errorf("scalebounds: read deployment %s/%s: %w", namespace, target, err)
 	}
-	// The probe reads the scale after this read and requires zero: a write conditional on
-	// this read is stored only if the Deployment did not move since, so it was at zero here.
-	if err := p.guarded(ctx, dep); err != nil {
+	return p.fence(ctx, dep, "pause", CertifiedAnnotation, "", func(n int32) bool { return n == 0 }, 1)
+}
+
+// CertifyFloor certifies the floor of the workload named target under the current
+// configuration of its canonical ScaledObject, after a change of that configuration (a mode
+// change). The floor is the lower bound of BoundsOf. It is certified only once the Deployment
+// has that capacity:
+//   - the guard is registered as Guard describes, and refuses a change of the replicas to one
+//     below the floor (a dry run);
+//   - the ScaledObject targets the Deployment and is neither paused nor being deleted;
+//   - the Deployment's scale, read after the Deployment, is at the floor or above.
+//
+// It then writes the Deployment conditional on that read and checks the write moved its
+// resourceVersion: an autoscaler write decided under the older configuration and admitted
+// before the change carries an older one, conflicts, and its retry meets the current bounds.
+// A floor of zero needs no certification. A NotCertifiedError means a condition does not hold
+// yet.
+func (p Chain) CertifyFloor(ctx context.Context, namespace, target string) (int32, error) {
+	if err := Installed(ctx, p.Reader, p.Registration, p.Guard); err != nil {
+		return 0, err
+	}
+	notYet := func(format string, args ...any) error {
+		return &NotCertifiedError{Namespace: namespace, Target: target, What: "floor", Reason: fmt.Sprintf(format, args...)}
+	}
+	so, err := ScaledObjectOf(ctx, p.Reader, namespace, target)
+	if err != nil {
+		return 0, fmt.Errorf("scalebounds: %w", err)
+	}
+	if so == nil {
+		return 0, notYet("there is no ScaledObject %s", ScaledObjectName(target))
+	}
+	if err := targets(so, target); err != nil {
+		return 0, err
+	}
+	b, ok, err := BoundsOf(so)
+	if err != nil {
+		return 0, fmt.Errorf("scalebounds: %w", err)
+	}
+	if !ok {
+		return 0, notYet("ScaledObject %s is being deleted", so.GetName())
+	}
+	if b.Paused {
+		return 0, notYet("ScaledObject %s is paused", so.GetName())
+	}
+	if b.Min == 0 {
+		return 0, nil
+	}
+	dep := &appsv1.Deployment{}
+	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: target}, dep); err != nil {
+		return 0, fmt.Errorf("scalebounds: read deployment %s/%s: %w", namespace, target, err)
+	}
+	floor := b.Min
+	if err := p.fence(ctx, dep, "floor", FloorAnnotation, strconv.Itoa(int(floor))+"@",
+		func(n int32) bool { return n >= floor }, floor-1); err != nil {
+		return 0, err
+	}
+	return floor, nil
+}
+
+// fence ends the writes of dep's replicas admitted before a change of its ScaledObject. The
+// probe reads the scale after dep was read and requires capacity(replicas): a write conditional
+// on the read of dep is stored only if the Deployment did not move since, so the replicas held
+// then. It then writes dep, with annotation set to prefix and the resourceVersion read,
+// conditional on that read, and checks the write moved the resourceVersion.
+func (p Chain) fence(ctx context.Context, dep *appsv1.Deployment, certified, annotation, prefix string, capacity func(int32) bool, probe int32) error {
+	if err := p.guarded(ctx, dep, certified, capacity, probe); err != nil {
 		return err
 	}
 	read, uid := dep.ResourceVersion, dep.UID
 	if dep.Annotations == nil {
 		dep.Annotations = map[string]string{}
 	}
-	dep.Annotations[CertifiedAnnotation] = read
+	dep.Annotations[annotation] = prefix + read
 	if _, err := p.Writer.Update(ctx, dep); err != nil {
 		if apierrors.IsConflict(err) {
-			return notYet("deployment %s moved after the read that saw zero replicas", target)
+			return &NotCertifiedError{Namespace: dep.Namespace, Target: dep.Name, What: certified,
+				Reason: fmt.Sprintf("deployment %s moved after the read of its replicas", dep.Name)}
 		}
-		return fmt.Errorf("scalebounds: certify the pause of deployment %s/%s: %w", namespace, target, err)
+		return fmt.Errorf("scalebounds: certifying write of deployment %s/%s: %w", dep.Namespace, dep.Name, err)
 	}
 	// An update that changes nothing is answered without a write, at the same resourceVersion,
-	// and would leave an attempt admitted before the pause storable.
+	// and would leave an attempt admitted before the change storable.
 	if dep.UID != uid || dep.ResourceVersion == "" || dep.ResourceVersion == read {
-		return fmt.Errorf("scalebounds: the certifying write of deployment %s/%s did not move its resourceVersion %s", namespace, target, read)
+		return fmt.Errorf("scalebounds: the certifying write of deployment %s/%s did not move its resourceVersion %s", dep.Namespace, dep.Name, read)
 	}
 	return nil
 }
 
-// guarded checks that the guard answers for dep's namespace: a dry-run change of its replicas
-// off the paused count must be refused by the guard, and by nothing else.
-func (p Chain) guarded(ctx context.Context, dep *appsv1.Deployment) error {
+// guarded checks that the guard answers for dep's namespace: dep's scale must hold
+// capacity(replicas), and a dry-run change of its replicas to probe, outside the bounds, must
+// be refused by the guard, and by nothing else.
+func (p Chain) guarded(ctx context.Context, dep *appsv1.Deployment, certified string, capacity func(int32) bool, probe int32) error {
 	scale := &autoscalingv1.Scale{}
 	if err := p.Writer.Client.SubResource("scale").Get(ctx, dep, scale); err != nil {
 		return fmt.Errorf("scalebounds: read the scale of deployment %s/%s: %w", dep.Namespace, dep.Name, err)
 	}
-	if scale.Spec.Replicas != 0 {
-		return &NotPausedError{Namespace: dep.Namespace, Target: dep.Name, Reason: fmt.Sprintf("deployment %s has %d replicas", dep.Name, scale.Spec.Replicas)}
+	if !capacity(scale.Spec.Replicas) {
+		return &NotCertifiedError{Namespace: dep.Namespace, Target: dep.Name, What: certified, Reason: fmt.Sprintf("deployment %s has %d replicas", dep.Name, scale.Spec.Replicas)}
 	}
-	scale.Spec.Replicas = 1
+	scale.Spec.Replicas = probe
 	err := p.Writer.Client.SubResource("scale").Update(ctx, dep, client.WithSubResourceBody(scale), client.DryRunAll)
 	// The API server starts the message of a webhook's refusal with the webhook's name; another
 	// webhook's message may quote the guard, after its own name.
@@ -161,9 +238,9 @@ func (p Chain) guarded(ctx context.Context, dep *appsv1.Deployment) error {
 		return nil
 	}
 	if apierrors.IsConflict(err) {
-		return &NotPausedError{Namespace: dep.Namespace, Target: dep.Name, Reason: "the scale moved during the guard's probe"}
+		return &NotCertifiedError{Namespace: dep.Namespace, Target: dep.Name, What: certified, Reason: "the scale moved during the guard's probe"}
 	}
-	return fmt.Errorf("scalebounds: the guard does not answer for deployment %s/%s: a dry-run write of 1 replica got %v", dep.Namespace, dep.Name, err)
+	return fmt.Errorf("scalebounds: the guard does not answer for deployment %s/%s: a dry-run write of %d replicas got %v", dep.Namespace, dep.Name, probe, err)
 }
 
 // pausedCondition reads KEDA's Paused condition.

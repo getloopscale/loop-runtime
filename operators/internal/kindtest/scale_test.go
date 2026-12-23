@@ -247,7 +247,7 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	}
 	eventually(t, "the pause is certified", time.Minute, func() bool {
 		err := s.chain().CertifyPause(ctx, s.ns, "web")
-		var notYet *scalebounds.NotPausedError
+		var notYet *scalebounds.NotCertifiedError
 		if err != nil && !errors.As(err, &notYet) {
 			t.Fatalf("certify: %v", err)
 		}
