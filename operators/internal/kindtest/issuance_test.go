@@ -28,6 +28,7 @@ import (
 var (
 	certificates = schema.GroupVersionResource{Group: "cert-manager.io", Version: "v1", Resource: "certificates"}
 	secrets      = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	issuers      = schema.GroupVersionResource{Group: "cert-manager.io", Version: "v1", Resource: "issuers"}
 )
 
 // certificateNameKey is the annotation cert-manager writes on a Secret: the Certificate whose
@@ -70,7 +71,8 @@ func issuingEnvironment(t *testing.T, prefix string) (*barrier.Writer, string) {
 		"metadata":   map[string]any{"namespace": ns, "name": "self-signed"},
 		"spec":       map[string]any{"selfSigned": map[string]any{}},
 	}}
-	if _, err := w.Create(ctx, issuer); err != nil {
+	// The cell's issuers are the platform's: the operator writes Certificates, not Issuers.
+	if _, err := adminDyn.Resource(issuers).Namespace(ns).Create(ctx, issuer, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("the Issuer: %v", err)
 	}
 	return w, ns
@@ -108,7 +110,7 @@ func waitIssued(t *testing.T, ns, secret, crt string) {
 // renew asks cert-manager to issue a Certificate again (requestRenewal).
 func renew(t *testing.T, ns, name string) {
 	t.Helper()
-	if err := requestRenewal(context.Background(), dyn.Resource(certificates).Namespace(ns), name); err != nil {
+	if err := requestRenewal(context.Background(), adminDyn.Resource(certificates).Namespace(ns), name); err != nil {
 		t.Fatalf("renew %s: %v", name, err)
 	}
 }
@@ -265,7 +267,7 @@ func TestRenewalDuringRetirementNeverOutlivesItsRoot(t *testing.T) {
 		t.Fatalf("the barrier refused the write naming %s for another reason: %s", r1, d.Message)
 	}
 	// A refusal at admission stores nothing: no Secret names the gone root.
-	list, err := dyn.Resource(secrets).Namespace(ns).List(ctx, metav1.ListOptions{})
+	list, err := adminDyn.Resource(secrets).Namespace(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +314,7 @@ func waitRenewed(t *testing.T, w *barrier.Writer, ns, name string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
-		crt, err := dyn.Resource(certificates).Namespace(ns).Get(context.Background(), name, metav1.GetOptions{})
+		crt, err := adminDyn.Resource(certificates).Namespace(ns).Get(context.Background(), name, metav1.GetOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -238,6 +238,7 @@ func TestStagingCell_NoRegistryTokenUntilTheMinterImageIsPinned(t *testing.T) {
 	// ClusterRole here would be the minter's.
 	cellDeliveryRoles := map[string]bool{
 		"loop-runtime-delivery-agent": true, "loop-runtime-delivery-operator": true, "loop-runtime-cell-registry-writer": true,
+		"loop-runtime-delivery-operator-inventory": true,
 	}
 	for _, kind := range []string{"Deployment", "ExternalSecret", "ECRAuthorizationToken", "ClusterRole"} {
 		var found []string
