@@ -18,9 +18,13 @@
 //     repository is still there;
 //   - spec 4: A's authorization token pushing to B's repository is refused by the registry
 //     with 403 DENIED, and so is the ECR layer upload call with A's session; B's repository
-//     holds no image.
+//     holds no image;
+//   - spec 5: B pushes an image to its own repository and pulls it back, and A's token
+//     pulling it is refused by the registry with 403 DENIED, as are A's BatchGetImage and
+//     DescribeImages calls on B's repository.
 //
-// At the end each session deletes its own repository, which is the last happy path step.
+// At the end (spec 6) each session deletes its own repository, which is the last happy path
+// step.
 //
 // The tenants are the journey's own (tn-rgv-a-<run>, tn-rgv-b-<run>), so no platform tenant
 // is touched. A repository the run leaves behind is swept by the API: its project id names
@@ -189,13 +193,35 @@ var _ = Describe("Tenant registry isolation", Label("live", "dogfood", "tenant-r
 		Expect(images).To(BeEmpty(), "spec 4: %s holds images after A's refused push", repoB)
 	})
 
-	It("spec 5: each tenant deletes its own repository", func() {
-		Expect(createdA && createdB).To(BeTrue(), "spec 5 needs the repositories of spec 1")
+	It("spec 5: A cannot read an image of B, which B reads", func() {
+		Expect(createdB).To(BeTrue(), "spec 5 needs B's repository of spec 1")
+		authB, err := RegistryAuthorization(ctx, ecrB)
+		Expect(err).ToNot(HaveOccurred(), "spec 5: B's registry authorization")
+		tagB := "rgv-" + tenantB
+		digest, err := PushProbeImage(ctx, registry, access.RegistryHost, repoB, authB, tagB)
+		Expect(err).ToNot(HaveOccurred(), "spec 5: B pushes to its own repository %s", repoB)
+		read, err := PullManifest(ctx, registry, access.RegistryHost, repoB, authB, tagB)
+		Expect(err).ToNot(HaveOccurred(), "spec 5: B pulls its own image from %s", repoB)
+		Expect(read).To(Equal(digest))
+
+		authA, err := RegistryAuthorization(ctx, ecrA)
+		Expect(err).ToNot(HaveOccurred(), "spec 5: A's registry authorization")
+		_, err = PullManifest(ctx, registry, access.RegistryHost, repoB, authA, tagB)
+		Expect(IsRegistryDenied(err)).To(BeTrue(), "spec 5: A pulling %s:%s through the registry: err = %v, want 403 DENIED", repoB, tagB, err)
+
+		_, err = ecrA.BatchGetImage(ctx, &ecr.BatchGetImageInput{RepositoryName: aws.String(repoB), ImageIds: []ecrtypes.ImageIdentifier{{ImageTag: aws.String(tagB)}}})
+		Expect(IsAccessDenied(err)).To(BeTrue(), "spec 5: A's BatchGetImage on %s: err = %v, want AccessDenied", repoB, err)
+		_, err = ecrA.DescribeImages(ctx, &ecr.DescribeImagesInput{RepositoryName: aws.String(repoB)})
+		Expect(IsAccessDenied(err)).To(BeTrue(), "spec 5: A's DescribeImages on %s: err = %v, want AccessDenied", repoB, err)
+	})
+
+	It("spec 6: each tenant deletes its own repository", func() {
+		Expect(createdA && createdB).To(BeTrue(), "spec 6 needs the repositories of spec 1")
 		_, err := ecrA.DeleteRepository(ctx, &ecr.DeleteRepositoryInput{RepositoryName: aws.String(repoA), Force: true})
-		Expect(err).ToNot(HaveOccurred(), "spec 5: A deletes %s", repoA)
+		Expect(err).ToNot(HaveOccurred(), "spec 6: A deletes %s", repoA)
 		createdA = false
 		_, err = ecrB.DeleteRepository(ctx, &ecr.DeleteRepositoryInput{RepositoryName: aws.String(repoB), Force: true})
-		Expect(err).ToNot(HaveOccurred(), "spec 5: B deletes %s", repoB)
+		Expect(err).ToNot(HaveOccurred(), "spec 6: B deletes %s", repoB)
 		createdB = false
 	})
 })

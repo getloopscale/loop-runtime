@@ -224,14 +224,17 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     that differ only in a file the bundle's .dockerignore leaves out of the build context.
 #     The first build exports its cache to the buildcache tag of the app's repository; the
 #     second is not reused (its source is new), imports that cache, and answers every step of
-#     the build stage after FROM from it, read from BuildKit's progress through the API's admin
+#     the build stage after FROM from it (WORKDIR, COPY . . and the install, each named at its
+#     position) in BuildKit's last attempt, read from BuildKit's progress through the API's admin
 #     log route (#1251). Deletes the project. About two builds.
 #   tenant-registry-isolation: asks core for a token of the API's service account, assumes the
 #     API's AWS role with it and from there the tenant-registry role for two tenants of its
 #     own, A and B. Each creates its repository with the API's request and A pushes an image
 #     to its own through the registry; then A creating or tagging a repository of B, deleting
 #     B's repository and pushing to it are each refused (AccessDenied, and the registry's 403
-#     DENIED for the push), and B's repository is whole and empty. Each tenant deletes its own
+#     DENIED for the push), and B's repository is whole and empty. B pushes and pulls its own
+#     image, and A reading it is refused (403 DENIED on the pull, AccessDenied on BatchGetImage
+#     and DescribeImages). Each tenant deletes its own
 #     repository at the end (#1251). A few seconds; it builds nothing.
 #   every-cell: lists the cells of the ClusterCredentials on core, every cell of
 #     CELL_CONTEXTS among them, and on each cell at the same time signs up a new account,
