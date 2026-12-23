@@ -63,7 +63,7 @@ func TestNoEffectBeforeTheIntentIsRecorded(t *testing.T) {
 
 func TestNewRevisionInvalidatesReadiness(t *testing.T) {
 	r := accepted(t, release(1, 3, 1, "snapshot-3"))
-	r.Status.Components = []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Revision: 3, State: loopruntimev1.ComponentReady, Reason: "Ready"}}
+	r.Status.Components = []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Epoch: 1, Revision: 3, Generation: 1, State: loopruntimev1.ComponentReady, Reason: "Ready"}}
 	if !Certify(r, &r.Status, []string{"web"}) {
 		t.Fatal("certifying revision 3 changed nothing")
 	}
@@ -132,12 +132,125 @@ func TestOlderOrChangedSpecIsRefused(t *testing.T) {
 	}
 }
 
+// certified returns r accepted, with its one component web observed Ready for its intent
+// and the status certified.
+func certified(t *testing.T, r *loopruntimev1.EnvironmentRelease) *loopruntimev1.EnvironmentRelease {
+	t.Helper()
+	r = accepted(t, r)
+	r.Status.Components = []loopruntimev1.ComponentStatus{observed("web", *r.Status.Intent, loopruntimev1.ComponentReady)}
+	Certify(r, &r.Status, []string{"web"})
+	if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("a release with its component ready: Ready %+v, want True", c)
+	}
+	return r
+}
+
+func observed(name string, intent loopruntimev1.ReleaseIntent, state loopruntimev1.ComponentState) loopruntimev1.ComponentStatus {
+	return loopruntimev1.ComponentStatus{Name: name, Role: "server-direct", Epoch: intent.Epoch, Revision: intent.Revision,
+		Generation: intent.Generation, State: state, Reason: string(state)}
+}
+
+func TestRefusedSpecWithdrawsReadiness(t *testing.T) {
+	r := certified(t, release(2, 5, 3, "snapshot-5"))
+	for _, tc := range []struct {
+		name, reason       string
+		epoch, revision, g int64
+		snapshot           string
+	}{
+		{"a lower revision", ReasonRevisionRegressed, 2, 4, 4, "snapshot-4"},
+		{"a lower epoch with a higher revision", ReasonRevisionRegressed, 1, 9, 4, "snapshot-9"},
+		{"the same revision with another snapshot", ReasonSnapshotChanged, 2, 5, 4, "snapshot-other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := r.DeepCopy()
+			next.Spec.Epoch, next.Spec.Revision, next.Generation, next.Spec.Snapshot = tc.epoch, tc.revision, tc.g, []byte(tc.snapshot)
+			d := Admit(next)
+			if !d.Persist || d.Effects {
+				t.Fatalf("a refused spec: persist %t, effects %t; want the refusal recorded and no effect", d.Persist, d.Effects)
+			}
+			if c := condition(d.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != tc.reason || c.ObservedGeneration != tc.g {
+				t.Fatalf("a refused spec kept Ready %+v, want False/%s at generation %d", c, tc.reason, tc.g)
+			}
+		})
+	}
+}
+
 func TestSameContentUnderANewGenerationIsANewIntent(t *testing.T) {
-	r := accepted(t, release(1, 3, 1, "snapshot-3"))
+	r := certified(t, release(1, 3, 1, "snapshot-3"))
 	r.Generation = 2
 	d := Admit(r)
 	if !d.Persist || d.Effects || d.Status.Intent.Generation != 2 {
 		t.Fatalf("persist %t, effects %t, intent generation %d; want a new intent at generation 2 and no effect", d.Persist, d.Effects, d.Status.Intent.Generation)
+	}
+	if c := condition(d.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || len(d.Status.Components) != 0 {
+		t.Fatalf("a new generation of the same content: Ready %+v, components %+v; want False and no observation", c, d.Status.Components)
+	}
+}
+
+func TestReadyNeedsObservationsOfTheIntent(t *testing.T) {
+	r := accepted(t, release(2, 3, 4, "snapshot-3"))
+	intent := *r.Status.Intent
+	for _, tc := range []struct {
+		name   string
+		change func(*loopruntimev1.ComponentStatus)
+	}{
+		{"an observation of another epoch", func(c *loopruntimev1.ComponentStatus) { c.Epoch = 1 }},
+		{"an observation of another revision", func(c *loopruntimev1.ComponentStatus) { c.Revision = 2 }},
+		{"an observation of another generation", func(c *loopruntimev1.ComponentStatus) { c.Generation = 3 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := r.DeepCopy()
+			obs := observed("web", intent, loopruntimev1.ComponentReady)
+			tc.change(&obs)
+			next.Status.Components = []loopruntimev1.ComponentStatus{obs}
+			Certify(next, &next.Status, []string{"web"})
+			if c := condition(next.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonComponentsNotReady {
+				t.Fatalf("%s certified: Ready %+v, want False/%s", tc.name, c, ReasonComponentsNotReady)
+			}
+		})
+	}
+}
+
+func TestReadyNeedsTheObservedRevisionOfTheIntent(t *testing.T) {
+	r := accepted(t, release(1, 3, 1, "snapshot-3"))
+	r.Status.ObservedRevision = 1
+	r.Status.Components = []loopruntimev1.ComponentStatus{observed("web", *r.Status.Intent, loopruntimev1.ComponentReady)}
+	Certify(r, &r.Status, []string{"web"})
+	if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonGenerationChanged {
+		t.Fatalf("a status that observed revision 1 certified revision 3: Ready %+v, want False/%s", c, ReasonGenerationChanged)
+	}
+}
+
+func TestDeletingReleaseIsNeverReady(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*loopruntimev1.EnvironmentRelease)
+	}{
+		{"a release being deleted", func(r *loopruntimev1.EnvironmentRelease) { r.DeletionTimestamp = &metav1.Time{} }},
+		{"a status in the Deleting phase", func(r *loopruntimev1.EnvironmentRelease) { r.Status.Phase = loopruntimev1.ReleaseDeleting }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := accepted(t, release(1, 3, 1, "snapshot-3"))
+			r.Status.Components = []loopruntimev1.ComponentStatus{observed("web", *r.Status.Intent, loopruntimev1.ComponentReady)}
+			tc.change(r)
+			Certify(r, &r.Status, []string{"web"})
+			if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonDeleting {
+				t.Fatalf("%s certified: Ready %+v, want False/%s", tc.name, c, ReasonDeleting)
+			}
+		})
+	}
+}
+
+// kstatus reads Reconciling=True as in progress before it reads Ready.
+func TestCertifiedReleaseIsNotReconciling(t *testing.T) {
+	r := certified(t, release(1, 3, 1, "snapshot-3"))
+	if c := condition(r.Status, loopruntimev1.TypeReconciling); c == nil || c.Status != metav1.ConditionFalse {
+		t.Fatalf("a certified release: Reconciling %+v, want False", c)
+	}
+	r.Status.Components[0].State = loopruntimev1.ComponentProgressing
+	Certify(r, &r.Status, []string{"web"})
+	if c := condition(r.Status, loopruntimev1.TypeReconciling); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("a release with a component progressing: Reconciling %+v, want True", c)
 	}
 }
 
@@ -156,7 +269,7 @@ func TestDeletionStartsNoEffect(t *testing.T) {
 
 func TestReadyNeedsEveryDeclaredComponentOfTheRevision(t *testing.T) {
 	ready := func(name string, revision int64) loopruntimev1.ComponentStatus {
-		return loopruntimev1.ComponentStatus{Name: name, Role: "server-direct", Revision: revision, State: loopruntimev1.ComponentReady, Reason: "Ready"}
+		return loopruntimev1.ComponentStatus{Name: name, Role: "server-direct", Epoch: 1, Revision: revision, Generation: 1, State: loopruntimev1.ComponentReady, Reason: "Ready"}
 	}
 	for _, tc := range []struct {
 		name       string
@@ -167,8 +280,8 @@ func TestReadyNeedsEveryDeclaredComponentOfTheRevision(t *testing.T) {
 		reason     string
 	}{
 		{"every component ready", []loopruntimev1.ComponentStatus{ready("web", 3), ready("worker", 3)}, []string{"web", "worker"}, 1, metav1.ConditionTrue, ReasonAllComponentsReady},
-		{"a server ready and its worker progressing", []loopruntimev1.ComponentStatus{ready("web", 3), {Name: "worker", Role: "worker-replicas", Revision: 3, State: loopruntimev1.ComponentProgressing, Reason: "ReplicasNotConverged"}}, []string{"web", "worker"}, 1, metav1.ConditionFalse, ReasonComponentsNotReady},
-		{"a component paused", []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Revision: 3, State: loopruntimev1.ComponentPaused, Reason: "Paused"}}, []string{"web"}, 1, metav1.ConditionFalse, ReasonComponentsNotReady},
+		{"a server ready and its worker progressing", []loopruntimev1.ComponentStatus{ready("web", 3), {Name: "worker", Role: "worker-replicas", Epoch: 1, Revision: 3, Generation: 1, State: loopruntimev1.ComponentProgressing, Reason: "ReplicasNotConverged"}}, []string{"web", "worker"}, 1, metav1.ConditionFalse, ReasonComponentsNotReady},
+		{"a component paused", []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Epoch: 1, Revision: 3, Generation: 1, State: loopruntimev1.ComponentPaused, Reason: "Paused"}}, []string{"web"}, 1, metav1.ConditionFalse, ReasonComponentsNotReady},
 		{"a declared component not observed", []loopruntimev1.ComponentStatus{ready("web", 3)}, []string{"web", "worker"}, 1, metav1.ConditionFalse, ReasonComponentsNotReady},
 		{"a component ready for the previous revision", []loopruntimev1.ComponentStatus{ready("web", 2)}, []string{"web"}, 1, metav1.ConditionFalse, ReasonComponentsNotReady},
 		{"a component observed twice", []loopruntimev1.ComponentStatus{ready("web", 3), ready("web", 3)}, []string{"web"}, 1, metav1.ConditionFalse, ReasonComponentsNotReady},
@@ -192,7 +305,7 @@ func TestReadyNeedsEveryDeclaredComponentOfTheRevision(t *testing.T) {
 
 func TestReadyNeedsTheObservedGenerationOfTheRelease(t *testing.T) {
 	r := accepted(t, release(1, 3, 1, "snapshot-3"))
-	r.Status.Components = []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Revision: 3, State: loopruntimev1.ComponentReady, Reason: "Ready"}}
+	r.Status.Components = []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Epoch: 1, Revision: 3, Generation: 1, State: loopruntimev1.ComponentReady, Reason: "Ready"}}
 	r.Status.ObservedGeneration = 0
 	Certify(r, &r.Status, []string{"web"})
 	if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonGenerationChanged {
@@ -202,7 +315,7 @@ func TestReadyNeedsTheObservedGenerationOfTheRelease(t *testing.T) {
 
 func TestReadyNeedsTheIntentOfTheSpec(t *testing.T) {
 	r := accepted(t, release(1, 3, 1, "snapshot-3"))
-	r.Status.Components = []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Revision: 3, State: loopruntimev1.ComponentReady, Reason: "Ready"}}
+	r.Status.Components = []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Epoch: 1, Revision: 3, Generation: 1, State: loopruntimev1.ComponentReady, Reason: "Ready"}}
 	// The spec moved to revision 4 and the status claims the new generation, with the intent
 	// and the observations of revision 3.
 	r.Spec.Revision, r.Spec.Snapshot, r.Generation = 4, []byte("snapshot-4"), 2
@@ -213,12 +326,47 @@ func TestReadyNeedsTheIntentOfTheSpec(t *testing.T) {
 	}
 }
 
+func TestReadyNeedsEveryFieldOfTheSpecsIntent(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*loopruntimev1.ReleaseIntent)
+	}{
+		{"an intent of another epoch", func(i *loopruntimev1.ReleaseIntent) { i.Epoch = 2 }},
+		{"an intent of another generation", func(i *loopruntimev1.ReleaseIntent) { i.Generation = 2 }},
+		{"an intent of another snapshot", func(i *loopruntimev1.ReleaseIntent) { i.SnapshotDigest = SnapshotDigest([]byte("other")) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := accepted(t, release(1, 3, 1, "snapshot-3"))
+			tc.change(r.Status.Intent)
+			r.Status.Components = []loopruntimev1.ComponentStatus{observed("web", *r.Status.Intent, loopruntimev1.ComponentReady)}
+			Certify(r, &r.Status, []string{"web"})
+			if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonGenerationChanged {
+				t.Fatalf("%s certified: Ready %+v, want False/%s", tc.name, c, ReasonGenerationChanged)
+			}
+		})
+	}
+}
+
 func TestStatusMessagesStayWithinTheirBound(t *testing.T) {
 	r := accepted(t, release(1, 3, 1, "snapshot-3"))
-	long := strings.Repeat("é", 3*loopruntimev1.MaxStatusMessageLength)
-	setCondition(&r.Status, 1, loopruntimev1.TypeStalled, metav1.ConditionTrue, "Long", long)
-	m := condition(r.Status, loopruntimev1.TypeStalled).Message
-	if n := utf8.RuneCountInString(m); n != loopruntimev1.MaxStatusMessageLength || !utf8.ValidString(m) {
-		t.Fatalf("message of %d characters (valid UTF-8: %t), want %d", n, utf8.ValidString(m), loopruntimev1.MaxStatusMessageLength)
+	for _, tc := range []struct {
+		name, message string
+		cut           bool
+	}{
+		{"1024 one-byte characters", strings.Repeat("x", loopruntimev1.MaxStatusMessageLength), false},
+		{"two-byte characters past the bound", strings.Repeat("é", 513), true},
+		{"four-byte characters past the bound", strings.Repeat("😀", loopruntimev1.MaxStatusMessageLength), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setCondition(&r.Status, 1, loopruntimev1.TypeStalled, metav1.ConditionTrue, "Long", tc.message)
+			m := condition(r.Status, loopruntimev1.TypeStalled).Message
+			if len(m) > loopruntimev1.MaxStatusMessageLength || !utf8.ValidString(m) || (m != tc.message) != tc.cut {
+				t.Fatalf("message of %d bytes (valid UTF-8: %t, cut: %t), want at most %d bytes, cut %t",
+					len(m), utf8.ValidString(m), m != tc.message, loopruntimev1.MaxStatusMessageLength, tc.cut)
+			}
+			if tc.cut && (!strings.HasSuffix(m, "…") || len(m) < loopruntimev1.MaxStatusMessageLength-4) {
+				t.Fatalf("a cut message of %d bytes ends with %q; want the ellipsis and the bound filled to its last character", len(m), m[len(m)-6:])
+			}
+		})
 	}
 }

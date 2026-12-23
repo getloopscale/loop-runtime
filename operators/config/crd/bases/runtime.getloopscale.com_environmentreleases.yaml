@@ -112,17 +112,24 @@ spec:
                       properties:
                         container:
                           maxLength: 63
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
                         message:
-                          maxLength: 1024
+                          description: Message holds at most 256 UTF-8 bytes.
+                          maxLength: 256
                           type: string
+                          x-kubernetes-validations:
+                          - message: a diagnosis message holds at most 256 bytes
+                            rule: size(bytes(self)) <= 256
                         pod:
                           maxLength: 253
                           minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                           type: string
                         reason:
                           maxLength: 128
                           minLength: 1
+                          pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
                           type: string
                         restartCount:
                           format: int32
@@ -132,21 +139,35 @@ spec:
                       - pod
                       - reason
                       type: object
+                    epoch:
+                      description: |-
+                        Epoch, Revision and Generation name the intent this observation was made for. An
+                        observation of another intent never certifies this one.
+                      format: int64
+                      minimum: 1
+                      type: integer
+                    generation:
+                      format: int64
+                      minimum: 1
+                      type: integer
                     message:
-                      maxLength: 1024
+                      description: Message holds at most 256 UTF-8 bytes.
+                      maxLength: 256
                       type: string
+                      x-kubernetes-validations:
+                      - message: a component message holds at most 256 bytes
+                        rule: size(bytes(self)) <= 256
                     name:
                       maxLength: 63
                       minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                     reason:
                       maxLength: 128
                       minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
                       type: string
                     revision:
-                      description: |-
-                        Revision is the revision this observation was made for. An observation of another
-                        revision never certifies this one.
                       format: int64
                       minimum: 1
                       type: integer
@@ -155,6 +176,7 @@ spec:
                         worker-replicas, ...).
                       maxLength: 63
                       minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                     state:
                       description: |-
@@ -169,6 +191,8 @@ spec:
                       - Paused
                       type: string
                   required:
+                  - epoch
+                  - generation
                   - name
                   - reason
                   - revision
@@ -241,8 +265,12 @@ spec:
                 - type
                 x-kubernetes-list-type: map
                 x-kubernetes-validations:
-                - message: a condition message holds at most 1024 characters
-                  rule: self.all(c, size(c.message) <= 1024)
+                - message: a condition message holds at most 1024 bytes
+                  rule: self.all(c, size(bytes(c.message)) <= 1024)
+                - message: other writers hold at most 17 conditions, so the operator's
+                    three always fit
+                  rule: self.filter(c, !(c.type in ['Ready', 'Reconciling', 'Stalled'])).size()
+                    <= 17
               intent:
                 description: Intent is the revision the operator committed to apply.
                 properties:

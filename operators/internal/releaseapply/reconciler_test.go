@@ -4,7 +4,9 @@
 package releaseapply_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -285,7 +287,7 @@ func TestNewRevisionIsIntendedBeforeItsEffects(t *testing.T) {
 	}
 	// The revision certified, as the effects would record it.
 	held := read(t, key)
-	held.Status.Components = []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Revision: 1, State: loopruntimev1.ComponentReady, Reason: "Ready"}}
+	held.Status.Components = []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Epoch: 1, Revision: 1, Generation: 1, State: loopruntimev1.ComponentReady, Reason: "Ready"}}
 	releaseapply.Certify(held, &held.Status, []string{"web"})
 	if err := releaseapply.RecordStatus(context.Background(), admin, held, held.Status); err != nil {
 		t.Fatal(err)
@@ -346,7 +348,7 @@ func TestStatusBoundsAreEnforcedByTheAPIServer(t *testing.T) {
 		return metav1.Condition{Type: fmt.Sprintf("Type%d", i), Status: metav1.ConditionTrue, Reason: "Test", Message: message, LastTransitionTime: metav1.Now()}
 	}
 	component := func(i int) loopruntimev1.ComponentStatus {
-		return loopruntimev1.ComponentStatus{Name: fmt.Sprintf("c%d", i), Role: "server-direct", Revision: 1, State: loopruntimev1.ComponentReady, Reason: "Ready"}
+		return loopruntimev1.ComponentStatus{Name: fmt.Sprintf("c%d", i), Role: "server-direct", Epoch: 1, Revision: 1, Generation: 1, State: loopruntimev1.ComponentReady, Reason: "Ready"}
 	}
 	for _, tc := range []struct {
 		name    string
@@ -360,17 +362,50 @@ func TestStatusBoundsAreEnforcedByTheAPIServer(t *testing.T) {
 		}, "status.conditions"},
 		{"a condition message of 1025 characters", func(s *loopruntimev1.EnvironmentReleaseStatus) {
 			s.Conditions = []metav1.Condition{cond(0, strings.Repeat("x", loopruntimev1.MaxStatusMessageLength+1))}
-		}, "at most 1024 characters"},
+		}, "at most 1024 bytes"},
+		{"a condition message of 513 characters and 1026 bytes", func(s *loopruntimev1.EnvironmentReleaseStatus) {
+			s.Conditions = []metav1.Condition{cond(0, strings.Repeat("é", 513))}
+		}, "at most 1024 bytes"},
+		{"18 conditions of other writers", func(s *loopruntimev1.EnvironmentReleaseStatus) {
+			for i := range loopruntimev1.MaxForeignConditions + 1 {
+				s.Conditions = append(s.Conditions, cond(i, "m"))
+			}
+		}, "at most 17 conditions"},
 		{"65 components", func(s *loopruntimev1.EnvironmentReleaseStatus) {
 			for i := range loopruntimev1.MaxReleaseComponents + 1 {
 				s.Components = append(s.Components, component(i))
 			}
 		}, "status.components"},
-		{"a component message of 1025 characters", func(s *loopruntimev1.EnvironmentReleaseStatus) {
+		{"a component message of 257 characters", func(s *loopruntimev1.EnvironmentReleaseStatus) {
 			c := component(0)
-			c.Message = strings.Repeat("x", loopruntimev1.MaxStatusMessageLength+1)
+			c.Message = strings.Repeat("x", loopruntimev1.MaxComponentMessageLength+1)
 			s.Components = []loopruntimev1.ComponentStatus{c}
 		}, "status.components[0].message"},
+		{"a component message of 129 characters and 258 bytes", func(s *loopruntimev1.EnvironmentReleaseStatus) {
+			c := component(0)
+			c.Message = strings.Repeat("é", 129)
+			s.Components = []loopruntimev1.ComponentStatus{c}
+		}, "at most 256 bytes"},
+		{"a diagnosis message of 129 characters and 258 bytes", func(s *loopruntimev1.EnvironmentReleaseStatus) {
+			c := component(0)
+			c.Diagnosis = &loopruntimev1.PodDiagnosis{Pod: "web-0", Reason: "CrashLoopBackOff", Message: strings.Repeat("é", 129)}
+			s.Components = []loopruntimev1.ComponentStatus{c}
+		}, "at most 256 bytes"},
+		{"a component name JSON escapes", func(s *loopruntimev1.EnvironmentReleaseStatus) {
+			c := component(0)
+			c.Name = "web\x01"
+			s.Components = []loopruntimev1.ComponentStatus{c}
+		}, "status.components[0].name"},
+		{"a component reason JSON escapes", func(s *loopruntimev1.EnvironmentReleaseStatus) {
+			c := component(0)
+			c.Reason = "Ready\x01"
+			s.Components = []loopruntimev1.ComponentStatus{c}
+		}, "status.components[0].reason"},
+		{"an observation without its intent's epoch and generation", func(s *loopruntimev1.EnvironmentReleaseStatus) {
+			c := component(0)
+			c.Epoch, c.Generation = 0, 0
+			s.Components = []loopruntimev1.ComponentStatus{c}
+		}, "status.components[0].epoch"},
 		{"an observed revision past the intent", func(s *loopruntimev1.EnvironmentReleaseStatus) {
 			s.ObservedRevision = 2
 		}, "observedRevision cannot pass the revision of the intent"},
@@ -391,17 +426,61 @@ func TestStatusBoundsAreEnforcedByTheAPIServer(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The largest release the bounds allow fits in one etcd request: the largest spec the
+// dispatcher sends (768 KiB serialized), annotations at the API server's limit, and a status
+// at every bound whose messages are all characters JSON escapes to six bytes.
+func TestLargestReleaseWithinTheBoundsIsStored(t *testing.T) {
+	r := newRelease(t, 1, 1, "snapshot-1")
+	key := client.ObjectKeyFromObject(r)
+	const maxSpec, maxAnnotations, etcdRequest = 768 << 10, 256 << 10, 3 << 19
 	held := read(t, key)
-	held.Status = loopruntimev1.EnvironmentReleaseStatus{Intent: intent.DeepCopy(), ObservedRevision: 1}
+	held.Annotations = map[string]string{"example.com/padding": strings.Repeat("a", maxAnnotations-len("example.com/padding"))}
+	held.Spec.Snapshot = nil
+	spec, err := json.Marshal(held.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// base64 makes four bytes of every three; the rest of the spec is already in spec.
+	held.Spec.Snapshot = bytes.Repeat([]byte{0xff}, (maxSpec-len(spec)-2)/4*3)
+	if spec, err = json.Marshal(held.Spec); err != nil || len(spec) > maxSpec || len(spec) < maxSpec-8 {
+		t.Fatalf("the spec serializes to %d bytes (%v), want just under %d", len(spec), err, maxSpec)
+	}
+	if err := admin.Update(context.Background(), held); err != nil {
+		t.Fatalf("the largest spec and annotations were refused: %v", err)
+	}
+	escaped := func(n int) string { return strings.Repeat("\x01", n) }
+	held = read(t, key)
+	intent := releaseapply.IntentOf(held)
+	held.Status = loopruntimev1.EnvironmentReleaseStatus{ObservedGeneration: held.Generation, ObservedRevision: 1, Intent: &intent,
+		Phase: loopruntimev1.ReleaseCompensating}
 	for i := range loopruntimev1.MaxReleaseConditions {
-		held.Status.Conditions = append(held.Status.Conditions, cond(i, strings.Repeat("x", loopruntimev1.MaxStatusMessageLength)))
+		typ := fmt.Sprintf("example.com/%s%02d", strings.Repeat("T", 300), i)
+		if i < 3 {
+			typ = releaseapply.OperatorConditions[i]
+		}
+		held.Status.Conditions = append(held.Status.Conditions, metav1.Condition{Type: typ, Status: metav1.ConditionUnknown,
+			Reason: strings.Repeat("R", 1024), Message: escaped(loopruntimev1.MaxStatusMessageLength), ObservedGeneration: held.Generation,
+			LastTransitionTime: metav1.Now()})
 	}
 	for i := range loopruntimev1.MaxReleaseComponents {
-		held.Status.Components = append(held.Status.Components, component(i))
+		held.Status.Components = append(held.Status.Components, loopruntimev1.ComponentStatus{
+			Name: fmt.Sprintf("%s%02d", strings.Repeat("n", 61), i), Role: strings.Repeat("r", 63),
+			Epoch: intent.Epoch, Revision: intent.Revision, Generation: intent.Generation, State: loopruntimev1.ComponentProgressing,
+			Reason: strings.Repeat("R", 128), Message: escaped(loopruntimev1.MaxComponentMessageLength),
+			Diagnosis: &loopruntimev1.PodDiagnosis{Pod: strings.Repeat("p", 253), Container: strings.Repeat("c", 63),
+				Reason: strings.Repeat("R", 128), Message: escaped(loopruntimev1.MaxComponentMessageLength), RestartCount: 1 << 30},
+		})
 	}
 	if err := admin.Status().Update(context.Background(), held); err != nil {
 		t.Fatalf("the largest status within the bounds was refused: %v", err)
 	}
+	stored, err := json.Marshal(read(t, key))
+	if err != nil || len(stored) >= etcdRequest {
+		t.Fatalf("the largest release serializes to %d bytes (%v), want under the %d of one etcd request", len(stored), err, etcdRequest)
+	}
+	t.Logf("the largest release serializes to %d bytes, %d under the etcd request limit", len(stored), etcdRequest-len(stored))
 }
 
 func TestStatusWriteKeepsWhatOtherWritersOwn(t *testing.T) {
@@ -434,5 +513,21 @@ func TestStatusWriteKeepsWhatOtherWritersOwn(t *testing.T) {
 		if e.Manager == releaseapply.FieldManagerStatus && e.Operation != metav1.ManagedFieldsOperationApply {
 			t.Fatalf("the operator's status manager wrote by %s, want apply only", e.Operation)
 		}
+		if e.Manager == releaseapply.FieldManagerStatus && e.FieldsV1 != nil && strings.Contains(string(e.FieldsV1.Raw), `"type":"Foreign"`) {
+			t.Fatalf("the operator's status manager owns the other writer's condition: %s", e.FieldsV1.Raw)
+		}
+	}
+	// The other writer still changes and then removes its condition without forcing.
+	conditions := foreign.Object["status"].(map[string]any)["conditions"].([]any)
+	conditions[0].(map[string]any)["status"] = "False"
+	if err := admin.Status().Apply(context.Background(), client.ApplyConfigurationFromUnstructured(foreign), client.FieldOwner("another-writer")); err != nil {
+		t.Fatalf("the other writer changed its own condition: %v", err)
+	}
+	foreign.Object["status"] = map[string]any{"conditions": []any{}}
+	if err := admin.Status().Apply(context.Background(), client.ApplyConfigurationFromUnstructured(foreign), client.FieldOwner("another-writer")); err != nil {
+		t.Fatalf("the other writer removed its own condition: %v", err)
+	}
+	if held = read(t, key); meta.FindStatusCondition(held.Status.Conditions, "Foreign") != nil || held.Status.Intent == nil {
+		t.Fatalf("conditions %+v, intent %+v; want the other writer's condition gone and the intent kept", held.Status.Conditions, held.Status.Intent)
 	}
 }

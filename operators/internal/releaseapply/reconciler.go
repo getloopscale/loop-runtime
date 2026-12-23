@@ -11,6 +11,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -53,10 +54,20 @@ func finalizerApply(release *loopruntimev1.EnvironmentRelease) *unstructured.Uns
 	}}
 }
 
-// RecordStatus writes status as the whole of what the operator's status field manager owns
-// on the release, by a server-side apply conditional on the UID and resourceVersion of
-// release. Every status write of the operator goes through it.
+// OperatorConditions are the condition types the operator owns on a release. Every other
+// condition belongs to another writer, and the operator never sends it.
+var OperatorConditions = []string{loopruntimev1.TypeReady, loopruntimev1.TypeReconciling, loopruntimev1.TypeStalled}
+
+// RecordStatus writes what the operator's status field manager owns on the release: every
+// field of status but the conditions of other writers, which it leaves out of the apply so
+// it never shares or takes their ownership. The write is a server-side apply conditional
+// on the UID and resourceVersion of release. Every status write of the operator goes
+// through it.
 func RecordStatus(ctx context.Context, c client.Client, release *loopruntimev1.EnvironmentRelease, status loopruntimev1.EnvironmentReleaseStatus) error {
+	status = *status.DeepCopy()
+	status.Conditions = slices.DeleteFunc(status.Conditions, func(c metav1.Condition) bool {
+		return !slices.Contains(OperatorConditions, c.Type)
+	})
 	st, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&status)
 	if err != nil {
 		return fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)

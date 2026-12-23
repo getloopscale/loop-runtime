@@ -58,7 +58,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestDeletionStartsNoEffect"},
 		Cause:    "want Deleting recorded and no effect"},
 	{Name: "a component of another revision certifies", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "case obs[0].Revision != st.Intent.Revision:", To: "case false:"}},
+		{File: "state.go", From: "|| obs[0].Revision != st.Intent.Revision ||", To: "||"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
 		Cause:    "a_component_ready_for_the_previous_revision"},
 	{Name: "a status computed from another generation certifies", Edits: []mutationtest.Edit{
@@ -66,7 +66,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestReadyNeedsTheObservedGenerationOfTheRelease"},
 		Cause:    "a status computed from generation 0"},
 	{Name: "a status whose intent is not the spec's certifies", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "|| st.Intent == nil || *st.Intent != IntentOf(r) {", To: "|| st.Intent == nil {"}},
+		{File: "state.go", From: "|| st.Intent == nil || *st.Intent != IntentOf(r) ||", To: "|| st.Intent == nil ||"}},
 		CaughtBy: []string{"TestReadyNeedsTheIntentOfTheSpec"},
 		Cause:    "revision 4 with the intent of revision 3"},
 	{Name: "a component that is not Ready certifies", Edits: []mutationtest.Edit{
@@ -74,9 +74,9 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
 		Cause:    "a_server_ready_and_its_worker_progressing"},
 	{Name: "a declared component without an observation certifies", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "case len(obs) != 1:", To: "case len(obs) > 1:"}},
+		{File: "state.go", From: "\t\tobs := byName[name]\n\t\tswitch {\n\t\tcase len(obs) != 1:", To: "\t\tobs := byName[name]\n\t\tif len(obs) == 0 {\n\t\t\tcontinue\n\t\t}\n\t\tswitch {\n\t\tcase len(obs) != 1:"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
-		Cause:    "a_declared_component_not_observed"},
+		Cause:    "a_declared_component_not_observed (0.00s)\n        state_test.go"},
 	{Name: "an observation the revision does not declare is ignored", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "if !seen[name] {", To: "if false {"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
@@ -85,10 +85,50 @@ var mutants = []mutationtest.Mutant{
 		{File: "state.go", From: "if len(declared) == 0 {", To: "if false {"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
 		Cause:    "no_component_declared"},
-	{Name: "a message passes its bound", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "if utf8.RuneCountInString(s) <= n {", To: "if utf8.RuneCountInString(s) <= 10*n {"}},
+	{Name: "a message is bound in characters", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "if len(s) <= n {", To: "if utf8.RuneCountInString(s) <= n {"}},
 		CaughtBy: []string{"TestStatusMessagesStayWithinTheirBound"},
-		Cause:    "want 1024"},
+		Cause:    "want at most 1024 bytes"},
+	{Name: "the ellipsis is not counted in the bound", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "end := n - len(ellipsis)", To: "end := n"}},
+		CaughtBy: []string{"TestStatusMessagesStayWithinTheirBound"},
+		Cause:    "want at most 1024 bytes"},
+	{Name: "a refused spec keeps Ready", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "\tchanged = setCondition(&st, r.Generation, loopruntimev1.TypeReady, metav1.ConditionFalse, reason, message) || changed\n", To: "\n"}},
+		CaughtBy: []string{"TestRefusedSpecWithdrawsReadiness"},
+		Cause:    "a refused spec kept Ready"},
+	{Name: "a refusal is never recorded", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "metav1.ConditionFalse, reason, message) || changed\n\treturn Decision{Status: st, Persist: changed}", To: "metav1.ConditionFalse, reason, message) || changed\n\treturn Decision{Status: st, Persist: changed && false}"}},
+		CaughtBy: []string{"TestRefusedSpecWithdrawsReadiness"},
+		Cause:    "want the refusal recorded"},
+	{Name: "an observation of another epoch certifies", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "case obs[0].Epoch != st.Intent.Epoch || ", To: "case "}},
+		CaughtBy: []string{"TestReadyNeedsObservationsOfTheIntent"},
+		Cause:    "an observation of another epoch certified"},
+	{Name: "an observation of another generation certifies", Edits: []mutationtest.Edit{
+		{File: "state.go", From: " || obs[0].Generation != st.Intent.Generation:", To: ":"}},
+		CaughtBy: []string{"TestReadyNeedsObservationsOfTheIntent"},
+		Cause:    "an observation of another generation certified"},
+	{Name: "a status of another observed revision certifies", Edits: []mutationtest.Edit{
+		{File: "state.go", From: " || st.ObservedRevision != st.Intent.Revision {", To: " {"}},
+		CaughtBy: []string{"TestReadyNeedsTheObservedRevisionOfTheIntent"},
+		Cause:    "observed revision 1 certified revision 3"},
+	{Name: "a release being deleted certifies", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "if r.DeletionTimestamp != nil || st.Phase == loopruntimev1.ReleaseDeleting {", To: "if false {"}},
+		CaughtBy: []string{"TestDeletingReleaseIsNeverReady"},
+		Cause:    "certified: Ready"},
+	{Name: "a certified release stays Reconciling", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "\t\treconciling = metav1.ConditionFalse\n", To: "\n"}},
+		CaughtBy: []string{"TestCertifiedReleaseIsNotReconciling"},
+		Cause:    "want False"},
+	{Name: "the intent is compared with the spec by revision alone", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "|| st.Intent == nil || *st.Intent != IntentOf(r) ||", To: "|| st.Intent == nil || st.Intent.Revision != r.Spec.Revision ||"}},
+		CaughtBy: []string{"TestReadyNeedsEveryFieldOfTheSpecsIntent"},
+		Cause:    "certified: Ready"},
+	{Name: "the status apply sends the conditions of other writers", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\treturn !slices.Contains(OperatorConditions, c.Type)\n", To: "\t\treturn false && !slices.Contains(OperatorConditions, c.Type)\n"}},
+		CaughtBy: []string{"TestStatusWriteKeepsWhatOtherWritersOwn"},
+		Cause:    "owns the other writer's condition"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

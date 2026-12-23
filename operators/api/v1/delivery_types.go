@@ -293,14 +293,22 @@ const (
 	ComponentPaused      ComponentState = "Paused"
 )
 
-// Status bounds. The whole release, status and managedFields included, must stay well
-// under the 1.5 MiB the API server's etcd accepts per request; the dispatcher refuses a
-// spec above 768 KiB (§6.7).
+// Status bounds. The whole release, status and managedFields included, must stay under
+// the 1.5 MiB the API server's etcd accepts per request, with the largest spec the
+// dispatcher sends (768 KiB, §6.7) and every message made of characters JSON escapes to
+// six bytes each. Only messages may hold such characters: names, roles and reasons have
+// patterns.
 const (
 	// MaxReleaseConditions bounds status.conditions.
 	MaxReleaseConditions = 20
-	// MaxStatusMessageLength bounds, in characters, every message the status carries.
+	// MaxForeignConditions bounds the conditions of other writers, so the three the
+	// operator owns (Ready, Reconciling, Stalled) always fit.
+	MaxForeignConditions = MaxReleaseConditions - 3
+	// MaxStatusMessageLength bounds, in UTF-8 bytes, the message of a condition.
 	MaxStatusMessageLength = 1024
+	// MaxComponentMessageLength bounds, in UTF-8 bytes, the messages of a component and
+	// of its pod diagnosis.
+	MaxComponentMessageLength = 256
 	// MaxReleaseComponents bounds status.components.
 	MaxReleaseComponents = 64
 )
@@ -326,15 +334,20 @@ type ReleaseIntent struct {
 type PodDiagnosis struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
 	Pod string `json:"pod"`
 	// +optional
 	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	Container string `json:"container,omitempty"`
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`
 	Reason string `json:"reason"`
+	// Message holds at most 256 UTF-8 bytes.
 	// +optional
-	// +kubebuilder:validation:MaxLength=1024
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:XValidation:rule="size(bytes(self)) <= 256",message="a diagnosis message holds at most 256 bytes"
 	Message string `json:"message,omitempty"`
 	// +optional
 	// +kubebuilder:validation:Minimum=0
@@ -346,21 +359,30 @@ type PodDiagnosis struct {
 type ComponentStatus struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	Name string `json:"name"`
 	// Role is the component's role in the revision (server-direct, worker-replicas, ...).
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	Role string `json:"role"`
-	// Revision is the revision this observation was made for. An observation of another
-	// revision never certifies this one.
+	// Epoch, Revision and Generation name the intent this observation was made for. An
+	// observation of another intent never certifies this one.
 	// +kubebuilder:validation:Minimum=1
-	Revision int64          `json:"revision"`
-	State    ComponentState `json:"state"`
+	Epoch int64 `json:"epoch"`
+	// +kubebuilder:validation:Minimum=1
+	Revision int64 `json:"revision"`
+	// +kubebuilder:validation:Minimum=1
+	Generation int64          `json:"generation"`
+	State      ComponentState `json:"state"`
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`
 	Reason string `json:"reason"`
+	// Message holds at most 256 UTF-8 bytes.
 	// +optional
-	// +kubebuilder:validation:MaxLength=1024
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:XValidation:rule="size(bytes(self)) <= 256",message="a component message holds at most 256 bytes"
 	Message string `json:"message,omitempty"`
 	// +optional
 	Diagnosis *PodDiagnosis `json:"diagnosis,omitempty"`
@@ -392,7 +414,8 @@ type EnvironmentReleaseStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	// +kubebuilder:validation:MaxItems=20
-	// +kubebuilder:validation:XValidation:rule="self.all(c, size(c.message) <= 1024)",message="a condition message holds at most 1024 characters"
+	// +kubebuilder:validation:XValidation:rule="self.all(c, size(bytes(c.message)) <= 1024)",message="a condition message holds at most 1024 bytes"
+	// +kubebuilder:validation:XValidation:rule="self.filter(c, !(c.type in ['Ready', 'Reconciling', 'Stalled'])).size() <= 17",message="other writers hold at most 17 conditions, so the operator's three always fit"
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 

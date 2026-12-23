@@ -137,26 +137,39 @@ func Admit(r *loopruntimev1.EnvironmentRelease) Decision {
 	return Decision{Status: st, Persist: true}
 }
 
-// refuse records why the spec cannot be applied and starts no effect. Ready keeps the value
-// it had for the intent, which still describes what runs.
+// refuse records why the spec cannot be applied and starts no effect. Ready is False: it is
+// about the release's current generation, which nothing will apply, even while what the
+// intent applied keeps running.
 func refuse(r *loopruntimev1.EnvironmentRelease, st loopruntimev1.EnvironmentReleaseStatus, reason, message string) Decision {
 	changed := setCondition(&st, r.Generation, loopruntimev1.TypeStalled, metav1.ConditionTrue, reason, message)
+	changed = setCondition(&st, r.Generation, loopruntimev1.TypeReady, metav1.ConditionFalse, reason, message) || changed
 	return Decision{Status: st, Persist: changed}
 }
 
-// Certify sets the Ready condition from the components observed for the intent's revision.
-// Ready is True only when the status was computed from the release's current generation,
-// the intent is the spec's, every declared component has exactly one observation, and that
-// observation is Ready for the intent's revision. It returns whether the status changed.
+// Certify sets the Ready condition from the components observed for the intent. Ready is
+// True only when the release is not being deleted, the status was computed from the
+// release's current generation and revision, the intent is the spec's, every declared
+// component has exactly one observation, and that observation is Ready and was made for
+// the intent's epoch, revision and generation. Reconciling is the opposite of Ready: a
+// certified release has nothing left to reconcile. It returns whether the status changed.
 func Certify(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.EnvironmentReleaseStatus, declared []string) bool {
 	status, reason, message := certification(r, st, declared)
-	return setCondition(st, r.Generation, loopruntimev1.TypeReady, status, reason, message)
+	reconciling := metav1.ConditionTrue
+	if status == metav1.ConditionTrue {
+		reconciling = metav1.ConditionFalse
+	}
+	changed := setCondition(st, r.Generation, loopruntimev1.TypeReady, status, reason, message)
+	return setCondition(st, r.Generation, loopruntimev1.TypeReconciling, reconciling, reason, message) || changed
 }
 
 func certification(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.EnvironmentReleaseStatus, declared []string) (metav1.ConditionStatus, string, string) {
-	if st.ObservedGeneration != r.Generation || st.Intent == nil || *st.Intent != IntentOf(r) {
+	if r.DeletionTimestamp != nil || st.Phase == loopruntimev1.ReleaseDeleting {
+		return metav1.ConditionFalse, ReasonDeleting, "the release is being deleted"
+	}
+	if st.ObservedGeneration != r.Generation || st.Intent == nil || *st.Intent != IntentOf(r) || st.ObservedRevision != st.Intent.Revision {
 		return metav1.ConditionFalse, ReasonGenerationChanged,
-			fmt.Sprintf("the status was computed from generation %d, the release is at generation %d", st.ObservedGeneration, r.Generation)
+			fmt.Sprintf("the status was computed from generation %d and revision %d, the release is at generation %d and revision %d",
+				st.ObservedGeneration, st.ObservedRevision, r.Generation, r.Spec.Revision)
 	}
 	if len(declared) == 0 {
 		return metav1.ConditionFalse, ReasonNoComponents, "the revision declares no component"
@@ -175,8 +188,9 @@ func certification(r *loopruntimev1.EnvironmentRelease, st *loopruntimev1.Enviro
 		switch {
 		case len(obs) != 1:
 			return metav1.ConditionFalse, ReasonComponentsNotReady, fmt.Sprintf("component %s has %d observations for revision %d", name, len(obs), st.Intent.Revision)
-		case obs[0].Revision != st.Intent.Revision:
-			return metav1.ConditionFalse, ReasonComponentsNotReady, fmt.Sprintf("component %s was observed for revision %d, not %d", name, obs[0].Revision, st.Intent.Revision)
+		case obs[0].Epoch != st.Intent.Epoch || obs[0].Revision != st.Intent.Revision || obs[0].Generation != st.Intent.Generation:
+			return metav1.ConditionFalse, ReasonComponentsNotReady, fmt.Sprintf("component %s was observed for epoch %d revision %d generation %d, not epoch %d revision %d generation %d",
+				name, obs[0].Epoch, obs[0].Revision, obs[0].Generation, st.Intent.Epoch, st.Intent.Revision, st.Intent.Generation)
 		case obs[0].State != loopruntimev1.ComponentReady:
 			return metav1.ConditionFalse, ReasonComponentsNotReady, fmt.Sprintf("component %s is %s: %s", name, obs[0].State, obs[0].Reason)
 		}
@@ -198,17 +212,18 @@ func setCondition(st *loopruntimev1.EnvironmentReleaseStatus, generation int64, 
 	})
 }
 
-// truncate cuts s to at most n characters, on a character boundary.
+// ellipsis ends a cut message.
+const ellipsis = "…"
+
+// truncate cuts s to at most n UTF-8 bytes, the ellipsis included, on a character
+// boundary.
 func truncate(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
+	if len(s) <= n {
 		return s
 	}
-	out := make([]rune, 0, n)
-	for _, c := range s {
-		if len(out) == n-1 {
-			break
-		}
-		out = append(out, c)
+	end := n - len(ellipsis)
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
 	}
-	return string(out) + "…"
+	return s[:end] + ellipsis
 }
