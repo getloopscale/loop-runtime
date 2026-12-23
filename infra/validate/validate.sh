@@ -67,6 +67,8 @@ CLEAR_CMD="${VALIDATE_CLEAR_CMD:-clear_earlier_rounds}"
 SUITE_CMD="${VALIDATE_SUITE_CMD:-run_suite}"
 # The screen pass (run_screens below, #414), replaced by a test.
 SCREENS_CMD="${VALIDATE_SCREENS_CMD:-run_screens}"
+# Where run_screens reads the host's pressure stall information.
+PRESSURE_DIR="${VALIDATE_PRESSURE_DIR:-/proc/pressure}"
 # What a round whose journeys failed keeps of the services' logs (keep_service_logs below).
 SERVICE_LOGS_CMD="${VALIDATE_SERVICE_LOGS_CMD:-keep_service_logs}"
 
@@ -953,21 +955,26 @@ keep_service_logs() {
 # run_screens: the screen pass, in the Playwright image of the version
 # infra/staging/screens/package.json pins. It shares the host's network, as the journeys
 # do, and reads the validation identity's Kratos session. Where the machine also runs the
-# platform, the pass waits up to five minutes for the load to drop below
-# SCREENS_MAX_HOST_LOAD and fails plainly if it does not.
+# platform, the pass waits up to five minutes for the host's memory and IO pressure to drop
+# below SCREENS_MAX_MEMORY_PRESSURE and SCREENS_MAX_IO_PRESSURE (host-pressure.sh) and fails
+# plainly if they do not.
 # The container runs as the caller's user, with /work as its HOME for the npm cache, so the
 # run can remove everything the pass wrote under $STATE_DIR/screens (#1039). The pass deploys
 # the probe app of the journeys (fixtures/env-probe) to a project of its own (#1038).
 run_screens() {
-  local dir="$CHECKOUT/infra/staging/screens" work="$STATE_DIR/screens" load
-  if [[ -n "$SCREENS_MAX_HOST_LOAD" ]]; then
+  local dir="$CHECKOUT/infra/staging/screens" work="$STATE_DIR/screens" pressure
+  if [[ -n "$SCREENS_MAX_MEMORY_PRESSURE$SCREENS_MAX_IO_PRESSURE" ]]; then
+    local gate=("$VALIDATE_DIR/host-pressure.sh" "$PRESSURE_DIR" "$SCREENS_MAX_MEMORY_PRESSURE" "$SCREENS_MAX_IO_PRESSURE") code
     for _ in $(seq 10); do
-      load=$(cut -d' ' -f1 /proc/loadavg)
-      awk -v l="$load" -v max="$SCREENS_MAX_HOST_LOAD" 'BEGIN { exit !(l < max) }' && break
-      echo "host load $load; waiting for it to drop below $SCREENS_MAX_HOST_LOAD before the screen pass"
+      code=0; pressure=$("${gate[@]}") || code=$?
+      (( code == 0 )) && break
+      (( code == 1 )) || { echo "the host's pressure could not be read; the screen pass did not run" >&2; return 1; }
+      echo "$pressure; waiting before the screen pass"
       sleep 30
     done
-    awk -v l="$load" -v max="$SCREENS_MAX_HOST_LOAD" 'BEGIN { exit !(l < max) }' || { echo "host load $load stayed at $SCREENS_MAX_HOST_LOAD or above; the screen pass did not run" >&2; return 1; }
+    code=0; pressure=$("${gate[@]}") || code=$?
+    (( code == 0 )) || { echo "$pressure; the host stayed under pressure and the screen pass did not run" >&2; return 1; }
+    echo "$pressure"
   fi
   mkdir -p "$work" && chmod 700 "$work"
   # The Registration screen signs up delivered+screens-<run>@resend.dev; the console admits

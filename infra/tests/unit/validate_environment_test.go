@@ -120,6 +120,10 @@ echo '{"data":[{"status":"'"${WEBHOOK:-enabled}"'","url":"https://app.preprod.ge
 exec `+lookPath(t, "python3")+` "$(dirname "$0")/python39.py" "$@"`)
 	// A test that runs the screen pass's container names its own stand-in in DOCKER_DOUBLE.
 	write("bin/docker", `[[ -z "$DOCKER_DOUBLE" ]] || exec "$DOCKER_DOUBLE" "$@"`)
+	// A test that sets SLEEP_DOUBLE has every sleep recorded and skipped, so a five minute wait
+	// takes no time.
+	write("bin/sleep", `[[ -z "$SLEEP_DOUBLE" ]] || { echo "$*" >>"$RECORD/sleeps"; exit 0; }
+exec `+lookPath(t, "sleep")+` "$@"`)
 	// The seed seed_token builds: it records, for each identity, its address, where its
 	// password came from and its arguments, and writes a session.
 	write("bin/go", `[[ "$1" == build ]] || exit 1

@@ -27,8 +27,13 @@ JOURNEY_GROUPS_MAX_PARALLEL=2
 # round's budget, the time limit of loop-runtime-staging-validate.service, comes from it
 # (infra/staging/journey-plan.sh, #1123).
 JOURNEY_DURATIONS=staging-journey-durations.json
-# The host also runs the whole platform, and above a load of 10 screens turn into 502s.
-SCREENS_MAX_HOST_LOAD=8
+# The host also runs the whole platform. Every 5xx the screen pass met came with memory and
+# IO stalls, never with the load alone: 7 runs on 2026-12-23 passed at loads up to 14.5 with
+# IO pressure at or below 2.2% over five minutes, while the 23 refused or 5xx windows of
+# 2026-12-19 to 2026-12-23 never dropped below 6% IO pressure (#1113). The pass waits for
+# both to be below these, in percent of the last five minutes (host-pressure.sh).
+SCREENS_MAX_MEMORY_PRESSURE=2
+SCREENS_MAX_IO_PRESSURE=5
 
 IDENTITY=staging-validate
 # The account people sign in to the staging console with. The rebuild empties Kratos, so
