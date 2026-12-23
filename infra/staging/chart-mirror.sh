@@ -53,6 +53,9 @@ ENV="${CHART_MIRROR_ENV:-staging}"
 ENV_VALUES="infra/helmfile/environments/$ENV.yaml"
 LOCK="${CHART_MIRROR_LOCK:-infra/helmfile/environments/$ENV.charts.lock}"
 DIGESTS="${CHART_MIRROR_DIGESTS:-infra/helmfile/environments/$ENV.charts.digests.yaml}"
+# How long a copy waits for the manifest it pushed to be readable in the mirror, in seconds.
+READ_DEADLINE="${CHART_MIRROR_READ_DEADLINE:-120}"
+[[ "$READ_DEADLINE" =~ ^[1-9][0-9]*$ ]] || fail "CHART_MIRROR_READ_DEADLINE must be a positive number of seconds, not $READ_DEADLINE"
 # The lock whose versions ahead of the helmfiles push copies too. Staging has no lock of its
 # own and takes preprod's: CI renders the staging helmfiles from staging's mirror, so a release
 # that moves to a new version needs it there before its own merge (#678).
@@ -187,9 +190,29 @@ copy_by_digest() {
   helm pull "oci://$url/$chart:$version@$src" --destination "$dir" >/dev/null || fail "$chart $version cannot be pulled from $url@$src"
   got=$(sha256sum "$dir"/*.tgz | awk '{ print $1 }') || fail "no package of $chart $version was pulled"
   [ "$got" = "$want" ] || fail "$chart $version from $url@$src has sha256 $got, but $LOCK records $want; nothing of it was copied"
-  oras cp "$url/$chart@$src" "$target/$chart:$version" >/dev/null || fail "$chart $version could not be copied to $target"
-  held=$(oras resolve "$target/$chart:$version") || fail "$chart $version is not in $target after the copy"
+  # By digest, untagged, then tagged once the manifest can be fetched: a registry may answer 404
+  # to a read right after the push (GHCR did, #1209), and oras resolves with a HEAD request but
+  # tags after a GET. A run that failed after the push left the manifest without its tag, and
+  # this one only tags it.
+  if ! oras resolve "$target/$chart@$src" >/dev/null 2>&1; then
+    oras cp "$url/$chart@$src" "$target/$chart" >/dev/null || fail "$chart $version could not be copied to $target"
+  fi
+  wait_for oras manifest fetch "$target/$chart@$src" >/dev/null || fail "$chart $version was copied to $target, but its manifest $src could not be fetched there within $READ_DEADLINE s"
+  oras tag "$target/$chart@$src" "$version" >/dev/null || fail "$chart $version could not be tagged in $target"
+  held=$(wait_for oras resolve "$target/$chart:$version") || fail "$chart $version was tagged in $target, but the tag could not be read there within $READ_DEADLINE s"
   [ "$held" = "$src" ] || fail "$target holds $chart $version as $held after the copy, but its source is $src"
+}
+
+# wait_for <command...>: runs the read until it succeeds, for up to $READ_DEADLINE seconds in
+# all, a read that hangs included, and prints what the successful one printed.
+wait_for() {
+  local deadline=$((SECONDS + READ_DEADLINE)) left
+  while left=$((deadline - SECONDS)); [ "$left" -gt 0 ]; do
+    timeout "$left" "$@" 2>/dev/null && return 0
+    [ $((deadline - SECONDS)) -gt 1 ] || return 1
+    sleep 1
+  done
+  return 1
 }
 
 push() {
