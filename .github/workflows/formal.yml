@@ -73,7 +73,8 @@ jobs:
         with:
           name: formal-passed-${{ matrix.group }}
           path: ${{ runner.temp }}/formal-passed
-          retention-days: 1
+          # As long as a run's failed jobs can be re-run.
+          retention-days: 30
           if-no-files-found: error
       - name: Keep the TLC logs of a failed run
         if: failure()
