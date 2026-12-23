@@ -104,6 +104,9 @@ tasks:
       - /tmp/loop-runtime-ops quality kubeconform-schemas-sync  # the runtime.getloopscale.com kubeconform schemas are what the CRDs produce (#389)
       - /tmp/loop-runtime-ops quality stack-coverage
       - /tmp/loop-runtime-ops quality base-image-digest
+      # No known copyleft program (MinIO, mc) in a Dockerfile, a published image, an
+      # environment pin or a helmfile chart; go-licenses sees Go modules only (#1283).
+      - /tmp/loop-runtime-ops quality copyleft-programs
       # test-coverage-report leaves the "measured broken" ledger: the 0.00% average came from
       # measuring ./infra/tests/{unit,charts}, test-only packages. Against production
       # code (pkg + gates) it measures 85.33% in 9s, with the floor raised from 30% to 75%.

@@ -22,6 +22,7 @@ cluster-rename-guard	gates	Proves the cluster rename (B-001: mgmt->core, vault->
 cluster-role-no-secrets-star	gates	Forbids unconditional cluster-wide secrets/configmaps RBAC grants.
 clusterimagepolicy-mode	gates	Validates the sigstore ClusterImagePolicy enforcement mode.
 contract-consumers	gates	Verifies cross-repo contract consumers stay in sync with the contract.
+copyleft-programs	gates	No known GPL, LGPL, AGPL or BSL program (MinIO, mc) in a Dockerfile, a published image, an environment pin or a helmfile chart.
 correlation-header	gates	Correlation-ID header is forwarded across the request path.
 cosign-cutover	-	Enforces the cosign keyed→keyless cutover deadline ratchet.
 cost-series-producers	gates	B-181: every loop_runtime_* series the loop-console cost aggregator queries has a declared producer here, or a tracked absence.
