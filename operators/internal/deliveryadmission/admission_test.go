@@ -275,9 +275,10 @@ const (
 	namespacesPolicy = "loop-runtime-cell-operator-namespaces"
 	// The cell operator's CREATE and DELETE of namespaces, and the labels of a namespace
 	// created again for cleanup (#1202).
-	cleanupNamespacesPolicy  = "loop-runtime-cell-operator-cleanup-namespaces"
-	cleanupStaysClosedPolicy = "loop-runtime-cleanup-namespaces-stay-closed"
-	holdsPolicy              = "loop-runtime-cell-operator-holds"
+	cleanupNamespacesPolicy     = "loop-runtime-cell-operator-cleanup-namespaces"
+	cleanupStaysClosedPolicy    = "loop-runtime-cleanup-namespaces-stay-closed"
+	cleanupTakesNoObjectsPolicy = "loop-runtime-cleanup-namespaces-take-no-objects"
+	holdsPolicy                 = "loop-runtime-cell-operator-holds"
 )
 
 // noParameter is how the API server says the binding found no CellEnvironment.

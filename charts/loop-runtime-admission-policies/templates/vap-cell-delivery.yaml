@@ -86,6 +86,14 @@ metadata:
 spec:
   policyName: loop-runtime-environment-release
   validationActions: [Deny]
+  # Not in a namespace created again for cleanup (#1202): its CellEnvironment went with the
+  # namespace, and the namespace controller must still delete a release stored under its name
+  # after it went. No one writes there (loop-runtime-cleanup-namespaces-take-no-objects).
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: barrier.runtime.getloopscale.com/cleanup
+          operator: DoesNotExist
   paramRef:
     name: environment
     parameterNotFoundAction: Deny
@@ -413,5 +421,39 @@ metadata:
   name: loop-runtime-cleanup-namespaces-stay-closed
 spec:
   policyName: loop-runtime-cleanup-namespaces-stay-closed
+  validationActions: [Deny]
+---
+# Nothing is created in a namespace created again for cleanup, by anyone (#1202): what is in
+# it was stored under its name before, and is there only for the namespace controller to
+# delete. The barrier's cleanup webhook also refuses every update there but the removal of
+# finalizers.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-cleanup-namespaces-take-no-objects
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: barrier.runtime.getloopscale.com/cleanup
+          operator: Exists
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["*"]
+        scope: Namespaced
+  validations:
+    - expression: "false"
+      message: "The namespace was created again for cleanup only: nothing is created in it."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-cleanup-namespaces-take-no-objects
+spec:
+  policyName: loop-runtime-cleanup-namespaces-take-no-objects
   validationActions: [Deny]
 {{- end }}

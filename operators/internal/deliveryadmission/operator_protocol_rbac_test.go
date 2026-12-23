@@ -202,17 +202,30 @@ func TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup(t *testing.T) {
 	delivery := c.namespace(t, "shop-production-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
 	expectPolicy(t, "the operator deletes a delivery namespace", c.operator.Delete(ctx, delivery), cleanupNamespacesPolicy, "only namespaces marked for cleanup")
 
-	// The hold stored under the name while the namespace was gone: here, created by the admin.
-	ns := marked("shop-production-b", nil)
-	expectAllowed(t, "the operator creates a namespace marked for cleanup", c.operator.Create(ctx, ns))
+	expectAllowed(t, "the operator creates a namespace marked for cleanup", c.operator.Create(ctx, marked("shop-production-c", nil)))
+	expectAllowed(t, "the operator deletes the namespace it created for cleanup", c.operator.Delete(ctx, marked("shop-production-c", nil)))
+
+	// The hold stored under the name while the namespace was gone: here, created by the admin
+	// before the namespace is marked, since nothing is created in a namespace marked for cleanup.
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-production-b"}}
+	mustCreate(t, c.admin, ns)
 	rb := &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: barrier.HoldName, Finalizers: []string{barrier.HoldFinalizer}},
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: barrier.InventoryRole},
 		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: operatorSA, Namespace: platformNamespace}},
 	}
 	mustCreate(t, c.admin, rb)
-	expectPolicy(t, "the operator writes a Deployment in a namespace marked for cleanup",
-		c.operator.Create(ctx, deployment(ns.Name, "late", tenantA, digestImage, nil)), namespacesPolicy, "writes only into the delivery namespaces")
+	late := deployment(ns.Name, "late", tenantA, digestImage, nil)
+	mustCreate(t, c.admin, late)
+	ns.Labels = map[string]string{barrier.CleanupLabel: "shop-production"}
+	expectAllowed(t, "the namespace is marked for cleanup", c.admin.Update(ctx, ns))
+	if err := c.operator.Get(ctx, client.ObjectKeyFromObject(late), late); err != nil {
+		t.Fatal(err)
+	}
+	late.Labels["changed"] = "true"
+	expectPolicy(t, "the operator updates a Deployment in a namespace marked for cleanup", c.operator.Update(ctx, late), namespacesPolicy, "writes only into the delivery namespaces")
+	expectPolicy(t, "the operator creates a Deployment in a namespace marked for cleanup",
+		c.operator.Create(ctx, deployment(ns.Name, "other", tenantA, digestImage, nil)), cleanupTakesNoObjectsPolicy, "created again for cleanup only")
 	if err := c.operator.Get(ctx, client.ObjectKeyFromObject(rb), rb); err != nil {
 		t.Fatal(err)
 	}
@@ -225,4 +238,47 @@ func TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup(t *testing.T) {
 	ns.Labels[deliveryLabel] = "true"
 	expectPolicy(t, "the admin gives a namespace marked for cleanup the delivery label", c.admin.Update(ctx, ns), cleanupStaysClosedPolicy, "never takes the delivery label")
 	expectAllowed(t, "the operator deletes the namespace it marked for cleanup", c.operator.Delete(ctx, marked("shop-production-b", nil)))
+}
+
+// What was stored under a gone namespace's name comes back when the operator creates it again
+// for cleanup (#1202), without the CellEnvironment it was written under: the namespace
+// controller deletes a release there all the same, and no one creates one there.
+func TestNamespaceControllerDeletesALateReleaseInANamespaceMarkedForCleanup(t *testing.T) {
+	c := startCell(t)
+	c.waitForPolicies(t)
+	ctx := context.Background()
+	namespaceController := c.as("system:serviceaccount:kube-system:namespace-controller")
+	const name = "late-release"
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	mustCreate(t, c.admin, ns)
+	p := param(name, string(ns.UID), tenantA, 1, loopruntimev1.NamespaceRoleApp, nil)
+	mustCreate(t, c.registry, p)
+	c.awaitParameter(t, name, tenantA, 1)
+	expectAllowed(t, "the agent creates a release", c.agent.Create(ctx, release(name, "r1", tenantA, 1, 1)))
+	// The release outlived its namespace and its parameter: here, the parameter is deleted and
+	// the namespace marked as the operator creates it again.
+	if err := c.registry.Delete(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	c.awaitNoParameter(t, name)
+	if err := c.admin.Get(ctx, client.ObjectKeyFromObject(ns), ns); err != nil {
+		t.Fatal(err)
+	}
+	ns.Labels = map[string]string{barrier.CleanupLabel: name}
+	expectAllowed(t, "the namespace is marked for cleanup", c.admin.Update(ctx, ns))
+	deadline := time.Now().Add(propagationDeadline)
+	for {
+		err := namespaceController.Delete(ctx, release(name, "r1", tenantA, 1, 1), client.DryRunAll)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the namespace controller cannot delete a release in a namespace marked for cleanup: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	expectPolicy(t, "the agent creates a release in a namespace marked for cleanup", c.agent.Create(ctx, release(name, "r2", tenantA, 1, 1)),
+		cleanupTakesNoObjectsPolicy, "created again for cleanup only")
+	expectPolicy(t, "the admin creates a ConfigMap in a namespace marked for cleanup", c.admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: "late"}}),
+		cleanupTakesNoObjectsPolicy, "created again for cleanup only")
 }
