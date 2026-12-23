@@ -116,6 +116,16 @@ func (d *docSet) add(v interface{}) {
 	d.docs = append(d.docs, strings.TrimSpace(string(data)))
 }
 
+// fail records err as the render's error, unless one is already recorded.
+func (d *docSet) fail(err error) {
+	if d.err == nil {
+		d.err = err
+	}
+}
+
+// maxScaledObjectName is the longest ScaledObject name KEDA 2.16.1 reconciles.
+const maxScaledObjectName = 63
+
 func (d *docSet) addAll(docs []string, err error) {
 	if d.err != nil {
 		return
@@ -155,7 +165,16 @@ func maybeAutoscaler(docs *docSet, ri renderScope, app AppManifestInput) {
 		docs.add(buildHPA(ri, app))
 		return
 	}
-	docs.add(buildScaledObject(ri, app))
+	so := buildScaledObject(ri, app)
+	// KEDA 2.16.1 copies the ScaledObject's name into a label value, 63 characters at most
+	// (controllers/keda/scaledobject_controller.go, ensureScaledObjectLabel): a longer name
+	// would never be reconciled, so the render fails with what to shorten.
+	if len(so.Metadata.Name) > maxScaledObjectName {
+		docs.fail(fmt.Errorf("manifests: app %q of project %q: its ScaledObject %s has %d characters, KEDA reconciles at most %d; shorten the app or project name by %d",
+			app.Name, ri.ProjectID, so.Metadata.Name, len(so.Metadata.Name), maxScaledObjectName, len(so.Metadata.Name)-maxScaledObjectName))
+		return
+	}
+	docs.add(so)
 	if zero && (app.Type == ServiceTypeServer || app.Type == "") {
 		docs.add(buildHTTPScaledObject(ri, app))
 	}
