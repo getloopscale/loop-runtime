@@ -40,25 +40,24 @@ jobs:
             script: formal/sources/check.sh
             minutes: 5
             job-minutes: 8
-          # Provisional until measured on ubuntu-latest: the local times with 6
-          # workers were about 800s for apply-design, 945s for apply-design-scale
-          # and 537s for apply-design-scale-pause-two.
+          # Measured on run 51251074762: apply-protocol 30s, apply-design 7m29s,
+          # apply-design-scale 5m06s and apply-design-scale-pause-two 5m46s.
           - group: apply-protocol
             script: formal/delivery/check.sh
-            minutes: 20
-            job-minutes: 23
+            minutes: 5
+            job-minutes: 8
           - group: apply-design
             script: formal/delivery/check.sh
-            minutes: 45
-            job-minutes: 48
+            minutes: 15
+            job-minutes: 18
           - group: apply-design-scale
             script: formal/delivery/check.sh
-            minutes: 50
-            job-minutes: 53
+            minutes: 11
+            job-minutes: 14
           - group: apply-design-scale-pause-two
             script: formal/delivery/check.sh
-            minutes: 45
-            job-minutes: 48
+            minutes: 12
+            job-minutes: 15
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         with:

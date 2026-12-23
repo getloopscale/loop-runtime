@@ -230,10 +230,11 @@ check apply-protocol-unkeyed-path ApplyProtocol invariant:ServedPathKept 10
 # the end of its interleaving. Deep lines run in the deep profile only.
 while read -r scope config expected; do
   if [ "$scope" = quick ]; then
-    # The configurations with a job of their own (group_of) take most of it.
+    # The configurations with a job of their own (group_of) take most of it:
+    # 292s and 339s on ubuntu-latest (run 51251074762).
     case "$(group_of ApplyDesign "$config")" in
       apply-design) minutes=20 ;;
-      *) minutes=45 ;;
+      *) minutes=10 ;;
     esac
     check "$config" ApplyDesign "$expected" "$minutes"
   elif [ "$profile" = deep ]; then
