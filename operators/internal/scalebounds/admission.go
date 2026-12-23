@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
-// Package scalepause keeps a paused workload at its paused count.
+// Package scalebounds keeps a paused workload at its paused count.
 //
 // A workload of an environment is scaled by one canonical ScaledObject. The pause sets
 // PausedReplicasAnnotation on it; KEDA then scales the workload to that count, deletes the HPA
@@ -17,10 +17,10 @@
 // through the Deployment or its scale subresource, only at the paused count, whoever writes
 // it, and refuses to delete the Deployment. Before the ScaledObject exists, the replicas do
 // not change at all. An attempt refused there drops its decision. An update admitted before
-// the pause still carries the resourceVersion it read, so Pause.Certify ends those with a
+// the pause still carries the resourceVersion it read, so Chain.CertifyPause ends those with a
 // conditional write before it certifies the pause; a CREATE admitted before it finds the name
 // taken, since the Deployment cannot be deleted during the pause.
-package scalepause
+package scalebounds
 
 import (
 	"context"
@@ -70,7 +70,7 @@ type Admission struct {
 // Handler answers AdmissionReview v1 requests. It must be registered as Webhooks describes.
 func (a Admission) Handler() (http.Handler, error) {
 	if a.Reader == nil {
-		return nil, errors.New("scalepause: the webhook needs a reader of the API server")
+		return nil, errors.New("scalebounds: the webhook needs a reader of the API server")
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxReview+1))

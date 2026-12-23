@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
-package scalepause_test
+package scalebounds_test
 
 import (
 	"testing"
@@ -57,23 +57,23 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the certification accepts a registration that fails open", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "if got.FailurePolicy == nil || *got.FailurePolicy != admissionregistrationv1.Fail {", To: "if got.FailurePolicy == nil {"}},
 		CaughtBy: []string{"TestCertificationWaitsForEveryCondition"},
-		Cause:    "certified with registration scalepause-test-fails-open"},
+		Cause:    "certified with registration scalebounds-test-fails-open"},
 	{Name: "the certification accepts a registration of other namespaces", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "if !equality.Semantic.DeepEqual(got.Rules, w.Rules) || !equality.Semantic.DeepEqual(got.NamespaceSelector, w.NamespaceSelector) {", To: "if !equality.Semantic.DeepEqual(got.Rules, w.Rules) {"}},
 		CaughtBy: []string{"TestCertificationWaitsForEveryCondition"},
-		Cause:    "certified with registration scalepause-test-other-ns"},
+		Cause:    "certified with registration scalebounds-test-other-ns"},
 	{Name: "the certification accepts a registration of other operations", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "if !equality.Semantic.DeepEqual(got.Rules, w.Rules) || !equality.Semantic.DeepEqual(got.NamespaceSelector, w.NamespaceSelector) {", To: "if !equality.Semantic.DeepEqual(got.NamespaceSelector, w.NamespaceSelector) {"}},
 		CaughtBy: []string{"TestCertificationWaitsForEveryCondition"},
-		Cause:    "certified with registration scalepause-test-update-only"},
+		Cause:    "certified with registration scalebounds-test-update-only"},
 	{Name: "the certification accepts a registration with conditions", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "if len(got.MatchConditions) > 0 ||", To: "if false ||"}},
 		CaughtBy: []string{"TestCertificationWaitsForEveryCondition"},
-		Cause:    "certified with registration scalepause-test-conditioned"},
+		Cause:    "certified with registration scalebounds-test-conditioned"},
 	{Name: "the certification accepts a registration that sends elsewhere", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "if !equality.Semantic.DeepEqual(got.ClientConfig.URL, w.ClientConfig.URL) ||", To: "if false ||"}},
 		CaughtBy: []string{"TestCertificationWaitsForEveryCondition"},
-		Cause:    "certified with registration scalepause-test-elsewhere"},
+		Cause:    "certified with registration scalebounds-test-elsewhere"},
 	{Name: "the certification does not probe the guard in the namespace", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "if err := p.guarded(ctx, dep); err != nil {", To: "if err := p.guarded(ctx, dep); err != nil && false {"}},
 		CaughtBy: []string{"TestCertificationNeedsTheGuardInTheNamespace"},
@@ -83,7 +83,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestCertificationNeedsItsWriteToMoveTheResourceVersion"},
 		Cause:    "want the error, got <nil>"},
 	{Name: "the pause takes a ScaledObject of another target", Edits: []mutationtest.Edit{
-		{File: "pause.go", From: `		return fmt.Errorf("scalepause: ScaledObject %s/%s does not target deployment %s", so.GetNamespace(), so.GetName(), target)`, To: "\t\treturn nil"}},
+		{File: "pause.go", From: `		return fmt.Errorf("scalebounds: ScaledObject %s/%s does not target deployment %s", so.GetNamespace(), so.GetName(), target)`, To: "\t\treturn nil"}},
 		CaughtBy: []string{"TestScaledObjectOfAnotherTargetIsRefused"},
 		Cause:    "through the ScaledObject of a Rollout"},
 	{Name: "the pause takes a ScaledObject of a Rollout of the same name", Edits: []mutationtest.Edit{
@@ -174,7 +174,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the listing of a ScaledObject takes an empty namespace", Edits: []mutationtest.Edit{
 		{File: "admission.go", From: "\tif namespace == \"\" {\n", To: "\tif false {\n"}},
 		CaughtBy: []string{"TestEmptyNamespaceIsRefused"},
-		Cause:    "Apply with an empty namespace"},
+		Cause:    "Pause with an empty namespace"},
 	{Name: "CreateRoot trusts the replicas it sent", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "\tif paused && (dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0) {\n", To: "\tif false {\n"}},
 		CaughtBy: []string{"TestCreateRootRequiresTheStoredReplicas"},

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
-package scalepause_test
+package scalebounds_test
 
 import (
 	"context"
@@ -25,7 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
-	"github.com/getloopscale/loop-runtime/operators/internal/scalepause"
+	"github.com/getloopscale/loop-runtime/operators/internal/scalebounds"
 )
 
 // lateWrite plays the HPA controller's write of /scale (pkg/controller/podautoscaler,
@@ -77,7 +77,7 @@ func scaleAs(c client.Client, dep *appsv1.Deployment, n int32) error {
 // refusedByGuard fails the test unless err is the guard's refusal.
 func refusedByGuard(t *testing.T, what string, err error) {
 	t.Helper()
-	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), scalepause.WebhookName) {
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), scalebounds.WebhookName) {
 		t.Fatalf("%s: want the guard's refusal, got %v", what, err)
 	}
 }
@@ -122,7 +122,7 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	dep, _ := served(t, ns, "web", 2)
 	release, done := heldLateWrite(t, dep, 3)
 
-	if err := pause(t, ns).Apply(context.Background(), ns, "web"); err != nil {
+	if err := chain(t, ns).Pause(context.Background(), ns, "web"); err != nil {
 		t.Fatal(err)
 	}
 	if err := scaleAs(keda, dep, 0); err != nil {
@@ -149,13 +149,13 @@ func TestCertificationEndsAWriteAdmittedBeforeThePause(t *testing.T) {
 	dep, _ := served(t, ns, "web", 0)
 	release, done := heldLateWrite(t, dep, 2)
 
-	p := pause(t, ns)
+	p := chain(t, ns)
 	ctx := context.Background()
-	if err := p.Apply(ctx, ns, "web"); err != nil {
+	if err := p.Pause(ctx, ns, "web"); err != nil {
 		t.Fatal(err)
 	}
 	reportPaused(t, ns, "web", metav1.ConditionTrue)
-	if err := p.Certify(ctx, ns, "web"); err != nil {
+	if err := p.CertifyPause(ctx, ns, "web"); err != nil {
 		t.Fatalf("certify: %v", err)
 	}
 	release()
@@ -177,7 +177,7 @@ func TestPausedReplicasChangeOnlyToThePausedCount(t *testing.T) {
 	ns := environment(t, "paths")
 	dep, so := served(t, ns, "web", 2)
 	ctx := context.Background()
-	if err := pause(t, ns).Apply(ctx, ns, "web"); err != nil {
+	if err := chain(t, ns).Pause(ctx, ns, "web"); err != nil {
 		t.Fatal(err)
 	}
 	if err := scaleAs(keda, dep, 0); err != nil {
@@ -205,7 +205,7 @@ func TestPausedReplicasChangeOnlyToThePausedCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	annotations := so.GetAnnotations()
-	delete(annotations, scalepause.PausedReplicasAnnotation)
+	delete(annotations, scalebounds.PausedReplicasAnnotation)
 	so.SetAnnotations(annotations)
 	if err := admin.Update(ctx, so); err != nil {
 		t.Fatal(err)
@@ -220,7 +220,7 @@ func TestUnreadablePausedCountRefusesTheChange(t *testing.T) {
 	ns := environment(t, "unreadable")
 	dep, so := served(t, ns, "web", 2)
 	ctx := context.Background()
-	so.SetAnnotations(map[string]string{scalepause.PausedReplicasAnnotation: "zero"})
+	so.SetAnnotations(map[string]string{scalebounds.PausedReplicasAnnotation: "zero"})
 	if err := admin.Update(ctx, so); err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestFailedReadOfTheScaledObjectRefusesTheChange(t *testing.T) {
 	before, after := scale.DeepCopy(), scale.DeepCopy()
 	after.Spec.Replicas = 3
 	req := admissionRequest(t, before, after)
-	resp := scalepause.Admission{Reader: failingReader{}}.Decide(context.Background(), req)
+	resp := scalebounds.Admission{Reader: failingReader{}}.Decide(context.Background(), req)
 	if resp.Allowed {
 		t.Fatal("a change of replicas was admitted although the ScaledObject could not be read")
 	}
@@ -248,7 +248,7 @@ func TestNamespacesOutsideTheEnvironmentsAreNotGuarded(t *testing.T) {
 		t.Fatal(err)
 	}
 	dep, so := served(t, "outside", "web", 2)
-	so.SetAnnotations(map[string]string{scalepause.PausedReplicasAnnotation: "0"})
+	so.SetAnnotations(map[string]string{scalebounds.PausedReplicasAnnotation: "0"})
 	if err := admin.Update(ctx, so); err != nil {
 		t.Fatal(err)
 	}
@@ -263,25 +263,25 @@ func TestCertificationWaitsForEveryCondition(t *testing.T) {
 	ns := environment(t, "certify")
 	dep, _ := served(t, ns, "web", 2)
 	ctx := context.Background()
-	p := pause(t, ns)
+	p := chain(t, ns)
 	notYet := func(what string, err error) {
 		t.Helper()
-		var np *scalepause.NotPausedError
+		var np *scalebounds.NotPausedError
 		if !errors.As(err, &np) {
 			t.Fatalf("%s: want NotPausedError, got %v", what, err)
 		}
 	}
-	notYet("before the pause", p.Certify(ctx, ns, "web"))
-	if err := p.Apply(ctx, ns, "web"); err != nil {
+	notYet("before the pause", p.CertifyPause(ctx, ns, "web"))
+	if err := p.Pause(ctx, ns, "web"); err != nil {
 		t.Fatal(err)
 	}
 	reportPaused(t, ns, "web", metav1.ConditionTrue)
-	notYet("before KEDA scales to zero", p.Certify(ctx, ns, "web"))
+	notYet("before KEDA scales to zero", p.CertifyPause(ctx, ns, "web"))
 	reportPaused(t, ns, "web", metav1.ConditionFalse)
 	if err := scaleAs(keda, dep, 0); err != nil {
 		t.Fatal(err)
 	}
-	notYet("before KEDA reports the pause", p.Certify(ctx, ns, "web"))
+	notYet("before KEDA reports the pause", p.CertifyPause(ctx, ns, "web"))
 	reportPaused(t, ns, "web", metav1.ConditionTrue)
 
 	// Each weakened registration still sends its writes to the guard, so it refuses nothing
@@ -305,14 +305,14 @@ func TestCertificationWaitsForEveryCondition(t *testing.T) {
 		if err := admin.Get(ctx, client.ObjectKey{Name: registration}, weakened); err != nil {
 			t.Fatal(err)
 		}
-		weakened.ObjectMeta = metav1.ObjectMeta{Name: "scalepause-test-" + name}
+		weakened.ObjectMeta = metav1.ObjectMeta{Name: "scalebounds-test-" + name}
 		weaken(&weakened.Webhooks[0])
 		if err := admin.Create(ctx, weakened); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		weak := p
 		weak.Registration = weakened.Name
-		err := weak.Certify(ctx, ns, "web")
+		err := weak.CertifyPause(ctx, ns, "web")
 		if derr := admin.Delete(ctx, weakened); derr != nil {
 			t.Fatal(derr)
 		}
@@ -322,17 +322,17 @@ func TestCertificationWaitsForEveryCondition(t *testing.T) {
 	}
 	absent := p
 	absent.Registration = "absent"
-	if err := absent.Certify(ctx, ns, "web"); err == nil {
+	if err := absent.CertifyPause(ctx, ns, "web"); err == nil {
 		t.Error("certified with registration absent")
 	}
 
-	if err := p.Certify(ctx, ns, "web"); err != nil {
+	if err := p.CertifyPause(ctx, ns, "web"); err != nil {
 		t.Fatalf("certify: %v", err)
 	}
 	if err := admin.Get(ctx, client.ObjectKeyFromObject(dep), dep); err != nil {
 		t.Fatal(err)
 	}
-	if dep.Annotations[scalepause.CertifiedAnnotation] == "" {
+	if dep.Annotations[scalebounds.CertifiedAnnotation] == "" {
 		t.Fatal("the certification left no write on the deployment")
 	}
 }
@@ -342,7 +342,7 @@ func TestCertificationWaitsForEveryCondition(t *testing.T) {
 func TestRootCreatedDuringThePauseStartsPaused(t *testing.T) {
 	ns := environment(t, "create")
 	ctx := context.Background()
-	p := pause(t, ns)
+	p := chain(t, ns)
 	for _, c := range []struct {
 		name     string
 		paused   bool
@@ -357,23 +357,23 @@ func TestRootCreatedDuringThePauseStartsPaused(t *testing.T) {
 			t.Errorf("%s: the deployment was created with %d replicas, want %d", c.name, n, c.replicas)
 		}
 		stored := &unstructured.Unstructured{}
-		stored.SetGroupVersionKind(scalepause.ScaledObjectGVK)
+		stored.SetGroupVersionKind(scalebounds.ScaledObjectGVK)
 		if err := admin.Get(ctx, client.ObjectKeyFromObject(so), stored); err != nil {
 			t.Fatal(err)
 		}
-		if got := stored.GetAnnotations()[scalepause.PausedReplicasAnnotation]; got != c.count {
+		if got := stored.GetAnnotations()[scalebounds.PausedReplicasAnnotation]; got != c.count {
 			t.Errorf("%s: the ScaledObject was created with paused-replicas %q, want %q", c.name, got, c.count)
 		}
 	}
 
 	other := scaledObject(ns, "other")
 	_ = unstructured.SetNestedField(other.Object, "web", "spec", "scaleTargetRef", "name")
-	if err := scalepause.AtCreate(deployment(ns, "web", 2), other, true); err == nil {
+	if err := scalebounds.AtCreate(deployment(ns, "web", 2), other, true); err == nil {
 		t.Fatal("AtCreate accepted the ScaledObject of another deployment")
 	}
 	wrongTarget := scaledObject(ns, "web")
 	_ = unstructured.SetNestedField(wrongTarget.Object, "other", "spec", "scaleTargetRef", "name")
-	if err := scalepause.AtCreate(deployment(ns, "web", 2), wrongTarget, true); err == nil {
+	if err := scalebounds.AtCreate(deployment(ns, "web", 2), wrongTarget, true); err == nil {
 		t.Fatal("AtCreate accepted a ScaledObject that targets another deployment")
 	}
 }
@@ -384,7 +384,7 @@ func TestDeploymentCreatedUnderAPauseStartsAtThePausedCount(t *testing.T) {
 	ns := environment(t, "recreate")
 	ctx := context.Background()
 	dep, _ := served(t, ns, "web", 2)
-	if err := pause(t, ns).Apply(ctx, ns, "web"); err != nil {
+	if err := chain(t, ns).Pause(ctx, ns, "web"); err != nil {
 		t.Fatal(err)
 	}
 	if err := scaleAs(keda, dep, 0); err != nil {
@@ -393,7 +393,7 @@ func TestDeploymentCreatedUnderAPauseStartsAtThePausedCount(t *testing.T) {
 	refusedByGuard(t, "the deletion of the paused Deployment", admin.Delete(ctx, dep))
 
 	so := scaledObject(ns, "fresh")
-	so.SetAnnotations(map[string]string{scalepause.PausedReplicasAnnotation: "0"})
+	so.SetAnnotations(map[string]string{scalebounds.PausedReplicasAnnotation: "0"})
 	if err := admin.Create(ctx, so); err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +411,7 @@ func TestRootIsNotCreatedOverAnExistingScaledObject(t *testing.T) {
 	if err := admin.Create(ctx, scaledObject(ns, "web")); err != nil {
 		t.Fatal(err)
 	}
-	err := pause(t, ns).CreateRoot(ctx, deployment(ns, "web", 2), scaledObject(ns, "web"), true)
+	err := chain(t, ns).CreateRoot(ctx, deployment(ns, "web", 2), scaledObject(ns, "web"), true)
 	if err == nil {
 		t.Fatal("CreateRoot created a root over an existing ScaledObject")
 	}
@@ -422,9 +422,9 @@ func TestRootIsNotCreatedOverAnExistingScaledObject(t *testing.T) {
 
 // pausedAtZero brings the Deployment named web of ns to a pause certification can see: the
 // ScaledObject paused at 0, KEDA reporting it and the Deployment at 0.
-func pausedAtZero(t *testing.T, p scalepause.Pause, ns string, dep *appsv1.Deployment) {
+func pausedAtZero(t *testing.T, p scalebounds.Chain, ns string, dep *appsv1.Deployment) {
 	t.Helper()
-	if err := p.Apply(context.Background(), ns, "web"); err != nil {
+	if err := p.Pause(context.Background(), ns, "web"); err != nil {
 		t.Fatal(err)
 	}
 	reportPaused(t, ns, "web", metav1.ConditionTrue)
@@ -437,10 +437,10 @@ func pausedAtZero(t *testing.T, p scalepause.Pause, ns string, dep *appsv1.Deplo
 func TestCertificationNeedsTheGuardInTheNamespace(t *testing.T) {
 	ns := namespaceWith(t, "uncovered", nil)
 	dep, _ := served(t, ns, "web", 2)
-	p := pause(t, ns)
+	p := chain(t, ns)
 	pausedAtZero(t, p, ns, dep)
-	err := p.Certify(context.Background(), ns, "web")
-	var notYet *scalepause.NotPausedError
+	err := p.CertifyPause(context.Background(), ns, "web")
+	var notYet *scalebounds.NotPausedError
 	if err == nil || errors.As(err, &notYet) || !strings.Contains(err.Error(), "does not answer") {
 		t.Fatalf("certify where the guard does not answer: want its error, got %v", err)
 	}
@@ -451,9 +451,9 @@ func TestCertificationNeedsTheGuardInTheNamespace(t *testing.T) {
 func TestCertificationNeedsItsWriteToMoveTheResourceVersion(t *testing.T) {
 	ns := namespaceWith(t, "noop", map[string]string{barrier.EnvironmentLabel: "", restoreLabel: "true"})
 	dep, _ := served(t, ns, "web", 2)
-	p := pause(t, ns)
+	p := chain(t, ns)
 	pausedAtZero(t, p, ns, dep)
-	err := p.Certify(context.Background(), ns, "web")
+	err := p.CertifyPause(context.Background(), ns, "web")
 	if err == nil || !strings.Contains(err.Error(), "did not move its resourceVersion") {
 		t.Fatalf("certify with a no-op write: want the error, got %v", err)
 	}
@@ -468,28 +468,28 @@ func TestScaledObjectOfAnotherTargetIsRefused(t *testing.T) {
 	}
 	so := scaledObject(ns, "web")
 	_ = unstructured.SetNestedStringMap(so.Object, map[string]string{"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout", "name": "web"}, "spec", "scaleTargetRef")
-	so.SetAnnotations(map[string]string{scalepause.PausedReplicasAnnotation: "0"})
+	so.SetAnnotations(map[string]string{scalebounds.PausedReplicasAnnotation: "0"})
 	if err := admin.Create(ctx, so); err != nil {
 		t.Fatal(err)
 	}
 	reportPaused(t, ns, "web", metav1.ConditionTrue)
-	p := pause(t, ns)
-	if err := p.Certify(ctx, ns, "web"); err == nil || !strings.Contains(err.Error(), "does not target") {
+	p := chain(t, ns)
+	if err := p.CertifyPause(ctx, ns, "web"); err == nil || !strings.Contains(err.Error(), "does not target") {
 		t.Fatalf("certify through the ScaledObject of a Rollout: got %v", err)
 	}
 	other := scaledObject(ns, "web")
 	_ = unstructured.SetNestedField(other.Object, "other", "spec", "scaleTargetRef", "name")
-	if err := scalepause.AtCreate(deployment(ns, "web", 2), other, true); err == nil {
+	if err := scalebounds.AtCreate(deployment(ns, "web", 2), other, true); err == nil {
 		t.Fatal("AtCreate accepted a ScaledObject that targets another deployment")
 	}
 	oldAPI := scaledObject(ns, "web")
 	_ = unstructured.SetNestedStringMap(oldAPI.Object, map[string]string{"apiVersion": "apps/v1beta2", "kind": "Deployment", "name": "web"}, "spec", "scaleTargetRef")
-	if err := scalepause.AtCreate(deployment(ns, "web", 2), oldAPI, true); err == nil {
+	if err := scalebounds.AtCreate(deployment(ns, "web", 2), oldAPI, true); err == nil {
 		t.Fatal("AtCreate accepted a ScaledObject that targets another API version")
 	}
 	rollout := scaledObject(ns, "web")
 	_ = unstructured.SetNestedField(rollout.Object, "Rollout", "spec", "scaleTargetRef", "kind")
-	if err := scalepause.AtCreate(deployment(ns, "web", 2), rollout, true); err == nil {
+	if err := scalebounds.AtCreate(deployment(ns, "web", 2), rollout, true); err == nil {
 		t.Fatal("AtCreate accepted a ScaledObject that targets a Rollout")
 	}
 	unannotated := scaledObject(ns, "api")
@@ -497,8 +497,8 @@ func TestScaledObjectOfAnotherTargetIsRefused(t *testing.T) {
 	if err := admin.Create(ctx, unannotated); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Apply(ctx, ns, "api"); err == nil {
-		t.Fatal("Apply paused a ScaledObject that targets another deployment")
+	if err := p.Pause(ctx, ns, "api"); err == nil {
+		t.Fatal("Pause paused a ScaledObject that targets another deployment")
 	}
 }
 
@@ -515,7 +515,7 @@ func TestUnservedScaledObjectRefusesTheChange(t *testing.T) {
 	req := &admissionv1.AdmissionRequest{UID: "test", Operation: admissionv1.Create, Namespace: ns, Name: "web",
 		Resource: metav1.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"},
 		Object:   runtime.RawExtension{Raw: raw}}
-	if resp := (scalepause.Admission{Reader: notFoundReader{}}).Decide(context.Background(), req); resp.Allowed {
+	if resp := (scalebounds.Admission{Reader: notFoundReader{}}).Decide(context.Background(), req); resp.Allowed {
 		t.Fatal("a Deployment at 3 replicas was admitted on a 404 from the listing of ScaledObjects")
 	}
 }
@@ -553,7 +553,7 @@ func TestFinalizerRemovalCannotReopenACertifiedPause(t *testing.T) {
 	if err := admin.Get(ctx, client.ObjectKeyFromObject(dep), dep); err != nil {
 		t.Fatal(err)
 	}
-	dep.Finalizers = []string{"scalepause.test/hold"}
+	dep.Finalizers = []string{"scalebounds.test/hold"}
 	if err := admin.Update(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
@@ -595,9 +595,9 @@ func certifiedWithHeldCreate(t *testing.T, ns string, dep *appsv1.Deployment) (r
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	p := pause(t, ns)
+	p := chain(t, ns)
 	pausedAtZero(t, p, ns, dep)
-	if err := p.Certify(context.Background(), ns, dep.Name); err != nil {
+	if err := p.CertifyPause(context.Background(), ns, dep.Name); err != nil {
 		t.Fatalf("certify: %v", err)
 	}
 	return release, result
@@ -616,8 +616,8 @@ func atZeroOrGone(t *testing.T, dep *appsv1.Deployment) {
 func TestCertificationRejectsAnotherWebhooksDenial(t *testing.T) {
 	ns := namespaceWith(t, "denied", map[string]string{denyLabel: "true"})
 	dep, _ := served(t, ns, "web", 2)
-	p := pause(t, ns)
-	if err := p.Apply(context.Background(), ns, "web"); err != nil {
+	p := chain(t, ns)
+	if err := p.Pause(context.Background(), ns, "web"); err != nil {
 		t.Fatal(err)
 	}
 	reportPaused(t, ns, "web", metav1.ConditionTrue)
@@ -629,7 +629,7 @@ func TestCertificationRejectsAnotherWebhooksDenial(t *testing.T) {
 	if err := admin.Update(context.Background(), dep); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Certify(context.Background(), ns, "web"); err == nil {
+	if err := p.CertifyPause(context.Background(), ns, "web"); err == nil {
 		t.Fatal("certified where only another webhook refuses, naming the guard")
 	}
 }
@@ -639,7 +639,7 @@ func TestCertificationRejectsAnotherWebhooksDenial(t *testing.T) {
 func TestCreateChecksTheStoredName(t *testing.T) {
 	ns := environment(t, "rename")
 	so := scaledObject(ns, "web")
-	so.SetAnnotations(map[string]string{scalepause.PausedReplicasAnnotation: "0"})
+	so.SetAnnotations(map[string]string{scalebounds.PausedReplicasAnnotation: "0"})
 	if err := admin.Create(context.Background(), so); err != nil {
 		t.Fatal(err)
 	}
@@ -652,7 +652,7 @@ func TestCreateChecksTheStoredName(t *testing.T) {
 	req := &admissionv1.AdmissionRequest{UID: "test", Operation: admissionv1.Create, Namespace: ns, Name: "temporary",
 		Resource: metav1.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"},
 		Object:   runtime.RawExtension{Raw: raw}}
-	if resp := (scalepause.Admission{Reader: admin}).Decide(context.Background(), req); resp.Allowed {
+	if resp := (scalebounds.Admission{Reader: admin}).Decide(context.Background(), req); resp.Allowed {
 		t.Fatal("a Deployment stored as web at 3 replicas was admitted under web's pause")
 	}
 }
@@ -660,7 +660,7 @@ func TestCreateChecksTheStoredName(t *testing.T) {
 // CreateRoot checks the pause on the ScaledObject as stored, not as sent.
 func TestCreateRootRequiresTheStoredPause(t *testing.T) {
 	ns := namespaceWith(t, "strip", map[string]string{barrier.EnvironmentLabel: "", stripLabel: "true"})
-	err := pause(t, ns).CreateRoot(context.Background(), deployment(ns, "web", 2), scaledObject(ns, "web"), true)
+	err := chain(t, ns).CreateRoot(context.Background(), deployment(ns, "web", 2), scaledObject(ns, "web"), true)
 	if err == nil {
 		t.Fatal("CreateRoot succeeded although the stored ScaledObject is not paused")
 	}
@@ -674,16 +674,16 @@ func TestEmptyNamespaceIsRefused(t *testing.T) {
 	if err := admin.Create(ctx, scaledObject(b, "solo")); err != nil {
 		t.Fatal(err)
 	}
-	if err := pause(t, a).Apply(ctx, "", "solo"); err == nil {
-		t.Error("Apply with an empty namespace succeeded")
+	if err := chain(t, a).Pause(ctx, "", "solo"); err == nil {
+		t.Error("Pause with an empty namespace succeeded")
 	}
 	so := &unstructured.Unstructured{}
-	so.SetGroupVersionKind(scalepause.ScaledObjectGVK)
-	if err := admin.Get(ctx, client.ObjectKey{Namespace: b, Name: scalepause.ScaledObjectName("solo")}, so); err != nil {
+	so.SetGroupVersionKind(scalebounds.ScaledObjectGVK)
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: b, Name: scalebounds.ScaledObjectName("solo")}, so); err != nil {
 		t.Fatal(err)
 	}
-	if _, paused := so.GetAnnotations()[scalepause.PausedReplicasAnnotation]; paused {
-		t.Fatal("Apply with an empty namespace paused the ScaledObject of another environment")
+	if _, paused := so.GetAnnotations()[scalebounds.PausedReplicasAnnotation]; paused {
+		t.Fatal("Pause with an empty namespace paused the ScaledObject of another environment")
 	}
 }
 
@@ -706,14 +706,14 @@ func (s staleDeployment) Get(ctx context.Context, key client.ObjectKey, obj clie
 func TestScaleThatMovedBeforeTheProbeIsNotYet(t *testing.T) {
 	ns := environment(t, "moved")
 	served(t, ns, "web", 1)
-	p := pause(t, ns)
-	if err := p.Apply(context.Background(), ns, "web"); err != nil {
+	p := chain(t, ns)
+	if err := p.Pause(context.Background(), ns, "web"); err != nil {
 		t.Fatal(err)
 	}
 	reportPaused(t, ns, "web", metav1.ConditionTrue)
 	p.Reader = staleDeployment{admin}
-	err := p.Certify(context.Background(), ns, "web")
-	var notYet *scalepause.NotPausedError
+	err := p.CertifyPause(context.Background(), ns, "web")
+	var notYet *scalebounds.NotPausedError
 	if !errors.As(err, &notYet) {
 		t.Fatalf("certify with the scale moved after the read: want NotPausedError, got %v", err)
 	}
@@ -732,11 +732,11 @@ func (f fixedRegistration) Get(_ context.Context, _ client.ObjectKey, obj client
 
 // A Service address registered without a port is stored with 443: the same address.
 func TestInstalledAcceptsTheDefaultServicePort(t *testing.T) {
-	want := scalepause.Webhooks(admissionregistrationv1.WebhookClientConfig{Service: &admissionregistrationv1.ServiceReference{Namespace: "loop-runtime-system", Name: "operator"}})
-	stored := &admissionregistrationv1.ValidatingWebhookConfiguration{Webhooks: scalepause.Webhooks(admissionregistrationv1.WebhookClientConfig{})}
+	want := scalebounds.Webhooks(admissionregistrationv1.WebhookClientConfig{Service: &admissionregistrationv1.ServiceReference{Namespace: "loop-runtime-system", Name: "operator"}})
+	stored := &admissionregistrationv1.ValidatingWebhookConfiguration{Webhooks: scalebounds.Webhooks(admissionregistrationv1.WebhookClientConfig{})}
 	port := int32(443)
 	stored.Webhooks[0].ClientConfig = admissionregistrationv1.WebhookClientConfig{Service: &admissionregistrationv1.ServiceReference{Namespace: "loop-runtime-system", Name: "operator", Port: &port}}
-	if err := scalepause.Installed(context.Background(), fixedRegistration{cfg: stored}, "guard", want); err != nil {
+	if err := scalebounds.Installed(context.Background(), fixedRegistration{cfg: stored}, "guard", want); err != nil {
 		t.Fatalf("the defaulted port is not the same address: %v", err)
 	}
 }
@@ -770,8 +770,8 @@ func TestDeletedScaledObjectEndsThePause(t *testing.T) {
 	if err := admin.Get(ctx, client.ObjectKeyFromObject(so), so); err != nil {
 		t.Fatal(err)
 	}
-	so.SetAnnotations(map[string]string{scalepause.PausedReplicasAnnotation: "0"})
-	so.SetFinalizers([]string{"scalepause.test/hold"})
+	so.SetAnnotations(map[string]string{scalebounds.PausedReplicasAnnotation: "0"})
+	so.SetFinalizers([]string{"scalebounds.test/hold"})
 	if err := admin.Update(ctx, so); err != nil {
 		t.Fatal(err)
 	}
@@ -791,8 +791,8 @@ func TestDeletedScaledObjectEndsThePause(t *testing.T) {
 func TestCertificationRejectsADenialQuotingTheGuard(t *testing.T) {
 	ns := namespaceWith(t, "quoting", map[string]string{denyLabel: "quote"})
 	dep, _ := served(t, ns, "web", 2)
-	p := pause(t, ns)
-	if err := p.Apply(context.Background(), ns, "web"); err != nil {
+	p := chain(t, ns)
+	if err := p.Pause(context.Background(), ns, "web"); err != nil {
 		t.Fatal(err)
 	}
 	reportPaused(t, ns, "web", metav1.ConditionTrue)
@@ -804,7 +804,7 @@ func TestCertificationRejectsADenialQuotingTheGuard(t *testing.T) {
 	if err := admin.Update(context.Background(), dep); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Certify(context.Background(), ns, "web"); err == nil {
+	if err := p.CertifyPause(context.Background(), ns, "web"); err == nil {
 		t.Fatal("certified where only another webhook refuses, quoting the guard's refusal")
 	}
 }
@@ -812,7 +812,7 @@ func TestCertificationRejectsADenialQuotingTheGuard(t *testing.T) {
 // CreateRoot checks the Deployment as stored: a mutating webhook may have raised its replicas.
 func TestCreateRootRequiresTheStoredReplicas(t *testing.T) {
 	ns := namespaceWith(t, "raise", map[string]string{barrier.EnvironmentLabel: "", raiseLabel: "true"})
-	err := pause(t, ns).CreateRoot(context.Background(), deployment(ns, "web", 2), scaledObject(ns, "web"), true)
+	err := chain(t, ns).CreateRoot(context.Background(), deployment(ns, "web", 2), scaledObject(ns, "web"), true)
 	if err == nil {
 		t.Fatal("CreateRoot succeeded although the stored Deployment is above the paused count")
 	}
@@ -835,7 +835,7 @@ func (r replacedDeployment) Get(ctx context.Context, key client.ObjectKey, obj c
 // CreateRoot checks, once the ScaledObject holds it, that the Deployment is the one it created.
 func TestCreateRootRequiresItsOwnDeployment(t *testing.T) {
 	ns := environment(t, "replaced")
-	p := pause(t, ns)
+	p := chain(t, ns)
 	p.Reader = replacedDeployment{admin}
 	if err := p.CreateRoot(context.Background(), deployment(ns, "web", 2), scaledObject(ns, "web"), true); err == nil {
 		t.Fatal("CreateRoot succeeded although the Deployment was replaced before its ScaledObject")
