@@ -135,19 +135,22 @@ func TestTheAddonCRDChartAnnotatesEachCRDWithItsTag(t *testing.T) {
 
 // runAddonCRDCheck runs infra/staging/keda-http-addon-crd-check.sh against a kubectl stub
 // whose cluster has the add-on images at imageTag (none when empty) and the CRDs annotated
-// with crdVersion.
-func runAddonCRDCheck(t *testing.T, imageTag, crdVersion string) (string, error) {
+// with crdVersion, holding the HTTPScaledObjects named in httpScaledObjects ("<namespace>/<name>"
+// lines).
+func runAddonCRDCheck(t *testing.T, imageTag, crdVersion string, httpScaledObjects ...string) (string, error) {
 	t.Helper()
 	bin := t.TempDir()
 	writeStub(t, bin, "kubectl", `case "$*" in
   *"get deployment "*) [[ -n "$IMAGE_TAG" ]] && printf 'ghcr.io/kedacore/http-add-on-x:%s' "$IMAGE_TAG" ;;
   *"get crd "*) printf '%s' "$CRD_VERSION" ;;
+  *"get httpscaledobjects.http.keda.sh "*) [[ -n "$HTTP_SCALED_OBJECTS" ]] && printf '%s\n' "$HTTP_SCALED_OBJECTS" ;;
 esac
 exit 0
 `)
 	cmd := exec.Command("bash", "infra/staging/keda-http-addon-crd-check.sh", "cell-0")
 	cmd.Dir = repoRoot()
-	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "IMAGE_TAG="+imageTag, "CRD_VERSION="+crdVersion)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "IMAGE_TAG="+imageTag, "CRD_VERSION="+crdVersion,
+		"HTTP_SCALED_OBJECTS="+strings.Join(httpScaledObjects, "\n"))
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -175,5 +178,15 @@ func TestAddonCRDCheckFailsWhenACRDDoesNotSayItsTag(t *testing.T) {
 func TestAddonCRDCheckPassesAClusterWithoutTheAddon(t *testing.T) {
 	if out, err := runAddonCRDCheck(t, "", ""); err != nil {
 		t.Fatalf("a cluster without the add-on failed the check: %v\n%s", err, out)
+	}
+}
+
+// The add-on 0.16.1 still routes by HTTPScaledObjects, and a route with hosts wins over the
+// header routes; loop-runtime-no-httpscaledobjects refuses new ones, and the check finds one
+// written before the policy.
+func TestAddonCRDCheckFailsWhenAnHTTPScaledObjectExists(t *testing.T) {
+	out, err := runAddonCRDCheck(t, "0.16.1", "v0.16.1", "shop-production/shop-api")
+	if err == nil || !strings.Contains(out, "cell-0") || !strings.Contains(out, "shop-production/shop-api") {
+		t.Fatalf("a cluster holding an HTTPScaledObject must fail and name it, got err %v:\n%s", err, out)
 	}
 }

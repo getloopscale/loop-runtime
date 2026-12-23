@@ -4,7 +4,6 @@
 package manifests
 
 import (
-	"errors"
 	"fmt"
 )
 
@@ -257,49 +256,15 @@ func InterceptorRouteName(project, app string) string {
 	return resourceName(project, app)
 }
 
-// ErrInterceptorRouteHostLimit refuses a render whose app has more hosts than one
-// InterceptorRoute holds: the CRD of add-on 0.16.1 takes at most interceptorRouteMaxRules
-// rules of interceptorRouteMaxHostsPerRule hosts each.
-var ErrInterceptorRouteHostLimit = errors.New("more hosts than an InterceptorRoute holds")
+// RouteHeaderValue is the value of RouteHeader that selects the InterceptorRoute name in
+// namespace: unique in the cluster, and checkable by the admission policy against the
+// namespace of the request.
+func RouteHeaderValue(namespace, name string) string { return namespace + "/" + name }
 
-// The size limits the InterceptorRoute CRD of add-on 0.16.1 validates (spec.rules maxItems
-// and spec.rules[].hosts maxItems).
-const (
-	interceptorRouteMaxRules        = 16
-	interceptorRouteMaxHostsPerRule = 16
-)
-
-// MaxCustomDomainsPerApp is the most custom domains an app can have: its InterceptorRoute holds
-// them and the app's own host. The API refuses the domain past it when it is added; the render
-// refuses more as a second line (ErrInterceptorRouteHostLimit).
-const MaxCustomDomainsPerApp = interceptorRouteMaxRules*interceptorRouteMaxHostsPerRule - 1
-
-// interceptorRouteRules spreads hosts over rules of at most interceptorRouteMaxHostsPerRule
-// hosts, each one full before the next starts. The rules match any path.
-func interceptorRouteRules(appName string, hosts []string) ([]kedaRoutingRule, error) {
-	if limit := interceptorRouteMaxRules * interceptorRouteMaxHostsPerRule; len(hosts) > limit {
-		return nil, fmt.Errorf("%w: app %q has %d hosts and one InterceptorRoute holds %d", ErrInterceptorRouteHostLimit, appName, len(hosts), limit)
-	}
-	var rules []kedaRoutingRule
-	for start := 0; start < len(hosts); start += interceptorRouteMaxHostsPerRule {
-		end := min(start+interceptorRouteMaxHostsPerRule, len(hosts))
-		rules = append(rules, kedaRoutingRule{Hosts: hosts[start:end]})
-	}
-	return rules, nil
-}
-
-// buildInterceptorRoute routes the hosts of a server that scales to zero through the
-// interceptor, which holds a request while the app has no ready endpoint and counts it for
-// the external-push trigger of the canonical ScaledObject. The health path answers from the
-// interceptor while the app is at zero, so a health check from outside does not wake it.
-func buildInterceptorRoute(ri renderScope, app AppManifestInput) (kedaInterceptorRoute, error) {
+func buildInterceptorRoute(ri renderScope, app AppManifestInput) kedaInterceptorRoute {
 	port := app.Port
 	if port == 0 {
 		port = DefaultAppPort
-	}
-	hosts := []string{appHostname(ri.TenantID, ri.ProjectID, app.Name, ri.Environment, ri.BaseDomain)}
-	for _, cd := range app.CustomDomains {
-		hosts = append(hosts, cd.Domain)
 	}
 	resName := resourceName(ri.ProjectID, app.Name)
 	// With progressive delivery the app's Service is <name>-stable (argo-rollouts plan EC-1).
@@ -311,23 +276,24 @@ func buildInterceptorRoute(ri renderScope, app AppManifestInput) (kedaIntercepto
 	if healthPath == "" {
 		healthPath = DefaultHealthPath
 	}
-	rules, err := interceptorRouteRules(app.Name, hosts)
-	if err != nil {
-		return kedaInterceptorRoute{}, err
-	}
+	routeName := InterceptorRouteName(ri.ProjectID, app.Name)
+	route := RouteHeaderValue(ri.ns, routeName)
 	maxPending := interceptorMaxPendingRequests
 	return kedaInterceptorRoute{
 		APIVersion: "http.keda.sh/v1beta1",
 		Kind:       "InterceptorRoute",
 		Metadata: k8sMetadata{
-			Name:      InterceptorRouteName(ri.ProjectID, app.Name),
+			Name:      routeName,
 			Namespace: ri.ns,
 			Labels:    commonLabels(ri, app),
 		},
 		Spec: kedaInterceptorRouteSpec{
 			Target:        kedaRouteTarget{Service: serviceName, Port: port},
 			ColdStart:     &kedaRouteColdStart{MaxPendingRequests: &maxPending, Overflow: "Reject"},
-			Rules:         rules,
+			// No hosts: the interceptor takes the route header alone, which the edge wrote
+			// after Traefik matched the host, so the route never grows with the domains and no
+			// client-controlled value picks the app.
+			Rules:         []kedaRoutingRule{{Headers: []kedaHeaderMatch{{Name: RouteHeader, Value: &route}}}},
 			ScalingMetric: kedaRouteScaling{Concurrency: &kedaRouteTargetValue{TargetValue: interceptorConcurrencyTarget}},
 			StaticRoutes: []kedaRouteStaticRule{{
 				Rules:        []kedaRoutingRule{{Paths: []kedaRoutePath{{Value: healthPath}}}},
@@ -335,7 +301,7 @@ func buildInterceptorRoute(ri renderScope, app AppManifestInput) (kedaIntercepto
 				ResponseMode: "WhenUnavailable",
 			}},
 		},
-	}, nil
+	}
 }
 
 // buildPDB creates a PodDisruptionBudget for an app.

@@ -82,7 +82,7 @@ func (h *DomainHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.allowedByLimits(ctx, w, uc.TenantID, req) {
+	if !h.allowedByPlan(ctx, w, uc.TenantID, req) {
 		return
 	}
 

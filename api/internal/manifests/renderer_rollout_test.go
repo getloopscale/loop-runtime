@@ -431,10 +431,7 @@ func TestBuildInterceptorRoute_PointsToStableService_Progressive(t *testing.T) {
 		ImageRef:    "k3d-loop-runtime-registry:5000/acme/webapp/api@sha256:abc",
 		Autoscaling: &AutoscalingConfig{MinReplicas: 0, MaxReplicas: 3},
 	}
-	route, err := buildInterceptorRoute(scopeFor(t, input), app)
-	if err != nil {
-		t.Fatalf("buildInterceptorRoute: %v", err)
-	}
+	route := buildInterceptorRoute(scopeFor(t, input), app)
 	expected := resourceName(input.ProjectID, app.Name) + "-stable"
 	if route.Spec.Target.Service != expected {
 		t.Errorf("InterceptorRoute target Service = %q, want %q (-stable suffix when progressive delivery on)",
@@ -452,10 +449,7 @@ func TestBuildInterceptorRoute_PointsToServiceLegacy(t *testing.T) {
 		ImageRef:    "k3d-loop-runtime-registry:5000/acme/webapp/api@sha256:abc",
 		Autoscaling: &AutoscalingConfig{MinReplicas: 0, MaxReplicas: 3},
 	}
-	route, err := buildInterceptorRoute(scopeFor(t, input), app)
-	if err != nil {
-		t.Fatalf("buildInterceptorRoute: %v", err)
-	}
+	route := buildInterceptorRoute(scopeFor(t, input), app)
 	expected := resourceName(input.ProjectID, app.Name)
 	if route.Spec.Target.Service != expected {
 		t.Errorf("Legacy InterceptorRoute target Service = %q, want %q", route.Spec.Target.Service, expected)

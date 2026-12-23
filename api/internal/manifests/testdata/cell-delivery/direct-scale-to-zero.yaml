@@ -200,6 +200,24 @@ spec:
     maxRequestBodyBytes: 33554432
 ---
 apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  labels:
+    app: shop-api
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: api
+    runtime.getloopscale.com/app-type: server
+    runtime.getloopscale.com/environment: direct-zero
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: shop-api-route
+  namespace: loop-runtime-tenant-a-shop-direct-zero
+spec:
+  headers:
+    customRequestHeaders:
+      X-LoopScale-Route: loop-runtime-tenant-a-shop-direct-zero/shop-api
+---
+apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
   labels:
@@ -223,6 +241,8 @@ spec:
     - name: rate-limit
       namespace: traefik
     - name: shop-api-body-limit
+      namespace: loop-runtime-tenant-a-shop-direct-zero
+    - name: shop-api-route
       namespace: loop-runtime-tenant-a-shop-direct-zero
     services:
     - name: keda-add-ons-http-interceptor-proxy
@@ -281,6 +301,8 @@ spec:
       namespace: traefik
     - name: shop-api-body-limit
       namespace: loop-runtime-tenant-a-shop-direct-zero
+    - name: shop-api-route
+      namespace: loop-runtime-tenant-a-shop-direct-zero
     services:
     - name: keda-add-ons-http-interceptor-proxy
       namespace: keda
@@ -336,9 +358,9 @@ spec:
     maxPendingRequests: 500
     overflow: Reject
   rules:
-  - hosts:
-    - tenant-a-shop-api-direct-zero.apps.example.com
-    - api.example.org
+  - headers:
+    - name: X-LoopScale-Route
+      value: loop-runtime-tenant-a-shop-direct-zero/shop-api
   scalingMetric:
     concurrency:
       targetValue: 100

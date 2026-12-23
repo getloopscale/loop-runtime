@@ -190,21 +190,108 @@ func TestRenderedReleasesAreAdmittedAfterPreparation(t *testing.T) {
 				if lost := missingFields(want.Object["spec"], stored.Object["spec"], "spec"); len(lost) > 0 {
 					t.Errorf("%s lost what the operator wrote: %v", what, lost)
 				}
-				if want.GetKind() == "InterceptorRoute" {
-					// The interceptor routes a host to the first route that claims it,
-					// across namespaces: a route for a host outside the registration
-					// is refused.
-					foreign := want.DeepCopy()
-					foreign.SetName(want.GetName() + "-foreign")
-					foreign.SetResourceVersion("")
-					if err := unstructured.SetNestedSlice(foreign.Object, []any{map[string]any{"hosts": []any{"shop.other-tenant.example.com"}}}, "spec", "rules"); err != nil {
-						t.Fatal(err)
-					}
-					expectPolicy(t, "operator writes an InterceptorRoute for a foreign host", c.operator.Create(ctx, foreign), writesPolicy,
-						"claims only hosts of the environment's registration")
-				}
+				refusedVariants(t, c, want)
 			}
 		})
+	}
+}
+
+// refusedVariants writes copies of an admitted object that would let a request reach another
+// environment's app through the interceptor, and wants each refused by the writes policy.
+func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
+	t.Helper()
+	ctx := context.Background()
+	ns := want.GetNamespace()
+	variant := func(suffix string, set func(o *unstructured.Unstructured)) *unstructured.Unstructured {
+		o := want.DeepCopy()
+		o.SetName(want.GetName() + suffix)
+		o.SetResourceVersion("")
+		set(o)
+		return o
+	}
+	setRules := func(rules ...any) func(o *unstructured.Unstructured) {
+		return func(o *unstructured.Unstructured) {
+			if err := unstructured.SetNestedSlice(o.Object, rules, "spec", "rules"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	header := func(value any) map[string]any {
+		h := map[string]any{"name": "X-LoopScale-Route"}
+		if value != nil {
+			h["value"] = value
+		}
+		return h
+	}
+	const routeRule = "one rule, the X-LoopScale-Route header with its own namespace and name"
+	switch want.GetKind() {
+	case "InterceptorRoute":
+		own := ns + "/" + want.GetName() + "-v"
+		for name, rules := range map[string][]any{
+			"a host, which wins over every header route of it": {map[string]any{"hosts": []any{"shop.other-tenant.example.com"}, "headers": []any{header(own)}}},
+			"the header of another environment's route":        {map[string]any{"headers": []any{header("loop-runtime-other-env/shop-api")}}},
+			"the header with no value":                         {map[string]any{"headers": []any{header(nil)}}},
+			"no header, which matches every request":           {map[string]any{"paths": []any{map[string]any{"value": "/"}}}},
+			"a path beside the header":                         {map[string]any{"headers": []any{header(own)}, "paths": []any{map[string]any{"value": "/api"}}}},
+			"a second rule":                                    {map[string]any{"headers": []any{header(own)}}, map[string]any{"headers": []any{header(own)}}},
+		} {
+			expectPolicy(t, "operator writes an InterceptorRoute with "+name, c.operator.Create(ctx, variant("-v", setRules(rules...))), writesPolicy, routeRule)
+		}
+		admitted := variant("-v", setRules(map[string]any{"headers": []any{header(own)}}))
+		expectAllowed(t, "operator writes an InterceptorRoute with its own route header", c.operator.Create(ctx, admitted, client.DryRunAll))
+	case "Middleware":
+		if _, found, _ := unstructured.NestedStringMap(want.Object, "spec", "headers", "customRequestHeaders"); !found {
+			return
+		}
+		foreign := variant("-x", func(o *unstructured.Unstructured) {
+			if err := unstructured.SetNestedStringMap(o.Object, map[string]string{"X-LoopScale-Route": "loop-runtime-other-env/shop-api"}, "spec", "headers", "customRequestHeaders"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		foreign.SetName("shop-foreign-route")
+		expectPolicy(t, "operator writes a Middleware naming another environment's route", c.operator.Create(ctx, foreign), writesPolicy, "only with a route of its own namespace")
+		silent := variant("-x", func(o *unstructured.Unstructured) {
+			unstructured.RemoveNestedField(o.Object, "spec", "headers")
+			if err := unstructured.SetNestedField(o.Object, int64(1024), "spec", "buffering", "maxRequestBodyBytes"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		silent.SetName("shop-silent-route")
+		expectPolicy(t, "operator writes a *-route Middleware without the route header", c.operator.Create(ctx, silent), writesPolicy, "a Middleware named *-route writes it")
+	case "IngressRoute":
+		routesOf, _, _ := unstructured.NestedSlice(want.Object, "spec", "routes")
+		toInterceptor := false
+		for _, r := range routesOf {
+			services, _, _ := unstructured.NestedSlice(r.(map[string]any), "services")
+			for _, svc := range services {
+				if svc.(map[string]any)["name"] == "keda-add-ons-http-interceptor-proxy" {
+					toInterceptor = true
+				}
+			}
+		}
+		if !toInterceptor {
+			return
+		}
+		editMiddlewares := func(edit func([]any) []any) func(o *unstructured.Unstructured) {
+			return func(o *unstructured.Unstructured) {
+				rs, _, _ := unstructured.NestedSlice(o.Object, "spec", "routes")
+				for i := range rs {
+					r := rs[i].(map[string]any)
+					mws, _, _ := unstructured.NestedSlice(r, "middlewares")
+					r["middlewares"] = edit(mws)
+				}
+				if err := unstructured.SetNestedSlice(o.Object, rs, "spec", "routes"); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		const ingressRule = "a route to the interceptor ends with its namespace's route header Middleware"
+		expectPolicy(t, "operator writes a route to the interceptor without the route header Middleware",
+			c.operator.Create(ctx, variant("-v", editMiddlewares(func(m []any) []any { return m[:len(m)-1] }))), writesPolicy, ingressRule)
+		expectPolicy(t, "operator writes a route to the interceptor through another environment's route header Middleware",
+			c.operator.Create(ctx, variant("-v", editMiddlewares(func(m []any) []any {
+				return append(m[:len(m)-1:len(m)-1], map[string]any{"name": "shop-api-route", "namespace": "loop-runtime-other-env"})
+			}))), writesPolicy, ingressRule)
 	}
 }
 

@@ -135,13 +135,6 @@ func (d *docSet) add(v interface{}) {
 	d.docs = append(d.docs, strings.TrimSpace(string(data)))
 }
 
-// fail records err as the render's error unless one is already recorded.
-func (d *docSet) fail(err error) {
-	if d.err == nil {
-		d.err = err
-	}
-}
-
 func (d *docSet) addAll(docs []string, err error) {
 	if d.err != nil {
 		return
@@ -183,12 +176,7 @@ func maybeAutoscaler(docs *docSet, ri renderScope, app AppManifestInput) {
 	}
 	docs.add(buildScaledObject(ri, app))
 	if receivesInterceptorRoute(app) {
-		route, err := buildInterceptorRoute(ri, app)
-		if err != nil {
-			docs.fail(err)
-			return
-		}
-		docs.add(route)
+		docs.add(buildInterceptorRoute(ri, app))
 	}
 }
 

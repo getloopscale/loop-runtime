@@ -12,7 +12,6 @@ import (
 	"net/http"
 
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
-	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/pkg/domain"
 	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
@@ -53,38 +52,22 @@ func (h *DomainHandler) SetPlanLimiter(limiter DomainPlanLimiter) {
 	h.planLimits = limiter
 }
 
-// allowedByLimits reports whether the environment has room for one more custom domain: under
-// the most an app's route holds (manifests.MaxCustomDomainsPerApp) and, when a plan gate is
-// set, under the plan's limit. When it answers false the refusal is already written: 422
-// DOMAIN_LIMIT_EXCEEDED, 402 PLAN_LIMIT_EXCEEDED, or a 5xx when the count or the plan cannot be
-// read.
-func (h *DomainHandler) allowedByLimits(ctx context.Context, w http.ResponseWriter, tenantID string, req domainCreateRequest) bool {
+// allowedByPlan reports whether the plan has room for one more custom domain
+// in the environment. When it answers false the refusal is already written:
+// 402 PLAN_LIMIT_EXCEEDED, or a 5xx when the count or the plan cannot be read.
+func (h *DomainHandler) allowedByPlan(ctx context.Context, w http.ResponseWriter, tenantID string, req domainCreateRequest) bool {
+	if h.planLimits == nil {
+		return true
+	}
 	// Only the total is read; one row is the least the store returns.
 	_, existing, err := h.store.ListByTenant(ctx, tenantID, DomainListFilter{
 		Project: req.Project, Environment: req.Environment, Limit: 1,
 	})
 	if err != nil {
-		slog.ErrorContext(ctx, "domain create: cannot count the environment's domains for the limit gates",
+		slog.ErrorContext(ctx, "domain create: cannot count the environment's domains for the plan gate",
 			"tenant", tenantID, "project", req.Project, "env", req.Environment, "error", err)
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return false
-	}
-	// The environment's count bounds every app's: the domains of one app are among them.
-	if existing >= manifests.MaxCustomDomainsPerApp {
-		httpio.WriteJSON(w, http.StatusUnprocessableEntity, map[string]any{
-			"code": "DOMAIN_LIMIT_EXCEEDED",
-			// Read by a person in the console and in the CLI: the limit, the usage and what
-			// to do about it.
-			"message": fmt.Sprintf("An environment holds at most %d custom domains, and %s has %d. Remove a domain before you add another.",
-				manifests.MaxCustomDomainsPerApp, req.Environment, existing),
-			"current": existing,
-			"limit":   "custom_domains",
-			"max":     manifests.MaxCustomDomainsPerApp,
-		})
-		return false
-	}
-	if h.planLimits == nil {
-		return true
 	}
 	result, err := h.planLimits.CheckValue(ctx, tenantID, customDomainsLimitMetric, existing+1)
 	if err != nil {

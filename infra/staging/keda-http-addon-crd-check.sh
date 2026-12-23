@@ -11,8 +11,14 @@
 # loopscale.dev/keda-http-addon-version. A CRD older than the images accepts InterceptorRoutes
 # the add-on was built to refuse; a newer one refuses what the images still read.
 #
+# It fails too when the cluster holds an HTTPScaledObject. The add-on 0.16.1 still turns each
+# one into a route of its interceptor, and a route with hosts wins over the header routes the
+# platform writes. loop-runtime-no-httpscaledobjects refuses new ones; this finds one written
+# before the policy.
+#
 # A cluster without the add-on's Deployments passes: there is nothing to compare. A cluster
-# with them must have both CRDs, annotated, and every add-on image at that tag.
+# with them must have both CRDs, annotated, every add-on image at that tag, and no
+# HTTPScaledObject.
 set -euo pipefail
 
 log() { printf 'keda-http-addon-crd-check: %s\n' "$*" >&2; }
@@ -55,6 +61,14 @@ for ctx in "$@"; do
       fi
     done
   done
+  # Asked only once both CRDs are there: kubectl fails on a resource type the server lacks.
+  http_scaled_objects=""
+  (( ctx_failed )) || http_scaled_objects="$(kubectl --context "$ctx" get httpscaledobjects.http.keda.sh -A --ignore-not-found \
+    -o 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}')"
+  if [[ -n "$http_scaled_objects" ]]; then
+    log "$ctx: HTTPScaledObjects route ahead of the InterceptorRoutes and must be deleted: $(tr '\n' ' ' <<<"$http_scaled_objects")"
+    ctx_failed=1
+  fi
   if (( ctx_failed )); then
     failed=1
   else

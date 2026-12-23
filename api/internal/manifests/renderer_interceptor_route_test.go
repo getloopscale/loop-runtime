@@ -4,7 +4,6 @@
 package manifests
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -57,9 +56,9 @@ func parseInterceptorRoute(t *testing.T, rendered string) kedaInterceptorRoute {
 }
 
 // keda-add-ons-http 0.16 replaces HTTPScaledObject (v1alpha1, removed on its main branch) with InterceptorRoute
-// (v1beta1). A server that scales to zero gets an InterceptorRoute: the interceptor routes its
-// hosts to its Service and counts the requests for the HTTP trigger of the canonical
-// ScaledObject. The add-on creates no ScaledObject for it.
+// (v1beta1). A server that scales to zero gets an InterceptorRoute: the interceptor sends the
+// requests that carry the route's header to its Service and counts them for the HTTP trigger of
+// the canonical ScaledObject. The add-on creates no ScaledObject for it.
 func TestScaleToZeroServerRendersAnInterceptorRoute(t *testing.T) {
 	input := baseInput()
 	input.Apps = []AppManifestInput{scaleToZeroServer()}
@@ -79,9 +78,16 @@ func TestScaleToZeroServerRendersAnInterceptorRoute(t *testing.T) {
 	if ir.Spec.Target.Service != "webapp-api" || ir.Spec.Target.Port != 8080 {
 		t.Errorf("target %+v, want service webapp-api port 8080", ir.Spec.Target)
 	}
-	wantHost := "acme-webapp-api-production.getloopscale.app.com"
-	if len(ir.Spec.Rules) != 1 || len(ir.Spec.Rules[0].Hosts) != 1 || ir.Spec.Rules[0].Hosts[0] != wantHost {
-		t.Errorf("rules %+v, want one rule for host %s", ir.Spec.Rules, wantHost)
+	wantRoute := ir.Metadata.Namespace + "/webapp-api"
+	if len(ir.Spec.Rules) != 1 {
+		t.Fatalf("rules %+v, want one", ir.Spec.Rules)
+	}
+	rule := ir.Spec.Rules[0]
+	if len(rule.Hosts) != 0 || len(rule.Paths) != 0 {
+		t.Errorf("rule %+v matches hosts or paths; it matches the route header alone", rule)
+	}
+	if len(rule.Headers) != 1 || rule.Headers[0].Name != RouteHeader || rule.Headers[0].Value == nil || *rule.Headers[0].Value != wantRoute {
+		t.Errorf("rule headers %+v, want %s: %s", rule.Headers, RouteHeader, wantRoute)
 	}
 	if c := ir.Spec.ScalingMetric.Concurrency; c == nil || c.TargetValue != interceptorConcurrencyTarget {
 		t.Errorf("scalingMetric %+v, want concurrency %d", ir.Spec.ScalingMetric, interceptorConcurrencyTarget)
@@ -114,20 +120,92 @@ func TestInterceptorRouteServesTheHealthPathWithoutWakingTheApp(t *testing.T) {
 	}
 }
 
-func TestInterceptorRouteCarriesTheCustomDomains(t *testing.T) {
+// Every route of an app that scales to zero, its generated host and each custom domain, goes to
+// the interceptor through the app's route Middleware, which writes the route header over any
+// value the client sent. The interceptor then picks the app by that header, whatever the host.
+func TestEveryRouteOfAnAppAtZeroWritesItsRouteHeader(t *testing.T) {
 	input := baseInput()
 	app := scaleToZeroServer()
-	app.CustomDomains = []CustomDomainInput{{Domain: "api.mycompany.com", ID: "dom-1", CFManaged: true}}
+	app.CustomDomains = []CustomDomainInput{
+		{Domain: "api.mycompany.com", ID: "dom-1", CFManaged: true},
+		{Domain: "shop.mycompany.com", ID: "dom-2", CFManaged: true},
+	}
+	input.Apps = []AppManifestInput{app}
+
+	rendered := mustRender(t, input)
+	ir := parseInterceptorRoute(t, rendered)
+	wantRoute := ir.Metadata.Namespace + "/" + ir.Metadata.Name
+
+	var middleware *traefikMiddleware
+	for _, doc := range docsOfKind(t, rendered, "Middleware") {
+		var mw traefikMiddleware
+		if err := sigsyaml.Unmarshal([]byte(doc), &mw); err != nil {
+			t.Fatalf("parse Middleware: %v", err)
+		}
+		if mw.Metadata.Name == routeHeaderMiddlewareName("webapp-api") {
+			middleware = &mw
+		}
+	}
+	if middleware == nil {
+		t.Fatalf("no Middleware %s rendered", routeHeaderMiddlewareName("webapp-api"))
+	}
+	if middleware.Metadata.Namespace != ir.Metadata.Namespace || middleware.Spec.Headers == nil ||
+		middleware.Spec.Headers.CustomRequestHeaders[RouteHeader] != wantRoute || len(middleware.Spec.Headers.CustomRequestHeaders) != 1 {
+		t.Fatalf("Middleware %+v, want only %s: %s in %s", middleware, RouteHeader, wantRoute, ir.Metadata.Namespace)
+	}
+
+	routed := map[string]bool{}
+	for _, doc := range docsOfKind(t, rendered, "IngressRoute") {
+		var route traefikIngressRoute
+		if err := sigsyaml.Unmarshal([]byte(doc), &route); err != nil {
+			t.Fatalf("parse IngressRoute: %v", err)
+		}
+		for _, r := range route.Spec.Routes {
+			if len(r.Services) != 1 || r.Services[0].Name != "keda-add-ons-http-interceptor-proxy" {
+				t.Errorf("route %q goes to %+v, want the interceptor", r.Match, r.Services)
+				continue
+			}
+			last := r.Middlewares[len(r.Middlewares)-1]
+			if last.Name != middleware.Metadata.Name || (last.Namespace != "" && last.Namespace != ir.Metadata.Namespace) {
+				t.Errorf("route %q does not end with the route Middleware: %+v", r.Match, r.Middlewares)
+			}
+			routed[r.Match] = true
+		}
+	}
+	for _, host := range []string{"acme-webapp-api-production.getloopscale.app.com", "api.mycompany.com", "shop.mycompany.com"} {
+		if !routed["Host(`"+host+"`)"] {
+			t.Errorf("no route for %s to the interceptor; routed %v", host, routed)
+		}
+	}
+}
+
+// An app with any number of custom domains keeps one rule with one header.
+func TestInterceptorRouteDoesNotGrowWithTheCustomDomains(t *testing.T) {
+	input := baseInput()
+	app := scaleToZeroServer()
+	for i := range 300 {
+		app.CustomDomains = append(app.CustomDomains, CustomDomainInput{Domain: fmt.Sprintf("d%03d.mycompany.com", i), ID: fmt.Sprintf("dom-%d", i)})
+	}
 	input.Apps = []AppManifestInput{app}
 
 	ir := parseInterceptorRoute(t, mustRender(t, input))
 
-	hosts := map[string]bool{}
-	for _, h := range ir.Spec.Rules[0].Hosts {
-		hosts[h] = true
+	if len(ir.Spec.Rules) != 1 || len(ir.Spec.Rules[0].Hosts) != 0 || len(ir.Spec.Rules[0].Headers) != 1 {
+		t.Fatalf("rules %+v, want one rule with one header and no host", ir.Spec.Rules)
 	}
-	if len(hosts) != 2 || !hosts["acme-webapp-api-production.getloopscale.app.com"] || !hosts["api.mycompany.com"] {
-		t.Errorf("hosts %v, want the generated host and api.mycompany.com", ir.Spec.Rules[0].Hosts)
+}
+
+// A server that does not scale to zero writes no route header: nothing reads it.
+func TestMinOneServerHasNoRouteMiddleware(t *testing.T) {
+	input := baseInput()
+	app := scaleToZeroServer()
+	app.Autoscaling.MinReplicas = 1
+	input.Apps = []AppManifestInput{app}
+
+	for _, doc := range docsOfKind(t, mustRender(t, input), "Middleware") {
+		if strings.Contains(doc, RouteHeader) {
+			t.Fatalf("a min-one server renders a Middleware with %s:\n%s", RouteHeader, doc)
+		}
 	}
 }
 
@@ -172,84 +250,3 @@ func TestMinOneServerHasNoInterceptorRoute(t *testing.T) {
 	}
 }
 
-func customDomains(n int) []CustomDomainInput {
-	out := make([]CustomDomainInput, n)
-	for i := range out {
-		out[i] = CustomDomainInput{Domain: fmt.Sprintf("d%03d.mycompany.com", i), ID: fmt.Sprintf("dom-%d", i)}
-	}
-	return out
-}
-
-// The InterceptorRoute CRD of add-on 0.16.1 takes at most 16 hosts in a rule and 16 rules in a
-// route. An app with more hosts than one rule holds gets them over several rules, each one full
-// before the next starts, so every host still routes to the app.
-func TestInterceptorRouteSpreadsManyHostsOverRulesOfSixteen(t *testing.T) {
-	input := baseInput()
-	app := scaleToZeroServer()
-	app.CustomDomains = customDomains(40)
-	input.Apps = []AppManifestInput{app}
-
-	ir := parseInterceptorRoute(t, mustRender(t, input))
-
-	wantSizes := []int{16, 16, 9}
-	if len(ir.Spec.Rules) != len(wantSizes) {
-		t.Fatalf("%d rules, want %d", len(ir.Spec.Rules), len(wantSizes))
-	}
-	seen := map[string]bool{}
-	for i, rule := range ir.Spec.Rules {
-		if len(rule.Hosts) != wantSizes[i] {
-			t.Errorf("rule %d has %d hosts, want %d", i, len(rule.Hosts), wantSizes[i])
-		}
-		if len(rule.Paths) != 0 {
-			t.Errorf("rule %d matches paths %v; every path of a host routes to the app", i, rule.Paths)
-		}
-		for _, h := range rule.Hosts {
-			seen[h] = true
-		}
-	}
-	if len(seen) != 41 {
-		t.Errorf("%d distinct hosts routed, want 41 (the app's own and 40 custom domains)", len(seen))
-	}
-}
-
-// Sixteen hosts fill one rule exactly; the seventeenth opens a second one.
-func TestInterceptorRouteOpensASecondRuleAtTheSeventeenthHost(t *testing.T) {
-	for _, tc := range []struct {
-		domains, rules int
-	}{{15, 1}, {16, 2}} {
-		input := baseInput()
-		app := scaleToZeroServer()
-		app.CustomDomains = customDomains(tc.domains)
-		input.Apps = []AppManifestInput{app}
-
-		ir := parseInterceptorRoute(t, mustRender(t, input))
-
-		if len(ir.Spec.Rules) != tc.rules {
-			t.Errorf("%d hosts: %d rules, want %d", tc.domains+1, len(ir.Spec.Rules), tc.rules)
-		}
-	}
-}
-
-// Past 256 hosts the route cannot hold them and the API server would refuse it, so the render
-// fails and names the app and the count instead of writing a release the cell cannot apply.
-func TestRenderRefusesMoreHostsThanAnInterceptorRouteHolds(t *testing.T) {
-	input := baseInput()
-	app := scaleToZeroServer()
-	app.CustomDomains = customDomains(MaxCustomDomainsPerApp)
-	input.Apps = []AppManifestInput{app}
-	if _, err := Render(input); err != nil {
-		t.Fatalf("256 hosts: %v, want a route that holds them", err)
-	}
-
-	app.CustomDomains = customDomains(MaxCustomDomainsPerApp + 1)
-	input.Apps = []AppManifestInput{app}
-	_, err := Render(input)
-	if !errors.Is(err, ErrInterceptorRouteHostLimit) {
-		t.Fatalf("257 hosts: error %v, want ErrInterceptorRouteHostLimit", err)
-	}
-	for _, want := range []string{`"api"`, "257 hosts", "256"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error %q does not name %s", err, want)
-		}
-	}
-}

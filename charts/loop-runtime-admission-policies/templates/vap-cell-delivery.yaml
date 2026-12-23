@@ -205,13 +205,51 @@ spec:
         (has(object.spec.dnsNames) && object.spec.dnsNames.all(h, has(params.spec.hosts) && h in params.spec.hosts))
       message: "A certificate asks only for hosts of the environment's registration."
       reason: Forbidden
-    # The interceptor routes a host to the first InterceptorRoute that claims it, across
-    # namespaces, so a route claims only hosts of its environment.
+    # The interceptor picks an InterceptorRoute by the X-LoopScale-Route header alone. A rule
+    # with hosts would win over every route of that host (keda-add-ons-http 0.16.1,
+    # pkg/routing/tablememory.go Route tries the exact host before the catch-all), a header
+    # without a value would match any request that carries it, and a value of another route
+    # would take its requests. So a route has one rule: no hosts, no paths, the header naming
+    # its own namespace and name.
     - expression: >-
         request.resource.resource != 'interceptorroutes' || request.operation == 'DELETE' ||
-        (has(object.spec.rules) && object.spec.rules.all(r, has(r.hosts) && size(r.hosts) > 0 &&
-          r.hosts.all(h, has(params.spec.hosts) && h in params.spec.hosts)))
-      message: "An InterceptorRoute claims only hosts of the environment's registration."
+        (has(object.spec.rules) && size(object.spec.rules) == 1 &&
+          (!has(object.spec.rules[0].hosts) || size(object.spec.rules[0].hosts) == 0) &&
+          (!has(object.spec.rules[0].paths) || size(object.spec.rules[0].paths) == 0) &&
+          has(object.spec.rules[0].headers) && size(object.spec.rules[0].headers) == 1 &&
+          object.spec.rules[0].headers[0].name == 'X-LoopScale-Route' &&
+          has(object.spec.rules[0].headers[0].value) &&
+          object.spec.rules[0].headers[0].value == request.namespace + '/' + object.metadata.name)
+      message: "An InterceptorRoute has one rule, the X-LoopScale-Route header with its own namespace and name, and no hosts or paths."
+      reason: Forbidden
+    # The edge writes the route header with a Middleware of the app's namespace: it names only
+    # a route of that namespace. A Middleware named *-route is a route header Middleware, the
+    # one a route to the interceptor must end with, so it writes the header.
+    - expression: >-
+        request.resource.resource != 'middlewares' || request.operation == 'DELETE' || (
+          (!has(object.spec.headers) || !has(object.spec.headers.customRequestHeaders) ||
+            object.spec.headers.customRequestHeaders.all(k, k.lowerAscii() != 'x-loopscale-route' ||
+              object.spec.headers.customRequestHeaders[k].startsWith(request.namespace + '/'))) &&
+          (!object.metadata.name.endsWith('-route') || (
+            has(object.spec.headers) && has(object.spec.headers.customRequestHeaders) &&
+            'X-LoopScale-Route' in object.spec.headers.customRequestHeaders)))
+      message: "A Middleware writes X-LoopScale-Route only with a route of its own namespace, and a Middleware named *-route writes it."
+      reason: Forbidden
+    # A route of an IngressRoute takes Middlewares of its own namespace or the shared ones in
+    # traefik, never another environment's: Traefik allows references across namespaces, and a
+    # tenant's route header Middleware would send another host to that tenant's app. A route to
+    # the interceptor ends with its namespace's route header Middleware, so the client's
+    # X-LoopScale-Route never reaches the interceptor.
+    - expression: >-
+        request.resource.resource != 'ingressroutes' || request.operation == 'DELETE' ||
+        (has(object.spec.routes) && object.spec.routes.all(r,
+          (!has(r.middlewares) || r.middlewares.all(m, !has(m.namespace) || m.namespace in [request.namespace, 'traefik'])) &&
+          (!has(r.services) || !r.services.exists(svc, svc.name == 'keda-add-ons-http-interceptor-proxy') || (
+            has(r.middlewares) && size(r.middlewares) > 0 &&
+            r.middlewares[size(r.middlewares) - 1].name.endsWith('-route') &&
+            (!has(r.middlewares[size(r.middlewares) - 1].namespace) ||
+              r.middlewares[size(r.middlewares) - 1].namespace == request.namespace)))))
+      message: "An IngressRoute takes Middlewares of its own namespace or traefik, and a route to the interceptor ends with its namespace's route header Middleware."
       reason: Forbidden
     # The registration's execution profile, limits and authorized references (§6.1).
     - expression: >-
@@ -461,5 +499,35 @@ metadata:
   name: loop-runtime-cleanup-namespaces-take-no-objects
 spec:
   policyName: loop-runtime-cleanup-namespaces-take-no-objects
+  validationActions: [Deny]
+---
+# No one creates or changes an HTTPScaledObject. KEDA HTTP add-on 0.16.1 still turns each one
+# into a route of its interceptor (pkg/routing/table.go, refreshMemory), and a route with hosts
+# wins over the header routes the platform writes (pkg/routing/tablememory.go, Route). The CRD
+# stays installed because the add-on's informers need it. Deleting one is allowed.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-no-httpscaledobjects
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["http.keda.sh"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["httpscaledobjects"]
+  validations:
+    # An update of one being deleted (its finalizers going) is let through.
+    - expression: "request.operation == 'UPDATE' && has(oldObject.metadata.deletionTimestamp)"
+      message: "HTTPScaledObjects are not used: the platform routes scale-to-zero apps with InterceptorRoutes."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-no-httpscaledobjects
+spec:
+  policyName: loop-runtime-no-httpscaledobjects
   validationActions: [Deny]
 {{- end }}

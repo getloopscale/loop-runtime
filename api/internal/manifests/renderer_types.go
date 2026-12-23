@@ -326,6 +326,13 @@ type traefikMiddleware struct {
 
 type traefikMiddlewareSpec struct {
 	Buffering *traefikBuffering `json:"buffering,omitempty"`
+	Headers   *traefikHeaders   `json:"headers,omitempty"`
+}
+
+// traefikHeaders is the headers Middleware: customRequestHeaders sets each request header,
+// replacing whatever value the client sent.
+type traefikHeaders struct {
+	CustomRequestHeaders map[string]string `json:"customRequestHeaders,omitempty"`
 }
 
 type traefikBuffering struct {
@@ -403,8 +410,15 @@ type kedaRouteColdStart struct {
 }
 
 type kedaRoutingRule struct {
-	Hosts []string        `json:"hosts,omitempty"`
-	Paths []kedaRoutePath `json:"paths,omitempty"`
+	Hosts   []string          `json:"hosts,omitempty"`
+	Paths   []kedaRoutePath   `json:"paths,omitempty"`
+	Headers []kedaHeaderMatch `json:"headers,omitempty"`
+}
+
+// kedaHeaderMatch matches a request header; a nil Value matches its presence alone.
+type kedaHeaderMatch struct {
+	Name  string  `json:"name"`
+	Value *string `json:"value,omitempty"`
 }
 
 type kedaRoutePath struct {

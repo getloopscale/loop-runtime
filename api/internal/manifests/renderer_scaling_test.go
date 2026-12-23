@@ -500,9 +500,10 @@ func TestRenderDeployment_ScaleToZero_ServerDocCount(t *testing.T) {
 	result, _ := Render(input)
 	docs := splitDocs(result)
 
-	// Deployment + PDB + Service + Certificate + Middleware + IngressRoute + ScaledObject + InterceptorRoute = 8
-	if len(docs) != 8 {
-		t.Fatalf("expected 8 YAML documents for server with scale-to-zero, got %d", len(docs))
+	// Deployment + PDB + Service + Certificate + body limit Middleware + route header Middleware +
+	// IngressRoute + ScaledObject + InterceptorRoute = 9
+	if len(docs) != 9 {
+		t.Fatalf("expected 9 YAML documents for server with scale-to-zero, got %d", len(docs))
 	}
 }
 

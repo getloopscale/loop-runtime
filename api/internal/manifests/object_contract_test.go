@@ -380,7 +380,7 @@ func TestHealthRulesUseWhatTheKindReports(t *testing.T) {
 	want := map[HealthRule][]HealthEvidence{
 		HealthScaledObjectReady: {EvidenceReadyCondition, EvidenceNoScalerError, EvidenceAppliedSpecMatches, EvidenceTargetMatchesSpec,
 			EvidenceHPAProjectionMatches, EvidenceActivityMatchesSource},
-		HealthInterceptorRouteServing: {EvidenceReadyCondition, EvidenceAppliedSpecMatches, EvidenceInterceptorRoutesHosts,
+		HealthInterceptorRouteServing: {EvidenceReadyCondition, EvidenceAppliedSpecMatches, EvidenceInterceptorRoutesHeader,
 			EvidenceFunctionalRequest},
 	}
 	for rule, evidence := range want {

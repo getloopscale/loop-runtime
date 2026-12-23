@@ -238,9 +238,9 @@ const (
 	// EvidenceActivityMatchesSource: zero replicas only while the trigger is
 	// inactive; when active, ready pods at the desired scale (plan B28).
 	EvidenceActivityMatchesSource HealthEvidence = "activity-matches-source"
-	// EvidenceInterceptorRoutesHosts: the interceptor's routing table serves
-	// every host of the InterceptorRoute (plan B28).
-	EvidenceInterceptorRoutesHosts HealthEvidence = "interceptor-routes-hosts"
+	// EvidenceInterceptorRoutesHeader: the interceptor's routing table sends
+	// the InterceptorRoute's route header to it (plan B28).
+	EvidenceInterceptorRoutesHeader HealthEvidence = "interceptor-routes-header"
 	// EvidenceFunctionalRequest: a request through the external hostname
 	// reached this workload, recorded by workloadDigest and routeDigest (plan B28).
 	EvidenceFunctionalRequest HealthEvidence = "functional-request"
@@ -261,7 +261,7 @@ var healthEvidence = map[HealthRule][]HealthEvidence{
 	// The add-on's Ready=True proves only that it reconciled the object, not that a
 	// request reaches the app, so the route is healthy on the routing table and a
 	// functional request.
-	HealthInterceptorRouteServing: {EvidenceReadyCondition, EvidenceAppliedSpecMatches, EvidenceInterceptorRoutesHosts,
+	HealthInterceptorRouteServing: {EvidenceReadyCondition, EvidenceAppliedSpecMatches, EvidenceInterceptorRoutesHeader,
 		EvidenceFunctionalRequest},
 	HealthCertificateReady: {EvidenceObservedGeneration, EvidenceReadyCondition, EvidenceCertificateHosts},
 	HealthJobTerminal:      {EvidenceJobTerminal},
