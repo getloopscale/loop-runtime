@@ -13,10 +13,10 @@ import (
 // (getloopscale/loop-runtime#1251, #1233).
 var (
 	// TenantRegistrySessions counts how loop-runtime-api got the session of a tenant it acts on
-	// the tenant's repositories with: cached (reused), assumed (a new AssumeRole), failed.
+	// the tenant's repositories with: assumed (a new AssumeRole; a cached session is not counted), failed.
 	TenantRegistrySessions = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "loop_runtime_tenant_registry_sessions_total",
-		Help: "Sessions of the tenant-registry role loop-runtime-api used, by result (cached, assumed, failed).",
+		Help: "Sessions of the tenant-registry role loop-runtime-api used, by result (assumed, failed).",
 	}, []string{"result"})
 
 	// TenantRepositoriesEnsured counts the tenant repositories a build made sure of before

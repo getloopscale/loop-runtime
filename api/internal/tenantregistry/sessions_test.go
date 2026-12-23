@@ -23,12 +23,14 @@ const roleARN = "arn:aws:iam::123456789012:role/loop-runtime-staging-tenant-regi
 // asked for, so a test can tell which tenant a credential belongs to. It counts calls and
 // can hold every call until release is closed, to line concurrent callers up.
 type fakeSTS struct {
-	now     func() time.Time
-	calls   atomic.Int32
-	release chan struct{}
-	fail    error
-	mu      sync.Mutex
-	inputs  []*sts.AssumeRoleInput
+	now func() time.Time
+	// lifetime, when set, is how long the sessions it issues last instead of the asked duration.
+	lifetime time.Duration
+	calls    atomic.Int32
+	release  chan struct{}
+	fail     error
+	mu       sync.Mutex
+	inputs   []*sts.AssumeRoleInput
 }
 
 func (f *fakeSTS) AssumeRole(_ context.Context, in *sts.AssumeRoleInput, _ ...func(*sts.Options)) (*sts.AssumeRoleOutput, error) {
@@ -48,7 +50,12 @@ func (f *fakeSTS) AssumeRole(_ context.Context, in *sts.AssumeRoleInput, _ ...fu
 			tenant = aws.ToString(tag.Value)
 		}
 	}
-	expires := f.now().Add(time.Duration(aws.ToInt32(in.DurationSeconds)) * time.Second)
+	lifetime := time.Duration(aws.ToInt32(in.DurationSeconds)) * time.Second
+	if f.lifetime != 0 {
+		lifetime = f.lifetime
+	}
+	// The SDK's credentials cache reads the wall clock, so a session expires in wall time.
+	expires := time.Now().Add(lifetime)
 	return &sts.AssumeRoleOutput{Credentials: &ststypes.Credentials{
 		AccessKeyId:     aws.String("ASIA-" + tenant + "-" + string(rune('0'+n))),
 		SecretAccessKey: aws.String("secret"),
@@ -71,7 +78,7 @@ func (c *clock) advance(d time.Duration) {
 
 func newSessions(t *testing.T) (*Sessions, *fakeSTS, *clock) {
 	t.Helper()
-	c := &clock{t: time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)}
+	c := &clock{t: time.Now()}
 	f := &fakeSTS{now: c.now}
 	s, err := NewSessions(f, roleARN, time.Hour)
 	if err != nil {
@@ -136,14 +143,19 @@ func TestConcurrentCallersShareTheirTenantsSessionOnly(t *testing.T) {
 
 // A session is renewed before it expires, not after.
 func TestASessionIsRenewedBeforeItExpires(t *testing.T) {
-	s, f, c := newSessions(t)
+	s, f, _ := newSessions(t)
+	s.now = time.Now
 	ctx := context.Background()
-	first, _ := s.Credentials(ctx, "tn-a", 0)
-	c.advance(time.Hour - renewBefore - time.Second)
+	f.lifetime = renewBefore + time.Second
+	first, err := s.Credentials(ctx, "tn-a", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if again, _ := s.Credentials(ctx, "tn-a", 0); again.AccessKeyID != first.AccessKeyID || f.calls.Load() != 1 {
 		t.Fatalf("a session with more than %s left was renewed", renewBefore)
 	}
-	c.advance(2 * time.Second)
+	time.Sleep(1100 * time.Millisecond)
+	f.lifetime = time.Hour
 	renewed, err := s.Credentials(ctx, "tn-a", 0)
 	if err != nil {
 		t.Fatal(err)
@@ -156,18 +168,22 @@ func TestASessionIsRenewedBeforeItExpires(t *testing.T) {
 // A caller that needs the credential to last longer than the cached one does gets a fresh
 // session; one that needs more than a fresh session lasts is refused.
 func TestACallerNeedingMoreTimeGetsAFreshSessionOrAnError(t *testing.T) {
-	s, f, c := newSessions(t)
+	s, f, _ := newSessions(t)
+	s.now = time.Now
 	ctx := context.Background()
 	if _, err := s.Credentials(ctx, "tn-a", 0); err != nil {
 		t.Fatal(err)
 	}
-	c.advance(30 * time.Minute)
 	creds, err := s.Credentials(ctx, "tn-a", 45*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.calls.Load() != 2 || creds.Expires.Sub(c.now()) < 45*time.Minute {
-		t.Errorf("calls = %d, credential lasts %s: want a fresh session lasting 45m", f.calls.Load(), creds.Expires.Sub(c.now()))
+	if f.calls.Load() != 2 || time.Until(creds.Expires) < 45*time.Minute {
+		t.Errorf("calls = %d, credential lasts %s: want a fresh session lasting 45m", f.calls.Load(), time.Until(creds.Expires))
+	}
+	f.lifetime = 30 * time.Minute
+	if _, err := s.Credentials(ctx, "tn-b", 45*time.Minute); err == nil {
+		t.Error("a fresh session that lasts less than the caller needs was handed out")
 	}
 	if _, err := s.Credentials(ctx, "tn-a", 2*time.Hour); err == nil {
 		t.Error("a credential that must outlast the session duration was issued")

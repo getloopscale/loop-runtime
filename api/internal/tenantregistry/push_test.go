@@ -39,6 +39,7 @@ func newPush(t *testing.T) (*PushCredentials, *fakeSTS, *clock, *fakeTokenAPI) {
 		RegistryHost: "123456789012.dkr.ecr.us-east-1.amazonaws.com",
 		TokenAPIFor: func(creds aws.Credentials) TokenAPI {
 			api.creds = creds
+			// ECR's token lasts as long as the session that minted it.
 			api.expires = creds.Expires
 			return api
 		},
@@ -91,17 +92,23 @@ func TestMintRefusesATokenThatExpiresDuringTheBuild(t *testing.T) {
 	}
 }
 
-// A session close to its end is not used for a push credential: a fresh one is assumed.
+// A session that would end during the build is not used for a push credential: when STS
+// issues only shorter sessions, the build is refused.
 func TestMintUsesASessionThatOutlastsTheBuild(t *testing.T) {
-	p, f, c, _ := newPush(t)
+	p, f, _, _ := newPush(t)
+	p.Sessions.now = time.Now
+	p.now = time.Now
 	if _, err := p.Sessions.Credentials(context.Background(), "tn-a", 0); err != nil {
 		t.Fatal(err)
 	}
-	c.advance(30 * time.Minute)
 	if _, _, err := p.Mint(context.Background(), "tn-a"); err != nil {
 		t.Fatal(err)
 	}
 	if f.calls.Load() != 2 {
-		t.Errorf("AssumeRole called %d times: a session with 30 minutes left minted a push credential", f.calls.Load())
+		t.Errorf("AssumeRole called %d times: the push credential reused a session minted with no minimum", f.calls.Load())
+	}
+	f.lifetime = 30 * time.Minute
+	if _, _, err := p.Mint(context.Background(), "tn-b"); err == nil {
+		t.Error("a push credential that ends during the build was minted")
 	}
 }
