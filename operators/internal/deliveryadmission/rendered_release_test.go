@@ -260,6 +260,7 @@ func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
 		expectPolicy(t, "operator writes a *-route Middleware without the route header", c.operator.Create(ctx, silent), writesPolicy, "a Middleware named *-route writes it")
 	case "IngressRoute":
 		routesOf, _, _ := unstructured.NestedSlice(want.Object, "spec", "routes")
+		refusedHostsAndServices(t, c, variant, want)
 		toInterceptor := false
 		for _, r := range routesOf {
 			services, _, _ := unstructured.NestedSlice(r.(map[string]any), "services")
@@ -316,6 +317,79 @@ func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
 		})
 		expectAllowed(t, "operator writes a route to a Service of its own namespace named as the interceptor", c.operator.Create(ctx, local, client.DryRunAll))
 		refusedPathsToTheInterceptor(t, c, ns, want.GetLabels())
+	}
+}
+
+// refusedHostsAndServices writes copies of an admitted IngressRoute whose routes claim a host the
+// environment was not given or lead to another namespace's Service, and wants each refused by
+// the writes policy. variant copies want under a new name and edits the copy.
+func refusedHostsAndServices(t *testing.T, c *cell, variant func(string, func(*unstructured.Unstructured)) *unstructured.Unstructured, want *unstructured.Unstructured) {
+	t.Helper()
+	ctx := context.Background()
+	routesOf, _, _ := unstructured.NestedSlice(want.Object, "spec", "routes")
+	if len(routesOf) == 0 {
+		t.Fatal("the admitted IngressRoute has no route")
+	}
+	own, _ := routesOf[0].(map[string]any)["match"].(string)
+	editRoutes := func(edit func(r map[string]any)) func(o *unstructured.Unstructured) {
+		return func(o *unstructured.Unstructured) {
+			rs, _, _ := unstructured.NestedSlice(o.Object, "spec", "routes")
+			for i := range rs {
+				edit(rs[i].(map[string]any))
+			}
+			if err := unstructured.SetNestedSlice(o.Object, rs, "spec", "routes"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	const hostRule = "matches exactly Host(`<host>`) for a host of the environment's registration"
+	for name, match := range map[string]string{
+		"another tenant's host":            "Host(`shop.other-tenant.example.com`)",
+		"HostRegexp":                       "HostRegexp(`.+`)",
+		"HostSNI":                          "HostSNI(`*`)",
+		"no host":                          "PathPrefix(`/`)",
+		"its own host or another tenant's": own + " || Host(`shop.other-tenant.example.com`)",
+		"its own host and a path":          own + " && PathPrefix(`/admin`)",
+		"its own host with the backticks dropped": strings.ReplaceAll(own, "`", ""),
+	} {
+		expectPolicy(t, "operator writes an IngressRoute whose route matches "+name,
+			c.operator.Create(ctx, variant("-h", editRoutes(func(r map[string]any) { r["match"] = match }))), writesPolicy, hostRule)
+	}
+	const serviceRule = "leads to Services of its own namespace or to the KEDA HTTP interceptor"
+	for name, svc := range map[string]map[string]any{
+		"another environment's Service":                     {"name": "shop-api", "namespace": "loop-runtime-other-env", "port": int64(8080)},
+		"another environment's TraefikService":              {"name": "shop-api", "namespace": "loop-runtime-other-env", "kind": "TraefikService"},
+		"a Service named as the interceptor elsewhere":      {"name": "keda-add-ons-http-interceptor-proxy", "namespace": "loop-runtime-other-env", "port": int64(8080)},
+		"a TraefikService in keda named as the interceptor": {"name": "keda-add-ons-http-interceptor-proxy", "namespace": "keda", "kind": "TraefikService"},
+		"another Service of keda":                           {"name": "keda-operator-metrics-apiserver", "namespace": "keda", "port": int64(443)},
+	} {
+		// The route ends with its own route header Middleware, so the rule of the interceptor's
+		// route holds and only this rule decides.
+		expectPolicy(t, "operator writes an IngressRoute whose route leads to "+name,
+			c.operator.Create(ctx, variant("-s", editRoutes(func(r map[string]any) {
+				r["services"] = []any{svc}
+				r["middlewares"] = []any{map[string]any{"name": want.GetName() + "-route"}}
+			}))), writesPolicy, serviceRule)
+	}
+	labels, ns := want.GetLabels(), want.GetNamespace()
+	foreign := map[string]any{"name": "shop-api", "namespace": "loop-runtime-other-env", "port": int64(8080)}
+	local := map[string]any{"name": "shop-api", "port": int64(8080)}
+	const traefikServiceRule = "A TraefikService leads only to Services of its own namespace"
+	for name, spec := range map[string]map[string]any{
+		"weighted":            {"weighted": map[string]any{"services": []any{local, foreign}}},
+		"highestRandomWeight": {"highestRandomWeight": map[string]any{"services": []any{foreign}}},
+		"mirroring":           {"mirroring": foreign},
+		"mirrors":             {"mirroring": map[string]any{"name": "shop-api", "port": int64(8080), "mirrors": []any{foreign}}},
+		"failover":            {"failover": map[string]any{"service": foreign, "fallback": local, "errors": map[string]any{"status": []any{"500-599"}}}},
+		"failover fallback":   {"failover": map[string]any{"service": local, "fallback": foreign, "errors": map[string]any{"status": []any{"500-599"}}}},
+	} {
+		ts := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "traefik.io/v1alpha1", "kind": "TraefikService",
+			"metadata": map[string]any{"namespace": ns, "name": "to-other-env-" + strings.ReplaceAll(strings.ToLower(name), " ", "-")},
+			"spec":     spec,
+		}}
+		ts.SetLabels(labels)
+		expectPolicy(t, "operator writes a TraefikService whose "+name+" leads to another environment", c.operator.Create(ctx, ts), writesPolicy, traefikServiceRule)
 	}
 }
 

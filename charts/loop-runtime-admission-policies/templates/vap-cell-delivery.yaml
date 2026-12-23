@@ -269,6 +269,47 @@ spec:
           (has(object.spec.tap) && has(object.spec.tap.response) && (has(object.spec.tap.response.service) && has(object.spec.tap.response.service.name) && object.spec.tap.response.service.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.tap.response.service.namespace) && object.spec.tap.response.service.namespace == 'keda')))
       message: "Only an IngressRoute route leads to the KEDA HTTP interceptor; a TraefikService or Middleware does not."
       reason: Forbidden
+    # Traefik serves a route for whatever host its match names, so a route that claims another
+    # tenant's host takes that tenant's requests before any header reaches the interceptor. The
+    # renderer writes one Host(`<host>`) per route, for a host of the registration (its *.apps
+    # host and its custom domains), and nothing else: HostRegexp, HostSNI, a route with no host
+    # and a host joined to another rule are refused (#1274).
+    - expression: >-
+        request.resource.resource != 'ingressroutes' || request.operation == 'DELETE' ||
+        (has(object.spec.routes) && object.spec.routes.all(r,
+          has(r.match) && has(params.spec.hosts) && params.spec.hosts.exists(h, r.match == 'Host(`' + h + '`)')))
+      message: "Every route of an IngressRoute matches exactly Host(`<host>`) for a host of the environment's registration."
+      reason: Forbidden
+    # Traefik reaches across namespaces (allowCrossNamespace, which the interceptor route needs),
+    # so a route or a TraefikService could lead to another environment's Service. Each leads to
+    # its own namespace, and an IngressRoute route also to the interceptor, which the rules
+    # above hold to the route header. The barrier checks the same (roots.LiveRoutes); this keeps
+    # the policy whole on its own (#1274).
+    - expression: >-
+        request.resource.resource != 'ingressroutes' || request.operation == 'DELETE' ||
+        (has(object.spec.routes) && object.spec.routes.all(r, !has(r.services) || r.services.all(svc,
+          !has(svc.namespace) || svc.namespace == request.namespace ||
+          (svc.namespace == 'keda' && svc.name == 'keda-add-ons-http-interceptor-proxy' &&
+            (!has(svc.kind) || svc.kind == 'Service')))))
+      message: "An IngressRoute route leads to Services of its own namespace or to the KEDA HTTP interceptor."
+      reason: Forbidden
+    - expression: >-
+        request.resource.resource != 'traefikservices' || request.operation == 'DELETE' || (
+          (!has(object.spec.weighted) || !has(object.spec.weighted.services) ||
+            object.spec.weighted.services.all(svc, !has(svc.namespace) || svc.namespace == request.namespace)) &&
+          (!has(object.spec.highestRandomWeight) || !has(object.spec.highestRandomWeight.services) ||
+            object.spec.highestRandomWeight.services.all(svc, !has(svc.namespace) || svc.namespace == request.namespace)) &&
+          (!has(object.spec.mirroring) || (
+            (!has(object.spec.mirroring.namespace) || object.spec.mirroring.namespace == request.namespace) &&
+            (!has(object.spec.mirroring.mirrors) ||
+              object.spec.mirroring.mirrors.all(svc, !has(svc.namespace) || svc.namespace == request.namespace)))) &&
+          (!has(object.spec.failover) || (
+            (!has(object.spec.failover.service) || !has(object.spec.failover.service.namespace) ||
+              object.spec.failover.service.namespace == request.namespace) &&
+            (!has(object.spec.failover.fallback) || !has(object.spec.failover.fallback.namespace) ||
+              object.spec.failover.fallback.namespace == request.namespace))))
+      message: "A TraefikService leads only to Services of its own namespace."
+      reason: Forbidden
     # The registration's execution profile, limits and authorized references (§6.1).
     - expression: >-
         variables.pod == null || (
