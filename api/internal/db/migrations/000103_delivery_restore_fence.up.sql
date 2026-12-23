@@ -15,10 +15,27 @@
 -- pending command is superseded, so no claim taken before the restore acts again and no
 -- cell is handed a command the restored database sent before the fence.
 --
--- An environment that is not Serving records no revision and settles no operation. A
--- revision or settlement that holds the environment's row when the restore starts
--- commits first; the restore then supersedes its command. One that starts after waits for
--- the restore's row lock and is refused.
+-- An environment that is not Serving records no revision and settles no operation, and
+-- no command of it is recorded by anyone: a trigger refuses the insert, which also covers
+-- the rebind a status of an unbound pair would issue. Statuses are still accepted, as the
+-- evidence recovery compares; their bindings change only through a command.
+--
+-- Order with the serving roles. The restore takes the restores, the environments and the
+-- commands in SHARE ROW EXCLUSIVE mode before it reads or locks a row. Every writer of an
+-- environment or a command holds ROW EXCLUSIVE on its table from its first write until it
+-- commits, so the restore waits for each writer that already wrote, whatever rows it holds
+-- (one transaction of the request role may hold several environments), and a writer that
+-- comes after waits for the restore and then finds its environment out of Serving. The
+-- generation check runs under READ COMMITTED only: a snapshot taken before the lock could
+-- miss a generation committed while the restore waited.
+--
+-- Row security binds the owner (FORCE, 000092), and an owner session scoped to a tenant
+-- sees only that tenant. The restore must reach every tenant: the policies below open
+-- the environments and commands to a session connected as the owner itself while
+-- delivery_begin_restore runs, which sets loop_runtime.delivery_restore for its own
+-- statements and clears it before it returns. A serving role inside a SECURITY DEFINER
+-- function is the owner as current_user but never as session_user, so setting the
+-- variable gives it nothing.
 --
 -- What this migration does not do yet: ending the recovery (comparing with the cell's
 -- records and sending the current intent again at the new generation) and the cell
@@ -35,6 +52,13 @@ CREATE TABLE delivery_restores (
 ALTER TABLE delivery_environments
     ADD COLUMN recovery_mode TEXT NOT NULL DEFAULT 'serving'
     CHECK (recovery_mode IN ('serving', 'recovering', 'recovery_required'));
+
+CREATE POLICY delivery_environments_restore ON delivery_environments TO CURRENT_USER
+    USING (session_user = current_user AND current_setting('loop_runtime.delivery_restore', true) = 'on')
+    WITH CHECK (session_user = current_user AND current_setting('loop_runtime.delivery_restore', true) = 'on');
+CREATE POLICY delivery_commands_restore ON delivery_commands TO CURRENT_USER
+    USING (session_user = current_user AND current_setting('loop_runtime.delivery_restore', true) = 'on')
+    WITH CHECK (session_user = current_user AND current_setting('loop_runtime.delivery_restore', true) = 'on');
 
 -- No serving role reads or writes the restores: the restore procedure runs as the owner.
 -- The table holds no tenant's rows, so it has no row policy; the privileges keep the
@@ -63,8 +87,13 @@ BEGIN
     IF num_nulls(p_restore_generation, p_history_complete) > 0 THEN
         RAISE EXCEPTION 'delivery_begin_restore takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
-    -- One restore at a time, and each one above every generation recorded.
-    LOCK TABLE public.delivery_restores IN EXCLUSIVE MODE;
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'delivery_begin_restore runs under READ COMMITTED, not %', current_setting('transaction_isolation')
+            USING ERRCODE = 'LD022';
+    END IF;
+    -- One restore at a time, after every writer that already wrote and before any other.
+    LOCK TABLE public.delivery_restores, public.delivery_environments, public.delivery_commands
+        IN SHARE ROW EXCLUSIVE MODE;
     SELECT COALESCE(max(r.restore_generation), 1) INTO newest FROM public.delivery_restores r;
     IF p_restore_generation <= newest THEN
         RAISE EXCEPTION 'restore generation % is not above the newest recorded, %', p_restore_generation, newest
@@ -72,18 +101,41 @@ BEGIN
     END IF;
     INSERT INTO public.delivery_restores (restore_generation, history_complete)
     VALUES (p_restore_generation, p_history_complete);
+    PERFORM set_config('loop_runtime.delivery_restore', 'on', true);
     UPDATE public.delivery_environments e
     SET recovery_mode = CASE WHEN p_history_complete THEN 'recovering' ELSE 'recovery_required' END
     WHERE e.deleted_at IS NULL;
-    -- After the environments: a revision that held a row above committed its command
-    -- before this statement started.
     UPDATE public.delivery_commands c
     SET state = 'superseded', completed_at = clock_timestamp(), updated_at = clock_timestamp()
     WHERE c.state = 'pending';
+    PERFORM set_config('loop_runtime.delivery_restore', 'off', true);
 END
 $$;
 
 REVOKE ALL ON FUNCTION delivery_begin_restore(BIGINT, BOOLEAN) FROM PUBLIC;
+
+-- No command of an environment out of Serving, whoever records it. The environment's row
+-- is read FOR SHARE, so an insert either commits before the restore changes the row or
+-- reads the row the restore left.
+CREATE FUNCTION delivery_commands_restore_fence() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    mode TEXT;
+BEGIN
+    SELECT e.recovery_mode INTO mode FROM public.delivery_environments e
+    WHERE e.environment_uid = NEW.environment_uid
+    FOR SHARE;
+    IF mode IS DISTINCT FROM 'serving' THEN
+        RAISE EXCEPTION 'delivery environment % is in %: no command until recovery ends', NEW.environment_uid, COALESCE(mode, 'no visible row')
+            USING ERRCODE = 'LD020';
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER delivery_commands_restore_fence BEFORE INSERT ON delivery_commands
+    FOR EACH ROW EXECUTE FUNCTION delivery_commands_restore_fence();
 
 CREATE OR REPLACE FUNCTION delivery_record_revision(p_tenant_id TEXT, p_environment_uid UUID, p_operation_id UUID,
     p_operation_kind TEXT, p_request_digest TEXT, p_snapshot BYTEA)
@@ -177,28 +229,28 @@ LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-    mode TEXT;
+    env public.delivery_environments;
 BEGIN
     PERFORM public.delivery_worker_call_alone('delivery_settle_operation');
     IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id) > 0 THEN
         RAISE EXCEPTION 'delivery_settle_operation takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
-    SELECT e.recovery_mode INTO mode FROM public.delivery_environments e
+    -- The environment's row first, whatever operation it runs, so the mode and the
+    -- operation are judged on the row this transaction then writes.
+    SELECT * INTO env FROM public.delivery_environments e
     WHERE e.tenant_id = p_tenant_id AND e.environment_uid = p_environment_uid
-      AND e.inflight_operation_id = p_operation_id
     FOR NO KEY UPDATE;
-    IF FOUND AND mode <> 'serving' THEN
-        RAISE EXCEPTION 'delivery environment % is in %: no operation settles until recovery ends', p_environment_uid, mode
+    IF FOUND AND env.recovery_mode <> 'serving' THEN
+        RAISE EXCEPTION 'delivery environment % is in %: no operation settles until recovery ends', p_environment_uid, env.recovery_mode
             USING ERRCODE = 'LD020';
     END IF;
-    UPDATE public.delivery_environments e
-    SET inflight_operation_id = NULL, inflight_operation_kind = NULL
-    WHERE e.tenant_id = p_tenant_id AND e.environment_uid = p_environment_uid
-      AND e.inflight_operation_id = p_operation_id;
-    IF NOT FOUND THEN
+    IF NOT FOUND OR env.inflight_operation_id IS DISTINCT FROM p_operation_id THEN
         RAISE EXCEPTION 'operation % is not in flight in environment %', p_operation_id, p_environment_uid
             USING ERRCODE = 'LD004';
     END IF;
+    UPDATE public.delivery_environments e
+    SET inflight_operation_id = NULL, inflight_operation_kind = NULL
+    WHERE e.environment_uid = env.environment_uid;
 END
 $$;
 
