@@ -29,7 +29,7 @@ JOURNEY_GROUPS_MAX_PARALLEL=2
 JOURNEY_DURATIONS=staging-journey-durations.json
 # The host also runs the whole platform. Every 5xx the screen pass met came with memory and
 # IO stalls, never with the load alone. On 2026-12-23, 6 runs passed at loads up to 12.9 and
-# 539c0e65b was refused at 14.5, all with IO pressure at or below 2.2% over five minutes, while
+# 539c0e65b was refused at 14.5, all with IO pressure at or below 2.22% over five minutes, while
 # the 23 saturated windows and 2 passes with 5xx of 2026-12-19 to 2026-12-23 never dropped
 # below 6%. Measured as node-exporter's stall counters over five minutes, standing in for the
 # kernel's avg300 (#1113). The pass waits for both to be below these, in percent of the last

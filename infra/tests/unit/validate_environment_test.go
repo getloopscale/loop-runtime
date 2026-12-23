@@ -125,9 +125,10 @@ exec `+lookPath(t, "python3")+` "$(dirname "$0")/python39.py" "$@"`)
 	// A test that sets PRESSURE_SEQUENCE to a directory of numbered files has each read of
 	// PRESSURE_SEQUENCE_TARGET by awk see the next of them (the last one from then on), as
 	// /proc/pressure changes between reads; PRESSURE_SEQUENCE/count says how many reads there were.
-	write("bin/awk", `if [[ -n "$PRESSURE_SEQUENCE" && "${!#}" == "$PRESSURE_SEQUENCE_TARGET" ]]; then
-  n=$(( $(cat "$PRESSURE_SEQUENCE/count" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$PRESSURE_SEQUENCE/count"
-  last=$(cat "$PRESSURE_SEQUENCE/last"); cp "$PRESSURE_SEQUENCE/$(( n < last ? n : last ))" "$PRESSURE_SEQUENCE_TARGET"
+	write("bin/awk", `if [[ -n "${PRESSURE_SEQUENCE:-}" && "${!#}" == "${PRESSURE_SEQUENCE_TARGET:-}" ]]; then
+  n=$(( $(cat "$PRESSURE_SEQUENCE/count" 2>/dev/null || echo 0) + 1 ))
+  last=$(cat "$PRESSURE_SEQUENCE/last") && cp "$PRESSURE_SEQUENCE/$(( n < last ? n : last ))" "$PRESSURE_SEQUENCE_TARGET" &&
+    echo "$n" >"$PRESSURE_SEQUENCE/count" || { echo "the pressure sequence could not give read $n" >&2; exit 3; }
 fi
 exec `+lookPath(t, "awk")+` "$@"`)
 	// A test that sets SLEEP_DOUBLE has every sleep recorded and skipped, so a five minute wait
