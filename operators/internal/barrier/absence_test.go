@@ -703,6 +703,130 @@ func TestHoldTheNamespaceControllerHasNotDeletedIsNoProof(t *testing.T) {
 	}
 }
 
+// A CREATE of a gone namespace again for cleanup that is admitted and not yet stored is on
+// record: the environment is not marked deleted while it is in flight, so a namespace it
+// stores late is one a later pass still deletes. A second pass cannot have its own CREATE
+// admitted meanwhile (#1236).
+func TestCleanupCreateInFlightKeepsTheEnvironmentFromEnding(t *testing.T) {
+	ctx := context.Background()
+	ns, err := newNamespace(ctx, "cleanup-in-flight")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer(t, ns).Hold(ctx, ns, operatorSubject); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminStore().Close(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	original := &corev1.Namespace{}
+	if err := admin.Get(ctx, client.ObjectKey{Name: ns}, original); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, original); err != nil {
+		t.Fatal(err)
+	}
+	// Released, and finalized before the finalizer is removed: the hold is left under the name.
+	if err := adminStore().MarkReleased(ctx, ns, ns, original.UID); err != nil {
+		t.Fatal(err)
+	}
+	finalize(t, ns)
+	v := verifier(t)
+	v.Client = operatorClient(t)
+	// A pass whose namespace CREATE is admitted and held before it is stored.
+	decided, open := gateCleanupCreate(ns)
+	defer open()
+	first := make(chan error, 1)
+	go func() { first <- v.Finish(ctx, adminStore(), ns) }()
+	select {
+	case <-decided:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first pass did not send its namespace CREATE")
+	}
+	// Meanwhile, later passes, with the namespace controller finalizing what they delete.
+	drive := func() bool {
+		for range 4 {
+			if err := v.Finish(ctx, adminStore(), ns); err == nil {
+				return true
+			}
+			live := &corev1.Namespace{}
+			if err := admin.Get(ctx, client.ObjectKey{Name: ns}, live); err == nil && live.DeletionTimestamp != nil && holdReleased(t, ns) {
+				finalize(t, ns)
+			}
+		}
+		return false
+	}
+	ended := drive()
+	open()
+	if err := <-first; err == nil {
+		t.Fatal("the pass that created the namespace again ended the environment")
+	}
+	if ended {
+		if err := admin.Get(ctx, client.ObjectKey{Name: ns}, &corev1.Namespace{}); err == nil {
+			t.Fatal("the environment was marked deleted with a namespace CREATE in flight, stored after it, and no pass deletes that namespace")
+		}
+		t.Fatal("the environment was marked deleted with a namespace CREATE in flight")
+	}
+	if !drive() {
+		t.Fatal("the environment did not end once the namespace CREATE in flight ended")
+	}
+	if err := admin.Get(ctx, client.ObjectKey{Name: ns}, &corev1.Namespace{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the namespace created again for cleanup is left after the end: %v", err)
+	}
+}
+
+// A cleanup CREATE whose answer was lost stays on record until a read of the namespace by
+// its UID ends it, as any attempt of the operator (#1236).
+func TestCleanupCreateWithoutAnAnswerIsResolvedByAReadOfTheNamespace(t *testing.T) {
+	ctx := context.Background()
+	base, err := newNamespace(ctx, "cleanup-lost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, name := base+"-env", base+"-gone"
+	if err := adminStore().Open(ctx, env, 1, name); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminStore().Close(ctx, env); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminStore().MarkCleanup(ctx, env, name); err != nil {
+		t.Fatal(err)
+	}
+	w := writer(t, env)
+	c, err := client.NewWithWatch(operatorCfg, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Client = interceptor.NewClient(c, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if err := c.Create(ctx, obj, opts...); err != nil {
+				return err
+			}
+			return apierrors.NewTimeoutError("the answer was lost", 1)
+		},
+	})
+	if _, err := w.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{barrier.CleanupLabel: env}}}); err == nil {
+		t.Fatal("the lost answer was not returned")
+	}
+	if r := record(t, env); r.Drained() {
+		t.Fatal("the cleanup CREATE without an answer is not on record")
+	}
+	open, err := w.ResolvePending(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 0 {
+		t.Fatalf("the read of the namespace did not end the attempt: %+v", open)
+	}
+	if r := record(t, env); !r.Drained() {
+		t.Fatalf("the record is not drained once the attempt ended: %d pending", len(r.Pending))
+	}
+	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // controllerDeletesHold plays the namespace controller's listing of a terminating namespace:
 // it deletes the hold, which its finalizer keeps until the operator releases it.
 func controllerDeletesHold(t *testing.T, namespace string) {

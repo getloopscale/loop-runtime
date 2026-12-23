@@ -47,21 +47,27 @@ func TestOperatorCreatesOnlyANamespaceMarkedForCleanup(t *testing.T) {
 		}
 		return env, name
 	}
-	create := func(name string, labels map[string]string) error {
-		return op.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}})
+	// The operator sends the CREATE as an attempt, named in its field manager, as the proof does.
+	create := func(env, name string, labels map[string]string) error {
+		w := &barrier.Writer{Client: op, Record: adminStore(), Environment: env, Generation: 1}
+		_, err := w.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}})
+		return err
 	}
 
 	env, name := record(t, true, true, false)
-	if err := create(name, map[string]string{barrier.CleanupLabel: env, barrier.EnvironmentLabel: env}); err == nil {
+	if err := create(env, name, map[string]string{barrier.CleanupLabel: env, barrier.EnvironmentLabel: env}); err == nil {
 		t.Error("the operator created a namespace with the environment's label")
 	}
-	if err := create(name, map[string]string{}); err == nil {
+	if err := create(env, name, map[string]string{}); err == nil {
 		t.Error("the operator created a namespace without the cleanup label")
 	}
-	if err := create(env+"-other", map[string]string{barrier.CleanupLabel: env}); err == nil {
+	if err := create(env, env+"-other", map[string]string{barrier.CleanupLabel: env}); err == nil {
 		t.Error("the operator created a namespace its environment's record does not name")
 	}
-	if err := create(name, map[string]string{barrier.CleanupLabel: env}); err != nil {
+	if err := op.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{barrier.CleanupLabel: env}}}); err == nil {
+		t.Error("the operator created a namespace marked for cleanup without naming its attempt")
+	}
+	if err := create(env, name, map[string]string{barrier.CleanupLabel: env}); err != nil {
 		t.Fatalf("the operator could not create the namespace marked for cleanup: %v", err)
 	}
 	// Nothing is written in it, by anyone, and its labels stay as they were set.
@@ -96,21 +102,35 @@ func TestOperatorCreatesOnlyANamespaceMarkedForCleanup(t *testing.T) {
 	if err := adminStore().MarkCleanup(ctx, openEnv, openName); err == nil {
 		t.Error("a cleanup was put on the record of an open environment")
 	}
-	if err := create(openName, map[string]string{barrier.CleanupLabel: openEnv}); err == nil {
+	if err := create(openEnv, openName, map[string]string{barrier.CleanupLabel: openEnv}); err == nil {
 		t.Error("the operator created a namespace of an open environment")
 	}
 	unmarkedEnv, unmarked := record(t, true, false, false)
-	if err := create(unmarked, map[string]string{barrier.CleanupLabel: unmarkedEnv}); err == nil {
+	if err := create(unmarkedEnv, unmarked, map[string]string{barrier.CleanupLabel: unmarkedEnv}); err == nil {
 		t.Error("the operator created a namespace not marked for cleanup")
 	}
 	releasedEnv, released := record(t, true, false, true)
-	if err := create(released, map[string]string{barrier.CleanupLabel: releasedEnv}); err == nil {
+	if err := create(releasedEnv, released, map[string]string{barrier.CleanupLabel: releasedEnv}); err == nil {
 		t.Error("the operator created a released namespace not marked for cleanup")
+	}
+
+	// The operator deletes only a namespace marked for cleanup on a drained record.
+	for what, closed := range map[string]bool{"not marked for cleanup": true, "of an open environment": false} {
+		delEnv, delName := record(t, closed, false, false)
+		if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: delName, Labels: map[string]string{barrier.CleanupLabel: delEnv}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := op.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: delName}}); err == nil {
+			t.Errorf("the operator deleted a namespace %s", what)
+		}
+		if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: delName}}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// Released, then marked for cleanup: a hold left under the gone name after the release.
 	laterEnv, later := record(t, true, true, true)
-	if err := create(later, map[string]string{barrier.CleanupLabel: laterEnv}); err != nil {
+	if err := create(laterEnv, later, map[string]string{barrier.CleanupLabel: laterEnv}); err != nil {
 		t.Errorf("the operator could not create a released namespace marked for cleanup: %v", err)
 	}
 
@@ -124,8 +144,18 @@ func TestOperatorCreatesOnlyANamespaceMarkedForCleanup(t *testing.T) {
 	if err := admin.Update(ctx, cm); err != nil {
 		t.Fatal(err)
 	}
-	if err := create(done, map[string]string{barrier.CleanupLabel: doneEnv}); err == nil {
+	if err := create(doneEnv, done, map[string]string{barrier.CleanupLabel: doneEnv}); err == nil {
 		t.Error("the operator created a namespace of a deleted environment")
+	}
+	// Nor deleted: once the record is final, no CREATE of it can be in flight.
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: done, Labels: map[string]string{barrier.CleanupLabel: doneEnv}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := op.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: done}}); err == nil {
+		t.Error("the operator deleted a namespace of a deleted environment")
+	}
+	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: done}}); err != nil {
+		t.Fatal(err)
 	}
 
 	live, err := newNamespace(ctx, "cleanup-live")

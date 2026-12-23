@@ -79,6 +79,24 @@ func (a CleanupAdmission) Decide(ctx context.Context, req *admissionv1.Admission
 	if environment == "" {
 		return deny(req, fmt.Sprintf("the operator creates and deletes only namespaces with %s", CleanupLabel))
 	}
+	if req.Operation == admissionv1.Create {
+		// On record, in the update that checks the record: an admitted CREATE can be stored
+		// at any later time, so the record stays undrained until it ends (#1236).
+		attempt, err := AttemptOf(req)
+		if err != nil {
+			return deny(req, err.Error())
+		}
+		// A namespace's request carries its own name as its namespace; the object is
+		// cluster-scoped, and is read back as one.
+		attempt.Namespace = ""
+		if attempt.Name != req.Name {
+			return deny(req, fmt.Sprintf("the request names %s and its object %s", req.Name, attempt.Name))
+		}
+		if err := a.Record.AdmitCleanup(ctx, environment, attempt); err != nil {
+			return deny(req, err.Error())
+		}
+		return allow
+	}
 	r, err := a.Record.Get(ctx, environment)
 	if err != nil {
 		return deny(req, fmt.Sprintf("read the record of %s: %v", environment, err))

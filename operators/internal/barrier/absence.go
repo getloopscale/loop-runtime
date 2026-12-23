@@ -210,8 +210,14 @@ func (v *Verifier) collectGone(ctx context.Context, writes *Store, environment, 
 	if err := writes.MarkCleanup(ctx, environment, name); err != nil {
 		return err
 	}
+	r, err := writes.Get(ctx, environment)
+	if err != nil {
+		return err
+	}
+	// Sent as an attempt: the cleanup admission puts it on record, and its answer ends it.
+	w := &Writer{Client: v.Client, Record: writes, Environment: environment, Generation: r.Generation}
 	again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{CleanupLabel: environment}}}
-	if err := v.Client.Create(ctx, again); err != nil {
+	if _, err := w.Create(ctx, again); err != nil {
 		return fmt.Errorf("create namespace %s again for cleanup: %w", name, err)
 	}
 	if err := v.Client.Delete(ctx, again, client.Preconditions{UID: &again.UID}); err != nil {

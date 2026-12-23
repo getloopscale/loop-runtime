@@ -490,6 +490,36 @@ func (s *Store) MarkCleanup(ctx context.Context, environment, namespace string) 
 	})
 }
 
+// AdmitCleanup puts the operator's CREATE of a namespace again for cleanup on record as a
+// pending attempt, on condition that the environment is drained and the namespace is one of
+// its own marked for cleanup, all on the record read by the update that adds it. Until the
+// attempt ends, the record is not drained: no other CREATE of it is admitted, and the
+// environment cannot be marked deleted with this one still able to land (#1236).
+func (s *Store) AdmitCleanup(ctx context.Context, environment string, a Attempt) error {
+	if a.ID == "" {
+		return errors.New("barrier: an attempt needs an ID")
+	}
+	if a.Verb != VerbCreate || a.Group != "" || a.Resource != "namespaces" || a.Namespace != "" {
+		return fmt.Errorf("barrier: the cleanup admits the CREATE of a namespace, not %s of %s %s/%s", a.Verb, a.Resource, a.Namespace, a.Name)
+	}
+	return s.change(ctx, environment, func(r *Record) (bool, error) {
+		if prev, ok := r.Pending[a.ID]; ok {
+			if prev.same(a) {
+				return false, nil
+			}
+			return false, fmt.Errorf("barrier: attempt %s is already on record for another request", a.ID)
+		}
+		if err := r.cleanable(environment, a.Name); err != nil {
+			return false, err
+		}
+		if !slices.Contains(r.Cleanup, a.Name) {
+			return false, fmt.Errorf("%w: namespace %s is not marked for cleanup on the record of %s", ErrOutsideEnvironment, a.Name, environment)
+		}
+		r.Pending[a.ID] = a
+		return true, nil
+	})
+}
+
 // cleanable says why namespace may not be created again for cleanup, if it may not.
 func (r Record) cleanable(environment, namespace string) error {
 	if !r.Drained() {
