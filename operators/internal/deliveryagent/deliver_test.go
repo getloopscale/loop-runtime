@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -440,8 +441,8 @@ func TestAgentAcknowledgesTheRecordItReadBack(t *testing.T) {
 // after the claim, and acknowledges what it read. A rebind finds no release to bind when
 // there is none, and gives the command back without creating one.
 // A rebind binds identities only and is acknowledged in any epoch (StatusBinding.tla,
-// CheckRebindAnyEpoch): under a tombstone, after the registration moved to a later
-// epoch, and before it reached the rebind's epoch. Refused like an apply, the status of
+// CheckRebindAnyEpoch): under a tombstone, and after the registration moved to a later
+// epoch. Refused like an apply, the status of
 // every new record would issue another rebind refused the same way, without end.
 func TestAgentAcknowledgesARebindInAnyEpoch(t *testing.T) {
 	for name, change := range map[string]func(*loopruntimev1.EnvironmentRegistrationSpec){
@@ -468,15 +469,37 @@ func TestAgentAcknowledgesARebindInAnyEpoch(t *testing.T) {
 			}
 		})
 	}
-	// The registration behind the rebind's epoch: the rebind still binds what it reads.
+}
+
+// A rebind binds only a release of its own epoch, the epoch of the key the API last
+// acknowledged (StatusBinding.tla, CheckRebindReadEpoch). Between the status that issued
+// it and its claim, the registration can move on and the release be written again at
+// an epoch the API never placed in this cell; the agent gives the rebind back instead of
+// binding that release, and it waits for the apply that supersedes it.
+func TestAgentRebindsOnlyAReleaseOfItsEpoch(t *testing.T) {
 	e := newEnv(t, 1)
 	g := &gateway{}
 	a := newAgent(t, g, nil)
-	apply := e.command(1, 1, "one")
-	wantAck(t, e, apply, roundOn(t, a, g, apply))
-	ahead := e.command(2, 1, "one")
-	ahead.Kind = cellapi.CommandRebind
-	wantAck(t, e, ahead, roundOn(t, a, g, ahead))
+	first := e.command(1, 1, "one")
+	wantAck(t, e, first, roundOn(t, a, g, first))
+	updateRegistration(t, e, func(s *loopruntimev1.EnvironmentRegistrationSpec) { s.Epoch = 2 })
+	var ns corev1.Namespace
+	if err := cell.Admin.Get(context.Background(), client.ObjectKey{Name: e.namespace}, &ns); err != nil {
+		t.Fatal(err)
+	}
+	e.setParameter(t, string(ns.UID), 2)
+	// The release of epoch 1 is deleted and one of epoch 2 written in its place.
+	if err := cell.Admin.Delete(context.Background(), e.release(t)); err != nil {
+		t.Fatal(err)
+	}
+	moved := e.command(2, 1, "two")
+	wantAck(t, e, moved, roundOn(t, a, g, moved))
+	if err := cell.Admin.Delete(context.Background(), e.statusRecord(t)); err != nil {
+		t.Fatal(err)
+	}
+	rebind := e.command(1, 1, "one")
+	rebind.Kind = cellapi.CommandRebind
+	wantDeferral(t, roundOn(t, a, g, rebind), rebind, deliveryagent.RetryWrite, "epoch 2")
 }
 
 func TestAgentRebindsWithoutWritingTheRelease(t *testing.T) {

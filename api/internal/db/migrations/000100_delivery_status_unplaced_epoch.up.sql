@@ -1,7 +1,9 @@
--- A status of a pair the API has not bound, for an epoch this cell never had a command of,
--- is stale and issues no rebind (#1094; formal/delivery/StatusBinding.tla,
+-- Once the cell has a binding, a status of a pair the API has not bound, for an epoch this
+-- cell never had a command of, is stale and issues no rebind (#1094; formal/delivery/StatusBinding.tla,
 -- CheckStaleEpoch and NoRebindFromUnplacedEpoch). Until now the pair was judged first, and
--- such a status issued a rebind of the key the cell last acknowledged. Only the function's
+-- such a status issued a rebind of the key the cell last acknowledged. Before the first
+-- acknowledgement there is no binding, and a status still answers pair_not_bound without
+-- issuing anything, as it did. Only the function's
 -- body changes: CREATE OR REPLACE keeps its owner and its grants.
 
 CREATE OR REPLACE FUNCTION delivery_report_status(p_cell_id TEXT, p_environment_uid UUID, p_resource_uid TEXT,

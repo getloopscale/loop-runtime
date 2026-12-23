@@ -37,13 +37,13 @@ jobs:
             script: formal/delivery/check.sh
             minutes: 14
             job-minutes: 17
-          # The registration checks of StatusBinding took 10m20s in all on 4
-          # local workers (129s, 15s, 337s, 126s, 11s and 3s); not yet measured
-          # on ubuntu-latest, so the step has twice that.
+          # The registration checks of StatusBinding took 12 to 16 minutes in
+          # all on 4 local workers (190s, 20s, 340s to 560s, 75s, 25s, 8s and
+          # 38s); not yet measured on ubuntu-latest, so the step has about twice.
           - group: status-registration
             script: formal/delivery/check.sh
-            minutes: 22
-            job-minutes: 25
+            minutes: 30
+            job-minutes: 33
           - group: sources
             script: formal/sources/check.sh
             minutes: 5

@@ -606,6 +606,35 @@ func TestReporterBacksOffWhenListingFails(t *testing.T) {
 	}
 }
 
+// The backoff never overflows: an interval past half of what a Duration holds stays the
+// wait after every refusal, instead of doubling into a negative one.
+func TestReporterBackoffDoesNotOverflow(t *testing.T) {
+	e := newEnv(t, 1)
+	delivered(t, e)
+	forbidden := &cellapi.RefusalError{StatusCode: http.StatusForbidden, Code: cellapi.CodeForbidden, Message: "not served"}
+	g := &gateway{statusAnswers: map[string][]error{e.id.EnvironmentUID: {forbidden, forbidden, forbidden}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	huge := 1300000 * time.Hour
+	var waits []time.Duration
+	a := newAgent(t, g, func(c *deliveryagent.Config) {
+		c.PollInterval, c.StatusInterval, c.MaxBackoff = time.Second, huge, time.Minute
+		c.Sleep = func(_ context.Context, d time.Duration) error {
+			if waits = append(waits, d); len(waits) == 3 {
+				cancel()
+				return context.Canceled
+			}
+			return nil
+		}
+	})
+	if err := a.Reporter().Start(ctx); err != nil {
+		t.Fatalf("Start = %v", err)
+	}
+	if want := []time.Duration{huge, huge, huge}; fmt.Sprint(waits) != fmt.Sprint(want) {
+		t.Fatalf("waits %v, want %v", waits, want)
+	}
+}
+
 // With StatusInterval above MaxBackoff, the reporter never waits less than StatusInterval,
 // refused or not.
 func TestReporterNeverBacksOffBelowStatusInterval(t *testing.T) {

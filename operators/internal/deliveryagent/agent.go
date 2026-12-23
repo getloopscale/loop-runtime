@@ -245,7 +245,7 @@ func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 	}
 	want := key{cmd.PlacementEpoch, cmd.Revision}
 	if cmd.Kind == cellapi.CommandRebind {
-		return a.readBackIdentity(ctx, cmd.EnvironmentUID, target)
+		return a.readBackIdentity(ctx, cmd.EnvironmentUID, target, cmd.PlacementEpoch)
 	}
 	current, err := a.read(ctx, target.namespace)
 	if err != nil {
@@ -415,11 +415,16 @@ func (a *Agent) readBack(ctx context.Context, environmentUID string, t target, w
 	return a.acknowledgement(ctx, environmentUID, r)
 }
 
-// readBackIdentity is a rebind's read-back: the environment's release whatever its key,
-// then the status record. A rebind binds identities; the content of the release is judged
-// against its revision's command when a status reports it. A rebind writes no release;
-// the record is created when there is none, as for an apply.
-func (a *Agent) readBackIdentity(ctx context.Context, environmentUID string, t target) outcome {
+// readBackIdentity is a rebind's read-back: the environment's release whatever its
+// revision, then the status record. A rebind binds identities; the content of the release
+// is judged against its revision's command when a status reports it. A rebind writes no
+// release; the record is created when there is none, as for an apply. The release must
+// be of the rebind's epoch, the key the API last acknowledged (StatusBinding
+// CheckRebindReadEpoch): one written again since the status that issued the rebind, at
+// an epoch the API may never have placed in this cell, is not bound. The rebind is given
+// back and stays pending until an apply supersedes it; failing it would let the next
+// status of the acknowledged epoch issue another rebind that fails the same way.
+func (a *Agent) readBackIdentity(ctx context.Context, environmentUID string, t target, epoch int64) outcome {
 	r, err := a.read(ctx, t.namespace)
 	switch {
 	case err != nil:
@@ -428,6 +433,8 @@ func (a *Agent) readBackIdentity(ctx context.Context, environmentUID string, t t
 		return giveBack(RetryWrite, "the release is not there to rebind")
 	case r.Spec.Identity != t.identity:
 		return foreignRelease(r, t)
+	case r.Spec.Epoch != epoch:
+		return giveBack(RetryWrite, "the cell holds a release of epoch %d, not the rebind's epoch %d", r.Spec.Epoch, epoch)
 	}
 	return a.acknowledgement(ctx, environmentUID, r)
 }

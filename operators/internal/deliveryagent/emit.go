@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,7 +50,7 @@ func (r *Reporter) Start(ctx context.Context) error {
 			return nil
 		case err != nil:
 			cfg.Log.Error(err, "status report failed", "retry_in", backoff)
-			wait, backoff = backoff, min(2*backoff, ceiling)
+			wait, backoff = backoff, doubled(backoff, ceiling)
 		default:
 			backoff = cfg.StatusInterval
 		}
@@ -57,6 +58,15 @@ func (r *Reporter) Start(ctx context.Context) error {
 			return nil
 		}
 	}
+}
+
+// doubled is twice d, at most ceiling, and never past what a Duration holds: d above
+// half the ceiling gives the ceiling before it is doubled.
+func doubled(d, ceiling time.Duration) time.Duration {
+	if d > ceiling/2 {
+		return ceiling
+	}
+	return 2 * d
 }
 
 // Emit reports the newest status of every environment of the cell, whether or not it
