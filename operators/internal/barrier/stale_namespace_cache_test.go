@@ -37,11 +37,16 @@ type staleCache struct {
 	client.Client
 	namespace string
 	refusals  int64
-	sent      atomic.Int64
+	// refusal, if set, is the error refused creates get in place of terminatingRefusal.
+	refusal func(namespace, name string) error
+	sent    atomic.Int64
 }
 
 func (c *staleCache) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
 	if obj.GetNamespace() == c.namespace && c.sent.Add(1) <= c.refusals {
+		if c.refusal != nil {
+			return c.refusal(c.namespace, obj.GetName())
+		}
 		return terminatingRefusal(c.namespace, obj.GetName())
 	}
 	return c.Client.Create(ctx, obj, opts...)
@@ -124,6 +129,23 @@ func TestAnotherCreateErrorFails(t *testing.T) {
 	err := createInNamespaceCreatedAgain(ctx, c, ns, content(ns.Name))
 	if !apierrors.IsAlreadyExists(err) {
 		t.Fatalf("err = %v, want AlreadyExists", err)
+	}
+	if got := c.sent.Load(); got != 1 {
+		t.Fatalf("sent %d creates, want 1", got)
+	}
+}
+
+// A Forbidden without the terminating cause, an authorization or webhook denial, is returned
+// at once: only the stale cache's refusal is sent again.
+func TestAForbiddenWithoutTheTerminatingCauseFails(t *testing.T) {
+	ctx := context.Background()
+	ns := activeNamespace(t)
+	c := &staleCache{Client: admin, namespace: ns.Name, refusals: 1, refusal: func(namespace, name string) error {
+		return apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, name, fmt.Errorf("denied by a webhook"))
+	}}
+	err := createInNamespaceCreatedAgain(ctx, c, ns, content(ns.Name))
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "denied by a webhook") {
+		t.Fatalf("err = %v, want the webhook's Forbidden", err)
 	}
 	if got := c.sent.Load(); got != 1 {
 		t.Fatalf("sent %d creates, want 1", got)
