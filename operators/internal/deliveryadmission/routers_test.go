@@ -85,9 +85,9 @@ func TestOperatorClusterRoleGrantsNoPortForward(t *testing.T) {
 }
 
 // A review asked before the authorizer sees a binding is refused, whatever the binding says:
-// the router Role's binding is created again a second after the review is due, as a slow
-// informer would deliver it. celltest.AwaitBindings returns only once the authorizer answers
-// from it, and the review asked then is allowed (#1190).
+// the router Role's binding is deleted and created again only after the wait saw a refusal,
+// as a slow informer would deliver it. celltest.AwaitBindings returns only once the authorizer
+// answers from it, and the review asked then is allowed (#1190).
 func TestReviewsWaitForTheAuthorizerToSeeTheBinding(t *testing.T) {
 	c := startCell(t)
 	ctx := context.Background()
@@ -133,22 +133,15 @@ func TestReviewsWaitForTheAuthorizerToSeeTheBinding(t *testing.T) {
 	}
 	// The binding is created only once the wait has seen a refusal: the wait starts before
 	// the authorizer can answer from it, whatever the scheduling.
-	firstRefusal, created := make(chan struct{}), make(chan error, 1)
 	var once sync.Once
-	go func() {
-		<-firstRefusal
-		created <- c.admin.Create(ctx, again.DeepCopy())
-	}()
-	celltest.AwaitBindingsObserved(t, c.cell, []*unstructured.Unstructured{u}, func() { once.Do(func() { close(firstRefusal) }) })
+	celltest.AwaitBindingsObserved(t, c.cell, []*unstructured.Unstructured{u}, func() {
+		once.Do(func() {
+			if err := c.admin.Create(ctx, again.DeepCopy()); err != nil {
+				t.Fatalf("create the binding again: %v", err)
+			}
+		})
+	})
 	if !review() {
 		t.Fatal("the review asked as soon as AwaitBindings returned was refused")
-	}
-	select {
-	case err := <-created:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(celltest.BindingDeadline):
-		t.Fatal("the binding was not created again")
 	}
 }

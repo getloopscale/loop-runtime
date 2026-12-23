@@ -62,7 +62,10 @@ type mainT struct {
 	cleanups []func()
 }
 
-func (t *mainT) Helper()          {}
+func (t *mainT) Helper() {}
+func (t *mainT) Logf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+}
 func (t *mainT) Cleanup(f func()) { t.cleanups = append(t.cleanups, f) }
 func (t *mainT) Errorf(format string, args ...any) {
 	t.failed = true
@@ -381,3 +384,9 @@ func wantDeferral(t *testing.T, got []call, cmd cellapi.Command, after time.Dura
 }
 
 var errLost = fmt.Errorf("%w: the answer was lost", cellapi.ErrUnavailable)
+
+// The cell helpers log through the TB they get (celltest.AwaitBindings does when the authorizer
+// takes over a second); mainT, which embeds a nil testing.TB, must not panic there.
+func TestMainTLogsWithoutPanicking(t *testing.T) {
+	(&mainT{}).Logf("the authorizer answered after %s", "2s")
+}
