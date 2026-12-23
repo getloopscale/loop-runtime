@@ -263,24 +263,29 @@ check absence-recreate-off-record AbsenceProof invariant:NoNamespaceAfterAbsent 
 check absence-proof-unstable AbsenceProof invariant:NoNamespaceAfterAbsent 10
 
 # Postgres restore, old API processes and cell rebuild (phase 8 of #1062). The
-# witnesses must be violated: each shows the safe model reaches its case.
-check restore-recovery RestoreRecovery pass 10
-check restore-witness-deletion-and-run RestoreRecovery invariant:RestoreBeforeDeletionAndRunUnreached 10
-check restore-witness-recovery-required RestoreRecovery invariant:RecoveryRequiredUnreached 10
-check rebuild-witness-after-deletion RestoreRecovery invariant:RebuildAfterDeletionUnreached 10
-check restore-without-fence RestoreRecovery invariant:RecoveredKnowsCell 10
-check restore-without-evidence RestoreRecovery invariant:TerminalsPreserved 10
-check restore-without-mode RestoreRecovery invariant:NoResurrection 10
-check rebuild-without-identity RestoreRecovery invariant:NoResurrection 10
-check rebuild-without-run-lost RestoreRecovery invariant:RunOnce 10
+# witnesses must be violated: each shows the safe model reaches its case. The
+# evolution job gives the step 8 minutes, so each check here has 2 or 3.
+check restore-recovery RestoreRecovery pass 3
+check restore-progress RestoreRecovery pass 3
+check restore-progress-cell-down RestoreRecovery property:RecoveryEnds 2
+check restore-witness-deletion-and-run RestoreRecovery invariant:RestoreBeforeDeletionAndRunUnreached 2
+check restore-witness-gap RestoreRecovery invariant:RecoveryRequiredAfterGapUnreached 2
+check restore-witness-old-effect RestoreRecovery invariant:RecoveryRequiredAfterOldEffectUnreached 2
+check rebuild-witness-after-deletion RestoreRecovery invariant:RebuildAfterDeletionUnreached 2
+check restore-without-fence RestoreRecovery invariant:RecoveredKnowsCell 2
+check restore-without-gap-check RestoreRecovery invariant:KeyNeverReused 2
+check restore-without-compare RestoreRecovery invariant:RecoveredKnowsCell 2
+check restore-without-mode RestoreRecovery invariant:NoResurrection 2
+check rebuild-without-identity RestoreRecovery invariant:NoResurrection 2
+check rebuild-without-run-lost RestoreRecovery invariant:RunOnce 2
 
 # Operator upgrade and downgrade in the middle of a rollout (phase 8 of #1062).
-check operator-upgrade OperatorUpgrade pass 10
-check operator-upgrade-witness OperatorUpgrade invariant:CanaryAcrossHandoffsUnreached 10
-check operator-upgrade-without-lossless OperatorUpgrade property:CanaryMonotone 10
-check operator-upgrade-without-required OperatorUpgrade invariant:WeightWithinStep 10
-check operator-upgrade-without-persist-first OperatorUpgrade property:CanaryMonotone 10
-check operator-upgrade-without-verbatim OperatorUpgrade invariant:SnapshotApplied 10
+check operator-upgrade OperatorUpgrade pass 2
+check operator-upgrade-witness OperatorUpgrade invariant:CanaryAcrossHandoffsUnreached 2
+check operator-upgrade-without-lossless OperatorUpgrade invariant:AnalysisOnce 2
+check operator-upgrade-without-required OperatorUpgrade invariant:WeightWithinStep 2
+check operator-upgrade-without-persist-first OperatorUpgrade property:CanaryMonotone 2
+check operator-upgrade-without-verbatim OperatorUpgrade invariant:SnapshotServed 2
 
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20

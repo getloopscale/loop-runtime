@@ -3,32 +3,57 @@
 (* Postgres restore, old API processes and cell rebuild (phase 8 of #1062, *)
 (* plan sections 4.6 and 7, R7 and M4).                                    *)
 (*                                                                         *)
-(* One environment, one run and one cell location. The API records its    *)
-(* decisions in Postgres and sends commands to the cell; the cell keeps    *)
-(* durable records of what it admitted (the newest key, the deletion tomb, *)
-(* the runs it started and finished). DeliveryProtocol.tla checks the      *)
-(* delivery itself; this model keeps only what a restore or a rebuild can  *)
-(* undo.                                                                   *)
+(* One environment, the runs in Runs, and one cell location. The API      *)
+(* records its decisions in Postgres and sends commands to the cell; the  *)
+(* cell keeps durable records of what it admitted (the newest key, the    *)
+(* deletion tomb, the runs it started and finished). DeliveryProtocol.tla *)
+(* checks the delivery itself; this model keeps what a restore or a       *)
+(* rebuild can undo.                                                      *)
 (*                                                                         *)
-(* A restore brings the database back from a backup, then replays the     *)
-(* archived history. The history either reaches the newest commit, or has *)
-(* a gap that the restore knows of (the replay ends before the newest     *)
-(* commit the primary acknowledged); with a gap the database is the       *)
-(* backup. The restored database starts a new restore generation in       *)
-(* Recovering. The old primary may stay alive with its API processes, so  *)
-(* an old timeline (lineage "old") keeps deciding and sending commands.   *)
+(* A restore starts from a backup and replays the archived history. The   *)
+(* replay reaches the last confirmed commit, or ends before it (a gap).   *)
+(* The restored database starts a new restore generation in Recovering:   *)
+(* it decides nothing and sends nothing. The old primary may stay alive   *)
+(* with its API processes (lineage "old"): it keeps deciding and sending  *)
+(* until the cell refuses its generation. Every command it ever sent      *)
+(* stays deliverable, which is also what an old process holding a claim   *)
+(* in memory can do.                                                      *)
+(*                                                                         *)
+(* Recovery: the reconciler fences the cell (the cell refuses every       *)
+(* command and report of an older generation), then compares. A gap, a    *)
+(* cell identity the restored database does not know, or a cell that      *)
+(* holds a key, a tomb or a run the database does not know, ends in       *)
+(* RecoveryRequired: an operation was confirmed that the database lost,   *)
+(* and nobody can tell which from the evidence left. Otherwise the        *)
+(* environment serves again, and the API sends what it needs at the new   *)
+(* generation.                                                            *)
 (*                                                                         *)
 (* A rebuild wipes the cell's cluster: every record of the cell is lost.  *)
-(* The rebuilt cell enrolls a new identity, and the environment gets a new *)
-(* placement epoch on it.                                                  *)
+(* The rebuilt cell enrolls a new identity, the database revokes the old  *)
+(* one, and the environment gets a new placement epoch there.             *)
 (*                                                                         *)
-(* Failure model: every command ever sent stays deliverable to the cell,  *)
-(* more than once, in any order; the cell can be unreachable at any time  *)
-(* and come back; any actor can stop between two steps. One restore and   *)
-(* one rebuild at most (MaxRestores, MaxRebuilds). Not modeled: the       *)
-(* operator's child objects (DeliveryProtocol, ApplyDesign), moves to     *)
-(* another cell (DeliveryProtocol.Move), time, an admin who enrolls a      *)
-(* cell the recovered state does not know.                                 *)
+(* Environment hypotheses (each is a requirement on the implementation):  *)
+(* - H1: the restore knows whether the replay reached the last confirmed  *)
+(*   commit (a commit is confirmed only once its history is archived, and *)
+(*   the archive's end is checked against the last position the primary  *)
+(*   acknowledged).                                                       *)
+(* - H2: the restore's generation reaches every cell instance through the *)
+(*   installation's channel, whatever identity the restored database      *)
+(*   knows.                                                               *)
+(*                                                                         *)
+(* Failure model: every command ever sent stays deliverable, more than    *)
+(* once, in any order; the cell can be unreachable at any time and come   *)
+(* back (or never, with ReconnectAllowed = FALSE); any actor can stop     *)
+(* between two steps; a run finishes in the cell whether or not it is     *)
+(* reachable. Bounds: MaxRestores, MaxRebuilds, MaxRev.                   *)
+(*                                                                         *)
+(* Not modeled, and where it is: the operator's child objects and the     *)
+(* finalizer's steps (DeliveryProtocol, ApplyDesign); a second cell and    *)
+(* moves (DeliveryProtocol.Move; with the history complete the database   *)
+(* tracks every cell, and recovery repeats this comparison per cell); a   *)
+(* replaced instance that survives the rebuild (a cell lost for good whose *)
+(* retirement stays pending, DeliveryProtocol.LoseCell); the steps inside *)
+(* a run (section 6.9, phase 6.1).                                        *)
 (*                                                                         *)
 (* Each Check* constant switches one guard. The safe models set all of    *)
 (* them; each mutant clears one and must produce a counterexample.        *)
@@ -37,49 +62,54 @@
 EXTENDS Integers, FiniteSets
 
 CONSTANTS
-    Runs,           \* run identities (runUUID of section 6.9)
-    MaxRev,         \* bound on revisions created by deploys
-    MaxRestores,    \* bound on restores
-    MaxRebuilds,    \* bound on cell rebuilds
-    CheckFence,     \* the cell refuses commands of an older restore generation
-    CheckEvidence,  \* recovery ends only after reading the fenced cell's records
-    CheckMode,      \* the restored API sends and decides nothing while it recovers
-    CheckIdentity,  \* the cell admits only commands addressed to its identity
-    CheckRunLost    \* a rebuild ends the runs it lost as lost, never starts them again
+    Runs,             \* run identities (runUUID of section 6.9)
+    MaxRev,           \* bound on the revision counter
+    MaxRestores,      \* bound on restores
+    MaxRebuilds,      \* bound on cell rebuilds
+    ReconnectAllowed, \* an unreachable cell may come back
+    CheckFence,       \* a fenced cell refuses commands and reports of an older generation
+    CheckGap,         \* a restore whose replay has a gap ends in RecoveryRequired
+    CheckCompare,     \* recovery serves only if the fenced cell holds nothing unknown
+    CheckMode,        \* the restored API decides and sends nothing while it recovers
+    CheckIdentity,    \* the cell admits only commands addressed to its identity
+    CheckRunLost      \* a rebuild ends the runs it lost as lost, never starts them again
 
-RevLimit == MaxRev + 2 * MaxRebuilds + 2
 None == "none"
 
 Key(e, r) == [epoch |-> e, rev |-> r]
 NoKey == Key(0, 0)
 Newer(a, b) == a.epoch > b.epoch \/ (a.epoch = b.epoch /\ a.rev > b.rev)
-MaxKey(a, b) == IF Newer(a, b) THEN a ELSE b
 
 \* A run in the database: not started, started, finished, or lost with the
-\* cell that ran it (terminal, never started again).
+\* cell instance that ran it (terminal: its outcome is unknown and it is never
+\* started again).
 RunStates == {"none", "started", "done", "lost"}
+Modes == {"Serving", "Recovering", "RecoveryRequired"}
 
 VARIABLES
-    db,        \* Postgres of the current timeline
-    old,       \* Postgres of the old primary, with its API processes
-    oldAlive,  \* the old primary still runs after the restore
-    backup,    \* the newest backup of the current timeline
-    restores,  \* restores so far
-    sent,      \* every command ever sent, by any timeline
-    cell,      \* the cell's durable records, lost by a rebuild
-    up,        \* the cell is reachable
-    jobs,      \* ghost: Jobs created for each run, across every cell instance
-    goneEver,  \* ghost: some timeline confirmed the deletion
-    doneEver,  \* ghost: runs some timeline confirmed finished
-    restored   \* ghost: the database the last restore brought back
+    db,           \* Postgres of the current timeline
+    old,          \* Postgres of the old primary, with its API processes
+    oldAlive,     \* the old primary still runs after the restore
+    backup,       \* the newest backup of the current timeline
+    restores,     \* restores so far
+    sent,         \* every command ever sent, by any timeline
+    cell,         \* the cell's durable records, lost by a rebuild
+    up,           \* the cell is reachable
+    jobs,         \* ghost: Jobs created for each run, across every cell instance
+    goneEver,     \* ghost: some timeline confirmed the deletion
+    doneEver,     \* ghost: runs some timeline confirmed finished
+    atRestore,    \* ghost: what the last restore started from
+    staleRefused, \* ghost: the cell refused a command of an older generation
+    rebuiltGone   \* ghost: a rebuild happened after the deletion was confirmed
 
-vars == <<db, old, oldAlive, backup, restores, sent, cell, up, jobs, goneEver, doneEver, restored>>
+vars == <<db, old, oldAlive, backup, restores, sent, cell, up, jobs, goneEver, doneEver,
+          atRestore, staleRefused, rebuiltGone>>
 
-\* gen: restore generation; inc: the cell identity the database authorizes;
-\* mode: Serving, Recovering (after a restore) or RecoveryRequired.
-Db(g, e, r, inc, del, gone, runs, mode) ==
-    [gen |-> g, epoch |-> e, rev |-> r, inc |-> inc, deleting |-> del, gone |-> gone,
-     runs |-> runs, mode |-> mode]
+\* gen: restore generation; dgen: generation that decided the newest revision;
+\* inc: the cell identity the database authorizes; gap: the restore's replay
+\* ended before the last confirmed commit.
+InitDb == [gen |-> 1, dgen |-> 1, epoch |-> 1, rev |-> 1, inc |-> 1, deleting |-> FALSE,
+           gone |-> FALSE, runs |-> [r \in Runs |-> "none"], mode |-> "Serving", gap |-> FALSE]
 
 \* inc: identity of this cell instance; fence: newest restore generation it
 \* knows; cr: key of the EnvironmentRelease, NoKey when absent; seen: newest key
@@ -88,102 +118,119 @@ NewCell(inc, fence) ==
     [inc |-> inc, fence |-> fence, cr |-> NoKey, seen |-> NoKey, tomb |-> NoKey,
      started |-> {}, done |-> {}]
 
-Cmd(kind, d, k, run) ==
-    [kind |-> kind, epoch |-> k.epoch, rev |-> k.rev, run |-> run, inc |-> d.inc, gen |-> d.gen]
+\* gen is the generation that sends the command, dgen the one that decided the
+\* revision it carries. A run command carries no revision.
+Cmd(kind, d, run) ==
+    [kind |-> kind, epoch |-> d.epoch, rev |-> d.rev, run |-> run, inc |-> d.inc,
+     gen |-> d.gen, dgen |-> d.dgen]
 
 DbKey(d) == Key(d.epoch, d.rev)
 
 Init ==
-    /\ db = Db(1, 1, 1, 1, FALSE, FALSE, [r \in Runs |-> "none"], "Serving")
-    /\ old = db
+    /\ db = InitDb
+    /\ old = InitDb
     /\ oldAlive = FALSE
-    /\ backup = db
+    /\ backup = InitDb
     /\ restores = 0
-    /\ sent = {Cmd("apply", db, Key(1, 1), None)}
+    /\ sent = {Cmd("apply", InitDb, None)}
     /\ cell = NewCell(1, 1)
     /\ up = TRUE
     /\ jobs = [r \in Runs |-> 0]
     /\ goneEver = FALSE
     /\ doneEver = {}
-    /\ restored = db
+    /\ atRestore = [backup |-> InitDb, gone |-> FALSE, done |-> {}, gap |-> FALSE]
+    /\ staleRefused = FALSE
+    /\ rebuiltGone = FALSE
+
+ghosts == <<goneEver, doneEver, atRestore, staleRefused, rebuiltGone>>
 
 -----------------------------------------------------------------------------
 (* API actions of a timeline: L = "cur" is the current database, L = "old" *)
-(* the old primary that a restore left alive. Each runs in one transaction. *)
+(* the old primary a restore left alive. Each runs in one transaction.      *)
 
+Lineages == {"cur", "old"}
 D(L) == IF L = "cur" THEN db ELSE old
 SetD(L, x) == (IF L = "cur" THEN db' = x /\ UNCHANGED old ELSE old' = x /\ UNCHANGED db)
-               /\ UNCHANGED oldAlive
+              /\ UNCHANGED oldAlive
 
-\* The current timeline acts only while Serving; the old one does not know it
-\* was replaced.
+\* The current timeline decides only while Serving; the old one does not know
+\* it was replaced.
 Acts(L) == IF L = "cur" THEN (CheckMode => db.mode = "Serving") ELSE oldAlive
 
 \* The API reaches the cell only through the identity it authorizes, and a
 \* fenced cell talks to no older generation, reports included.
 Reaches(d) == up /\ cell.inc = d.inc /\ (CheckFence => d.gen >= cell.fence)
 
-Lineages == {"cur", "old"}
-
 Deploy(L) ==
-    LET d == D(L) IN
-    /\ Acts(L) /\ ~d.deleting /\ d.rev < MaxRev
-    /\ SetD(L, [d EXCEPT !.rev = @ + 1])
-    /\ sent' = sent \cup {Cmd("apply", d, Key(d.epoch, d.rev + 1), None)}
-    /\ UNCHANGED <<backup, restores, cell, up, jobs, goneEver, doneEver, restored>>
+    LET d == D(L)
+        n == [d EXCEPT !.rev = @ + 1, !.dgen = d.gen]
+    IN /\ Acts(L) /\ ~d.deleting /\ d.rev < MaxRev
+       /\ SetD(L, n)
+       /\ sent' = sent \cup {Cmd("apply", n, None)}
+       /\ UNCHANGED <<backup, restores, cell, up, jobs>> /\ UNCHANGED ghosts
 
 Delete(L) ==
-    LET d == D(L) IN
-    /\ Acts(L) /\ ~d.deleting /\ d.rev < RevLimit
-    /\ SetD(L, [d EXCEPT !.rev = @ + 1, !.deleting = TRUE])
-    /\ sent' = sent \cup {Cmd("delete", d, Key(d.epoch, d.rev + 1), None)}
-    /\ UNCHANGED <<backup, restores, cell, up, jobs, goneEver, doneEver, restored>>
+    LET d == D(L)
+        n == [d EXCEPT !.rev = @ + 1, !.dgen = d.gen, !.deleting = TRUE]
+    IN /\ Acts(L) /\ ~d.deleting /\ d.rev <= MaxRev
+       /\ SetD(L, n)
+       /\ sent' = sent \cup {Cmd("delete", n, None)}
+       /\ UNCHANGED <<backup, restores, cell, up, jobs>> /\ UNCHANGED ghosts
 
-\* The deletion is confirmed from the cell's records: the resource is gone
-\* and the tomb covers the deletion key.
+\* The deletion is confirmed from the cell's records: the resource is gone and
+\* the tomb covers the deletion key.
 ConfirmDeleted(L) ==
     LET d == D(L) IN
     /\ Acts(L) /\ d.deleting /\ ~d.gone /\ Reaches(d)
     /\ cell.cr = NoKey /\ ~Newer(DbKey(d), cell.tomb)
     /\ SetD(L, [d EXCEPT !.gone = TRUE])
     /\ goneEver' = TRUE
-    /\ UNCHANGED <<backup, restores, sent, cell, up, jobs, doneEver, restored>>
+    /\ UNCHANGED <<backup, restores, sent, cell, up, jobs>>
+    /\ UNCHANGED <<doneEver, atRestore, staleRefused, rebuiltGone>>
 
 StartRun(L, r) ==
     LET d == D(L) IN
     /\ Acts(L) /\ ~d.deleting /\ d.runs[r] = "none"
     /\ SetD(L, [d EXCEPT !.runs[r] = "started"])
-    /\ sent' = sent \cup {Cmd("run", d, DbKey(d), r)}
-    /\ UNCHANGED <<backup, restores, cell, up, jobs, goneEver, doneEver, restored>>
+    /\ sent' = sent \cup {Cmd("run", d, r)}
+    /\ UNCHANGED <<backup, restores, cell, up, jobs>> /\ UNCHANGED ghosts
 
 ConfirmRun(L, r) ==
     LET d == D(L) IN
     /\ Acts(L) /\ d.runs[r] = "started" /\ Reaches(d) /\ r \in cell.done
     /\ SetD(L, [d EXCEPT !.runs[r] = "done"])
     /\ doneEver' = doneEver \cup {r}
-    /\ UNCHANGED <<backup, restores, sent, cell, up, jobs, goneEver, restored>>
+    /\ UNCHANGED <<backup, restores, sent, cell, up, jobs>>
+    /\ UNCHANGED <<goneEver, atRestore, staleRefused, rebuiltGone>>
+
+\* The outbox sends again what the environment needs, at the current
+\* generation: the newest revision, or the deletion, and the started runs.
+Resend ==
+    /\ Acts("cur") /\ Reaches(db) /\ ~db.gone
+    /\ sent' = sent \cup {Cmd(IF db.deleting THEN "delete" ELSE "apply", db, None)}
+                    \cup {Cmd("run", db, r) : r \in {x \in Runs : db.runs[x] = "started"}}
+    /\ UNCHANGED <<db, old, oldAlive, backup, restores, cell, up, jobs>> /\ UNCHANGED ghosts
 
 \* The cell's cluster is lost and rebuilt. The rebuilt cell enrolls a new
 \* identity, authorized by the current database, which revokes the old one,
-\* gives the environment a new epoch and sends what the environment needs
-\* there. Runs that were started on the lost instance end as lost.
+\* gives the environment a new epoch and sends what it needs there. Runs that
+\* were started on the lost instance end as lost.
 Rebuild ==
-    /\ Acts("cur") /\ cell.inc < MaxRebuilds + 1 /\ db.rev < RevLimit
-    /\ LET inc == cell.inc + 1
-           k == Key(db.epoch + 1, db.rev + 1)
-           d == [db EXCEPT !.inc = inc, !.epoch = k.epoch, !.rev = k.rev,
+    /\ Acts("cur") /\ cell.inc <= MaxRebuilds
+    /\ LET d == [db EXCEPT !.inc = cell.inc + 1, !.epoch = @ + 1, !.rev = @ + 1, !.dgen = db.gen,
                            !.runs = [r \in Runs |->
                                        IF CheckRunLost /\ @[r] = "started" THEN "lost" ELSE @[r]]]
-           needs == IF ~db.deleting THEN {Cmd("apply", d, k, None)}
-                    ELSE IF ~db.gone THEN {Cmd("delete", d, k, None)}
-                    ELSE {}
+           needs == IF db.gone THEN {}
+                    ELSE {Cmd(IF db.deleting THEN "delete" ELSE "apply", d, None)}
            reruns == IF CheckRunLost THEN {}
-                     ELSE {Cmd("run", d, k, r) : r \in {x \in Runs : db.runs[x] = "started"}}
+                     ELSE {Cmd("run", d, r) : r \in {x \in Runs : db.runs[x] = "started"}}
        IN /\ db' = d
-          /\ cell' = NewCell(inc, db.gen)
+          /\ cell' = NewCell(cell.inc + 1, db.gen)
           /\ sent' = sent \cup needs \cup reruns
     /\ up' = TRUE
-    /\ UNCHANGED <<old, oldAlive, backup, restores, jobs, goneEver, doneEver, restored>>
+    /\ rebuiltGone' = (rebuiltGone \/ db.gone)
+    /\ UNCHANGED <<old, oldAlive, backup, restores, jobs>>
+    /\ UNCHANGED <<goneEver, doneEver, atRestore, staleRefused>>
 
 -----------------------------------------------------------------------------
 (* Restore. *)
@@ -191,59 +238,54 @@ Rebuild ==
 TakeBackup ==
     /\ db.mode = "Serving" /\ backup # db
     /\ backup' = db
-    /\ UNCHANGED <<db, old, oldAlive, restores, sent, cell, up, jobs, goneEver, doneEver, restored>>
+    /\ UNCHANGED <<db, old, oldAlive, restores, sent, cell, up, jobs>> /\ UNCHANGED ghosts
 
-\* With a gap the database is the backup; without one, the replay reaches the
-\* newest commit. The old primary stays alive or not.
+\* The replay reaches the last confirmed commit, or the database is the backup
+\* and the restore knows of the gap (H1). The old primary stays alive or not.
 Restore ==
     /\ restores < MaxRestores /\ db.mode = "Serving"
     /\ \E gap \in BOOLEAN, alive \in BOOLEAN :
          LET base == IF gap THEN backup ELSE db
-         IN /\ db' = [base EXCEPT !.gen = db.gen + 1, !.mode = "Recovering"]
+         IN /\ db' = [base EXCEPT !.gen = db.gen + 1, !.mode = "Recovering", !.gap = gap]
             /\ old' = db
             /\ oldAlive' = alive
-            /\ restored' = db'
+            /\ atRestore' = [backup |-> backup, gone |-> goneEver, done |-> doneEver, gap |-> gap]
     /\ restores' = restores + 1
-    /\ UNCHANGED <<backup, sent, cell, up, jobs, goneEver, doneEver>>
+    /\ UNCHANGED <<backup, sent, cell, up, jobs>>
+    /\ UNCHANGED <<goneEver, doneEver, staleRefused, rebuiltGone>>
 
-\* The reconciler fences the cell first: from then on the cell refuses every
-\* command of an older generation, so what it holds can no longer change
-\* behind the read that follows.
+\* The reconciler fences the cell first, through the installation's channel
+\* (H2): from then on the cell refuses every command of an older generation,
+\* so what it holds can no longer change behind the comparison.
 Fence ==
-    /\ db.mode = "Recovering" /\ Reaches(db) /\ cell.fence < db.gen
-    /\ CheckFence
+    /\ db.mode # "Serving" /\ up /\ cell.fence < db.gen
     /\ cell' = [cell EXCEPT !.fence = db.gen]
-    /\ UNCHANGED <<db, old, oldAlive, backup, restores, sent, up, jobs, goneEver, doneEver, restored>>
+    /\ UNCHANGED <<db, old, oldAlive, backup, restores, sent, up, jobs>> /\ UNCHANGED ghosts
 
-\* Then it reads the fenced cell's records and takes the newest of the
-\* database and the cell: counters, the tomb as a confirmed deletion, runs
-\* started and finished. Only then does the environment serve again.
-Absorb(d, c) ==
-    LET k == MaxKey(DbKey(d), c.seen)
-        deleted == c.tomb # NoKey /\ c.cr = NoKey
-    IN [d EXCEPT !.epoch = k.epoch, !.rev = k.rev,
-                 !.deleting = @ \/ deleted, !.gone = @ \/ deleted,
-                 !.runs = [r \in Runs |->
-                             IF r \in c.done THEN "done"
-                             ELSE IF r \in c.started /\ @[r] = "none" THEN "started"
-                             ELSE @[r]],
-                 !.mode = "Serving"]
+\* The cell holds nothing the database does not know.
+Known(d, c) ==
+    /\ ~Newer(c.seen, DbKey(d))
+    /\ c.tomb # NoKey => d.deleting
+    /\ \A r \in c.started : d.runs[r] # "none"
+    /\ \A r \in c.done : d.runs[r] \in {"started", "done"}
+
+Fenced == cell.fence = db.gen
 
 Recover ==
-    /\ db.mode = "Recovering"
-    /\ IF CheckEvidence
-       THEN /\ Reaches(db) /\ (CheckFence => cell.fence = db.gen)
-            /\ db' = Absorb(db, cell)
-       ELSE db' = [db EXCEPT !.mode = "Serving"]
-    /\ UNCHANGED <<old, oldAlive, backup, restores, sent, cell, up, jobs, goneEver, doneEver, restored>>
+    /\ db.mode = "Recovering" /\ Fenced /\ up /\ cell.inc = db.inc
+    /\ CheckGap => ~db.gap
+    /\ CheckCompare => Known(db, cell)
+    /\ db' = [db EXCEPT !.mode = "Serving"]
+    /\ UNCHANGED <<old, oldAlive, backup, restores, sent, cell, up, jobs>> /\ UNCHANGED ghosts
 
-\* The reachable cell has an identity the recovered database does not know:
-\* a rebuild after the backup was lost with the history, and with it the
-\* records that were the evidence. Nothing is sent until someone decides.
+\* A gap, an identity the restored database does not know (a rebuild lost with
+\* the history, and with it the records that were the evidence), or a cell
+\* that holds something unknown: nothing is sent until someone decides.
 RequireRecovery ==
-    /\ db.mode = "Recovering" /\ up /\ cell.inc # db.inc
+    /\ db.mode = "Recovering" /\ Fenced /\ up
+    /\ db.gap \/ cell.inc # db.inc \/ ~Known(db, cell)
     /\ db' = [db EXCEPT !.mode = "RecoveryRequired"]
-    /\ UNCHANGED <<old, oldAlive, backup, restores, sent, cell, up, jobs, goneEver, doneEver, restored>>
+    /\ UNCHANGED <<old, oldAlive, backup, restores, sent, cell, up, jobs>> /\ UNCHANGED ghosts
 
 -----------------------------------------------------------------------------
 (* The cell. *)
@@ -272,32 +314,45 @@ Write ==
                 /\ cmd.run \notin cell.started /\ cell.cr # NoKey
                 /\ cell' = [c EXCEPT !.started = @ \cup {cmd.run}]
                 /\ jobs' = [jobs EXCEPT ![cmd.run] = @ + 1]
-      /\ UNCHANGED <<db, old, oldAlive, backup, restores, sent, up, goneEver, doneEver, restored>>
+      /\ UNCHANGED <<db, old, oldAlive, backup, restores, sent, up>> /\ UNCHANGED ghosts
 
-\* A run ends while its environment exists; a deletion removes its Job.
+\* The cell refuses a command of an older generation (a witness records it).
+RefuseStale ==
+    /\ CheckFence /\ up /\ ~staleRefused
+    /\ \E cmd \in sent : cmd.inc = cell.inc /\ cmd.gen < cell.fence
+    /\ staleRefused' = TRUE
+    /\ UNCHANGED <<db, old, oldAlive, backup, restores, sent, cell, up, jobs>>
+    /\ UNCHANGED <<goneEver, doneEver, atRestore, rebuiltGone>>
+
+\* A run ends while its environment exists, reachable or not; a deletion
+\* removes its Job.
 FinishRun ==
     \E r \in cell.started \ cell.done :
-      /\ up /\ cell.cr # NoKey
+      /\ cell.cr # NoKey
       /\ cell' = [cell EXCEPT !.done = @ \cup {r}]
-      /\ UNCHANGED <<db, old, oldAlive, backup, restores, sent, up, jobs, goneEver, doneEver, restored>>
+      /\ UNCHANGED <<db, old, oldAlive, backup, restores, sent, up, jobs>> /\ UNCHANGED ghosts
 
 Disconnect ==
     /\ up /\ up' = FALSE
-    /\ UNCHANGED <<db, old, oldAlive, backup, restores, sent, cell, jobs, goneEver, doneEver, restored>>
+    /\ UNCHANGED <<db, old, oldAlive, backup, restores, sent, cell, jobs>> /\ UNCHANGED ghosts
 
 Reconnect ==
-    /\ ~up /\ up' = TRUE
-    /\ UNCHANGED <<db, old, oldAlive, backup, restores, sent, cell, jobs, goneEver, doneEver, restored>>
+    /\ ReconnectAllowed /\ ~up /\ up' = TRUE
+    /\ UNCHANGED <<db, old, oldAlive, backup, restores, sent, cell, jobs>> /\ UNCHANGED ghosts
 
 -----------------------------------------------------------------------------
 Next ==
     \/ \E L \in Lineages :
          \/ Deploy(L) \/ Delete(L) \/ ConfirmDeleted(L)
          \/ \E r \in Runs : StartRun(L, r) \/ ConfirmRun(L, r)
-    \/ Rebuild \/ TakeBackup \/ Restore \/ Fence \/ Recover \/ RequireRecovery
-    \/ Write \/ FinishRun \/ Disconnect \/ Reconnect
+    \/ Resend \/ Rebuild \/ TakeBackup \/ Restore \/ Fence \/ Recover \/ RequireRecovery
+    \/ Write \/ RefuseStale \/ FinishRun \/ Disconnect \/ Reconnect
 
 Spec == Init /\ [][Next]_vars
+
+\* Progress: the recovery steps are taken whenever the cell is reachable
+\* infinitely often.
+LiveSpec == Spec /\ SF_vars(Fence) /\ SF_vars(Recover) /\ SF_vars(RequireRecovery)
 
 -----------------------------------------------------------------------------
 (* Safety properties. *)
@@ -310,52 +365,76 @@ NoResurrection == goneEver => cell.cr = NoKey
 \* restores and rebuilds.
 RunOnce == \A r \in Runs : jobs[r] <= 1
 
-\* Once the current timeline serves, its database holds every terminal any
-\* timeline confirmed: the deletion and the finished runs.
+\* A key names one decision: no two commands carry the same key for different
+\* decisions (section 4.3).
+KeyNeverReused ==
+    \A a, b \in sent :
+        (a.kind # "run" /\ b.kind # "run" /\ a.epoch = b.epoch /\ a.rev = b.rev) =>
+            (a.kind = b.kind /\ a.dgen = b.dgen)
+
+\* Once the current timeline serves, it holds every terminal confirmed before
+\* the last restore: the deletion and the finished runs.
 TerminalsPreserved ==
     db.mode = "Serving" =>
-        /\ goneEver => db.gone
-        /\ \A r \in doneEver : db.runs[r] = "done"
+        /\ atRestore.gone => db.gone
+        /\ \A r \in atRestore.done : db.runs[r] = "done"
 
 \* Once the current timeline serves, it knows everything the cell instance it
-\* authorizes holds: no newer key, no deletion, no run it does not have.
-RecoveredKnowsCell ==
-    (db.mode = "Serving" /\ cell.inc = db.inc) =>
-        /\ ~Newer(cell.seen, DbKey(db))
-        /\ (cell.tomb # NoKey /\ cell.cr = NoKey) => db.deleting
-        /\ \A r \in cell.started : db.runs[r] # "none"
-        /\ \A r \in cell.done : db.runs[r] \in {"started", "done"}
+\* authorizes holds.
+RecoveredKnowsCell == (db.mode = "Serving" /\ cell.inc = db.inc) => Known(db, cell)
 
-\* A rebuilt cell's keys are above every key the replaced instance held: the
-\* identity is new and so is the epoch.
+\* While the current timeline does not serve, a fenced cell admits nothing:
+\* no key, no tomb, no Job (a Job already running may still finish).
+FencedCellFrozen ==
+    [][(db.mode # "Serving" /\ db.mode' # "Serving" /\ cell.fence = db.gen /\ cell'.inc = cell.inc) =>
+         (cell'.seen = cell.seen /\ cell'.tomb = cell.tomb /\ cell'.cr = cell.cr
+          /\ cell'.started = cell.started)]_vars
+
+\* A rebuilt cell's keys are above every key the replaced instance held.
 RebuiltKeysNewer ==
-    \A a, b \in sent : (a.inc < b.inc) => a.epoch < b.epoch
+    \A a, b \in sent : (a.kind # "run" /\ b.kind # "run" /\ a.inc < b.inc) => a.epoch < b.epoch
+
+\* Progress: a recovery ends, in Serving or in RecoveryRequired, when the cell
+\* comes back.
+RecoveryEnds == [](db.mode = "Recovering" => <>(db.mode # "Recovering"))
+
+TypeOK ==
+    /\ db.mode \in Modes /\ db.gap \in BOOLEAN
+    /\ db.rev \in 1..(MaxRev + 1 + MaxRebuilds) /\ db.epoch \in 1..(MaxRebuilds + 1)
+    /\ db.gen \in 1..(MaxRestores + 1) /\ db.dgen \in 1..db.gen
+    /\ db.inc \in 1..(MaxRebuilds + 1)
+    /\ db.runs \in [Runs -> RunStates] /\ old.runs \in [Runs -> RunStates]
+    /\ backup.mode = "Serving" /\ oldAlive \in BOOLEAN
+    /\ cell.inc \in 1..(MaxRebuilds + 1) /\ cell.fence \in 1..(MaxRestores + 1)
+    /\ cell.started \subseteq Runs /\ cell.done \subseteq cell.started
+    /\ ~Newer(cell.cr, cell.seen) /\ ~Newer(cell.tomb, cell.seen)
+    /\ \A m \in sent : m.kind \in {"apply", "delete", "run"} /\ m.dgen <= m.gen
+    /\ jobs \in [Runs -> Nat] /\ restores \in 0..MaxRestores
 
 -----------------------------------------------------------------------------
 (* Witnesses: each must be violated, which shows the safe model reaches the  *)
 (* case within the bounds.                                                   *)
 
-\* A backup from before the deletion and the run's end, restored with a gap in
-\* the history and the old primary stopped. Both terminals were confirmed
-\* before the restore; the reconciler recovers them from the cell and the
-\* environment serves again (TestRestoreBeforeDeletionAndRunCompletion).
+\* TestRestoreBeforeDeletionAndRunCompletion: a backup from before the
+\* deletion and the run's end, both confirmed before the restore; the replay
+\* reaches the last commit; the old primary stays alive and the fenced cell
+\* refuses a command of the old generation; the environment serves again with
+\* both terminals.
 RestoreBeforeDeletionAndRunUnreached ==
-    ~(/\ restores > 0 /\ ~restored.gone /\ \A r \in Runs : restored.runs[r] # "done"
-      /\ goneEver /\ doneEver = Runs /\ ~oldAlive
+    ~(/\ restores > 0 /\ ~atRestore.gap /\ oldAlive /\ staleRefused
+      /\ ~atRestore.backup.gone /\ \A r \in Runs : atRestore.backup.runs[r] # "done"
+      /\ atRestore.gone /\ atRestore.done = Runs
       /\ db.mode = "Serving" /\ db.gone /\ \A r \in Runs : db.runs[r] = "done")
 
-\* The evidence was lost with a rebuild the history does not know.
-RecoveryRequiredUnreached == db.mode # "RecoveryRequired"
+\* The same restore with a gap: the environment waits in RecoveryRequired.
+RecoveryRequiredAfterGapUnreached ==
+    ~(restores > 0 /\ atRestore.gap /\ atRestore.gone /\ db.mode = "RecoveryRequired")
 
-\* A cell rebuilt after the deletion, with the environment still gone.
-RebuildAfterDeletionUnreached == ~(goneEver /\ cell.inc > 1 /\ db.mode = "Serving")
+\* The old primary changed the cell after the restore began; the comparison
+\* finds it and the environment waits in RecoveryRequired.
+RecoveryRequiredAfterOldEffectUnreached ==
+    ~(restores > 0 /\ ~atRestore.gap /\ cell.inc = db.inc /\ db.mode = "RecoveryRequired")
 
-TypeOK ==
-    /\ db.mode \in {"Serving", "Recovering", "RecoveryRequired"}
-    /\ db.rev \in 1..RevLimit /\ db.epoch \in 1..(MaxRebuilds + 1)
-    /\ db.runs \in [Runs -> RunStates]
-    /\ old.runs \in [Runs -> RunStates] /\ oldAlive \in BOOLEAN
-    /\ cell.started \subseteq Runs /\ cell.done \subseteq cell.started
-    /\ jobs \in [Runs -> Nat]
-    /\ restores \in 0..MaxRestores
+\* A rebuild after the deletion was confirmed, the environment still gone.
+RebuildAfterDeletionUnreached == ~(rebuiltGone /\ db.mode = "Serving" /\ cell.inc > 1)
 =============================================================================
