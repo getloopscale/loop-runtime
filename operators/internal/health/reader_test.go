@@ -27,7 +27,7 @@ import (
 
 const fieldOwner = "loop-cell-operator"
 
-var testRelease = health.Release{Epoch: 1, Revision: 1}
+var testRelease = health.Release{Environment: "env-a", Epoch: 1, Revision: 1}
 
 var (
 	scheme = runtime.NewScheme()
@@ -269,6 +269,18 @@ func TestReaderMarksAnObservationAnyObjectMovedUnder(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{"a ReplicaSet of the Deployment created", func(t *testing.T, ns string) {
+			dep := &appsv1.Deployment{}
+			if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "web"}, dep); err != nil {
+				t.Fatal(err)
+			}
+			rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web-h9",
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(dep, appsv1.SchemeGroupVersion.WithKind("Deployment"))}},
+				Spec: appsv1.ReplicaSetSpec{Selector: dep.Spec.Selector, Template: dep.Spec.Template}}
+			if err := admin.Create(ctx, rs); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{"the Service written", func(t *testing.T, ns string) {
 			svc := &corev1.Service{}
 			if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "web"}, svc); err != nil {
@@ -310,5 +322,42 @@ func TestReaderMarksAnObservationAnyObjectMovedUnder(t *testing.T) {
 	obs, err := health.Reader{Client: admin, FieldOwner: fieldOwner}.Read(ctx, health.Target{Namespace: ns, Deployment: "web", Service: "web", Release: testRelease, Applied: want})
 	if err != nil || !obs.Stable || obs.Service == nil || len(obs.EndpointSlices) != 1 || len(obs.Pods) != 1 {
 		t.Fatalf("an observation with nothing written between its reads: %v, stable %v, %d slices, %d pods", err, obs.Stable, len(obs.EndpointSlices), len(obs.Pods))
+	}
+}
+
+// The objects of another component of the namespace are not this one's: a neighbour that
+// changes all the time does not keep this component from ever being observed.
+func TestReaderObservesAComponentWhileItsNeighbourChanges(t *testing.T) {
+	ctx := context.Background()
+	ns := namespace(t, "neighbour")
+	want := server(t, admin, ns)
+	other := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "cron-a", Labels: map[string]string{"app": "cron"}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "cron", Image: "registry.example/cron@sha256:bbbb"}}}}
+	if err := admin.Create(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	written := false
+	c := interceptor.NewClient(admin, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if err := c.List(ctx, list, opts...); err != nil {
+				return err
+			}
+			if _, ok := list.(*discoveryv1.EndpointSliceList); ok && !written {
+				written = true
+				p := &corev1.Pod{}
+				if err := admin.Get(ctx, client.ObjectKeyFromObject(other), p); err != nil {
+					t.Fatal(err)
+				}
+				p.Annotations = map[string]string{"example.com/touched": "true"}
+				if err := admin.Update(ctx, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return nil
+		},
+	})
+	obs, err := health.Reader{Client: c, FieldOwner: fieldOwner}.Read(ctx, health.Target{Namespace: ns, Deployment: "web", Service: "web", Release: testRelease, Applied: want})
+	if err != nil || !written || !obs.Stable {
+		t.Fatalf("a pod of another component written between the reads made the observation unstable: %v, written %v, stable %v", err, written, obs.Stable)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 )
 
@@ -27,7 +28,7 @@ const (
 )
 
 var (
-	release = health.Release{Epoch: 1, Revision: 7}
+	release = health.Release{Environment: "env-a", Epoch: 1, Revision: 7}
 	created = metav1.Unix(1000, 0)
 )
 
@@ -42,7 +43,8 @@ func template(image, hash string) corev1.PodTemplateSpec {
 	}
 	return corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: labels},
-		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: image}}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: image,
+			Ports: []corev1.ContainerPort{{Name: "platform-http", ContainerPort: 8080, Protocol: corev1.ProtocolTCP}}}}},
 	}
 }
 
@@ -81,7 +83,7 @@ func slice(name string, owner types.UID, family discoveryv1.AddressType, endpoin
 	return discoveryv1.EndpointSlice{
 		ObjectMeta:  metav1.ObjectMeta{Name: name, Labels: map[string]string{discoveryv1.LabelServiceName: "web"}, OwnerReferences: controller(owner)},
 		AddressType: family,
-		Ports:       []discoveryv1.EndpointPort{{Name: ptr.To("http"), Port: ptr.To(int32(8080))}},
+		Ports:       []discoveryv1.EndpointPort{{Name: ptr.To("http"), Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(int32(8080))}},
 		Endpoints:   endpoints,
 	}
 }
@@ -106,7 +108,7 @@ func healthy() (health.Expectation, health.Observation) {
 		},
 		Pods: []corev1.Pod{pod("web-a", currentRS, newImage, newHash, "10.0.0.1", true), pod("web-b", currentRS, newImage, newHash, "10.0.0.2", true)},
 		Service: &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", UID: svcUID},
-			Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 80}}, IPFamilies: []corev1.IPFamily{corev1.IPv4Protocol}}},
+			Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Protocol: corev1.ProtocolTCP, Port: 80, TargetPort: intstr.FromInt32(8080)}}, IPFamilies: []corev1.IPFamily{corev1.IPv4Protocol}}},
 		EndpointSlices: []discoveryv1.EndpointSlice{slice("web-x", svcUID, discoveryv1.AddressTypeIPv4,
 			endpoint("web-a", "10.0.0.1", ptr.To(true)), endpoint("web-b", "10.0.0.2", ptr.To(true)))},
 		Evidence: health.Evidence{TemplateApplied: release, RouteProven: release},
@@ -148,8 +150,114 @@ func TestReadinessByComponentRole(t *testing.T) {
 		{"an expectation with no release", healthy, func(e *health.Expectation, o *health.Observation) {
 			e.Release, o.Evidence = health.Release{}, health.Evidence{}
 		}, health.StatusUnknown, health.ReasonInvalidExpectation},
-		{"an expectation with no required replica", healthy, func(e *health.Expectation, _ *health.Observation) { e.MinReplicas = 0 },
+		{"an expectation with a negative replica floor", healthy, func(e *health.Expectation, _ *health.Observation) { e.MinReplicas = -1 },
 			health.StatusUnknown, health.ReasonInvalidExpectation},
+		{"an expectation with no environment", healthy, func(e *health.Expectation, o *health.Observation) {
+			e.Release.Environment = ""
+			o.Evidence = health.Evidence{TemplateApplied: e.Release, RouteProven: e.Release}
+		}, health.StatusUnknown, health.ReasonInvalidExpectation},
+		// The autoscaler's floor may be zero (scalebounds.CertifyFloor): a server it keeps at two
+		// replicas is ready all the same.
+		{"a server whose autoscaler may scale it to zero", healthy, func(e *health.Expectation, _ *health.Observation) { e.MinReplicas = 0 },
+			health.StatusReady, health.ReasonReady},
+		{"a worker whose autoscaler may scale it to zero", worker, func(e *health.Expectation, _ *health.Observation) { e.MinReplicas = 0 },
+			health.StatusReady, health.ReasonReady},
+		// kube-proxy (pkg/proxy/endpointslicecache.go) keys a slice's port by name and protocol,
+		// sends to the number the slice holds, and to the first address of an endpoint.
+		{"a slice that sends the Service's port to another target port", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.EndpointSlices[0].Ports[0].Port = ptr.To(int32(9090))
+		}, health.StatusProgressing, health.ReasonEndpointsServeOtherPods},
+		{"a slice port of another protocol", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.EndpointSlices[0].Ports[0].Protocol = ptr.To(corev1.ProtocolUDP)
+		}, health.StatusProgressing, health.ReasonEndpointsNotReady},
+		{"a slice port with no protocol, which is TCP", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.EndpointSlices[0].Ports[0].Protocol = nil
+		}, health.StatusReady, health.ReasonReady},
+		{"a Service port with no target port, which is its port", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Service.Spec.Ports[0].TargetPort = intstr.IntOrString{}
+		}, health.StatusProgressing, health.ReasonEndpointsServeOtherPods},
+		{"a Service port with no target port, to its port", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Service.Spec.Ports[0].TargetPort = intstr.IntOrString{}
+			o.EndpointSlices[0].Ports[0].Port = ptr.To(int32(80))
+		}, health.StatusReady, health.ReasonReady},
+		{"a named target port the pods do not declare", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Service.Spec.Ports[0].TargetPort = intstr.FromString("other-http")
+		}, health.StatusProgressing, health.ReasonEndpointsServeOtherPods},
+		{"a port of the Service no slice holds", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Service.Spec.Ports = append(o.Service.Spec.Ports, corev1.ServicePort{Name: "metrics", Protocol: corev1.ProtocolTCP, Port: 9100, TargetPort: intstr.FromInt32(9100)})
+		}, health.StatusProgressing, health.ReasonEndpointsNotReady},
+		{"a named target port the pods declare", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Service.Spec.Ports[0].TargetPort = intstr.FromString("platform-http")
+		}, health.StatusReady, health.ReasonReady},
+		{"a named target port the pods declare at another number", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Service.Spec.Ports[0].TargetPort = intstr.FromString("platform-http")
+			o.EndpointSlices[0].Ports[0].Port = ptr.To(int32(9090))
+		}, health.StatusProgressing, health.ReasonEndpointsServeOtherPods},
+		{"an endpoint whose first address is not its pod's", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.EndpointSlices[0].Endpoints[0].Addresses = []string{"10.0.0.9", "10.0.0.1"}
+		}, health.StatusProgressing, health.ReasonEndpointsServeOtherPods},
+		{"each port of the Service in a slice of its own", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Service.Spec.Ports = append(o.Service.Spec.Ports, corev1.ServicePort{Name: "metrics", Protocol: corev1.ProtocolTCP, Port: 9100, TargetPort: intstr.FromInt32(9100)})
+			metrics := slice("web-m", svcUID, discoveryv1.AddressTypeIPv4, endpoint("web-a", "10.0.0.1", ptr.To(true)), endpoint("web-b", "10.0.0.2", ptr.To(true)))
+			metrics.Ports = []discoveryv1.EndpointPort{{Name: ptr.To("metrics"), Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(int32(9100))}}
+			o.EndpointSlices = append(o.EndpointSlices, metrics)
+		}, health.StatusReady, health.ReasonReady},
+		{"a slice of a port the Service no longer has, to an old pod", healthy, func(_ *health.Expectation, o *health.Observation) {
+			gone := slice("web-old", svcUID, discoveryv1.AddressTypeIPv4, endpoint("web-old", "10.0.0.7", ptr.To(true)))
+			gone.Ports = []discoveryv1.EndpointPort{{Name: ptr.To("admin"), Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(int32(9000))}}
+			o.EndpointSlices = append(o.EndpointSlices, gone)
+		}, health.StatusReady, health.ReasonReady},
+		// kube-proxy reads an absent serving as serving, and falls back to the endpoints that
+		// serve while they terminate when a node has no ready one (pkg/proxy/topology.go).
+		{"an old endpoint terminating with no serving condition", healthy, func(_ *health.Expectation, o *health.Observation) {
+			ep := endpoint("web-old", "10.0.0.7", ptr.To(false))
+			ep.Conditions.Terminating = ptr.To(true)
+			o.EndpointSlices[0].Endpoints = append(o.EndpointSlices[0].Endpoints, ep)
+		}, health.StatusProgressing, health.ReasonEndpointsServeOtherPods},
+		{"an old endpoint serving but neither ready nor terminating", healthy, func(_ *health.Expectation, o *health.Observation) {
+			ep := endpoint("web-old", "10.0.0.7", ptr.To(false))
+			ep.Conditions.Serving, ep.Conditions.Terminating = ptr.To(true), ptr.To(false)
+			o.EndpointSlices[0].Endpoints = append(o.EndpointSlices[0].Endpoints, ep)
+		}, health.StatusReady, health.ReasonReady},
+		// A worker the ReplicaSet already replaced still takes work in its grace period.
+		{"a third worker of the current template being deleted", worker, func(_ *health.Expectation, o *health.Observation) {
+			extra := pod("web-c", currentRS, newImage, newHash, "10.0.0.3", true)
+			extra.DeletionTimestamp = &created
+			o.Pods = append(o.Pods, extra)
+		}, health.StatusProgressing, health.ReasonReplicasNotConverged},
+		{"a third worker of the current ReplicaSet with the old image being deleted", worker, func(_ *health.Expectation, o *health.Observation) {
+			extra := pod("web-c", currentRS, oldImage, newHash, "10.0.0.3", true)
+			extra.DeletionTimestamp = &created
+			o.Pods = append(o.Pods, extra)
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		// A pod runs the template only if it runs each of its containers as the template says.
+		{"a pod of the current ReplicaSet running another command", worker, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[1].Spec.Containers[0].Command = []string{"sleep", "infinity"}
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod of the current ReplicaSet with other arguments", worker, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[1].Spec.Containers[0].Args = []string{"--other"}
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod of the current ReplicaSet with a sidecar of the old image", worker, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[1].Spec.InitContainers = []corev1.Container{{Name: "agent", Image: oldImage, RestartPolicy: ptr.To(corev1.ContainerRestartPolicyAlways)}}
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod running the template's sidecar as a plain init container", worker, func(_ *health.Expectation, o *health.Observation) {
+			sidecar := corev1.Container{Name: "agent", Image: newImage, RestartPolicy: ptr.To(corev1.ContainerRestartPolicyAlways)}
+			o.Deployment.Spec.Template.Spec.InitContainers = []corev1.Container{sidecar}
+			o.ReplicaSets[1].Spec.Template.Spec.InitContainers = []corev1.Container{sidecar}
+			o.Pods[0].Spec.InitContainers = []corev1.Container{sidecar}
+			sidecar.RestartPolicy = nil
+			o.Pods[1].Spec.InitContainers = []corev1.Container{sidecar}
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod whose new spec the kubelet has not acted on", worker, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[1].Generation = 2
+			o.Pods[1].Status.ObservedGeneration = 1
+			o.Pods[1].Status.Conditions[0].ObservedGeneration = 1
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod changed after creation whose readiness the kubelet reported for its new spec", worker, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[1].Generation = 2
+			o.Pods[1].Status.ObservedGeneration = 2
+			o.Pods[1].Status.Conditions[0].ObservedGeneration = 2
+		}, health.StatusReady, health.ReasonReady},
 		{"no Deployment", healthy, func(_ *health.Expectation, o *health.Observation) { o.Deployment = nil },
 			health.StatusUnknown, health.ReasonWorkloadNotFound},
 		{"a Deployment of the same name the operator did not create", healthy, func(e *health.Expectation, _ *health.Observation) { e.DeploymentUID = "other" },
@@ -166,10 +274,10 @@ func TestReadinessByComponentRole(t *testing.T) {
 		{"a template the operator did not apply", healthy, func(_ *health.Expectation, o *health.Observation) { o.Evidence.TemplateApplied = health.Release{} },
 			health.StatusProgressing, health.ReasonTemplateNotApplied},
 		{"a template applied for the previous release", healthy, func(_ *health.Expectation, o *health.Observation) {
-			o.Evidence.TemplateApplied = health.Release{Epoch: 1, Revision: 6}
+			o.Evidence.TemplateApplied = health.Release{Environment: release.Environment, Epoch: 1, Revision: 6}
 		}, health.StatusProgressing, health.ReasonTemplateNotApplied},
 		{"a template applied for the same revision of another epoch", healthy, func(_ *health.Expectation, o *health.Observation) {
-			o.Evidence.TemplateApplied = health.Release{Epoch: 2, Revision: 7}
+			o.Evidence.TemplateApplied = health.Release{Environment: release.Environment, Epoch: 2, Revision: 7}
 		}, health.StatusProgressing, health.ReasonTemplateNotApplied},
 		{"a rollout past its progress deadline", healthy, func(_ *health.Expectation, o *health.Observation) {
 			o.Deployment.Status.Conditions[0] = appsv1.DeploymentCondition{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"}
@@ -283,7 +391,7 @@ func TestReadinessByComponentRole(t *testing.T) {
 			o.EndpointSlices[0].Endpoints[1] = endpoint("web-b", "10.0.0.2", ptr.To(false))
 		}, health.StatusProgressing, health.ReasonEndpointsNotReady},
 		{"a current pod behind the Service serving but not ready", healthy, func(_ *health.Expectation, o *health.Observation) {
-			o.EndpointSlices[0].Endpoints[1].Conditions = discoveryv1.EndpointConditions{Ready: ptr.To(false), Serving: ptr.To(true)}
+			o.EndpointSlices[0].Endpoints[1].Conditions = discoveryv1.EndpointConditions{Ready: ptr.To(false), Serving: ptr.To(true), Terminating: ptr.To(true)}
 		}, health.StatusProgressing, health.ReasonEndpointsNotReady},
 		{"a slice of another Service", healthy, func(_ *health.Expectation, o *health.Observation) {
 			o.EndpointSlices[0].Labels[discoveryv1.LabelServiceName] = "other"
@@ -299,7 +407,7 @@ func TestReadinessByComponentRole(t *testing.T) {
 		{"a route not proven for the release", healthy, func(_ *health.Expectation, o *health.Observation) { o.Evidence.RouteProven = health.Release{} },
 			health.StatusProgressing, health.ReasonRouteNotProven},
 		{"a route proven for the previous release", healthy, func(_ *health.Expectation, o *health.Observation) {
-			o.Evidence.RouteProven = health.Release{Epoch: 1, Revision: 6}
+			o.Evidence.RouteProven = health.Release{Environment: release.Environment, Epoch: 1, Revision: 6}
 		}, health.StatusProgressing, health.ReasonRouteNotProven},
 		{"a worker with a pod not ready", worker, func(_ *health.Expectation, o *health.Observation) {
 			o.Pods[0] = pod("web-a", currentRS, newImage, newHash, "10.0.0.1", false)
@@ -328,8 +436,9 @@ func TestReadinessIsOfOneRelease(t *testing.T) {
 	if !got.Certifies("web", release) {
 		t.Fatalf("the healthy server does not certify its release: %+v", got)
 	}
-	next := health.Release{Epoch: release.Epoch, Revision: release.Revision + 1}
-	if got.Certifies("web", next) || got.Certifies("web", health.Release{Epoch: release.Epoch + 1, Revision: release.Revision}) {
+	next := health.Release{Environment: release.Environment, Epoch: release.Epoch, Revision: release.Revision + 1}
+	if got.Certifies("web", next) || got.Certifies("web", health.Release{Environment: release.Environment, Epoch: release.Epoch + 1, Revision: release.Revision}) ||
+		got.Certifies("web", health.Release{Environment: "env-b", Epoch: release.Epoch, Revision: release.Revision}) {
 		t.Fatal("a result of one release certified another")
 	}
 	if got.Certifies("worker", release) {
@@ -368,5 +477,12 @@ func TestReleaseNeedsEveryComponent(t *testing.T) {
 	}
 	if health.CertifiesAll([]string{"web", "cron"}, []health.Result{server, ready}, release) {
 		t.Fatal("a release was certified with a result of a component it does not declare")
+	}
+	// The same epoch and revision of another environment is another release.
+	other := health.Release{Environment: "env-b", Epoch: release.Epoch, Revision: release.Revision}
+	wexp.Release, wobs.Evidence.TemplateApplied = other, other
+	elsewhere := health.Evaluate(wexp, wobs)
+	if health.CertifiesAll(components, []health.Result{server, elsewhere}, release) {
+		t.Fatalf("a release was certified with the worker of another environment: %+v", elsewhere)
 	}
 }

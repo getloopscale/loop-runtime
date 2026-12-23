@@ -48,7 +48,7 @@ func TestOperatorReadsAServersHealth(t *testing.T) {
 		AddressType: discoveryv1.AddressTypeIPv4,
 		Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.1"}}},
 	})
-	release := health.Release{Epoch: 1, Revision: 1}
+	release := health.Release{Environment: "env-a", Epoch: 1, Revision: 1}
 	obs, err := health.Reader{Client: c.operator, FieldOwner: fieldOwner}.Read(ctx,
 		health.Target{Namespace: ns.Name, Deployment: "web", Service: "web", Release: release, Applied: applied})
 	if err != nil {

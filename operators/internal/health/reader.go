@@ -13,7 +13,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -56,17 +58,32 @@ type version struct {
 	rv  string
 }
 
-// versions maps each object read, by kind and name, to its version.
+// versions maps each object of the component read, by kind and name, to its version. The
+// component's objects are its Deployment and Service, the EndpointSlices of the Service, the
+// ReplicaSets the Deployment controls or could adopt (its selector matches their template),
+// and the pods the Deployment selects or one of its ReplicaSets controls: the objects of
+// another component of the namespace changing do not make this one's reads differ.
 func (s snapshot) versions() map[string]version {
 	v := map[string]version{}
-	if s.deployment != nil {
-		v["deployment/"+s.deployment.Name] = version{s.deployment.UID, s.deployment.ResourceVersion}
+	if s.deployment == nil {
+		return v
+	}
+	dep := s.deployment
+	v["deployment/"+dep.Name] = version{dep.UID, dep.ResourceVersion}
+	selector, err := metav1.LabelSelectorAsSelector(dep.Spec.Selector)
+	if err != nil {
+		// Without a selector nothing tells the component's objects from others': all count.
+		selector = labels.Everything()
 	}
 	for _, o := range s.sets {
-		v["replicaset/"+o.Name] = version{o.UID, o.ResourceVersion}
+		if controlledBy(o.OwnerReferences, dep.UID) || selector.Matches(labels.Set(o.Spec.Template.Labels)) {
+			v["replicaset/"+o.Name] = version{o.UID, o.ResourceVersion}
+		}
 	}
 	for _, o := range s.pods {
-		v["pod/"+o.Name] = version{o.UID, o.ResourceVersion}
+		if ofDeployment(o, dep, s.sets, selector) {
+			v["pod/"+o.Name] = version{o.UID, o.ResourceVersion}
+		}
 	}
 	if s.service != nil {
 		v["service/"+s.service.Name] = version{s.service.UID, s.service.ResourceVersion}
