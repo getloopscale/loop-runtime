@@ -133,6 +133,11 @@ type Record struct {
 	Pending map[string]Attempt
 	// Namespaces are the namespaces of the environment, fixed when the record is opened.
 	Namespaces []string
+	// Released are the namespaces whose hold the operator released, after the drain and a
+	// listing that found nothing left, each as <name>/<UID>: from then on that namespace may
+	// go, and its 404 is no longer a premature one. A namespace created again under the name
+	// has another UID, and the release is not its own.
+	Released []string
 	// Resources are every resource a write was ever admitted to, sorted. The record never
 	// forgets one: they are the collections the end of the environment must list.
 	Resources []Resource
@@ -187,11 +192,12 @@ const (
 	keyPhase      = "phase"
 	keyNamespaces = "namespaces"
 	keyResources  = "resources"
+	keyReleased   = "released"
 	pendingPrefix = "pending."
 )
 
 func ownKey(k string) bool {
-	return k == keyGeneration || k == keyPhase || k == keyNamespaces || k == keyResources || strings.HasPrefix(k, pendingPrefix)
+	return k == keyGeneration || k == keyPhase || k == keyNamespaces || k == keyResources || k == keyReleased || strings.HasPrefix(k, pendingPrefix)
 }
 
 // Store keeps the records of the environments as ConfigMaps of one namespace. Reads go to the
@@ -247,7 +253,7 @@ func decode(cm *corev1.ConfigMap) (Record, error) {
 		return Record{}, fmt.Errorf("record %s: generation %q: %w", cm.Name, cm.Data[keyGeneration], err)
 	}
 	r := Record{Generation: gen, Phase: Phase(cm.Data[keyPhase]), Pending: map[string]Attempt{}, Extra: map[string]string{}, version: cm.ResourceVersion}
-	for key, field := range map[string]any{keyNamespaces: &r.Namespaces, keyResources: &r.Resources} {
+	for key, field := range map[string]any{keyNamespaces: &r.Namespaces, keyResources: &r.Resources, keyReleased: &r.Released} {
 		if v, ok := cm.Data[key]; ok {
 			if err := json.Unmarshal([]byte(v), field); err != nil {
 				return Record{}, fmt.Errorf("record %s: %s: %w", cm.Name, key, err)
@@ -289,7 +295,10 @@ func (s *Store) write(ctx context.Context, environment string, r Record) error {
 		}
 		data[k] = v
 	}
-	for key, field := range map[string]any{keyNamespaces: r.Namespaces, keyResources: r.Resources} {
+	for key, field := range map[string]any{keyNamespaces: r.Namespaces, keyResources: r.Resources, keyReleased: r.Released} {
+		if key == keyReleased && len(r.Released) == 0 {
+			continue
+		}
 		b, err := json.Marshal(field)
 		if err != nil {
 			return err
@@ -381,6 +390,7 @@ func (r Record) copy() Record {
 		c.Pending[id] = a
 	}
 	c.Namespaces = slices.Clone(r.Namespaces)
+	c.Released = slices.Clone(r.Released)
 	c.Resources = slices.Clone(r.Resources)
 	c.Extra = maps.Clone(r.Extra)
 	return c
@@ -454,6 +464,42 @@ func (s *Store) Close(ctx context.Context, environment string) error {
 		default:
 			return false, fmt.Errorf("%w: %s is %s", ErrClosed, environment, r.Phase)
 		}
+	})
+}
+
+// ReleasedUID returns the UID of the namespace whose release is on record under name, if any.
+func (r Record) ReleasedUID(name string) (types.UID, bool) {
+	for _, e := range r.Released {
+		if n, uid, ok := strings.Cut(e, "/"); ok && n == name {
+			return types.UID(uid), true
+		}
+	}
+	return "", false
+}
+
+// MarkReleased puts on record that the hold of namespace, of UID uid, is released, on
+// condition that the environment is drained and namespace is one of its own. Releasing it
+// again changes nothing; a release of another namespace of the same name is refused.
+func (s *Store) MarkReleased(ctx context.Context, environment, namespace string, uid types.UID) error {
+	if uid == "" {
+		return errors.New("barrier: a release needs the namespace's UID")
+	}
+	return s.change(ctx, environment, func(r *Record) (bool, error) {
+		if !r.Drained() {
+			return false, fmt.Errorf("%w: %s is %s with %d pending", ErrNotDrained, environment, r.Phase, len(r.Pending))
+		}
+		if !slices.Contains(r.Namespaces, namespace) {
+			return false, fmt.Errorf("%w: %s is not a namespace of %s", ErrOutsideEnvironment, namespace, environment)
+		}
+		if held, ok := r.ReleasedUID(namespace); ok {
+			if held == uid {
+				return false, nil
+			}
+			return false, fmt.Errorf("%w: the release of %s is on record for UID %s, not %s", ErrNotAbsent, namespace, held, uid)
+		}
+		r.Released = append(r.Released, namespace+"/"+string(uid))
+		sort.Strings(r.Released)
+		return true, nil
 	})
 }
 

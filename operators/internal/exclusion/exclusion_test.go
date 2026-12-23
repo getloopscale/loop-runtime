@@ -272,9 +272,10 @@ func TestDiscoveryWithoutTheCoreGroupIsIncomplete(t *testing.T) {
 	notDeleted(t, env)
 }
 
-// A namespace finalized by force may be gone while an object it held is still stored: a gone
-// namespace is listed like a terminating one, never taken for empty.
-func TestGoneNamespaceIsStillListed(t *testing.T) {
+// A namespace finalized by force may be gone while an object it held is still stored, and it
+// can no longer be listed through its hold: a namespace gone without its release on record
+// proves nothing, and the environment is not deleted.
+func TestGoneNamespaceWithoutReleaseIsNoProof(t *testing.T) {
 	env := environment(t, "forced")
 	ctx := context.Background()
 	emptied(t, env)
@@ -293,15 +294,10 @@ func TestGoneNamespaceIsStillListed(t *testing.T) {
 	waitFor(t, "the namespace to be gone", func() bool {
 		return apierrors.IsNotFound(admin.Get(ctx, client.ObjectKey{Name: env}, &corev1.Namespace{}))
 	})
-	listed := false
-	v := verifier(t)
-	v.Dynamic = hookedList{Interface: v.Dynamic, before: func() { listed = true }}
-	if err := v.Finish(ctx, writes(), env); err != nil {
-		t.Fatal(err)
+	if err := verifier(t).Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotAbsent) || !strings.Contains(err.Error(), "never released") {
+		t.Fatalf("a namespace gone without its release proved the environment absent: %v", err)
 	}
-	if !listed {
-		t.Fatal("the gone namespace was not listed")
-	}
+	notDeleted(t, env)
 }
 
 // emptied closes the environment and deletes its namespace, playing the namespace controller

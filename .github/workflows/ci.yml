@@ -110,6 +110,7 @@ jobs:
               - 'charts/loop-runtime-admission-policies/**'
               - 'charts/loop-runtime-common/**'
               - 'infra/helm/cert-manager/**'
+              - 'infra/helm/external-secrets/**'
               - 'infra/helm/traefik/**'
               - 'infra/helm/traefik-crds/**'
               - 'infra/helm/argo-rollouts/**'

@@ -83,10 +83,10 @@ func producers() []producer {
 			},
 			rootGVR: schema.GroupVersionResource{Group: "keda.sh", Version: "v1alpha1", Resource: "scaledobjects"},
 			depGVR:  schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"},
-			// KEDA removes its finalizer from the ScaledObject in the reconcile that writes the
-			// HPA, so the namespace is not finalized while the CREATE is held (Inferred from
-			// controller-runtime never reconciling one key twice at once; observed: the
-			// namespace stayed terminating past 20 seconds). Storing the HPA after the
+			// The namespace waits for KEDA to remove the ScaledObject's finalizer, in a reconcile
+			// of the same ScaledObject, and controller-runtime never reconciles one key twice at
+			// once: not while the CREATE of its HPA is held (Inferred; observed: the namespace
+			// stayed terminating past 20 seconds). Storing the HPA after the
 			// namespace is gone needs the API server to go on after KEDA gave up, longer than
 			// a webhook can hold a request.
 			outlivesNamespace: "the namespace waits for KEDA's own finalizer"},
@@ -96,8 +96,9 @@ func producers() []producer {
 // The workload controllers write outside the barrier. Each one's own CREATE of a dependent,
 // held after admission, is stored late in two windows, and must not outlive its root:
 //   - while the root is being deleted with foreground propagation, as roots.Deleter deletes
-//     (a blocking dependent keeps that deletion going): the dependent is removed while the
-//     root waits;
+//     (a blocking dependent keeps that deletion going): the dependent is stored while the
+//     root waits, and removed once the root is gone (removal is eventual, not while the root
+//     waits);
 //   - after the root's namespace is gone: the dependent is stored in a namespace that no
 //     longer exists, and is removed.
 //

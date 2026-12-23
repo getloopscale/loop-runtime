@@ -5,6 +5,8 @@
 # by the index digest ghcr.io served on 2026-12-22.
 # Envoy is the in-flight sidecar of the backend pods (routes.Sidecar, Apache-2.0), by the index
 # digest Docker Hub and mirror.gcr.io served on 2026-12-22.
+# External Secrets (Apache-2.0) writes the Secrets of ExternalSecrets, at the chart version the
+# cell helmfile installs, by the index digest ghcr.io served on 2026-12-23.
 # repository	tag	digest
 quay.io/jetstack/cert-manager-controller	v1.21.4	sha256:797e6681925f16de9db1661c1aa59404ee47588e0a0a2ab2223a5747bc81a287
 quay.io/jetstack/cert-manager-webhook	v1.21.4	sha256:28d1af89de94754473c10924624a9089cf6eaaf5881e119ec2ea89a53ce71924
@@ -15,3 +17,4 @@ mirror.gcr.io/envoyproxy/envoy	distroless-v1.40.2	sha256:09ca6f2140a61ad8df11779
 ghcr.io/kedacore/keda	2.16.1	sha256:652b5296af89e9892aba110cf956476b02c81b2063144aa2e0d4b0e3a2a35c88
 ghcr.io/kedacore/keda-metrics-apiserver	2.16.1	sha256:b1cc9d2746439b41659014b3187a2ca007e78bfe3d35cd44d8f2adb91c53a8d3
 ghcr.io/kedacore/keda-admission-webhooks	2.16.1	sha256:e81306a89e26555f3126db4602939b615afc002dcd4dd95d7be37856aebdfe24
+ghcr.io/external-secrets/external-secrets	v0.18.2	sha256:87615c878c0528ea994538d2a6ed87931f8389b9e145f4422891b3ba06430cd7

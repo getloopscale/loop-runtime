@@ -4,8 +4,8 @@
 //go:build kind
 
 // Package kindtest runs the guards of the cell operator that need real controllers against a
-// kind cell (infra/tests/kind/operator-apply/install.sh): cert-manager, Traefik with two
-// replicas and the Argo Rollouts controller, which runs AnalysisRuns.
+// kind cell (infra/tests/kind/operator-apply/install.sh): cert-manager, External Secrets,
+// Traefik with two replicas, the Argo Rollouts controller, which runs AnalysisRuns, and KEDA.
 //
 // The test process serves the operator's webhooks to the cell's API server, registered as the
 // operator registers them, and writes as the operator's user by impersonation. Each run is
@@ -76,6 +76,8 @@ const (
 	platformNamespace = "loop-runtime-system"
 	// certManagerUser is the user cert-manager's controller writes as in the cell.
 	certManagerUser = "system:serviceaccount:cert-manager:cert-manager"
+	// externalSecretsUser is the user the External Secrets controller writes as in the cell.
+	externalSecretsUser = "system:serviceaccount:external-secrets:external-secrets"
 	// autoscalerUser is the user the HPA controller writes /scale as (kube-controller-manager
 	// with --use-service-account-credentials, kubeadm's default).
 	autoscalerUser = "system:serviceaccount:kube-system:horizontal-pod-autoscaler"
@@ -107,6 +109,8 @@ var (
 	earlyHolds = &holdPoint{mark: true}
 	// decisions are the barrier's answers to the writes of cert-manager.
 	decisions = &decisionLog{}
+	// controllerAnswers are the barrier's answers to the writes of External Secrets.
+	controllerAnswers = &answerLog{user: externalSecretsUser}
 	// scaleHolds holds a write of /scale by the HPA controller after the guard admitted it.
 	scaleHolds = &holdPoint{}
 	// producerHolds holds a CREATE of a workload controller (a Pod, ReplicaSet, EndpointSlice
@@ -221,8 +225,6 @@ func bindOperator(ctx context.Context) (func(), error) {
 	bindings := []client.Object{
 		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name},
 			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: operatorRole}, Subjects: operatorSubject()},
-		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name + "-listing"},
-			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: operatorListingRole}, Subjects: operatorSubject()},
 		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: name},
 			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: operatorRecordRole}, Subjects: operatorSubject()},
 		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: routersNamespace, Name: name},
@@ -302,11 +304,16 @@ func kindGateway() (string, error) {
 
 // startWebhooks serves the barrier and the hold points, and registers them with this run's
 // exclusive issuer policy: the barrier exactly as barrier.Webhooks registers it for the
-// operator; cert-manager as a fenced controller in this run's namespaces; the hold point for
+// operator; cert-manager and External Secrets as fenced controllers in this run's namespaces; the hold point for
 // this run's CREATEs of AnalysisRuns and the one for cert-manager's Secret writes, which a
 // test holds before they are stored, and the early hold point, which holds a Secret write of
 // cert-manager before admission. The API server calls validating webhooks in parallel, so a
 // write held by a validating hold point is already on record if the barrier admitted it.
+// fencedControllers are the controllers that write in the environments' namespaces on their
+// behalf: the barrier fences them, and the namespace exclusion lets them write as it lets the
+// operator. A cell gives both webhooks this one list.
+var fencedControllers = []string{certManagerUser, externalSecretsUser}
+
 func startWebhooks(ctx context.Context) (func(), error) {
 	ip, err := kindGateway()
 	if err != nil {
@@ -322,7 +329,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	}
 	handler, err := barrier.Handler(barrier.WebhookConfig{
 		Writer:      operatorName,
-		Controllers: []string{certManagerUser},
+		Controllers: fencedControllers,
 		Record:      &barrier.Store{Client: operatorAPI, Namespace: platformNamespace, Admissible: roots.Admissible},
 		Evidence:    &barrier.Store{Client: operatorAPI, Namespace: platformNamespace},
 		Environment: environmentOf,
@@ -332,7 +339,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/barrier", decisions.record(handler))
+	mux.Handle("/barrier", decisions.record(controllerAnswers.record(handler)))
 	mux.HandleFunc("/hold", holds.serve)
 	mux.HandleFunc("/hold-secret", secretHolds.serve)
 	mux.HandleFunc("/hold-early", earlyHolds.serve)
@@ -345,7 +352,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	exclusive, err := exclusion.Admission{Operator: operatorName, System: system, Controllers: []string{certManagerUser}}.Handler()
+	exclusive, err := exclusion.Admission{Operator: operatorName, System: system, Controllers: fencedControllers}.Handler()
 	if err != nil {
 		return nil, err
 	}
@@ -371,10 +378,10 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
 		Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}, Scope: &namespaced},
 	}}
-	// cert-manager is fenced by production's registration, in a configuration of its own
-	// narrowed to this run's namespaces: one left behind by a run that died fails closed for
-	// that run's namespaces only.
-	controllers := barrier.ControllerWebhook(url("/barrier"), []string{certManagerUser})
+	// cert-manager and External Secrets are fenced by production's registration, in a
+	// configuration of its own narrowed to this run's namespaces: one left behind by a run that
+	// died fails closed for that run's namespaces only.
+	controllers := barrier.ControllerWebhook(url("/barrier"), fencedControllers)
 	controllers.NamespaceSelector.MatchLabels = map[string]string{runLabel: runID}
 	fenced := []admissionregistrationv1.ValidatingWebhook{controllers}
 	hooks = append(hooks, admissionregistrationv1.ValidatingWebhook{
@@ -575,8 +582,30 @@ func environmentOf(ctx context.Context, ns string) (string, bool, error) {
 	return env, ok && strings.HasSuffix(env, "-"+runID), nil
 }
 
-// namespace creates the namespace prefix-<run ID>, of environment env unless env is empty.
+// namespace creates the namespace prefix-<run ID>, of environment env unless env is empty. A
+// namespace of an environment is held, as the operator holds it before its first write
+// (barrier.Writer.Hold): the hold is what lets the operator list the namespace. Here the
+// administrator makes it, since the environment's record is not open yet;
+// TestAnalysisRunNeverOutlivesDeletion has the operator make its own.
 func namespace(ctx context.Context, prefix, env string) (string, error) {
+	name, err := unheldNamespace(ctx, prefix, env)
+	if err != nil || env == "" {
+		return name, err
+	}
+	hold := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: barrier.HoldName, Finalizers: []string{barrier.HoldFinalizer}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: barrier.InventoryRole},
+		Subjects:   operatorSubject(),
+	}
+	if err := admin.Create(ctx, hold); err != nil {
+		return "", fmt.Errorf("hold namespace %s: %w", name, err)
+	}
+	return name, nil
+}
+
+// unheldNamespace creates the namespace prefix-<run ID>, of environment env unless env is
+// empty, without a hold.
+func unheldNamespace(ctx context.Context, prefix, env string) (string, error) {
 	name := prefix + "-" + runID
 	n := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runLabel: runID}}}
 	if env != "" {
@@ -827,6 +856,74 @@ func (d *decisionLog) record(next http.Handler) http.Handler {
 		}
 		d.decided <- out
 		d.decided = nil
+	})
+}
+
+// answerLog keeps the barrier's answers to the writes of one user.
+type answerLog struct {
+	user    string
+	mu      sync.Mutex
+	answers []answer
+}
+
+// answer is the barrier's answer to one write.
+type answer struct {
+	Allowed                    bool
+	Message                    string
+	Operation, Namespace, Name string
+}
+
+// count is the number of answers kept so far.
+func (l *answerLog) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.answers)
+}
+
+// refusedSince returns the barrier's last refusal of a write of the object namespace/name
+// among the answers kept after the first n.
+func (l *answerLog) refusedSince(n int, namespace, name string) (answer, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i := len(l.answers) - 1; i >= n; i-- {
+		if a := l.answers[i]; !a.Allowed && a.Namespace == namespace && a.Name == name {
+			return a, true
+		}
+	}
+	return answer{}, false
+}
+
+// record serves the barrier through next and keeps its answers to the user.
+func (l *answerLog) record(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		rec := httptest.NewRecorder()
+		next.ServeHTTP(rec, r)
+		var req, resp admissionv1.AdmissionReview
+		if json.Unmarshal(body, &req) == nil && json.Unmarshal(rec.Body.Bytes(), &resp) == nil &&
+			req.Request != nil && resp.Response != nil && req.Request.UserInfo.Username == l.user {
+			var obj struct {
+				Metadata metav1.ObjectMeta `json:"metadata"`
+			}
+			_ = json.Unmarshal(req.Request.Object.Raw, &obj)
+			a := answer{Allowed: resp.Response.Allowed, Operation: string(req.Request.Operation), Namespace: req.Request.Namespace, Name: obj.Metadata.Name}
+			if resp.Response.Result != nil {
+				a.Message = resp.Response.Result.Message
+			}
+			l.mu.Lock()
+			l.answers = append(l.answers, a)
+			l.mu.Unlock()
+		}
+		for k, v := range rec.Header() {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
 	})
 }
 

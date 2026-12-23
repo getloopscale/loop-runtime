@@ -3,8 +3,8 @@
 # Copyright 2025-2026 The LoopRuntime Authors
 # Creates the kind cluster the operator kind tests run against: the Kubernetes version of the
 # cells, the API server audit log with the policy EKS uses, and the controllers the tests
-# need from a cell (cert-manager, Traefik with two replicas, the Argo Rollouts controller, which
-# runs AnalysisRuns, and KEDA) at the chart versions the cell helmfile installs, with the
+# need from a cell (cert-manager, External Secrets, Traefik with two replicas, the Argo Rollouts
+# controller, which runs AnalysisRuns, and KEDA) at the chart versions the cell helmfile installs, with the
 # platform's own values. Every chart package is checked against its sha256 before helm reads
 # it, and every controller image against the digest images.lock pins.
 #
@@ -98,6 +98,21 @@ helm install cert-manager "$work/cert-manager.tgz" --namespace cert-manager --cr
   --set cainjector.image.digest="${cm_cainjector#*@}" \
   --wait --timeout 5m
 
+# External Secrets, which writes the Secret of each ExternalSecret into the environments'
+# namespaces: a controller the barrier fences, like cert-manager. Its three containers run one
+# image.
+eso=$(pinned ghcr.io/external-secrets/external-secrets)
+v=$(chart_version external-secrets/external-secrets)
+fetch external-secrets.tgz \
+  "https://github.com/external-secrets/external-secrets/releases/download/helm-chart-$v/external-secrets-$v.tgz" \
+  "$(locked_sha external-secrets "$v")"
+helm install external-secrets "$work/external-secrets.tgz" --namespace external-secrets --create-namespace \
+  --values "$repo/infra/helm/external-secrets/values.yaml" \
+  --set image.repository=ghcr.io/external-secrets/external-secrets --set image.tag="$eso" \
+  --set webhook.image.repository=ghcr.io/external-secrets/external-secrets --set webhook.image.tag="$eso" \
+  --set certController.image.repository=ghcr.io/external-secrets/external-secrets --set certController.image.tag="$eso" \
+  --wait --timeout 5m
+
 helm install traefik-crds "$repo/infra/helm/traefik-crds" --namespace kube-system --wait --timeout 3m
 v=$(chart_version traefik/traefik)
 fetch traefik.tgz "https://traefik.github.io/charts/traefik/traefik-$v.tgz" "$(locked_sha traefik "$v")"
@@ -167,7 +182,7 @@ if [ -n "${GITHUB_ENV:-}" ]; then echo "KIND_BACKEND_IMAGE=$backend_image" >>"$G
 # digest the node pulled, and every pinned image runs. The containers come from each pod's
 # spec, so a declared container the status does not report yet is listed with no imageID and
 # fails the check instead of going unseen.
-for ns in cert-manager traefik argo-rollouts keda kind-images; do
+for ns in cert-manager external-secrets traefik argo-rollouts keda kind-images; do
   kubectl get pods -n "$ns" -o json | jq -r '
     .items[] | . as $pod
     | ((.status.initContainerStatuses // []) + (.status.containerStatuses // [])) as $statuses

@@ -74,11 +74,11 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAbsenceNeedsATerminatingNamespaceListedEmpty"},
 		Cause:    "an active namespace counted as absent"},
 	{Name: "a gone namespace is taken for empty", Edits: []mutationtest.Edit{
-		{File: "../barrier/absence.go", From: "\t\tcase apierrors.IsNotFound(err):\n", To: "\t\tcase apierrors.IsNotFound(err):\n\t\t\tcontinue\n"}},
-		CaughtBy: []string{"TestGoneNamespaceIsStillListed"},
-		Cause:    "the gone namespace was not listed"},
+		{File: "../barrier/absence.go", From: `return Absence{}, fmt.Errorf("%w: namespace %s is gone and its hold was never released: nothing shows it was empty", ErrNotAbsent, name)`, To: "continue"}},
+		CaughtBy: []string{"TestGoneNamespaceWithoutReleaseIsNoProof"},
+		Cause:    "a namespace gone without its release proved the environment absent"},
 	{Name: "objects left in the namespace are ignored", Edits: []mutationtest.Edit{
-		{File: "../barrier/absence.go", From: "if len(objects) > 0 {", To: "if len(objects) > 0 && false {"}},
+		{File: "../barrier/absence.go", From: "if len(remaining) > 0 {", To: "if len(remaining) > 0 && false {"}},
 		CaughtBy: []string{"TestAbsenceNeedsATerminatingNamespaceListedEmpty"},
 		Cause:    "a namespace with an object left counted as absent"},
 	{Name: "the barrier does not record the resources it admits", Edits: []mutationtest.Edit{

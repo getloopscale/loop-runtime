@@ -6,6 +6,7 @@ package deliveryadmission_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -22,9 +23,9 @@ import (
 // ConfigMaps of the platform namespace, reads the environments' namespaces, creates the
 // AnalysisRuns of a promotion, reads and checks the scale of a paused Deployment and the
 // registration of the guard that holds it, and proves a root has no dependent, or a namespace
-// no object, from a listing of every resource of the namespace (barrier.Verifier), a namespace
-// already gone included. The production RBAC grants
-// that much: the listing reads nothing by name and writes nothing.
+// no object, from a listing of every resource of the namespace (barrier.Verifier). The listing
+// is granted only where the operator holds a namespace (barrier.Writer.Hold), never
+// cluster-wide: the operator reads no Secret of a namespace it does not hold (#1180).
 func TestOperatorHoldsWhatTheBarrierAndTheRetirementNeed(t *testing.T) {
 	c := startCell(t)
 	ctx := context.Background()
@@ -78,17 +79,20 @@ func TestOperatorHoldsWhatTheBarrierAndTheRetirementNeed(t *testing.T) {
 		{delivery.Name, "update", "apps", "deployments/scale", true},
 		{"", "get", "admissionregistration.k8s.io", "validatingwebhookconfigurations", true},
 		{"", "update", "admissionregistration.k8s.io", "validatingwebhookconfigurations", false},
-		// The listing of every resource of a delivery namespace: the dependents cert-manager
-		// derives (Secrets, CertificateRequests) and those of the workload controllers.
-		{delivery.Name, "list", "", "secrets", true},
-		{delivery.Name, "list", "cert-manager.io", "certificaterequests", true},
-		{delivery.Name, "list", "apps", "controllerrevisions", true},
-		{delivery.Name, "list", "", "serviceaccounts", true},
-		// A namespace already gone: an object admitted before its deletion can still be
-		// stored there, and no RoleBinding of its own is left to grant the listing.
-		{"gone-namespace", "list", "", "secrets", true},
-		{"gone-namespace", "list", "argoproj.io", "analysisruns", true},
-		// The listing reads no object by name and writes none.
+		// No listing of Secrets, nor of every resource, without a hold: not cluster-wide,
+		// not in a namespace it does not hold.
+		{"", "list", "", "secrets", false},
+		{"", "watch", "", "secrets", false},
+		{"", "get", "", "secrets", false},
+		{delivery.Name, "list", "", "secrets", false},
+		{"kube-system", "list", "", "secrets", false},
+		{"gone-namespace", "list", "", "secrets", false},
+		{delivery.Name, "list", "cert-manager.io", "certificaterequests", false},
+		// The hold: the operator creates the RoleBinding of the inventory, reads it and
+		// releases it, and may bind that one ClusterRole.
+		{delivery.Name, "create", "rbac.authorization.k8s.io", "rolebindings", true},
+		{delivery.Name, "delete", "rbac.authorization.k8s.io", "rolebindings", false},
+		// Nothing read or written by name.
 		{delivery.Name, "get", "", "secrets", false},
 		{delivery.Name, "create", "", "secrets", false},
 		{delivery.Name, "update", "", "secrets", false},
@@ -101,6 +105,52 @@ func TestOperatorHoldsWhatTheBarrierAndTheRetirementNeed(t *testing.T) {
 			t.Errorf("the cell operator %s %s.%s in %q: allowed %v, want %v", want.verb, want.resource, want.group, want.namespace, got, want.allowed)
 		}
 	}
+}
+
+// The operator holds a delivery namespace with the RoleBinding of the inventory, made by its
+// own barrier write (barrier.Writer.Hold): there, and only there, it lists every resource,
+// Secrets included, until it releases the hold. It cannot bind the inventory to anyone else,
+// nor bind it outside the delivery namespaces.
+func TestOperatorListsOnlyTheNamespacesItHolds(t *testing.T) {
+	c := startCell(t)
+	c.waitForPolicies(t)
+	ctx := context.Background()
+	held := c.namespace(t, "shop-production-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
+	other := c.namespace(t, "shop-production-b", tenantA, 1, loopruntimev1.NamespaceRoleApp)
+	self := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: operatorSA, Namespace: platformNamespace}
+	hold := func(ns string, subject rbacv1.Subject, name string) *rbacv1.RoleBinding {
+		return &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Finalizers: []string{barrier.HoldFinalizer}},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: barrier.InventoryRole},
+			Subjects:   []rbacv1.Subject{subject},
+		}
+	}
+	c.awaitRefusal(t, "the operator-holds policy", func() error {
+		return c.operator.Create(ctx, hold(other.Name, self, "another"), client.DryRunAll)
+	}, holdsPolicy, "binds only the inventory ClusterRole")
+	rb := hold(held.Name, self, barrier.HoldName)
+	expectAllowed(t, "the operator holds a delivery namespace", c.operator.Create(ctx, rb))
+	deadline := time.Now().Add(propagationDeadline)
+	for err := c.operator.List(ctx, &corev1.SecretList{}, client.InNamespace(held.Name)); err != nil; err = c.operator.List(ctx, &corev1.SecretList{}, client.InNamespace(held.Name)) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the operator cannot list the namespace it holds: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	expectRBAC(t, "the operator lists the Secrets of a namespace it does not hold", c.operator.List(ctx, &corev1.SecretList{}, client.InNamespace(other.Name)))
+	expectRBAC(t, "the operator reads a Secret by name in the held namespace", c.operator.Get(ctx, client.ObjectKey{Namespace: held.Name, Name: "any"}, &corev1.Secret{}))
+	expectPolicy(t, "the operator binds the inventory to another user", c.operator.Create(ctx, hold(other.Name, rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "default", Namespace: other.Name}, barrier.HoldName)),
+		holdsPolicy, "binds only the inventory ClusterRole")
+	expectPolicy(t, "the operator holds a namespace under another name", c.operator.Create(ctx, hold(other.Name, self, "another")), holdsPolicy, "binds only the inventory ClusterRole")
+	expectPolicy(t, "the operator holds a namespace outside the deliveries", c.operator.Create(ctx, hold("kube-system", self, barrier.HoldName)), namespacesPolicy, "writes only into the delivery namespaces")
+
+	// The release: an update that removes the finalizer.
+	if err := c.operator.Get(ctx, client.ObjectKeyFromObject(rb), rb); err != nil {
+		t.Fatal(err)
+	}
+	rb.Finalizers = nil
+	expectAllowed(t, "the operator releases its hold", c.operator.Update(ctx, rb))
+	expectRBAC(t, "the operator deletes its hold", c.operator.Delete(ctx, rb))
 }
 
 // The barrier's write record lives in ConfigMaps of the platform namespace, which carries no
