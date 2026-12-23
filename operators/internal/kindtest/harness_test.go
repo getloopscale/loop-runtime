@@ -109,6 +109,8 @@ var (
 	earlyHolds = &holdPoint{mark: true}
 	// decisions are the barrier's answers to the writes of cert-manager.
 	decisions = &decisionLog{}
+	// controllerAnswers are the barrier's answers to the writes of External Secrets.
+	controllerAnswers = &answerLog{user: externalSecretsUser}
 	// scaleHolds holds a write of /scale by the HPA controller after the guard admitted it.
 	scaleHolds = &holdPoint{}
 	// producerHolds holds a CREATE of a workload controller (a Pod, ReplicaSet, EndpointSlice
@@ -337,7 +339,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/barrier", decisions.record(handler))
+	mux.Handle("/barrier", decisions.record(controllerAnswers.record(handler)))
 	mux.HandleFunc("/hold", holds.serve)
 	mux.HandleFunc("/hold-secret", secretHolds.serve)
 	mux.HandleFunc("/hold-early", earlyHolds.serve)
@@ -854,6 +856,66 @@ func (d *decisionLog) record(next http.Handler) http.Handler {
 		}
 		d.decided <- out
 		d.decided = nil
+	})
+}
+
+// answerLog keeps the barrier's answers to the writes of one user.
+type answerLog struct {
+	user    string
+	mu      sync.Mutex
+	answers []answer
+}
+
+// answer is the barrier's answer to one write.
+type answer struct {
+	Allowed                    bool
+	Message                    string
+	Operation, Namespace, Name string
+}
+
+// refused returns the barrier's last refusal of a write of the object namespace/name.
+func (l *answerLog) refused(namespace, name string) (answer, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i := len(l.answers) - 1; i >= 0; i-- {
+		if a := l.answers[i]; !a.Allowed && a.Namespace == namespace && a.Name == name {
+			return a, true
+		}
+	}
+	return answer{}, false
+}
+
+// record serves the barrier through next and keeps its answers to the user.
+func (l *answerLog) record(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		rec := httptest.NewRecorder()
+		next.ServeHTTP(rec, r)
+		var req, resp admissionv1.AdmissionReview
+		if json.Unmarshal(body, &req) == nil && json.Unmarshal(rec.Body.Bytes(), &resp) == nil &&
+			req.Request != nil && resp.Response != nil && req.Request.UserInfo.Username == l.user {
+			var obj struct {
+				Metadata metav1.ObjectMeta `json:"metadata"`
+			}
+			_ = json.Unmarshal(req.Request.Object.Raw, &obj)
+			a := answer{Allowed: resp.Response.Allowed, Operation: string(req.Request.Operation), Namespace: req.Request.Namespace, Name: obj.Metadata.Name}
+			if resp.Response.Result != nil {
+				a.Message = resp.Response.Result.Message
+			}
+			l.mu.Lock()
+			l.answers = append(l.answers, a)
+			l.mu.Unlock()
+		}
+		for k, v := range rec.Header() {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
 	})
 }
 
