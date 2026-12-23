@@ -9,8 +9,11 @@
 
 BEGIN;
 
-ALTER TABLE delivery_cell_states NO FORCE ROW LEVEL SECURITY;
+-- The tables are locked in the order the delivery functions take them, commands before
+-- cell states, so a reader in that order waits for the migration instead of deadlocking.
+LOCK TABLE delivery_commands, delivery_cell_states IN ACCESS EXCLUSIVE MODE;
 ALTER TABLE delivery_commands NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE delivery_cell_states NO FORCE ROW LEVEL SECURITY;
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM delivery_cell_states)
