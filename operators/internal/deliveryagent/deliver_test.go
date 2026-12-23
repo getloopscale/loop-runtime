@@ -670,7 +670,7 @@ func (w *recordRace) Create(ctx context.Context, obj client.Object, opts ...clie
 }
 
 // An apply the registration approved when the agent took it, and that a tombstone
-// recorded right after leaves without authority (StatusBinding.tla: Target, then
+// recorded right after leaves without authority (StatusBinding.tla: Claim, then
 // WriteRefused and a new Claim, or WriteFailed, or AgentWrite). The tenant controller derives no
 // parameter from a tombstoned registration (EnvironmentRegistration.ParameterFor), so
 // once the parameter is gone the admission policy refuses the write and the apply ends
