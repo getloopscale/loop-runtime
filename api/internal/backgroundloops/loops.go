@@ -33,6 +33,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/scaling"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	"github.com/getloopscale/loop-runtime/api/internal/sse"
+	"github.com/getloopscale/loop-runtime/api/internal/tenantregistry"
 	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 )
 
@@ -342,17 +343,22 @@ func NewImageSizeCap(ctx context.Context, cfg config.Config, workerPool *db.PgxA
 	}, nil
 }
 
-// NewTenantRepositories builds the deleter of tenant image repositories (#1018); nil, nil
+// NewTenantRepositories builds the lister and deleter of tenant image repositories (#1018); nil, nil
 // when the tenant registry is not ECR.
 func NewTenantRepositories(ctx context.Context, cfg config.Config) (registrycleanup.Repositories, error) {
 	if !cfg.TenantRegistryECR {
 		return nil, nil
 	}
-	repositories, err := registrycleanup.NewECRFromEnvironment(ctx, cfg.RegistryURL)
+	clients, err := tenantregistry.NewAWSFromEnvironment(ctx, cfg.TenantRegistryRoleARN, cfg.TenantRegistrySessionSeconds)
 	if err != nil {
 		return nil, fmt.Errorf("tenant registry cleanup: %w", err)
 	}
-	return repositories, nil
+	// The API's role lists the registry; only a tenant's session deletes its repositories.
+	return registrycleanup.ECRRepositories{
+		List:      clients.Own(),
+		ClientFor: func(tenant string) registrycleanup.DeleteAPI { return clients.Tenant(tenant) },
+		Prefix:    registrycleanup.PrefixOf(cfg.RegistryURL),
+	}, nil
 }
 
 // CNAMETarget is the hostname custom domains must CNAME to.

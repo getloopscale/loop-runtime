@@ -553,7 +553,7 @@ func setupOrchestrator(
 	// during deletion (DF-2.1).
 	var projectRegistry projects.ProjectDeleteRegistry
 	if tenantRepositories != nil {
-		projectRegistry = registrycleanup.ProjectRegistry{Lister: projectDeletionStore, Repositories: tenantRepositories}
+		projectRegistry = registrycleanup.ProjectRegistry{Repositories: tenantRepositories}
 	}
 	projectDeleter := projects.NewProjectDeleter(projects.ProjectDeleterDeps{
 		BuildStore:        stores.BuildStore,

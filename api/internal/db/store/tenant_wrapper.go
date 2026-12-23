@@ -126,11 +126,6 @@ func (s *TenantStoreSqlc) DeleteTenantsFKOrdered(ctx context.Context, tenantIDs 
 		return counts, fmt.Errorf("tenant store: lock the tenants to evict: %w", err)
 	}
 	steps := []step{
-		// The builds name the team's image repositories: queue those before the builds go,
-		// in this transaction, for the registry cleanup to delete (#1018).
-		{"registry_repositories", func() (int64, error) {
-			return (&PostgresRegistryRepositoryQueue{}).QueueTeam(ctx, dbtx, tenantIDs)
-		}, &counts.RegistryRepositories},
 		// The tenants' source archives cascade away with them; queue the removal of their
 		// objects first, in this transaction, or the collector never finds them again.
 		{"source_archives", func() (int64, error) {
