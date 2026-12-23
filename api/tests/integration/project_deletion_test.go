@@ -6,7 +6,6 @@ package integration
 import (
 	"context"
 	"database/sql"
-	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -260,91 +259,38 @@ func claimOurs(t *testing.T, f projectDeletionFixture, ctx context.Context) []po
 	return ours
 }
 
-// A project's repositories are the ones its builds pushed to, less one a live project of
-// the same team shares: "web" with app "api-x" and "web-api" with app "x".
-func TestProjectDeletionRepositoriesSkipOnesALiveProjectShares(t *testing.T) {
+// The sweep keeps the repositories of a project id that exists or whose deletion runs, and
+// takes the others: a deleted project, and an id the database never had.
+func TestProjectDeletionLiveProjectsAreTheExistingAndTheDeleting(t *testing.T) {
 	f := newProjectDeletionFixture(t)
-	web := f.createProject(t, pdTenant, "web")
-	f.pushBuild(t, pdTenant, "web", 0, "api-x", "front")
-	f.pushBuild(t, pdTenant, "web-api", 0, "x")
-	f.pushBuild(t, pdOther, "web", 0, "front")
-
-	got, err := f.deletions.ProjectRegistryRepositories(asTenant(pdTenant), pdTenant, "web", web.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{pdTenant + "/web-front"}; !equalStrings(got, want) {
-		t.Errorf("repositories of web = %v, want %v", got, want)
-	}
-}
-
-// The sweep takes only repositories whose project the database confirms deleted, and not
-// one it already deleted after the last push.
-func TestProjectDeletionSweepTakesOnlyDeletedProjects(t *testing.T) {
-	f := newProjectDeletionFixture(t)
-	f.pushBuild(t, pdTenant, "gone", 2*time.Hour, "app")
-	f.pushBuild(t, pdTenant, "fresh-gone", 0, "app")
-	f.pushBuild(t, pdTenant, "live", 2*time.Hour, "app")
-	f.deleteProjectRow(t, pdTenant, "gone")
-	f.deleteProjectRow(t, pdTenant, "fresh-gone")
 	ctx := context.Background()
-
-	got := sweepOurs(t, f, ctx)
-	if want := []string{pdTenant + "/gone-app"}; !equalStrings(got, want) {
-		t.Fatalf("sweep candidates = %v, want %v (a live project and a recent push stay)", got, want)
-	}
-
-	if err := f.queue.Queue(ctx, ports.QueuedRegistryRepository{RepositoryPath: pdTenant + "/gone-app", TenantID: pdTenant, ProjectName: "gone"}, ports.RegistryDeletionSweep); err != nil {
-		t.Fatal(err)
-	}
-	if got := sweepOurs(t, f, ctx); len(got) != 0 {
-		t.Fatalf("a queued repository is a candidate again: %v", got)
-	}
-	if err := f.queue.MarkDeleted(ctx, ports.QueuedRegistryRepository{RepositoryPath: pdTenant + "/gone-app", TenantID: pdTenant}); err != nil {
-		t.Fatal(err)
-	}
-	if got := sweepOurs(t, f, ctx); len(got) != 0 {
-		t.Fatalf("a repository deleted after its last push is a candidate again: %v", got)
-	}
-
-	// A project of the same name, created and deleted again, pushed after that delete.
-	f.pushBuild(t, pdTenant, "gone", 90*time.Minute, "app")
+	live := f.createProject(t, pdTenant, "live")
+	gone := f.createProject(t, pdTenant, "gone")
+	deleting := f.createProject(t, pdTenant, "deleting")
 	f.deleteProjectRow(t, pdTenant, "gone")
-	if _, err := f.seed.Exec(`UPDATE registry_repository_deletions SET deleted_at = now() - interval '2 hours' WHERE repository_path = $1`, pdTenant+"/gone-app"); err != nil {
+	if _, err := f.deletions.Request(asTenant(pdTenant), request(deleting, "")); err != nil {
 		t.Fatal(err)
 	}
-	if got := sweepOurs(t, f, ctx); !equalStrings(got, []string{pdTenant + "/gone-app"}) {
-		t.Fatalf("a repository pushed to after its delete: candidates %v, want it again", got)
-	}
-}
 
-func sweepOurs(t *testing.T, f projectDeletionFixture, ctx context.Context) []string {
-	t.Helper()
-	all, err := f.queue.SweepCandidates(ctx, time.Hour, 1000)
+	got, err := f.queue.LiveProjects(ctx, []string{live.ID, gone.ID, deleting.ID, "proj-neverexisted"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ours []string
-	for _, c := range all {
-		if c.TenantID == pdTenant || c.TenantID == pdOther {
-			ours = append(ours, c.RepositoryPath)
-		}
+	if !got[live.ID] || got[gone.ID] || !got[deleting.ID] || got["proj-neverexisted"] || len(got) != 2 {
+		t.Errorf("live projects = %v, want only %s and %s", got, live.ID, deleting.ID)
 	}
-	sort.Strings(ours)
-	return ours
 }
 
-// The registry loop drains due rows once, leaves a live project's repository alone, and a
-// row it deleted stays as the record that stops the sweep.
+// The registry loop drains due rows once, and a repository whose project exists is in use.
 func TestProjectDeletionRegistryQueueDrain(t *testing.T) {
 	f := newProjectDeletionFixture(t)
-	f.pushBuild(t, pdTenant, "live", 0, "app")
+	live := f.createProject(t, pdTenant, "live")
 	ctx := context.Background()
 	for _, r := range []ports.QueuedRegistryRepository{
-		{RepositoryPath: pdTenant + "/gone-app", TenantID: pdTenant, ProjectName: "gone"},
-		{RepositoryPath: pdTenant + "/live-app", TenantID: pdTenant, ProjectName: "live"},
+		{RepositoryPath: pdTenant + "/proj-gone/app", TenantID: pdTenant, ProjectRef: "proj-gone"},
+		{RepositoryPath: pdTenant + "/" + live.ID + "/app", TenantID: pdTenant, ProjectRef: live.ID},
 	} {
-		if err := f.queue.Queue(ctx, r, ports.RegistryDeletionTeam); err != nil {
+		if err := f.queue.Queue(ctx, r, ports.RegistryDeletionSweep); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -361,7 +307,7 @@ func TestProjectDeletionRegistryQueueDrain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if inUse != (r.ProjectName == "live") {
+		if inUse != (r.ProjectRef == live.ID) {
 			t.Errorf("%s in use = %v", r.RepositoryPath, inUse)
 		}
 	}
@@ -426,54 +372,6 @@ func TestProjectDeletionHoldsDeploysToWhatItDeletes(t *testing.T) {
 	active, err := f.deletions.ListActive(ctx, pdTenant)
 	if err != nil || len(active) != 1 || active[0].Environment != "" {
 		t.Errorf("running deletions %+v (%v): want only the whole project's", active, err)
-	}
-}
-
-// A succeeded build of the project that names no app pushed to a repository no path names;
-// the deletion counts it and refuses before deleting anything (#1018). A build of a deleted
-// project of the same name does not count: that deletion is over. Nor does one of another
-// project or another team.
-func TestProjectDeletionCountsOnlyTheProjectsOwnBuildsThatNameNoApp(t *testing.T) {
-	f := newProjectDeletionFixture(t)
-	f.pushBuild(t, pdTenant, "web", 0) // a deleted predecessor's build
-	f.deleteProjectRow(t, pdTenant, "web")
-	web := f.createProject(t, pdTenant, "web")
-	f.pushBuild(t, pdTenant, "web", 0, "front")
-	f.pushBuild(t, pdTenant, "web-api", 0)
-	f.pushBuild(t, pdOther, "web", 0)
-
-	got, err := f.deletions.ProjectBuildsWithoutApps(asTenant(pdTenant), pdTenant, "web", web.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != 0 {
-		t.Errorf("builds of web that push where no path names = %d, want 0 (the predecessor's does not count)", got)
-	}
-
-	f.pushBuild(t, pdTenant, "web", 0)
-	if got, err = f.deletions.ProjectBuildsWithoutApps(asTenant(pdTenant), pdTenant, "web", web.ID); err != nil || got != 1 {
-		t.Errorf("after a build of web that names no app: %d, %v; want 1", got, err)
-	}
-}
-
-// A GitHub descriptor's app name is not checked (#1228). A name no app can have, such as
-// "backend/api", yields no repository path, which the registry deleter would refuse on every
-// attempt, and its succeeded build counts as one the deletion cannot name.
-func TestProjectDeletionNamesNoRepositoryFromAnInvalidAppName(t *testing.T) {
-	f := newProjectDeletionFixture(t)
-	web := f.createProject(t, pdTenant, "web")
-	f.pushBuild(t, pdTenant, "web", 0, "front", "backend/api")
-
-	repositories, err := f.deletions.ProjectRegistryRepositories(asTenant(pdTenant), pdTenant, "web", web.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{pdTenant + "/web-front"}; !equalStrings(repositories, want) {
-		t.Errorf("repositories of web = %v, want %v", repositories, want)
-	}
-	got, err := f.deletions.ProjectBuildsWithoutApps(asTenant(pdTenant), pdTenant, "web", web.ID)
-	if err != nil || got != 1 {
-		t.Errorf("builds of web with an invalid app name = %d, %v; want 1", got, err)
 	}
 }
 

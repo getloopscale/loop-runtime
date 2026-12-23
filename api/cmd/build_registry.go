@@ -7,14 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/aws-sdk-go-v2/service/ecr"
-	"github.com/aws/aws-sdk-go-v2/service/sts"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds"
 	"github.com/getloopscale/loop-runtime/api/internal/config"
@@ -43,39 +37,27 @@ func newBuildRegistry(ctx context.Context, cfg config.Config) (builds.BuildRegis
 	if err != nil {
 		return nil, err
 	}
-	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("load AWS configuration for the tenant registry: %w", err)
-	}
-	stsClient := sts.NewFromConfig(awsCfg)
-	identity, err := stsClient.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
-	if err != nil {
-		return nil, fmt.Errorf("read the API's AWS account: %w", err)
-	}
-	sessions, err := tenantregistry.NewSessions(stsClient, cfg.TenantRegistryRoleARN, time.Duration(cfg.TenantRegistrySessionSeconds)*time.Second)
+	clients, err := tenantregistry.NewAWSFromEnvironment(ctx, cfg.TenantRegistryRoleARN, cfg.TenantRegistrySessionSeconds)
 	if err != nil {
 		return nil, err
-	}
-	clientFor := func(creds aws.CredentialsProvider) *ecr.Client {
-		return ecr.NewFromConfig(awsCfg, func(o *ecr.Options) { o.Credentials = creds })
 	}
 	return tenantregistry.ECRBuildRegistry{
 		Repositories: &tenantregistry.Repositories{
 			Registry:  registry,
-			ClientFor: func(tenant string) tenantregistry.RepositoryAPI { return clientFor(sessions.Provider(tenant)) },
+			ClientFor: func(tenant string) tenantregistry.RepositoryAPI { return clients.Tenant(tenant) },
 			Lifecycle: tenantregistry.Lifecycle{
 				UntaggedExpireDays: cfg.TenantRegistryUntaggedExpireDays,
 				KeepTaggedCount:    cfg.TenantRegistryKeepTaggedCount,
 			},
 			KMSKeyARN: cfg.TenantRegistryKMSKeyARN,
-			Account:   aws.ToString(identity.Account),
-			Region:    awsCfg.Region,
+			Account:   clients.Account,
+			Region:    clients.Config.Region,
 		},
 		Push: &tenantregistry.PushCredentials{
-			Sessions:     sessions,
+			Sessions:     clients.Sessions,
 			RegistryHost: registry.Host,
 			TokenAPIFor: func(creds aws.Credentials) tenantregistry.TokenAPI {
-				return clientFor(credentials.StaticCredentialsProvider{Value: creds})
+				return clients.WithCredentials(creds)
 			},
 		},
 	}, nil

@@ -348,6 +348,37 @@ func (q *Queries) ListActiveProjectDeletions(ctx context.Context, db DBTX, tenan
 	return items, nil
 }
 
+const liveProjectRefs = `-- name: LiveProjectRefs :many
+SELECT p.id::text AS project_ref FROM projects p WHERE p.id = ANY($1::text[])
+UNION
+SELECT d.project_id::text FROM project_deletions d
+WHERE d.project_id = ANY($1::text[]) AND d.state = 'deleting'
+`
+
+// tenantpredicate:exempt
+// Cross-tenant pool: the registry sweep. Which of the project ids it found in the registry
+// name a project that exists, or one whose deletion is running (that deletion deletes its
+// repositories itself). Project ids are unique across tenants.
+func (q *Queries) LiveProjectRefs(ctx context.Context, db DBTX, projectRefs []string) ([]string, error) {
+	rows, err := db.Query(ctx, liveProjectRefs, projectRefs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var project_ref string
+		if err := rows.Scan(&project_ref); err != nil {
+			return nil, err
+		}
+		items = append(items, project_ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markRegistryRepositoryDeleted = `-- name: MarkRegistryRepositoryDeleted :exec
 UPDATE registry_repository_deletions
 SET deleted_at = now(), last_error = ''
@@ -362,90 +393,6 @@ type MarkRegistryRepositoryDeletedParams struct {
 func (q *Queries) MarkRegistryRepositoryDeleted(ctx context.Context, db DBTX, arg MarkRegistryRepositoryDeletedParams) error {
 	_, err := db.Exec(ctx, markRegistryRepositoryDeleted, arg.TenantID, arg.RepositoryPath)
 	return err
-}
-
-const projectBuildsWithoutApps = `-- name: ProjectBuildsWithoutApps :one
-SELECT count(*)::bigint AS unnamed
-FROM builds b
-WHERE b.tenant_id = $1 AND b.project_ref = $2::text AND b.status = 'SUCCEEDED'
-  AND (
-    NOT EXISTS (
-      SELECT 1
-      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec)
-      WHERE ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
-    )
-    OR EXISTS (
-      SELECT 1
-      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec)
-      WHERE ba.spec->>'name' IS NULL OR ba.spec->>'name' !~ '^[a-z][a-z0-9-]{0,62}$'
-    )
-  )
-`
-
-type ProjectBuildsWithoutAppsParams struct {
-	TenantID  string `json:"tenant_id"`
-	ProjectID string `json:"project_id"`
-}
-
-// Request pool, tenant scoped. The project's own succeeded builds (project_ref) that pushed
-// to a repository the deletion cannot name: their apps_spec names no app, or names one that
-// is not an app name (validation.ValidateAppName), which the listing above leaves out. A
-// submission records apps_spec in the transaction that inserts the build, so such a build is
-// one from before apps_spec existed or a GitHub descriptor's unchecked name (#1228). Builds
-// of a deleted project of the same name do not count: that deletion is over.
-func (q *Queries) ProjectBuildsWithoutApps(ctx context.Context, db DBTX, arg ProjectBuildsWithoutAppsParams) (int64, error) {
-	row := db.QueryRow(ctx, projectBuildsWithoutApps, arg.TenantID, arg.ProjectID)
-	var unnamed int64
-	err := row.Scan(&unnamed)
-	return unnamed, err
-}
-
-const projectRegistryRepositories = `-- name: ProjectRegistryRepositories :many
-SELECT DISTINCT (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name'))::text AS repository_path
-FROM builds b
-JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
-WHERE b.tenant_id = $1 AND b.project_id = $2
-  AND NOT EXISTS (
-    SELECT 1
-    FROM builds b2
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b2.apps_spec) = 'array' THEN b2.apps_spec ELSE '[]'::jsonb END) AS ba2(spec) ON ba2.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
-    JOIN projects p ON p.tenant_id = b2.tenant_id AND p.name = b2.project_id
-    WHERE b2.tenant_id = b.tenant_id
-      AND p.id <> $3::text
-      AND b2.project_id || '-' || (ba2.spec->>'name') = b.project_id || '-' || (ba.spec->>'name')
-  )
-ORDER BY 1
-`
-
-type ProjectRegistryRepositoriesParams struct {
-	TenantID    string `json:"tenant_id"`
-	ProjectName string `json:"project_name"`
-	ProjectID   string `json:"project_id"`
-}
-
-// Request pool, tenant scoped. The repositories under the registry prefix the project's
-// builds pushed to (<tenant>/<project>-<app>, naming.ImageTag; the apps are the build's
-// apps_spec, which a deploy records at submission), less any that a build of
-// another live project of the tenant also pushed to: "web" with app "api-x" and "web-api"
-// with app "x" share one repository, and deleting one project must not delete the other's.
-func (q *Queries) ProjectRegistryRepositories(ctx context.Context, db DBTX, arg ProjectRegistryRepositoriesParams) ([]string, error) {
-	rows, err := db.Query(ctx, projectRegistryRepositories, arg.TenantID, arg.ProjectName, arg.ProjectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var repository_path string
-		if err := rows.Scan(&repository_path); err != nil {
-			return nil, err
-		}
-		items = append(items, repository_path)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const queueRegistryRepository = `-- name: QueueRegistryRepository :exec
@@ -476,55 +423,22 @@ func (q *Queries) QueueRegistryRepository(ctx context.Context, db DBTX, arg Queu
 	return err
 }
 
-const queueTeamRegistryRepositories = `-- name: QueueTeamRegistryRepositories :execrows
-INSERT INTO registry_repository_deletions (repository_path, tenant_id, project_name, reason)
-SELECT DISTINCT ON (path) path, tenant_id, project_name, 'team'
-FROM (
-    SELECT (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name'))::text AS path,
-           b.tenant_id, b.project_id AS project_name
-    FROM builds b
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
-    WHERE b.tenant_id = ANY($1::text[])
-) r
-ORDER BY path
-ON CONFLICT (repository_path) DO UPDATE
-SET reason = EXCLUDED.reason, requested_at = now(), attempts = 0, next_attempt_at = now(),
-    last_error = '', deleted_at = NULL
-WHERE registry_repository_deletions.deleted_at IS NOT NULL
-`
-
-// tenantpredicate:exempt
-// Cross-tenant pool, inside a team purge, before its builds are deleted: queues every
-// repository the teams' builds pushed to. A repository already queued and not yet deleted
-// keeps its row.
-func (q *Queries) QueueTeamRegistryRepositories(ctx context.Context, db DBTX, tenantIds []string) (int64, error) {
-	result, err := db.Exec(ctx, queueTeamRegistryRepositories, tenantIds)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const registryRepositoryInUse = `-- name: RegistryRepositoryInUse :one
 SELECT EXISTS (
-    SELECT 1
-    FROM builds b
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
-    JOIN projects p ON p.tenant_id = b.tenant_id AND p.name = b.project_id
-    WHERE b.tenant_id = $1
-      AND (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name')) = $2::text
+    SELECT 1 FROM projects p
+    WHERE p.tenant_id = $1 AND p.id = $2::text
 )::boolean AS in_use
 `
 
 type RegistryRepositoryInUseParams struct {
-	TenantID       string `json:"tenant_id"`
-	RepositoryPath string `json:"repository_path"`
+	TenantID   string `json:"tenant_id"`
+	ProjectRef string `json:"project_ref"`
 }
 
-// Whether a build of a live project of the tenant pushed to the repository: then it is not
-// deleted, whatever queued it.
+// Whether the repository's project (its project id, the column project_name) exists in the
+// tenant: then it is not deleted, whatever queued it.
 func (q *Queries) RegistryRepositoryInUse(ctx context.Context, db DBTX, arg RegistryRepositoryInUseParams) (bool, error) {
-	row := db.QueryRow(ctx, registryRepositoryInUse, arg.TenantID, arg.RepositoryPath)
+	row := db.QueryRow(ctx, registryRepositoryInUse, arg.TenantID, arg.ProjectRef)
 	var in_use bool
 	err := row.Scan(&in_use)
 	return in_use, err
@@ -600,77 +514,4 @@ type SetProjectDeletionStepParams struct {
 func (q *Queries) SetProjectDeletionStep(ctx context.Context, db DBTX, arg SetProjectDeletionStepParams) error {
 	_, err := db.Exec(ctx, setProjectDeletionStep, arg.Step, arg.TenantID, arg.ID)
 	return err
-}
-
-const sweepDeletedProjectRepositories = `-- name: SweepDeletedProjectRepositories :many
-SELECT c.path::text AS repository_path, c.tenant_id, c.project_name
-FROM (
-    SELECT (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name'))::text AS path,
-           b.tenant_id, b.project_id AS project_name,
-           max(b.created_at) AS last_push,
-           bool_and(b.project_ref IS NULL) AS project_deleted
-    FROM builds b
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
-    GROUP BY 1, 2, 3
-) c
-WHERE c.project_deleted
-  AND c.last_push < now() - make_interval(secs => $1::double precision)
-  AND NOT EXISTS (
-    SELECT 1 FROM projects p
-    WHERE p.tenant_id = c.tenant_id AND p.name = c.project_name
-  )
-  AND NOT EXISTS (
-    SELECT 1
-    FROM builds b2
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b2.apps_spec) = 'array' THEN b2.apps_spec ELSE '[]'::jsonb END) AS ba2(spec) ON ba2.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
-    JOIN projects p ON p.tenant_id = b2.tenant_id AND p.name = b2.project_id
-    WHERE b2.tenant_id = c.tenant_id
-      AND (b2.tenant_id || '/' || b2.project_id || '-' || (ba2.spec->>'name')) = c.path
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM project_deletions d
-    WHERE d.tenant_id = c.tenant_id AND d.project_name = c.project_name AND d.state = 'deleting'
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM registry_repository_deletions r
-    WHERE r.repository_path = c.path AND (r.deleted_at IS NULL OR r.deleted_at >= c.last_push)
-  )
-ORDER BY 1
-LIMIT $2
-`
-
-type SweepDeletedProjectRepositoriesParams struct {
-	SettleSeconds float64 `json:"settle_seconds"`
-	Batch         int32   `json:"batch"`
-}
-
-type SweepDeletedProjectRepositoriesRow struct {
-	RepositoryPath string `json:"repository_path"`
-	TenantID       string `json:"tenant_id"`
-	ProjectName    string `json:"project_name"`
-}
-
-// tenantpredicate:exempt
-// Cross-tenant pool: the registry sweep. A repository whose project the database confirms
-// deleted: every build that pushed to it lost its project row (project_ref set to NULL when
-// the row was deleted), no live project's build pushed to it, no deletion of that project is
-// running, the last push is older than @settle_seconds, and it was not deleted since.
-func (q *Queries) SweepDeletedProjectRepositories(ctx context.Context, db DBTX, arg SweepDeletedProjectRepositoriesParams) ([]SweepDeletedProjectRepositoriesRow, error) {
-	rows, err := db.Query(ctx, sweepDeletedProjectRepositories, arg.SettleSeconds, arg.Batch)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []SweepDeletedProjectRepositoriesRow
-	for rows.Next() {
-		var i SweepDeletedProjectRepositoriesRow
-		if err := rows.Scan(&i.RepositoryPath, &i.TenantID, &i.ProjectName); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }

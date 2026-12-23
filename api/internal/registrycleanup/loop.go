@@ -19,13 +19,16 @@ type Queue interface {
 	MarkDeleted(ctx context.Context, r ports.QueuedRegistryRepository) error
 	Drop(ctx context.Context, r ports.QueuedRegistryRepository) error
 	Defer(ctx context.Context, r ports.QueuedRegistryRepository, next time.Time, lastError string) error
-	SweepCandidates(ctx context.Context, settle time.Duration, batch int32) ([]ports.QueuedRegistryRepository, error)
+	// LiveProjects returns which of refs name a project that exists or whose deletion runs.
+	LiveProjects(ctx context.Context, refs []string) (map[string]bool, error)
 	Queue(ctx context.Context, r ports.QueuedRegistryRepository, reason string) error
 }
 
-// Repositories deletes a tenant repository; found is false when it was already gone.
+// Repositories lists the tenant repositories of the registry, all or a project's, and
+// deletes one; found is false when it was already gone.
 type Repositories interface {
-	DeleteRepository(ctx context.Context, path string) (found bool, err error)
+	Repositories(ctx context.Context) ([]Repository, error)
+	ProjectRepositories
 }
 
 const (
@@ -34,8 +37,9 @@ const (
 	drainLease    = 5 * time.Minute
 	minBackoff    = time.Minute
 	maxBackoff    = time.Hour
-	// sweepSettle leaves alone a repository pushed to in the last hour, so a project deleted
-	// and created again under its name has time to show as live.
+	// sweepSettle leaves alone a repository created in the last hour: the API creates it
+	// after it records the build, so its project is already live, and the hour covers any
+	// lag between the registry and the database.
 	sweepSettle   = time.Hour
 	sweepInterval = time.Hour
 	sweepBatch    = 100
@@ -100,7 +104,7 @@ func (l *Loop) deleteOne(ctx context.Context, r ports.QueuedRegistryRepository) 
 	inUse, err := l.Queue.InUse(ctx, r)
 	if err == nil && inUse {
 		metrics.RegistryRepositoryDeletions.WithLabelValues(r.Reason, "in_use").Inc()
-		log.Warn("registry cleanup: a live project pushed to the repository, keeping it")
+		log.Warn("registry cleanup: the repository's project exists, keeping it")
 		if err := l.Queue.Drop(ctx, r); err != nil {
 			log.Error("registry cleanup: drop from the queue", "error", err)
 		}
@@ -130,26 +134,54 @@ func (l *Loop) deleteOne(ctx context.Context, r ports.QueuedRegistryRepository) 
 	}
 }
 
-// Sweep finds repositories whose project the database confirms deleted and queues them,
-// or with DryRun only reports them. It returns how many it found.
+// Sweep lists the registry and queues the repositories whose project id no longer exists,
+// older than the settle time, at most sweepBatch of them; with DryRun it only reports them.
+// It returns how many it found.
 func (l *Loop) Sweep(ctx context.Context) (int, error) {
-	candidates, err := l.Queue.SweepCandidates(ctx, sweepSettle, sweepBatch)
+	all, err := l.Repositories.Repositories(ctx)
 	if err != nil {
 		return 0, err
 	}
-	for _, c := range candidates {
-		log := l.Logger.With("repository", c.RepositoryPath, "tenant_id", c.TenantID, "project", c.ProjectName)
+	settled := l.now().Add(-sweepSettle)
+	var old []Repository
+	seen := map[string]bool{}
+	var refs []string
+	for _, r := range all {
+		if !r.CreatedAt.Before(settled) {
+			continue
+		}
+		old = append(old, r)
+		if !seen[r.ProjectRef] {
+			seen[r.ProjectRef] = true
+			refs = append(refs, r.ProjectRef)
+		}
+	}
+	if len(old) == 0 {
+		return 0, nil
+	}
+	live, err := l.Queue.LiveProjects(ctx, refs)
+	if err != nil {
+		return 0, err
+	}
+	found := 0
+	for _, r := range old {
+		if live[r.ProjectRef] || found == sweepBatch {
+			continue
+		}
+		found++
+		log := l.Logger.With("repository", r.Path, "tenant_id", r.TenantID, "project_ref", r.ProjectRef)
 		if l.DryRun {
 			metrics.RegistryRepositoryDeletions.WithLabelValues(ports.RegistryDeletionSweep, "would_delete").Inc()
 			log.Info("registry cleanup: dry run, would delete the repository of a deleted project")
 			continue
 		}
-		if err := l.Queue.Queue(ctx, c, ports.RegistryDeletionSweep); err != nil {
+		queued := ports.QueuedRegistryRepository{RepositoryPath: r.Path, TenantID: r.TenantID, ProjectRef: r.ProjectRef}
+		if err := l.Queue.Queue(ctx, queued, ports.RegistryDeletionSweep); err != nil {
 			return 0, err
 		}
 		log.Info("registry cleanup: queued the repository of a deleted project")
 	}
-	return len(candidates), nil
+	return found, nil
 }
 
 func (l *Loop) now() time.Time {

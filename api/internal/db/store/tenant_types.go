@@ -37,9 +37,6 @@ type TenantDeletionCounts struct {
 	TenantMembers      int64 `json:"tenant_members"`
 	Tenants            int64 `json:"tenants"`
 	MeteringCursors    int64 `json:"metering_cursors"` // SC-5 (ADR-13) — compute-metering cursor GC
-	// RegistryRepositories counts the image repositories queued for the registry cleanup
-	// (#1018), not rows deleted.
-	RegistryRepositories int64 `json:"registry_repositories"`
 }
 
 // AdminTenantStore is the minimal contract consumed by the admin
