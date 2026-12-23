@@ -14,6 +14,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
+	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
 	"github.com/aws/smithy-go"
 )
 
@@ -61,6 +64,14 @@ func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.manifests[strings.TrimPrefix(rest, "/manifests/")] = body
 		w.WriteHeader(http.StatusCreated)
+	case r.Method == http.MethodGet && strings.HasPrefix(rest, "/manifests/"):
+		manifest, ok := f.manifests[strings.TrimPrefix(rest, "/manifests/")]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+		_, _ = w.Write(manifest)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -152,9 +163,10 @@ func TestIsAccessDeniedTakesOnlyAccessDeniedException(t *testing.T) {
 // The access is read from the API as deployed; a missing piece is an error, never a default.
 func TestParseTenantRegistryAccess(t *testing.T) {
 	config := map[string]string{
-		"LOOP_RUNTIME_TENANT_REGISTRY_ECR":      "true",
-		"REGISTRY_URL":                          "172.29.0.1:9597/loop-runtime-tenants",
-		"LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN": "arn:aws:iam::000000000000:role/loop-runtime-staging-tenant-registry",
+		"LOOP_RUNTIME_TENANT_REGISTRY_ECR":             "true",
+		"REGISTRY_URL":                                 "172.29.0.1:9597/loop-runtime-tenants",
+		"LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN":        "arn:aws:iam::000000000000:role/loop-runtime-staging-tenant-registry",
+		"LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS": "3600",
 	}
 	const apiRole = "arn:aws:iam::000000000000:role/loop-runtime-staging-core-loop-runtime-api"
 	got, err := ParseTenantRegistryAccess(config, apiRole)
@@ -162,7 +174,7 @@ func TestParseTenantRegistryAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.RegistryHost != "172.29.0.1:9597" || got.Prefix != "loop-runtime-tenants" || got.APIRoleARN != apiRole ||
-		got.TenantRegistryRoleARN != config["LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN"] || got.KMSKeyARN != "" {
+		got.TenantRegistryRoleARN != config["LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN"] || got.KMSKeyARN != "" || got.SessionSeconds != 3600 {
 		t.Errorf("access = %+v", got)
 	}
 	for name, mutate := range map[string]func(map[string]string){
@@ -170,6 +182,8 @@ func TestParseTenantRegistryAccess(t *testing.T) {
 		"no prefix":      func(c map[string]string) { c["REGISTRY_URL"] = "172.29.0.1:9597" },
 		"two levels":     func(c map[string]string) { c["REGISTRY_URL"] = "172.29.0.1:9597/a/b" },
 		"no tenant role": func(c map[string]string) { delete(c, "LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN") },
+		"no session":     func(c map[string]string) { delete(c, "LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS") },
+		"bad session":    func(c map[string]string) { c["LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS"] = "1h" },
 	} {
 		bad := map[string]string{}
 		for k, v := range config {
@@ -182,5 +196,54 @@ func TestParseTenantRegistryAccess(t *testing.T) {
 	}
 	if _, err := ParseTenantRegistryAccess(config, ""); err == nil {
 		t.Error("a service account without a role was accepted")
+	}
+}
+
+type recordingAssumeRole struct{ input *sts.AssumeRoleInput }
+
+func (r *recordingAssumeRole) AssumeRoleWithWebIdentity(context.Context, *sts.AssumeRoleWithWebIdentityInput, ...func(*sts.Options)) (*sts.AssumeRoleWithWebIdentityOutput, error) {
+	return nil, errors.New("not used by a tenant session")
+}
+
+func (r *recordingAssumeRole) AssumeRole(_ context.Context, in *sts.AssumeRoleInput, _ ...func(*sts.Options)) (*sts.AssumeRoleOutput, error) {
+	r.input = in
+	return &sts.AssumeRoleOutput{Credentials: &ststypes.Credentials{
+		AccessKeyId: aws.String("AKIDEXAMPLE"), SecretAccessKey: aws.String("example"), SessionToken: aws.String("example"),
+	}}, nil
+}
+
+// The journey's tenant session asks STS for what the API asks: the session duration the API
+// is configured with, the tenant as the session name and the tenant tag.
+func TestTenantSessionAsksForTheAPIsDuration(t *testing.T) {
+	api := &recordingAssumeRole{}
+	access := TenantRegistryAccess{TenantRegistryRoleARN: "arn:aws:iam::000000000000:role/tenant-registry", SessionSeconds: 3600}
+
+	if _, err := TenantSession(context.Background(), api, access, "tn-a"); err != nil {
+		t.Fatal(err)
+	}
+
+	in := api.input
+	if aws.ToInt32(in.DurationSeconds) != 3600 || aws.ToString(in.RoleSessionName) != "tn-a" ||
+		len(in.Tags) != 1 || aws.ToString(in.Tags[0].Key) != TenantTagKey || aws.ToString(in.Tags[0].Value) != "tn-a" {
+		t.Errorf("AssumeRole input = %+v", in)
+	}
+}
+
+// A pull reads the manifest a push wrote; the registry's refusal is a denial.
+func TestPullManifestReadsWhatThePushWrote(t *testing.T) {
+	f, server := newFakeRegistry(t, "p/tn-a/proj-0a1b2c3d/app")
+	host := strings.TrimPrefix(server.URL, "https://")
+	digest, err := PushProbeImage(context.Background(), server.Client(), host, "p/tn-a/proj-0a1b2c3d/app", f.authorization, "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := PullManifest(context.Background(), server.Client(), host, "p/tn-a/proj-0a1b2c3d/app", f.authorization, "v1")
+	if err != nil || got != digest {
+		t.Errorf("PullManifest = %q, %v; want %q", got, err, digest)
+	}
+	_, err = PullManifest(context.Background(), server.Client(), host, "p/tn-b/proj-0e1f2a3b/app", f.authorization, "v1")
+	if !IsRegistryDenied(err) {
+		t.Errorf("a pull from another repository: err = %v, want 403 DENIED", err)
 	}
 }

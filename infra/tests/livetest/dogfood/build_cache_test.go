@@ -85,3 +85,53 @@ func TestBuildKitStepsReadsNamesAndCachedSteps(t *testing.T) {
 		t.Errorf("cache imports = %q", got)
 	}
 }
+
+// A step that ran after it was reported CACHED, and a step of a failed attempt the workflow
+// retried, are not cache answers: only the last attempt counts, and a step's last status.
+func TestBuildKitStepsKeepsOnlyTheLastAttempt(t *testing.T) {
+	lines := []string{
+		"#1 [internal] load build definition from Dockerfile",
+		"#1 DONE 0.1s",
+		"#5 importing cache manifest from registry.test/p/tn-a/proj-0a1b2c3d/app:buildcache",
+		"#6 [build 3/4] COPY . .",
+		"#6 CACHED",
+		"#7 [build 4/4] RUN set -eu; pnpm install",
+		"#7 ERROR: process did not complete successfully",
+		// The workflow retries the step; BuildKit numbers the vertices again.
+		"#1 [internal] load build definition from Dockerfile",
+		"#1 DONE 0.1s",
+		"#5 importing cache manifest from registry.test/p/tn-a/proj-0a1b2c3d/app:buildcache",
+		"#5 ERROR: failed to configure registry cache importer: not found",
+		"#6 [build 3/4] COPY . .",
+		"#6 DONE 0.2s",
+	}
+
+	steps := BuildKitSteps(lines)
+	imports := BuildKitCacheImports(lines)
+
+	if len(steps) != 2 || steps[1].Name != "[build 3/4] COPY . ." || steps[1].Cached {
+		t.Errorf("steps = %+v, want the retry's two steps with COPY . . not cached", steps)
+	}
+	if len(imports) != 0 {
+		t.Errorf("cache imports = %q, want none: the retry's import failed", imports)
+	}
+}
+
+// The same vertex reported CACHED and then DONE ran.
+func TestBuildKitStepsTakesTheLastStatusOfAStep(t *testing.T) {
+	steps := BuildKitSteps([]string{"#6 [build 3/4] COPY . .", "#6 CACHED", "#6 [build 3/4] COPY . .", "#6 DONE 0.2s"})
+	if len(steps) != 1 || steps[0].Cached {
+		t.Errorf("steps = %+v, want COPY . . not cached", steps)
+	}
+}
+
+// BuildStageStep finds a build stage step by its position.
+func TestBuildStageStepFindsAStepByPosition(t *testing.T) {
+	steps := []BuildKitStep{{Name: "[build 3/5] COPY . ."}, {Name: "[build 4/5] RUN set -eu; pnpm install"}, {Name: "[runtime 4/5] EXPOSE 8080"}}
+	if s, ok := BuildStageStep(steps, 4); !ok || s.Name != "[build 4/5] RUN set -eu; pnpm install" {
+		t.Errorf("BuildStageStep(4) = %+v, %v", s, ok)
+	}
+	if _, ok := BuildStageStep(steps, 2); ok {
+		t.Error("BuildStageStep(2) found a step the build did not name")
+	}
+}

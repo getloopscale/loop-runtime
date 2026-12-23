@@ -106,20 +106,39 @@ type BuildKitStep struct {
 
 var (
 	buildKitStepName   = regexp.MustCompile(`#([0-9]+) (\[[^\]]+\] .*)$`)
-	buildKitStepCached = regexp.MustCompile(`#([0-9]+) CACHED\s*$`)
-	buildKitCacheFrom  = regexp.MustCompile(`#[0-9]+ importing cache manifest from (\S+)`)
+	buildKitStepStatus = regexp.MustCompile(`#([0-9]+) (CACHED|DONE|ERROR|CANCELED)\b`)
+	buildKitCacheFrom  = regexp.MustCompile(`#([0-9]+) importing cache manifest from (\S+)`)
+	buildKitAnyLine    = regexp.MustCompile(`#([0-9]+) (.*)$`)
 )
 
-// BuildKitSteps reads the steps of a build from its log lines, in the order BuildKit named
-// them. A line may carry a prefix (a timestamp, a container name) before the "#".
+// lastAttempt is the part of a build's log BuildKit wrote in its last attempt. The workflow
+// retries a failed build step, and BuildKit numbers the vertices of each attempt from #1
+// again: a header of #1 after #1 has a status starts a new attempt.
+func lastAttempt(lines []string) []string {
+	start, firstDone := 0, false
+	for i, line := range lines {
+		if m := buildKitStepStatus.FindStringSubmatch(line); m != nil && m[1] == "1" {
+			firstDone = true
+			continue
+		}
+		if m := buildKitAnyLine.FindStringSubmatch(line); m != nil && m[1] == "1" && firstDone && buildKitStepName.MatchString(line) {
+			start, firstDone = i, false
+		}
+	}
+	return lines[start:]
+}
+
+// BuildKitSteps reads the steps of a build's last attempt from its log lines, in the order
+// BuildKit named them. A step is cached when its last status is CACHED. A line may carry a
+// prefix (a timestamp, a container name) before the "#".
 func BuildKitSteps(lines []string) []BuildKitStep {
 	var order []string
 	steps := map[string]*BuildKitStep{}
-	cached := map[string]bool{}
-	for _, line := range lines {
+	status := map[string]string{}
+	for _, line := range lastAttempt(lines) {
 		line = strings.TrimRight(line, "\r\n")
-		if m := buildKitStepCached.FindStringSubmatch(line); m != nil {
-			cached[m[1]] = true
+		if m := buildKitStepStatus.FindStringSubmatch(line); m != nil {
+			status[m[1]] = m[2]
 			continue
 		}
 		if m := buildKitStepName.FindStringSubmatch(line); m != nil {
@@ -132,18 +151,38 @@ func BuildKitSteps(lines []string) []BuildKitStep {
 	out := make([]BuildKitStep, 0, len(order))
 	for _, n := range order {
 		step := *steps[n]
-		step.Cached = cached[n]
+		step.Cached = status[n] == "CACHED"
 		out = append(out, step)
 	}
 	return out
 }
 
-// BuildKitCacheImports is every cache reference the build's log says BuildKit imported.
+// BuildStageStep is the step at position i of the build stage ("[build i/n] ...").
+func BuildStageStep(steps []BuildKitStep, i int) (BuildKitStep, bool) {
+	prefix := fmt.Sprintf("[build %d/", i)
+	for _, step := range steps {
+		if strings.HasPrefix(step.Name, prefix) {
+			return step, true
+		}
+	}
+	return BuildKitStep{}, false
+}
+
+// BuildKitCacheImports is every cache reference BuildKit imported in the build's last
+// attempt. BuildKit says it imports a cache before it resolves it, so an import whose vertex
+// ends in an error is not one.
 func BuildKitCacheImports(lines []string) []string {
+	attempt := lastAttempt(lines)
+	failed := map[string]bool{}
+	for _, line := range attempt {
+		if m := buildKitStepStatus.FindStringSubmatch(line); m != nil && m[2] == "ERROR" {
+			failed[m[1]] = true
+		}
+	}
 	var refs []string
-	for _, line := range lines {
-		if m := buildKitCacheFrom.FindStringSubmatch(line); m != nil {
-			refs = append(refs, m[1])
+	for _, line := range attempt {
+		if m := buildKitCacheFrom.FindStringSubmatch(line); m != nil && !failed[m[1]] {
+			refs = append(refs, m[2])
 		}
 	}
 	return refs

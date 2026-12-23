@@ -26,6 +26,8 @@ package dogfood
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"strings"
@@ -37,8 +39,11 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// cacheReuseProject is the journey's own project; it is deleted at the end.
-const cacheReuseProject = "cache-reuse"
+// cacheReuseProjectPrefix starts the name of the journey's own project; it is deleted at the
+// end. Each run adds a random suffix, so a project and signed images an interrupted run left
+// behind are never this run's: the bundles name the project, and an image of a leftover
+// source would be reused instead of built.
+const cacheReuseProjectPrefix = "cache-reuse-"
 
 var _ = Describe("Build cache reuse", Label("live", "dogfood", "build-cache-reuse"), Ordered, func() {
 	var (
@@ -115,10 +120,13 @@ var _ = Describe("Build cache reuse", Label("live", "dogfood", "build-cache-reus
 	})
 
 	It("spec 1: the first build succeeds and exports its cache to the app's repository", func() {
-		var err error
-		target, err = engine.EnsureProject(ctx, cacheReuseProject)
-		Expect(err).ToNot(HaveOccurred(), "spec 1: create the project %s", cacheReuseProject)
-		Expect(target.Reused).To(BeFalse(), "spec 1: the plan refused the project %s; the journey builds only in its own", cacheReuseProject)
+		run := make([]byte, 4)
+		_, err := rand.Read(run)
+		Expect(err).ToNot(HaveOccurred())
+		project := cacheReuseProjectPrefix + hex.EncodeToString(run)
+		target, err = engine.EnsureProject(ctx, project)
+		Expect(err).ToNot(HaveOccurred(), "spec 1: create the project %s", project)
+		Expect(target.Reused).To(BeFalse(), "spec 1: the plan refused the project %s; the journey builds only in its own", project)
 		created = true
 
 		bundle, err := ProbeAppBundleWithIgnoredNote(target.Name, "first build")
@@ -161,9 +169,15 @@ var _ = Describe("Build cache reuse", Label("live", "dogfood", "build-cache-reus
 			}
 		}
 		By(fmt.Sprintf("spec 2: build %s answered %d of the build stage's %d steps from the cache", id, len(cached), len(buildStage)))
-		Expect(buildStage).To(ContainElement(HavePrefix("[build ")), "spec 2: build %s names no step of the build stage", id)
-		Expect(buildStage).To(ContainElement(ContainSubstring("] COPY . .")), "spec 2: the build stage has no COPY . . step: %q", buildStage)
-		Expect(buildStage).To(ContainElement(ContainSubstring("pnpm-lock.yaml")), "spec 2: the build stage has no install step: %q", buildStage)
+		// The canonical Node Dockerfile's build stage is FROM, WORKDIR /app, COPY . ., the
+		// install, then the optional build script: each of the three after FROM is named at
+		// its position, so a cached build script cannot stand for the install.
+		for position, want := range map[int]string{2: "] WORKDIR /app", 3: "] COPY . .", 4: "] RUN set -eu;"} {
+			step, named := BuildStageStep(steps, position)
+			Expect(named).To(BeTrue(), "spec 2: build %s names no step %d of the build stage: %q", id, position, buildStage)
+			Expect(step.Name).To(ContainSubstring(want), "spec 2: step %d of the build stage is not the expected one", position)
+			Expect(step.Cached).To(BeTrue(), "spec 2: build %s ran %q, which its context did not change", id, step.Name)
+		}
 		Expect(cached).To(Equal(buildStage), "spec 2: build %s ran build stage steps its context did not change", id)
 	})
 })

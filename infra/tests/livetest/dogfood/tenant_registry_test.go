@@ -237,3 +237,15 @@ func TestRepositoryChangesApartFromCacheIgnoreOnlyTheCache(t *testing.T) {
 		t.Error("IsBuildCache must tell the cache manifest from an image")
 	}
 }
+
+// A new cache manifest that carries another tag besides buildcache is an addition: only the
+// cache tag is set aside.
+func TestRepositoryChangesApartFromCacheKeepsAnotherTagOnTheCache(t *testing.T) {
+	after := map[string]RepositoryImage{"sha256:cache": {Digest: "sha256:cache", Tags: []string{"buildcache", "unexpected"}}}
+
+	added, lost := RepositoryChangesApartFromCache(map[string]RepositoryImage{}, after)
+
+	if !slices.Equal(added, []string{"sha256:cache", "sha256:cache tagged unexpected"}) || len(lost) != 0 {
+		t.Errorf("added %v, lost %v; want the manifest and its other tag added", added, lost)
+	}
+}

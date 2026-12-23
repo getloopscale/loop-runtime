@@ -147,15 +147,17 @@ func IsBuildCache(image RepositoryImage) bool {
 
 // RepositoryChangesApartFromCache is RepositoryChanges without the build cache. Every build
 // exports its cache to the buildcache tag, a refused one too, so a cache manifest that is
-// new in after is not an addition, and the tag moving off the old one is not a loss.
+// new in after and carries no other tag is not an addition, and the tag moving off the old
+// one is not a loss. Any other tag, on a cache manifest too, still shows.
 func RepositoryChangesApartFromCache(before, after map[string]RepositoryImage) (added, lost []string) {
 	withoutCacheTag := func(images map[string]RepositoryImage, dropNewCache bool) map[string]RepositoryImage {
 		out := make(map[string]RepositoryImage, len(images))
 		for digest, image := range images {
-			if _, old := before[digest]; dropNewCache && !old && IsBuildCache(image) {
+			cache := IsBuildCache(image)
+			image.Tags = slices.DeleteFunc(slices.Clone(image.Tags), func(tag string) bool { return tag == naming.BuildCacheTag })
+			if _, old := before[digest]; dropNewCache && !old && cache && len(image.Tags) == 0 {
 				continue
 			}
-			image.Tags = slices.DeleteFunc(slices.Clone(image.Tags), func(tag string) bool { return tag == naming.BuildCacheTag })
 			out[digest] = image
 		}
 		return out
