@@ -355,6 +355,15 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		return nil, err
 	}
 	mux.Handle("/cleanup", holdCleanupAnswer(cleanup))
+	// The same admission behind a registration that stands for a replica whose namespace
+	// cache shows the namespace gone before (TestCleanupWritesAreRefusedWhicheverIncarnationTheCacheShows).
+	oldView, err := barrier.CleanupAdmission{Operator: operatorName, Record: &barrier.Store{Client: admin, Namespace: platformNamespace}, Namespaces: admin, Refused: countOldViewRefusal}.Handler()
+	if err != nil {
+		return nil, err
+	}
+	mux.Handle("/cleanup-old-view", oldView)
+	cleanupBase = fmt.Sprintf("https://%s", ln.Addr())
+	cleanupCA = caPEM
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
@@ -450,6 +459,12 @@ func startWebhooks(ctx context.Context) (func(), error) {
 }
 
 var namespaceSeq atomic.Int64
+
+// cleanupBase and cleanupCA reach the webhook server the harness runs.
+var (
+	cleanupBase string
+	cleanupCA   []byte
+)
 
 // newNamespace creates a test namespace (the barrier fences it) and opens its record for
 // generation 1. The namespace is its own environment.

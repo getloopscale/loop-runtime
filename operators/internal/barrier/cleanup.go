@@ -220,7 +220,8 @@ func (a CleanupAdmission) Handler() (http.Handler, error) {
 // CleanupWebhooks are the registrations of the cleanup admission at client, all failing
 // closed: the operator's CREATE and DELETE of namespaces; every UPDATE of a namespace that is
 // or becomes marked with CleanupLabel and of its status and finalize subresources; every
-// CREATE and UPDATE in such a namespace, as the API server's cache sees it; and the CREATEs of
+// CREATE and UPDATE in such a namespace, as the API server's cache sees it; every CREATE but
+// an Event's in a namespace the cache shows with EnvironmentLabel; and the CREATEs of
 // ServiceAccounts and ConfigMaps by SystemCreators in every namespace, whatever the cache sees.
 // The last answers within 3 seconds or fails: the controllers try again, so a webhook down
 // shows as a new namespace's ServiceAccount and CA late. The others wait the API server's
@@ -249,6 +250,15 @@ func CleanupWebhooks(client admissionregistrationv1.WebhookClientConfig, operato
 	objects := hook("objects", []admissionregistrationv1.OperationType{create, update},
 		admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced})
 	objects.NamespaceSelector = marked
+	// A replica's namespace cache can still show the namespace gone before under the name of
+	// one created again for cleanup: the environment's, with EnvironmentLabel. Its CREATEs
+	// are sent here too and decided on the namespace read from the API server (#1298). A
+	// cache miss is read from storage by the API server, and finds the namespace as it is.
+	// Events are left out: they expire with their lease, and every pod's would be sent here.
+	stale := hook("stale", []admissionregistrationv1.OperationType{create},
+		admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced})
+	stale.NamespaceSelector = &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: EnvironmentLabel, Operator: metav1.LabelSelectorOpExists}}}
+	stale.MatchConditions = []admissionregistrationv1.MatchCondition{{Name: "not-an-event", Expression: notAnEventCEL}}
 	system := hook("system", []admissionregistrationv1.OperationType{create},
 		admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"serviceaccounts", "configmaps"}, Scope: &namespaced})
 	creators := make([]string, len(SystemCreators))
@@ -259,5 +269,8 @@ func CleanupWebhooks(client admissionregistrationv1.WebhookClientConfig, operato
 		Expression: fmt.Sprintf("request.userInfo.username in [%s]", strings.Join(creators, ", "))}}
 	short := int32(3)
 	system.TimeoutSeconds = &short
-	return []admissionregistrationv1.ValidatingWebhook{namespaces, labels, objects, system}
+	return []admissionregistrationv1.ValidatingWebhook{namespaces, labels, objects, stale, system}
 }
+
+// notAnEventCEL holds for a request that does not write an Event, of either API.
+const notAnEventCEL = "request.resource.resource != 'events'"
