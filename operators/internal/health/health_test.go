@@ -24,8 +24,8 @@ const (
 	svcUID     = types.UID("svc-uid")
 	currentRS  = types.UID("rs-current")
 	previousRS = types.UID("rs-previous")
-	newImage   = "registry.example/web@sha256:3333"
-	oldImage   = "registry.example/web@sha256:2222"
+	newImage   = "registry.example/web@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	oldImage   = "registry.example/web@sha256:2222222222222222222222222222222222222222222222222222222222222222"
 	newHash    = "h3"
 	oldHash    = "h2"
 )
@@ -329,11 +329,11 @@ func TestReadinessByComponentRole(t *testing.T) {
 		{"a pod whose node names the image by tag and its pulled digest", worker, func(_ *health.Expectation, o *health.Observation) {
 			for i := range o.Pods {
 				o.Pods[i].Status.ContainerStatuses[0].Image = "registry.example/web:v3"
-				o.Pods[i].Status.ContainerStatuses[0].ImageID = "docker.io/registry.example/web@sha256:3333"
+				o.Pods[i].Status.ContainerStatuses[0].ImageID = "docker.io/registry.example/web@sha256:3333333333333333333333333333333333333333333333333333333333333333"
 			}
 		}, health.StatusReady, health.ReasonReady},
 		{"a pod whose node pulled another digest under the same name", worker, func(_ *health.Expectation, o *health.Observation) {
-			o.Pods[1].Status.ContainerStatuses[0].ImageID = "registry.example/web@sha256:2222"
+			o.Pods[1].Status.ContainerStatuses[0].ImageID = "registry.example/web@sha256:2222222222222222222222222222222222222222222222222222222222222222"
 		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
 		{"an image named by tag that the node reports by the same name", worker, func(_ *health.Expectation, o *health.Observation) {
 			byTag(o, "registry.example/web:v3")

@@ -127,7 +127,7 @@ func scale(t *testing.T, c client.Client, ns string, replicas int32) {
 func TestReaderAsksTheAPIServerWhetherTheTemplateIsTheApplied(t *testing.T) {
 	ctx := context.Background()
 	ns := namespace(t, "template")
-	want := applied(ns, "registry.example/web@sha256:aaaa", nil)
+	want := applied(ns, "registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil)
 	apply(t, want)
 	r := health.Reader{Client: admin, FieldOwner: fieldOwner}
 	target := health.Target{Namespace: ns, Deployment: "web", Release: testRelease, Applied: want}
@@ -146,7 +146,7 @@ func TestReaderAsksTheAPIServerWhetherTheTemplateIsTheApplied(t *testing.T) {
 	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "web"}, dep); err != nil {
 		t.Fatal(err)
 	}
-	dep.Spec.Template.Spec.Containers[0].Image = "registry.example/web@sha256:bbbb"
+	dep.Spec.Template.Spec.Containers[0].Image = "registry.example/web@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	if err := admin.Update(ctx, dep, client.FieldOwner("someone-else")); err != nil {
 		t.Fatal(err)
 	}
@@ -156,19 +156,19 @@ func TestReaderAsksTheAPIServerWhetherTheTemplateIsTheApplied(t *testing.T) {
 	// An apply under the operator's own field manager takes no field from it, so no conflict
 	// answers; the dry run would put the template back, and the generation it answers shows it.
 	ns3 := namespace(t, "same-manager")
-	same := applied(ns3, "registry.example/web@sha256:aaaa", nil)
+	same := applied(ns3, "registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil)
 	apply(t, same)
-	apply(t, applied(ns3, "registry.example/web@sha256:cccc", nil))
+	apply(t, applied(ns3, "registry.example/web@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", nil))
 	if obs, err = r.Read(ctx, health.Target{Namespace: ns3, Deployment: "web", Release: testRelease, Applied: same}); err != nil || obs.Evidence.TemplateApplied != (health.Release{}) {
 		t.Fatalf("a template applied again under the operator's own field manager was taken for the applied one: %v, %+v", err, obs.Evidence)
 	}
 	// Nothing of the dry run was stored, where it went through without a conflict.
-	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns3, Name: "web"}, dep); err != nil || dep.Spec.Template.Spec.Containers[0].Image != "registry.example/web@sha256:cccc" {
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns3, Name: "web"}, dep); err != nil || dep.Spec.Template.Spec.Containers[0].Image != "registry.example/web@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" {
 		t.Fatalf("the dry run changed the Deployment: %v, %s", err, dep.Spec.Template.Spec.Containers[0].Image)
 	}
 	// The operator applies a replica count: an autoscaler's write over it is drift.
 	ns2 := namespace(t, "manual")
-	manual := applied(ns2, "registry.example/web@sha256:aaaa", ptr64(2))
+	manual := applied(ns2, "registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ptr64(2))
 	apply(t, manual)
 	scale(t, admin, ns2, 4)
 	if obs, err = r.Read(ctx, health.Target{Namespace: ns2, Deployment: "web", Release: testRelease, Applied: manual}); err != nil || obs.Evidence.TemplateApplied != (health.Release{}) {
@@ -183,7 +183,7 @@ func ptr64(v int64) *int64 { return &v }
 func TestReaderMarksAnObservationTheScaleMovedUnder(t *testing.T) {
 	ctx := context.Background()
 	ns := namespace(t, "moved")
-	want := applied(ns, "registry.example/web@sha256:aaaa", nil)
+	want := applied(ns, "registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil)
 	apply(t, want)
 	moved := false
 	c := interceptor.NewClient(admin, interceptor.Funcs{
@@ -222,14 +222,14 @@ func TestReaderObservesAMissingDeployment(t *testing.T) {
 func server(t *testing.T, c client.Client, ns string) *unstructured.Unstructured {
 	t.Helper()
 	ctx := context.Background()
-	want := applied(ns, "registry.example/web@sha256:aaaa", nil)
+	want := applied(ns, "registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil)
 	if err := c.Apply(ctx, client.ApplyConfigurationFromUnstructured(want.DeepCopy()), client.FieldOwner(fieldOwner), client.ForceOwnership); err != nil {
 		t.Fatal(err)
 	}
 	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web"},
 		Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "web"}, Ports: []corev1.ServicePort{{Name: "http", Port: 80}}}}
 	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web-a", Labels: map[string]string{"app": "web"}},
-		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: "registry.example/web@sha256:aaaa"}}}}
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: "registry.example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}}
 	for _, o := range []client.Object{svc, p} {
 		if err := c.Create(ctx, o); err != nil {
 			t.Fatal(err)
@@ -332,7 +332,7 @@ func TestReaderObservesAComponentWhileItsNeighbourChanges(t *testing.T) {
 	ns := namespace(t, "neighbour")
 	want := server(t, admin, ns)
 	other := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "cron-a", Labels: map[string]string{"app": "cron"}},
-		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "cron", Image: "registry.example/cron@sha256:bbbb"}}}}
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "cron", Image: "registry.example/cron@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}}}
 	if err := admin.Create(ctx, other); err != nil {
 		t.Fatal(err)
 	}
