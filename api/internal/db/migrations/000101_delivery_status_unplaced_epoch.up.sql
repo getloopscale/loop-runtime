@@ -1,5 +1,13 @@
--- Restores delivery_report_status as 000099 defines it: a status of a pair not bound issues
--- a rebind whatever its epoch.
+-- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+-- Copyright 2025-2026 The LoopRuntime Authors
+
+-- Once the cell has a binding, a status of a pair the API has not bound, for an epoch this
+-- cell never had a command of, is stale and issues no rebind (#1094; formal/delivery/StatusBinding.tla,
+-- CheckStaleEpoch and NoRebindFromUnplacedEpoch). Until now the pair was judged first, and
+-- such a status issued a rebind of the key the cell last acknowledged. Before the first
+-- acknowledgement there is no binding, and a status still answers pair_not_bound without
+-- issuing anything, as it did. Only the function's
+-- body changes: CREATE OR REPLACE keeps its owner and its grants.
 
 CREATE OR REPLACE FUNCTION delivery_report_status(p_cell_id TEXT, p_environment_uid UUID, p_resource_uid TEXT,
     p_record_uid TEXT, p_seq BIGINT, p_epoch BIGINT, p_revision BIGINT, p_generation BIGINT,
@@ -53,6 +61,16 @@ BEGIN
            OR EXISTS (SELECT 1 FROM public.delivery_retired_records r
                       WHERE r.environment_uid = p_environment_uid AND r.cell_id = p_cell_id
                         AND r.record_uid = p_record_uid) THEN
+            RETURN 'stale';
+        END IF;
+        -- A status of an epoch this cell never had a command of is stale and issues
+        -- nothing (StatusBinding CheckStaleEpoch): the API never placed that release here,
+        -- and a rebind would bind a release no command of the outbox wrote. Every command
+        -- of an epoch follows an apply of it, since a rebind carries the key last
+        -- acknowledged, so any command of the epoch in this cell places it.
+        IF NOT EXISTS (SELECT 1 FROM public.delivery_commands c
+                       WHERE c.environment_uid = p_environment_uid AND c.cell_id = p_cell_id
+                         AND c.placement_epoch = p_epoch) THEN
             RETURN 'stale';
         END IF;
         -- A pending apply keeps its intent, and its acknowledgement binds (CheckNoPending).

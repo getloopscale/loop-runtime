@@ -118,20 +118,21 @@ VARIABLES
     ackedEp,             \* API: the epoch of the key the cell last acknowledged (an apply's)
     refusals,            \* ghost: commands the agent ended because of the registration
     staleRebind,         \* ghost: a rebind issued for a status of an epoch never placed
-    boundEp              \* ghost: the epoch of the release the bound pair was read from
+    boundEp,             \* ghost: the epoch of the release the bound pair was read from
+    leaderMismatch       \* ghost: the elected agent gave back a rebind of another epoch
 
 cellVars == <<crUID, nextUID, recUID, nextRec, durableSeq, crSeq, health, hv, flips>>
 emitVars == <<budget, msgs>>
 cmdVars == <<cmd, nextClaim, applies, fails, held, rb, acks>>
 apiVars == <<bound, boundRec, retired, retiredRec, gen,
              accSeq, accUID, accRec, accReady, accHv, hiHv, regressed, staleAck>>
-epochVars == <<crEp, regEpoch, tomb, apiEpoch, ackedEp, refusals, staleRebind, boundEp>>
+epochVars == <<crEp, regEpoch, tomb, apiEpoch, ackedEp, refusals, staleRebind, boundEp, leaderMismatch>>
 vars == <<cellVars, emitVars, cmdVars, apiVars, epochVars>>
 
 Counter == IF CheckDurableSeq THEN durableSeq ELSE crSeq
 NoCmd == [id |-> 0, kind |-> "none", gen |-> 0, state |-> "none", claim |-> 0,
           holder |-> "none", cell |-> "this", uid |-> 0, rec |-> 0, ep |-> 0]
-NoHeld == [claim |-> 0, cmd |-> 0, gen |-> 0, kind |-> "none", uid |-> 0, rec |-> 0, ep |-> 0]
+NoHeld == [claim |-> 0, cmd |-> 0, gen |-> 0, kind |-> "none", uid |-> 0, rec |-> 0, ep |-> 0, ok |-> FALSE]
 NoRb == [claim |-> 0, uid |-> 0, rec |-> 0, ep |-> 0]
 Pending == cmd.state = "pending"
 
@@ -167,7 +168,7 @@ Init ==
     /\ accSeq = 0 /\ accUID = 0 /\ accRec = 0 /\ accReady = FALSE /\ accHv = 0
     /\ hiHv = [u \in 1..MaxUID |-> 0] /\ regressed = FALSE /\ staleAck = FALSE
     /\ crEp = 0 /\ regEpoch = 1 /\ tomb = 0 /\ apiEpoch = 1 /\ ackedEp = 0
-    /\ refusals = 0 /\ staleRebind = FALSE /\ boundEp = 0
+    /\ refusals = 0 /\ staleRebind = FALSE /\ boundEp = 0 /\ leaderMismatch = FALSE
 
 -----------------------------------------------------------------------------
 (* The cell, and anyone with access to it. *)
@@ -181,7 +182,7 @@ Create ==
     /\ crEp' = regEpoch \* the admission policy holds a release to the registration's epoch
     /\ UNCHANGED <<recUID, nextRec, durableSeq, flips, msgs>>
     /\ UNCHANGED <<cmdVars, apiVars>>
-    /\ UNCHANGED <<regEpoch, tomb, apiEpoch, ackedEp, refusals, staleRebind, boundEp>>
+    /\ UNCHANGED <<regEpoch, tomb, apiEpoch, ackedEp, refusals, staleRebind, boundEp, leaderMismatch>>
 
 ExternalDelete ==
     /\ crUID # 0 /\ crUID' = 0 /\ hv' = hv + 1
@@ -239,19 +240,19 @@ Emit ==
 CatchUp ==
     /\ regEpoch < apiEpoch /\ regEpoch' = regEpoch + 1
     /\ UNCHANGED <<cellVars, emitVars, cmdVars, apiVars>>
-    /\ UNCHANGED <<crEp, tomb, apiEpoch, ackedEp, refusals, staleRebind, boundEp>>
+    /\ UNCHANGED <<crEp, tomb, apiEpoch, ackedEp, refusals, staleRebind, boundEp, leaderMismatch>>
 
 \* It runs ahead of the outbox: an epoch the API has not placed yet, or never will.
 RunAhead ==
     /\ RegistrationMoves /\ regEpoch < MaxEpoch /\ regEpoch' = regEpoch + 1
     /\ UNCHANGED <<cellVars, emitVars, cmdVars, apiVars>>
-    /\ UNCHANGED <<crEp, tomb, apiEpoch, ackedEp, refusals, staleRebind, boundEp>>
+    /\ UNCHANGED <<crEp, tomb, apiEpoch, ackedEp, refusals, staleRebind, boundEp, leaderMismatch>>
 
 \* It records the environment deleted up to its epoch, while the release still lives.
 Tombstone ==
     /\ RegistrationMoves /\ tomb < regEpoch /\ tomb' = regEpoch
     /\ UNCHANGED <<cellVars, emitVars, cmdVars, apiVars>>
-    /\ UNCHANGED <<crEp, regEpoch, apiEpoch, ackedEp, refusals, staleRebind, boundEp>>
+    /\ UNCHANGED <<crEp, regEpoch, apiEpoch, ackedEp, refusals, staleRebind, boundEp, leaderMismatch>>
 
 -----------------------------------------------------------------------------
 (* The outbox and the agents' commands (AckAttempt, reduced to what binds). *)
@@ -272,21 +273,34 @@ IssueApply ==
     /\ applies' = applies + 1
     /\ UNCHANGED <<nextClaim, fails>>
     /\ UNCHANGED <<cellVars, emitVars, apiVars>>
-    /\ UNCHANGED <<crEp, regEpoch, tomb, ackedEp, refusals, staleRebind, boundEp>>
+    /\ UNCHANGED <<crEp, regEpoch, tomb, ackedEp, refusals, staleRebind, boundEp, leaderMismatch>>
 
 \* An agent claims the pending command: a new attempt with a new identity. Only an
 \* agent of the command's cell, for the kinds in CellGuarded: the gateway takes the
 \* cell from the agent's certificate. Past MaxClaims attempts only the elected
 \* agent claims (H2 below). An attempt the agent held before and did not
 \* acknowledge is dropped; one it acknowledged stays in flight in acks.
+\*
+\* The registration refuses a command under its tombstone, or of an epoch it left
+\* (Agent.target fails it). It refuses an apply; the mutant without CheckRebindAnyEpoch
+\* refuses a rebind the same way.
+EpochRefused(h) ==
+    /\ h.kind = "apply" \/ ~CheckRebindAnyEpoch
+    /\ tomb >= h.ep \/ h.ep < regEpoch
+\*
+\* The agent checks the registration once, right after the claim (Agent.target), and
+\* keeps the decision for the attempt (ok): a command the registration refuses can only
+\* be refused, any other only acknowledged. An apply of an epoch the registration has not
+\* reached is given back at once, which changes nothing here, so it is not claimed.
 Claim(g) ==
     /\ Pending /\ cmd.claim = 0
     /\ cmd.kind \in CellGuarded => CellOf(g) = cmd.cell
     /\ nextClaim <= MaxClaims \/ g = Leader
+    /\ cmd.kind = "apply" => cmd.ep <= regEpoch
     /\ cmd' = [cmd EXCEPT !.claim = nextClaim, !.holder = g]
-    /\ TidyAgents(cmd', [held EXCEPT ![g] = [claim |-> nextClaim, cmd |-> cmd.id, gen |-> cmd.gen,
-                                             kind |-> cmd.kind, uid |-> cmd.uid, rec |-> cmd.rec, ep |-> cmd.ep]],
-                  rb, acks)
+    /\ LET h == [claim |-> nextClaim, cmd |-> cmd.id, gen |-> cmd.gen,
+                 kind |-> cmd.kind, uid |-> cmd.uid, rec |-> cmd.rec, ep |-> cmd.ep, ok |-> FALSE]
+       IN TidyAgents(cmd', [held EXCEPT ![g] = [h EXCEPT !.ok = ~EpochRefused(h)]], rb, acks)
     /\ nextClaim' = nextClaim + 1
     /\ UNCHANGED <<applies, fails>>
     /\ UNCHANGED <<cellVars, emitVars, apiVars, epochVars>>
@@ -339,24 +353,19 @@ AgentWrite(g) ==
     /\ crEp' = held[g].ep /\ hv' = hv + 1 /\ budget' = MaxSeq
     /\ UNCHANGED <<crUID, nextUID, recUID, nextRec, durableSeq, crSeq, health, flips, msgs>>
     /\ UNCHANGED <<cmdVars, apiVars>>
-    /\ UNCHANGED <<regEpoch, tomb, apiEpoch, ackedEp, refusals, staleRebind, boundEp>>
+    /\ UNCHANGED <<regEpoch, tomb, apiEpoch, ackedEp, refusals, staleRebind, boundEp, leaderMismatch>>
 
-\* The registration refuses the agent's command: under its tombstone, or of an epoch
-\* it left (Agent.target fails it). It refuses an apply; the mutant without
-\* CheckRebindAnyEpoch refuses a rebind the same way. The outbox fences this by the
-\* current attempt. Nothing is bound.
-EpochRefused(h) ==
-    /\ h.kind = "apply" \/ ~CheckRebindAnyEpoch
-    /\ tomb >= h.ep \/ h.ep < regEpoch
+\* The agent fails the command the registration refused when it took it. The outbox
+\* fences this by the current attempt. Nothing is bound.
 Refuse(g) ==
-    /\ held[g] # NoHeld /\ EpochRefused(held[g])
+    /\ held[g] # NoHeld /\ ~held[g].ok
     /\ Pending /\ cmd.claim = held[g].claim
     /\ cmd' = [cmd EXCEPT !.state = "failed", !.claim = 0, !.holder = "none"]
     /\ TidyAgents(cmd', [held EXCEPT ![g] = NoHeld], rb, acks)
     /\ refusals' = refusals + 1
     /\ UNCHANGED <<nextClaim, applies, fails>>
     /\ UNCHANGED <<cellVars, emitVars, apiVars>>
-    /\ UNCHANGED <<crEp, regEpoch, tomb, apiEpoch, ackedEp, staleRebind, boundEp>>
+    /\ UNCHANGED <<crEp, regEpoch, tomb, apiEpoch, ackedEp, staleRebind, boundEp, leaderMismatch>>
 
 \* A rebind that read back a release of another epoch than its own is given back
 \* (CheckRebindReadEpoch, readBackIdentity): the release was written again after the
@@ -372,19 +381,19 @@ Mismatch(g) ==
     /\ nextClaim <= MaxClaims \/ cmd.holder # Leader
     /\ cmd' = [cmd EXCEPT !.claim = 0, !.holder = "none"]
     /\ TidyAgents(cmd', [held EXCEPT ![g] = NoHeld], rb, acks)
+    /\ leaderMismatch' = (leaderMismatch \/ g = Leader)
     /\ UNCHANGED <<nextClaim, applies, fails>>
-    /\ UNCHANGED <<cellVars, emitVars, apiVars, epochVars>>
+    /\ UNCHANGED <<cellVars, emitVars, apiVars>>
+    /\ UNCHANGED <<crEp, regEpoch, tomb, apiEpoch, ackedEp, refusals, staleRebind, boundEp>>
 
 \* The agent acknowledges its attempt with what it read back. With
 \* CheckReadAfterClaim, both reads were taken under that attempt.
 \* An apply is acknowledged only with the release read back at its key (the agent's
 \* readBack); a rebind only with a release of its own epoch, the key the API last
-\* acknowledged (CheckRebindReadEpoch), whatever its revision. The agent checks the
-\* registration once, when it takes the command (Agent.target), so it may acknowledge
-\* after a tombstone that came later: SendAck does not look at the registration, which
-\* lets the model do anything the code can.
+\* acknowledged (CheckRebindReadEpoch), whatever its revision. The registration is not
+\* read again: a tombstone that came after the claim does not stop the acknowledgement.
 SendAck(g) ==
-    /\ held[g] # NoHeld /\ rb[g].uid # 0 /\ rb[g].rec # 0
+    /\ held[g] # NoHeld /\ held[g].ok /\ rb[g].uid # 0 /\ rb[g].rec # 0
     /\ CheckReadAfterClaim => rb[g].claim = held[g].claim
     /\ (held[g].kind = "apply" \/ CheckRebindReadEpoch) => rb[g].ep = held[g].ep
     /\ TidyAgents(cmd, [held EXCEPT ![g] = NoHeld], [rb EXCEPT ![g] = NoRb],
@@ -441,7 +450,7 @@ Ack(a) ==
     /\ boundEp' = a.rep
     /\ UNCHANGED <<nextClaim, applies, fails, hiHv, regressed>>
     /\ UNCHANGED cellVars
-    /\ UNCHANGED <<crEp, regEpoch, tomb, apiEpoch, refusals, staleRebind>>
+    /\ UNCHANGED <<crEp, regEpoch, tomb, apiEpoch, refusals, staleRebind, leaderMismatch>>
 
 -----------------------------------------------------------------------------
 (* The API's handling of statuses. *)
@@ -477,7 +486,7 @@ RequestRebind(m) ==
     /\ TidyAgents(cmd', held, rb, acks)
     /\ UNCHANGED <<nextClaim, applies, fails>>
     /\ UNCHANGED <<cellVars, emitVars, apiVars>>
-    /\ UNCHANGED <<crEp, regEpoch, tomb, apiEpoch, ackedEp, refusals, boundEp>>
+    /\ UNCHANGED <<crEp, regEpoch, tomb, apiEpoch, ackedEp, refusals, boundEp, leaderMismatch>>
 
 Next ==
     \/ Create \/ ExternalDelete \/ Flip \/ CreateRecord \/ DeleteRecord \/ Emit
@@ -590,6 +599,11 @@ NoRebindFromUnplacedEpoch == ~staleRebind
 \* rebind never binds a release written again at an epoch the API did not place.
 BoundOfAcknowledgedEpoch == bound # 0 => boundEp = ackedEp
 
+\* A witness, not a property: status-binding-registration-mismatch expects it violated,
+\* which shows the elected agent does give a rebind of another epoch back, so its
+\* fairness in H3 is not met trivially.
+NoLeaderMismatch == ~leaderMismatch
+
 TypeOK ==
     /\ crUID \in 0..MaxUID /\ nextUID \in 1..(MaxUID + 1)
     /\ recUID \in 0..MaxRec /\ nextRec \in 1..(MaxRec + 1)
@@ -603,5 +617,5 @@ TypeOK ==
     /\ regressed \in BOOLEAN /\ staleAck \in BOOLEAN
     /\ crEp \in 0..MaxEpoch /\ regEpoch \in 1..MaxEpoch /\ tomb \in 0..MaxEpoch
     /\ apiEpoch \in 1..MaxEpoch /\ ackedEp \in 0..MaxEpoch /\ staleRebind \in BOOLEAN
-    /\ boundEp \in 0..MaxEpoch
+    /\ boundEp \in 0..MaxEpoch /\ leaderMismatch \in BOOLEAN
 =============================================================================

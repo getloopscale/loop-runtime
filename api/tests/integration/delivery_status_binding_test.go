@@ -157,7 +157,7 @@ func TestDeliveryStatusOfAnUnboundPairIssuesARebind(t *testing.T) {
 }
 
 // CheckStaleEpoch: a status of a pair the API has not bound, for an epoch this cell never
-// had a command of, is stale and issues no rebind (migration 000100), also when another
+// had a command of, is stale and issues no rebind (migration 000101), also when another
 // cell has that epoch. Its pair is not retired, so the same status sent again is stale
 // again; a status of the placed epoch still issues the rebind.
 func TestDeliveryStatusOfAnEpochNeverPlacedIssuesNothing(t *testing.T) {
