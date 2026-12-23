@@ -61,6 +61,16 @@ func (b *WorkflowBuilder) buildkitTemplateFromPlan(spec deploycontracts.Workflow
 	})
 }
 
+// CacheExportOutput is the image step's output saying whether it exported the build cache:
+// CacheExportRequested or CacheExportSkipped (a --no-cache build). The export runs with
+// ignore-error, so the API checks the registry after the build (builds.checkCacheExports).
+const (
+	CacheExportOutput    = "cache_export"
+	CacheExportRequested = "requested"
+	CacheExportSkipped   = "skipped"
+	cacheExportPath      = "/tmp/cache-export.txt"
+)
+
 // buildkitContainer creates the common BuildKit container template from resolved params.
 //
 // Single container pattern (MEET-2026-03-26-007): buildkitd and buildctl run in the same
@@ -108,10 +118,16 @@ func (b *WorkflowBuilder) buildkitContainer(p buildkitParams) (*forge.Container,
 		buildctlArgs = append(buildctlArgs, "--allow", "security.insecure")
 	}
 
+	cacheExport := CacheExportRequested
+	if p.NoCache {
+		cacheExport = CacheExportSkipped
+	}
 	entrypoint, err := buildkitEntrypointScript(socketPath, b.infraParams.RegistryInsecure, b.infraParams.RegistryURL, metadataFile)
 	if err != nil {
 		return nil, err
 	}
+	// Written before the build, so the output exists whatever the build does.
+	entrypoint = fmt.Sprintf("printf '%%s' '%s' > %s\n", cacheExport, cacheExportPath) + entrypoint
 	// The markers every other step writes: a build's default log shows marker lines alone,
 	// so without them a failed image step's error was in Loki and in no log a user could
 	// read (#1020). On failure the wrapper replays the step's last output as error markers.
@@ -134,6 +150,10 @@ func (b *WorkflowBuilder) buildkitContainer(p buildkitParams) (*forge.Container,
 			{
 				Name:      "digest",
 				ValueFrom: &model.ValueFrom{Path: "/tmp/build-digest.txt"},
+			},
+			{
+				Name:      CacheExportOutput,
+				ValueFrom: &model.ValueFrom{Path: cacheExportPath},
 			},
 		},
 		Env: []forge.EnvBuilder{

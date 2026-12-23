@@ -25,4 +25,12 @@ var (
 		Name: "loop_runtime_tenant_repositories_ensured_total",
 		Help: "Tenant image repositories made sure of before a build pushes, by result (created, existed, failed).",
 	}, []string{"result"})
+
+	// BuildCacheExports counts the cache exports of succeeded builds by what the registry
+	// shows: exported (the buildcache tag was pushed after the build started), stale (older),
+	// missing (no tag), failed (the registry could not be read).
+	BuildCacheExports = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "loop_runtime_build_cache_exports_total",
+		Help: "Build cache exports of succeeded builds, by what the registry shows (exported, stale, missing, failed).",
+	}, []string{"result"})
 )

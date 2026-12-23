@@ -83,6 +83,9 @@ type AppRelease struct {
 	// deploys the signed image an earlier build of the same commit produced,
 	// and the attestation fields above are copied from that build.
 	ImageReused bool `json:"image_reused,omitempty"`
+	// CacheExportRequested is true when the app's image step exported the build cache
+	// (argo.CacheExportOutput); a --no-cache or reused app exported none.
+	CacheExportRequested bool `json:"cache_export_requested,omitempty"`
 }
 
 // WorkflowSpec contains everything needed to submit a build workflow.

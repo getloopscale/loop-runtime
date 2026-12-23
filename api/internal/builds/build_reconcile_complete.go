@@ -6,6 +6,7 @@ package builds
 import (
 	"context"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/api/internal/builds/argo"
 	"strconv"
 	"strings"
 	"time"
@@ -274,6 +275,9 @@ func enrichAppReleasesWithAttestation(apps []deploycontracts.AppRelease, status 
 			if dig := signOutputs["digest"]; dig != "" {
 				apps[i].ImageDigestSHA256 = dig
 			}
+		}
+		if buildOutputs, ok := status.Outputs[buildStep]; ok {
+			apps[i].CacheExportRequested = buildOutputs[argo.CacheExportOutput] == argo.CacheExportRequested
 		}
 		// Fallback: if cosign step was skipped or missing, fall back
 		// to build-image digest.
