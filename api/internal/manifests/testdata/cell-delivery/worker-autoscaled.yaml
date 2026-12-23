@@ -111,8 +111,8 @@ spec:
       runtime.getloopscale.com/tenant: tenant-a
   unhealthyPodEvictionPolicy: AlwaysAllow
 ---
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
 metadata:
   labels:
     app: shop-jobs
@@ -122,19 +122,16 @@ metadata:
     runtime.getloopscale.com/environment: worker-auto
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
-  name: shop-jobs
+  name: shop-jobs-scaledobject
   namespace: loop-runtime-tenant-a-shop-worker-auto
 spec:
-  maxReplicas: 4
-  metrics:
-  - resource:
-      name: cpu
-      target:
-        averageUtilization: 70
-        type: Utilization
-    type: Resource
-  minReplicas: 1
+  maxReplicaCount: 4
+  minReplicaCount: 1
+  pollingInterval: 30
   scaleTargetRef:
-    apiVersion: apps/v1
-    kind: Deployment
     name: shop-jobs
+  triggers:
+  - metadata:
+      type: Utilization
+      value: "70"
+    type: cpu

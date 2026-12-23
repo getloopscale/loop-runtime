@@ -93,7 +93,9 @@ func TestRenderDeployment_CustomReplicas(t *testing.T) {
 }
 
 func TestRenderDeployment_WithHPA(t *testing.T) {
+	// The renderer emits an HPA of its own only for a Rollout under progressive delivery.
 	input := baseInput()
+	input.ProgressiveDelivery = true
 	input.Apps = []AppManifestInput{
 		{
 			Name:     "api",
@@ -137,11 +139,11 @@ func TestRenderDeployment_WithHPA(t *testing.T) {
 	if hpa.Spec.MaxReplicas != 5 {
 		t.Errorf("HPA maxReplicas: got %d, want 5", hpa.Spec.MaxReplicas)
 	}
-	if hpa.Spec.ScaleTargetRef.APIVersion != "apps/v1" {
-		t.Errorf("HPA scaleTargetRef.apiVersion: got %q, want apps/v1", hpa.Spec.ScaleTargetRef.APIVersion)
+	if hpa.Spec.ScaleTargetRef.APIVersion != "argoproj.io/v1alpha1" {
+		t.Errorf("HPA scaleTargetRef.apiVersion: got %q, want argoproj.io/v1alpha1", hpa.Spec.ScaleTargetRef.APIVersion)
 	}
-	if hpa.Spec.ScaleTargetRef.Kind != "Deployment" {
-		t.Errorf("HPA scaleTargetRef.kind: got %q, want Deployment", hpa.Spec.ScaleTargetRef.Kind)
+	if hpa.Spec.ScaleTargetRef.Kind != "Rollout" {
+		t.Errorf("HPA scaleTargetRef.kind: got %q, want Rollout", hpa.Spec.ScaleTargetRef.Kind)
 	}
 	if hpa.Spec.ScaleTargetRef.Name != "webapp-api" {
 		t.Errorf("HPA scaleTargetRef.name: got %q, want webapp-api", hpa.Spec.ScaleTargetRef.Name)
@@ -181,7 +183,9 @@ func TestRenderDeployment_NoHPA_WithoutAutoscaling(t *testing.T) {
 
 func TestRenderDeployment_HPA_DefaultValues(t *testing.T) {
 	// Autoscaling with zero values should use defaults: min=1, max=3, cpu=80
+	// The renderer emits an HPA of its own only for a Rollout under progressive delivery.
 	input := baseInput()
+	input.ProgressiveDelivery = true
 	input.Apps = []AppManifestInput{
 		{
 			Name:        "api",
@@ -283,7 +287,9 @@ func TestRenderDeployment_ServerWithHPA_ProducesSixDocuments(t *testing.T) {
 }
 
 func TestRenderDeployment_WorkerWithHPA(t *testing.T) {
+	// The renderer emits an HPA of its own only for a Rollout under progressive delivery.
 	input := baseInput()
+	input.ProgressiveDelivery = true
 	input.Apps = []AppManifestInput{
 		{
 			Name:     "processor",
@@ -312,7 +318,9 @@ func TestRenderDeployment_WorkerWithHPA(t *testing.T) {
 }
 
 func TestRenderDeployment_HPA_HasLabels(t *testing.T) {
+	// The renderer emits an HPA of its own only for a Rollout under progressive delivery.
 	input := baseInput()
+	input.ProgressiveDelivery = true
 	input.Apps = []AppManifestInput{
 		{
 			Name:     "api",
@@ -586,8 +594,8 @@ func TestRenderDeployment_ScaleToZero_ServerDocCount(t *testing.T) {
 	}
 }
 
-func TestRenderDeployment_MinOne_StillGeneratesHPA(t *testing.T) {
-	// Backward compatibility: min >= 1 still uses native HPA, not KEDA
+func TestRenderDeployment_MinOne_IsAScaledObjectWithoutHTTP(t *testing.T) {
+	// A minimum of 1 is the canonical ScaledObject too, without the HTTP add-on.
 	input := baseInput()
 	input.Apps = []AppManifestInput{
 		{
@@ -605,11 +613,11 @@ func TestRenderDeployment_MinOne_StillGeneratesHPA(t *testing.T) {
 
 	result, _ := Render(input)
 
-	if !hasHPA(result) {
-		t.Error("expected HPA for MinReplicas >= 1")
+	if hasHPA(result) {
+		t.Error("an HPA of its own for MinReplicas >= 1; KEDA derives the only HPA")
 	}
-	if hasScaledObject(result) {
-		t.Error("ScaledObject should NOT be generated when MinReplicas >= 1")
+	if so := parseScaledObject(t, result); so.Spec.MinReplicaCount != 1 || so.Spec.CooldownPeriod != 0 {
+		t.Errorf("ScaledObject minimum %d, cooldown %d; want 1 and no cooldown", so.Spec.MinReplicaCount, so.Spec.CooldownPeriod)
 	}
 	if hasHTTPScaledObject(result) {
 		t.Error("HTTPScaledObject should NOT be generated when MinReplicas >= 1")
@@ -714,7 +722,9 @@ func hpaTargets(hpa k8sHPA) map[string]int {
 }
 
 func TestRenderDeployment_HPA_MemoryTargetBecomesASecondMetric(t *testing.T) {
+	// The renderer emits an HPA of its own only for a Rollout under progressive delivery.
 	input := baseInput()
+	input.ProgressiveDelivery = true
 	input.Apps = []AppManifestInput{{
 		Name: "api", Type: "server", Port: 8080, ImageRef: "reg:5000/acme/webapp:abc123",
 		Autoscaling: &AutoscalingConfig{MinReplicas: 1, MaxReplicas: 3, TargetCPU: 75, TargetMemory: 60},
@@ -729,7 +739,9 @@ func TestRenderDeployment_HPA_MemoryTargetBecomesASecondMetric(t *testing.T) {
 }
 
 func TestRenderDeployment_HPA_NoMemoryTargetKeepsCPUAlone(t *testing.T) {
+	// The renderer emits an HPA of its own only for a Rollout under progressive delivery.
 	input := baseInput()
+	input.ProgressiveDelivery = true
 	input.Apps = []AppManifestInput{{
 		Name: "api", Type: "server", Port: 8080, ImageRef: "reg:5000/acme/webapp:abc123",
 		Autoscaling: &AutoscalingConfig{MinReplicas: 1, MaxReplicas: 3, TargetCPU: 75},

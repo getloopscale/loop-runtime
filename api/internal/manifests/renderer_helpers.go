@@ -134,22 +134,31 @@ func (d *docSet) result() ([]string, error) {
 	return d.docs, nil
 }
 
-// maybeAutoscaler appends HPA or KEDA ScaledObject depending on min replicas.
-// Scale-to-zero (KEDA) is only triggered when MinReplicas == 0 AND MaxReplicas > 0,
-// because the caller must explicitly configure both to opt into scale-to-zero.
-// A zero-value AutoscalingConfig (all fields 0) uses native HPA with defaults.
+// maybeAutoscaler appends the autoscaler of an autoscaled app.
+//
+// Without progressive delivery it is the canonical KEDA ScaledObject in every mode, named after
+// the Deployment and targeting it, and KEDA derives the only HPA from it: a mode change is a
+// new configuration of that ScaledObject, never another controller (the chain admission of
+// operators/internal/scalebounds refuses anything else). Scale to zero, MinReplicas 0 with
+// MaxReplicas above 0, adds the HTTP add-on's HTTPScaledObject for a server.
+//
+// With progressive delivery the workload is an Argo Rollout, which the chain admission does
+// not admit as a target: an HPA of its own, or a ScaledObject that takes the Rollout's HPA over
+// to scale to zero. The canary pull requests of #1071 replace the Rollout; until then the
+// scale guards are not registered in a cell (#1160).
 func maybeAutoscaler(docs *docSet, ri renderScope, app AppManifestInput) {
 	if app.Autoscaling == nil {
 		return
 	}
-	if isScaleToZero(app.Autoscaling) {
-		docs.add(buildScaledObject(ri, app))
-		if app.Type == ServiceTypeServer || app.Type == "" {
-			docs.add(buildHTTPScaledObject(ri, app))
-		}
+	zero := isScaleToZero(app.Autoscaling)
+	if ri.ProgressiveDelivery && !zero {
+		docs.add(buildHPA(ri, app))
 		return
 	}
-	docs.add(buildHPA(ri, app))
+	docs.add(buildScaledObject(ri, app))
+	if zero && (app.Type == ServiceTypeServer || app.Type == "") {
+		docs.add(buildHTTPScaledObject(ri, app))
+	}
 }
 
 // isScaleToZero returns true when autoscaling is explicitly configured for
