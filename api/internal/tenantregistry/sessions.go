@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
 
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
@@ -43,28 +43,29 @@ var tenantPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 const maxTenantLength = 64 - len("tenant-")
 
 // AssumeRoleAPI is the STS call the package makes.
-type AssumeRoleAPI interface {
-	AssumeRole(ctx context.Context, in *sts.AssumeRoleInput, opts ...func(*sts.Options)) (*sts.AssumeRoleOutput, error)
-}
+type AssumeRoleAPI = stscreds.AssumeRoleAPIClient
 
-// Sessions caches one session per tenant. Callers for the same tenant wait for one
-// AssumeRole; callers for different tenants do not wait for each other.
+// Sessions gives each tenant sessions of the tenant-registry role tagged with it. The AWS
+// SDK assumes the role (stscreds.AssumeRoleProvider, with the tenant as session tag) and
+// caches the session (aws.CredentialsCache, renewed a window before it expires, one
+// AssumeRole at a time per cache). There is one cache per tenant and per window, so callers
+// of one tenant share its session and callers of different tenants never wait for each other.
 type Sessions struct {
 	sts      AssumeRoleAPI
 	roleARN  string
 	duration time.Duration
 	now      func() time.Time
 
-	mu      sync.Mutex
-	tenants map[string]*tenantSession
+	mu     sync.Mutex
+	caches map[cacheKey]*aws.CredentialsCache
 }
 
-type tenantSession struct {
-	mu    sync.Mutex
-	creds aws.Credentials
+type cacheKey struct {
+	tenant string
+	window time.Duration
 }
 
-// NewSessions returns the cache for sessions of roleARN lasting duration.
+// NewSessions returns the sessions of roleARN lasting duration.
 func NewSessions(api AssumeRoleAPI, roleARN string, duration time.Duration) (*Sessions, error) {
 	if roleARN == "" {
 		return nil, fmt.Errorf("tenantregistry: the tenant-registry role ARN is empty")
@@ -72,14 +73,15 @@ func NewSessions(api AssumeRoleAPI, roleARN string, duration time.Duration) (*Se
 	if duration < minSessionDuration || duration > maxSessionDuration {
 		return nil, fmt.Errorf("tenantregistry: session duration %s is outside what STS accepts (%s to %s)", duration, minSessionDuration, maxSessionDuration)
 	}
-	return &Sessions{sts: api, roleARN: roleARN, duration: duration, now: time.Now, tenants: map[string]*tenantSession{}}, nil
+	return &Sessions{sts: api, roleARN: roleARN, duration: duration, now: time.Now, caches: map[cacheKey]*aws.CredentialsCache{}}, nil
 }
 
 // Duration is how long a fresh session lasts.
 func (s *Sessions) Duration() time.Duration { return s.duration }
 
 // Credentials returns a session of tenant that stays valid for at least minRemaining (and
-// renewBefore) from now, assuming a new one when the cached one would not.
+// renewBefore) from now. A cached session that would not is renewed; a fresh one that still
+// would not is an error.
 func (s *Sessions) Credentials(ctx context.Context, tenant string, minRemaining time.Duration) (aws.Credentials, error) {
 	if len(tenant) > maxTenantLength || !tenantPattern.MatchString(tenant) {
 		return aws.Credentials{}, fmt.Errorf("tenantregistry: tenant %q is not one path level of a repository name", tenant)
@@ -88,20 +90,16 @@ func (s *Sessions) Credentials(ctx context.Context, tenant string, minRemaining 
 	if need >= s.duration {
 		return aws.Credentials{}, fmt.Errorf("tenantregistry: a credential of tenant %s must last %s, longer than a session lasts (%s)", tenant, need, s.duration)
 	}
-	entry := s.entry(tenant)
-	entry.mu.Lock()
-	defer entry.mu.Unlock()
-	if entry.creds.HasKeys() && entry.creds.Expires.Sub(s.now()) > need {
-		metrics.TenantRegistrySessions.WithLabelValues("cached").Inc()
-		return entry.creds, nil
-	}
-	creds, err := s.assume(ctx, tenant)
+	creds, err := s.cache(tenant, need).Retrieve(ctx)
 	if err != nil {
-		metrics.TenantRegistrySessions.WithLabelValues("failed").Inc()
-		return aws.Credentials{}, err
+		return aws.Credentials{}, fmt.Errorf("tenantregistry: assume %s for tenant %s: %w", s.roleARN, tenant, err)
 	}
-	metrics.TenantRegistrySessions.WithLabelValues("assumed").Inc()
-	entry.creds = creds
+	// The cache moves Expires earlier by its window (need); the session itself ends that much
+	// later, and that is the time the caller gets.
+	creds.Expires = creds.Expires.Add(need)
+	if left := creds.Expires.Sub(s.now()); left < need {
+		return aws.Credentials{}, fmt.Errorf("tenantregistry: the session of tenant %s expires in %s, before the %s it must last", tenant, left.Round(time.Second), need)
+	}
 	return creds, nil
 }
 
@@ -112,37 +110,37 @@ func (s *Sessions) Provider(tenant string) aws.CredentialsProvider {
 	})
 }
 
-func (s *Sessions) entry(tenant string) *tenantSession {
+func (s *Sessions) cache(tenant string, window time.Duration) *aws.CredentialsCache {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entry, ok := s.tenants[tenant]
+	key := cacheKey{tenant: tenant, window: window}
+	cache, ok := s.caches[key]
 	if !ok {
-		entry = &tenantSession{}
-		s.tenants[tenant] = entry
+		provider := stscreds.NewAssumeRoleProvider(s.sts, s.roleARN, func(o *stscreds.AssumeRoleOptions) {
+			o.RoleSessionName = "tenant-" + tenant
+			o.Duration = s.duration
+			o.Tags = []ststypes.Tag{{Key: aws.String(TenantTagKey), Value: aws.String(tenant)}}
+		})
+		cache = aws.NewCredentialsCache(countingProvider{provider}, func(o *aws.CredentialsCacheOptions) {
+			o.ExpiryWindow = window
+		})
+		s.caches[key] = cache
 	}
-	return entry
+	return cache
 }
 
-func (s *Sessions) assume(ctx context.Context, tenant string) (aws.Credentials, error) {
-	out, err := s.sts.AssumeRole(ctx, &sts.AssumeRoleInput{
-		RoleArn:         aws.String(s.roleARN),
-		RoleSessionName: aws.String("tenant-" + tenant),
-		DurationSeconds: aws.Int32(int32(s.duration / time.Second)),
-		Tags:            []ststypes.Tag{{Key: aws.String(TenantTagKey), Value: aws.String(tenant)}},
-	})
+// countingProvider counts the sessions assumed and the assumes refused; the cache calls it
+// only when it has no session that lasts.
+type countingProvider struct {
+	aws.CredentialsProvider
+}
+
+func (c countingProvider) Retrieve(ctx context.Context) (aws.Credentials, error) {
+	creds, err := c.CredentialsProvider.Retrieve(ctx)
 	if err != nil {
-		return aws.Credentials{}, fmt.Errorf("tenantregistry: assume %s for tenant %s: %w", s.roleARN, tenant, err)
+		metrics.TenantRegistrySessions.WithLabelValues("failed").Inc()
+		return creds, err
 	}
-	c := out.Credentials
-	if c == nil || c.Expiration == nil {
-		return aws.Credentials{}, fmt.Errorf("tenantregistry: STS returned no credentials for tenant %s", tenant)
-	}
-	return aws.Credentials{
-		AccessKeyID:     aws.ToString(c.AccessKeyId),
-		SecretAccessKey: aws.ToString(c.SecretAccessKey),
-		SessionToken:    aws.ToString(c.SessionToken),
-		Source:          "tenantregistry",
-		CanExpire:       true,
-		Expires:         *c.Expiration,
-	}, nil
+	metrics.TenantRegistrySessions.WithLabelValues("assumed").Inc()
+	return creds, nil
 }
