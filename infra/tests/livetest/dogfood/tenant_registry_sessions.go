@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -58,6 +59,8 @@ type TenantRegistryAccess struct {
 	RegistryHost          string
 	Prefix                string
 	KMSKeyARN             string
+	// SessionSeconds is the duration the API asks for each tenant session.
+	SessionSeconds int32
 }
 
 // ParseTenantRegistryAccess reads the access from the API's ConfigMap data and the role ARN
@@ -75,9 +78,14 @@ func ParseTenantRegistryAccess(config map[string]string, apiRoleARN string) (Ten
 	case apiRoleARN == "":
 		return TenantRegistryAccess{}, fmt.Errorf("the API's service account has no %s annotation", roleARNAnnotation)
 	}
+	session, err := strconv.ParseInt(config["LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS"], 10, 32)
+	if err != nil || session <= 0 {
+		return TenantRegistryAccess{}, fmt.Errorf("the API's LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS %q is not a number of seconds", config["LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS"])
+	}
 	return TenantRegistryAccess{
 		APIRoleARN: apiRoleARN, TenantRegistryRoleARN: config["LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN"],
 		RegistryHost: host, Prefix: prefix, KMSKeyARN: config["LOOP_RUNTIME_TENANT_REGISTRY_KMS_KEY_ARN"],
+		SessionSeconds: int32(session),
 	}, nil
 }
 
@@ -129,7 +137,8 @@ func APISession(ctx context.Context, kubectl Kubectl, api AssumeRoleAPI, core st
 func TenantSession(ctx context.Context, api AssumeRoleAPI, access TenantRegistryAccess, tenant string) (aws.Credentials, error) {
 	out, err := api.AssumeRole(ctx, &sts.AssumeRoleInput{
 		RoleArn: aws.String(access.TenantRegistryRoleARN), RoleSessionName: aws.String(tenant),
-		Tags: []ststypes.Tag{{Key: aws.String(TenantTagKey), Value: aws.String(tenant)}},
+		DurationSeconds: aws.Int32(access.SessionSeconds),
+		Tags:            []ststypes.Tag{{Key: aws.String(TenantTagKey), Value: aws.String(tenant)}},
 	})
 	if err != nil {
 		return aws.Credentials{}, fmt.Errorf("assume %s for tenant %s: %w", access.TenantRegistryRoleARN, tenant, err)
@@ -263,6 +272,31 @@ func PushProbeImage(ctx context.Context, client *http.Client, host, repository, 
 	}
 	if err := expect(resp, "put the manifest", http.StatusCreated); err != nil {
 		return "", err
+	}
+	return digestOf(manifest), nil
+}
+
+// PullManifest reads the manifest of repository at reference through the registry API, with
+// authorization, as a node pulls an image, and returns its digest.
+func PullManifest(ctx context.Context, client *http.Client, host, repository, authorization, reference string) (string, error) {
+	target := "https://" + host + "/v2/" + repository + "/manifests/" + url.PathEscape(reference)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", authorization)
+	req.Header.Set("Accept", "application/vnd.oci.image.manifest.v1+json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("GET %s: %w", target, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", expect(resp, "get the manifest", http.StatusOK)
+	}
+	defer resp.Body.Close()
+	manifest, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return "", fmt.Errorf("GET %s: %w", target, err)
 	}
 	return digestOf(manifest), nil
 }
