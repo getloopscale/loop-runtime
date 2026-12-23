@@ -138,6 +138,10 @@ type Record struct {
 	// go, and its 404 is no longer a premature one. A namespace created again under the name
 	// has another UID, and the release is not its own.
 	Released []string
+	// Cleanup are the namespaces the operator may create again, gone without a release
+	// and still holding what was stored under their name after they went (#1202): only to
+	// delete them, so that the namespace controller collects it.
+	Cleanup []string
 	// Resources are every resource a write was ever admitted to, sorted. The record never
 	// forgets one: they are the collections the end of the environment must list.
 	Resources []Resource
@@ -193,11 +197,12 @@ const (
 	keyNamespaces = "namespaces"
 	keyResources  = "resources"
 	keyReleased   = "released"
+	keyCleanup    = "cleanup"
 	pendingPrefix = "pending."
 )
 
 func ownKey(k string) bool {
-	return k == keyGeneration || k == keyPhase || k == keyNamespaces || k == keyResources || k == keyReleased || strings.HasPrefix(k, pendingPrefix)
+	return k == keyGeneration || k == keyPhase || k == keyNamespaces || k == keyResources || k == keyReleased || k == keyCleanup || strings.HasPrefix(k, pendingPrefix)
 }
 
 // Store keeps the records of the environments as ConfigMaps of one namespace. Reads go to the
@@ -253,7 +258,7 @@ func decode(cm *corev1.ConfigMap) (Record, error) {
 		return Record{}, fmt.Errorf("record %s: generation %q: %w", cm.Name, cm.Data[keyGeneration], err)
 	}
 	r := Record{Generation: gen, Phase: Phase(cm.Data[keyPhase]), Pending: map[string]Attempt{}, Extra: map[string]string{}, version: cm.ResourceVersion}
-	for key, field := range map[string]any{keyNamespaces: &r.Namespaces, keyResources: &r.Resources, keyReleased: &r.Released} {
+	for key, field := range map[string]any{keyNamespaces: &r.Namespaces, keyResources: &r.Resources, keyReleased: &r.Released, keyCleanup: &r.Cleanup} {
 		if v, ok := cm.Data[key]; ok {
 			if err := json.Unmarshal([]byte(v), field); err != nil {
 				return Record{}, fmt.Errorf("record %s: %s: %w", cm.Name, key, err)
@@ -295,8 +300,8 @@ func (s *Store) write(ctx context.Context, environment string, r Record) error {
 		}
 		data[k] = v
 	}
-	for key, field := range map[string]any{keyNamespaces: r.Namespaces, keyResources: r.Resources, keyReleased: r.Released} {
-		if key == keyReleased && len(r.Released) == 0 {
+	for key, field := range map[string]any{keyNamespaces: r.Namespaces, keyResources: r.Resources, keyReleased: r.Released, keyCleanup: r.Cleanup} {
+		if (key == keyReleased && len(r.Released) == 0) || (key == keyCleanup && len(r.Cleanup) == 0) {
 			continue
 		}
 		b, err := json.Marshal(field)
@@ -391,6 +396,7 @@ func (r Record) copy() Record {
 	}
 	c.Namespaces = slices.Clone(r.Namespaces)
 	c.Released = slices.Clone(r.Released)
+	c.Cleanup = slices.Clone(r.Cleanup)
 	c.Resources = slices.Clone(r.Resources)
 	c.Extra = maps.Clone(r.Extra)
 	return c
@@ -465,6 +471,37 @@ func (s *Store) Close(ctx context.Context, environment string) error {
 			return false, fmt.Errorf("%w: %s is %s", ErrClosed, environment, r.Phase)
 		}
 	})
+}
+
+// MarkCleanup puts on record that the operator creates namespace again for cleanup, on
+// condition that the environment is drained, namespace is one of its own, and its release is
+// not on record. Marking it again changes nothing.
+func (s *Store) MarkCleanup(ctx context.Context, environment, namespace string) error {
+	return s.change(ctx, environment, func(r *Record) (bool, error) {
+		if err := r.cleanable(environment, namespace); err != nil {
+			return false, err
+		}
+		if slices.Contains(r.Cleanup, namespace) {
+			return false, nil
+		}
+		r.Cleanup = append(r.Cleanup, namespace)
+		sort.Strings(r.Cleanup)
+		return true, nil
+	})
+}
+
+// cleanable says why namespace may not be created again for cleanup, if it may not.
+func (r Record) cleanable(environment, namespace string) error {
+	if !r.Drained() {
+		return fmt.Errorf("%w: %s is %s with %d pending", ErrNotDrained, environment, r.Phase, len(r.Pending))
+	}
+	if !slices.Contains(r.Namespaces, namespace) {
+		return fmt.Errorf("%w: %s is not a namespace of %s", ErrOutsideEnvironment, namespace, environment)
+	}
+	if _, ok := r.ReleasedUID(namespace); ok {
+		return fmt.Errorf("%w: the release of %s is on record", ErrNotAbsent, namespace)
+	}
+	return nil
 }
 
 // ReleasedUID returns the UID of the namespace whose release is on record under name, if any.

@@ -92,9 +92,15 @@ func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string
 		case apierrors.IsNotFound(err) && released:
 			continue
 		case apierrors.IsNotFound(err):
-			return Absence{}, fmt.Errorf("%w: namespace %s is gone and its hold was never released: nothing shows it was empty", ErrNotAbsent, name)
+			return Absence{}, v.collectGone(ctx, writes, environment, name)
 		case err != nil:
 			return Absence{}, fmt.Errorf("read namespace %s: %w", name, err)
+		case ns.Labels[CleanupLabel] == environment && ns.Status.Phase != corev1.NamespaceTerminating:
+			// Created again for cleanup and not deleted yet: the operator stopped in between.
+			if err := v.Client.Delete(ctx, ns, client.Preconditions{UID: &ns.UID}); err != nil && !apierrors.IsNotFound(err) {
+				return Absence{}, fmt.Errorf("delete namespace %s, created again for cleanup: %w", name, err)
+			}
+			return Absence{}, fmt.Errorf("%w: namespace %s, created again for cleanup, is being deleted", ErrNotAbsent, name)
 		case released && releasedUID != ns.UID:
 			return Absence{}, fmt.Errorf("%w: namespace %s was created again (UID %s) after the release of UID %s", ErrNotAbsent, name, ns.UID, releasedUID)
 		case ns.Status.Phase != corev1.NamespaceTerminating:
@@ -158,6 +164,36 @@ func (v *Verifier) Finish(ctx context.Context, writes *Store, environment string
 		return err
 	}
 	return writes.MarkDeleted(ctx, proof)
+}
+
+// collectGone answers for a namespace of the environment that is gone without its release on
+// record. Without a hold under its name, nothing shows it was empty. With one, the hold's own
+// CREATE was stored after the namespace went (#1202), and so may have been anything else: the
+// API server keeps all of it under the name, and refuses every update there, so the hold's
+// finalizer cannot be removed. The operator puts the cleanup on record, creates the namespace
+// again marked with CleanupLabel only, and deletes it: the namespace controller deletes what
+// was left, while the hold keeps the namespace until the proof releases it as it does for any
+// terminating namespace. It always returns an error: the proof goes on at the next pass.
+func (v *Verifier) collectGone(ctx context.Context, writes *Store, environment, name string) error {
+	hold := &rbacv1.RoleBinding{}
+	err := v.Client.Get(ctx, client.ObjectKey{Namespace: name, Name: HoldName}, hold)
+	switch {
+	case apierrors.IsNotFound(err):
+		return fmt.Errorf("%w: namespace %s is gone and its hold was never released: nothing shows it was empty", ErrNotAbsent, name)
+	case err != nil:
+		return fmt.Errorf("read the hold of the gone namespace %s: %w", name, err)
+	}
+	if err := writes.MarkCleanup(ctx, environment, name); err != nil {
+		return err
+	}
+	again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{CleanupLabel: environment}}}
+	if err := v.Client.Create(ctx, again); err != nil {
+		return fmt.Errorf("create namespace %s again for cleanup: %w", name, err)
+	}
+	if err := v.Client.Delete(ctx, again, client.Preconditions{UID: &again.UID}); err != nil {
+		return fmt.Errorf("delete namespace %s, created again for cleanup: %w", name, err)
+	}
+	return fmt.Errorf("%w: namespace %s was gone with its hold left under its name: created again and deleted to collect it", ErrNotAbsent, name)
 }
 
 // release removes HoldFinalizer from the hold, conditional on the version read.

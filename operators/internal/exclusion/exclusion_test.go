@@ -274,7 +274,8 @@ func TestDiscoveryWithoutTheCoreGroupIsIncomplete(t *testing.T) {
 
 // A namespace finalized by force may be gone while an object it held is still stored, and it
 // can no longer be listed through its hold: a namespace gone without its release on record
-// proves nothing, and the environment is not deleted.
+// proves nothing, and the environment is not deleted. The operator creates it again for
+// cleanup (#1202), and the environment still waits for that namespace's own proof.
 func TestGoneNamespaceWithoutReleaseIsNoProof(t *testing.T) {
 	env := environment(t, "forced")
 	ctx := context.Background()
@@ -294,8 +295,12 @@ func TestGoneNamespaceWithoutReleaseIsNoProof(t *testing.T) {
 	waitFor(t, "the namespace to be gone", func() bool {
 		return apierrors.IsNotFound(admin.Get(ctx, client.ObjectKey{Name: env}, &corev1.Namespace{}))
 	})
-	if err := verifier(t).Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotAbsent) || !strings.Contains(err.Error(), "never released") {
+	if err := verifier(t).Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotAbsent) {
 		t.Fatalf("a namespace gone without its release proved the environment absent: %v", err)
+	}
+	again := &corev1.Namespace{}
+	if err := admin.Get(ctx, client.ObjectKey{Name: env}, again); err != nil || again.Labels[barrier.CleanupLabel] != env {
+		t.Fatalf("the gone namespace was not created again for cleanup: %v, labels %v", err, again.Labels)
 	}
 	notDeleted(t, env)
 }

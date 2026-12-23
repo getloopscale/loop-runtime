@@ -337,6 +337,11 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	mux := http.NewServeMux()
 	mux.Handle("/barrier", handler)
 	mux.HandleFunc("/hold", serveHold)
+	cleanup, err := barrier.CleanupAdmission{Operator: operatorName, Record: &barrier.Store{Client: admin, Namespace: platformNamespace}}.Handler()
+	if err != nil {
+		return nil, err
+	}
+	mux.Handle("/cleanup", cleanup)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
@@ -376,6 +381,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	controllers := barrier.ControllerWebhook(admissionregistrationv1.WebhookClientConfig{URL: &controllersURL, CABundle: caPEM}, []string{controllerName})
 	controllers.NamespaceSelector.MatchLabels = map[string]string{testLabel: "true"}
 	deletionsURL := fmt.Sprintf("https://%s/barrier", ln.Addr())
+	cleanupURL := fmt.Sprintf("https://%s/cleanup", ln.Addr())
 	deletions := admissionregistrationv1.ValidatingWebhook{
 		Name: barrier.DeletionsWebhookName, ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &deletionsURL, CABundle: caPEM},
 		Rules: []admissionregistrationv1.RuleWithOperations{{Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Delete},
@@ -394,6 +400,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			deletions,
 		},
 	}
+	cfg.Webhooks = append(cfg.Webhooks, barrier.CleanupWebhooks(admissionregistrationv1.WebhookClientConfig{URL: &cleanupURL, CABundle: caPEM}, operatorName)...)
 	if err := admin.Create(ctx, cfg); err != nil {
 		_ = srv.Close()
 		return nil, fmt.Errorf("webhook configuration: %w", err)
