@@ -104,7 +104,7 @@ func loadConfig(args []string) (config, error) {
 	fs.DurationVar(&cfg.maxBackoff, "max-backoff", time.Minute, "Longest pause after failed claims.")
 	fs.DurationVar(&cfg.statusInterval, "status-interval", 10*time.Second, "Pause between two reports of every release's status.")
 	fs.IntVar(&cfg.replyAttempts, "reply-attempts", 3, "How many times one reply is sent while its outcome is unknown.")
-	fs.DurationVar(&cfg.requestTimeout, "request-timeout", 30*time.Second, "Bound of one request to the gateway, its answer included.")
+	fs.DurationVar(&cfg.requestTimeout, "request-timeout", 30*time.Second, "Bound of one request to the gateway, its answer included, and of each read of the status reporter from the API server.")
 	fs.Int64Var(&cfg.maxClaimBytes, "max-claim-bytes", 32<<20, "Largest answer to a claim the agent reads.")
 	fs.StringVar(&cfg.healthProbeAddr, "health-probe-bind-address", ":8081", "The address the health probe endpoint binds to.")
 	fs.StringVar(&cfg.metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to; 0 disables it.")
@@ -141,8 +141,11 @@ func loadConfig(args []string) (config, error) {
 	if cfg.batch < 1 || cfg.batch > 1000 {
 		return config{}, fmt.Errorf("%w: --batch %d is outside 1 to 1000", errInvalidSetting, cfg.batch)
 	}
-	if cfg.statusInterval <= 0 || cfg.statusInterval > cfg.maxBackoff {
-		return config{}, fmt.Errorf("%w: --status-interval %s is outside 0 to --max-backoff %s", errInvalidSetting, cfg.statusInterval, cfg.maxBackoff)
+	if cfg.statusInterval <= 0 {
+		return config{}, fmt.Errorf("%w: --status-interval %s is not above 0", errInvalidSetting, cfg.statusInterval)
+	}
+	if cfg.requestTimeout <= 0 {
+		return config{}, fmt.Errorf("%w: --request-timeout %s is not above 0", errInvalidSetting, cfg.requestTimeout)
 	}
 	return cfg, nil
 }
