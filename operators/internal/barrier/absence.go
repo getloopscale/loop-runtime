@@ -114,7 +114,7 @@ func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string
 			// Created again for cleanup after the release: the record was drained and the
 			// listing found nothing then, and nothing is created in the namespace now, so its
 			// hold is released at once and the namespace controller deletes what is left.
-			if err := v.releaseLeft(ctx, name); err != nil {
+			if err := v.releaseLeft(ctx, name, ns.UID); err != nil {
 				return Absence{}, err
 			}
 			return Absence{}, fmt.Errorf("%w: namespace %s, created again for cleanup after its release, is being deleted", ErrNotAbsent, name)
@@ -220,10 +220,19 @@ func (v *Verifier) collectGone(ctx context.Context, writes *Store, environment, 
 	return fmt.Errorf("%w: namespace %s was gone with its hold left under its name: created again and deleted to collect it", ErrNotAbsent, name)
 }
 
-// releaseLeft releases the hold of a namespace created again for cleanup, if it is there.
-func (v *Verifier) releaseLeft(ctx context.Context, namespace string) error {
+// releaseLeft releases the hold of a namespace created again for cleanup, if it is there, and
+// only if the namespace kept the UID the pass read across the read of the hold: one finalized
+// and created again in between has a hold of its own (#1238).
+func (v *Verifier) releaseLeft(ctx context.Context, namespace string, uid types.UID) error {
 	hold := &rbacv1.RoleBinding{}
 	err := v.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: HoldName}, hold)
+	again := &corev1.Namespace{}
+	if err := v.Client.Get(ctx, client.ObjectKey{Name: namespace}, again); err != nil {
+		return fmt.Errorf("%w: read namespace %s again after its hold: %w", ErrNotAbsent, namespace, err)
+	}
+	if again.UID != uid {
+		return fmt.Errorf("%w: namespace %s was created again (UID %s) while its hold was read", ErrNotAbsent, namespace, again.UID)
+	}
 	switch {
 	case apierrors.IsNotFound(err):
 		return nil
