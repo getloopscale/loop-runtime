@@ -117,6 +117,7 @@ DECLARE
     cmd public.delivery_commands;
     st  public.delivery_cell_states;
 BEGIN
+    PERFORM public.delivery_cell_call_alone('delivery_acknowledge_command');
     -- p_replaces_uid is the one argument that may be NULL: the reply shows no UID gone.
     IF num_nulls(p_cell_id, p_id, p_claim_id, p_resource_uid, p_generation, p_snapshot_digest) > 0 THEN
         RAISE EXCEPTION 'delivery_acknowledge_command takes no NULL argument but p_replaces_uid'
@@ -206,6 +207,29 @@ BEGIN
 END
 $_$;
 
+-- Name: delivery_cell_call_alone(text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_cell_call_alone(p_function text) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+    IF session_user <> 'loop_runtime_worker' THEN
+        RETURN;
+    END IF;
+    IF COALESCE(current_setting('loop_runtime.delivery_cell_call', true), '') <> '' THEN
+        RAISE EXCEPTION '% runs in a transaction of its own: % already ran in this one', p_function,
+            current_setting('loop_runtime.delivery_cell_call', true)
+            USING ERRCODE = 'LD007';
+    END IF;
+    IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+        RAISE EXCEPTION '% runs in a transaction of its own: this one already wrote or locked a row', p_function
+            USING ERRCODE = 'LD007';
+    END IF;
+    PERFORM set_config('loop_runtime.delivery_cell_call', p_function, true);
+END
+$$;
+
 -- Name: delivery_claim_commands(text, double precision, integer); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_claim_commands(p_cell_id text, p_lease_seconds double precision, p_batch integer) RETURNS TABLE(id uuid, tenant_id text, environment_uid uuid, cell_id text, placement_epoch bigint, revision bigint, kind text, snapshot_digest text, claim_id uuid, claim_expires_at timestamp with time zone, attempts integer, operation_id uuid, operation_kind text, snapshot bytea)
@@ -214,6 +238,7 @@ CREATE FUNCTION public.delivery_claim_commands(p_cell_id text, p_lease_seconds d
     AS $$
 #variable_conflict use_column
 BEGIN
+    PERFORM public.delivery_cell_call_alone('delivery_claim_commands');
     IF num_nulls(p_cell_id, p_lease_seconds, p_batch) > 0 THEN
         RAISE EXCEPTION 'delivery_claim_commands takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
@@ -352,6 +377,7 @@ CREATE FUNCTION public.delivery_defer_command(p_cell_id text, p_id uuid, p_claim
 DECLARE
     cmd public.delivery_commands;
 BEGIN
+    PERFORM public.delivery_cell_call_alone('delivery_defer_command');
     IF num_nulls(p_cell_id, p_id, p_claim_id, p_retry_seconds, p_last_error) > 0 THEN
         RAISE EXCEPTION 'delivery_defer_command takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
@@ -398,6 +424,7 @@ CREATE FUNCTION public.delivery_fail_command(p_cell_id text, p_id uuid, p_claim_
 DECLARE
     cmd public.delivery_commands;
 BEGIN
+    PERFORM public.delivery_cell_call_alone('delivery_fail_command');
     IF num_nulls(p_cell_id, p_id, p_claim_id, p_last_error) > 0 THEN
         RAISE EXCEPTION 'delivery_fail_command takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
@@ -424,6 +451,7 @@ DECLARE
     env public.delivery_environments;
     rev public.delivery_revisions;
 BEGIN
+    PERFORM public.delivery_write_after_cell_call('delivery_record_revision');
     IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id, p_operation_kind, p_request_digest, p_snapshot) > 0 THEN
         RAISE EXCEPTION 'delivery_record_revision takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
@@ -520,6 +548,7 @@ CREATE FUNCTION public.delivery_register_environment(p_tenant_id text, p_project
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
+    PERFORM public.delivery_write_after_cell_call('delivery_register_environment');
     IF num_nulls(p_tenant_id, p_project_id, p_environment, p_cell_id) > 0 THEN
         RAISE EXCEPTION 'delivery_register_environment takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
@@ -542,6 +571,7 @@ DECLARE
     cmd public.delivery_commands;
     st  public.delivery_cell_states;
 BEGIN
+    PERFORM public.delivery_cell_call_alone('delivery_report_status');
     IF num_nulls(p_cell_id, p_environment_uid, p_resource_uid, p_seq, p_epoch, p_revision, p_generation,
                  p_observed_generation, p_ready, p_snapshot_digest) > 0 THEN
         RAISE EXCEPTION 'delivery_report_status takes no NULL argument' USING ERRCODE = 'LD006';
@@ -600,6 +630,7 @@ CREATE FUNCTION public.delivery_settle_operation(p_tenant_id text, p_environment
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
+    PERFORM public.delivery_write_after_cell_call('delivery_settle_operation');
     IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id) > 0 THEN
         RAISE EXCEPTION 'delivery_settle_operation takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
@@ -610,6 +641,21 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'operation % is not in flight in environment %', p_operation_id, p_environment_uid
             USING ERRCODE = 'LD004';
+    END IF;
+END
+$$;
+
+-- Name: delivery_write_after_cell_call(text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_write_after_cell_call(p_function text) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+    IF COALESCE(current_setting('loop_runtime.delivery_cell_call', true), '') <> '' THEN
+        RAISE EXCEPTION '% cannot follow % in one transaction', p_function,
+            current_setting('loop_runtime.delivery_cell_call', true)
+            USING ERRCODE = 'LD007';
     END IF;
 END
 $$;

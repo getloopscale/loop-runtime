@@ -360,7 +360,15 @@ func replayWorkerGrants(t *testing.T, dir string) workerSchema {
 		}
 		for _, m := range createFunctionRe.FindAllStringSubmatchIndex(sql, -1) {
 			name := strings.ToLower(sql[m[2]:m[3]])
-			events = append(events, event{m[0], func() { s.functions[name], s.functionPublic[name] = true, true }})
+			replace := strings.Contains(strings.ToUpper(sql[m[0]:m[1]]), "REPLACE")
+			events = append(events, event{m[0], func() {
+				// CREATE OR REPLACE of an existing function keeps its privileges, as
+				// PostgreSQL does; only a new function starts executable by PUBLIC.
+				if replace && s.functions[name] {
+					return
+				}
+				s.functions[name], s.functionPublic[name] = true, true
+			}})
 		}
 		for _, m := range publicFunctionGrantRe.FindAllStringSubmatchIndex(sql, -1) {
 			grant := strings.EqualFold(sql[m[2]:m[3]], "GRANT")
