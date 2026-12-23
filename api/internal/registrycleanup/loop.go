@@ -101,6 +101,17 @@ func (l *Loop) Drain(ctx context.Context) error {
 
 func (l *Loop) deleteOne(ctx context.Context, r ports.QueuedRegistryRepository) {
 	log := l.Logger.With("repository", r.RepositoryPath, "tenant_id", r.TenantID, "reason", r.Reason, "attempts", r.Attempts)
+	// A path that is not <tenant>/<project id>/<app>, such as one queued under the old
+	// <tenant>/<project>-<app> naming, can never be deleted as a tenant repository: retrying it
+	// would keep it in the queue for ever.
+	if err := checkTenantPath(r.RepositoryPath); err != nil {
+		metrics.RegistryRepositoryDeletions.WithLabelValues(r.Reason, "invalid_path").Inc()
+		log.Error("registry cleanup: the queued path is not a tenant repository, dropping it", "error", err)
+		if err := l.Queue.Drop(ctx, r); err != nil {
+			log.Error("registry cleanup: drop from the queue", "error", err)
+		}
+		return
+	}
 	inUse, err := l.Queue.InUse(ctx, r)
 	if err == nil && inUse {
 		metrics.RegistryRepositoryDeletions.WithLabelValues(r.Reason, "in_use").Inc()
