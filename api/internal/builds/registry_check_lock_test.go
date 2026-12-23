@@ -104,7 +104,7 @@ func TestSubmitBuildAsksTheRegistryOutsideTheEnvironmentLock(t *testing.T) {
 			Sync: f.sync, Locker: f.locker, GitOps: f.gitops,
 		}),
 		SignedImages:  finder,
-		ImageRegistry: &imagecheck.PresentImages{Registry: imagecheck.ECR{API: registry}, RegistryURL: "registry.test/tenants"},
+		ImageRegistry: &imagecheck.PresentImages{RegistryFor: func(string) imagecheck.ECR { return imagecheck.ECR{API: registry} }, RegistryURL: "registry.test/tenants"},
 	})
 	req := defaultSubmitReq()
 	req.CommitSHA = "c1"
