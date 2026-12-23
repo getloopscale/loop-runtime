@@ -50,7 +50,7 @@ func pushedImage(t *testing.T, imageBytes int64) *registryDouble {
 func TestSizeCapLetsAnImageUnderTheCapThrough(t *testing.T) {
 	registry := pushedImage(t, 900<<20)
 	limits := &planCaps{plan: "starter", caps: map[string]int{ImageSizeMetric: 1024}}
-	sizeCap := &SizeCap{Registry: ECR{API: registry}, Limits: limits, RegistryURL: capRegistryURL}
+	sizeCap := &SizeCap{RegistryFor: tenantECR(t, "tn-1", registry), Limits: limits, RegistryURL: capRegistryURL}
 
 	refusal, err := sizeCap.Check(context.Background(), "tn-1", "proj-0a1b2c3d", "api", "sha256:index", false)
 
@@ -69,7 +69,7 @@ func TestSizeCapLetsAnImageUnderTheCapThrough(t *testing.T) {
 func TestSizeCapRoundsAPartialMiBUp(t *testing.T) {
 	registry := pushedImage(t, 1024<<20+1)
 	limits := &planCaps{plan: "starter", caps: map[string]int{ImageSizeMetric: 1024}}
-	sizeCap := &SizeCap{Registry: ECR{API: registry}, Limits: limits, RegistryURL: capRegistryURL}
+	sizeCap := &SizeCap{RegistryFor: tenantECR(t, "tn-1", registry), Limits: limits, RegistryURL: capRegistryURL}
 
 	refusal, err := sizeCap.Check(context.Background(), "tn-1", "proj-0a1b2c3d", "api", "sha256:index", false)
 
@@ -85,7 +85,7 @@ func TestSizeCapRefusesAndDeletesAnImageOverTheCap(t *testing.T) {
 	limits := &planCaps{plan: "starter", caps: map[string]int{ImageSizeMetric: 1024}}
 	registry.images["sha256:sbom"] = storedImage{mediaType: ociManifest, size: aws.Int64(512)}
 	registry.tags["sha256-index.att"] = "sha256:sbom"
-	sizeCap := &SizeCap{Registry: ECR{API: registry}, Limits: limits, RegistryURL: capRegistryURL, UpgradeURL: "https://app.example.test/billing"}
+	sizeCap := &SizeCap{RegistryFor: tenantECR(t, "tn-1", registry), Limits: limits, RegistryURL: capRegistryURL, UpgradeURL: "https://app.example.test/billing"}
 
 	refusal, err := sizeCap.Check(context.Background(), "tn-1", "proj-0a1b2c3d", "api", "sha256:index", false)
 
@@ -107,7 +107,7 @@ func TestSizeCapRefusesAndDeletesAnImageOverTheCap(t *testing.T) {
 func TestSizeCapFailsWhenThePlanCannotBeRead(t *testing.T) {
 	registry := pushedImage(t, 10<<30)
 	limits := &planCaps{err: errors.New("plan limits cannot be verified right now")}
-	sizeCap := &SizeCap{Registry: ECR{API: registry}, Limits: limits, RegistryURL: capRegistryURL}
+	sizeCap := &SizeCap{RegistryFor: tenantECR(t, "tn-1", registry), Limits: limits, RegistryURL: capRegistryURL}
 
 	refusal, err := sizeCap.Check(context.Background(), "tn-1", "proj-0a1b2c3d", "api", "sha256:index", false)
 
@@ -124,7 +124,7 @@ func TestSizeCapFailsWhenThePlanCannotBeRead(t *testing.T) {
 func TestSizeCapFailsWhenTheImageCannotBeMeasured(t *testing.T) {
 	registry := &registryDouble{repo: sizeRepo, err: errors.New("connection refused")}
 	limits := &planCaps{plan: "pro", caps: map[string]int{ImageSizeMetric: 4096}}
-	sizeCap := &SizeCap{Registry: ECR{API: registry}, Limits: limits, RegistryURL: capRegistryURL}
+	sizeCap := &SizeCap{RegistryFor: tenantECR(t, "tn-1", registry), Limits: limits, RegistryURL: capRegistryURL}
 
 	if refusal, err := sizeCap.Check(context.Background(), "tn-1", "proj-0a1b2c3d", "api", "sha256:index", false); err == nil || refusal != "" {
 		t.Fatalf("Check = %q, %v; want an error", refusal, err)
@@ -138,7 +138,7 @@ func TestSizeCapFailsWhenTheImageCannotBeMeasured(t *testing.T) {
 func TestSizeCapRefusesEvenWhenTheDeleteFails(t *testing.T) {
 	registry := pushedImage(t, 2<<30)
 	limits := &planCaps{plan: "starter", caps: map[string]int{ImageSizeMetric: 1024}}
-	sizeCap := &SizeCap{Registry: ECR{API: &deleteFails{registry}}, Limits: limits, RegistryURL: capRegistryURL}
+	sizeCap := &SizeCap{RegistryFor: tenantECR(t, "tn-1", &deleteFails{registry}), Limits: limits, RegistryURL: capRegistryURL}
 
 	refusal, err := sizeCap.Check(context.Background(), "tn-1", "proj-0a1b2c3d", "api", "sha256:index", false)
 
@@ -151,7 +151,7 @@ func TestSizeCapRefusesEvenWhenTheDeleteFails(t *testing.T) {
 func TestSizeCapDeletesARefusedImageWithoutAnAttestation(t *testing.T) {
 	registry := pushedImage(t, 2<<30)
 	limits := &planCaps{plan: "starter", caps: map[string]int{ImageSizeMetric: 1024}}
-	sizeCap := &SizeCap{Registry: ECR{API: registry}, Limits: limits, RegistryURL: capRegistryURL}
+	sizeCap := &SizeCap{RegistryFor: tenantECR(t, "tn-1", registry), Limits: limits, RegistryURL: capRegistryURL}
 
 	refusal, err := sizeCap.Check(context.Background(), "tn-1", "proj-0a1b2c3d", "api", "sha256:index", false)
 
@@ -169,7 +169,7 @@ func TestSizeCapDeletesARefusedImageWithoutAnAttestation(t *testing.T) {
 func TestSizeCapRefusesAReusedImageOverTheCapWithoutDeletingIt(t *testing.T) {
 	registry := pushedImage(t, 2<<30)
 	limits := &planCaps{plan: "starter", caps: map[string]int{ImageSizeMetric: 1024}}
-	sizeCap := &SizeCap{Registry: ECR{API: registry}, Limits: limits, RegistryURL: capRegistryURL}
+	sizeCap := &SizeCap{RegistryFor: tenantECR(t, "tn-1", registry), Limits: limits, RegistryURL: capRegistryURL}
 
 	refusal, err := sizeCap.Check(context.Background(), "tn-1", "proj-0a1b2c3d", "api", "sha256:index", true)
 

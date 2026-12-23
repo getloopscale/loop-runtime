@@ -65,7 +65,7 @@ func TestPresentImagesLeavesOutAnImageTheRegistryExpired(t *testing.T) {
 	}}
 	finder := &PresentImages{
 		Finder:      fixedFinder{"api": {Digest: "sha256:kept"}, "web": {Digest: "sha256:expired"}},
-		Registry:    ECR{API: registry},
+		RegistryFor: tenantECR(t, "tn-1", registry),
 		RegistryURL: "123456789012.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-tenants",
 	}
 	got, err := finder.FindSignedImages(context.Background(), nil, "tn-1", "shop", "proj-0a1b2c3d", "abc123", "d1")
@@ -91,7 +91,7 @@ func TestPresentImagesLeavesOutAnImageTheRegistryExpired(t *testing.T) {
 func TestPresentImagesFailsWhenTheRegistryDoesNotAnswer(t *testing.T) {
 	finder := &PresentImages{
 		Finder:      fixedFinder{"api": {Digest: "sha256:kept"}},
-		Registry:    ECR{API: &fakeECR{err: errors.New("AccessDenied")}},
+		RegistryFor: tenantECR(t, "tn-1", &fakeECR{err: errors.New("AccessDenied")}),
 		RegistryURL: "172.29.0.1:9597/loop-runtime-tenants",
 	}
 	if _, err := finder.FindSignedImages(context.Background(), nil, "tn-1", "shop", "proj-0a1b2c3d", "abc123", "d1"); err == nil {
@@ -107,7 +107,7 @@ func TestPresentImagesAsksTheRepositoryOfTheProjectID(t *testing.T) {
 	}}
 	finder := &PresentImages{
 		Finder:      fixedFinder{"api": {Digest: "sha256:kept"}},
-		Registry:    ECR{API: registry},
+		RegistryFor: tenantECR(t, "tn-1", registry),
 		RegistryURL: "172.29.0.1:9597/loop-runtime-tenants",
 	}
 	got, err := finder.FindSignedImages(context.Background(), nil, "tn-1", "shop", "proj-ffffffff", "abc123", "d1")
