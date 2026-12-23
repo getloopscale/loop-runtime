@@ -32,8 +32,11 @@
 --
 -- No retrocompatibility: nothing serves the cell gateway in any environment yet (the
 -- gateway is off unless its address is set, and no chart sets it). Rows 000099 recorded
--- are carried over: rebinds are deleted, and a held status that is not of the
--- acknowledged key is dropped.
+-- are carried over as the acknowledged applies say: a cell state takes the UID the apply
+-- of its acknowledged key read back, and is dropped when no apply acknowledged that key
+-- (a rebind of 000099 could rebind the pair after the apply, and the activation compares
+-- with the apply's read-back, StatusVersion Ack). Rebinds are deleted, and every held
+-- status is dropped: none was taken at a version, and the agent sends it again.
 
 BEGIN;
 
@@ -44,8 +47,18 @@ UPDATE delivery_cell_states
 SET status_uid = NULL, status_record_uid = NULL, status_epoch = NULL, status_revision = NULL,
     status_generation = NULL, status_observed_generation = NULL, status_ready = false,
     status_digest = NULL, status_received_at = NULL
-WHERE status_uid IS NOT NULL
-  AND (status_epoch, status_revision) IS DISTINCT FROM (acked_epoch, acked_revision);
+WHERE status_uid IS NOT NULL;
+DELETE FROM delivery_cell_states s
+WHERE NOT EXISTS (SELECT 1 FROM delivery_commands c
+                  WHERE c.environment_uid = s.environment_uid AND c.cell_id = s.cell_id
+                    AND c.placement_epoch = s.acked_epoch AND c.revision = s.acked_revision
+                    AND c.kind = 'apply' AND c.state = 'acknowledged');
+UPDATE delivery_cell_states s
+SET bound_uid = c.acked_resource_uid
+FROM delivery_commands c
+WHERE c.environment_uid = s.environment_uid AND c.cell_id = s.cell_id
+  AND c.placement_epoch = s.acked_epoch AND c.revision = s.acked_revision
+  AND c.kind = 'apply' AND c.state = 'acknowledged' AND s.bound_uid <> c.acked_resource_uid;
 ALTER TABLE delivery_commands FORCE ROW LEVEL SECURITY;
 ALTER TABLE delivery_cell_states FORCE ROW LEVEL SECURITY;
 
@@ -111,6 +124,11 @@ ALTER TABLE delivery_cell_states RENAME CONSTRAINT delivery_cell_states_bound_ui
     TO delivery_cell_states_acked_resource_uid_length;
 ALTER TABLE delivery_cell_states
     ADD COLUMN status_version BIGINT NOT NULL DEFAULT 1 CHECK (status_version >= 1),
+    -- The version the held status was taken at, which the agent got before it read the
+    -- release (StatusVersion st.base): the certification compares it with its request's.
+    ADD COLUMN status_base_version BIGINT,
+    ADD CONSTRAINT delivery_cell_states_status_base_version CHECK (
+        status_base_version IS NULL OR (status_base_version >= 1 AND status_base_version < status_version)),
     -- A status held is of the acknowledged key (StatusVersion AcceptedOfAckedKey).
     ADD CONSTRAINT delivery_cell_states_status_of_acked_key CHECK (
         status_uid IS NULL OR (status_epoch = acked_epoch AND status_revision = acked_revision)),
@@ -121,6 +139,7 @@ ALTER TABLE delivery_cell_states
         AND (status_uid IS NULL) = (status_observed_generation IS NULL)
         AND (status_uid IS NULL) = (status_digest IS NULL)
         AND (status_uid IS NULL) = (status_received_at IS NULL)
+        AND (status_uid IS NULL) = (status_base_version IS NULL)
         AND (status_uid IS NOT NULL OR NOT status_ready));
 
 -- Records the agent's reply after it took a claimed apply, wrote it, and read back the
@@ -219,7 +238,8 @@ BEGIN
             acked_revision = cmd.revision, status_version = s.status_version + 1,
             status_uid = NULL, status_epoch = NULL, status_revision = NULL,
             status_generation = NULL, status_observed_generation = NULL, status_ready = false,
-            status_digest = NULL, status_received_at = NULL, updated_at = clock_timestamp()
+            status_digest = NULL, status_received_at = NULL, status_base_version = NULL,
+            updated_at = clock_timestamp()
         WHERE s.environment_uid = cmd.environment_uid AND s.cell_id = cmd.cell_id;
     END IF;
     -- The claim stays on the acknowledged command, so the same reply sent again is recognised.
@@ -256,10 +276,12 @@ BEGIN
                  p_generation, p_observed_generation, p_ready, p_snapshot_digest) > 0 THEN
         RAISE EXCEPTION 'delivery_report_status takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
-    IF p_resource_uid = '' OR octet_length(p_resource_uid) > 128 OR p_version < 1 OR p_epoch < 1
+    -- Version 0 is what delivery_status_versions returns before the first acknowledgement;
+    -- a status at it is stale, not malformed.
+    IF p_resource_uid = '' OR octet_length(p_resource_uid) > 128 OR p_version < 0 OR p_epoch < 1
        OR p_revision < 1 OR p_generation < 1 OR p_observed_generation < 0
        OR p_snapshot_digest !~ '^[0-9a-f]{64}$' THEN
-        RAISE EXCEPTION 'delivery_report_status: an empty UID or one above 128 bytes, a version, epoch, revision or generation below 1, an observed generation below 0, or a digest that is not hex SHA-256'
+        RAISE EXCEPTION 'delivery_report_status: an empty UID or one above 128 bytes, a version below 0, an epoch, revision or generation below 1, an observed generation below 0, or a digest that is not hex SHA-256'
             USING ERRCODE = 'LD006';
     END IF;
     SELECT * INTO st FROM public.delivery_cell_states s
@@ -289,7 +311,7 @@ BEGIN
         status_revision = p_revision, status_generation = p_generation,
         status_observed_generation = p_observed_generation, status_ready = p_ready,
         status_digest = p_snapshot_digest, status_received_at = clock_timestamp(),
-        updated_at = clock_timestamp()
+        status_base_version = p_version, updated_at = clock_timestamp()
     WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
     RETURN 'accepted';
 END
