@@ -223,6 +223,10 @@ func (r *recordingRepos) Repositories(context.Context) ([]Repository, error) {
 	return r.listed, nil
 }
 
+func (r *recordingRepos) ProjectRepositories(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
 func (r *recordingRepos) DeleteRepository(_ context.Context, path string) (bool, error) {
 	if r.err != nil {
 		return false, r.err
