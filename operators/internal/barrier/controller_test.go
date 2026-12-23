@@ -356,6 +356,14 @@ func TestApplyThatLosesTheRaceForItsNameEndsBothAttempts(t *testing.T) {
 		applied <- err
 	}()
 	wait(t, "the apply's CREATE to reach the hold", reached)
+	// The request is still in flight: its audit events carry no end, and it stays pending.
+	open, err := writer(t, env).ResolvePending(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 1 || open[0].Verb != barrier.VerbCreate {
+		t.Fatalf("the held CREATE is not the one attempt left pending: %+v", open)
+	}
 	if err := admin.Create(ctx, configMap(env, "raced")); err != nil {
 		t.Fatal(err)
 	}
@@ -371,8 +379,7 @@ func TestApplyThatLosesTheRaceForItsNameEndsBothAttempts(t *testing.T) {
 	if verbs[barrier.VerbCreate] != 1 || verbs[barrier.VerbUpdate] != 1 {
 		t.Fatalf("the apply put %+v on record, want its CREATE and its update", pending)
 	}
-	open, err := writer(t, env).ResolvePending(ctx)
-	if err != nil {
+	if open, err = writer(t, env).ResolvePending(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if len(open) != 0 {
