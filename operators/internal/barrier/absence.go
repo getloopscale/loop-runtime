@@ -83,6 +83,10 @@ func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string
 			return Absence{}, fmt.Errorf("%w: namespace %s is labeled for %s but not on its record", ErrNotAbsent, ns.Name, environment)
 		}
 	}
+	// Every namespace is read against the record at this version: a write since (a cleanup
+	// CREATE admitted and ended, a resolution) may have let something land after a read, and
+	// the pass then proves nothing (#1236). Its own releases are written on condition of it.
+	read := r.version
 	var resources []schema.GroupVersionResource
 	for _, name := range r.Namespaces {
 		ns := &corev1.Namespace{}
@@ -155,7 +159,7 @@ func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string
 			if err := v.empty(ctx, resources, name); err != nil {
 				return Absence{}, err
 			}
-			if err := writes.MarkReleased(ctx, environment, name, ns.UID); err != nil {
+			if read, err = writes.markReleasedAt(ctx, environment, name, ns.UID, read); err != nil {
 				return Absence{}, err
 			}
 		}
@@ -172,6 +176,9 @@ func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string
 	}
 	if r, err = writes.Get(ctx, environment); err != nil {
 		return Absence{}, err
+	}
+	if r.version != read {
+		return Absence{}, fmt.Errorf("%w: the record of %s changed during the proof, from version %s to %s", ErrNotAbsent, environment, read, r.version)
 	}
 	for _, name := range r.Namespaces {
 		if _, ok := r.ReleasedUID(name); !ok || !r.Drained() {
@@ -210,8 +217,14 @@ func (v *Verifier) collectGone(ctx context.Context, writes *Store, environment, 
 	if err := writes.MarkCleanup(ctx, environment, name); err != nil {
 		return err
 	}
+	r, err := writes.Get(ctx, environment)
+	if err != nil {
+		return err
+	}
+	// Sent as an attempt: the cleanup admission puts it on record, and its answer ends it.
+	w := &Writer{Client: v.Client, Record: writes, Environment: environment, Generation: r.Generation}
 	again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{CleanupLabel: environment}}}
-	if err := v.Client.Create(ctx, again); err != nil {
+	if _, err := w.Create(ctx, again); err != nil {
 		return fmt.Errorf("create namespace %s again for cleanup: %w", name, err)
 	}
 	if err := v.Client.Delete(ctx, again, client.Preconditions{UID: &again.UID}); err != nil {

@@ -20,6 +20,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -341,7 +342,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	mux.Handle("/cleanup", cleanup)
+	mux.Handle("/cleanup", holdCleanupAnswer(cleanup))
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
@@ -668,4 +669,61 @@ func selfSigned(ip string) (tls.Certificate, []byte, error) {
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	pair, err := tls.X509KeyPair(certPEM, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
 	return pair, certPEM, err
+}
+
+// cleanupGate holds the answer to the next namespace CREATE it names, after the cleanup
+// admission decided it: the CREATE is admitted on the record as the admission read it, and
+// the API server stores it only once the gate opens, as when a request is slow between its
+// admission and its storage.
+var cleanupGate struct {
+	sync.Mutex
+	name    string
+	decided chan struct{}
+	open    chan struct{}
+}
+
+// gateCleanupCreate arms the gate for the next CREATE of namespace name. It returns a channel
+// closed once the admission decided that CREATE, and a function that lets it go on.
+func gateCleanupCreate(name string) (decided <-chan struct{}, open func()) {
+	cleanupGate.Lock()
+	defer cleanupGate.Unlock()
+	cleanupGate.name = name
+	cleanupGate.decided, cleanupGate.open = make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	opened := cleanupGate.open
+	return cleanupGate.decided, func() { once.Do(func() { close(opened) }) }
+}
+
+func holdCleanupAnswer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		review := &admissionv1.AdmissionReview{}
+		_ = json.Unmarshal(body, review)
+		var decided, open chan struct{}
+		cleanupGate.Lock()
+		if req := review.Request; req != nil && cleanupGate.name != "" && req.Operation == admissionv1.Create &&
+			req.Resource.Resource == "namespaces" && req.Name == cleanupGate.name {
+			decided, open = cleanupGate.decided, cleanupGate.open
+			cleanupGate.name = ""
+		}
+		cleanupGate.Unlock()
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if decided == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		next.ServeHTTP(rec, r)
+		close(decided)
+		<-open
+		for k, v := range rec.Header() {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
+	})
 }

@@ -149,6 +149,9 @@ func FromRead(a Attempt, live client.Object) (Evidence, bool) {
 func FromAudit(a Attempt, events []AuditEvent) (Evidence, bool, error) {
 	verbs := map[Verb][]string{VerbCreate: {"create"}, VerbUpdate: {"update", "patch"}}[a.Verb]
 	auditID, annotation := a.ID, AuditAnnotation
+	if a.cleanup() {
+		annotation = CleanupAuditAnnotation
+	}
 	if a.Controller {
 		// A controller sends its writes as it likes: an apply that creates is a patch, and an
 		// update may create where the resource allows it.
