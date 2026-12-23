@@ -103,6 +103,9 @@ func newEnvtestBuildCluster(t *testing.T, namespaces ...string) *envtestBuildClu
 
 func envtestWorkflowSpec(buildID string, apps ...deploycontracts.AppSpec) deploycontracts.WorkflowSpec {
 	return deploycontracts.WorkflowSpec{
+		// The submitter writes the build's own registry Secret; the test registry
+		// takes pushes with no credential.
+		RegistryConfig: []byte(`{"auths":{}}`),
 		BuildID:        buildID,
 		TenantID:       "acme",
 		SourceDigest:   testSourceDigest,

@@ -7,6 +7,7 @@ package argo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/k8s"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 
 	forge "github.com/getloopscale/argo-workflows-go"
 	forgemodel "github.com/getloopscale/argo-workflows-go/model"
@@ -143,6 +145,9 @@ func (s *WorkflowSubmitter) Submit(ctx context.Context, spec deploycontracts.Wor
 		))
 	defer span.End()
 
+	if len(spec.RegistryConfig) == 0 {
+		return "", fmt.Errorf("argo: build %s has no registry credential: the orchestrator mints one per build before it submits", spec.BuildID)
+	}
 	wf, err := s.builder.Build(spec)
 	if err != nil {
 		return "", fmt.Errorf("argo: build workflow: %w", err)
@@ -183,6 +188,11 @@ func (s *WorkflowSubmitter) Submit(ctx context.Context, spec deploycontracts.Wor
 		if err == nil {
 			name := created.GetName()
 			span.SetAttributes(attribute.String("loop-runtime.workflow.name", name))
+			if err := s.writeRegistrySecret(ctx, spec, created); err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, "registry secret not written")
+				return "", err
+			}
 			return name, nil
 		}
 
@@ -202,6 +212,48 @@ func (s *WorkflowSubmitter) Submit(ctx context.Context, spec deploycontracts.Wor
 	span.SetStatus(codes.Error, "workflow submission failed after retries")
 	return "", fmt.Errorf("argo: create workflow after %d retries: %w", submitMaxRetries, lastErr)
 }
+
+// writeRegistrySecret writes the build's registry credential as its own Secret, owned by
+// the Workflow: the garbage collector deletes it with the Workflow (TTLStrategy), so no
+// credential outlives its build's record. The Workflow is created first because the owner
+// reference needs its UID; its pods wait for the Secret's volume until it exists, which the
+// kubelet retries. When the Secret cannot be written the Workflow is deleted, or its pods
+// would wait for a volume that never comes until the build's deadline.
+func (s *WorkflowSubmitter) writeRegistrySecret(ctx context.Context, spec deploycontracts.WorkflowSpec, owner *unstructured.Unstructured) error {
+	secret := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"type":       "Opaque",
+		"metadata": map[string]any{
+			"name":      naming.RegistrySecretName(spec.BuildID),
+			"namespace": spec.Namespace,
+			"labels": map[string]any{
+				labelTenant:  spec.TenantID,
+				labelBuildID: spec.BuildID,
+			},
+		},
+		"stringData": map[string]any{"config.json": string(spec.RegistryConfig)},
+	}}
+	controller := true
+	secret.SetOwnerReferences([]metav1.OwnerReference{{
+		APIVersion: owner.GetAPIVersion(),
+		Kind:       owner.GetKind(),
+		Name:       owner.GetName(),
+		UID:        owner.GetUID(),
+		Controller: &controller,
+	}})
+	_, err := s.client.Resource(secretGVR).Namespace(spec.Namespace).Create(ctx, secret, metav1.CreateOptions{})
+	if err == nil {
+		return nil
+	}
+	writeErr := fmt.Errorf("argo: write the registry secret of build %s: %w", spec.BuildID, err)
+	if delErr := s.client.Resource(workflowGVR).Namespace(spec.Namespace).Delete(ctx, owner.GetName(), metav1.DeleteOptions{}); delErr != nil && !k8serrors.IsNotFound(delErr) {
+		return errors.Join(writeErr, fmt.Errorf("argo: delete workflow %s left without its registry secret: %w", owner.GetName(), delErr))
+	}
+	return writeErr
+}
+
+var secretGVR = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 
 // Cancel stops a running workflow by setting its shutdown strategy.
 // The patch document includes apiVersion + kind explicitly so K8s server-side
