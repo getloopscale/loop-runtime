@@ -75,12 +75,78 @@ func indexImage(digest string, children ...string) ecrtypes.Image {
 	return ecrtypes.Image{ImageId: &ecrtypes.ImageIdentifier{ImageDigest: aws.String(digest)}, ImageManifest: aws.String(b.String()), ImageManifestMediaType: aws.String(ociIndex)}
 }
 
-// The repository of an app's images is <prefix>/<tenant>/<project>-<app>, as the build names
-// it (naming.ImageTag).
-func TestTenantRepositoryIsPrefixTenantProjectApp(t *testing.T) {
-	got := TenantRepository("loop-runtime-tenants", "tn-1", "image-cap", "app")
-	if got != "loop-runtime-tenants/tn-1/image-cap-app" {
-		t.Errorf("TenantRepository = %q", got)
+// tenantRepositories holds, per repository, the tags of its images. It lists repositories
+// one per page, as a paginated ECR listing may, and answers a tag lookup the way ECR does: an
+// image the repository does not hold is an ImageNotFoundException.
+type tenantRepositories struct {
+	tags map[string][]string
+}
+
+func (r *tenantRepositories) names() []string {
+	names := make([]string, 0, len(r.tags))
+	for name := range r.tags {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (r *tenantRepositories) DescribeRepositories(_ context.Context, in *ecr.DescribeRepositoriesInput, _ ...func(*ecr.Options)) (*ecr.DescribeRepositoriesOutput, error) {
+	names := r.names()
+	page := 0
+	if in.NextToken != nil {
+		page = int(aws.ToString(in.NextToken)[0] - '0')
+	}
+	out := &ecr.DescribeRepositoriesOutput{Repositories: []ecrtypes.Repository{{RepositoryName: aws.String(names[page])}}}
+	if page+1 < len(names) {
+		out.NextToken = aws.String(string(rune('0' + page + 1)))
+	}
+	return out, nil
+}
+
+func (r *tenantRepositories) DescribeImages(_ context.Context, in *ecr.DescribeImagesInput, _ ...func(*ecr.Options)) (*ecr.DescribeImagesOutput, error) {
+	repo := aws.ToString(in.RepositoryName)
+	for _, id := range in.ImageIds {
+		if slices.Contains(r.tags[repo], aws.ToString(id.ImageTag)) {
+			return &ecr.DescribeImagesOutput{ImageDetails: []ecrtypes.ImageDetail{{ImageTags: []string{aws.ToString(id.ImageTag)}}}}, nil
+		}
+	}
+	return nil, &ecrtypes.ImageNotFoundException{Message: aws.String("image not found")}
+}
+
+func (r *tenantRepositories) BatchGetImage(context.Context, *ecr.BatchGetImageInput, ...func(*ecr.Options)) (*ecr.BatchGetImageOutput, error) {
+	return nil, errors.New("finding a repository reads no manifest")
+}
+
+// The repository of a build's app is named by the project id, which the API does not return:
+// it is the one repository of the tenant's app that holds the tag only that build pushed.
+func TestRepositoryOfBuildIsTheTenantRepositoryHoldingTheBuildsTag(t *testing.T) {
+	registry := &tenantRepositories{tags: map[string][]string{
+		"loop-runtime-tenants/tn-1/proj-00000001/app":    {"c1-build-0000000000000001"},
+		"loop-runtime-tenants/tn-1/proj-00000002/app":    {"c1-build-0000000000000002"},
+		"loop-runtime-tenants/tn-1/proj-00000002/worker": {"c1-build-0000000000000002"},
+		"loop-runtime-tenants/tn-2/proj-00000003/app":    {"c1-build-0000000000000002"},
+	}}
+	got, err := RepositoryOfBuild(context.Background(), registry, "loop-runtime-tenants", "tn-1", "app", "c1-build-0000000000000002")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "loop-runtime-tenants/tn-1/proj-00000002/app" {
+		t.Errorf("RepositoryOfBuild = %q", got)
+	}
+}
+
+// No repository holding the tag, or two of them, is an error: the journey must not read the
+// images of a repository it only guessed.
+func TestRepositoryOfBuildRefusesNoneAndTwo(t *testing.T) {
+	registry := &tenantRepositories{tags: map[string][]string{
+		"loop-runtime-tenants/tn-1/proj-00000001/app": {"shared"},
+		"loop-runtime-tenants/tn-1/proj-00000002/app": {"shared"},
+	}}
+	for _, tag := range []string{"absent", "shared"} {
+		if got, err := RepositoryOfBuild(context.Background(), registry, "loop-runtime-tenants", "tn-1", "app", tag); err == nil {
+			t.Errorf("tag %s: RepositoryOfBuild = %q, want an error", tag, got)
+		}
 	}
 }
 

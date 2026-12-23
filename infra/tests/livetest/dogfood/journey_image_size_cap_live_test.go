@@ -192,8 +192,9 @@ var _ = Describe("Image size cap", Label("live", "dogfood", "image-size-cap"), O
 
 	It("spec 2: the registry holds the first release's index, its manifests and its signature", func() {
 		Expect(appURL).ToNot(BeEmpty(), "spec 2 needs the app of spec 1")
-		repo = TenantRepository(os.Getenv(TenantRepositoryPrefixEnv), tenantID, imageCapProject, ProbeApp)
 		var err error
+		repo, err = RepositoryOfBuild(ctx, registry, os.Getenv(TenantRepositoryPrefixEnv), tenantID, ProbeApp, firstTag)
+		Expect(err).ToNot(HaveOccurred(), "spec 2: find the repository of build %s", firstBuild)
 		baseline, err = ListRepository(ctx, registry, repo)
 		Expect(err).ToNot(HaveOccurred(), "spec 2: list %s", repo)
 		first, ok := ImageWithTag(baseline, firstTag)
