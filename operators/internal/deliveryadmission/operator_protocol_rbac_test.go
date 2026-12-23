@@ -69,7 +69,10 @@ func TestOperatorHoldsWhatTheBarrierAndTheRetirementNeed(t *testing.T) {
 		{"", "list", "", "namespaces", true},
 		{"", "get", "", "namespaces", true},
 		{"", "update", "", "namespaces", false},
-		{"", "delete", "", "namespaces", false},
+		// A gone namespace created again only for cleanup, and deleted (#1202): the policies
+		// below and the barrier's cleanup webhook hold which.
+		{"", "create", "", "namespaces", true},
+		{"", "delete", "", "namespaces", true},
 		// The AnalysisRuns of a promotion: the operator creates them and sets their spec.
 		{delivery.Name, "create", "argoproj.io", "analysisruns", true},
 		{delivery.Name, "list", "argoproj.io", "analysisruns", true},
@@ -171,4 +174,55 @@ func TestOperatorKeepsTheWriteRecordInThePlatformNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectRBAC(t, "the operator deletes a record", c.operator.Delete(ctx, cm))
+}
+
+// A namespace of an environment gone with its hold left under its name is created again only
+// to be deleted (#1202). The cell's policies let the operator create and delete only a
+// namespace marked for cleanup, never a delivery namespace or one with the environment's
+// label, let it release its hold there and write nothing else, and keep the delivery label
+// off it for everyone.
+func TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup(t *testing.T) {
+	c := startCell(t)
+	c.waitForPolicies(t)
+	ctx := context.Background()
+	marked := func(name string, extra map[string]string) *corev1.Namespace {
+		labels := map[string]string{barrier.CleanupLabel: "shop-production"}
+		for k, v := range extra {
+			labels[k] = v
+		}
+		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
+	}
+	c.awaitRefusal(t, "the cleanup namespaces policy", func() error {
+		return c.operator.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cleanup-probe"}}, client.DryRunAll)
+	}, cleanupNamespacesPolicy, "only namespaces marked for cleanup")
+	expectPolicy(t, "the operator creates a delivery namespace", c.operator.Create(ctx, marked("cleanup-delivery", map[string]string{deliveryLabel: "true"})),
+		cleanupNamespacesPolicy, "only namespaces marked for cleanup")
+	expectPolicy(t, "the operator creates a namespace of an environment", c.operator.Create(ctx, marked("cleanup-environment", map[string]string{barrier.EnvironmentLabel: "shop-production"})),
+		cleanupNamespacesPolicy, "only namespaces marked for cleanup")
+	delivery := c.namespace(t, "shop-production-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
+	expectPolicy(t, "the operator deletes a delivery namespace", c.operator.Delete(ctx, delivery), cleanupNamespacesPolicy, "only namespaces marked for cleanup")
+
+	// The hold stored under the name while the namespace was gone: here, created by the admin.
+	ns := marked("shop-production-b", nil)
+	expectAllowed(t, "the operator creates a namespace marked for cleanup", c.operator.Create(ctx, ns))
+	rb := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: barrier.HoldName, Finalizers: []string{barrier.HoldFinalizer}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: barrier.InventoryRole},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: operatorSA, Namespace: platformNamespace}},
+	}
+	mustCreate(t, c.admin, rb)
+	expectPolicy(t, "the operator writes a Deployment in a namespace marked for cleanup",
+		c.operator.Create(ctx, deployment(ns.Name, "late", tenantA, digestImage, nil)), namespacesPolicy, "writes only into the delivery namespaces")
+	if err := c.operator.Get(ctx, client.ObjectKeyFromObject(rb), rb); err != nil {
+		t.Fatal(err)
+	}
+	rb.Finalizers = nil
+	expectAllowed(t, "the operator releases its hold in a namespace marked for cleanup", c.operator.Update(ctx, rb))
+
+	if err := c.admin.Get(ctx, client.ObjectKeyFromObject(ns), ns); err != nil {
+		t.Fatal(err)
+	}
+	ns.Labels[deliveryLabel] = "true"
+	expectPolicy(t, "the admin gives a namespace marked for cleanup the delivery label", c.admin.Update(ctx, ns), cleanupStaysClosedPolicy, "never takes the delivery label")
+	expectAllowed(t, "the operator deletes the namespace it marked for cleanup", c.operator.Delete(ctx, marked("shop-production-b", nil)))
 }

@@ -263,10 +263,12 @@ spec:
     name: environment
     parameterNotFoundAction: Deny
 ---
-# The cell operator writes only into delivery namespaces, and its barrier's write
+# The cell operator writes only into delivery namespaces, its barrier's write
 # record (ConfigMaps barrier-<environment> in loop-runtime-system, created and
-# updated, never deleted). No parameter, so it holds in every namespace, the ones
-# without a CellEnvironment included.
+# updated, never deleted), and the release of its hold in a namespace created again
+# for cleanup (#1202; the barrier's cleanup webhook lets only finalizer removals there).
+# No parameter, so it holds in every namespace, the ones without a CellEnvironment
+# included.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -287,6 +289,9 @@ spec:
     - expression: >-
         (has(namespaceObject.metadata.labels) &&
         namespaceObject.metadata.labels[?'{{ .Values.cellDelivery.namespaceLabel }}'].orValue('') == 'true') ||
+        (has(namespaceObject.metadata.labels) && 'barrier.runtime.getloopscale.com/cleanup' in namespaceObject.metadata.labels &&
+        request.operation == 'UPDATE' && request.resource.group == 'rbac.authorization.k8s.io' &&
+        request.resource.resource == 'rolebindings' && object.metadata.name == 'loop-runtime-delivery-operator-inventory') ||
         (request.namespace == 'loop-runtime-system' && request.resource.group == '' &&
         request.resource.resource == 'configmaps' && request.operation in ['CREATE', 'UPDATE'] &&
         object.metadata.name.startsWith('barrier-'))
@@ -337,5 +342,76 @@ metadata:
   name: loop-runtime-cell-operator-holds
 spec:
   policyName: loop-runtime-cell-operator-holds
+  validationActions: [Deny]
+---
+# The cell operator creates and deletes only namespaces marked for cleanup, and never one with
+# the environment's label or the delivery label (#1202): a namespace of an environment gone with something stored
+# under its name, created again only to be deleted. Which names may be is the barrier's
+# cleanup webhook's to decide, against the environment's record; this policy holds the
+# labels, which a policy can read.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-cell-operator-cleanup-namespaces
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "DELETE"]
+        resources: ["namespaces"]
+  matchConditions:
+    - name: cell-operator-only
+      expression: "request.userInfo.username == '{{ $operator }}'"
+  validations:
+    - expression: >-
+        request.operation == 'CREATE' ?
+        (has(object.metadata.labels) && 'barrier.runtime.getloopscale.com/cleanup' in object.metadata.labels &&
+         !('runtime.getloopscale.com/environment' in object.metadata.labels) &&
+         !('{{ .Values.cellDelivery.namespaceLabel }}' in object.metadata.labels)) :
+        (has(oldObject.metadata.labels) && 'barrier.runtime.getloopscale.com/cleanup' in oldObject.metadata.labels &&
+         !('runtime.getloopscale.com/environment' in oldObject.metadata.labels) &&
+         !('{{ .Values.cellDelivery.namespaceLabel }}' in oldObject.metadata.labels))
+      message: "The cell operator creates and deletes only namespaces marked for cleanup, never one of an environment."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-cell-operator-cleanup-namespaces
+spec:
+  policyName: loop-runtime-cell-operator-cleanup-namespaces
+  validationActions: [Deny]
+---
+# A namespace marked for cleanup never takes the delivery label, by anyone: it would open the
+# cell operator's writes in it again (loop-runtime-cell-operator-namespaces).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-cleanup-namespaces-stay-closed
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    objectSelector:
+      matchExpressions:
+        - key: barrier.runtime.getloopscale.com/cleanup
+          operator: Exists
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["namespaces", "namespaces/status", "namespaces/finalize"]
+  validations:
+    - expression: "!has(object.metadata.labels) || !('{{ .Values.cellDelivery.namespaceLabel }}' in object.metadata.labels)"
+      message: "A namespace created again for cleanup never takes the delivery label."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-cleanup-namespaces-stay-closed
+spec:
+  policyName: loop-runtime-cleanup-namespaces-stay-closed
   validationActions: [Deny]
 {{- end }}
