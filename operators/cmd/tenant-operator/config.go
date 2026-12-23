@@ -23,21 +23,13 @@ type config struct {
 	BuildKubeconfig string
 	Cell0Kubeconfig string
 
-	MinIO *minIOConfig // nil: per-tenant MinIO credentials disabled
-
 	RegistryCIDRs        []string
 	DOToken              string
 	RegistryDockerConfig string
-	SpacesAccessKeyID    string
-	SpacesSecretKey      string
 	WorkloadClusterURL   string
 
 	// TenantMaxConcurrent is 0 when unset, which lets the controller default.
 	TenantMaxConcurrent int
-}
-
-type minIOConfig struct {
-	Endpoint, AccessKey, SecretKey string
 }
 
 // loadConfig reads the environment through getenv. Every problem is
@@ -69,8 +61,6 @@ func loadConfig(getenv func(string) string) (config, error) {
 		RegistryCIDRs:        splitList(getenv("REGISTRY_CIDRS")),
 		DOToken:              getenv("DIGITALOCEAN_TOKEN"),
 		RegistryDockerConfig: getenv("REGISTRY_DOCKER_CONFIG"),
-		SpacesAccessKeyID:    getenv("SPACES_ACCESS_KEY_ID"),
-		SpacesSecretKey:      getenv("SPACES_SECRET_ACCESS_KEY"),
 		WorkloadClusterURL:   getenv("WORKLOAD_CLUSTER_URL"),
 	}
 
@@ -82,11 +72,6 @@ func loadConfig(getenv func(string) string) (config, error) {
 
 	if cfg.DOToken != "" && cfg.RegistryDockerConfig != "" {
 		problems = append(problems, errors.New("DIGITALOCEAN_TOKEN and REGISTRY_DOCKER_CONFIG are mutually exclusive"))
-	}
-
-	minio := minIOConfig{Endpoint: getenv("MINIO_ENDPOINT"), AccessKey: getenv("MINIO_ACCESS_KEY"), SecretKey: getenv("MINIO_SECRET_KEY")}
-	if minio.Endpoint != "" && minio.AccessKey != "" && minio.SecretKey != "" {
-		cfg.MinIO = &minio
 	}
 
 	return cfg, errors.Join(problems...)

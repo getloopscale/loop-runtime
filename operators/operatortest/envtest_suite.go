@@ -60,7 +60,6 @@ type EnvtestHandle struct {
 	// observed by application_test.go) reconciles consistently.
 	FakeGit     *FakeGitProvisioner
 	FakeArgoCD  *FakeArgoCDProvisioner
-	FakeMinIO   *FakeMinIOProvisioner
 	BuildClient client.Client
 	RuntimeCli  client.Client
 
@@ -314,7 +313,6 @@ func newEnvtestHandle(ctx context.Context, cancel context.CancelFunc, testEnv *e
 		Cancel:           cancel,
 		FakeGit:          NewFakeGitProvisioner(),
 		FakeArgoCD:       NewFakeArgoCDProvisioner(),
-		FakeMinIO:        NewFakeMinIOProvisioner(),
 		BuildClient:      buildClient,
 		RuntimeCli:       runtimeClient,
 		CellAwareFactory: NewFakeRuntimeClientFactory(runtimeClient),

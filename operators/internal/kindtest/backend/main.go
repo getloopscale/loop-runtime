@@ -6,6 +6,7 @@
 //
 //	/       200 and "ok", with the protocol that reached it in X-Proto, the pod in X-Pod and the
 //	        router replica that forwarded it in X-Router
+//	/echo   200, a JSON object of the Host, X-Forwarded-Host and every X-LoopScale-Route value that reached it
 //	/sse    five server-sent events, 200 ms apart, each flushed on its own, with X-Pod and X-Router
 //	/ws     a websocket (RFC 6455) that echoes every message until the client closes it
 //	/metric {"value": N}, the load KEDA's metrics-api trigger reads; PUT /metric?value=N sets N
@@ -16,6 +17,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -23,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -52,6 +55,14 @@ func main() {
 		// its hostname, the pod's name.
 		w.Header().Set("X-Router", r.Header.Get("X-Forwarded-Server"))
 		_, _ = io.WriteString(w, "ok\n")
+	})
+	mux.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"host":              r.Host,
+			"x_forwarded_host":  r.Header.Get("X-Forwarded-Host"),
+			"x_loopscale_route": strings.Join(r.Header.Values("X-LoopScale-Route"), ","),
+		})
 	})
 	mux.HandleFunc("/sse", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

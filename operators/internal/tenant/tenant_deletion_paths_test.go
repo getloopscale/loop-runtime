@@ -53,13 +53,6 @@ func (f *deletionGit) ArchiveRepo(_ context.Context, name string) error {
 	return nil
 }
 
-type deletionMinIO struct{ deleteErr error }
-
-func (f *deletionMinIO) EnsureTenantCredentials(context.Context, string) (string, string, error) {
-	return "", "", nil
-}
-func (f *deletionMinIO) DeleteTenantCredentials(context.Context, string) error { return f.deleteErr }
-
 const deletingTenantName = "tn-del"
 
 func deletingTenant(retries string) *loopruntimev1.Tenant {
@@ -241,17 +234,6 @@ func TestReconcileDelete_RefusesToArchiveARepoTheTenantDoesNotOwn(t *testing.T) 
 	}
 	if len(f.git.archived) != 0 {
 		t.Fatalf("archived %v, a repo the tenant does not own", f.git.archived)
-	}
-}
-
-func TestReconcileDelete_TreatsAMinIOFailureAsAFailedStep(t *testing.T) {
-	f := newDeletionFixture(t, deletingTenant(""), nil, nil)
-	f.r.MinIOProvisioner = &deletionMinIO{deleteErr: errors.New("minio down")}
-
-	result, err := f.run(t)
-
-	if err != nil || result.RequeueAfter != deletionBackoff(1) {
-		t.Fatalf("result = %+v, err = %v; want the backoff", result, err)
 	}
 }
 

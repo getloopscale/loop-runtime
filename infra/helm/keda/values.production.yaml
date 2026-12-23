@@ -3,7 +3,7 @@
 #
 # KEDA production overrides (DigitalOcean workload cluster), layered on top of
 # values.yaml for the dev and prod environments by cell.helmfile.yaml.gotmpl.
-# Upstream kedacore/keda 2.16.1 shape — see values.yaml.
+# Upstream kedacore/keda 2.21.2 shape — see values.yaml.
 
 # ---------------------------------------------------------------------------
 # HA — 2 replicas each (the operator elects a leader; the second replica only

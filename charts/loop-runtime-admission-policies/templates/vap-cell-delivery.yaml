@@ -141,9 +141,9 @@ spec:
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["scaledobjects"]
       - apiGroups: ["http.keda.sh"]
-        apiVersions: ["v1alpha1"]
+        apiVersions: ["v1beta1"]
         operations: ["CREATE", "UPDATE", "DELETE"]
-        resources: ["httpscaledobjects"]
+        resources: ["interceptorroutes"]
       - apiGroups: ["traefik.io"]
         apiVersions: ["v1alpha1"]
         operations: ["CREATE", "UPDATE", "DELETE"]
@@ -205,6 +205,70 @@ spec:
         (has(object.spec.dnsNames) && object.spec.dnsNames.all(h, has(params.spec.hosts) && h in params.spec.hosts))
       message: "A certificate asks only for hosts of the environment's registration."
       reason: Forbidden
+    # The interceptor picks an InterceptorRoute by the X-LoopScale-Route header alone. A rule
+    # with hosts would win over every route of that host (keda-add-ons-http 0.16.1,
+    # pkg/routing/tablememory.go Route tries the exact host before the catch-all), a header
+    # without a value would match any request that carries it, and a value of another route
+    # would take its requests. So a route has one rule: no hosts, no paths, the header naming
+    # its own namespace and name.
+    - expression: >-
+        request.resource.resource != 'interceptorroutes' || request.operation == 'DELETE' ||
+        (has(object.spec.rules) && size(object.spec.rules) == 1 &&
+          (!has(object.spec.rules[0].hosts) || size(object.spec.rules[0].hosts) == 0) &&
+          (!has(object.spec.rules[0].paths) || size(object.spec.rules[0].paths) == 0) &&
+          has(object.spec.rules[0].headers) && size(object.spec.rules[0].headers) == 1 &&
+          object.spec.rules[0].headers[0].name == 'X-LoopScale-Route' &&
+          has(object.spec.rules[0].headers[0].value) &&
+          object.spec.rules[0].headers[0].value == request.namespace + '/' + object.metadata.name)
+      message: "An InterceptorRoute has one rule, the X-LoopScale-Route header with its own namespace and name, and no hosts or paths."
+      reason: Forbidden
+    # The edge writes the route header with a Middleware of the app's namespace: it names only
+    # a route of that namespace. A Middleware named *-route is a route header Middleware, the
+    # one a route to the interceptor must end with, so it writes the header.
+    - expression: >-
+        request.resource.resource != 'middlewares' || request.operation == 'DELETE' || (
+          (!has(object.spec.headers) || !has(object.spec.headers.customRequestHeaders) ||
+            object.spec.headers.customRequestHeaders.all(k, k.lowerAscii() != 'x-loopscale-route' ||
+              object.spec.headers.customRequestHeaders[k].startsWith(request.namespace + '/'))) &&
+          (!object.metadata.name.endsWith('-route') || (
+            has(object.spec.headers) && has(object.spec.headers.customRequestHeaders) &&
+            'X-LoopScale-Route' in object.spec.headers.customRequestHeaders)))
+      message: "A Middleware writes X-LoopScale-Route only with a route of its own namespace, and a Middleware named *-route writes it."
+      reason: Forbidden
+    # A route of an IngressRoute takes Middlewares of its own namespace or the shared ones in
+    # traefik, never another environment's: Traefik allows references across namespaces, and a
+    # tenant's route header Middleware would send another host to that tenant's app. A route to
+    # the interceptor ends with its namespace's route header Middleware, so the client's
+    # X-LoopScale-Route never reaches the interceptor.
+    - expression: >-
+        request.resource.resource != 'ingressroutes' || request.operation == 'DELETE' ||
+        (has(object.spec.routes) && object.spec.routes.all(r,
+          (!has(r.middlewares) || r.middlewares.all(m, !has(m.namespace) || m.namespace in [request.namespace, 'traefik'])) &&
+          (!has(r.services) || !r.services.exists(svc, svc.name == 'keda-add-ons-http-interceptor-proxy' &&
+            has(svc.namespace) && svc.namespace == 'keda') || (
+            has(r.middlewares) && size(r.middlewares) > 0 &&
+            r.middlewares[size(r.middlewares) - 1].name.endsWith('-route') &&
+            (!has(r.middlewares[size(r.middlewares) - 1].namespace) ||
+              r.middlewares[size(r.middlewares) - 1].namespace == request.namespace)))))
+      message: "An IngressRoute takes Middlewares of its own namespace or traefik, and a route to the interceptor ends with its namespace's route header Middleware."
+      reason: Forbidden
+    # Only an IngressRoute route reaches the interceptor, where the rule above holds it to the
+    # route header Middleware. A TraefikService (weighted, highest random weight, mirroring,
+    # failover) or a Middleware (an errors page, a tap) that leads to it would hand the
+    # interceptor a request with the client's X-LoopScale-Route, which picks any app.
+    - expression: >-
+        !(request.resource.resource in ['traefikservices', 'middlewares']) || request.operation == 'DELETE' || !(
+          (has(object.spec.weighted) && (has(object.spec.weighted.services) && object.spec.weighted.services.exists(svc, has(svc.name) && svc.name == 'keda-add-ons-http-interceptor-proxy' && has(svc.namespace) && svc.namespace == 'keda'))) ||
+          (has(object.spec.highestRandomWeight) && (has(object.spec.highestRandomWeight.services) && object.spec.highestRandomWeight.services.exists(svc, has(svc.name) && svc.name == 'keda-add-ons-http-interceptor-proxy' && has(svc.namespace) && svc.namespace == 'keda'))) ||
+          (has(object.spec.mirroring) && has(object.spec.mirroring.name) && object.spec.mirroring.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.mirroring.namespace) && object.spec.mirroring.namespace == 'keda') ||
+          (has(object.spec.mirroring) && (has(object.spec.mirroring.mirrors) && object.spec.mirroring.mirrors.exists(svc, has(svc.name) && svc.name == 'keda-add-ons-http-interceptor-proxy' && has(svc.namespace) && svc.namespace == 'keda'))) ||
+          (has(object.spec.failover) && (has(object.spec.failover.service) && has(object.spec.failover.service.name) && object.spec.failover.service.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.failover.service.namespace) && object.spec.failover.service.namespace == 'keda')) ||
+          (has(object.spec.failover) && (has(object.spec.failover.fallback) && has(object.spec.failover.fallback.name) && object.spec.failover.fallback.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.failover.fallback.namespace) && object.spec.failover.fallback.namespace == 'keda')) ||
+          (has(object.spec.errors) && (has(object.spec.errors.service) && has(object.spec.errors.service.name) && object.spec.errors.service.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.errors.service.namespace) && object.spec.errors.service.namespace == 'keda')) ||
+          (has(object.spec.tap) && has(object.spec.tap.request) && (has(object.spec.tap.request.service) && has(object.spec.tap.request.service.name) && object.spec.tap.request.service.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.tap.request.service.namespace) && object.spec.tap.request.service.namespace == 'keda')) ||
+          (has(object.spec.tap) && has(object.spec.tap.response) && (has(object.spec.tap.response.service) && has(object.spec.tap.response.service.name) && object.spec.tap.response.service.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.tap.response.service.namespace) && object.spec.tap.response.service.namespace == 'keda')))
+      message: "Only an IngressRoute route leads to the KEDA HTTP interceptor; a TraefikService or Middleware does not."
+      reason: Forbidden
     # The registration's execution profile, limits and authorized references (§6.1).
     - expression: >-
         variables.pod == null || (
@@ -233,8 +297,6 @@ spec:
             object.spec.replicas <= params.spec.limits.maxReplicas) &&
           (variables.resource != 'scaledobjects' ||
             (has(object.spec.maxReplicaCount) && object.spec.maxReplicaCount <= params.spec.limits.maxReplicas)) &&
-          (variables.resource != 'httpscaledobjects' ||
-            (has(object.spec.replicas) && has(object.spec.replicas.max) && object.spec.replicas.max <= params.spec.limits.maxReplicas)) &&
           (variables.resource != 'horizontalpodautoscalers' || object.spec.maxReplicas <= params.spec.limits.maxReplicas))
       message: "No workload or scaler goes above the environment's replica limit."
       reason: Forbidden
@@ -393,7 +455,10 @@ spec:
   validationActions: [Deny]
 ---
 # A namespace marked for cleanup never takes the delivery label, by anyone: it would open the
-# cell operator's writes in it again (loop-runtime-cell-operator-namespaces).
+# cell operator's writes in it again (loop-runtime-cell-operator-namespaces). And the cleanup
+# label is never added, removed or changed by an update: a namespace carries it only from the
+# operator's CREATE (#1249). The object selector matches an update
+# whose old or new namespace carries the label.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -413,6 +478,13 @@ spec:
   validations:
     - expression: "!has(object.metadata.labels) || !('{{ .Values.cellDelivery.namespaceLabel }}' in object.metadata.labels)"
       message: "A namespace created again for cleanup never takes the delivery label."
+      reason: Forbidden
+    - expression: >-
+        has(oldObject.metadata.labels) && has(object.metadata.labels) &&
+        'barrier.runtime.getloopscale.com/cleanup' in oldObject.metadata.labels &&
+        'barrier.runtime.getloopscale.com/cleanup' in object.metadata.labels &&
+        object.metadata.labels['barrier.runtime.getloopscale.com/cleanup'] == oldObject.metadata.labels['barrier.runtime.getloopscale.com/cleanup']
+      message: "The cleanup label is set only when the cell operator creates a namespace, and never changes."
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -455,5 +527,35 @@ metadata:
   name: loop-runtime-cleanup-namespaces-take-no-objects
 spec:
   policyName: loop-runtime-cleanup-namespaces-take-no-objects
+  validationActions: [Deny]
+---
+# No one creates or changes an HTTPScaledObject. KEDA HTTP add-on 0.16.1 still turns each one
+# into a route of its interceptor (pkg/routing/table.go, refreshMemory), and a route with hosts
+# wins over the header routes the platform writes (pkg/routing/tablememory.go, Route). The CRD
+# stays installed because the add-on's informers need it. Deleting one is allowed.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-no-httpscaledobjects
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["http.keda.sh"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["httpscaledobjects"]
+  validations:
+    # An update of one being deleted (its finalizers going) is let through.
+    - expression: "request.operation == 'UPDATE' && has(oldObject.metadata.deletionTimestamp)"
+      message: "HTTPScaledObjects are not used: the platform routes scale-to-zero apps with InterceptorRoutes."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-no-httpscaledobjects
+spec:
+  policyName: loop-runtime-no-httpscaledobjects
   validationActions: [Deny]
 {{- end }}
