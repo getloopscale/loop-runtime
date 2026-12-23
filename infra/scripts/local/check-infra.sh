@@ -15,7 +15,7 @@
 #            cluster that has no Workflow CRD.
 #        (b) gitea-admin.token holding the 32-char chart default
 #            instead of a 40-char real API token with required scopes.
-#        (c) minio-credentials (the external object store's keys) out of
+#        (c) loop-runtime-api-minio (the external object store's keys) out of
 #            sync with the store → SignatureDoesNotMatch.
 #        (d) operator chart networkPolicy.extraEgress pointing at
 #            namespace `gitea` when gitea is in `loop-runtime-system`.
@@ -161,20 +161,20 @@ else
   fi
 fi
 
-# C3.4 — minio-credentials must hold the keys of the external object store (the AWS
+# C3.4 — loop-runtime-api-minio must hold the keys of the external object store (the AWS
 # emulator locally), the LOOP_RUNTIME_S3_* pair `task emulator:up` writes to .env.s3.
-store_ak=$(kubectl --context "$MGMT_CTX" -n loop-runtime-system get secret minio-credentials \
-  -o go-template='{{.data.accesskey | base64decode}}' 2>/dev/null || true)
-store_sk=$(kubectl --context "$MGMT_CTX" -n loop-runtime-system get secret minio-credentials \
-  -o go-template='{{.data.secretkey | base64decode}}' 2>/dev/null || true)
+store_ak=$(kubectl --context "$MGMT_CTX" -n loop-runtime-system get secret loop-runtime-api-minio \
+  -o go-template='{{.data.MINIO_ACCESS_KEY | base64decode}}' 2>/dev/null || true)
+store_sk=$(kubectl --context "$MGMT_CTX" -n loop-runtime-system get secret loop-runtime-api-minio \
+  -o go-template='{{.data.MINIO_SECRET_KEY | base64decode}}' 2>/dev/null || true)
 if [[ -z "${LOOP_RUNTIME_S3_ACCESS_KEY:-}" || -z "${LOOP_RUNTIME_S3_SECRET_KEY:-}" ]]; then
   record "C3.4" "FAIL" "LOOP_RUNTIME_S3_ACCESS_KEY/SECRET_KEY not set — run task emulator:up (it writes .env.s3)"
 elif [[ -z "$store_ak" || -z "$store_sk" ]]; then
-  record "C3.4" "FAIL" "minio-credentials accesskey OR secretkey MISSING"
+  record "C3.4" "FAIL" "loop-runtime-api-minio MINIO_ACCESS_KEY OR MINIO_SECRET_KEY MISSING"
 elif [[ "$store_ak" != "$LOOP_RUNTIME_S3_ACCESS_KEY" || "$store_sk" != "$LOOP_RUNTIME_S3_SECRET_KEY" ]]; then
-  record "C3.4" "FAIL" "minio-credentials differs from the object store keys in LOOP_RUNTIME_S3_* — SignatureDoesNotMatch will fire"
+  record "C3.4" "FAIL" "loop-runtime-api-minio differs from the object store keys in LOOP_RUNTIME_S3_* — SignatureDoesNotMatch will fire"
 else
-  record "C3.4" "PASS" "minio-credentials holds the object store keys of LOOP_RUNTIME_S3_*"
+  record "C3.4" "PASS" "loop-runtime-api-minio holds the object store keys of LOOP_RUNTIME_S3_*"
 fi
 
 # C3.5 — Kratos ConfigMap OIDC clients must have REAL client_id (not REPLACE_VIA_PULUMI)

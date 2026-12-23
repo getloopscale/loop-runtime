@@ -88,12 +88,13 @@ func TestTheMinIOClientBuiltFromSourceFails(t *testing.T) {
 
 func TestTheMinIOServerFailsWhereverADockerfileFetchesIt(t *testing.T) {
 	for name, line := range map[string]string{
-		"source":       "RUN git clone https://github.com/minio/minio /src/minio",
-		"image":        "COPY --from=quay.io/minio/minio:RELEASE.2025 /usr/bin/minio /minio",
-		"base image":   "FROM minio/minio@sha256:0000",
-		"command line": `CMD ["sh", "-c", "minio server /data"]`,
-		"download":     "ADD https://dl.min.io/server/minio/release/linux-amd64/minio /usr/bin/minio",
-		"local binary": "COPY minio /usr/local/bin/minio",
+		"source":        "RUN git clone https://github.com/minio/minio /src/minio",
+		"image":         "COPY --from=quay.io/minio/minio:RELEASE.2025 /usr/bin/minio /minio",
+		"base image":    "FROM minio/minio@sha256:0000",
+		"command line":  `CMD ["sh", "-c", "minio server /data"]`,
+		"download":      "ADD https://dl.min.io/server/minio/release/linux-amd64/minio /usr/bin/minio",
+		"local binary":  "COPY minio /usr/local/bin/minio",
+		"into the PATH": "COPY --chmod=0755 minio /usr/bin/",
 	} {
 		t.Run(name, func(t *testing.T) {
 			out := mustCheck(t, repo(t, map[string]string{"infra/images/store/Dockerfile": cleanDockerfile + line + "\n"}))
@@ -104,8 +105,9 @@ func TestTheMinIOServerFailsWhereverADockerfileFetchesIt(t *testing.T) {
 
 func TestTheMinIOClientFailsWhereverADockerfileInstallsIt(t *testing.T) {
 	for name, line := range map[string]string{
-		"download":     "ADD https://dl.min.io/client/mc/release/linux-amd64/mc /usr/local/bin/mc",
-		"local binary": "COPY mc /bin/mc",
+		"download":      "ADD https://dl.min.io/client/mc/release/linux-amd64/mc /usr/local/bin/mc",
+		"local binary":  "COPY mc /bin/mc",
+		"into the PATH": "COPY mc /usr/local/bin/",
 	} {
 		t.Run(name, func(t *testing.T) {
 			out := mustCheck(t, repo(t, map[string]string{"infra/images/runner/Dockerfile": cleanDockerfile + line + "\n"}))

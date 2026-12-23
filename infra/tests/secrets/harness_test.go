@@ -85,6 +85,18 @@ func (r scriptRun) String() string {
 var scrubbedEnv = []string{
 	"BAO_ADDR", "BAO_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
 	"AWS_PROFILE", "SKIP_PREFLIGHT", fakeProfileEnv,
+	"LOOP_RUNTIME_S3_ENDPOINT", "LOOP_RUNTIME_S3_REGION", "LOOP_RUNTIME_S3_ACCESS_KEY",
+	"LOOP_RUNTIME_S3_SECRET_KEY", "LOOP_RUNTIME_SPACES_KEY", "LOOP_RUNTIME_SPACES_SECRET",
+	"LOOP_RUNTIME_BUCKET_ENDPOINT", "LOOP_RUNTIME_HELMFILE_ENV",
+}
+
+// objectStoreEnv names the external S3-compatible store the secret scripts require
+// (the platform runs no object store of its own). runScript passes it to every run; a
+// test clears a variable by passing it empty.
+var objectStoreEnv = []string{
+	"LOOP_RUNTIME_S3_ENDPOINT=https://objects.example.test",
+	"LOOP_RUNTIME_S3_ACCESS_KEY=test-access",
+	"LOOP_RUNTIME_S3_SECRET_KEY=test-secret",
 }
 
 // runScript runs one bash script with the profile's fakes first on PATH. env adds
@@ -110,6 +122,7 @@ func runScript(t *testing.T, script, profile string, env []string, args ...strin
 	cmd.Env = append(scrub(os.Environ()),
 		fakeProfileEnv+"="+profile,
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Env = append(cmd.Env, objectStoreEnv...)
 	cmd.Env = append(cmd.Env, env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

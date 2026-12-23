@@ -204,7 +204,12 @@ func (s *S3Store) Open(ctx context.Context, bucket, key string) (io.ReadCloser, 
 		// missing bucket too. Ask once, on a miss only, so a store that is not set up
 		// is not taken for an absent object.
 		if IsNotFound(err) {
-			if exists, bucketErr := s.client.BucketExists(ctx, bucket); bucketErr == nil && !exists {
+			exists, bucketErr := s.client.BucketExists(ctx, bucket)
+			switch {
+			case bucketErr != nil:
+				// The miss is not confirmed: report the failed probe, never a miss.
+				err = fmt.Errorf("object not found and the bucket check failed: %w", bucketErr)
+			case !exists:
 				err = minio.ErrorResponse{Code: "NoSuchBucket", BucketName: bucket, StatusCode: http.StatusNotFound,
 					Message: "The specified bucket does not exist"}
 			}

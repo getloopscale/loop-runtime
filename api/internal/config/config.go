@@ -826,6 +826,9 @@ func (c Config) Validate() error {
 	if err := c.validateArgoCallbackSecret(); err != nil {
 		return err
 	}
+	if err := c.validateObjectStoreEndpoint(); err != nil {
+		return err
+	}
 	if err := c.validateProductionCredentials(); err != nil {
 		return err
 	}
@@ -1054,7 +1057,14 @@ func (c Config) validateObjectStoreCredentials() error {
 		return fmt.Errorf("MINIO_SECRET_KEY is set without MINIO_ACCESS_KEY: set both, or neither to sign with the pod's IRSA role")
 	case c.MinIOAccessKey == "" && !c.ObjectStoreAWSCredentials:
 		return fmt.Errorf("the object store has no credentials in production: set MINIO_ACCESS_KEY and MINIO_SECRET_KEY, or run the API with an IRSA role (AWS_ROLE_ARN and AWS_WEB_IDENTITY_TOKEN_FILE)")
-	case c.MinIOAccessKey != "" && c.MinIOEndpoint == "":
+	}
+	return nil
+}
+
+// validateObjectStoreEndpoint holds in every environment: a static key pair is for an
+// external S3-compatible store, so it needs that store's URL.
+func (c Config) validateObjectStoreEndpoint() error {
+	if c.MinIOAccessKey != "" && c.MinIOEndpoint == "" {
 		return fmt.Errorf("MINIO_ACCESS_KEY is set without MINIO_ENDPOINT: the key pair is for an external S3-compatible store, so name its URL (the platform runs no object store of its own)")
 	}
 	return nil

@@ -128,19 +128,21 @@ func TestValidate_ProductionRefusesAnObjectStoreWithNoCredentials(t *testing.T) 
 	}
 }
 
-// A key pair is the external store's, and there is no in-cluster store to
-// guess an address for: production refuses keys without an endpoint instead of
-// starting with no object store.
-func TestValidate_ProductionRefusesStaticKeysWithoutAnEndpoint(t *testing.T) {
-	cfg := Config{Env: "production", MinIOAccessKey: "store-key", MinIOSecretKey: "store-secret"}
+// Outside production too: a key pair with no endpoint used to leave the API with no
+// object store and no error, so uploads failed long after startup.
+func TestValidate_AnyEnvironmentRefusesStaticKeysWithoutAnEndpoint(t *testing.T) {
+	cfg := Config{Env: "development", MinIOAccessKey: "store-key", MinIOSecretKey: "store-secret"}
 
-	err := cfg.validateProductionCredentials()
+	err := cfg.validateObjectStoreEndpoint()
 
 	if err == nil || !strings.Contains(err.Error(), "MINIO_ENDPOINT") {
 		t.Fatalf("want an error naming MINIO_ENDPOINT, got %v", err)
 	}
 	cfg.MinIOEndpoint = "https://s3.example.test"
-	if err := cfg.validateProductionCredentials(); err != nil && strings.Contains(err.Error(), "MINIO_") {
-		t.Fatalf("keys with an endpoint must pass the object store check: %v", err)
+	if err := cfg.validateObjectStoreEndpoint(); err != nil {
+		t.Fatalf("keys with an endpoint must pass: %v", err)
+	}
+	if err := (Config{Env: "development"}).validateObjectStoreEndpoint(); err != nil {
+		t.Fatalf("no keys (IRSA or no store) must pass: %v", err)
 	}
 }

@@ -135,8 +135,8 @@ tasks:
         else
           echo "AWS emulator not running"
         fi
-        SH
         rm -f "$pidfile"
+        SH
 
   doctor:
     desc: Check all prerequisites and environment health (run this first!)
@@ -334,7 +334,8 @@ tasks:
         echo ""
         echo "=== Object storage (the AWS emulator's S3) ==="
         EMULATOR_PIDFILE="{{.ROOT_DIR}}/.local/aws-emulator/emulator.pid"
-        if [ -f "$EMULATOR_PIDFILE" ] && kill -0 "$(cat "$EMULATOR_PIDFILE")" 2>/dev/null && [ -s "{{.ROOT_DIR}}/.env.s3" ]; then
+        # kill -0 runs under bash: Task's built-in shell has no kill.
+        if [ -f "$EMULATOR_PIDFILE" ] && bash -c 'kill -0 "$1"' _ "$(cat "$EMULATOR_PIDFILE")" 2>/dev/null && [ -s "{{.ROOT_DIR}}/.env.s3" ]; then
           echo "  [PASS] AWS emulator running (pid $(cat "$EMULATOR_PIDFILE")), .env.s3 written"
           PASS=$((PASS+1))
         else

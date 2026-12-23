@@ -61,6 +61,7 @@ var KnownPrograms = []Program{
 			regexp.MustCompile(`dl\.min\.io/server/`),
 			// The binary placed on the PATH, whatever it was copied from.
 			regexp.MustCompile(`/(usr/(local/)?)?s?bin/minio(["'\s]|$)`),
+			regexp.MustCompile(`^\s*(COPY|ADD)\s+(.*\s)?(\S*/)?minio\s+/(usr/(local/)?)?s?bin/?\s*$`),
 		},
 		Image: regexp.MustCompile(`(^|[-/])minio($|[-:@])`),
 		Chart: regexp.MustCompile(`^minio/`),
@@ -74,6 +75,7 @@ var KnownPrograms = []Program{
 			regexp.MustCompile(`dl\.min\.io/client/`),
 			// The binary placed on the PATH, whatever it was copied from.
 			regexp.MustCompile(`/(usr/(local/)?)?s?bin/mc(["'\s]|$)`),
+			regexp.MustCompile(`^\s*(COPY|ADD)\s+(.*\s)?(\S*/)?mc\s+/(usr/(local/)?)?s?bin/?\s*$`),
 		},
 		Image: regexp.MustCompile(`(^|[-/])mc($|[-:@])`),
 	},

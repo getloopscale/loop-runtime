@@ -282,7 +282,8 @@ tasks:
       # #117 — `task setup` manufactured the condition that broke its own next
       # run. generate-build-secrets.sh now pins its own context by construction
       # (KUBECTL_CONTEXT + a kubectl() wrapper), so no global mutation is needed.
-      - bash infra/helmfile/scripts/generate-build-secrets.sh standalone
+      # The Secret reads the store of the environment file the build helmfile installs.
+      - LOOP_RUNTIME_HELMFILE_ENV="${LOOP_RUNTIME_HELMFILE_ENV:-standalone-multi}" bash infra/helmfile/scripts/generate-build-secrets.sh standalone
       # policy-controller + admission-policies on cell-0, from the cell helmfile — the one
       # owner of both releases, so the environment's policyMode, domain and registry
       # allow-list apply. Two scripts used to `helm upgrade` the same releases here with

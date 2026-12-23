@@ -646,6 +646,7 @@ releases:
 {{- with .Values | get "objectStore.endpoint" "" | default (env "LOOP_RUNTIME_S3_ENDPOINT") }}
 {{- if hasPrefix "[" (urlParse .).host }}{{ fail "objectStore.endpoint: an IPv6 address is not supported, name the store by host name or IPv4" }}{{ end }}
 {{- $hostPort := splitList ":" (urlParse .).host }}
+{{- if and (gt (len $hostPort) 1) (or (not (regexMatch "^[1-9][0-9]{0,4}$" (index $hostPort 1))) (gt (atoi (index $hostPort 1)) 65535)) }}{{ fail "objectStore.endpoint: the port must be a number from 1 to 65535" }}{{ end }}
 {{- if and (gt (len $hostPort) 1) (not (has (index $hostPort 1) (list "80" "443"))) }}
       # The external object store answers on a port of its own (a local emulator).
       - objectStoreExtraPorts:
@@ -693,6 +694,7 @@ releases:
 {{- $store := urlParse . }}
 {{- if hasPrefix "[" $store.host }}{{ fail "objectStore.endpoint: an IPv6 address is not supported, name the store by host name or IPv4" }}{{ end }}
 {{- $hostPort := splitList ":" $store.host }}
+{{- if and (gt (len $hostPort) 1) (or (not (regexMatch "^[1-9][0-9]{0,4}$" (index $hostPort 1))) (gt (atoi (index $hostPort 1)) 65535)) }}{{ fail "objectStore.endpoint: the port must be a number from 1 to 65535" }}{{ end }}
       - s3:
           server: {{ index $hostPort 0 | quote }}
           port: {{ if gt (len $hostPort) 1 }}{{ index $hostPort 1 }}{{ else if eq $store.scheme "https" }}443{{ else }}80{{ end }}

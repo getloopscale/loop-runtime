@@ -130,6 +130,7 @@ func TestValidate_DevelopmentAcceptsDefaultCredentials(t *testing.T) {
 	cfg := Config{
 		Env:            "development",
 		MinIOAccessKey: "loop-runtime-admin",
+		MinIOEndpoint:  "https://s3.example.test",
 		ClusterIssuer:  "loop-runtime-ca-issuer", CustomDomainTLS: "cell", // B14
 	}
 	err := cfg.Validate()

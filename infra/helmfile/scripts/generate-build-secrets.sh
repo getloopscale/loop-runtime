@@ -144,14 +144,15 @@ S3_SECRET_KEY="${LOOP_RUNTIME_S3_SECRET_KEY:-${LOOP_RUNTIME_SPACES_SECRET:-}}"
 # The endpoint and region resolve the way build.helmfile.yaml.gotmpl resolves them: the
 # environment file's objectStore first, then LOOP_RUNTIME_S3_*, so the clone and cache
 # steps and the SBOM step never talk to two different stores.
-ENV_FILE="$SCRIPT_DIR/../environments/${ENV}.yaml"
+# LOOP_RUNTIME_HELMFILE_ENV names that environment file when it is not <env> itself.
+ENV_FILE="$SCRIPT_DIR/../environments/${LOOP_RUNTIME_HELMFILE_ENV:-$ENV}.yaml"
 env_value() {
   [[ -f "$ENV_FILE" ]] || return 0
   command -v yq >/dev/null || { log "ERROR: yq is required to read $ENV_FILE"; exit 1; }
   yq -r "$1 // \"\"" "$ENV_FILE"
 }
 S3_ENDPOINT="$(env_value '.objectStore.endpoint')"
-S3_ENDPOINT="${S3_ENDPOINT:-${LOOP_RUNTIME_S3_ENDPOINT:-${LOOP_RUNTIME_BUCKET_ENDPOINT:-}}}"
+S3_ENDPOINT="${S3_ENDPOINT:-${LOOP_RUNTIME_S3_ENDPOINT:-}}"
 S3_REGION="$(env_value '.objectStore.region')"
 S3_REGION="${S3_REGION:-${LOOP_RUNTIME_S3_REGION:-us-east-1}}"
 if [[ -z "$S3_ACCESS_KEY" || -z "$S3_SECRET_KEY" || -z "$S3_ENDPOINT" ]]; then
