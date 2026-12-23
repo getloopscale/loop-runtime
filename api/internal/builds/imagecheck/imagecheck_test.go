@@ -4,7 +4,6 @@
 package imagecheck
 
 import (
-
 	"context"
 	"errors"
 	"testing"
@@ -53,7 +52,7 @@ func TestPresentImagesLeavesOutAnImageTheRegistryExpired(t *testing.T) {
 		"loop-runtime-tenants/tn-1/proj-0a1b2c3d/api": {"sha256:kept": true},
 	}}
 	present := &PresentImages{
-		Registry:    ECR{API: registry},
+		RegistryFor: tenantECR(t, "tn-1", registry),
 		RegistryURL: "123456789012.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-tenants",
 	}
 	recorded := map[string]db.ReusedImage{
@@ -85,7 +84,7 @@ func TestPresentImagesLeavesOutAnImageTheRegistryExpired(t *testing.T) {
 // would fail later.
 func TestPresentImagesFailsWhenTheRegistryDoesNotAnswer(t *testing.T) {
 	present := &PresentImages{
-		Registry:    ECR{API: &fakeECR{err: errors.New("AccessDenied")}},
+		RegistryFor: tenantECR(t, "tn-1", &fakeECR{err: errors.New("AccessDenied")}),
 		RegistryURL: "172.29.0.1:9597/loop-runtime-tenants",
 	}
 	if _, err := present.HeldImages(context.Background(), "tn-1", map[string]db.ReusedImage{"api": {Digest: "sha256:kept", ProjectRef: "proj-0a1b2c3d"}}); err == nil {
@@ -100,7 +99,7 @@ func TestPresentImagesAsksTheRepositoryOfTheProjectID(t *testing.T) {
 		"loop-runtime-tenants/tn-1/proj-0a1b2c3d/api": {"sha256:kept": true},
 	}}
 	present := &PresentImages{
-		Registry:    ECR{API: registry},
+		RegistryFor: tenantECR(t, "tn-1", registry),
 		RegistryURL: "172.29.0.1:9597/loop-runtime-tenants",
 	}
 	got, err := present.HeldImages(context.Background(), "tn-1", map[string]db.ReusedImage{"api": {Digest: "sha256:kept", ProjectRef: "proj-ffffffff"}})
