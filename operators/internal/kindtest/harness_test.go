@@ -109,6 +109,9 @@ var (
 	decisions = &decisionLog{}
 	// scaleHolds holds a write of /scale by the HPA controller after the guard admitted it.
 	scaleHolds = &holdPoint{}
+	// producerHolds holds a CREATE of a workload controller (a Pod, ReplicaSet, EndpointSlice
+	// or HorizontalPodAutoscaler) in this run's namespaces after admission.
+	producerHolds = &holdPoint{}
 	// scaleRefusals are the guard's refusals.
 	scaleRefusals = &refusalLog{}
 	// scaleGuard is the name of the configuration that registers the guard, and guardHooks
@@ -348,6 +351,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	}
 	mux.Handle("/exclusive", exclusive)
 	mux.HandleFunc("/hold-scale", scaleHolds.serve)
+	mux.HandleFunc("/hold-producer", producerHolds.serve)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
@@ -399,6 +403,20 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		MatchConditions:   []admissionregistrationv1.MatchCondition{{Name: "autoscaler", Expression: fmt.Sprintf("request.userInfo.username == %q", autoscalerUser)}},
 		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 	})
+	// The workload controllers' CREATEs of what they derive, which a test holds past the
+	// deletion of the root or of the namespace. A hold that runs out lets the write go on.
+	ignore := admissionregistrationv1.Ignore
+	hooks = append(hooks, admissionregistrationv1.ValidatingWebhook{
+		Name: "hold-producer.kindtest.runtime.getloopscale.com", ClientConfig: url("/hold-producer"),
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
+			Rule: admissionregistrationv1.Rule{APIGroups: []string{"", "apps", "discovery.k8s.io", "autoscaling"}, APIVersions: []string{"*"},
+				Resources: []string{"pods", "replicasets", "endpointslices", "horizontalpodautoscalers"}, Scope: &namespaced},
+		}},
+		NamespaceSelector: thisRun,
+		MatchConditions:   []admissionregistrationv1.MatchCondition{{Name: "controller", Expression: "request.userInfo.username.startsWith('system:serviceaccount:')"}},
+		FailurePolicy:     &ignore, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	})
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "kindtest-" + runID}, Webhooks: hooks,
 	}
@@ -429,7 +447,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	exclusiveCfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "kindtest-exclusive-" + runID}, Webhooks: exclusiveHooks,
 	}
-	ignore, never := admissionregistrationv1.Ignore, admissionregistrationv1.NeverReinvocationPolicy
+	never := admissionregistrationv1.NeverReinvocationPolicy
 	early := &admissionregistrationv1.MutatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "kindtest-hold-" + runID},
 		Webhooks: []admissionregistrationv1.MutatingWebhook{{
