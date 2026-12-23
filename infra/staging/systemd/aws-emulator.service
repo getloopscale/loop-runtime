@@ -22,8 +22,13 @@ Environment=EMULATOR_BIND_ADDRESS=172.29.0.1
 # this must pass a layer past the starter plan's 1 GiB cap (the image-size-cap journey
 # pushes 1100 MiB). The body is held in memory, so it stops at 2 GiB on this host.
 Environment=EMULATOR_MAX_BODY_BYTES=2147483648
-# The emulated ECR keeps tenant images in this process's memory; the default is 512 MiB.
+# The emulated ECR's byte budget for tenant images; the default is 512 MiB. From
+# aws-emulator v0.5.4 the layers are files under EMULATOR_ECR_BLOB_DIR, so this is disk
+# on the data volume, not memory.
 Environment=EMULATOR_ECR_MAX_STORED_BYTES=8589934592
+# The emulator deletes this directory's ecr-blobs subdirectory when it starts, as a
+# restart empties every other record of it too.
+Environment=EMULATOR_ECR_BLOB_DIR=/var/lib/aws-emulator/registry
 # The emulated S3 keeps objects in this process's memory too; the defaults are 1,000
 # objects and 64 MiB per bucket, which Loki's chunk writes reach within hours and are
 # then refused. The host has 31 GiB: 100,000 objects and 2 GiB per bucket, 250,000

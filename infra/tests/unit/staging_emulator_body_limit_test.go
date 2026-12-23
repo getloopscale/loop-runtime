@@ -35,6 +35,35 @@ func TestTheStagingEmulatorHoldsTenantImagesUpToEightGibibytes(t *testing.T) {
 	}
 }
 
+// From aws-emulator v0.5.4 the emulated ECR keeps layer bytes in files under
+// EMULATOR_ECR_BLOB_DIR, not in the emulator's memory, which on v0.5.3 grew to 10 GiB of
+// resident memory with a day of tenant builds. Without the variable the files go to the
+// system temporary directory, which is small or cleaned on some hosts, so staging names a
+// directory on the data disk, under the emulator's own home.
+func TestTheStagingEmulatorKeepsRegistryBlobsOnTheDataDisk(t *testing.T) {
+	dir := emulatorEnv(t, "EMULATOR_ECR_BLOB_DIR")
+	if !filepath.IsAbs(dir) || !strings.HasPrefix(filepath.Clean(dir), "/var/lib/aws-emulator/") {
+		t.Errorf("EMULATOR_ECR_BLOB_DIR=%q, want an absolute directory under /var/lib/aws-emulator/", dir)
+	}
+}
+
+// emulatorEnv reads a value the staging emulator unit sets in its environment.
+func emulatorEnv(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "staging", "systemd", "aws-emulator.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := "Environment=" + name + "="
+	for _, line := range strings.Split(string(data), "\n") {
+		if value, found := strings.CutPrefix(strings.TrimSpace(line), prefix); found {
+			return value
+		}
+	}
+	t.Fatalf("aws-emulator.service sets no %s", name)
+	return ""
+}
+
 // emulatorEnvBytes reads a byte count the staging emulator unit sets in its environment.
 func emulatorEnvBytes(t *testing.T, name string) int64 {
 	t.Helper()
