@@ -6,6 +6,7 @@ package deliveryagent_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -60,23 +61,45 @@ func refusal(code string) error {
 
 // Observe, Reserve and Send: the status names the release and the record the cell holds,
 // carries the sequence the reservation left in the record, and reports the release's key,
-// generation, digest and Ready condition.
+// generation, digest and Ready condition as the operator left it, here about the
+// generation before the agent wrote revision 2: whoever decides on readiness compares
+// the two generations.
 func TestAgentReportsWhatItObservesUnderAReservedSequence(t *testing.T) {
 	e := newEnv(t, 1)
 	delivered(t, e)
-	setReady(t, e, metav1.ConditionTrue, e.release(t).Generation)
+	first := e.release(t).Generation
+	setReady(t, e, metav1.ConditionTrue, first)
 	g := &gateway{}
-	emit(t, newAgent(t, g, nil))
+	a := newAgent(t, g, nil)
+	next := e.command(1, 2, "emitted again")
+	wantAck(t, e, next, roundOn(t, a, g, next))
+	emit(t, a)
 
 	r, rec := e.release(t), e.statusRecord(t)
 	got := g.statusesOf(e)
 	want := cellapi.Status{
 		EnvironmentUID: e.id.EnvironmentUID, ResourceUID: string(r.UID), RecordUID: string(rec.UID), Seq: 2,
-		PlacementEpoch: 1, Revision: 1, Generation: r.Generation, ObservedGeneration: r.Generation, Ready: true,
+		PlacementEpoch: 1, Revision: 2, Generation: r.Generation, ObservedGeneration: first, Ready: true,
 		SnapshotDigest: digest(r.Spec.Snapshot),
 	}
-	if len(got) != 1 || got[0] != want || rec.Spec.Sequence != 2 {
+	if len(got) != 1 || got[0] != want || rec.Spec.Sequence != 2 || r.Generation == first {
 		t.Fatalf("statuses %+v with the record at %d, want one %+v at sequence 2", got, rec.Spec.Sequence, want)
+	}
+}
+
+// Ready is true only for a Ready condition that is True.
+func TestAgentReportsReadyOnlyForATrueCondition(t *testing.T) {
+	e := newEnv(t, 1)
+	delivered(t, e)
+	g := &gateway{}
+	a := newAgent(t, g, nil)
+	for _, c := range []metav1.ConditionStatus{metav1.ConditionUnknown, metav1.ConditionFalse, metav1.ConditionTrue} {
+		setReady(t, e, c, e.release(t).Generation)
+		emit(t, a)
+	}
+	got := g.statusesOf(e)
+	if len(got) != 3 || got[0].Ready || got[1].Ready || !got[2].Ready {
+		t.Fatalf("statuses %+v, want Ready false, false, then true", got)
 	}
 }
 
@@ -111,33 +134,39 @@ func TestAgentReportsALostOrRefusedStatusAgainUnderANewSequence(t *testing.T) {
 	}
 }
 
-// Start reports after a round once StatusInterval has passed since the last report: with
-// rounds a second apart and a three second interval, seven rounds report three times.
-func TestAgentStartReportsEveryStatusInterval(t *testing.T) {
+// The reporter, a loop of its own that never claims: it reports, waits StatusInterval and
+// reports again, and backs off while the gateway refuses the cell, up to MaxBackoff, then
+// from StatusInterval again after a report goes through.
+func TestReporterReportsEveryStatusIntervalAndBacksOff(t *testing.T) {
 	e := newEnv(t, 1)
 	delivered(t, e)
-	g := &gateway{}
+	forbidden := &cellapi.RefusalError{StatusCode: http.StatusForbidden, Code: cellapi.CodeForbidden, Message: "not served"}
+	g := &gateway{
+		claimErr:      errLost,
+		statusAnswers: map[string][]error{e.id.EnvironmentUID: {nil, forbidden, forbidden, forbidden, nil, forbidden}},
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	now := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
-	rounds := 0
+	var waits []time.Duration
 	a := newAgent(t, g, func(c *deliveryagent.Config) {
-		c.PollInterval, c.StatusInterval = time.Second, 3*time.Second
-		c.Now = func() time.Time { return now }
+		c.PollInterval, c.StatusInterval, c.MaxBackoff = time.Second, 2*time.Second, 5*time.Second
 		c.Sleep = func(_ context.Context, d time.Duration) error {
-			if rounds++; rounds == 7 {
+			if waits = append(waits, d); len(waits) == 6 {
 				cancel()
 				return context.Canceled
 			}
-			now = now.Add(d)
 			return nil
 		}
 	})
-	if err := a.Start(ctx); err != nil {
+	if err := a.Reporter().Start(ctx); err != nil {
 		t.Fatalf("Start = %v", err)
 	}
-	if got := g.statusesOf(e); len(got) != 3 {
-		t.Fatalf("%d statuses over seven rounds, want three: %+v", len(got), got)
+	want := []time.Duration{2 * time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second, 2 * time.Second, 2 * time.Second}
+	if fmt.Sprint(waits) != fmt.Sprint(want) {
+		t.Fatalf("waits %v, want %v", waits, want)
+	}
+	if got := g.statusesOf(e); len(got) != 6 {
+		t.Fatalf("%d statuses over six reports, want six: %+v", len(got), got)
 	}
 }
 
@@ -158,26 +187,137 @@ func (w *reserveHook) Update(ctx context.Context, obj client.Object, opts ...cli
 	return err
 }
 
-// Validate: the release changes after the agent observed it and before the reservation
-// landed. The status is not sent; the sequence is a gap, and the next emission reports the
-// new observation under the next sequence.
+// Validate: the release changes after the agent observed it, before the reservation lands
+// or after. The status is not sent; the sequence is a gap, and the next emission reports
+// the new observation under the next sequence.
 func TestAgentSendsNothingWhenTheReleaseChangedWhileItReserved(t *testing.T) {
+	for _, when := range []string{"before", "after"} {
+		t.Run(when, func(t *testing.T) {
+			e := newEnv(t, 1)
+			delivered(t, e)
+			g := &gateway{}
+			hook := &reserveHook{Client: agent}
+			change := func() {
+				hook.before, hook.after = nil, nil
+				setReady(t, e, metav1.ConditionTrue, e.release(t).Generation)
+			}
+			if when == "before" {
+				hook.before = change
+			} else {
+				hook.after = change
+			}
+			a := newAgent(t, g, func(c *deliveryagent.Config) { c.Writer = hook })
+			emit(t, a)
+			if got, rec := g.statusesOf(e), e.statusRecord(t); len(got) != 0 || rec.Spec.Sequence != 2 {
+				t.Fatalf("statuses %+v with the record at %d, want none and sequence 2 a gap", got, rec.Spec.Sequence)
+			}
+			emit(t, a)
+			if got := g.statusesOf(e); len(got) != 1 || got[0].Seq != 3 || !got[0].Ready {
+				t.Fatalf("statuses %+v, want the new observation, ready, at sequence 3", got)
+			}
+		})
+	}
+}
+
+// pausedObserve runs once, after the agent's first read of the release: the agent paused
+// between Observe and Reserve.
+type pausedObserve struct {
+	client.Client
+	namespace string
+	paused    func()
+}
+
+func (r *pausedObserve) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := r.Client.Get(ctx, key, obj, opts...)
+	if _, ok := obj.(*loopruntimev1.EnvironmentRelease); ok && key.Namespace == r.namespace && r.paused != nil {
+		paused := r.paused
+		r.paused = nil
+		paused()
+	}
+	return err
+}
+
+// Two emitters in inverse order: A observes V1 and pauses; O publishes V2; A', the other
+// agent, observes V2, reserves and sends; A reserves above it, reads V2 and drops its
+// status. What A observed never reaches the API after the newer V2.
+func TestAgentDropsAnObservationOvertakenByAnotherAgent(t *testing.T) {
+	e := newEnv(t, 1)
+	delivered(t, e)
+	g := &gateway{}
+	other := newAgent(t, g, nil)
+	reader := &pausedObserve{Client: agent, namespace: e.namespace}
+	reader.paused = func() {
+		setReady(t, e, metav1.ConditionTrue, e.release(t).Generation)
+		emit(t, other)
+	}
+	emit(t, newAgent(t, g, func(c *deliveryagent.Config) { c.Reader = reader }))
+	got := g.statusesOf(e)
+	if rec := e.statusRecord(t); len(got) != 1 || !got[0].Ready || got[0].Seq != 2 || rec.Spec.Sequence != 3 {
+		t.Fatalf("statuses %+v with the record at %d, want only the other agent's ready status at 2 and 3 a gap", got, rec.Spec.Sequence)
+	}
+}
+
+// The agent stops after its reservation landed, before it sends (the reservation's answer
+// is lost, or the process ends). Nothing is sent; the next emission reserves above it.
+func TestAgentStoppedAfterItsReservationLeavesAGap(t *testing.T) {
+	e := newEnv(t, 1)
+	delivered(t, e)
+	g := &gateway{}
+	a := newAgent(t, g, func(c *deliveryagent.Config) { c.Writer = &lostReservation{Client: agent} })
+	emit(t, a)
+	if got, rec := g.statusesOf(e), e.statusRecord(t); len(got) != 0 || rec.Spec.Sequence != 2 {
+		t.Fatalf("statuses %+v with the record at %d, want none and sequence 2 a gap", got, rec.Spec.Sequence)
+	}
+	emit(t, newAgent(t, g, nil))
+	if got := g.statusesOf(e); len(got) != 1 || got[0].Seq != 3 {
+		t.Fatalf("statuses %+v, want one at sequence 3", got)
+	}
+}
+
+// lostReservation lands every update of a status record and loses its answer.
+type lostReservation struct{ client.Client }
+
+func (w *lostReservation) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if err := w.Client.Update(ctx, obj, opts...); err != nil {
+		return err
+	}
+	return errLost
+}
+
+// Validate compares the UID as well as the resourceVersion: a release read again under
+// another UID is another release, whatever its resourceVersion.
+func TestAgentSendsNothingWhenTheReleaseReadAgainIsAnother(t *testing.T) {
+	e := newEnv(t, 1)
+	delivered(t, e)
+	g := &gateway{}
+	reads := 0
+	emit(t, newAgent(t, g, func(c *deliveryagent.Config) {
+		c.Reader = rewrittenReads{Client: agent, namespace: e.namespace, rewrite: func(r *loopruntimev1.EnvironmentRelease) {
+			if reads++; reads == 2 {
+				r.UID = "another"
+			}
+		}}
+	}))
+	if got := g.statusesOf(e); len(got) != 0 {
+		t.Fatalf("statuses %+v, want none", got)
+	}
+}
+
+// The release is deleted after the reservation: nothing is sent.
+func TestAgentSendsNothingWhenTheReleaseIsGoneAfterItReserved(t *testing.T) {
 	e := newEnv(t, 1)
 	delivered(t, e)
 	g := &gateway{}
 	hook := &reserveHook{Client: agent}
 	hook.after = func() {
 		hook.after = nil
-		setReady(t, e, metav1.ConditionTrue, e.release(t).Generation)
+		if err := cell.Admin.Delete(context.Background(), e.release(t)); err != nil {
+			t.Errorf("delete the release: %v", err)
+		}
 	}
-	a := newAgent(t, g, func(c *deliveryagent.Config) { c.Writer = hook })
-	emit(t, a)
-	if got, rec := g.statusesOf(e), e.statusRecord(t); len(got) != 0 || rec.Spec.Sequence != 2 {
-		t.Fatalf("statuses %+v with the record at %d, want none and sequence 2 a gap", got, rec.Spec.Sequence)
-	}
-	emit(t, a)
-	if got := g.statusesOf(e); len(got) != 1 || got[0].Seq != 3 || !got[0].Ready {
-		t.Fatalf("statuses %+v, want the new observation, ready, at sequence 3", got)
+	emit(t, newAgent(t, g, func(c *deliveryagent.Config) { c.Writer = hook }))
+	if got := g.statusesOf(e); len(got) != 0 {
+		t.Fatalf("statuses %+v, want none", got)
 	}
 }
 
@@ -220,40 +360,102 @@ func TestAgentCreatesTheRecordToReportWhenThereIsNone(t *testing.T) {
 	}
 }
 
-// foreignReads returns every release read in the namespace as another environment's.
-type foreignReads struct {
+// rewrittenReads rewrites every release read in the namespace.
+type rewrittenReads struct {
 	client.Client
 	namespace string
+	rewrite   func(*loopruntimev1.EnvironmentRelease)
 }
 
-func (r foreignReads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+func (r rewrittenReads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	err := r.Client.Get(ctx, key, obj, opts...)
 	if rel, ok := obj.(*loopruntimev1.EnvironmentRelease); ok && err == nil && key.Namespace == r.namespace {
-		rel.Spec.Identity.EnvironmentUID = uuidFor(0x0f, 1)
+		r.rewrite(rel)
 	}
 	return err
 }
 
+// multiReads applies the rewrites of several namespaces.
+type multiReads []rewrittenReads
+
+func (m multiReads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	for _, r := range m {
+		if key.Namespace == r.namespace {
+			return r.Get(ctx, key, obj, opts...)
+		}
+	}
+	return agent.Get(ctx, key, obj, opts...)
+}
+
+func (m multiReads) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	return agent.List(ctx, list, opts...)
+}
+
+// updateRegistration changes the environment's registration as the tenant controller would.
+func updateRegistration(t *testing.T, e *env, change func(*loopruntimev1.EnvironmentRegistrationSpec)) {
+	t.Helper()
+	reg := &loopruntimev1.EnvironmentRegistration{}
+	if err := cell.Admin.Get(context.Background(), client.ObjectKeyFromObject(e.reg), reg); err != nil {
+		t.Fatal(err)
+	}
+	change(&reg.Spec)
+	if err := cell.Admin.Update(context.Background(), reg); err != nil {
+		t.Fatalf("update the registration of %s: %v", e.namespace, err)
+	}
+}
+
 // What is not the environment's to report is not reported: an environment with no
-// release, one registered in another cell, and a release that names another environment.
+// release, one registered in another cell, one with two registrations or two App
+// namespaces, a release that names another environment or another tenant, and a release
+// the cell no longer authorizes (under a tombstone, or of an epoch the registration left).
 // An environment that cannot be reported does not keep the others from being reported.
 func TestAgentReportsOnlyTheReleasesOfItsEnvironments(t *testing.T) {
 	bare := newEnv(t, 1)
 	elsewhere := newEnv(t, 1)
 	delivered(t, elsewhere)
-	elsewhere.reg.Spec.CellID = "cell-1"
-	if err := cell.Admin.Update(context.Background(), elsewhere.reg); err != nil {
-		t.Fatal(err)
-	}
+	updateRegistration(t, elsewhere, func(s *loopruntimev1.EnvironmentRegistrationSpec) { s.CellID = "cell-1" })
+	twice := newEnv(t, 1)
+	delivered(t, twice)
+	second := twice.reg.DeepCopy()
+	second.ObjectMeta = metav1.ObjectMeta{Name: twice.namespace + "-again", Namespace: celltest.PlatformNamespace}
+	mustCreate(t, second)
+	t.Cleanup(func() { _ = cell.Admin.Delete(context.Background(), second) })
+	twoApps := newEnv(t, 1)
+	delivered(t, twoApps)
+	updateRegistration(t, twoApps, func(s *loopruntimev1.EnvironmentRegistrationSpec) {
+		extra := s.Namespaces[0]
+		extra.Name, extra.UID = twoApps.namespace+"-extra", "00000000-0000-4000-8000-0000000000ee"
+		s.Namespaces = append(s.Namespaces, extra)
+	})
+	tombstoned := newEnv(t, 1)
+	delivered(t, tombstoned)
+	updateRegistration(t, tombstoned, func(s *loopruntimev1.EnvironmentRegistrationSpec) {
+		s.Tombstone = &loopruntimev1.EnvironmentTombstone{DeletedUpToEpoch: 1}
+	})
+	moved := newEnv(t, 1)
+	delivered(t, moved)
+	updateRegistration(t, moved, func(s *loopruntimev1.EnvironmentRegistrationSpec) { s.Epoch = 2 })
 	foreign := newEnv(t, 1)
 	delivered(t, foreign)
+	otherTenant := newEnv(t, 1)
+	delivered(t, otherTenant)
 	fine := newEnv(t, 1)
 	delivered(t, fine)
 	g := &gateway{}
 	emit(t, newAgent(t, g, func(c *deliveryagent.Config) {
-		c.Reader = foreignReads{Client: agent, namespace: foreign.namespace}
+		c.Reader = multiReads{
+			{namespace: foreign.namespace, Client: agent, rewrite: func(r *loopruntimev1.EnvironmentRelease) {
+				r.Spec.Identity.EnvironmentUID = uuidFor(0x0f, 1)
+			}},
+			{namespace: otherTenant.namespace, Client: agent, rewrite: func(r *loopruntimev1.EnvironmentRelease) {
+				r.Spec.Identity.TenantUID = uuidFor(0x0f, 2)
+			}},
+		}
 	}))
-	for name, e := range map[string]*env{"no release": bare, "another cell": elsewhere, "another environment": foreign} {
+	for name, e := range map[string]*env{
+		"no release": bare, "another cell": elsewhere, "two registrations": twice, "two App namespaces": twoApps,
+		"under a tombstone": tombstoned, "an epoch left": moved, "another environment": foreign, "another tenant": otherTenant,
+	} {
 		if got := g.statusesOf(e); len(got) != 0 {
 			t.Errorf("%s: statuses %+v, want none", name, got)
 		}
@@ -266,14 +468,17 @@ func TestAgentReportsOnlyTheReleasesOfItsEnvironments(t *testing.T) {
 	}
 }
 
-// A gateway that refuses the cell's certificate ends the emission with ErrNotServed.
+// A gateway that refuses the cell's certificate, or does not serve the cell, ends the
+// emission with ErrNotServed.
 func TestAgentStopsReportingWhenTheGatewayDoesNotServeTheCell(t *testing.T) {
-	e := newEnv(t, 1)
-	delivered(t, e)
-	g := &gateway{statusAnswers: map[string][]error{e.id.EnvironmentUID: {
-		&cellapi.RefusalError{StatusCode: http.StatusForbidden, Code: cellapi.CodeForbidden, Message: "not served"},
-	}}}
-	if err := newAgent(t, g, nil).Emit(context.Background()); !errors.Is(err, deliveryagent.ErrNotServed) {
-		t.Fatalf("Emit = %v, want ErrNotServed", err)
+	for _, code := range []string{cellapi.CodeUnauthenticated, cellapi.CodeForbidden} {
+		e := newEnv(t, 1)
+		delivered(t, e)
+		g := &gateway{statusAnswers: map[string][]error{e.id.EnvironmentUID: {
+			&cellapi.RefusalError{StatusCode: http.StatusForbidden, Code: code, Message: "not served"},
+		}}}
+		if err := newAgent(t, g, nil).Emit(context.Background()); !errors.Is(err, deliveryagent.ErrNotServed) {
+			t.Fatalf("%s: Emit = %v, want ErrNotServed", code, err)
+		}
 	}
 }

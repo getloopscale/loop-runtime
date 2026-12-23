@@ -63,11 +63,9 @@ func loadConfig(args []string) (config, error) {
 	fs.DurationVar(&cfg.pollInterval, "poll-interval", 5*time.Second, "Pause after a claim that brought fewer commands than the batch.")
 	fs.DurationVar(&cfg.maxBackoff, "max-backoff", time.Minute, "Longest pause after failed claims.")
 	fs.IntVar(&cfg.replyAttempts, "reply-attempts", 3, "How many times one reply is sent while its outcome is unknown.")
-	// Unset, it is the poll interval: a refused status is accepted only after an
-	// acknowledgement or a rebind the agent handles in a claim round, so the agent reports
-	// once per round, and reporting faster than it claims gets nothing accepted sooner
-	// (formal/delivery/StatusBinding.tla, H3).
-	fs.DurationVar(&cfg.statusInterval, "status-interval", 0, "How often the status of every environment is reported, changed or not; at least --poll-interval, which it is when unset.")
+	// Unset, it is the poll interval, the pace at which the agent claims an idle outbox
+	// (deliveryagent.Reporter says why).
+	fs.DurationVar(&cfg.statusInterval, "status-interval", 0, "Pause between two reports of the status of every environment, changed or not; --poll-interval when unset.")
 	fs.DurationVar(&cfg.requestTimeout, "request-timeout", 30*time.Second, "Bound of one request to the gateway, its answer included.")
 	fs.Int64Var(&cfg.maxClaimBytes, "max-claim-bytes", 32<<20, "Largest answer to a claim the agent reads.")
 	fs.StringVar(&cfg.healthProbeAddr, "health-probe-bind-address", ":8081", "The address the health probe endpoint binds to.")
@@ -88,11 +86,13 @@ func loadConfig(args []string) (config, error) {
 			return config{}, fmt.Errorf("%w: %s is required", errInvalidSetting, name)
 		}
 	}
-	if cfg.statusInterval == 0 {
+	statusSet := false
+	fs.Visit(func(f *flag.Flag) { statusSet = statusSet || f.Name == "status-interval" })
+	switch {
+	case !statusSet:
 		cfg.statusInterval = cfg.pollInterval
-	}
-	if cfg.statusInterval < cfg.pollInterval {
-		return config{}, fmt.Errorf("%w: --status-interval %s is below --poll-interval %s", errInvalidSetting, cfg.statusInterval, cfg.pollInterval)
+	case cfg.statusInterval <= 0:
+		return config{}, fmt.Errorf("%w: --status-interval %s is not positive", errInvalidSetting, cfg.statusInterval)
 	}
 	// The gateway refuses a claim above its max batch, which is at most 1000.
 	if cfg.batch < 1 || cfg.batch > 1000 {

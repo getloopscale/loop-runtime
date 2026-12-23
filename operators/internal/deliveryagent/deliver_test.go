@@ -395,7 +395,7 @@ func TestNewRefusesAConfigurationItCannotRun(t *testing.T) {
 		"no poll interval": func(c *deliveryagent.Config) { c.PollInterval = 0 },
 		"short backoff":    func(c *deliveryagent.Config) { c.MaxBackoff = time.Millisecond },
 		"no reply":         func(c *deliveryagent.Config) { c.ReplyAttempts = 0 },
-		"short status":     func(c *deliveryagent.Config) { c.StatusInterval = time.Second - time.Millisecond },
+		"no status pause":  func(c *deliveryagent.Config) { c.StatusInterval = 0 },
 	} {
 		cfg := ok
 		mutate(&cfg)

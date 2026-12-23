@@ -5,8 +5,9 @@
 // the API's cell gateway, writes each revision as the environment's EnvironmentRelease,
 // reads back the release and the environment's EnvironmentStatusRecord from the API server
 // and replies with what it read (AckAttempt and StatusBinding in formal/delivery). The API
-// binds the pair it read; a rebind command writes no release and only reads back. Between
-// claims it reports the status of every environment of the cell (StatusEmission). The agent
+// binds the pair it read; a rebind command writes no release and only reads back. Its
+// Reporter, a loop of its own, reports the status of every environment of the cell
+// (StatusEmission). The agent
 // writes only the release's spec, under its own ServiceAccount; the cell's admission
 // policy holds it to the namespace's registration and refuses a lower revision, whatever
 // the agent sends.
@@ -83,17 +84,13 @@ type Config struct {
 	MaxBackoff time.Duration
 	// ReplyAttempts is how many times one reply is sent while its outcome is unknown.
 	ReplyAttempts int
-	// StatusInterval is how often the agent reports the newest status of every environment,
-	// changed or not (StatusBinding's H3). It is at least PollInterval: a status the API
-	// refuses is accepted only after an acknowledgement or a rebind, which the agent
-	// claims and acknowledges in a claim round, so reporting more often than it claims
-	// gets no status accepted sooner.
+	// StatusInterval is the pause between two reports of the newest status of every
+	// environment, changed or not (StatusBinding's H3). The model asks only that reports
+	// go on, not how often; see Reporter.
 	StatusInterval time.Duration
 	// Sleep waits d or until ctx ends; nil waits on a timer.
 	Sleep func(ctx context.Context, d time.Duration) error
-	// Now is the clock StatusInterval is measured on; nil is time.Now.
-	Now func() time.Time
-	Log logr.Logger
+	Log   logr.Logger
 }
 
 func (c Config) validate() error {
@@ -108,8 +105,8 @@ func (c Config) validate() error {
 		return fmt.Errorf("delivery agent: poll interval %s and max backoff %s", c.PollInterval, c.MaxBackoff)
 	case c.ReplyAttempts < 1:
 		return fmt.Errorf("delivery agent: reply attempts %d is below 1", c.ReplyAttempts)
-	case c.StatusInterval < c.PollInterval:
-		return fmt.Errorf("delivery agent: status interval %s is below the poll interval %s", c.StatusInterval, c.PollInterval)
+	case c.StatusInterval <= 0:
+		return fmt.Errorf("delivery agent: status interval %s is not positive", c.StatusInterval)
 	}
 	return nil
 }
@@ -124,9 +121,6 @@ type Agent struct {
 func New(cfg Config) (*Agent, error) {
 	if cfg.Sleep == nil {
 		cfg.Sleep = sleep
-	}
-	if cfg.Now == nil {
-		cfg.Now = time.Now
 	}
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -152,19 +146,11 @@ func sleep(ctx context.Context, d time.Duration) error {
 // and by the outbox (its claim is no longer current).
 func (a *Agent) NeedLeaderElection() bool { return true }
 
-// Start claims and delivers until ctx ends, and after a round reports the status of every
-// environment when StatusInterval has passed since the last report.
+// Start claims and delivers until ctx ends.
 func (a *Agent) Start(ctx context.Context) error {
 	backoff := a.cfg.PollInterval
-	var reported time.Time
 	for {
 		n, err := a.Round(ctx)
-		if err == nil {
-			if now := a.cfg.Now(); reported.IsZero() || now.Sub(reported) >= a.cfg.StatusInterval {
-				reported = now
-				err = a.Emit(ctx)
-			}
-		}
 		wait := a.cfg.PollInterval
 		switch {
 		case ctx.Err() != nil:

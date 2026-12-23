@@ -35,6 +35,7 @@ func TestLoadConfigReportsOncePerPollIntervalByDefault(t *testing.T) {
 		{nil, 5 * time.Second},
 		{[]string{"--poll-interval=12s"}, 12 * time.Second},
 		{[]string{"--poll-interval=2s", "--status-interval=30s"}, 30 * time.Second},
+		{[]string{"--poll-interval=5s", "--status-interval=1s"}, time.Second},
 	} {
 		cfg, err := loadConfig(append(append([]string(nil), base...), tc.args...))
 		if err != nil || cfg.statusInterval != tc.want {
@@ -59,8 +60,8 @@ func TestLoadConfigRefusesWhatTheControllerCannotRunWith(t *testing.T) {
 		"no namespace":       {map[string]string{"platform-namespace": ""}, "--platform-namespace is required"},
 		"batch of zero":      {map[string]string{"batch": "0"}, "outside 1 to 1000"},
 		"batch too large":    {map[string]string{"batch": "1001"}, "outside 1 to 1000"},
-		"status below poll":  {map[string]string{"status-interval": "1s"}, "below --poll-interval"},
-		"negative status":    {map[string]string{"status-interval": "-5s"}, "below --poll-interval"},
+		"zero status":        {map[string]string{"status-interval": "0s"}, "--status-interval 0s is not positive"},
+		"negative status":    {map[string]string{"status-interval": "-5s"}, "is not positive"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var args []string

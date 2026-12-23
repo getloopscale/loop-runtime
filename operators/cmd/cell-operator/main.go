@@ -102,6 +102,9 @@ func run(cfg config) error {
 	if err := mgr.Add(agent); err != nil {
 		return fmt.Errorf("add the delivery agent: %w", err)
 	}
+	if err := mgr.Add(agent.Reporter()); err != nil {
+		return fmt.Errorf("add the delivery agent's status reporter: %w", err)
+	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		return fmt.Errorf("add health check: %w", err)
 	}
