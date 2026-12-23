@@ -15,6 +15,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
+
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 const roleARN = "arn:aws:iam::123456789012:role/loop-runtime-staging-tenant-registry"
@@ -96,7 +98,7 @@ func TestASessionCarriesTheTenantTag(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := f.inputs[0]
-	if aws.ToString(in.RoleArn) != roleARN || aws.ToInt32(in.DurationSeconds) != 3600 || aws.ToString(in.RoleSessionName) != "tenant-tn-0a1b2c3d4e5f6a7b" {
+	if aws.ToString(in.RoleArn) != roleARN || aws.ToInt32(in.DurationSeconds) != 3600 || aws.ToString(in.RoleSessionName) != "tn-0a1b2c3d4e5f6a7b" {
 		t.Errorf("AssumeRole(role %q, duration %d, name %q)", aws.ToString(in.RoleArn), aws.ToInt32(in.DurationSeconds), aws.ToString(in.RoleSessionName))
 	}
 	if len(in.Tags) != 1 || aws.ToString(in.Tags[0].Key) != TenantTagKey || aws.ToString(in.Tags[0].Value) != "tn-0a1b2c3d4e5f6a7b" {
@@ -209,7 +211,7 @@ func TestAFailedAssumeIsNotCached(t *testing.T) {
 // the tag is what scopes the session.
 func TestATenantThatIsNotOnePathLevelIsRefused(t *testing.T) {
 	s, f, _ := newSessions(t)
-	for _, tenant := range []string{"", "tn-a/tn-b", "TN-A", "tn-*", strings.Repeat("a", 64)} {
+	for _, tenant := range []string{"", "tn-a/tn-b", "TN-A", "tn-*", strings.Repeat("a", naming.MaxTenantIDLength+1)} {
 		if _, err := s.Credentials(context.Background(), tenant, 0); err == nil {
 			t.Errorf("tenant %q was given a session", tenant)
 		}

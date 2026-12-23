@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 var errBusy = errors.New("placement busy")
@@ -248,5 +249,15 @@ func TestHandlerWritesNoTenantCRForARefusedTenant(t *testing.T) {
 	rec := serveWith(t, &fakeStore{err: ErrSlugTaken}, placement, crs, fakePlans{plan: "starter"}, validBody)
 	if rec.Code != http.StatusConflict || len(crs.calls) != 0 {
 		t.Fatalf("status %d, EnsureTenant calls %+v; want 409 and no call", rec.Code, crs.calls)
+	}
+}
+
+// No tenant id provisioning accepts is longer than naming.MaxTenantIDLength: the tenant is
+// one level of every tenant repository name, whose length budget counts that maximum.
+func TestNoProvisionedTenantIDExceedsTheRepositoryBudget(t *testing.T) {
+	for n := naming.MaxTenantIDLength + 1; n <= naming.MaxTenantIDLength+8; n++ {
+		if id := "tn-" + strings.Repeat("a", n-len("tn-")); tenantIDPattern.MatchString(id) {
+			t.Errorf("a tenant id of %d characters was accepted, longer than naming.MaxTenantIDLength (%d)", n, naming.MaxTenantIDLength)
+		}
 	}
 }

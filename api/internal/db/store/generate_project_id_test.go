@@ -6,6 +6,8 @@ package store
 import (
 	"strings"
 	"testing"
+
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 func TestGenerateProjectID_Format(t *testing.T) {
@@ -13,9 +15,10 @@ func TestGenerateProjectID_Format(t *testing.T) {
 	if !strings.HasPrefix(id, "proj-") {
 		t.Errorf("expected prefix 'proj-', got: %s", id)
 	}
-	// proj- + 8 hex chars = 13 chars
-	if len(id) != 13 {
-		t.Errorf("expected length 13, got: %d", len(id))
+	// proj- + 8 hex chars: the project level of a tenant repository name, whose length
+	// budget counts naming.ProjectRefLength.
+	if len(id) != naming.ProjectRefLength {
+		t.Errorf("expected length %d, got: %d", naming.ProjectRefLength, len(id))
 	}
 }
 
