@@ -99,6 +99,11 @@ var (
 	// cell or UID, a number below its floor, a digest that is not a hex SHA-256, a resource
 	// replacing itself or a negative delay. Sending it again cannot succeed.
 	ErrDeliveryInvalidRequest = errors.New("the delivery request is malformed")
+	// ErrDeliveryWorkerCallNotAlone is returned when the worker calls a delivery function
+	// in a transaction that already wrote or locked a row. Each of the worker's calls runs
+	// in a transaction of its own (migration 000098), so that no call holds a command or a
+	// cell state while it waits for an environment's row.
+	ErrDeliveryWorkerCallNotAlone = errors.New("the worker's delivery call does not run in a transaction of its own")
 )
 
 // DeliveryEnvironment is an environment as the delivery path names it.

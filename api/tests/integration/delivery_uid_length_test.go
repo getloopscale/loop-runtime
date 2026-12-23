@@ -85,16 +85,19 @@ func migrationStatements(t *testing.T, name string) string {
 }
 
 // A database that holds a UID above 128 bytes, acknowledged before the bound, still
-// migrates: 000095 bounds every new write and leaves the rows it finds. The migration
-// runs as the schema's owner, in a transaction the test rolls back.
+// migrates: 000095 bounds every new write and leaves the rows it finds. The migrations
+// run as the schema's owner, in a transaction the test rolls back.
 func TestDeliveryUIDBoundMigratesADatabaseWithALongerUID(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "uid-length-legacy", "cell-0")
 	held := f.deliver(t, env, uuid.NewString(), "a")
 	tx, _ := f.beginAdmin(t)
 	ctx := context.Background()
-	if _, err := tx.Exec(ctx, migrationStatements(t, "000095_delivery_resource_uid_length.down.sql")); err != nil {
-		t.Fatalf("roll back 000095: %v", err)
+	// The database before 000095 knew none of the later delivery migrations either.
+	for _, down := range []string{"000098_delivery_worker_single_call.down.sql", "000095_delivery_resource_uid_length.down.sql"} {
+		if _, err := tx.Exec(ctx, migrationStatements(t, down)); err != nil {
+			t.Fatalf("roll back %s: %v", down, err)
+		}
 	}
 	// The functions serve the worker role only: the acknowledgement runs as it, inside the
 	// same transaction.
