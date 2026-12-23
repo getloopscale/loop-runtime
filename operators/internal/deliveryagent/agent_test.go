@@ -184,6 +184,26 @@ func (e *env) awaitAdmission(t *testing.T, epoch int64) {
 	}
 }
 
+// awaitParameterGone returns once the admission policy no longer finds the namespace's
+// parameter: a dry-run release is refused as a missing parameter.
+func (e *env) awaitParameterGone(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		err := agent.Create(context.Background(), &loopruntimev1.EnvironmentRelease{
+			ObjectMeta: metav1.ObjectMeta{Name: "admission-probe", Namespace: e.namespace},
+			Spec:       loopruntimev1.EnvironmentReleaseSpec{Identity: e.id, Epoch: 1, Revision: 1, Snapshot: []byte("probe")},
+		}, client.DryRunAll)
+		if apierrors.IsInvalid(err) && strings.Contains(err.Error(), "no params found for policy binding") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("admission in %s still finds a parameter: %v", e.namespace, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 func mustCreate(t *testing.T, obj client.Object) {
 	t.Helper()
 	if err := cell.Admin.Create(context.Background(), obj); err != nil {
