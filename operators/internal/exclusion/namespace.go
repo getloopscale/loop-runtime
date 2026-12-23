@@ -6,8 +6,8 @@
 // An environment's namespaces carry ExclusiveLabel from their creation. The admission webhook
 // refuses every CREATE in them by anyone but the operator, the controllers the barrier fences
 // and the control-plane users that populate every namespace, every update by anyone else that makes an object name an owner it
-// did not name, and any change of the label by anyone else, through the namespace or its
-// subresources. So the deletion of the namespaces removes nothing that belongs to someone
+// did not name, and any change of the label by anyone, the operator included, through the
+// namespace or its subresources. So the deletion of the namespaces removes nothing that belongs to someone
 // else, and no one the barrier does not fence can hang a dependent from a root. The proof that they are empty, which ends the environment, is
 // barrier.Verifier's.
 package exclusion
@@ -115,32 +115,36 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig) []admissionreg
 // Decide answers one admission request.
 func (a Admission) Decide(req *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
 	allow := &admissionv1.AdmissionResponse{UID: req.UID, Allowed: true}
-	user := req.UserInfo.Username
-	if user == a.Operator || slices.Contains(a.System, user) || slices.Contains(a.Controllers, user) {
-		return allow
-	}
 	deny := func(format string, args ...any) *admissionv1.AdmissionResponse {
 		msg := WebhookName + ": " + fmt.Sprintf(format, args...)
 		return &admissionv1.AdmissionResponse{UID: req.UID, Allowed: false,
 			Result: &metav1.Status{Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: msg}}
 	}
 	// A namespace's labels can change through the namespace and through its status and
-	// finalize subresources: every UPDATE of it is checked.
+	// finalize subresources: every UPDATE of it is checked. The label is set when the
+	// namespace is created and changes for no one, the operator included: a namespace that
+	// became an environment later could hold what the guards of an environment refuse at
+	// admission, created before they applied.
 	if req.Resource.Group == "" && req.Resource.Resource == "namespaces" {
 		if req.Operation != admissionv1.Update {
 			return allow
 		}
-		before, err := label(req.OldObject.Raw)
+		before, had, err := label(req.OldObject.Raw)
 		if err != nil {
 			return deny("the old namespace is unreadable: %v", err)
 		}
-		after, err := label(req.Object.Raw)
+		after, has, err := label(req.Object.Raw)
 		if err != nil {
 			return deny("the namespace is unreadable: %v", err)
 		}
-		if before != after {
-			return deny("only the operator changes the label %s of namespace %s", ExclusiveLabel, req.Name)
+		// An empty value is a label too: the webhooks select the environments by the key.
+		if before != after || had != has {
+			return deny("the label %s of namespace %s is set when the namespace is created and does not change", ExclusiveLabel, req.Name)
 		}
+		return allow
+	}
+	user := req.UserInfo.Username
+	if user == a.Operator || slices.Contains(a.System, user) || slices.Contains(a.Controllers, user) {
 		return allow
 	}
 	switch req.Operation {
@@ -173,13 +177,14 @@ func owners(raw []byte) ([]metav1.OwnerReference, error) {
 	return obj.Metadata.OwnerReferences, nil
 }
 
-// label returns the value of ExclusiveLabel on a namespace, or "" without it.
-func label(raw []byte) (string, error) {
+// label returns the value of ExclusiveLabel on a namespace and whether the namespace has it.
+func label(raw []byte) (string, bool, error) {
 	var ns struct {
 		Metadata metav1.ObjectMeta `json:"metadata"`
 	}
 	if err := json.Unmarshal(raw, &ns); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return ns.Metadata.Labels[ExclusiveLabel], nil
+	value, ok := ns.Metadata.Labels[ExclusiveLabel]
+	return value, ok, nil
 }
