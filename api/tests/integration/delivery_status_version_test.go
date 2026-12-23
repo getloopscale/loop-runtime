@@ -155,7 +155,7 @@ func TestDeliveryStatusReadBeforeAnAcknowledgementIsStale(t *testing.T) {
 // other manifests. The outbox gives each revision of an environment one epoch (the primary
 // key of delivery_revisions, which every command references), so the model's move back
 // that keeps the revision (CheckEpoch) is a new revision here, and the epoch the status
-// names is checked twice: against the acknowledged key and against the key's command.
+// names is held by the lookup of the key's acknowledged command.
 func TestDeliveryStatusOfAnotherKeyIsStale(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "status-key", "cell-0")
