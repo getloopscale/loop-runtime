@@ -1011,17 +1011,15 @@ func TestCleanupReleaseKeepsTheHoldOfANamespaceCreatedAgain(t *testing.T) {
 		finalize(t, ns)
 		// Not for cleanup: nothing can be created in a namespace marked for cleanup, its hold
 		// included. Here the name went to another owner.
-		if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{testLabel: "true"}}}); err != nil {
+		again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{testLabel: "true"}}}
+		if err := admin.Create(ctx, again); err != nil {
 			t.Fatal(err)
 		}
-		hold := &rbacv1.RoleBinding{
+		createInNamespaceCreatedAgain(t, again, &rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: barrier.HoldName, Finalizers: []string{barrier.HoldFinalizer}},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: barrier.InventoryRole},
 			Subjects:   []rbacv1.Subject{operatorSubject},
-		}
-		if err := admin.Create(ctx, hold); err != nil {
-			t.Fatal(err)
-		}
+		})
 	}
 	base, err := client.NewWithWatch(operatorCfg, client.Options{Scheme: scheme})
 	if err != nil {
@@ -1042,6 +1040,39 @@ func TestCleanupReleaseKeepsTheHoldOfANamespaceCreatedAgain(t *testing.T) {
 	if rb := holdOf(t, ns); !slices.Contains(rb.Finalizers, barrier.HoldFinalizer) {
 		t.Fatal("the release of the namespace read removed the finalizer of the hold of the namespace created again")
 	}
+}
+
+// createInNamespaceCreatedAgain creates obj in ns, a namespace just created again under the name
+// of one that was finalized. The API server's NamespaceLifecycle admission reads namespaces
+// from its own informer, and looks one up live only when that cache misses it or shows it
+// Active after a DELETE. Until the informer sees the old namespace gone, it shows it
+// Terminating and refuses a CREATE in the name as "being terminated", although the namespace
+// stored is the new one, Active (k8s.io/apiserver v0.34.1,
+// pkg/admission/plugin/namespace/lifecycle/admission.go:146-180). No client can observe that
+// informer, so the create is sent again while that refusal, and only it, comes back over the
+// new namespace. Any other error, or that refusal once the namespace stored is not the new
+// one or is not Active, fails the test (#1262).
+func createInNamespaceCreatedAgain(t *testing.T, ns *corev1.Namespace, obj client.Object) {
+	t.Helper()
+	ctx := context.Background()
+	waitFor(t, "the API server's namespace cache to admit a create in "+ns.Name, func() bool {
+		err := admin.Create(ctx, obj.DeepCopyObject().(client.Object))
+		if err == nil {
+			return true
+		}
+		if !apierrors.IsForbidden(err) || !apierrors.HasStatusCause(err, corev1.NamespaceTerminatingCause) {
+			t.Fatalf("create %s in namespace %s, created again: %v", obj.GetName(), ns.Name, err)
+		}
+		stored := &corev1.Namespace{}
+		if gerr := admin.Get(ctx, client.ObjectKey{Name: ns.Name}, stored); gerr != nil {
+			t.Fatalf("read namespace %s after a refusal of a create in it: %v", ns.Name, gerr)
+		}
+		if stored.UID != ns.UID || stored.Status.Phase != corev1.NamespaceActive {
+			t.Fatalf("create in namespace %s refused as terminating, and the namespace stored is %s in phase %s, not the new %s Active: %v",
+				ns.Name, stored.UID, stored.Status.Phase, ns.UID, err)
+		}
+		return false
+	})
 }
 
 // controllerDeletesHold plays the namespace controller's listing of a terminating namespace:
