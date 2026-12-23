@@ -345,14 +345,17 @@ func TestRestoreFenceRollbackRestoresTheDeliveryFunctions(t *testing.T) {
 	}
 	exec("roll back 000103", migrationStatements(t, "000103_delivery_restore_fence.down.sql"))
 	restored := deliveryFunctions(t, tx)
-	// Down to 000097 and up through 000099 again: 000098 and 000099 are the last to
-	// install the delivery functions below 000103.
+	// Down to 000097 and up again through every migration below 000103: the functions
+	// those migrations leave are what the down of 000103 must leave.
+	var below []string
 	for _, down := range migrationsDownAbove(t, 97) {
-		if !strings.HasPrefix(down, "000103_") && down < "000103" {
+		if down < "000103" {
+			below = append(below, down)
 			exec("roll back "+down, migrationStatements(t, down))
 		}
 	}
-	for _, up := range []string{"000098_delivery_worker_single_call.up.sql", "000099_delivery_status_binding.up.sql"} {
+	for i := len(below) - 1; i >= 0; i-- {
+		up := strings.TrimSuffix(below[i], ".down.sql") + ".up.sql"
 		exec(up, migrationStatements(t, up))
 	}
 	want := deliveryFunctions(t, tx)
