@@ -39,7 +39,10 @@ CONSTANTS
   GProtectClosure, GProtectedCheck, GDecisionVersion,
   GPreserveBoth, GRequery, GRestoreWorker, GRestore,
   GScaleAdmit,   \* the admission refuses an autoscaler's /scale write off the paused count
-  GAttemptRV     \* environment: the API server stores a write only on the resourceVersion
+  GAttemptRV,    \* environment: the API server stores a write only on the resourceVersion
+  GDeleteAdmit,  \* the admission refuses the deletion of a paused Deployment by name
+  GDeleteCollection, \* ... and by collection, whose request names no object
+  GLastFinalizer \* ... and the update that removes its last finalizer
                  \* its attempt carries (FALSE is a mutant of the environment, not of ours)
 
 On(m) == m \in Mechanisms
@@ -275,7 +278,8 @@ Init ==
                             ka |-> -1, ha |-> -1, hr |-> FALSE,
                             floor |-> IF u[1] = 1 THEN 2 ELSE 0,
                             chains |-> IF u[1] = 1 THEN 1 ELSE 0,
-                            target |-> u, icpt |-> FALSE]]
+                            target |-> u, icpt |-> FALSE,
+                            dep |-> "present", cr |-> -1, cu |-> FALSE, sod |-> FALSE]]
   /\ pz = [req |-> FALSE, eff |-> FALSE, cert |-> FALSE, resuming |-> FALSE]
   /\ att = [a \in Attempts |-> NoAtt]
   /\ pend = {}
@@ -1145,13 +1149,15 @@ HpaDecide(u, n) ==
 \* made before the pause can be stored after it. The admission refuses an
 \* autoscaler's write off the paused count while the ScaledObject is paused
 \* (GScaleAdmit); a refused attempt drops the decision.
-CanLand(u, v) == Live(st[u]) /\ st[u] # "Terminating"
-Refused(n) == GScaleAdmit /\ pz.eff /\ n # 0
+CanLand(u, v) == Live(st[u]) /\ st[u] # "Terminating" /\ sc[u].dep # "absent"
+\* A ScaledObject being deleted no longer pauses (sod): its pause ends there.
+PausedFor(u) == pz.eff /\ ~sc[u].sod
+Refused(u, n) == GScaleAdmit /\ PausedFor(u) /\ n # 0
 Stores(u, rv) == ~GAttemptRV \/ rv = sc[u].srv
 
 KedaAdmit(u) ==
   /\ sc[u].kd # -1 /\ sc[u].ka = -1
-  /\ sc' = [sc EXCEPT ![u] = IF Refused(sc[u].kd) THEN [@ EXCEPT !.kd = -1] ELSE [@ EXCEPT !.ka = sc[u].srv]]
+  /\ sc' = [sc EXCEPT ![u] = IF Refused(u, sc[u].kd) THEN [@ EXCEPT !.kd = -1] ELSE [@ EXCEPT !.ka = sc[u].srv]]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
 
@@ -1165,7 +1171,7 @@ KedaLand(u) ==
 
 HpaAdmit(u) ==
   /\ sc[u].hd # -1 /\ sc[u].ha = -1
-  /\ sc' = [sc EXCEPT ![u] = IF Refused(sc[u].hd) THEN [@ EXCEPT !.hd = -1, !.hr = FALSE]
+  /\ sc' = [sc EXCEPT ![u] = IF Refused(u, sc[u].hd) THEN [@ EXCEPT !.hd = -1, !.hr = FALSE]
                                ELSE [@ EXCEPT !.ha = IF sc[u].hr THEN sc[u].srv ELSE sc[u].hdv]]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
@@ -1220,12 +1226,61 @@ ApplyPause ==
 \* resourceVersion, conflicts, and is admitted again under the pause.
 CertifyPause ==
   /\ pz.eff /\ ~pz.cert
-  /\ \A u \in Units : (u[2] = "srv" /\ Live(st[u])) => sc[u].rep = 0
+  /\ \A u \in Units : (u[2] = "srv" /\ Live(st[u])) => sc[u].rep = 0 /\ sc[u].dep # "absent"
   /\ pz' = [pz EXCEPT !.cert = TRUE]
   /\ sc' = IF GPauseDrain
-            THEN [u \in Units |-> IF u[2] = "srv" /\ Live(st[u]) THEN [sc[u] EXCEPT !.srv = @ + 1] ELSE sc[u]]
+            THEN [u \in Units |-> IF u[2] = "srv" /\ Live(st[u]) /\ sc[u].dep # "absent" THEN [sc[u] EXCEPT !.srv = @ + 1] ELSE sc[u]]
             ELSE sc
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, barVars, worldVars>>
+  /\ Mon
+
+\* The Deployment object of a workload, apart from the operator's lifecycle of
+\* its root (mechanism "objects"). A create carries no resourceVersion: one
+\* admitted before the pause is stored whenever the name is free, so the guard
+\* keeps the name taken during the pause. The deletion has three paths: by
+\* name, by collection (the request names no object; the guard reads it from
+\* the old object), and an update that removes the last finalizer of an
+\* object deleted earlier. The model bounds one create per workload.
+ObjUnit(u) == On("objects") /\ ScaleUnit(u)
+DeleteRefused(guard, u) == guard /\ PausedFor(u)
+
+CreateAdmit(u, n) ==
+  /\ ObjUnit(u) /\ ~sc[u].cu
+  /\ sc' = [sc EXCEPT ![u] = [@ EXCEPT !.cu = TRUE, !.cr = IF Refused(u, n) THEN -1 ELSE n]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+\* The API server stores the create only when the name is free.
+CreateLand(u) ==
+  /\ sc[u].cr # -1
+  /\ sc' = [sc EXCEPT ![u] = IF sc[u].dep = "absent"
+                               THEN [@ EXCEPT !.dep = "present", !.rep = sc[u].cr, !.srv = @ + 1, !.cr = -1]
+                               ELSE [@ EXCEPT !.cr = -1]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+\* A deletion by name or by collection; with a finalizer the object stays,
+\* being deleted, until the update that removes it.
+DeleteObject(u, byName, finalizer) ==
+  /\ ObjUnit(u) /\ sc[u].dep = "present"
+  /\ ~DeleteRefused(IF byName THEN GDeleteAdmit ELSE GDeleteCollection, u)
+  /\ sc' = [sc EXCEPT ![u] = IF finalizer THEN [@ EXCEPT !.dep = "deleting"]
+                               ELSE [@ EXCEPT !.dep = "absent", !.rep = 0, !.srv = @ + 1]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+RemoveLastFinalizer(u) ==
+  /\ sc[u].dep = "deleting" /\ ~DeleteRefused(GLastFinalizer, u)
+  /\ sc' = [sc EXCEPT ![u] = [@ EXCEPT !.dep = "absent", !.rep = 0, !.srv = @ + 1]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+\* The deletion of the ScaledObject ends the pause of its workload, so the
+\* garbage collector may delete a Deployment the ScaledObject owns.
+DeleteScaledObject(u) ==
+  /\ ObjUnit(u) /\ ~sc[u].sod
+  /\ sc' = [sc EXCEPT ![u].sod = TRUE]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
 
 Unpause ==
@@ -1348,6 +1403,8 @@ Next ==
                       \/ RecreateChain(u) \/ KedaDecide(u) \/ HpaDecide(u, 1) \/ HpaDecide(u, 2) \/ KedaAdmit(u)
                       \/ KedaLand(u) \/ HpaAdmit(u) \/ HpaLand(u) \/ ProveInterceptor(u) \/ DropInterceptor(u) \/ RaiseFloor(u)
                       \/ \E m \in {"manual", "hpa", "http0"} : SetMode(u, m)
+                      \/ CreateAdmit(u, 0) \/ CreateAdmit(u, 2) \/ CreateLand(u) \/ RemoveLastFinalizer(u)
+                      \/ DeleteScaledObject(u) \/ \E b, f \in BOOLEAN : DeleteObject(u, b, f)
                       \/ \E v \in Units : Retarget(u, v)
   \/ Prepare \/ Takeover \/ GenReady
   \/ \E l \in Leaders : CommitRetire(l) \/ \E u \in Units : PlanRetire(l, u)
@@ -1384,6 +1441,8 @@ TypeOK ==
   /\ dec.ab \in 0..NRev
   /\ \A u \in Units : st[u] \in UnitStates /\ sc[u].rep \in 0..2 /\ sc[u].chains \in 0..2 /\ sc[u].floor \in 0..2
                       /\ sc[u].ka >= -1 /\ sc[u].ha >= -1 /\ sc[u].hr \in BOOLEAN
+                      /\ sc[u].dep \in {"present", "deleting", "absent"} /\ sc[u].cr \in {-1, 0, 2}
+                      /\ sc[u].cu \in BOOLEAN /\ sc[u].sod \in BOOLEAN
   /\ retired \subseteq Units
   /\ \A r \in Revs : \A c \in Comps : snap[r][c] \in UnitsOrNone
   /\ cn.pub \in Steps /\ cn.vstep \in -1..NSteps /\ cn.frozen \in -1..NSteps
@@ -1422,8 +1481,9 @@ SingleScaleChain ==
 ScaleCapacity ==
   (Open /\ ~Paused /\ On("scale")) => \A u \in Installed : sc[u].rep >= Required(u)
 
+\* The deletion of a ScaledObject ends the pause of its workload.
 ScaleTransitionSafe ==
-  pz.cert => \A u \in Units : (u[2] = "srv" /\ Live(st[u])) => sc[u].rep = 0
+  pz.cert => \A u \in Units : (u[2] = "srv" /\ Live(st[u]) /\ ~sc[u].sod) => sc[u].rep = 0
 
 StablePathAvailable ==
   (Open /\ ~Paused) => \A x \in Routers : Eff(rt[x]) # {} /\ \A u \in Eff(rt[x]) : Usable(u)

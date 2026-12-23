@@ -20,6 +20,7 @@ quick apply-design-recovery-safety pass
 quick apply-design-scale-two-safety pass
 quick apply-design-analysis-deletion-safety pass
 quick apply-design-scale-pause-two-safety pass
+quick apply-design-scale-objects-safety pass
 quick apply-design-mutant-activationintent property:ActivationSound
 quick apply-design-mutant-certcurrent property:ActivationSound
 quick apply-design-mutant-barriercas invariant:NoResurrection
@@ -42,6 +43,9 @@ quick apply-design-mutant-scaleobserved invariant:ScaleCapacity
 quick apply-design-mutant-pausedrain invariant:ScaleTransitionSafe
 quick apply-design-mutant-scaleadmit invariant:ScaleTransitionSafe
 quick apply-design-mutant-attemptrv invariant:ScaleTransitionSafe
+quick apply-design-mutant-deleteadmit invariant:ScaleTransitionSafe
+quick apply-design-mutant-deletecollection invariant:ScaleTransitionSafe
+quick apply-design-mutant-lastfinalizer invariant:ScaleTransitionSafe
 quick apply-design-mutant-queuepause property:PauseAfterPromotion
 quick apply-design-mutant-independentpause property:PauseRequestKept
 quick apply-design-mutant-resumeexact property:ExactSafeStepRecovery

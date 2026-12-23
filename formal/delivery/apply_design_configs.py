@@ -14,7 +14,7 @@ GResumeExact GAnalysisCurrent GPublishBeforeAdvance GInvalidateOnLoss GSingleWei
 GQueuePause GStableRoute GBackendReady GDrainInflight GDrainInstalled GAdmitLiveOwner GFreshIdentity
 GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GProtectClosure
 GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore
-GScaleAdmit GAttemptRV""".split()
+GScaleAdmit GAttemptRV GDeleteAdmit GDeleteCollection GLastFinalizer""".split()
 SAFETY = """TypeOK NoForeignMutation NoResurrection NoStaleMutation NoFalseDeletion RetirementIsMonotonic
 NoLiveChildDeleted SingleScaleChain ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
 WeightsFollowCertification CompensationRestoresContent ActiveContentKept""".split()
@@ -49,14 +49,20 @@ SCEN = {
  'progress-issuance-deep': (["promote", "issuance"], 2, 1, 0, 1, True, True),
  'analysis-deletion': (["promote", "canary", "analysis", "deletion"], 2, 1, 0, 1, True, True),
  'scale-pause-two':   (["scale", "pause"], 2, 1, 0, 1, True, True),
+ 'scale-objects':     (["scale", "pause", "objects"], 1, 1, 0, 1, True, True),
 }
+
+# A Deployment deleted from outside the operator takes its capacity with it:
+# the scenarios that delete one check the pause, not the capacity.
+OUTSIDE_DELETION = {'scale-objects'}
+CAPACITY = {'ScaleCapacity', 'StablePathAvailable', 'NoTrafficCut'}
 
 CHECKS = []
 
 def cfg(name, scen, off=(), invs=None, props=None, spec='Spec', witness=0, feasible=None, evidence=None,
         comment='', expect='pass'):
     mech, nrev, nsteps, ml, na, fe, ev = SCEN[scen]
-    sb = {'scale-two': 1, 'scale-pause-two': 2}.get(scen, 4)
+    sb = {'scale-two': 1, 'scale-pause-two': 2, 'scale-objects': 3}.get(scen, 4)
     if feasible is not None: fe = feasible
     if evidence is not None: ev = evidence
     L = ['\\* ' + l for l in comment.strip().split('\n')] + ['CONSTANTS',
@@ -98,6 +104,9 @@ MUTANTS = [
  ('GPauseDrain', 'scale', 'inv', 'ScaleTransitionSafe', 'pause certified without the conditional write on the zero it read'),
  ('GScaleAdmit', 'scale', 'inv', 'ScaleTransitionSafe', 'an autoscaler write off the paused count admitted during the pause'),
  ('GAttemptRV', 'scale', 'inv', 'ScaleTransitionSafe', 'a write stored without the resourceVersion its attempt carries'),
+ ('GDeleteAdmit', 'scale-objects', 'inv', 'ScaleTransitionSafe', 'the deletion of a paused Deployment by name admitted'),
+ ('GDeleteCollection', 'scale-objects', 'inv', 'ScaleTransitionSafe', 'the deletion of a paused Deployment by collection admitted'),
+ ('GLastFinalizer', 'scale-objects', 'inv', 'ScaleTransitionSafe', 'the removal of the last finalizer of a paused Deployment admitted'),
  ('GQueuePause', 'pause', 'prop', 'PauseAfterPromotion', 'pause applied during a promotion'),
  ('GIndependentPause', 'pause', 'prop', 'PauseRequestKept', 'recovery consumes the pause'),
  ('GResumeExact', 'canary', 'prop', 'ExactSafeStepRecovery', 'resume without exact equality'),
@@ -126,7 +135,10 @@ WITNESSES = {1: 'barrier', 2: 'barrier', 3: 'issuance-deletion', 4: 'activation'
 def emit_all():
     for s in SCEN:
         if not s.startswith('progress'):
-            cfg(f'{s}-safety', s, invs=SAFETY, props=ACTION,
+            invs = SAFETY
+            if s in OUTSIDE_DELETION:
+                invs = [i for i in SAFETY if i not in CAPACITY]
+            cfg(f'{s}-safety', s, invs=invs, props=ACTION,
                 comment=f'Every guarantee on, scenario {s}: the safety properties hold.')
     for g, s, k, p, why in MUTANTS:
         cfg(f'mutant-{g[1:].lower()}', s, off=(g,), invs=[p] if k == 'inv' else None,
