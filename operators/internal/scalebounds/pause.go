@@ -129,7 +129,13 @@ func (p Chain) CertifyPause(ctx context.Context, namespace, target string) error
 	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: target}, dep); err != nil {
 		return fmt.Errorf("scalebounds: read deployment %s/%s: %w", namespace, target, err)
 	}
-	return p.fence(ctx, dep, "pause", CertifiedAnnotation, "", func(n int32) bool { return n == 0 }, 1)
+	if dep.DeletionTimestamp != nil {
+		return notYet("deployment %s is being deleted", target)
+	}
+	if err := p.fence(ctx, dep, "pause", CertifiedAnnotation, "", func(n int32) bool { return n == 0 }, 1); err != nil {
+		return err
+	}
+	return p.unchanged(ctx, so, target, "pause")
 }
 
 // CertifyFloor certifies the floor of the workload named target under the current
@@ -180,12 +186,33 @@ func (p Chain) CertifyFloor(ctx context.Context, namespace, target string) (int3
 	if err := p.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: target}, dep); err != nil {
 		return 0, fmt.Errorf("scalebounds: read deployment %s/%s: %w", namespace, target, err)
 	}
+	if dep.DeletionTimestamp != nil {
+		return 0, notYet("deployment %s is being deleted", target)
+	}
 	floor := b.Min
 	if err := p.fence(ctx, dep, "floor", FloorAnnotation, strconv.Itoa(int(floor))+"@",
 		func(n int32) bool { return n >= floor }, floor-1); err != nil {
 		return 0, err
 	}
+	if err := p.unchanged(ctx, so, target, "floor"); err != nil {
+		return 0, err
+	}
 	return floor, nil
+}
+
+// unchanged checks that the ScaledObject read at the start of a certification is still the
+// stored one, by UID and resourceVersion, after its conditional write: the guard enforced its
+// bounds over the whole certification, so every write stored since meets them.
+func (p Chain) unchanged(ctx context.Context, read *unstructured.Unstructured, target, certified string) error {
+	now, err := ScaledObjectOf(ctx, p.Reader, read.GetNamespace(), target)
+	if err != nil {
+		return fmt.Errorf("scalebounds: %w", err)
+	}
+	if now == nil || now.GetUID() != read.GetUID() || now.GetResourceVersion() != read.GetResourceVersion() {
+		return &NotCertifiedError{Namespace: read.GetNamespace(), Target: target, What: certified,
+			Reason: fmt.Sprintf("ScaledObject %s changed during the certification", read.GetName())}
+	}
+	return nil
 }
 
 // fence ends the writes of dep's replicas admitted before a change of its ScaledObject. The

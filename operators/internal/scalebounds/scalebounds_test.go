@@ -544,12 +544,13 @@ func TestDeleteCollectionCannotReopenACertifiedPause(t *testing.T) {
 	atZeroOrGone(t, dep)
 }
 
-// Removing the last finalizer of a Deployment deleted before the pause completes its deletion:
-// the guard refuses that update during the pause.
-func TestFinalizerRemovalCannotReopenACertifiedPause(t *testing.T) {
+// Removing the last finalizer of a Deployment being deleted completes its deletion without a
+// second DELETE admission: the guard refuses that update while the Deployment's ScaledObject is
+// there, as it refuses the DELETE. The Deployment was deleted while it had no ScaledObject.
+func TestFinalizerRemovalWaitsForTheScaledObject(t *testing.T) {
 	ns := environment(t, "finalizer")
 	ctx := context.Background()
-	dep, _ := served(t, ns, "web", 0)
+	dep, so := served(t, ns, "web", 0)
 	if err := admin.Get(ctx, client.ObjectKeyFromObject(dep), dep); err != nil {
 		t.Fatal(err)
 	}
@@ -557,18 +558,23 @@ func TestFinalizerRemovalCannotReopenACertifiedPause(t *testing.T) {
 	if err := admin.Update(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		_ = admin.Patch(context.Background(), dep, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))
+	})
+	if err := admin.Delete(ctx, so); err != nil {
+		t.Fatal(err)
+	}
 	if err := admin.Delete(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
-	release, created := certifiedWithHeldCreate(t, ns, dep)
+	if err := admin.Create(ctx, scaledObject(ns, "web")); err != nil {
+		t.Fatal(err)
+	}
 	if err := admin.Get(ctx, client.ObjectKeyFromObject(dep), dep); err != nil {
 		t.Fatal(err)
 	}
 	dep.Finalizers = nil
-	refusedByGuard(t, "the removal of the last finalizer of the paused Deployment", admin.Update(ctx, dep))
-	release()
-	t.Logf("held CREATE: %v", <-created)
-	atZeroOrGone(t, dep)
+	refusedByGuard(t, "the removal of the last finalizer of a Deployment under its ScaledObject", admin.Update(ctx, dep))
 }
 
 // certifiedWithHeldCreate holds another client's CREATE of dep at 3 replicas once the guard

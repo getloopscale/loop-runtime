@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -74,8 +76,8 @@ func TestReplicasStayWithinTheScaledObjectBounds(t *testing.T) {
 }
 
 // The bounds admit every count KEDA 2.16 writes for the ScaledObject's configuration: the idle
-// count below the minimum, the fallback count outside the bounds, one when it activates a
-// workload whose minimum is zero, and up to 100 when no maximum is set.
+// count below the minimum, the fallback count outside the bounds, and up to 100 when no
+// maximum is set.
 func TestBoundsAdmitEveryCountKEDAWrites(t *testing.T) {
 	type write struct {
 		n     int32
@@ -91,8 +93,6 @@ func TestBoundsAdmitEveryCountKEDAWrites(t *testing.T) {
 		{name: "fallback", spec: map[string]any{"minReplicaCount": int64(2), "maxReplicaCount": int64(3),
 			"fallback": map[string]any{"failureThreshold": int64(3), "replicas": int64(6)}},
 			writes: []write{{7, false}, {1, false}, {6, true}, {2, true}}},
-		{name: "activation", spec: map[string]any{"minReplicaCount": int64(0), "maxReplicaCount": int64(0)},
-			writes: []write{{1, true}, {2, false}, {0, true}}},
 		{name: "defaults", spec: map[string]any{"minReplicaCount": nil, "maxReplicaCount": nil},
 			writes: []write{{101, false}, {100, true}, {0, true}}},
 	} {
@@ -273,4 +273,160 @@ func TestScaledObjectBeingDeletedBoundsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	admitted(t, "KEDA's restore of the original count while its ScaledObject is being deleted", scaleAs(keda, dep, 5))
+}
+
+// heldCreate starts an intruder's CREATE of a Deployment named name at replicas and returns
+// once the guard admitted it and it is held before its storage.
+func heldCreate(t *testing.T, ns, name string, replicas int32) (release func(), created <-chan error) {
+	t.Helper()
+	held, release := createHolds.arm(ns)
+	t.Cleanup(release)
+	result := make(chan error, 1)
+	go func() { result <- intruder.Create(context.Background(), deployment(ns, name, replicas)) }()
+	select {
+	case <-held:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the CREATE never reached the hold point")
+	}
+	key := createHolds.heldKey()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if allowed, ok := answers.answer(key); ok && allowed {
+			return release, result
+		} else if ok || time.Now().After(deadline) {
+			t.Fatalf("the guard did not admit the held CREATE (answered %v)", ok)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A CREATE admitted under the old minimum carries no resourceVersion, so the floor's
+// conditional write does not end it: it finds the name taken only while the Deployment cannot
+// be deleted. The guard refuses to delete a Deployment while its ScaledObject is there.
+func TestHeldCreateCannotLandBelowACertifiedFloor(t *testing.T) {
+	ns := environment(t, "floorcreate")
+	dep, _ := served(t, ns, "web", 2)
+	configure(t, ns, "web", map[string]any{"minReplicaCount": int64(1), "maxReplicaCount": int64(3)})
+	release, created := heldCreate(t, ns, "web", 1)
+
+	configure(t, ns, "web", map[string]any{"minReplicaCount": int64(2)})
+	if floor, err := chain(t, ns).CertifyFloor(context.Background(), ns, "web"); err != nil || floor != 2 {
+		t.Fatalf("certify the floor: %d, %v", floor, err)
+	}
+	refusedByGuard(t, "the deletion of a Deployment under its ScaledObject", admin.Delete(context.Background(), dep))
+	release()
+	t.Logf("held CREATE: %v", <-created)
+	if n := replicasOf(t, ns, "web"); n < 2 {
+		t.Fatalf("the deployment has %d replicas, below the certified floor of 2", n)
+	}
+}
+
+// heldFence starts certify and returns once its conditional write of the Deployment is held
+// after the guard admitted it; done is certify's result.
+func heldFence(t *testing.T, ns string, certify func() error) (release func(), done <-chan error) {
+	t.Helper()
+	held, release := fenceHolds.arm(ns)
+	t.Cleanup(release)
+	result := make(chan error, 1)
+	go func() { result <- certify() }()
+	select {
+	case <-held:
+	case err := <-result:
+		t.Fatalf("certify returned before its write: %v", err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the certifying write never reached the hold point")
+	}
+	return release, result
+}
+
+// The configuration changes while the floor is certified: the minimum falls back to 1 between
+// the certification's read of the ScaledObject and its write. The floor of 2 is not certified,
+// since writes of 1 are admitted again.
+func TestFloorIsNotCertifiedForAConfigurationThatChanged(t *testing.T) {
+	ns := environment(t, "floorrace")
+	served(t, ns, "web", 2)
+	configure(t, ns, "web", map[string]any{"minReplicaCount": int64(2), "maxReplicaCount": int64(3)})
+	c := chain(t, ns)
+	var floor int32
+	release, done := heldFence(t, ns, func() (err error) {
+		floor, err = c.CertifyFloor(context.Background(), ns, "web")
+		return err
+	})
+	configure(t, ns, "web", map[string]any{"minReplicaCount": int64(1)})
+	release()
+	var notYet *scalebounds.NotCertifiedError
+	if err := <-done; !errors.As(err, &notYet) {
+		t.Fatalf("a floor of %d was certified for a configuration that changed: %v", floor, err)
+	}
+}
+
+// The pause ends while it is certified: the certification of a pause that no longer holds
+// fails.
+func TestPauseIsNotCertifiedForAConfigurationThatChanged(t *testing.T) {
+	ns := environment(t, "pauserace")
+	dep, _ := served(t, ns, "web", 2)
+	c := chain(t, ns)
+	pausedAtZero(t, c, ns, dep)
+	release, done := heldFence(t, ns, func() error { return c.CertifyPause(context.Background(), ns, "web") })
+	configure(t, ns, "web", map[string]any{"maxReplicaCount": int64(4)})
+	release()
+	var notYet *scalebounds.NotCertifiedError
+	if err := <-done; !errors.As(err, &notYet) {
+		t.Fatalf("a pause was certified for a configuration that changed: %v", err)
+	}
+}
+
+// A Deployment whose deletion started before its ScaledObject came back can complete that
+// deletion without a new admission: neither a pause nor a floor is certified for it.
+func TestCertificationRefusesADeploymentBeingDeleted(t *testing.T) {
+	ns := environment(t, "depdeleting")
+	ctx := context.Background()
+	dep, so := served(t, ns, "web", 2)
+	if err := admin.Get(ctx, client.ObjectKeyFromObject(dep), dep); err != nil {
+		t.Fatal(err)
+	}
+	dep.Finalizers = []string{"scalebounds.test/hold"}
+	if err := admin.Update(ctx, dep); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = admin.Patch(context.Background(), dep, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))
+	})
+	if err := admin.Delete(ctx, so); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, dep); err != nil {
+		t.Fatalf("delete the Deployment without its ScaledObject: %v", err)
+	}
+	again := scaledObject(ns, "web")
+	unstructured.SetNestedField(again.Object, int64(2), "spec", "minReplicaCount")
+	if err := admin.Create(ctx, again); err != nil {
+		t.Fatal(err)
+	}
+	c := chain(t, ns)
+	var notYet *scalebounds.NotCertifiedError
+	if _, err := c.CertifyFloor(ctx, ns, "web"); !errors.As(err, &notYet) {
+		t.Fatalf("a floor was certified for a Deployment being deleted: %v", err)
+	}
+	if err := c.Pause(ctx, ns, "web"); err != nil {
+		t.Fatal(err)
+	}
+	reportPaused(t, ns, "web", metav1.ConditionTrue)
+	admitted(t, "KEDA's write of the paused count", scaleAs(keda, dep, 0))
+	if err := c.CertifyPause(ctx, ns, "web"); !errors.As(err, &notYet) {
+		t.Fatalf("a pause was certified for a Deployment being deleted: %v", err)
+	}
+}
+
+// The Deployment goes after its ScaledObject whatever the bounds, a minimum of zero included:
+// a CREATE admitted under an older configuration may carry a count above the current maximum.
+func TestDeploymentUnderAScaledObjectIsDeletedAfterIt(t *testing.T) {
+	ns := environment(t, "deleteorder")
+	ctx := context.Background()
+	dep, so := served(t, ns, "web", 2)
+	refusedByGuard(t, "the deletion of a Deployment under a ScaledObject with a minimum of zero", admin.Delete(ctx, dep))
+	if err := admin.Delete(ctx, so); err != nil {
+		t.Fatal(err)
+	}
+	admitted(t, "the deletion of the Deployment after its ScaledObject", admin.Delete(ctx, dep))
 }

@@ -194,12 +194,9 @@ func (a Admission) Decide(ctx context.Context, req *admissionv1.AdmissionRequest
 		return allow
 	}
 	if req.Operation == admissionv1.Delete || completesDeletion(req) {
-		if !b.Paused {
-			return allow
-		}
-		// A Deployment deleted during the pause would let a CREATE admitted before the pause be
-		// stored: its ScaledObject goes first.
-		return deny("deployment %s/%s is paused by ScaledObject %s; delete the ScaledObject first", req.Namespace, name, ScaledObjectName(name))
+		// A CREATE admitted under an older configuration carries no resourceVersion, so no
+		// certification ends it; it finds the name taken as long as the Deployment is there.
+		return deny("deployment %s/%s is scaled by ScaledObject %s; delete the ScaledObject first", req.Namespace, name, ScaledObjectName(name))
 	}
 	if after < b.Min || after > b.Max {
 		if b.Paused {
@@ -229,11 +226,17 @@ const kedaDefaultMax = 100
 //   - the paused count, while PausedReplicasAnnotation is set;
 //   - minReplicaCount when the workload falls below it, and idleReplicaCount, below it, when
 //     the triggers are inactive;
-//   - minReplicaCount, or 1 when it is 0, when the triggers activate a workload at zero;
+//   - minReplicaCount, or 1 when it is 0, when the triggers activate a workload at zero (KEDA
+//     refuses a maxReplicaCount below 1 when minReplicaCount is 0);
 //   - fallback.replicas when a scaler fails, if it is set and not 0.
 //
-// A ScaledObject being deleted bounds nothing (ok is false): the garbage collector may wait
-// on the deletion of the Deployment it owns. A field it cannot read is an error.
+// A ScaledObject being deleted bounds nothing (ok is false): KEDA's finalizer may restore the
+// count the workload had before KEDA scaled it (restoreToOriginalReplicaCount). A field it
+// cannot read is an error.
+//
+// One count of KEDA is outside the bounds on purpose: when a ScaledObject is paused at 0, KEDA
+// may set the HPA it derives to 1..1 before its executor writes 0, and that HPA's write of 1 is
+// refused. The executor's write of 0 still lands, so the pause completes.
 func BoundsOf(so *unstructured.Unstructured) (b Bounds, ok bool, err error) {
 	if so.GetDeletionTimestamp() != nil {
 		return Bounds{}, false, nil
@@ -269,9 +272,6 @@ func BoundsOf(so *unstructured.Unstructured) (b Bounds, ok bool, err error) {
 		maximum = kedaDefaultMax
 	}
 	b = Bounds{Min: minimum, Max: maximum}
-	if minimum == 0 && b.Max < 1 {
-		b.Max = 1
-	}
 	if idle, found, err := count("idleReplicaCount"); err != nil {
 		return Bounds{}, false, err
 	} else if found && idle < b.Min {

@@ -75,6 +75,9 @@ var (
 	holds       = &holdPoint{}
 	// createHolds holds an intruder's CREATE of a Deployment after the guard admitted it.
 	createHolds = &holdPoint{}
+	// fenceHolds holds the operator's update of a Deployment (the certifying write), after
+	// the guard admitted it and before it is stored.
+	fenceHolds = &holdPoint{}
 	// guardHooks are the guard's webhooks as this run registers them.
 	guardHooks []admissionregistrationv1.ValidatingWebhook
 	// answers are the guard's answers, by writeKey.
@@ -204,6 +207,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	mux.HandleFunc("/hold", holds.serve)
 	mux.HandleFunc("/restore", restore)
 	mux.HandleFunc("/hold-create", createHolds.serve)
+	mux.HandleFunc("/hold-fence", fenceHolds.serve)
 	mux.HandleFunc("/deny", denyNamingTheGuard)
 	mux.HandleFunc("/strip-pause", stripPause)
 	mux.HandleFunc("/raise", raiseReplicas)
@@ -253,6 +257,14 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments"}, Scope: &namespaced},
 		}},
 		MatchConditions: []admissionregistrationv1.MatchCondition{{Name: "intruder", Expression: fmt.Sprintf("request.userInfo.username == %q", intruderName)}},
+		FailurePolicy:   &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	}, admissionregistrationv1.ValidatingWebhook{
+		Name: "hold-fence.scalebounds.test", ClientConfig: url("/hold-fence"),
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments"}, Scope: &namespaced},
+		}},
+		MatchConditions: []admissionregistrationv1.MatchCondition{{Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == %q && !request.dryRun", operatorName)}},
 		FailurePolicy:   &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 	}, admissionregistrationv1.ValidatingWebhook{
 		// Another webhook whose refusal names the guard, in the namespaces labelled denyLabel.

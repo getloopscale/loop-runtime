@@ -166,8 +166,8 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "the deletion of every Deployment: want the guard's refusal"},
 	{Name: "the guard lets the last finalizer go during the pause", Edits: []mutationtest.Edit{
 		{File: "admission.go", From: "\treturn old.Metadata.DeletionTimestamp != nil && len(obj.Metadata.Finalizers) == 0\n", To: "\treturn false\n"}},
-		CaughtBy: []string{"TestFinalizerRemovalCannotReopenACertifiedPause"},
-		Cause:    "the removal of the last finalizer of the paused Deployment: want the guard's refusal"},
+		CaughtBy: []string{"TestFinalizerRemovalWaitsForTheScaledObject"},
+		Cause:    "the removal of the last finalizer of a Deployment under its ScaledObject: want the guard's refusal"},
 	{Name: "a ScaledObject being deleted still bounds the replicas", Edits: []mutationtest.Edit{
 		{File: "admission.go", From: "\tif so.GetDeletionTimestamp() != nil {\n\t\treturn Bounds{}, false, nil\n", To: "\tif false {\n\t\treturn Bounds{}, false, nil\n"}},
 		CaughtBy: []string{"TestScaledObjectBeingDeletedBoundsNothing"},
@@ -205,10 +205,6 @@ var mutants = []mutationtest.Mutant{
 		{File: "admission.go", From: "} else if found && fallback != 0 {", To: "} else if found && fallback != 0 && false {"}},
 		CaughtBy: []string{"TestBoundsAdmitEveryCountKEDAWrites"},
 		Cause:    "KEDA's write of 6"},
-	{Name: "the bounds leave out the activation from zero", Edits: []mutationtest.Edit{
-		{File: "admission.go", From: "\tif minimum == 0 && b.Max < 1 {\n", To: "\tif false {\n"}},
-		CaughtBy: []string{"TestBoundsAdmitEveryCountKEDAWrites"},
-		Cause:    "KEDA's write of 1"},
 	{Name: "the bounds leave out KEDA's default maximum", Edits: []mutationtest.Edit{
 		{File: "admission.go", From: "\t\tmaximum = kedaDefaultMax\n", To: "\t\tmaximum = 3\n"}},
 		CaughtBy: []string{"TestBoundsAdmitEveryCountKEDAWrites"},
@@ -225,6 +221,26 @@ var mutants = []mutationtest.Mutant{
 		{File: "pause.go", From: "\tif b.Paused {\n\t\treturn 0, notYet(", To: "\tif false {\n\t\treturn 0, notYet("}},
 		CaughtBy: []string{"TestFloorOfAPausedOrZeroMinimumIsNotCertified"},
 		Cause:    "a floor was certified under a pause"},
+	{Name: "the guard lets a Deployment under a running ScaledObject be deleted", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: "\tif req.Operation == admissionv1.Delete || completesDeletion(req) {\n", To: "\tif (req.Operation == admissionv1.Delete || completesDeletion(req)) && b.Paused {\n"}},
+		CaughtBy: []string{"TestDeploymentUnderAScaledObjectIsDeletedAfterIt"},
+		Cause:    "a ScaledObject with a minimum of zero: want the guard's refusal"},
+	{Name: "the floor is certified for a ScaledObject that changed", Edits: []mutationtest.Edit{
+		{File: "pause.go", From: "if err := p.unchanged(ctx, so, target, \"floor\"); err != nil {", To: "if err := p.unchanged(ctx, so, target, \"floor\"); err != nil && false {"}},
+		CaughtBy: []string{"TestFloorIsNotCertifiedForAConfigurationThatChanged"},
+		Cause:    "certified for a configuration that changed"},
+	{Name: "the pause is certified for a ScaledObject that changed", Edits: []mutationtest.Edit{
+		{File: "pause.go", From: "return p.unchanged(ctx, so, target, \"pause\")", To: "return nil"}},
+		CaughtBy: []string{"TestPauseIsNotCertifiedForAConfigurationThatChanged"},
+		Cause:    "a pause was certified for a configuration that changed"},
+	{Name: "the floor is certified for a Deployment being deleted", Edits: []mutationtest.Edit{
+		{File: "pause.go", From: "\tif dep.DeletionTimestamp != nil {\n\t\treturn 0, notYet(", To: "\tif false {\n\t\treturn 0, notYet("}},
+		CaughtBy: []string{"TestCertificationRefusesADeploymentBeingDeleted"},
+		Cause:    "a floor was certified for a Deployment being deleted"},
+	{Name: "the pause is certified for a Deployment being deleted", Edits: []mutationtest.Edit{
+		{File: "pause.go", From: "\tif dep.DeletionTimestamp != nil {\n\t\treturn notYet(", To: "\tif false {\n\t\treturn notYet("}},
+		CaughtBy: []string{"TestCertificationRefusesADeploymentBeingDeleted"},
+		Cause:    "a pause was certified for a Deployment being deleted"},
 	{Name: "the floor is certified without the registration", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "if err := Installed(ctx, p.Reader, p.Registration, p.Guard); err != nil {\n\t\treturn 0, err\n", To: "if err := Installed(ctx, p.Reader, p.Registration, p.Guard); err != nil && false {\n\t\treturn 0, err\n"}},
 		CaughtBy: []string{"TestFloorCertificationNeedsTheGuard"},
