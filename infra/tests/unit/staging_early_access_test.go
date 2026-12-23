@@ -26,14 +26,14 @@ func TestGrantEarlyAccessGrantsEachNormalizedAddressWithTheConsoleCommand(t *tes
 	bin := t.TempDir()
 	calls := filepath.Join(bin, "calls")
 	writeStub(t, bin, "kubectl", `echo "kubectl $*" >>"`+calls+`"; echo "--- stdin" >>"`+calls+`"; cat >>"`+calls+`"`)
-	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/grant-early-access.sh"), "core", " Delivered+Team-1@Resend.dev ", "validate@getloopscale.com")
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/grant-early-access.sh"), "core", "a-wave", " Delivered+Team-1@Resend.dev ", "validate@getloopscale.com")
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("grant-early-access.sh: %v\n%s", err, out)
 	}
 	data, _ := os.ReadFile(calls)
 	got := string(data)
-	want := "kubectl --context core -n loop-runtime-system exec -i deploy/loop-console -- /cloud-api grant-early-access validate -"
+	want := "kubectl --context core -n loop-runtime-system exec -i deploy/loop-console -- /cloud-api grant-early-access a-wave -"
 	if !strings.Contains(got, want) {
 		t.Errorf("the grant does not run %q:\n%s", want, got)
 	}
@@ -50,10 +50,34 @@ func TestGrantEarlyAccessGrantsEachNormalizedAddressWithTheConsoleCommand(t *tes
 func TestGrantEarlyAccessFailsWhenTheConsoleRefuses(t *testing.T) {
 	bin := t.TempDir()
 	writeStub(t, bin, "kubectl", `cat >/dev/null; echo "refused" >&2; exit 1`)
-	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/grant-early-access.sh"), "core", "a@b.c")
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/staging/grant-early-access.sh"), "core", "validate", "a@b.c")
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 	if out, err := cmd.CombinedOutput(); err == nil {
 		t.Fatalf("a refused grant must fail the script:\n%s", out)
+	}
+}
+
+// The wave is the second argument, checked as the console's CHECK checks it before anything
+// reaches the cluster; a missing wave is a usage error, not an address.
+func TestGrantEarlyAccessRefusesAWaveTheConsoleWouldRefuse(t *testing.T) {
+	for _, args := range [][]string{
+		{"core", "Bad_Wave", "a@b.c"},
+		{"core", "-leading-dash", "a@b.c"},
+		{"core", "a@b.c"},
+		{"core", "validate"},
+	} {
+		bin := t.TempDir()
+		calls := filepath.Join(bin, "calls")
+		writeStub(t, bin, "kubectl", `echo "kubectl $*" >>"`+calls+`"; cat >/dev/null`)
+		cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(), "infra/staging/grant-early-access.sh")}, args...)...)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Errorf("%v: the script must refuse it:\n%s", args, out)
+		}
+		if _, statErr := os.Stat(calls); statErr == nil {
+			t.Errorf("%v: kubectl ran before the arguments were checked", args)
+		}
 	}
 }
 

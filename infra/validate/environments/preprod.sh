@@ -42,6 +42,7 @@ LOG_PLACE="the validate log in the run's evidence"
 # later included.
 LEFT_OUT=(
   "s3-edge: tests the Caddy in front of the AWS emulator, which lets only presigned S3 requests through; on preprod the browser talks to Amazon S3, where s3-upload proves the presigned upload and download and the bucket's CORS rule"
+  "early-access-waves: preprod's console runs without the early access gate and names no first wave, so there is no wave to grant and no invite the gate would need"
 )
 BILLING="${VALIDATE_BILLING:-off}"
 ONLY_JOURNEY=""
@@ -53,6 +54,9 @@ esac
 
 # Two, as on staging, until a run on real AWS says how many first deploys the nodes take.
 JOURNEY_GROUPS_MAX_PARALLEL=2
+# No round on real AWS has measured the groups yet: they run in the order JOURNEY_GROUPS gives,
+# with no deadline of their own, until one does (infra/staging/journey-plan.sh).
+JOURNEY_DURATIONS=""
 SCREENS_MAX_HOST_LOAD="" # the machine runs no part of the platform
 
 IDENTITY=preprod-validate

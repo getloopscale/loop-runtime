@@ -24,6 +24,13 @@ type fakeStore struct {
 	planErr  error
 	limitErr error
 	asked    string
+	// overrides holds the active overrides of each tenant's account, by metric.
+	overrides   map[string]map[string]int64
+	overrideErr error
+}
+
+func (f *fakeStore) ListAccountLimitOverrides(_ context.Context, id string) (map[string]int64, error) {
+	return f.overrides[id], f.overrideErr
 }
 
 func (f *fakeStore) TenantExists(_ context.Context, id string) (bool, error) {

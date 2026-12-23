@@ -59,7 +59,7 @@ cd "$SCRIPT_DIR"
 case "$LEVEL" in
   unit)
     echo "Running unit tests (no infra needed)..."
-    go test -v -count=1 -run 'TestPrepareFixtureBundle|TestNewTenantIdentity' ./
+    go test -v -count=1 -run 'TestTheFixtureArchiveIsATarGzOfTheProjectTree|TestNewTenantIdentity' ./
     ;;
   l1)
     export LOOP_RUNTIME_LOAD_LEVEL=l1

@@ -386,22 +386,89 @@ paths:
   /api/v1/teams/members:
     get:
       tags: [teams]
-      summary: List team members
+      summary: List team members and the team's pending invites
       responses:
         "200":
-          description: member list
+          description: >-
+            The members, and the invites not yet accepted or revoked (expired ones included,
+            marked expired, so they can be revoked or sent again).
           content:
             application/json:
               schema:
-                type: array
-                items: {type: object, additionalProperties: true}
+                type: object
+                required: [members]
+                properties:
+                  members:
+                    type: array
+                    items: {type: object, additionalProperties: true}
+                  invites:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, email, role, invited_at, expires_at, expired]
+                      properties:
+                        id: {type: string}
+                        email: {type: string}
+                        role: {type: string}
+                        invited_at: {type: string, format: date-time}
+                        expires_at: {type: string, format: date-time}
+                        expired: {type: boolean}
     post:
       tags:
       - teams
-      summary: Add a team member
+      summary: Add a team member, or invite an address with no user yet
+      description: >-
+        Names the person by username or by e-mail address. An address with no user gets an
+        invite instead (202): it holds a seat for seven days, can be revoked, and turns into a
+        membership when that person first signs in with the address verified. A pending,
+        unexpired invite counts as a seat for the plan's seat limit; inviting an address again
+        refreshes its invite, and adding the person an invite was for uses the invite's seat.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Names the person by exactly one of username and email.
+              required: [role]
+              properties:
+                username: {type: string, pattern: '\S'}
+                email: {type: string, pattern: '^\s*[^@\s]+@[^@\s]+\s*$', maxLength: 320}
+                role: {type: string, enum: [admin, member]}
+              oneOf:
+              - required: [username]
+                not: {required: [email]}
+              - required: [email]
+                not: {required: [username]}
       responses:
-        '200':
-          description: add a team member
+        "201":
+          description: the user was added to the team
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [username, role]
+                properties:
+                  username: {type: string}
+                  role: {type: string}
+        "202":
+          description: the address has no user yet and was invited
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, invite_id, email, role, expires_at]
+                properties:
+                  status: {type: string, enum: [invited]}
+                  invite_id: {type: string}
+                  email: {type: string}
+                  role: {type: string}
+                  expires_at: {type: string, format: date-time}
+        "400": {description: "no identifier or both, an unknown role, or an address that is not one"}
+        "402": {description: "the plan's seat limit is reached: members and pending invites fill every seat"}
+        "409": {description: "ALREADY_MEMBER: the address became a member's while the request ran (the person signed in and accepted the invite)"}
+        "503": {description: "PLATFORM_DEGRADED: the plan's seat limit cannot be read right now"}
+        "404": {description: no user with that username}
 
   /api/v1/audit:
     get:
@@ -421,7 +488,7 @@ paths:
   /api/v1/source/upload:
     post:
       tags: [source]
-      summary: Upload a source bundle (multipart)
+      summary: Upload a source archive (multipart)
       requestBody:
         required: true
         content:
@@ -431,10 +498,33 @@ paths:
               additionalProperties: true
       responses:
         "200":
-          description: upload accepted
+          description: >-
+            The archive the platform stored, in canonical form. commit_sha is
+            ch-<source_digest>, the reference a build names; clients start no
+            build from an answer where it is not.
           content:
             application/json:
-              schema: {type: object, additionalProperties: true}
+              schema:
+                type: object
+                required: [commit_sha, source_digest, source_size, apps]
+                properties:
+                  commit_sha:
+                    type: string
+                    pattern: "^ch-[0-9a-f]{64}$"
+                  source_digest:
+                    type: string
+                    pattern: "^[0-9a-f]{64}$"
+                  source_size:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                  source_commit:
+                    type: string
+                  source_tree_modified:
+                    type: boolean
+                  apps:
+                    type: array
+                    items: {type: string}
         "400": {$ref: "#/components/responses/BadRequest"}
 
   /api/v1/admin/tenants/evict:
@@ -717,6 +807,16 @@ paths:
       responses:
         '200':
           description: delete a preview environment
+
+  /api/v1/teams/invites/{inviteID}:
+    parameters:
+    - {name: inviteID, in: path, required: true, schema: {type: string}}
+    delete:
+      tags: [teams]
+      summary: Revoke a pending invite, which frees its seat
+      responses:
+        "204": {description: revoked}
+        "404": {description: the team has no pending invite with that id}
 
   /api/v1/teams/members/{username}:
     parameters:

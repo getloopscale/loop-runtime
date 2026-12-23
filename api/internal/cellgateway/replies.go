@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package cellgateway
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
+)
+
+// outboxRefusals maps each refusal of the outbox to the answer the agent acts on. Any
+// other error is the outbox failing, and the agent sends the same request again.
+var outboxRefusals = []struct {
+	err    error
+	status int
+	code   string
+}{
+	{ports.ErrDeliveryInvalidRequest, http.StatusBadRequest, cellapi.CodeInvalidRequest},
+	{ports.ErrDeliveryClaimNotCurrent, http.StatusConflict, cellapi.CodeClaimNotCurrent},
+	{ports.ErrDeliveryDigestDiverged, http.StatusConflict, cellapi.CodeDigestDiverged},
+	{ports.ErrDeliveryUIDNotBound, http.StatusConflict, cellapi.CodeUIDNotBound},
+	{ports.ErrDeliveryUIDRetired, http.StatusConflict, cellapi.CodeUIDRetired},
+	{ports.ErrDeliveryOperationNotSupported, http.StatusConflict, cellapi.CodeOperationNotSupported},
+	{ports.ErrDeliveryStatusStale, http.StatusConflict, cellapi.CodeStatusStale},
+	{ports.ErrDeliveryStatusAheadOfAck, http.StatusConflict, cellapi.CodeStatusAheadOfAck},
+}
+
+// answer writes the outbox's decision: outcome when err is nil, the refusal's code when
+// the outbox refused, and unavailable when it failed.
+func (cfg Config) answer(w http.ResponseWriter, r *http.Request, action string, err error, outcome string) {
+	if err == nil {
+		cfg.writeJSON(w, http.StatusOK, cellapi.OutcomeResponse{Outcome: outcome})
+		return
+	}
+	for _, refusal := range outboxRefusals {
+		if errors.Is(err, refusal.err) {
+			cfg.writeError(w, refusal.status, refusal.code, err.Error())
+			return
+		}
+	}
+	id, _ := IdentityFrom(r.Context())
+	cfg.Logger.Error("cell gateway: "+action, "cell_id", id.CellID, "error", err)
+	cfg.writeError(w, http.StatusServiceUnavailable, cellapi.CodeUnavailable, "the outbox is unavailable")
+}
+
+// claimOf is the claim a reply acts under: the command of the path, the claim of the
+// body and the cell of the certificate.
+func claimOf(r *http.Request, claimID string) ports.DeliveryClaim {
+	id, _ := IdentityFrom(r.Context())
+	return ports.DeliveryClaim{CellID: id.CellID, CommandID: r.PathValue("id"), ClaimID: claimID}
+}
+
+// acknowledge is AckAttempt's Accept: the reply of the attempt, with what the agent read
+// back. The same reply sent again, after its answer was lost, is accepted again.
+func (cfg Config) acknowledge(w http.ResponseWriter, r *http.Request) {
+	var req cellapi.Acknowledgement
+	if !cfg.decode(w, r, "acknowledgement", &req) {
+		return
+	}
+	err := cfg.Outbox.Acknowledge(r.Context(), ports.DeliveryAck{
+		Claim: claimOf(r, req.ClaimID), ResourceUID: req.ResourceUID, Generation: req.Generation,
+		SnapshotDigest: req.SnapshotDigest, ReplacesUID: req.ReplacesUID,
+	})
+	cfg.answer(w, r, "acknowledge", err, cellapi.OutcomeAcknowledged)
+}
+
+// deferCommand gives a claimed command back, to be claimed again after the delay.
+func (cfg Config) deferCommand(w http.ResponseWriter, r *http.Request) {
+	var req cellapi.Deferral
+	if !cfg.decode(w, r, "deferral", &req) {
+		return
+	}
+	if req.RetryAfterSeconds < 0 || req.RetryAfterSeconds > int64(cellapi.MaxRetryAfter/time.Second) {
+		cfg.writeError(w, http.StatusBadRequest, cellapi.CodeInvalidRequest,
+			fmt.Sprintf("retry_after_seconds %d is outside 0 to %d", req.RetryAfterSeconds, int64(cellapi.MaxRetryAfter/time.Second)))
+		return
+	}
+	if !cfg.validReason(w, req.Reason) {
+		return
+	}
+	retryAfter := time.Duration(req.RetryAfterSeconds) * time.Second
+	cfg.answer(w, r, "defer", cfg.Outbox.Defer(r.Context(), claimOf(r, req.ClaimID), retryAfter, req.Reason), cellapi.OutcomeDeferred)
+}
+
+// fail ends a claimed command with an error no retry can fix.
+func (cfg Config) fail(w http.ResponseWriter, r *http.Request) {
+	var req cellapi.Failure
+	if !cfg.decode(w, r, "failure", &req) {
+		return
+	}
+	if !cfg.validReason(w, req.Reason) {
+		return
+	}
+	cfg.answer(w, r, "fail", cfg.Outbox.Fail(r.Context(), claimOf(r, req.ClaimID), req.Reason), cellapi.OutcomeFailed)
+}
+
+// validReason answers 400 and returns false for an empty reason or one above
+// cellapi.MaxReasonBytes: the reason is what an operator reads on the command.
+func (cfg Config) validReason(w http.ResponseWriter, reason string) bool {
+	if reason == "" || len(reason) > cellapi.MaxReasonBytes {
+		cfg.writeError(w, http.StatusBadRequest, cellapi.CodeInvalidRequest,
+			fmt.Sprintf("the reason has %d bytes, want 1 to %d", len(reason), cellapi.MaxReasonBytes))
+		return false
+	}
+	return true
+}
+
+// reportStatus is StatusBinding's Receive: one status of an environment in the cell of the
+// certificate. A cell reporting an environment of another cell reports into its own state
+// of that environment, which it never acknowledged, and gets status_stale.
+func (cfg Config) reportStatus(w http.ResponseWriter, r *http.Request) {
+	var req cellapi.Status
+	if !cfg.decode(w, r, "status", &req) {
+		return
+	}
+	id, _ := IdentityFrom(r.Context())
+	err := cfg.Outbox.ReportStatus(r.Context(), ports.DeliveryStatus{
+		CellID: id.CellID, EnvironmentUID: req.EnvironmentUID, ResourceUID: req.ResourceUID, Seq: req.Seq,
+		PlacementEpoch: req.PlacementEpoch, Revision: req.Revision, Generation: req.Generation,
+		ObservedGeneration: req.ObservedGeneration, Ready: req.Ready, SnapshotDigest: req.SnapshotDigest,
+	})
+	cfg.answer(w, r, "report a status", err, cellapi.OutcomeAccepted)
+}

@@ -4,7 +4,9 @@
 package sourcehttp_test
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,35 +19,75 @@ import (
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/middleware/auth/authtest"
-	"github.com/getloopscale/loop-runtime/api/internal/source"
 	sourceroutes "github.com/getloopscale/loop-runtime/api/internal/source/sourcehttp"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 )
 
-// fakeSourceStore is a test-only SourceStore that stores bundles in memory.
-// This lives in _test.go, NOT in production code.
-type fakeSourceStore struct {
-	Bundles   map[string][]byte
-	CommitSHA string
-	Error     error
+// fakeObjects is object storage in memory; err makes every upload fail.
+type fakeObjects struct {
+	Objects map[string][]byte
+	Error   error
 }
 
-func newFakeSourceStore(commitSHA string) *fakeSourceStore {
-	return &fakeSourceStore{
-		Bundles:   make(map[string][]byte),
-		CommitSHA: commitSHA,
-	}
-}
+func newFakeObjects() *fakeObjects { return &fakeObjects{Objects: map[string][]byte{}} }
 
-func (f *fakeSourceStore) PushBundle(_ context.Context, tenantID, projectID string, bundle io.Reader) (source.PushResult, error) {
+func (f *fakeObjects) Upload(_ context.Context, bucket, key string, data io.Reader) error {
 	if f.Error != nil {
-		return source.PushResult{}, f.Error
+		return f.Error
 	}
-	data, err := io.ReadAll(bundle)
+	b, err := io.ReadAll(data)
 	if err != nil {
-		return source.PushResult{}, fmt.Errorf("reading bundle: %w", err)
+		return fmt.Errorf("reading archive: %w", err)
 	}
-	f.Bundles[tenantID+":"+projectID] = data
-	return source.PushResult{SourceID: f.CommitSHA}, nil
+	f.Objects[bucket+"/"+key] = b
+	return nil
+}
+
+// fakeArchives is the source registry in memory.
+type fakeArchives map[string]sourcearchive.Record
+
+func (x fakeArchives) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context, string) error) error {
+	// A fake stores every archive under one object id.
+	rec.ObjectID = "00000000-0000-4000-8000-000000000001"
+	if err := store(ctx, sourcearchive.ObjectKey(tenantID, rec.Digest, rec.ObjectID)); err != nil {
+		return err
+	}
+	return x.recordArchive(ctx, tenantID, ref, rec)
+}
+
+func (f fakeArchives) recordArchive(_ context.Context, tenantID, ref string, rec sourcearchive.Record) error {
+	f[tenantID+"/"+ref] = rec
+	return nil
+}
+
+func (f fakeArchives) Lookup(_ context.Context, tenantID, ref string) (sourcearchive.Record, error) {
+	rec, ok := f[tenantID+"/"+ref]
+	if !ok {
+		return sourcearchive.Record{}, sourcearchive.ErrNotRecorded
+	}
+	return rec, nil
+}
+
+// sourceBundle is a tar.gz holding one file, as the CLI sends a project.
+func sourceBundle(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	body := []byte("console.log('ok')\n")
+	if err := tw.WriteHeader(&tar.Header{Name: "index.js", Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }
 
 // Plan B v3.1 T-B.3 (2026-06-05) — wire field renamed `loop_runtime_yaml` →
@@ -162,10 +204,10 @@ func TestSourceUpload(t *testing.T) {
 
 	t.Run("upload valid bundle returns 200 with commit_sha and apps list", func(t *testing.T) {
 		// Arrange
-		store := newFakeSourceStore("abc123def456")
-		handler := sourceroutes.NewSourceHandler(store)
+		objects, archives := newFakeObjects(), fakeArchives{}
+		handler := sourceroutes.NewSourceHandler(objects, archives)
 
-		req := newMultipartRequest(t, []byte("fake-bundle-data"), validLoopRuntimeYAML)
+		req := newMultipartRequest(t, sourceBundle(t), validLoopRuntimeYAML)
 		req = req.WithContext(authtest.Context("github-lucas", "acme", "owner"))
 		rec := httptest.NewRecorder()
 
@@ -182,8 +224,8 @@ func TestSourceUpload(t *testing.T) {
 			t.Fatalf("failed to decode response: %v", err)
 		}
 
-		if resp.CommitSHA != "abc123def456" {
-			t.Errorf("expected commit_sha 'abc123def456', got '%s'", resp.CommitSHA)
+		if resp.CommitSHA != sourcearchive.UploadRef(resp.SourceDigest) {
+			t.Errorf("commit_sha %q is not the upload id of digest %q", resp.CommitSHA, resp.SourceDigest)
 		}
 
 		expectedApps := []string{"api", "worker"}
@@ -197,13 +239,11 @@ func TestSourceUpload(t *testing.T) {
 			}
 		}
 
-		// Plan B v3.1 T-B.3 — services.json is platform-neutral (no top-level
-		// name field per ADR-0015). The validator now emits a stable
-		// `"services-bundle"` placeholder name; production callers resolve the
-		// real project name from the build context (project ID / git remote).
-		// Test asserts the stable name appears in the storage key.
-		if _, ok := store.Bundles["acme:services-bundle"]; !ok {
-			t.Errorf("expected bundle to be stored under acme:services-bundle, got keys: %v", store.Bundles)
+		if _, ok := archives["acme/"+resp.CommitSHA]; !ok {
+			t.Errorf("the answered id %q is not recorded for tenant acme", resp.CommitSHA)
+		}
+		if _, ok := objects.Objects["loop-runtime-builds/"+sourcearchive.ObjectKey("acme", resp.SourceDigest, "00000000-0000-4000-8000-000000000001")]; !ok {
+			t.Errorf("no archive stored under the digest the answer names")
 		}
 	})
 
@@ -212,8 +252,7 @@ func TestSourceUpload(t *testing.T) {
 		// A body whose FIRST part is the bundle is a field-order violation
 		// instead (400 MULTIPART_FIELD_ORDER, source_upload_field_limits_test):
 		// the manifest must be validated before any bundle byte is read.
-		store := newFakeSourceStore("abc123")
-		handler := sourceroutes.NewSourceHandler(store)
+		handler := sourceroutes.NewSourceHandler(newFakeObjects(), fakeArchives{})
 
 		req := newMultipartRequest(t, nil, "")
 		req = req.WithContext(authtest.Context("github-lucas", "acme", "owner"))
@@ -254,8 +293,7 @@ func TestSourceUpload(t *testing.T) {
 		// (api/internal/source/sourcehttp/source.go, EC-B3-7). Six dead assertions
 		// about a deleted behaviour become one live assertion about the behaviour
 		// that deleted it.
-		store := newFakeSourceStore("sha-legacy-reject")
-		handler := sourceroutes.NewSourceHandler(store)
+		handler := sourceroutes.NewSourceHandler(newFakeObjects(), fakeArchives{})
 
 		// Arrange -- the legacy loop_runtime_yaml field in the manifest slot, then a
 		// bundle, and NO services_json.
@@ -307,8 +345,7 @@ func TestSourceUpload(t *testing.T) {
 
 	t.Run("bundle too large returns 413", func(t *testing.T) {
 		// Arrange
-		store := newFakeSourceStore("abc123")
-		handler := sourceroutes.NewSourceHandler(store)
+		handler := sourceroutes.NewSourceHandler(newFakeObjects(), fakeArchives{})
 
 		// Create a request with Content-Length exceeding 500MB
 		// We don't actually create a 500MB body — we set Content-Length header
@@ -337,8 +374,7 @@ func TestSourceUpload(t *testing.T) {
 
 	t.Run("no auth returns 401", func(t *testing.T) {
 		// Arrange
-		store := newFakeSourceStore("abc123")
-		handler := sourceroutes.NewSourceHandler(store)
+		handler := sourceroutes.NewSourceHandler(newFakeObjects(), fakeArchives{})
 
 		req := newMultipartRequest(t, []byte("fake-bundle"), validLoopRuntimeYAML)
 		// No auth context set
@@ -353,13 +389,13 @@ func TestSourceUpload(t *testing.T) {
 		}
 	})
 
-	t.Run("source store error returns 500", func(t *testing.T) {
+	t.Run("object storage error returns 500", func(t *testing.T) {
 		// Arrange
-		store := newFakeSourceStore("abc123")
-		store.Error = fmt.Errorf("gitea connection refused")
-		handler := sourceroutes.NewSourceHandler(store)
+		objects := newFakeObjects()
+		objects.Error = fmt.Errorf("object storage connection refused")
+		handler := sourceroutes.NewSourceHandler(objects, fakeArchives{})
 
-		req := newMultipartRequest(t, []byte("fake-bundle"), validLoopRuntimeYAML)
+		req := newMultipartRequest(t, sourceBundle(t), validLoopRuntimeYAML)
 		req = req.WithContext(authtest.Context("github-lucas", "acme", "owner"))
 		rec := httptest.NewRecorder()
 
@@ -381,10 +417,9 @@ func TestSourceUpload(t *testing.T) {
 	t.Run("loop_runtime_yaml sent as file upload (CLI behavior) returns 200", func(t *testing.T) {
 		// Arrange — the CLI sends loop_runtime_yaml as a file (Blob with filename),
 		// not as a text field. The API must accept both forms.
-		store := newFakeSourceStore("sha-file-yaml")
-		handler := sourceroutes.NewSourceHandler(store)
+		handler := sourceroutes.NewSourceHandler(newFakeObjects(), fakeArchives{})
 
-		req := newMultipartRequestWithFileYAML(t, []byte("fake-bundle-data"), validLoopRuntimeYAML)
+		req := newMultipartRequestWithFileYAML(t, sourceBundle(t), validLoopRuntimeYAML)
 		req = req.WithContext(authtest.Context("github-lucas", "acme", "owner"))
 		rec := httptest.NewRecorder()
 
@@ -401,8 +436,8 @@ func TestSourceUpload(t *testing.T) {
 			t.Fatalf("failed to decode response: %v", err)
 		}
 
-		if resp.CommitSHA != "sha-file-yaml" {
-			t.Errorf("expected commit_sha 'sha-file-yaml', got '%s'", resp.CommitSHA)
+		if resp.CommitSHA != sourcearchive.UploadRef(resp.SourceDigest) {
+			t.Errorf("commit_sha %q is not the upload id of digest %q", resp.CommitSHA, resp.SourceDigest)
 		}
 
 		expectedApps := []string{"api", "worker"}

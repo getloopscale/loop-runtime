@@ -11,14 +11,14 @@ func TestCreateBuildPlan_SingleApp(t *testing.T) {
 	units := []AppUnit{
 		{Name: "api", Type: "server", Path: ".", Runtime: "node", Port: 3000, Build: "buildpack", Secrets: []string{}},
 	}
-	plan := CreateBuildPlan(units, "acme", "my-app", "abc123", "registry.do.com")
+	plan := CreateBuildPlan(units, "acme", "my-app", "abc123", "build-0123456789abcdef", "registry.do.com")
 
 	if len(plan.Apps) != 1 {
 		t.Fatalf("expected 1 app plan, got %d", len(plan.Apps))
 	}
 
 	app := plan.Apps[0]
-	if app.ImageTag != "registry.do.com/acme/my-app-api:abc123" {
+	if app.ImageTag != "registry.do.com/acme/my-app-api:abc123-build-0123456789abcdef" {
 		t.Errorf("ImageTag = %q", app.ImageTag)
 	}
 	if app.DockerfilePath != "/workspace/Dockerfile" {
@@ -46,7 +46,7 @@ func TestCreateBuildPlan_MultiApp_Monorepo(t *testing.T) {
 		{Name: "api", Type: "server", Path: "apps/api", Runtime: "node", Port: 3000, Build: "buildpack", Secrets: []string{}},
 		{Name: "worker", Type: "worker", Path: "apps/worker", Runtime: "node", Port: 0, Build: "buildpack", Secrets: []string{}},
 	}
-	plan := CreateBuildPlan(units, "acme", "monorepo", "def456", "reg.io")
+	plan := CreateBuildPlan(units, "acme", "monorepo", "def456", "build-0123456789abcdef", "reg.io")
 
 	if len(plan.Apps) != 2 {
 		t.Fatalf("expected 2 app plans, got %d", len(plan.Apps))
@@ -81,7 +81,7 @@ func TestCreateBuildPlan_UserDockerfileIgnored_D4(t *testing.T) {
 	units := []AppUnit{
 		{Name: "web", Type: "server", Path: "apps/web", Runtime: "node", Port: 3000, Build: "dockerfile", Dockerfile: "Dockerfile.prod", Secrets: []string{}},
 	}
-	plan := CreateBuildPlan(units, "acme", "app", "sha1", "reg.io")
+	plan := CreateBuildPlan(units, "acme", "app", "sha1", "build-0123456789abcdef", "reg.io")
 
 	app := plan.Apps[0]
 	// D4: user path/dockerfile IGNORED — canonical flat path for a single app.
@@ -98,7 +98,7 @@ func TestCreateBuildPlan_PythonRuntime(t *testing.T) {
 	units := []AppUnit{
 		{Name: "api", Type: "server", Path: ".", Runtime: "python", Port: 8000, Build: "buildpack", Secrets: []string{}},
 	}
-	plan := CreateBuildPlan(units, "t", "p", "sha", "r")
+	plan := CreateBuildPlan(units, "t", "p", "sha", "build-0123456789abcdef", "r")
 
 	if plan.Apps[0].LanguageStrategy != "python" {
 		t.Errorf("LanguageStrategy = %q, want python", plan.Apps[0].LanguageStrategy)
@@ -117,7 +117,7 @@ func TestCreateBuildPlan_MixedRuntimes(t *testing.T) {
 		{Name: "api", Type: "server", Path: "apps/api", Runtime: "node", Port: 3000, Build: "buildpack", Secrets: []string{}},
 		{Name: "ml", Type: "worker", Path: "apps/ml", Runtime: "python", Port: 0, Build: "buildpack", Secrets: []string{}},
 	}
-	plan := CreateBuildPlan(units, "acme", "mono", "sha", "reg.io")
+	plan := CreateBuildPlan(units, "acme", "mono", "sha", "build-0123456789abcdef", "reg.io")
 
 	strategies := make(map[string]string)
 	for _, app := range plan.Apps {

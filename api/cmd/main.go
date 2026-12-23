@@ -16,6 +16,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/health/healthhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/secrets"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildsadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
@@ -42,6 +43,10 @@ import (
 )
 
 func main() {
+	// CI runs the source path inside the final image (sourcearchive.SelfCheck).
+	if code, handled := sourcearchive.RunSelfCheck("loop-runtime-api", os.Args[1:], os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
 	silenceKlog()
 
 	logger := logging.NewLogger("api")
@@ -157,6 +162,10 @@ func main() {
 			os.Exit(1)
 		}
 		defer bgAdapter.Close()
+		if err := startCellGateway(shutdownCtx, cfg, bgAdapter, logger); err != nil {
+			logger.Error("failed to start the cell gateway", "error", err)
+			os.Exit(1)
+		}
 		bgStores, err = setupStores(bgAdapter, cfg, transit, logger)
 		if err != nil {
 			logger.Error("failed to setup background stores", "error", err)

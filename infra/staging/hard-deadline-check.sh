@@ -25,7 +25,7 @@
 # Cleanup runs on every exit: the suspended workflow is resumed with shutdown: Stop so it
 # ends, the project is deleted through the API and the workflows of the run are deleted.
 #
-# It refuses to start while the staging deploy runs, while the host load is above
+# It refuses to start while the staging deploy or its validation runs, while the host load is above
 # HARD_DEADLINE_MAX_LOAD (default 8), or while a journey holds the journey lock
 # (HARD_DEADLINE_LOCK, default /root/journey.lock), which it holds until it exits.
 set -euo pipefail
@@ -38,6 +38,7 @@ LOCK="${HARD_DEADLINE_LOCK:-/root/journey.lock}"
 LOADAVG="${HARD_DEADLINE_LOADAVG:-/proc/loadavg}"
 MAX_LOAD="${HARD_DEADLINE_MAX_LOAD:-8}"
 DEPLOY_UNIT=loop-runtime-staging-deploy.service
+VALIDATE_UNIT=loop-runtime-staging-validate.service
 LOKI_PORT="${HARD_DEADLINE_LOKI_PORT:-13100}"
 FIXTURE="$ROOT/infra/tests/livetest/dogfood/fixtures/env-probe"
 ENVIRONMENT=production
@@ -50,11 +51,13 @@ fail() { echo "hard-deadline-check: FAILED: $*" >&2; exit 1; }
 # --- preconditions: nothing below this block runs when one of them refuses ------------
 exec {lock_fd}>>"$LOCK"
 flock -n "$lock_fd" || refuse "a journey holds the journey lock $LOCK"
-deploy_state=$(systemctl is-active "$DEPLOY_UNIT" || true)
-case "$deploy_state" in
-  inactive|failed) ;;
-  *) refuse "the staging deploy is $deploy_state ($DEPLOY_UNIT)" ;;
-esac
+for unit in "$DEPLOY_UNIT" "$VALIDATE_UNIT"; do
+  unit_state=$(systemctl is-active "$unit" || true)
+  case "$unit_state" in
+    inactive|failed) ;;
+    *) refuse "$unit is $unit_state" ;;
+  esac
+done
 load=$(cut -d' ' -f1 "$LOADAVG")
 if awk -v l="$load" -v m="$MAX_LOAD" 'BEGIN { exit !(l > m) }'; then
   refuse "the host load is $load, above $MAX_LOAD"
@@ -126,7 +129,7 @@ submit_build() {
     -F "bundle=@$WORK/bundle.tar.gz;type=application/octet-stream;filename=bundle.tar.gz")
   [[ "$status" == 200 || "$status" == 201 ]] || fail "source upload answered $status: $(answer)"
   local source_id
-  source_id=$(jq -r .commit_sha "$WORK/answer")
+  source_id=$(bash "$(dirname "$0")/upload-source-id.sh" "$WORK/answer")
   SUBMIT_STATUS=$(api POST /api/v1/builds -H 'Content-Type: application/json' -d "$(jq -cn \
     --arg p "$PROJECT" --arg e "$ENVIRONMENT" --arg s "$source_id" \
     '{project_id: $p, environment: $e, commit_sha: $s,

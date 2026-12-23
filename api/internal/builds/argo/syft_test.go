@@ -15,7 +15,7 @@ import (
 // TestSyftScanTemplate_DeclaresOutputs ensures the syft step exposes the
 // three SBOM metadata outputs that build_reconcile_complete (T3.1) reads.
 func TestSyftScanTemplate_DeclaresOutputs(t *testing.T) {
-	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "api",
+	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "build-0123456789abcdef", "api",
 		"registry.example.com/org/app:abc", false, "", objectStore{})
 
 	if len(c.Outputs) < 3 {
@@ -39,7 +39,7 @@ func TestSyftScanTemplate_DeclaresOutputs(t *testing.T) {
 // other containers in the pod cannot tamper with them. Mirrors the
 // trust model of cosignSignTemplate.
 func TestSyftScanTemplate_OutputsOnLocalTmp(t *testing.T) {
-	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "api",
+	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "build-0123456789abcdef", "api",
 		"registry.example.com/org/app:abc", false, "", objectStore{})
 
 	for _, p := range c.Outputs {
@@ -63,7 +63,7 @@ func TestSyftScanTemplate_OutputsOnLocalTmp(t *testing.T) {
 // Plan T6.1 dogfood unblock: syft v1.x removed `--source-registry-insecure`
 // CLI flag. Now must use SYFT_REGISTRY_INSECURE_USE_HTTP env var.
 func TestSyftScanTemplate_Insecure_EmitsFlag(t *testing.T) {
-	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "api",
+	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "build-0123456789abcdef", "api",
 		"k3d-loop-runtime-registry:5000/tn-1/proj-1/api:abc", true, "", objectStore{})
 	script := c.Source
 	if !strings.Contains(script, "SYFT_REGISTRY_INSECURE_USE_HTTP=true") {
@@ -79,7 +79,7 @@ func TestSyftScanTemplate_Insecure_EmitsFlag(t *testing.T) {
 }
 
 func TestSyftScanTemplate_Secure_NoInsecureFlag(t *testing.T) {
-	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "api",
+	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "build-0123456789abcdef", "api",
 		"registry.digitalocean.com/loop-runtime/api:abc", false, "", objectStore{})
 	script := c.Source
 	if strings.Contains(script, "--source-registry-insecure") {
@@ -89,7 +89,7 @@ func TestSyftScanTemplate_Secure_NoInsecureFlag(t *testing.T) {
 
 // TestSyftScanTemplate_SecurityContext_NonRoot — UID 1000 + RunAsNonRoot.
 func TestSyftScanTemplate_SecurityContext_NonRoot(t *testing.T) {
-	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "api",
+	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "build-0123456789abcdef", "api",
 		"registry.example.com/org/app:abc", false, "", objectStore{})
 	if c.SecurityContext == nil {
 		t.Fatal("SecurityContext must not be nil")
@@ -103,15 +103,15 @@ func TestSyftScanTemplate_SecurityContext_NonRoot(t *testing.T) {
 }
 
 // TestSyftScanTemplate_UploadsToS3 — script must contain aws s3 cp using
-// the canonical key sbom/{tenant}/{project}/{commit}/{app}.cdx.json.
+// the canonical key sbom/{tenant}/{project}/{commit}/{build}/{app}.cdx.json.
 func TestSyftScanTemplate_UploadsToS3(t *testing.T) {
-	c := syftScanTemplate("tn-acme", "proj-shop", "deadbeef", "api",
+	c := syftScanTemplate("tn-acme", "proj-shop", "deadbeef", "build-0123456789abcdef", "api",
 		"registry.example.com/org/app:abc", false, "", objectStore{})
 	script := c.Source
 	if !strings.Contains(script, "aws s3 cp") {
 		t.Errorf("script must contain aws s3 cp:\n%s", script)
 	}
-	wantKey := "sbom/tn-acme/proj-shop/deadbeef/api.cdx.json"
+	wantKey := "sbom/tn-acme/proj-shop/deadbeef/build-0123456789abcdef/api.cdx.json"
 	if !strings.Contains(script, wantKey) {
 		t.Errorf("script must reference S3 key %q:\n%s", wantKey, script)
 	}
@@ -121,7 +121,7 @@ func TestSyftScanTemplate_UploadsToS3(t *testing.T) {
 // binary to come from the pre-built loop-runtime-syft-scanner image, not a
 // runtime download.
 func TestSyftScanTemplate_UsesPreBuiltImage(t *testing.T) {
-	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "api",
+	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "build-0123456789abcdef", "api",
 		"registry.example.com/org/app:abc", false, "", objectStore{})
 	if c.Image != imageSyftScanner {
 		t.Errorf("expected image %q, got %q", imageSyftScanner, c.Image)
@@ -132,7 +132,7 @@ func TestSyftScanTemplate_UsesPreBuiltImage(t *testing.T) {
 // digest from the BuildKit metadata file (same source cosign uses).
 // This pins the SBOM to the cryptographically signed bytes.
 func TestSyftScanTemplate_ReadsDigestFromMetadata(t *testing.T) {
-	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "api",
+	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "build-0123456789abcdef", "api",
 		"registry.example.com/org/app:abc", false, "", objectStore{})
 	script := c.Source
 	if !strings.Contains(script, "metadata-api.json") {
@@ -145,7 +145,7 @@ func TestSyftScanTemplate_ReadsDigestFromMetadata(t *testing.T) {
 
 // TestSyftScanTemplate_OutputFormatIsCycloneDX — D1 default format.
 func TestSyftScanTemplate_OutputFormatIsCycloneDX(t *testing.T) {
-	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "api",
+	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "build-0123456789abcdef", "api",
 		"registry.example.com/org/app:abc", false, "", objectStore{})
 	script := c.Source
 	if !strings.Contains(script, "cyclonedx-json=") {
@@ -156,7 +156,7 @@ func TestSyftScanTemplate_OutputFormatIsCycloneDX(t *testing.T) {
 // TestSyftScanTemplate_HasMinIOEnv — aws-cli needs credentials wired
 // from the K8s Secret (SecretEnv binding).
 func TestSyftScanTemplate_HasMinIOEnv(t *testing.T) {
-	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "api",
+	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "build-0123456789abcdef", "api",
 		"registry.example.com/org/app:abc", false, "", objectStore{})
 	want := map[string]bool{
 		"AWS_ACCESS_KEY_ID":     false,
@@ -178,7 +178,7 @@ func TestSyftScanTemplate_HasMinIOEnv(t *testing.T) {
 
 // TestSyftScanTemplate_RegistryConfigReadOnly — defense in depth.
 func TestSyftScanTemplate_RegistryConfigReadOnly(t *testing.T) {
-	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "api",
+	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "build-0123456789abcdef", "api",
 		"registry.example.com/org/app:abc", false, "", objectStore{})
 	for _, vol := range c.VolumeMounts {
 		if sv, ok := vol.(*forge.SecretVolume); ok {
@@ -192,7 +192,7 @@ func TestSyftScanTemplate_RegistryConfigReadOnly(t *testing.T) {
 // TestSyftScanTemplate_NoCosignKeyMount — defense in depth. The SBOM
 // scanner has no business holding the signing key.
 func TestSyftScanTemplate_NoCosignKeyMount(t *testing.T) {
-	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "api",
+	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "build-0123456789abcdef", "api",
 		"registry.example.com/org/app:abc", false, "", objectStore{})
 	for _, vol := range c.VolumeMounts {
 		if sv, ok := vol.(*forge.SecretVolume); ok {
@@ -257,7 +257,7 @@ func TestWorkflowBuilder_SBOMTaskContinueOnFailed(t *testing.T) {
 // for any non-trivial Node.js layer set. New floor: 2Gi limit /
 // 512Mi request balances OOM headroom vs cluster scheduling pressure.
 func TestSyftScanTemplate_MemoryLimitsAccommodateNodeJSScans(t *testing.T) {
-	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "app",
+	c := syftScanTemplate("tn-1", "proj-1", "abc1234", "build-0123456789abcdef", "app",
 		"registry.example.com/org/app:abc", false, "", objectStore{})
 	if c.Resources == nil {
 		t.Fatalf("syft template missing Resources spec")

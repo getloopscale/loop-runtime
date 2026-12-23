@@ -19,8 +19,7 @@
 #
 # NOT COVERED, on purpose: `task quality:gates` (needs helmfile, kubeconform, actionlint,
 # trivy and golangci-lint, and fails loudly without them) and the operators suite
-# (Ginkgo plus envtest). The operators apply package runs against kind in
-# operator-apply-kind.yml. The AWS emulator e2e runs in aws-emulator-e2e.yml, on the
+# (Ginkgo plus envtest). The AWS emulator e2e runs in aws-emulator-e2e.yml, on the
 # promotion to main.
 #
 # Branch protection requires ONE check, `CI gate`. Its name is a contract with
@@ -66,6 +65,9 @@ jobs:
       integration: ${{ steps.filter.outputs.integration }}
       preprod_pins: ${{ steps.filter.outputs.preprod_pins }}
       formal: ${{ steps.filter.outputs.formal }}
+      clone_runner: ${{ steps.filter.outputs.clone_runner }}
+      source_images: ${{ steps.filter.outputs.source_images }}
+      operator_kind: ${{ steps.filter.outputs.operator_kind }}
     steps:
       - id: filter
         uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3 (SHA-pin; issue #233)
@@ -86,6 +88,40 @@ jobs:
             formal:
               - 'formal/**'
               - '.github/workflows/formal.yml'
+            clone_runner:
+              - 'infra/images/clone-runner/**'
+              - 'api/cmd/source-unpack/**'
+              - 'api/internal/sourcearchive/**'
+              - 'api/internal/archive/**'
+              - 'api/go.mod'
+              - 'api/go.sum'
+              - 'pkg/go.mod'
+              - 'operators/api/go.mod'
+              - '.github/workflows/ci.yml'
+            source_images:
+              - 'api/**'
+              - 'pkg/**'
+              - 'operators/**'
+              - '.github/workflows/ci.yml'
+            operator_kind:
+              - 'operators/**'
+              - 'infra/tests/kind/operator-apply/**'
+              # install.sh renders the cell delivery RBAC from this chart.
+              - 'charts/loop-runtime-admission-policies/**'
+              - 'charts/loop-runtime-common/**'
+              - 'infra/helm/cert-manager/**'
+              - 'infra/helm/traefik/**'
+              - 'infra/helm/traefik-crds/**'
+              - 'infra/helm/argo-rollouts/**'
+              - 'infra/helm/keda/**'
+              - 'infra/helmfile/cell.helmfile.yaml.gotmpl'
+              - 'infra/helmfile/environments/preprod.charts.lock'
+              - 'taskfiles/staging.yml'
+              - 'infra/tools/tools.lock'
+              - 'infra/tools/install-tools.sh'
+              - '.github/actions/setup-go-cached/**'
+              - '.github/workflows/operator-apply-kind.yml'
+              - '.github/workflows/ci.yml'
 
   # A pull request that changes preprod's image pins: each public image exists and this
   # repository's are the newest builds. Only there: a build published after the pins must not
@@ -321,13 +357,13 @@ jobs:
         working-directory: loop-runtime/infra/tests
         run: go vet -tags live ./livetest/...
 
-      - name: Test the charts, the infra unit tests and the journeys' offline tests
+      - name: Test the charts, the infra unit tests, the load clients and the journeys' offline tests
         if: matrix.shard == 'infra'
         working-directory: loop-runtime/infra/tests
         run: |
           set -euo pipefail
           export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
-          go test -count=1 ./charts/ ./unit/ ./testimages/ ./livetest/dogfood/ ./livetest/platformcapacity/
+          go test -count=1 ./charts/ ./unit/ ./testimages/ ./livetest/dogfood/ ./livetest/platformcapacity/ ./performance/load/ ./performance/capacity/
 
       # Saved by the shard that owns the scope, after it compiled what it compiles. A run
       # that restored the exact key has nothing new to save.
@@ -629,9 +665,13 @@ jobs:
 
   # The admission contract of cell delivery (#1066) against a real API server: the
   # ValidatingAdmissionPolicies and RBAC of charts/loop-runtime-admission-policies,
-  # exercised by impersonating each identity, on the envtest binaries of the Kubernetes
-  # version the cells run (staging cell-0 runs v1.34.11; 1.34.1 is the newest 1.34
-  # envtest release). setup-envtest verifies every binary against the release index.
+  # exercised by impersonating each identity, the write barrier of the cell operator
+  # (operators/internal/barrier, #1071) with its webhook and the audit log, and the roots and
+  # the end of an environment (operators/internal/roots, operators/internal/exclusion), the guard
+  # that keeps a paused workload at its paused count (operators/internal/scalepause), and the cell's delivery
+  # agent writing releases as its ServiceAccount (operators/internal/deliveryagent). All run on the
+  # envtest binaries of the Kubernetes version the cells run (staging cell-0 runs v1.34.11;
+  # 1.34.1 is the newest 1.34 envtest release). setup-envtest verifies every binary against the release index.
   # No secret: it runs on a fork too.
   operator-admission:
     name: Operator admission (envtest)
@@ -681,7 +721,7 @@ jobs:
 
       - name: Admission tests
         working-directory: loop-runtime/operators
-        run: go test -count=1 -v ./internal/deliveryadmission/ ./internal/celldelivery/
+        run: go test -count=1 -v ./internal/deliveryadmission/ ./internal/celldelivery/ ./internal/barrier/ ./internal/roots/ ./internal/exclusion/ ./internal/scalepause/ ./internal/deliveryagent/
 
   # The k6 load test scripts: a type check against the k6 0.52 API (@types/k6) and a lint,
   # so a script that calls a function the library no longer exports, or reads a field
@@ -703,23 +743,122 @@ jobs:
           npm ci --no-audit --no-fund --ignore-scripts
           npm run check
 
-  # The apply package of the cell operator against a real cell in kind, on every tier: it uses
-  # no secret, so a fork runs it too.
-  operator-apply-kind:
+  # The clone-runner image, built from its Dockerfile as the release builds it,
+  # and source-unpack run inside it as the user the clone step runs as. The
+  # Go tests compile source-unpack with the whole module at hand; only this
+  # build proves the image's offline stage still has every package it needs.
+  clone-runner-image:
+    needs: changes
+    if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.clone_runner == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
-    uses: ./.github/workflows/operator-apply-kind.yml
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+      - name: Build the image and run source-unpack --self-check as UID 1000
+        run: |
+          set -euo pipefail
+          docker build -f infra/images/clone-runner/Dockerfile -t clone-runner:ci .
+          docker run --rm --user 1000 --entrypoint source-unpack clone-runner:ci --self-check
+          # The MinIO lifecycle job runs its jq in this image.
+          docker run --rm --user 1000 --entrypoint jq clone-runner:ci --version
 
-  # TLA+ models of the customer delivery protocol (#1064), checked by TLC
-  # (formal/delivery/check.sh quick, through formal.yml) on a pull request that
-  # changes them and on every push. The deep profile needs more memory and time
-  # than a hosted runner has; it runs by hand on a dedicated host, never here.
+  # The final images of the API (with the controller) and of the tenant operator,
+  # built from their Dockerfiles as the release builds them and run as their pods
+  # run them: the API and the controller run the source path (pack, verify,
+  # unpack) as UID 1000 on a read-only root with a writable /tmp, and the tenant
+  # operator starts and answers --help. A fork pull request receives no secret
+  # for the private module and skips it.
+  source-images:
+    needs: changes
+    if: >-
+      always() && (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.changes.result == 'success' && needs.changes.outputs.source_images == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+      - name: Build the API image and run the source path in it
+        env:
+          GOMOD_SSH_KEY: ${{ secrets.GOMOD_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          docker buildx build -f api/Dockerfile --secret id=gomod_ssh_key,env=GOMOD_SSH_KEY -t loop-runtime-api:ci --load .
+          for binary in /loop-runtime-api /loop-runtime-controller; do
+            docker run --rm --user 1000 --read-only --tmpfs /tmp:uid=1000,mode=0700 \
+              --entrypoint "$binary" loop-runtime-api:ci --source-self-check
+          done
+      - name: Build the tenant operator image and start it
+        run: |
+          set -euo pipefail
+          docker buildx build -f operators/Dockerfile.tenant-operator -t loop-runtime-tenant-operator:ci --load .
+          docker run --rm --read-only loop-runtime-tenant-operator:ci --help
+      - name: Build the cell operator image and start the delivery agent in it
+        run: |
+          set -euo pipefail
+          docker buildx build -f operators/Dockerfile.cell-operator -t loop-runtime-cell-operator:ci --load .
+          # Without credentials the agent must refuse to start, and say why: the binary
+          # parsed its settings and reached the cell's credentials.
+          if out=$(docker run --rm --read-only loop-runtime-cell-operator:ci --controller=delivery-agent \
+              --cell-id=cell-0 --gateway-url=https://cells.invalid --credentials-dir=/nonexistent 2>&1); then
+            echo "the delivery agent started without credentials" >&2
+            exit 1
+          fi
+          grep -F "load the cell's credentials from /nonexistent" <<<"$out"
+          # With credentials mounted as the kubelet mounts the chart's Secret (root's
+          # files, mode 0440, directory and files in the pod's fsGroup 65532), the image's
+          # user reads them and the agent goes on to the cluster, which this container has
+          # none of.
+          creds=$(mktemp -d)
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+            -subj /CN=cell-0 -keyout "$creds/tls.key" -out "$creds/tls.crt" 2>/dev/null
+          cp "$creds/tls.crt" "$creds/ca.crt"
+          # The files first: once the directory is root's, the runner cannot list it.
+          chmod 0440 "$creds"/*
+          sudo chown 0:65532 "$creds" "$creds"/*
+          sudo chmod 0750 "$creds"
+          if out=$(docker run --rm --read-only --group-add 65532 -v "$creds:/var/run/loop-runtime/cell:ro" \
+              loop-runtime-cell-operator:ci --controller=delivery-agent --cell-id=cell-0 \
+              --gateway-url=https://cells.invalid --credentials-dir=/var/run/loop-runtime/cell 2>&1); then
+            echo "the delivery agent started without a cluster" >&2
+            exit 1
+          fi
+          if grep -F "load the cell's credentials" <<<"$out"; then
+            echo "the image's user could not read credentials mounted as the chart mounts them" >&2
+            exit 1
+          fi
+          grep -F "kubeconfig" <<<"$out"
+
+  # TLA+ models of the customer delivery protocol (#1064) and of the source
+  # archive objects (#1072), checked by TLC through formal.yml on a pull request
+  # that changes them and on every push. The deep profile of the delivery models
+  # needs more memory and time than a hosted runner has; it runs by hand on a
+  # dedicated host, never here.
   formal-models:
     needs: changes
     if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.formal == 'true'))
     permissions:
       contents: read
     uses: ./.github/workflows/formal.yml
+
+  # The operator guards that need real controllers (cert-manager, Traefik, the Argo
+  # analysis controller), against a kind cell, through operator-apply-kind.yml: on a pull
+  # request that changes the operator or the cell it is tested in, and on every push. They
+  # need no secret.
+  operator-kind:
+    needs: changes
+    if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.operator_kind == 'true'))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/operator-apply-kind.yml
 
   # ---------------------------------------------------------------------------
   # ONE required check. A required check that is SKIPPED reports as passing, so this job
@@ -728,7 +867,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, operator-apply-kind]
+    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, operator-kind, clone-runner-image, source-images]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -747,10 +886,15 @@ jobs:
           K6_SCRIPTS: ${{ needs.k6-scripts.result }}
           FORMAL: ${{ needs.formal-models.result }}
           FORMAL_CHANGED: ${{ needs.changes.outputs.formal }}
+          CLONE_RUNNER: ${{ needs.clone-runner-image.result }}
+          CLONE_RUNNER_CHANGED: ${{ needs.changes.outputs.clone_runner }}
+          SOURCE_IMAGES: ${{ needs.source-images.result }}
+          SOURCE_IMAGES_CHANGED: ${{ needs.changes.outputs.source_images }}
           OPERATOR_ADMISSION: ${{ needs.operator-admission.result }}
+          OPERATOR_KIND: ${{ needs.operator-kind.result }}
+          OPERATOR_KIND_CHANGED: ${{ needs.changes.outputs.operator_kind }}
           PINS_CHANGED: ${{ needs.changes.outputs.preprod_pins }}
           PREPROD_PINS: ${{ needs.preprod-pins.result }}
-          OPERATOR_APPLY_KIND: ${{ needs.operator-apply-kind.result }}
         run: |
           set -euo pipefail
           fail=0
@@ -769,10 +913,41 @@ jobs:
           else
             [ "$FORMAL" = success ] || bad "formal-models is $FORMAL"
           fi
+          # The clone-runner image: required where a pull request changes what it is
+          # built from, skipped where it does not, required on a push.
+          if [ "$IS_PR" = true ] && [ "$CLONE_RUNNER_CHANGED" = true ]; then
+            [ "$CLONE_RUNNER" = success ] || bad "clone-runner-image is $CLONE_RUNNER on a pull request that changes the image"
+          elif [ "$IS_PR" = true ]; then
+            [ "$CLONE_RUNNER" = skipped ] || bad "clone-runner-image is $CLONE_RUNNER where the image did not change"
+          else
+            [ "$CLONE_RUNNER" = success ] || bad "clone-runner-image is $CLONE_RUNNER"
+          fi
+          # The final images of the API, the controller and the tenant operator:
+          # required where a pull request changes their code, skipped where it does
+          # not or on a fork (no secret for the private module), required on a push.
+          if [ "$IS_PR" = true ] && [ "$SOURCE_IMAGES_CHANGED" = true ]; then
+            if [ "$SOURCE_IMAGES" = skipped ] && [ "$IS_FORK" = true ]; then
+              echo "::notice::source-images skipped: a fork pull request receives no secret for the private module"
+            else
+              [ "$SOURCE_IMAGES" = success ] || bad "source-images is $SOURCE_IMAGES on a pull request that changes the images"
+            fi
+          elif [ "$IS_PR" = true ]; then
+            [ "$SOURCE_IMAGES" = skipped ] || bad "source-images is $SOURCE_IMAGES where the images did not change"
+          else
+            [ "$SOURCE_IMAGES" = success ] || bad "source-images is $SOURCE_IMAGES"
+          fi
           # Nor does operator-admission.
           [ "$OPERATOR_ADMISSION" = success ] || bad "operator-admission is $OPERATOR_ADMISSION"
-          # operator-apply-kind depends on no secret either.
-          [ "$OPERATOR_APPLY_KIND" = success ] || bad "operator-apply-kind is $OPERATOR_APPLY_KIND"
+          # The operator guards in kind: required where a pull request changes what they
+          # cover, skipped where it does not, required on a push. They need no secret.
+          # Only an explicit "false" from the classification lets it skip.
+          if [ "$IS_PR" = true ] && [ "$OPERATOR_KIND_CHANGED" != false ]; then
+            [ "$OPERATOR_KIND" = success ] || bad "operator-kind is $OPERATOR_KIND on a pull request that changes what it covers, or was not classified"
+          elif [ "$IS_PR" = true ]; then
+            [ "$OPERATOR_KIND" = skipped ] || bad "operator-kind is $OPERATOR_KIND where nothing it covers changed"
+          else
+            [ "$OPERATOR_KIND" = success ] || bad "operator-kind is $OPERATOR_KIND"
+          fi
 
           if [ "$IS_PR" = true ]; then
             [ "$CHANGES" = success ] || bad "changes is $CHANGES"

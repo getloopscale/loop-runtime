@@ -214,20 +214,21 @@ func (s *AppAttestationStoreSqlc) GetBuildAppAttestations(
 }
 
 // FindSignedImages returns, per app name, the newest signed image an earlier
-// build of the tenant's project pushed for commitSHA. Apps that never had a
-// signed image at that commit are absent. tx may be nil to use the pool; the
+// build of the tenant's project pushed for commitSHA from the source archive
+// sourceDigest. Apps that never had a signed image of that source are absent. tx may be nil to use the pool; the
 // build orchestrator passes its environment-lock transaction. It satisfies
 // builds.SignedImageFinder.
 func (s *AppAttestationStoreSqlc) FindSignedImages(
-	ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA string,
+	ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA, sourceDigest string,
 ) (map[string]db.ReusedImage, error) {
-	if tenantID == "" || projectID == "" || commitSHA == "" {
-		return nil, loopruntimeerrors.ErrMissingField.Wrap("app_attestation_store: tenant_id, project_id and commit_sha are required")
+	if tenantID == "" || projectID == "" || commitSHA == "" || sourceDigest == "" {
+		return nil, loopruntimeerrors.ErrMissingField.Wrap("app_attestation_store: tenant_id, project_id, commit_sha and source_digest are required")
 	}
 	rows, err := s.q.ListSignedAppImagesForCommit(ctx, s.gen(tx), generated.ListSignedAppImagesForCommitParams{
-		TenantID:  tenantID,
-		ProjectID: projectID,
-		CommitSha: &commitSHA,
+		TenantID:     tenantID,
+		ProjectID:    projectID,
+		CommitSha:    &commitSHA,
+		SourceDigest: sourceDigest,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("app_attestation_store: list signed images of commit %s: %w", commitSHA, err)

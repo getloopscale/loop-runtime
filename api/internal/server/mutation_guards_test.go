@@ -45,6 +45,7 @@ var idempotencyKeyNotRequired = map[string]string{
 	"POST /api/v1/teams/members":                           "rate limited; no client retries it automatically",
 	"DELETE /api/v1/teams/members/{username}":              "deleting what is already gone leaves the same state",
 	"PATCH /api/v1/teams/members/{username}":               "writes an absolute role",
+	"DELETE /api/v1/teams/invites/{inviteID}":              "deleting what is already gone leaves the same state",
 	"DELETE /api/v1/tenants/{id}":                          "deleting what is already gone leaves the same state",
 	"POST /api/v1/tenants/{id}/restore":                    "rate limited; no client retries it automatically",
 	"POST /api/v1/billing/portal":                          "rate limited; no client retries it automatically",

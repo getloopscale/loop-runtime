@@ -218,7 +218,7 @@ func TestBuildManifestApps_MissingDigest_FailsLoud(t *testing.T) {
 // --- BuildAppRelease tests ---
 
 func TestBuildAppRelease_ServerApp(t *testing.T) {
-	rel := BuildAppRelease("registry.example.com", "tn-1", "my-app", "api", "sha123", "production", "dev.getloopscale.com", "server", "container")
+	rel := BuildAppRelease("registry.example.com", "tn-1", "my-app", "api", "sha123", "build-0123456789abcdef", "production", "dev.getloopscale.com", "server", "container")
 	if rel.Name != "api" {
 		t.Errorf("expected name 'api', got %q", rel.Name)
 	}
@@ -230,8 +230,20 @@ func TestBuildAppRelease_ServerApp(t *testing.T) {
 	}
 }
 
+// The image reference a release records, which the signing audit logs, is the tag the
+// build's plan pushed.
+func TestBuildAppRelease_NamesTheTagTheBuildPlanPushed(t *testing.T) {
+	plan := CreateBuildPlan([]AppUnit{{Name: "api", Type: "server", Runtime: "node"}}, "tn-1", "my-app", "sha123", "build-0123456789abcdef", "registry.example.com")
+
+	rel := BuildAppRelease("registry.example.com", "tn-1", "my-app", "api", "sha123", "build-0123456789abcdef", "production", "dev.getloopscale.com", "server", "container")
+
+	if rel.ImageDigest != plan.Apps[0].ImageTag {
+		t.Errorf("release image reference = %q, want the tag the plan pushed %q", rel.ImageDigest, plan.Apps[0].ImageTag)
+	}
+}
+
 func TestBuildAppRelease_WorkerApp_NoURL(t *testing.T) {
-	rel := BuildAppRelease("registry.example.com", "tn-1", "my-app", "worker", "sha123", "production", "dev.getloopscale.com", "worker", "container")
+	rel := BuildAppRelease("registry.example.com", "tn-1", "my-app", "worker", "sha123", "build-0123456789abcdef", "production", "dev.getloopscale.com", "worker", "container")
 	if rel.URL != "" {
 		t.Errorf("expected empty URL for worker app, got %q", rel.URL)
 	}
@@ -240,7 +252,7 @@ func TestBuildAppRelease_WorkerApp_NoURL(t *testing.T) {
 func TestBuildAppRelease_URLIsTheCanonicalAppURLEvenWhenTheHostIsTruncated(t *testing.T) {
 	long := "a-project-name-long-enough-to-push-the-subdomain-past-sixty-three"
 
-	rel := BuildAppRelease("registry.example.com", "tn-1", long, "api", "sha", "production", "example.com", "server", "container")
+	rel := BuildAppRelease("registry.example.com", "tn-1", long, "api", "sha", "build-0123456789abcdef", "production", "example.com", "server", "container")
 
 	if want := naming.AppURL("tn-1", long, "api", "production", "example.com"); rel.URL != want {
 		t.Errorf("URL = %q, want the host the IngressRoute serves %q", rel.URL, want)

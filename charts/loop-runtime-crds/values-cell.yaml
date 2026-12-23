@@ -1,7 +1,8 @@
 # The CRDs a cell installs: the cell delivery contract (#1066). The tenant controller
 # writes EnvironmentRegistration and CellEnvironment on the cell, the delivery agent
-# writes EnvironmentRelease there, and the cell's admission policies take CellEnvironment
-# as their parameter. The CRDs of core's controllers stay on core.
+# writes EnvironmentRelease and EnvironmentStatusRecord there, and the cell's
+# admission policies take CellEnvironment as their parameter. The CRDs of core's
+# controllers stay on core.
 crds:
   tenants:
     enabled: false
@@ -28,4 +29,6 @@ crds:
   cellenvironments:
     enabled: true
   environmentreleases:
+    enabled: true
+  environmentstatusrecords:
     enabled: true

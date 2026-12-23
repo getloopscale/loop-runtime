@@ -35,7 +35,12 @@ func NewAWSS3Store(endpoint string) (*S3Store, error) {
 	region := awsRegion()
 	// Virtual-hosted style on amazonaws.com, path style on any other host (an
 	// emulator or a gateway addressed by IP), as minio-go decides for "auto".
-	return newS3Store(awsS3Endpoint(endpoint, region), region, minio.BucketLookupAuto, awsCredentialChain(region))
+	store, err := newS3Store(awsS3Endpoint(endpoint, region), region, minio.BucketLookupAuto, awsCredentialChain(region))
+	if err != nil {
+		return nil, err
+	}
+	store.lifecycleAbortsUploads = true
+	return store, nil
 }
 
 func awsRegion() string {

@@ -133,6 +133,13 @@ func AdminEvictHandler(evictor TenantEvictor, apiEnabled bool) http.HandlerFunc 
 			return
 		}
 
+		// Nothing left to evict is the state the caller asked for, as when a
+		// retry follows an eviction whose answer was lost: it succeeds.
+		if len(matched) == 0 {
+			httpio.WriteJSON(w, http.StatusOK, AdminEvictResponse{Queued: 0, Accepted: true})
+			return
+		}
+
 		jobID, err := evictor.EnqueueEviction(ctx, matched)
 		if err != nil {
 			// T2.1 of plan qa-sprint1-cleanup-2026-06-24 v1.2 — closes #20

@@ -121,6 +121,18 @@ type TeamMemberInfo struct {
 	JoinedAt string `json:"joined_at"`
 }
 
+// TeamInviteInfo is a pending invite to a team, for an address with no user
+// yet (migration 000097). It holds a seat until it is accepted, revoked or
+// expires.
+type TeamInviteInfo struct {
+	ID        string `json:"id"`
+	Email     string `json:"email"`
+	Role      string `json:"role"`
+	InvitedAt string `json:"invited_at"`
+	ExpiresAt string `json:"expires_at"`
+	Expired   bool   `json:"expired"`
+}
+
 // TeamUserInfo represents a platform user (for add-member lookup).
 type TeamUserInfo struct {
 	ID          string

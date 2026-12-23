@@ -1,9 +1,8 @@
-# operator-apply-kind: the apply package of the cell operator (operators/internal/apply) against
-# a real cell in kind. Kubernetes v1.34 and the controllers the cell helmfile installs (Argo
-# Rollouts, Traefik, KEDA, External Secrets, cert-manager), each from the chart package whose
-# SHA-256 the repository pins (infra/tests/kind/operator-apply/install.sh). The tests measure
-# traffic through Traefik while the operator dies mid apply, reconciles a canary and hands
-# replica counts between itself and an autoscaler.
+# operator-apply-kind: the guards of the cell operator that need real controllers, against a
+# cell in kind (operators/internal/kindtest, build tag kind). Kubernetes v1.34 and the
+# controllers of the cell helmfile the guards meet (cert-manager, Traefik with two replicas,
+# the Argo Rollouts controller that runs AnalysisRuns), each from the chart package whose
+# SHA-256 the repository pins (infra/tests/kind/operator-apply/install.sh).
 #
 # ci.yml calls it on every tier and `CI gate` requires it.
 name: operator-apply-kind
@@ -15,9 +14,9 @@ permissions:
 
 jobs:
   kind:
-    name: "apply package against a kind cell"
+    name: "operator guards against a kind cell"
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 30
     env:
       GOWORK: "off"
       CLUSTER: operator-apply
@@ -63,26 +62,26 @@ jobs:
           kubectl version --client
           helm version
 
-      - name: Vet the apply package and its kind tests
+      - name: Vet the kind tests
         working-directory: loop-runtime/operators
-        run: go vet -tags kind ./internal/apply/...
+        run: go vet -tags kind ./internal/kindtest/...
 
       - name: Cell in kind
         working-directory: loop-runtime
         run: bash infra/tests/kind/operator-apply/install.sh "$CLUSTER"
 
-      # The unit tests of the package and the kind tests, in one run so each reports.
-      - name: Apply tests against the cell
+      - name: Guards against the cell
         working-directory: loop-runtime/operators
         env:
           KIND_NODE: ${{ env.CLUSTER }}-control-plane
-        run: go test -tags kind -count=1 -timeout 35m -v ./internal/apply/...
+        run: go test -tags kind -count=1 -timeout 15m -v ./internal/kindtest/...
 
       - name: Cluster state after a failure
         if: failure()
         run: |
           kubectl get nodes -o wide
-          kubectl get all,rollouts.argoproj.io,traefikservices.traefik.io,ingressroutes.traefik.io,scaledobjects.keda.sh,hpa,externalsecrets.external-secrets.io,certificates.cert-manager.io -A
+          kubectl get all,analysisruns.argoproj.io,traefikservices.traefik.io,ingressroutes.traefik.io,certificates.cert-manager.io -A
+          kubectl get validatingwebhookconfigurations
           kubectl get events -A --sort-by=.lastTimestamp | tail -n 200
           kubectl -n argo-rollouts logs deploy/argo-rollouts --tail=300
           kubectl -n traefik logs deploy/traefik --tail=200

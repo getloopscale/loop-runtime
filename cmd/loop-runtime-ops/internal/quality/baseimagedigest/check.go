@@ -34,6 +34,7 @@ var DefaultDockerfiles = []string{
 	"operators/Dockerfile.preview-operator",
 	"operators/Dockerfile.platform-operator",
 	"operators/Dockerfile.registry-token-minter",
+	"operators/Dockerfile.cell-operator",
 	"infra/images/clone-runner/Dockerfile",
 	"infra/images/syft-scanner/Dockerfile",
 	"infra/images/cosign-signer/Dockerfile",

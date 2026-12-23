@@ -20,9 +20,11 @@ import (
 	"fmt"
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/lock"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -238,6 +240,7 @@ func setupIntegrationTest(t *testing.T) *testIntegrationSetup {
 
 	// Create real orchestrator with fake external services
 	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		Sources:        everySourceRecorded{},
 		BuildStore:     buildStore,
 		ReleaseStore:   releaseStore,
 		EnvTargetStore: envTargetStore,
@@ -757,4 +760,29 @@ func TestLockReleasedAfterBuildCompletes(t *testing.T) {
 	if activeBuilds != 1 {
 		t.Fatalf("expected 1 active build, got %d", activeBuilds)
 	}
+}
+
+// everySourceRecorded resolves every source reference to one archive: this test
+// is about concurrent submissions, not about where their source comes from.
+type everySourceRecorded struct{}
+
+func (x everySourceRecorded) Publish(ctx context.Context, tenantID, ref string, rec sourcearchive.Record, store func(context.Context, string) error) error {
+	// A fake stores every archive under one object id.
+	rec.ObjectID = "00000000-0000-4000-8000-000000000001"
+	if err := store(ctx, sourcearchive.ObjectKey(tenantID, rec.Digest, rec.ObjectID)); err != nil {
+		return err
+	}
+	return x.recordArchive(ctx, tenantID, ref, rec)
+}
+
+func (everySourceRecorded) recordArchive(context.Context, string, string, sourcearchive.Record) error {
+	return nil
+}
+
+func (everySourceRecorded) Lookup(context.Context, string, string) (sourcearchive.Record, error) {
+	return sourcearchive.Record{
+		Archive:  sourcearchive.Archive{Digest: strings.Repeat("f", 64), Size: 2048},
+		Origin:   sourcearchive.OriginUpload,
+		ObjectID: "00000000-0000-4000-8000-000000000001",
+	}, nil
 }

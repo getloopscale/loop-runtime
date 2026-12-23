@@ -267,15 +267,15 @@ func TestStagingValidateFailsAJourneyFilterThatSelectsNothing(t *testing.T) {
 	}
 }
 
-func TestStagingDeployUnitLeavesTimeForTheValidation(t *testing.T) {
+func TestStagingDeployUnitLeavesTimeForThePlatformSync(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/systemd/loop-runtime-staging-deploy.service"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A platform sync takes about ten minutes and the suite may take up to its 30 minute
-	// go test timeout, so the unit allows an hour.
+	// A platform sync took up to 2049 s from 2026-12-19 to 2026-12-22; the validation has a unit
+	// of its own (#1123).
 	if !strings.Contains(string(data), "TimeoutStartSec=60min") {
-		t.Errorf("loop-runtime-staging-deploy.service does not allow 60 minutes for a deploy and its validation")
+		t.Errorf("loop-runtime-staging-deploy.service does not allow 60 minutes for a platform sync")
 	}
 }
 
@@ -363,6 +363,15 @@ func TestStagingValidateGivesTheSuiteTheCells(t *testing.T) {
 	}
 	if !regexp.MustCompile(`LOOP_RUNTIME_DOGFOOD_CELL_CONTEXTS=`).MatchString(body) {
 		t.Errorf("run_suite does not name the cell contexts in LOOP_RUNTIME_DOGFOOD_CELL_CONTEXTS:\n%s", body)
+	}
+}
+
+// The app lifecycle journey reads which source archive a build downloaded from the
+// build's Workflow, so the suite needs the context of the build cluster.
+func TestValidateGivesTheSuiteTheBuildCluster(t *testing.T) {
+	_, body := validateScript(t)
+	if !regexp.MustCompile(`(?m)^\s*export LOOP_RUNTIME_DOGFOOD_BUILD_CONTEXT=build$`).MatchString(body) {
+		t.Errorf("run_suite does not name the build cluster in LOOP_RUNTIME_DOGFOOD_BUILD_CONTEXT:\n%s", body)
 	}
 }
 
@@ -501,6 +510,28 @@ func TestStagingValidateSelectsTheTeamRolesJourney(t *testing.T) {
 	}
 	if regexp.MustCompile(`\bSkip\(`).Match(spec) {
 		t.Error("the team roles journey calls Skip: a step that cannot run must fail, not pass as skipped")
+	}
+}
+
+// The early access waves journey runs on every validation: it is the one that proves the
+// first wave's limits and the team invites on the deployed console and engine.
+func TestStagingValidateSelectsTheEarlyAccessWavesJourney(t *testing.T) {
+	_, journeys := journeyGroupFilters(t)
+	if !slices.Contains(journeys, "early-access-waves") {
+		t.Errorf("JOURNEYS %v does not select early-access-waves", journeys)
+	}
+	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/journey_early_access_waves_live_test.go"))
+	if err != nil {
+		t.Fatalf("no spec for the early access waves journey: %v", err)
+	}
+	if !regexp.MustCompile(`Label\([^)]*"early-access-waves"`).Match(spec) {
+		t.Error("journey_early_access_waves_live_test.go carries no early-access-waves label: the filter would select nothing of it")
+	}
+	if !strings.Contains(string(spec), "//go:build live") {
+		t.Error("journey_early_access_waves_live_test.go is not gated by the live build tag")
+	}
+	if regexp.MustCompile(`\bSkip\(`).Match(spec) {
+		t.Error("the early access waves journey calls Skip: a step that cannot run must fail, not pass as skipped")
 	}
 }
 

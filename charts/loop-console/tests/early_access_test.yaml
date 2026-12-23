@@ -1,0 +1,26 @@
+# helm-unittest: the early access settings the console reads from its ConfigMap
+# (getloopscale/loop-console#844, #879).
+
+suite: early access
+templates:
+  - configmap.yaml
+
+tests:
+  - it: names the first wave when it is set
+    set:
+      config.earlyAccessFirstWave: 2027-01-first
+    asserts:
+      - equal:
+          path: data.EARLY_ACCESS_FIRST_WAVE
+          value: 2027-01-first
+
+  - it: leaves the first wave out by default
+    asserts:
+      - notExists:
+          path: data.EARLY_ACCESS_FIRST_WAVE
+
+  - it: refuses a wave the console would refuse
+    set:
+      config.earlyAccessFirstWave: First_Wave
+    asserts:
+      - failedTemplate: {}

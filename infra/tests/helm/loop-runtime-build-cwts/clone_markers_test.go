@@ -55,15 +55,17 @@ func runClone(t *testing.T, mcStatus string) (string, error) {
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "tmp"), 0o755))
 	tools := map[string]string{
 		"sleep": "exit 0",
-		"mc":    `case "$1" in cp) [ "$FAKE_MC_STATUS" = 0 ] && printf bundle >"$FAKE_ROOT/tmp/source.bundle"; exit "$FAKE_MC_STATUS" ;; esac; exit 0`,
-		"git":   `mkdir -p "$FAKE_ROOT/tmp/repo" && echo app >"$FAKE_ROOT/tmp/repo/server.js"`,
+		"mc":    `case "$1" in cp) [ "$FAKE_MC_STATUS" = 0 ] && printf archive >"$FAKE_ROOT/tmp/source.tar.gz"; exit "$FAKE_MC_STATUS" ;; esac; exit 0`,
+		// The real command is proved in api/tests/integration; here it only has to run.
+		"source-unpack": `echo app >"$FAKE_ROOT/workspace/server.js"`,
 	}
 	for name, body := range tools {
 		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755))
 	}
 	script := strings.NewReplacer("/workspace", root+"/workspace", "/tmp/", root+"/tmp/").Replace(cloneScript(t))
 	// Argo fills these in before the pod starts.
-	script = strings.NewReplacer("{{inputs.parameters.tenant-id}}", "tn-1", "{{inputs.parameters.build-id}}", "ch-1").Replace(script)
+	script = strings.NewReplacer("{{inputs.parameters.tenant-id}}", "tn-1", "{{inputs.parameters.build-id}}", "ch-1",
+		"{{inputs.parameters.source-digest}}", "d1", "{{inputs.parameters.source-size}}", "7").Replace(script)
 	run := exec.Command("bash", "-c", script)
 	run.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_ROOT="+root, "FAKE_MC_STATUS="+mcStatus,
 		// The pod reads the object store's address and keys from its environment.
@@ -76,11 +78,11 @@ func TestCloneRepoWritesTheLinesTheLogsTabShows(t *testing.T) {
 	out, err := runClone(t, "0")
 	require.NoErrorf(t, err, "clone-repo failed:\n%s", out)
 	require.Contains(t, out, `::loop-runtime:: phase=clone step=clone-repo level=info msg="Fetch source starting"`)
-	require.Contains(t, out, `::loop-runtime:: phase=clone step=clone-repo level=info msg="Source fetched: 6 bytes"`)
+	require.Contains(t, out, `::loop-runtime:: phase=clone step=clone-repo level=info msg="Source fetched and verified: 7 bytes"`)
 }
 
 func TestCloneRepoSaysTheSourceCouldNotBeFetched(t *testing.T) {
 	out, err := runClone(t, "1")
-	require.Errorf(t, err, "clone-repo passed without a source bundle:\n%s", out)
+	require.Errorf(t, err, "clone-repo passed without a source archive:\n%s", out)
 	require.Contains(t, out, `::loop-runtime:: phase=clone step=clone-repo level=error msg="The source of this build could not be downloaded"`)
 }

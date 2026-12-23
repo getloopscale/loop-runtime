@@ -105,9 +105,11 @@ func (s *PostgresPlanUsageStore) PermanentEnvironments(ctx context.Context, tena
 	})
 }
 
-// Seats counts the members of the tenant.
+// Seats counts the seats of the tenant in use: its members and its pending,
+// unexpired invites (migration 000097), so an owner cannot hand out more
+// invites than seats and an invitee is never refused when they sign up.
 func (s *PostgresPlanUsageStore) Seats(ctx context.Context, tenantID string) (int, error) {
 	return s.countForTenant(ctx, tenantID, "seats", func(dbtx generated.DBTX) (int32, error) {
-		return generated.New().CountTenantMembers(ctx, dbtx, tenantID)
+		return generated.New().CountSeatsInUse(ctx, dbtx, tenantID)
 	})
 }

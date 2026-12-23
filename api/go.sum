@@ -68,8 +68,8 @@ github.com/fxamacker/cbor/v2 v2.9.0 h1:NpKPmjDBgUfBms6tr6JZkTHtfFGcMKsw3eGcmD/sa
 github.com/fxamacker/cbor/v2 v2.9.0/go.mod h1:vM4b+DJCtHn+zz7h3FFp/hDAI9WNWCsZj23V5ytsSxQ=
 github.com/getkin/kin-openapi v0.149.0 h1:ZbhmVJ4yq5RZDUsyP8lcBcGMsjsaTqXEFt6isdtMDfA=
 github.com/getkin/kin-openapi v0.149.0/go.mod h1:1+BHDzstro+P5CKtPy1X4PfofnFgmRe6uvMy9+r9fKY=
-github.com/getloopscale/argo-workflows-go v0.8.0 h1:zuUwguJ4smKVxlQCVea74R0q+25wct6oHu1AhVeN6uc=
-github.com/getloopscale/argo-workflows-go v0.8.0/go.mod h1:wDWMM3oKM3JUp6Ha5q1Hw6etLUPADjGlLl2UvEjtZDI=
+github.com/getloopscale/argo-workflows-go v0.8.1 h1:dgmkBN23/5iuApptSD28G0YWXUndehUpPU9kfllQgF4=
+github.com/getloopscale/argo-workflows-go v0.8.1/go.mod h1:IxrQbKT5ec2KAPLGcBX5sKBcS5XySXp2yE7FDA4zyCI=
 github.com/getloopscale/contracts v0.6.1-0.20261215231520-04e5af8094f2 h1:IqB9djEZv5SXNrYYBq1wcytJz5gezqobcqqsropDWXg=
 github.com/getloopscale/contracts v0.6.1-0.20261215231520-04e5af8094f2/go.mod h1:bgujW1xEOhHQiP6B+PM2c9Lj8z/puiOjnvI83IuN9xk=
 github.com/go-chi/chi/v5 v5.5.0 h1:xdKQ1dJmVJsmgahrXSKhUx8NyVPzpwdlyrrQFpMPJgg=

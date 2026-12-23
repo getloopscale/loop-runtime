@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,7 +25,10 @@ import (
 	"sigs.k8s.io/yaml"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
+	"github.com/getloopscale/loop-runtime/operators/internal/roots"
+	"github.com/getloopscale/loop-runtime/operators/internal/routes"
 )
 
 // renderedDir holds what the API's renderer emits for each modality, checked
@@ -173,6 +177,7 @@ func TestRenderedReleasesAreAdmittedAfterPreparation(t *testing.T) {
 				if err != nil {
 					t.Fatalf("prepare %s: %v", what, err)
 				}
+				admittedRoutes(t, what, prepared)
 				// Strict field validation turns a field the CRD does not know into a
 				// refusal instead of a warning and a silent prune.
 				want := prepared.DeepCopy()
@@ -187,5 +192,29 @@ func TestRenderedReleasesAreAdmittedAfterPreparation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// admittedRoutes checks a prepared object against the barrier's admission check of the routes:
+// every rendered route leads only where an environment's routes may lead.
+func admittedRoutes(t *testing.T, what string, prepared *unstructured.Unstructured) {
+	t.Helper()
+	gvk := prepared.GroupVersionKind()
+	if gvk.Group != routes.Group {
+		return
+	}
+	raw, err := json.Marshal(prepared.Object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resource := metav1.GroupVersionResource{Group: gvk.Group, Version: gvk.Version, Resource: strings.ToLower(gvk.Kind) + "s"}
+	refs, err := routes.References(resource, raw)
+	if err != nil {
+		t.Fatalf("read the routes of %s: %v", what, err)
+	}
+	a := barrier.Attempt{Writer: "loop-runtime-operator", Verb: barrier.VerbCreate, Group: gvk.Group, Version: gvk.Version,
+		Resource: resource.Resource, Namespace: prepared.GetNamespace(), Name: prepared.GetName(), Routes: refs}
+	if err := roots.Admissible(barrier.Record{}, a); err != nil {
+		t.Errorf("the barrier refuses the rendered %s: %v", what, err)
 	}
 }

@@ -146,6 +146,14 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     the member switches to it, its next token acts there, and it is refused
 #     POST /api/v1/teams/members, a route only an admin may call. The member is removed
 #     at the end.
+#   early-access-waves: registers an account granted in the console's first wave
+#     (EARLY_ACCESS_FIRST_WAVE) and one granted in `validate`; the first has more teams and
+#     seats than the plan gives the second, both read from GET /v1/billing. The first creates
+#     teams up to its limit and gets 402 with that max on the next, the second gets 402 at
+#     the plan's. The first's owner invites an address on no wave, which registers, is
+#     refused while unverified, and joins the inviting team alone once verified; the team
+#     then takes invites up to the account's seat limit. Its teams and identities are
+#     deleted at the end.
 #   s3-edge: the S3 host the browser reaches workspace files at refuses, with 404 and no
 #     credential, the other AWS APIs of the emulator, object requests with no presigned
 #     signature or an Authorization header, other buckets and other methods; a forged
@@ -272,7 +280,7 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     no deployed environment has (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || image-size-cap || every-cell || alert-signals || admission-limits || policy-probes || networkpolicy-guard || plan-limits}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || image-size-cap || every-cell || alert-signals || admission-limits || policy-probes || networkpolicy-guard || plan-limits || early-access-waves}"
 # JOURNEYS split into groups that run side by side (infra/staging/journey-groups.sh), one
 # per line as "<identity>: <label filter>"; the journeys of a group run one after another,
 # as the whole suite used to. One after another the journeys took 23 minutes, most of it
@@ -295,15 +303,15 @@ JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || 
 # the rest. Side by side, the first deploy of each team took 3 to 4 minutes instead of 40
 # seconds, so each deploying journey has a group of its own.
 #
-# At most JOURNEY_GROUPS_MAX_PARALLEL groups run at a time, in this order: the two longest
-# first (sample 700 s and pair 730 s on e87b88f and b3a890a), then the two of the validation
-# identity, whose end starts the screen pass, then the rest as places free up.
+# At most JOURNEY_GROUPS_MAX_PARALLEL groups run at a time. Where the environment records how
+# long each group takes (JOURNEY_DURATIONS), they start longest first by it and the round has a
+# deadline of its own (plan_round below); elsewhere they start in this order.
 export JOURNEY_GROUPS_MAX_PARALLEL
 JOURNEY_GROUPS=(
 "sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25"
 "pair: gitops-pair"
 "validate: app-lifecycle || j10 || j11 || j14"
-"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || policy-probes || networkpolicy-guard || plan-limits"
+"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || policy-probes || networkpolicy-guard || plan-limits || early-access-waves"
 "webhooks: webhooks"
 "cli: cli"
 "mcp: mcp-platform"
@@ -352,6 +360,30 @@ for group in "${JOURNEY_GROUPS[@]}"; do
   [[ "${group%%:*}" == "$SCREENS_IDENTITY" ]] && SCREENS_GROUPS=$(( SCREENS_GROUPS + 1 ))
 done
 export SCREENS_IDENTITY SCREENS_GROUPS
+
+# When the round started, and the seconds it is given. A round of the declared groups, in an
+# environment that records their durations, is planned from that file (#1123): the groups start
+# longest first, and journey-groups.sh does not start a group that would end past the deadline.
+# The budget is the time limit of loop-runtime-staging-validate.service, which a unit test keeps
+# equal to it. A round that names its own journeys runs as before, with no deadline.
+# A file that no longer describes the round fails the run once its status can be posted
+# (plan_problem below), as any other failed step does.
+round_start=$(date +%s)
+round_budget="" plan_problem=""
+if [[ -n "${JOURNEY_DURATIONS:-}" && -z "${VALIDATE_JOURNEYS:-}" && -z "$ONLY_JOURNEY" ]]; then
+  JOURNEY_GROUPS_DURATIONS="${VALIDATE_JOURNEY_DURATIONS:-$VALIDATE_DIR/environments/$JOURNEY_DURATIONS}"
+  JOURNEY_PLAN="$VALIDATE_DIR/../staging/journey-plan.sh"
+  if ! ordered=$(bash "$JOURNEY_PLAN" order "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_GROUPS[@]}" 2>&1); then
+    plan_problem=$ordered
+  elif ! round_budget=$(bash "$JOURNEY_PLAN" budget "$JOURNEY_GROUPS_DURATIONS" "${JOURNEY_GROUPS_MAX_PARALLEL:-${#JOURNEY_GROUPS[@]}}" \
+    "$SCREENS_IDENTITY" "${JOURNEY_GROUPS[@]}" 2>&1); then
+    plan_problem=$round_budget round_budget=""
+  else
+    mapfile -t JOURNEY_GROUPS <<<"$ordered"
+    JOURNEY_GROUPS_DEADLINE=$(( round_start + round_budget ))
+    export JOURNEY_GROUPS_DURATIONS JOURNEY_GROUPS_DEADLINE
+  fi
+fi
 
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. The journey writes the TXT value of each run at VERIFY_RECORD in
@@ -432,6 +464,8 @@ keep_partial_output() {
     for i in "${!JOURNEY_GROUPS[@]}"; do
       filter="${JOURNEY_GROUPS[i]}"
       if [[ ! -e "$JOURNEY_GROUPS_WORK_DIR/$i.out" ]]; then never+="${never:+; }$filter"; continue; fi
+      # Refused for the round's deadline: its output says why, and it never ran.
+      if [[ -e "$JOURNEY_GROUPS_WORK_DIR/$i.refused" ]]; then never+="${never:+; }$filter"; cat "$JOURNEY_GROUPS_WORK_DIR/$i.out"; continue; fi
       if [[ -s "$JOURNEY_GROUPS_WORK_DIR/$i.result" ]]; then ended+="${ended:+; }$filter"; else cut+="${cut:+; }$filter"; fi
       echo "=== journey group $((i + 1)): $filter"
       cat "$JOURNEY_GROUPS_WORK_DIR/$i.out"
@@ -576,7 +610,7 @@ seed_token() {
   # The console account too: the rebuild empties the list, and without a grant the account
   # gets no team and the console-admin journey is refused (#706).
   [[ -z "$LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE" ]] || granted+=("$LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL")
-  bash infra/staging/grant-early-access.sh core "${granted[@]}" >/dev/null || { echo "the identities were not granted early access" >&2; return 1; }
+  bash infra/staging/grant-early-access.sh core validate "${granted[@]}" >/dev/null || { echo "the identities were not granted early access" >&2; return 1; }
   mkdir -p "$(dirname "$MEMBER_SESSION")" && chmod 700 "$(dirname "$MEMBER_SESSION")" || return 1
   seed_identity "$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL" "$MEMBER_SESSION" || return 1
   mkdir -p "$(dirname "$PEER_SESSION")" && chmod 700 "$(dirname "$PEER_SESSION")" || return 1
@@ -806,6 +840,8 @@ run_suite() {
   export LOOP_RUNTIME_DOGFOOD_CLUSTER_CONTEXTS="$CLUSTER_CONTEXTS"
   # The journeys that sign up grant their addresses on this cluster first (GrantEarlyAccess).
   export LOOP_RUNTIME_DOGFOOD_CORE_CONTEXT=core
+  # The app lifecycle journey reads which source archive a build downloaded from its Workflow.
+  export LOOP_RUNTIME_DOGFOOD_BUILD_CONTEXT=build
   export DOGFOOD_SUITE="$STATE_DIR/validate/dogfood.test"
   (cd infra/tests && GOWORK=off go test -c -tags=live -o "$DOGFOOD_SUITE" ./livetest/dogfood/) || return 1
   export -f run_group identity_dir
@@ -939,7 +975,7 @@ run_screens() {
   local run
   run=$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')
   kube_env
-  bash "$CHECKOUT/infra/staging/grant-early-access.sh" core "delivered+screens-$run@resend.dev" >/dev/null ||
+  bash "$CHECKOUT/infra/staging/grant-early-access.sh" core validate "delivered+screens-$run@resend.dev" >/dev/null ||
     { echo "the screen pass's registration address was not granted early access" >&2; return 1; }
   docker run --rm --init --ipc=host --network host \
     --user "$(id -u):$(id -g)" -e HOME=/work \
@@ -960,6 +996,15 @@ log "validating $short (log: $log_file)"
 : >"$log_file"
 chmod 600 "$log_file"
 for entry in "${LEFT_OUT[@]}"; do echo "left out on $ENVIRONMENT: $entry"; done | tee -a "$log_file"
+if [[ -n "$plan_problem" ]]; then
+  echo "$plan_problem" | tee -a "$log_file"
+  reported=yes
+  status failure "the journey groups of $short could not be planned from $JOURNEY_DURATIONS; see $LOG_PLACE"
+  fail "$short: the journey groups could not be planned from $JOURNEY_GROUPS_DURATIONS"
+fi
+if [[ -n "$round_budget" ]]; then
+  echo "the journey groups start longest first by $JOURNEY_DURATIONS; the round is given ${round_budget}s, until $(date -u -d "@$JOURNEY_GROUPS_DEADLINE" +%FT%TZ)" | tee -a "$log_file"
+fi
 prepare || fail "$short: $ENVIRONMENT is not ready to be validated"
 
 if ! (cd "$CHECKOUT" && $TOKEN_CMD) >>"$log_file" 2>&1; then

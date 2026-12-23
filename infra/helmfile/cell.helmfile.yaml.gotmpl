@@ -510,6 +510,8 @@ releases:
       - kube-system/platform-priority-class
       - loop-runtime-system/loop-runtime-delivery-crds
       - cosign-system/policy-controller
+      # The cell operator's read of the router replicas is a Role in Traefik's namespace.
+      - traefik/traefik
     values:
       - ../../charts/loop-runtime-admission-policies/values.yaml
       - priorityClassName: {{ $platformPriorityClass }}

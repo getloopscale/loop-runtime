@@ -9,6 +9,7 @@ package unit
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,7 +73,13 @@ func (r *artifactsRepo) selectSince(base string) ([]string, string) {
 	cmd.Env = append(os.Environ(), "ALL="+string(all), "FILTERS="+filters, "BASE="+base)
 	out, err := cmd.Output()
 	if err != nil {
-		r.t.Fatalf("artifacts_plan.py select: %v", err)
+		var exitErr *exec.ExitError
+		_ = errors.As(err, &exitErr)
+		stderr := ""
+		if exitErr != nil {
+			stderr = string(exitErr.Stderr)
+		}
+		r.t.Fatalf("artifacts_plan.py select: %v\n%s", err, stderr)
 	}
 	var images []string
 	charts := ""
@@ -133,7 +140,7 @@ func TestArtifactsPlanBuildsWhatACancelledRunLeftBehind(t *testing.T) {
 	images, charts := r.selectSince(base)
 	expectImages(t, images, charts, []string{
 		"loopruntime-api", "loopruntime-app-operator", "loopruntime-platform-operator", "loopruntime-tenant-operator",
-		"loopruntime-preview-operator", "loopruntime-registry-token-minter", "loopruntime-ops",
+		"loopruntime-preview-operator", "loopruntime-registry-token-minter", "loopruntime-cell-operator", "loopruntime-ops",
 	}, "false")
 }
 
@@ -158,6 +165,22 @@ func TestArtifactsPlanBuildsOnlyTheImageWhoseDirectoryChanged(t *testing.T) {
 	r.commit(map[string]string{"infra/images/minio/Dockerfile": "FROM scratch"})
 	images, charts := r.selectSince(base)
 	expectImages(t, images, charts, []string{"loopruntime-minio"}, "false")
+}
+
+// A filter may name one file: the clone runner is built from the API module, so a
+// change of api/go.mod rebuilds it with the API, and a file that only starts with that
+// name rebuilds the API alone.
+func TestArtifactsPlanBuildsTheImageOfAChangedFileItNames(t *testing.T) {
+	r := newArtifactsRepo(t, liveWorkflow(t))
+	base := r.git("rev-parse", "HEAD")
+	r.commit(map[string]string{"api/go.mod": "module x"})
+	images, charts := r.selectSince(base)
+	expectImages(t, images, charts, []string{"loopruntime-api", "loopruntime-clone-runner"}, "false")
+
+	base = r.git("rev-parse", "HEAD")
+	r.commit(map[string]string{"api/go.mod.orig": "module x"})
+	images, charts = r.selectSince(base)
+	expectImages(t, images, charts, []string{"loopruntime-api"}, "false")
 }
 
 func TestArtifactsPlanBuildsAnImageTheBaseRunDidNotHave(t *testing.T) {

@@ -107,15 +107,510 @@ BEGIN
 END;
 $$;
 
--- Name: deploy_events_append(); Type: FUNCTION; Schema: public; Owner: -
+-- Name: delivery_acknowledge_command(text, uuid, uuid, text, bigint, text, text); Type: FUNCTION; Schema: public; Owner: -
 
-CREATE FUNCTION public.deploy_events_append() RETURNS trigger
+CREATE FUNCTION public.delivery_acknowledge_command(p_cell_id text, p_id uuid, p_claim_id uuid, p_resource_uid text, p_generation bigint, p_snapshot_digest text, p_replaces_uid text) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+    cmd public.delivery_commands;
+    st  public.delivery_cell_states;
+BEGIN
+    -- p_replaces_uid is the one argument that may be NULL: the reply shows no UID gone.
+    IF num_nulls(p_cell_id, p_id, p_claim_id, p_resource_uid, p_generation, p_snapshot_digest) > 0 THEN
+        RAISE EXCEPTION 'delivery_acknowledge_command takes no NULL argument but p_replaces_uid'
+            USING ERRCODE = 'LD006';
+    END IF;
+    IF p_resource_uid = '' OR p_generation < 1 OR p_snapshot_digest !~ '^[0-9a-f]{64}$'
+       OR p_replaces_uid = '' OR p_replaces_uid = p_resource_uid THEN
+        RAISE EXCEPTION 'delivery_acknowledge_command: an empty UID, a generation below 1, a digest that is not hex SHA-256, or a UID replacing itself'
+            USING ERRCODE = 'LD006';
+    END IF;
+    SELECT * INTO cmd FROM public.delivery_commands c
+    WHERE c.id = p_id AND c.cell_id = p_cell_id
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN 'not_current';
+    END IF;
+    IF COALESCE(cmd.claim_id = p_claim_id AND cmd.state = 'acknowledged', false) THEN
+        IF COALESCE(cmd.acked_resource_uid = p_resource_uid AND cmd.acked_generation = p_generation
+                    AND cmd.snapshot_digest = p_snapshot_digest, false)
+           AND cmd.acked_replaces_uid IS NOT DISTINCT FROM p_replaces_uid THEN
+            RETURN 'replayed';
+        END IF;
+        RETURN 'not_current';
+    END IF;
+    IF COALESCE(cmd.claim_id = p_claim_id AND cmd.state = 'blocked', false) THEN
+        RETURN 'diverged';
+    END IF;
+    cmd := public.delivery_current_claim(p_cell_id, p_id, p_claim_id);
+    IF cmd.id IS NULL THEN
+        RETURN 'not_current';
+    END IF;
+    IF cmd.kind <> 'apply' THEN
+        RETURN 'not_apply';
+    END IF;
+    IF p_snapshot_digest IS DISTINCT FROM cmd.snapshot_digest THEN
+        UPDATE public.delivery_commands c
+        SET state = 'blocked', completed_at = clock_timestamp(), updated_at = clock_timestamp(),
+            last_error = format('the cell holds digest %s under revision %s, not %s',
+                p_snapshot_digest, cmd.revision, cmd.snapshot_digest)
+        WHERE c.id = p_id;
+        RETURN 'diverged';
+    END IF;
+
+    SELECT * INTO st FROM public.delivery_cell_states s
+    WHERE s.environment_uid = cmd.environment_uid AND s.cell_id = cmd.cell_id;
+    -- A reply that names a UID gone must name the bound one, and only to bind another.
+    IF p_replaces_uid IS NOT NULL AND NOT COALESCE(FOUND AND st.bound_uid = p_replaces_uid, false) THEN
+        RETURN 'uid_not_bound';
+    END IF;
+    IF NOT FOUND OR st.bound_uid <> p_resource_uid THEN
+        IF FOUND AND p_replaces_uid IS NULL THEN
+            RETURN 'uid_not_bound';
+        END IF;
+        IF EXISTS (SELECT 1 FROM public.delivery_retired_uids r
+                   WHERE r.environment_uid = cmd.environment_uid AND r.cell_id = cmd.cell_id
+                     AND r.resource_uid = p_resource_uid) THEN
+            RETURN 'uid_retired';
+        END IF;
+        IF st.environment_uid IS NULL THEN
+            INSERT INTO public.delivery_cell_states (environment_uid, cell_id, tenant_id, bound_uid,
+                acked_epoch, acked_revision, bound_at, updated_at)
+            VALUES (cmd.environment_uid, cmd.cell_id, cmd.tenant_id, p_resource_uid,
+                cmd.placement_epoch, cmd.revision, clock_timestamp(), clock_timestamp());
+        ELSE
+            INSERT INTO public.delivery_retired_uids (environment_uid, cell_id, tenant_id, resource_uid)
+            VALUES (cmd.environment_uid, cmd.cell_id, cmd.tenant_id, st.bound_uid);
+            UPDATE public.delivery_cell_states s
+            SET bound_uid = p_resource_uid, status_uid = NULL, status_epoch = NULL, status_revision = NULL,
+                status_generation = NULL, status_observed_generation = NULL, status_ready = false,
+                status_digest = NULL, status_received_at = NULL,
+                bound_at = clock_timestamp(), updated_at = clock_timestamp()
+            WHERE s.environment_uid = cmd.environment_uid AND s.cell_id = cmd.cell_id;
+        END IF;
+    END IF;
+
+    -- The acknowledged key only grows: only the newest command of the pair is pending.
+    UPDATE public.delivery_cell_states s
+    SET acked_epoch = cmd.placement_epoch, acked_revision = cmd.revision, updated_at = clock_timestamp()
+    WHERE s.environment_uid = cmd.environment_uid AND s.cell_id = cmd.cell_id;
+    -- The claim stays on the acknowledged command, so the same reply sent again is recognised.
+    UPDATE public.delivery_commands c
+    SET state = 'acknowledged', acked_resource_uid = p_resource_uid, acked_generation = p_generation,
+        acked_replaces_uid = p_replaces_uid,
+        completed_at = clock_timestamp(), updated_at = clock_timestamp()
+    WHERE c.id = p_id;
+    RETURN 'acknowledged';
+END
+$_$;
+
+-- Name: delivery_claim_commands(text, double precision, integer); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_claim_commands(p_cell_id text, p_lease_seconds double precision, p_batch integer) RETURNS TABLE(id uuid, tenant_id text, environment_uid uuid, cell_id text, placement_epoch bigint, revision bigint, kind text, snapshot_digest text, claim_id uuid, claim_expires_at timestamp with time zone, attempts integer, operation_id uuid, operation_kind text, snapshot bytea)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+BEGIN
+    IF num_nulls(p_cell_id, p_lease_seconds, p_batch) > 0 THEN
+        RAISE EXCEPTION 'delivery_claim_commands takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    IF p_lease_seconds <= 0 OR p_batch <= 0 THEN
+        RAISE EXCEPTION 'a claim needs a positive lease and batch, got % s and %', p_lease_seconds, p_batch
+            USING ERRCODE = 'LD006';
+    END IF;
+    RETURN QUERY
+    UPDATE public.delivery_commands c
+    SET claim_id = gen_random_uuid(),
+        claim_expires_at = t.expires_at,
+        next_attempt_at = t.expires_at,
+        attempts = c.attempts + 1,
+        updated_at = clock_timestamp()
+    FROM public.delivery_revisions r,
+        (SELECT clock_timestamp() + make_interval(secs => p_lease_seconds) AS expires_at) t
+    WHERE r.environment_uid = c.environment_uid AND r.revision = c.revision
+      AND c.id = ANY(ARRAY(
+        SELECT d.id FROM public.delivery_commands d
+        WHERE d.cell_id = p_cell_id AND d.state = 'pending'
+          AND d.next_attempt_at <= clock_timestamp()
+          AND (d.claim_id IS NULL OR d.claim_expires_at <= clock_timestamp())
+        ORDER BY d.next_attempt_at, d.id
+        LIMIT p_batch
+        FOR UPDATE SKIP LOCKED
+      ))
+    RETURNING c.id, c.tenant_id, c.environment_uid, c.cell_id, c.placement_epoch, c.revision,
+        c.kind, c.snapshot_digest, c.claim_id, c.claim_expires_at, c.attempts,
+        r.operation_id, r.operation_kind, r.snapshot;
+END
+$$;
+
+-- Name: delivery_commands_guard(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_commands_guard() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
-    INSERT INTO platform_events (source, idempotency_key, event_type, tenant_id, correlation_id, payload)
-    VALUES ('loop-runtime-api', NEW.transition_id, NEW.event_type, NEW.tenant_id, NEW.correlation_id, NEW.payload);
+    IF OLD.state <> 'pending' THEN
+        RAISE EXCEPTION 'delivery command % is % and never changes again', OLD.id, OLD.state
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF (NEW.id, NEW.tenant_id, NEW.environment_uid, NEW.cell_id, NEW.placement_epoch, NEW.revision,
+        NEW.revision_cell_id, NEW.kind, NEW.snapshot_digest)
+       IS DISTINCT FROM
+       (OLD.id, OLD.tenant_id, OLD.environment_uid, OLD.cell_id, OLD.placement_epoch, OLD.revision,
+        OLD.revision_cell_id, OLD.kind, OLD.snapshot_digest) THEN
+        RAISE EXCEPTION 'delivery command % keeps its identity and key', OLD.id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.attempts < OLD.attempts THEN
+        RAISE EXCEPTION 'delivery command % attempts only grow (% to %)', OLD.id, OLD.attempts, NEW.attempts
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.state IN ('superseded', 'failed') THEN
+        NEW.claim_id := NULL;
+        NEW.claim_expires_at := NULL;
+    END IF;
     RETURN NEW;
+END
+$$;
+
+-- Name: delivery_commands; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_commands (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    environment_uid uuid NOT NULL,
+    cell_id text NOT NULL,
+    placement_epoch bigint NOT NULL,
+    revision bigint NOT NULL,
+    revision_cell_id text NOT NULL,
+    kind text NOT NULL,
+    snapshot_digest text NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    claim_id uuid,
+    claim_expires_at timestamp with time zone,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_error text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    completed_at timestamp with time zone,
+    acked_resource_uid text,
+    acked_generation bigint,
+    acked_replaces_uid text,
+    CONSTRAINT delivery_commands_acked CHECK (((state = 'acknowledged'::text) = ((acked_resource_uid IS NOT NULL) AND (acked_generation IS NOT NULL)))),
+    CONSTRAINT delivery_commands_acked_by_claim CHECK (((state <> 'acknowledged'::text) OR (claim_id IS NOT NULL))),
+    CONSTRAINT delivery_commands_apply_cell CHECK (((kind <> 'apply'::text) OR (cell_id = revision_cell_id))),
+    CONSTRAINT delivery_commands_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT delivery_commands_claim_id_check CHECK ((claim_id <> '00000000-0000-0000-0000-000000000000'::uuid)),
+    CONSTRAINT delivery_commands_claim_pair CHECK (((claim_id IS NULL) = (claim_expires_at IS NULL))),
+    CONSTRAINT delivery_commands_completed CHECK (((state = 'pending'::text) = (completed_at IS NULL))),
+    CONSTRAINT delivery_commands_id_check CHECK ((id <> '00000000-0000-0000-0000-000000000000'::uuid)),
+    CONSTRAINT delivery_commands_kind_check CHECK ((kind = ANY (ARRAY['apply'::text, 'retire'::text]))),
+    CONSTRAINT delivery_commands_placement_epoch_check CHECK ((placement_epoch >= 1)),
+    CONSTRAINT delivery_commands_revision_check CHECK ((revision >= 1)),
+    CONSTRAINT delivery_commands_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'acknowledged'::text, 'superseded'::text, 'failed'::text, 'blocked'::text])))
+);
+
+ALTER TABLE ONLY public.delivery_commands FORCE ROW LEVEL SECURITY;
+
+-- Name: delivery_current_claim(text, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_current_claim(p_cell_id text, p_id uuid, p_claim_id uuid) RETURNS public.delivery_commands
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    cmd public.delivery_commands;
+BEGIN
+    SELECT * INTO cmd FROM public.delivery_commands c
+    WHERE c.id = p_id AND c.cell_id = p_cell_id
+    FOR UPDATE;
+    -- Fails closed: a NULL anywhere, a command with no claim or no expiry, is no claim.
+    IF NOT COALESCE(FOUND AND cmd.state = 'pending' AND cmd.claim_id = p_claim_id
+                    AND cmd.claim_expires_at IS NOT NULL, false) THEN
+        RETURN NULL;
+    END IF;
+    IF cmd.claim_expires_at <= clock_timestamp() THEN
+        UPDATE public.delivery_commands c
+        SET claim_id = NULL, claim_expires_at = NULL, updated_at = clock_timestamp()
+        WHERE c.id = p_id;
+        RETURN NULL;
+    END IF;
+    RETURN cmd;
+END
+$$;
+
+-- Name: delivery_defer_command(text, uuid, uuid, double precision, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_defer_command(p_cell_id text, p_id uuid, p_claim_id uuid, p_retry_seconds double precision, p_last_error text) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    cmd public.delivery_commands;
+BEGIN
+    IF num_nulls(p_cell_id, p_id, p_claim_id, p_retry_seconds, p_last_error) > 0 THEN
+        RAISE EXCEPTION 'delivery_defer_command takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    IF p_retry_seconds < 0 THEN
+        RAISE EXCEPTION 'a negative retry delay: % s', p_retry_seconds USING ERRCODE = 'LD006';
+    END IF;
+    cmd := public.delivery_current_claim(p_cell_id, p_id, p_claim_id);
+    IF cmd.id IS NULL THEN
+        RETURN false;
+    END IF;
+    UPDATE public.delivery_commands c
+    SET claim_id = NULL, claim_expires_at = NULL,
+        next_attempt_at = clock_timestamp() + make_interval(secs => p_retry_seconds),
+        last_error = p_last_error, updated_at = clock_timestamp()
+    WHERE c.id = p_id;
+    RETURN true;
+END
+$$;
+
+-- Name: delivery_environments_guard(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_environments_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF NEW.last_revision < OLD.last_revision THEN
+        RAISE EXCEPTION 'delivery environment % revision counter only grows (% to %)',
+            OLD.environment_uid, OLD.last_revision, NEW.last_revision USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.placement_epoch < OLD.placement_epoch THEN
+        RAISE EXCEPTION 'delivery environment % placement epoch only grows (% to %)',
+            OLD.environment_uid, OLD.placement_epoch, NEW.placement_epoch USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+-- Name: delivery_fail_command(text, uuid, uuid, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_fail_command(p_cell_id text, p_id uuid, p_claim_id uuid, p_last_error text) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    cmd public.delivery_commands;
+BEGIN
+    IF num_nulls(p_cell_id, p_id, p_claim_id, p_last_error) > 0 THEN
+        RAISE EXCEPTION 'delivery_fail_command takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    cmd := public.delivery_current_claim(p_cell_id, p_id, p_claim_id);
+    IF cmd.id IS NULL THEN
+        RETURN false;
+    END IF;
+    UPDATE public.delivery_commands c
+    SET state = 'failed', last_error = p_last_error, completed_at = clock_timestamp(),
+        updated_at = clock_timestamp()
+    WHERE c.id = p_id;
+    RETURN true;
+END
+$$;
+
+-- Name: delivery_record_revision(text, uuid, uuid, text, text, bytea); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_record_revision(p_tenant_id text, p_environment_uid uuid, p_operation_id uuid, p_operation_kind text, p_request_digest text, p_snapshot bytea) RETURNS TABLE(replayed boolean, environment_uid uuid, revision bigint, placement_epoch bigint, cell_id text, operation_id uuid, operation_kind text, request_digest text, snapshot_digest text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+    env public.delivery_environments;
+    rev public.delivery_revisions;
+BEGIN
+    IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id, p_operation_kind, p_request_digest, p_snapshot) > 0 THEN
+        RAISE EXCEPTION 'delivery_record_revision takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    -- What the outbox carries today: each kind delivers the whole revision to the
+    -- environment's cell. A compensation must restore what was ACTIVE before the operation
+    -- it cancels (the model's CommitCancel), which the outbox cannot know yet.
+    IF p_operation_kind NOT IN ('deploy', 'rollback', 'promote', 'scale',
+        'domain', 'pause', 'resume', 'remove_app', 'run_definition') THEN
+        RAISE EXCEPTION 'delivery outbox does not carry operation kind %', p_operation_kind
+            USING ERRCODE = 'LD005';
+    END IF;
+    SELECT * INTO env FROM public.delivery_environments e
+    WHERE e.tenant_id = p_tenant_id AND e.environment_uid = p_environment_uid AND e.deleted_at IS NULL
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'delivery environment % is not live in tenant %', p_environment_uid, p_tenant_id
+            USING ERRCODE = 'LD001';
+    END IF;
+
+    SELECT * INTO rev FROM public.delivery_revisions r
+    WHERE r.tenant_id = p_tenant_id AND r.environment_uid = p_environment_uid AND r.operation_id = p_operation_id;
+    IF FOUND THEN
+        IF NOT COALESCE(rev.request_digest = p_request_digest AND rev.operation_kind = p_operation_kind, false) THEN
+            RAISE EXCEPTION 'operation % of environment % recorded revision % as % with another request',
+                p_operation_id, p_environment_uid, rev.revision, rev.operation_kind
+                USING ERRCODE = 'LD002';
+        END IF;
+        RETURN QUERY SELECT true, rev.environment_uid, rev.revision, rev.placement_epoch, rev.cell_id,
+            rev.operation_id, rev.operation_kind, rev.request_digest, rev.snapshot_digest;
+        RETURN;
+    END IF;
+
+    IF env.inflight_operation_id IS NOT NULL THEN
+        RAISE EXCEPTION 'environment % runs operation %', p_environment_uid, env.inflight_operation_id
+            USING ERRCODE = 'LD003';
+    END IF;
+    UPDATE public.delivery_environments e
+    SET last_revision = e.last_revision + 1,
+        inflight_operation_id = p_operation_id, inflight_operation_kind = p_operation_kind
+    WHERE e.environment_uid = env.environment_uid
+    RETURNING * INTO env;
+
+    INSERT INTO public.delivery_revisions (environment_uid, revision, tenant_id, placement_epoch, cell_id,
+        operation_id, operation_kind, request_digest, snapshot, snapshot_digest)
+    VALUES (env.environment_uid, env.last_revision, env.tenant_id, env.placement_epoch, env.cell_id,
+        p_operation_id, p_operation_kind, p_request_digest, p_snapshot, encode(sha256(p_snapshot), 'hex'))
+    RETURNING * INTO rev;
+
+    -- The cell must never be handed the older command again; the guard trigger drops its
+    -- claim. A pending command with a key at or above the new one stays, and the new
+    -- command then collides with it on the one-pending index.
+    UPDATE public.delivery_commands c
+    SET state = 'superseded', completed_at = clock_timestamp(), updated_at = clock_timestamp()
+    WHERE c.environment_uid = env.environment_uid AND c.cell_id = env.cell_id
+      AND c.state = 'pending'
+      AND (c.placement_epoch, c.revision) < (env.placement_epoch, env.last_revision);
+
+    INSERT INTO public.delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
+        revision_cell_id, kind, snapshot_digest, next_attempt_at)
+    VALUES (env.tenant_id, env.environment_uid, env.cell_id, env.placement_epoch, env.last_revision,
+        env.cell_id, 'apply', rev.snapshot_digest, clock_timestamp());
+
+    RETURN QUERY SELECT false, rev.environment_uid, rev.revision, rev.placement_epoch, rev.cell_id,
+        rev.operation_id, rev.operation_kind, rev.request_digest, rev.snapshot_digest;
+END
+$$;
+
+-- Name: delivery_environments; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_environments (
+    environment_uid uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    project_id text NOT NULL,
+    environment text NOT NULL,
+    cell_id text NOT NULL,
+    placement_epoch bigint DEFAULT 1 NOT NULL,
+    last_revision bigint DEFAULT 0 NOT NULL,
+    inflight_operation_id uuid,
+    inflight_operation_kind text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    deleted_at timestamp with time zone,
+    CONSTRAINT delivery_environments_environment_uid_check CHECK ((environment_uid <> '00000000-0000-0000-0000-000000000000'::uuid)),
+    CONSTRAINT delivery_environments_inflight_pair CHECK (((inflight_operation_id IS NULL) = (inflight_operation_kind IS NULL))),
+    CONSTRAINT delivery_environments_last_revision_check CHECK ((last_revision >= 0)),
+    CONSTRAINT delivery_environments_placement_epoch_check CHECK ((placement_epoch >= 1))
+);
+
+ALTER TABLE ONLY public.delivery_environments FORCE ROW LEVEL SECURITY;
+
+-- Name: delivery_register_environment(text, text, text, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_register_environment(p_tenant_id text, p_project_id text, p_environment text, p_cell_id text) RETURNS SETOF public.delivery_environments
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+    IF num_nulls(p_tenant_id, p_project_id, p_environment, p_cell_id) > 0 THEN
+        RAISE EXCEPTION 'delivery_register_environment takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    RETURN QUERY
+    INSERT INTO public.delivery_environments (tenant_id, project_id, environment, cell_id)
+    VALUES (p_tenant_id, p_project_id, p_environment, p_cell_id)
+    ON CONFLICT (tenant_id, project_id, environment) WHERE deleted_at IS NULL
+    DO UPDATE SET last_revision = public.delivery_environments.last_revision
+    RETURNING *;
+END
+$$;
+
+-- Name: delivery_report_status(text, uuid, text, bigint, bigint, bigint, bigint, bigint, boolean, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_report_status(p_cell_id text, p_environment_uid uuid, p_resource_uid text, p_seq bigint, p_epoch bigint, p_revision bigint, p_generation bigint, p_observed_generation bigint, p_ready boolean, p_snapshot_digest text) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE
+    cmd public.delivery_commands;
+    st  public.delivery_cell_states;
+BEGIN
+    IF num_nulls(p_cell_id, p_environment_uid, p_resource_uid, p_seq, p_epoch, p_revision, p_generation,
+                 p_observed_generation, p_ready, p_snapshot_digest) > 0 THEN
+        RAISE EXCEPTION 'delivery_report_status takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    IF p_resource_uid = '' OR p_seq < 1 OR p_epoch < 1 OR p_revision < 1
+       OR p_snapshot_digest !~ '^[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION 'delivery_report_status: an empty UID, a sequence, epoch or revision below 1, or a digest that is not hex SHA-256'
+            USING ERRCODE = 'LD006';
+    END IF;
+    -- FOR KEY SHARE waits for an acknowledgement of the command (FOR UPDATE) and lets the
+    -- outbox's own updates of a pending command through: a pending command can only be
+    -- acknowledged, and a command that left pending never changes again.
+    SELECT * INTO cmd FROM public.delivery_commands c
+    WHERE c.environment_uid = p_environment_uid AND c.cell_id = p_cell_id
+      AND c.placement_epoch = p_epoch AND c.revision = p_revision AND c.kind = 'apply'
+    FOR KEY SHARE;
+    IF NOT FOUND THEN
+        RETURN 'stale';
+    END IF;
+    SELECT * INTO st FROM public.delivery_cell_states s
+    WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id
+    FOR UPDATE;
+    IF FOUND AND st.accepted_seq >= p_seq THEN
+        RETURN 'stale';
+    END IF;
+    IF cmd.state = 'pending' THEN
+        IF cmd.snapshot_digest = p_snapshot_digest
+           AND NOT EXISTS (SELECT 1 FROM public.delivery_retired_uids r
+                           WHERE r.environment_uid = p_environment_uid AND r.cell_id = p_cell_id
+                             AND r.resource_uid = p_resource_uid) THEN
+            RETURN 'ahead';
+        END IF;
+        RETURN 'stale';
+    END IF;
+    -- An acknowledged command left a cell state behind in the same transaction.
+    IF NOT COALESCE(cmd.state = 'acknowledged' AND cmd.acked_resource_uid = p_resource_uid
+                    AND cmd.snapshot_digest = p_snapshot_digest
+                    AND st.bound_uid = p_resource_uid AND st.acked_epoch = p_epoch, false) THEN
+        RETURN 'stale';
+    END IF;
+    UPDATE public.delivery_cell_states s
+    SET accepted_seq = p_seq, status_uid = p_resource_uid, status_epoch = p_epoch,
+        status_revision = p_revision, status_generation = p_generation,
+        status_observed_generation = p_observed_generation, status_ready = p_ready,
+        status_digest = p_snapshot_digest, status_received_at = clock_timestamp(),
+        updated_at = clock_timestamp()
+    WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
+    RETURN 'accepted';
+END
+$_$;
+
+-- Name: delivery_settle_operation(text, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_settle_operation(p_tenant_id text, p_environment_uid uuid, p_operation_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+    IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id) > 0 THEN
+        RAISE EXCEPTION 'delivery_settle_operation takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    UPDATE public.delivery_environments e
+    SET inflight_operation_id = NULL, inflight_operation_kind = NULL
+    WHERE e.tenant_id = p_tenant_id AND e.environment_uid = p_environment_uid
+      AND e.inflight_operation_id = p_operation_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'operation % is not in flight in environment %', p_operation_id, p_environment_uid
+            USING ERRCODE = 'LD004';
+    END IF;
 END
 $$;
 
@@ -222,6 +717,25 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+
+-- Name: account_limit_overrides; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.account_limit_overrides (
+    account_id text NOT NULL,
+    metric text NOT NULL,
+    hard_limit integer NOT NULL,
+    reason text NOT NULL,
+    source text NOT NULL,
+    granted_by text NOT NULL,
+    granted_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone,
+    CONSTRAINT account_limit_overrides_check CHECK (((expires_at IS NULL) OR (expires_at > granted_at))),
+    CONSTRAINT account_limit_overrides_granted_by_check CHECK (((length(btrim(granted_by)) >= 1) AND (length(btrim(granted_by)) <= 200))),
+    CONSTRAINT account_limit_overrides_hard_limit_check CHECK ((hard_limit > 0)),
+    CONSTRAINT account_limit_overrides_metric_check CHECK ((metric = ANY (ARRAY['tenants'::text, 'projects'::text, 'environments'::text, 'seats'::text]))),
+    CONSTRAINT account_limit_overrides_reason_check CHECK (((length(btrim(reason)) >= 1) AND (length(btrim(reason)) <= 500))),
+    CONSTRAINT account_limit_overrides_source_check CHECK ((source ~ '^(operator|wave:[a-z0-9][a-z0-9-]{0,62})$'::text))
+);
 
 -- Name: account_members; Type: TABLE; Schema: public; Owner: -
 
@@ -375,6 +889,11 @@ CREATE TABLE public.builds (
     finished_at timestamp with time zone,
     bundle_digest text,
     project_ref text,
+    source_digest text,
+    source_size bigint,
+    CONSTRAINT builds_source_digest_check CHECK ((source_digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT builds_source_identity_whole CHECK (((source_digest IS NULL) = (source_size IS NULL))),
+    CONSTRAINT builds_source_size_check CHECK ((source_size > 0)),
     CONSTRAINT builds_status_check CHECK ((status = ANY (ARRAY['QUEUED'::text, 'RUNNING'::text, 'RELEASING'::text, 'SUCCEEDED'::text, 'FAILED'::text, 'CANCELLING'::text, 'CANCELLED'::text])))
 );
 
@@ -456,41 +975,72 @@ CREATE TABLE public.custom_domains (
 
 ALTER TABLE ONLY public.custom_domains FORCE ROW LEVEL SECURITY;
 
--- Name: platform_events; Type: TABLE; Schema: public; Owner: -
+-- Name: delivery_cell_states; Type: TABLE; Schema: public; Owner: -
 
-CREATE TABLE public.platform_events (
-    id bigint NOT NULL,
-    idempotency_key text NOT NULL,
-    event_type text NOT NULL,
+CREATE TABLE public.delivery_cell_states (
+    environment_uid uuid NOT NULL,
+    cell_id text NOT NULL,
     tenant_id text NOT NULL,
-    correlation_id text,
-    payload jsonb NOT NULL,
-    occurred_at timestamp with time zone DEFAULT now() NOT NULL,
-    drained_at timestamp with time zone,
-    source text NOT NULL,
-    CONSTRAINT platform_events_event_type_check CHECK ((event_type ~ '^[a-z][a-z_]*(\.[a-z][a-z_]*)+$'::text)),
-    CONSTRAINT platform_events_idempotency_key_check CHECK (((length(idempotency_key) >= 1) AND (length(idempotency_key) <= 200))),
-    CONSTRAINT platform_events_payload_check CHECK ((jsonb_typeof(payload) = 'object'::text)),
-    CONSTRAINT platform_events_source_check CHECK (((length(source) >= 1) AND (length(source) <= 253)))
+    bound_uid text NOT NULL,
+    acked_epoch bigint NOT NULL,
+    acked_revision bigint NOT NULL,
+    accepted_seq bigint DEFAULT 0 NOT NULL,
+    status_uid text,
+    status_epoch bigint,
+    status_revision bigint,
+    status_generation bigint,
+    status_observed_generation bigint,
+    status_ready boolean DEFAULT false NOT NULL,
+    status_digest text,
+    status_received_at timestamp with time zone,
+    bound_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT delivery_cell_states_accepted_seq_check CHECK ((accepted_seq >= 0)),
+    CONSTRAINT delivery_cell_states_acked_epoch_check CHECK ((acked_epoch >= 1)),
+    CONSTRAINT delivery_cell_states_acked_revision_check CHECK ((acked_revision >= 1)),
+    CONSTRAINT delivery_cell_states_bound_uid_check CHECK ((bound_uid <> ''::text)),
+    CONSTRAINT delivery_cell_states_status_from_bound CHECK (((status_uid IS NULL) OR (status_uid = bound_uid))),
+    CONSTRAINT delivery_cell_states_status_whole CHECK ((((status_uid IS NULL) = (status_epoch IS NULL)) AND ((status_uid IS NULL) = (status_revision IS NULL)) AND ((status_uid IS NULL) = (status_received_at IS NULL)) AND ((status_uid IS NOT NULL) OR (NOT status_ready))))
 );
 
-ALTER TABLE ONLY public.platform_events FORCE ROW LEVEL SECURITY;
+ALTER TABLE ONLY public.delivery_cell_states FORCE ROW LEVEL SECURITY;
 
--- Name: deploy_events; Type: VIEW; Schema: public; Owner: -
+-- Name: delivery_retired_uids; Type: TABLE; Schema: public; Owner: -
 
-CREATE VIEW public.deploy_events WITH (security_invoker='true') AS
- SELECT id,
-    idempotency_key AS transition_id,
-    event_type,
-    tenant_id,
-    COALESCE((payload ->> 'project'::text), ''::text) AS project_id,
-    COALESCE((payload ->> 'deploy_id'::text), ''::text) AS deploy_id,
-    correlation_id,
-    payload,
-    occurred_at,
-    drained_at
-   FROM public.platform_events
-  WHERE ((source = 'loop-runtime-api'::text) AND (event_type = ANY (ARRAY['deploy.succeeded'::text, 'deploy.failed'::text])));
+CREATE TABLE public.delivery_retired_uids (
+    environment_uid uuid NOT NULL,
+    cell_id text NOT NULL,
+    tenant_id text NOT NULL,
+    resource_uid text NOT NULL,
+    retired_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT delivery_retired_uids_resource_uid_check CHECK ((resource_uid <> ''::text))
+);
+
+ALTER TABLE ONLY public.delivery_retired_uids FORCE ROW LEVEL SECURITY;
+
+-- Name: delivery_revisions; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_revisions (
+    environment_uid uuid NOT NULL,
+    revision bigint NOT NULL,
+    tenant_id text NOT NULL,
+    placement_epoch bigint NOT NULL,
+    cell_id text NOT NULL,
+    operation_id uuid NOT NULL,
+    operation_kind text NOT NULL,
+    request_digest text NOT NULL,
+    snapshot bytea NOT NULL,
+    snapshot_digest text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT delivery_revisions_operation_id_check CHECK ((operation_id <> '00000000-0000-0000-0000-000000000000'::uuid)),
+    CONSTRAINT delivery_revisions_operation_kind_check CHECK ((operation_kind = ANY (ARRAY['deploy'::text, 'rollback'::text, 'promote'::text, 'scale'::text, 'domain'::text, 'pause'::text, 'resume'::text, 'remove_app'::text, 'compensation'::text, 'move'::text, 'delete'::text, 'run_definition'::text]))),
+    CONSTRAINT delivery_revisions_placement_epoch_check CHECK ((placement_epoch >= 1)),
+    CONSTRAINT delivery_revisions_request_digest_check CHECK ((request_digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT delivery_revisions_revision_check CHECK ((revision >= 1)),
+    CONSTRAINT delivery_revisions_snapshot_digest CHECK ((snapshot_digest = encode(sha256(snapshot), 'hex'::text)))
+);
+
+ALTER TABLE ONLY public.delivery_revisions FORCE ROW LEVEL SECURITY;
 
 -- Name: early_access_grants; Type: TABLE; Schema: public; Owner: -
 
@@ -814,6 +1364,26 @@ CREATE TABLE public.plan_limits (
     soft_limit integer
 );
 
+-- Name: platform_events; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.platform_events (
+    id bigint NOT NULL,
+    idempotency_key text NOT NULL,
+    event_type text NOT NULL,
+    tenant_id text NOT NULL,
+    correlation_id text,
+    payload jsonb NOT NULL,
+    occurred_at timestamp with time zone DEFAULT now() NOT NULL,
+    drained_at timestamp with time zone,
+    source text NOT NULL,
+    CONSTRAINT platform_events_event_type_check CHECK ((event_type ~ '^[a-z][a-z_]*(\.[a-z][a-z_]*)+$'::text)),
+    CONSTRAINT platform_events_idempotency_key_check CHECK (((length(idempotency_key) >= 1) AND (length(idempotency_key) <= 200))),
+    CONSTRAINT platform_events_payload_check CHECK ((jsonb_typeof(payload) = 'object'::text)),
+    CONSTRAINT platform_events_source_check CHECK (((length(source) >= 1) AND (length(source) <= 253)))
+);
+
+ALTER TABLE ONLY public.platform_events FORCE ROW LEVEL SECURITY;
+
 -- Name: platform_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 
 CREATE SEQUENCE public.platform_events_id_seq
@@ -1060,6 +1630,83 @@ CREATE TABLE public.secrets (
 
 ALTER TABLE ONLY public.secrets FORCE ROW LEVEL SECURITY;
 
+-- Name: source_archive_deletions; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.source_archive_deletions (
+    tenant_id text NOT NULL,
+    digest text NOT NULL,
+    object_id uuid NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT '-infinity'::timestamp with time zone NOT NULL,
+    last_error text,
+    CONSTRAINT source_archive_deletions_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT source_archive_deletions_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT source_archive_deletions_tenant_id_check CHECK ((tenant_id <> ''::text))
+);
+
+ALTER TABLE ONLY public.source_archive_deletions FORCE ROW LEVEL SECURITY;
+
+-- Name: source_archives; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.source_archives (
+    tenant_id text NOT NULL,
+    source_ref text NOT NULL,
+    digest text NOT NULL,
+    size_bytes bigint NOT NULL,
+    origin text NOT NULL,
+    commit_sha text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_used_at timestamp with time zone DEFAULT now() NOT NULL,
+    object_id uuid,
+    CONSTRAINT source_archives_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT source_archives_origin_check CHECK ((origin = ANY (ARRAY['upload'::text, 'github'::text]))),
+    CONSTRAINT source_archives_size_bytes_check CHECK ((size_bytes > 0)),
+    CONSTRAINT source_archives_source_ref_check CHECK ((source_ref <> ''::text))
+);
+
+ALTER TABLE ONLY public.source_archives FORCE ROW LEVEL SECURITY;
+
+-- Name: source_publications; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.source_publications (
+    publication_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    source_ref text NOT NULL,
+    digest text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_publications_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text))
+);
+
+ALTER TABLE ONLY public.source_publications FORCE ROW LEVEL SECURITY;
+
+-- Name: source_uploads; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.source_uploads (
+    id bigint NOT NULL,
+    tenant_id text NOT NULL,
+    source_ref text NOT NULL,
+    commit_sha text DEFAULT ''::text NOT NULL,
+    tree_modified boolean DEFAULT false NOT NULL,
+    uploaded_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_uploads_commit_sha_check CHECK (((commit_sha = ''::text) OR (commit_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'::text)))
+);
+
+ALTER TABLE ONLY public.source_uploads FORCE ROW LEVEL SECURITY;
+
+-- Name: source_uploads_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+
+CREATE SEQUENCE public.source_uploads_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+-- Name: source_uploads_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+
+ALTER SEQUENCE public.source_uploads_id_seq OWNED BY public.source_uploads.id;
+
 -- Name: sse_events; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.sse_events (
@@ -1120,6 +1767,26 @@ CREATE TABLE public.subscriptions (
 );
 
 ALTER TABLE ONLY public.subscriptions FORCE ROW LEVEL SECURITY;
+
+-- Name: team_invites; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.team_invites (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    email text NOT NULL,
+    role text NOT NULL,
+    invited_by text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    accepted_at timestamp with time zone,
+    accepted_by text,
+    CONSTRAINT team_invites_check CHECK ((expires_at > created_at)),
+    CONSTRAINT team_invites_check1 CHECK (((accepted_at IS NULL) = (accepted_by IS NULL))),
+    CONSTRAINT team_invites_email_check CHECK (((email = lower(btrim(email))) AND (email ~ '^[^@[:space:]]+@[^@[:space:]]+$'::text) AND (length(email) <= 320))),
+    CONSTRAINT team_invites_role_check CHECK ((role = ANY (ARRAY['admin'::text, 'member'::text])))
+);
+
+ALTER TABLE ONLY public.team_invites FORCE ROW LEVEL SECURITY;
 
 -- Name: tenant_members; Type: TABLE; Schema: public; Owner: -
 
@@ -1318,6 +1985,10 @@ ALTER TABLE ONLY public.audit_log ALTER COLUMN id SET DEFAULT nextval('public.au
 
 ALTER TABLE ONLY public.platform_events ALTER COLUMN id SET DEFAULT nextval('public.platform_events_id_seq'::regclass);
 
+-- Name: source_uploads id; Type: DEFAULT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.source_uploads ALTER COLUMN id SET DEFAULT nextval('public.source_uploads_id_seq'::regclass);
+
 -- Name: sse_events id; Type: DEFAULT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.sse_events ALTER COLUMN id SET DEFAULT nextval('public.sse_events_id_seq'::regclass);
@@ -1325,6 +1996,11 @@ ALTER TABLE ONLY public.sse_events ALTER COLUMN id SET DEFAULT nextval('public.s
 -- Name: work_queue id; Type: DEFAULT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.work_queue ALTER COLUMN id SET DEFAULT nextval('public.work_queue_id_seq'::regclass);
+
+-- Name: account_limit_overrides account_limit_overrides_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.account_limit_overrides
+    ADD CONSTRAINT account_limit_overrides_pkey PRIMARY KEY (account_id, metric);
 
 -- Name: account_members account_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -1400,6 +2076,76 @@ ALTER TABLE ONLY public.cost_counters
 
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_pkey PRIMARY KEY (id);
+
+-- Name: delivery_cell_states delivery_cell_states_bound_uid_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_cell_states
+    ADD CONSTRAINT delivery_cell_states_bound_uid_length CHECK ((octet_length(bound_uid) <= 128)) NOT VALID;
+
+-- Name: delivery_cell_states delivery_cell_states_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_cell_states
+    ADD CONSTRAINT delivery_cell_states_pkey PRIMARY KEY (environment_uid, cell_id);
+
+-- Name: delivery_cell_states delivery_cell_states_status_uid_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_cell_states
+    ADD CONSTRAINT delivery_cell_states_status_uid_length CHECK ((octet_length(status_uid) <= 128)) NOT VALID;
+
+-- Name: delivery_commands delivery_commands_acked_replaces_uid_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_commands
+    ADD CONSTRAINT delivery_commands_acked_replaces_uid_length CHECK ((octet_length(acked_replaces_uid) <= 128)) NOT VALID;
+
+-- Name: delivery_commands delivery_commands_acked_resource_uid_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_commands
+    ADD CONSTRAINT delivery_commands_acked_resource_uid_length CHECK ((octet_length(acked_resource_uid) <= 128)) NOT VALID;
+
+-- Name: delivery_commands delivery_commands_key; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_commands
+    ADD CONSTRAINT delivery_commands_key UNIQUE (environment_uid, cell_id, placement_epoch, revision, kind);
+
+-- Name: delivery_commands delivery_commands_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_commands
+    ADD CONSTRAINT delivery_commands_pkey PRIMARY KEY (id);
+
+-- Name: delivery_environments delivery_environments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_environments
+    ADD CONSTRAINT delivery_environments_pkey PRIMARY KEY (environment_uid);
+
+-- Name: delivery_environments delivery_environments_uid_tenant; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_environments
+    ADD CONSTRAINT delivery_environments_uid_tenant UNIQUE (environment_uid, tenant_id);
+
+-- Name: delivery_retired_uids delivery_retired_uids_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_retired_uids
+    ADD CONSTRAINT delivery_retired_uids_pkey PRIMARY KEY (environment_uid, cell_id, resource_uid);
+
+-- Name: delivery_retired_uids delivery_retired_uids_resource_uid_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_retired_uids
+    ADD CONSTRAINT delivery_retired_uids_resource_uid_length CHECK ((octet_length(resource_uid) <= 128)) NOT VALID;
+
+-- Name: delivery_revisions delivery_revisions_command_key; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_revisions
+    ADD CONSTRAINT delivery_revisions_command_key UNIQUE (environment_uid, revision, tenant_id, placement_epoch, cell_id, snapshot_digest);
+
+-- Name: delivery_revisions delivery_revisions_operation; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_revisions
+    ADD CONSTRAINT delivery_revisions_operation UNIQUE (environment_uid, operation_id);
+
+-- Name: delivery_revisions delivery_revisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_revisions
+    ADD CONSTRAINT delivery_revisions_pkey PRIMARY KEY (environment_uid, revision);
 
 -- Name: early_access_grants early_access_grants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -1596,6 +2342,26 @@ ALTER TABLE ONLY public.secrets
 ALTER TABLE ONLY public.secrets
     ADD CONSTRAINT secrets_tenant_id_project_id_environment_app_name_key UNIQUE (tenant_id, project_id, environment, app, name);
 
+-- Name: source_archive_deletions source_archive_deletions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.source_archive_deletions
+    ADD CONSTRAINT source_archive_deletions_pkey PRIMARY KEY (tenant_id, object_id);
+
+-- Name: source_archives source_archives_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.source_archives
+    ADD CONSTRAINT source_archives_pkey PRIMARY KEY (tenant_id, source_ref);
+
+-- Name: source_publications source_publications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.source_publications
+    ADD CONSTRAINT source_publications_pkey PRIMARY KEY (publication_id);
+
+-- Name: source_uploads source_uploads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.source_uploads
+    ADD CONSTRAINT source_uploads_pkey PRIMARY KEY (id);
+
 -- Name: sse_events sse_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.sse_events
@@ -1620,6 +2386,11 @@ ALTER TABLE ONLY public.subscriptions
 
 ALTER TABLE ONLY public.subscriptions
     ADD CONSTRAINT subscriptions_pkey PRIMARY KEY (id);
+
+-- Name: team_invites team_invites_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.team_invites
+    ADD CONSTRAINT team_invites_pkey PRIMARY KEY (id);
 
 -- Name: tenant_members tenant_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -1730,6 +2501,10 @@ CREATE INDEX idx_builds_processing_since ON public.builds USING btree (processin
 
 CREATE INDEX idx_builds_project_ref ON public.builds USING btree (project_ref, created_at DESC);
 
+-- Name: idx_builds_tenant_commit; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_builds_tenant_commit ON public.builds USING btree (tenant_id, commit_sha);
+
 -- Name: idx_builds_tenant_project; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_builds_tenant_project ON public.builds USING btree (tenant_id, project_id, created_at DESC);
@@ -1761,6 +2536,10 @@ CREATE INDEX idx_custom_domains_status ON public.custom_domains USING btree (sta
 -- Name: idx_custom_domains_tenant_project_app_env; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_custom_domains_tenant_project_app_env ON public.custom_domains USING btree (tenant_id, project_name, app_name, environment);
+
+-- Name: idx_delivery_commands_due; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_delivery_commands_due ON public.delivery_commands USING btree (cell_id, next_attempt_at) WHERE (state = 'pending'::text);
 
 -- Name: idx_env_targets_last_replicas_ready_at; Type: INDEX; Schema: public; Owner: -
 
@@ -1974,6 +2753,26 @@ CREATE INDEX idx_secrets_lookup ON public.secrets USING btree (tenant_id, projec
 
 CREATE INDEX idx_secrets_tenant_project_env ON public.secrets USING btree (tenant_id, project_id, environment);
 
+-- Name: idx_source_archives_digest; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_source_archives_digest ON public.source_archives USING btree (tenant_id, digest);
+
+-- Name: idx_source_archives_object; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_source_archives_object ON public.source_archives USING btree (tenant_id, object_id) WHERE (object_id IS NOT NULL);
+
+-- Name: idx_source_publications_created; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_source_publications_created ON public.source_publications USING btree (created_at);
+
+-- Name: idx_source_publications_digest; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_source_publications_digest ON public.source_publications USING btree (tenant_id, digest);
+
+-- Name: idx_source_uploads_ref; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_source_uploads_ref ON public.source_uploads USING btree (tenant_id, source_ref, id DESC);
+
 -- Name: idx_sse_events_build; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_sse_events_build ON public.sse_events USING btree (build_id, id);
@@ -1989,6 +2788,10 @@ CREATE INDEX idx_subscriptions_stripe_customer ON public.subscriptions USING btr
 -- Name: idx_subscriptions_tenant; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_subscriptions_tenant ON public.subscriptions USING btree (tenant_id);
+
+-- Name: idx_team_invites_pending_email; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_team_invites_pending_email ON public.team_invites USING btree (email) WHERE (accepted_at IS NULL);
 
 -- Name: idx_tenant_members_user; Type: INDEX; Schema: public; Owner: -
 
@@ -2082,6 +2885,14 @@ CREATE INDEX storage_objects_tenant_usage ON public.storage_objects USING btree 
 
 CREATE UNIQUE INDEX uniq_preview_active_per_pr ON public.preview_environments USING btree (tenant_id, project_id, pr_number) WHERE (deleted_at IS NULL);
 
+-- Name: uq_delivery_commands_pending; Type: INDEX; Schema: public; Owner: -
+
+CREATE UNIQUE INDEX uq_delivery_commands_pending ON public.delivery_commands USING btree (environment_uid, cell_id) WHERE (state = 'pending'::text);
+
+-- Name: uq_delivery_environments_live; Type: INDEX; Schema: public; Owner: -
+
+CREATE UNIQUE INDEX uq_delivery_environments_live ON public.delivery_environments USING btree (tenant_id, project_id, environment) WHERE (deleted_at IS NULL);
+
 -- Name: uq_lens_fired_alerts_transition; Type: INDEX; Schema: public; Owner: -
 
 CREATE UNIQUE INDEX uq_lens_fired_alerts_transition ON public.lens_fired_alerts USING btree (rule_id, transition_id);
@@ -2090,13 +2901,21 @@ CREATE UNIQUE INDEX uq_lens_fired_alerts_transition ON public.lens_fired_alerts 
 
 CREATE UNIQUE INDEX uq_project_deletions_active ON public.project_deletions USING btree (tenant_id, project_id, environment) WHERE (state = 'deleting'::text);
 
+-- Name: uq_team_invites_pending; Type: INDEX; Schema: public; Owner: -
+
+CREATE UNIQUE INDEX uq_team_invites_pending ON public.team_invites USING btree (tenant_id, email) WHERE (accepted_at IS NULL);
+
 -- Name: accounts accounts_add_owner_member; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER accounts_add_owner_member AFTER INSERT ON public.accounts FOR EACH ROW EXECUTE FUNCTION public.account_members_add_owner();
 
--- Name: deploy_events deploy_events_append; Type: TRIGGER; Schema: public; Owner: -
+-- Name: delivery_commands delivery_commands_guard; Type: TRIGGER; Schema: public; Owner: -
 
-CREATE TRIGGER deploy_events_append INSTEAD OF INSERT ON public.deploy_events FOR EACH ROW EXECUTE FUNCTION public.deploy_events_append();
+CREATE TRIGGER delivery_commands_guard BEFORE UPDATE ON public.delivery_commands FOR EACH ROW EXECUTE FUNCTION public.delivery_commands_guard();
+
+-- Name: delivery_environments delivery_environments_guard; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER delivery_environments_guard BEFORE UPDATE ON public.delivery_environments FOR EACH ROW EXECUTE FUNCTION public.delivery_environments_guard();
 
 -- Name: releases releases_attestation_url_audit; Type: TRIGGER; Schema: public; Owner: -
 
@@ -2150,6 +2969,11 @@ CREATE CONSTRAINT TRIGGER trg_secrets_audit AFTER INSERT OR DELETE OR UPDATE ON 
 
 CREATE CONSTRAINT TRIGGER trg_tenant_members_audit AFTER INSERT OR DELETE OR UPDATE ON public.tenant_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.audit_sensitive_mutation();
 
+-- Name: account_limit_overrides account_limit_overrides_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.account_limit_overrides
+    ADD CONSTRAINT account_limit_overrides_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE CASCADE;
+
 -- Name: account_members account_members_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.account_members
@@ -2199,6 +3023,46 @@ ALTER TABLE ONLY public.cost_counters
 
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT;
+
+-- Name: delivery_cell_states delivery_cell_states_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_cell_states
+    ADD CONSTRAINT delivery_cell_states_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
+
+-- Name: delivery_cell_states delivery_cell_states_environment; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_cell_states
+    ADD CONSTRAINT delivery_cell_states_environment FOREIGN KEY (environment_uid, tenant_id) REFERENCES public.delivery_environments(environment_uid, tenant_id) ON DELETE RESTRICT;
+
+-- Name: delivery_commands delivery_commands_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_commands
+    ADD CONSTRAINT delivery_commands_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
+
+-- Name: delivery_commands delivery_commands_revision; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_commands
+    ADD CONSTRAINT delivery_commands_revision FOREIGN KEY (environment_uid, revision, tenant_id, placement_epoch, revision_cell_id, snapshot_digest) REFERENCES public.delivery_revisions(environment_uid, revision, tenant_id, placement_epoch, cell_id, snapshot_digest) ON DELETE RESTRICT;
+
+-- Name: delivery_environments delivery_environments_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_environments
+    ADD CONSTRAINT delivery_environments_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
+
+-- Name: delivery_retired_uids delivery_retired_uids_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_retired_uids
+    ADD CONSTRAINT delivery_retired_uids_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
+
+-- Name: delivery_retired_uids delivery_retired_uids_environment; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_retired_uids
+    ADD CONSTRAINT delivery_retired_uids_environment FOREIGN KEY (environment_uid, tenant_id) REFERENCES public.delivery_environments(environment_uid, tenant_id) ON DELETE RESTRICT;
+
+-- Name: delivery_revisions delivery_revisions_environment; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_revisions
+    ADD CONSTRAINT delivery_revisions_environment FOREIGN KEY (environment_uid, tenant_id) REFERENCES public.delivery_environments(environment_uid, tenant_id) ON DELETE RESTRICT;
 
 -- Name: environment_demands environment_demands_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -2360,6 +3224,21 @@ ALTER TABLE ONLY public.rollbacks
 ALTER TABLE ONLY public.scale_sync_queue
     ADD CONSTRAINT scale_sync_queue_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
+-- Name: source_archives source_archives_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.source_archives
+    ADD CONSTRAINT source_archives_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+-- Name: source_publications source_publications_tenant_id_source_ref_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.source_publications
+    ADD CONSTRAINT source_publications_tenant_id_source_ref_fkey FOREIGN KEY (tenant_id, source_ref) REFERENCES public.source_archives(tenant_id, source_ref) ON DELETE CASCADE;
+
+-- Name: source_uploads source_uploads_tenant_id_source_ref_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.source_uploads
+    ADD CONSTRAINT source_uploads_tenant_id_source_ref_fkey FOREIGN KEY (tenant_id, source_ref) REFERENCES public.source_archives(tenant_id, source_ref) ON DELETE CASCADE;
+
 -- Name: subscriptions subscriptions_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.subscriptions
@@ -2369,6 +3248,11 @@ ALTER TABLE ONLY public.subscriptions
 
 ALTER TABLE ONLY public.subscriptions
     ADD CONSTRAINT subscriptions_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT;
+
+-- Name: team_invites team_invites_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.team_invites
+    ADD CONSTRAINT team_invites_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
 -- Name: tenant_members tenant_members_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -2523,6 +3407,78 @@ CREATE POLICY custom_domains_tenant_isolation ON public.custom_domains USING ((t
 -- Name: custom_domains custom_domains_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY custom_domains_worker_cross_tenant ON public.custom_domains TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: delivery_cell_states; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_cell_states ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_cell_states delivery_cell_states_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_cell_states_tenant_isolation ON public.delivery_cell_states USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_cell_states delivery_cell_states_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_cell_states_worker_functions ON public.delivery_cell_states TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: delivery_commands; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_commands ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_commands delivery_commands_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_commands_tenant_isolation ON public.delivery_commands USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_commands delivery_commands_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_commands_worker_cross_tenant ON public.delivery_commands FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: delivery_commands delivery_commands_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_commands_worker_functions ON public.delivery_commands TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: delivery_environments; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_environments ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_environments delivery_environments_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_environments_tenant_isolation ON public.delivery_environments USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_environments delivery_environments_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_environments_worker_cross_tenant ON public.delivery_environments FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: delivery_environments delivery_environments_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_environments_worker_functions ON public.delivery_environments TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: delivery_retired_uids; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_retired_uids ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_retired_uids delivery_retired_uids_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_retired_uids_tenant_isolation ON public.delivery_retired_uids USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_retired_uids delivery_retired_uids_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_retired_uids_worker_functions ON public.delivery_retired_uids TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: delivery_revisions; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_revisions ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_revisions delivery_revisions_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_revisions_tenant_isolation ON public.delivery_revisions USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_revisions delivery_revisions_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_revisions_worker_cross_tenant ON public.delivery_revisions FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: delivery_revisions delivery_revisions_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_revisions_worker_functions ON public.delivery_revisions TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
 
 -- Name: environment_demands; Type: ROW SECURITY; Schema: public; Owner: -
 
@@ -2852,6 +3808,54 @@ CREATE POLICY secrets_tenant_isolation ON public.secrets USING ((tenant_id = cur
 
 CREATE POLICY secrets_worker_cross_tenant ON public.secrets TO loop_runtime_worker USING (true) WITH CHECK (true);
 
+-- Name: source_archive_deletions; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.source_archive_deletions ENABLE ROW LEVEL SECURITY;
+
+-- Name: source_archive_deletions source_archive_deletions_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY source_archive_deletions_tenant_isolation ON public.source_archive_deletions USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: source_archive_deletions source_archive_deletions_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY source_archive_deletions_worker_cross_tenant ON public.source_archive_deletions TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: source_archives; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.source_archives ENABLE ROW LEVEL SECURITY;
+
+-- Name: source_archives source_archives_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY source_archives_tenant_isolation ON public.source_archives USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: source_archives source_archives_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY source_archives_worker_cross_tenant ON public.source_archives TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: source_publications; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.source_publications ENABLE ROW LEVEL SECURITY;
+
+-- Name: source_publications source_publications_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY source_publications_tenant_isolation ON public.source_publications USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: source_publications source_publications_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY source_publications_worker_cross_tenant ON public.source_publications TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: source_uploads; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.source_uploads ENABLE ROW LEVEL SECURITY;
+
+-- Name: source_uploads source_uploads_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY source_uploads_tenant_isolation ON public.source_uploads USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: source_uploads source_uploads_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY source_uploads_worker_cross_tenant ON public.source_uploads TO loop_runtime_worker USING (true) WITH CHECK (true);
+
 -- Name: subscriptions; Type: ROW SECURITY; Schema: public; Owner: -
 
 ALTER TABLE public.subscriptions ENABLE ROW LEVEL SECURITY;
@@ -2867,6 +3871,18 @@ CREATE POLICY subscriptions_tenant_isolation ON public.subscriptions USING ((ten
 -- Name: subscriptions subscriptions_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY subscriptions_worker_cross_tenant ON public.subscriptions TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: team_invites; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.team_invites ENABLE ROW LEVEL SECURITY;
+
+-- Name: team_invites team_invites_cloud_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY team_invites_cloud_cross_tenant ON public.team_invites TO loop_console USING (true) WITH CHECK (true);
+
+-- Name: team_invites team_invites_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY team_invites_tenant_isolation ON public.team_invites USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
 
 -- Name: tenant_members; Type: ROW SECURITY; Schema: public; Owner: -
 

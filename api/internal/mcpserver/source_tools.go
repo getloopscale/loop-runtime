@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/getloopscale/loop-runtime/pkg/sourceupload"
 )
 
 // Limits of deploy_from_source. A tool call carries the whole source in one message, so
@@ -270,18 +272,18 @@ func registerSourceTools(s *mcp.Server, e *Engine) {
 		if upload.Status < 200 || upload.Status > 299 {
 			return engineResult(upload), nil, nil
 		}
-		var uploaded struct {
-			CommitSHA string `json:"commit_sha"`
-		}
-		if err := json.Unmarshal(upload.Body, &uploaded); err != nil || uploaded.CommitSHA == "" {
-			return toolError("the upload answered no source id: %s", apiErrorMessage(upload.Body)), nil, nil
+		// A build names only a source the answer pins: ch- and the digest of the
+		// archive the API stored, with its size and apps.
+		sourceID, err := sourceupload.CheckAnswer(upload.Body)
+		if err != nil {
+			return toolError("no build was submitted: %v", err), nil, nil
 		}
 		build, err := e.Do(ctx, p, engineRequest{
 			Method: http.MethodPost, Path: "/api/v1/builds", IdempotencyKey: newIdempotencyKey(),
-			Body: map[string]any{"project_id": in.Project, "environment": environment, "commit_sha": uploaded.CommitSHA, "apps": apps},
+			Body: map[string]any{"project_id": in.Project, "environment": environment, "commit_sha": sourceID, "apps": apps},
 		})
 		if err != nil {
-			return toolError("the source %s was uploaded, but the build could not be submitted: %v", uploaded.CommitSHA, err), nil, nil
+			return toolError("the source %s was uploaded, but the build could not be submitted: %v", sourceID, err), nil, nil
 		}
 		if build.Status < 200 || build.Status > 299 {
 			return engineResult(build), nil, nil
@@ -290,7 +292,7 @@ func registerSourceTools(s *mcp.Server, e *Engine) {
 		if err := json.Unmarshal(build.Body, &answer); err != nil {
 			return toolError("unreadable build answer: %v", err), nil, nil
 		}
-		answer["source_id"] = uploaded.CommitSHA
+		answer["source_id"] = sourceID
 		out, _ := json.Marshal(answer)
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(out)}}}, nil, nil
 	})

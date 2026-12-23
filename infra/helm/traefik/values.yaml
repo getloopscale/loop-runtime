@@ -60,6 +60,20 @@ service:
   spec:
     type: LoadBalancer
 
+# The API, on an entry point that listens on the pod's loopback only (routerapi,
+# 127.0.0.1:9001, in additionalArguments) and serves /api alone. The cell operator reads each
+# replica's /api/rawdata through a port forward before it retires a Service, to know no replica
+# still routes to it: only a client allowed to create pods/portforward in this namespace
+# reaches it, and nothing reaches it over the network. The chart needs api.dashboard on to
+# render the route; the route leaves /dashboard out.
+api:
+  dashboard: true
+ingressRoute:
+  dashboard:
+    enabled: true
+    matchRule: PathPrefix(`/api`)
+    entryPoints: ["routerapi"]
+
 providers:
   kubernetesIngress:
     enabled: true
@@ -125,6 +139,7 @@ ports:
 # readTimeout=60s (request body), web entryPoint=10s (ACME HTTP-01 + 80→443
 # redirect), and dialTimeout=30s preserved — none of those affect streaming.
 additionalArguments:
+  - "--entryPoints.routerapi.address=127.0.0.1:9001/tcp"
   - "--entryPoints.websecure.transport.respondingTimeouts.readTimeout=60s"
   - "--entryPoints.websecure.transport.respondingTimeouts.writeTimeout=300s"
   - "--entryPoints.websecure.transport.respondingTimeouts.idleTimeout=600s"

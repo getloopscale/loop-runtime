@@ -85,6 +85,14 @@ DELETE FROM tenant_members
 WHERE tenant_id = ANY($1::text[]);
 
 -- tenantpredicate:exempt
+-- name: AdminLockTenantsForEviction :many
+-- First step of an eviction: locks the tenants rows, in id order so two evictions cannot
+-- deadlock. A row inserted under a tenant (a source archive's reservation) takes a key
+-- share lock on it, so it waits for the eviction and then fails, and nothing the eviction
+-- listed can be added to behind it.
+SELECT id FROM tenants WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE;
+
+-- tenantpredicate:exempt
 -- name: AdminEvictTenants :execrows
 -- Step 8 of 8 — final hard delete of the tenants row. Uses `id` (the
 -- self-table identity column) per TenantSelfTable convention.

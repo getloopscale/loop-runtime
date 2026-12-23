@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Copyright 2025-2026 The LoopRuntime Authors
-# Creates the kind cluster the operator apply tests run against: the Kubernetes version of the
-# cells, the API server audit log, and the controllers a cell runs (cert-manager, Traefik,
-# External Secrets, KEDA, Argo Rollouts) at the chart versions the cell helmfile installs,
-# with the platform's own values. Every chart package is checked against its sha256 before
-# helm reads it.
+# Creates the kind cluster the operator kind tests run against: the Kubernetes version of the
+# cells, the API server audit log with the policy EKS uses, and the controllers the tests
+# need from a cell (cert-manager, Traefik with two replicas, the Argo Rollouts controller, which
+# runs AnalysisRuns, and KEDA) at the chart versions the cell helmfile installs, with the
+# platform's own values. Every chart package is checked against its sha256 before helm reads
+# it, and every controller image against the digest images.lock pins.
 #
 # Usage: install.sh <cluster name>
 set -euo pipefail
@@ -51,6 +52,14 @@ fetch() {
 }
 
 kind create cluster --name "$cluster" --config "$here/kind.yaml" --wait 120s
+
+# The tests read the in-flight sidecars as the operator does, at the pods' addresses, but they
+# run on the runner: route the node's pod range through the node. A route the host already has
+# to that range is not replaced: the install stops instead.
+node_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$node")
+pod_cidr=$(kubectl get node "$node" -o jsonpath='{.spec.podCIDR}')
+[ -n "$node_ip" ] && [ -n "$pod_cidr" ] || { echo "no address or pod range for $node" >&2; exit 1; }
+sudo ip route add "$pod_cidr" via "$node_ip"
 
 # Audit log. kubeadm's API differs between versions, so the flags go into the static pod
 # manifest directly; the kubelet restarts the API server with them.
@@ -98,38 +107,6 @@ helm install traefik "$work/traefik.tgz" --namespace traefik --create-namespace 
   --set image.tag="$(pinned mirror.gcr.io/library/traefik)" \
   --wait --timeout 5m
 
-v=$(chart_version external-secrets/external-secrets)
-fetch external-secrets.tgz \
-  "https://github.com/external-secrets/external-secrets/releases/download/helm-chart-$v/external-secrets-$v.tgz" \
-  "$(locked_sha external-secrets "$v")"
-helm install external-secrets "$work/external-secrets.tgz" --namespace external-secrets --create-namespace \
-  --values "$repo/infra/helm/external-secrets/values.yaml" \
-  --set image.repository=oci.external-secrets.io/external-secrets/external-secrets \
-  --set image.tag="$(pinned oci.external-secrets.io/external-secrets/external-secrets)" \
-  --set webhook.image.repository=oci.external-secrets.io/external-secrets/external-secrets \
-  --set webhook.image.tag="$(pinned oci.external-secrets.io/external-secrets/external-secrets)" \
-  --set certController.image.repository=oci.external-secrets.io/external-secrets/external-secrets \
-  --set certController.image.tag="$(pinned oci.external-secrets.io/external-secrets/external-secrets)" \
-  --wait --timeout 5m
-
-v=$(chart_version kedacore/keda)
-fetch keda.tgz "https://kedacore.github.io/charts/keda-$v.tgz" "$(locked_sha keda "$v")"
-helm install keda "$work/keda.tgz" --namespace keda --create-namespace \
-  --values "$repo/infra/helm/keda/values.yaml" \
-  --set image.keda.tag="$(pinned ghcr.io/kedacore/keda)" \
-  --set image.metricsApiServer.tag="$(pinned ghcr.io/kedacore/keda-metrics-apiserver)" \
-  --set image.webhooks.tag="$(pinned ghcr.io/kedacore/keda-admission-webhooks)" \
-  --wait --timeout 5m
-
-# The HTTPScaledObject kind of keda-add-ons-http 0.8.0, which the type matrix lists: the
-# absence check walks every kind of the matrix and reads a kind the cluster does not serve as
-# indeterminate. Only its CRD is installed; no test creates one.
-fetch httpscaledobjects.yaml \
-  "https://raw.githubusercontent.com/kedacore/http-add-on/v0.8.0/config/crd/bases/http.keda.sh_httpscaledobjects.yaml" \
-  f310bd57b1fd4199ed11ea34c5add0dbdf29c7f504777b4535554a7fd635fd94
-kubectl apply --server-side -f "$work/httpscaledobjects.yaml"
-kubectl wait --for condition=established --timeout=60s crd/httpscaledobjects.http.keda.sh
-
 # The platform's wrapper chart, with the dependency its Chart.lock names. The package digest
 # is the one argo-helm's index.yaml publishes for argo-rollouts 2.38.1 (Argo Rollouts 1.7.2).
 rollouts_version=$(yq -e '.dependencies[] | select(.name == "argo-rollouts") | .version' "$repo/infra/helm/argo-rollouts/Chart.lock")
@@ -144,10 +121,65 @@ helm install argo-rollouts "$work/argo-rollouts-wrapper" --namespace argo-rollou
   --set argo-rollouts.controller.image.tag="$(pinned quay.io/argoproj/argo-rollouts)" \
   --wait --timeout 5m
 
-# Every controller container runs one of the pinned images, by the digest the node pulled, and
-# every pinned image runs.
-for ns in cert-manager traefik external-secrets keda argo-rollouts; do
-  kubectl get pods -n "$ns" -o jsonpath='{range .items[*].status.containerStatuses[*]}{.imageID}{"\n"}{end}'
+# KEDA, the autoscaler of every workload of a cell, with the platform's values: the scale tests
+# run its real ScaledObject controller and the HPA it derives.
+v=$(chart_version kedacore/keda)
+fetch keda.tgz "https://kedacore.github.io/charts/keda-$v.tgz" "$(locked_sha keda "$v")"
+helm install keda "$work/keda.tgz" --namespace keda --create-namespace \
+  --values "$repo/infra/helm/keda/values.yaml" --set image.pullPolicy=IfNotPresent \
+  --set image.keda.tag="$(pinned ghcr.io/kedacore/keda)" \
+  --set image.metricsApiServer.tag="$(pinned ghcr.io/kedacore/keda-metrics-apiserver)" \
+  --set image.webhooks.tag="$(pinned ghcr.io/kedacore/keda-admission-webhooks)" \
+  --wait --timeout 5m
+
+# The cell delivery RBAC, rendered by helm from the chart the cell helmfile installs: the
+# ClusterRoles and Roles of the operator and the agent. The tests bind each run's operator to the
+# operator's roles, so it holds exactly what production grants.
+kubectl create namespace loop-runtime-system
+helm dependency build "$repo/charts/loop-runtime-admission-policies" >/dev/null
+helm template loop-runtime-admission-policies "$repo/charts/loop-runtime-admission-policies" \
+  --namespace loop-runtime-system --show-only templates/rbac-cell-delivery.yaml >"$work/rbac-cell-delivery.yaml"
+for role in clusterrole/loop-runtime-delivery-operator clusterrole/loop-runtime-delivery-operator-inventory \
+  role/loop-runtime-delivery-operator-record role/loop-runtime-delivery-operator-routers; do
+  grep -q "name: ${role#*/}$" "$work/rbac-cell-delivery.yaml" || { echo "the chart renders no $role" >&2; exit 1; }
+done
+kubectl apply -f "$work/rbac-cell-delivery.yaml"
+
+# The in-flight sidecar of the backend pods, pulled by its pinned digest: a pod that prints its
+# version, so the check below sees the digest the node pulled.
+kubectl create namespace kind-images
+kubectl -n kind-images run envoy --restart=Never --image="mirror.gcr.io/envoyproxy/envoy:$(pinned mirror.gcr.io/envoyproxy/envoy)" -- --version
+kubectl -n kind-images wait --for=jsonpath='{.status.phase}'=Succeeded pod/envoy --timeout=180s
+
+# The app of the backend pods (operators/internal/kindtest/backend), built from this checkout and
+# loaded into the node, never pulled. Its tag is the binary's SHA-256, and the tests read the
+# reference from KIND_BACKEND_IMAGE, as the awsemulator tests read the API image they build.
+mkdir -p "$work/backend-image"
+(cd "$repo/operators" && CGO_ENABLED=0 GOWORK=off go build -trimpath -o "$work/backend-image/backend" ./internal/kindtest/backend)
+printf 'FROM scratch\nCOPY backend /backend\nUSER 65532\nENTRYPOINT ["/backend"]\n' >"$work/backend-image/Dockerfile"
+backend_image="localhost/loop-runtime-kind-backend:$(sha256sum "$work/backend-image/backend" | cut -c1-16)"
+docker build -q -t "$backend_image" "$work/backend-image"
+kind load docker-image "$backend_image" --name "$cluster"
+echo "KIND_BACKEND_IMAGE=$backend_image"
+if [ -n "${GITHUB_ENV:-}" ]; then echo "KIND_BACKEND_IMAGE=$backend_image" >>"$GITHUB_ENV"; fi
+
+# Every controller container, init containers included, runs one of the pinned images, by the
+# digest the node pulled, and every pinned image runs. The containers come from each pod's
+# spec, so a declared container the status does not report yet is listed with no imageID and
+# fails the check instead of going unseen.
+for ns in cert-manager traefik argo-rollouts keda kind-images; do
+  kubectl get pods -n "$ns" -o json | jq -r '
+    .items[] | . as $pod
+    | ((.status.initContainerStatuses // []) + (.status.containerStatuses // [])) as $statuses
+    | ((.spec.initContainers // []) + .spec.containers)[] | .name as $name
+    | [$pod.metadata.name + "/" + $name, ([$statuses[] | select(.name == $name) | .imageID][0] // "")]
+    | @tsv'
 done | bash "$here/check-images.sh" "$images"
+
+# Two Traefik replicas, each ready: the routing tests tell one router from the other.
+[ "$(kubectl -n traefik get deploy traefik -o jsonpath='{.status.readyReplicas}')" = 2 ] || {
+  echo "Traefik does not run two ready replicas" >&2
+  exit 1
+}
 
 kubectl get pods -A

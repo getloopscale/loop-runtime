@@ -277,6 +277,8 @@ func setupOrchestrator(
 	// to a project or environment being deleted.
 	projectDeletionStore := &store.PostgresProjectDeletionStore{DB: dbAdapter}
 	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		// A build resolves its source reference to the archive it downloads.
+		Sources:           stores.SourceArchives,
 		Deletions:         projectDeletionStore,
 		BuildStore:        stores.BuildStore,
 		ReleaseStore:      stores.ReleaseStore,
@@ -305,8 +307,8 @@ func setupOrchestrator(
 		// J-16 slice 3 (MEET-2026-07-04-001): deploy.failed outbox emit on the
 		// build-completed FAILED path.
 		DeployEventStore: store.NewDeployEventStoreSqlc(),
-		// A second build of a commit reuses the images an earlier build of it
-		// signed: the commit-SHA tag is immutable, so a rebuild cannot be pushed.
+		// A second build of a commit and source archive reuses the images an
+		// earlier build of them signed, by digest, instead of building them again.
 		SignedImages: signedImages,
 	})
 

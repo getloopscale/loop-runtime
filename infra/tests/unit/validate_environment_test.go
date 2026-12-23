@@ -57,6 +57,7 @@ func (r validateRun) journeys() []string {
 
 const recordSuite = `for g in "${JOURNEY_GROUPS[@]}"; do echo "$g"; done >"$RECORD/groups"
 env | grep ^LOOP_RUNTIME_DOGFOOD_ >"$RECORD/env"
+echo "${JOURNEY_GROUPS_DEADLINE:-} ${JOURNEY_GROUPS_DURATIONS:-}" >"$RECORD/plan"
 `
 
 // runValidate runs script with commands of the machine replaced: aws writes a secret,
@@ -266,6 +267,28 @@ func TestStagingLeavesNoJourneyOut(t *testing.T) {
 	}
 }
 
+// The early access waves journey reads the console's first wave, so it runs only where the
+// console's values name one.
+func TestTheEarlyAccessWavesJourneyRunsOnlyWhereTheConsoleNamesAFirstWave(t *testing.T) {
+	runs := map[string][]string{
+		"staging": stagingRun(t).journeys(),
+		"preprod": runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}).journeys(),
+	}
+	wave := regexp.MustCompile(`(?m)^\s*earlyAccessFirstWave:\s*"[a-z0-9][a-z0-9-]*"`)
+	for environment, journeys := range runs {
+		values, err := os.ReadFile(filepath.Join(repoRoot(), "infra/helmfile/values", environment, "loop-console.yaml.gotmpl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(journeys, "early-access-waves") && !wave.Match(values) {
+			t.Errorf("%s runs early-access-waves, but its console names no first wave", environment)
+		}
+	}
+	if !slices.Contains(runs["staging"], "early-access-waves") {
+		t.Error("staging does not run early-access-waves")
+	}
+}
+
 // Preprod runs what staging runs, less the journeys its settings declare with a reason, and the
 // run's log names each one.
 func TestPreprodRunsStagingsJourneysLessTheDeclaredOnes(t *testing.T) {
@@ -285,8 +308,8 @@ func TestPreprodRunsStagingsJourneysLessTheDeclaredOnes(t *testing.T) {
 	if !slices.Equal(got, staging.journeys()) {
 		t.Errorf("preprod runs or declares %v\nstaging runs %v", got, staging.journeys())
 	}
-	if len(leftOut) != 2 {
-		t.Errorf("preprod leaves out %d journeys, want 2: s3-edge and j13", len(leftOut))
+	if len(leftOut) != 3 {
+		t.Errorf("preprod leaves out %d journeys, want 3: s3-edge, early-access-waves and j13", len(leftOut))
 	}
 	// Customers and the cells' apps reach their databases through the proxy's load balancers
 	// (getloopscale/loop-runtime#732), at names under db.preprod.getloopscale.app.
@@ -882,3 +905,41 @@ else:
     sys.argv = args
     runpy.run_path(args[0], run_name="__main__")
 `
+
+// A group refused for the deadline never ran: a run stopped later lists it as never started, not
+// as ended.
+func TestAStoppedRunListsAGroupRefusedForTheDeadlineAsNeverStarted(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("#!/usr/bin/env bash\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	// The third group is recorded as far longer than the deadline allows; the second stops the
+	// whole run once that refusal was written.
+	group := write("group", `case "$1" in
+  sample:*) echo "Sample [live, dogfood, j06]"; echo "• [1.000 seconds]" ;;
+  pair:*)
+    for _ in $(seq 100); do [[ ! -e "$JOURNEY_GROUPS_WORK_DIR/2.out" ]] || break; sleep 0.1; done
+    kill -TERM -- "-$(ps -o pgid= $$ | tr -d ' ')"; sleep 60 ;;
+  *) sleep 60 ;;
+esac`)
+	suite := write("suite", `export JOURNEY_GROUPS_MAX_PARALLEL=2
+export JOURNEY_GROUPS_DURATIONS="$RECORD/durations.json" JOURNEY_GROUPS_DEADLINE=$(( $(date +%s) + 1000 ))
+printf '%s\n' "${JOURNEY_GROUPS[@]}" | jq -R . | jq -s 'to_entries | map({key: .value, value: {seconds: (if .key == 2 then 100000 else 1 end)}}) | {groups: from_entries}' >"$JOURNEY_GROUPS_DURATIONS"
+bash `+filepath.Join(repoRoot(), "infra/staging/journey-groups.sh")+" "+group+` "${JOURNEY_GROUPS[@]}"`)
+	run := runValidate(t, "infra/preprod/validate.sh", []string{validatedSHA}, "VALIDATE_SUITE_CMD=source "+suite, "VALIDATE_SCREENS_CMD=true")
+	if run.err == nil {
+		t.Fatalf("a stopped run exited 0:\n%s", run.out)
+	}
+	ended := regexp.MustCompile(`groups that ended: (.*)`).FindStringSubmatch(run.evidence)
+	never := regexp.MustCompile(`never started: (.*)`).FindStringSubmatch(run.evidence)
+	if ended == nil || never == nil {
+		t.Fatalf("the evidence has no summary of the groups:\n%s", run.evidence)
+	}
+	if strings.Contains(ended[1], "validate: app-lifecycle") || !strings.Contains(never[1], "validate: app-lifecycle") {
+		t.Errorf("the group refused for the deadline is listed as ended (%s), not as never started (%s)", ended[1], never[1])
+	}
+}

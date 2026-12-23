@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+//go:build kind
+
+package kindtest
+
+import (
+	"testing"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
+)
+
+// Each mutant breaks one guard in the production code; the tests named must fail with it.
+// They share the kind cell, so they run one at a time, each against its own webhooks.
+var mutants = []mutationtest.Mutant{
+	{Name: "the barrier is registered for the core group only", Edits: []mutationtest.Edit{
+		{File: "../barrier/webhook.go", From: `writes := admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}`,
+			To: `writes := admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}`}},
+		CaughtBy: []string{"TestEveryOperatorWriteReachesTheBarrier", "TestAnalysisRunNeverOutlivesDeletion"},
+		Cause:    "an AnalysisRun without an attempt was not refused by the barrier"},
+	{Name: "the barrier selects namespaces by the environment label", Edits: []mutationtest.Edit{
+		{File: "../barrier/webhook.go", From: "selector := &metav1.LabelSelector{}",
+			To: "selector := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: EnvironmentLabel, Operator: metav1.LabelSelectorOpExists}}}"}},
+		CaughtBy: []string{"TestEveryOperatorWriteReachesTheBarrier"},
+		Cause:    "in a namespace without the environment label was not refused by the barrier"},
+	{Name: "the barrier fences the platform namespace", Edits: []mutationtest.Edit{
+		{File: "../barrier/webhook.go", From: "if len(platform) > 0 {", To: "if len(platform) > 0 && false {"}},
+		CaughtBy: []string{"TestEveryOperatorWriteReachesTheBarrier"},
+		Cause:    "the barrier refused the operator's write in the platform namespace"},
+	// A policy that accepts every Certificate is never proven loaded, so the harness stops at
+	// its probe; this mutant keeps refusing the probe and lets a Secret's name prefix through.
+	{Name: "the exclusive issuer policy matches the Secret by prefix", Edits: []mutationtest.Edit{
+		{File: "../issuance/policy.go", From: `Expression: "object.spec.secretName == object.metadata.name",`,
+			To: `Expression: "object.metadata.name.startsWith(object.spec.secretName)",`}},
+		CaughtBy: []string{"TestEachCertificateWritesItsOwnSecret"},
+		Cause:    "Secret web was overwritten by Certificate web-copy"},
+	{Name: "a root is retired with a dependent write pending", Edits: []mutationtest.Edit{
+		{File: "../roots/retire.go", From: "if a, ok := dependentPending(b, r.Namespace, root); ok {", To: "if a, ok := dependentPending(b, r.Namespace, root); ok && false {"}},
+		CaughtBy: []string{"TestRenewalDuringRetirementNeverOutlivesItsRoot"},
+		Cause:    "was decided while write"},
+	{Name: "the barrier admits a dependent of a root that is not live", Edits: []mutationtest.Edit{
+		{File: "../roots/owners.go", From: "if root.State == StatePreparing || root.State == StateRetained {", To: "if true {"}},
+		CaughtBy: []string{"TestRenewalDuringRetirementNeverOutlivesItsRoot"},
+		Cause:    "naming the gone root"},
+	{Name: "the deletions webhook selects namespaces by their labels", Edits: []mutationtest.Edit{
+		{File: "../barrier/webhook.go", From: "NamespaceSelector: &metav1.LabelSelector{},\n\t\tMatchConditions:   outside,", To: "NamespaceSelector: selector,\n\t\tMatchConditions:   outside,"}},
+		CaughtBy: []string{"TestAnalysisRunNeverOutlivesDeletion"},
+		Cause:    "the administrator's DELETE of the orphan in the gone namespace"},
+	{Name: "a root is retired while a router replica still routes to it", Edits: []mutationtest.Edit{
+		{File: "../roots/retire.go", From: "if err := s.Drained(ctx, r.Namespace, root); err != nil {", To: "if err := s.Drained(ctx, r.Namespace, root); err != nil && false {"}},
+		CaughtBy: []string{"TestRetirementWaitsForEveryRouterInstall"},
+		Cause:    "was decided while router"},
+	{Name: "the barrier admits a route to a retiring root", Edits: []mutationtest.Edit{
+		{File: "../roots/owners.go", From: "return LiveRoutes(b, a)", To: "return nil"}},
+		CaughtBy: []string{"TestRetirementWaitsForEveryRouterInstall"},
+		Cause:    "the barrier did not refuse a route to the retiring"},
+	{Name: "a root is retired with a websocket to it open", Edits: []mutationtest.Edit{
+		{File: "../routes/drain.go", From: "return r.idle(ctx, namespace, root)", To: "return nil"}},
+		CaughtBy: []string{"TestRetirementWaitsForRequestsInFlight"},
+		Cause:    "was decided while a websocket to it is open"},
+	{Name: "the stats policy admits every pod of the operator's namespace", Edits: []mutationtest.Edit{
+		{File: "../routes/sidecar.go", From: "PodSelector:       &metav1.LabelSelector{MatchLabels: readerPods},", To: "PodSelector:       &metav1.LabelSelector{},"}},
+		CaughtBy: []string{"TestOnlyTheOperatorReadsTheSidecarStats"},
+		Cause:    "without the operator's labels still reads"},
+	{Name: "the stats policy admits every port", Edits: []mutationtest.Edit{
+		{File: "../routes/sidecar.go", From: "Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &port}},", To: "Ports: nil,"},
+		{File: "../routes/sidecar.go", From: "port := intstr.FromInt32(SidecarStatsPort)", To: "_, _ = tcp, intstr.FromInt32(SidecarStatsPort)"}},
+		CaughtBy: []string{"TestOnlyTheOperatorReadsTheSidecarStats"},
+		Cause:    "the policy admits more than the stats port"},
+	{Name: "the stats port passes every path to the admin", Edits: []mutationtest.Edit{
+		{File: "../routes/sidecar.go", From: "                            path: %[5]s\n", To: "                            prefix: \"/\" # %[5]s\n"}},
+		CaughtBy: []string{"TestOnlyTheOperatorReadsTheSidecarStats"},
+		Cause:    "the admin is reachable from the pod network"},
+	// The code before the guard: the resourceVersion of the HPA's write does not keep the pause.
+	{Name: "the guard admits every change of replicas", Edits: []mutationtest.Edit{
+		{File: "../scalepause/admission.go", From: "\tif after != paused {\n", To: "\tif false {\n"}},
+		CaughtBy: []string{"TestLateAutoscalerWriteCannotLeaveThePause"},
+		Cause:    "the guard admitted the HPA's retry"},
+	{Name: "a root created during the pause starts with its ScaledObject running", Edits: []mutationtest.Edit{
+		{File: "../scalepause/pause.go", From: "\tannotations[PausedReplicasAnnotation] = \"0\"\n\tso.SetAnnotations(annotations)\n\treturn nil\n}", To: "\tso.SetAnnotations(annotations)\n\treturn nil\n}"},
+		{File: "../scalepause/pause.go", From: "paused && (err != nil || !ok || count != 0) {", To: "paused && (err != nil || !ok || count != 0) && false {"}},
+		CaughtBy: []string{"TestRootCreatedDuringThePauseNeverStarts"},
+		Cause:    "the root created during the pause has"},
+	{Name: "CreateRoot creates the ScaledObject before its Deployment", Edits: []mutationtest.Edit{
+		{File: "../scalepause/pause.go", From: "\tif _, err := p.Writer.Create(ctx, dep); err != nil {\n", To: "\tif _, err := p.Writer.Create(ctx, so); err != nil {\n\t\treturn fmt.Errorf(\"scalepause: create ScaledObject first: %w\", err)\n\t}\n\tif _, err := p.Writer.Create(ctx, dep); err != nil {\n"}},
+		CaughtBy: []string{"TestRootWithACPUTriggerIsCreated"},
+		Cause:    "CreateRoot of a root with a CPU trigger"},
+}
+
+func TestMutationsAreCaught(t *testing.T) {
+	mutationtest.RunWith(t, mutationtest.Config{Tags: []string{"kind"}, Parallel: 1}, mutants)
+}

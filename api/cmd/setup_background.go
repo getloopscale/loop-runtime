@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/registrycleanup"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 )
 
 // setupCellRouter creates the DynamicRouter — the ONE router used in
@@ -174,6 +176,14 @@ func startLeaderLoops(
 	}
 	if capacity != nil {
 		deps.Capacity = capacity
+	}
+	if stores.ObjUploader != nil {
+		remover, ok := stores.ObjUploader.(sourcearchive.ObjectLister)
+		if !ok {
+			logger.Error("the object store cannot list and remove objects; source archives will not be collected", "type", fmt.Sprintf("%T", stores.ObjUploader))
+		} else {
+			deps.SourceObjects, deps.SourceBucket = remover, cfg.SourceBucket
+		}
 	}
 	if lister, ok := cellRouter.(deploycontracts.CellLister); ok {
 		deps.CellLister = lister

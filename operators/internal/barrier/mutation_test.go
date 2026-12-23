@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package barrier_test
+
+import (
+	"testing"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
+)
+
+// The negative controls. Each mutant breaks one guard of the production code, through a
+// go test -overlay so no file changes, and runs the tests that name the guard: each of them
+// must fail. A mutant they all survive means the guard is not exercised.
+
+type edit struct{ file, from, to string }
+
+type mutant struct {
+	name  string
+	edits []edit
+	// caughtBy are the tests that must fail with the mutant.
+	caughtBy []string
+}
+
+var mutants = []mutant{
+	{"a copy of the record shares the routes of its writes", []edit{{"record.go", "a.Routes = slices.Clone(a.Routes)", "a.Routes = a.Routes[:len(a.Routes):len(a.Routes)]"}},
+		[]string{"TestExtraNeverWritesTheBarrierState"}},
+	{"the barrier does not read the routes of a write", []edit{{"webhook.go", "if cfg.References != nil {", "if false && cfg.References != nil {"}},
+		[]string{"TestRouteWritesCarryTheirServices"}},
+	{"a copy of the record shares the owners of its writes", []edit{{"record.go", "a.Owners = slices.Clone(a.Owners)", "a.Owners = a.Owners[:len(a.Owners):len(a.Owners)]"}},
+		[]string{"TestExtraNeverWritesTheBarrierState"}},
+	{"a controller's update that adds an owner passes", []edit{{"webhook.go", "if !known {\n\t\t\treturn true", "if !known && false {\n\t\t\treturn true"}},
+		[]string{"TestControllerWriteThatAddsNoDependentPasses"}},
+	{"a deletion is not evidence", []edit{{"webhook.go", "if cfg.Evidence == nil || (req.DryRun != nil && *req.DryRun) {", "if true {"}},
+		[]string{"TestDeletionOfTheObjectEndsItsCreate"}},
+	{"a controller's writes pass the barrier", []edit{{"webhook.go",
+		"controller := slices.Contains(cfg.Controllers, req.UserInfo.Username)", "controller := false && slices.Contains(cfg.Controllers, req.UserInfo.Username)"}},
+		[]string{"TestControllerWritesAreFencedInEnvironments"}},
+	{"the owners of a write are not recorded", []edit{{"record.go", "r.Pending[a.ID] = a", "a.Owners = nil\n\t\tr.Pending[a.ID] = a"}},
+		[]string{"TestControllerWritesAreFencedInEnvironments"}},
+	{"a controller is refused outside the environments", []edit{{"webhook.go", "case !ok && controller:", "case !ok && false:"}},
+		[]string{"TestControllerWritesAreFencedInEnvironments"}},
+	{"an environment may hold the platform namespace", []edit{{"record.go",
+		"if slices.Contains(namespaces, s.Namespace) {", "if slices.Contains(namespaces, s.Namespace) && false {"}},
+		[]string{"TestPlatformNamespaceIsNeverAnEnvironmentNamespace"}},
+	{"a 5xx is a definite answer", []edit{{"evidence.go",
+		"return (code >= 200 && code < 300) || (code >= 400 && code < 500 && code != 408)", "return code >= 200"}},
+		[]string{"TestTimeoutIsNotProof", "TestAuditEvidenceNeedsOneDefiniteEndOfThisAttempt"}},
+	{"absence of the object proves a CREATE", []edit{{"evidence.go",
+		`if live == nil || a.UID == "" || live.GetUID() != a.UID {`, `if live != nil && live.GetUID() != a.UID {`},
+		{"evidence.go", "ev.Kind, ev.UID = EvidenceStoredUID, live.GetUID()", "ev.Kind, ev.UID = EvidenceStoredUID, a.UID"}},
+		[]string{"TestAbsenceReadBeforeStorageIsNotProof", "TestResolutionNeedsDeliveredEvidence", "TestLostAnswerEndsOnTheAuditLog"}},
+	{"any object of the name proves a CREATE", []edit{{"evidence.go",
+		`if live == nil || a.UID == "" || live.GetUID() != a.UID {`, `if live == nil || a.UID == "" {`},
+		{"evidence.go", "ev.Kind, ev.UID = EvidenceStoredUID, live.GetUID()", "ev.Kind, ev.UID = EvidenceStoredUID, a.UID"}},
+		[]string{"TestCreateOfAnotherObjectWithTheSameNameIsNotEvidence"}},
+	{"the object's own UID proves an update", []edit{{"evidence.go",
+		"if !e.Gone && e.UID == a.UID && e.ResourceVersion == a.ResourceVersion {", "if !e.Gone && e.UID != a.UID {"}},
+		[]string{"TestPreexistingUIDNeverProvesAnUpdate", "TestNotFoundThroughAnotherVersionIsNotAbsence"}},
+	{"a stored request the barrier did not name proves an attempt", []edit{{"evidence.go",
+		"if (end.Code < 300 || a.Controller) && end.Annotations[annotation] != a.ID {", "if _ = annotation; false {"}},
+		[]string{"TestAuditEvidenceNeedsOneDefiniteEndOfThisAttempt"}},
+	{"a controller's attempt is looked up as an Audit-ID", []edit{{"writer.go", "if a.Controller {\n\t\t\t\tevents, err = w.Audit.Annotated(", "if false {\n\t\t\t\tevents, err = w.Audit.Annotated("}},
+		[]string{"TestDuplicateControllerCreateEndsOnTheAuditLog", "TestControllerCreateWhoseDeletionWasMissedEndsOnTheAuditLog"}},
+	{"the webhook names every controller's attempt under one key", []edit{{"webhook.go", "key = controllerAuditKey(a.ID)", "key = auditAnnotationKey"}},
+		[]string{"TestDuplicateControllerCreateEndsOnTheAuditLog", "TestApplyThatLosesTheRaceForItsNameEndsBothAttempts"}},
+	{"a controller's refused request need not name the attempt", []edit{{"evidence.go", "if (end.Code < 300 || a.Controller) && end.Annotations[annotation] != a.ID {", "if end.Code < 300 && end.Annotations[annotation] != a.ID {"}},
+		[]string{"TestControllerAuditEvidenceNeedsTheRequestThatNamesIt"}},
+	{"the events of two requests end a controller's attempt", []edit{{"evidence.go", "if ev.AuditID != auditID {", "if ev.AuditID != auditID && !a.Controller {"}},
+		[]string{"TestControllerAuditEvidenceNeedsTheRequestThatNamesIt"}},
+	{"a controller's apply is not taken for its CREATE", []edit{{"evidence.go", `VerbCreate: {"create", "patch", "update"}`, `VerbCreate: {"create"}`}},
+		[]string{"TestApplyThatLosesTheRaceForItsNameEndsBothAttempts", "TestControllerAuditEvidenceNeedsTheRequestThatNamesIt"}},
+	{"an update of a controller is not named under its own key", []edit{{"webhook.go", "\tif controller {\n\t\tkey = controllerAuditKey(a.ID)", "\tif controller && a.Verb == VerbCreate {\n\t\tkey = controllerAuditKey(a.ID)"}},
+		[]string{"TestApplyThatLosesTheRaceForItsNameEndsBothAttempts"}},
+	{"any name ends a controller's CREATE", []edit{{"evidence.go", "named := ev.Name == a.Name || unnamed", "named := a.Controller || ev.Name == a.Name || unnamed"}},
+		[]string{"TestControllerAuditEvidenceNeedsTheRequestThatNamesIt"}},
+	{"a controller's update of no name matches", []edit{{"evidence.go", "unnamed := ev.Name == \"\" && a.Verb == VerbCreate && ", "unnamed := ev.Name == \"\" && "}},
+		[]string{"TestControllerAuditEvidenceNeedsTheRequestThatNamesIt"}},
+	{"any verb ends a controller's CREATE", []edit{{"evidence.go", "verbOK := false\n", "verbOK := a.Controller\n"}},
+		[]string{"TestControllerAuditEvidenceNeedsTheRequestThatNamesIt"}},
+	{"any value under the attempt's key ends it", []edit{{"evidence.go", "end.Annotations[annotation] != a.ID {", "end.Annotations[annotation] == \"\" {"}},
+		[]string{"TestControllerAuditEvidenceNeedsTheRequestThatNamesIt"}},
+	{"a controller's UID is not checked for its annotation key", []edit{{"webhook.go", "if errs := validation.IsQualifiedName(ControllerAuditAnnotation(string(req.UID))); len(errs) > 0 {", "if errs := validation.IsQualifiedName(ControllerAuditAnnotation(string(req.UID))); false {"}},
+		[]string{"TestControllerAttemptNeedsAUIDThatMakesAnAnnotationKey"}},
+	{"the record is written unconditionally", []edit{{"record.go",
+		"ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: Name(environment), ResourceVersion: r.version},",
+		"ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: Name(environment)},"}},
+		[]string{"TestAdmissionAfterCloseIsRefused", "TestResolutionLosesToAConcurrentAdmission"}},
+	{"a closed environment admits", []edit{{"record.go", "if r.Phase != PhaseOpen {\n\t\t\treturn false, fmt.Errorf(\"%w: %s is %s\", ErrClosed",
+		"if false {\n\t\t\treturn false, fmt.Errorf(\"%w: %s is %s\", ErrClosed"}},
+		[]string{"TestAdmissionAfterCloseIsRefused", "TestEvidenceOfAnotherAttemptNeverEndsAPendingCreate"}},
+	{"an older generation is admitted", []edit{{"record.go", "if !a.Controller && a.Generation != r.Generation {", "if false {"}},
+		[]string{"TestAttemptOfAnOlderGenerationIsRefused"}},
+	{"the deletion does not wait for pending writes", []edit{{"absence.go", "if !r.Drained() {", "if r.Phase == PhaseOpen {"}},
+		[]string{"TestDeletionWaitsForEveryPendingWrite", "TestResolutionNeedsDeliveredEvidence"}},
+	{"an update without a precondition is sent", []edit{{"writer.go", `if err != nil || rv == 0 || obj.GetUID() == "" {`, `if _, _ = rv, err; obj.GetUID() == "" {`}},
+		[]string{"TestUpdateWithoutAPreconditionIsNeverSent"}},
+	{"the object is read through the preferred version, and a 404 is absence", []edit{
+		{"writer.go", "gvr := schema.GroupVersionResource{Group: a.Group, Version: a.Version, Resource: a.Resource}",
+			"gvr, _ := w.Client.RESTMapper().ResourceFor(schema.GroupVersionResource{Group: a.Group, Resource: a.Resource})"},
+		{"writer.go", "if apierrors.IsNotFound(err) {\n\t\treturn observation{unknown:", "if apierrors.IsNotFound(err) {\n\t\treturn observation{}, nil\n\t\treturn observation{unknown:"}},
+		[]string{"TestNotFoundThroughAnotherVersionIsNotAbsence"}},
+	// The listing the writer made before: a controller-runtime list of the object's kind with
+	// "List" appended, which maps to whatever resource holds that kind.
+	{"the listing derives its kind from the object's", []edit{
+		{"writer.go", `metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"`, `metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"`},
+		{"writer.go", `list, err := w.Dynamic.Resource(gvr).Namespace(a.Namespace).List(ctx, metav1.ListOptions{
+		FieldSelector: fields.OneTermEqualSelector("metadata.name", a.Name).String(),
+	})`, `_, _ = metav1.ListOptions{}, fields.Everything()
+	gvk, err := w.Client.RESTMapper().KindFor(gvr)
+	if err != nil {
+		return observation{}, err
+	}
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+	err = w.Client.List(ctx, list, client.InNamespace(a.Namespace), client.MatchingFields{"metadata.name": a.Name})`}},
+		[]string{"TestListingReadsTheResourceOfTheAttempt"}},
+	{"evidence of another attempt of the environment ends a pending one", []edit{{"record.go",
+		"a, ok := r.Pending[ev.Attempt]\n\t\tif !ok {",
+		"a, ok := r.Pending[ev.Attempt]\n\t\tfor id, p := range r.Pending {\n\t\t\tif !ok {\n\t\t\t\ta, ok, ev.Attempt = p, true, id\n\t\t\t}\n\t\t}\n\t\tif !ok {"}},
+		[]string{"TestEvidenceOfAnotherAttemptNeverEndsAPendingCreate"}},
+	{"the attempt is taken from the object", []edit{
+		{"webhook.go", "if err != nil {\n\t\treturn Attempt{}, fmt.Errorf(\"a write of the operator must name its attempt", "if err != nil && false {\n\t\treturn Attempt{}, fmt.Errorf(\"a write of the operator must name its attempt"},
+		{"webhook.go", "a.ID, a.Generation = id, gen", "a.Generation, _, _ = 1, id, gen"},
+		{"webhook.go", "Writer: req.UserInfo.Username,", `Writer: req.UserInfo.Username, ID: obj.Metadata.Annotations["runtime.getloopscale.com/attempt"],`}},
+		[]string{"TestAttemptIdentityComesFromTheRequest"}},
+	{"a write outside the environment's namespaces is admitted", []edit{{"record.go", "if !slices.Contains(r.Namespaces, a.Namespace) {", "if false {"}},
+		[]string{"TestAttemptOutsideTheEnvironmentIsRefused"}},
+	{"the deletion takes a proof of an older record", []edit{{"record.go", "if r.version != proof.version {", "if false {"}},
+		[]string{"TestDeletionNeedsAProofOfThisRecord"}},
+	{"an extra key overwrites the barrier's own", []edit{{"record.go", "if ownKey(k) {\n\t\t\treturn fmt.Errorf(\"barrier: extra key", "if false {\n\t\t\treturn fmt.Errorf(\"barrier: extra key"}},
+		[]string{"TestExtraNeverWritesTheBarrierState"}},
+	{"the extra keys' decision edits the record it is shown", []edit{{"record.go", "write, err := decide(r.copy(), extra)", "write, err := decide(*r, extra)"}},
+		[]string{"TestExtraNeverWritesTheBarrierState"}},
+	{"the extra keys are committed with the caller's record", []edit{{"record.go", "r.Extra = maps.Clone(extra)\n\treturn s.write(ctx, environment, r)", "read.Extra = maps.Clone(extra)\n\treturn s.write(ctx, environment, read)"}},
+		[]string{"TestExtraNeverWritesTheBarrierState"}},
+}
+
+func TestMutationsAreCaught(t *testing.T) {
+	ms := make([]mutationtest.Mutant, 0, len(mutants))
+	for _, m := range mutants {
+		edits := make([]mutationtest.Edit, 0, len(m.edits))
+		for _, e := range m.edits {
+			edits = append(edits, mutationtest.Edit{File: e.file, From: e.from, To: e.to})
+		}
+		ms = append(ms, mutationtest.Mutant{Name: m.name, Edits: edits, CaughtBy: m.caughtBy})
+	}
+	mutationtest.Run(t, ms, "pending as expected")
+}

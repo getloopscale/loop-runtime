@@ -92,11 +92,14 @@ WHERE release_id = $4 AND app_name = $5;
 
 -- name: ListSignedAppImagesForCommit :many
 -- Returns, per app, the newest signed image any earlier build of the given
--- tenant, project and commit pushed. The image tag is the commit SHA and
--- tenant repositories have immutable tags, so a new build of that commit
--- reuses these images instead of pushing a rebuild the registry refuses.
+-- tenant, project and commit pushed. A new build of that commit reuses these
+-- images by digest instead of building them again.
 -- Only rows with a signature and a signing time qualify: an unsigned image is
 -- never reused.
+-- Only builds recorded with the same source archive qualify: an image built from
+-- other bytes under the same reference is never reused. An app with no image
+-- here is built again under a tag of its own build (naming.BuildImageTag), so
+-- the rebuild never meets the immutable tag of the image refused here.
 SELECT DISTINCT ON (raa.app_name)
        raa.app_name,
        raa.image_digest,
@@ -111,6 +114,7 @@ INNER JOIN builds b ON b.id = r.build_id AND b.tenant_id = r.tenant_id
 WHERE raa.tenant_id = $1
   AND b.project_id = $2
   AND b.commit_sha = $3
+  AND b.source_digest = sqlc.arg(source_digest)::text
   AND raa.image_signature IS NOT NULL
   AND raa.signed_at IS NOT NULL
 ORDER BY raa.app_name, raa.created_at DESC;

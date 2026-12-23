@@ -9,39 +9,28 @@
 package deliveryadmission_test
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
-	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
-	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/celltest"
+	"github.com/getloopscale/loop-runtime/operators/internal/routes"
 )
 
 const (
@@ -52,6 +41,7 @@ const (
 	finalizer         = "runtime.getloopscale.com/environment-release"
 	deliveryLabel     = "runtime.getloopscale.com/delivery-namespace"
 	digestImage       = "registry.example/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	envoyDigestImage  = "registry.example/envoy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
 
 var (
@@ -73,64 +63,18 @@ type cell struct {
 
 func startCell(t *testing.T) *cell {
 	t.Helper()
-	ctrllog.SetLogger(logr.Discard())
-	assets := os.Getenv("KUBEBUILDER_ASSETS")
-	if assets == "" {
-		t.Fatal("KUBEBUILDER_ASSETS is not set: install the envtest binaries with setup-envtest (see the operator-admission job in .github/workflows/ci.yml)")
-	}
-	env := &envtest.Environment{
-		CRDs:                  cellCRDs(t),
-		CRDDirectoryPaths:     thirdPartyCRDs,
-		ErrorIfCRDPathMissing: true,
-		BinaryAssetsDirectory: assets,
-	}
-	cfg, err := env.Start()
-	if err != nil {
-		t.Fatalf("start envtest: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := env.Stop(); err != nil {
-			t.Errorf("stop envtest: %v", err)
-		}
-	})
-
-	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, loopruntimev1.AddToScheme} {
-		if err := add(scheme); err != nil {
-			t.Fatal(err)
-		}
-	}
-	newClient := func(c *rest.Config) client.Client {
-		cl, err := client.New(c, client.Options{Scheme: scheme})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return cl
-	}
-	as := func(user string) client.Client {
-		ns := strings.Split(user, ":")[2]
-		c := rest.CopyConfig(cfg)
-		c.Impersonate = rest.ImpersonationConfig{
-			UserName: user,
-			Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:" + ns, "system:authenticated"},
-		}
-		return newClient(c)
-	}
-	sa := func(name string) string { return "system:serviceaccount:" + platformNamespace + ":" + name }
-	cs, err := kubernetes.NewForConfig(cfg)
+	k := celltest.Start(t, thirdPartyCRDs...)
+	cs, err := kubernetes.NewForConfig(k.Config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &cell{clientset: cs, admin: newClient(cfg), agent: as(sa(agentSA)), operator: as(sa(operatorSA)), registry: as(sa(registrySA)), as: as}
-
-	ctx := context.Background()
-	mustCreate(t, c.admin, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platformNamespace}})
-	for _, obj := range renderDeliveryContract(t) {
-		if err := c.admin.Create(ctx, obj); err != nil {
-			t.Fatalf("install %s %s: %v", obj.GetKind(), obj.GetName(), err)
-		}
+	as := func(user string) client.Client { return k.As(t, user) }
+	return &cell{
+		clientset: cs, admin: k.Admin, as: as,
+		agent:    as(celltest.ServiceAccount(agentSA)),
+		operator: as(celltest.ServiceAccount(operatorSA)),
+		registry: as(celltest.ServiceAccount(registrySA)),
 	}
-	return c
 }
 
 // thirdPartyCRDs are the CRDs of the controllers a cell runs beside the
@@ -139,80 +83,7 @@ func startCell(t *testing.T) *cell {
 // testdata/crds), and Traefik's from the traefik-crds chart the cells install.
 var thirdPartyCRDs = []string{
 	filepath.Join("testdata", "crds"),
-	filepath.Join("..", "..", "..", "infra", "helm", "traefik-crds", "files"),
-}
-
-// chartsDir is the repository's charts directory.
-var chartsDir = filepath.Join("..", "..", "..", "charts")
-
-// cellCRDs renders the CRDs a cell installs: the loop-runtime-crds chart with the
-// values the cell helmfile gives its loop-runtime-delivery-crds release.
-func cellCRDs(t *testing.T) []*apiextensionsv1.CustomResourceDefinition {
-	t.Helper()
-	chart := filepath.Join(chartsDir, "loop-runtime-crds")
-	var crds []*apiextensionsv1.CustomResourceDefinition
-	for _, u := range helmTemplate(t, "loop-runtime-delivery-crds", chart, "--values", filepath.Join(chart, "values-cell.yaml")) {
-		crd := &apiextensionsv1.CustomResourceDefinition{}
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, crd); err != nil {
-			t.Fatalf("decode CRD %s: %v", u.GetName(), err)
-		}
-		crds = append(crds, crd)
-	}
-	if len(crds) == 0 {
-		t.Fatal("the cell renders no CRD from loop-runtime-crds")
-	}
-	return crds
-}
-
-// renderDeliveryContract renders the chart templates a cell installs.
-func renderDeliveryContract(t *testing.T) []*unstructured.Unstructured {
-	t.Helper()
-	objs := helmTemplate(t, "admission-policies", filepath.Join(chartsDir, "loop-runtime-admission-policies"),
-		"--show-only", "templates/vap-cell-delivery.yaml", "--show-only", "templates/rbac-cell-delivery.yaml")
-	if len(objs) == 0 {
-		t.Fatal("the chart rendered no delivery contract (vaps.cellDelivery off?)")
-	}
-	return objs
-}
-
-// chartDependenciesBuilt records the charts whose dependencies this test
-// binary already built.
-var chartDependenciesBuilt sync.Map
-
-// helmTemplate renders a chart with helm, as the helmfile release does.
-func helmTemplate(t *testing.T, release, chart string, args ...string) []*unstructured.Unstructured {
-	t.Helper()
-	// A fresh checkout has no charts/ directory for a chart's file:// dependencies
-	// (loop-runtime-common), and helm template refuses to render without it.
-	if _, built := chartDependenciesBuilt.LoadOrStore(chart, true); !built {
-		build := exec.Command("helm", "dependency", "build", chart)
-		if out, err := build.CombinedOutput(); err != nil {
-			chartDependenciesBuilt.Delete(chart)
-			t.Fatalf("helm dependency build %s: %v: %s", chart, err, out)
-		}
-	}
-	cmd := exec.Command("helm", append([]string{"template", release, chart, "--namespace", platformNamespace}, args...)...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("helm template %s: %v: %s", chart, err, stderr.String())
-	}
-	var objs []*unstructured.Unstructured
-	dec := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(out), 4096)
-	for {
-		u := &unstructured.Unstructured{}
-		if err := dec.Decode(&u.Object); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			t.Fatalf("decode the rendered chart: %v", err)
-		}
-		if len(u.Object) > 0 {
-			objs = append(objs, u)
-		}
-	}
-	return objs
+	filepath.Join(celltest.RepoRoot(), "infra", "helm", "traefik-crds", "files"),
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -280,7 +151,7 @@ func podSpec(image string) corev1.PodSpec {
 func release(ns, name string, id loopruntimev1.EnvironmentIdentity, epoch, revision int64) *loopruntimev1.EnvironmentRelease {
 	return &loopruntimev1.EnvironmentRelease{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-		Spec:       loopruntimev1.EnvironmentReleaseSpec{Identity: id, Epoch: epoch, Revision: revision},
+		Spec:       loopruntimev1.EnvironmentReleaseSpec{Identity: id, Epoch: epoch, Revision: revision, Snapshot: []byte("snapshot")},
 	}
 }
 
@@ -542,6 +413,9 @@ func TestAdmissionBindsNamespaceOwnerAndEpoch(t *testing.T) {
 	expectAllowed(t, "agent raises the revision", c.agent.Update(ctx, r))
 	r.Spec.Revision = 2
 	expectPolicy(t, "agent lowers the revision", c.agent.Update(ctx, r), releasePolicy, "must carry a higher revision")
+	r.Spec.Revision, r.Spec.Snapshot = 3, []byte("another snapshot")
+	expectPolicy(t, "agent changes the snapshot under the same revision", c.agent.Update(ctx, r), releasePolicy, "must carry a higher revision")
+	r.Spec.Snapshot = []byte("snapshot")
 	r.Spec.Revision, r.Spec.Epoch = 4, 2
 	expectPolicy(t, "agent moves the release to an epoch the cell did not authorize", c.agent.Update(ctx, r), releasePolicy, "but the cell authorizes epoch")
 
@@ -696,6 +570,38 @@ func TestDeliveryIdentitiesHoldOnlyTheirAuthority(t *testing.T) {
 	rg := getReg()
 	rg.Spec.Tombstone = &loopruntimev1.EnvironmentTombstone{DeletedUpToEpoch: 1}
 	expectRBAC(t, "agent writes a tombstone", c.agent.Update(ctx, rg))
+	// The agent reads the registrations of the platform namespace to find where a
+	// command's release goes, and nothing else of them.
+	var regs loopruntimev1.EnvironmentRegistrationList
+	expectAllowed(t, "agent lists the registrations of the platform namespace", c.agent.List(ctx, &regs, client.InNamespace(platformNamespace)))
+	expectRBAC(t, "agent lists registrations in a tenant namespace", c.agent.List(ctx, &regs, client.InNamespace(ns.Name)))
+	expectRBAC(t, "agent lists every registration", c.agent.List(ctx, &regs))
+	expectRBAC(t, "agent deletes a registration", c.agent.Delete(ctx, getReg()))
+	// Its leader election lease, in the platform namespace only.
+	lease := func(ns string) *coordinationv1.Lease {
+		return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "delivery-agent.runtime.getloopscale.com", Namespace: ns}}
+	}
+	expectAllowed(t, "agent takes its lease in the platform namespace", c.agent.Create(ctx, lease(platformNamespace)))
+	expectRBAC(t, "agent takes a lease in a tenant namespace", c.agent.Create(ctx, lease(ns.Name)))
+	// Its status records, in the platform namespace only, created and updated and never
+	// deleted: a deleted record starts its count again.
+	record := func(ns, name string) *loopruntimev1.EnvironmentStatusRecord {
+		return &loopruntimev1.EnvironmentStatusRecord{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec:       loopruntimev1.EnvironmentStatusRecordSpec{EnvironmentUID: name, CellID: "cell-a", Sequence: 1},
+		}
+	}
+	expectAllowed(t, "agent creates a status record in the platform namespace", c.agent.Create(ctx, record(platformNamespace, "status-record-rbac")))
+	expectRBAC(t, "agent creates a status record in a tenant namespace", c.agent.Create(ctx, record(ns.Name, "status-record-rbac")))
+	held := &loopruntimev1.EnvironmentStatusRecord{}
+	expectAllowed(t, "agent reads its status record", c.agent.Get(ctx, client.ObjectKey{Namespace: platformNamespace, Name: "status-record-rbac"}, held))
+	held.Spec.Sequence = 2
+	expectAllowed(t, "agent reserves a sequence", c.agent.Update(ctx, held))
+	// An update of a custom resource needs the resourceVersion read; a patch does not,
+	// so the agent has no patch: every reservation is conditional on what it read.
+	expectRBAC(t, "agent patches a status record", c.agent.Patch(ctx, held, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"sequence":9}}`))))
+	expectRBAC(t, "agent deletes a status record", c.agent.Delete(ctx, held))
+	expectRBAC(t, "operator creates a status record", c.operator.Create(ctx, record(platformNamespace, "status-record-operator")))
 
 	// The cell operator.
 	expectRBAC(t, "operator creates a release", c.operator.Create(ctx, release(ns.Name, "op-made", tenantA, 1, 1)))
@@ -712,6 +618,14 @@ func TestDeliveryIdentitiesHoldOnlyTheirAuthority(t *testing.T) {
 	r.Finalizers = nil
 	expectAllowed(t, "operator removes its finalizer", c.operator.Update(ctx, r))
 	expectAllowed(t, "operator creates a workload by digest", c.operator.Create(ctx, deployment(ns.Name, "api", tenantA, digestImage, nil)))
+	// The in-flight sidecar the drain check reads fits the cell's rules for every container.
+	sidecar, err := routes.NewSidecar(envoyDigestImage, 8080, 8081)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectAllowed(t, "operator creates a workload behind the in-flight sidecar", c.operator.Create(ctx, deployment(ns.Name, "api-inflight", tenantA, digestImage, func(d *appsv1.Deployment) {
+		d.Spec.Template.Spec.InitContainers = []corev1.Container{sidecar}
+	})))
 	expectPolicy(t, "operator creates a workload by tag", c.operator.Create(ctx, deployment(ns.Name, "tagged", tenantA, "registry.example/app:1.0", nil)), writesPolicy, "referenced by digest")
 	expectPolicy(t, "operator creates another tenant's workload", c.operator.Create(ctx, deployment(ns.Name, "foreign", tenantB, digestImage, nil)), writesPolicy, "not labelled with the tenant, project and environment UIDs")
 	expectPolicy(t, "operator creates an unlabelled workload", c.operator.Create(ctx, deployment(ns.Name, "bare", tenantA, digestImage, func(d *appsv1.Deployment) { d.Labels = nil })), writesPolicy, "not labelled with the tenant, project and environment UIDs")

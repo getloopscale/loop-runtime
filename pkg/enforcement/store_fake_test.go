@@ -15,8 +15,19 @@ type fakeLimitsStore struct {
 	plans        map[string]string    // tenantID -> tenant-scoped plan
 	accountPlans map[string]string    // tenantID -> account-scoped plan (M4)
 	limits       map[[2]string][2]int // [plan, metric] -> [hard, soft]
+	overrides    map[[2]string]int    // [tenantID, metric] -> the account's active override
 	planErr      error
 	limErr       error
+	overrideErr  error
+}
+
+// GetAccountLimitOverride answers the active override of the tenant's account.
+func (f *fakeLimitsStore) GetAccountLimitOverride(_ context.Context, tenantID, metric string) (int, bool, error) {
+	if f.overrideErr != nil {
+		return 0, false, f.overrideErr
+	}
+	v, ok := f.overrides[[2]string{tenantID, metric}]
+	return v, ok, nil
 }
 
 func (f *fakeLimitsStore) GetTenantPlan(ctx context.Context, tenantID string) (string, error) {

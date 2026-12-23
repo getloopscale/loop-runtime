@@ -12,6 +12,7 @@ import (
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 
 	"github.com/getloopscale/loop-runtime/api/internal/scaling"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
@@ -56,7 +57,7 @@ type PlanCapChecker interface {
 // of the same tenant, project and commit already pushed. Apps without one are
 // absent from the map. tx is the environment-lock transaction of the submit.
 type SignedImageFinder interface {
-	FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA string) (map[string]db.ReusedImage, error)
+	FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error)
 }
 
 // ProjectDeletions says whether a project, or one of its environments, is being deleted.
@@ -114,10 +115,15 @@ type BuildOrchestratorDeps struct {
 	// J-16 slice 3 (MEET-2026-07-04-001): deploy.failed outbox writer for the
 	// build-completed FAILED path. May be nil (emit skipped).
 	DeployEventStore store.DeployEventStore
-	// SignedImages finds the images earlier builds of the same commit already
-	// built and signed, so SubmitBuild reuses them instead of rebuilding an
-	// immutable tag. Nil disables reuse: every app is built.
+	// SignedImages finds the images earlier builds of the same commit and
+	// source archive already built and signed, so SubmitBuild reuses them by
+	// digest instead of building them again. Nil disables reuse: every app is
+	// built, each under a tag of its own build.
 	SignedImages SignedImageFinder
+	// Sources resolves the source reference of a submission (the commit of a
+	// push or preview, the id of an upload) to the archive the build downloads.
+	// Required: a submission whose reference has no archive is refused.
+	Sources sourcearchive.Registry
 }
 
 // DeployTimelineSpawner is the canonical callback the orchestrator
@@ -161,6 +167,7 @@ type BuildOrchestrator struct {
 	// when the build workflow reports FAILED. Nil-safe (emit skipped).
 	deployEventStore store.DeployEventStore
 	signedImages     SignedImageFinder // nil = every app is built
+	sources          sourcearchive.Registry
 }
 
 // defaultArgocdSyncTimeout is used when no timeout is configured.
@@ -198,6 +205,7 @@ func NewBuildOrchestrator(deps BuildOrchestratorDeps) *BuildOrchestrator {
 		deployTimelineSpawn: deps.DeployTimelineSpawn, // plan T5.1: nil = no-op
 		deployEventStore:    deps.DeployEventStore,    // J-16 slice 3: nil = no emit
 		signedImages:        deps.SignedImages,
+		sources:             deps.Sources,
 	}
 }
 

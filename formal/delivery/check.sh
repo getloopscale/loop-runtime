@@ -11,7 +11,8 @@
 # Usage: formal/delivery/check.sh [quick|deep]
 #   quick (default): every model at the bounds CI checks, a few minutes.
 #   deep: larger bounds (three revisions, health that flaps, two epochs with
-#   progress, a return to the first cell). It needs more memory and time than a
+#   progress, a return to the first cell, a status binding with three records
+#   and two resources). It needs more memory and time than a
 #   hosted runner has, so it runs by hand on a dedicated host, never in CI; the
 #   pull request that changes the models records its result with the SHA.
 #   Two combinations are in no profile, because TLC does not finish them on
@@ -20,6 +21,12 @@
 #   and health that flaps (its liveness check ran for hours over 7.5 million
 #   states). Health that flaps is checked for safety in safety-flapping, and
 #   progress across two epochs in progress-deep, without flapping.
+#
+# FORMAL_GROUP runs only the checks of one group of models (group_of below), so
+# CI runs the groups as parallel jobs. FORMAL_LIST_GROUPS=true runs nothing and
+# prints the group of every check the profile has, one per line, for CI to
+# compare with its jobs. A model without a group fails the run, and so does a
+# group that selects no check.
 #
 # FORMAL_WORKERS sets TLC's worker count (default: one per processor); a shared
 # host passes fewer. FORMAL_LOG_DIR keeps every TLC log (default: a temporary directory, removed on
@@ -46,7 +53,30 @@ case "$profile" in
   *) echo "usage: $0 [quick|deep]" >&2; exit 2 ;;
 esac
 
+group=${FORMAL_GROUP:-}
+listing=${FORMAL_LIST_GROUPS:-false}
+
+# group_of <module> <config> prints the CI job that checks the configuration.
+# The configurations of ApplyDesign that take most of a job's time each have
+# a job of their own.
+group_of() {
+  case "$1" in
+    ChildWrites|AckAttempt|StatusEmission|DeliveryProtocol|DeliveryProgress) echo delivery ;;
+    StatusBinding) echo status-binding ;;
+    ApplyProtection|ApplyProtocol) echo apply-protocol ;;
+    ApplyDesign)
+      case "$2" in
+        apply-design-scale-safety) echo apply-design-scale ;;
+        apply-design-scale-objects-safety) echo apply-design-scale-objects ;;
+        apply-design-scale-pause-two-safety) echo apply-design-scale-pause-two ;;
+        *) echo apply-design ;;
+      esac ;;
+    *) echo "" ;;
+  esac
+}
+
 jar="$work/tla2tools.jar"
+if [ "$listing" != true ]; then
 curl --fail --silent --show-error --location --retry 3 \
   --connect-timeout 20 --max-time 300 \
   --output "$jar" \
@@ -55,14 +85,31 @@ echo "${TLA_SHA256}  ${jar}" | sha256sum --check --quiet
 
 java -version 2>&1 | head -1
 echo "TLC ${TLA_VERSION}, $(nproc) processors, ${FORMAL_WORKERS:-auto} workers, profile ${profile}," \
-  "commit $(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  "group ${group:-all}, commit $(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+fi
 
 failures=0
+ran=0
 
 # check <config> <module> <expected> <minutes>, where expected is "pass",
 # "invariant:<Name>" or "property:<Name>" (an action or temporal property).
 check() {
   local config=$1 module=$2 expected=$3 minutes=$4
+  local in
+  in=$(group_of "$module" "$config")
+  if [ -z "$in" ]; then
+    echo "FAIL  ${config}: module ${module} has no group in group_of, so no CI job checks it"
+    failures=$((failures + 1))
+    return
+  fi
+  if [ "$listing" = true ]; then
+    echo "$in"
+    return
+  fi
+  if [ -n "$group" ] && [ "$in" != "$group" ]; then
+    return
+  fi
+  ran=$((ran + 1))
   local log="$logs/${config}.log" status=0 started=$SECONDS
   (cd "$here" && timeout --kill-after=30 "${minutes}m" \
     java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
@@ -114,6 +161,36 @@ check ack-attempt AckAttempt pass 10
 check ack-without-uid AckAttempt property:AckSound 10
 check ack-without-digest AckAttempt property:AckSound 10
 check ack-without-lease AckAttempt property:AckSound 10
+
+# Status emission: two emitters, a record and a resource that are created again.
+check status-emission StatusEmission pass 10
+check status-emission-without-durable-seq StatusEmission invariant:ReservationUnique 10
+check status-emission-without-conditional StatusEmission invariant:ReservationUnique 10
+check status-emission-without-validation StatusEmission invariant:ObservationOrder 10
+
+# Status binding: the API binds only through an acknowledged apply or rebind.
+check status-binding StatusBinding pass 10
+check status-binding-resource StatusBinding pass 10
+check status-binding-commands StatusBinding pass 10
+check status-binding-records StatusBinding pass 10
+check status-binding-pair StatusBinding pass 10
+check status-binding-unreduced StatusBinding pass 10
+check status-binding-attempts-unreduced StatusBinding pass 10
+check status-binding-liveness StatusBinding pass 10
+check status-binding-liveness-resource StatusBinding pass 10
+check status-binding-liveness-records StatusBinding pass 10
+check status-binding-liveness-commands StatusBinding pass 10
+check status-binding-liveness-unreduced StatusBinding pass 10
+check status-without-durable-seq StatusBinding invariant:BoundIncarnationAudible 10
+check status-without-bound-uid StatusBinding invariant:AcceptedFromBoundPair 10
+check status-without-record-match StatusBinding invariant:AcceptedFromBoundPair 10
+check status-without-invalidation StatusBinding invariant:AcceptedFromBoundPair 10
+check status-without-read-after-claim StatusBinding invariant:LiveNeverRetired 10
+check status-without-rebind-attempt StatusBinding invariant:AckUnderCurrentAttempt 10
+check status-without-rebind-command StatusBinding property:GenNeverRegresses 10
+check status-without-rebind-cell StatusBinding invariant:NoForeignBinding 10
+check status-without-no-pending StatusBinding property:ApplyKept 10
+check status-without-rebind-request StatusBinding property:LatestHeard 10
 
 # Protection and DELETE of one object on the apply journal (#1071).
 check apply-protection ApplyProtection pass 10
@@ -185,12 +262,20 @@ else
   check progress-return DeliveryProgress pass 120
   check apply-protocol-protection-deep ApplyProtocol pass 60
   check apply-protocol-pause-deep ApplyProtocol pass 60
+  check status-binding-deep StatusBinding pass 240
+  check status-binding-resources-deep StatusBinding pass 240
+  check status-binding-liveness-deep StatusBinding pass 240
 fi
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then
   kept=$(mktemp -d)
   cp -r "$logs" "$kept/"
   echo "logs kept in ${kept}/logs"
+fi
+
+if [ "$listing" != true ] && [ "$ran" -eq 0 ]; then
+  echo "FAIL  group ${group:-all} selects no check in profile ${profile}"
+  failures=$((failures + 1))
 fi
 
 exit "$failures"

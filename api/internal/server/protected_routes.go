@@ -46,7 +46,6 @@ type routeChains struct {
 	buildQuota       middleware // plan: builds_per_month
 	buildMinutes     middleware // cost cap: build_minutes
 	environmentQuota middleware // plan: permanent environments
-	seatQuota        middleware // plan: seats
 
 	// planGate builds the gate of any other plan metric, counted by count.
 	planGate func(metric string, count enforcement.UsageCounter) middleware
@@ -119,7 +118,6 @@ func newRouteChains(cfg Config) routeChains {
 	// previews, so the gate counts the project the request names (#257).
 	c.environmentQuota = policy.ProjectPlanLimits(cfg.Guards.PlanLimiter, "environments",
 		usage.EnvironmentsBeyondProduction, tenantFromRequest, upgradeURL, cfg.Logger)
-	c.seatQuota = planGate("seats", usage.Seats)
 	c.planGate = planGate
 	// T1.9 (Wave 1): the cost cap is distinct from the builds/month rate cap.
 	c.buildMinutes = cfg.Guards.CostEnforcer.Middleware(enforcementMetricBuildMinutes)
@@ -177,20 +175,18 @@ func registerProtectedRoutes(r chi.Router, cfg Config, ch routeChains) {
 }
 
 func registerSourceRoutes(r chi.Router, cfg Config, ch routeChains) {
-	if !surfaces.Recorded(cfg.Surfaces, surfaces.SourceUpload, cfg.SourceStore != nil,
-		"no database — the SourceStore comes from `stores` (setup_server.go), which requires `dbAdapter`. "+
-			"Without it the first step of every deploy — uploading the bundle — disappears") {
+	if !surfaces.Recorded(cfg.Surfaces, surfaces.SourceUpload,
+		cfg.ObjectUploader != nil && cfg.SourceArchives != nil,
+		"no object storage or no database: an upload is stored in object storage and recorded in the "+
+			"database (setup_server.go), and without either the first step of every deploy disappears") {
 		return
 	}
 	var opts []func(*sourcehttp.SourceHandler)
-	if cfg.ObjectUploader != nil {
-		opts = append(opts, sourcehttp.WithObjectUploader(cfg.ObjectUploader))
-	}
 	if cfg.SourceBucket != "" {
 		opts = append(opts, sourcehttp.WithSourceBucket(cfg.SourceBucket))
 	}
 	opts = append(opts, sourcehttp.WithEnvBlocklistMode(cfg.EnvBlocklistMode))
-	h := sourcehttp.NewSourceHandler(cfg.SourceStore, opts...)
+	h := sourcehttp.NewSourceHandler(cfg.ObjectUploader, cfg.SourceArchives, opts...)
 	// Rate limited, not idempotent: a 500 MB body is not hashed for replay.
 	r.With(ch.limited(audited("source.uploaded", "source"))...).Post("/api/v1/source/upload", h.Upload)
 }
@@ -387,9 +383,11 @@ func registerTeamRoutes(r chi.Router, cfg Config, ch routeChains) {
 		return
 	}
 	r.Get("/api/v1/teams/members", cfg.TeamHandler.List)
-	r.With(gatedBy("admin", ch.limited(audited("member.added", "member"), ch.seatQuota))...).Post("/api/v1/teams/members", cfg.TeamHandler.Add)
+	// The seat limit is checked by the handler, in the transaction that takes the seat (#880).
+	r.With(gatedBy("admin", ch.limited(audited("member.added", "member")))...).Post("/api/v1/teams/members", cfg.TeamHandler.Add)
 	r.With(gatedBy("admin", ch.limited(audited("member.removed", "member")))...).Delete("/api/v1/teams/members/{username}", cfg.TeamHandler.Remove)
 	r.With(gatedBy("owner", ch.limited(audited("member.role_changed", "member")))...).Patch("/api/v1/teams/members/{username}", cfg.TeamHandler.UpdateRole)
+	r.With(gatedBy("admin", ch.limited(audited("invite.revoked", "invite")))...).Delete("/api/v1/teams/invites/{inviteID}", cfg.TeamHandler.RevokeInvite)
 }
 
 // registerTenantRoutes: the soft-deletion cycle (MEET-052).
