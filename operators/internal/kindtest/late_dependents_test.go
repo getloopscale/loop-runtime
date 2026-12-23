@@ -107,10 +107,7 @@ func lateDependentIsCollected(t *testing.T, p producer) {
 	producerWrites := dynamicAs(t, p.user(t)).Resource(p.depGVR).Namespace(ns)
 
 	// While the root is being deleted with foreground propagation.
-	root.SetFinalizers(append(root.GetFinalizers(), holdFinalizer))
-	if root, err = roots.Update(ctx, root, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	root = setFinalizers(t, roots, root.GetName(), func(f []string) []string { return append(f, holdFinalizer) })
 	foreground := metav1.DeletePropagationForeground
 	uid := root.GetUID()
 	if err := roots.Delete(ctx, root.GetName(), metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}, PropagationPolicy: &foreground}); err != nil {
@@ -123,7 +120,9 @@ func lateDependentIsCollected(t *testing.T, p producer) {
 	control := unowned(t, ns, "control-during")
 	collected(t, p.depGVR, ns, during.GetName(), "while its root is deleted with foreground propagation")
 	stays(t, ns, control)
-	releaseRoot(t, roots, root.GetName())
+	setFinalizers(t, roots, root.GetName(), func(f []string) []string {
+		return slices.DeleteFunc(f, func(name string) bool { return name == holdFinalizer })
+	})
 	rootGone(t, roots, root.GetName())
 
 	// After the root is gone.
@@ -242,8 +241,9 @@ func stays(t *testing.T, ns string, control *corev1.ConfigMap) {
 	}
 }
 
-// release removes the hold finalizer from the root in deletion.
-func releaseRoot(t *testing.T, roots dynamic.ResourceInterface, name string) {
+// setFinalizers changes the root's finalizers, read again after each conflict: the root's
+// controller updates it too.
+func setFinalizers(t *testing.T, roots dynamic.ResourceInterface, name string, change func([]string) []string) *unstructured.Unstructured {
 	t.Helper()
 	ctx := context.Background()
 	for {
@@ -251,15 +251,15 @@ func releaseRoot(t *testing.T, roots dynamic.ResourceInterface, name string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		root.SetFinalizers(slices.DeleteFunc(root.GetFinalizers(), func(f string) bool { return f == holdFinalizer }))
-		_, err = roots.Update(ctx, root, metav1.UpdateOptions{})
+		root.SetFinalizers(change(root.GetFinalizers()))
+		updated, err := roots.Update(ctx, root, metav1.UpdateOptions{})
 		if apierrors.IsConflict(err) {
 			continue
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		return
+		return updated
 	}
 }
 
