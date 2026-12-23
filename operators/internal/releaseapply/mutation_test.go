@@ -32,7 +32,7 @@ var mutants = []mutationtest.Mutant{
 		{File: "reconciler.go", From: "if err := c.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(FieldManagerStatus)); err != nil {",
 			To: "release.Status = status\n\t_ = apply\n\tif err := c.Status().Update(ctx, release, client.FieldOwner(FieldManagerStatus)); err != nil {"}},
 		CaughtBy: []string{"TestStatusWriteKeepsWhatOtherWritersOwn"},
-		Cause:    "want apply only"},
+		Cause:    "want the intent recorded and the other writer's condition kept"},
 	{Name: "a lower revision replaces the intent", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "case c < 0:", To: "case c < 0 && false:"}},
 		CaughtBy: []string{"TestOlderOrChangedSpecIsRefused"},

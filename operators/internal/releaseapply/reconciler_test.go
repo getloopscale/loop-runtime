@@ -521,7 +521,7 @@ func TestStatusWriteKeepsWhatOtherWritersOwn(t *testing.T) {
 		if e.Manager == releaseapply.FieldManagerStatus && e.Operation != metav1.ManagedFieldsOperationApply {
 			t.Fatalf("the operator's status manager wrote by %s, want apply only", e.Operation)
 		}
-		if e.Manager == releaseapply.FieldManagerStatus && e.FieldsV1 != nil && strings.Contains(string(e.FieldsV1.Raw), `"type":"Foreign"`) {
+		if e.Manager == releaseapply.FieldManagerStatus && e.FieldsV1 != nil && strings.Contains(string(e.FieldsV1.Raw), `\"type\":\"Foreign\"`) {
 			t.Fatalf("the operator's status manager owns the other writer's condition: %s", e.FieldsV1.Raw)
 		}
 	}
