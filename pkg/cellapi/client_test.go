@@ -148,11 +148,8 @@ func TestClientSendsEachRequestOfTheContract(t *testing.T) {
 		want string
 	}{
 		{"acknowledge", func() error {
-			return c.Acknowledge(ctx, commandID, cellapi.Acknowledgement{ClaimID: claimID, ResourceUID: "uid-2", Generation: 3, SnapshotDigest: "ab", ReplacesUID: "uid-1"})
-		}, ackPath, `{"claim_id":"` + claimID + `","resource_uid":"uid-2","generation":3,"snapshot_digest":"ab","replaces_uid":"uid-1"}`},
-		{"acknowledge without a replaced UID", func() error {
-			return c.Acknowledge(ctx, commandID, cellapi.Acknowledgement{ClaimID: claimID, ResourceUID: "uid-2", Generation: 3, SnapshotDigest: "ab"})
-		}, ackPath, `{"claim_id":"` + claimID + `","resource_uid":"uid-2","generation":3,"snapshot_digest":"ab"}`},
+			return c.Acknowledge(ctx, commandID, cellapi.Acknowledgement{ClaimID: claimID, ResourceUID: "uid-2", Generation: 3, SnapshotDigest: "ab", RecordUID: "rec-1"})
+		}, ackPath, `{"claim_id":"` + claimID + `","resource_uid":"uid-2","generation":3,"snapshot_digest":"ab","record_uid":"rec-1"}`},
 		{"defer", func() error {
 			return c.Defer(ctx, commandID, cellapi.Deferral{ClaimID: claimID, RetryAfterSeconds: 30, Reason: "busy"})
 		}, "/v1/cell/commands/" + commandID + "/defer", `{"claim_id":"` + claimID + `","retry_after_seconds":30,"reason":"busy"}`},
@@ -160,8 +157,8 @@ func TestClientSendsEachRequestOfTheContract(t *testing.T) {
 			return c.Fail(ctx, commandID, cellapi.Failure{ClaimID: claimID, Reason: "bad"})
 		}, "/v1/cell/commands/" + commandID + "/fail", `{"claim_id":"` + claimID + `","reason":"bad"}`},
 		{"status", func() error {
-			return c.ReportStatus(ctx, cellapi.Status{EnvironmentUID: "e", ResourceUID: "u", Seq: 7, PlacementEpoch: 1, Revision: 3, Generation: 2, ObservedGeneration: 2, Ready: true, SnapshotDigest: "ab"})
-		}, "/v1/cell/statuses", `{"environment_uid":"e","resource_uid":"u","seq":7,"placement_epoch":1,"revision":3,"generation":2,"observed_generation":2,"ready":true,"snapshot_digest":"ab"}`},
+			return c.ReportStatus(ctx, cellapi.Status{EnvironmentUID: "e", ResourceUID: "u", RecordUID: "r", Seq: 7, PlacementEpoch: 1, Revision: 3, Generation: 2, ObservedGeneration: 2, Ready: true, SnapshotDigest: "ab"})
+		}, "/v1/cell/statuses", `{"environment_uid":"e","resource_uid":"u","record_uid":"r","seq":7,"placement_epoch":1,"revision":3,"generation":2,"observed_generation":2,"ready":true,"snapshot_digest":"ab"}`},
 	}
 	for _, s := range steps {
 		if err := s.call(); err != nil {

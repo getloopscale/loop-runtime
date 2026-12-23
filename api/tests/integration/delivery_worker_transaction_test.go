@@ -61,9 +61,9 @@ func TestDeliveryWorkerCallsAfterAClaimInItsTransactionAreRefused(t *testing.T) 
 		"claim":  `SELECT delivery_claim_commands('cell-0', 60, 1)`,
 		"defer":  `SELECT delivery_defer_command('cell-0', '` + id + `', '` + op + `', 0, 'x')`,
 		"fail":   `SELECT delivery_fail_command('cell-0', '` + id + `', '` + op + `', 'x')`,
-		"acknowledge": `SELECT delivery_acknowledge_command('cell-0', '` + id + `', '` + op + `', 'uid-1', 1, '` +
-			digest + `', NULL)`,
-		"status": `SELECT delivery_report_status('cell-0', '` + env.UID + `', 'uid-1', 1, 1, 1, 1, 1, true, '` + digest + `')`,
+		"acknowledge": `SELECT delivery_acknowledge_command('cell-0', '` + id + `', '` + op + `', 'uid-1', 'rec-1', 1, '` +
+			digest + `')`,
+		"status": `SELECT delivery_report_status('cell-0', '` + env.UID + `', 'uid-1', 'rec-1', 1, 1, 1, 1, 1, true, '` + digest + `')`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := tx.Exec(ctx, `SAVEPOINT second_call`); err != nil {
@@ -147,7 +147,7 @@ func TestDeliveryAcknowledgementGoesThroughARevisionHoldingTheEnvironment(t *tes
 		defer close(done)
 		outcome, ackErr = generated.New().AcknowledgeDeliveryCommand(ctx, ackTx, generated.AcknowledgeDeliveryCommandParams{
 			CellID: "cell-0", ID: pgUUID(t, held[0].ID), ClaimID: pgUUID(t, held[0].ClaimID), ResourceUid: "uid-1",
-			Generation: 1, SnapshotDigest: held[0].SnapshotDigest,
+			RecordUid: testRecord, Generation: 1, SnapshotDigest: held[0].SnapshotDigest,
 		})
 	}()
 	if waitDoneOrBlocked(t, f.worker, ackPID, pid, done) {
@@ -197,13 +197,9 @@ func waitDoneOrBlocked(t *testing.T, pool *pgxpool.Pool, waiter, holder int32, d
 // second status waited for the command. The second status is now refused.
 func TestDeliveryTwoStatusesInOneTransactionAreRefused(t *testing.T) {
 	f, env := heldCommand(t, "worker-two-statuses")
-	ctx := context.Background()
 	tx, _ := f.beginWorker(t)
 	report := func(seq int64) error {
-		st := f.status(t, env, "uid-1", seq, 1, true)
-		_, err := tx.Exec(ctx, `SELECT delivery_report_status($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-			st.CellID, env.UID, st.ResourceUID, st.Seq, st.PlacementEpoch, st.Revision, st.Generation,
-			st.ObservedGeneration, st.Ready, st.SnapshotDigest)
+		_, err := reportInTx(t, tx, f.status(t, env, "uid-1", seq, 1, true))
 		return err
 	}
 	if err := report(1); err != nil {
@@ -250,11 +246,7 @@ func TestDeliveryOneWorkerCallPerTransactionStillRuns(t *testing.T) {
 		t.Fatalf("a claim with nothing due took %+v", held)
 	}
 	st := f.status(t, env, "uid-1", 1, 1, true)
-	if _, err := generated.New().ReportDeliveryStatus(ctx, empty, generated.ReportDeliveryStatusParams{
-		CellID: st.CellID, EnvironmentUid: pgUUID(t, env.UID), ResourceUid: st.ResourceUID, Seq: st.Seq,
-		Epoch: st.PlacementEpoch, Revision: st.Revision, Generation: st.Generation,
-		ObservedGeneration: st.ObservedGeneration, Ready: st.Ready, SnapshotDigest: st.SnapshotDigest,
-	}); err != nil {
+	if _, err := reportInTx(t, empty, st); err != nil {
 		t.Fatalf("a status after a claim that locked nothing: %v", err)
 	}
 	_ = empty.Rollback(ctx)

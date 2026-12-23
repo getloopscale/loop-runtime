@@ -21,11 +21,12 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
 
-// Verified acknowledgements and statuses of the delivery outbox (migration 000093, #1094)
-// against a real PostgreSQL, on the roles production uses. The guards are the ones
-// formal/delivery/AckAttempt.tla (Accept needs the current lease, the expected UID and the
-// expected digest) and StatusBinding.tla (Bind, Rebind, Receive) rely on; the mutants of
-// StatusBinding name the tests below. The fixture is the outbox's (delivery_outbox_test.go).
+// Verified acknowledgements and statuses of the delivery outbox (migrations 000093 and
+// 000099, #1094) against a real PostgreSQL, on the roles production uses. The guards are the
+// ones formal/delivery/AckAttempt.tla (Accept needs the current lease and the expected
+// digest) and StatusBinding.tla (Ack, Receive, RequestRebind) rely on; the rebind's own
+// tests are in delivery_status_binding_test.go. The fixture is the outbox's
+// (delivery_outbox_test.go).
 
 // deliver records a revision of the environment and claims it for the environment's cell.
 func (f deliveryOutboxFixture) deliver(t *testing.T, env ports.DeliveryEnvironment, operationID, content string) ports.ClaimedDeliveryCommand {
@@ -38,13 +39,21 @@ func (f deliveryOutboxFixture) deliver(t *testing.T, env ports.DeliveryEnvironme
 	return got[0]
 }
 
+// testRecord is the status record the helpers read back, unless a test names another.
+const testRecord = "rec-1"
+
 func ackOf(c ports.ClaimedDeliveryCommand, uid string, generation int64) ports.DeliveryAck {
-	return ports.DeliveryAck{Claim: claimOf(c), ResourceUID: uid, Generation: generation, SnapshotDigest: c.SnapshotDigest}
+	return ackPair(c, uid, testRecord, generation)
+}
+
+// ackPair is ackOf with the record the agent read back named.
+func ackPair(c ports.ClaimedDeliveryCommand, uid, record string, generation int64) ports.DeliveryAck {
+	return ports.DeliveryAck{Claim: claimOf(c), ResourceUID: uid, RecordUID: record, Generation: generation, SnapshotDigest: c.SnapshotDigest}
 }
 
 func statusOf(env ports.DeliveryEnvironment, uid string, seq, revision int64, ready bool) ports.DeliveryStatus {
 	return ports.DeliveryStatus{
-		CellID: env.CellID, EnvironmentUID: env.UID, ResourceUID: uid, Seq: seq,
+		CellID: env.CellID, EnvironmentUID: env.UID, ResourceUID: uid, RecordUID: testRecord, Seq: seq,
 		PlacementEpoch: env.PlacementEpoch, Revision: revision, Generation: revision, ObservedGeneration: revision,
 		Ready: ready, SnapshotDigest: store.SnapshotDigest([]byte("status")),
 	}
@@ -96,7 +105,8 @@ func (f deliveryOutboxFixture) commandState(t *testing.T, env ports.DeliveryEnvi
 	return ports.DeliveryCommand{}
 }
 
-// The first acknowledgement binds the UID the agent read back and records the key.
+// The first acknowledgement binds the pair the agent read back, at binding generation 1,
+// and records the key.
 func TestDeliveryAcknowledgementBindsTheResource(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "ack-bind", "cell-0")
@@ -107,7 +117,8 @@ func TestDeliveryAcknowledgementBindsTheResource(t *testing.T) {
 		t.Fatalf("state = %s, want acknowledged", c.State)
 	}
 	cs := f.cellState(t, env)
-	if cs.BoundUID != "uid-1" || cs.AckedEpoch != 1 || cs.AckedRevision != 1 || cs.Status != nil {
+	if cs.BoundUID != "uid-1" || cs.BoundRecordUID != testRecord || cs.BindingGeneration != 1 ||
+		cs.AckedEpoch != 1 || cs.AckedRevision != 1 || cs.Status != nil {
 		t.Fatalf("cell state = %+v", cs)
 	}
 	if got := f.claim(t, "cell-0"); len(got) != 0 {
@@ -146,6 +157,7 @@ func TestDeliveryAcknowledgementSentAgainIsRecognised(t *testing.T) {
 	anotherCell.Claim.CellID = "cell-1"
 	for name, ack := range map[string]ports.DeliveryAck{
 		"another UID":        ackOf(held, "uid-2", 1),
+		"another record":     ackPair(held, "uid-1", "rec-2", 1),
 		"another generation": ackOf(held, "uid-1", 2),
 		"another claim":      otherClaim,
 		"another digest":     anotherDigest,
@@ -155,8 +167,8 @@ func TestDeliveryAcknowledgementSentAgainIsRecognised(t *testing.T) {
 			t.Errorf("%s under the acknowledging claim: err = %v, want ErrDeliveryClaimNotCurrent", name, err)
 		}
 	}
-	if cs := f.cellState(t, env); cs.BoundUID != "uid-1" {
-		t.Fatalf("bound UID = %s after replies sent again", cs.BoundUID)
+	if cs := f.cellState(t, env); cs.BoundUID != "uid-1" || cs.BoundRecordUID != testRecord || cs.BindingGeneration != 1 {
+		t.Fatalf("cell state = %+v after replies sent again, want uid-1 and %s at generation 1", cs, testRecord)
 	}
 }
 
@@ -370,57 +382,58 @@ func TestDeliveryDivergentDigestBlocksTheCommand(t *testing.T) {
 	}
 }
 
-// An acknowledgement naming a UID other than the bound one is refused unless it shows the
-// bound one gone, and changes nothing (AckAttempt Accept needs the expected UID).
-func TestDeliveryAcknowledgementOfAnotherUIDIsRefused(t *testing.T) {
+// An acknowledgement of another pair binds the pair it read back (StatusBinding Ack): the
+// bound UID it replaces is retired, the status taken from the old pair is forgotten, the
+// binding generation grows, and a record that stays keeps the accepted sequence.
+func TestDeliveryAcknowledgementBindsThePairItReadBack(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "ack-uid", "cell-0")
 	first := uuid.NewString()
 	f.acknowledge(t, ackOf(f.deliver(t, env, first, "a"), "uid-1", 1))
+	f.report(t, f.status(t, env, "uid-1", 5, 1, true))
 	f.settle(t, doutTenant, env, first)
 	held := f.deliver(t, env, uuid.NewString(), "b")
 
-	wrongReplaces := ackOf(held, "uid-2", 1)
-	wrongReplaces.ReplacesUID = "uid-9"
-	for name, ack := range map[string]ports.DeliveryAck{"no replaced UID": ackOf(held, "uid-2", 1), "another replaced UID": wrongReplaces} {
-		if err := f.dispatch.Acknowledge(context.Background(), ack); !errors.Is(err, ports.ErrDeliveryUIDNotBound) {
-			t.Fatalf("%s: err = %v, want ErrDeliveryUIDNotBound", name, err)
-		}
-	}
-	if c := f.commandState(t, env, held.ID); c.State != ports.DeliveryCommandPending {
-		t.Fatalf("a refused acknowledgement changed the command: %s", c.State)
-	}
+	f.acknowledge(t, ackOf(held, "uid-2", 1))
 	cs := f.cellState(t, env)
-	if cs.BoundUID != "uid-1" || cs.AckedRevision != 1 {
-		t.Fatalf("a refused acknowledgement changed the cell state: %+v", cs)
+	if cs.BoundUID != "uid-2" || cs.BoundRecordUID != testRecord || cs.BindingGeneration != 2 ||
+		cs.AckedRevision != 2 || cs.AcceptedSeq != 5 || cs.Status != nil {
+		t.Fatalf("cell state = %+v, want uid-2 and %s at generation 2, revision 2, sequence 5 kept and no status", cs, testRecord)
 	}
-	f.acknowledge(t, ackOf(held, "uid-1", 2))
-	if cs := f.cellState(t, env); cs.AckedRevision != 2 {
-		t.Fatalf("acknowledged revision = %d, want 2", cs.AckedRevision)
+	if got := f.retiredUIDs(t, env); len(got) != 1 || got[0] != "uid-1" {
+		t.Fatalf("retired UIDs = %v, want uid-1", got)
+	}
+	if got := f.retiredRecords(t, env); len(got) != 0 {
+		t.Fatalf("retired records = %v, want none: the record stayed", got)
 	}
 }
 
-// A rebinding never binds a UID an earlier rebinding replaced (StatusBinding Rebind needs
-// the new UID not retired).
-func TestDeliveryRebindingToAReplacedUIDIsRefused(t *testing.T) {
+// No acknowledgement binds a UID or a record an earlier binding replaced; nothing live is
+// ever retired, so only a cell that lies sends one (a second line under StatusBinding's
+// NoRetiredRebound).
+func TestDeliveryAcknowledgementOfARetiredUIDIsRefused(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "rebind-retired", "cell-0")
 	op1, op2 := uuid.NewString(), uuid.NewString()
 	f.acknowledge(t, ackOf(f.deliver(t, env, op1, "a"), "uid-1", 1))
 	f.settle(t, doutTenant, env, op1)
-	rebind := ackOf(f.deliver(t, env, op2, "b"), "uid-2", 1)
-	rebind.ReplacesUID = "uid-1"
-	f.acknowledge(t, rebind)
+	f.acknowledge(t, ackPair(f.deliver(t, env, op2, "b"), "uid-2", "rec-2", 1))
 	f.settle(t, doutTenant, env, op2)
 
 	held := f.deliver(t, env, uuid.NewString(), "c")
-	back := ackOf(held, "uid-1", 3)
-	back.ReplacesUID = "uid-2"
-	if err := f.dispatch.Acknowledge(context.Background(), back); !errors.Is(err, ports.ErrDeliveryUIDRetired) {
-		t.Fatalf("rebinding the replaced UID: err = %v, want ErrDeliveryUIDRetired", err)
+	for name, back := range map[string]ports.DeliveryAck{
+		"the replaced UID":    ackPair(held, "uid-1", "rec-2", 3),
+		"the replaced record": ackPair(held, "uid-2", testRecord, 3),
+	} {
+		if err := f.dispatch.Acknowledge(context.Background(), back); !errors.Is(err, ports.ErrDeliveryUIDRetired) {
+			t.Fatalf("binding %s: err = %v, want ErrDeliveryUIDRetired", name, err)
+		}
 	}
-	if cs := f.cellState(t, env); cs.BoundUID != "uid-2" {
-		t.Fatalf("bound UID = %s, want uid-2", cs.BoundUID)
+	if cs := f.cellState(t, env); cs.BoundUID != "uid-2" || cs.BoundRecordUID != "rec-2" {
+		t.Fatalf("cell state = %+v, want uid-2 and rec-2", cs)
+	}
+	if c := f.commandState(t, env, held.ID); c.State != ports.DeliveryCommandPending {
+		t.Fatalf("a refused acknowledgement changed the command: %s", c.State)
 	}
 }
 
@@ -434,7 +447,6 @@ func TestDeliveryStatusOfAReplacedUIDIsRefused(t *testing.T) {
 	f.report(t, f.status(t, env, "uid-1", 5, 1, true))
 	f.settle(t, doutTenant, env, op1)
 	rebind := ackOf(f.deliver(t, env, uuid.NewString(), "b"), "uid-2", 1)
-	rebind.ReplacesUID = "uid-1"
 	f.acknowledge(t, rebind)
 
 	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-1", 6, 2, true)); !errors.Is(err, ports.ErrDeliveryStatusStale) {
@@ -456,7 +468,6 @@ func TestDeliveryRebindingForgetsTheOldStatus(t *testing.T) {
 	f.report(t, f.status(t, env, "uid-1", 7, 1, true))
 	f.settle(t, doutTenant, env, op1)
 	rebind := ackOf(f.deliver(t, env, uuid.NewString(), "b"), "uid-2", 1)
-	rebind.ReplacesUID = "uid-1"
 	f.acknowledge(t, rebind)
 
 	cs := f.cellState(t, env)
@@ -479,7 +490,6 @@ func TestDeliveryStatusSequenceSurvivesResourceRecreation(t *testing.T) {
 	f.settle(t, doutTenant, env, op1)
 
 	rebind := ackOf(f.deliver(t, env, op2, "b"), "uid-2", 1)
-	rebind.ReplacesUID = "uid-1"
 	f.acknowledge(t, rebind)
 	f.acknowledge(t, rebind) // the response to the first was lost
 
@@ -515,23 +525,40 @@ func TestDeliveryStatusSequenceSurvivesResourceRecreation(t *testing.T) {
 	if err := f.dispatch.Acknowledge(context.Background(), ackOf(old, "uid-2", 2)); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
 		t.Fatalf("acknowledgement under the expired claim: err = %v, want ErrDeliveryClaimNotCurrent", err)
 	}
+	before := f.cellState(t, env)
 	f.acknowledge(t, ackOf(current[0], "uid-2", 2))
-	if cs := f.cellState(t, env); cs.AckedRevision != 3 || cs.BoundUID != "uid-2" {
-		t.Fatalf("cell state = %+v, want revision 3 acknowledged on uid-2", cs)
+	// The same pair bound again: the generation grows, the sequence and the status stay.
+	if cs := f.cellState(t, env); cs.AckedRevision != 3 || cs.BoundUID != "uid-2" ||
+		cs.BindingGeneration != before.BindingGeneration+1 || cs.AcceptedSeq != 44 || cs.Status == nil || cs.Status.ResourceUID != "uid-2" {
+		t.Fatalf("cell state = %+v, want revision 3 acknowledged on uid-2 at generation %d, with status 44 kept",
+			cs, before.BindingGeneration+1)
 	}
 }
 
-// A status of a key the cell has not acknowledged waits: refused as ahead, then accepted
-// with the same sequence once the acknowledgement arrives. A status of an older epoch is
-// stale.
+// Before the first acknowledgement no pair is bound, so every status is refused as not
+// bound and issues nothing (StatusBinding RequestRebind needs a bound pair); the agent
+// sends its newest status again later. Once bound, a status of a key the cell has not
+// acknowledged waits: refused as ahead, then accepted with the same sequence once the
+// acknowledgement arrives. A status of an older epoch is stale.
 func TestDeliveryStatusAheadOfTheAcknowledgementWaits(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "status-ahead", "cell-0")
-	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-1", 1, 1, false)); !errors.Is(err, ports.ErrDeliveryStatusStale) {
-		t.Fatalf("status of a key with no command: err = %v, want ErrDeliveryStatusStale", err)
+	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-1", 1, 1, false)); !errors.Is(err, ports.ErrDeliveryPairNotBound) {
+		t.Fatalf("status of a key with no command: err = %v, want ErrDeliveryPairNotBound", err)
 	}
 	op1 := uuid.NewString()
 	first := f.deliver(t, env, op1, "a")
+	for _, key := range []struct{ epoch, revision int64 }{{1, 7}, {3, 1}, {1, 1}} {
+		st := f.status(t, env, "uid-1", 1, 1, false)
+		st.PlacementEpoch, st.Revision = key.epoch, key.revision
+		if err := f.dispatch.ReportStatus(context.Background(), st); !errors.Is(err, ports.ErrDeliveryPairNotBound) {
+			t.Fatalf("status of key (%d, %d) before any acknowledgement: err = %v, want ErrDeliveryPairNotBound", key.epoch, key.revision, err)
+		}
+	}
+	if got := f.rebinds(t, env); len(got) != 0 {
+		t.Fatalf("a status before any binding issued rebinds: %+v", got)
+	}
+	f.acknowledge(t, ackOf(first, "uid-1", 1))
 	// The only command is revision 1 of epoch 1: its digest under another key is no key.
 	for _, key := range []struct{ epoch, revision int64 }{{1, 7}, {3, 1}} {
 		st := f.status(t, env, "uid-1", 1, 1, false)
@@ -540,10 +567,6 @@ func TestDeliveryStatusAheadOfTheAcknowledgementWaits(t *testing.T) {
 			t.Fatalf("status of key (%d, %d) with the digest of key (1, 1): err = %v, want ErrDeliveryStatusStale", key.epoch, key.revision, err)
 		}
 	}
-	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-1", 1, 1, false)); !errors.Is(err, ports.ErrDeliveryStatusAheadOfAck) {
-		t.Fatalf("status before any acknowledgement: err = %v, want ErrDeliveryStatusAheadOfAck", err)
-	}
-	f.acknowledge(t, ackOf(first, "uid-1", 1))
 	f.settle(t, doutTenant, env, op1)
 	held := f.deliver(t, env, uuid.NewString(), "b")
 	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-1", 2, 2, true)); !errors.Is(err, ports.ErrDeliveryStatusAheadOfAck) {
@@ -600,9 +623,10 @@ func (f deliveryOutboxFixture) inflightOperation(t *testing.T, env ports.Deliver
 	return op
 }
 
-// A status and a rebinding at once, in both orders. A status accepted first is forgotten
-// by the rebinding that waited for it. A status of the old UID that waits behind the
-// rebinding's write is judged on the rebound row and refused. The party in the middle of
+// A status and a rebinding (an acknowledgement of another UID) at once, in both orders. A
+// status accepted first is forgotten by the rebinding that waited for it. A status of the
+// old UID that waits behind the rebinding's write is judged on the rebound row and refused,
+// and issues nothing: the old UID is retired. The party in the middle of
 // its work is the statement the outbox runs, held open in a transaction.
 func TestDeliveryStatusAndRebindingInBothOrders(t *testing.T) {
 	setup := func(t *testing.T, name string) (deliveryOutboxFixture, ports.DeliveryEnvironment, ports.DeliveryAck) {
@@ -612,7 +636,6 @@ func TestDeliveryStatusAndRebindingInBothOrders(t *testing.T) {
 		f.acknowledge(t, ackOf(f.deliver(t, env, op1, "a"), "uid-1", 1))
 		f.settle(t, doutTenant, env, op1)
 		rebind := ackOf(f.deliver(t, env, uuid.NewString(), "b"), "uid-2", 1)
-		rebind.ReplacesUID = "uid-1"
 		return f, env, rebind
 	}
 	commandAndClaim := func(t *testing.T, c ports.DeliveryClaim) (pgtype.UUID, pgtype.UUID) {
@@ -637,7 +660,7 @@ func TestDeliveryStatusAndRebindingInBothOrders(t *testing.T) {
 		statusTx, statusPID := f.beginWorker(t)
 		st := f.status(t, env, "uid-1", 9, 1, true)
 		outcome, err := generated.New().ReportDeliveryStatus(context.Background(), statusTx, generated.ReportDeliveryStatusParams{
-			Seq: st.Seq, ResourceUid: st.ResourceUID, Epoch: st.PlacementEpoch, Revision: st.Revision,
+			Seq: st.Seq, ResourceUid: st.ResourceUID, RecordUid: st.RecordUID, Epoch: st.PlacementEpoch, Revision: st.Revision,
 			Generation: st.Generation, ObservedGeneration: st.ObservedGeneration, Ready: st.Ready,
 			SnapshotDigest: st.SnapshotDigest, EnvironmentUid: envUID(t, env), CellID: st.CellID,
 		})
@@ -668,7 +691,7 @@ func TestDeliveryStatusAndRebindingInBothOrders(t *testing.T) {
 		id, claimID := commandAndClaim(t, rebind.Claim)
 		outcome, err := generated.New().AcknowledgeDeliveryCommand(context.Background(), rebindTx, generated.AcknowledgeDeliveryCommandParams{
 			CellID: rebind.Claim.CellID, ID: id, ClaimID: claimID, ResourceUid: rebind.ResourceUID,
-			Generation: rebind.Generation, SnapshotDigest: rebind.SnapshotDigest, ReplacesUid: &rebind.ReplacesUID,
+			RecordUid: rebind.RecordUID, Generation: rebind.Generation, SnapshotDigest: rebind.SnapshotDigest,
 		})
 		if err != nil || outcome != "acknowledged" {
 			t.Fatalf("rebinding in the held transaction: %q, %v", outcome, err)
@@ -711,11 +734,12 @@ func TestDeliveryAcknowledgementOfARetirementIsRefused(t *testing.T) {
 	if err := f.dispatch.Acknowledge(context.Background(), ackOf(held[0], "uid-1", 1)); !errors.Is(err, ports.ErrDeliveryOperationNotSupported) {
 		t.Fatalf("err = %v, want ErrDeliveryOperationNotSupported", err)
 	}
-	// Nothing is applied under a retirement's key, so no status of it waits for anything.
+	// Nothing is bound in the retirement's cell, so its status binds nothing and issues
+	// nothing.
 	st := statusOf(env, "uid-1", 1, 1, true)
 	st.CellID, st.SnapshotDigest = "cell-1", rev.SnapshotDigest
-	if err := f.dispatch.ReportStatus(context.Background(), st); !errors.Is(err, ports.ErrDeliveryStatusStale) {
-		t.Fatalf("status of the retirement's key: err = %v, want ErrDeliveryStatusStale", err)
+	if err := f.dispatch.ReportStatus(context.Background(), st); !errors.Is(err, ports.ErrDeliveryPairNotBound) {
+		t.Fatalf("status of the retirement's key: err = %v, want ErrDeliveryPairNotBound", err)
 	}
 }
 
@@ -727,7 +751,6 @@ func TestDeliveryCellStatesAreScopedToTheTenant(t *testing.T) {
 	f.acknowledge(t, ackOf(f.deliver(t, env, op1, "a"), "uid-1", 1))
 	f.settle(t, doutTenant, env, op1)
 	rebind := ackOf(f.deliver(t, env, uuid.NewString(), "b"), "uid-2", 1)
-	rebind.ReplacesUID = "uid-1"
 	f.acknowledge(t, rebind)
 
 	for _, named := range []string{doutTenant, doutOther} {
@@ -736,7 +759,7 @@ func TestDeliveryCellStatesAreScopedToTheTenant(t *testing.T) {
 			t.Fatalf("cell states seen by %s naming %s = %+v, %v", doutOther, named, states, err)
 		}
 	}
-	for _, table := range []string{"delivery_cell_states", "delivery_retired_uids"} {
+	for _, table := range []string{"delivery_cell_states", "delivery_retired_uids", "delivery_retired_records"} {
 		var n int
 		if err := f.request.QueryRow(asTenant(doutOther), `SELECT count(*) FROM `+table+` WHERE environment_uid = $1`, env.UID).Scan(&n); err != nil {
 			t.Fatal(err)
@@ -747,7 +770,7 @@ func TestDeliveryCellStatesAreScopedToTheTenant(t *testing.T) {
 	}
 	// Row security binds the tables' owner too.
 	owner := poolFor(t, dsnOrSkip(t, "DATABASE_URL"))
-	for _, table := range []string{"delivery_cell_states", "delivery_retired_uids"} {
+	for _, table := range []string{"delivery_cell_states", "delivery_retired_uids", "delivery_retired_records"} {
 		tx, err := owner.Begin(context.Background())
 		if err != nil {
 			t.Fatal(err)
@@ -775,11 +798,15 @@ func TestDeliveryAcknowledgementsAreWrittenOnlyThroughTheFunctions(t *testing.T)
 	f.acknowledge(t, ackOf(f.deliver(t, env, op1, "a"), "uid-1", 1))
 	f.settle(t, doutTenant, env, op1)
 	rebind := ackOf(f.deliver(t, env, uuid.NewString(), "b"), "uid-2", 1)
-	rebind.ReplacesUID = "uid-1"
 	f.acknowledge(t, rebind)
 
 	statements := []string{
-		`INSERT INTO delivery_cell_states (environment_uid, cell_id, tenant_id, bound_uid, acked_epoch, acked_revision) VALUES ($1, 'cell-1', 'tn-dout-a', 'uid-x', 1, 1)`,
+		`INSERT INTO delivery_cell_states (environment_uid, cell_id, tenant_id, bound_uid, bound_record_uid, binding_generation, acked_epoch, acked_revision) VALUES ($1, 'cell-1', 'tn-dout-a', 'uid-x', 'rec-x', 1, 1, 1)`,
+		`UPDATE delivery_cell_states SET bound_record_uid = 'rec-x' WHERE environment_uid = $1`,
+		`UPDATE delivery_cell_states SET binding_generation = 1 WHERE environment_uid = $1`,
+		`INSERT INTO delivery_retired_records (environment_uid, cell_id, tenant_id, record_uid) VALUES ($1, 'cell-0', 'tn-dout-a', 'rec-x')`,
+		`DELETE FROM delivery_retired_records WHERE environment_uid = $1`,
+		`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest, target_resource_uid, target_record_uid) SELECT tenant_id, environment_uid, cell_id, placement_epoch, revision, cell_id, 'rebind', snapshot_digest, 'uid-x', 'rec-x' FROM delivery_revisions WHERE environment_uid = $1`,
 		`UPDATE delivery_cell_states SET accepted_seq = 0 WHERE environment_uid = $1`,
 		`UPDATE delivery_cell_states SET bound_uid = 'uid-1' WHERE environment_uid = $1`,
 		`UPDATE delivery_cell_states SET acked_revision = 99 WHERE environment_uid = $1`,
@@ -799,8 +826,8 @@ func TestDeliveryAcknowledgementsAreWrittenOnlyThroughTheFunctions(t *testing.T)
 		}
 	}
 	for _, q := range []string{
-		`SELECT delivery_acknowledge_command('cell-0', gen_random_uuid(), gen_random_uuid(), 'uid-x', 1, $1, NULL)`,
-		`SELECT delivery_report_status('cell-0', gen_random_uuid(), 'uid-x', 1, 1, 1, 1, 1, true, $1)`,
+		`SELECT delivery_acknowledge_command('cell-0', gen_random_uuid(), gen_random_uuid(), 'uid-x', 'rec-x', 1, $1)`,
+		`SELECT delivery_report_status('cell-0', gen_random_uuid(), 'uid-x', 'rec-x', 1, 1, 1, 1, 1, true, $1)`,
 	} {
 		_, err := f.request.Exec(asTenant(doutTenant), q, strings.Repeat("a", 64))
 		if err == nil || !strings.Contains(err.Error(), "permission denied for function") {
@@ -825,21 +852,42 @@ func TestDeliveryCellStateConstraints(t *testing.T) {
 		sql  string
 		want string
 	}{
-		"a cell state of another tenant": {`INSERT INTO delivery_cell_states (environment_uid, cell_id, tenant_id, bound_uid, acked_epoch, acked_revision)
-			VALUES ($1, 'cell-1', 'tn-dout-b', 'uid-1', 1, 1)`, "delivery_cell_states_environment"},
+		"a cell state of another tenant": {`INSERT INTO delivery_cell_states (environment_uid, cell_id, tenant_id, bound_uid, bound_record_uid,
+			binding_generation, acked_epoch, acked_revision) VALUES ($1, 'cell-1', 'tn-dout-b', 'uid-1', 'rec-1', 1, 1, 1)`, "delivery_cell_states_environment"},
 		"a retired UID of another tenant": {`INSERT INTO delivery_retired_uids (environment_uid, cell_id, tenant_id, resource_uid)
 			VALUES ($1, 'cell-0', 'tn-dout-b', 'uid-0')`, "delivery_retired_uids_environment"},
-		"a status from another UID": {`UPDATE delivery_cell_states SET status_uid = 'uid-9', status_epoch = 1, status_revision = 1,
-			status_received_at = now() WHERE environment_uid = $1`, "delivery_cell_states_status_from_bound"},
-		"half a status": {`UPDATE delivery_cell_states SET status_uid = 'uid-1' WHERE environment_uid = $1`, "delivery_cell_states_status_whole"},
+		"a status from another UID": {`UPDATE delivery_cell_states SET status_uid = 'uid-9', status_record_uid = bound_record_uid,
+			status_epoch = 1, status_revision = 1, status_received_at = now() WHERE environment_uid = $1`, "delivery_cell_states_status_from_bound_pair"},
+		"a status from another record": {`UPDATE delivery_cell_states SET status_uid = bound_uid, status_record_uid = 'rec-9',
+			status_epoch = 1, status_revision = 1, status_received_at = now() WHERE environment_uid = $1`, "delivery_cell_states_status_from_bound_pair"},
+		"a retired record of another tenant": {`INSERT INTO delivery_retired_records (environment_uid, cell_id, tenant_id, record_uid)
+			VALUES ($1, 'cell-0', 'tn-dout-b', 'rec-0')`, "delivery_retired_records_environment"},
+		"a rebind without its pair": {`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
+			revision_cell_id, kind, snapshot_digest)
+			SELECT tenant_id, environment_uid, cell_id, placement_epoch, revision, cell_id, 'rebind', snapshot_digest
+			FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_rebind_target"},
+		"an apply naming a pair": {`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
+			revision_cell_id, kind, snapshot_digest, target_resource_uid, target_record_uid)
+			SELECT tenant_id, environment_uid, 'cell-1', placement_epoch, revision, cell_id, 'retire', snapshot_digest, 'uid-1', 'rec-1'
+			FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_rebind_target"},
+		"a rebind of another cell's revision": {`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
+			revision_cell_id, kind, snapshot_digest, target_resource_uid, target_record_uid)
+			SELECT tenant_id, environment_uid, 'cell-1', placement_epoch, revision, cell_id, 'rebind', snapshot_digest, 'uid-1', 'rec-1'
+			FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_apply_cell"},
+		"half a status": {`UPDATE delivery_cell_states SET status_uid = 'uid-1', status_record_uid = bound_record_uid WHERE environment_uid = $1`, "delivery_cell_states_status_whole"},
 		"an acknowledgement without its read-back": {`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
 			revision_cell_id, kind, snapshot_digest, state, completed_at, claim_id, claim_expires_at)
 			SELECT tenant_id, environment_uid, 'cell-1', placement_epoch, revision, cell_id, 'retire', snapshot_digest,
 			'acknowledged', now(), gen_random_uuid(), now() FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_acked"},
-		"an acknowledgement without its claim": {`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
-			revision_cell_id, kind, snapshot_digest, state, completed_at, acked_resource_uid, acked_generation)
+		"an acknowledgement without its record": {`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
+			revision_cell_id, kind, snapshot_digest, state, completed_at, claim_id, claim_expires_at, acked_resource_uid, acked_generation)
 			SELECT tenant_id, environment_uid, 'cell-1', placement_epoch, revision, cell_id, 'retire', snapshot_digest,
-			'acknowledged', now(), 'uid-9', 1 FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_acked_by_claim"},
+			'acknowledged', now(), gen_random_uuid(), now(), 'uid-9', 1 FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_acked"},
+		"an acknowledgement without its claim": {`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
+			revision_cell_id, kind, snapshot_digest, state, completed_at, acked_resource_uid, acked_record_uid, acked_generation,
+			acked_snapshot_digest)
+			SELECT tenant_id, environment_uid, 'cell-1', placement_epoch, revision, cell_id, 'retire', snapshot_digest,
+			'acknowledged', now(), 'uid-9', 'rec-9', 1, snapshot_digest FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_acked_by_claim"},
 	}
 	// As the owner, each case in a transaction of its own that rolls back, so no case
 	// decides another; the serving roles cannot write these tables at all.
@@ -862,9 +910,10 @@ func TestDeliveryInvalidAcknowledgementsAndStatusesAreRefused(t *testing.T) {
 	held := f.deliver(t, env, uuid.NewString(), "a")
 	acks := map[string]func(*ports.DeliveryAck){
 		"no UID":           func(a *ports.DeliveryAck) { a.ResourceUID = "" },
+		"no record":        func(a *ports.DeliveryAck) { a.RecordUID = "" },
+		"record not UTF-8": func(a *ports.DeliveryAck) { a.RecordUID = "rec-\xff" },
 		"no generation":    func(a *ports.DeliveryAck) { a.Generation = 0 },
 		"digest not hex":   func(a *ports.DeliveryAck) { a.SnapshotDigest = "x" },
-		"replacing itself": func(a *ports.DeliveryAck) { a.ReplacesUID = a.ResourceUID },
 		"claim not a UUID": func(a *ports.DeliveryAck) { a.Claim.ClaimID = "c" },
 		"claim of no cell": func(a *ports.DeliveryAck) { a.Claim.CellID = "" },
 		"command not UUID": func(a *ports.DeliveryAck) { a.Claim.CommandID = "c" },
@@ -886,6 +935,8 @@ func TestDeliveryInvalidAcknowledgementsAndStatusesAreRefused(t *testing.T) {
 	statuses := map[string]func(*ports.DeliveryStatus){
 		"no cell":          func(s *ports.DeliveryStatus) { s.CellID = "" },
 		"no UID":           func(s *ports.DeliveryStatus) { s.ResourceUID = "" },
+		"no record":        func(s *ports.DeliveryStatus) { s.RecordUID = "" },
+		"record not UTF-8": func(s *ports.DeliveryStatus) { s.RecordUID = "rec-\xff" },
 		"no sequence":      func(s *ports.DeliveryStatus) { s.Seq = 0 },
 		"no epoch":         func(s *ports.DeliveryStatus) { s.PlacementEpoch = 0 },
 		"no revision":      func(s *ports.DeliveryStatus) { s.Revision = 0 },
@@ -899,14 +950,15 @@ func TestDeliveryInvalidAcknowledgementsAndStatusesAreRefused(t *testing.T) {
 		mutate(&st)
 		err := f.dispatch.ReportStatus(context.Background(), st)
 		var pgErr *pgconn.PgError
-		if !errors.Is(err, ports.ErrDeliveryInvalidRequest) || errors.As(err, &pgErr) || errors.Is(err, ports.ErrDeliveryStatusStale) || errors.Is(err, ports.ErrDeliveryStatusAheadOfAck) {
+		if !errors.Is(err, ports.ErrDeliveryInvalidRequest) || errors.As(err, &pgErr) || errors.Is(err, ports.ErrDeliveryStatusStale) ||
+			errors.Is(err, ports.ErrDeliveryStatusAheadOfAck) || errors.Is(err, ports.ErrDeliveryPairNotBound) {
 			t.Errorf("status with %s: err = %v, want a refusal before the cell state is read", name, err)
 		}
 	}
 }
 
-// The acknowledgement and status functions refuse a NULL in any argument but the UID an
-// acknowledgement shows gone, before they read anything.
+// The acknowledgement and status functions refuse a NULL in any argument, before they read
+// anything.
 func TestDeliveryAcknowledgementFunctionsRefuseNullArguments(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "ack-null", "cell-0")
@@ -919,8 +971,9 @@ func TestDeliveryAcknowledgementFunctionsRefuseNullArguments(t *testing.T) {
 		args     []arg
 	}{
 		{"delivery_acknowledge_command", []arg{{lit("cell-0"), "text"}, {lit(held.ID), "uuid"}, {lit(held.ClaimID), "uuid"},
-			{lit("uid-1"), "text"}, {"1", "bigint"}, {lit(digest), "text"}}},
-		{"delivery_report_status", []arg{{lit("cell-0"), "text"}, {lit(env.UID), "uuid"}, {lit("uid-1"), "text"}, {"1", "bigint"},
+			{lit("uid-1"), "text"}, {lit(testRecord), "text"}, {"1", "bigint"}, {lit(digest), "text"}}},
+		{"delivery_report_status", []arg{{lit("cell-0"), "text"}, {lit(env.UID), "uuid"}, {lit("uid-1"), "text"},
+			{lit(testRecord), "text"}, {"1", "bigint"},
 			{"1", "bigint"}, {"1", "bigint"}, {"1", "bigint"}, {"1", "bigint"}, {"true", "boolean"}, {lit(digest), "text"}}},
 	}
 	before := f.deliveryTenantRows(t, doutTenant)
@@ -932,9 +985,6 @@ func TestDeliveryAcknowledgementFunctionsRefuseNullArguments(t *testing.T) {
 				if j == i {
 					parts[j] = "NULL::" + a.sqlType
 				}
-			}
-			if c.function == "delivery_acknowledge_command" {
-				parts = append(parts, "NULL::text")
 			}
 			q := "SELECT " + c.function + "(" + strings.Join(parts, ", ") + ")"
 			if _, err := f.worker.Exec(context.Background(), q); err == nil || !strings.Contains(err.Error(), "takes no NULL argument") || !strings.Contains(err.Error(), "LD006") {
@@ -966,50 +1016,54 @@ func TestDeliveryAcknowledgedCommandKeepsItsClaim(t *testing.T) {
 }
 
 // Called directly, both functions refuse what the store refuses before any statement: an
-// empty UID, a generation, sequence, epoch or revision below 1, a digest that is not a hex
-// SHA-256, and a UID that replaces itself or an empty one. Nothing changes, and a malformed
-// digest does not block the command.
+// empty UID or record, one above 128 bytes, a generation, sequence, epoch or revision below
+// 1, and a digest that is not a hex SHA-256. Nothing changes, and a malformed digest does
+// not block the command.
 func TestDeliveryAcknowledgementFunctionsRefuseInvalidArguments(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "ack-invalid", "cell-0")
 	held := f.deliver(t, env, uuid.NewString(), "a")
 	d := held.SnapshotDigest
 	ack := `SELECT delivery_acknowledge_command('cell-0', $1::uuid, $2::uuid, $3, $4, $5, $6)`
+	long := strings.Repeat("u", 129)
 	acks := []struct {
-		name     string
-		uid      string
-		gen      int64
-		digest   string
-		replaces any
+		name        string
+		uid, record string
+		gen         int64
+		digest      string
 	}{
-		{"empty UID", "", 1, d, nil},
-		{"generation 0", "uid-1", 0, d, nil},
-		{"malformed digest", "uid-1", 1, "x", nil},
-		{"upper-case digest", "uid-1", 1, strings.ToUpper(d), nil},
-		{"UID replacing itself", "uid-1", 1, d, "uid-1"},
-		{"empty replaced UID", "uid-1", 1, d, ""},
+		{"empty UID", "", testRecord, 1, d},
+		{"empty record", "uid-1", "", 1, d},
+		{"UID above 128 bytes", long, testRecord, 1, d},
+		{"record above 128 bytes", "uid-1", long, 1, d},
+		{"generation 0", "uid-1", testRecord, 0, d},
+		{"malformed digest", "uid-1", testRecord, 1, "x"},
+		{"upper-case digest", "uid-1", testRecord, 1, strings.ToUpper(d)},
 	}
-	status := `SELECT delivery_report_status('cell-0', $1::uuid, $2, $3, $4, $5, 1, 1, true, $6)`
+	status := `SELECT delivery_report_status('cell-0', $1::uuid, $2, $3, $4, $5, $6, 1, 1, true, $7)`
 	statuses := []struct {
 		name            string
-		uid             string
+		uid, record     string
 		seq, epoch, rev int64
 		digest          string
 	}{
-		{"empty UID", "", 1, 1, 1, d},
-		{"sequence 0", "uid-1", 0, 1, 1, d},
-		{"epoch 0", "uid-1", 1, 0, 1, d},
-		{"revision 0", "uid-1", 1, 1, 0, d},
-		{"malformed digest", "uid-1", 1, 1, 1, "x"},
+		{"empty UID", "", testRecord, 1, 1, 1, d},
+		{"empty record", "uid-1", "", 1, 1, 1, d},
+		{"UID above 128 bytes", long, testRecord, 1, 1, 1, d},
+		{"record above 128 bytes", "uid-1", long, 1, 1, 1, d},
+		{"sequence 0", "uid-1", testRecord, 0, 1, 1, d},
+		{"epoch 0", "uid-1", testRecord, 1, 0, 1, d},
+		{"revision 0", "uid-1", testRecord, 1, 1, 0, d},
+		{"malformed digest", "uid-1", testRecord, 1, 1, 1, "x"},
 	}
 	before := f.deliveryTenantRows(t, doutTenant)
 	for _, c := range acks {
-		if _, err := f.worker.Exec(context.Background(), ack, held.ID, held.ClaimID, c.uid, c.gen, c.digest, c.replaces); !isDeliverySQLState(err, "LD006") {
+		if _, err := f.worker.Exec(context.Background(), ack, held.ID, held.ClaimID, c.uid, c.record, c.gen, c.digest); !isDeliverySQLState(err, "LD006") {
 			t.Errorf("acknowledgement with %s: %v, want LD006", c.name, err)
 		}
 	}
 	for _, c := range statuses {
-		if _, err := f.worker.Exec(context.Background(), status, env.UID, c.uid, c.seq, c.epoch, c.rev, c.digest); !isDeliverySQLState(err, "LD006") {
+		if _, err := f.worker.Exec(context.Background(), status, env.UID, c.uid, c.record, c.seq, c.epoch, c.rev, c.digest); !isDeliverySQLState(err, "LD006") {
 			t.Errorf("status with %s: %v, want LD006", c.name, err)
 		}
 	}
@@ -1055,9 +1109,12 @@ func TestDeliveryStatusOfAKeyNeverAcknowledgedIsRefused(t *testing.T) {
 	}
 }
 
-// The resource was recreated and the cell reports the new UID before the rebinding is
-// acknowledged: the status waits for the acknowledgement, and the same status is accepted
-// after it.
+// The resource was recreated and the cell reports the new UID while the next apply is
+// pending: the status is refused as not bound and issues no rebind, since the apply's
+// acknowledgement binds (StatusBinding CheckNoPending). The pair is judged before the
+// sequence, so a low sequence from the new pair is refused the same way. After the
+// acknowledgement the same status is accepted, from the bound pair, whichever UID
+// acknowledged the status's revision.
 func TestDeliveryStatusOfTheNextUIDWaitsForItsRebinding(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "status-next-uid", "cell-0")
@@ -1066,98 +1123,41 @@ func TestDeliveryStatusOfTheNextUIDWaitsForItsRebinding(t *testing.T) {
 	f.report(t, f.status(t, env, "uid-1", 30, 1, true))
 	f.settle(t, doutTenant, env, op1)
 	next := f.deliver(t, env, uuid.NewString(), "b")
-	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-2", 20, 2, true)); !errors.Is(err, ports.ErrDeliveryStatusStale) {
-		t.Fatalf("status of the new UID with a sequence already passed: err = %v, want ErrDeliveryStatusStale", err)
-	}
 	early := f.status(t, env, "uid-2", 41, 2, true)
-	if err := f.dispatch.ReportStatus(context.Background(), early); !errors.Is(err, ports.ErrDeliveryStatusAheadOfAck) {
-		t.Fatalf("status of the new UID before the rebinding: err = %v, want ErrDeliveryStatusAheadOfAck", err)
+	for _, st := range []ports.DeliveryStatus{f.status(t, env, "uid-2", 20, 2, true), early} {
+		if err := f.dispatch.ReportStatus(context.Background(), st); !errors.Is(err, ports.ErrDeliveryPairNotBound) {
+			t.Fatalf("status %d of the new UID before the acknowledgement: err = %v, want ErrDeliveryPairNotBound", st.Seq, err)
+		}
 	}
-	other := early
-	other.SnapshotDigest = store.SnapshotDigest([]byte("other"))
-	if err := f.dispatch.ReportStatus(context.Background(), other); !errors.Is(err, ports.ErrDeliveryStatusStale) {
-		t.Fatalf("status of the pending revision with another digest: err = %v, want ErrDeliveryStatusStale", err)
+	if got := f.rebinds(t, env); len(got) != 0 {
+		t.Fatalf("a status issued rebinds while an apply was pending: %+v", got)
 	}
-	rebind := ackOf(next, "uid-2", 1)
-	rebind.ReplacesUID = "uid-1"
-	f.acknowledge(t, rebind)
+	f.acknowledge(t, ackOf(next, "uid-2", 1))
 	f.report(t, early)
 
 	// uid-1 is retired, even for the revision it acknowledged.
 	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-1", 60, 1, true)); !errors.Is(err, ports.ErrDeliveryStatusStale) {
 		t.Fatalf("status of the retired uid-1 for revision 1: err = %v, want ErrDeliveryStatusStale", err)
 	}
-	// Revision 1 was acknowledged under uid-1, not uid-2.
-	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-2", 50, 1, true)); !errors.Is(err, ports.ErrDeliveryStatusStale) {
-		t.Fatalf("status of uid-2 for revision 1: err = %v, want ErrDeliveryStatusStale", err)
-	}
+	// Revision 1 was acknowledged under uid-1; the pair bound now is uid-2's, and its
+	// statuses are ordered by their sequence.
+	f.report(t, f.status(t, env, "uid-2", 50, 1, true))
 	// A retired UID waits for nothing, even for a revision still pending.
 	f.settle(t, doutTenant, env, f.inflightOperation(t, env))
 	f.deliver(t, env, uuid.NewString(), "c")
 	if err := f.dispatch.ReportStatus(context.Background(), f.status(t, env, "uid-1", 51, 3, true)); !errors.Is(err, ports.ErrDeliveryStatusStale) {
 		t.Fatalf("status of the retired uid-1 for the pending revision 3: err = %v, want ErrDeliveryStatusStale", err)
 	}
-}
-
-// A reply that names a UID gone must name the bound one: naming another, or naming one
-// before anything is bound, binds nothing and retires nothing.
-func TestDeliveryReplyNamingAnotherUIDAsGoneIsRefused(t *testing.T) {
-	f := newDeliveryOutboxFixture(t)
-	env := f.environment(t, doutTenant, "ack-wrong-gone", "cell-0")
-	op1 := uuid.NewString()
-	first := f.deliver(t, env, op1, "a")
-	unbound := ackOf(first, "uid-1", 1)
-	unbound.ReplacesUID = "uid-0"
-	if err := f.dispatch.Acknowledge(context.Background(), unbound); !errors.Is(err, ports.ErrDeliveryUIDNotBound) {
-		t.Fatalf("first reply naming a UID gone: err = %v, want ErrDeliveryUIDNotBound", err)
-	}
-	f.acknowledge(t, ackOf(first, "uid-1", 1))
-	f.settle(t, doutTenant, env, op1)
-	next := f.deliver(t, env, uuid.NewString(), "b")
-	before := f.deliveryTenantRows(t, doutTenant)
-	for _, c := range []struct{ uid, gone string }{{"uid-2", "uid-9"}, {"uid-1", "uid-9"}} {
-		wrong := ackOf(next, c.uid, 1)
-		wrong.ReplacesUID = c.gone
-		if err := f.dispatch.Acknowledge(context.Background(), wrong); !errors.Is(err, ports.ErrDeliveryUIDNotBound) {
-			t.Fatalf("UID %s replacing %s while uid-1 is bound: err = %v, want ErrDeliveryUIDNotBound", c.uid, c.gone, err)
-		}
-	}
-	if after := f.deliveryTenantRows(t, doutTenant); after != before {
-		t.Fatal("a reply naming another UID gone changed the outbox")
-	}
-}
-
-// The same reply sent again is recognised only with the same replaced UID: a reply that
-// adds, drops or changes it is another reply.
-func TestDeliveryReplayNamesTheSameReplacedUID(t *testing.T) {
-	f := newDeliveryOutboxFixture(t)
-	env := f.environment(t, doutTenant, "ack-replay-gone", "cell-0")
-	op1 := uuid.NewString()
-	first := ackOf(f.deliver(t, env, op1, "a"), "uid-1", 1)
-	f.acknowledge(t, first)
-	added := first
-	added.ReplacesUID = "uid-9"
-	if err := f.dispatch.Acknowledge(context.Background(), added); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
-		t.Fatalf("replay adding a replaced UID: err = %v, want ErrDeliveryClaimNotCurrent", err)
-	}
-	f.settle(t, doutTenant, env, op1)
-	rebind := ackOf(f.deliver(t, env, uuid.NewString(), "b"), "uid-2", 1)
-	rebind.ReplacesUID = "uid-1"
-	f.acknowledge(t, rebind)
-	f.acknowledge(t, rebind)
-	for _, gone := range []string{"", "uid-0"} {
-		changed := rebind
-		changed.ReplacesUID = gone
-		if err := f.dispatch.Acknowledge(context.Background(), changed); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
-			t.Fatalf("replay of the rebinding naming %q gone: err = %v, want ErrDeliveryClaimNotCurrent", gone, err)
-		}
+	if got := f.rebinds(t, env); len(got) != 0 {
+		t.Fatalf("statuses of a retired UID issued rebinds: %+v", got)
 	}
 }
 
 // The first acknowledgement of an environment in a cell creates its cell state, so no row
 // lock of the cell state orders it with a status. The status locks the key's command, which
-// the acknowledgement locks first: in either order the status is ahead and then accepted, or
-// accepted, never stale (StatusBinding Receive is one step).
+// the acknowledgement locks first: in either order the status is refused as not bound and
+// then accepted, or accepted, never stale, and never issues a rebind (StatusBinding Receive
+// is one step).
 func TestDeliveryFirstAcknowledgementAndStatusInBothOrders(t *testing.T) {
 	setup := func(t *testing.T, name string) (deliveryOutboxFixture, ports.DeliveryEnvironment, ports.DeliveryAck, ports.DeliveryStatus) {
 		f := newDeliveryOutboxFixture(t)
@@ -1177,7 +1177,7 @@ func TestDeliveryFirstAcknowledgementAndStatusInBothOrders(t *testing.T) {
 		}
 		outcome, err := generated.New().AcknowledgeDeliveryCommand(context.Background(), ackTx, generated.AcknowledgeDeliveryCommandParams{
 			CellID: ack.Claim.CellID, ID: id, ClaimID: claimID, ResourceUid: ack.ResourceUID,
-			Generation: ack.Generation, SnapshotDigest: ack.SnapshotDigest,
+			RecordUid: ack.RecordUID, Generation: ack.Generation, SnapshotDigest: ack.SnapshotDigest,
 		})
 		if err != nil || outcome != "acknowledged" {
 			t.Fatalf("first acknowledgement in the held transaction: %q, %v", outcome, err)
@@ -1208,12 +1208,12 @@ func TestDeliveryFirstAcknowledgementAndStatusInBothOrders(t *testing.T) {
 			t.Fatal(err)
 		}
 		outcome, err := generated.New().ReportDeliveryStatus(context.Background(), statusTx, generated.ReportDeliveryStatusParams{
-			Seq: st.Seq, ResourceUid: st.ResourceUID, Epoch: st.PlacementEpoch, Revision: st.Revision,
+			Seq: st.Seq, ResourceUid: st.ResourceUID, RecordUid: st.RecordUID, Epoch: st.PlacementEpoch, Revision: st.Revision,
 			Generation: st.Generation, ObservedGeneration: st.ObservedGeneration, Ready: st.Ready,
 			SnapshotDigest: st.SnapshotDigest, EnvironmentUid: envUID, CellID: st.CellID,
 		})
-		if err != nil || outcome != "ahead" {
-			t.Fatalf("status in the held transaction: %q, %v, want ahead", outcome, err)
+		if err != nil || outcome != "not_bound" {
+			t.Fatalf("status in the held transaction: %q, %v, want not_bound", outcome, err)
 		}
 		done := make(chan struct{})
 		var ackErr error
