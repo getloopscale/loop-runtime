@@ -29,6 +29,14 @@
 #   chart-mirror.sh login   logs helm in to the environment's mirror: on GHCR with the read
 #                           credential the staging host keeps (GHCR_PULL_FILE, {"username",
 #                           "password"}), on ECR with `aws ecr get-login-password`.
+#   chart-mirror.sh share   copies the third-party charts the environment's lock pins by their
+#                           source digest (the ones from an OCI registry) to CHART_MIRROR as
+#                           they are, under that digest, after checking each package against
+#                           the lock. CI renders the pre-prod helmfiles from these copies on the
+#                           GHCR mirror, which it reads without a login, instead of pulling from
+#                           public ECR (#1191). Our own charts (ghcr.io/getloopscale) are private
+#                           and are not copied. Runs in CI (chart-mirror.yml) with
+#                           CHART_MIRROR_USERNAME and CHART_MIRROR_TOKEN.
 #   chart-mirror.sh list    prints the upstream charts.
 #
 # The credential goes to helm on stdin, never on a command line. Run from the repository
@@ -245,6 +253,34 @@ push() {
   log "$copied copied, $present already in $target"
 }
 
+share() {
+  local target user dir url oci chart version want src charts copied=0 present=0
+  target="${CHART_MIRROR:?CHART_MIRROR names the mirror to copy the charts to}"
+  user="${CHART_MIRROR_USERNAME:?CHART_MIRROR_USERNAME is required to push to the mirror}"
+  : "${CHART_MIRROR_TOKEN:?CHART_MIRROR_TOKEN is required to push to the mirror}"
+  [ -f "$LOCK" ] || fail "$LOCK is missing: share copies only the charts it pins by their source digest"
+  printf '%s' "$CHART_MIRROR_TOKEN" | oras login "${target%%/*}" -u "$user" --password-stdin >/dev/null
+  dir=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "rm -rf '$dir'" EXIT
+  charts=$(upstream_charts) || exit 1
+  while read -r url oci chart version; do
+    [ "$oci" = true ] || continue
+    case "$url" in ghcr.io/getloopscale/*) continue ;; esac
+    want=$(locked_sha256 "$chart" "$version")
+    src=$(locked_source_digest "$chart" "$version")
+    [ -n "$want" ] && [ -n "$src" ] || fail "$chart $version comes from $url, and $LOCK records no sha256 and source digest for it: run chart-mirror.sh lock and review the change"
+    rm -rf "${dir:?}/chart" && mkdir "$dir/chart"
+    if copy_by_digest "$url" "$chart" "$version" "$src" "$want" "$target" "$dir/chart"; then
+      log "copied $chart $version from $url@$src"
+      copied=$((copied + 1))
+    else
+      present=$((present + 1))
+    fi
+  done <<<"$charts"
+  log "$copied copied, $present already in $target"
+}
+
 # lock writes the sha256 of every upstream package to $LOCK, one "<chart> <version> <sha256>"
 # per line, followed, for a chart from an OCI registry, by its source manifest digest. A change of the file is a change of what the environment installs: review it.
 lock() {
@@ -352,6 +388,7 @@ case "${1:-}" in
   login) login ;;
   lock) lock ;;
   digests) digests ;;
+  share) share ;;
   list) upstream_charts ;;
-  *) fail "usage: chart-mirror.sh push|lock|digests|login|list" ;;
+  *) fail "usage: chart-mirror.sh push|share|lock|digests|login|list" ;;
 esac

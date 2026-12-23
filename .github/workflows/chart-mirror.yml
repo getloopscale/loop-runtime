@@ -49,15 +49,17 @@ jobs:
         with:
           persist-credentials: false
 
-      # helmfile at the version infra/tools/tools.lock pins, the one staging syncs with (#659).
-      - name: helmfile (from infra/tools/tools.lock, SHA-256 verified)
+      # helmfile at the version infra/tools/tools.lock pins, the one staging syncs with (#659),
+      # and oras, which copies pre-prod's OCI charts by digest (#1191).
+      - name: helmfile and oras (from infra/tools/tools.lock, SHA-256 verified)
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/helmfile.lock"
-          grep -P '^helmfile\t' infra/tools/tools.lock >"${lock}"
+          grep -P '^(helmfile|oras)\t' infra/tools/tools.lock >"${lock}"
           bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
           "${RUNNER_TEMP}/tools/helmfile" --version
+          "${RUNNER_TEMP}/tools/oras" version
           helm version --short
           # PyYAML reads the rendered helmfiles; install it when the runner image lacks it.
           if ! python3 -c 'import yaml' 2>/dev/null; then
@@ -71,6 +73,16 @@ jobs:
           CHART_MIRROR_USERNAME: ${{ github.actor }}
           CHART_MIRROR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash infra/staging/chart-mirror.sh push
+      # CI renders the pre-prod helmfiles without pre-prod's ECR mirror, and helmfile build pulls
+      # every OCI chart: these copies, under the source digest pre-prod pins, keep public ECR
+      # out of the CI gate (#1191).
+      - name: Copy pre-prod's third-party OCI charts by their source digest
+        env:
+          CHART_MIRROR_ENV: preprod
+          CHART_MIRROR: ghcr.io/getloopscale/charts
+          CHART_MIRROR_USERNAME: ${{ github.actor }}
+          CHART_MIRROR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash infra/staging/chart-mirror.sh share
 
   preprod:
     name: "copy the pre-prod charts to its ECR mirror"
