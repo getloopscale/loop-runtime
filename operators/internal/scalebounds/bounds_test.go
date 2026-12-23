@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/scalebounds"
 )
 
@@ -93,6 +94,8 @@ func TestBoundsAdmitEveryCountKEDAWrites(t *testing.T) {
 		{name: "fallback", spec: map[string]any{"minReplicaCount": int64(2), "maxReplicaCount": int64(3),
 			"fallback": map[string]any{"failureThreshold": int64(3), "replicas": int64(6)}},
 			writes: []write{{7, false}, {1, false}, {6, true}, {2, true}}},
+		{name: "activation", spec: map[string]any{"minReplicaCount": int64(0), "maxReplicaCount": int64(1)},
+			writes: []write{{0, true}, {1, true}, {2, false}}},
 		{name: "defaults", spec: map[string]any{"minReplicaCount": nil, "maxReplicaCount": nil},
 			writes: []write{{101, false}, {100, true}, {0, true}}},
 	} {
@@ -429,4 +432,59 @@ func TestDeploymentUnderAScaledObjectIsDeletedAfterIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	admitted(t, "the deletion of the Deployment after its ScaledObject", admin.Delete(ctx, dep))
+}
+
+// Once its ScaledObject is gone, a Deployment being deleted completes its deletion: the
+// removal of its last finalizer, the garbage collector's in a foreground deletion included,
+// changes no replicas.
+func TestDeletionCompletesOnceTheScaledObjectIsGone(t *testing.T) {
+	ns := environment(t, "deletecomplete")
+	ctx := context.Background()
+	dep, so := served(t, ns, "web", 2)
+	if err := admin.Get(ctx, client.ObjectKeyFromObject(dep), dep); err != nil {
+		t.Fatal(err)
+	}
+	dep.Finalizers = []string{"scalebounds.test/hold"}
+	if err := admin.Update(ctx, dep); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = admin.Patch(context.Background(), dep, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))
+	})
+	if err := admin.Delete(ctx, so); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, dep); err != nil {
+		t.Fatal(err)
+	}
+	admitted(t, "the removal of the last finalizer of a Deployment without a ScaledObject",
+		admin.Patch(ctx, dep, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))))
+}
+
+// A mutating webhook keeps the stored replicas and resourceVersion in the operator's updates.
+// A late HPA write of 1, admitted under the old minimum, lands while the floor of 2 is being
+// certified; the certifying write then applies to the Deployment at 1 replica. The floor is
+// not certified, since the Deployment it wrote is below it.
+func TestFloorIsNotCertifiedWhenItsWriteLandsBelowIt(t *testing.T) {
+	ns := namespaceWith(t, "floorkeep", map[string]string{barrier.EnvironmentLabel: "", keepLabel: "true"})
+	dep, _ := served(t, ns, "web", 2)
+	configure(t, ns, "web", map[string]any{"minReplicaCount": int64(1), "maxReplicaCount": int64(3)})
+	releaseHPA, hpaDone := heldLateWrite(t, dep, 1)
+	configure(t, ns, "web", map[string]any{"minReplicaCount": int64(2)})
+	c := chain(t, ns)
+	var floor int32
+	releaseFence, done := heldFence(t, ns, func() (err error) {
+		floor, err = c.CertifyFloor(context.Background(), ns, "web")
+		return err
+	})
+	releaseHPA()
+	if attempts := <-hpaDone; attempts[len(attempts)-1] != nil {
+		t.Fatalf("the late HPA write should land before the certifying write: %v", attempts)
+	}
+	releaseFence()
+	err := <-done
+	var notYet *scalebounds.NotCertifiedError
+	if n := replicasOf(t, ns, "web"); n < 2 && !errors.As(err, &notYet) {
+		t.Fatalf("a floor of %d was certified with %d replicas: %v", floor, n, err)
+	}
 }

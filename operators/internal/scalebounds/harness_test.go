@@ -97,6 +97,10 @@ const (
 	// raiseLabel marks a namespace where a mutating webhook raises every Deployment created
 	// there to 3 replicas.
 	raiseLabel = "scalebounds.test/raise"
+	// keepLabel marks a namespace where a mutating webhook keeps the stored replicas and
+	// resourceVersion in the operator's updates of Deployments, so a stale update applies to
+	// whatever the Deployment has become.
+	keepLabel = "scalebounds.test/keep"
 )
 
 func TestMain(m *testing.M) {
@@ -211,6 +215,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	mux.HandleFunc("/deny", denyNamingTheGuard)
 	mux.HandleFunc("/strip-pause", stripPause)
 	mux.HandleFunc("/raise", raiseReplicas)
+	mux.HandleFunc("/keep", keepStored)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
@@ -293,6 +298,15 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments"}, Scope: &namespaced},
 		}},
 		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{raiseLabel: "true"}},
+		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, ReinvocationPolicy: &never, AdmissionReviewVersions: []string{"v1"},
+	}, admissionregistrationv1.MutatingWebhook{
+		Name: "keep.scalebounds.test", ClientConfig: url("/keep"),
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments"}, Scope: &namespaced},
+		}},
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{keepLabel: "true"}},
+		MatchConditions:   []admissionregistrationv1.MatchCondition{{Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == %q && !request.dryRun", operatorName)}},
 		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, ReinvocationPolicy: &never, AdmissionReviewVersions: []string{"v1"},
 	})
 	stop := func() {
@@ -735,6 +749,32 @@ func raiseReplicas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw, _ := json.Marshal([]map[string]any{{"op": "replace", "path": "/spec/replicas", "value": 3}})
+	pt := admissionv1.PatchTypeJSONPatch
+	resp := &admissionv1.AdmissionResponse{UID: review.Request.UID, Allowed: true, PatchType: &pt, Patch: raw}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(&admissionv1.AdmissionReview{TypeMeta: review.TypeMeta, Response: resp})
+}
+
+// keepStored copies the stored replicas and resourceVersion into the update it reviews.
+func keepStored(w http.ResponseWriter, r *http.Request) {
+	review := &admissionv1.AdmissionReview{}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(review); err != nil || review.Request == nil {
+		http.Error(w, fmt.Sprintf("decode the review: %v", err), http.StatusBadRequest)
+		return
+	}
+	old := &appsv1.Deployment{}
+	if err := json.Unmarshal(review.Request.OldObject.Raw, old); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	raw, err := json.Marshal([]map[string]any{
+		{"op": "replace", "path": "/spec/replicas", "value": old.Spec.Replicas},
+		{"op": "replace", "path": "/metadata/resourceVersion", "value": old.ResourceVersion},
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	pt := admissionv1.PatchTypeJSONPatch
 	resp := &admissionv1.AdmissionResponse{UID: review.Request.UID, Allowed: true, PatchType: &pt, Patch: raw}
 	w.Header().Set("Content-Type", "application/json")

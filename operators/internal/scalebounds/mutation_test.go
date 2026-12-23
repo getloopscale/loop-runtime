@@ -100,7 +100,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestCreateRootRequiresTheStoredPause"},
 		Cause:    "CreateRoot succeeded although the stored ScaledObject is not paused"},
 	{Name: "the guard lets the replicas change before the ScaledObject", Edits: []mutationtest.Edit{
-		{File: "admission.go", From: "\t\tif req.Operation == admissionv1.Update {\n", To: "\t\tif false {\n"}},
+		{File: "admission.go", From: "\t\tif moves {\n", To: "\t\tif false {\n"}},
 		CaughtBy: []string{"TestReplicasDoNotChangeBeforeTheScaledObject"},
 		Cause:    "before the ScaledObject: want the guard's refusal"},
 	{Name: "the guard lets a paused Deployment be deleted", Edits: []mutationtest.Edit{
@@ -121,7 +121,12 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "certified where only another webhook refuses"},
 	{Name: "the probe runs on a scale that moved", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "\tif !capacity(scale.Spec.Replicas) {\n", To: "\tif false {\n"}},
-		CaughtBy: []string{"TestScaleThatMovedBeforeTheProbeIsNotYet", "TestCertificationWaitsForEveryCondition"},
+		CaughtBy: []string{"TestScaleThatMovedBeforeTheProbeIsNotYet"},
+		Cause:    "want NotCertifiedError"},
+	{Name: "the certification checks the replicas neither before the probe nor after its write", Edits: []mutationtest.Edit{
+		{File: "pause.go", From: "\tif !capacity(scale.Spec.Replicas) {\n", To: "\tif false {\n"},
+		{File: "pause.go", From: "\tif dep.Spec.Replicas == nil || !capacity(*dep.Spec.Replicas) {\n", To: "\tif dep.Spec.Replicas == nil {\n"}},
+		CaughtBy: []string{"TestCertificationWaitsForEveryCondition"},
 		Cause:    "want NotCertifiedError"},
 	{Name: "the registration's Service port is compared as given", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "\tif ref == nil || ref.Port != nil {\n", To: "\tif true {\n"}},
@@ -225,6 +230,14 @@ var mutants = []mutationtest.Mutant{
 		{File: "admission.go", From: "\tif req.Operation == admissionv1.Delete || completesDeletion(req) {\n", To: "\tif (req.Operation == admissionv1.Delete || completesDeletion(req)) && b.Paused {\n"}},
 		CaughtBy: []string{"TestDeploymentUnderAScaledObjectIsDeletedAfterIt"},
 		Cause:    "a ScaledObject with a minimum of zero: want the guard's refusal"},
+	{Name: "the guard refuses an update without a ScaledObject that changes no replicas", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: "\t\tif moves {\n", To: "\t\tif req.Operation == admissionv1.Update {\n"}},
+		CaughtBy: []string{"TestDeletionCompletesOnceTheScaledObjectIsGone"},
+		Cause:    "the removal of the last finalizer of a Deployment without a ScaledObject"},
+	{Name: "the certification trusts the replicas it read over the ones its write stored", Edits: []mutationtest.Edit{
+		{File: "pause.go", From: "\tif dep.Spec.Replicas == nil || !capacity(*dep.Spec.Replicas) {\n", To: "\tif dep.Spec.Replicas == nil {\n"}},
+		CaughtBy: []string{"TestFloorIsNotCertifiedWhenItsWriteLandsBelowIt"},
+		Cause:    "certified with"},
 	{Name: "the floor is certified for a ScaledObject that changed", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "if err := p.unchanged(ctx, so, target, \"floor\"); err != nil {", To: "if err := p.unchanged(ctx, so, target, \"floor\"); err != nil && false {"}},
 		CaughtBy: []string{"TestFloorIsNotCertifiedForAConfigurationThatChanged"},

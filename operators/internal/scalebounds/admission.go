@@ -139,6 +139,8 @@ func (a Admission) Decide(ctx context.Context, req *admissionv1.AdmissionRequest
 	}
 	name := req.Name
 	var after int32
+	// moves is whether an UPDATE changes the replicas.
+	moves := false
 	switch req.Operation {
 	case admissionv1.Create:
 		// A Deployment created while its ScaledObject is paused, a recreated one included.
@@ -159,8 +161,9 @@ func (a Admission) Decide(ctx context.Context, req *admissionv1.AdmissionRequest
 		if after, err = replicas(req.Object.Raw); err != nil {
 			return deny("the replicas of deployment %s/%s are unreadable: %v", req.Namespace, req.Name, err)
 		}
+		moves = before != after
 		// An update that removes the last finalizer of a Deployment being deleted deletes it.
-		if before == after && !completesDeletion(req) {
+		if !moves && !completesDeletion(req) {
 			return allow
 		}
 	case admissionv1.Delete:
@@ -181,7 +184,7 @@ func (a Admission) Decide(ctx context.Context, req *admissionv1.AdmissionRequest
 	if so == nil {
 		// Every workload has its canonical ScaledObject: before it exists, nothing changes the
 		// replicas the Deployment was created with.
-		if req.Operation == admissionv1.Update {
+		if moves {
 			return deny("deployment %s/%s has no ScaledObject %s yet; its replicas change only under it", req.Namespace, name, ScaledObjectName(name))
 		}
 		return allow

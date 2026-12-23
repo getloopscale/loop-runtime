@@ -241,6 +241,12 @@ func (p Chain) fence(ctx context.Context, dep *appsv1.Deployment, certified, ann
 	if dep.UID != uid || dep.ResourceVersion == "" || dep.ResourceVersion == read {
 		return fmt.Errorf("scalebounds: the certifying write of deployment %s/%s did not move its resourceVersion %s", dep.Namespace, dep.Name, read)
 	}
+	// What the write stored is what is certified: a mutating webhook may have applied it to
+	// replicas other than the ones read.
+	if dep.Spec.Replicas == nil || !capacity(*dep.Spec.Replicas) {
+		return &NotCertifiedError{Namespace: dep.Namespace, Target: dep.Name, What: certified,
+			Reason: fmt.Sprintf("the certifying write of deployment %s stored replicas outside the %s", dep.Name, certified)}
+	}
 	return nil
 }
 
