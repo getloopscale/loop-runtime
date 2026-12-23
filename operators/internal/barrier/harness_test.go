@@ -339,7 +339,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	mux := http.NewServeMux()
 	mux.Handle("/barrier", handler)
 	mux.HandleFunc("/hold", serveHold)
-	cleanup, err := barrier.CleanupAdmission{Operator: operatorName, Record: &barrier.Store{Client: admin, Namespace: platformNamespace}}.Handler()
+	cleanup, err := barrier.CleanupAdmission{Operator: operatorName, Record: &barrier.Store{Client: admin, Namespace: platformNamespace}, Namespaces: admin, Refused: countRefusal}.Handler()
 	if err != nil {
 		return nil, err
 	}

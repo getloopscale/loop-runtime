@@ -35,7 +35,6 @@ var (
 	cancel             context.CancelFunc
 	fakeGitProvider    *operatortest.FakeGitProvisioner
 	fakeArgoCDProvider *operatortest.FakeArgoCDProvisioner
-	fakeMinIOProvider  *operatortest.FakeMinIOProvisioner
 	// cellFactory is the factory the Tenant and Environment controllers
 	// resolve runtime clients through; specs assert which cell was used.
 	cellFactory *operatortest.FakeRuntimeClientFactory
@@ -66,7 +65,6 @@ var _ = BeforeSuite(func() {
 	cancel = h.Cancel
 	fakeGitProvider = h.FakeGit
 	fakeArgoCDProvider = h.FakeArgoCD
-	fakeMinIOProvider = h.FakeMinIO
 	cellFactory = h.CellAwareFactory
 })
 
@@ -80,9 +78,6 @@ var _ = BeforeEach(func() {
 		fakeArgoCDProvider.EnsureErr = nil
 		fakeArgoCDProvider.DeleteErr = nil
 		fakeArgoCDProvider.Mu.Unlock()
-	}
-	if fakeMinIOProvider != nil {
-		fakeMinIOProvider.ClearErrors()
 	}
 })
 

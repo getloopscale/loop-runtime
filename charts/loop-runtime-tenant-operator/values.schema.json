@@ -195,9 +195,6 @@
           "type": "string",
           "pattern": "^$|^[0-9a-fA-F.:/]+(,[0-9a-fA-F.:/]+)*$"
         },
-        "minioEndpoint": {
-          "type": "string"
-        },
         "registryCidrs": {
           "type": "string"
         },
@@ -243,19 +240,7 @@
         "giteaToken": {
           "type": "string"
         },
-        "minioAccessKey": {
-          "type": "string"
-        },
-        "minioSecretKey": {
-          "type": "string"
-        },
         "registryDockerConfig": {
-          "type": "string"
-        },
-        "spacesAccessKeyId": {
-          "type": "string"
-        },
-        "spacesSecretAccessKey": {
           "type": "string"
         }
       }
