@@ -219,6 +219,10 @@ type CellEnvironmentList struct {
 	Items           []CellEnvironment `json:"items"`
 }
 
+// EnvironmentReleaseFinalizer is the cell operator's finalizer on every EnvironmentRelease.
+// The delivery agent never sets or removes it.
+const EnvironmentReleaseFinalizer = "runtime.getloopscale.com/environment-release"
+
 // EnvironmentRelease is one revision of an environment that the delivery
 // agent hands to the cell operator. The agent writes the spec; the operator
 // writes the status and its finalizer.
@@ -251,11 +255,144 @@ type EnvironmentReleaseSpec struct {
 	Snapshot []byte `json:"snapshot"`
 }
 
+// ReleasePhase is where the cell operator is with the revision of its intent. The
+// phases follow the cell decision of the apply design (formal/delivery/ApplyDesign.tla,
+// dec.phase): a revision is prepared beside the confirmed one, promoted, and either kept
+// or compensated, or abandoned before any promotion.
+// +kubebuilder:validation:Enum=Accepted;Preparing;Promoting;Compensating;Abandoned;Deleting
+type ReleasePhase string
+
+const (
+	// ReleaseAccepted: the intent is on record and nothing of the revision is applied yet.
+	ReleaseAccepted ReleasePhase = "Accepted"
+	// ReleasePreparing: the revision's roots and objects are being created beside the
+	// confirmed ones, out of public traffic.
+	ReleasePreparing ReleasePhase = "Preparing"
+	// ReleasePromoting: public traffic moves to the revision.
+	ReleasePromoting ReleasePhase = "Promoting"
+	// ReleaseCompensating: a failure after the promotion began; the confirmed set is being
+	// restored.
+	ReleaseCompensating ReleasePhase = "Compensating"
+	// ReleaseAbandoned: the revision failed before its promotion and is being discarded.
+	ReleaseAbandoned ReleasePhase = "Abandoned"
+	// ReleaseDeleting: the release is being deleted.
+	ReleaseDeleting ReleasePhase = "Deleting"
+)
+
+// ComponentState is the health of one component for one revision (§6.3 of the operator
+// design): Ready, Progressing within its deadline, Stalled with a diagnosed cause, Unknown
+// while the observation cannot decide, or Paused by a confirmed intent.
+// +kubebuilder:validation:Enum=Ready;Progressing;Stalled;Unknown;Paused
+type ComponentState string
+
+const (
+	ComponentReady       ComponentState = "Ready"
+	ComponentProgressing ComponentState = "Progressing"
+	ComponentStalled     ComponentState = "Stalled"
+	ComponentUnknown     ComponentState = "Unknown"
+	ComponentPaused      ComponentState = "Paused"
+)
+
+// Status bounds. The whole release, status and managedFields included, must stay well
+// under the 1.5 MiB the API server's etcd accepts per request; the dispatcher refuses a
+// spec above 768 KiB (§6.7).
+const (
+	// MaxReleaseConditions bounds status.conditions.
+	MaxReleaseConditions = 20
+	// MaxStatusMessageLength bounds, in characters, every message the status carries.
+	MaxStatusMessageLength = 1024
+	// MaxReleaseComponents bounds status.components.
+	MaxReleaseComponents = 64
+)
+
+// ReleaseIntent is the revision the operator committed to apply. The operator writes it,
+// and its finalizer, before the first effect of the revision.
+type ReleaseIntent struct {
+	// +kubebuilder:validation:Minimum=1
+	Epoch int64 `json:"epoch"`
+	// +kubebuilder:validation:Minimum=1
+	Revision int64 `json:"revision"`
+	// Generation is the metadata.generation of the spec the intent was taken from.
+	// +kubebuilder:validation:Minimum=1
+	Generation int64 `json:"generation"`
+	// SnapshotDigest is the hex SHA-256 of the spec's snapshot.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
+	SnapshotDigest string `json:"snapshotDigest"`
+}
+
+// PodDiagnosis is why a pod of a component does not serve, as the CLI shows it: the
+// container and the reason the kubelet gives (CrashLoopBackOff, ImagePullBackOff,
+// OOMKilled, a failing probe).
+type PodDiagnosis struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Pod string `json:"pod"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	Container string `json:"container,omitempty"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	Reason string `json:"reason"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	Message string `json:"message,omitempty"`
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	RestartCount int32 `json:"restartCount,omitempty"`
+}
+
+// ComponentStatus is the health of one component of the release, for the revision it
+// names.
+type ComponentStatus struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Name string `json:"name"`
+	// Role is the component's role in the revision (server-direct, worker-replicas, ...).
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Role string `json:"role"`
+	// Revision is the revision this observation was made for. An observation of another
+	// revision never certifies this one.
+	// +kubebuilder:validation:Minimum=1
+	Revision int64          `json:"revision"`
+	State    ComponentState `json:"state"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	Reason string `json:"reason"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	Message string `json:"message,omitempty"`
+	// +optional
+	Diagnosis *PodDiagnosis `json:"diagnosis,omitempty"`
+}
+
 // EnvironmentReleaseStatus is the operator's report on a release.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.intent) || !has(self.observedRevision) || self.observedRevision <= self.intent.revision",message="observedRevision cannot pass the revision of the intent"
 type EnvironmentReleaseStatus struct {
+	// ObservedGeneration is the metadata.generation the status was computed from. Ready
+	// holds only while it equals the release's generation.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// ObservedRevision is the revision the status was computed for.
 	// +optional
 	ObservedRevision int64 `json:"observedRevision,omitempty"`
+	// Intent is the revision the operator committed to apply.
 	// +optional
+	Intent *ReleaseIntent `json:"intent,omitempty"`
+	// +optional
+	Phase ReleasePhase `json:"phase,omitempty"`
+	// Components is the health of each component for the revision of the intent.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=64
+	Components []ComponentStatus `json:"components,omitempty"`
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	// +kubebuilder:validation:MaxItems=20
+	// +kubebuilder:validation:XValidation:rule="self.all(c, size(c.message) <= 1024)",message="a condition message holds at most 1024 characters"
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
