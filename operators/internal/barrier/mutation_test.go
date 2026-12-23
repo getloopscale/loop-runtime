@@ -195,7 +195,7 @@ var mutants = []mutant{
 		[]string{"TestReleaseOnRecordIsCompleted"}},
 	{"the closed barrier admits any update of the operator", []edit{{"webhook.go", "if !controller && releasesOnly(req) {", "if !controller && req.Operation == admissionv1.Update {"}},
 		[]string{"TestClosedBarrierAdmitsOnlyTheRelease"}},
-	{"a write in a namespace not marked is refused, one in a marked namespace admitted", []edit{{"cleanup.go", "if _, marked := ns.Labels[CleanupLabel]; !marked {\n\t\t\treturn allow", "if _, marked := ns.Labels[CleanupLabel]; marked {\n\t\t\treturn deny(req, \"marked as the cache sees it\")"}},
+	{"a write in a namespace not marked is refused, one in a marked namespace admitted", []edit{{"cleanup.go", "if _, marked := ns.Labels[CleanupLabel]; !marked {\n\t\t\treturn allow", "if _, marked := ns.Labels[CleanupLabel]; marked {\n\t\t\treturn allow"}},
 		[]string{"TestSystemCreatorsAreRefusedOnlyInANamespaceMarkedForCleanup"}},
 	{"the namespace of a write is not read", []edit{{"cleanup.go", "if err := a.Namespaces.Get(ctx, client.ObjectKey{Name: req.Namespace}, ns); err != nil {", "if err := error(nil); err != nil {"}},
 		[]string{"TestWritesAreDecidedOnTheNamespaceTheReaderReturns", "TestSystemCreatorsAreRefusedOnlyInANamespaceMarkedForCleanup"}},

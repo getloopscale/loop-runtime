@@ -395,8 +395,7 @@ spec:
 # A namespace marked for cleanup never takes the delivery label, by anyone: it would open the
 # cell operator's writes in it again (loop-runtime-cell-operator-namespaces). And the cleanup
 # label is never added, removed or changed by an update: a namespace carries it only from the
-# operator's CREATE, so it is never marked before the API server's namespace cache, which the
-# selectors of these policies read, sees it so (#1249). The object selector matches an update
+# operator's CREATE (#1249). The object selector matches an update
 # whose old or new namespace carries the label.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
