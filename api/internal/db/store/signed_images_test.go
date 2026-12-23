@@ -21,7 +21,7 @@ func TestAppAttestationStoreSqlc_FindSignedImages_RejectsEmptyInputs(t *testing.
 	// Validation fires before s.gen(tx); a zero store is safe.
 	s := &AppAttestationStoreSqlc{}
 	for _, in := range [][4]string{{"", "p", "c", "d"}, {"t", "", "c", "d"}, {"t", "p", "", "d"}, {"t", "p", "c", ""}} {
-		_, err := s.FindSignedImages(context.Background(), nil, in[0], in[1], in[2], in[3])
+		_, err := s.FindSignedImages(context.Background(), nil, in[0], in[1], "proj-0a1b2c3d", in[2], in[3])
 		if !errors.Is(err, loopruntimeerrors.ErrMissingField) {
 			t.Errorf("FindSignedImages(%q) error = %v, want ErrMissingField", in, err)
 		}
@@ -99,7 +99,7 @@ func TestAppAttestationStoreSqlc_FindSignedImages_RealPG(t *testing.T) {
 		}
 	}
 
-	images, err := NewAppAttestationStoreSqlc(nil).FindSignedImages(ctx, &db.PgxTxAdapter{Tx: tx}, "tn-a", "web-shop", "c1", src)
+	images, err := NewAppAttestationStoreSqlc(nil).FindSignedImages(ctx, &db.PgxTxAdapter{Tx: tx}, "tn-a", "web-shop", "proj-0a1b2c3d", "c1", src)
 	if err != nil {
 		t.Fatalf("FindSignedImages: %v", err)
 	}

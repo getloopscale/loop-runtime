@@ -10,6 +10,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"log/slog"
 	"net/url"
 	"os"
@@ -729,7 +730,7 @@ func Load() Config {
 	// The local k3d registry exists only in development; elsewhere an unset REGISTRY_URL
 	// is an error in Validate, not a push to a host that does not exist.
 	if cfg.RegistryURL == "" && cfg.Env == "development" {
-		cfg.RegistryURL = "k3d-loop-runtime-registry:5000"
+		cfg.RegistryURL = "k3d-loop-runtime-registry:5000/loop-runtime-tenants"
 	}
 	// The development callback secret is public, so only explicit local development
 	// falls back to it. Anywhere else an unset secret stays empty and Validate refuses it.
@@ -936,6 +937,11 @@ func (c Config) validateRegistryURLs() error {
 	}
 	if strings.ContainsAny(c.RegistryURL, "\"\\\r\n") {
 		return fmt.Errorf("REGISTRY_URL=%q contains a quote, backslash or line break; it must be host[:port][/prefix]", c.RegistryURL)
+	}
+	if c.RegistryURL != "" {
+		if _, err := naming.ParseTenantRegistry(c.RegistryURL); err != nil {
+			return fmt.Errorf("REGISTRY_URL: %w", err)
+		}
 	}
 	return nil
 }

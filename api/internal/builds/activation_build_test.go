@@ -20,6 +20,7 @@ import (
 func TestActivationBuildFromCarriesEveryFieldActivationReads(t *testing.T) {
 	createdAt := time.Date(2026, 9, 4, 10, 30, 0, 0, time.UTC)
 	src := &db.Build{
+		ProjectRef:    fakeProjectRef,
 		ID:            "bld-1",
 		TenantID:      "tn-1",
 		ProjectID:     "prj-1",

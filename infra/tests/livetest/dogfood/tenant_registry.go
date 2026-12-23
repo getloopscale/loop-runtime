@@ -6,6 +6,7 @@ package dogfood
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -31,6 +32,7 @@ var indexMediaTypes = []string{
 type RegistryReader interface {
 	DescribeImages(ctx context.Context, in *ecr.DescribeImagesInput, opts ...func(*ecr.Options)) (*ecr.DescribeImagesOutput, error)
 	BatchGetImage(ctx context.Context, in *ecr.BatchGetImageInput, opts ...func(*ecr.Options)) (*ecr.BatchGetImageOutput, error)
+	DescribeRepositories(ctx context.Context, in *ecr.DescribeRepositoriesInput, opts ...func(*ecr.Options)) (*ecr.DescribeRepositoriesOutput, error)
 }
 
 // RepositoryImage is one manifest a repository holds.
@@ -50,10 +52,58 @@ func NewRegistryReader(ctx context.Context) (RegistryReader, error) {
 	return ecr.NewFromConfig(cfg), nil
 }
 
-// TenantRepository is the repository of an app's images, as the build names it
-// (naming.ImageTag): <prefix>/<tenant>/<project>-<app>.
-func TenantRepository(prefix, tenantID, project, app string) string {
-	return fmt.Sprintf("%s/%s/%s-%s", prefix, tenantID, project, app)
+// RepositoryOfBuild returns the repository of the tenant's app that holds tag, the tag only
+// one build pushed. The build names the repository <prefix>/<tenant>/<project id>/<app>
+// (naming.TenantRegistry.Image) and the API does not return the project id, so the journey
+// finds it in the registry. No repository holding the tag, or more than one, is an error.
+func RepositoryOfBuild(ctx context.Context, api RegistryReader, prefix, tenantID, app, tag string) (string, error) {
+	tenantPath := strings.TrimSuffix(prefix, "/") + "/" + tenantID + "/"
+	var holding []string
+	in := &ecr.DescribeRepositoriesInput{}
+	for {
+		out, err := api.DescribeRepositories(ctx, in)
+		if err != nil {
+			return "", fmt.Errorf("list the repositories of the registry: %w", err)
+		}
+		for _, repository := range out.Repositories {
+			name := aws.ToString(repository.RepositoryName)
+			if !strings.HasPrefix(name, tenantPath) || !strings.HasSuffix(name, "/"+app) {
+				continue
+			}
+			held, err := holdsTag(ctx, api, name, tag)
+			if err != nil {
+				return "", err
+			}
+			if held {
+				holding = append(holding, name)
+			}
+		}
+		if aws.ToString(out.NextToken) == "" {
+			break
+		}
+		in.NextToken = out.NextToken
+	}
+	if len(holding) != 1 {
+		return "", fmt.Errorf("want exactly one repository under %s for app %s holding tag %s, found %v", tenantPath, app, tag, holding)
+	}
+	return holding[0], nil
+}
+
+// holdsTag reports whether repo holds an image tagged tag.
+func holdsTag(ctx context.Context, api RegistryReader, repo, tag string) (bool, error) {
+	_, err := api.DescribeImages(ctx, &ecr.DescribeImagesInput{
+		RepositoryName: aws.String(repo),
+		ImageIds:       []ecrtypes.ImageIdentifier{{ImageTag: aws.String(tag)}},
+	})
+	var notFound *ecrtypes.ImageNotFoundException
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &notFound):
+		return false, nil
+	default:
+		return false, fmt.Errorf("look up tag %s in %s: %w", tag, repo, err)
+	}
 }
 
 // ListRepository returns every manifest of repo, by digest, with its tags sorted.

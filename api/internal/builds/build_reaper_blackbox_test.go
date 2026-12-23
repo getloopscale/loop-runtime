@@ -32,6 +32,7 @@ func TestBuildReaper_ReapsStaleBuild(t *testing.T) {
 	buildStore.builds = map[string]*db.Build{
 		"build-stale-1": {
 			ID:          "build-stale-1",
+			ProjectRef:  fakeProjectRef,
 			TenantID:    "acme",
 			ProjectID:   "proj1",
 			Environment: "production",
@@ -75,6 +76,7 @@ func TestBuildReaper_SkipsTerminalBuilds(t *testing.T) {
 	buildStore.builds = map[string]*db.Build{
 		"build-done": {
 			ID:          "build-done",
+			ProjectRef:  fakeProjectRef,
 			TenantID:    "acme",
 			ProjectID:   "proj1",
 			Environment: "production",
@@ -107,6 +109,7 @@ func TestBuildReaper_ReapsQueuedBuild(t *testing.T) {
 	buildStore.builds = map[string]*db.Build{
 		"build-queued": {
 			ID:          "build-queued",
+			ProjectRef:  fakeProjectRef,
 			TenantID:    "acme",
 			ProjectID:   "proj1",
 			Environment: "staging",

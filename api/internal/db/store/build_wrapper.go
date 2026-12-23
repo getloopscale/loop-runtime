@@ -88,7 +88,7 @@ func (s *BuildStoreSqlc) Create(ctx context.Context, tx db.DBTX, build *db.Build
 	}
 	build.Status = string(statemachine.BPhQueued)
 
-	_, err := s.q.InsertBuild(ctx, s.gen(tx), generated.InsertBuildParams{
+	row, err := s.q.InsertBuild(ctx, s.gen(tx), generated.InsertBuildParams{
 		ID:            build.ID,
 		TenantID:      build.TenantID,
 		ProjectID:     build.ProjectID,
@@ -105,6 +105,11 @@ func (s *BuildStoreSqlc) Create(ctx context.Context, tx db.DBTX, build *db.Build
 			return loopruntimeerrors.ErrDeployInProgress
 		}
 		return fmt.Errorf("sqlc: insert build: %w", err)
+	}
+	// The project row of the build's name, as the insert resolved it: the
+	// project the build's images belong to.
+	if row.ProjectRef != nil {
+		build.ProjectRef = *row.ProjectRef
 	}
 	return nil
 }
@@ -512,6 +517,9 @@ func generatedBuildRowToBuild(row generated.Build) *db.Build {
 	}
 	if row.CommitSha != nil {
 		b.CommitSHA = *row.CommitSha
+	}
+	if row.ProjectRef != nil {
+		b.ProjectRef = *row.ProjectRef
 	}
 	if row.SourceDigest != nil && row.SourceSize != nil {
 		b.SourceDigest, b.SourceSize = *row.SourceDigest, *row.SourceSize

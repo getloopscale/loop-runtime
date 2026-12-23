@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"log/slog"
 	"time"
 
@@ -73,6 +74,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 
 	// Phase 1 (INSIDE lock): reserve build slot as QUEUED
 	var buildID string
+	var projectRef naming.ProjectRef
 	// reusedImages holds, per app, the signed image an earlier build of this
 	// commit already pushed; those apps are not rebuilt.
 	var reusedImages map[string]db.ReusedImage
@@ -146,15 +148,6 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 			ensureSpan.End()
 		}
 
-		// Step 2.6: find the images earlier builds of this commit and source
-		// archive already built and signed; the build reuses them by digest. An
-		// app with none is built again under a tag of this build
-		// (naming.BuildImageTag), which no earlier image holds.
-		reusedImages, err = o.findSignedImages(ctx, tx, req, expected.Digest)
-		if err != nil {
-			return wrapSubmitBuildError(StageFindSignedImages, err)
-		}
-
 		// Step 3: create Build (QUEUED)
 		build := &db.Build{
 			TenantID:      req.TenantID,
@@ -170,6 +163,17 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 			return wrapSubmitBuildError(StageCreateBuild, err)
 		}
 		buildID = build.ID
+		projectRef = naming.ProjectRef(build.ProjectRef)
+
+		// Step 3.1 (after the insert, which resolves the project id): find the
+		// images earlier builds of this commit and source
+		// archive already built and signed; the build reuses them by digest. An
+		// app with none is built again under a tag of this build
+		// (naming.BuildImageTag), which no earlier image holds.
+		reusedImages, err = o.findSignedImages(ctx, tx, req, projectRef, expected.Digest)
+		if err != nil {
+			return wrapSubmitBuildError(StageFindSignedImages, err)
+		}
 
 		// C-01 fix: Persist app specs so the reconcile loop can generate
 		// manifests and compute image references when the workflow completes.
@@ -258,7 +262,18 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		}
 		units = append(units, unit)
 	}
-	plan := deploycontracts.CreateBuildPlan(units, req.TenantID, req.ProjectID, req.CommitSHA, buildID, o.registryURL)
+	// The build pushes to the repositories of the project row it was recorded
+	// under, named by that row's id; config.Validate guarantees the registry URL.
+	registry, err := naming.ParseTenantRegistry(o.registryURL)
+	if err != nil {
+		o.failQueuedBuild(ctx, buildID, req.TenantID, fmt.Sprintf("tenant registry: %v", err))
+		return nil, wrapSubmitBuildError(StageNormalizeApp, err)
+	}
+	plan, err := deploycontracts.CreateBuildPlan(units, registry, req.TenantID, projectRef, req.CommitSHA, buildID)
+	if err != nil {
+		o.failQueuedBuild(ctx, buildID, req.TenantID, fmt.Sprintf("build plan: %v", err))
+		return nil, wrapSubmitBuildError(StageNormalizeApp, err)
+	}
 	for i := range plan.Apps {
 		if img, ok := reusedImages[plan.Apps[i].AppName]; ok {
 			plan.Apps[i].ReusedDigest = img.Digest
@@ -364,11 +379,11 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 // findSignedImages returns the signed images earlier builds of the request's
 // commit already pushed, keyed by app name. It returns none when no finder is
 // wired or the request names no commit.
-func (o *BuildOrchestrator) findSignedImages(ctx context.Context, tx db.DBTX, req deploycontracts.SubmitBuildRequest, sourceDigest string) (map[string]db.ReusedImage, error) {
+func (o *BuildOrchestrator) findSignedImages(ctx context.Context, tx db.DBTX, req deploycontracts.SubmitBuildRequest, projectRef naming.ProjectRef, sourceDigest string) (map[string]db.ReusedImage, error) {
 	if o.signedImages == nil || req.CommitSHA == "" {
 		return nil, nil
 	}
-	images, err := o.signedImages.FindSignedImages(ctx, tx, req.TenantID, req.ProjectID, req.CommitSHA, sourceDigest)
+	images, err := o.signedImages.FindSignedImages(ctx, tx, req.TenantID, req.ProjectID, projectRef, req.CommitSHA, sourceDigest)
 	if err != nil {
 		return nil, fmt.Errorf("find signed images of commit %s: %w", req.CommitSHA, err)
 	}

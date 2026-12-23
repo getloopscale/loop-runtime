@@ -31,8 +31,9 @@ func TestSubmitBuildIsRefusedWhileTheProjectIsBeingDeleted(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			bs := newFakeBuildStoreOrch()
 			orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-				Sources:    everySourceRecorded{},
-				BuildStore: bs, Locker: &fakeLockerContainer{},
+				RegistryURL: testRegistryURL,
+				Sources:     everySourceRecorded{},
+				BuildStore:  bs, Locker: &fakeLockerContainer{},
 				Workflow:   &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
 				EventStore: &fakeEventStoreContainer{},
 				Deletions:  fakeDeletions{deleting: map[string]bool{tc.deleting: true}},
@@ -58,8 +59,9 @@ func TestSubmitBuildIsRefusedWhileTheProjectIsBeingDeleted(t *testing.T) {
 func TestSubmitBuildToAnotherEnvironmentGoesOn(t *testing.T) {
 	bs := newFakeBuildStoreOrch()
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		Sources:    everySourceRecorded{},
-		BuildStore: bs, Locker: &fakeLockerContainer{},
+		RegistryURL: testRegistryURL,
+		Sources:     everySourceRecorded{},
+		BuildStore:  bs, Locker: &fakeLockerContainer{},
 		Workflow:   &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
 		EventStore: &fakeEventStoreContainer{},
 		Deletions:  fakeDeletions{deleting: map[string]bool{"tn-1/web/preview": true}},

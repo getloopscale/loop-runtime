@@ -35,6 +35,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
@@ -217,9 +218,11 @@ func (s *AppAttestationStoreSqlc) GetBuildAppAttestations(
 // build of the tenant's project pushed for commitSHA from the source archive
 // sourceDigest. Apps that never had a signed image of that source are absent. tx may be nil to use the pool; the
 // build orchestrator passes its environment-lock transaction. It satisfies
-// builds.SignedImageFinder.
+// builds.SignedImageFinder. The images are found by the project's name;
+// whether each is still in the repository of the project id the new build is
+// recorded under is the registry's to answer (imagecheck.PresentImages).
 func (s *AppAttestationStoreSqlc) FindSignedImages(
-	ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA, sourceDigest string,
+	ctx context.Context, tx db.DBTX, tenantID, projectID string, _ naming.ProjectRef, commitSHA, sourceDigest string,
 ) (map[string]db.ReusedImage, error) {
 	if tenantID == "" || projectID == "" || commitSHA == "" || sourceDigest == "" {
 		return nil, loopruntimeerrors.ErrMissingField.Wrap("app_attestation_store: tenant_id, project_id, commit_sha and source_digest are required")

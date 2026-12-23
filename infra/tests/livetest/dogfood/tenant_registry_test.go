@@ -42,6 +42,10 @@ func (r *registryPages) DescribeImages(_ context.Context, in *ecr.DescribeImages
 	return out, nil
 }
 
+func (r *registryPages) DescribeRepositories(context.Context, *ecr.DescribeRepositoriesInput, ...func(*ecr.Options)) (*ecr.DescribeRepositoriesOutput, error) {
+	return nil, errors.New("reading one repository lists no repository")
+}
+
 func (r *registryPages) BatchGetImage(_ context.Context, in *ecr.BatchGetImageInput, _ ...func(*ecr.Options)) (*ecr.BatchGetImageOutput, error) {
 	out := &ecr.BatchGetImageOutput{}
 	for _, id := range in.ImageIds {
@@ -179,6 +183,10 @@ func TestListRepositoryFailsWhenTheRegistryDoes(t *testing.T) {
 }
 
 type failingRegistry struct{}
+
+func (failingRegistry) DescribeRepositories(context.Context, *ecr.DescribeRepositoriesInput, ...func(*ecr.Options)) (*ecr.DescribeRepositoriesOutput, error) {
+	return nil, errors.New("AccessDenied")
+}
 
 func (failingRegistry) DescribeImages(context.Context, *ecr.DescribeImagesInput, ...func(*ecr.Options)) (*ecr.DescribeImagesOutput, error) {
 	return nil, errors.New("RepositoryNotFoundException")

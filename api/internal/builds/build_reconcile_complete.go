@@ -51,7 +51,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	// Build AppRelease list for the build callback (URL computation, etc.)
 	for _, app := range apps {
 		buildApps = append(buildApps, deploycontracts.BuildAppRelease(
-			r.cfg.RegistryURL, build.TenantID, build.ProjectID, app.Name,
+			r.cfg.RegistryURL, build.TenantID, build.ProjectID, naming.ProjectRef(build.ProjectRef), app.Name,
 			build.CommitSHA, build.ID, build.Environment, r.cfg.BaseDomain, app.Type, app.Rendering,
 		))
 	}
@@ -90,6 +90,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	}
 	manifestApps, err = deploycontracts.BuildManifestApps(ctx, deploycontracts.BuildManifestAppsInput{
 		RegistryURL: r.cfg.RegistryURL,
+		ProjectRef:  naming.ProjectRef(build.ProjectRef),
 		TenantID:    build.TenantID,
 		ProjectID:   build.ProjectID,
 		Environment: build.Environment,

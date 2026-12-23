@@ -12,7 +12,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -69,7 +68,7 @@ func (e ECR) Holds(ctx context.Context, repository, digest string) (bool, error)
 // SignedImageFinder is builds.SignedImageFinder, restated to keep this package free of the
 // orchestrator.
 type SignedImageFinder interface {
-	FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error)
+	FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID string, projectRef naming.ProjectRef, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error)
 }
 
 // PresentImages wraps a SignedImageFinder and leaves out every image the registry no
@@ -82,13 +81,23 @@ type PresentImages struct {
 }
 
 // FindSignedImages satisfies builds.SignedImageFinder.
-func (p *PresentImages) FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error) {
-	images, err := p.Finder.FindSignedImages(ctx, tx, tenantID, projectID, commitSHA, sourceDigest)
+func (p *PresentImages) FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID string, projectRef naming.ProjectRef, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error) {
+	images, err := p.Finder.FindSignedImages(ctx, tx, tenantID, projectID, projectRef, commitSHA, sourceDigest)
+	if err != nil {
+		return nil, err
+	}
+	registry, err := naming.ParseTenantRegistry(p.RegistryURL)
 	if err != nil {
 		return nil, err
 	}
 	for app, img := range images {
-		held, err := p.Registry.Holds(ctx, repositoryName(p.RegistryURL, tenantID, projectID, app), img.Digest)
+		// The repository of the project row the build was recorded under: an image a
+		// deleted project of the same name pushed is not in it, and is built again.
+		image, err := registry.Image(tenantID, projectRef, app)
+		if err != nil {
+			return nil, err
+		}
+		held, err := p.Registry.Holds(ctx, image.Repository, img.Digest)
 		if err != nil {
 			return nil, err
 		}
@@ -97,15 +106,4 @@ func (p *PresentImages) FindSignedImages(ctx context.Context, tx db.DBTX, tenant
 		}
 	}
 	return images, nil
-}
-
-// repositoryName is the repository of an app's image as the build pushes it
-// (naming.ImageTag), without the registry host and the tag.
-func repositoryName(registryURL, tenantID, projectID, app string) string {
-	ref := naming.ImageTag(strings.TrimSuffix(registryURL, "/"), tenantID, projectID, app, "tag")
-	ref = strings.TrimSuffix(ref, ":tag")
-	if i := strings.Index(ref, "/"); i >= 0 {
-		return ref[i+1:]
-	}
-	return ref
 }

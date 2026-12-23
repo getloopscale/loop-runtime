@@ -292,7 +292,8 @@ func (l StandardLabels) AsMap() map[string]string {
 }
 
 // ImageTag returns the container image reference for a built app.
-// Format: "{registry}/{tenant}/{project}-{app}:{tag}", where tag is BuildImageTag.
+// Format: "{registry}/{tenant}/{project ref}/{app}:{tag}", where tag is BuildImageTag and
+// the project ref is projects.id (see TenantRepository).
 //
 // ARCH-001 fix: This was duplicated in 4 independent sites (buildkit.go,
 // build_plan.go, build_reconcile_loop.go x2). A format change in one site
@@ -305,8 +306,103 @@ func (l StandardLabels) AsMap() map[string]string {
 // is correct only for: (a) build-time pull/push (BuildKit), (b) registry
 // path debugging, (c) fallback when digest is not available. For deploy
 // manifests, see ImageDigestRef.
-func ImageTag(registry, tenant, project, app, tag string) string {
-	return fmt.Sprintf("%s/%s/%s-%s:%s", registry, tenant, project, app, tag)
+func ImageTag(registry, tenant string, projectRef ProjectRef, app, tag string) string {
+	return fmt.Sprintf("%s/%s/%s/%s:%s", registry, tenant, projectRef, app, tag)
+}
+
+// BuildCacheTag is the tag a build exports its layer cache under, in the app's own
+// repository. Tenant repositories are immutable except for this tag, which every build of
+// the app moves.
+const BuildCacheTag = "buildcache"
+
+// TenantRegistry is where tenant repositories live: the registry host, and the one repository
+// path level every tenant repository is under.
+type TenantRegistry struct {
+	Host   string
+	Prefix string
+}
+
+// ParseTenantRegistry reads a registry URL "<host>/<prefix>", the form REGISTRY_URL takes. A
+// URL with no prefix, or with a prefix of more than one path level, is refused: tenant
+// repositories are "<prefix>/<tenant>/<project ref>/<app>".
+func ParseTenantRegistry(url string) (TenantRegistry, error) {
+	host, prefix, found := strings.Cut(strings.TrimSuffix(url, "/"), "/")
+	if !found || host == "" || prefix == "" || strings.Contains(prefix, "/") || ValidateRepositoryName(prefix+"/x") != nil {
+		return TenantRegistry{}, fmt.Errorf("tenant registry URL %q must be <host>/<one repository path level>", url)
+	}
+	return TenantRegistry{Host: host, Prefix: prefix}, nil
+}
+
+// TenantImage is the repository of one app's images in a tenant registry.
+type TenantImage struct {
+	Host       string
+	Repository string
+}
+
+// Image is the repository of the app app of the project projectRef of tenant, refused when the
+// owners do not make an ECR repository name (TenantRepository).
+func (r TenantRegistry) Image(tenant string, projectRef ProjectRef, app string) (TenantImage, error) {
+	repository, err := TenantRepository(r.Prefix, tenant, projectRef, app)
+	if err != nil {
+		return TenantImage{}, err
+	}
+	return TenantImage{Host: r.Host, Repository: repository}, nil
+}
+
+// Tag is the image reference "<host>/<repository>:<tag>".
+func (i TenantImage) Tag(tag string) string {
+	return i.Host + "/" + i.Repository + ":" + tag
+}
+
+// CacheRef is where a build exports and imports the app's layer cache.
+func (i TenantImage) CacheRef() string {
+	return i.Tag(BuildCacheTag)
+}
+
+// ProjectRef is a project's immutable id (projects.id, "proj-" and 8 hex digits), the level
+// of a tenant repository's path that names its project. It is a type of its own so a project
+// NAME cannot be passed where a repository path needs the id: a name is reused once its
+// project is deleted, an id never is.
+type ProjectRef string
+
+// MaxRepositoryNameLength is the longest repository name ECR accepts (RepositoryName,
+// "length": {"min": 2, "max": 256}).
+const MaxRepositoryNameLength = 256
+
+// repositoryNamePattern is ECR's RepositoryName pattern: path levels of lowercase letters and
+// digits, joined inside a level by ".", "_", "__" or a run of "-".
+var repositoryNamePattern = regexp.MustCompile(`^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$`)
+
+// ValidateRepositoryName refuses a name ECR would refuse: outside its pattern, or not between
+// 2 and 256 characters.
+func ValidateRepositoryName(name string) error {
+	if len(name) < 2 || len(name) > MaxRepositoryNameLength {
+		return fmt.Errorf("repository name %q is %d characters; ECR accepts 2 to %d", name, len(name), MaxRepositoryNameLength)
+	}
+	if !repositoryNamePattern.MatchString(name) {
+		return fmt.Errorf("repository name %q does not match ECR's repository name pattern", name)
+	}
+	return nil
+}
+
+// TenantRepository is the repository of one app's images: "<prefix>/<tenant>/<project
+// ref>/<app>", one path level per owner. The project level is the project's id
+// (projects.id), never its name, so a project created again under a deleted project's name
+// owns none of its repositories, and no two projects can name one repository. Each owner has
+// to be a single path level, and the whole name an ECR repository name.
+func TenantRepository(prefix, tenant string, projectRef ProjectRef, app string) (string, error) {
+	for _, level := range []struct{ what, value string }{
+		{"repository prefix", prefix}, {"tenant", tenant}, {"project id", string(projectRef)}, {"app", app},
+	} {
+		if level.value == "" || strings.Contains(level.value, "/") {
+			return "", fmt.Errorf("tenant repository %s %q must be one non-empty path level", level.what, level.value)
+		}
+	}
+	name := prefix + "/" + tenant + "/" + string(projectRef) + "/" + app
+	if err := ValidateRepositoryName(name); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
 // BuildImageTag is the tag a build pushes its app images under: the commit, then the
@@ -320,7 +416,7 @@ func BuildImageTag(commitSHA, buildID string) string {
 }
 
 // ImageDigestRef returns the container image reference pinned to a
-// cryptographic digest. Format: "{registry}/{tenant}/{project}-{app}@sha256:..."
+// cryptographic digest. Format: "{registry}/{tenant}/{project ref}/{app}@sha256:..."
 //
 // This is the form REQUIRED by the supply-chain VAP `loop-runtime-require-image-signature`
 // (admission denies mutable tag references in tenant namespaces). The build
@@ -328,15 +424,15 @@ func BuildImageTag(commitSHA, buildID string) string {
 // api/internal/services/build_reconcile_complete.go::enrichAppReleasesWithAttestation);
 // `digest` may arrive bare ("8f0a...") or already prefixed ("sha256:8f0a...");
 // this function normalizes to the prefixed form expected by container runtimes.
-func ImageDigestRef(registry, tenant, project, app, digest string) string {
+func ImageDigestRef(registry, tenant string, projectRef ProjectRef, app, digest string) string {
 	if digest == "" {
 		// Caller error: empty digest. Return tag-style fallback so the
 		// resulting reference is at least syntactically valid; admission
 		// will reject it (which is the correct fail-loud behavior).
-		return fmt.Sprintf("%s/%s/%s-%s@sha256:", registry, tenant, project, app)
+		return fmt.Sprintf("%s/%s/%s/%s@sha256:", registry, tenant, projectRef, app)
 	}
 	if !strings.HasPrefix(digest, "sha256:") {
 		digest = "sha256:" + digest
 	}
-	return fmt.Sprintf("%s/%s/%s-%s@%s", registry, tenant, project, app, digest)
+	return fmt.Sprintf("%s/%s/%s/%s@%s", registry, tenant, projectRef, app, digest)
 }

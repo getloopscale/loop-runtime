@@ -54,6 +54,10 @@ func newFakeBuildStoreRL() *fakeBuildStoreRL {
 }
 
 func (f *fakeBuildStoreRL) Create(_ context.Context, _ db.DBTX, build *db.Build) error {
+	// The project row the insert resolves (builds.project_ref).
+	if build.ProjectRef == "" {
+		build.ProjectRef = fakeProjectRef
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.builds[build.ID] = build
@@ -377,6 +381,7 @@ func (f *reconcileLoopFakes) buildLoop(cfg BuildReconcileLoopConfig) *BuildRecon
 
 func defaultBuild(id, status string) *db.Build {
 	return &db.Build{
+		ProjectRef:  fakeProjectRef,
 		ID:          id,
 		TenantID:    "tenant-1",
 		ProjectID:   "proj-1",
@@ -490,6 +495,7 @@ func TestReconcileBuild_NoWorkflowID_GracePeriod(t *testing.T) {
 	// Arrange: build created 10s ago, no workflow ID — should be skipped (grace period)
 	fakes := newReconcileLoopFakes()
 	b := &db.Build{
+		ProjectRef:  fakeProjectRef,
 		ID:          "bld-grace",
 		TenantID:    "tenant-1",
 		ProjectID:   "proj-1",
@@ -520,6 +526,7 @@ func TestReconcileBuild_NoWorkflowID_Expired(t *testing.T) {
 	// Arrange: build created 90s ago, no workflow ID — should be failed
 	fakes := newReconcileLoopFakes()
 	b := &db.Build{
+		ProjectRef:  fakeProjectRef,
 		ID:          "bld-expired",
 		TenantID:    "tenant-1",
 		ProjectID:   "proj-1",
@@ -933,7 +940,7 @@ func TestEnsureApplicationCRs_NilManager_NoOp(t *testing.T) {
 	fakes.buildStore.builds[b.ID] = b
 
 	cfg := BuildReconcileLoopConfig{
-		RegistryURL: "registry.test:5000",
+		RegistryURL: "registry.test:5000/loop-runtime-tenants",
 		BaseDomain:  "test.local",
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
