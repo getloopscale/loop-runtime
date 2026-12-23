@@ -105,7 +105,7 @@ func TestDeliveryStatusIsTakenOnlyAtTheCurrentVersion(t *testing.T) {
 	if v := f.version(t, env); v != 0 {
 		t.Fatalf("version before any acknowledgement = %d, want 0", v)
 	}
-	f.wantStale(t, env, "a status before any acknowledgement", f.status(t, env, "uid-1", 1, 1, false))
+	f.wantStale(t, env, "a status at version 0, before any acknowledgement", f.status(t, env, "uid-1", 0, 1, false))
 	f.acknowledge(t, ackOf(f.deliver(t, env, uuid.NewString(), "a"), "uid-1", 1))
 	v := f.version(t, env)
 	if v != 1 {
@@ -121,8 +121,43 @@ func TestDeliveryStatusIsTakenOnlyAtTheCurrentVersion(t *testing.T) {
 	}
 	f.report(t, f.status(t, env, "uid-1", v+1, 1, true))
 	cs := f.cellState(t, env)
-	if cs.StatusVersion != v+2 || cs.Status == nil || !cs.Status.Ready || cs.Status.Version != v+2 {
-		t.Fatalf("cell state = %+v, want the ready status at version %d", cs, v+2)
+	if cs.StatusVersion != v+2 || cs.Status == nil || !cs.Status.Ready || cs.Status.Version != v+1 {
+		t.Fatalf("cell state = %+v, want version %d holding the ready status taken at %d", cs, v+2, v+1)
+	}
+}
+
+// Any change of what the status says is taken, each field alone: the release's UID, its
+// generation, its observed generation and readiness (the digest is the acknowledged one,
+// so it cannot change alone). A status that kept an older observedGeneration would hold
+// the certification back (StatusVersion ActivatedEventually).
+func TestDeliveryStatusTakesAChangeOfAnyField(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "status-fields", "cell-0")
+	f.acknowledge(t, ackOf(f.deliver(t, env, uuid.NewString(), "a"), "uid-1", 1))
+	base := f.status(t, env, "uid-1", 0, 1, false)
+	base.Generation, base.ObservedGeneration = 2, 1
+	steps := []struct {
+		what   string
+		change func(*ports.DeliveryStatus)
+	}{
+		{"the first status", func(*ports.DeliveryStatus) {}},
+		{"the observed generation alone", func(s *ports.DeliveryStatus) { s.ObservedGeneration = 2 }},
+		{"the generation alone", func(s *ports.DeliveryStatus) { s.Generation = 3 }},
+		{"readiness alone", func(s *ports.DeliveryStatus) { s.Ready = true }},
+		{"the UID alone", func(s *ports.DeliveryStatus) { s.ResourceUID = "uid-2" }},
+	}
+	st := base
+	for _, step := range steps {
+		step.change(&st)
+		st.Version = f.version(t, env)
+		if changed, err := f.dispatch.ReportStatus(context.Background(), st); err != nil || !changed {
+			t.Fatalf("%s: changed %v, %v, want it taken", step.what, changed, err)
+		}
+		held := f.cellState(t, env).Status
+		if held == nil || held.ResourceUID != st.ResourceUID || held.Generation != st.Generation ||
+			held.ObservedGeneration != st.ObservedGeneration || held.Ready != st.Ready || held.Version != st.Version {
+			t.Fatalf("%s: holds %+v, want %+v", step.what, held, st)
+		}
 	}
 }
 
@@ -343,8 +378,10 @@ func TestDeliveryStatusVersionsAreTheCellsInOrder(t *testing.T) {
 }
 
 // Migration 000101 rolls back only over a database where it recorded nothing, says why
-// otherwise, and goes up again after its rollback. It carries over what 000099 recorded:
-// a rebind is dropped, and so is a status that is not of the acknowledged key.
+// otherwise, and goes up again after its rollback. It carries over what 000099 recorded as
+// the acknowledged applies say: a cell state takes the UID its apply read back, even when
+// a rebind bound another one later, a state no apply acknowledged is dropped, the rebind
+// goes, and so does every held status, which no version ordered.
 func TestDeliveryStatusVersionMigrationRollsBackOnlyWithoutAcknowledgements(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "version-migration", "cell-0")
@@ -367,16 +404,27 @@ func TestDeliveryStatusVersionMigrationRollsBackOnlyWithoutAcknowledgements(t *t
 	if _, err := empty.Exec(ctx, migrationStatements(t, "000101_delivery_status_version.down.sql")); err != nil {
 		t.Fatalf("roll back 000101 with nothing recorded: %v", err)
 	}
-	// What 000099 recorded: a binding with a status of an older key, and a rebind.
+	// What 000099 recorded. In cell-0 the apply of revision 1 read back uid-1, and an
+	// acknowledged rebind then bound uid-2 with the status it took; in cell-1 a binding
+	// that no apply acknowledged; and the rebind command itself.
 	for _, q := range []string{
+		`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind,
+			snapshot_digest, state, completed_at, claim_id, claim_expires_at, acked_resource_uid, acked_record_uid,
+			acked_generation, acked_snapshot_digest)
+			SELECT tenant_id, environment_uid, cell_id, placement_epoch, revision, cell_id, 'apply', snapshot_digest,
+			'acknowledged', now(), gen_random_uuid(), now(), 'uid-1', 'rec-1', 1, snapshot_digest
+			FROM delivery_revisions WHERE environment_uid = $1`,
+		`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind,
+			snapshot_digest, target_resource_uid, target_record_uid)
+			SELECT tenant_id, environment_uid, cell_id, placement_epoch, revision, cell_id, 'rebind', snapshot_digest, 'uid-2', 'rec-1'
+			FROM delivery_revisions WHERE environment_uid = $1`,
+		`INSERT INTO delivery_retired_uids (environment_uid, cell_id, tenant_id, resource_uid) VALUES ($1, 'cell-0', 'tn-dout-a', 'uid-1')`,
 		`INSERT INTO delivery_cell_states (environment_uid, cell_id, tenant_id, bound_uid, bound_record_uid, binding_generation,
 			acked_epoch, acked_revision, status_uid, status_record_uid, status_epoch, status_revision, status_generation,
 			status_observed_generation, status_ready, status_digest, status_received_at)
-			VALUES ($1, 'cell-0', 'tn-dout-a', 'uid-1', 'rec-1', 1, 1, 2, 'uid-1', 'rec-1', 1, 1, 1, 1, true, repeat('a', 64), now())`,
-		`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind,
-			snapshot_digest, target_resource_uid, target_record_uid)
-			SELECT tenant_id, environment_uid, cell_id, placement_epoch, revision, cell_id, 'rebind', snapshot_digest, 'uid-1', 'rec-1'
-			FROM delivery_revisions WHERE environment_uid = $1`,
+			VALUES ($1, 'cell-0', 'tn-dout-a', 'uid-2', 'rec-1', 2, 1, 1, 'uid-2', 'rec-1', 1, 1, 1, 1, true, repeat('a', 64), now())`,
+		`INSERT INTO delivery_cell_states (environment_uid, cell_id, tenant_id, bound_uid, bound_record_uid, binding_generation,
+			acked_epoch, acked_revision) VALUES ($1, 'cell-1', 'tn-dout-a', 'uid-9', 'rec-9', 1, 1, 1)`,
 	} {
 		if _, err := empty.Exec(ctx, q, env.UID); err != nil {
 			t.Fatal(err)
@@ -385,14 +433,20 @@ func TestDeliveryStatusVersionMigrationRollsBackOnlyWithoutAcknowledgements(t *t
 	if _, err := empty.Exec(ctx, migrationStatements(t, "000101_delivery_status_version.up.sql")); err != nil {
 		t.Fatalf("000101 again after its rollback: %v", err)
 	}
-	var rebinds, statuses, version int
+	var commands, states, statuses, version int
+	var acked string
 	if err := empty.QueryRow(ctx, `SELECT (SELECT count(*) FROM delivery_commands WHERE environment_uid = $1),
+		(SELECT count(*) FROM delivery_cell_states WHERE environment_uid = $1),
 		(SELECT count(*) FROM delivery_cell_states WHERE environment_uid = $1 AND status_uid IS NOT NULL),
-		(SELECT status_version FROM delivery_cell_states WHERE environment_uid = $1)`, env.UID).Scan(&rebinds, &statuses, &version); err != nil {
+		(SELECT status_version FROM delivery_cell_states WHERE environment_uid = $1 AND cell_id = 'cell-0'),
+		(SELECT acked_resource_uid FROM delivery_cell_states WHERE environment_uid = $1 AND cell_id = 'cell-0')`,
+		env.UID).Scan(&commands, &states, &statuses, &version, &acked); err != nil {
 		t.Fatal(err)
 	}
-	if rebinds != 0 || statuses != 0 || version != 1 {
-		t.Fatalf("after 000101: %d commands, %d statuses, version %d; want the rebind and the stale status dropped, version 1", rebinds, statuses, version)
+	if commands != 1 || states != 1 || statuses != 0 || version != 1 || acked != "uid-1" {
+		t.Fatalf("after 000101: %d commands, %d cell states, %d statuses, version %d, acknowledged %s; want the apply alone, "+
+			"cell-0's state at the UID its apply read back with no status at version 1, and cell-1's dropped",
+			commands, states, statuses, version, acked)
 	}
 	_ = empty.Rollback(ctx)
 }

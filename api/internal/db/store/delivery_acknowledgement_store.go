@@ -132,8 +132,8 @@ func (o *PostgresDeliveryOutbox) ReportStatus(ctx context.Context, st ports.Deli
 	switch {
 	case st.CellID == "" || st.ResourceUID == "":
 		return false, fmt.Errorf("delivery outbox: report a status: the cell or the resource UID is empty: %w", ports.ErrDeliveryInvalidRequest)
-	case st.Version < 1 || st.PlacementEpoch < 1 || st.Revision < 1 || st.Generation < 1 || st.ObservedGeneration < 0:
-		return false, fmt.Errorf("delivery outbox: report a status: version %d, epoch %d, revision %d and generation %d must be positive and observed generation %d not negative: %w",
+	case st.Version < 0 || st.PlacementEpoch < 1 || st.Revision < 1 || st.Generation < 1 || st.ObservedGeneration < 0:
+		return false, fmt.Errorf("delivery outbox: report a status: version %d must not be negative, epoch %d, revision %d and generation %d must be positive, and observed generation %d not negative: %w",
 			st.Version, st.PlacementEpoch, st.Revision, st.Generation, st.ObservedGeneration, ports.ErrDeliveryInvalidRequest)
 	case !hexDigest.MatchString(st.SnapshotDigest):
 		return false, fmt.Errorf("delivery outbox: report a status: digest %q is not a hex SHA-256: %w", st.SnapshotDigest, ports.ErrDeliveryInvalidRequest)
@@ -189,7 +189,7 @@ func (o *PostgresDeliveryOutbox) CellStates(ctx context.Context, tenantID, envir
 		}
 		if r.StatusUid != nil {
 			cs.Status = &ports.DeliveryStatus{
-				CellID: r.CellID, EnvironmentUID: cs.EnvironmentUID, Version: r.StatusVersion, ResourceUID: *r.StatusUid,
+				CellID: r.CellID, EnvironmentUID: cs.EnvironmentUID, Version: *r.StatusBaseVersion, ResourceUID: *r.StatusUid,
 				PlacementEpoch: deref(r.StatusEpoch), Revision: deref(r.StatusRevision),
 				Generation: deref(r.StatusGeneration), ObservedGeneration: deref(r.StatusObservedGeneration),
 				Ready: r.StatusReady, SnapshotDigest: derefString(r.StatusDigest),
