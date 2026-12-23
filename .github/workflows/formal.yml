@@ -1,5 +1,6 @@
-# TLA+ models checked by TLC: the customer delivery protocol (#1064) with
-# formal/delivery/check.sh quick, and the source archive objects (#1072) with
+# TLA+ models checked by TLC: the customer delivery protocol (#1064) and the
+# cell operator's apply protocol (#1071) with formal/delivery/check.sh quick,
+# and the source archive objects (#1072) with
 # formal/sources/check.sh quick. ci.yml calls it for a pull request that changes
 # the models and for every push. Each group of models is its own job, in
 # parallel; the job "TLC (quick)" passes only when every group passed and each
@@ -40,6 +41,24 @@ jobs:
             script: formal/sources/check.sh
             minutes: 5
             job-minutes: 8
+          # Measured on run 51251074762: apply-protocol 30s, apply-design 7m29s,
+          # apply-design-scale 5m06s and apply-design-scale-pause-two 5m46s.
+          - group: apply-protocol
+            script: formal/delivery/check.sh
+            minutes: 5
+            job-minutes: 8
+          - group: apply-design
+            script: formal/delivery/check.sh
+            minutes: 15
+            job-minutes: 18
+          - group: apply-design-scale
+            script: formal/delivery/check.sh
+            minutes: 11
+            job-minutes: 14
+          - group: apply-design-scale-pause-two
+            script: formal/delivery/check.sh
+            minutes: 12
+            job-minutes: 15
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         with:
