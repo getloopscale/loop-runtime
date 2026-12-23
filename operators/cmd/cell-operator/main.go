@@ -12,10 +12,13 @@ package main
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -109,6 +112,20 @@ func managerOptions(cfg config, scheme *runtime.Scheme) ctrl.Options {
 // LeaseName is the lease the agents of a cell elect on.
 const LeaseName = "delivery-agent.runtime.getloopscale.com"
 
+// statusReader reads straight from the API server, with every request bounded by
+// timeout: the reads and the discovery of their mapping, which runs outside the read's
+// context. A request that never answers then costs one environment one report, not every
+// report after it while the lease is still renewed (H2 in StatusVersion.tla).
+func statusReader(restCfg *rest.Config, scheme *runtime.Scheme, timeout time.Duration) (client.Reader, error) {
+	bounded := rest.CopyConfig(restCfg)
+	bounded.Timeout = timeout
+	c, err := client.New(bounded, client.Options{Scheme: scheme})
+	if err != nil {
+		return nil, fmt.Errorf("create the status reporter's reader: %w", err)
+	}
+	return c, nil
+}
+
 // cellGateway is what the agent and the reporter ask of the cell gateway.
 type cellGateway interface {
 	deliveryagent.Gateway
@@ -138,12 +155,15 @@ func addDelivery(mgr ctrl.Manager, cfg config, gateway cellGateway) error {
 	if err := mgr.Add(agent); err != nil {
 		return fmt.Errorf("add the delivery agent: %w", err)
 	}
+	reader, err := statusReader(mgr.GetConfig(), mgr.GetScheme(), cfg.requestTimeout)
+	if err != nil {
+		return err
+	}
 	reporter, err := deliveryagent.NewReporter(deliveryagent.ReporterConfig{
 		CellID:            cfg.cellID,
 		PlatformNamespace: cfg.platformNamespace,
 		Gateway:           gateway,
-		Reader:            mgr.GetAPIReader(),
-		ReadTimeout:       cfg.requestTimeout,
+		Reader:            reader,
 		Interval:          cfg.statusInterval,
 		MaxBackoff:        max(cfg.maxBackoff, cfg.statusInterval),
 		Log:               ctrl.Log.WithName("status-reporter"),

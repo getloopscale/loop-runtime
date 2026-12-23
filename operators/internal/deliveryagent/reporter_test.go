@@ -85,7 +85,7 @@ func newReporter(t *testing.T, g *statusGateway, mutate func(*deliveryagent.Repo
 	t.Helper()
 	cfg := deliveryagent.ReporterConfig{
 		CellID: cellID, PlatformNamespace: celltest.PlatformNamespace, Gateway: g, Reader: agent,
-		ReadTimeout: 30 * time.Second, Interval: time.Second, MaxBackoff: time.Minute,
+		Interval: time.Second, MaxBackoff: time.Minute,
 		Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 		Log:   logr.Discard(),
 	}
@@ -447,20 +447,19 @@ func TestReporterRunsOnlyUnderTheElection(t *testing.T) {
 
 func TestNewReporterRefusesAConfigurationItCannotRun(t *testing.T) {
 	ok := deliveryagent.ReporterConfig{
-		CellID: cellID, PlatformNamespace: "p", Gateway: &statusGateway{}, Reader: agent, ReadTimeout: time.Second,
+		CellID: cellID, PlatformNamespace: "p", Gateway: &statusGateway{}, Reader: agent,
 		Interval: time.Second, MaxBackoff: time.Second,
 	}
 	if _, err := deliveryagent.NewReporter(ok); err != nil {
 		t.Fatalf("NewReporter = %v", err)
 	}
 	for name, mutate := range map[string]func(*deliveryagent.ReporterConfig){
-		"no cell":         func(c *deliveryagent.ReporterConfig) { c.CellID = "" },
-		"no namespace":    func(c *deliveryagent.ReporterConfig) { c.PlatformNamespace = "" },
-		"no gateway":      func(c *deliveryagent.ReporterConfig) { c.Gateway = nil },
-		"no reader":       func(c *deliveryagent.ReporterConfig) { c.Reader = nil },
-		"no read timeout": func(c *deliveryagent.ReporterConfig) { c.ReadTimeout = 0 },
-		"no interval":     func(c *deliveryagent.ReporterConfig) { c.Interval = 0 },
-		"short backoff":   func(c *deliveryagent.ReporterConfig) { c.MaxBackoff = time.Millisecond },
+		"no cell":       func(c *deliveryagent.ReporterConfig) { c.CellID = "" },
+		"no namespace":  func(c *deliveryagent.ReporterConfig) { c.PlatformNamespace = "" },
+		"no gateway":    func(c *deliveryagent.ReporterConfig) { c.Gateway = nil },
+		"no reader":     func(c *deliveryagent.ReporterConfig) { c.Reader = nil },
+		"no interval":   func(c *deliveryagent.ReporterConfig) { c.Interval = 0 },
+		"short backoff": func(c *deliveryagent.ReporterConfig) { c.MaxBackoff = time.Millisecond },
 	} {
 		cfg := ok
 		mutate(&cfg)
@@ -470,64 +469,51 @@ func TestNewReporterRefusesAConfigurationItCannotRun(t *testing.T) {
 	}
 }
 
-// stuckReader answers nothing to a read of the namespaces in stuck until the read's
-// context ends: an answer that never comes, on a connection still open.
-type stuckReader struct {
+// failingReader fails every read of the namespaces in failing, and the list when list is
+// set.
+type failingReader struct {
 	client.Reader
-	t     *testing.T
-	stuck map[string]bool
-	list  bool
+	failing map[string]bool
+	list    bool
 }
 
-func (r stuckReader) wait(ctx context.Context) error {
-	guard := time.NewTimer(time.Minute)
-	defer guard.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-guard.C:
-		r.t.Error("a read of the reporter has no bound")
-		return errors.New("unbounded read")
-	}
-}
+var errRead = errors.New("the API server did not answer")
 
-func (r stuckReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if r.stuck[key.Namespace] {
-		return r.wait(ctx)
+func (r failingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if r.failing[key.Namespace] {
+		return errRead
 	}
 	return r.Reader.Get(ctx, key, obj, opts...)
 }
 
-func (r stuckReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+func (r failingReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	if r.list {
-		return r.wait(ctx)
+		return errRead
 	}
 	return r.Reader.List(ctx, list, opts...)
 }
 
-// A read of the API server that never answers costs one environment its report, not the
-// environments after it nor the reports after this one: each read has its own bound.
-func TestReporterBoundsEachRead(t *testing.T) {
-	a := delivered(t, "stuck a")
-	b := delivered(t, "stuck b")
+// A read of the API server that fails costs one environment its report, not the
+// environments after it; a list that fails is the report's failure.
+func TestReporterReportsTheOthersAfterAFailedRead(t *testing.T) {
+	a := delivered(t, "failed a")
+	b := delivered(t, "failed b")
 	g := &statusGateway{versions: map[string]int64{a.id.EnvironmentUID: 2, b.id.EnvironmentUID: 2}}
 	first, second := a, b
 	if b.id.EnvironmentUID < a.id.EnvironmentUID {
 		first, second = b, a
 	}
-	stuck := stuckReader{Reader: agent, t: t, stuck: map[string]bool{first.namespace: true}}
-	report(t, newReporter(t, g, func(c *deliveryagent.ReporterConfig) {
-		c.Reader, c.ReadTimeout = stuck, 100*time.Millisecond
-	}))
+	failing := failingReader{Reader: agent, failing: map[string]bool{first.namespace: true}}
+	report(t, newReporter(t, g, func(c *deliveryagent.ReporterConfig) { c.Reader = failing }))
 	if got := g.reportsOf(first.id.EnvironmentUID); len(got) != 0 {
-		t.Fatalf("reports of the environment whose read never answered: %+v", got)
+		t.Fatalf("reports of the environment whose read failed: %+v", got)
 	}
 	onlyReport(t, g, second.id.EnvironmentUID)
 
-	stuck.list = true
-	r := newReporter(t, g, func(c *deliveryagent.ReporterConfig) { c.Reader, c.ReadTimeout = stuck, 100*time.Millisecond })
-	if _, err := r.Report(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Report with a list that never answers = %v, want its deadline", err)
+	failing.list = true
+	r := newReporter(t, g, func(c *deliveryagent.ReporterConfig) { c.Reader = failing })
+	if _, err := r.Report(context.Background()); !errors.Is(err, errRead) {
+		t.Fatalf("Report with a list that failed = %v, want its error", err)
 	}
 }
 
